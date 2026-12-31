@@ -5417,16 +5417,19 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     const now = Date.now()
     expireQuietRead(now)
     const read = quietRead.current
-    if (read.running) return false
+    // One quiet read at a time: none while a purchase's read of one kind (rereadKind) is unanswered either.
+    if (read.running || kindReads.current.size > 0) return false
     quietEmotesReqId.current += 1
     quietRead.current = { running: true, page: refreshCatalog(), emotes: quietEmotesReqId.current, failed: false, at: now, failures: read.failures }
     driverRef.current?.send({ kind: 'getEmotes', fresh: true, requestId: quietEmotesReqId.current })
     return true
   }, [refreshCatalog, expireQuietRead])
   // One kind read again for an awaited purchase (../backpack/boughtRefresh), quietly as above: the page shown, or the
-  // emotes. Null while that kind's last read is unanswered; one unanswered for the time a bridge call has failed.
+  // emotes. Null while that kind's last read, or the read of both above, is unanswered; one unanswered for the time a
+  // bridge call has failed.
   const rereadKind = useCallback((kind: BoughtKind): Promise<boolean> | null => {
-    if (kindReads.current.has(kind)) return null
+    expireQuietRead(Date.now())
+    if (quietRead.current.running || kindReads.current.has(kind)) return null
     let id: number
     if (kind === 'wearables') {
       id = refreshCatalog()
@@ -5441,7 +5444,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     })
     if (kind === 'emotes') driverRef.current?.send({ kind: 'getEmotes', fresh: true, requestId: id })
     return answered
-  }, [refreshCatalog])
+  }, [refreshCatalog, expireQuietRead])
   // Counted with a read that ran out of time, so the next wait already includes it.
   const quietReadFailures = useCallback((): number => {
     expireQuietRead(Date.now())

@@ -168,6 +168,24 @@ describe('the Backpack after a purchase in this page', () => {
     expect(reads(h).pages).toBe(2)
   })
 
+  it('keeps a kind on its slower step when a purchase of the other kind starts the loops again', async () => {
+    const h = await signedIn()
+    open(h)
+    h.driver.clearSent()
+    bought('op-1', [{ contract: HAT, itemId: '7' }], { shown: [hatShown] })
+    wait(1_000)
+    page(h, [], true)
+    await settle()
+    // An emote bought 2 s after the hat: the wearables stay on their 3 s step, from then.
+    wait(1_000)
+    bought('op-2', [{ contract: BOW, itemId: '0' }], { shown: [bowShown] })
+    wait(2_999)
+    expect(reads(h).pages).toBe(1)
+    wait(1)
+    expect(reads(h).pages).toBe(2)
+    expect(reads(h).emotes).toBe(1)
+  })
+
   it('moves to the next slower step for good after each read that failed', async () => {
     const h = await signedIn()
     open(h)
@@ -428,6 +446,32 @@ describe('the Backpack when the player comes back to this tab', () => {
     answered(h)
     wait(10 * 60_000)
     expect(reads(h).pages).toBe(7)
+  })
+
+  it('a purchase read waits while the read of the return is unanswered', async () => {
+    const h = await signedIn()
+    open(h)
+    h.driver.clearSent()
+    comeBack()
+    expect(reads(h)).toEqual({ pages: 1, emotes: 1 })
+    bought('op-1', [{ contract: HAT, itemId: '7' }], { shown: [hatShown] })
+    wait(1_000)
+    expect(reads(h)).toEqual({ pages: 1, emotes: 1 })
+    answered(h)
+    await settle()
+    wait(1_000)
+    expect(reads(h)).toEqual({ pages: 2, emotes: 1 })
+  })
+
+  it('the read of the return waits while a purchase read is unanswered', async () => {
+    const h = await signedIn()
+    open(h)
+    h.driver.clearSent()
+    bought('op-1', [{ contract: HAT, itemId: '7' }], { shown: [hatShown] })
+    wait(1_000)
+    expect(reads(h)).toEqual({ pages: 1, emotes: 0 })
+    comeBack()
+    expect(reads(h)).toEqual({ pages: 1, emotes: 0 })
   })
 
   it("another account signing in doesn't inherit the minute of reads", async () => {

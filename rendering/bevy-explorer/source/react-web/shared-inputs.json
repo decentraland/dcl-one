@@ -17910,7 +17910,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/boughtRefresh.ts",
-      "sha256": "26f5015e9dc54bdc06031e5a6e3d64865a73167ad29c37d0104ccce4493f602e"
+      "sha256": "3ad53825037776faa00e3f717dac5c653a84918bee1207ddf62fcad69111c578"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/categoryIcons.tsx",
@@ -19090,7 +19090,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "cc811da2d4f75574810e7a5db13d4c0c75f8713131b2f71bc68fac40088c3f12"
+      "sha256": "05a1b5cae331d01821773519c65e168bd8b5bf1873a169e63c89528e7c29fe04"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19622,7 +19622,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackAfterPurchase.test.tsx",
-      "sha256": "465ae024310cbaaf8bd60be19bd6e28ee7b95f0f0f555930abe2b014f9754239"
+      "sha256": "17ddb7fd0f82dd493a65e9af358d133bd0f70a215ceb65d6cda9d5fecf62616e"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackColors.test.tsx",

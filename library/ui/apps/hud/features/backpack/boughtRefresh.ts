@@ -174,6 +174,9 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread, rer
   rereadRef.current = reread
   const rereadKindRef = useRef(rereadKind)
   rereadKindRef.current = rereadKind
+  // Each kind's slowest step after a read that failed, kept across purchases and returns to the tab while that kind is
+  // still awaited, and forgotten once it isn't.
+  const slowestRef = useRef(new Map<BoughtKind, number>())
   const failuresRef = useRef(failures)
   failuresRef.current = failures
   const shownRef = useRef<{ wearables: readonly Shown[]; emotes: readonly Shown[] }>({ wearables, emotes })
@@ -182,6 +185,7 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread, rer
   useEffect(() => {
     bought.current.clear()
     heard.current.clear()
+    slowestRef.current.clear()
     returnedUntil.current = 0
     publish()
     // Only the shell's own messages count (onShellMessage checks their source and origin); a page with no shell gets none.
@@ -284,18 +288,24 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread, rer
       return at
     }
     for (const kind of KINDS) {
-      let slowest = 0
       const next = (): void => {
         const since = newest(kind)
-        if (since == null) return
-        const step = Math.max(awaitedStep(Date.now() - since), slowest)
+        if (since == null) {
+          slowestRef.current.delete(kind)
+          return
+        }
+        const step = Math.max(awaitedStep(Date.now() - since), slowestRef.current.get(kind) ?? 0)
         timers.set(kind, setTimeout(() => {
-          if (stopped || newest(kind) == null) return
+          if (stopped) return
+          if (newest(kind) == null) {
+            slowestRef.current.delete(kind)
+            return
+          }
           const read = rereadKindRef.current?.(kind)
           if (read == null) return next()
           void read.then((ok) => {
             if (stopped) return
-            if (!ok) slowest = Math.min(step + 1, AWAITED_STEPS.length - 1)
+            if (!ok) slowestRef.current.set(kind, Math.min(step + 1, AWAITED_STEPS.length - 1))
             next()
           })
         }, AWAITED_STEPS[step].every))
