@@ -168,7 +168,7 @@ the first, `#0`, only its time undrawn counts: B, connected since the case befor
 `_s<seed>` must be the same in each recording of the case: a matrix's scenarios (`clean__reverse`, `clean__stops`) are no repeats of one case, and exit 2. `--alias <label>=<case>` names a
 label's case. `--min-fps <fps>` leaves out the runs whose observer drew fewer frames a second, over its start or after
 it, and lists them. The runs of a case are measured alike, all in two parts or all whole, as the reference's or,
-writing one, as most of the case's; the others are left out and listed.
+writing one, as most of the case's; the others are left out and listed. The file has a line per case and one per run:
 
   {"format": "dcl-replication-reference/6",
    "sha": {"client": "...", "server": "..."},               from --sha, at least one
@@ -182,10 +182,10 @@ writing one, as most of the case's; the others are left out and listed.
                                                              them played it on a new session
      "spread": {"lag_ms": [197, 202], ...},                  smallest and largest of the runs' own values
      "plays": ["reverse"],                                   what runs named `<case>__<what>_s<seed>` play
-     "runs": [{"input": "<name>", "repeats": 3,              each run's own values; `repeats`, how many repeats `#<n>`
-               "lag_ms": 199, ...}],                         of its case the input marks (null for none)
-     "dropped": [{"input": "<name>", "b_fps": 57.1}]}}}      runs left out by --min-fps, or with a `why` in place
+     "dropped": [{"input": "<name>", "b_fps": 57.1}],        runs left out by --min-fps, or with a `why` in place
                                                              of `b_fps`, inputs that gave no window
+     "runs": [{"input": "<name>", "repeats": 3,              each run's own values, those it has; `repeats`, how
+               "lag_ms": 199, ...}]}}}                       many repeats `#<n>` of its case the input marks, if any
 
 `--reference` tests the inputs' cells against it with `agree`, a JSON line per case and metric. It exits 1 when a
 metric disagrees, or a smaller share of the layer's repeats (on a pause's own metrics, of its holds) than of the reference's
@@ -202,20 +202,9 @@ session on each side, and never make the code 3. Where the reference's cell has 
 new session, each `start_` line reads `"why": "too little live data"` and `live_runs`, those runs: no pass, no failure
 and no margin, the cell and its window kept as they are. A case without any lag makes no reference. A metric decides only with enough runs on each side
 that have a value of it; with fewer runs even a missing value decides nothing. `--layer headless` takes that layer's own rules.
-A 0 judges the ghost while the player moves, on the motion the observer drew without a hitch: it says nothing of what
-the ghost does while the player stands (M8 of `self-replica-table.py --perception` reads that from a recording or a
-live pair), and the observer's frame rate decides nothing (`hitch_share`, `steady_s` and `b_fps`, printed without
-`--reference`, say how much motion was left out; `--min-fps` leaves slow observers out of the check as of the
-reference). The lag is judged by the runs' median, so fewer than half of them can be drawn later without a failure.
-Not detected yet, since the reference would need to keep more: a run whose player stopped moving early while the
-recording ran on (only the window's length is compared), corrections and band changes diluted by standing time
-(`corr025_pm` and `tier_pm` count it), and outside `PAUSE_CASES` a freeze of several seconds in a minority of runs
-where the reference has holes of its own (`hole300_pm` counts a hole once however long, holds are not compared).
-Nor is a speed ripple that repeats with the states (every 0.1 s, or a whole fraction of it): it cancels in the
-velocity change and the jumps, which are read over 0.1 s. M3 of `self-replica-table.py --perception` shows it, from
-a recording or a live pair.
 `--lag-shift` is the layer's constant lag shift, 0 unless given; `fit` takes the median over the cases compared
 with runs enough to decide, which hides any shift on one case alone; the lag's line gives the `shift` taken off.
+README.md, "Comparing layers", lists what a 0 does not cover.
 """
 import argparse
 import bisect
@@ -1711,6 +1700,18 @@ def make_reference(runs, dropped, sha):
                    'cases': cases})
 
 
+def reference_text(ref):
+    """The reference file of `make_reference`'s object: a line per case and one per run. A run leaves out what it has
+    no value of; a case's `values` and `spread` keep their nulls."""
+    cases = []
+    for case, c in ref['cases'].items():
+        runs = [json.dumps({k: v for k, v in run.items() if v is not None}) for run in c['runs']]
+        head = json.dumps({k: v for k, v in c.items() if k != 'runs'})
+        cases.append(f'{json.dumps(case)}: {head[:-1]}, "runs": [\n' + ',\n'.join(runs) + ']}')
+    head = json.dumps({k: v for k, v in ref.items() if k != 'cases'})
+    return f'{head[:-1]}, "cases": {{\n' + ',\n'.join(cases) + '}}\n'
+
+
 def read_reference(path):
     """{case: cell} of a reference file."""
     ref = json.loads(pathlib.Path(path).read_text(encoding='utf-8'))
@@ -1941,7 +1942,7 @@ def main():
             ref = make_reference(runs, dropped, sha)
             if not ref['cases']:
                 raise SystemExit('no run long enough to write a reference from')
-            pathlib.Path(a.write_reference).write_text(json.dumps(ref, indent=1) + '\n', encoding='utf-8', newline='\n')
+            pathlib.Path(a.write_reference).write_text(reference_text(ref), encoding='utf-8', newline='\n')
         else:
             cells = {case: cell([raw for _, raw in named]) for case, named in runs.items()}
             rows, code = compare(cells, reference, a.layer, shift, dropped, a.subset, runs)

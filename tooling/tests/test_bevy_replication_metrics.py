@@ -1000,6 +1000,20 @@ class ReferenceTest(unittest.TestCase):
         self.assertAlmostEqual(rm.read_reference(self.ref)['clean']['sd']['pos_p95_cm'], sd)
         self.assertNotIn('sd', c['values'])
 
+    def test_the_file_has_a_line_per_case_and_per_run_and_reads_as_one_with_every_null(self):
+        text = self.ref.read_text(encoding='utf-8')
+        ref = json.loads(text)
+        self.assertEqual(len(text.splitlines()), 1 + sum(1 + len(c['runs']) for c in ref['cases'].values()))
+        c = ref['cases']['clean']  # its short runs have no start and no hold
+        for run in c['runs']:
+            self.assertNotIn(None, run.values())
+            self.assertNotIn('start_lag_ms', run)
+        self.assertEqual((c['values']['start_lag_ms'], c['spread']['start_lag_ms']), (None, None))
+        c['runs'] = [{'repeats': None, **dict.fromkeys(rm.FIELDS), **run} for run in c['runs']]
+        whole = self.dir / 'whole.json'
+        whole.write_text(json.dumps(ref, indent=1), encoding='utf-8')  # a value a line, with every null
+        self.assertEqual(repr(rm.read_reference(self.ref)), repr(rm.read_reference(whole)))  # a NaN equals no NaN
+
     def test_a_layer_like_the_reference_agrees(self):
         code, rows = self.check(self.layer('same'))
         self.assertEqual(code, 0, rows)
@@ -1104,21 +1118,11 @@ class ReferenceTest(unittest.TestCase):
         (self.dir / 'corrupt.jsonl.gz').write_bytes(whole[:200] + bytes(200) + whole[400:])
         (self.dir / 'text.json').write_text('no json', encoding='utf-8')
         (self.dir / 'bare.json').write_text(json.dumps({'format': rm.REFERENCE_FORMAT}), encoding='utf-8')
-        # whole but for its format, whose position was read at the grid step beside the lag
-        old = json.loads(self.ref.read_text(encoding='utf-8')) | {'format': 'dcl-replication-reference/1'}
-        (self.dir / 'old.json').write_text(json.dumps(old), encoding='utf-8')
-        # whole but for its format, whose holds, tier changes and live clock were read before their fixes
-        (self.dir / 'old2.json').write_text(json.dumps(old | {'format': 'dcl-replication-reference/2'}), encoding='utf-8')
-        # whole but for its format, whose holes split by a fresh frame counted twice
-        (self.dir / 'old3.json').write_text(json.dumps(old | {'format': 'dcl-replication-reference/3'}), encoding='utf-8')
-        # whole but for its format, whose pauses counted their first repeat
-        (self.dir / 'old4.json').write_text(json.dumps(old | {'format': 'dcl-replication-reference/4'}), encoding='utf-8')
-        # whole but for its format, whose stalls as the player ran again were no holes and whose runs kept no repeats
-        (self.dir / 'old5.json').write_text(json.dumps(old | {'format': 'dcl-replication-reference/5'}), encoding='utf-8')
+        other = json.loads(self.ref.read_text(encoding='utf-8')) | {'format': 'dcl-replication-reference/5'}
+        (self.dir / 'other.json').write_text(json.dumps(other), encoding='utf-8')  # whole but for its format
         for path, ref in (('trace', self.ref), ('nowhere', self.ref), ('cut.jsonl.gz', self.ref),
                           ('corrupt.jsonl.gz', self.ref), (good, 'nowhere.json'), (good, 'text.json'),
-                          (good, 'bare.json'), (good, 'old.json'), (good, 'old2.json'), (good, 'old3.json'), (good, 'old4.json'),
-                          (good, 'old5.json')):
+                          (good, 'bare.json'), (good, 'other.json')):
             with self.subTest(path=path, ref=ref):
                 self.assertEqual(run_cli([str(self.dir / path), '--reference', str(self.dir / ref)], rm.cli)[0], 2)
 
