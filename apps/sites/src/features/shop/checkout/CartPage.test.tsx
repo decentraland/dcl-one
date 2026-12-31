@@ -3273,6 +3273,7 @@ describe("the cart page", () => {
 
   it("resume runs no group at a price the buyer has not accepted", async () => {
     const { demo } = renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }], offers: "repriced", checkout: seeded("failed") });
+    await walletSettled();
     await screen.findByText("Something changed since you added it");
     expect(drawn("Something changed since you added it")).toEqual(["warning", "status"]);
     expect(screen.getByTestId("resume-checkout")).toBeDisabled();
