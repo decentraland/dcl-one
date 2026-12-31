@@ -270,14 +270,26 @@ mod tests {
         link_cases::reference("local").unwrap()
     }
 
-    /// What headed web sessions on a local server measured of `case` played with `s62`, its
-    /// `metric` as `replication_metrics.py --write-reference` wrote it.
-    fn recorded(case: &str, metric: &str) -> f64 {
-        const RECORDED: &str = include_str!(concat!(
-            env!("DCL_ONE_ROOT"),
-            "/rendering/bevy-explorer/source/local-harness/replication/reference-local.json"
-        ));
-        let file: Value = serde_json::from_str(RECORDED).unwrap();
+    /// What the headed web sessions of `reference` measured of `case` played with `s62`, its `metric`
+    /// as `replication_metrics.py --write-reference` wrote it.
+    fn recorded(reference: &str, case: &str, metric: &str) -> f64 {
+        macro_rules! file {
+            ($name:literal) => {
+                include_str!(concat!(
+                    env!("DCL_ONE_ROOT"),
+                    "/rendering/bevy-explorer/source/local-harness/replication/reference-",
+                    $name,
+                    ".json"
+                ))
+            };
+        }
+        let file = match reference {
+            "local" => file!("local"),
+            "production" => file!("production"),
+            "dcldev" => file!("dcldev"),
+            other => panic!("no recorded sessions of `{other}`"),
+        };
+        let file: Value = serde_json::from_str(file).unwrap();
         assert_eq!(file["format"], "dcl-replication-reference/6");
         let case = &file["cases"][case];
         assert!(case["n"].as_u64().is_some_and(|n| n >= 5), "{case}");
@@ -295,7 +307,7 @@ mod tests {
         }
     }
 
-    /// The deployed server's sessions, whose path to the server a play against them adds.
+    /// The sessions over the path to a deployed server, which a play against them adds.
     fn production() -> &'static Reference {
         link_cases::reference("production").unwrap()
     }
@@ -441,11 +453,12 @@ mod tests {
             let rig = case.net().unwrap();
             assert_eq!(rig.observer_up, None, "{name}");
             let (_, net) = scenario(case, Some("s62"), production()).unwrap();
+            let path = production().path_ms;
             assert_eq!(net, case.net_live(production()).unwrap(), "{name}");
-            assert_eq!(net.observer_up, Some(LinkSpec::delay(64.0)), "{name}");
+            assert_eq!(net.observer_up, Some(LinkSpec::delay(path)), "{name}");
             assert_eq!(
                 (net.pulse.path_ms, net.pulse.one_way_ms),
-                (64.0, rig.pulse.one_way_ms),
+                (path, rig.pulse.one_way_ms),
                 "{name}"
             );
             assert_eq!(net.sender_hop().host, Some(HostPath::BROWSER), "{name}");
@@ -1035,12 +1048,15 @@ mod tests {
             let [x, z] = behind(&pa, i, lag);
             (pb[i][0] - x).hypot(pb[i][1] - z)
         };
+        let off = |k: usize, lag: f64| -> Vec<f64> {
+            (k.max(lag.ceil() as usize)..n)
+                .filter(|i| moving[i - k])
+                .map(|i| dist(i, lag))
+                .collect()
+        };
         let mut best: Option<(usize, f64)> = None;
         for k in 0..54 {
-            let d: Vec<f64> = (k..n)
-                .filter(|i| moving[i - k])
-                .map(|i| dist(i, k as f64))
-                .collect();
+            let d = off(k, k as f64);
             let mean = d.iter().sum::<f64>() / d.len() as f64;
             if d.len() >= 30 && best.is_none_or(|(_, b)| mean < b) {
                 best = Some((k, mean));
@@ -1059,10 +1075,7 @@ mod tests {
             .filter(|lag| *lag >= 0.0)
             .min_by(|a, b| sum(*a).total_cmp(&sum(*b)))
             .unwrap();
-        let off = (k.max(lag.ceil() as usize)..n)
-            .filter(|i| moving[i - k])
-            .map(|i| dist(i, lag))
-            .collect();
+        let off = off(k, lag);
         Window {
             k,
             lag,
@@ -1088,7 +1101,7 @@ mod tests {
             let settled = recording.source[0].t + 1.0 + WARMUP;
             for sample in &mut recording.observer {
                 if sample.t < settled {
-                    sample.pos += bevy::math::Vec3::new(0.3, 0.0, 0.3) / 2f32.sqrt();
+                    sample.pos += Vec3::new(0.3, 0.0, 0.3) / 2f32.sqrt();
                 } else {
                     sample.t += 0.005;
                 }
@@ -1154,15 +1167,11 @@ mod tests {
     }
 
     /// Holds `measures` of the case `name`, played on `s62` over the path of `reference` with its
-    /// [`seeds`], to what that reference's headed sessions `recorded`: each stands within the
+    /// [`seeds`], to what that reference's headed sessions [`recorded`]: each stands within the
     /// agreement's tolerance of theirs, a number of its own or a fifth of theirs, whichever is more.
-    fn hold_to_the_sessions(
-        name: &str,
-        reference: &Reference,
-        recorded: impl Fn(&str, &str) -> f64,
-        measures: &[&str],
-    ) {
-        let windows = windows(name, reference, seeds(name));
+    fn hold_to_the_sessions(name: &str, reference: &str, measures: &[&str]) {
+        let path = link_cases::reference(reference).unwrap();
+        let windows = windows(name, path, seeds(name));
         for &metric in measures {
             let (rig, tolerance, share) = match metric {
                 "jumps04_pm" => {
@@ -1178,11 +1187,11 @@ mod tests {
                 "lag_ms_med" => (median_lag(&windows), 17.0, 0.0),
                 other => panic!("no measure `{other}`"),
             };
-            let live = recorded(name, metric);
-            println!("{name} {metric}: {rig:.1}, the headed sessions {live}");
+            let live = recorded(reference, name, metric);
+            println!("{name} {metric}: {rig:.1}, the `{reference}` sessions {live}");
             assert!(
                 (rig - live).abs() <= (share * live).max(tolerance),
-                "{name} {metric}: {rig:.1}, the headed sessions {live}"
+                "{name} {metric}: {rig:.1}, the `{reference}` sessions {live}"
             );
         }
     }
@@ -1195,8 +1204,8 @@ mod tests {
     #[test]
     fn the_rig_measures_as_the_local_sessions_do() {
         let clean = ["jumps04_pm", "pos_p50_cm", "lag_ms_med"];
-        hold_to_the_sessions("clean", local(), recorded, &clean);
-        hold_to_the_sessions("n3", local(), recorded, &["lag_ms_med"]);
+        hold_to_the_sessions("clean", "local", &clean);
+        hold_to_the_sessions("n3", "local", &["lag_ms_med"]);
     }
 
     /// The newest state's server time steps, milliseconds, between the observer's frames from 1 s
@@ -1256,8 +1265,8 @@ mod tests {
         );
     }
 
-    /// The path to a deployed server, 64 ms each way, reaches the observer's lag: a play of
-    /// `clean` against that reference lags more than 100 ms past one against the local.
+    /// The path to a deployed server reaches the observer's lag: a play of `clean` against that
+    /// reference lags more than 100 ms past one against the local.
     #[test]
     fn the_path_to_a_deployed_server_delays_the_observer() {
         let lag = |reference| median_lag(&windows("clean", reference, 10));
@@ -1266,6 +1275,37 @@ mod tests {
             on_path - without > 100.0,
             "{on_path:.0} ms, {without:.0} ms without the path"
         );
+    }
+
+    /// The path of the reference `production` is the one its sessions ran over: on `clean`, where
+    /// the network adds nothing else, they lag the local sessions by its round trip.
+    #[test]
+    fn the_production_sessions_lag_by_their_path() {
+        let lag = |reference| recorded(reference, "clean", "lag_ms_med");
+        let round_trip = lag("production") - lag("local");
+        let path = production().path_ms;
+        assert!(
+            (round_trip - 2.0 * path).abs() <= 3.0,
+            "{round_trip} ms behind the local sessions, over {path} ms each way"
+        );
+    }
+
+    /// Over the path to a deployed server the rig agrees with the headed sessions over that path
+    /// as it does with the local ones without it: on `clean` its jumps, its median position error
+    /// and its lag stand within the agreement's tolerances of theirs, and on `n3` its lag.
+    #[test]
+    fn the_rig_measures_as_the_production_sessions_do() {
+        let clean = ["jumps04_pm", "pos_p50_cm", "lag_ms_med"];
+        hold_to_the_sessions("clean", "production", &clean);
+        hold_to_the_sessions("n3", "production", &["lag_ms_med"]);
+    }
+
+    /// The rig measures as the headed sessions on the deployed server of dcl.dev do, over the path to
+    /// it: its jumps, median position error and lag on `clean`.
+    #[test]
+    fn the_rig_measures_as_the_sessions_on_dcl_dev_do() {
+        let clean = ["jumps04_pm", "pos_p50_cm", "lag_ms_med"];
+        hold_to_the_sessions("clean", "dcldev", &clean);
     }
 
     fn env_list(name: &str) -> Option<Vec<String>> {

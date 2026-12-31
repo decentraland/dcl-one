@@ -1119,7 +1119,7 @@ struct NetImpairCommand {
     #[arg(long, value_parser = clap::builder::BoolishValueParser::new())]
     hosts: Option<bool>,
     /// Play a case of cases.json as the sessions of this reference ran it, over the path to its
-    /// server: `local` (none) or `production`
+    /// server: `local` (none), `production` or `dcldev`
     #[arg(long)]
     reference: Option<String>,
 }

@@ -482,7 +482,7 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   `/self_replica hide-avatar on|off` stops drawing the player's avatar; it changes neither input
   nor movement. `/net_impair [profile] [--delay ms] [--jitter ms] [--jitter-shape
   uniform|fifo|nr] [--tail share] [--tail-mean ms] [--tail-max ms] [--loss share] [--burst sends]
-  [--reorder share] [--reorder-ms ms] [--hosts on|off] [--reference local|production]` sets that
+  [--reorder share] [--reorder-ms ms] [--hosts on|off] [--reference local|production|dcldev]` sets that
   model's conditions, and only those, from the next send on: a case of
   `local-harness/replication/cases.json` by name, which sets the sender's and the observer's hops apart
   (`clean`, the replication rig's `n0` to `n4` and `n6` to `n10`, `u150-up` and so on), a non-reordering
@@ -493,8 +493,8 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   12 ms past the clock its playback reads on that frame, as the web client does; its resync requests go
   up a hop the live tools' relay leaves clean, a frame or two after the delta that made them; and a lost
   reliable message goes again once the probes are acknowledged. `--reference` plays a case as the live
-  tools do, over the path to that reference's server (`production`, 64 ms each way; `local`, none), which
-  nothing else adds (`local-harness/replication/README.md`, "The cases").
+  tools do, over the path to that reference's server (its `path_ms` in `cases.json`; `local`
+  has none), which nothing else adds (`local-harness/replication/README.md`, "The cases").
   `fifo` is the uniform jitter with the sends kept in order, and `nr` is RFC 8868's
   non-reordering jitter, under which a late send holds back the ones behind
   it; its `--jitter` is a standard deviation of at most a third of `--delay`. The rig's cases
