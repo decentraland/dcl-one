@@ -36,21 +36,16 @@ pub struct AssetPreloadPlugin;
 
 impl Plugin for AssetPreloadPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<MonotonicTimestamp<PbAssetLoadLoadingState>>();
+
         app.add_crdt_lww_component::<PbAssetLoad, AssetLoad>(
             SceneComponentId::ASSET_LOAD,
             ComponentPosition::EntityOnly,
         );
 
-        register_preload_systems(app);
-    }
-}
+        app.add_observer(asset_load_on_insert);
+        app.add_observer(asset_load_on_replace);
 
-fn register_preload_systems(app: &mut App) {
-    app.init_resource::<MonotonicTimestamp<PbAssetLoadLoadingState>>()
-        .add_observer(asset_load_on_insert)
-        .add_observer(asset_load_on_replace);
-
-    if !common::structs::server_mode() {
         app.add_systems(Update, verify_preload_state);
     }
 }

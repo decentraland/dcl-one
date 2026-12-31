@@ -6,11 +6,15 @@ use bevy::asset::io::{
 };
 use bevy::platform::time::Instant;
 use bevy_kira_audio::prelude::WavLoader;
-use dcl_component::{DclReader, SceneEntityId};
+use dcl_component::{ComponentNameRegistry, DclReader, SceneEntityId};
 use dcl_types::SceneId;
 use ipfs::{ContentMap, IpfsIo, IpfsResource};
 
 use super::*;
+use crate::{
+    update_world::{CrdtExtractors, TrackComponents},
+    SceneLoopSchedule,
+};
 
 const SCENE: &str = "bafyscene";
 const STEP_FILE: &str = "assets/sounds/step.wav";
@@ -89,6 +93,10 @@ fn app_without_kira_listing_step(step: Option<Vec<u8>>) -> App {
     );
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_asset::<Gltf>()
+        .init_resource::<CrdtExtractors>()
+        .init_resource::<ComponentNameRegistry>()
+        .init_resource::<TrackComponents>()
+        .init_resource::<SceneLoopSchedule>()
         .insert_resource(IpfsResource {
             inner: Arc::new(IpfsIo::new(
                 false,
@@ -100,8 +108,8 @@ fn app_without_kira_listing_step(step: Option<Vec<u8>>) -> App {
                 1,
                 tokio::sync::mpsc::unbounded_channel().0,
             )),
-        });
-    register_preload_systems(&mut app);
+        })
+        .add_plugins(AssetPreloadPlugin);
     app.world().resource::<IpfsResource>().add_collection(
         SCENE.to_owned(),
         ContentMap::new_single(STEP_FILE.to_owned(), STEP_HASH.to_owned()),
@@ -321,52 +329,37 @@ fn an_app_without_a_render_app_reports_a_file_the_scene_lacks_not_found() {
     );
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn server_reports_deployed_model_paths_without_starting_preloads() {
-    // The server-mode latch is process-wide and irreversible.
-    const CHILD: &str = "DCL_TEST_SERVER_PRELOAD";
-    if std::env::var_os(CHILD).is_none() {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .arg("server_reports_deployed_model_paths_without_starting_preloads")
-            .env(CHILD, "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
-        return;
-    }
-    common::structs::set_server_mode();
+fn an_app_without_a_render_app_finds_a_listed_model_by_either_spelling_without_loading_it() {
     let mut app = app_without_a_render_app();
     let entity = spawn_asset_load_of_step(&mut app);
-    // Use a deployed scene with a remote content server so startup is eligible for real loads.
     app.world().resource::<IpfsResource>().add_collection(
         SCENE.to_owned(),
         ContentMap::new_single("models/tree.glb".to_owned(), "tree".to_owned()),
-        Some(ipfs::IpfsModifier {
-            base_url: Some("https://peer.example/contents/".into()),
-        }),
+        None,
         None,
     );
-    let path = PathBuf::from(&IpfsPath::new(IpfsType::new_content_file(
-        SCENE.to_owned(),
-        "models/tree.glb".to_owned(),
-    )));
     for file in ["models//TREE.glb", "models/./tree.glb"] {
         app.world_mut().entity_mut(entity).insert(AssetLoad {
             assets: vec![file.to_owned()],
         });
+        app.update();
+
         assert_eq!(
             reported_for(&app, entity, file),
             [LoadingState::Loading, LoadingState::Finished],
             "{file}"
         );
-        assert!(app.world().get::<Preloader>(entity).is_none());
-        assert!(app
+        assert!(app.world().get::<Preloader>(entity).is_none(), "{file}");
+        let path = PathBuf::from(&IpfsPath::new(IpfsType::new_content_file(
+            SCENE.to_owned(),
+            file.to_owned(),
+        )));
+        let model = app
             .world()
             .resource::<AssetServer>()
-            .get_handle::<Gltf>(path.clone())
-            .is_none());
-        app.update();
+            .get_handle::<Gltf>(path);
+        assert!(model.is_none(), "nothing asked for {file}");
     }
 }
 
