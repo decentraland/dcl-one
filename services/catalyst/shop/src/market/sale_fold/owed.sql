@@ -19,7 +19,8 @@ SELECT EXISTS (SELECT FROM shop.nft_event WHERE network=$1 AND block_number>$2 A
         ORDER BY creator_attempted_at NULLS FIRST,block_number LIMIT 1),false)
     OR NOT EXISTS (SELECT FROM shop.sale_publication p JOIN shop.sale_exclusion_coverage c USING(network,block_number,generation)
         WHERE p.network=$1)
-    -- The creator standings answer only while they cover every change.
+    -- Published creator standings answer only while they cover every change.
+    -- Withdrawn ones wait for the next full pass.
     OR EXISTS (SELECT FROM shop.creator_rail_publication r WHERE r.network=$1 AND r.window_start IS NOT NULL
         AND r.changes IS DISTINCT FROM (SELECT coalesce(jsonb_object_agg(slot,changed::text),'{}')
             FROM shop.creator_rail_change WHERE network=$1))
