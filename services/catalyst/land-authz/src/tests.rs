@@ -4607,6 +4607,36 @@ async fn a_one_address_endpoint_progresses_at_the_minimum_budget() {
     }
 }
 
+/// A range on a one-address endpoint takes one log request per registry. A
+/// pass with a single request left would read logs it has to throw away.
+#[tokio::test]
+async fn a_one_address_endpoint_never_starts_a_range_it_cannot_finish() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let chain = FakeChain::new(START + 300, vec![], 1000, u64::MAX);
+    chain.one_address.store(true, Ordering::SeqCst);
+    let mut settings = Settings::for_tests();
+    settings.rpc_url = Some(serve(chain.clone()).await);
+    settings.requests_per_pass = 3;
+    let state = state_over(db.pool.clone(), settings);
+    let (_jobs, ctx) = job_ctx().await;
+    state.filter_addresses.store(1, Ordering::SeqCst);
+    // The first range ends here and leaves one of the three requests.
+    state.retry_upper.store(START + 100, Ordering::SeqCst);
+
+    let out = indexer::run_pass(&state, &ctx).await.unwrap();
+    assert!(out.paused && !out.published, "{out:?}");
+    assert_eq!((out.requests, out.indexed_to), (2, START as i64 + 100));
+    assert_eq!(chain.answered_logs(), [(START, START + 100); 2]);
+
+    let out = indexer::run_pass(&state, &ctx).await.unwrap();
+    assert!(out.published, "{out:?}");
+    assert_eq!((out.requests, out.indexed_to), (2, START as i64 + 300));
+    assert_eq!(chain.answered_logs()[2..], [(START + 101, START + 300); 2]);
+    db.drop().await;
+}
+
 /// The time limit of a pass drops its log read, and with it the narrower
 /// range the reader would have answered.
 #[tokio::test]

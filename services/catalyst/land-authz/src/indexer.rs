@@ -2038,7 +2038,9 @@ pub async fn sync_range(
     let mut next = from;
     while next <= to {
         let budget = Budget::strict(request_budget, outcome.requests);
-        if ctx.is_some_and(|c| c.is_cancelled()) || !budget.admits(1) {
+        // A range that cannot read every registry's logs discards them.
+        let needed = requests_for(std::slice::from_ref(&group), chunk);
+        if ctx.is_some_and(|c| c.is_cancelled()) || !budget.admits(needed) {
             outcome.paused = true;
             return Ok(());
         }
