@@ -15,6 +15,18 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class TargetPlanTests(unittest.TestCase):
+    def test_shop_batch_size_preserves_the_even_slice_and_the_small_runner_fallback(self):
+        batches = runpy.run_path(str(ROOT / "tooling/catalyst-test-targets.py"))["batches"]
+        shop = "/deps/catalyst_shop-012abc"
+        with mock.patch.dict(os.environ, CATALYST_TEST_JOBS="3"):
+            entries = list(batches(f"{shop}\tslice=2/2"))
+            self.assertEqual(entries, [f"{shop}\tslice={part}/32" for part in range(2, 33, 2)])
+            self.assertEqual(len(list(batches(f"{shop}\tslice=1/2"))), 32)
+            self.assertEqual(len(list(batches(f"{shop}\tslice=2/3"))), 32)
+            self.assertEqual(len(list(batches(shop))), 32)
+        with mock.patch.dict(os.environ, CATALYST_TEST_JOBS="2"):
+            self.assertEqual(len(list(batches(f"{shop}\tslice=2/2"))), 32)
+
     def test_local_batches_keep_the_original_assignment_even_for_partial_last_batches(self):
         planner = runpy.run_path(str(ROOT / "tooling/catalyst-test-targets.py"))
         batches = planner["batches"]
