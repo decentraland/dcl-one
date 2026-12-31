@@ -8,6 +8,7 @@ test("a card just bought is NEW and offers nothing. One the server lists offers 
   assert.deepEqual(boughtCard(pending), { isNew: true, action: false });
   assert.deepEqual(boughtCard(listed), { isNew: true, action: true });
   assert.deepEqual(boughtCard("EQUIP"), { isNew: false, action: true });
+  assert.deepEqual(boughtCard(listed, true), { isNew: true, action: false }, "its Equip is still loading");
 });
 
 test("only a card that is NEW before the server lists it counts as shown at once", () => {
@@ -24,7 +25,7 @@ async function backpack(says: [from: number, words: string | undefined][], owned
   let clock = 0;
   const notes: string[] = [];
   const words = () => says.filter(([from]) => from <= clock).at(-1)?.[1];
-  const tile = { count: async () => { clock += 100; return words() === undefined ? 0 : 1; }, first: () => ({ textContent: async () => words() }) };
+  const tile = { count: async () => { clock += 100; return words() === undefined ? 0 : 1; }, first: () => ({ evaluate: async () => ({ words: words()!.replace("loading ", ""), busy: words()!.startsWith("loading") }) }) };
   const tools = { note: (text: string) => notes.push(text), shot: async () => {},
     wait: async (_: string, probe: () => Promise<unknown>) => { for (let i = 0; i < 9; i++) { const got = await probe(); if (got) return got; clock += 5_000; } throw new Error("never listed"); } };
   const result = await seesBought(tools as never, tile as never, async () => {}, { owned, held, guard() {}, ...(unjudged ? { unjudged } : {}) }, () => clock, async () => {}).then(said => ({ said }), (error: Error) => ({ error: error.message }));
@@ -35,6 +36,11 @@ test("both moments are timed from the press", async () => {
   const { said, notes } = await backpack([[0, undefined], [400, pending], [6000, listed]]) as { said: string; notes: string[] };
   assert.equal(said, "NEW after 0.4 s, Equip after 6.0 s");
   assert.equal(notes.length, 2);
+});
+
+test("an Equip that is still loading isn't one that can be used", async () => {
+  const { said } = await backpack([[0, "loading " + listed], [6000, listed]]) as { said: string };
+  assert.equal(said, "NEW after 0.1 s, Equip after 6.0 s");
 });
 
 test("Equip is looked for all the time, so a wait's own pauses don't count as the Shop's", async () => {

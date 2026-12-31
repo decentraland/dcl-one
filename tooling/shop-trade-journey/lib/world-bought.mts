@@ -60,9 +60,10 @@ export function noList(seen: Pick<Awaited<ReturnType<typeof listsLate>>, "answer
 
 export type BoughtCard = { isNew: boolean; action: boolean };
 
-/** What the item's card says. The card holds its action's text even while no pointer is over it. */
-export function boughtCard(words: string): BoughtCard {
-  return { isNew: /NEW/.test(words), action: /EQUIP/.test(words) };
+/** What the item's card says. The card holds its action's text even while no pointer is over it. `busy`: the action is there
+ * but still loading, so the item can't be used yet. */
+export function boughtCard(words: string, busy = false): BoughtCard {
+  return { isNew: /NEW/.test(words), action: /EQUIP/.test(words) && !busy };
 }
 
 /** How often the card is looked at. A wait's own pauses grow to seconds, which would be counted as the Shop's. */
@@ -94,7 +95,13 @@ export async function seesBought(s: Pick<StepTools, "wait" | "note" | "shot">, t
   now = Date.now, pause = () => new Promise<unknown>(resolve => setTimeout(resolve, LOOK_MS))) {
   await press();
   const pressed = now();
-  const read = async () => await tile.count() ? boughtCard(await tile.first().textContent({ timeout: 1_000 }) ?? "") : undefined;
+  const read = async () => {
+    if (!await tile.count()) return;
+    // Both at one moment: the action can stop loading between two reads.
+    const { words, busy } = await tile.first().evaluate(card => ({ words: card.textContent ?? "",
+      busy: [...card.querySelectorAll('[aria-busy="true"]')].some(e => /EQUIP/.test(e.textContent ?? "")) }), undefined, { timeout: 1_000 });
+    return boughtCard(words, busy);
+  };
   let problem: string | undefined, shown = 0;
   for (;;) {
     o.guard();
