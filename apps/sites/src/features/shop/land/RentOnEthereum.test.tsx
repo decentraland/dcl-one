@@ -28,6 +28,8 @@ vi.mock("./rentals", async (original) => ({ ...(await original<object>()), readR
 vi.mock("../market/lib/trades", async (original) => ({ ...(await original<object>()), hasApproval: async () => { if (s.unread) throw new Error("no answer"); return s.allowed; } }));
 vi.mock("../market/lib/rpc", async (original) => ({ ...(await original<object>()), readContract: async () => s.owner }));
 
+import { setShopClient } from "@shop/api/document-client";
+import type { ShopClient } from "@shop/api/shop";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import type { RentalListing } from "@shop/land/rentalTerms";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
@@ -56,6 +58,10 @@ const sign = vi.fn(async (typed: unknown): Promise<string | null> => key.signTyp
 let posted: Record<string, unknown>[];
 let answer: () => { status?: number; body: unknown };
 let restore: () => void;
+/** What the node answers of a report when it is asked before a paid step. */
+let stolen = false;
+/** Runs as it is asked. */
+let whileAsked = () => {};
 
 function manage(result = parcelResult({ owner: OWNER }), answers: Record<string, Answer> = {}) {
   setThirdwebSession({ token: "example-session-1", address: OWNER });
@@ -102,9 +108,13 @@ beforeEach(() => {
   answer = () => ({ status: 201, body: { ok: true, data: rentalListing({ status: "open" }) } });
   primeRemoteFlags(ON);
   restore = marketplaceOn();
+  setShopClient({ market: { reportedToken: async () => (whileAsked(), { ok: true, data: { reported: stolen } }) } } as unknown as ShopClient);
 });
 afterEach(() => {
   report.reported = false;
+  stolen = false;
+  whileAsked = () => {};
+  setShopClient(null);
   vi.restoreAllMocks();
   restore();
   primeRemoteFlags(null);
@@ -174,7 +184,7 @@ describe("when an email account puts its LAND up for rent", () => {
   });
 
   it.each([
-    ["the permission is asked for", false, "Allow", false],
+    ["the permission is asked for", false, "Authorize", false],
     ["it is reviewed", true, "List for rent", false],
     ["it is reviewed, drawn again since", true, "List for rent", true],
   ])("should go back to the form for a later date, with nothing paid or signed, when the day chosen starts while %s", async (_, given, button, drawnAgain) => {
@@ -199,11 +209,15 @@ describe("when an email account puts its LAND up for rent", () => {
     manage();
     await fill();
     const allow = within(await screen.findByTestId("shop-allow-confirm"));
-    expect(allow.getByTestId("shop-allow-covers")).toHaveTextContent("covers every parcel you have, now and later. It doesn't rent out anything by itself");
-    expect(allow.getByTestId("shop-allow-older")).toHaveTextContent("If you have older rental listings of parcels that you never removed and that haven't expired, they can be rented again at those prices.");
+    expect(screen.getByText("Step 1 of 2 · Authorize")).toBeInTheDocument();
+    const step = screen.getByRole("group", { name: "Authorize the rental" });
+    expect(step).toHaveTextContent("on Ethereum to transfer your parcels when you rent them out. Nothing is rented yet: you only pay the network fee.");
+    expect(step).toHaveTextContent("It covers every parcel in your account, now and later. You can't turn it off from the Shop yet. Any other parcel rental listings you still have can be rented again at their prices.");
+    expect(screen.getByRole("link", { name: /^Decentraland Rentals contract/ })).toHaveAttribute("href", expect.stringContaining(NET.rentals.toLowerCase()));
+    expect(allow.getByRole("button", { name: "Back" })).toBeInTheDocument();
     expect(allow.getByTestId("shop-allow-fee")).toHaveTextContent("about 0.0001 ETH");
     expect(s.seen.filter(Boolean).at(-1)).toMatchObject({ kind: "action", action: { name: "allowRentals", args: { owner: OWNER, collection: NET.land.toLowerCase() } } });
-    fireEvent.click(allow.getByRole("button", { name: "Allow" }));
+    fireEvent.click(allow.getByRole("button", { name: "Authorize" }));
     await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     expect([sign.mock.calls.length, posted.length]).toEqual([0, 0]);
   });
@@ -212,14 +226,51 @@ describe("when an email account puts its LAND up for rent", () => {
     ["it left the account", () => (s.owner = TENANT), /isn't in your account anymore\. Nothing was listed\./],
     ["it is rented", () => (s.held = { ...s.held, lessor: OWNER, until: NOW + 60n }), /or it's rented\. Nothing was listed\./],
     ["the contract is allowed already", () => (s.allowed = true), /It can be rented for 7 days or 30 days/],
+    ["it was reported as stolen", () => (stolen = true), /This item was reported as stolen, so this can't be completed\. Nothing was listed\./],
   ])("should pay for no permission when %s since", async (_, change, text) => {
     s.allowed = false;
     manage();
     await fill();
     const allow = within(await screen.findByTestId("shop-allow-confirm"));
     change();
-    fireEvent.click(allow.getByRole("button", { name: "Allow" }));
+    fireEvent.click(allow.getByRole("button", { name: "Authorize" }));
     expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["here", 1],
+    ["somewhere else meanwhile", 0],
+  ])("should go on to the listing as the second step once the permission is given %s", async (_, paid) => {
+    s.allowed = false;
+    manage();
+    await fill();
+    const allow = within(await screen.findByTestId("shop-allow-confirm"));
+    if (paid) confirm.mockImplementationOnce(async () => ((s.allowed = true), (s.view = { ...s.view, review: null, done: { kind: "allowed", steps: [] } }), true));
+    else s.allowed = true;
+    fireEvent.click(allow.getByRole("button", { name: "Authorize" }));
+    if (paid) await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    // The mocked store tells nobody: the page draws again.
+    act(() => primeRemoteFlags({ ...ON, extra: true } as never));
+    await screen.findByTestId("shop-rent-out-confirm");
+    expect(screen.getByText("Step 2 of 2 · Sign")).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Sign your listing" })).toHaveTextContent(/Authorized\. Sign to list .+ for rent at [\d,.]+ MANA per day until \w{3} \d{1,2}, \d{4}\.It stays authorized even if you don't sign this listing\. You can't turn it off from the Shop yet\.$/);
+    expect(screen.getByRole("group", { name: "Sign your listing" }).querySelector("[data-network]")).toHaveAttribute("data-network", "ethereum");
+    // Said by the step's own line, and by the step before.
+    expect([screen.queryByTestId("shop-rent-out-price"), screen.queryByTestId("shop-rent-out-older")]).toEqual([null, null]);
+    expect(screen.getByTestId("shop-rent-out-warning")).toHaveTextContent("Anyone can rent it at this price.");
+    expect([confirm.mock.calls.length, sign.mock.calls.length]).toEqual([paid, 0]);
+    await press();
+    await waitFor(() => expect(posted).toHaveLength(1));
+  });
+
+  it("should go back from the permission to the form as it was filled", async () => {
+    s.allowed = false;
+    manage();
+    await fill();
+    fireEvent.click(within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("button", { name: "Continue" })).toBeEnabled();
+    expect(screen.getByRole("note")).toHaveTextContent("Renters pay for all the days at once, in MANA on Ethereum. You first authorize the Rentals contract to transfer your LAND, which has a network fee. Listing it is free. Removing the listing before its date has a network fee.");
     expect(confirm).not.toHaveBeenCalled();
   });
 
@@ -241,6 +292,39 @@ describe("when an email account puts its LAND up for rent", () => {
     if (text) expect(await screen.findByText(text)).toBeInTheDocument();
     else await waitFor(() => expect(confirm).toHaveBeenCalled());
     expect(confirm).toHaveBeenCalledTimes(paid);
+  });
+
+  it("should pay for no permission when the chosen day starts while the report is read", async () => {
+    s.allowed = false;
+    manage();
+    fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
+    const chosen = ((await screen.findByLabelText("Expiration date")) as HTMLInputElement).value;
+    fireEvent.change(screen.getByLabelText("Price per day in MANA"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const allow = within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Authorize" });
+    whileAsked = () => void vi.spyOn(Date, "now").mockReturnValue(new Date(`${chosen}T12:00:00`).getTime());
+    fireEvent.click(allow);
+    expect(await screen.findByLabelText("Expiration date")).toBeInTheDocument();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("should hold the permission to its date until it is signed", async () => {
+    s.allowed = false;
+    manage();
+    fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
+    const chosen = ((await screen.findByLabelText("Expiration date")) as HTMLInputElement).value;
+    fireEvent.change(screen.getByLabelText("Price per day in MANA"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Authorize" }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    const holds = confirm.mock.calls[0]!.at(-1) as unknown as () => boolean;
+    expect(holds()).toBe(true);
+    vi.spyOn(Date, "now").mockReturnValue(new Date(`${chosen}T12:00:00`).getTime());
+    expect(holds()).toBe(false);
   });
 
   it("should keep a permission on its way on screen when the switch goes off, and ask for none after it", async () => {
@@ -276,7 +360,7 @@ describe("when an email account puts its LAND up for rent", () => {
     ["somebody else rents it out", () => (s.held = { ...s.held, lessor: TENANT }), /isn't in your account anymore/],
     ["it is rented", () => (s.held = { ...s.held, lessor: OWNER, until: NOW + 60n }), /or it's rented/],
     ["its indexes moved", () => (s.nonces = ["0", "1", "3"]), /just changed/],
-    ["the permission was taken back", () => (s.allowed = false), /isn't allowed to move your LAND yet/],
+    ["the permission was taken back", () => (s.allowed = false), /isn't authorized to move your LAND yet/],
   ])("should sign nothing when %s since", async (_, change, why) => {
     manage();
     await fill();
@@ -345,9 +429,28 @@ describe("when an email account puts its LAND up for rent", () => {
     await fill();
     const dialog = within(await screen.findByTestId(allowed ? "shop-rent-out-confirm" : "shop-allow-confirm"));
     since = true;
-    fireEvent.click(dialog.getByRole("button", { name: allowed ? "List for rent" : "Allow" }));
+    fireEvent.click(dialog.getByRole("button", { name: allowed ? "List for rent" : "Authorize" }));
     expect(await screen.findByText(text)).toBeInTheDocument();
     expect([confirm.mock.calls.length, sign.mock.calls.length, posted.length]).toEqual([0, 0, 0]);
+  });
+
+  it("should say when it can't tell whether the contract is authorized, and look again", async () => {
+    s.unread = true;
+    manage();
+    fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
+    const alert = await screen.findByText("We couldn't check if the Rentals contract is authorized, so it can't be listed yet.");
+    expect(alert).toBeInTheDocument();
+    // Whether listing is free depends on that: not said until it is known.
+    const note = screen.getByText(/^Renters pay for all the days at once/);
+    expect(note).toHaveTextContent(/in MANA on Ethereum\. Removing the listing before its date has a network fee\.$/);
+    s.unread = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(alert).not.toBeInTheDocument());
+    expect(note).toHaveTextContent("on Ethereum. Listing is free. Removing");
+    // Read, the form goes on.
+    fireEvent.change(screen.getByLabelText("Price per day in MANA"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
   });
 
   it("should keep the permission it read when reading it again fails on the review", async () => {
@@ -376,7 +479,8 @@ describe("when an email account puts its LAND up for rent", () => {
     expect(screen.queryByRole("button", { name: /List for rent|Edit listing/ })).toBeNull();
     expect(screen.getByRole("link", { name: "List for sale" })).toHaveAttribute("href", expect.stringMatching(/\/sell$/));
     act(() => primeRemoteFlags({ ...ON, "dapps-shop-email-trading": false }));
-    expect(screen.getByRole("note")).toHaveTextContent("Listing it for rent or for sale needs a web3 wallet.");
-    expect(screen.getByRole("button", { name: "List for sale" })).toBeDisabled();
+    expect(screen.getByRole("note")).toHaveTextContent(/^You can claim your parcel back and remove its rental listing from this account\.$/);
+    expect(screen.queryByRole("link", { name: "List for sale" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "List for sale" })).toBeNull();
   });
 });

@@ -6,6 +6,7 @@
 // USD-pegged resale order keeps settling in MANA at a current quote. The refusal comes BEFORE the old
 // listing is cancelled, so a refused import never leaves an item unlisted.
 
+import { wasRefusedBeforeWallet } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
 import { frozenCopy } from "@shop/market/lib/intentProvider";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { isShopApiError, raisedBeforeTransport } from "@shop/api/client";
@@ -104,13 +105,17 @@ export function listingRefused(error: unknown): boolean {
 
 export type CancelledOrder = { id: string; marketplaceAddress: string };
 
-/** The Shop's node can trail a confirmed cancellation. Only that exact order can be stale. */
-export function cancelledOrderConflict(error: unknown, cancelled?: CancelledOrder): boolean {
+/**
+ * The Shop's node can trail a confirmed cancellation. Only that exact order can be stale: the one given, or one of those the
+ * page saw cancelled.
+ */
+export function cancelledOrderConflict(error: unknown, cancelled?: CancelledOrder | ((orderId: string) => boolean)): boolean {
   if (!cancelled || !isShopApiError(error) || !legacyConflict(error)) return false;
   const body = error.body as { ok?: unknown; legacyOrder?: { orderId?: unknown; marketplaceAddress?: unknown } } | null;
   const order = body?.legacyOrder;
   return body?.ok === false && typeof order?.orderId === "string" && typeof order.marketplaceAddress === "string"
-    && /^0x[0-9a-f]{64}$/i.test(order.orderId) && order.orderId.toLowerCase() === cancelled.id.toLowerCase() && sameAddress(order.marketplaceAddress, cancelled.marketplaceAddress);
+    && /^0x[0-9a-f]{64}$/i.test(order.orderId)
+    && (typeof cancelled === "function" ? cancelled(order.orderId) : order.orderId.toLowerCase() === cancelled.id.toLowerCase() && sameAddress(order.marketplaceAddress, cancelled.marketplaceAddress));
 }
 
 function stillOnSale(e: unknown): boolean {
@@ -127,7 +132,7 @@ function stillOnSale(e: unknown): boolean {
  */
 export async function postListingWithRetry(
   trade: TradeCreation,
-  opts: { review: ReviewToken; cancelledOrder?: CancelledOrder; onPhase?: (phase: ImportPhase) => void; signal?: AbortSignal; post?: typeof postTrade; sleep?: (ms: number) => Promise<void> },
+  opts: { review: ReviewToken; cancelledOrder?: Parameters<typeof cancelledOrderConflict>[1]; onPhase?: (phase: ImportPhase) => void; signal?: AbortSignal; post?: typeof postTrade; sleep?: (ms: number) => Promise<void> },
 ): Promise<Trade> {
   const post = opts.post ?? postTrade;
   const sleep =
@@ -182,8 +187,9 @@ function watched(provider: Eip1193Provider, on: (step: CancellationStep) => void
       try {
         return await provider.request(args);
       } catch (e) {
-        // The wallet's own answer to this very request, with no signature out: nothing was sent.
-        if (signatures === 0 && sends === 1 && declined(e)) on("not-sent");
+        // The wallet's own answer to this very request, or this page's before the wallet got it, with no signature out:
+        // nothing was sent.
+        if (signatures === 0 && sends === 1 && (declined(e) || wasRefusedBeforeWallet(e))) on("not-sent");
         throw e;
       }
     }

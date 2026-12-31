@@ -10,6 +10,7 @@
 
 import type { ReactNode, Ref, RefObject } from 'react'
 
+import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
 import { Modal } from '../../components/Modal/Modal'
 import { Spinner } from '../../components/Spinner/Spinner'
@@ -90,7 +91,7 @@ const COPY = {
   },
   ETH: {
     buy: 'Buy ETH',
-    lead: "ETH is Ethereum's currency. Your account pays the network fee of a purchase on Ethereum with it. What you don't use stays in your account.",
+    lead: "ETH is Ethereum's currency. Your account pays network fees on Ethereum with it. What you don't use stays in your account.",
     onItsWay: 'Your ETH is on its way!',
     note: 'You can close this. View status, beside the network fee of your purchase, opens it again.',
     back: 'Back to your purchase',
@@ -166,9 +167,7 @@ function Intro({ step, currency }: { step: Extract<ShopBuyManaStep, { kind: 'int
         </li>
       </ul>
       {step.error ? (
-        <p className={styles.error} role="alert">
-          {step.error}
-        </p>
+        <Alert tone="error">{step.error}</Alert>
       ) : null}
       <div className={styles.action}>
         <Button size="lg" className={styles.wide} loading={step.busy} onClick={() => (step.busy ? undefined : step.onContinue())}>
@@ -223,7 +222,7 @@ function statusBody(step: Extract<ShopBuyManaStep, { kind: 'status' }>, currency
   return (
     <div className={styles.group} role="status">
       {step.outcome === 'untracked' || step.outcome === 'unconfirmed' ? (
-        <img className={styles.illustration} data-whole="" src={illustrationPending} alt="" width={60} height={60} />
+        <img className={styles.illustration} src={illustrationPending} alt="" width={60} height={60} />
       ) : (
         <img className={styles.illustration} src={illustrationError} alt="" width={60} height={60} />
       )}

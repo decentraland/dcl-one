@@ -14,6 +14,7 @@ import { Tooltip } from '@dcl/one-ui';
 import { LIGHT_REGULAR_TOOLTIP } from '/@/themes/tooltip';
 
 import { isClientNotInstalledError } from '/shared/types/client';
+import type { RealmUrls } from '/shared/types/ipc';
 import { isProjectError } from '/shared/types/projects';
 import { RENDERER } from '/shared/types/settings';
 import { isWorkspaceError } from '/shared/types/workspace';
@@ -38,6 +39,7 @@ import { useSceneMcpDiscovery } from '/@/hooks/useSceneMcpDiscovery';
 import { useSceneOpBridge } from '/@/hooks/useSceneOpBridge';
 import { useDebugLogForwarding } from '/@/hooks/useDebugLogForwarding';
 import { useConsoleSession } from '/@/hooks/useConsoleSession';
+import { useSceneConsole } from '/@/hooks/useSceneConsole';
 import { useMobileDebugForwarding } from '/@/hooks/useMobileDebugForwarding';
 import { usePreviewCleanup } from '/@/hooks/usePreviewCleanup';
 import { ConnectionStatus } from '/@/lib/connection';
@@ -70,6 +72,7 @@ import { OptimizeModal } from '../OptimizeModal';
 import type { SplitButtonHandle } from '../SplitButton';
 import { DeployModal } from './DeployModal';
 import { SaveStatus } from './SaveStatus';
+import { TitleBarReload } from './TitleBarReload';
 import { PreviewOptions, PublishOptions } from './MenuOptions';
 import { getPublishButtonText, getPublishOptions } from './utils';
 import { buildInspectorUrl } from './inspectorUrl';
@@ -234,7 +237,7 @@ export function EditorPage() {
   const wantsBevy = settings.renderer === RENDERER.BEVY;
   const useBevy = wantsBevy && supportsBevyRenderer === true;
   const rendererPending = wantsBevy && supportsBevyRenderer === null;
-  const [bevyRealm, setBevyRealm] = useState<{ url: string; wsUrl: string } | null>(null);
+  const [bevyRealm, setBevyRealm] = useState<RealmUrls | null>(null);
   // Main stopped restarting the realm after it kept crashing; the error screen offers Retry.
   const [realmGaveUp, setRealmGaveUp] = useState(false);
   // A broken scene (e.g. a TS error) makes the Bevy realm's `sdk-commands start`
@@ -261,6 +264,7 @@ export function EditorPage() {
   // The console can be popped out into its own window (#1272); while it is, the inspector's
   // inline console tab shows a placeholder instead of the logs.
   const { detachedOpen: consoleDetached } = useConsoleSession(showDebugPanel, isPreviewRunning);
+  const { editorRuns, onSceneConsole, resetSceneConsole } = useSceneConsole();
   useDebugLogForwarding(
     iframeRef,
     isPreviewRunning,
@@ -268,6 +272,7 @@ export function EditorPage() {
     project?.path,
     consoleDetached,
     inspectorReadyNonce,
+    editorRuns,
   );
   useMobileDebugForwarding(iframeRef, isPreviewRunning, project?.path, inspectorReadyNonce);
   useBevyBuildForwarding(iframeRef, useBevy ? project?.path : undefined);
@@ -348,21 +353,37 @@ export function EditorPage() {
           iframeRef.current.dispose();
           iframeRef.current = undefined;
         }
-        const rpc = initRpc(iframe, project, {
-          writeFile: updateScene,
-          onSceneEdited: markSceneEdited,
-          onReady: ({ scene }) => {
-            void scene.setFeatureFlags(featureFlags).catch(console.error);
-            setInspectorReadyNonce(nonce => nonce + 1);
+        const rpc = initRpc(
+          iframe,
+          project,
+          {
+            writeFile: updateScene,
+            onSceneEdited: markSceneEdited,
+            onSceneConsole,
+            onReady: ({ scene }) => {
+              void scene.setFeatureFlags(featureFlags).catch(console.error);
+              resetSceneConsole();
+              setInspectorReadyNonce(nonce => nonce + 1);
+            },
           },
-        });
+          // The Bevy realm builds the scene from its files, so an edit has to reach them at once.
+          { delaySceneWrites: !useBevy },
+        );
         iframeRef.current = rpc;
       }
     },
-    [project, updateScene, featureFlags, markSceneEdited],
+    [
+      project,
+      updateScene,
+      featureFlags,
+      markSceneEdited,
+      onSceneConsole,
+      resetSceneConsole,
+      useBevy,
+    ],
   );
 
-  const handleRefresh = useCallback(async () => {
+  const handleRefresh = useCallback(() => {
     const rpc = iframeRef.current;
     if (!rpc) return;
     const { iframe } = rpc;
@@ -371,16 +392,8 @@ export function EditorPage() {
     setReloadTimedOut(false);
     rpc.dispose();
     iframeRef.current = undefined;
-    // Under Bevy the reload also brings back a realm that stopped or lost its Multiplayer
-    // Server. A replaced realm reaches the editor through the restart events, which remount
-    // the iframe on its URLs; a healthy one is reloaded in place.
-    const path = project?.path;
-    if (useBevy && path) {
-      const realm = await editorApi.ensureBevyRealm(path).catch(() => null);
-      if (!realm || realm.url !== bevyRealm?.url) return;
-    }
     iframe.src = src;
-  }, [useBevy, project?.path, bevyRealm?.url]);
+  }, []);
 
   const handleRetryRealm = useCallback(() => {
     const path = project?.path;
@@ -555,26 +568,24 @@ export function EditorPage() {
     if (aiDraftPrompt !== null && aiChatEnabled) setAiOpen(true);
   }, [aiDraftPrompt?.nonce, aiChatEnabled]);
 
+  // Levels need the inspector to save the scene: the realm saves with the inspector of the
+  // scene's own SDK, which may not know them. Switching them replaces the realm.
+  const editorSaves = !!settings.experimentalLevels;
   useEffect(() => {
     setRealmGaveUp(false);
-    if (!projectPath || !useBevy) {
-      setBevyRealm(null);
-      return;
-    }
+    setBevyRealm(null);
+    if (!projectPath || !useBevy) return;
     // Wait for dependency install to finish before starting the realm. On a
     // freshly created scene CH installs deps, then this effect fires — starting
     // `sdk-commands start` while node_modules is still being written fails with
     // "Could not find package.json for module @dcl/sdk-commands". Gating on
     // isInstallingProject (in the deps below) re-runs this once install completes,
     // and keeps the loader spinning (not the error screen) meanwhile.
-    if (isInstallingProject) {
-      setBevyRealm(null);
-      return;
-    }
+    if (isInstallingProject) return;
     let cancelled = false;
     setLoadError(null);
     setLoadTimedOut(false);
-    void startBevyRealm(projectPath)
+    void startBevyRealm(projectPath, { editorSaves })
       .then(realm => {
         if (!cancelled) setBevyRealm(realm ?? null);
       })
@@ -592,7 +603,7 @@ export function EditorPage() {
       cancelled = true;
       void killBevyRealm(projectPath);
     };
-  }, [projectPath, useBevy, isInstallingProject, startBevyRealm, killBevyRealm]);
+  }, [projectPath, useBevy, isInstallingProject, editorSaves, startBevyRealm, killBevyRealm]);
 
   useEffect(() => {
     if (!projectPath || !useBevy) return;
@@ -713,10 +724,18 @@ export function EditorPage() {
     [settings, updateAppSettings],
   );
 
+  // Play and Publish use what is saved, so a level that is being edited comes first.
+  const settleLevel = useCallback(
+    async () =>
+      !settings.experimentalLevels || ((await iframeRef.current?.scene.settleLevel()) ?? true),
+    [settings.experimentalLevels],
+  );
+
   const handleShowMobileQR = useCallback(async () => {
     if (!project) return;
 
     previewSplitButtonRef.current?.close();
+    if (!(await settleLevel())) return;
 
     try {
       const data = await getMobileQR(settings.previewOptions);
@@ -732,15 +751,16 @@ export function EditorPage() {
         ),
       );
     }
-  }, [project, getMobileQR, settings.previewOptions, dispatch]);
+  }, [project, settleLevel, getMobileQR, settings.previewOptions, dispatch]);
 
   const handleCloseMobileQR = useCallback(() => {
     setMobileQRData(null);
   }, []);
 
   const handleOpenPreview = useCallback(async () => {
+    if (!(await settleLevel())) return;
     await handleActionWithWarningCheck(handleOpenPreviewWithErrorHandling);
-  }, [handleActionWithWarningCheck, handleOpenPreviewWithErrorHandling]);
+  }, [settleLevel, handleActionWithWarningCheck, handleOpenPreviewWithErrorHandling]);
 
   // The thumbnail comes from a screenshot over the scene RPC — Babylon captures
   // its canvas, Bevy captures via its engine's `/screenshot` command. Both are
@@ -751,12 +771,13 @@ export function EditorPage() {
   }, [saveAndGetThumbnail]);
 
   const handlePublishScene = useCallback(async () => {
+    if (!(await settleLevel())) return;
     saveThumbnailIfSupported();
     await handleOpenPublishModal();
-  }, [saveThumbnailIfSupported, handleOpenPublishModal]);
+  }, [settleLevel, saveThumbnailIfSupported, handleOpenPublishModal]);
 
   const handleDeployWorld = useCallback(async () => {
-    if (!project) return;
+    if (!project || !(await settleLevel())) return;
     saveThumbnailIfSupported();
     try {
       const worldName = getProjectWorldName(project);
@@ -771,10 +792,10 @@ export function EditorPage() {
     } catch {
       openModal('publish', 'deploy');
     }
-  }, [project, saveThumbnailIfSupported, publishScene, executeDeployment, openModal]);
+  }, [project, settleLevel, saveThumbnailIfSupported, publishScene, executeDeployment, openModal]);
 
   const handleDeployLand = useCallback(async () => {
-    if (!project) return;
+    if (!project || !(await settleLevel())) return;
     saveThumbnailIfSupported();
     try {
       await publishScene({ target: config.get('PEER_URL') });
@@ -782,7 +803,7 @@ export function EditorPage() {
     } catch {
       openModal('publish', 'deploy');
     }
-  }, [project, saveThumbnailIfSupported, publishScene, executeDeployment, openModal]);
+  }, [project, settleLevel, saveThumbnailIfSupported, publishScene, executeDeployment, openModal]);
 
   const publishOptions = useMemo(
     () =>
@@ -807,7 +828,11 @@ export function EditorPage() {
     userId,
     // Dev/QA only: never honor the dev-CDN toggle in a production release.
     useDevAssetCatalog: IS_NON_PRODUCTION_BUILD && !!settings.useDevAssetCatalog,
-    experimentalTools: settings.experimentalTerrain ? ['dcl.terrain'] : [],
+    experimentalTools: [
+      ...(settings.experimentalTerrain ? ['dcl.terrain'] : []),
+      ...(settings.experimentalLevels ? ['dcl.levels'] : []),
+      ...(settings.experimentalBlocks ? ['dcl.blocks'] : []),
+    ],
   });
 
   // Drag the divider on the AI panel's left edge to resize it. A transparent overlay covers
@@ -938,21 +963,10 @@ export function EditorPage() {
               </div>
               <div className="title">{project.title}</div>
               <SaveStatus status={saveStatus} />
-              <Tooltip
-                {...LIGHT_REGULAR_TOOLTIP}
-                label={t('editor.header.actions.refresh')}
-                side="bottom"
-                portal
-                className="refresh-tip"
-              >
-                <div
-                  className="refresh"
-                  onClick={handleRefresh}
-                  aria-label="refresh-inspector"
-                >
-                  <RefreshIcon />
-                </div>
-              </Tooltip>
+              <TitleBarReload
+                renderer={settings.renderer}
+                onRefresh={handleRefresh}
+              />
             </>
             <div className="actions">
               {/* The Record button lives in the assistant panel. With the panel closed, a

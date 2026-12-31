@@ -2803,6 +2803,40 @@ pub const PRIMARY_AVATAR_LIGHT_LAYER: RenderLayers =
 pub const PROFILE_UI_RENDERLAYER: RenderLayers = RenderLayers::layer(3);
 // layer for ground
 pub const GROUND_RENDERLAYER: RenderLayers = RenderLayers::layer(4);
+// layer for the one entity the editor shows alone (`IsolatedView`); 5 bakes imposters
+pub const ISOLATED_RENDERLAYER: RenderLayers = RenderLayers::layer(6);
+
+/// The editor shows one entity of a scene alone (`/editor_isolate`, scene_inspector): the main
+/// camera draws `ISOLATED_RENDERLAYER` only, by a light that no scene and no clock changes.
+#[derive(Resource, Default, Clone, Copy, PartialEq, Debug)]
+pub struct IsolatedView {
+    /// the main camera shows it
+    pub shown: bool,
+    /// it was asked for: what `SceneGlobalLight` is made for from now on. `shown` follows on the
+    /// frame that light is applied
+    pub asked: bool,
+}
+
+impl IsolatedView {
+    /// The hour whose sun and sky light an isolated view: high enough for no long shadow, low
+    /// enough for a box to have a dark side.
+    const LIGHT_HOUR: f32 = 10.0;
+
+    /// The hour whose sun and sky light an `isolated` view or the world, at the world's `time`.
+    pub fn light_hour(isolated: bool, time: &TimeOfDay) -> f32 {
+        if isolated {
+            Self::LIGHT_HOUR
+        } else {
+            time.elapsed_secs() / 3600.0
+        }
+    }
+
+    /// Whether an isolated view leaves out what is on `layers`: it is not drawn by the main camera,
+    /// lit, heard or met by the pointer.
+    pub fn hides(&self, layers: Option<&RenderLayers>) -> bool {
+        self.shown && !layers.is_some_and(|layers| layers.intersects(&ISOLATED_RENDERLAYER))
+    }
+}
 
 #[derive(PartialEq, Eq, Clone, Copy, Serialize, Deserialize)]
 pub enum SceneImposterBake {
@@ -3234,6 +3268,9 @@ pub struct SceneGlobalLight {
     /// a scene hid the sun and moon discs (not their light)
     pub sun_hidden: bool,
     pub layers: RenderLayers,
+    /// made for an isolated view: it comes and goes at once and draws no fog. A light is applied
+    /// the frame after it is made, and the camera changes its view on that frame
+    pub isolated: bool,
 }
 
 /// The time the sky shows and who sets it. Sent whole to every scene, which reads it with
@@ -3287,6 +3324,10 @@ pub struct AudioEmitter {
     /// This write asks for the clip to play again from `seek_time`, replacing a play that has
     /// started.
     pub seek: bool,
+    /// This write keeps the play its emitter already asked for: the same clip, already asked to
+    /// play, no seek, and `loop` not turned on. It never starts a play, so one that has ended is
+    /// not played again.
+    pub continues: bool,
     pub ty: AudioType,
     /// How the sound fades with its distance to the listener, unless `global`.
     pub rolloff: Rolloff,
@@ -3303,6 +3344,7 @@ impl Default for AudioEmitter {
             global: false,
             seek_time: None,
             seek: false,
+            continues: false,
             ty: AudioType::System,
             rolloff: Rolloff::default(),
         }
@@ -3325,9 +3367,9 @@ impl AudioEmitter {
 }
 
 /// How a positioned sound's gain falls with its distance (metres) to the listener.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Rolloff {
-    /// `(1 - d / 75)²`, silent from 75 m: scene sounds, emote sounds and streams.
+    /// `(1 - d / 75)²`, silent from 75 m: scene sounds and emote sounds.
     #[default]
     Quadratic,
     /// An avatar's movement sounds: full volume within 1 m, `1 / d` beyond it to 32 m, then a
@@ -3336,6 +3378,12 @@ pub enum Rolloff {
     /// A nearby player's voice: full volume within 3 m, half at 8 m, 3% at 14 m, silent from
     /// 16 m, along a cubic curve through those points (see [`NEARBY_VOICE_CURVE`]).
     NearbyVoice,
+    /// A scene's positioned media: full volume to `min_distance`, then a straight line to silence
+    /// at `max_distance`.
+    Linear {
+        min_distance: f32,
+        max_distance: f32,
+    },
 }
 
 /// One point of [`NEARBY_VOICE_CURVE`]: a distance in metres, the gain there, and the slope (gain
@@ -3382,6 +3430,15 @@ impl Rolloff {
             Rolloff::InverseDistance if distance > Self::FADE_DISTANCE => Self::fade(distance),
             Rolloff::InverseDistance => Self::MIN_DISTANCE / distance.max(Self::MIN_DISTANCE),
             Rolloff::NearbyVoice => Self::nearby_voice(distance),
+            Rolloff::Linear { min_distance, .. } if distance <= min_distance => 1.0,
+            Rolloff::Linear {
+                min_distance,
+                max_distance,
+            } if distance < max_distance => {
+                (max_distance - distance) / (max_distance - min_distance)
+            }
+            // past the maximum, or a distance that is not a number
+            Rolloff::Linear { .. } => 0.0,
         }
     }
 
@@ -3756,6 +3813,20 @@ pub enum GlobalCrdtStateUpdate {
     /// Vertical FOV of the active camera, in radians. Pushed when the value
     /// changes (camera zoom etc.).
     CameraFov(f32),
+    /// Updates were lost before this one, on the way to the scenes that read it.
+    Missed,
+    /// For the scenes that missed updates: the deletes of the players who left last from each
+    /// free id, then every last-write value the context holds.
+    Snapshot(Vec<GlobalCrdtMessage>),
+}
+
+/// One crdt message of a [`GlobalCrdtStateUpdate::Snapshot`], as `GlobalCrdtStateUpdate::Crdt` has
+/// one.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct GlobalCrdtMessage {
+    #[serde(with = "crate::rpc::binary_bytes")]
+    pub data: Vec<u8>,
+    pub localizer: dcl_component::Localizer,
 }
 
 /// The animation graph nodes an avatar or a glTF container exposes: the default clip, and the
@@ -4124,6 +4195,37 @@ mod tests {
             assert!(
                 (gain - expected).abs() < 1e-5,
                 "{distance} m: {gain}, expected {expected}"
+            );
+        }
+    }
+
+    /// Positioned media holds full volume to its minimum distance and falls in a straight line to
+    /// silence at its maximum, which may be no farther than the minimum.
+    #[test]
+    fn a_linear_rolloff_falls_straight_between_its_distances() {
+        for (min_distance, max_distance, distance, expected) in [
+            (10.0, 30.0, 0.0, 1.0),
+            (10.0, 30.0, 10.0, 1.0),
+            (10.0, 30.0, 15.0, 0.75),
+            (10.0, 30.0, 20.0, 0.5),
+            (10.0, 30.0, 30.0, 0.0),
+            (10.0, 30.0, 500.0, 0.0),
+            (0.0, 60.0, 0.0, 1.0),
+            (10.0, 10.0, 10.0, 1.0),
+            (10.0, 10.0, 10.1, 0.0),
+            (30.0, 10.0, 20.0, 1.0),
+            (30.0, 10.0, 31.0, 0.0),
+            (0.0, 0.0, 0.0, 1.0),
+            (10.0, 30.0, f32::NAN, 0.0),
+        ] {
+            let rolloff = Rolloff::Linear {
+                min_distance,
+                max_distance,
+            };
+            let gain = rolloff.gain(distance);
+            assert!(
+                (gain - expected).abs() < 1e-6,
+                "{rolloff:?} at {distance} m: {gain}, expected {expected}"
             );
         }
     }

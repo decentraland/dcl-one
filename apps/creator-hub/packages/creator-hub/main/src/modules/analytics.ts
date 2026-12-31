@@ -37,8 +37,9 @@ export async function getAnonymousId() {
 /**
  * Detects and tracks first-install and app-update events once per launch by
  * comparing the current app version against markers persisted in config.json.
- * Must run before any other `track()` call so the existing-user check (presence
- * of `userId`) is not poisoned by the anonymous id that `track()` lazily creates.
+ * Must run before the main window opens and before any other `track()` call: both
+ * reach `getAnonymousId()`, which stores a `userId` when there is none, and the
+ * existing-user check below would then take a fresh install for an existing user.
  */
 export async function trackLifecycleEvent(version: string): Promise<void> {
   try {

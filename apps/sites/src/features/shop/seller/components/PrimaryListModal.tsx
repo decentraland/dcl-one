@@ -9,7 +9,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { useLinkClickHandler } from "react-router";
 
-import { Button, CartItem, GeneralVerified, InputWebCreatorTools, ItemThumb, Modal, cardRarity } from "@dcl/one-ui";
+import { Alert, Button, CartItem, GeneralVerified, InputWebCreatorTools, ItemThumb, Modal, cardRarity } from "@dcl/one-ui";
 import { useCreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { shortAddress } from "@shop/model/address";
 import { sameAddress } from "@shop/model/address";
@@ -18,6 +18,7 @@ import { CENTS_PER_CREDIT, formatUsd, usdCents } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { useShopProvider, useSignsInApp, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
 import { createPrimaryUsdPeggedListing, ensureMinter, isMarketplaceMinter, primaryListingUses, usdCentsToUsdWei } from "../../market/lib/trades";
+import { confirmItemListed } from "../../market/lib/confirmed-sales";
 import { WalletAccountChangedError } from "../../market/lib/tx";
 import type { PublishableItem } from "@shop/market/collections";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
@@ -194,6 +195,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
               });
               progress("Publishing your item…");
               const created = await postListingWithRetry(trade, { review });
+              if (account) confirmItemListed({ account, contractAddress: item.contractAddress, itemId: item.blockchainItemId, priceCredits: value, tradeId: created.id });
               // What an import left unlisted is for sale again.
               if (account) settleMoving(account, (m) => sameAddress(m.contractAddress, item.contractAddress) && m.itemId === item.blockchainItemId);
               await qc.invalidateQueries({ queryKey: ["store-sale-state"] });
@@ -223,9 +225,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
               : `First time selling from “${item.collectionName}”? It needs a one-time approval, then you’ll confirm the listing — two quick confirmations. After this, listing more items from this collection is a single step.`}
           </p>
         ) : unread && !write.busy ? (
-          <p className={styles.note} role="alert">
-            We couldn’t check whether this collection is ready to sell. Try again.
-          </p>
+          <Alert tone="error">We couldn’t check whether this collection is ready to sell. Try again.</Alert>
         ) : enabled === true && !write.busy ? (
           <p className={styles.note}>{inApp ? "This collection is ready — publishing is instant." : "This collection is ready — publishing is a single confirmation."}</p>
         ) : null}

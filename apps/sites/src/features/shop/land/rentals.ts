@@ -11,6 +11,7 @@
 import {
   DAY_MS,
   daysByPeriod,
+  generateECDSASignatureWithValidV,
   pricePerRent,
   RENTAL_MIN_PRICE_MANA,
   type PeriodOption,
@@ -24,10 +25,10 @@ import { assertReviewLive, liveWhile, ReviewEndedError, type ReviewToken } from 
 import { parseUnits, type Hex } from "viem";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
-import { READ_TIMEOUT_MS } from "@web-core/bounded";
+import { bounded, READ_TIMEOUT_MS } from "@web-core/bounded";
 import type { RentalListing } from "@catalyst-api/market/RentalListing";
 import { type ShopClient } from "@shop/api/shop";
-import { requireChain } from "@shop/checkout/chain/wallet-network";
+import { askingFor, requireChain } from "@shop/checkout/chain/wallet-network";
 import { AllowanceClearedError } from "@shop/market/lib/allowance";
 import { fetchNftResult } from "@shop/land/api";
 import { landCategoryOf, landNetwork, RENTALS_DOMAIN } from "@shop/land/contracts";
@@ -49,8 +50,9 @@ import type { ChainId } from "@shop/model/chain";
 import { RENTALS_ABI } from "@shop/land/rentalsAbi";
 import type { TxLook } from "../market/components/useTxWatch";
 import { lookAt } from "../market/purchase/lookAtPurchase";
-import { ReportedTokenError, sellsReported } from "../market/lib/reported";
+import { refuseReported, ReportedTokenError, sellsReported } from "../market/lib/reported";
 import { readContract as readMarketContract } from "../market/lib/rpc";
+import { walletAccount, WalletAccountChangedError } from "../market/lib/tx";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 
@@ -67,11 +69,7 @@ export const lookAtRental = (rental: RentalListing, hash: string, tenant: string
     return sameAddress(current, tenant) && Number(end) * 1000 > Date.now() + (days - 1) * DAY_MS;
   });
 
-/** Some wallets sign with v = 0/1; the contract wants 27/28. */
-export function generateECDSASignatureWithValidV(signature: string): string {
-  const last = Number.parseInt(signature.slice(-2), 16);
-  return last === 27 || last === 28 ? signature : signature.slice(0, -2) + (last + 27).toString(16);
-}
+export { generateECDSASignatureWithValidV };
 
 // ---- the signatures server, through the one Shop client ----
 
@@ -200,6 +198,8 @@ export async function upsertRental(input: UpsertRentalInput): Promise<RentalList
   await requireChain(provider, asset.chainId);
   const reader = input.reader ?? walletReader(provider, asset.chainId);
   const nonces = await readRentalNonces(reader, asset, input.account);
+  // The listing is the account's that confirmed it: on another one the wallet is asked nothing.
+  if ((await bounded(walletAccount(provider), READ_TIMEOUT_MS)) !== input.account.toLowerCase()) throw new WalletAccountChangedError();
   const creation = await signRental({ provider, account: input.account, asset, periods, expiresAt: input.expiresAt, nonces, review: input.review });
   return postRental(creation, input);
 }
@@ -208,7 +208,7 @@ export async function upsertRental(input: UpsertRentalInput): Promise<RentalList
 export async function signRental({ provider, account, asset, periods, expiresAt, nonces, review }: Pick<UpsertRentalInput, "provider" | "account" | "asset" | "expiresAt" | "review"> & Pick<RentalListingCreation, "periods" | "nonces">): Promise<RentalListingCreation> {
   const typed = rentalTypedData(asset.chainId, { signer: account, contractAddress: asset.contractAddress, tokenId: asset.tokenId, expiration: expiresAt, nonces, periods });
   assertReviewLive(review);
-  const raw = await provider.request({ method: "eth_signTypedData_v4", params: [account, JSON.stringify(typed)] });
+  const raw = await provider.request(askingFor({ method: "eth_signTypedData_v4", params: [account, JSON.stringify(typed)] }, { review }));
   if (typeof raw !== "string" || !raw.startsWith("0x")) throw new Error("The wallet returned no signature.");
   // The wallet's wait: the confirmation may have ended while it asked.
   assertReviewLive(review);
@@ -354,7 +354,27 @@ export type AcceptRentalInput = TxInput & {
   parcels?: readonly { x: number; y: number }[];
   /** The clock the listing's expiry is read against; tests set it. */
   now?: () => number;
+  /**
+   * Stops once the reads and the MANA approval, when one is needed, are done, right before the rental would be asked for:
+   * the tenant presses Rent for it, which calls this again (`acceptRentalListing` reads everything again then).
+   */
+  stopBeforeRent?: boolean;
+  /**
+   * Sends the rental alone: an allowance that no longer covers it throws `AllowanceShortError`, with no approval asked for,
+   * as the tenant pressed Rent for the rental and not for another approval.
+   */
+  rentOnly?: boolean;
+  /**
+   * The MANA approval of this rent went through in an earlier call (one that stopped before the rental): what stops the
+   * rental then says that the approval stays.
+   */
+  approvedBefore?: boolean;
+  /** This call's own MANA approval confirmed: whatever stops the rental after it, the approval stays. */
+  onApproved?(): void;
 };
+
+/** Where `stopBeforeRent` stopped: the approval this call sent and saw confirm, or null when the allowance already covered it. */
+export type RentReady = { stopped: true; approval: string | null };
 
 /** The tuple `acceptListing` takes, from a listing as the signatures server stores it. */
 export function listingTuple(rental: RentalListing) {
@@ -374,6 +394,9 @@ export function listingTuple(rental: RentalListing) {
 
 /** What a LAND says that the Rentals contract can't take: its owner never let it, took it back, or isn't the lessor any more. */
 export const NOT_TAKEN = "The Rentals contract can't take this LAND from its owner, so it can't be rented right now.";
+
+/** What stopped a rental whose MANA approval had already confirmed also says. */
+export const APPROVAL_STAYS = "The rental wasn't sent, and your MANA approval stays.";
 
 /** What a listing that expired before a wallet step says. */
 export const LISTING_EXPIRED = "This listing expired, so it can't be rented any more.";
@@ -412,8 +435,11 @@ export async function rentalsCanTake(reader: ChainReader, rental: RentalListing,
  * whose LAND the Rentals contract can't take, or an Estate with other parcels, or none, is refused before the allowance is
  * asked for, again right before each approval prompt, as the approval may wait behind another one, and again after it, as
  * it can take minutes. The listing must not have expired at any wallet step either, and then nothing more is asked for.
+ * With `stopBeforeRent` it stops after that last read, with no rental asked for; with `rentOnly` it asks for no approval.
  */
-export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ txHash: string; rental: RentalListing }> {
+export async function acceptRentalListing(input: AcceptRentalInput & { stopBeforeRent: true }): Promise<RentReady>;
+export async function acceptRentalListing(input: AcceptRentalInput & { stopBeforeRent?: false }): Promise<{ txHash: string; rental: RentalListing }>;
+export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ txHash: string; rental: RentalListing } | RentReady> {
   const { provider, asset, rental } = input;
   if (!asset.openRentalId) throw new Error("The provided NFT does not have an open rental");
   const period = rental.periods[input.periodIndex];
@@ -452,7 +478,10 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
     if (e instanceof AllowanceClearedError && lapsed(e.cause)) return new AllowanceClearedError(new RentalUnavailableError(`${LISTING_EXPIRED} Nothing was sent.`));
     return e;
   };
-  await rentable("Nothing was sent.");
+  const stays = APPROVAL_STAYS;
+  // Nothing sent yet by this call, but an earlier one's approval stays.
+  const before = input.approvedBefore ? stays : "Nothing was sent.";
+  await rentable(before);
   // The approval is one decision at a time, but not the spending after it: two rentals at once may both find the allowance
   // covers them, and the second's acceptListing reverts once the first spent it.
   const approval = await ensureAllowance(provider, {
@@ -466,14 +495,21 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
     wait: input.wait,
     review,
     beforePrompt: async () => {
-      await rentable("Nothing was sent.");
+      await Promise.all([rentable(before), refuseReported(asset)]);
     },
+    askNone: input.rentOnly,
   }).catch((e: unknown) => {
     // An approval that stopped after clearing an earlier one says so itself (AllowanceClearedError).
-    throw expired(e, "Nothing was sent.");
+    throw expired(e, before);
   });
-  const unsent = approval ? "The rental wasn't sent, and your MANA authorization stays." : "The rental wasn't sent.";
+  if (approval) input.onApproved?.();
+  const unsent = approval || input.approvedBefore ? stays : "The rental wasn't sent.";
   const fingerprint = await rentable(unsent);
+  if (input.stopBeforeRent) {
+    // A listing that expired while its approval confirmed can't be rented: it says so now, not once Rent is pressed.
+    if (!listed()) throw new RentalUnavailableError(`${LISTING_EXPIRED} ${unsent}`);
+    return { stopped: true, approval };
+  }
   const data = encodeCall(rentalsAbi, "acceptListing", [listingTuple(rental), input.operator, BigInt(input.periodIndex), BigInt(period.maxDays), fingerprint]);
   const hash = await send({ ...input, review }, data).catch((e: unknown) => {
     throw expired(e, unsent);

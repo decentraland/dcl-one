@@ -20,7 +20,7 @@ use axum::extract::{Path, Request, State};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 
-use crate::shared::cache::{Coalesce, TtlMap};
+use crate::shared::cache::{Coalesce, TtlMap, json_bytes};
 use crate::shared::http_util::lambdas_internal_error;
 use crate::shared::query_params::{parse_int_js, parse_query_string, qs_get_array, qs_get_string};
 
@@ -41,6 +41,10 @@ const BASE_WEARABLES_TTL: Duration = Duration::from_secs(300);
 /// outfits entity; v2 keeps the profile memo's 10 s instead of a cross-module
 /// eviction, so a save shows up within ten seconds.
 const OUTFITS_TTL: Duration = Duration::from_secs(10);
+/// The heap the catalogue pages and the outfits may hold (`DATABASE.md`,
+/// "Response memo bounds").
+const CATALOG_BYTES: usize = 64 << 20;
+const OUTFITS_BYTES: usize = 64 << 20;
 const COLLECTIONS_PER_NETWORK: i64 = 1000;
 
 /// The catalogue's memo.
@@ -48,15 +52,17 @@ pub struct Caches {
     /// `/lambdas/collections`, filed under the catalogue read it came from.
     collections: TtlMap<String, Value>,
     /// Catalogue pages, filed under their source and the read it came from.
-    catalog: TtlMap<String, Value>,
+    catalog: TtlMap<String, Arc<Value>>,
     /// The on-chain URN leg from the subgraphs, per query, while the mirror has no pass.
     catalog_urns: TtlMap<String, Arc<Vec<String>>>,
     base_wearables: TtlMap<(), Arc<Vec<BaseWearable>>>,
     /// `(address, publications)` -> the sanitized outfits entity, filed
     /// under the publications its ownership read observed, and when the
     /// networks it needed stop being fresh (a hit past it reads again).
-    outfits:
-        TtlMap<(String, super::owned_items::Publications), (Value, Option<chrono::NaiveDateTime>)>,
+    outfits: TtlMap<
+        (String, super::owned_items::Publications),
+        (Arc<Value>, Option<chrono::NaiveDateTime>),
+    >,
     /// `(address, publications)` -> the outfits read in flight: concurrent
     /// misses of one address under one publication share it.
     pub(super) outfit_flights: Coalesce<(String, super::owned_items::Publications), OutfitsRead>,
@@ -65,16 +71,23 @@ pub struct Caches {
 /// What one outfits read answers the callers that joined it: the outfits
 /// entity and what its ownership read observed, or `None` when it failed
 /// (a joiner then reads again; the failure answers only the read's caller).
-pub(super) type OutfitsRead = Option<(Value, Option<super::owned_items::Observed>)>;
+pub(super) type OutfitsRead = Option<(Arc<Value>, Option<super::owned_items::Observed>)>;
 
 impl Default for Caches {
     fn default() -> Self {
         Self {
             collections: TtlMap::bounded(COLLECTIONS_TTL, 4),
-            catalog: TtlMap::bounded(CATALOG_TTL, 4096),
+            catalog: TtlMap::bounded(CATALOG_TTL, 4096).max_bytes(CATALOG_BYTES, |key, page| {
+                2 * key.capacity() + size_of::<Value>() + json_bytes(page)
+            }),
             catalog_urns: TtlMap::bounded(CATALOG_TTL, 4096),
             base_wearables: TtlMap::bounded(BASE_WEARABLES_TTL, 1),
-            outfits: TtlMap::bounded(OUTFITS_TTL, 50_000),
+            outfits: TtlMap::bounded(OUTFITS_TTL, 50_000).max_bytes(
+                OUTFITS_BYTES,
+                |(address, _), (outfits, _)| {
+                    2 * address.capacity() + size_of::<Value>() + json_bytes(outfits)
+                },
+            ),
             outfit_flights: Coalesce::new(),
         }
     }
@@ -82,10 +95,12 @@ impl Default for Caches {
 
 /// The parsed base wearables, memoized while not empty: an empty answer is
 /// never served from the memo (`current`), so the next request reads again,
-/// and so does each request that waited on it, as before. A failed read
-/// answers empty, and reaches the requests that waited on it (with its cut,
-/// if a cut ended it) instead of each reading again.
-pub(crate) async fn cached_base_wearables(state: &MarketplaceState) -> Arc<Vec<BaseWearable>> {
+/// and so does each request that waited on it, as before. A failed read is
+/// logged and is an error, never an empty list, and reaches the requests that
+/// waited on it (with its cut, if a cut ended it) instead of each reading again.
+pub(crate) async fn cached_base_wearables(
+    state: &MarketplaceState,
+) -> Result<Arc<Vec<BaseWearable>>, ()> {
     state
         .lambdas
         .base_wearables
@@ -104,7 +119,6 @@ pub(crate) async fn cached_base_wearables(state: &MarketplaceState) -> Arc<Vec<B
             },
         )
         .await
-        .unwrap_or_default()
 }
 
 fn catalog_params_from_query(qs: &str) -> CatalogParams {
@@ -863,9 +877,13 @@ fn filter_and_extract_base_wearables(
     let mut matched: Vec<&BaseWearable> = base
         .iter()
         .filter(|w| {
-            let lc_urn = w.urn.to_lowercase();
-            let haystack = w.english_name.as_deref().unwrap_or(&w.name).to_lowercase();
-            last_id.as_ref().is_none_or(|lid| lc_urn > *lid)
+            let lc_urn = w.item.urn.to_lowercase();
+            let name = w.english_name.as_deref().unwrap_or(&w.item.name);
+            let haystack = name.to_lowercase();
+            // The cursor in the order of the page (below), or items between the two orders are lost.
+            last_id
+                .as_ref()
+                .is_none_or(|lid| locale_cmp(&lc_urn, lid).is_gt())
                 && filters
                     .item_ids
                     .as_ref()
@@ -875,7 +893,7 @@ fn filter_and_extract_base_wearables(
                     .as_ref()
                     .is_none_or(|t| haystack.contains(t.as_str()))
                 && (ext.categories.is_empty()
-                    || ext.categories.contains(&w.category.to_lowercase()))
+                    || ext.categories.contains(&w.item.category.to_lowercase()))
                 && ext.rarity.is_none()
                 && ext
                     .name
@@ -884,10 +902,10 @@ fn filter_and_extract_base_wearables(
         })
         .collect();
     // `localeCompare` of the lowercased urns (wearables-catalog-handler.ts:107).
-    matched.sort_by(|a, b| locale_cmp(&a.urn.to_lowercase(), &b.urn.to_lowercase()));
+    matched.sort_by(|a, b| locale_cmp(&a.item.urn.to_lowercase(), &b.item.urn.to_lowercase()));
     matched
         .into_iter()
-        .filter_map(|w| extract_wearable_definition(&w.entity, content_public_url))
+        .filter_map(|w| extract_wearable_definition(&w.item.entity, content_public_url))
         .take(max_results)
         .collect()
 }
@@ -961,7 +979,9 @@ async fn catalog_wearables_with_base(state: &MarketplaceState, query: CatalogQue
     // The base leg reads through the pool, so it runs before the catalogue
     // read holds a connection: never wait on a second one while holding it.
     let mut items = if in_base_range {
-        let base = cached_base_wearables(state).await;
+        let Ok(base) = cached_base_wearables(state).await else {
+            return lambdas_internal_error();
+        };
         filter_and_extract_base_wearables(
             &base,
             filters,
@@ -1065,7 +1085,7 @@ async fn catalog_emotes(state: &MarketplaceState, query: CatalogQuery) -> Respon
                     return Err(lambdas_internal_error());
                 };
                 let next = urns.last().filter(|_| more);
-                Ok::<Value, Response>(json!({ "items": items, "next": next }))
+                Ok::<_, Response>(Arc::new(json!({ "items": items, "next": next })))
             };
             match key {
                 Some(key) => {
@@ -1227,11 +1247,11 @@ pub(super) async fn outfits_under(
     looked_up: super::owned_items::Publications,
 ) -> Response {
     let address = address.to_string();
-    let answer = |v: Value| {
+    let answer = |v: Arc<Value>| {
         if v.is_null() {
             not_found("Outfits not found")
         } else {
-            Json(v).into_response()
+            Json(&*v).into_response()
         }
     };
     let now = chrono::Utc::now().naive_utc();
@@ -1294,8 +1314,9 @@ pub(super) async fn fill_outfits(
     state: &MarketplaceState,
     address: &str,
     looked_up: super::owned_items::Publications,
-) -> Result<(Value, Option<super::owned_items::Observed>), Response> {
+) -> Result<(Arc<Value>, Option<super::owned_items::Observed>), Response> {
     let (v, observed) = read_outfits(state, address).await?;
+    let v = Arc::new(v);
     let key = observed.map_or(looked_up, |o| o.publications);
     let fresh_until = observed.and_then(|o| o.fresh_until);
     state
@@ -1524,8 +1545,10 @@ async fn sanitize_outfits(
     let owned_third_party: HashSet<String> = if worn_third_party.is_empty() {
         HashSet::new()
     } else {
-        super::third_party::sanitize_third_party_urns(state, address, &worn_third_party)
+        let refused = super::third_party::Unchecked::Refused;
+        super::third_party::sanitize_third_party_urns(state, address, &worn_third_party, refused)
             .await
+            .and_then(|checked| checked.unanswered.map_or(Ok(checked.kept), Err))
             .map_err(|e| {
                 tracing::warn!(error = %e, address, "outfits: third-party items could not be checked");
                 super::lambdas_internal_error()
@@ -1895,15 +1918,71 @@ mod tests {
         assert!(echoed.get("rarity").is_none() && echoed.get("orderBy").is_none());
     }
 
+    #[tokio::test]
+    async fn the_catalogue_and_outfits_memos_count_what_they_keep() {
+        let page = Arc::new(json!({ "items": "x".repeat(500) }));
+        let caches = Caches::default();
+        caches.catalog.insert("key".into(), page.clone());
+        let publications = super::super::owned_items::Publications::default();
+        caches
+            .outfits
+            .insert(("a".into(), publications), (page, None));
+        assert!(caches.catalog.bytes() > 1_000 && caches.outfits.bytes() > 1_000);
+    }
+
+    /// Pages of any size hold each base wearable once, in the order of the whole list.
+    #[test]
+    fn base_wearables_are_paged_without_a_loss_or_a_repeat() {
+        let base: Vec<BaseWearable> = base_wearables::BASE_WEARABLES
+            .iter()
+            .map(|urn| BaseWearable {
+                english_name: None,
+                item: Arc::new(crate::market::lambdas_explorer::OwnedItem::base(
+                    urn.to_string(),
+                    String::new(),
+                    String::new(),
+                    json!({ "metadata": { "id": urn, "data": { "representations": [] } }, "content": [] }),
+                )),
+            })
+            .collect();
+        let q = wearables_query("collectionType=base-wearable", true)
+            .unwrap_or_else(|_| panic!("parse"));
+        let page = |last: &Option<String>, size: usize| {
+            filter_and_extract_base_wearables(&base, &q.filters, last, size, "http://x")
+                .iter()
+                .map(id_key)
+                .collect::<Vec<_>>()
+        };
+        let whole = page(&None, usize::MAX);
+        assert_eq!(whole.len(), base.len());
+        for size in [1, 10, 73, 100] {
+            let mut walked: Vec<String> = Vec::new();
+            loop {
+                let next = page(&walked.last().cloned(), size);
+                if next.is_empty() {
+                    break;
+                }
+                walked.extend(next);
+                assert!(
+                    walked.len() <= whole.len(),
+                    "pages of {size} repeat an item"
+                );
+            }
+            assert_eq!(walked, whole, "pages of {size}");
+        }
+    }
+
     #[test]
     fn a_rarity_filter_excludes_the_ungraded_base_tier() {
         let q = wearables_query("rarity=mythic", true).unwrap_or_else(|_| panic!("parse"));
         let base = BaseWearable {
-            urn: "urn:decentraland:off-chain:base-avatars:aviatorstyle".into(),
-            name: "aviatorstyle".into(),
             english_name: None,
-            category: "eyewear".into(),
-            entity: json!({}),
+            item: Arc::new(crate::market::lambdas_explorer::OwnedItem::base(
+                "urn:decentraland:off-chain:base-avatars:aviatorstyle".into(),
+                "aviatorstyle".into(),
+                "eyewear".into(),
+                json!({}),
+            )),
         };
         assert!(
             filter_and_extract_base_wearables(&[base], &q.filters, &None, 10, "http://x")
@@ -2072,7 +2151,7 @@ mod tests {
         let logs = crate::market::tests::support::Logs::capture();
         let reads_failed = || logs.take().matches("base wearables lookup failed").count();
         assert!(
-            cached_base_wearables(&state).await.is_empty(),
+            cached_base_wearables(&state).await.unwrap().is_empty(),
             "none synced"
         );
         assert_eq!(reads_failed(), 0);
@@ -2107,7 +2186,7 @@ mod tests {
             read_scope::scope(wait.clone(), cached_base_wearables(&state)),
         );
         let both = started.elapsed();
-        assert!(a.is_empty() && b.is_empty());
+        assert!(a.is_err() && b.is_err());
         assert_eq!(
             reads_failed(),
             1,
@@ -2124,7 +2203,7 @@ mod tests {
 
         let later = request("later");
         let c = read_scope::scope(later.clone(), cached_base_wearables(&state)).await;
-        assert!(c.is_empty() && later.cut());
+        assert!(c.is_err() && later.cut());
         assert_eq!(reads_failed(), 1, "the failure was not kept");
         tx.rollback().await.unwrap();
         drop(locker);

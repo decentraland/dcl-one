@@ -11,8 +11,8 @@ use serde::Serialize;
 use sqlx::Row;
 
 use super::query::{
-    EXCLUDE_FROM_RANKING_SQL, IS_PRIVATE_SQL, SHOW_IN_PLACES_SQL, SINGLE_PLAYER_SQL,
-    USER_DISLIKE_SQL, USER_FAVORITE_SQL, USER_LIKE_SQL, textsearch_column_sql,
+    DISABLED_REASON_SQL, EXCLUDE_FROM_RANKING_SQL, IS_PRIVATE_SQL, SHOW_IN_PLACES_SQL,
+    SINGLE_PLAYER_SQL, USER_DISLIKE_SQL, USER_FAVORITE_SQL, USER_LIKE_SQL, textsearch_column_sql,
 };
 use crate::sanitize::{
     ContentOrigin, sanitize_image_url, sanitize_place_description, strip_all_markup_opt,
@@ -53,7 +53,7 @@ pub(super) fn place_columns() -> &'static str {
     content_rating,
     disabled,
     disabled_at_ts AS disabled_at,
-    raw->>'disabled_reason' AS disabled_reason,
+    {DISABLED_REASON_SQL} AS disabled_reason,
     created_at_ts AS created_at,
     updated_at_ts AS updated_at,
     place_indexed.favorites + COALESCE(ic.favorites, 0) AS favorites,
@@ -383,6 +383,9 @@ pub struct PlaceListFilters {
     pub viewer: Option<String>,
     /// Restrict the page to `viewer`'s favorites inside the query (EXISTS).
     pub viewer_favorites_only: bool,
+    /// Lowercased names of Worlds to leave out
+    /// ([`super::world_names::WorldNames`]); `PlacesComponent` sets it.
+    pub refused_worlds: std::sync::Arc<Vec<String>>,
 }
 
 /// Viewer interaction columns; `idx` is the placeholder bound to the lowercased address.

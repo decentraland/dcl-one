@@ -440,6 +440,92 @@ async fn overlapping_passes_over_one_pending_row_send_once() {
     db.drop().await;
 }
 
+#[tokio::test]
+async fn manager_handover_requires_a_bound_revoker_and_rejects_foreign_rows() {
+    let Some(db) = OwnDatabase::create("revoke_handover").await else {
+        return;
+    };
+    let (url, chain) = fake_chain().await;
+    let mut revoker = revoker(&db.pool, &url, &random_key());
+    let hash = credit_hash(0xe4);
+    enqueue(&db.pool, &hash).await;
+    let mut foreign = row(&hash, "pending", None, None);
+    foreign.contract = format!("{:#x}", super::settlement::HANDOVER_MANAGER);
+    assert_eq!(
+        revoker.step(&foreign).await.unwrap(),
+        RevocationStep::Nothing,
+        "a queued row alone cannot authorize a different manager"
+    );
+    revoker.handover_block = Some(1000);
+    assert_eq!(
+        revoker
+            .step(&row(&hash, "pending", None, None))
+            .await
+            .unwrap(),
+        RevocationStep::Nothing
+    );
+    assert_eq!(CHAIN, super::usage::CHAIN_POLYGON);
+    let refused = async |case: &str| {
+        assert!(
+            matches!(
+                revoker.run_pass(None).await,
+                Err(super::errors::ApiError::Internal(message)) if message.contains("handover")
+            ),
+            "{case}"
+        );
+    };
+    refused("no cursor").await;
+    let manager = foreign.contract.as_str();
+    for (case, contract, start, full, last) in [
+        ("unmarked", manager, None, true, 1000_i64),
+        ("other start", manager, Some(999_i64), true, 1000),
+        ("other manager", MANAGER, Some(1000), true, 1000),
+        ("partial replay", manager, Some(1000), false, 1000),
+        ("before first block", manager, Some(1000), true, 999),
+    ] {
+        sqlx::query(
+            "INSERT INTO credits.usage_index_cursor
+                 (chain_id, contract, handover_block, full_replay_started, last_block)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (chain_id) DO UPDATE SET contract=$2, handover_block=$3,
+                 full_replay_started=$4, last_block=$5",
+        )
+        .bind(CHAIN)
+        .bind(contract)
+        .bind(start)
+        .bind(full)
+        .bind(last)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        refused(case).await;
+    }
+    // At the first owned block the cursor allows the pass. The queued row
+    // still belongs to the other manager, so the row guard keeps it pending.
+    sqlx::query(
+        "UPDATE credits.usage_index_cursor SET last_block=handover_block WHERE chain_id=$1",
+    )
+    .bind(CHAIN)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(revoker.run_pass(None).await.unwrap().waiting, 1);
+    assert!(chain.lock().unwrap().sent.is_empty());
+    assert_eq!(state(&db.pool, &hash).await.0, "pending");
+
+    // Only the matching row reaches the loopback RPC with the random test key.
+    sqlx::query("UPDATE credits.revocations SET contract=$1 WHERE credit_hash=$2")
+        .bind(manager)
+        .bind(&hash)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(revoker.run_pass(None).await.unwrap().sent, 1);
+    assert_eq!(chain.lock().unwrap().sent.len(), 1);
+    assert_eq!(state(&db.pool, &hash).await.0, "sent");
+    db.drop().await;
+}
+
 /// A `sent` row with no receipt re-sends its recorded bytes; a stale pass
 /// cannot move a confirmed row: not back to `sent` by a stale `pending`
 /// read, not to `failed` by the reverted receipt of another hash.

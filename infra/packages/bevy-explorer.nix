@@ -31,6 +31,8 @@ let
     (root + /library/vendor/basisu)
     # a path crate of the workspace outside it: satellite map tiles, shared with the catalyst node
     (root + /library/dcl-satellite-tiles)
+    # and the keys of imposter tiles
+    (root + /library/dcl-imposter-tiles)
     (root + "/${explorerDir}/vendor")
     # a path crate of the workspace outside it: the rewrite of a deployed scene (dcl_wasmtime)
     (root + "/${explorerDir}/scene-runtime/scene_rewrite")

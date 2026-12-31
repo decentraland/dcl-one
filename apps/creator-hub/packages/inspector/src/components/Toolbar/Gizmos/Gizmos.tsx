@@ -9,6 +9,7 @@ import { useSelectedEntity } from '../../../hooks/sdk/useSelectedEntity';
 import { useOutsideClick } from '../../../hooks/useOutsideClick';
 import { useSnapToggle } from '../../../hooks/editor/useSnap';
 import { useGizmoAlignment } from '../../../hooks/editor/useGizmoAlignment';
+import { useToolGizmo } from '../../../hooks/editor/useToolGizmo';
 import { ROOT } from '../../../lib/sdk/tree';
 import { GizmoType } from '../../../lib/utils/gizmo';
 import { ToolbarButton } from '../ToolbarButton';
@@ -39,36 +40,16 @@ export const Gizmos = withSdk(({ sdk }) => {
 
   const [selection, setSelection] = useComponentValue(entity || ROOT, sdk.components.Selection);
 
-  const handlePositionGizmo = useCallback(
-    () =>
-      setSelection({
-        gizmo: selection.gizmo !== GizmoType.POSITION ? GizmoType.POSITION : GizmoType.FREE,
-      }),
-    [selection, setSelection],
-  );
-  const handleRotationGizmo = useCallback(
-    () =>
-      setSelection({
-        gizmo: selection.gizmo !== GizmoType.ROTATION ? GizmoType.ROTATION : GizmoType.FREE,
-      }),
-    [selection, setSelection],
-  );
-  const handleScaleGizmo = useCallback(
-    () =>
-      setSelection({
-        gizmo: selection.gizmo !== GizmoType.SCALE ? GizmoType.SCALE : GizmoType.FREE,
-      }),
-    [selection, setSelection],
-  );
-
-  const handleFreeGizmo = useCallback(
-    () => setSelection({ gizmo: GizmoType.FREE }),
-    [selection, setSelection],
-  );
+  const { canArrange, isToolBusy, start } = useToolGizmo();
+  const activeGizmo = isToolBusy ? null : selection?.gizmo;
+  const chooseGizmo = (gizmo: GizmoType) => {
+    if (isToolBusy) start(gizmo);
+    else setSelection({ gizmo: activeGizmo === gizmo ? GizmoType.FREE : gizmo });
+  };
 
   const { isGizmoWorldAligned, setGizmoWorldAligned } = useGizmoAlignment();
 
-  const disableGizmos = !entity || isSpawnAreaSelected;
+  const disableGizmos = (!entity && !canArrange) || isSpawnAreaSelected;
 
   const SnapToggleIcon = isEnabled ? BiCheckboxChecked : BiCheckbox;
   const WorldAlignmentIcon = isGizmoWorldAligned ? BiCheckboxChecked : BiCheckbox;
@@ -86,34 +67,34 @@ export const Gizmos = withSdk(({ sdk }) => {
     >
       <ToolbarButton
         className={cx('gizmo free', {
-          active: selection?.gizmo === GizmoType.FREE && !isSpawnAreaSelected,
+          active: activeGizmo === GizmoType.FREE && !isSpawnAreaSelected,
         })}
         disabled={disableGizmos}
-        onClick={handleFreeGizmo}
+        onClick={() => chooseGizmo(GizmoType.FREE)}
         title="Free movement tool"
       />
       <ToolbarButton
         className={cx('gizmo position', {
-          active: selection?.gizmo === GizmoType.POSITION || isSpawnAreaSelected,
+          active: activeGizmo === GizmoType.POSITION || isSpawnAreaSelected,
         })}
         disabled={disableGizmos}
-        onClick={handlePositionGizmo}
+        onClick={() => chooseGizmo(GizmoType.POSITION)}
         title="Translation tool"
       />
       <ToolbarButton
         className={cx('gizmo rotation', {
-          active: selection?.gizmo === GizmoType.ROTATION && !isSpawnAreaSelected,
+          active: activeGizmo === GizmoType.ROTATION && !isSpawnAreaSelected,
         })}
         disabled={disableGizmos}
-        onClick={handleRotationGizmo}
+        onClick={() => chooseGizmo(GizmoType.ROTATION)}
         title="Rotation tool"
       />
       <ToolbarButton
         className={cx('gizmo scale', {
-          active: selection?.gizmo === GizmoType.SCALE && !isSpawnAreaSelected,
+          active: activeGizmo === GizmoType.SCALE && !isSpawnAreaSelected,
         })}
         disabled={disableGizmos}
-        onClick={handleScaleGizmo}
+        onClick={() => chooseGizmo(GizmoType.SCALE)}
         title="Scaling tool"
       />
       <BsCaretDown

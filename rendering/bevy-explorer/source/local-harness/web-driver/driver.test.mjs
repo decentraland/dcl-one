@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, beforeEach, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { APP_GONE, acceptsBinding, findChrome, launch, redact, secretsOf } from './driver.mjs';
+import { APP_GONE, acceptsBinding, findChrome, launch, parseArguments, parseLine, redact, secretsOf } from './driver.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = path.join(HERE, 'fixture');
@@ -121,6 +121,39 @@ describe('redact', () => {
     assert.equal(redact(`/hud_login x${id}`, `x${id}`), 'x<redacted>');
     // a camelCase `eyL` in a realm's name is no identity
     assert.equal(redact(`/hud_login ${id} --realm moneyLand-world-2025.dcl.eth`, 'mon moneyLand-world-2025'), 'mon moneyLand-world-2025');
+  });
+});
+
+describe('parseArguments', () => {
+  test('takes a window size and position, on a screen left of the main one too', () => {
+    const options = parseArguments(['--url', 'http://127.0.0.1/', '--headed', '--window-size', '853,1019', '--window-position=-854,0', '--start-screen']);
+    assert.deepEqual(options.windowSize, [853, 1019]);
+    assert.deepEqual(options.args, ['--window-position=-854,0']);
+    assert.equal(options.startScreen, true);
+    assert.equal(options.headless, false);
+  });
+
+  test('refuses a size or a position that is not two whole numbers', () => {
+    for (const given of ['853', '853x1019', '0,10', '1.5,2', '-5,10']) assert.throws(() => parseArguments(['--window-size', given]), /--window-size takes two whole numbers/, given);
+    assert.throws(() => parseArguments(['--window-position', 'left']), /--window-position takes two whole numbers/);
+  });
+
+  test('leaves the window and the start screen as they were without the flags', () => {
+    const options = parseArguments(['--url', 'http://127.0.0.1/']);
+    assert.equal(options.windowSize, undefined);
+    assert.deepEqual(options.args, []);
+    assert.equal(options.startScreen, false);
+  });
+});
+
+describe('parseLine', () => {
+  test('takes a console command as it is, and a request with its id', () => {
+    assert.deepEqual(parseLine('/hud_click {"name":"Save"}'), { command: '/hud_click {"name":"Save"}' });
+    assert.deepEqual(parseLine('{"id":7,"command":" /world_state ","timeout":500}'), { id: 7, command: '/world_state', timeout: 500 });
+  });
+
+  test('refuses a request it cannot answer', () => {
+    for (const line of ['{"command":"/world_state"}', '{"id":1}', '{"id":1,"command":" "}', '{"id":1,"command":"/x","timeout":0}', '{oops']) assert.throws(() => parseLine(line), undefined, line);
   });
 });
 
@@ -272,6 +305,24 @@ for (const isolated of [true, false]) {
       assert.ok(!middle.some((event) => event.type === 'click'));
     });
 
+    test('a drag presses at its start, moves with the button held and releases at its end', async () => {
+      const at = (x, y) => ({ x: CANVAS.left + x, y: CANVAS.top + y });
+      const seen = await during(page.driver, async () => {
+        await send(page.driver, { op: 'mouse', type: 'down', ...at(100, 80), button: 'left' });
+        await send(page.driver, { op: 'mouse', type: 'move', ...at(150, 80), button: 'left' });
+        await send(page.driver, { op: 'mouse', type: 'move', ...at(200, 80), button: 'left' });
+        await send(page.driver, { op: 'mouse', type: 'up', ...at(200, 80), button: 'left' });
+      });
+      assert.ok(trusted(seen));
+      const line = (event) => `${event.type}:${event.offsetX},${event.offsetY}:${event.buttons}`;
+      // the browser may merge moves that land in one frame into one pointermove, the last
+      const moves = seen.filter((event) => event.type === 'pointermove');
+      assert.deepEqual(seen.filter((event) => event.type === 'pointerdown' || event.type === 'mousedown').map(line), ['pointerdown:100,80:1', 'mousedown:100,80:1']);
+      assert.ok(moves.length >= 1 && moves.every((event) => event.buttons === 1), JSON.stringify(moves));
+      assert.equal(line(moves.at(-1)), 'pointermove:200,80:1');
+      assert.equal(line(seen.find((event) => event.type === 'mouseup')), 'mouseup:200,80:0');
+    });
+
     test('a key with text types it, and one without does not', async () => {
       await reset(page.driver, '');
       await send(page.driver, { op: 'click', at: '#search', button: 'left' });
@@ -349,6 +400,8 @@ for (const isolated of [true, false]) {
       await assert.rejects(send(page.driver, { op: 'click', x: 10, y: 10, button: 'back' }), /unknown button `back`: use left, right or middle/);
       await assert.rejects(send(page.driver, { op: 'click', x: 'ten', y: 10, button: 'left' }), /needs numeric "x" and "y"/);
       await assert.rejects(send(page.driver, { op: 'insertText' }), /needs "text"/);
+      await assert.rejects(send(page.driver, { op: 'mouse', type: 'hold', x: 10, y: 10, button: 'left' }), /unknown mouse type `hold`: use down, move or up/);
+      await assert.rejects(send(page.driver, { op: 'mouse', type: 'move', x: 10, button: 'left' }), /a trusted mouse needs numeric "x" and "y"/);
       assert.deepEqual(await events(page.driver), [], 'nothing reached the page');
     });
 
@@ -414,6 +467,22 @@ for (const isolated of [true, false]) {
       assert.equal(down.trusted, true);
       assert.equal(down.target, 'canvas');
       assert.deepEqual([down.offsetX, down.offsetY], [100, 80]);
+    });
+
+    test('/drag_at drags across the world with real input and always releases', async () => {
+      const reply = JSON.parse(await page.driver.console(`/drag_at ${CANVAS.left + 100} ${CANVAS.top + 80} ${CANVAS.left + 300} ${CANVAS.top + 80} --frames 4`));
+      assert.equal(reply.input, 'trusted');
+      assert.equal(reply.frames, 4);
+      const seen = await events(page.driver);
+      assert.ok(trusted(seen));
+      const down = seen.find((event) => event.type === 'pointerdown');
+      const moves = seen.filter((event) => event.type === 'pointermove');
+      const up = seen.find((event) => event.type === 'mouseup');
+      assert.deepEqual([down.target, down.offsetX, down.offsetY], ['canvas', 100, 80]);
+      // moves the browser merged into one frame arrive as one pointermove, the last
+      assert.ok(moves.length >= 1 && moves.every((event) => event.buttons === 1), JSON.stringify(moves));
+      assert.equal(moves.at(-1).offsetX, 300);
+      assert.deepEqual([up.offsetX, up.buttons], [300, 0]);
     });
 
     test('/click_at --button right opens the context menu', async () => {
@@ -547,6 +616,34 @@ describe('the command line', () => {
         { command: '/fixture_reset', ok: true, output: 'reset' },
         { command: '/fixture_events', ok: true, output: '[]' }
       ]);
+      assert.equal(code, 0);
+    });
+
+    test('runs requests beside each other, answers each with its id, and waits for all of them', { timeout: 120_000 }, async () => {
+      const requests = [
+        { id: 1, command: '/fixture_wait 1500' },
+        { id: 2, command: '/fixture_reset' },
+        { id: 3, command: '/fixture_wait 60000', timeout: 200 }
+      ];
+      const { code, stdout } = await run(['--url', `${page.server.url}/?mode=protocol`], `${requests.map((request) => JSON.stringify(request)).join('\n')}\n{oops\n`);
+      const answers = lines(stdout);
+      assert.deepEqual(answers.filter((answer) => answer.id !== 3 && answer.id !== undefined), [
+        { id: 2, command: '/fixture_reset', ok: true, output: 'reset' },
+        { id: 1, command: '/fixture_wait 1500', ok: true, output: 'waited' }
+      ]);
+      assert.match(answers.find((answer) => answer.id === 3).error, /did not finish within 200 ms/);
+      assert.equal(answers.find((answer) => answer.id === undefined).error, 'unreadable request: not JSON');
+      assert.equal(code, 1);
+    });
+
+    test('--start-screen runs the page\'s commands before the engine starts, in a window of the size asked for', { timeout: 120_000, skip: noStrip }, async () => {
+      const args = ['--url', `${page.server.url}/?mode=hud&engine=off&fill=1`, '--start-screen', '--window-size', '900,700'];
+      const { code, stdout } = await run(args, '/hud_click Save\n/fixture_state\n');
+      const [click, state] = lines(stdout);
+      assert.equal(JSON.parse(click.output).input, 'trusted');
+      // the browser's own frame may take some of it
+      const [width, height] = JSON.parse(state.output).size;
+      assert.ok(width > 850 && width <= 900 && height > 500 && height <= 700, `${width}x${height}`);
       assert.equal(code, 0);
     });
   });

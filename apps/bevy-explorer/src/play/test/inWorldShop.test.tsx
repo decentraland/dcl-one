@@ -3,9 +3,11 @@ import * as hudDesign from '@hud/design'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { homeQueries } from '@dcl/one-ui/apps/shop/homeQuery'
 import InWorldShop, { type InWorldShopProps } from '@dcl/one-ui/apps/shop/InWorldShop'
 import { tryOnUrn, webShopUrl } from '@dcl/one-ui/apps/shop/itemLinks'
 import { useShownPrice } from '@dcl/one-ui/apps/shop/ShopItems'
+import { ETHEREUM_RESALE_KEY } from '@dcl/one-ui/apps/shop/ethereumResale'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import { primeRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
 import { defaultFilters, networkOf, pageCount, readsListings, serverSort, SHOP_PAGE_SIZE, shopQueries, statusOf, type CatalogueFilters } from '@dcl/one-ui/apps/shop/catalogueQuery'
@@ -73,12 +75,14 @@ interface Routes {
   byIds?: Record<string, unknown>[]
   entity?: { description: string; hides: string[] }
   total?: number
-  /** The feature-flags service's dapps.json; without it the file is missing (every flag off). */
+  /** This site's reading of the flags (/internal/feature-flags); without it there is none (every flag off). */
   flags?: Record<string, boolean>
   /** shop-api's active campaign; none runs without it. */
   campaign?: Record<string, unknown>
   /** The catalog's suggest answer (the search box's suggestions); a 404 without it. */
   suggest?: Record<string, unknown>
+  /** `/v2/catalog`'s rows, what owners resell items on Ethereum for; held until `release()` while a `Promise` stands in. */
+  resales?: Record<string, unknown>[] | 'down' | Promise<Record<string, unknown>[] | 'down'>
 }
 
 const answer = (queue: Feed[] | undefined, total?: number): Response => {
@@ -98,7 +102,11 @@ function serve(routes: Routes): ReturnType<typeof vi.fn> {
     if (path.endsWith('/v1/outfits')) return Response.json({ outfits: routes.outfits ?? [] })
     if (path.endsWith('/v1/campaigns/active')) return Response.json({ ok: true, data: routes.campaign ?? null })
     if (path.endsWith('/v3/catalog/suggest') && routes.suggest != null) return Response.json(routes.suggest)
-    if (path.endsWith('/dapps.json') && routes.flags != null) return Response.json({ flags: routes.flags })
+    if (path.endsWith('/v2/catalog') && routes.resales != null) {
+      const rows = await routes.resales
+      return rows === 'down' ? new Response('', { status: 503 }) : Response.json({ data: rows, total: rows.length })
+    }
+    if (path === '/internal/feature-flags' && routes.flags != null) return Response.json({ flags: routes.flags })
     if (path.endsWith('/content/entities/active') && init?.method === 'POST') {
       const e = routes.entity
       return Response.json(e == null ? [] : [{ metadata: { description: e.description, data: { hides: e.hides } } }])
@@ -811,6 +819,63 @@ describe('in-world shop', () => {
     await new Promise((r) => setTimeout(r, 50))
     expect(within(tile).getByText('2 Items')).toBeInTheDocument()
     expect(within(tile).queryByText('500')).toBeNull()
+  })
+
+  const outfitNamed = (id: string, name: string, itemIds: string[]): Record<string, unknown> => ({ ...TWO_PIECE, id, name, items: itemIds.map((itemId) => ({ contractAddress: CONTRACT, itemId })) })
+  const tileOf = async (name: string): Promise<HTMLElement> => (await screen.findByRole('button', { name: `Try on ${name}` }, { timeout: 5000 })).parentElement!
+  const itemReads = (f: ReturnType<typeof vi.fn>): string[][] => calls(f, '/v3/catalog/items').filter((u) => u.searchParams.has('id')).map((u) => u.searchParams.getAll('id'))
+
+  it('reads the items of all the outfits in one request, an item they share once, and wears one without asking again', async () => {
+    const f = serve({ outfits: [TWO_PIECE, outfitNamed('o2', 'Barefoot', ['1']), outfitNamed('o3', 'Half Known', ['2', '9'])], byIds: [catalogueRow(), boots()] })
+    const { props } = renderShop()
+    await openTab('All')
+    expect(await within(await outfitTile()).findByText('750')).toBeInTheDocument()
+    expect(within(await tileOf('Barefoot')).getByText('500')).toBeInTheDocument()
+    // the catalogue has no item 9: the outfit that names it is the only one with no price
+    expect(within(await tileOf('Half Known')).queryByText('250')).toBeNull()
+    expect(itemReads(f)).toEqual([[`${CONTRACT}-1`, `${CONTRACT}-2`, `${CONTRACT}-9`]])
+    await userEvent.click(screen.getByRole('button', { name: 'Try on Barefoot' }))
+    await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY, ARMOR_URN]))
+    expect(itemReads(f)).toHaveLength(1)
+  })
+
+  it('keeps the prices of the outfits still listed while a changed list is read again, each its own', async () => {
+    const barefoot = outfitNamed('o2', 'Barefoot', ['1'])
+    const routes: Routes = { outfits: [barefoot, TWO_PIECE], byIds: [catalogueRow(), boots()] }
+    const f = serve(routes)
+    const { client } = renderShop()
+    await openTab('All')
+    expect(await within(await outfitTile()).findByText('750')).toBeInTheDocument()
+    routes.outfits = [TWO_PIECE, outfitNamed('o3', 'Boots Only', ['2']), { ...barefoot, items: [{ contractAddress: CONTRACT, itemId: '2' }] }]
+    let answerItems!: () => void
+    const read = new Promise<void>((resolve) => { answerItems = resolve })
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input instanceof Request ? input.url : input).includes('/v3/catalog/items')) await read
+      return (f as unknown as typeof fetch)(input, init)
+    })
+    await act(() => client.refetchQueries({ queryKey: homeQueries.outfits().queryKey }))
+    expect(within(await tileOf('Boots Only')).queryByText('250')).toBeNull()
+    expect(within(await outfitTile()).getByText('750')).toBeInTheDocument()
+    expect(within(await tileOf('Barefoot')).queryByText('500')).toBeNull()
+    answerItems()
+    expect(await within(await tileOf('Boots Only')).findByText('250')).toBeInTheDocument()
+    expect(within(await tileOf('Barefoot')).getByText('250')).toBeInTheDocument()
+  })
+
+  it('dresses the avatar in an outfit by a read of its own when the one for all of them failed, and prices them once it answers', async () => {
+    const f = serve({ outfits: [TWO_PIECE, outfitNamed('o2', 'Barefoot', ['1'])], byIds: [catalogueRow()] })
+    const outage = withOutage(f, (url) => url.searchParams.getAll('id').length > 1)
+    const { props } = renderShop()
+    await openTab('All')
+    await tileOf('Barefoot')
+    expect(itemReads(f)).toEqual([])
+    await userEvent.click(screen.getByRole('button', { name: 'Try on Barefoot' }))
+    await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY, ARMOR_URN]))
+    expect(itemReads(f)).toEqual([[`${CONTRACT}-1`]])
+    expect(within(await tileOf('Barefoot')).queryByText('500')).toBeNull()
+    outage.on = false
+    await userEvent.click(screen.getByRole('button', { name: 'Try on Neon Night' }))
+    expect(await within(await tileOf('Barefoot')).findByText('500')).toBeInTheDocument()
   })
 
   it('dresses the avatar in an outfit, keeping the body shape', async () => {
@@ -1999,7 +2064,7 @@ describe('in-world shop', () => {
     }
   })
 
-  it("draws a card that isn't for sale with the large flap, its status beside the tags and a VIEW that fits beside TAKE OFF", async () => {
+  it("draws a card that isn't for sale with the large flap, its status beside the tags and an outlined VIEW that fits beside TAKE OFF", async () => {
     serve({ catalogue: [[catalogueRow({ isOnSale: false, price: '0', priceCredits: 0 })]] })
     renderShop()
     await openTab('Wearables')
@@ -2012,6 +2077,9 @@ describe('in-world shop', () => {
     const view = within(card).getByRole('button', { name: /view/i })
     expect(view).toHaveTextContent(/^VIEW$/)
     expect(view.children).toHaveLength(0)
+    // Two buttons side by side never look alike: VIEW, which leaves for the web, is outlined beside TRY ON's fill.
+    expect(view).toHaveAttribute('data-variant', 'ghost')
+    expect(within(card).getByRole('button', { name: 'TRY ON' })).toHaveAttribute('data-variant', 'secondary')
   })
 
   it('keeps an amount price as an amount, on the large-flap card', async () => {
@@ -2163,11 +2231,12 @@ describe('in-world shop', () => {
 
   it("marks a MANA price with its network's MANA mark, on the card and in the open item", async () => {
     const marks = (root: Element): string[] => [...root.querySelectorAll('[data-network]')].map((mark) => mark.getAttribute('data-network')!)
-    // an Ethereum wearable, priced in MANA at checkout, and a Polygon resale priced in MANA
+    // a resale on each network, and an item on Ethereum, where nothing sells it new
     serve({
       listings: [
         [
-          listingRow({ chainId: 1, network: 'ETHEREUM' }),
+          listingRow({ chainId: 1, network: 'ETHEREUM', listingType: 'secondary', tokenId: '5', tradeId: 'trade-5', priceCredits: 0, manaWei: '3000000000000000000' }),
+          listingRow({ itemId: '3', name: 'Bronze Armor', chainId: 1, network: 'ETHEREUM', priceCredits: 0, manaWei: '4000000000000000000' }),
           listingRow({ itemId: '2', name: 'Silver Armor', listingType: 'secondary', tokenId: '7', tradeId: 'trade-7', priceCredits: 0, manaWei: '2000000000000000000' })
         ]
       ]
@@ -2179,11 +2248,139 @@ describe('in-world shop', () => {
     const card = (name: string): Element => screen.getByRole('button', { name }).closest('article')!
     expect(marks(card('Golden Armor'))).toEqual(['ethereum'])
     expect(marks(card('Silver Armor'))).toEqual(['polygon'])
+    expect(marks(card('Bronze Armor'))).toEqual([])
+    expect(within(card('Bronze Armor') as HTMLElement).getByText('Not for sale')).toBeInTheDocument()
 
     await userEvent.click(screen.getByRole('button', { name: 'Golden Armor' }))
     expect(marks(screen.getByRole('complementary', { name: 'Golden Armor' }))).toEqual(['ethereum'])
     await userEvent.click(screen.getByRole('button', { name: 'Silver Armor' }))
     expect(marks(screen.getByRole('complementary', { name: 'Silver Armor' }))).toEqual(['polygon'])
+  })
+
+  describe('an item on Ethereum, which only its owners sell', () => {
+    const MARKETPLACE = { 'dapps-shop-marketplace-features': true }
+    // A signed-in player, not a guest, with the Marketplace on: who sees resales here.
+    const player = () => fakeProfileState({ data: { address: '0x00000000000000000000000000000000000ab47f', name: 'Mojito', hasClaimedName: true, isGuest: false } })
+    const bronze = (): Record<string, unknown> => listingRow({ itemId: '3', name: 'Bronze Armor', chainId: 1, network: 'ETHEREUM', priceCredits: 0 })
+    const copy = (wei: string, currency = 'MANA'): Record<string, unknown> => ({ id: `${CONTRACT}-3`, minListingPrice: wei, minListingPriceCurrency: currency })
+    const panel = (name: string): HTMLElement => screen.getByRole('complementary', { name })
+    const marks = (root: Element): string[] => [...root.querySelectorAll('[data-network]')].map((mark) => mark.getAttribute('data-network')!)
+
+    it('shows what its cheapest copy on sale costs in MANA, on the card and in the open item, which offers it on the web Shop', async () => {
+      const f = serve({ listings: [[listingRow(), bronze()]], flags: MARKETPLACE, resales: [copy('1250000000000000000000')] })
+      renderShop({ profile: player() })
+      await openTab('Wearables')
+      const card = await cardOf('Bronze Armor')
+      expect(await within(card).findByText('1,250')).toBeInTheDocument()
+      expect(marks(card)).toEqual(['ethereum'])
+      expect(within(card).queryByText('Not for sale')).toBeNull()
+      expect(card.querySelector('[data-price-align="bottom"]')).not.toBeNull()
+      // A price in Credits keeps its own row, as on the web Shop: only resales and statuses move under the tags together.
+      expect((await cardOf('Golden Armor')).querySelector('[data-price-align]')).toBeNull()
+      // One read for the page, of its items on Ethereum only, and of what is on sale.
+      const asked = calls(f, '/v2/catalog')
+      expect(asked).toHaveLength(1)
+      expect([asked[0]!.searchParams.getAll('id'), asked[0]!.searchParams.get('network'), asked[0]!.searchParams.get('isOnSale')]).toEqual([[`${CONTRACT}-3`], 'ETHEREUM', 'true'])
+
+      await userEvent.click(screen.getByRole('button', { name: 'Bronze Armor' }))
+      expect(within(panel('Bronze Armor')).getByText('1,250')).toBeInTheDocument()
+      expect(marks(panel('Bronze Armor'))).toEqual(['ethereum'])
+      expect(within(panel('Bronze Armor')).getByRole('button', { name: 'Buy resale' })).toBeInTheDocument()
+      // The open item reads the answer its card has.
+      expect(calls(f, '/v2/catalog')).toHaveLength(1)
+    })
+
+    it('reads the copies of every item on Ethereum on the page in one request, and shows each its own price, two decimals at most and rounded up', async () => {
+      const copper = (): Record<string, unknown> => listingRow({ itemId: '4', name: 'Copper Armor', chainId: 1, network: 'ETHEREUM', priceCredits: 0 })
+      // In the other order than the cards: each price is matched by its item, not by its place.
+      const f = serve({
+        listings: [[bronze(), copper()]],
+        flags: MARKETPLACE,
+        resales: [{ ...copy('1239000000000000000'), id: `${CONTRACT}-4` }, copy('1000000000000000')]
+      })
+      renderShop({ profile: player() })
+      await openTab('Wearables')
+      const bronzeCard = await cardOf('Bronze Armor')
+      const copperCard = await cardOf('Copper Armor')
+      // 0.001 MANA is not free, and 1.239 reads 1.24, never 1.23.
+      expect(await within(bronzeCard).findByText('0.001')).toBeInTheDocument()
+      expect(within(copperCard).getByText('1.24')).toBeInTheDocument()
+      expect(within(copperCard).getByTitle('1.239 MANA')).toBeInTheDocument()
+      const asked = calls(f, '/v2/catalog')
+      expect(asked).toHaveLength(1)
+      expect(asked[0]!.searchParams.getAll('id').sort()).toEqual([`${CONTRACT}-3`, `${CONTRACT}-4`])
+      await userEvent.click(screen.getByRole('button', { name: 'Bronze Armor' }))
+      expect(within(panel('Bronze Armor')).getByText('0.001')).toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'Copper Armor' }))
+      expect(within(panel('Copper Armor')).getByText('1.24')).toBeInTheDocument()
+      expect(calls(f, '/v2/catalog')).toHaveLength(1)
+    })
+
+    it('says it is not for sale when no copy is, or when the cheapest is priced in anything but MANA, and its open item offers its page', async () => {
+      for (const resales of [[], [copy('5000000000000000000', 'USD')]]) {
+        serve({ listings: [[bronze()]], flags: MARKETPLACE, resales })
+        const view = renderShop({ profile: player() })
+        await openTab('Wearables')
+        const card = await cardOf('Bronze Armor')
+        expect(await within(card).findByText('Not for sale')).toBeInTheDocument()
+        // A status, which moves under the tags with the row's resale prices when one of them doesn't fit.
+        expect(card.querySelector('[data-price-align="bottom"][data-price-status]')).not.toBeNull()
+        await userEvent.click(screen.getByRole('button', { name: 'Bronze Armor' }))
+        expect(within(panel('Bronze Armor')).getByText('Not for sale')).toBeInTheDocument()
+        expect(within(panel('Bronze Armor')).getByRole('button', { name: 'View' })).toBeInTheDocument()
+        expect(within(panel('Bronze Armor')).queryByRole('button', { name: 'Buy resale' })).toBeNull()
+        view.unmount()
+      }
+    })
+
+    it('says nothing of its sale while its copies are being read, nor when that read fails', async () => {
+      let release!: (rows: Record<string, unknown>[] | 'down') => void
+      serve({ listings: [[bronze()]], flags: MARKETPLACE, resales: new Promise((resolve) => (release = resolve)) })
+      const { client } = renderShop({ profile: player() })
+      await openTab('Wearables')
+      const card = await cardOf('Bronze Armor')
+      await userEvent.click(screen.getByRole('button', { name: 'Bronze Armor' }))
+      expect(within(card).queryByText('Not for sale')).toBeNull()
+      expect(within(panel('Bronze Armor')).queryByText('Not for sale')).toBeNull()
+      expect(within(panel('Bronze Armor')).getByRole('button', { name: 'View' })).toBeInTheDocument()
+      await act(async () => release('down'))
+      await waitFor(() => expect(client.getQueryState([...ETHEREUM_RESALE_KEY, `${CONTRACT}-3`])?.status).toBe('error'))
+      expect(within(card).queryByText('Not for sale')).toBeNull()
+      expect(within(panel('Bronze Armor')).queryByText('Not for sale')).toBeNull()
+      expect(marks(card)).toEqual([])
+    })
+
+    it('stops showing what an earlier read said once a later one fails', async () => {
+      const routes = { listings: [[bronze()]], flags: MARKETPLACE, resales: [copy('1250000000000000000000')] as Record<string, unknown>[] | 'down' }
+      serve(routes)
+      const { client } = renderShop({ profile: player() })
+      await openTab('Wearables')
+      const card = await cardOf('Bronze Armor')
+      expect(await within(card).findByText('1,250')).toBeInTheDocument()
+      routes.resales = 'down'
+      await act(async () => client.invalidateQueries({ queryKey: ETHEREUM_RESALE_KEY }))
+      await waitFor(() => expect(within(card).queryByText('1,250')).toBeNull())
+      expect(client.getQueryState([...ETHEREUM_RESALE_KEY, `${CONTRACT}-3`])?.status).toBe('error')
+      expect(within(card).queryByText('Not for sale')).toBeNull()
+    })
+
+    it('stays not for sale to who doesn\u2019t see resales, and its copies are not read', async () => {
+      const guest = serve({ listings: [[bronze()]], flags: MARKETPLACE, resales: [copy('1250000000000000000000')] })
+      const view = renderShop()
+      await openTab('Wearables')
+      expect(await within(await cardOf('Bronze Armor')).findByText('Not for sale')).toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'Bronze Armor' }))
+      expect(within(panel('Bronze Armor')).getByRole('button', { name: 'View' })).toBeInTheDocument()
+      expect(calls(guest, '/v2/catalog')).toHaveLength(0)
+      view.unmount()
+
+      // The Marketplace off: a signed-in player doesn't see resales either.
+      const off = serve({ listings: [[bronze()]], resales: [copy('1250000000000000000000')] })
+      renderShop({ profile: player() })
+      await openTab('Wearables')
+      expect(await within(await cardOf('Bronze Armor')).findByText('Not for sale')).toBeInTheDocument()
+      expect(calls(off, '/v2/catalog')).toHaveLength(0)
+    })
   })
 
   it('leaves the preview avatar alone when nothing was tried on, and restores it on unmount when something was', async () => {
@@ -2257,7 +2454,7 @@ describe('in-world shop', () => {
     const served = f.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
     let answer: () => void = () => {}
     f.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input).endsWith('/dapps.json')) {
+      if (String(input).startsWith('/internal/feature-flags')) {
         await new Promise<void>((r) => (answer = r))
         return Response.json({ flags: {} })
       }

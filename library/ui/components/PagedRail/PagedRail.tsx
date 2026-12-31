@@ -184,7 +184,7 @@ type CarrouselControlsProps = {
   nextLabel: string
   onPrevious: (event: MouseEvent<HTMLButtonElement>) => void
   onNext: (event: MouseEvent<HTMLButtonElement>) => void
-  /** A rail turns an arrow off at its end; a carousel that wraps around keeps both on. */
+  /** Disable the arrow at each end of the rail. */
   previousDisabled?: boolean
   nextDisabled?: boolean
   previousRef?: Ref<HTMLButtonElement>
@@ -195,7 +195,7 @@ type CarrouselControlsProps = {
  * The rail's `controls` and `reveal` modes use Figma's `pagination-carrousel` controls variant,
  * with a NavArrow on each side of the page dots in one pill.
  */
-export function CarrouselControls({
+function CarrouselControls({
   count,
   current,
   onSelect,

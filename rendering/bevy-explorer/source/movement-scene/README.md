@@ -52,9 +52,10 @@ move's emote rule (`src/emote.ts`), the 0.25 s blend out of standing when the an
 non-idle, a playing emote included (`src/start-blend.ts`), the movement sounds each tick lists, with the glider's opening
 and closing timed with the clips that open and close it (`src/sounds.ts`), the glider's loops, their
 volumes and where they play (`src/glider-sound.ts`), and the files the scene preloads, which must
-hold every audio file under `assets/` (`src/index.ts`). `test/avatar-hidden.test.ts` runs the whole
-scene instead, with the engine's side played by the test, and checks that its sounds stop while the
-engine reports the avatar hidden.
+hold every audio file under `assets/` (`src/index.ts`). Two tests run the whole scene instead:
+`test/short-jump.test.ts` runs its `main()` through `engine.update` and the SDK input system, to
+cover Jump events that share one update, and `test/avatar-hidden.test.ts` plays the engine's side
+and checks that its sounds stop while the engine reports the avatar hidden.
 
 `typecheck` checks the scene (`tsconfig.json`, which covers `src/`) and then the tests with the
 modules they import (`test/tsconfig.json`), with Node.js's types in place of the scene runtime's.

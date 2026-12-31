@@ -442,9 +442,8 @@ mod tests {
             .0;
         assert!(error.contains("operation=genesis_activity "));
 
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let request = http.get(format!("http://{}", listener.local_addr().unwrap()));
-        drop(listener);
+        let closed = crate::shared::test_http::ClosedPort::take().await;
+        let request = http.get(closed.url());
         let error = read("world_about", request).await.unwrap_err().0;
         assert!(
             error.contains("is_timeout=false is_connect=true is_dns=false"),

@@ -358,7 +358,8 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   room and media connections, and exercise supported controls. Availability depends
   on the build, platform and preview mode. `/performance_state` reports the effective
   frame-rate target and session override, the sampling status, the latest 15 s performance
-  snapshot and the frame-time breakdown independently of the panel; `/debug_memory`, and in a
+  snapshot and the frame-time breakdown independently of the panel; `/simulate_freeze` feeds the
+  performance issue detector a 2.5 s frame, so the HUD offers its freeze report; `/debug_memory`, and in a
   `performance-profiler` build `/render_state` and `/profile_top`, the rest
   ([profiling](../docs/guidelines/profiling.md)). On the web, `/scene_loop_state` reports the
   scene loop's scheduling (mode, the last loop's deadline source and budget, the frame tail's
@@ -383,11 +384,20 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   lobby or on the way to the destination; `/login_identity` alone signs the engine in under a HUD
   that keeps its start page. `/hud_logout` signs the HUD out, the engine with it, so `/hud_login`
   can sign in again; the engine's `/logout` leaves the HUD signed in.
-- Input: `/press_key <code> [--state down|up]` (`KeyboardEvent.code` names) and
+- Input: `/press_key <code> [--state down|up]` (`KeyboardEvent.code` names),
   `/click_at <x> <y> [--button left|right|middle] [--normalized]` (logical pixels, or 0 to 1 of the
-  window with `--normalized`; replies JSON `x`, `y`, `normalized`, `button`, `screen`). Natively these and the HUD commands go through
+  window with `--normalized`; replies JSON `x`, `y`, `normalized`, `button`, `screen`) and
+  `/drag_at <x1> <y1> <x2> <y2> [--button ...] [--normalized] [--frames N]` (press, move over `N`
+  frames, release, which is always played; both positions inside the window; replies JSON `from`,
+  `to`, `normalized`, `frames`, `button`, `screen`; it holds the mouse until it has replied, so
+  the other mouse commands fail meanwhile with `{"refused", "cause": {"holder": "drag_at"}}`, and
+  it is refused in turn while a `/click_at`, `/hud_click` or `/hud_fill` runs on the web, or a
+  `/hud_click` or `/hud_fill` has not replied natively, the cause naming that holder; over
+  the world it is also the left-drag camera's gesture, `docs/guidelines/running.md`). Natively these and the HUD commands go through
   CEF and the window's own input, always real. On the web the page needs a DevTools client to make
-  them real (below); without one they fall back to DOM events and say `"input": "synthetic"`.
+  them real (below); without one they fall back to DOM events and say `"input": "synthetic"`: the
+  world still gets a `synthetic` drag's press, path, motion and release, also when it ends over
+  the HUD, but the browser grants it no pointer lock.
 - Portables and smart wearables: `/portables`, `/stop_portable <hash>`, `/smart_wearables`,
   `/smart_wearable run|kill|restart <urn>` and the `, smart wearable` mark in `/live_scenes`
   ([Smart wearables and portables](#smart-wearables-and-portables)); a portable experience's map
@@ -395,8 +405,8 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
 - Scene pointer: `/hover_entity <entity>` and `/click_entity <entity>` hover and click a scene
   entity by id through the pointer pipeline, on native and web alike (`--button` presses any scene
   input action by its lowercase SDK name: `pointer`, `primary`, `jump`, `action_3`, ...), and
-  answer with the hit, the hover entries, the scene's pointer events and a diagnosis
-  (`docs/guidelines/running.md`). A hover lasts at most 1800 frames (`--frames`) and is never cut
+  answer with the hit, the hover entries, the scene's pointer events and a diagnosis; a press
+  that brings no `PetDown` is released once the scene has ticked (`docs/guidelines/running.md`). A hover lasts at most 1800 frames (`--frames`) and is never cut
   short by `--timeout-frames`. `/debug_pointer [true|false]` (preview only) shows or hides the
   pointer target in the debug overlay and replies JSON with what the pointer targets now: its
   `kind`, `container`, `inPlayerScene`, distances, entries and the `ray`.
@@ -418,8 +428,8 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
 - Raycasts: `/raycast_stats` (the capped tier's `budgetMs`, `ran`, `deferred`, `spentMs` and the
   uncapped tier's `uncappedRan`, `uncappedSpentMs`) and `/raycast_budget [ms|auto]` (override the
   capped budget, a tenth of the target frame, from 0 to 10 ms). On the web, these and the two pointer commands go
-  to the engine through `engine_console_command` and write Bevy input events, unlike `/press_key`
-  and `/click_at`, which need a DevTools client for real input. `docs/guidelines/interaction.md`
+  to the engine through `engine_console_command` and write Bevy input events, unlike `/press_key`,
+  `/click_at` and `/drag_at`, which need a DevTools client for real input. `docs/guidelines/interaction.md`
   has the options, replies and diagnoses.
 - Scene animations: `/scene_animations` (the `models` that animate and how many are
   `withAnimator`; the clips `playing`, `stopped` by their scene and `finished`; `finishReports`,
@@ -453,11 +463,12 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   out of its range is refused, changing nothing. The debug panel's
   "Multiplayer snapshot interpolation" section sets the same keys.
 - What other players see of the player (preview only, as `/noclip`): `/self_replica start
-  [--offset <m>] [--seed <n>]` shows a ghost of the player, drawn `--offset`
+  [--offset <m>] [--seed <n>] [--tier near|mid|far]` shows a ghost of the player, drawn `--offset`
   metres east of where it plays (0 by default: on the player). It plays what this client sends
   other players, sent back through a model of the network between two clients (the Pulse
-  server's ticks and teleports included) and the receive path of remote avatars, on a clock of
-  its own, by the settings `/remote_playback` sets; nothing of it goes out, and scenes do not see it. A second `start` while it runs is refused, naming
+  server's ticks and teleports included, at the distance tier `--tier` names: `near` every 50 ms,
+  the default, `mid` every 100 ms, `far` every 200 ms) and the receive path of remote avatars, on
+  a clock of its own, by the settings `/remote_playback` sets; nothing of it goes out, and scenes do not see it. A second `start` while it runs is refused, naming
   `self_replica start` as the holder. It records the player and the ghost frame by frame on one
   clock: `/self_replica drain [--max-lines <n>]` replies the oldest JSON Lines not yet drained, at
   most 500 by default and 5000 at most, so drain until the reply is empty (a header first, one

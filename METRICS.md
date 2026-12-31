@@ -74,7 +74,7 @@ Every statement a market read route runs is bounded at min(10 s, the time the re
 - `dcl_read_statements_cancelled_total{route, statement, reason}` counts **read requests with at least one cancelled statement** (SQLSTATE 57014), **or answered with another request's cut read**.
   - A request cut twice counts once, under its first cut, whichever kind. That keeps it comparable with the requests counted below.
   - `route` is the matched template, as in `dcl_http_requests_total`.
-  - `statement` is a fixed name, or `unnamed`. The names: `profiles.tokens_v2`, `profiles.tokens_v1`, `names.owned`, `names.owned_many`, `names.owned_for_profiles`, `names.holders`, `nfts.total`, `nfts.page`, `catalogue.gate`, `item_offer.gate` (the grouped reads' and the items grid's gate), `items.stored_winners` (the items grid's winners from the stored item offers), `publications.current`, `indexes.status` (the reads of `/v1/indexes`), `economy.mana_usd` (the MANA/USD rate the catalogue routes price with), `owned.copies` (the wearable and emote copies a wallet holds, which the owned-items routes read), `trades.pass` (the trades mirror's last complete pass, checked before a route reads `shop.trades`).
+  - `statement` is a fixed name, or `unnamed`. The names: `profiles.tokens_v2`, `profiles.tokens_v1`, `names.owned`, `names.owned_many`, `names.owned_for_profiles`, `names.holders`, `nfts.total`, `nfts.page`, `catalogue.gate`, `item_offer.gate` (the grouped reads' and the items grid's gate), `items.stored_winners` (the items grid's winners from the stored item offers), `catalog.items`, `catalog.offers` (the open orders a `/v2/catalog` page groups first), `catalog.page`, `catalog.total`, `publications.current`, `indexes.status` (the reads of `/v1/indexes`), `economy.mana_usd` (the MANA/USD rate the catalogue routes price with), `owned.copies` (the wearable and emote copies a wallet holds, which the owned-items routes read), `trades.pass` (the trades mirror's last complete pass, checked before a route reads `shop.trades`).
   - `reason` is `statement_bound` when the request's own statement was cancelled. It is `shared` when the request waited on a cached read another request led and that read met a cut before it failed; `statement` is then that cut's, not a cut the leading request met before or beside the read.
 - `dcl_read_requests_total{route}` counts the requests served inside a read scope: the denominator of the cut ratio. It holds the same population as the counter above. `dcl_http_requests_total` also counts write POSTs on templates a GET shares.
 - One warn line per counted request: `read statement cancelled`, with `route`, `statement`, `reason`, `elapsed_ms` (since the request started), `bound_ms` (the session bound the request's last acquire set) and `request_id`. A `shared` line has `shared_from`, the leading request's id, in place of `bound_ms`. No SQL and no parameters.
@@ -190,21 +190,40 @@ Shop uses `network="ethereum"` or `network="matic"`. LAND reports
 unknown registry). The same Ethereum endpoint can appear under two labels.
 To include both on mainnet, use `network=~"ethereum|ethereum-mainnet"`.
 
-`catalyst_index_walks_total{indexer,network,outcome}` counts each walk a
-projection of the index process starts, once per member of a shared walk.
-`shared` had a companion. A solo walk counts its own reason first: `alone`
-owes a walk by itself, such as a backfill or the retry after a failed shared
-walk, and `unplaced` has no recorded position yet. Otherwise it counts the
-peer on its endpoint that came nearest to joining: `not_due` stood at the same
-block, `busy` was still walking or folding, `elsewhere` stood idle at another
-block, `unavailable` lacked its lease, was backing off or owed a solo walk.
-`no_peer` has no other projection on the endpoint. This query gives the share
-of each outcome:
+`catalyst_index_walks_total{indexer,network,outcome}` counts each walk
+dispatched for a Shop projection, once per member of a shared walk. It includes
+a walk its gate then holds: sales waiting for the catalogue count at every try.
+`shared` started with a companion. A solo walk counts its own reason first:
+`alone` owes a walk by itself, such as an NFT backfill or a member falling back
+from a shared walk, and `unplaced` has no recorded position, as on its first
+walk or after a failure. Otherwise it counts the peer on its endpoint that came
+nearest to joining:
+
+| Outcome | Nearest peer |
+| --- | --- |
+| `not_due` | At the same block, waiting for its next pass |
+| `busy` | At the same block, still walking or folding |
+| `elsewhere` | At another block or without a position, idle or walking |
+| `unavailable` | Lacks its lease, is backing off or owes a solo walk |
+| `no_peer` | No other projection uses the endpoint |
+
+A walking peer keeps its old position until its walk settles. `elsewhere`
+therefore includes one about to arrive at this block as well as one far behind,
+and `busy` undercounts the walks a short wait could have shared. This query
+gives the share of each outcome:
 
 ```promql
 sum by (network, outcome) (increase(catalyst_index_walks_total[1d]))
 / on (network) group_left
 sum by (network) (increase(catalyst_index_walks_total[1d]))
+```
+
+`catalyst_index_walk_dispatches_total{network}` counts the same dispatches, but
+a shared walk once. The average number of projections a walk serves is
+
+```promql
+sum by (network) (increase(catalyst_index_walks_total[1d]))
+/ sum by (network) (increase(catalyst_index_walk_dispatches_total[1d]))
 ```
 
 Portal HTTP requests and database work are
@@ -215,12 +234,14 @@ observation. On Polygon this observation includes the finalized height.
 
 With timestamp sharing enabled,
 `catalyst_index_shared_timestamps_total{indexer,network,outcome}` counts
-one decision per batch. A `leader` starts a read, a `shared` follower reuses
-it, and a `bypass` lacks a complete key. A follower sends independently
-after a `timeout` or a `closed` channel. Only the sender records RPC attempts.
+one decision per batch. A `leader` starts a new read, a `shared` follower
+reuses all heights, a `partial` follower reuses some heights and requests
+the rest, and a `bypass` lacks a complete key. A `timeout` or a `closed`
+channel takes precedence over reuse when the follower must retry missing
+heights. Only the sender records RPC attempts.
 Group walks use `indexer="shared"`. Compare totals by network because the
 leader can vary across projections. Divide timeouts by all follower outcomes
-(`shared`, `timeout`, `closed`) to measure the share that exhaust the wait.
+(`shared`, `partial`, `timeout`, `closed`) to measure the share that exhaust the wait.
 
 Import or provision the [index runtime dashboard](services/catalyst/docs/index-runtime-dashboard.json)
 in Grafana. Select a source scoped to one deployment using the dashboard's
@@ -235,6 +256,18 @@ a series first appears before interpreting its rate.
 
 ```promql
 sum by (network, indexer, phase) (increase(catalyst_index_rpc_sends_total[1h]))
+```
+
+**Hourly JSON-RPC calls** count every element in a batch under the same
+phase labels. A batch of 100 headers with two omitted replies and two single
+retries contributes three HTTP attempts and 102 calls. Failed attempts and
+cancellations after handoff count in both metrics. Use the same deployment
+and time window for comparison, after every replica emits both metrics.
+These counts measure attempted work. Provider billing can weight methods
+differently or exclude failed requests.
+
+```promql
+sum by (network, indexer, phase) (increase(catalyst_index_rpc_calls_total[1h]))
 ```
 
 **Classified refusals per 100 attempts** helps locate retry pressure.
@@ -981,11 +1014,26 @@ cache modes: the runtime's prepared statements may turn generic after five execu
   none, keeps its statement and plan. Up to 10,000 (`LISTED_SIGNER_CAP`, the largest measured), the joined shape for
   both networks. Past that, the exact reader, counted with reason `signers`.
 
-**Known limits.** These shapes still take the exact reader:
+**One category (2026-12-26).** `category=wearable` and `category=emote`, on a filled test database: PostgreSQL 18.7,
+61,950 tokens on sale in 4,528 pages of `shop.account_listing_token`, `random_page_cost` 4, `work_mem` 4 MB. The live
+reader answered both with a 503 at its 10 s bound. The page statement over the rows, `EXPLAIN (ANALYZE, BUFFERS)`
+execution time, custom plans, 20 runs of each in turns on a busy machine (so the lowest says more than the median):
+
+| Page | On sale | `jit` off, lowest / median | `jit` on, lowest / median |
+| --- | ---: | ---: | ---: |
+| No category | 61,950 | 95 / 204 ms | 108 / 228 ms |
+| `category=wearable` | 49,531 | 81 / 461 ms | 128 / 241 ms |
+| `category=emote` | 11,033 | 39 / 80 ms | 89 / 138 ms |
+
+- **The emotes' keys.** One hash of the emotes of `shop.items`, above the fence. Joining every item's type to the rows
+  instead took 2.3 to 4.7 times as long (four runs of each).
+- **No category.** The page's plan is the one it had.
+
+**Known limits.** These shapes still take the exact reader, with a category or without:
 - `first=0`, and any window with `first + skip` past 1,000. `first=24&skip=1000` took 5.6–6.7 s warm (24.3 s cold), and `skip=5000` 5.8–6.5 s. Ordering those pages like the projection (the chain and kind after the token) cost the same within noise.
 - Any explicit sort but the default. Through the route, one call each: `sortBy=cheapest` answered 503 at the 10 s bound (10.4 s), and `sortBy=recently_listed` answered 503 at 10.2 s (an earlier call: 200 in 9.9 s). `name` and `recently_sold` read exactly too. `sortBy=newest` is the default sort and reads the rows.
 
-No Shop page sends these unscoped shapes: each of its `/v1/nfts` reads is scoped by an owner or tenant, a category, a LAND filter or a contract.
+No Shop page sends these unscoped shapes: each of its `/v1/nfts` reads is scoped by an owner or tenant, `category=ens`, a LAND filter or a contract. None asks for every seller's wearables or emotes.
 
 ### Catalog legacy listings from the Account rows (2026-12-07)
 
@@ -2337,43 +2385,6 @@ The studio and idempotency indexes occupied 13 MB each, the ledger index
 4.9 MB and the inflow index 648 kB, beside a 30 MB table. The list reads every
 entry, so its cost grows with the ledger; it is an operator route. Write
 costs, production cardinalities and latency are unmeasured.
-
-## Seasonal photo progress
-
-A disposable PostgreSQL 18 fixture with 1,000,000 photo-goal receipts and
-500,000 retained Camera events measured the wallet/season/week `photosTaken`
-query with `EXPLAIN (ANALYZE, BUFFERS)` after `ANALYZE`. Returning two counted
-photos used a parallel sequential scan in 26.199 ms. The partial index on
-`(address, season_id, week_id, ordinal) WHERE outcome = 'counted'` selected an
-index scan in 0.030 ms with five shared-buffer reads. Its measured size was
-67 MB. Including `photo_id` increased it to 82 MB without improving this
-sample's execution time (0.031 ms), so the index has no included columns.
-
-The global oldest-unprocessed-event diagnostic took 182.756 ms with one
-pending event and 173.302 ms with none. Replacing the aggregate with an
-ordered limit still selected a hash anti-join and did not reliably reduce
-the work. The worker samples this diagnostic separately from photo
-processing, at most every five minutes, with a query deadline; diagnostic
-failure does not roll back completed work or prevent that pass's processing.
-
-These are single local samples with synthetic distributions and uncontrolled
-cache state. They establish the selected access path and the cost of the
-diagnostic in that fixture, not production latency, throughput, index write
-cost or capacity.
-
-## Seasonal room goal processing
-
-A local PostgreSQL 17 temporary-table fixture held 200,100 room facts (101
-pending) and 20,000 visits (101 with timers). After `ANALYZE`, `EXPLAIN (ANALYZE,
-BUFFERS)` selected the partial pending index to take 100 facts (0.044 ms), the
-session index to find a matching leave (0.025 ms), and the partial due index
-to take 100 timers (0.032 ms). The pending and due indexes were 16 KiB each,
-and the session index was 26 MiB. In a second fixture with 30,000 event and
-30,000 deployment rows, the webhook venue query used the world index
-(0.076 ms) or the deployment and coordinate indexes (0.173 ms). The partial
-enrollment index returned 100 pending dates from 200,100 login rows in
-0.035 ms. These synthetic queries measured local read paths. Production event
-volume and write cost remain unmeasured.
 
 ## Social notification polling and oversized-event expiry
 

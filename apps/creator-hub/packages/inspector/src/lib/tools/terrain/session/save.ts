@@ -8,9 +8,17 @@ import type { ScatterCopy, WaterBody } from '../codec';
 import { encodeScatter, scatterPath } from '../codec';
 import type { BakedGrass } from '../grass';
 import { GRASS_CARD_PATH, bakeGrass, grassCardBytes } from '../grass';
-import { WATER_NORMAL_PATH, bakeWater, waterNormalBytes, waterProbe, wetParcels } from '../water';
+import {
+  WATER_NORMAL_PATH,
+  bakeWater,
+  coveredWater,
+  waterNormalBytes,
+  waterProbe,
+  wetParcels,
+} from '../water';
 import type { WaterProbe } from '../water';
 import { bakeScatter } from '../scatter';
+import { followWater, moveDryPoints } from './water-points';
 import type { SpawnPointValue } from '../spawn';
 import { liftBuriedSpawnPoints } from '../spawn';
 import {
@@ -135,10 +143,20 @@ export function installSave(shared: Shared): void {
     ecs: EcsEdit[],
     baked?: TerrainField,
   ) => {
-    if (!shared.field || bodies.length === 0) return;
+    if (!shared.field) return;
     const ground = baked ?? shared.bakedNow();
+    const { water } = shared.settings;
+    const covered = coveredWater(ground, water);
+    // A change to one body may cover others, or uncover some that were not drawn.
+    const others = water.filter(
+      ({ id }) =>
+        !bodies.some(body => body.id === id) && covered.has(id) === shared.waterEntities.has(id),
+    );
     await putWater(
-      bodies.map(body => ({ body, baked: bakeWater(ground, body) })),
+      [...bodies, ...others].map(body => ({
+        body,
+        baked: covered.has(body.id) ? null : bakeWater(ground, body),
+      })),
       parent,
       files,
       ecs,
@@ -169,6 +187,7 @@ export function installSave(shared: Shared): void {
         }
         continue;
       }
+      shared.waterMaterials.set(baked.path, baked.materials);
       if (baked.path === existing?.src) continue;
       addFile(files, baked.path, baked.bytes);
       const transform = atOrigin(baked.origin.x, baked.origin.y, baked.origin.z);
@@ -266,12 +285,18 @@ export function installSave(shared: Shared): void {
    * them, a copy of the field, and the engine's bake of it. A save waits its turn in the
    * queue while the creator may already be on the next stroke; it writes this, not that.
    */
-  const snapshotSave = (parcels: Coords[], what: SaveWhat = {}) => {
+  const snapshotSave = (parcels: Coords[], what: SaveWhat = {}): SaveSnapshot => {
     const live = shared.field!;
     const ground = what.ground ?? true;
     const kept = parcels.filter(p => shared.chunks.has(parcelKey(p)));
     if (ground) quantizeParcels(live, kept);
     shared.touch(kept, ground);
+    const withWater = what.water ?? ground;
+    const waterGround = ground || withWater ? shared.bakedNow().clone() : null;
+    if (ground && waterGround) {
+      if (shared.settled) moveDryPoints(shared, waterGround, shared.settled, what.waterWas);
+      shared.settled = waterGround;
+    }
     const scattered =
       (what.scatter ?? true) &&
       kept.some(p => (shared.scatterCopies.get(parcelKey(p))?.length ?? 0) > 0);
@@ -280,13 +305,18 @@ export function installSave(shared: Shared): void {
       parcels: kept,
       ground,
       grass: true,
-      water: (what.water ?? ground) ? shared.settings.water : [],
+      water: withWater ? followWater(shared) : [],
     });
     bake.catch(() => {}); // awaited by the save, which reports it
     return {
       field: live.clone(),
-      baked: scattered ? shared.bakedNow().clone() : null,
+      baked: scattered ? (waterGround ?? shared.bakedNow().clone()) : null,
+      waterGround,
+      groundChanges: shared.groundChanges,
       bake,
+      edits: new Set(shared.waitingEdits),
+      held: shared.heldEdit,
+      moves: { of: shared.waterMoves, copy: new Map(shared.waterMoves) },
     };
   };
 
@@ -301,17 +331,29 @@ export function installSave(shared: Shared): void {
     if (!shared.field || shared.root === null) return { files, ecs };
     const ground = what.ground ?? true;
     const snap = snapshot ?? snapshotSave(parcels, what);
+    if (snap.moves.of !== shared.waterMoves) {
+      // A failed save read the scene again meanwhile: this ground still needs its moves.
+      for (const [from, to] of snap.moves.copy) {
+        if (!shared.waterMoves.has(from)) shared.waterMoves.set(from, to);
+      }
+    }
+    followWater(shared);
     const baked = await snap.bake;
     const chunkOf = new Map(baked.ground.map(c => [parcelKey(c.parcel), c]));
     const grassOf = new Map(baked.grass.map(g => [parcelKey(g.parcel), g.baked]));
+    const saveSource = (parcel: Coords) => {
+      const bytes = encodeParcel(snap.field, parcel);
+      files[sourcePath(parcel)] = bytes;
+      shared.noteGroundFile(bytes, snap, parcel);
+    };
     for (const parcel of parcels) {
       const key = parcelKey(parcel);
       const chunk = shared.chunks.get(key);
       if (!chunk) continue;
-      if (!ground && what.source) files[sourcePath(parcel)] = encodeParcel(snap.field, parcel);
+      if (!ground && what.source) saveSource(parcel);
       const made = chunkOf.get(key);
       if (ground && made) {
-        files[sourcePath(parcel)] = encodeParcel(snap.field, parcel);
+        saveSource(parcel);
         files[made.path] = made.bytes;
         shared.keptFiles.add(made.path);
         shared.knownFiles.add(made.path);
@@ -334,7 +376,16 @@ export function installSave(shared: Shared): void {
       }
       await putGrass(parcel, grassOf.get(key) ?? null, shared.root, files, ecs);
     }
-    await putWater(baked.water, shared.root, files, ecs);
+    const { water } = shared.settings;
+    const same = JSON.stringify(baked.water.map(({ body }) => body)) === JSON.stringify(water);
+    if (baked.water.length === 0 || same) await putWater(baked.water, shared.root, files, ecs);
+    else {
+      // The water changed while this save waited: the bake would bring back what it was. It goes
+      // on this save's ground, not a later stroke's, unless the ground was raised with it since.
+      const raised = snap.groundChanges !== shared.groundChanges;
+      const on = raised ? undefined : (snap.waterGround ?? undefined);
+      await saveWater(water, shared.root, files, ecs, on);
+    }
     shared.countUseSoon();
     shared.setState({ triangles: shared.totalTriangles() });
     return { files, ecs };
@@ -431,8 +482,13 @@ export function installSave(shared: Shared): void {
 
   /** Commit, then learn the ids of entities the commit created. */
   const commit = async (edits: { files?: Record<string, Uint8Array>; ecs?: EcsEdit[] }) => {
+    // The session doesn't know what the scene holds: saves still queued would write over it.
+    if (shared.loadFailed) {
+      throw new Error(shared.state.error ?? 'The terrain could not be read. Try again.');
+    }
     // Every edit rewrites terrain.json with a new revision, so its undo shows in that file
     // even when it changed no model (a layer setting, a locked area).
+    followWater(shared);
     const written = encodeSettings(shared.settings, newRevision());
     shared.settingsText = textOf(written);
     const lift = await spawnLift(edits.files);
@@ -445,9 +501,11 @@ export function installSave(shared: Shared): void {
     } catch (e) {
       // What the session took as saved (chunk files, models) may not be: read the scene
       // again, so the next edit writes everything it needs instead of skipping it.
+      await shared.noteLanded(edits.files ?? {});
       await shared.loadOrFail();
       throw e;
     }
+    shared.noteWritten(Object.values(edits.files ?? {}));
     if (edits.ecs?.some(e => e.op === 'createEntity')) {
       const baked = await shared.readBaked();
       for (const [key, found] of baked.ground) {

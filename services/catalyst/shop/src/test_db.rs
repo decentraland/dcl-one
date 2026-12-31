@@ -1,6 +1,6 @@
 //! A database of a test's own, for tests that the shared scratch database
 //! cannot isolate: statements that walk EVERY wallet (the credits
-//! realignment) would adjust the half-seeded wallets of the tests running
+//! reconciliation) would report the half-seeded wallets of the tests running
 //! beside them, and the mirrors' completeness rows (`shop.mirror_state`) are
 //! deleted and reset by other tests. Dropped at the end.
 
@@ -119,4 +119,16 @@ pub(crate) async fn open_trade_verdict(pool: &PgPool, id: &str) {
     .execute(pool)
     .await
     .expect("seed test open verdict");
+}
+
+/// The folded verdict `status` (`open` | `cancelled` | `sold`) for a listing
+/// fixture, as [`open_trade_verdict`] seeds the open one.
+pub(crate) async fn trade_verdict(pool: &PgPool, id: &str, status: &str) {
+    open_trade_verdict(pool, id).await;
+    sqlx::query("UPDATE shop.trade_chain_state SET status = $2 WHERE trade_id = $1::uuid")
+        .bind(id)
+        .bind(status)
+        .execute(pool)
+        .await
+        .expect("seed test verdict");
 }
