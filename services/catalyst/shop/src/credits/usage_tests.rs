@@ -1645,6 +1645,32 @@ async fn a_refused_window_stays_within_the_budget_and_the_next_pass_asks_for_les
     db.drop().await;
 }
 
+/// The last request of a pass can be the client's probe of a single block. The
+/// next pass asks for an eighth of the refused window, not for one block.
+#[tokio::test]
+async fn a_probe_that_ends_the_budget_does_not_leave_one_block_windows() {
+    for (finalized, budget, failing, second_end) in
+        [(1_990, 4, 3, 1_000 + 4 * 123), (1_003, 3, 2, 1_003)]
+    {
+        let Some(db) = OwnDatabase::create("usage_probe").await else {
+            return;
+        };
+        let contract =
+            format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+        let (mut index, chain) = stub_index(&db.pool, 137, &contract, vec![]).await;
+        index.settings.requests_per_pass = budget;
+        {
+            let mut chain = chain.lock().unwrap();
+            (chain.finalized, chain.failing) = (finalized, failing);
+        }
+        let first = index.run_pass(None, true).await.unwrap();
+        assert_eq!((first.requests, first.indexed_to), (budget, 1_000));
+        let second = index.run_pass(None, true).await.unwrap();
+        assert_eq!((second.requests, second.indexed_to), (budget, second_end));
+        db.drop().await;
+    }
+}
+
 /// 20.4 MANA: the purchase's share of [`pledge_with_headroom`]'s credit.
 const BUFFERED_SHARE: &str = "20400000000000000000";
 /// 30.6 MANA: what that credit is signed for.

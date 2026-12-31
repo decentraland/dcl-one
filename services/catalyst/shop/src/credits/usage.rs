@@ -1002,8 +1002,20 @@ impl UsageIndex {
         let read = rpc
             .get_logs_bounded(from, to, &addresses, &topics, budget)
             .await;
-        if let Ok((_, reached, _)) | Err(RpcError::Budget { upper: reached, .. }) = &read {
-            self.width.lock().took(to - from + 1, reached - from + 1);
+        let asked = to - from + 1;
+        let got = match &read {
+            // The last request was the client's probe of one block, sent after
+            // three halvings: one block says nothing about the width.
+            Ok((_, reached, used)) if *reached == from && *used >= budget => {
+                Some((asked / 8).max(1))
+            }
+            Ok((_, reached, _)) | Err(RpcError::Budget { upper: reached, .. }) => {
+                Some(reached - from + 1)
+            }
+            Err(_) => None,
+        };
+        if let Some(got) = got {
+            self.width.lock().took(asked, got);
         }
         let (logs, reached, used) = read?;
         let (usages, executions) = decode_window(&logs, contract, &self.name_executors)?;
