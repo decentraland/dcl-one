@@ -3,11 +3,10 @@
 //! the recipient still owns a token.
 
 use super::{
-    MarketplaceState, SharedState,
-    chain_walk::{self, ChainNet},
-    nft_index as nft, trade_events,
+    MarketplaceState, SharedState, chain_walk::ChainNet, nft_index as nft, trade_events,
     wire::ApiError,
 };
+use crate::chain_index::catalogue::published_sql_on;
 use crate::shared::{
     cache::Coalesce,
     limits::{ClientSlots, KeyedLimiter, RateLimitDecision, RateLimiter, preauth_keys},
@@ -662,7 +661,7 @@ async fn published(
         false
     };
     let indexes = &state.settings.market.indexes;
-    let ready = chain_walk::ready_sql_on(
+    let ready = published_sql_on(
         "c",
         "timezone('UTC', now())",
         indexes.chain_id_ethereum,
@@ -692,7 +691,10 @@ async fn published(
               ELSE EXISTS (SELECT FROM shop.chain_cursor c
                   WHERE (c.indexer,c.network)=(p.source,$2) AND {ready}
                     AND c.diverged_at IS NULL AND c.rebuild_requested_at IS NULL
-                    AND (c.folded_block>$4 OR (c.folded_block=$4 AND c.last_block_hash=$6)))
+                    -- During a pass last_block_hash belongs to a block past the fold.
+                    AND (c.folded_block>$4 OR (c.folded_block=$4 AND $6=CASE WHEN c.last_block=$4 THEN c.last_block_hash
+                         ELSE (SELECT h.block_hash FROM shop.chain_checkpoint h
+                               WHERE (h.indexer,h.network,h.block_number)=(p.source,$2,$4)) END)))
                 AND NOT EXISTS (SELECT FROM shop.chain_checkpoint h
                   WHERE (h.indexer,h.network,h.block_number)=(p.source,$2,$4) AND h.block_hash<>$6)
                 AND CASE WHEN p.source='trade_events' THEN EXISTS (

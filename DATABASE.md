@@ -19766,6 +19766,10 @@ keys. A cursor past the height without the exact event is insufficient.
 For both Shop and LAND, a retained checkpoint hash at the inclusion
 height must match the receipt's block hash. LAND keeps the checkpoint
 height and hash on its cursor. Other checkpoint heights do not apply.
+Shop reads the publication, so a pass that has read later blocks does not
+withdraw the answer. At the published height itself the hash is required.
+It is the cursor's when that is also its last block, and the checkpoint's
+otherwise. Without one the effects stay unpublished.
 Above that height the same transaction can reappear with different effects.
 Compare the published event with the decoded token and parties, order and
 terms or signed handle, caller and execution data. LAND transfers need the

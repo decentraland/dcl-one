@@ -300,6 +300,70 @@ async fn receipt_precedes_publication_and_replacement_withdraws_it() {
     db.drop().await;
 }
 
+/// A pass commits windows past the published block before it folds them. What
+/// is published stays so, and only for the block hash the fold stands on.
+#[tokio::test]
+async fn a_pass_ahead_of_the_fold_keeps_its_effects_published() {
+    let Some(db) = OwnDb::create("effects_ahead").await else {
+        return;
+    };
+    let (state, app, served, server, headers) = fixture(db.pool.clone(), Duration::ZERO, 1).await;
+    sqlx::query("INSERT INTO shop.nft_event(network,block_number,log_index,block_time,kind,emitter,contract_address,token_id,from_address,to_address,tx_hash)
+         VALUES ('ethereum',$1,1,1,'transfer',$2,$2,$3::text::numeric,$4,$5,$6)")
+        .bind(BLOCK).bind(nft::DCL_REGISTRAR).bind(alloy_primitives::U256::from_str_radix(&hash('1')[2..],16).unwrap().to_string())
+        .bind(nft::ZERO_ADDRESS).bind(address()).bind(hash('c')).execute(&db.pool).await.unwrap();
+    sqlx::query("INSERT INTO shop.chain_cursor(indexer,network,start_block,last_block,last_block_hash,fold_through,folded_block,folded_at,full_history,chain_id)
+         VALUES ('nft','ethereum',0,$1,$2,$3,$3,timezone('UTC', now()),true,1)")
+        .bind(BLOCK + 1).bind(hash('b')).bind(BLOCK).execute(&db.pool).await.unwrap();
+    let checkpoint = |digit: char| {
+        sqlx::query("INSERT INTO shop.chain_checkpoint(indexer,network,block_number,block_hash,block_time) VALUES ('nft','ethereum',$1,$2,1)
+             ON CONFLICT (indexer,network,block_number) DO UPDATE SET block_hash=EXCLUDED.block_hash")
+            .bind(BLOCK).bind(hash(digit)).execute(&db.pool)
+    };
+    checkpoint('a').await.unwrap();
+    let (status, result) = call(&app, body(), headers.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["published"], true, "{result}");
+
+    let q = query();
+    let r: Receipt = serde_json::from_value(served.lock().clone()).unwrap();
+    let es = events(&q, &r, BLOCK).unwrap();
+    let (block_hash, viewer) = (hash('a'), address());
+    let read = || {
+        publication(
+            &state,
+            ChainNet::Ethereum,
+            &q,
+            BLOCK,
+            &block_hash,
+            &es,
+            &viewer,
+        )
+    };
+    checkpoint('b').await.unwrap();
+    assert_eq!(read().await.unwrap(), Some(false), "another hash");
+    // The hash of a later block says nothing about the fold's.
+    for change in [
+        "DELETE FROM shop.chain_checkpoint",
+        "UPDATE shop.chain_cursor SET last_block_hash = '0x' || repeat('a', 64)",
+    ] {
+        sqlx::query(change).execute(&db.pool).await.unwrap();
+        assert_eq!(read().await.unwrap(), Some(false), "no hash: {change}");
+    }
+    checkpoint('a').await.unwrap();
+    assert_eq!(read().await.unwrap(), Some(true));
+    sqlx::query("UPDATE shop.chain_cursor SET last_block = $1, fold_through = $1 - 1, folded_block = $1 - 1")
+        .bind(BLOCK)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(read().await.unwrap(), Some(false), "read and not folded");
+    server.abort();
+    drop(app);
+    drop(state);
+    db.drop().await;
+}
+
 #[test]
 fn bursts_and_new_hashes_have_separate_wallet_limits() {
     let checks = Checks::default();
