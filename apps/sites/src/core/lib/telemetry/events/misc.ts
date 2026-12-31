@@ -49,6 +49,28 @@ export type MiscEvents = {
     ua: string;
     url: string;
   };
+  download_started: {
+    arch: "amd64" | "arm64";
+    auth_state: "anonymous" | "authenticated";
+    click_id?: string;
+    download_target: "desktop_installer";
+    href: string;
+    mac_arch?: "apple_silicon" | "intel" | "unknown";
+    ms_since_click?: number;
+    os: "Windows" | "macOS";
+    place?: "download-success-footer";
+    revisit: number;
+    started_at: number;
+    track_called_at: number;
+    track_deferred: boolean;
+    track_delivered_at: number;
+    utm_campaign?: string;
+    utm_content?: string;
+    utm_medium?: string;
+    utm_org?: string;
+    utm_source?: string;
+    utm_term?: string;
+  };
   ffw_shop_landing: {
     item_id: string;
     nid: string;
