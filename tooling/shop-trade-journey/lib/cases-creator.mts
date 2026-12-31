@@ -6,7 +6,7 @@ import { creditsOff } from "./credits.mts";
 import type { Minted } from "./chain.mts";
 import { fakeCredits } from "./stage.mts";
 import type { Card } from "./world-guard.mts";
-import { discounted, listingCard, paysListing } from "./creator-credits.mts";
+import { creatorTold, discounted, listingCard, paysListing } from "./creator-credits.mts";
 import { forbidPaidIssue, isolateRelay } from "./polygon-relay.mts";
 import { onlyOf } from "./staged.mts";
 import { putsOnSale } from "./create.mts";
@@ -15,8 +15,8 @@ import {
   OFF_SALE, ON_SALE, opensInCreate, REDUCED, seesPrice, mayPayRemoval, requireRemoval, storePage, storeRemoval, storeRow, takesOffSale, type Made,
 } from "./creator.mts";
 import { Waiting, type StepTools } from "./evidence.mts";
-import { inbox, linksTo, linksToItem, recentShopNotice, shopDestination, parcelAt, verifyDestination, type Notice } from "./notifications.mts";
-import { creditsDown, hasCredits, INDEXED_MS, inMyItems, lower, notified, opensBell, purchase, PAGE_MS, panelOf, watchBell, type Context, type Scenario, type Step } from "./scenarios.mts";
+import { inbox, recentShopNotice, shopDestination, parcelAt, verifyDestination, type Notice } from "./notifications.mts";
+import { creditsDown, hasCredits, INDEXED_MS, inMyItems, lower, opensBell, purchase, PAGE_MS, panelOf, watchBell, type Context, type Scenario, type Step } from "./scenarios.mts";
 import { buyItem, figure, itemOf, priceIn, tokensOf, type Token } from "./shop.mts";
 import { cancels, endsDiscount, issues, opensSales, payment, sellsNew } from "./stops.mts";
 
@@ -102,7 +102,6 @@ const STORE = [
       steps(c) {
         let [item, card, token]: [Made?, Card?, Minted?] = [];
         let [had, price] = [NaN, NaN];
-        const bought = (n: Notice) => linksTo(n, token!) || linksToItem(n, item!);
         return [
           finds(c, ON_SALE!, i => { requireListing(i); item = i; }),
           c.gas ? hasCredits(c, c.b, credits => (had = credits)) : holdsCredits(c, c.b, 100),
@@ -125,7 +124,7 @@ const STORE = [
           },
           creditsDown(c, c.b, () => had, () => price),
           owned(c, c.b, () => token!),
-          notified(c, c.a, "B bought its item", () => ({ type: "item_sold", about: bought })),
+          creatorTold(c, () => item!, () => token!),
         ];
       },
     },

@@ -3,8 +3,9 @@ import type { Asked } from "./asked.mts";
 import { owned } from "./case.mts";
 import type { Minted } from "./chain.mts";
 import { about, finds, FOR_DISCOUNTS, FULL, PCT, REDUCED, requireListing, seesPrice, startsDiscountInStore, type Made } from "./creator.mts";
+import { linksTo, linksToItem } from "./notifications.mts";
 import { AMOY } from "./places.mts";
-import { creditsDown, hasCredits, lower, purchase, type Context, type Step } from "./scenarios.mts";
+import { creditsDown, hasCredits, lower, notified, purchase, type Context, type Step } from "./scenarios.mts";
 import { buyItem, priceIn } from "./shop.mts";
 import { startsDiscount } from "./stops.mts";
 import { cardFor, checkPurchase, type Card, type Discount } from "./world-guard.mts";
@@ -30,6 +31,10 @@ export function paysListing(asked: Asked, buyer: string, card: Card | undefined,
   checkPurchase(asked, buyer, card, sends ? asked.credits?.[0] ?? undefined : undefined, discount);
   return asked.what;
 }
+
+/** The creator is told that B bought its item. The notice leads to the new token, or to the item. */
+export const creatorTold = (c: Context, item: () => Made, token: () => Minted): Step =>
+  notified(c, c.a, "B bought its item", () => ({ type: "item_sold", about: n => linksTo(n, token()) || linksToItem(n, item()) }));
 
 /** B pays the lower price of an item in its creator's discount. The run ends the discount afterwards. */
 export function buysDiscounted(c: Context): Step[] {
@@ -59,5 +64,6 @@ export function buysDiscounted(c: Context): Step[] {
     },
     creditsDown(c, c.b, () => had, () => price),
     owned(c, c.b, () => token!),
+    creatorTold(c, its, () => token!),
   ];
 }
