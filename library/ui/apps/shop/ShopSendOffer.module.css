@@ -210,6 +210,10 @@
   }
 
   @media (max-width: 767px) {
+    .tried {
+      display: none;
+    }
+
     .fields {
       grid-template-columns: minmax(0, 1fr);
     }

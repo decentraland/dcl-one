@@ -1028,13 +1028,20 @@ unsafe extern "C" fn first(ctx: Context, _: Raw, argc: c_int, argv: *mut Raw) ->
     let cursor = with(|core| core.components[table].values.cursor());
     let found = loop {
         let next = with(|core| {
-            let (key, _) = core.components[table].values.next(&cursor)?;
-            Some((key, core.key_value(ctx, key)))
+            let component = &core.components[table];
+            let (key, value) = component.values.next(&cursor)?;
+            Some((
+                key,
+                core.key_value(ctx, key),
+                qjs::JS_DupValue(ctx, value),
+                component.copy,
+            ))
         });
-        let Some((key, entity)) = next else {
+        let Some((key, entity, value, copy)) = next else {
             break qjs::JS_NULL;
         };
-        let value = got(ctx, table, key, entity);
+        // Keep our own reference and release the core first. A getter can remove this value.
+        let value = copied(ctx, value, copy, (table, key));
         let held = match qjs::JS_IsException(value) {
             true => value,
             false => {

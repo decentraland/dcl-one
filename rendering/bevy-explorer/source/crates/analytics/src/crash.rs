@@ -64,9 +64,26 @@ pub fn refresh_crash_snapshot(
     });
 }
 
+/// What the page knows of a crash that running out of memory explains, as boot.js's crash watchdog
+/// words it.
+pub struct MemoryCrash {
+    /// `engine`, `page`, `graphics_device`, `graphics_host`, or `graphics` when the driver did not
+    /// say which of the last two
+    pub domain: String,
+    /// `confirmed` when the error that stopped the engine tells of it, `suspected` when memory was
+    /// only refused some time before
+    pub confidence: String,
+    /// From the refusal to the stop.
+    pub refused_ms_before: u32,
+}
+
 /// The Segment request for an Explorer Error, `(url, body)`, with the common fields as the engine
 /// last knew them. None before the terms are accepted, or while the engine holds the snapshot.
-pub fn crash_batch(message: &str, source: &str) -> Option<(String, String)> {
+pub fn crash_batch(
+    message: &str,
+    source: &str,
+    memory: Option<MemoryCrash>,
+) -> Option<(String, String)> {
     let guard = SNAPSHOT.try_lock_ignore_poison()?;
     let snapshot = guard.as_ref().filter(|s| s.consent)?;
     let item = build_segment_event_batch_item(
@@ -97,6 +114,14 @@ pub fn crash_batch(message: &str, source: &str) -> Option<(String, String)> {
             "settings_changed".to_owned(),
             snapshot.settings.clone().into(),
         );
+        if let Some(memory) = memory {
+            properties.insert("memory_domain".to_owned(), memory.domain.into());
+            properties.insert("memory_confidence".to_owned(), memory.confidence.into());
+            properties.insert(
+                "memory_refused_ms_before".to_owned(),
+                memory.refused_ms_before.into(),
+            );
+        }
     }
     let item = item.to_string();
     Some((
@@ -123,11 +148,11 @@ mod tests {
                 settings,
             })
         };
-        assert!(crash_batch("panicked at x", "panic").is_none());
+        assert!(crash_batch("panicked at x", "panic", None).is_none());
         set(false, None, Default::default());
-        assert!(crash_batch("panicked at x", "panic").is_none());
+        assert!(crash_batch("panicked at x", "panic", None).is_none());
         set(true, None, Default::default());
-        let (url, body) = crash_batch("panicked at x", "panic").unwrap();
+        let (url, body) = crash_batch("panicked at x", "panic", None).unwrap();
         assert_eq!(url, SEGMENT_BATCH_URL);
         let body: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(body["writeKey"], "k");
@@ -153,7 +178,7 @@ mod tests {
             Some(("-*,bevy-test".into(), "bevy-test".into())),
             settings,
         );
-        let (_, body) = crash_batch("panicked at x", "panic").unwrap();
+        let (_, body) = crash_batch("panicked at x", "panic", None).unwrap();
         let body: serde_json::Value = serde_json::from_str(&body).unwrap();
         let properties = &body["batch"][0]["properties"];
         assert_eq!(properties["feature_flags"], "-*,bevy-test");
@@ -163,5 +188,18 @@ mod tests {
             serde_json::json!({ "Fog": "Off" })
         );
         assert_eq!(properties["session_id"], "s");
+        assert!(properties.get("memory_domain").is_none());
+
+        let memory = MemoryCrash {
+            domain: "graphics_host".into(),
+            confidence: "suspected".into(),
+            refused_ms_before: 600_000,
+        };
+        let (_, body) = crash_batch("the device was lost", "gpu", Some(memory)).unwrap();
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let properties = &body["batch"][0]["properties"];
+        assert_eq!(properties["memory_domain"], "graphics_host");
+        assert_eq!(properties["memory_confidence"], "suspected");
+        assert_eq!(properties["memory_refused_ms_before"], 600_000);
     }
 }

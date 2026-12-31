@@ -3,6 +3,8 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import type { AuthIdentity } from "@web-core/auth/identity";
+import { managedTypedDataCheck } from "@/data/lib/auth/managed-typed-data";
+import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { createCartStore, ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { type CartStorage, type CartStore } from "@shop/cart/store";
 import type { OfferFetcher } from "@shop/cart/revalidate";
@@ -10,7 +12,7 @@ import type { CartListingRef, PurchaseOffer, PurchaseState } from "@shop/model/p
 import type { Session } from "@shop/model/settlement";
 import { BOOK, SIGNED_OUT, web2, web3 } from "@shop/payment/fixtures";
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
-import { batchAuthorization, createFakeChain, createFakeEvidence, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet, creatorTrade, resaleTrade, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { batchAuthorization, createFakeChain, createFakeEvidence, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet, creatorTrade, mintLog, resaleTrade, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import type { SettlementResolvers } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
 import { ShopServicesProvider, type ShopServices } from "@dcl/one-ui/apps/shop/checkout/services";
 
@@ -28,6 +30,8 @@ export type DemoLine = {
 };
 
 export type DemoScenario = {
+  /** The cart the page buys from, when it isn't this demo's. */
+  pageCart?: CartStore;
   session: "signedOut" | "web2" | "web3";
   lines?: DemoLine[];
   offers?: "live" | "outage" | "failing" | "repriced" | "sold";
@@ -100,7 +104,17 @@ export function createDemo(s: DemoScenario) {
   const chain = createFakeChain();
   const evidence = createFakeEvidence(chain);
   let clock = 0;
-  const relay = createFakeRelay({ mode: s.relay ?? "ok", chain, confirm: s.confirm ?? "success" });
+  // A sale that goes through makes the buyer a copy of each item it pays for, as its collection logs it.
+  let issued = 0;
+  const onRelay = (hash: string) => {
+    const { lines: held, checkout } = (s.pageCart ?? cart).getSnapshot();
+    const paying = checkout?.groups.find((g) => g.status === "authorizing" || g.status === "submitted");
+    // Buy now pays from a cart of its own, for the item it was given.
+    const sold = paying ? held.filter((line) => paying.lineIds.includes(line.id)) : lines.map(({ line }) => line);
+    const copies = sold.flatMap(({ asset: { contract, token }, quantity }) => (token.kind === "item" ? Array.from({ length: quantity }, () => [contract, token.itemId] as const) : []));
+    chain.logs.set(hash.toLowerCase(), copies.map(([contract, itemId], i) => mintLog(contract, itemId, BOOK.buyer, ++issued, i)));
+  };
+  const relay = createFakeRelay({ mode: s.relay ?? "ok", chain, confirm: s.confirm ?? "success", onRelay });
   const balanceCents = s.balanceCents ?? 100_000;
   const shop = createFakeShop({
     userCredits: () => ({
@@ -111,8 +125,8 @@ export function createDemo(s: DemoScenario) {
       ...(s.cardPurchases ? { cardPurchases: s.cardPurchases } : {}),
     }),
     authorizeCreditBatch: ({ body }) => {
-      if (s.authorize === "insufficient") return { status: 402, body: { error: "Insufficient USD credits", balanceCents, requiredCents: balanceCents + 250 } };
-      if (s.authorize === "disabled") return { status: 404, body: { error: "USD credits are not enabled" } };
+      if (s.authorize === "insufficient") return { status: 402, body: { ok: false, error: "Insufficient credits", message: "Insufficient credits", balanceCents, requiredCents: balanceCents + 250 } };
+      if (s.authorize === "disabled") return { status: 404, body: { ok: false, error: "USD credits are not enabled" } };
       return batchAuthorization((body as { items: { usdPriceCents: number }[] }).items);
     },
     cancelCreditAuthorizations: ({ body }) => ({ released: (body as { salts: string[] }).salts.length, retired: 0, spendableAtSeconds: null }),
@@ -139,6 +153,17 @@ export function createDemo(s: DemoScenario) {
       return hash;
     },
   });
+
+  // An email account signs with its in-app wallet, which checks what it signs as in the Shop. The fake wallet only answers
+  // the signature, and the collection factories say every collection is theirs.
+  const signer =
+    session.kind === "web2"
+      ? managedShopProvider(
+          BOOK.buyer,
+          async (typed, from) => (await wallet.request({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed)] })) as string,
+          managedTypedDataCheck(() => async () => `0x${"1".padStart(64, "0")}`),
+        )
+      : wallet;
 
   const offersMode = s.offers ?? "live";
   const fetchOffers: OfferFetcher | null =
@@ -197,7 +222,7 @@ export function createDemo(s: DemoScenario) {
   const host: ShopWalletHost = {
     identity: session.kind === "signedOut" ? null : demoIdentity(BOOK.buyer),
     walletKind: session.kind === "web3" ? "web3" : session.kind === "web2" ? "managed" : null,
-    provider: s.noSigner ? null : () => wallet,
+    provider: s.noSigner ? null : () => signer,
     onSignIn: () => {},
     onConnectWallet: () => {},
     onSwitchAccount: () => {},

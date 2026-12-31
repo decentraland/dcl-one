@@ -27,12 +27,12 @@ import { sameAddress } from "@shop/model/address";
 import { formatMana, typedManaProblem, type ManaWei } from "@shop/model/money";
 import { assertReviewLive, liveWhile, ReviewEndedError } from "@shop/model/review";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
-import { DialogBody, DialogButton, DialogCtas, DialogNote, DialogShell, DialogWarning, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../checkout/components/CheckoutDialog";
+import { DialogBody, DialogButton, DialogCtas, DialogShell, DialogWarning, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../checkout/components/CheckoutDialog";
 import { AllowMarketplace } from "../market/components/AllowMarketplace";
 import { formatDate, ManaAmount, manaNetworkOf, useShopProvider } from "../market/components/kit";
 import { tomorrow } from "../market/components/OfferDialog";
-import { BlockedBody, DialogHint, TokenAsset, TokenDoneBody, type Block } from "../market/components/tokenDialog";
-import { useTradesOnEthereum } from "../market/emailTrading";
+import { BlockedBody, DialogHint, TokenAsset, TokenDoneBody, useSignerBlock, type Block } from "../market/components/tokenDialog";
+import { useTradesAfterSignIn, useTradesOnEthereum } from "../market/emailTrading";
 import { ethereumWalletNow, holdWallet } from "../market/ethereum/capability";
 import { headBlock } from "../market/ethereum/chain";
 import { REPORTED_LINE } from "../detail/reportedToken";
@@ -98,6 +98,8 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
   const [lessor] = useState(account);
   const capable = useTradesOnEthereum(asset);
   const provider = useShopProvider({ managed: true });
+  const signsInFirst = useTradesAfterSignIn(asset);
+  const signerBlock = useSignerBlock({ what: "Listing LAND for rent", managed: true, sendsOn: null });
   const [price, setPrice] = useState("");
   const [periods, setPeriods] = useState<readonly PeriodOption[]>([]);
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_EXPIRATION_DAYS * DAY));
@@ -157,7 +159,7 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
     : reported
       ? { text: REPORTED_LINE }
       : !capable
-        ? { text: NOT_NOW }
+        ? (signsInFirst && signerBlock) || { text: NOT_NOW }
         : empty
           ? { text: NO_PARCELS }
           : null;
@@ -309,7 +311,7 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
           <TokenAsset token={asset} />
           {approval.isError ? (
             <Alert tone="error" control={<Button size="sm" variant="secondary" onClick={() => void approval.refetch()}>Try again</Button>}>
-              We couldn&apos;t check the Rentals contract&apos;s permission, so it can&apos;t be listed yet.
+              We couldn&apos;t check if the Rentals contract is authorized, so it can&apos;t be listed yet.
             </Alert>
           ) : null}
           <form
@@ -351,9 +353,9 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
                 />
               ))}
             </fieldset>
-            <DialogNote>
-              Renters pay for all the days at once, in <ShopManaText network={network} /> on Ethereum. {!held && approval.data === false ? "You first authorize the Rentals contract to transfer your LAND, which has a network fee. Listing it is free." : "Listing is free."} Removing the listing before its date has a network fee.
-            </DialogNote>
+            <Alert tone="info" role="note">
+              Renters pay for all the days at once, in <ShopManaText network={network} /> on Ethereum. {held || approval.data ? "Listing is free. " : approval.data === false ? "You first authorize the Rentals contract to transfer your LAND, which has a network fee. Listing it is free. " : ""}Removing the listing before its date has a network fee.
+            </Alert>
             <DialogCtas>
               <DialogButton variant="secondary" onClick={close}>
                 Cancel
@@ -418,7 +420,7 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
               List for rent
             </DialogButton>
           </DialogCtas>
-          <DialogHint>No wallet pop-up: confirming here signs it from your email account, with no network fee.</DialogHint>
+          <DialogHint>Confirming here signs it from your email account, with no network fee.</DialogHint>
         </DialogBody>
       ) : null}
 

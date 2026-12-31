@@ -97,20 +97,21 @@ export type CompactProfile = {
 }
 
 /** The most addresses one `getCompactProfiles` call takes (the engine rejects more). */
-const MAX_IDENTITIES = 200
+const IDENTITY_BATCH = 200
 
 /**
  * Resolve display identity for a list of addresses through the ENGINE's profile cache —
- * the one the nametags, chat and passport UI already read — in one call: the engine asks the
- * catalyst for the compact profiles of every address it doesn't already hold, in batches, and
- * anyone already on screen costs nothing. Returns a lookup that always answers: an address
- * with no (or an unresolvable) profile falls back to its shortened form, as does every address
- * past the first `MAX_IDENTITIES`.
+ * the one the nametags, chat and passport UI already read — `IDENTITY_BATCH` to a call, one call
+ * after another: the engine asks the catalyst for the compact profiles of every address it doesn't
+ * already hold, in batches, and anyone already on screen costs nothing. Returns a lookup that
+ * always answers: an address with no (or an unresolvable) profile falls back to its shortened form.
  */
 export async function fetchIdentities(addresses: string[]): Promise<(address: string) => ProfileIdentity> {
   const unique = [...new Set(addresses.filter((a) => a !== '').map(profileKey))]
-  if (unique.length > MAX_IDENTITIES) console.error(`[profile] ${unique.length} addresses asked for, resolving the first ${MAX_IDENTITIES}`)
-  const found = await BevyApi.getCompactProfiles(unique.slice(0, MAX_IDENTITIES)).catch((): CompactProfile[] => [])
+  const found: CompactProfile[] = []
+  for (let i = 0; i < unique.length; i += IDENTITY_BATCH) {
+    found.push(...(await BevyApi.getCompactProfiles(unique.slice(i, i + IDENTITY_BATCH)).catch((): CompactProfile[] => [])))
+  }
   const resolved = new Map(found.map((profile) => [profileKey(profile.pointer), profile]))
   return (address) => identityOf(resolved.get(profileKey(address)), address)
 }

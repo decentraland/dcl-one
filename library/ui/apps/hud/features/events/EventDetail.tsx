@@ -7,7 +7,7 @@ import type { EventData } from '@explorer-core/engine/protocol'
 import { openPopup } from '../../design'
 import { useSession } from '../session/SessionContext'
 import { openShareMenu } from './EventCard'
-import { eventPlaceText, eventTimeText, scheduleDates, scheduleText } from './eventFormat'
+import { eventOn, eventPlaceText, eventTimeText, scheduleDates, scheduleText } from './eventFormat'
 import { useEventActions } from './useEventActions'
 import styles from './EventDetail.module.css'
 import { EventDetailPanel } from '@dcl/one-ui'
@@ -15,16 +15,17 @@ import { EventDetailPanel } from '@dcl/one-ui'
 /** Travels to the event; false when it could not, and the detail stays open. */
 export type EventJumpIn = (event: EventData) => boolean
 
-function EventDetail({ eventId, onJumpIn, onClose }: { eventId: string; onJumpIn?: EventJumpIn; onClose: () => void }): React.JSX.Element | null {
+function EventDetail({ eventId, start, onJumpIn, onClose }: { eventId: string; start: string | null; onJumpIn?: EventJumpIn; onClose: () => void }): React.JSX.Element | null {
   const { store } = useSession().events.data
   const actions = useEventActions()
-  const event = store.byId[eventId]
+  const held = store.byId[eventId]
   // the page closed under it and dropped its events
-  const gone = event == null
+  const gone = held == null
   useEffect(() => {
     if (gone) onClose()
   }, [gone, onClose])
-  if (event == null) return null
+  if (held == null) return null
+  const event = start == null ? held : eventOn(held, new Date(start))
   const place = event.place_id != null ? store.places[event.place_id] : undefined
   const jumpIn = (): void => {
     if ((onJumpIn ?? actions.jumpIn)(event)) onClose()
@@ -38,7 +39,7 @@ function EventDetail({ eventId, onJumpIn, onClose }: { eventId: string; onJumpIn
         organizer={event.user_name ?? undefined}
         live={event.live}
         description={event.description}
-        dates={scheduleDates(event).map((date) => ({
+        dates={scheduleDates(held).map((date) => ({
           id: String(date.getTime()),
           label: scheduleText(date, event.duration ?? 0),
           dateTime: date.toISOString(),
@@ -56,6 +57,7 @@ function EventDetail({ eventId, onJumpIn, onClose }: { eventId: string; onJumpIn
   )
 }
 
-export function openEventDetail(eventId: string, onJumpIn?: EventJumpIn): void {
-  openPopup((close) => <EventDetail eventId={eventId} onJumpIn={onJumpIn} onClose={close} />, { deep: true })
+/** `start` is the date the pressed card showed, where a repeating event has a card for each. */
+export function openEventDetail(eventId: string, onJumpIn?: EventJumpIn, start: string | null = null): void {
+  openPopup((close) => <EventDetail eventId={eventId} start={start} onJumpIn={onJumpIn} onClose={close} />, { deep: true })
 }

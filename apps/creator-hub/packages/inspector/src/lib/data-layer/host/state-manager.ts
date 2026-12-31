@@ -1,10 +1,4 @@
-import type {
-  ComponentDefinition,
-  CompositeDefinition,
-  Entity,
-  IEngine,
-  OnChangeFunction,
-} from '@dcl/ecs';
+import type { ComponentDefinition, Entity, IEngine, OnChangeFunction } from '@dcl/ecs';
 import { CrdtMessageType } from '@dcl/ecs';
 import type { FileSystemInterface } from '../types';
 import type { InspectorPreferences } from '../../logic/preferences/types';
@@ -24,6 +18,8 @@ export interface BaseOperation {
   componentName: string;
   operation: CrdtMessageType;
   timestamp: number;
+  /** What the component held before the transaction, or undefined when the entity had none. */
+  previousValue: unknown;
 }
 
 export interface SceneOperation extends BaseOperation {
@@ -70,6 +66,8 @@ export interface StateManagerOptions {
 export const IDLE_WAIT_TIMEOUT_MS = 30_000;
 export const IDLE_WAIT_TIMEOUT_ERROR = 'Timed out waiting for the scene to finish saving';
 
+const getValueKey = (entity: Entity, componentName: string) => `${entity}:${componentName}`;
+
 export class StateManager {
   private providers = new Map<string, StateProvider>();
   private pendingTransaction: Transaction | null = null;
@@ -86,6 +84,12 @@ export class StateManager {
   // silently lost even though the engine already holds it.
   private captureSuspended = false;
   private capturingRollback = false;
+  // What every component held after the last change. The engine reports a change once it already
+  // holds the new value, and an autosave can dump it before the change commits, so neither can
+  // tell what an edit replaced.
+  private readonly knownValues = new Map<string, unknown>();
+  // What the components in the pending transaction held before it, however often it changes them.
+  private readonly pendingPreviousValues = new Map<string, unknown>();
   private readonly fs: FileSystemInterface;
   private readonly engine: IEngine;
   private readonly getInspectorPreferences: () => InspectorPreferences;
@@ -107,20 +111,26 @@ export class StateManager {
     this.providers.delete(name);
   }
 
-  getProvider<T extends StateProvider>(name: string): T | undefined {
-    return this.providers.get(name) as T;
-  }
-
+  /** Call it once the scene is in the engine: an undo goes back to what the engine holds now. */
   createOnChangeHandler(): OnChangeFunction {
+    this.readKnownValues();
+
     return (entity, operation, component, componentValue) => {
+      const componentName = component?.componentName || 'unknown';
+      const key = getValueKey(entity, componentName);
+      const replacedValue = this.knownValues.get(key);
+      this.knownValues.set(key, componentValue);
       if (this.captureSuspended) return;
+
+      if (!this.pendingPreviousValues.has(key)) this.pendingPreviousValues.set(key, replacedValue);
 
       const opType = this.determineOperationType(operation, component);
       const baseOp = {
         entity,
-        componentName: component?.componentName || 'unknown',
+        componentName,
         operation,
         timestamp: Date.now(),
+        previousValue: this.pendingPreviousValues.get(key),
       };
 
       let op: Operation;
@@ -140,6 +150,14 @@ export class StateManager {
 
       this.addToCurrentTransaction(op);
     };
+  }
+
+  private readKnownValues(): void {
+    for (const component of this.engine.componentsIter()) {
+      for (const [entity, value] of this.engine.getEntitiesWith(component)) {
+        this.knownValues.set(getValueKey(entity, component.componentName), value);
+      }
+    }
   }
 
   private determineOperationType(
@@ -227,6 +245,7 @@ export class StateManager {
     const transaction = this.pendingTransaction;
     this.pendingTransaction = null;
     transaction.completed = true;
+    this.pendingPreviousValues.clear();
 
     this.transactionQueue.push(transaction);
     await this.processTransactionQueue();
@@ -346,11 +365,6 @@ export class StateManager {
     const result = this.explicitTail.then(run, run);
     this.explicitTail = result.catch(() => undefined);
     return result;
-  }
-
-  getComposite(): CompositeDefinition | null {
-    const compositeProvider = this.getProvider('composite');
-    return (compositeProvider as any)?.getComposite?.() || null;
   }
 
   async dispose(): Promise<void> {

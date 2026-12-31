@@ -566,11 +566,11 @@ CREATE INDEX event_coords_idx ON explore.event (coordinates_x, coordinates_y);
 -- orders by it (moderation_pending, DESC NULLS LAST) cannot use a btree in
 -- either direction, so the old event_next_start_idx served nothing.
 CREATE INDEX event_approved_live_idx ON explore.event (approved, next_finish_at);
--- Only a full local window with an end date can need more occurrences.
--- Keep the threshold aligned with recurrence::MAX_OCCURRENCES.
-CREATE INDEX event_window_expiry_idx ON explore.event (finish_at, id)
-    WHERE origin = 'local' AND recurrent AND NOT rejected AND NOT deleted
-      AND raw->>'recurrent_until' IS NOT NULL AND cardinality(recurrence_dates) >= 1000;
+-- The local series whose stored dates can end before their rule: by the end of
+-- the rule (NULL for one bounded by a count alone), so that the hourly pass
+-- (events/recurrence.rs due_series_sql) reads no series whose rule has ended.
+CREATE INDEX event_window_expiry_idx ON explore.event (explore.utc_timestamp_c37f040ae6c2(raw->>'recurrent_until'), finish_at)
+    WHERE origin = 'local' AND recurrent AND NOT rejected AND NOT deleted;
 -- The notification scan bounds candidates by the final series finish before
 -- expanding occurrences. next_finish_at may be stale between mirror refreshes.
 CREATE INDEX event_notifications_live_idx ON explore.event (finish_at, id) WHERE approved;

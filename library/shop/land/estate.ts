@@ -6,6 +6,7 @@
 
 import { decodeFunctionResult, encodeAbiParameters, encodeFunctionData, keccak256, parseAbi, parseAbiParameters, type Hex } from "viem";
 
+import { MULTICALL3, MULTICALL_ABI } from "../model/multicall";
 import { landTokenId } from "./contracts";
 import { readContract, type ChainReader } from "./read";
 
@@ -13,14 +14,6 @@ export const estateRegistryAbi = parseAbi([
   "function getFingerprintV2(uint256 estateId) view returns (bytes32)",
   "function getEstateSize(uint256 estateId) view returns (uint256)",
   "function estateLandIds(uint256 estateId, uint256 index) view returns (uint256)",
-]);
-
-/** Multicall3, at this address on every chain the Shop reads: it answers many reads from one block. */
-const MULTICALL3 = "0xcA11bde05977b3631167028862bE2a173976CA11";
-const multicallAbi = parseAbi([
-  "struct Call { address target; bytes callData; }",
-  "struct Result { bool success; bytes returnData; }",
-  "function tryAggregate(bool requireSuccess, Call[] calls) view returns (Result[] returnData)",
 ]);
 
 /** Parcels read in one call: the node's relay refuses a larger request (an Estate can hold thousands). */
@@ -51,7 +44,7 @@ export async function readEstateAsShown(
   const read = async (from: number) => {
     const parcels = Array.from({ length: Math.min(PARCELS_PER_CALL, ids.size - from) }, (_, index) => call("estateLandIds", [id, BigInt(from + index)]));
     const calls = [call("getFingerprintV2", [id]), call("getEstateSize", [id]), ...parcels];
-    const results = await readContract<readonly { success: boolean; returnData: Hex }[]>(reader, MULTICALL3, multicallAbi, "tryAggregate", [false, calls], signal);
+    const results = await readContract<readonly { success: boolean; returnData: Hex }[]>(reader, MULTICALL3, MULTICALL_ABI, "tryAggregate", [false, calls], signal);
     const [fingerprint, size, ...held] = results;
     if (results.length !== calls.length || !fingerprint?.success || !size?.success) throw new Error("The Estate registry didn't answer");
     return {

@@ -9,11 +9,13 @@ import type { Eip1193Provider } from '@web-core/auth/eip1193'
 import type { ShopClient } from '@shop/api/shop'
 import { partitionCart, type CartGroup } from '@shop/cart/partition'
 import { presentPayment } from '@shop/payment/present'
+import { belowRelayMinimum } from '@shop/payment/rule'
 import type { CartStore } from '@shop/cart/store'
 import type { ChainReader } from '@dcl/one-ui/apps/shop/checkout/chain/rpc'
 import { reviewCart, type ResolvedLine } from '@dcl/one-ui/apps/shop/checkout/purchase/cart'
 import type { ApprovalRequest, GroupResult } from '@dcl/one-ui/apps/shop/checkout/purchase/executor'
 import type { RailContext } from '@dcl/one-ui/apps/shop/checkout/purchase/rail'
+import { SellerStoppedError } from '@dcl/one-ui/apps/shop/checkout/purchase/sellerCheck'
 import { createSpendGuard } from '@shop/checkout/purchase/spend-guard'
 import { purchaseIntent } from '@dcl/one-ui/apps/shop/checkout/purchase/intent'
 import { confirmIntent, intentProvider } from '@shop/market/lib/intentProvider'
@@ -23,7 +25,7 @@ import { friendlyError, isRejection, relayLimitText } from '@shop/checkout/lib/e
 import { getAuthorizationStatus, setAuthorization } from '@dcl/one-ui/apps/shop/checkout/lib/authorizations'
 import { isPendingTxError } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
 import type { ManaWei, UsdCents } from '@shop/model/money'
-import type { CartLine, PurchaseOffer } from '@shop/model/purchase'
+import type { CartLine, GroupFailure, PurchaseOffer } from '@shop/model/purchase'
 import type { Session } from '@shop/model/settlement'
 import type { StoredLogin } from '@explorer-core/features/auth/sso'
 import { SHOP_PROTOCOL, TERMINAL_STATES, type ShopBuyRequest, type ShopLine, type ShopOperationState, type ShopWalletKind } from '@dcl/one-ui/apps/shop/shopProtocol'
@@ -100,6 +102,14 @@ export const noManaSpent = (message: string): string => {
   const said = message.trim()
   return /no mana was spent/i.test(said) ? said : `${said}${/[.!?]$/.test(said) ? '' : '.'} No MANA was spent for it.`
 }
+/** A part of a checkout whose item is no longer available, after another part was bought. */
+export const GONE_PART_START = 'One of the items is no longer available'
+export const GONE_PART = `${GONE_PART_START}, so it wasn’t bought.`
+/** The same, `failure` saying whether a credit was issued for it, and whether an earlier try may have bought it. */
+export const gonePart = (failure: Pick<GroupFailure, 'creditsHeld' | 'maybeSent'>): string =>
+  `${failure.maybeSent ? `${GONE_PART_START}. Your earlier try may have gone through, so check My Items before you try again.` : GONE_PART}${failure.creditsHeld ? ' The Credits it held come back on their own.' : ''}`
+/** How a MANA sale that didn't go is said once another part was bought. */
+export const manaPart = (ran: { message: string; gone?: true }): string => (ran.gone ? GONE_PART : noManaSpent(ran.message))
 /** A sale that can't be built for MANA, for one item or several. */
 const cannotPayMana = (quote: Quote): string =>
   quote.items.length === 1 ? "This item can't be bought with MANA right now. No MANA was spent." : "These items can't be bought with MANA right now. No MANA was spent."
@@ -187,6 +197,9 @@ export interface ManaQuoted {
   /** Every sale's MANA together, in wei. */
   price: bigint
   balance: bigint
+  /** Whether the relay takes every sale: not one below its minimum, whose price here only sizes a Credits and MANA split. */
+  relayed: boolean
+  /** The balance covers it and the relay takes it. */
   pays: boolean
 }
 
@@ -196,7 +209,7 @@ export interface ManaQuoted {
  * closed dialog, already ended it. `cancelled`: closed on Authorize MANA, nothing of it went. `refused`: nothing of it
  * went, and it is back to reviewing; `retry` says how TRY AGAIN may follow.
  */
-type ManaRun = { kind: 'went'; confirmed: boolean } | { kind: 'settled' } | { kind: 'cancelled' } | { kind: 'refused'; message: string; retry: 'cancelled' | 'failed' | null }
+type ManaRun = { kind: 'went'; confirmed: boolean } | { kind: 'settled' } | { kind: 'cancelled' } | { kind: 'refused'; message: string; retry: 'cancelled' | 'failed' | null; gone?: true }
 
 /** One sale as the chain and the server read it now: its lines resolved, and its terms. */
 export type ManaSale = { resolved: Resolved; terms: ManaSaleTerms }
@@ -322,7 +335,8 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
    * chain phase 1 doesn't buy on). A cart is paid in MANA whole or not at all, so one item MANA can't buy leaves MANA
    * out for all of it. Each group is one sale (the Collection Store's mints together, a Marketplace's trades together),
    * built here from the lines as they read now and pinned: paying it later takes exactly that sale, or asks for a new
-   * confirmation. A balance short of the total still offers it.
+   * confirmation. A balance short of the total still offers it. A price below the relay's minimum is answered with
+   * `relayed` false: MANA alone can't pay it here, but its price still sizes a Credits and MANA split.
    */
   const quoteMana = async (
     cartLines: CartLine[],
@@ -367,7 +381,8 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
     // Only at venues whose execution evidence is verified: anywhere else a lost answer could never end.
     if (sales.some((s) => !verifiedVenue(s.group.key.chainId, s.terms.venue))) return null
     const price = sales.reduce((sum, s) => sum + s.price, 0n)
-    return { priced, sales, price, balance: manaBalance, pays: manaBalance >= price }
+    const taken = !priced.some(({ offer }) => belowRelayMinimum(offer))
+    return { priced, sales, price, balance: manaBalance, relayed: taken, pays: taken && manaBalance >= price }
   }
 
   /**
@@ -495,7 +510,7 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
         return
       }
       // Nothing of this sale went; what came before stands, and what comes after never starts.
-      co.failures.push(ran.kind === 'cancelled' ? MANA_REST_CANCELLED_PART : noManaSpent(ran.message))
+      co.failures.push(ran.kind === 'cancelled' ? MANA_REST_CANCELLED_PART : manaPart(ran))
       move(run, ran.kind === 'cancelled' ? 'cancelled' : 'failed')
       break
     }
@@ -689,7 +704,8 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
       settled(op, 'failed', {}, message, message)
       return { kind: 'settled' }
     }
-    return refused(message, result.status === 'skipped' ? 'cancelled' : 'failed')
+    const over = refused(message, result.status === 'skipped' ? 'cancelled' : 'failed')
+    return result.status === 'failed' && result.failure.gone && over.kind === 'refused' ? { ...over, gone: true } : over
   }
 
   /**
@@ -822,7 +838,7 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
     working: ShellPurchaseView,
     progress?: ShopPaymentProgress
   ): Promise<boolean> =>
-    new Promise((resolve) => {
+    new Promise((resolve, reject) => {
       let answered = false
       let state: 'ready' | 'waiting' | 'failed' = 'ready'
       let message: string | undefined
@@ -880,11 +896,18 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
           const landed = await getAuthorizationStatus(request.auth, ctx.buyer, request.requiredWei, ctx.reader).catch(() => false)
           if (!landed) {
             await attempt.authorize(() =>
-              setAuthorization({ auth: request.auth, active: true, provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl, gasless: ctx.gasless, relayOnly: ctx.relayOnly, review: ctx.review })
+              setAuthorization({ auth: request.auth, active: true, provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl, gasless: ctx.gasless, relayOnly: ctx.relayOnly, review: ctx.review, check: request.check })
             )
           }
+          await request.inEffect?.()
         } catch (e) {
           if (answered) return
+          // What it is for can't be bought any more: the purchase ends with that reason, as there is nothing to authorize for.
+          if (e instanceof SellerStoppedError) {
+            answered = true
+            reject(e)
+            return
+          }
           state = 'failed'
           message = authorizeFailure(e)
           retry = !relayOff(e)

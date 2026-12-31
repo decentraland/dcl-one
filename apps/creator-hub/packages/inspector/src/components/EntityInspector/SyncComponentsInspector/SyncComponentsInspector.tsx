@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback } from 'react';
 import { cx } from '../../../lib/utils/cx';
 import { CrdtMessageType, type ISyncComponentsType } from '@dcl/ecs';
 
@@ -28,7 +28,6 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
   const { NetworkEntity, SyncComponents, GltfContainer } = sdk.components;
 
   const hasSyncComponents = useHasComponent(entity, SyncComponents);
-  const hasNetworkEntity = useHasComponent(entity, NetworkEntity);
   const [componentValue, setComponentValue] = useComponentValue<ISyncComponentsType>(
     entity,
     SyncComponents,
@@ -56,17 +55,6 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
       });
     }
   }, []);
-
-  useEffect(() => {
-    if (!hasNetworkEntity && hasSyncComponents) {
-      sdk.operations.addComponent(entity, NetworkEntity.componentId);
-      sdk.operations.updateValue(NetworkEntity, entity, {
-        entityId: sdk.enumEntity.getNextEnumEntityId(),
-        networkId: 0,
-      });
-      void sdk.operations.dispatch();
-    }
-  }, [entity, hasSyncComponents]);
 
   const handleRemove = useCallback(async () => {
     sdk.operations.removeComponent(entity, NetworkEntity);

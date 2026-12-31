@@ -750,20 +750,28 @@ Transfer encryption keys only through deployment secret configuration.
 
 ### 6. Rebuild chain data and generated caches
 
-Imposters are generated scene images used for distant views. To copy an existing
-renderer imposter cache, choose the destination configured on the node.
-With `IMPOSTERS_DIR` set, supply the cache's realm from the node's realm table
-and the target `DATABASE_URL` for the publication ledger.
+Imposters are generated scene images used for distant views. Set
+`IMPOSTER_ZIP_OUTPUT` to the directory passed to `impost --zip-output`.
+It contains the `imposters/v<version>/<level>/` archive tree. With
+`IMPOSTERS_DIR` set, supply the target `DATABASE_URL` for the publication ledger.
 
 ```sh
-catalyst bvimposters seed "$IMPOSTER_REALM_CACHE" --realm "$IMPOSTER_REALM"
+catalyst bvimposters seed "$IMPOSTER_ZIP_OUTPUT"
 ```
 
 With `IMPOSTERS_DIR` unset, seed the evictable cache only.
 
 ```sh
-catalyst bvimposters seed "$IMPOSTER_REALM_CACHE" --store-root "$BVIMPOSTERS_STORE_ROOT"
+catalyst bvimposters seed "$IMPOSTER_ZIP_OUTPUT" --store-root "$BVIMPOSTERS_STORE_ROOT"
 ```
+
+Check the default store for `v1` coverage before releasing a native client,
+serving a web client that uses the engine's default imposter source, or
+enabling a mirror that points `BVIMPOSTERS_UPSTREAM_URL` there. Check the
+node's own store for a web client using the gateway's `/bvimposters`.
+Fetch a known occupied tile by its current key at each level in use and
+verify that the ZIP contains the matching spec, floor and any declared
+volume. An archive under an older path cannot satisfy that request.
 
 Check the DCL NAME reader with a known registered World and its current
 holder. When the local catalogue index is selected, a configured subgraph
@@ -1117,6 +1125,7 @@ target, not missing development work.
 | Profiles, saved avatar appearance and Genesis scenes | Catalyst downloads records, signing proofs and files from production Catalyst peers. See [step 3](#3-copy-genesis-content-before-dependent-database-imports). World scenes use `worlds-content-server` instead. |
 | Avatar profile pictures | Content sync downloads those a profile stores as files; `catalyst content repair-profile-snapshots` recovers missing active-profile renders. Pictures served by the separate `profile-images` service are not in content: copy them or let the [profile image worker](adr/2026-12-01-profile-image-worker.md) draw them again, then compare active profiles. |
 | Asset bundles and registry | No importer. With `ASSET_BUNDLES_DIR` set, requesting an entity's manifest from the target's `/ab-cdn` stores its bundles. Compare every active entity with the source registry before stopping to read from it. |
+| Bevy variants, distant views and satellite tiles | No importer, and `/ab-cdn` does not serve Bevy variants. Copy the converter's bucket. See [converted client files](#converted-client-files). |
 | LAND/NFT ownership, sale catalogues and third-party wearable providers | Chain indexers and catalogue mirrors rebuild them. Offers, rentals and favorites use the database imports. See [step 6](#6-rebuild-chain-data-and-generated-caches). |
 | Current MANA prices | The price feed fetches current quotes; this does not copy old quotes. |
 | `dcl-lists`: `/pois` and `/banned-names` | The lists mirror downloads the values published by `dcl-lists.decentraland.org` and stores them in the target DB. |
@@ -1215,6 +1224,44 @@ objects, and compare target URLs and checksums with the source. Configuring
 a mount does not promote existing bundle caches to durable publications. Test required
 independent reads with target fallback/generation disabled. Do not infer an
 additional historical archive or registry history from a missing SQL importer.
+
+#### Converted client files
+
+The converter publishes Unity bundles, Bevy variants and distant views to one
+bucket, which can also hold the satellite tiles. Clients read it directly. No
+importer covers it. If the target keeps reading the source's bucket, closing the
+source account breaks the target.
+
+1. Create a bucket and a public address in the target's account. Allow anonymous
+   reads of objects only, never listing or writing. A missing file must answer 404,
+   not 403: clients read 404 as "not converted". If the storage answers 403,
+   translate it at the CDN. Browsers on other origins must be able to read it.
+2. List the source bucket with sizes and checksums. A converter that publishes for
+   several deployments can use one folder for each: compare them all, because a file
+   converted for the source may be missing from the folder the target reads.
+3. Copy inside the storage service, headers included (`Cache-Control`,
+   `Content-Encoding`). Copy manifests after the files they name. Keep the target's
+   file when both exist and the target's is newer.
+4. List the target again and compare every key, size and checksum. A file uploaded in
+   parts can change its storage checksum when copied: compare its bytes. The only
+   accepted differences are the newer target files kept in step 3; list them. Read
+   each active entity's Bevy manifest and check that every file it names exists.
+5. Make the **target's** converter write to the new bucket. Leave the source's
+   unchanged until the freeze. Copy again what was written to the old bucket in
+   between. Then change every setting that names the old address together:
+   `ABGEN_RESULT_CDN`, `ABGEN_UPSTREAM_AB_CDN` if it names the old bucket,
+   `SATELLITE_MAPS_UPSTREAM_URL` and the Explorer's `PUBLIC_ABGEN_CDN`.
+6. Move the clients that ignore `PUBLIC_ABGEN_CDN`: native clients, and `/play` on a
+   subdomain of `decentraland.*`. They read `abgen-cdn.<base domain>`. Point that name
+   at the new bucket's public address, not at the gateway, whose `/ab-cdn` refuses Bevy
+   variants. If the target does not own that name, start native clients with
+   `--abgen-cdn`. When the name still serves a live source, move it with the rest of
+   the DNS, in the freeze.
+7. Publish one scene and one item, and check that their files reach the new bucket. Do
+   it on the rehearsal clone. On the target, only after its writes open.
+
+An active entity without a Bevy manifest at the source is not a failed copy: the
+Explorer loads the original files. Count those entities separately.
 
 #### Requirements not established by the checked sources
 
@@ -1367,7 +1414,7 @@ old service, while dropping all pending work could lose an outcome owed to a use
 | `catalyst content repair-profile-snapshots` | After content sync, fetch missing active-profile avatar renders from `SYNC_SOURCE` into referenced content storage. |
 | `catalyst explore import-likes` | Alternate likes-only JSONL import for settling mirrored vote totals; use the [Places procedure](../services/catalyst/docs/places.md), after the source stops taking votes and before target votes open. Each entity is settled once, so it is not a repeating catch-up tool. |
 | `catalyst camera-reel import` | Separate Camera ingestion route; historical SQL migration must precede it. It does not replace the source photo/filename/MIME migration. |
-| `catalyst bvimposters seed` | Import a renderer cache's existing imposter results; optional when those results are supplied another way. |
+| `catalyst bvimposters seed` | Import archives from an `impost --zip-output` directory. Optional when the node receives these archives another way. |
 | `catalyst shop notice-rewind` | Set where Shop resumes reading chain changes for notifications, using the stopped events-notifier's final SQL positions, after notification import and index catch-up, before enabling producers; follow [Shop notices](../services/catalyst/docs/shop-notices.md#cutover-from-events-notifier). |
 | Content sync, catalogue mirrors and chain indexers | Rebuild peer/chain-derived data; not PostgreSQL service imports. Configure and verify these separately. |
 
@@ -1434,7 +1481,7 @@ the client/features actually offered.
 | --- | --- | --- |
 | Exact-name World blocking | The target supports `BLOCKED_WORLD_NAMES`; imports require coverage of every source exact-name block. The shared name denylist has different matching rules. | Apply the target setting, export source and target effective lists, and pass both exports on dry and real World imports. Verify deployment, `/about` and room admission, including blocked names without DB rows and allowed sibling names. Never substitute an empty export to bypass coverage. See the [Worlds mapping](../tooling/migration/sources/worlds-content-server/MAPPING.md#blocked-names-required-cutover-preflight). |
 | Apple in-app purchases and subsequent refunds | Imported USD purchases support refund handling. MANA purchases cannot be clawed back. | Follow the [App Store handover](../tooling/migration/sources/credits-server/MAPPING.md#known-limitations), reconcile historical refunds and verify the notification route before activation. |
-| Version-2 seasonal-program API | `/shop-api/v2/credit-program/seasons` is explicitly pending and answers `503`; version 1 and the seasonal runtime exist. | Check the launch clients' actual API version. Implement version 2 if needed, or use the supported version and verify its responses. Do not describe the whole seasonal feature as absent. |
+| Seasonal credits program | No season runs here. The version 1 routes answer [an inactive program](../DATABASE.md#inactive-credits-program-workload), and `/shop-api/v2/credit-program/seasons` is explicitly pending and answers `503`. | Do not offer the program. Check which version the launch clients call, and that they accept its answer. |
 | Unity Explorer's in-app bug/support ticket submission | The checked client calls `intercom-proxy.<domain>/intercom/tickets`. No matching ticket handler or gateway route was found in DCL-One. The Sites Intercom widget is a different integration. | Retain an explicitly configured working proxy or implement the signed ticket contract and origin checks. Submit a test report and verify receipt before advertising this client feature. Source use is confirmed; production enablement and the launch proxy remain to be verified. |
 | Creator pages still calling .org services | The [production dependency inventory](development.md#production-apis-in-use) records creator Builder, marketplace, content, preview, social and campaign calls outside the node. Copying their data does not redirect those calls. | Configure each offered flow against the intended target and verify requests, reads and writes. A successful preview that still reads .org does not prove dcl.dev has the data; a creator save must not silently alter .org. Retain only explicitly intended external dependencies. |
 | Invite-a-friend login progress and rewards for Unity/mobile clients | Unchanged Unity, mobile and other clients do not call the native signed login endpoint. The [native social events decision](adr/2026-11-04-native-social-events.md) records the producer gap; its [comms-handshake amendment](adr/2026-11-23-referral-logins-from-comms-handshake.md) credits completed `/ws` challenge handshakes. Worlds-only sessions and mobile sessions with Archipelago disabled still do not advance referral login days, grants or rewards unless they send native signed logins. Importing past progress and Redis day sets does not supply future login observations. | Integrate native signed login reporting for uncovered client/session paths, or withhold referral rewards for those paths until coverage is verified. For handshake coverage, verify the launch realm uses `/ws`, the primary has `SOCIAL_WRITES_ENABLED` on, and qualifying logins advance days and rewards end to end. Keep the final Redis day-set merge in section 1 as separate required data work. |
@@ -1498,7 +1545,7 @@ scheduled restart. Explain those interruptions using the
   just to offer a development site.
 - **State accepted exclusions accurately.** Past seasons/goals and unfinished
   past-season progress are deliberately not imported under that same decision;
-  seasonal runtime remains. Old signed MANA credits stay spendable on chain
+  no seasonal runtime exists here. Old signed MANA credits stay spendable on chain
   until expiry and must not become a second node balance. Published content is
   separate from retired web scene-project records.
 - **Prove the final copy and intended independence.** Reconcile hard deletions,

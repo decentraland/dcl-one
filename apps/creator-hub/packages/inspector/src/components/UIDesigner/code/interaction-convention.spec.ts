@@ -295,7 +295,7 @@ export const Hud = () => <UiEntity uiTransform={{ width: 10 }} />
     let el = ret?.argument;
     while (el?.type === 'ParenthesizedExpression') el = el.expression;
 
-    const back = applyEdits(wrapped, unwrapInteractionEdits(ast, el, wrapped));
+    const back = applyEdits(wrapped, unwrapInteractionEdits(ast, el, wrapped, fn));
     expect(parseSync('Ui.tsx', back).errors).toHaveLength(0);
     expect(back).toContain('uiTransform={{ width: 400, height: 200 }}');
     expect(back).toContain('onMouseDown={() => onClick({ state, props })}');

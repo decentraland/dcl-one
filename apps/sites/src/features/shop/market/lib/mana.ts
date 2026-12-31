@@ -23,9 +23,9 @@ import { bounded, isTxPending, minedBlock, READ_TIMEOUT_MS, sendCall, TxPendingE
 
 export { parseManaInput, parseTypedMana, typedManaProblem } from "@shop/model/money";
 
-export async function readManaBalance(chainId: ChainId, owner: string): Promise<ManaWei> {
+export async function readManaBalance(chainId: ChainId, owner: string, block?: bigint): Promise<ManaWei> {
   const mana = manaToken(chainId);
-  return (await readContract({ chainId, address: mana.address, abi: ERC20_ABI, functionName: "balanceOf", args: [owner] })) as ManaWei;
+  return (await readContract({ chainId, address: mana.address, abi: ERC20_ABI, functionName: "balanceOf", args: [owner], block })) as ManaWei;
 }
 
 export async function readManaAllowance(chainId: ChainId, owner: string, spender: string, block?: bigint): Promise<bigint> {
@@ -128,7 +128,10 @@ export async function ensureManaAllowance(opts: {
   before?: () => Promise<void>;
   /** The allowance falls short and the wallet is about to be asked. Throwing ends the decision with nothing asked. */
   onShort?: () => void;
-  /** Right before each request, the clearing's and the approval's: a wait may have gone by since the last one. Throwing asks nothing more. */
+  /**
+   * Right before each request, the clearing's and the approval's: a wait may have gone by since the last one. Throwing asks
+   * nothing more. A relayed approval is looked at again once it is signed, and not sent then.
+   */
   beforeAsk?: () => Promise<void>;
   /** Right before each request, once `beforeAsk` let it through: `clear` when an earlier allowance has to go to zero first, then `approve`. */
   onStep?: (step: "clear" | "approve") => void;
@@ -187,8 +190,6 @@ async function decideApproval(
   opts.onShort?.();
   const mana = manaToken(opts.chainId);
   if (isPolygon(opts.chainId)) {
-    await opts.beforeAsk?.();
-    opts.onStep?.("approve");
     // The nonce it signs is recorded with it: once the owner's nonce is past it, the approval can never run.
     const nonce = await bounded(readNonce(mana, owner), ms);
     const hash = await sendMetaTransaction({
@@ -200,6 +201,11 @@ async function decideApproval(
       account: owner,
       readTimeoutMs: ms,
       review: opts.review,
+      beforeSign: async () => {
+        await opts.beforeAsk?.();
+        opts.onStep?.("approve");
+      },
+      beforePost: opts.beforeAsk,
     });
     return settled(opts, key, { hash, allows: opts.amount, nonce }, release);
   }

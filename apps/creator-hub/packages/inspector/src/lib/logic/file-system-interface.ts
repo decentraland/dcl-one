@@ -40,11 +40,18 @@ export function createFileSystemInterface(storage: Storage): FileSystemInterface
       return storage.rmdir(normalizePath(dirPath));
     },
     async readdir(dirPath: string): Promise<{ name: string; isDirectory: boolean }[]> {
-      const resolvedDirPath = normalizePath(dirPath).replace(/^\.\/|^\.+/g, '');
+      // The dots of `./assets` or `.`, but not the one of a folder such as `.editor`.
+      const resolvedDirPath = normalizePath(dirPath).replace(/^\.\/|^\.+(?=\/|$)/, '');
       return storage.list(resolvedDirPath);
     },
-    async stat(filePath: string): Promise<{ size: number }> {
+    async stat(filePath: string): ReturnType<Storage['stat']> {
       return storage.stat(normalizePath(filePath));
+    },
+    async move(from: string, to: string): Promise<void> {
+      return storage.move(normalizePath(from), normalizePath(to));
+    },
+    async trash(path: string): Promise<void> {
+      return storage.trash(normalizePath(path));
     },
     cwd(): string {
       return 'scene';

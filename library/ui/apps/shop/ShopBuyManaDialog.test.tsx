@@ -238,7 +238,7 @@ describe('ShopBuyManaDialog', () => {
     it('should say what ETH is for, and that the rest stays in the account', () => {
       buyEth({ kind: 'intro', onContinue: vi.fn() })
       const dialog = screen.getByRole('dialog', { name: 'Buy ETH' })
-      expect(dialog).toHaveTextContent("pays the network fee of a purchase on Ethereum with it. What you don't use stays in your account.")
+      expect(dialog).toHaveTextContent("Your account pays network fees on Ethereum with it. What you don't use stays in your account.")
       expect(dialog).toHaveTextContent('ETH is added directly to your account')
       expect(dialog).not.toHaveTextContent('MANA')
     })

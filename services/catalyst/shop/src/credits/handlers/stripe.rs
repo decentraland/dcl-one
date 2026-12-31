@@ -270,7 +270,10 @@ pub(crate) fn session_payment_settled(session: &JsonValue) -> bool {
 /// marked paid and credited only once the session is settled. An unpaid
 /// completion marks it processing instead (pending, with the session's
 /// payment intent), so nothing but the async outcome retires it. Whichever
-/// settled event lands first flips it; any later one finds it paid.
+/// settled event lands first flips it; any later one finds it paid. One
+/// charged another amount or currency is marked processing too: its buyer
+/// paid, so it is not one to go back to, and `stale_processing_orders`
+/// reports it.
 async fn settle_session(
     state: &SharedState,
     tx: &mut Tx<'_>,
@@ -319,6 +322,12 @@ async fn settle_session(
             .credits
             .mark_order_paid_by_session_in_tx(tx, session_id, event_id, charged, payment_intent)
             .await?;
+    }
+    if let MarkPaidOutcome::AmountMismatch { .. } | MarkPaidOutcome::CurrencyMismatch { .. } =
+        &outcome
+        && let Some(payment_intent) = payment_intent
+    {
+        Credits::mark_order_processing_by_session_in_tx(tx, session_id, payment_intent).await?;
     }
     let settled = Settled {
         event_id,

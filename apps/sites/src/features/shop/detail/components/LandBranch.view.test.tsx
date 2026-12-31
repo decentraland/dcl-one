@@ -11,10 +11,12 @@ import { BOOK } from "@shop/payment/fixtures";
 import { bid as bidRow } from "../../market/fixtures";
 import { landNetwork } from "@shop/land/contracts";
 import { evmAddress, type EvmAddress } from "@shop/model/address";
-import { catalogClient, fixtureHost, RESELLER, ShopHarness, type CatalogAnswers } from "../../discovery/fixtures";
+import { catalogClient, fixtureHost, RESELLER, ShopHarness, type CatalogAnswers, type CatalogScenario } from "../../discovery/fixtures";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { textWithoutHidden } from "../../../test-utils/visible-text";
 import LandBranch, { LandTokenDetails } from "./LandBranch";
+import { confirmGone, resetConfirmedForTests } from "../../market/lib/confirmed-sales";
+import { setRpcTransport } from "../../market/lib/rpc";
 import type { NftResult } from "@catalyst-api/market/NftResult";
 
 const RENTALS = landNetwork(1).rentals;
@@ -84,8 +86,8 @@ function atlasFetch() {
   );
 }
 
-function renderLand({ nft = parcel(), answers = NO_ACTIVITY, account, chains }: { nft?: { nft: object; order: object | null; rental: unknown }; answers?: CatalogAnswers; account?: EvmAddress; chains?: CurrencyTipChains } = {}) {
-  const client = catalogClient("ok", { "/v1/nfts": { data: [nft], total: 1 }, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, ...answers });
+function renderLand({ nft = parcel(), answers = NO_ACTIVITY, account, chains, scenario = "ok" }: { nft?: { nft: object; order: object | null; rental: unknown }; answers?: CatalogAnswers; account?: EvmAddress; chains?: CurrencyTipChains; scenario?: CatalogScenario } = {}) {
+  const client = catalogClient(scenario, { "/v1/nfts": { data: [nft], total: 1 }, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, ...answers });
   const page = (
     <ShopHarness session="web3" client={client} host={account ? fixtureHost("web3", account) : undefined}>
       <QueryClientProvider client={new QueryClient()}>
@@ -143,11 +145,12 @@ describe("the LAND page", () => {
 
   describe("the activity", () => {
     it("shows what a LAND is for, and, once the reads answer with nothing, the empty offers with a way to make one, then the empty rentals", async () => {
-      renderLand();
+      renderLand({ account: BOOK.buyer });
       expect(await screen.findByRole("heading", { name: "What can you do with a Land?" })).toBeInTheDocument();
       expect(await screen.findByText("There are no offers yet")).toBeInTheDocument();
       const activity = screen.getByTestId("land-activity");
       expect(within(activity).getByRole("link", { name: "Make an offer" })).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/bid`);
+      expect(screen.getByTestId("make-offer")).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/bid`);
       fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
       expect(await screen.findByText("No rentals yet")).toBeInTheDocument();
     });
@@ -325,22 +328,38 @@ describe("the LAND page", () => {
     expect(within(rows).getByText("Yes (North)")).toBeInTheDocument();
   });
 
-  it("rents for the period chosen in the sale box's Rent tab, and not before one is", async () => {
-    const user = userEvent.setup();
-    const rental = { ...listing("open", RESELLER), periods: [{ minDays: 7, maxDays: 7, pricePerDay: "2000000000000000000" }, { minDays: 30, maxDays: 30, pricePerDay: "1000000000000000000" }] };
+  const PERIODS = [
+    { minDays: 7, maxDays: 7, pricePerDay: "2000000000000000000" },
+    { minDays: 30, maxDays: 30, pricePerDay: "1000000000000000000" },
+  ];
+
+  it("shows a LAND listed only for rent with no tabs: its price per day and periods, Rent to its rent page, and Make an offer", async () => {
+    const rental = { ...listing("open", RESELLER), periods: PERIODS };
     renderLand({ nft: parcel({ rental }), account: BOOK.buyer });
     const box = await screen.findByTestId("land-sale-box");
-    await user.click(within(box).getByRole("tab", { name: "Sale" }));
+    expect(within(box).queryByRole("tab")).toBeNull();
+    expect(textWithoutHidden(within(box).getByTestId("land-rent-price"))).toMatch(/^2 MANA on [A-Za-z ]+\/ day\(7 or 30 days\)$/);
+    // The period is chosen on the rent page.
+    expect(within(box).queryByRole("combobox")).toBeNull();
+    expect(within(box).getByTestId("land-rent")).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/rent`);
+    expect(within(box).getByTestId("land-rent")).not.toHaveAttribute("aria-disabled");
+    expect(within(box).getByTestId("make-offer")).toBeInTheDocument();
+    expect(screen.getByText(/^Rentals are paid in/)).toHaveTextContent("Rentals are paid in MANA on Ethereum.");
+  });
+
+  it("keeps the Sale and Rent tabs for a LAND both on sale and for rent, each with its own note", async () => {
+    const user = userEvent.setup();
+    const order = { id: "order-77", marketplaceAddress: `0x${"8".repeat(40)}`, contractAddress: BOOK.land, tokenId: "77", owner: RESELLER, buyer: null, price: "1500000000000000000000", status: "open", expiresAt: 1_900_000_000_000, createdAt: 1_780_000_000_000, updatedAt: 1_780_000_000_000, network: "ETHEREUM", chainId: 1, issuedId: null, tradeId: null };
+    const land = parcel({ rental: { ...listing("open", RESELLER), periods: PERIODS } });
+    renderLand({ nft: { ...land, nft: { ...land.nft, activeOrderId: "order-77" }, order }, account: BOOK.buyer });
+    const box = await screen.findByTestId("land-sale-box");
     expect(within(box).getByRole("tabpanel", { name: "Sale" })).toBeInTheDocument();
     expect(within(box).queryByTestId("land-rent")).toBeNull();
-    await user.keyboard("{ArrowRight}{Enter}");
+    expect(screen.getByText(/^LAND can only be purchased/)).toBeInTheDocument();
+    await user.click(within(box).getByRole("tab", { name: "Rent" }));
     expect(within(box).getByRole("tabpanel", { name: "Rent" })).toBeInTheDocument();
-    const rent = within(box).getByTestId("land-rent");
-    expect(rent).toHaveAttribute("aria-disabled", "true");
-    await user.click(within(box).getByRole("combobox", { name: /Period/ }));
-    await user.click(await screen.findByRole("option", { name: /^30 days .* · 30 MANA$/ }));
-    expect(rent).not.toHaveAttribute("aria-disabled");
-    expect(rent).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/rent?period=1`);
+    expect(within(box).getByTestId("land-rent")).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/rent`);
+    expect(screen.getByText(/^Rentals are paid in/)).toBeInTheDocument();
   });
 
   it("sends its owner to the page that manages it", async () => {
@@ -350,9 +369,53 @@ describe("the LAND page", () => {
     expect(screen.queryByTestId("make-offer")).toBeNull();
   });
 
+  it("is nobody's to manage once its owner sent it away here, a reload included, until the page has its new owner", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    onTestFinished(resetConfirmedForTests);
+    onTestFinished(setRpcTransport(async (_chain, method) => (method === "eth_call" ? `0x${RESELLER.slice(2).toLowerCase().padStart(64, "0")}` : Promise.reject(new Error("down")))));
+    const own = parcel({ owner: BOOK.buyer, rental: listing("open", BOOK.buyer) });
+    let served: object = own;
+    let asked = 0;
+    const answers = { ...NO_ACTIVITY, "/v1/nfts": () => (asked++, { data: [served], total: 1 }) };
+    confirmGone({ contractAddress: BOOK.land, tokenId: "77", chainId: 1 }, BOOK.buyer);
+    const kept = sessionStorage.getItem("dcl-shop-sent:v1")!;
+    resetConfirmedForTests();
+    sessionStorage.setItem("dcl-shop-sent:v1", kept);
+    renderLand({ nft: own, answers, account: BOOK.buyer });
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Manage" })).toBeNull());
+    expect(await screen.findByTestId("land-sale-box")).toBeInTheDocument();
+    expect(screen.queryByTestId("land-rent")).toBeNull();
+    expect(within(screen.getByTestId("land-attributes")).queryByRole("link", { name: (_, el) => el.getAttribute("href")?.startsWith("/shop/accounts/") ?? false })).toBeNull();
+    served = parcel({ owner: RESELLER });
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(await ownerLink()).toHaveAttribute("href", `/shop/accounts/${RESELLER}`);
+    const before = asked;
+    await act(() => vi.advanceTimersByTimeAsync(120_000));
+    expect(asked).toBe(before);
+  });
+
   it("sends its tenant to the Creator Hub while the rental runs", async () => {
     renderLand({ nft: parcel({ owner: RENTALS, rental: listing("executed", LESSOR) }), account: BOOK.buyer });
     expect(await screen.findByRole("link", { name: "Manage in Creator Hub" })).toHaveAttribute("href", "/download/creator-hub");
+  });
+
+  it.each(["the sale box", "the offers list"] as const)("should ask a signed-out visitor to sign in when they make an offer from %s, without leaving the LAND", async (from) => {
+    const onSignIn = vi.fn();
+    const client = catalogClient("ok", { "/v1/nfts": { data: [parcel()], total: 1 }, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, ...NO_ACTIVITY });
+    render(
+      <ShopHarness session="signedOut" client={client} host={fixtureHost("signedOut", undefined, { onSignIn })}>
+        <QueryClientProvider client={new QueryClient()}>
+          <LandBranch contractAddress={BOOK.land} tokenId="77" />
+        </QueryClientProvider>
+      </ShopHarness>,
+    );
+    const place = await screen.findByTestId(from === "the sale box" ? "land-sale-box" : "land-activity");
+    const offer = await within(place).findByRole("button", { name: "Make an offer" });
+    expect(screen.queryAllByRole("link").filter((a) => a.getAttribute("href")?.endsWith("/77/bid"))).toHaveLength(0);
+    fireEvent.click(offer);
+    expect(onSignIn).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("heading", { level: 1, name: "Corner Lot" })).toBeInTheDocument();
   });
 
   it("a LAND reported as stolen says so and takes no offers", async () => {
@@ -642,6 +705,21 @@ describe("the LAND page", () => {
     expect([...asked].sort()).toEqual([...bidders].sort());
   });
 
+  it("lists every open offer, past the hundred of one answer", async () => {
+    const bids = Array.from({ length: 101 }, (_, i) => bidRow({ id: `b${i}`, contractAddress: BOOK.land, tokenId: "77", chainId: 1 }));
+    renderLand({
+      answers: {
+        ...NO_ACTIVITY,
+        "/v1/bids": (url: URL) => {
+          const offset = Number(url.searchParams.get("offset"));
+          return { results: bids.slice(offset, offset + 100), total: bids.length };
+        },
+      },
+    });
+    const list = await screen.findByTestId("land-bids");
+    expect(within(list).getAllByText("Time Left")).toHaveLength(101);
+  });
+
   it("names the tenant to the owner", async () => {
     const tenant = `0x${"d4".repeat(20)}`;
     vi.stubGlobal(
@@ -726,6 +804,16 @@ describe("the LAND page", () => {
     });
   });
 
+  it.each([
+    ["the index is behind", "outage", "This LAND cannot be shown right now. This is a delay in our index.", "warning"],
+    ["the read failed", "error", "This LAND could not be loaded.", "error"],
+  ] as const)("says that it can't be shown when %s, without the server's own reason", async (_, scenario, text, tone) => {
+    renderLand({ scenario });
+    const notice = (await screen.findByText(text)).closest("[role=alert]");
+    expect(notice).toHaveAttribute("data-tone", tone);
+    expect(notice).toHaveTextContent(new RegExp(`^${text.replaceAll(".", "\\.")}\\s*Try again$`));
+  });
+
   it("loads in the page's own layout: the breadcrumb, the preview and land-info placeholders", async () => {
     renderLand({ answers: { ...NO_ACTIVITY, "/v1/nfts": new Promise(() => {}) } });
     const page = await screen.findByTestId("land-branch");
@@ -785,8 +873,7 @@ describe("a LAND page's MANA amounts, for a reader before any hover", () => {
 
   it("reads the rental price per day with its MANA", async () => {
     renderLand({ nft: parcel({ rental: listing("open", EARLIER_OWNER) }), chains: TEST_CHAINS });
-    const price = (await screen.findByText("/day")).parentElement!;
-    expect(textWithoutHidden(price)).toMatch(/^1 MANA on Sepolia\/day/);
+    expect(textWithoutHidden(await screen.findByTestId("land-rent-price"))).toMatch(/^1 MANA on Sepolia\/ day/);
   });
 
   it("reads each sale's price with its own network's MANA", async () => {

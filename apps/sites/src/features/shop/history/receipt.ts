@@ -6,9 +6,13 @@ export type ReceiptLine = {
   method: "credits" | "mana";
   creator?: string;
   category?: string;
+  /** The colour and corner of its card. A receipt stored before they were kept has neither. */
+  wearableCategory?: string;
+  rarity?: string;
   urn?: string;
   contractAddress?: string;
   itemId?: string;
+  chainId?: number;
   credits?: number;
   /** Where its MANA was paid. A receipt stored before it was kept has none. */
   manaNetwork?: "ethereum" | "polygon";

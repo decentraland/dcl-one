@@ -331,13 +331,17 @@ const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[]
   { name: "guardedGiftProvider", definedIn: "apps/bevy-explorer/src/play/shell/gift/guard.ts", users: ["apps/bevy-explorer/src/play/shell/gift/gifting.ts"] },
   // Its `confirm` and `confirmFee` send from an email account with no wallet window: only the dialog that shows what is sent
   // and its fee may call them. They are a purchase's, an offer's (its approval), an offer's cancel, the approval of the
-  // open offers again, an action's, whose screens share one hook, and a transfer's (its review, after the transfer dialog's
-  // address step).
+  // open offers again, an action's, whose screens share one hook, a transfer's (its review, after the transfer dialog's
+  // address step), and a rent's (its review, after the rent page's period).
+  // `BoughtName` shows no review of its own: it sends a bought NAME's last step, taking over its ENS record, which the
+  // purchase's review listed. Once per confirmed purchase, with the wallet that confirmed it and up to the fee confirmed.
   {
     name: "useEthereumPurchase",
     definedIn: `${SHOP}/market/ethereum/useEthereumPurchase.ts`,
     users: [
+      `${SHOP}/detail/components/BoughtName.tsx`,
       `${SHOP}/detail/components/EthereumPay.tsx`,
+      `${SHOP}/land/EthereumRent.tsx`,
       `${SHOP}/market/components/CancelEthereumOffer.tsx`,
       `${SHOP}/market/components/EthereumOffer.tsx`,
       `${SHOP}/market/components/EthereumTransfer.tsx`,

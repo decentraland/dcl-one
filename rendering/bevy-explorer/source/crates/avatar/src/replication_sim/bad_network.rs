@@ -256,6 +256,7 @@ mod tests {
             clip_speed: 0.0,
             t_play: None,
             playback: None,
+            ground: None,
         }
     }
 

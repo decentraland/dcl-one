@@ -21,24 +21,24 @@ import { formatMana, type ManaWei } from "@shop/model/money";
 import { assertReviewLive, liveWhile, ReviewEndedError } from "@shop/model/review";
 import { shopPath } from "@shop/route-pages";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
-import { DialogBody, DialogButton, DialogCtas, DialogNote, DialogShell, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
+import { DialogBody, DialogButton, DialogCtas, DialogShell, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { useManaRate } from "../../credits/hooks";
 import { AllowMarketplace } from "../../market/components/AllowMarketplace";
 import { formatDate, ManaAmount, manaNetworkOf, useShopProvider } from "../../market/components/kit";
 import { manaInUsd, tomorrow } from "../../market/components/OfferDialog";
 import { useIsOwner, type TokenRecord } from "../../market/components/TokenAction";
-import { BlockedBody, DialogHint, TokenAsset, tokenKind, tokenName, TokenNameText, TokenDoneBody, useKeptScreen, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
+import { BlockedBody, DialogHint, TokenAsset, tokenKind, tokenName, TokenNameText, TokenDoneBody, useKeptScreen, useSignInBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
 import { EstateCheckError, useOfferedEstate } from "../../market/components/useOfferedEstate";
-import { useTradesOnEthereum } from "../../market/emailTrading";
+import { useTradesAfterSignIn, useTradesOnEthereum } from "../../market/emailTrading";
 import { ethereumWalletNow, holdWallet } from "../../market/ethereum/capability";
 import { SendRefusedError } from "../../market/ethereum/sender";
-import { liveTradeId } from "../../market/lib/dead-listings";
+import { listingCancelled, liveTradeId } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
 import { refuseReported } from "../../market/lib/reported";
 import { createManaListing, hasApproval } from "../../market/lib/trades";
 import { dateAfterToday, dateInputMs, dateInputValue, dateProblem, dateRefused, lastDateInput } from "../../market/pages/tokenActionUi";
 import { fetchOwnListings, listingOf, liveOrders, orderRef, sameToken, type ListingRef } from "../../market/purchase/ownListing";
-import { legacyConflict, listingRefused, postListingWithRetry } from "../lib/import";
+import { cancelledOrderConflict, legacyConflict, listingRefused, postListingWithRetry } from "../lib/import";
 import { patchManageCaches } from "../lib/manage-cache";
 import { dateAhead, emailTradingNow } from "../lib/resaleAuthority";
 import { LowPriceBeforeFee, SellPriceWarning, useBelowRecentSales } from "./SellPriceWarning";
@@ -60,12 +60,13 @@ const NOTHING = "Nothing was listed.";
 const DATE_PASSED = "The expiration date has already passed.";
 const NOT_NOW = "Selling from this account isn't available right now.";
 
-/** Why nothing was listed. `sent`: the signed listing had been handed to the Shop, which refused it. */
-function whyNot(error: unknown, sent: boolean): string {
+/** Why nothing was listed. `sent`: the signed listing had been handed to the Shop, which refused it. `removed`: an older listing the page took down. */
+function whyNot(error: unknown, sent: boolean, removed?: (orderId: string) => boolean): string {
   if (error instanceof ListingStoppedError) return `${error.message} ${NOTHING}`;
   const reported = reportedText(error);
   if (reported) return `${reported} ${NOTHING}`;
   if (error instanceof EstateCheckError) return `${error.why} ${NOTHING}`;
+  if (sent && cancelledOrderConflict(error, removed)) return "The earlier listing was removed. The Shop is still updating. Try again in a minute.";
   if (sent) return `${legacyConflict(error) ? "This item still has an on-chain listing." : (dateRefused(error) ?? "The Shop didn't accept the listing.")} ${NOTHING}`;
   if (error instanceof SendRefusedError && error.reason === "capability") return `Your sign-in changed, or selling from this account isn't available right now. ${NOTHING}`;
   return `Try again in a moment. ${NOTHING}`;
@@ -78,6 +79,8 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   const [seller] = useState(account);
   const owner = useIsOwner(token);
   const capable = useTradesOnEthereum(token);
+  const signsIn = useTradesAfterSignIn(token);
+  const signIn = useSignInBlock();
   const provider = useShopProvider({ managed: true });
   const rate = useManaRate().data;
   const [price, setPrice] = useState("");
@@ -113,7 +116,8 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
     [chainId, seller, collection, marketplace, name, token],
   );
 
-  const dead = (tradeId: string) => !liveTradeId(qc, tradeId);
+  const dead = (id: string) => !liveTradeId(qc, id);
+  const removed = (orderId: string) => listingCancelled(qc, orderId);
   /** The listing the token has now, by itself or in the account's own. */
   const listingNow = (live: TokenRecord, orders: Parameters<typeof liveOrders>[0]): ListingRef | null => {
     const [order] = liveOrders(orders, dead);
@@ -155,22 +159,22 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
       ? { text: <>This account isn&apos;t the one that was selling {named}. Open it again.</> }
       : !owner
         ? { text: <>You don&apos;t own {named}, so you can&apos;t sell it.</> }
-        : listed?.kind === "order"
-          ? { text: <>{named} is on sale with an older kind of listing, so it can&apos;t be removed from this account.</> }
-          : listed
-            ? {
-                text: <>{named} is already on sale. To give it another price, remove its listing first and then sell it again. In between, nobody can buy it.</>,
-                action: (
-                  <DialogButton variant="primary" onClick={() => navigate(shopPath("tokenCancel", { contractAddress: token.contractAddress, tokenId: token.tokenId }))}>
-                    Remove listing
-                  </DialogButton>
-                ),
-              }
-            : !capable
-              ? { text: NOT_NOW }
-              : estate.empty
-                ? { text: estate.empty }
-                : null;
+        : listed
+          ? {
+              text: <>{named} is already on sale. To give it another price, remove its listing first and then sell it again. In between, nobody can buy it.</>,
+              action: (
+                <DialogButton variant="primary" onClick={() => navigate(shopPath("tokenCancel", { contractAddress: token.contractAddress, tokenId: token.tokenId }))}>
+                  Remove listing
+                </DialogButton>
+              ),
+            }
+          : !capable
+            ? signsIn
+              ? signIn
+              : { text: NOT_NOW }
+            : estate.empty
+              ? { text: estate.empty }
+              : null;
 
   /** Holds the token to this account and off sale as it is now, and answers whether the marketplace may move it. */
   async function standing(self: string): Promise<boolean> {
@@ -253,9 +257,9 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
       assertReviewLive(review);
       setStage({ kind: "working", text: "Publishing your listing…" });
       sent = true;
-      const created = await postListingWithRetry(trade, { review });
+      const created = await postListingWithRetry(trade, { review, cancelledOrder: removed });
       setStage({ kind: "done", wei: amount });
-      patchManageCaches(qc, { address: seller, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "listed", price: { kind: "mana", wei: amount }, tradeId: created.id });
+      patchManageCaches(qc, { address: seller, contractAddress: token.contractAddress, chainId: token.chainId, tokenId: token.tokenId, category: token.category }, { kind: "listed", price: { kind: "mana", wei: amount }, tradeId: created.id });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
     } catch (error) {
       if (sent && !listingRefused(error) && !legacyConflict(error)) return setStage({ kind: "unknown" });
@@ -263,7 +267,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
         const why = !dateOpen() ? DATE_PASSED : !emailTradingNow() ? NOT_NOW : null;
         return setStage(why ? { kind: "error", message: `${why} ${NOTHING}` } : { kind: "form" });
       }
-      setStage({ kind: "error", message: whyNot(error, sent) });
+      setStage({ kind: "error", message: whyNot(error, sent, removed) });
     }
   }
 
@@ -324,7 +328,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
           ) : null}
           {approval.isError ? (
             <Alert tone="error" control={<Button size="sm" variant="secondary" onClick={() => void approval.refetch()}>Try again</Button>}>
-              We couldn&apos;t check the Marketplace&apos;s permission, so it can&apos;t be listed yet.
+              We couldn&apos;t check if the Marketplace is authorized, so it can&apos;t be listed yet.
             </Alert>
           ) : null}
           <form
@@ -355,9 +359,9 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
                 onChange={(event) => setExpiresAt(event.target.value)}
               />
             </div>
-            <DialogNote>
+            <Alert tone="info" role="note">
               Buyers pay in <ShopManaText network={network} /> on Ethereum, and it goes to your account. {approval.data === undefined ? "" : approval.data ? "Listing is free. " : "You first authorize the Marketplace to sell it, which has a network fee. Listing it is free. "}Removing the listing before its date has a network fee.
-            </DialogNote>
+            </Alert>
             <DialogCtas>
               <DialogButton variant="secondary" onClick={onClose}>
                 Cancel
@@ -409,7 +413,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
               {fitsManaAction(label) ? <ShopManaAction action="Sell for" amount={label} network={network} /> : "Put up for sale"}
             </DialogButton>
           </DialogCtas>
-          <DialogHint>No wallet pop-up: confirming here signs it from your email account, with no network fee.</DialogHint>
+          <DialogHint>Confirming here signs it from your email account, with no network fee.</DialogHint>
         </DialogBody>
       ) : null}
 
