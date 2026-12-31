@@ -2261,6 +2261,28 @@ describe("a purchase the relay turns down for its fees", () => {
     expect(asks(demo)).toBe(0);
   });
 
+  it.each([
+    ["Credits", "web2"],
+    ["Credits", "web3"],
+    ["MANA", "web2"],
+    ["MANA", "web3"],
+  ] as const)("the relay short of funds of its own, paid in %s: a %s account reads nothing of its own", async (pays, session) => {
+    onTestFinished(marketplaceOn());
+    const { demo } = renderBuy({ session }, { ...(pays === "MANA" ? { item: { offer: (x) => wearableResale(x), listing: { tradeId: "trade-resale-1" }, name: "Vintage Jacket", rarity: "epic", category: "wearable" } } : {}), tweak: (d) => {
+      if (pays === "MANA") {
+        holdMana(10n ** 21n)(d);
+        d.chain.allowances.set(`137:${BOOK.buyer.toLowerCase()}:${BOOK.marketplace.contract.toLowerCase()}`, 10n ** 30n);
+      }
+      Object.assign(d.relay.state, { mode: "refuse", refuseBody: { error: "invalid_transaction", message: "Error simulating transaction: insufficient funds for gas" } });
+    } });
+    const dialog = await settledDialog();
+    await pressBuy(dialog);
+    const error = await within(dialog).findByTestId("buy-error", undefined, { timeout: 5000 });
+    expect(demo.relay.posts).toHaveLength(1);
+    expect(error).not.toHaveTextContent(/network fee|POL|ETH|enough|funds|wallet/);
+    expect(asks(demo)).toBe(0);
+  });
+
   it("an email account is offered no fee to pay", async () => {
     const { demo, dialog } = await turnedDown(() => {}, "web2");
     expect(await within(dialog).findByTestId("buy-error", undefined, { timeout: 5000 })).toBeTruthy();
