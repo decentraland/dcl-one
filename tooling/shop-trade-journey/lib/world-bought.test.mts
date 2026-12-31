@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { boughtCard, judge, listsLate, seesBought, SEEN_MS, withoutItem } from "./world-bought.mts";
+import { boughtCard, judge, listsLate, noList, seesBought, SEEN_MS, withoutItem } from "./world-bought.mts";
 
 const pending = "NEW", listed = "NEWx1EQUIP";
 
@@ -20,14 +20,14 @@ test("only a card that is NEW before the server lists it counts as shown at once
 });
 
 /** The Backpack over time: what the item's card says from each moment on. */
-async function backpack(says: [from: number, words: string | undefined][], owned = false) {
+async function backpack(says: [from: number, words: string | undefined][], owned = false, unjudged?: () => string | undefined) {
   let clock = 0;
   const notes: string[] = [];
   const words = () => says.filter(([from]) => from <= clock).at(-1)?.[1];
   const tile = { count: async () => { clock += 100; return words() === undefined ? 0 : 1; }, first: () => ({ textContent: async () => words() }) };
   const tools = { note: (text: string) => notes.push(text), shot: async () => {},
     wait: async (_: string, probe: () => Promise<unknown>) => { for (let i = 0; i < 600; i++) { const got = await probe(); if (got) return got; } throw new Error("never listed"); } };
-  const result = await seesBought(tools as never, tile as never, async () => {}, { owned, guard() {} }, () => clock).then(said => ({ said }), (error: Error) => ({ error: error.message }));
+  const result = await seesBought(tools as never, tile as never, async () => {}, { owned, guard() {}, ...(unjudged ? { unjudged } : {}) }, () => clock).then(said => ({ said }), (error: Error) => ({ error: error.message }));
   return { ...result, notes };
 }
 
@@ -71,4 +71,16 @@ test("the item is off A's list until the moment given, and then the server's own
   await handle(route);
   assert.deepEqual(answered, [{ elements: [], totalAmount: 0 }, "server"]);
   assert.equal(seen.answers, 1);
+});
+
+test("a server without the list is the test's failure and not the Shop's", async () => {
+  let handle!: (route: unknown) => Promise<void>;
+  const seen = await listsLate({ route: async (_: unknown, h: typeof handle) => { handle = h; } } as never, "0xAA", { contract, itemId: "1" }, () => Infinity);
+  assert.match(noList(seen)!, /didn't see/);
+  await handle({ request: () => ({ method: () => "GET" }), fetch: async () => ({ ok: () => false, status: () => 404 }), fulfill: async () => {}, abort: async () => {} });
+  assert.match(noList(seen)!, /HTTP 404/);
+  for (const says of [[[0, undefined]], [[0, undefined], [7000, listed]]] as [number, string | undefined][][])
+    assert.match((await backpack(says, false, () => noList(seen)) as { error: string }).error, /test itself.*HTTP 404/);
+  assert.equal(noList({ answers: 1, failed: "HTTP 503" }), undefined);
+  assert.equal(noList(undefined), undefined);
 });

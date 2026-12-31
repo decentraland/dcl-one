@@ -22,17 +22,27 @@ export function withoutItem(list: Listed, contract: string, itemId: string): { l
 
 /** Only on the fork: A's list of items leaves out the one being bought until `until()`. Every other answer is the server's own. */
 export async function listsLate(context: Pick<BrowserContext, "route">, owner: string, item: { contract: string; itemId: string }, until: () => number, now = Date.now) {
-  const seen = { answers: 0 };
+  const seen: { answers: number; failed?: string } = { answers: 0 };
   const path = new RegExp("/explorer/" + owner + "/(wearables|emotes)$", "i");
   await context.route(url => path.test(url.pathname), guarded(async (route: Route) => {
     if (route.request().method() !== "GET" || now() >= until()) return route.continue();
     const response = await route.fetch();
-    if (!response.ok()) return route.fulfill({ response });
+    if (!response.ok()) {
+      seen.failed = "HTTP " + response.status();
+      return route.fulfill({ response });
+    }
     const { list } = withoutItem(await response.json() as Listed, item.contract, item.itemId);
     seen.answers++;
     await route.fulfill({ response, json: list });
   }));
   return seen;
+}
+
+/** Why the run can't judge the Backpack: the fork's server never gave it a list to read. Nothing to do with the Shop. */
+export function noList(seen: { answers: number; failed?: string } | undefined) {
+  if (!seen || seen.answers) return;
+  return "The test itself failed. " + (seen.failed ? "The local server answered " + seen.failed + " when the Backpack asked for A's items" :
+    "It didn't see the Backpack ask for A's items, so it couldn't keep the purchase off the list");
 }
 
 export type BoughtCard = { isNew: boolean; action: boolean };
@@ -52,14 +62,15 @@ export function judge(card: BoughtCard | undefined, owned: boolean, ms: number) 
   return "seen" as const;
 }
 
-/** Without searching or changing the order: what was just bought is on the page that Go to backpack opens. */
+/** Without searching or changing the order: what was just bought is on the page that Go to backpack opens. A base emote can
+ * have the same name, and its card has no rarity of its own. */
 export function boughtTile(hud: Frame, name: string): Locator {
   return hud.getByRole("dialog", { name: /^Backpack$/i }).getByRole("button", { name, exact: true })
-    .and(hud.locator("button[data-rarity][aria-pressed]"));
+    .and(hud.locator('button[data-rarity]:not([data-rarity="base"])[aria-pressed]'));
 }
 
 /** Presses Go to backpack and times the bought item's card, first as a purchase and then as an item that can be used. */
-export async function seesBought(s: Pick<StepTools, "wait" | "note" | "shot">, tile: Locator, press: () => Promise<void>, o: { owned: boolean; guard: () => void }, now = Date.now) {
+export async function seesBought(s: Pick<StepTools, "wait" | "note" | "shot">, tile: Locator, press: () => Promise<void>, o: { owned: boolean; guard: () => void; unjudged?: () => string | undefined }, now = Date.now) {
   await press();
   const pressed = now();
   const read = async () => await tile.count() ? boughtCard(await tile.first().textContent({ timeout: 1_000 }) ?? "") : undefined;
@@ -77,9 +88,12 @@ export async function seesBought(s: Pick<StepTools, "wait" | "note" | "shot">, t
     o.guard();
     const card = await read().catch(() => undefined);
     return card?.action || undefined;
-  }, INDEXED_MS);
+  }, INDEXED_MS).catch((error: unknown) => {
+    const why = o.unjudged?.();
+    throw why ? new Error(why) : problem ? new Error(problem + ". It never offered Equip either") : error;
+  });
   const listed = now() - pressed;
   s.note("Equip offered " + seconds(listed) + " after Go to backpack");
-  if (problem) throw new Error(problem);
+  if (problem) throw new Error(o.unjudged?.() ?? problem);
   return "NEW after " + seconds(shown) + ", Equip after " + seconds(listed);
 }
