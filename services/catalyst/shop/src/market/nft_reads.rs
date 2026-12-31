@@ -3951,12 +3951,14 @@ pub(super) async fn list_page_at(
     Ok((
         rows.iter()
             .map(|r| {
-                row_to_result(
+                let mut result = row_to_result(
                     r,
                     &parcels,
                     &state.settings.land_image_base_url,
                     state.settings.catalogue(),
-                )
+                );
+                result.nft.image = state.settings.item_image(result.nft.image);
+                result
             })
             .collect(),
         total.min(MAX_WINDOW),
