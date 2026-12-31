@@ -15,7 +15,7 @@
     "dcldev": {
       "about": "The deployed Pulse server of dcl.dev over the internet, both clients on a road of Genesis City; the path is half the 132.5 ms round trip measured to it as the first sessions ran",
       "path_ms": 66.25,
-      "position": [-654, -8]
+      "position": [-41, -1]
     }
   },
   "after_hold_ms": 9000,

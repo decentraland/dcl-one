@@ -270,36 +270,26 @@ mod tests {
         link_cases::reference("local").unwrap()
     }
 
-    /// What headed web sessions on a local server measured of `case` played with `s62`, its
-    /// `metric` as `replication_metrics.py --write-reference` wrote it.
-    fn recorded(case: &str, metric: &str) -> f64 {
-        const RECORDED: &str = include_str!(concat!(
-            env!("DCL_ONE_ROOT"),
-            "/rendering/bevy-explorer/source/local-harness/replication/reference-local.json"
-        ));
-        recorded_in(RECORDED, case, metric)
-    }
-
-    /// What headed web sessions over the path to a deployed server measured, as [`recorded`].
-    fn recorded_on_the_path(case: &str, metric: &str) -> f64 {
-        const RECORDED: &str = include_str!(concat!(
-            env!("DCL_ONE_ROOT"),
-            "/rendering/bevy-explorer/source/local-harness/replication/reference-production.json"
-        ));
-        recorded_in(RECORDED, case, metric)
-    }
-
-    /// What headed web sessions on dcl.dev measured, as [`recorded`].
-    fn recorded_on_dcl_dev(case: &str, metric: &str) -> f64 {
-        const RECORDED: &str = include_str!(concat!(
-            env!("DCL_ONE_ROOT"),
-            "/rendering/bevy-explorer/source/local-harness/replication/reference-dcldev.json"
-        ));
-        recorded_in(RECORDED, case, metric)
-    }
-
-    fn recorded_in(reference: &str, case: &str, metric: &str) -> f64 {
-        let file: Value = serde_json::from_str(reference).unwrap();
+    /// What the headed web sessions of `reference` measured of `case` played with `s62`, its `metric`
+    /// as `replication_metrics.py --write-reference` wrote it.
+    fn recorded(reference: &str, case: &str, metric: &str) -> f64 {
+        macro_rules! file {
+            ($name:literal) => {
+                include_str!(concat!(
+                    env!("DCL_ONE_ROOT"),
+                    "/rendering/bevy-explorer/source/local-harness/replication/reference-",
+                    $name,
+                    ".json"
+                ))
+            };
+        }
+        let file = match reference {
+            "local" => file!("local"),
+            "production" => file!("production"),
+            "dcldev" => file!("dcldev"),
+            other => panic!("no recorded sessions of `{other}`"),
+        };
+        let file: Value = serde_json::from_str(file).unwrap();
         assert_eq!(file["format"], "dcl-replication-reference/6");
         let case = &file["cases"][case];
         assert!(case["n"].as_u64().is_some_and(|n| n >= 5), "{case}");
@@ -1177,15 +1167,11 @@ mod tests {
     }
 
     /// Holds `measures` of the case `name`, played on `s62` over the path of `reference` with its
-    /// [`seeds`], to what that reference's headed sessions `recorded`: each stands within the
+    /// [`seeds`], to what that reference's headed sessions [`recorded`]: each stands within the
     /// agreement's tolerance of theirs, a number of its own or a fifth of theirs, whichever is more.
-    fn hold_to_the_sessions(
-        name: &str,
-        reference: &Reference,
-        recorded: impl Fn(&str, &str) -> f64,
-        measures: &[&str],
-    ) {
-        let windows = windows(name, reference, seeds(name));
+    fn hold_to_the_sessions(name: &str, reference: &str, measures: &[&str]) {
+        let path = link_cases::reference(reference).unwrap();
+        let windows = windows(name, path, seeds(name));
         for &metric in measures {
             let (rig, tolerance, share) = match metric {
                 "jumps04_pm" => {
@@ -1201,11 +1187,11 @@ mod tests {
                 "lag_ms_med" => (median_lag(&windows), 17.0, 0.0),
                 other => panic!("no measure `{other}`"),
             };
-            let live = recorded(name, metric);
-            println!("{name} {metric}: {rig:.1}, the headed sessions {live}");
+            let live = recorded(reference, name, metric);
+            println!("{name} {metric}: {rig:.1}, the `{reference}` sessions {live}");
             assert!(
                 (rig - live).abs() <= (share * live).max(tolerance),
-                "{name} {metric}: {rig:.1}, the headed sessions {live}"
+                "{name} {metric}: {rig:.1}, the `{reference}` sessions {live}"
             );
         }
     }
@@ -1218,8 +1204,8 @@ mod tests {
     #[test]
     fn the_rig_measures_as_the_local_sessions_do() {
         let clean = ["jumps04_pm", "pos_p50_cm", "lag_ms_med"];
-        hold_to_the_sessions("clean", local(), recorded, &clean);
-        hold_to_the_sessions("n3", local(), recorded, &["lag_ms_med"]);
+        hold_to_the_sessions("clean", "local", &clean);
+        hold_to_the_sessions("n3", "local", &["lag_ms_med"]);
     }
 
     /// The newest state's server time steps, milliseconds, between the observer's frames from 1 s
@@ -1295,8 +1281,8 @@ mod tests {
     /// the network adds nothing else, they lag the local sessions by its round trip.
     #[test]
     fn the_production_sessions_lag_by_their_path() {
-        let lag = |recorded: fn(&str, &str) -> f64| recorded("clean", "lag_ms_med");
-        let round_trip = lag(recorded_on_the_path) - lag(recorded);
+        let lag = |reference| recorded(reference, "clean", "lag_ms_med");
+        let round_trip = lag("production") - lag("local");
         let path = production().path_ms;
         assert!(
             (round_trip - 2.0 * path).abs() <= 3.0,
@@ -1310,18 +1296,16 @@ mod tests {
     #[test]
     fn the_rig_measures_as_the_production_sessions_do() {
         let clean = ["jumps04_pm", "pos_p50_cm", "lag_ms_med"];
-        hold_to_the_sessions("clean", production(), recorded_on_the_path, &clean);
-        let lag = ["lag_ms_med"];
-        hold_to_the_sessions("n3", production(), recorded_on_the_path, &lag);
+        hold_to_the_sessions("clean", "production", &clean);
+        hold_to_the_sessions("n3", "production", &["lag_ms_med"]);
     }
 
     /// The rig measures as the headed sessions on the deployed server of dcl.dev do, over the path to
     /// it: its jumps, median position error and lag on `clean`.
     #[test]
     fn the_rig_measures_as_the_sessions_on_dcl_dev_do() {
-        let dcldev = link_cases::reference("dcldev").unwrap();
         let clean = ["jumps04_pm", "pos_p50_cm", "lag_ms_med"];
-        hold_to_the_sessions("clean", dcldev, recorded_on_dcl_dev, &clean);
+        hold_to_the_sessions("clean", "dcldev", &clean);
     }
 
     fn env_list(name: &str) -> Option<Vec<String>> {
