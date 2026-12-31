@@ -2030,7 +2030,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     if (!balance && !mana?.pays) throw creditsUnread
     if (!creditsBuys && !mana && !mixed) {
       const cheap = priced.findIndex(({ offer }) => !offer.eligibility.allowed.includes('credits') && belowRelayMinimum(offer))
-      if (cheap >= 0) return `${named(cheap)} is priced too low to pay in MANA here. A web3 wallet that pays its own network fee can buy it on the website.`
+      if (cheap >= 0) return `${named(cheap)} is priced too low to pay in MANA here.${kind === 'web3' ? ' A web3 wallet that pays its own network fee can buy it on the website.' : ''}`
       return single ? "This item can't be bought with Credits. You can still buy it on the website." : `${named(refused?.index ?? 0)} can't be bought with Credits here. You can still buy it on the website.`
     }
     // Each line's unit price, as the partition charges it (whole credits).

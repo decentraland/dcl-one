@@ -664,7 +664,6 @@ describe('the in-world purchase with MANA', () => {
 
   describe('when its price is below the relay’s minimum', () => {
     const CHEAP = '600000000000000000'
-    const TOO_LOW = 'This item is priced too low to pay in MANA here. A web3 wallet that pays its own network fee can buy it on the website.'
     const cheap = { offer: cheapMint, priceWei: () => CHEAP }
 
     it('should leave the Credits alone on offer, for either wallet', async () => {
@@ -687,12 +686,13 @@ describe('the in-world purchase with MANA', () => {
       expect((await p.until('method')).view).toMatchObject({ credits: { pays: false }, mana: { price: BigInt(CHEAP), pays: false }, split: { credits: 1, mana: 4n * 10n ** 17n } })
     })
 
-    it('should say why an item only MANA pays can’t be bought here, for either wallet', async () => {
-      for (const kind of ['web3', 'managed'] as const) {
-        const p = page(world(), { kind, offer: cheapResale })
-        await p.open()
-        expect((await p.until('failed')).view).toMatchObject({ message: TOO_LOW })
-      }
+    it.each([
+      ['web3', 'This item is priced too low to pay in MANA here. A web3 wallet that pays its own network fee can buy it on the website.'],
+      ['managed', 'This item is priced too low to pay in MANA here.']
+    ] as const)('should say why an item only MANA pays can’t be bought here, and name a wallet only to who has one (%s)', async (kind, message) => {
+      const p = page(world(), { kind, offer: cheapResale })
+      await p.open()
+      expect((await p.until('failed')).view).toMatchObject({ message })
     })
   })
 
