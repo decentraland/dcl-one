@@ -596,8 +596,6 @@ export function BackpackPage({
     () => orderEmotes((emotes.loading ? [] : emotes.list).filter((e) => (!query || (e.name ?? '').toLowerCase().includes(query.toLowerCase())) && (!collectiblesOnly || (e.rarity ?? 'base') !== 'base')), sortBy, sortDir),
     [emotes.list, emotes.loading, query, collectiblesOnly, sortBy, sortDir]
   )
-  // A failed read still brings the base emotes, which everyone has: the page then says that the others are missing.
-  const noEmotesRead = emotes.failed && emoteItems.length === 0
 
   // What was bought here and isn't listed yet goes first, where the list shown has no card for it and it meets the filters:
   // before the emotes, which count it in their pages, and on the wearables' first page under Newest only, where the server
@@ -642,6 +640,9 @@ export function BackpackPage({
     )
     return rows.length === 0 ? emoteItems : [...rows, ...emoteItems]
   }, [emotes.loading, emotes.list, emoteItems, justBought, query])
+  // A failed read still brings the base emotes, which everyone has: the page then says that the others are missing, beside
+  // what it can draw (the base emotes, an emote bought here). Only with nothing to draw does it say so alone.
+  const noEmotesRead = emotes.failed && emoteGrid.length === 0
   const emotePageCount = Math.max(1, Math.ceil(emoteGrid.length / PAGE_SIZE))
   const safeEmotePage = Math.min(emotePage, emotePageCount - 1)
   // The emotes the grid draws on the page shown.
@@ -649,7 +650,8 @@ export function BackpackPage({
 
   // A selected card bought here gives way to the server's card for it once listed, still selected; one no longer drawn
   // unlisted (its ten minutes over, another account, another sort, page or filter) leaves nothing selected. While its list
-  // is being read again, what is drawn says nothing: the selection waits for the answer.
+  // is being read again (for wearables, from the render that asks for another sort, page or filter until its answer), what
+  // is drawn says nothing: the selection waits for the answer.
   useEffect(() => {
     if (selected == null || !isBought(selected)) return
     const key = boughtKey(selected.urn)
@@ -663,9 +665,9 @@ export function BackpackPage({
       setSelected(null)
       return
     }
-    if (wearable ? backpack.loading : emotes.loading) return
+    if (wearable ? catalogBusy : emotes.loading) return
     if (!(wearable ? gridItems : emotePageItems).some((item) => isBought(item) && item.urn === selected.urn)) setSelected(null)
-  }, [selected, backpack.list, backpack.loading, emotes.list, emotes.loading, awaited, gridItems, emotePageItems])
+  }, [selected, backpack.list, catalogBusy, emotes.list, emotes.loading, awaited, gridItems, emotePageItems])
 
   // The preview camera follows the selected category; emotes and outfits show the whole avatar.
   useEffect(() => {
