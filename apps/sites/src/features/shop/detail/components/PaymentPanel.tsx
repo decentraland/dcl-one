@@ -352,7 +352,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
 
       {own ? (
         <Alert tone="info" data-testid="own-item">
-          {pdpText("itemDetail.ownItem")}
+          This is your own item, so you can&apos;t buy it.
         </Alert>
       ) : inDialog ? null : (
         <>
