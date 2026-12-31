@@ -11,6 +11,7 @@ import { ShopDeleteListDialog, ShopListEditorDialog, type ShopListDraft, type Sh
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { createList, deleteList, LIST_DESCRIPTION_MAX, LIST_NAME_MAX, updateList, validateListDraft, type FavoriteList } from "@shop/market/lib/favorites";
 import { useWrite, writeFailureText } from "./kit";
+import { reportListSaved } from "../lib/funnelEvents";
 
 const PROBLEM_TEXT = {
   nameRequired: "Give the list a name.",
@@ -54,6 +55,7 @@ export function useSaveList(list?: FavoriteList) {
       const saved = list ? await updateList(shopClient(), list.id, draft) : await createList(shopClient(), draft);
       await qc.invalidateQueries({ queryKey: ["favorite-lists"] });
       await qc.invalidateQueries({ queryKey: ["favorite-list", saved.id] });
+      void reportListSaved(list ? "update" : "create", saved);
       onSaved(saved);
       return null;
     });

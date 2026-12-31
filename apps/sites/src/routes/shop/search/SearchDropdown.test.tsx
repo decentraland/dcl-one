@@ -11,9 +11,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { catalogClient, catalogRow, PRIMARY_WEARABLE, ShopHarness, SUGGESTIONS, type CatalogAnswers } from "@/features/shop/discovery/fixtures";
 import { clearRecentSearches, recordSearch } from "./recent-searches";
 import SearchDropdown from "./SearchDropdown";
-import { reportSuggestionClicked } from "@/features/shop/market/lib/funnelEvents";
+import { reportSearchResult, reportSearchResultClicked, reportSuggestionClicked } from "@/features/shop/market/lib/funnelEvents";
 
-vi.mock("@/features/shop/market/lib/funnelEvents", async (original) => ({ ...(await original<typeof import("@/features/shop/market/lib/funnelEvents")>()), reportSuggestionClicked: vi.fn(async () => {}) }));
+vi.mock("@/features/shop/market/lib/funnelEvents", async (original) => ({ ...(await original<typeof import("@/features/shop/market/lib/funnelEvents")>()), reportSuggestionClicked: vi.fn(async () => {}), reportSearchResult: vi.fn(async () => {}), reportSearchResultClicked: vi.fn(async () => {}) }));
 
 vi.hoisted(() => {
   Object.assign(window, {
@@ -192,6 +192,8 @@ describe("when suggestions can be retried", () => {
 describe("when a suggestion is picked", () => {
   it("should report it once, with its kind, its place and how it was picked", async () => {
     vi.mocked(reportSuggestionClicked).mockClear();
+    vi.mocked(reportSearchResult).mockClear();
+    vi.mocked(reportSearchResultClicked).mockClear();
     const { input } = box();
     fireEvent.change(input, { target: { value: "nacho" } });
     await waitFor(() => expect(screen.getAllByRole("option").length).toBeGreaterThan(2));
@@ -200,5 +202,8 @@ describe("when a suggestion is picked", () => {
     await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/shop/item/"));
     expect(reportSuggestionClicked).toHaveBeenCalledTimes(1);
     expect(vi.mocked(reportSuggestionClicked).mock.calls[0]![0]).toMatchObject({ type: "item", position: 0, via: "keyboard" });
+    expect(vi.mocked(reportSearchResult).mock.calls.at(-1)![0]).toMatchObject({ searchTerm: "nacho" });
+    expect(reportSearchResultClicked).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(reportSearchResultClicked).mock.calls[0]![0]).toMatchObject({ searchTerm: "nacho", position: 0 });
   });
 });

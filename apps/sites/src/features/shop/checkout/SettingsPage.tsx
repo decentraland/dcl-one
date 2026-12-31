@@ -17,7 +17,8 @@ import { inTurn, keepSentPermission, noteUnknownSend, raisePermissionBlock, sent
 import { shopReads } from "@/data/lib/shop/reads";
 import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { isPendingTxError, isRevertedTxError, type TxRevertedError } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
-import { GrantReviewError, setAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
+import { AuthorizationKind, GrantReviewError, setAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
+import { reportUnauthorized } from "../market/lib/funnelEvents";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
@@ -238,6 +239,11 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
   const lookForGrants = () => qc.invalidateQueries({ queryKey: openGrantsQuery(all, account, services.reader).queryKey });
 
   /** An email account's: only through the relay, and only under the sign-in that pressed it. */
+  /** The old Marketplace's event for a permission turned off; one over minting has none. */
+  const toldOff = () => {
+    if (permission.kind !== AuthorizationKind.Minter) void reportUnauthorized({ type: permission.kind === AuthorizationKind.Allowance ? "allowance" : "approval", contractAddress: permission.contractAddress, authorizedAddress: permission.spenderAddress, chainId: permission.chainId });
+  };
+
   async function turnOffByRelay(review: ReviewToken) {
     const provider = wallet.host?.provider?.() ?? null;
     if (!provider) return setError({ text: revokeFailure(null, sent.current, false), signIn: !sent.current });
@@ -262,6 +268,7 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
         review: liveWhile(review, signedIn),
         onRelayed: keep,
       });
+      toldOff();
       return;
     } catch (e) {
       if (e instanceof AttemptGrantOpenError) return lookForGrants();
@@ -317,6 +324,7 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
         onRelayed: keep,
         review,
       });
+      toldOff();
     } catch (e) {
       if (e instanceof AttemptGrantOpenError) return lookForGrants();
       // Another request for it since its row was read, which may be one to turn it on.

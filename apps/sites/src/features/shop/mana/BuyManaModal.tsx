@@ -25,7 +25,7 @@ import { shopChainEnvironment } from "@web-core/shop-chain-env";
 import { sitesShopClient } from "@/data/lib/auth/shop-client";
 import { invalidateAfterManaDelivered } from "@/data/lib/shop/transak";
 
-import { reportManaCardPurchase } from "../market/lib/funnelEvents";
+import { reportBuyManaOpened, reportManaCardPurchase, reportManaCardPurchaseStarted } from "../market/lib/funnelEvents";
 import { followOutcome, followTransakOrder, manaLandedOn, mergeRead, type TransakFollowHint, type TransakOrderRead } from "./followTransakOrder";
 import {
   PENDING_KEEP_MS,
@@ -170,6 +170,12 @@ export default function BuyManaModal({
     };
   }, []);
 
+  const opensFresh = useRef(!resume && currency === "MANA");
+  useEffect(() => {
+    if (opensFresh.current) void reportBuyManaOpened();
+    opensFresh.current = false;
+  }, []);
+
   const atIntro = phase.kind === "intro";
   const stoppedRef = useRef(stopped);
   useLayoutEffect(() => {
@@ -267,6 +273,7 @@ export default function BuyManaModal({
       }
       const order = read.order ? mergeOrder(orderRef.current, read.order) : orderRef.current;
       orderRef.current = order;
+      if (order && currency === "MANA") void reportManaCardPurchaseStarted({ id: order.id, network: opened });
       if (read.kind === "order-created") return;
       // Success, failure and cancellation alike are hints: an order the widget named is followed, and the node's read
       // ends it. A failure or cancellation is kept, so a read that still awaits payment ends on it (see the follow).

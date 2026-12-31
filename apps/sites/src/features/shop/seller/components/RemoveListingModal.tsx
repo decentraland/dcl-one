@@ -66,6 +66,7 @@ import { patchManageCaches } from "../lib/manage-cache";
 import { forResale, resaleEnded, resaleHolds, reviewResale } from "../lib/resaleAuthority";
 import { usePreparedListing } from "../lib/usePreparedListing";
 import { RemoveEthereumListing, useRemovesAfterSignIn, useRemovesOnEthereum } from "./RemoveEthereumListing";
+import { reportSaleCancelled } from "../../market/lib/funnelEvents";
 
 /** The token has no such listing any more: somebody bought it, or it was removed elsewhere. */
 class ListingGoneError extends Error {
@@ -315,6 +316,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
 
       // Show the receipt immediately. A lagging index cannot keep the dialog busy or prove all sales are gone.
       setPhase({ kind: "done", txHash, remaining: null });
+      void reportSaleCancelled({ category: token.category, tokenId: token.tokenId, priceWei: order?.price ?? null });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       if (!recovery && verified?.length === 1) {
         patchManageCaches(qc, { address: token.owner, contractAddress: token.contractAddress, chainId: token.chainId, tokenId: token.tokenId, category: token.category }, { kind: "removed" });

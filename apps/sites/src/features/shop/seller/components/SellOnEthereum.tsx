@@ -43,6 +43,7 @@ import { patchManageCaches } from "../lib/manage-cache";
 import { dateAhead, emailTradingNow } from "../lib/resaleAuthority";
 import { LowPriceBeforeFee, SellPriceWarning, useBelowRecentSales } from "./SellPriceWarning";
 import styles from "../pages/TokenSell.module.css";
+import { reportResalePublished } from "../../market/lib/funnelEvents";
 
 const DAY = 86_400_000;
 const DEFAULT_EXPIRATION_DAYS = 30;
@@ -259,6 +260,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
       sent = true;
       const created = await postListingWithRetry(trade, { review, cancelledOrder: removed });
       setStage({ kind: "done", wei: amount });
+      void reportResalePublished({ category: token.category, tokenId: token.tokenId, priceWei: amount });
       patchManageCaches(qc, { address: seller, contractAddress: token.contractAddress, chainId: token.chainId, tokenId: token.tokenId, category: token.category }, { kind: "listed", price: { kind: "mana", wei: amount }, tradeId: created.id });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
     } catch (error) {

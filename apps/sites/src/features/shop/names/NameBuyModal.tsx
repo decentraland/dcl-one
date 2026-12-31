@@ -75,7 +75,7 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { CreditsAmount, ManaAmount } from "../discovery/components/PriceTag";
 import styles from "@dcl/one-ui/apps/shop/ShopNameBuyModal.module.css";
 import "./names.css";
-import { reportNameBought } from "../market/lib/funnelEvents";
+import { reportNameBought, reportNameCheckoutClicked } from "../market/lib/funnelEvents";
 
 type Rail = "credits" | "mana" | "mixed";
 /** Confirm; Buy Credits (`packs`), its order being created (`ordering`) and, back from the checkout, Credits added
@@ -419,6 +419,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   async function buy() {
     if (started.current || !matches || !chosenReady || !wallet.account) return;
     started.current = true;
+    void reportNameCheckoutClicked(name, rail !== "mana");
     setPaidWith(rail);
     setBuyer(rail === "mana" ? wallet.signer : wallet.account);
     setStepDone(false);

@@ -11,6 +11,7 @@ import { type ShopClient } from "@shop/api/shop";
 import { fetchCatalogByIds, type FavoriteItem } from "@shop/market/lib/catalog";
 import { favoriteKey, fetchFavoriteIds, setFavorite } from "@shop/market/lib/favorites";
 import { shopClient } from "@play/shop/api";
+import { reportFavoriteChanged } from "../lib/funnelEvents";
 
 const BASE_KEY = "shop-favorites";
 
@@ -131,7 +132,10 @@ export function createFavoritesStore(getClient: () => ShopClient = shopClient) {
       const seq = ++toggleSeq;
       recent.set(key, { item, faved: !was, seq, before });
       const from = session;
-      return setFavorite(getClient(), key, !was).then(() => true, error => {
+      return setFavorite(getClient(), key, !was).then(() => {
+        void reportFavoriteChanged(key, !was);
+        return true;
+      }, error => {
         // A later press, or another sign-in, has the say by now.
         if (session !== from || generation.get(key) !== gen) return true;
         // Taken back only while it is still on top of the list: one read since then stands as the service gave it.

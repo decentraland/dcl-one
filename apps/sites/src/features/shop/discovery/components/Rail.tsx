@@ -11,6 +11,7 @@ import { railPageCount, railPageFromScroll } from "@shop/discovery/lib/pagedRail
 import AssetCard, { type CardSource } from "./AssetCard";
 import { NavArrow, PaginationDots, ShopCardSkeleton, ShopSkeletonCards, TextArrow } from "@dcl/one-ui";
 import "./rail.css";
+import { reportTrendingExplored } from "../../market/lib/funnelEvents";
 
 const SKELETON_COUNT = 6;
 
@@ -75,7 +76,7 @@ export default function Rail({ title, items, loading = false, source = "grid", v
       <header className="shop-rail__head">
         <h2 className="shop-rail__title">{title}</h2>
         {headerExtra}
-        {viewAllTo ? <TextArrow as={Link} to={viewAllTo} className="shop-rail__all" label={t("overview.viewAll")} size="sm" /> : null}
+        {viewAllTo ? <TextArrow as={Link} to={viewAllTo} className="shop-rail__all" label={t("overview.viewAll")} size="sm" onClick={source === "trending" ? () => void reportTrendingExplored() : undefined} /> : null}
       </header>
       <div className="shop-rail__viewport">
         {showControls ? (

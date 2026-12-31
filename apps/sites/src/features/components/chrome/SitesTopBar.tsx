@@ -57,7 +57,7 @@ import { navProfileCopy } from "./nav-profile-copy";
 import { NOTIFICATION_PAGE_LIMIT } from "@/data/lib/chrome";
 import { useChromeNotifications } from "./useChromeNotifications";
 import styles from "./SitesTopBar.module.css";
-import { reportNetworkSwitchRequested } from "@/features/shop/market/lib/funnelEvents";
+import { reportAccountMenuOpened, reportBalanceClicked, reportNetworkSwitchRequested, reportTopBarSignIn } from "@/features/shop/market/lib/funnelEvents";
 
 function inboxDescription(row: Notification) {
   const body = notificationBody(row);
@@ -281,6 +281,7 @@ export default function SitesTopBar({
             label={shown}
             tooltip={tip}
             aria-label={`${shown} ${tip}`}
+            onClick={() => void reportBalanceClicked(network)}
             data-testid={`navbar-mana-${network}`}
           />
         );
@@ -404,7 +405,7 @@ export default function SitesTopBar({
                   : {}),
               },
             }
-          : { signIn: signIn ? { onSelect: signIn } : { href: signInHref } })}
+          : { signIn: signIn ? { onSelect: () => (void reportTopBarSignIn(), signIn()) } : { href: signInHref } })}
         balanceAction={
           isIn ? (
             <div className={styles.balances}>
@@ -419,7 +420,10 @@ export default function SitesTopBar({
         accountMenuNetwork={profileOpen && matchingWallet && provider ? (
           <ProfileNetwork provider={provider} label={walletNetwork} ethereum={ethereum} polygon={polygon} />
         ) : undefined}
-        onAccountMenuOpenChange={setProfileOpen}
+        onAccountMenuOpenChange={(open) => {
+          setProfileOpen(open);
+          if (open) void reportAccountMenuOpened();
+        }}
         labels={rows?.length === NOTIFICATION_PAGE_LIMIT
           ? { ...labels, unreadNotifications: (count) => `Notifications, ${count} unread in the latest ${NOTIFICATION_PAGE_LIMIT}` }
           : labels}

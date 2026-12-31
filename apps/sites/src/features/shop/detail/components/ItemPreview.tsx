@@ -13,7 +13,7 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { avatarShape as profileShape, BASE_MALE, itemShapes, type BodyShapeUrn } from "@shop/detail/lib/bodyShape";
 import { pickRenderer } from "../lib/pickRenderer";
 import { usePreviewDeviceState } from "../lib/previewDevice";
-import { usePreviewFallbackReport } from "../../market/lib/funnelEvents";
+import { reportPreviewInit, usePreviewFallbackReport } from "../../market/lib/funnelEvents";
 import { itemUrn } from "@shop/detail/lib/urn";
 import { keepEquipped } from "@shop/detail/lib/wearableRules";
 import { fetchWearableRules, sharedEntityBase } from "../lib/wearable-rules";
@@ -154,6 +154,10 @@ function WebPreviewHost({ item, avatarShape = null, renderer, card = false, pend
   useEffect(() => {
     if (noWebgl) fallback("no-webgl");
   }, [noWebgl, fallback]);
+  const drawsWearable = !card && wanted && item.category === "wearable";
+  useEffect(() => {
+    if (drawsWearable) void reportPreviewInit();
+  }, [drawsWearable]);
   if (card) {
     if (!canPreview) return null;
     if (device?.full == null || (wanted && account && profile.isLoading)) return pending;

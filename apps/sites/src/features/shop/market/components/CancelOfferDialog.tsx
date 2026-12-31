@@ -43,6 +43,7 @@ import { formatDate, ManaAmount, manaNetworkOf, useShopProvider, useSignsInApp }
 import { PayFeeBody, payOffer, type PayOffer } from "./payFee";
 import { retryOf, TryAgainBody } from "./tryAgain";
 import { BlockedBody, DialogHint, FeeRow, OthersWriteDialog, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useOwnWrite, useSignerBlock, type Block, type DialogAsset } from "./tokenDialog";
+import { reportBidCancelled } from "../lib/funnelEvents";
 
 type Phase =
   | { kind: "review" }
@@ -215,6 +216,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
         txHash = await cancelBid({ provider: wallet, review: attempts.begin(exit), bid, mode, wait, onAnswered });
       }
       setPhase({ kind: "done", txHash });
+      void reportBidCancelled(bid);
       markOfferCancelled(offerKey(bid));
       hold.sent();
     } catch (error) {

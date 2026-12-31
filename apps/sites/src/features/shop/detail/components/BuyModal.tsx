@@ -69,6 +69,7 @@ import { backpackDeepLink, jumpUrl } from "../lib/jump";
 import styles from "./BuyModal.module.css";
 import { splitAuthorization, useCombinedBuy } from "./CombinedBuy";
 import PaymentMethodStep, { type StepRail, type StepRails } from "./PaymentMethodStep";
+import { reportPayWithManaClicked } from "../../market/lib/funnelEvents";
 
 const TEXT = {
   titleBuy: "Buy Item",
@@ -507,6 +508,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
       co.acceptChanges();
       return;
     }
+    if (chosen === "mana") void reportPayWithManaClicked({ contract: tokenContract, itemId, tokenId, category: display.category ?? null });
     if (chosen === "combined") void combined.start();
     else if (chosen === selected) confirm();
   };
