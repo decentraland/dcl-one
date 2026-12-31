@@ -232,7 +232,6 @@ shop = [
 social = [
   "content.active_pointers",
   "content.content_files",
-  "content.denylist",
   "content.deployments",
   "explore.event",
   "explore.event_attendance_local",

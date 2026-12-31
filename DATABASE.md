@@ -10920,7 +10920,9 @@ one signed later and every tie past a page edge. Its first pass starts at the
 head. A batch seeds baselines and claims first wears (`social.worn_history`)
 and stores their notification obligations in `social.first_wear_outbox`
 in the transaction that advances the cursor. The queue retains the wearer
-name and URN independently of deployment retention. Its batch is
+name and URN independently of deployment retention; a profile the process's
+denylist projection names is stored without a name, and an item creator's is
+read as none, so both show as shortened addresses. Its batch is
 `BADGES_PROCESSOR_BATCH_SIZE` deployments, its gap grace the id cursors'
 (600 s), and it publishes the same lag and gap gauges under its source. A profile the
 node stored more than 24 hours after its entity timestamp is history a

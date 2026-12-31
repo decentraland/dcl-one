@@ -207,7 +207,7 @@ impl State {
 
     /// Register the inbox email handler even without credentials so that the
     /// dispatcher can expire stale rows and prune completed deliveries.
-    pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
+    pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs, denylist: Arc<crate::content::Denylist>) {
         self.email.watch_domains(jobs);
         let state = self.clone();
         let max_age = self.settings.delivery_max_age;
@@ -316,7 +316,7 @@ impl State {
             jobs,
         );
         if self.settings.first_wear_enabled {
-            first_wear::spawn(self, jobs);
+            first_wear::spawn(self, jobs, denylist);
             tracing::info!(
                 items = self.items.get().is_some(),
                 "friend_first_wear producer up"

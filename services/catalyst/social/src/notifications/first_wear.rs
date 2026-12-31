@@ -20,6 +20,7 @@ use uuid::Uuid;
 use super::store::{NewNotification, insert_notifications_without_wake, ms_to_naive, naive_to_ms};
 use crate::badges::jobs::{IdSource, Keyed, Pass, ProcessorSettings, read_ids};
 use crate::chain_index::graph::Network;
+use crate::content::Denylist;
 use crate::identity::Address;
 
 pub const POLL_SECS: u64 = 60;
@@ -270,7 +271,7 @@ const RECIPIENT_LOCK: &str =
 /// profiles would leave every other deployment's id as a gap to re-read.
 const READ: IdSource = IdSource {
     name: CURSOR_SOURCE,
-    select: "SELECT d.id, d.entity_type, d.entity_pointers[1] AS address, d.entity_timestamp, \
+    select: "SELECT d.id, d.entity_type, d.entity_id, d.entity_pointers[1] AS address, d.entity_timestamp, \
                     d.local_timestamp, \
                     CASE WHEN d.entity_type = 'profile' THEN d.entity_metadata::text END AS meta \
              FROM content.deployments d",
@@ -282,6 +283,7 @@ const READ: IdSource = IdSource {
 struct Deployment {
     id: i32,
     entity_type: String,
+    entity_id: String,
     address: Option<String>,
     entity_timestamp: NaiveDateTime,
     local_timestamp: NaiveDateTime,
@@ -312,6 +314,7 @@ pub async fn run_once(
     pool: &PgPool,
     items: Option<&dyn ItemSource>,
     settings: &FirstWearSettings,
+    denylist: &Denylist,
 ) -> anyhow::Result<u64> {
     let pass = Pass {
         pool: pool.clone(),
@@ -335,14 +338,14 @@ pub async fn run_once(
                 );
                 break;
             }
-            if !claim_batch(&pass).await? {
+            if !claim_batch(&pass, denylist).await? {
                 break;
             }
         }
         anyhow::Ok(())
     }
     .await;
-    let emitted = drain_outbox(pool, items, settings).await?;
+    let emitted = drain_outbox(pool, items, settings, denylist).await?;
     intake?;
     crate::badges::jobs::report_id_lag(pool, &READ).await;
     Ok(emitted)
@@ -352,6 +355,7 @@ async fn drain_outbox(
     pool: &PgPool,
     items: Option<&dyn ItemSource>,
     settings: &FirstWearSettings,
+    denylist: &Denylist,
 ) -> anyhow::Result<u64> {
     let experiment = FfwExperiment::default();
     let expired = sqlx::query(
@@ -393,7 +397,7 @@ async fn drain_outbox(
                 continue;
             }
             let (count, transient_failure) =
-                notify(pool, items, settings, &experiment, &wear).await?;
+                notify(pool, items, settings, denylist, &experiment, &wear).await?;
             emitted += count;
             if let Some(network) = network {
                 if transient_failure {
@@ -423,7 +427,7 @@ async fn drain_outbox(
 /// cursor. A database error rolls all of it back and the next pass reads the same
 /// rows. The first pass records the head of `content.deployments` and replays
 /// no history. Returns whether source rows remain.
-async fn claim_batch(pass: &Pass) -> anyhow::Result<bool> {
+async fn claim_batch(pass: &Pass, denylist: &Denylist) -> anyhow::Result<bool> {
     let mut tx = pass.pool.begin().await?;
     let Some(read) = read_ids::<Deployment>(&mut tx, pass, &READ).await? else {
         tx.commit().await?;
@@ -453,6 +457,7 @@ async fn claim_batch(pass: &Pass) -> anyhow::Result<bool> {
             continue;
         };
         let worn_now = profile_wearables(&meta);
+        let wearer = profile_name(&meta).filter(|_| !denylist.contains(&row.entity_id));
 
         let has_baseline: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM social.first_wear_baseline WHERE address = $1)",
@@ -503,7 +508,7 @@ async fn claim_batch(pass: &Pass) -> anyhow::Result<bool> {
             )
             .bind(&address)
             .bind(&urn)
-            .bind(profile_name(&meta))
+            .bind(&wearer)
             .execute(&mut *tx)
             .await?;
         }
@@ -520,6 +525,7 @@ async fn notify(
     pool: &PgPool,
     items: Option<&dyn ItemSource>,
     settings: &FirstWearSettings,
+    denylist: &Denylist,
     experiment: &FfwExperiment,
     wear: &FirstWear,
 ) -> anyhow::Result<(u64, bool)> {
@@ -579,7 +585,7 @@ async fn notify(
         .wearer
         .clone()
         .unwrap_or_else(|| short_address(address.as_str()));
-    let creator_name = creator_profile_name(pool, &item.creator)
+    let creator_name = creator_profile_name(pool, denylist, &item.creator)
         .await?
         .unwrap_or_else(|| short_address(&item.creator));
     let image = repoint_image(item.image.clone(), settings.image_base.as_deref());
@@ -790,28 +796,28 @@ where
 /// (lambdas only recomputes `hasClaimedName`, never the name).
 pub(super) async fn creator_profile_name(
     pool: &PgPool,
+    denylist: &Denylist,
     address: &str,
 ) -> anyhow::Result<Option<String>> {
     if address.is_empty() {
         return Ok(None);
     }
-    let raw: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT d.entity_metadata::text FROM content.active_pointers ap
+    let profile: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT d.entity_id, d.entity_metadata::text FROM content.active_pointers ap
          JOIN content.deployments d ON d.entity_id = ap.entity_id
          WHERE ap.pointer = $1 AND d.entity_type = 'profile' AND d.deleter_deployment IS NULL
-           AND NOT EXISTS (SELECT 1 FROM content.denylist l WHERE l.id = d.entity_id)
          LIMIT 1",
     )
     .bind(address.to_lowercase())
     .fetch_optional(pool)
     .await?;
-    Ok(raw
-        .flatten()
-        .and_then(|r| serde_json::from_str::<Json>(&r).ok())
+    Ok(profile
+        .filter(|(entity, _)| !denylist.contains(entity))
+        .and_then(|(_, metadata)| serde_json::from_str::<Json>(&metadata?).ok())
         .and_then(|m| profile_name(&m)))
 }
 
-pub fn spawn(state: &Arc<super::State>, jobs: &crate::jobs::Jobs) {
+pub fn spawn(state: &Arc<super::State>, jobs: &crate::jobs::Jobs, denylist: Arc<Denylist>) {
     let state = state.clone();
     jobs.register_delivery(
         "friend-first-wear",
@@ -822,7 +828,7 @@ pub fn spawn(state: &Arc<super::State>, jobs: &crate::jobs::Jobs) {
             .with_jitter(std::time::Duration::from_secs(10))
             .with_error_backoff(std::time::Duration::from_secs(900)),
         move |ctx| {
-            let state = state.clone();
+            let (state, denylist) = (state.clone(), denylist.clone());
             async move {
                 let emitted = tokio::select! {
                     _ = ctx.cancel.cancelled() => return Ok(()),
@@ -830,6 +836,7 @@ pub fn spawn(state: &Arc<super::State>, jobs: &crate::jobs::Jobs) {
                     state.store.pool(),
                     state.items.get().map(AsRef::as_ref),
                     &state.settings.first_wear,
+                    &denylist,
                 ) => result?,
                 };
                 if emitted > 0 {
@@ -844,6 +851,15 @@ pub fn spawn(state: &Arc<super::State>, jobs: &crate::jobs::Jobs) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pass of a node that denies nothing.
+    async fn run_once(
+        pool: &PgPool,
+        items: Option<&dyn ItemSource>,
+        settings: &FirstWearSettings,
+    ) -> anyhow::Result<u64> {
+        super::run_once(pool, items, settings, &Denylist::default()).await
+    }
 
     #[test]
     fn cyrb53_matches_the_js_reference() {
@@ -1561,23 +1577,64 @@ mod pg_tests {
                 entity
             }
         };
-        assert_eq!(creator_profile_name(&pool, a.as_str()).await.unwrap(), None);
+        let denylist = Denylist::default();
+        let name = async |address: &str| {
+            creator_profile_name(&pool, &denylist, address)
+                .await
+                .unwrap()
+        };
+        assert_eq!(name(a.as_str()).await, None);
         let active = deploy("Active", true).await;
         deploy("Newer but not active", false).await;
         let upper = a.as_str().to_uppercase().replace("0X", "0x");
-        assert_eq!(
-            creator_profile_name(&pool, &upper)
-                .await
-                .unwrap()
-                .as_deref(),
-            Some("Active")
-        );
-        sqlx::query("INSERT INTO content.denylist (id, added_by) VALUES ($1, 'test')")
-            .bind(&active)
-            .execute(&pool)
+        assert_eq!(name(&upper).await.as_deref(), Some("Active"));
+        denylist.set_remote("remote", [active]);
+        assert_eq!(name(a.as_str()).await, None);
+    }
+
+    /// The wear of a profile on the node's denylists is queued without the name.
+    #[tokio::test]
+    async fn a_denied_profiles_wear_is_queued_without_its_name() {
+        let Some(pool) = private_pool("ffw_denied").await else {
+            return;
+        };
+        let settings = FirstWearSettings::default();
+        run_once(&pool, None, &settings).await.unwrap();
+        let (denied, shown) = (fresh_address(), fresh_address());
+        for urns in [&[][..], &["urn:decentraland:matic:collections-v2:0xabc:1"]] {
+            for wearer in [&denied, &shown] {
+                deploy_profile(&pool, wearer, now_utc(), urns).await;
+            }
+            if urns.is_empty() {
+                run_once(&pool, None, &settings).await.unwrap();
+            }
+        }
+        let entities: Vec<String> = sqlx::query_scalar(
+            "SELECT entity_id FROM content.deployments WHERE entity_pointers[1] = $1",
+        )
+        .bind(&denied)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let denylist = Denylist::default();
+        denylist.set_remote("remote", entities);
+        let pass = Pass {
+            pool: pool.clone(),
+            asset_base: String::new(),
+            settings: ProcessorSettings::default(),
+            pinned_xmin: None,
+        };
+        claim_batch(&pass, &denylist).await.unwrap();
+        let queued: HashMap<Address, Option<String>> = pending_wears(&pool, 10)
             .await
-            .unwrap();
-        assert_eq!(creator_profile_name(&pool, a.as_str()).await.unwrap(), None);
+            .unwrap()
+            .into_iter()
+            .map(|wear| (wear.address, wear.wearer))
+            .collect();
+        assert_eq!(
+            queued,
+            HashMap::from([(denied, None), (shown, Some("W".to_owned()))])
+        );
     }
 
     /// The rate-limit and online-bypass gates of every friend come back from
