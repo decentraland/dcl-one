@@ -233,7 +233,8 @@ passes ended, once it has:
 | `failed` | An error, a deadline or a panic, which the log names |
 
 A repair that fails after the publication leaves its pass `published`. The
-`CatalystIndexPassesFailing` alert uses `failed`.
+`CatalystIndexPassesFailing` alert compares `failed` with `published`, `paused`
+and `unpublished`. The process exposes zero for these four when a pass starts.
 
 `catalyst_index_walk_dispatches_total{network}` counts the same dispatches, but
 a shared walk once. The average number of projections a walk serves leaves out

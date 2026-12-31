@@ -501,6 +501,11 @@ impl NetworkDriver for ShopDriver {
                 chain_walk::WALKS
                     .handle([a.index.indexer(), network, outcome])
                     .increment(1);
+                // The alert on failing passes misses a count its series starts with.
+                for result in ["failed", "published", "paused", "unpublished"] {
+                    let passes = chain_walk::PASSES.handle([a.index.indexer(), network, result]);
+                    passes.increment(0);
+                }
                 if j == i {
                     chain_walk::WALK_DISPATCHES.handle([network]).increment(1);
                 }

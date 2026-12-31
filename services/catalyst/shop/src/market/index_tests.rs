@@ -14514,6 +14514,15 @@ mod supervisor {
             counts.shared(INDEXER_NFT) > 2
         })
         .await;
+        // `CatalystIndexPassesFailing` misses a count its series starts with.
+        let scrape = counts.0.render();
+        for result in ["failed", "published", "paused", "unpublished"] {
+            let series = format!(
+                "catalyst_index_passes_total{{indexer=\"{INDEXER_NFT}\",network=\"matic\",result=\"{result}\"}} "
+            );
+            assert!(scrape.contains(&series), "no {result} series: {scrape}");
+        }
+        assert_eq!(counts.passes(INDEXER_NFT, "failed"), 0, "{scrape}");
         chain.fail_chain_id.store(true, Ordering::SeqCst);
         eventually("both fail and back off", || async {
             [INDEXER_NFT, INDEXER_SALES]
