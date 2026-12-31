@@ -377,6 +377,7 @@ Each item gives the gap, the expected behaviour, the place to change it in dcl-o
   - Reads the land-authz index only, for the registries of `ETH_NETWORK`.
 - `POST /lambdas/users/{address}/parcels/permissions` (`services/catalyst/land-authz/src/routes.rs`).
   - Batch permissions for up to 100 `"x,y"` entries, 64 KiB body.
+  - `updateOperator` is true for the parcel's own update operator and for its estate's, because a deploy accepts both.
   - Answers `{elements:[{x,y,permissions|null}]}` with the `x-land-authz-source` header, from the index; the 503 envelope before it is ready.
 - `GET /lambdas/land-authz/status` (`services/catalyst/land-authz/src/routes.rs`).
   - Answers `{network, landRegistry, estateRegistry, indexerEnabled, ready, readyWindowSecs, cursor:{lastBlock, foldedBlock, foldedAt, foldAgeSecs, fullReplayStarted, updatedAt}|null}`. It answers 200 even when not ready; only a cursor-read error gives 500.

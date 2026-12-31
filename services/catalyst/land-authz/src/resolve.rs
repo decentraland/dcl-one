@@ -2,9 +2,9 @@
 //! and `.estate` for coordinates, ownership and estate membership; here the
 //! coordinates are `token_right.x/y` (the token id decoded by the fold), the
 //! owner is `token_right.owner` (the latest `Transfer`) and membership is
-//! `estate_land`. The reading of an estate parcel is the land-manager
-//! subgraph's: the estate's owner and operator, but a per-parcel update
-//! operator still wins over the estate's.
+//! `estate_land`. A parcel in an estate has the estate's owner and operator.
+//! lamb2's answers name one update operator, the parcel's own before the
+//! estate's; a deploy accepts both, as the chain does.
 
 use sqlx::{PgConnection, PgPool};
 
