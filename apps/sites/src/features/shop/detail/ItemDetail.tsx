@@ -52,7 +52,7 @@ import { itemRoute, routeSegment, tokenRoute } from "@shop/discovery/lib/routes"
 import { offerStockShown, saleUnitsHint } from "@shop/discovery/lib/sale";
 import { mergeSuggestions, SUGGESTIONS_TARGET } from "@shop/discovery/lib/suggestions";
 
-import { invalidateShopQueries, primeShopQuery } from "@shop/discovery/queryCache";
+import { invalidateShopQueries, primeShopQuery, rereadShopQueries } from "@shop/discovery/queryCache";
 import { useBuysOnEthereum, useEthereumPay, useSendsOnEthereum } from "./lib/useEthereumPay";
 import { useEthereumByEmail } from "../market/ethereum/capability";
 import { useEthereumAfterSignIn, useSignerAway, useWalletAccount } from "../market/signerAway";
@@ -79,6 +79,7 @@ import PaymentPanel, { stockText } from "./components/PaymentPanel";
 import ItemActivity, { ownersPage, useItemListings, type ActivityTab } from "./components/ItemActivity";
 import { LatestSales } from "./components/TradeHistory";
 import { itemIdFromTokenId } from "@shop/detail/lib/token-id";
+import { shownListing } from "./lib/ownListing";
 import { railIdentity } from "./lib/railIdentity";
 import { DialogBoundary, preloadable } from "./lib/preloadable";
 import { useNameRecord } from "./lib/useNameRecord";
@@ -100,7 +101,7 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { shopReads } from "@/data/lib/shop/reads";
 import LandTokenSkeleton from "./components/LandTokenSkeleton";
 import { CREATOR_HUB_HREF, MANAGE_IN_CREATOR_HUB } from "../land/links";
-import { boughtHere, mintedHere, useConfirmed, usePurchases } from "../market/lib/confirmed-sales";
+import { boughtHere, mintedHere, useCancelledHere, useConfirmed, useItemsListed, usePurchases } from "../market/lib/confirmed-sales";
 import { mintedRow, useArrivals, useSentAway } from "../market/lib/arrivals";
 import { useReadAgain, useRedraw } from "../market/lib/readAgain";
 import { BoughtTokenNote } from "../market/components/BoughtNotice";
@@ -112,6 +113,7 @@ import "./itemdetail.css";
 const BuyModal = preloadable(() => import("./components/BuyModal"));
 const LegacyOrderBuy = preloadable(() => import("./components/LegacyOrderBuy"));
 const SignedResaleBuy = preloadable(() => import("./components/LandTradeBuy"));
+const OwnItemActions = preloadable(() => import("./components/OwnItemActions"));
 const TakeRecordDialog = preloadable(() => import("../market/components/TakeRecordDialog"));
 const LandBranch = preloadable(() => import("./components/LandBranch"));
 
@@ -396,7 +398,8 @@ export default function ItemDetail() {
   // The page of a token on Ethereum counts an email account that can pay for it here as one that holds MANA, and so does
   // an item's, whose copies on sale lead to those pages: by the token's or the item's own row (the metadata's read
   // below), never by the placeholder shown until it is read.
-  const itemQ = useShopQuery(!isTokenRoute && validContract && routeItemId ? ["item-meta", contractAddress, routeItemId] : null, (signal) => fetchItemMeta(contractAddress, routeItemId!, shopReads(signal)), { staleMs: 5 * 60_000 });
+  const itemRead = { key: !isTokenRoute && validContract && routeItemId ? ["item-meta", contractAddress, routeItemId] : null, fetcher: (signal: AbortSignal) => fetchItemMeta(contractAddress, routeItemId!, shopReads(signal)) };
+  const itemQ = useShopQuery(itemRead.key, itemRead.fetcher, { staleMs: 5 * 60_000 });
   const onPage = isTokenRoute ? tokenQ.data : itemQ.data;
   const onPageAt = onPage?.chainId != null ? { chainId: onPage.chainId, contractAddress } : null;
   const buysOnEthereum = useBuysOnEthereum(onPageAt);
@@ -437,7 +440,12 @@ export default function ItemDetail() {
   };
   const ownedCountQ = useShopQuery(ownedCountRead.key, ownedCountRead.fetcher, { staleMs: 30_000 });
 
-  const listing = isTokenRoute ? null : (listingQ.data ?? null);
+  // An item its creator put on sale or took off here shows so before the reads have it.
+  const readListing = isTokenRoute ? null : (listingQ.data ?? null);
+  const goneHere = useCancelledHere(readListing?.tradeId);
+  const itemsListed = useItemsListed();
+  const listedHere = isTokenRoute || !account ? undefined : itemsListed.find((i) => i.itemId === routeItemId && sameAddress(i.contractAddress, contractAddress) && sameAddress(i.account, account));
+  const listing = useMemo(() => shownListing(readListing, goneHere, listedHere, stubSeed), [readListing, goneHere, listedHere, stubSeed]);
   // A sale the owner just signed, changed or took down shows before the reads have it, and they are asked again until they do.
   const purchases = usePurchases();
   // A copy made here that the server doesn't know yet: what the page sold it as stands for it, with no owner's actions.
@@ -605,6 +613,10 @@ export default function ItemDetail() {
   // Meanwhile the panel shows those reads' state whatever the sale flag says (a direct link has no card to say it).
   const awaitingIdentity = purchase.kind === "pending" && (identityReading || identityFailed) && (!isTokenRoute || marketplace);
 
+  // The creator's own item: what they do with it takes the place of buying it. Another person's resale of it is still theirs to buy.
+  const ownItem = !isTokenRoute && !!account && !!routeItemId && sameAddress(current.creator, account) && isPolygon(current.chainId);
+  const ownSale = ownItem && !isResale(current);
+
   const legacyOrder = isTokenRoute && !tokenResale?.tradeId ? (token?.legacyOrder ?? null) : null;
   const listingRef: CartListingRef = useMemo(
     () => ({
@@ -624,8 +636,8 @@ export default function ItemDetail() {
   const priceOnly = mayBeEmail && isTokenRoute && marketplacePublic && soldOnEthereum && !buysOnEthereum && !!current.onSale && !unidentified && !reported;
   const priced = forSale || priceOnly;
   const queries: OfferQuery[] = useMemo(
-    () => (asset && priced ? [{ key: offerQueryKey(asset, listingRef), asset, listing: listingRef }] : []),
-    [asset, priced, listingRef],
+    () => (asset && priced && !ownSale ? [{ key: offerQueryKey(asset, listingRef), asset, listing: listingRef }] : []),
+    [asset, priced, ownSale, listingRef],
   );
   const offers = useOffers(queries, session, wallet.revision);
   const services = useShopServices();
@@ -843,8 +855,9 @@ export default function ItemDetail() {
   // Back from a top-up it opens on the line the buyer confirmed before leaving (`reviewedLineId`), kept after the resume
   // itself is used.
   const [buyNow, setBuyNow] = useState<{ resume: Pick<BuyNowReturn, "account" | "lineId" | "credits"> | null; line?: CartAddInput; reviewed?: string | null; reviewedLineId?: string } | null>(null);
+  const redraw = useRedraw();
   // A LAND's page reads its own.
-  useReadAgain(account ?? null, landPage ? [] : [tokenRead, ownedRead, resaleRead, listingRead, ownedCountRead], !!buyNow || !!walletReview, useRedraw());
+  useReadAgain(account ?? null, landPage ? [] : [tokenRead, ownedRead, resaleRead, listingRead, ownedCountRead], !!buyNow || !!walletReview, redraw);
   // A purchase changes the item's stock and the copies the buyer owns, and a token bought is no longer for sale: the page
   // reads them again once the dialog is gone.
   const closeBuyNow = () => {
@@ -1059,7 +1072,7 @@ export default function ItemDetail() {
     : !!ownersQ.error;
   const hasTaker = picksCopy ? othersOwn : !!openOffer;
   const makeOffer =
-    showActivity && takesOffers && !owns && !reported && hasTaker ? (
+    showActivity && takesOffers && !owns && !ownItem && !reported && hasTaker ? (
       <div className="shop-pdp__make-offer">
         <Button variant="secondary" size="lg" startIcon={<GeneralEdit size={24} aria-hidden="true" />} onClick={() => (picksCopy ? openActivity("owners") : openOffer?.())} data-testid="cta-make-offer">
           {pdpText("itemDetail.makeOffer")}
@@ -1068,7 +1081,7 @@ export default function ItemDetail() {
     ) : null;
   // Notify me tells of the creator's sale, and an item on Ethereum has none: there, a copy on resale is what one can buy,
   // so it is the main action, and comes first.
-  const notifies = !!pageItemId && !isTokenRoute && network !== "ethereum";
+  const notifies = !!pageItemId && !isTokenRoute && !ownItem && network !== "ethereum";
   const isEthereumItem = !isTokenRoute && network === "ethereum";
   const resaleLeads = offersResale && isEthereumItem;
   // It goes above Make offer, so its place is kept: a button that came later would push the other from under the pointer.
@@ -1381,7 +1394,7 @@ export default function ItemDetail() {
                     </Button>
                   ) : null}
                 </section>
-              ) : awaitingIdentity || (priced && !outOfStock) ? (
+              ) : awaitingIdentity || (priced && (!outOfStock || ownSale)) ? (
                 purchase.kind === "conflict" ? (
                   <div className="shop-pay__block shop-pdp__nfs">
                     <p role="status" data-testid="purchase-refused">
@@ -1391,8 +1404,10 @@ export default function ItemDetail() {
                 ) : (
                 <>
                 <PaymentPanel
-                  offer={offer}
-                  status={purchase.kind === "pending" ? (identityFailed ? "failed" : "loading") : offers.status}
+                  // Until the session is known, nor is it whether this is the visitor's own item.
+                  offer={wallet.resolving ? null : offer}
+                  status={wallet.resolving ? "loading" : ownSale && asset ? "ready" : purchase.kind === "pending" ? (identityFailed ? "failed" : "loading") : offers.status}
+                  own={ownSale}
                   listing={listingPrice}
                   session={session}
                   wallet={{
@@ -1473,7 +1488,7 @@ export default function ItemDetail() {
                       {buttonsNote}
                     </div>
                   ) : null}
-                  {similar.length > 0 ? (
+                  {similar.length > 0 && !ownItem ? (
                     <div className="shop-pdp__similar" data-testid="detail-similar">
                       <div className="shop-pdp__similar-head">
                         <h2 className="shop-pdp__similar-title">{pdpText("itemDetail.similarOnSale")}</h2>
@@ -1495,6 +1510,29 @@ export default function ItemDetail() {
                   ) : null}
                 </section>
               )}
+
+              {ownItem && !wallet.resolving && !awaitingIdentity && purchase.kind !== "conflict" ? (
+                <Suspense
+                  fallback={
+                    <div className="shop-detail__manage" aria-busy="true">
+                      <Skeleton className="shop-pdp__resale-wait" />
+                    </div>
+                  }
+                >
+                  <OwnItemActions
+                    account={account}
+                    contractAddress={contractAddress}
+                    itemId={routeItemId}
+                    chainId={current.chainId as ChainId}
+                    asset={{ category: current.category, name: current.name, image: current.thumbnail, rarity: current.rarity }}
+                    sale={!ownSale || !isListingForSale(current) || !listing ? { kind: "none" } : current.source === "native" && current.tradeId ? { kind: "managed", tradeId: current.tradeId } : { kind: "elsewhere" }}
+                    stock={supply}
+                    listed={listedHere && readListing?.tradeId !== listedHere.tradeId ? listedHere : undefined}
+                    behind={goneHere}
+                    onRead={() => rereadShopQueries(() => new AbortController(), [listingRead, itemRead]).then((read) => read && redraw())}
+                  />
+                </Suspense>
+              ) : null}
 
               {!owns && isLand && marketplaceWeb3 ? (
                 <p className="shop-detail__offer">

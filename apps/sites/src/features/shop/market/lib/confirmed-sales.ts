@@ -148,8 +148,12 @@ export const leftHere = (all: readonly SentAway[], token: Token & { chainId: num
 export function confirmCancelled(id: string): void {
   cancelled.add(id.toLowerCase());
   for (const [key, change] of changes) if (change.tradeId.toLowerCase() === id.toLowerCase()) changes.delete(key);
+  itemsListed = itemsListed.filter((i) => i.tradeId.toLowerCase() !== id.toLowerCase());
   notify();
 }
+
+/** Whether the listing with that id was taken down here. */
+export const useCancelledHere = (id: string | null | undefined): boolean => useSyncExternalStore(subscribe, () => !!id && cancelled.has(id.toLowerCase()), () => false);
 
 const isItem = (a: { contractAddress: string; itemId: string }, b: { contractAddress: string; itemId: string }) =>
   a.itemId === b.itemId && a.contractAddress.toLowerCase() === b.contractAddress.toLowerCase();
