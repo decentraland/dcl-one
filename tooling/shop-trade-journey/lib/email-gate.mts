@@ -15,6 +15,8 @@ import { cappedGas, DEFAULT_RPC, READS, type TestnetWallet } from "./wallet.mts"
 import { initiate, complete, loginExchange } from "./email-login.mts";
 import { guarded } from "./browser.mts";
 
+export const PREVIEW = "https://wearable-preview.decentraland.zone";
+
 type Fields = Record<string, unknown>;
 function fields(value: unknown): value is Fields {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -401,9 +403,10 @@ export async function protectEmail(context: BrowserContext, page: Page, sites: s
         if (await check) return aborted("sdk-frame");
         throw new Error();
       }
-      if (url.pathname === "/avatar-preview/") {
+      // The 3D preview, and the one that the page falls back to without it. Neither ever loads.
+      if (url.origin === PREVIEW || url.pathname === "/avatar-preview/") {
         const top = new URL(page.url());
-        if (closed || method !== "GET" || url.origin !== origin || url.username || url.password ||
+        if (closed || method !== "GET" || (url.origin !== origin && url.origin !== PREVIEW) || url.username || url.password ||
             top.origin !== origin || !/^\/shop(?:\/|$)/.test(top.pathname) || req.resourceType() !== "document" ||
             !req.isNavigationRequest() || req.frame() === page.mainFrame() || req.frame().parentFrame() !== page.mainFrame()) throw new Error();
         if (dry) limits.diagnostics?.aborted.push("avatar-preview");
