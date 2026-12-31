@@ -10344,10 +10344,12 @@ source table read in pages of `--batch` rows (default 500) by its
 most `--concurrency` (default 8) at once. The source has no index on that
 order, so each page sorts the table's matching rows; this is a cost on the old
 database during the copy window, unmeasured. Per page, one primary-key read
-of the local rows (`id = ANY`) decides what is new; a photo already here is
-not fetched again. Writes: per new photo, its blobs in the store, then one
+of the local rows and the import's own (`id = ANY`) decides what is new; a
+photo already here is not fetched again, nor is one imported before and
+deleted here. Writes: per new photo, its blobs in the store, then one
 transaction inserting the `images` row and its `camera_reel.imported_images`
-row; per changed imported photo, one `UPDATE` of `is_public` and `metadata`
+row, which also removes the holds a delete left on its files in
+`withheld_blobs`, as an upload does; per changed imported photo, one `UPDATE` of `is_public` and `metadata`
 guarded by `review_status = 'ok'` and the provenance row. No
 `photo_events` row is written and `ranking_published` is true, so the
 community photo counts and the ranking repair never see an imported photo.
@@ -10357,15 +10359,18 @@ the source may change or `--prune` may delete. The `tooling/migration`
 camera-reel step writes it too, for each row it tracks in
 `dcl_migration.camera_reel_image_loaded`, in the batch that loads the row. It is a separate relation and
 not a column of `images`: it is a fact about the copy, read only by the
-import by primary key, and the gallery rows stay as they are. Its foreign key
-cascades from `images` (same schema, same lifecycle), so a delete of the
-photo removes it. `--prune` collects the ids of one complete pass in memory
-(16 bytes each) and deletes each imported row the pass did not read through
+import by primary key, and the gallery rows stay as they are. It has no
+foreign key: a delete of the photo leaves the row, which is how a re-run knows
+the photo was deleted here (one deleted before migration step 0155 lost its
+row and is imported again). `--prune` collects the ids of one complete pass in memory
+(16 bytes each) and deletes each imported photo the pass did not read, its
+provenance row in the same transaction, through
 the owner-delete statement, which records in `withheld_blobs` the blobs nothing
 else publishes. A running `serve` loads that relation at boot, so those bytes are
 withheld on `/contents/{hash}` after its next start; its reel route answers 404
 for the photo within the servable memo's minute. The bootstrap defines the table; an
-existing database gains it from the object pass, so no step exists.
+existing database gains it from the object pass, and step 0155 drops the
+foreign key it had.
 
 ## Profile snapshot repair workload
 
