@@ -1,10 +1,11 @@
 // The catalogue's areas about a creator's store, where A is the creator, and the bell.
 import { byEmail, CREATOR, INBOX, variants, waits } from "./case.mts";
 import { forbidPaidIssue, isolateRelay } from "./polygon-relay.mts";
+import { onlyOf } from "./staged.mts";
 import { putsOnSale } from "./create.mts";
 import {
-  about, asCreator, called, requireListing, cantBuyIt, changesPrice, closesSales, EMOTE, endsDiscountInStore, finds, findsInShop, FOR_DISCOUNTS, FULL, HATS, issuesCopies, KEPT, listsInStore, madeBy, NEVER,
-  OFF_SALE, ON_SALE, opensInCreate, PCT, REDUCED, seesPrice, sellsIn, startsDiscountInStore, storePage, storeRow, takesOffSale, type Made,
+  about, asCreator, called, requireListing, cantBuyIt, changesPrice, firstSale, EMOTE, endsDiscountInStore, finds, findsInShop, FOR_DISCOUNTS, FULL, HATS, issuesCopies, KEPT, listsInStore, madeBy, NEVER,
+  OFF_SALE, ON_SALE, opensInCreate, PCT, REDUCED, seesPrice, mayPayRemoval, startsDiscountInStore, storePage, storeRemoval, storeRow, takesOffSale, type Made,
 } from "./creator.mts";
 import { Waiting, type StepTools } from "./evidence.mts";
 import { inbox, recentShopNotice, shopDestination, parcelAt, verifyDestination, type Notice } from "./notifications.mts";
@@ -57,14 +58,13 @@ const STORE = [
       steps(c) {
         let item: Made | undefined;
         const its = () => item!;
+        const permission = firstSale(c);
         return [
           finds(c, NEVER!, (i) => (item = i), KEPT),
           {
             name: "The Shop was never let to sell that collection", part: "given",
             actor: "Chain",
-            async run() {
-              if (await sellsIn(c, its().contract)) throw new Error("the chain already lets it");
-            },
+            run: () => permission.check(its()),
           },
           {
             name: "A puts it on sale in My store: it lets the Shop sell the collection, and signs the listing", part: "when",
@@ -76,7 +76,7 @@ const STORE = [
           storePage(c, { name: NEVER!, credits: FIRST, collection: KEPT }),
           findsInShop(c, its),
           seesPrice(c, its, FIRST),
-          ...(c.gas ? [closesSales(c, () => item)] : []),
+          ...(c.gas ? [permission.restore] : []),
         ];
       },
     },
@@ -85,7 +85,15 @@ const STORE = [
       steps(c) {
         let item!: Made;
         const its = () => item;
-        return [finds(c, OFF_SALE!, (i) => (item = i)), lists(c, its, FIRST), storePage(c, { name: OFF_SALE!, credits: FIRST }), findsInShop(c, its), seesPrice(c, its, FIRST)];
+        const removal = storeRemoval(c, { name: OFF_SALE!, credits: FIRST });
+        const asks = payment(gas => about(its, i => asked => {
+          if (gas && !mayPayRemoval(c.a)) throw new Error("The relay may already have sent the removal");
+          return onlyOf(c.a, i, cancels(i, gas))(asked);
+        }));
+        return [finds(c, OFF_SALE!, (i) => (item = i)), lists(c, its, FIRST), removal.listed, findsInShop(c, its), seesPrice(c, its, FIRST),
+          { name: "A opens Manage from the same My store tab and takes the item off sale", part: "when", actor: "A",
+            stops: asks[0], asks, run: removal.remove },
+          removal.removed];
       },
     },
     waits("c", "B buys it with Credits, and A is notified", CREATOR, "A has an item on sale", "B buys it with Credits", "B owns it, and A's bell says that it was sold", { a: "sells its collection" }),
