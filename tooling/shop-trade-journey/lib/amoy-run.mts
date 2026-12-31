@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { formatEther, type Hex } from "viem";
+import { formatEther, formatGwei, type Hex } from "viem";
 import type { Page } from "playwright-core";
 import { launchWithGraphics } from "./browser.mts";
 import { monitor, validate, type Pins } from "./amoy-chain.mts";
@@ -10,8 +10,9 @@ import { tokenUrl } from "./shop.mts";
 import { claimAmoy, Refused, noPending, limits, requireAmoy as need, tagFor, cardCase, type Action } from "./amoy-limits.mts";
 import { amoyGuard, routes, type AmoyGuard, type RecordAction } from "./amoy-guard.mts";
 import { protectAmoy } from "./amoy-routes.mts";
-import { act, visitor } from "./amoy-pages.mts";
+import { act, checksHeld, hasHeldFix, heldNote, visitor } from "./amoy-pages.mts";
 import { mailFor, type EmailAccount, type Mail } from "./email.mts";
+import { checkMainnets } from "./email-funds.mts";
 import { inboxFrom } from "./inbox.mts";
 import { COVER_ADDRESSES, Waiting, newFolder, runFolder, untraced } from "./evidence.mts";
 import type { Nodes } from "./funding.mts";
@@ -21,6 +22,18 @@ export function amoyPlan(id: string) {
   const setup = id === "UC-11g" ? "A lists for 1 MANA" : id === "UC-18c" ? "B offers 1 MANA" : undefined;
   return { id, chain: 80002, setup, actions, mana, credits, testPacks: Number(cardCase(id)), calls, gas,
     polAt70Gwei: formatEther(forecast), notice: "Forecast only. The relay's gas cannot be capped inside a call." };
+}
+
+export async function amoyMainnets(account: Hex, env: NodeJS.ProcessEnv, read?: Parameters<typeof checkMainnets>[2]) {
+  await checkMainnets(account, { ethereum: env.E2E_RPC_MAINNET, polygon: env.E2E_RPC_POLYGON }, read)
+    .catch(() => { throw new Refused("mainnet balances unavailable or nonzero"); });
+}
+
+type Observation = "visitor" | "page";
+export async function settlement(check: () => Promise<void>, finish: () => void, failure?: Observation) {
+  await check();
+  finish();
+  return failure ? viewFailure(true, failure === "visitor") : "passed";
 }
 
 type Login = (mail: Mail, check: (address: Hex, session: string) => Promise<void>) => Promise<EmailAccount>;
@@ -37,7 +50,13 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
   const views: Partial<Record<Action, { own?: number; visitor?: number | string }>> = {};
   const report = Object.assign(history.run, { plan: amoyPlan(id), result: "blocked", phase: "private input", actions, views, open: [] as string[] });
   const save = history.save;
-  const track = (trade?: string) => { report.open = trade ? [trade] : []; save(); };
+  // Retain a possibly cancelled order alongside its replacement until the last canonical check.
+  let current: string | undefined;
+  const track = (trade?: string) => {
+    current = trade;
+    if (trade) report.open.push(trade);
+    save();
+  };
   const record: RecordAction = (action, data) => {
     const update = actions[action] = { ...actions[action], ...data };
     const step = history.steps.get(action)!;
@@ -46,6 +65,8 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
     save();
   };
   let possible = false, missing = false;
+  let pageProblem: Observation | undefined;
+  let result = "reconcile";
   let policy: AmoyGuard | undefined;
   const setup = id === "UC-11g" || id === "UC-18c";
   try {
@@ -55,7 +76,15 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
     const t = validate(JSON.parse(readFileSync(env.E2E_AMOY_CASE, "utf8")) as Pins, id, origin);
     report.commit = t.commit;
     counterparty(t, env);
-    const chain = monitor(t, nodes.Amoy.chain, maxGwei);
+    if (!dry) {
+      report.phase = "mainnet balances";
+      await amoyMainnets(t.account, env);
+    }
+    const chain = monitor(t, nodes.Amoy.chain, maxGwei, undefined, undefined, {
+      dry, gas: price => {
+        if (dry) history.steps.get("start")!.notes.push("Gas price " + formatGwei(price) + " gwei (rehearsal)");
+      },
+    });
     report.phase = "listing, offers and stock";
     await inspectBook(t, track);
     report.phase = "site, chain, nonces, balances and permissions";
@@ -108,6 +137,8 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
       observer = await window(true);
       report.phase = "Shop overview";
       const cap = limits[id];
+      const checkNotice = !dry && checksHeld(id);
+      const supported = checkNotice && hasHeldFix(t.commit);
       const ready = async () => {
         await photo();
         await observer.goto(origin + "/shop/overview");
@@ -144,10 +175,19 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
           history.begin("view-" + action);
           const seen = observations.get(action);
           need(seen, "visitor observation missing");
+          // Check the completed purchase before any settlement polling can reload the page.
+          const notice = checkNotice && action === "credits"
+            ? await heldNote(page, supported, gate.earlierHold()).catch(() => ({ failed: true, note: "Could not read the Credits notice on both views" }))
+            : undefined;
           if (credits) await credits();
           try { view.visitor = await seen; }
           catch { missing = true; throw new Refused("visitor result missing"); }
           finally { await history.photo(observer, "Visitor"); }
+          if (notice) {
+            history.begin("held");
+            history.steps.get("held")!.notes.push(notice.note);
+            if (notice.failed) pageProblem = "page";
+          }
           if (action === "offer") {
             history.begin("withdraw");
             // The account cancels in My items. Show the public offer instead of that private page.
@@ -165,10 +205,13 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
         await Promise.race([acting, held()]).catch(() => {});
         need(gate.held(), "rehearsal ended before judgment");
       } else {
-        await acting;
+        try { await acting; }
+        catch (error) {
+          if (!gate.active() || report.phase !== "Shop action") throw error;
+          pageProblem = missing ? "visitor" : "page";
+        }
         report.phase = "final reconciliation";
         await gate.drain();
-        await chain.check(false);
       }
     } finally {
       try { await Promise.all(close.map(finish => finish())); }
@@ -181,7 +224,13 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
       console.log(id + " rehearsal held");
       return true;
     }
-    gate.finish();
+    need(!history.failedWrite(), "report write failed");
+    const verdict = await settlement(() => chain.check(false), () => gate.finish(), pageProblem);
+    report.open = current ? [current] : [];
+    if (verdict !== "passed") {
+      result = verdict;
+      throw new Refused(verdict);
+    }
     report.result = "passed";
     report.phase = "settled";
     history.finish("passed", "The Shop result and receipts agree.");
@@ -189,14 +238,17 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
     console.log(id + " passed");
     return true;
   } catch (error) {
-    const cap = limits[id];
-    const complete = cap.actions.every(a => actions[a]?.status === "success" ||
-      (["offer", "list", "reprice"].includes(a) && actions[a])) && (!cap.credits || policy?.settled() === true);
-    report.result = possible ? viewFailure(complete, missing) : "blocked";
+    report.result = possible ? result : "blocked";
+    if (!possible && policy?.earlierHold() && checksHeld(id))
+      history.steps.get("start")!.notes.push("Credits notice not checked because another purchase was pending at the start.");
     const reason = policy?.reason() || (error instanceof Waiting ? "checkout needs a person" :
       error instanceof Refused && error.message !== "email-amoy-refused" ? error.message : report.phase);
-    history.finish(report.result, report.result + " — " + reason);
-    console.error(id + " " + report.result + " at " + reason +
+    try { history.finish(report.result, report.result === reason ? reason : report.result + " — " + reason); }
+    catch {
+      console.error(id + (possible ? " reconcile. Report write failed." : " blocked. Report write failed."));
+      return false;
+    }
+    console.error(id + " " + report.result + (report.result === reason ? "" : " at " + reason) +
       (possible ? ". Check the result and open trades manually before another run." : dry ? "" : ". The attempt has been consumed."));
     if (!possible) attempt?.settled();
     return false;

@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
+import { checksHeld } from "./amoy-pages.mts";
 import { CASES } from "./cases.mts";
 import { pictured, purchasePictures, safeShopPage, saveRun } from "./evidence.mts";
 import { cardCase, limits, type Action } from "./amoy-limits.mts";
@@ -55,7 +56,12 @@ export function amoyReport(dir: string, id: string, origin: string, dry: boolean
     if (action !== "revoke" && (action === final || action === "offer"))
       plan("view-" + action, "A visitor checks the result — " + labels[action], "Visitor", "then");
   }
-  const save = () => saveRun(dir, run);
+  if (checksHeld(id)) plan("held", "The purchase leaves no Credits on hold notice, including after a reload", "A", "then");
+  let failedWrite = false;
+  const save = () => {
+    try { saveRun(dir, run); }
+    catch (error) { failedWrite = true; throw error; }
+  };
   let count = 0;
   let current = steps.get("start")!;
   current.at = Date.now();
@@ -98,5 +104,5 @@ export function amoyReport(dir: string, id: string, origin: string, dry: boolean
     run.endedAt = new Date().toISOString();
     save();
   }
-  return { run, steps, begin, photo, finish, save };
+  return { run, steps, begin, photo, finish, save, failedWrite: () => failedWrite };
 }

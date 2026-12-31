@@ -1,7 +1,7 @@
 import {
   erc20Abi, erc721Abi, isAddress, keccak256, maxUint256, parseAbi, parseEventLogs, zeroAddress, type Hex,
 } from "viem";
-import { contracts, one, same, type Asset, type Terms } from "./amoy-intent.mts";
+import { cancellationKeys, contracts, one, same, type Asset, type Terms } from "./amoy-intent.mts";
 import { cardCase, cutoff, limits, Refused, requireAmoy as need, type Action } from "./amoy-limits.mts";
 import { gweiNow } from "./fees.mts";
 import { checkSite } from "./target.mts";
@@ -45,11 +45,13 @@ export function validate(t: Pins, id: string, origin: string) {
 }
 
 const abi = parseAbi([
+  "function cancelledSignatures(bytes32) view returns (bool)",
   "function getNonce(address) view returns (uint256)",
   "function contractSignatureIndex() view returns (uint256)",
   "function signerSignatureIndex(address) view returns (uint256)",
 ]);
-export function monitor(t: Pins, chain: ChainClient, maxGwei = 70, siteAt = checkSite, pause = async () => { await new Promise(resolve => setTimeout(resolve, 1000)); }) {
+export function monitor(t: Pins, chain: ChainClient, maxGwei = 70, siteAt = checkSite, pause = async () => { await new Promise(resolve => setTimeout(resolve, 1000)); },
+  options: { dry?: boolean; gas?: (price: bigint) => void } = {}) {
   const { account, relay, collection, other, id } = t;
   const c = contracts(t);
   const erc = { address: c.mana, abi: erc20Abi };
@@ -57,6 +59,20 @@ export function monitor(t: Pins, chain: ChainClient, maxGwei = 70, siteAt = chec
   let expectedOwner = ["UC-11g", "UC-16h", "UC-17c"].includes(id) ? other : account;
   const mints: string[] = [];
   let lastReceipt: bigint | undefined;
+  let cancellation: { keys: Hex[]; block: bigint; hash: Hex } | undefined;
+  async function canonical(blockNumber: bigint, expected: Hex) {
+    const block = await chain.getBlock({ blockNumber });
+    need(block.number === blockNumber && block.hash === expected, "receipt block changed");
+  }
+  async function cancelled(blockNumber?: bigint) {
+    if (!cancellation) return;
+    const { block, hash, keys } = cancellation;
+    need(blockNumber === undefined || blockNumber >= block, "cancellation block unavailable");
+    const flags = await Promise.all(keys.map(key => chain.readContract({ address: c.market, abi, functionName: "cancelledSignatures",
+      args: [key], blockNumber })));
+    need(flags.every(flag => typeof flag === "boolean") && flags.includes(true), "trade cancellation unconfirmed");
+    await canonical(block, hash);
+  }
   const initial = BigInt(t.manaWei);
   const readsFor = (block: bigint) => caughtUp(block, () => chain.getBlockNumber({ cacheTime: 0 }), pause);
   async function check(start = true, blockNumber?: bigint): Promise<void> {
@@ -78,9 +94,12 @@ export function monitor(t: Pins, chain: ChainClient, maxGwei = 70, siteAt = chec
     need(chain.chain.id === 80002 && await chain.getChainId() === 80002, "chain");
     if (start) {
       const [price, funds] = await Promise.all([chain.getGasPrice(), chain.getBalance({ address: relay })]);
-      need(price > 0n && price <= cutoff && await gweiNow(80002, chain) <= Math.min(70, maxGwei), "gas price");
+      need(typeof price === "bigint" && price > 0n, "gas price");
+      options.gas?.(price);
+      if (!options.dry) need(price <= cutoff && await gweiNow(80002, chain) <= Math.min(70, maxGwei), "gas price");
       need(funds >= limits[id].forecast, "relay funds");
     }
+    await cancelled(blockNumber);
     const [pending, mined, native, mana, store, market, operator, ci, si] = await Promise.all([
       chain.getTransactionCount({ address: account, blockTag: "pending" }), chain.getTransactionCount({ address: account, ...at }),
       chain.getBalance({ address: account, ...at }), balance(account), permission(account, c.store), permission(account, c.market),
@@ -120,8 +139,11 @@ export function monitor(t: Pins, chain: ChainClient, maxGwei = 70, siteAt = chec
       const r = await chain.waitForTransactionReceipt({ hash, timeout: 120_000, retryCount: 0 });
       seen();
       // Wait for the read node, never submit or repeat the call here.
+      need(typeof r.blockNumber === "bigint" && digest.test(r.blockHash) && BigInt(r.blockHash) !== 0n, "receipt block");
       const { verify } = await readsFor(r.blockNumber);
-      const tx = await chain.getTransaction({ hash });
+      const tx = await verify(() => chain.getTransaction({ hash }));
+      need(tx.blockNumber === r.blockNumber && tx.blockHash === r.blockHash, "transaction block");
+      await verify(() => canonical(r.blockNumber, r.blockHash));
       need(r.transactionHash === hash && r.status === "success" && tx.hash === hash && tx.chainId === 80002 &&
         tx.input === input && tx.value === 0n && r.gasUsed > 0n && r.effectiveGasPrice > 0n);
       same(tx.from, relay);
@@ -154,7 +176,12 @@ export function monitor(t: Pins, chain: ChainClient, maxGwei = 70, siteAt = chec
       if (action === "market") t.market = true;
       if (action === "collection") t.operator = true;
       t.nonces[asset]++;
+      if (action === "remove" || action === "withdraw") {
+        need(asset === "market");
+        cancellation = { keys: cancellationKeys(t, input), block: r.blockNumber, hash: r.blockHash };
+      }
       await verify(() => check(false, r.blockNumber));
+      await verify(() => canonical(r.blockNumber, r.blockHash));
       lastReceipt = r.blockNumber;
       return { status: "success", gas: String(r.gasUsed), costWei: String(r.gasUsed * r.effectiveGasPrice), manaSpentWei: String(initial - mana),
         nonces: { ...t.nonces }, tokensMoved: moves.length };
@@ -195,7 +222,7 @@ export async function caughtUp(block: bigint, read: () => Promise<bigint>, pause
     await wait();
     head = await within(() => read().catch(() => -1n));
   }
-  async function verify(state: () => Promise<void>) {
+  async function verify<T>(state: () => Promise<T>) {
     for (;;) {
       try { return await within(state); }
       catch (error) {

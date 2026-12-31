@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import {
-  decodeFunctionData, encodeFunctionData, keccak256, maxUint256, parseAbi, parseEther,
+  decodeFunctionData, encodeAbiParameters, encodeFunctionData, hashTypedData, keccak256, maxUint256, parseAbi, parseEther,
   toHex, verifyTypedData, zeroHash, type Hex,
 } from "viem";
 import { CALLS } from "./asked.mts";
@@ -49,7 +49,21 @@ export function storeCall(t: Terms) {
     ({ collection: t.collection, ids: [BigInt(id)], prices: [one], beneficiaries: [t.account] }))] });
 }
 
-async function orderCall(t: Terms, action: Action, data: Hex) {
+// The three signature storage formats read by the Shop's tradeSignatureKeys.
+export function cancellationKeys(t: Terms, input: Hex) {
+  const { args } = decodeFunctionData({ abi: execute, data: input });
+  const call = decodeFunctionData({ abi: CALLS, data: args[1] });
+  need(call.functionName === "cancelSignature" && call.args[0].length === 1);
+  const trade = call.args[0][0];
+  const signature = keccak256(trade.signature);
+  need(signature === t.orderHash);
+  same(trade.signer, t.account);
+  const bySigner = (key: Hex) => keccak256(encodeAbiParameters([{ type: "address" }, { type: "bytes32" }], [trade.signer, key]));
+  const digest = hashTypedData({ domain: market, types: TYPES, primaryType: "Trade", message: trade });
+  return [signature, bySigner(signature), bySigner(digest)];
+}
+
+async function orderCall(t: Terms, action: Action, data: Hex, verify: typeof verifyTypedData) {
   const cancel = action === "remove" || action === "withdraw";
   const bid = action === "accept" || action === "withdraw";
   const call = decodeFunctionData({ abi: CALLS, data });
@@ -74,11 +88,11 @@ async function orderCall(t: Terms, action: Action, data: Hex) {
     received[0].value === (bid ? token : money).value && received[0].extra === "0x");
   same(received[0].contractAddress, (bid ? token : money).contractAddress);
   same(received[0].beneficiary, signer);
-  need(await verifyTypedData({ address: signer, signature, domain: market, types: TYPES, primaryType: "Trade", message: trade }));
+  need(await verify({ address: signer, signature, domain: market, types: TYPES, primaryType: "Trade", message: trade }));
   return encodeFunctionData({ abi: CALLS, functionName: call.functionName, args: [[trade]] });
 }
 
-export async function exactCall(t: Terms, action: Action, data: Hex, credit?: Issued) {
+export async function exactCall(t: Terms, action: Action, data: Hex, credit?: Issued, verify = verifyTypedData) {
   switch (action) {
     case "store": case "market": case "revoke":
       return encodeFunctionData({ abi: CALLS, functionName: "approve",
@@ -103,7 +117,7 @@ export async function exactCall(t: Terms, action: Action, data: Hex, credit?: Is
         externalCall: { target: STORE, selector: buy.slice(0, 10) as Hex, data: ("0x" + buy.slice(10)) as Hex, expiresAt, salt },
       }] });
     }
-    default: return orderCall(t, action, data);
+    default: return orderCall(t, action, data, verify);
   }
 }
 
@@ -163,14 +177,14 @@ export function relayData(from: Hex, data: Hex, signature: Hex, packed: boolean)
   return encodeFunctionData({ abi: execute, functionName: "executeMetaTransaction", args });
 }
 
-export async function judge(t: Terms, action: Action, body: Fields, session: string, credit?: Issued) {
+export async function judge(t: Terms, action: Action, body: Fields, session: string, credit?: Issued, verify = verifyTypedData) {
   const typed = body.typedData as Fields;
   need(session && limits[t.id].actions.includes(action));
   same(body, { kind: "typedData", from: t.account, token: session, chainId: 80002, typedData: typed });
   need(body.token === session);
   if (["offer", "list", "reprice"].includes(action)) return { publication: publication(t, action, typed) };
   const asset = target(action);
-  const data = await exactCall(t, action, (typed.message as Fields).functionData as Hex, credit);
+  const data = await exactCall(t, action, (typed.message as Fields).functionData as Hex, credit, verify);
   same(typed, envelope(t, asset, data, false));
   return { asset, data };
 }

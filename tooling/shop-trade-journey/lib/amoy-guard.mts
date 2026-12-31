@@ -59,6 +59,7 @@ export function amoyGuard(t: Pins, session: string, chain: Chain, record: Record
   let order: string | undefined, granted = false;
   let pack: string | undefined, submitted = false, cost = 0, credit: Issued | undefined;
   let free: number | undefined, held: number | undefined;
+  let previousHold = false;
   let hash: Hex | undefined;
   let signed: { intent: Awaited<ReturnType<typeof judge>>; signature: Hex } | undefined;
   const live = () => need(armed && !stopped);
@@ -110,7 +111,7 @@ export function amoyGuard(t: Pins, session: string, chain: Chain, record: Record
     need(action);
     if (path === routes.sign) {
       need(!signed && (action !== "credits" || credit));
-      const intent = await judge(t, action, body, session, credit);
+      const intent = await judge(t, action, body, session, credit, verify);
       await chain.check();
       const reply = await checked(send);
       const signature = reply.body.signature;
@@ -140,8 +141,16 @@ export function amoyGuard(t: Pins, session: string, chain: Chain, record: Record
       live();
       const reply = await send();
       const at = Date.now();
-      const known = reply.body.txHash ?? timeoutHash(reply.status, reply.body.message);
-      if (typeof known === "string" && digest.test(known)) record(action, { at, hash: known as Hex });
+      const candidate = reply.body.txHash;
+      const known = typeof candidate === "string" && digest.test(candidate) && BigInt(candidate) !== 0n ? candidate :
+        timeoutHash(reply.status, reply.body.message)?.toLowerCase();
+      if (known && digest.test(known) && BigInt(known) !== 0n) {
+        try { record(action, { at, hash: known as Hex }); }
+        catch {
+          console.error("Reconcile the relay transaction. Report write failed. " + known);
+          throw new Refused("reconcile relay transaction");
+        }
+      }
       try { hash = relayReply(reply); }
       catch { throw new Refused("unclear relay reply for " + action); }
       pending = new Promise<void>(resolve => { complete = resolve; });
@@ -163,9 +172,11 @@ export function amoyGuard(t: Pins, session: string, chain: Chain, record: Record
     active() { return !stopped; },
     balance(body: unknown) {
       const current = centsIn(body);
+      if (!armed && current.held > 0) previousHold = true;
       free = current.free;
       held = current.held;
     },
+    earlierHold: () => previousHold,
     ready() { return free === t.freeCents && held === 0; },
     arm() {
       need(!armed && !stopped && (!cap.credits || free === t.freeCents && held === 0), "Credits balance");

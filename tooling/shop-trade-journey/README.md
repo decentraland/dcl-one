@@ -316,7 +316,10 @@ The Shop estimates the approval fee. Neither account signs the sale.
 
 Use `--plan` with one exact ID to see the sequence, MANA or Credits limit, number of relay calls,
 gas units and cost in POL at 70 gwei. These are forecasts. The relay's gas cannot be capped inside
-a call. A start above 70 gwei is refused, as is a lower limit set by the caller when exceeded.
+a call. A paid start above 70 gwei is refused, as is a lower limit set by the caller when exceeded.
+Rehearsal records the gas price and still requires a positive reading. It has no price ceiling.
+Paid runs need HTTPS endpoints in `E2E_RPC_MAINNET` and `E2E_RPC_POLYGON`. The email account must have
+zero ETH, POL, MANA on both networks and no Ethereum LAND, Estates or NAMEs. An unreadable balance stops the run.
 Only `--spend-gas` with the same single ID authorizes the attempt. The runner starts no other
 case and never funds an account, restores permissions or retries a submission.
 
@@ -347,12 +350,20 @@ UC-01i and V3 in UC-11g. Only these two may grant unlimited MANA. UC-21f revokes
 UC-07k starts with zero Credits on `+amoy`. UC-02b and UC-07j can use the remainder. UC-04e
 alone uses `+amoy-card` with zero Credits, zero MANA and no permissions. The two card cases each
 allow one 50 Credit pack for USD 5 in hosted test checkout. Each Credits purchase permits one
-reservation, up to 4 Credits for one item or 8 for two.
+reservation, up to 4 Credits for one item or 8 for two. These four web cases also check the hold notice
+on the completed purchase and after a reload when no earlier purchase was pending and the local Git
+history confirms the site includes the Credits update. A page failure is reported separately from settlement.
 
 UC-13f grants the collection permission and leaves a 1 MANA listing. UC-14c replaces that
 listing at 1.5 MANA. UC-15c removes it. UC-16h and UC-17c each make and cancel a 1 MANA offer
 on A's free token. UC-18c needs the collection permission and B's existing V3 allowance and
 1 MANA for one offer. UC-20e sends a free token to B. Use different tokens for acceptance and transfer.
+
+For a removal or withdrawal the marketplace must confirm the specific signature's cancellation at
+the receipt block and again before completion. A replacement needs that proof before signing.
+Transaction, receipt and canonical block must agree. The read checks share a 30-second deadline
+after the receipt. If saving a known relay hash fails, the private console prints the hash for
+reconciliation. Keep that output private.
 
 The runner claims the case once in `.shop-journey-paid`, even on a blocked start. It locks the
 tagged login and holds `amoy-pending` across accounts. On an uncertain result or crash, reconcile

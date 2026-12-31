@@ -28,7 +28,7 @@ test("only one explicitly named Amoy email case can claim a paid attempt", () =>
   } finally { rmSync(dir, { recursive: true }); }
 });
 
-import { encodeFunctionData, keccak256, maxUint256, toHex, zeroAddress, zeroHash, type Hex } from "viem";
+import { encodeAbiParameters, encodeEventTopics, erc721Abi, encodeFunctionData, keccak256, maxUint256, toHex, zeroAddress, zeroHash, type Hex } from "viem";
 import { amoyGuard, relayReply, reservation, routes } from "./amoy-guard.mts";
 import { contracts, draft, envelope, exactCall, judge, one, relayData, storeCall } from "./amoy-intent.mts";
 import { monitor, validate, type Pins } from "./amoy-chain.mts";
@@ -263,6 +263,14 @@ test("preflight checks the node, site, nonce, bytecode, funds, gas and permissio
   const check = (node = {}, change = {}, state = {}) => monitor({ ...t, ...state }, { ...rpc, ...node } as unknown as ChainClient,
     70, async () => ({ ...site, ...change })).check();
   await check();
+  const prices: bigint[] = [];
+  const rehearse = (price: bigint) => monitor(t, { ...rpc, getGasPrice: async () => price } as unknown as ChainClient,
+    70, async () => site, undefined, { dry: true, gas: p => prices.push(p) }).check();
+  await rehearse(74_000_000_000n);
+  assert.deepEqual(prices, [74_000_000_000n]);
+  await assert.rejects(rehearse(0n));
+  await assert.rejects(rehearse(undefined as never));
+  await assert.rejects(check({ getGasPrice: () => 74_000_000_000n }), /gas price/);
   await assert.rejects(check({}, { commit: "wrong" }), /site version/);
   await assert.rejects(check({ getTransactionCount: () => 1 }), /account nonce/);
   await assert.rejects(check({ getBalance: () => 0n }), /relay funds/);
@@ -279,14 +287,14 @@ test("receipt reconciliation requires the exact confirmed call, payer, nonce and
     const seen: string[] = [];
     let head = 6n, nonceReads = 0;
     const chain = {
-      getBlockNumber: async () => head++,
+      getBlockNumber: async () => head++, getBlock: async () => ({ number: 7n, hash: code }),
       chain: { id: 80002 }, getChainId: async () => 80002, getBalance: async () => 0n,
       getGasPrice: async () => 1n, getTransactionCount: async () => 0,
       getCode: async ({ address }: { address: Hex }) => address === account ? undefined : "0x12",
       waitForTransactionReceipt: async () => ({
-        blockNumber: 7n, status: "success", gasUsed: 2n, effectiveGasPrice: 3n, transactionHash: hash, logs: [], from: t.relay, to: AMOY.mana, ...receipt,
+        blockNumber: 7n, blockHash: code, status: "success", gasUsed: 2n, effectiveGasPrice: 3n, transactionHash: hash, logs: [], from: t.relay, to: AMOY.mana, ...receipt,
       }),
-      getTransaction: async () => ({ from: t.relay, to: AMOY.mana, hash, input: "0x12", value: 0n, chainId: 80002, ...tx }),
+      getTransaction: async () => ({ blockNumber: 7n, blockHash: code, from: t.relay, to: AMOY.mana, hash, input: "0x12", value: 0n, chainId: 80002, ...tx }),
       readContract: async ({ functionName, address, args, blockNumber }: { functionName: string; address: Hex; args: Hex[]; blockNumber: bigint }) => {
         assert.equal(blockNumber, 7n);
         if (functionName === "getNonce" && address === AMOY.mana && advance) {
@@ -308,9 +316,9 @@ test("receipt reconciliation requires the exact confirmed call, payer, nonce and
     assert.equal(nonceReads, 2);
   };
   await check();
-  for (const change of [{ from: account }, { input: "0x13" }, { to: other }, { value: 1n }, { chainId: 1 }])
+  for (const change of [{ blockHash: undefined }, { blockHash: hash }, { blockNumber: null }, { from: account }, { input: "0x13" }, { to: other }, { value: 1n }, { chainId: 1 }])
     await assert.rejects(check(change));
-  for (const change of [{ transactionHash: zeroHash }, { status: "reverted" }, { gasUsed: 0n }])
+  for (const change of [{ blockHash: undefined }, { blockHash: hash }, { transactionHash: zeroHash }, { status: "reverted" }, { gasUsed: 0n }])
     await assert.rejects(check({}, change));
   await assert.rejects(check({}, {}, false));
 });
@@ -555,6 +563,7 @@ test("each paid plan records its steps in order, and rehearsal reports are held"
         history.begin(action);
         if (action !== "revoke" && (action === "offer" || action === cap.actions.at(-1))) history.begin("view-" + action);
       }
+      if (cap.credits) history.begin("held");
       history.finish("passed", "settled");
       assert.equal(outcome(history.run), "passed");
       assert.deepEqual(history.run.steps.map(s => s.name), history.run.planned.map(s => s.name));
@@ -656,4 +665,280 @@ test("head and state share one retry budget and a mismatched state never retries
   for (const error of [new Refused("account nonce"), new Error("contract reverted")])
     await assert.rejects(fresh.verify(async () => { throw error; }), error);
   assert.equal(pauses, 30);
+});
+
+const synthetic = ("0x" + "00".repeat(64) + "1b") as Hex;
+function marketCall(t: Pins, action: "accept" | "withdraw" | "remove", beneficiary = account) {
+  const bid = action !== "remove";
+  const signer = action === "accept" ? other : account;
+  const nft = { assetType: 3n, contractAddress: t.collection, value: BigInt(t.token), extra: "0x" as const };
+  const money = { assetType: 1n, contractAddress: AMOY.mana, value: one, extra: "0x" as const };
+  const now = BigInt(Math.floor(Date.now() / 1000));
+  const trade = { signer, signature: synthetic,
+    checks: { uses: 1n, effective: now - 1n, expiration: now + 3600n, salt: hash, contractSignatureIndex: 0n,
+      signerSignatureIndex: 0n, allowedRoot: zeroHash, externalChecks: [], allowedProof: [] },
+    sent: [{ ...(bid ? money : nft), beneficiary }], received: [{ ...(bid ? nft : money), beneficiary: signer }] };
+  return encodeFunctionData({ abi: CALLS, functionName: action === "accept" ? "accept" : "cancelSignature", args: [[trade]] });
+}
+
+test("V3 acceptance, removal and withdrawal bind the stored trade and the beneficiary", async () => {
+  for (const [action, id] of [["accept", "UC-18c"], ["remove", "UC-14c"], ["withdraw", "UC-17c"]] as const) {
+    const t = { ...pins(id), orderHash: keccak256(synthetic) };
+    const sign = (data: Hex) => judge(t, action, request(envelope(t, "market", data, false)), "session", undefined,
+      async ({ address }) => address.toLowerCase() === (action === "accept" ? other : account));
+    const data = marketCall(t, action);
+    await assert.rejects(judge(t, action, request(envelope(t, "market", data, false)), "session"));
+    assert.equal((await sign(data)).data, data);
+    await assert.rejects(sign(marketCall(t, action, other)));
+    t.orderHash = hash;
+    await assert.rejects(sign(data));
+  }
+});
+
+test("reprice waits for the exact cancellation at the receipt block and rechecks it before release", async () => {
+  for (const mode of ["live", "different block", "missing block", "confirmed", "lost later"]) {
+    const t = { ...pins("UC-14c"), orderHash: keccak256(synthetic), operator: true };
+    const data = marketCall(t, "remove");
+    const input = relayData(account, data, signature, true);
+    const key = keccak256(encodeAbiParameters([{ type: "address" }, { type: "bytes32" }], [account, t.orderHash]));
+    let mined = false, signatures = 0, open: string | undefined = "original";
+    const blocks: bigint[] = [];
+    const tx = { from: t.relay, to: AMOY.marketplace, blockNumber: 7n, blockHash: code };
+    const rpc = {
+      getBlockNumber: async () => 8n, chain: { id: 80002 }, getChainId: async () => 80002,
+      getBlock: async () => ({ number: 7n, hash: mode === "different block" ? hash : mode === "missing block" ? undefined : code, baseFeePerGas: 1n }),
+      getGasPrice: async () => 1n, estimateMaxPriorityFeePerGas: async () => 1n, getTransactionCount: async () => 0,
+      getBalance: async ({ address }: { address: Hex }) => address === account ? 0n : one,
+      getCode: async ({ address }: { address: Hex }) => address === account ? undefined : "0x12",
+      waitForTransactionReceipt: async () => {
+        mined = true;
+        return { ...tx, status: "success", gasUsed: 2n, effectiveGasPrice: 3n, transactionHash: hash, logs: [] };
+      },
+      getTransaction: async () => ({ ...tx, hash, input, chainId: 80002, value: 0n }),
+      readContract: async ({ functionName, address, args, blockNumber }: { functionName: string; address: Hex; args: Hex[]; blockNumber: bigint }) => {
+        if (functionName === "ownerOf") return account;
+        if (functionName === "balanceOf") return 5n * one;
+        if (functionName === "isApprovedForAll") return true;
+        if (functionName === "getNonce" && address === AMOY.marketplace && mined) return 1n;
+        if (functionName === "cancelledSignatures") {
+          blocks.push(blockNumber);
+          return mode !== "live" && (mode !== "lost later" || blockNumber === 7n) && args[0] === key;
+        }
+        return 0n;
+      },
+    };
+    const chain = monitor(t, rpc as unknown as ChainClient, 70, async () => ({ origin, commit: t.commit, payTo: t.relay }));
+    const gate = amoyGuard(t, "session", chain, () => {}, id => { open = id; }, () => {}, async () => true);
+    gate.arm();
+    const ask = async () => { signatures++; return signed(); };
+    await gate.post(routes.sign, request(envelope(t, "market", data, false)), ask);
+    const post = gate.post(routes.relay, { transactionData: { from: account, params: [AMOY.marketplace, input] } }, success);
+    const next = () => gate.post(routes.sign, request(draft(t, "reprice", String(Math.floor(Date.now() / 1000)), hash).typed), ask);
+    if (mode === "confirmed" || mode === "lost later") {
+      await post;
+      assert.ok(blocks.includes(7n));
+      if (mode === "confirmed") {
+        await next();
+        await chain.check(false);
+        assert.equal(signatures, 2);
+      } else {
+        await assert.rejects(chain.check(false));
+        await assert.rejects(next());
+        assert.equal(signatures, 1);
+      }
+      assert.ok(blocks.includes(8n));
+    } else {
+      await assert.rejects(post);
+      await assert.rejects(next());
+      assert.equal(signatures, 1);
+      assert.equal(open, "original");
+    }
+  }
+});
+
+test("a deferred transaction lookup gets only the remainder of the receipt deadline", async context => {
+  let now = 0, lookups = 0;
+  context.mock.method(performance, "now", () => now);
+  const chain = {
+    waitForTransactionReceipt: async () => ({ blockNumber: 7n, blockHash: code }),
+    getBlockNumber: async () => { now = 29_990; return 7n; },
+    getTransaction: async () => {
+      lookups++;
+      await new Promise(resolve => setTimeout(resolve, 75));
+      throw new Error("transport timeout");
+    },
+  };
+  await assert.rejects(monitor(pins(), chain as unknown as ChainClient).receipt(hash, "store", "mana", "0x12", () => {}),
+    /receipt block unavailable/);
+  assert.equal(lookups, 1);
+});
+
+test("persistent evidence failure prints the known hash once and never releases a relay answer", async context => {
+  const messages: string[] = [];
+  context.mock.method(console, "error", (...parts: string[]) => messages.push(parts.join(" ")));
+  for (const reply of [await success(), { status: 504, body: { message: "private transaction " + hash } }]) {
+    messages.length = 0;
+    let releases = 0, signs = 0;
+    const { amoyReport } = await import("./amoy-report.mts");
+    const dir = mkdtempSync(join(tmpdir(), "report-"));
+    const history = amoyReport(dir, "UC-01i", origin, false);
+    rmSync(dir, { recursive: true });
+    const t = pins();
+    const gate = amoyGuard(t, "session", {
+      check: async () => {}, mints: [], receipt: async () => assert.fail(),
+    }, history.save, () => {}, () => {}, async () => true);
+    gate.arm();
+    const { post, first } = await ready();
+    const ask = () => gate.post(routes.sign, first, async () => { signs++; return signed(); });
+    await ask();
+    await assert.rejects(gate.post(routes.relay, post, async () => reply, () => { releases++; }));
+    assert.deepEqual(messages, ["Reconcile the relay transaction. Report write failed. " + hash]);
+    assert.ok(history.failedWrite());
+    assert.throws(() => history.finish("reconcile", "reconcile"));
+    await assert.rejects(ask());
+    assert.deepEqual({ releases, signs }, { releases: 0, signs: 1 });
+    assert.match(gate.reason(), /reconcile/);
+  }
+});
+
+test("only verified settlement can turn a failure into a page result", async () => {
+  const { settlement } = await import("./amoy-run.mts");
+  for (const error of ["final owner mismatch", "unavailable balance", "wrong debit"]) {
+    await assert.rejects(settlement(async () => { throw new Error(error); }, () => {}, "visitor"), new RegExp(error));
+  }
+  await assert.rejects(settlement(async () => {}, () => { throw new Error("guard stopped"); }, "page"));
+  assert.equal(await settlement(async () => {}, () => {}, "visitor"), "visitor result missing");
+  assert.equal(await settlement(async () => {}, () => {}, "page"), "payment settled, page check failed");
+  assert.equal(await settlement(async () => {}, () => {}), "passed");
+});
+
+test("the Amoy account needs readable zero balances on both mainnets before payment", async () => {
+  const { amoyMainnets } = await import("./amoy-run.mts");
+  const env = { E2E_RPC_MAINNET: "https://eth.invalid", E2E_RPC_POLYGON: "https://polygon.invalid" };
+  for (const bad of ["none", "wrong network", "unavailable", "native", "token"]) {
+    let calls = 0;
+    const run = amoyMainnets(account, env, async (url, method, params) => {
+      const polygon = url === env.E2E_RPC_POLYGON;
+      if (method === "eth_chainId") return polygon && bad !== "wrong network" ? "0x89" : "0x1";
+      if (method === "eth_getBalance") return bad === "native" ? "0x1" : "0x0";
+      calls++;
+      assert.equal(method, "eth_call");
+      assert.ok(JSON.stringify(params).includes(account.slice(2)));
+      if (bad === "unavailable") throw new Error();
+      return polygon && bad === "token" ? hash : zeroHash;
+    });
+    if (bad === "none") { await run; assert.equal(calls, 5); }
+    else await assert.rejects(run, /mainnet/);
+  }
+});
+
+test("web Credits check waits for the loaded balance on both views and skips earlier holds and older sites", async () => {
+  const { heldNote, checksHeld } = await import("./amoy-pages.mts");
+  for (const id of ["UC-02b", "UC-04e", "UC-07j", "UC-07k"]) assert.ok(checksHeld(id));
+  for (const id of ["IW-21", "UC-32h", "UC-01i"]) assert.ok(!checksHeld(id));
+  for (const where of ["absent", "first", "reload", "older", "pending"]) {
+    let reloads = 0, loaded = 0;
+    const page = {
+      getByTestId: (id: string) => ({
+        first() { return this; },
+        waitFor: async () => { assert.equal(id, "navbar-credits"); loaded++; },
+        count: async () => {
+          assert.equal(id, "held-credits");
+          assert.equal(loaded, reloads + 1);
+          return Number(where === (reloads ? "reload" : "first"));
+        },
+      }),
+      reload: async () => { reloads++; },
+    };
+    const seen = await heldNote(page as never, where !== "older", where === "pending");
+    const skipped = where === "older" || where === "pending";
+    assert.equal(reloads, skipped ? 0 : 1);
+    assert.equal(seen.failed, where === "first" || where === "reload");
+    if (skipped) assert.match(seen.note, /not checked/);
+  }
+  const { gate } = fixture({ ...pins("UC-02b"), freeCents: 100 });
+  gate.balance({ usd: { balanceCents: 90, held: { cents: 10 } } });
+  gate.balance({ usd: { balanceCents: 100 } });
+  gate.arm();
+  assert.ok(gate.earlierHold());
+});
+
+test("Credits settle once for the exact order, held balance and debit, including both test pack returns", async () => {
+  for (const id of ["UC-02b", "UC-07j", "UC-04e", "UC-07k"]) {
+    const card = id === "UC-04e" || id === "UC-07k", cart = id.startsWith("UC-07");
+    const t = { ...pins(id), manaWei: "0", freeCents: card ? 0 : 100, items: cart ? ["0", "1"] : ["0"] };
+    const events: string[] = [];
+    let input: Hex = "0x";
+    const tx = { from: t.relay, to: contracts(t).credits, blockNumber: 7n, blockHash: code };
+    const tokens = t.items.map(id => (BigInt(id) << 216n) + 1n);
+    const rpc = {
+      getBlockNumber: async () => 8n, chain: { id: 80002 }, getChainId: async () => 80002,
+      getBlock: async () => ({ number: 7n, hash: code }), getTransactionCount: async () => 0,
+      getBalance: async () => 0n, getCode: async ({ address }: { address: Hex }) => address === account ? undefined : "0x12",
+      getTransaction: async () => ({ ...tx, hash, input, chainId: 80002, value: 0n }),
+      waitForTransactionReceipt: async () => {
+        events.push("receipt");
+        const logs = tokens.map(tokenId => ({ address: t.collection, data: "0x", transactionHash: hash, blockNumber: 7n,
+          topics: encodeEventTopics({ abi: erc721Abi, eventName: "Transfer", args: { from: zeroAddress, to: account, tokenId } }) }));
+        return { ...tx, status: "success", gasUsed: 2n, effectiveGasPrice: 3n, transactionHash: hash, logs };
+      },
+      readContract: async ({ functionName, address }: { functionName: string; address: Hex }) => {
+        if (functionName === "ownerOf") return account;
+        if (functionName === "isApprovedForAll") return false;
+        return functionName === "getNonce" && address === tx.to ? 1n : 0n;
+      },
+    };
+    const chain = monitor(t, rpc as unknown as ChainClient);
+    const gate = amoyGuard(t, "session", { ...chain, check: async () => {} }, (_, update) => {
+      if (update.hash) events.push("saved");
+    }, () => {}, () => {}, async () => true);
+    const balance = (balanceCents: number, held = 0) => gate.balance({ usd: { balanceCents, held: { cents: held } } });
+    balance(t.freeCents);
+    gate.arm();
+    const cents = 30 * t.items.length;
+    gate.price(cents);
+    if (card) {
+      const orderId = "ord_" + "b".repeat(64);
+      await gate.post(routes.pack, { packId: "credits_usd_5", source: "website" }, async () =>
+        ({ status: 201, body: { orderId, url: "https://checkout.stripe.com/c/pay/cs_test_one" } }));
+      const home = new URL(origin + (cart ? "/shop/cart" : "/shop/credits") + "?order=" + orderId);
+      assert.equal(gate.returnsTo(home), true);
+      assert.equal(gate.returnsTo(new URL(home.href + "a")), false);
+      const credited = { status: "credited", creditsGranted: 50, newBalance: 50 };
+      assert.throws(() => gate.order(routes.pack + "/other", credited));
+      gate.order(routes.pack + "/" + orderId, credited);
+      balance(500);
+    }
+    const value = one * BigInt(t.items.length);
+    const expires = Math.floor(Date.now() / 1000) + 300;
+    const body = { source: "website", shopCheckout: cart ? "cart" : "buy_now",
+      items: t.items.map(itemId => ({ contractAddress: t.collection, itemId, usdPriceCents: 29 })) };
+    await gate.post(routes.reserve, body, async () => ({ status: 201, body: {
+      credit: { id: hash, amount: String(value), availableAmount: String(value), contract: contracts(t).credits, signature: synthetic, expiresAt: expires },
+      maxCreditedValue: String(value), usdCents: cents,
+    } }));
+    const buy = encodeFunctionData({ abi: CALLS, functionName: "buy", args: [t.items.map(item => ({
+      collection: t.collection, ids: [BigInt(item)], prices: [one], beneficiaries: [account],
+    }))] });
+    const data = encodeFunctionData({ abi: CALLS, functionName: "useCredits", args: [{
+      credits: [{ value, expiresAt: BigInt(expires), salt: hash }], creditsSignatures: [synthetic],
+      externalCall: { target: STORE, selector: buy.slice(0, 10) as Hex, data: ("0x" + buy.slice(10)) as Hex,
+        expiresAt: BigInt(expires - 300 + 86400), salt: code },
+      customExternalCallSignature: "0x", maxUncreditedValue: 0n, maxCreditedValue: value,
+    }] });
+    await gate.post(routes.sign, request(envelope(t, "credits", data, false)), signed);
+    input = relayData(account, data, signature, true);
+    await gate.post(routes.relay, { transactionData: { from: account, params: [contracts(t).credits, input] } }, success);
+    await chain.check(false);
+    assert.deepEqual(chain.mints, tokens.map(String));
+    await gate.post(routes.submitted, { salts: [hash], txHash: hash }, async () => ({ status: 200, body: {} }));
+    const after = (card ? 500 : 100) - cents;
+    balance(after, cents);
+    assert.throws(() => gate.finish());
+    balance(after - 10);
+    assert.throws(() => gate.finish());
+    balance(after);
+    gate.finish();
+    assert.deepEqual(events, ["saved", "receipt"]);
+  }
 });
