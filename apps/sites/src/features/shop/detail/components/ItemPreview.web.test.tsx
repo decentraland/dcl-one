@@ -12,7 +12,7 @@ import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
 import { invalidateShopQueries, primeShopQuery } from "@shop/discovery/queryCache";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { resetMeasuredLinkForTests } from "../lib/previewDevice";
-import ItemPreview, { ItemPreviewSession } from "./ItemPreview";
+import ItemPreview, { CardPreview, ItemPreviewSession } from "./ItemPreview";
 
 const PREVIEW = "https://wearable-preview.decentraland.org";
 const ACCOUNT = "0x1111111111111111111111111111111111111111";
@@ -102,6 +102,39 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("catalogue preview", () => {
+  test.each(["emote", "wearable"] as const)("the %s card and its detail request the same scene", (category) => {
+    const product = item({ category });
+    const view = render(<CardPreview item={product} pending="pending" />);
+    const src = frame()!.src;
+    expect(frame()!.hasAttribute("data-preview-card")).toBe(true);
+    expect(params().get("emote")).toBe(category === "emote" ? null : "idle");
+    bevyDraws();
+    expect(frame()!.closest("[data-card-preview]")?.getAttribute("data-card-preview")).toBe("ready");
+    view.rerender(<ItemPreview item={product} />);
+    expect(frame()!.src).toBe(src);
+  });
+
+  test("a signed-in card keeps the thumbnail if the shopper has no profile", async () => {
+    env.account = ACCOUNT;
+    render(<CardPreview item={item()} pending="pending" />);
+    expect(screen.getByText("pending")).toBeTruthy();
+    await act(async () => {
+      await vi.waitFor(() => expect(env.profile).not.toBeNull());
+      env.profile!(null);
+    });
+    expect(screen.queryByText("pending")).toBeNull();
+    expect(frame()).toBeNull();
+  });
+
+  test("a lite device keeps the thumbnail without a preview", () => {
+    env.device = "lite";
+    render(<CardPreview item={item()} pending="pending" />);
+    expect(frame()).toBeNull();
+    expect(screen.queryByText("pending")).toBeNull();
+  });
+});
+
 describe("what the iframe mounts with", () => {
   test("a signed-out shopper sees the item worn by a default avatar, through Bevy, under the thumbnail until it draws", () => {
     render(<ItemPreview item={item()} renderer="full" />);
@@ -110,7 +143,7 @@ describe("what the iframe mounts with", () => {
     expect(params().get("profile")).toBe("default");
     expect(params().get("bodyShape")).toBe(MALE);
     expect(params().get("type")).toBe("avatar");
-    expect(params().get("emote")).toBe("fashion");
+    expect(params().get("emote")).toBe("idle");
     expect(params().get("disableBackground")).toBe("true");
     expect(params().get("mode")).toBe("marketplace");
     // Bevy draws Figma's view toggle itself: its controls stay, and the page draws none over them.

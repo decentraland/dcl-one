@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import "../test-setup";
 
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
+import { setShopClient } from "@shop/api/document-client";
+import { setRpcTransport } from "../market/lib/rpc";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { buyTradeWithMana, executeLegacyOrder } from "../market/purchase/executeOrder";
@@ -36,6 +39,10 @@ import { ERC20_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken } from
 import { TRADE_ASSET } from "../market/lib/trades";
 import { fakeChain, fakeWallet, heldBy, orderedBy } from "../market/testing";
 import { marketplaceOn } from "../market/testing-flags";
+import { confirmBought, confirmMinted, startBuying, purchasesChangeHands, resetConfirmedForTests } from "../market/lib/confirmed-sales";
+import { decodeTokenId } from "@shop/detail/lib/token-id";
+import { markListingCancelled } from "../market/lib/dead-listings";
+import { patchManageCaches } from "../seller/lib/manage-cache";
 import type { EvmAddress } from "@shop/model/address";
 import { itemAsset, type AssetId } from "@shop/model/asset";
 import { CHAIN, type ChainId } from "@shop/model/chain";
@@ -128,6 +135,19 @@ vi.mock("./components/EthereumPay", () => ({
 vi.mock("@/features/shop/market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on, holdWallet: () => {}, ethereumWalletNow: () => null }));
 
 describe("the item route (a collection item, sold by its creator)", () => {
+  it.each([
+    ["fewer copies left than its rarity allows", 10, "Stock 10/1,000", "Epic rarity — only 1,000 will ever exist"],
+    ["more, as its collection set its own number", 100_000, "Stock 100,000", null],
+  ])("should never give a total smaller than what is left: %s", async (_, available, text, tip) => {
+    const row = { ...PRIMARY_WEARABLE, available };
+    itemPage({ overrides: { "/v3/catalog/unified": () => ({ data: [row], total: 1 }), "/v3/catalog/shop": () => ({ data: [row], total: 1 }) } });
+    await waitFor(() => expect(screen.getByTestId("detail-stock").textContent!.trim()).toBe(text));
+    fireEvent.mouseEnter(screen.getByTestId("detail-rarity-link"));
+    const said = await screen.findByRole("tooltip");
+    if (tip) expect(said).toHaveTextContent(tip);
+    else expect(said).not.toHaveTextContent(/will ever exist/);
+  });
+
   it("loading: the preview and the info column hold skeletons", async () => {
     itemPage({ scenario: "loading" });
     await act(async () => {});
@@ -860,7 +880,7 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
     /** The copies on resale can't be read while it's on. */
     let down = false;
     afterEach(() => void (down = false));
-    const show = (chain: { chainId: number; network: string }, copies: boolean | "unread", session: SessionKind = "web3", read: Promise<void> = Promise.resolve(), sellers: readonly string[] = [catalogFixtures.RESELLER], orders: readonly (string | { owner: string; tokenId: string })[] = [], manaHeld?: boolean) => {
+    const show = (chain: { chainId: number; network: string }, copies: boolean | "unread", session: SessionKind = "web3", read: Promise<void> = Promise.resolve(), sellers: readonly string[] = [catalogFixtures.RESELLER], orders: readonly (string | { owner: string; tokenId: string })[] = [], manaHeld?: boolean, owners: () => unknown = () => ({ data: [{ issuedId: "1", ownerId: catalogFixtures.RESELLER, tokenId: "1" }], total: 1 }), held?: () => unknown) => {
       onTestFinished(marketplaceOn());
       const row = { ...catalogFixtures.PRIMARY_WEARABLE, ...chain, available: 0 };
       const rows = [row, ...(copies ? sellers.map((seller, i) => ({ ...RESALE_WEARABLE, ...chain, seller, tokenId: String(42 + i), tradeId: `resale-${i}` })) : [])];
@@ -869,6 +889,9 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
         manaHeld,
         host: session === "signedOut" ? fixtureHost("signedOut", undefined, { onSignIn: () => undefined }) : undefined,
         overrides: {
+          "/v1/owners": owners,
+          ...(held && { "/v1/nfts": held }),
+          "/v1/bids": { results: [], total: 0 },
           "/v3/catalog/shop": () => ({ data: [row], total: 1 }),
           "/v3/catalog/unified": () => ({ data: rows, total: rows.length }),
           "/v3/catalog/item-listings": async (url: URL) => {
@@ -936,7 +959,7 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       const place = within(section).getByTestId("resales-loading");
       expect(place).toHaveAttribute("aria-busy", "true");
       expect(within(section).queryByTestId("buy-resale")).toBeNull();
-      const offer = within(section).getByTestId("cta-make-offer");
+      const offer = await within(section).findByTestId("cta-make-offer");
       expect(offer).toBeEnabled();
       expect(place.compareDocumentPosition(offer)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
       expect(within(section).getByTestId("buttons-note")).toHaveTextContent(/^Offers on this item are made on one copy\. Pick it from its owners\.$/);
@@ -1002,6 +1025,53 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
 
+    it.each([
+      ["nobody owns it", [], false],
+      ["the visitor is its only owner", [BOOK.buyer.toUpperCase().replace("0X", "0x")], false],
+      ["someone else owns a copy", [BOOK.buyer, catalogFixtures.RESELLER], true],
+    ])("should show Make offer on Ethereum only once it knows who could take one: %s", async (_, ownerIds, shown) => {
+      let answer = () => {};
+      const read = new Promise<void>((resolve) => (answer = resolve));
+      show(ETHEREUM, false, "web3", undefined, undefined, undefined, undefined, async () => (await read, { data: ownerIds.map((ownerId, i) => ({ issuedId: String(i + 1), ownerId, tokenId: String(i + 1) })), total: ownerIds.length }));
+      const section = await screen.findByTestId("detail-not-for-sale");
+      await waitFor(() => expect(within(section).queryByTestId("resales-loading")).toBeNull());
+      expect(within(section).queryByTestId("cta-make-offer")).toBeNull();
+      expect(within(section).queryByTestId("buttons-note")).toBeNull();
+      await act(async () => answer());
+      expect(!!within(section).queryByTestId("cta-make-offer")).toBe(shown);
+      expect(!!within(section).queryByTestId("buttons-note")).toBe(shown);
+      // Nor in the Offers tab, which leads to the same owners.
+      fireEvent.click(screen.getByRole("tab", { name: /Offers/ }));
+      const offers = await screen.findByRole("tabpanel", { name: /Offers/ });
+      await waitFor(() => expect(within(offers).getByText("There are no offers yet")).toBeInTheDocument());
+      expect(!!within(offers).queryByTestId("activity-make-offer")).toBe(shown);
+    });
+
+    it("should keep Make offer on Ethereum when the owners can't be read", async () => {
+      show(ETHEREUM, false, "web3", undefined, undefined, undefined, undefined, () => {
+        throw new Error("The owners can't be read.");
+      });
+      expect(await within(await screen.findByTestId("detail-not-for-sale")).findByTestId("cta-make-offer")).toBeInTheDocument();
+    });
+
+    it.each([
+      ["all of them", 7, false],
+      ["all but one", 6, true],
+    ])("should count the visitor's own copies past the owners' first page: %s", async (_, own, shown) => {
+      let answer = () => {};
+      const read = new Promise<void>((resolve) => (answer = resolve));
+      const mine = { data: Array.from({ length: 5 }, (_, i) => ({ issuedId: String(i + 1), ownerId: BOOK.buyer, tokenId: String(i + 1) })), total: 7 };
+      const owners = vi.fn(() => mine);
+      show(ETHEREUM, false, "web3", undefined, undefined, undefined, undefined, owners, async () => (await read, { data: [], total: own }));
+      const section = await screen.findByTestId("detail-not-for-sale");
+      await waitFor(() => expect(owners).toHaveBeenCalled());
+      await waitFor(() => expect(within(section).queryByTestId("resales-loading")).toBeNull());
+      expect(within(section).queryByTestId("cta-make-offer")).toBeNull();
+      await act(async () => answer());
+      if (shown) expect(await within(section).findByTestId("cta-make-offer")).toBeInTheDocument();
+      else expect(within(section).queryByTestId("cta-make-offer")).toBeNull();
+    });
+
     const [ME, OTHER] = [BOOK.buyer, catalogFixtures.RESELLER];
     const EARLIER_ME = ME.toUpperCase().replace("0X", "0x");
     it.each([
@@ -1017,7 +1087,7 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       expect(button.querySelector("svg")).not.toBeNull();
       expect(button).toHaveAttribute("aria-disabled", "true");
       expect(button).toHaveAccessibleDescription(reason);
-      const note = screen.getByText(reason).closest("[role=status]")!;
+      const note = (await screen.findByText(reason)).closest("[role=status]")!;
       expect(note).toHaveAttribute("data-tone", "info");
       expect(screen.getByTestId("detail-not-for-sale").querySelectorAll("[role=status]")).toHaveLength(1);
       for (const above of [button, screen.getByTestId("cta-make-offer")]) expect(above.compareDocumentPosition(note)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
@@ -1485,6 +1555,221 @@ describe("the slots the item hides", () => {
 
 describe("the token route (one existing copy)", () => {
   beforeEach(() => marketplaceOn());
+  describe("when the account bought it here and its reads still say its seller has it", () => {
+    const bought = (account: string, chainId = 137) => (startBuying({ contractAddress: COLLECTION, tokenId: TOKEN_ID, chainId }, account), confirmBought({ kind: "token", contractAddress: COLLECTION, tokenId: TOKEN_ID, hash: `0x${"d".repeat(64)}`, tradeId: null }, account, chainId));
+    const visit = () => tokenPage({ session: "web3", offers: { kind: "resale" } });
+
+    it("should show who has it now once its last owner is back in the tab, with the page on screen meanwhile", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => (focusManager.setFocused(undefined), void vi.useRealTimers()));
+      const me = fixtureHost("web3").identity!.signer;
+      let sold = false;
+      const nfts = (url: URL) => {
+        const row = catalogFixtures.tokenNft(sold ? undefined : me, false);
+        const mine = !url.searchParams.get("owner") || !sold;
+        return { data: mine ? [row] : [], total: mine ? 1 : 0 };
+      };
+      setShopClient(catalogClient("ok", { "/v1/nfts": nfts }));
+      onTestFinished(() => setShopClient(null));
+      tokenPage({ session: "web3", overrides: { "/v1/nfts": nfts } });
+      const actions = () => screen.queryAllByRole("link", { name: /transfer|sell/i });
+      await waitFor(() => expect(actions().length).toBeGreaterThan(0));
+      const heading = screen.getByRole("heading", { level: 1 });
+      sold = true;
+      await act(async () => void (await vi.advanceTimersByTimeAsync(6_000)));
+      expect(actions().length).toBeGreaterThan(0);
+      await act(async () => (focusManager.setFocused(false), focusManager.setFocused(true)));
+      await waitFor(() => expect(actions()).toEqual([]));
+      expect(heading).toBeInTheDocument();
+    });
+
+    it("should have a page for a copy just made that the server doesn't know, until it does", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => void vi.useRealTimers());
+      const me = fixtureHost("web3").identity!.signer;
+      let there = false;
+      const nfts = () => ({ data: there ? [catalogFixtures.tokenNft(me, false)] : [], total: there ? 1 : 0 });
+      setShopClient(catalogClient("ok", { "/v1/nfts": nfts }));
+      onTestFinished(() => setShopClient(null));
+      const itemId = decodeTokenId(TOKEN_ID).itemId;
+      confirmBought({ kind: "copies", contractAddress: COLLECTION, itemId, copies: 1 }, me, 137);
+      confirmMinted({ contractAddress: COLLECTION, itemId }, [TOKEN_ID], `0x${"d".repeat(64)}`, { name: "Fresh Hat", image: "", category: "wearable", rarity: "epic" }, me, 137);
+      tokenPage({ session: "web3", overrides: { "/v1/nfts": nfts } });
+      expect(await screen.findByTestId("token-bought")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: /Fresh Hat/ })).toBeInTheDocument();
+      expect(screen.queryByTestId("payment-panel")).toBeNull();
+      expect(screen.queryByRole("link", { name: /transfer|sell/i })).toBeNull();
+      there = true;
+      await act(async () => void (await vi.advanceTimersByTimeAsync(20_000)));
+      expect(screen.queryByTestId("token-bought")).toBeNull();
+      expect((await screen.findAllByRole("link", { name: /transfer|sell/i })).length).toBeGreaterThan(0);
+    });
+
+    it("should offer to try again for one made a while ago that nobody can say is still theirs", async () => {
+      const me = fixtureHost("web3").identity!.signer;
+      let owner: string | null = null;
+      let calls = 0;
+      onTestFinished(
+        setRpcTransport(async (_chain, method) => {
+          calls++;
+          if (method === "eth_call" && owner) return `0x${owner.slice(2).toLowerCase().padStart(64, "0")}`;
+          throw new Error("down");
+        }),
+      );
+      setShopClient(catalogClient("ok", { "/v1/nfts": { data: [], total: 0 } }));
+      onTestFinished(() => setShopClient(null));
+      const item = { name: "Fresh Hat", image: "", category: "wearable", rarity: "epic" };
+      resetConfirmedForTests();
+      sessionStorage.setItem("dcl-shop-bought:v1", JSON.stringify([{ kind: "token", contractAddress: COLLECTION, tokenId: TOKEN_ID, hash: `0x${"d".repeat(64)}`, tradeId: null, item, account: me.toLowerCase(), chainId: 137, at: Date.now() - 20 * 60_000 }]));
+      tokenPage({ session: "web3", overrides: { "/v1/nfts": { data: [], total: 0 } } });
+      const failed = await screen.findByTestId("item-error");
+      expect(screen.queryByTestId("item-not-found")).toBeNull();
+      // Still nobody to say it: the page goes on saying so, with its way to ask again.
+      const asked = calls;
+      fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(calls).toBeGreaterThan(asked));
+      expect(screen.getByTestId("item-error")).toHaveTextContent("Couldn't load this item");
+      owner = me;
+      fireEvent.click(within(screen.getByTestId("item-error")).getByRole("button", { name: "Try again" }));
+      expect(await screen.findByRole("heading", { name: /Fresh Hat/ })).toBeInTheDocument();
+    });
+
+    it("should not take the token of another chain at its address for it", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => void vi.useRealTimers());
+      const me = fixtureHost("web3").identity!.signer;
+      const twin = catalogFixtures.tokenNft();
+      let polls = 0;
+      let first = true;
+      const nfts = (url: URL) => {
+        const page = catalogFixtures.tokenNft();
+        if (url.searchParams.get("owner")) return { data: [], total: 0 };
+        // The page's first read is the token's; what is read after it, the other chain's, whatever was asked.
+        if (!first) polls++;
+        const row = first ? page : { ...twin, nft: { ...twin.nft, chainId: 1, network: "ETHEREUM" } };
+        first = false;
+        return { data: [row], total: 1 };
+      };
+      setShopClient(catalogClient("ok", { "/v1/nfts": nfts }));
+      onTestFinished(() => setShopClient(null));
+      tokenPage({ session: "web3", offers: { kind: "resale" }, overrides: { "/v1/nfts": nfts } });
+      await screen.findByTestId("payment-panel");
+      act(() => void bought(me));
+      await screen.findByTestId("token-bought");
+      await act(async () => void (await vi.advanceTimersByTimeAsync(20_000)));
+      expect(polls).toBeGreaterThan(0);
+      expect(screen.getByTestId("token-bought")).toBeInTheDocument();
+      expect(screen.queryByTestId("payment-panel")).toBeNull();
+    });
+
+    it("should offer it again once the chain names another owner, though the account's list still has it", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => void vi.useRealTimers());
+      const me = fixtureHost("web3").identity!.signer;
+      const nfts = (url: URL) => {
+        const probe = url.searchParams.get("owner") && url.searchParams.get("network");
+        const rows = probe ? [catalogFixtures.tokenNft(me, false)] : url.searchParams.get("owner") ? [] : [catalogFixtures.tokenNft()];
+        return { data: rows, total: rows.length };
+      };
+      setShopClient(catalogClient("ok", { "/v1/nfts": nfts }));
+      onTestFinished(() => setShopClient(null));
+      onTestFinished(
+        setRpcTransport(async (_chain, method) => {
+          if (method === "eth_getTransactionReceipt") return null;
+          if (method === "eth_call") return `0x${"0".repeat(24)}${"7".repeat(40)}`;
+          throw new Error("down");
+        }),
+      );
+      bought(me);
+      tokenPage({ session: "web3", offers: { kind: "resale" }, overrides: { "/v1/nfts": nfts } });
+      await screen.findByTestId("token-bought");
+      await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+      expect(screen.getByTestId("token-bought")).toBeInTheDocument();
+      await act(async () => void (await vi.advanceTimersByTimeAsync(100_000)));
+      expect(screen.queryByTestId("token-bought")).toBeNull();
+      expect(screen.getByTestId("payment-panel")).toBeInTheDocument();
+    });
+
+    it("should say so after a reload once the chain names the buyer, while the page's own read is behind", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => void vi.useRealTimers());
+      const me = fixtureHost("web3").identity!.signer;
+      let page = catalogFixtures.tokenNft();
+      const nfts = (url: URL) => {
+        const probe = url.searchParams.get("owner") && url.searchParams.get("network");
+        const rows = probe ? [catalogFixtures.tokenNft(me, false)] : url.searchParams.get("owner") && page.nft.owner !== me ? [] : [page];
+        return { data: rows, total: rows.length };
+      };
+      setShopClient(catalogClient("ok", { "/v1/nfts": nfts }));
+      onTestFinished(() => setShopClient(null));
+      onTestFinished(
+        setRpcTransport(async (_chain, method) => {
+          if (method === "eth_call") return `0x${me.slice(2).toLowerCase().padStart(64, "0")}`;
+          throw new Error("down");
+        }),
+      );
+      bought(me);
+      const kept = sessionStorage.getItem("dcl-shop-bought:v1")!;
+      resetConfirmedForTests();
+      sessionStorage.setItem("dcl-shop-bought:v1", kept);
+      tokenPage({ session: "web3", offers: { kind: "resale" }, overrides: { "/v1/nfts": nfts } });
+      await screen.findByTestId("token-bought");
+      await act(async () => void (await vi.advanceTimersByTimeAsync(20_000)));
+      expect(screen.getByTestId("token-bought")).toBeInTheDocument();
+      expect(screen.queryByTestId("payment-panel")).toBeNull();
+      page = catalogFixtures.tokenNft(me, false);
+      await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
+      expect(screen.queryByTestId("token-bought")).toBeNull();
+      expect((await screen.findAllByRole("link", { name: /transfer|sell/i })).length).toBeGreaterThan(0);
+    });
+
+    it("should go on saying so while the page's own read is behind the account's list, and stop once it isn't", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => void vi.useRealTimers());
+      const me = fixtureHost("web3").identity!.signer;
+      let page = catalogFixtures.tokenNft();
+      const nfts = (url: URL) => {
+        // The probe names the network; the account's own read of the token still finds nothing.
+        const probe = url.searchParams.get("owner") && url.searchParams.get("network");
+        const rows = probe ? [catalogFixtures.tokenNft(me, false)] : url.searchParams.get("owner") && page.nft.owner !== me ? [] : [page];
+        return { data: rows, total: rows.length };
+      };
+      setShopClient(catalogClient("ok", { "/v1/nfts": nfts }));
+      onTestFinished(() => setShopClient(null));
+      bought(me);
+      tokenPage({ session: "web3", offers: { kind: "resale" }, overrides: { "/v1/nfts": nfts } });
+      await screen.findByTestId("token-bought");
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)));
+      expect(screen.getByTestId("token-bought")).toBeInTheDocument();
+      expect(screen.queryByTestId("payment-panel")).toBeNull();
+      page = catalogFixtures.tokenNft(me, false);
+      await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
+      expect(screen.queryByTestId("token-bought")).toBeNull();
+      expect((await screen.findAllByRole("link", { name: /transfer|sell/i })).length).toBeGreaterThan(0);
+    });
+
+    it("should say nothing of a token bought on another chain, at the same address and number", async () => {
+      bought(fixtureHost("web3").identity!.signer, 1);
+      visit();
+      expect(await screen.findByTestId("payment-panel")).toBeInTheDocument();
+      expect(screen.queryByTestId("token-bought")).toBeNull();
+    });
+
+    it("should say so, with nothing to buy or offer, and no owner's action", async () => {
+      bought(fixtureHost("web3").identity!.signer);
+      visit();
+      expect(await screen.findByTestId("token-bought")).toHaveTextContent("You bought this. It can take a few minutes before you can sell or transfer it.");
+      for (const id of ["payment-panel", "cta-buy", "cta-make-offer", "activity-make-offer", "detail-not-for-sale", "owner-actions"]) expect(screen.queryByTestId(id)).toBeNull();
+      expect(screen.queryByRole("link", { name: /transfer|sell/i })).toBeNull();
+    });
+
+    it.each(["web3", "signedOut"] as const)("should leave it for sale to anybody else (%s), before what was bought is forgotten", async (session) => {
+      bought(`0x${"6".repeat(40)}`);
+      tokenPage({ session, offers: { kind: "resale" } });
+      expect(await screen.findByTestId("payment-panel")).toBeInTheDocument();
+      expect(screen.queryByTestId("token-bought")).toBeNull();
+    });
+  });
   describe("for an email account that holds MANA on Polygon, and can't send on Ethereum", () => {
     const visit = (chain: { chainId: number; network: string } | null, offers: Parameters<typeof ShopHarness>[0]["offers"], session: Partial<Parameters<typeof ShopHarness>[0]> = { session: "web2" }) => {
       onTestFinished(marketplaceOn());
@@ -1732,7 +2017,8 @@ describe("the token route (one existing copy)", () => {
     let signIn!: (host: typeof first) => void;
     const Page = () => {
       const [host, setHost] = useState(first);
-      signIn = setHost;
+      // As the site does when the account changes.
+      signIn = (next) => (purchasesChangeHands(next.identity!.signer, host.identity!.signer), setHost(next));
       return (
         <ShopWalletProvider host={host}>
           <ItemDetailRoute />
@@ -2193,6 +2479,170 @@ describe("the token route (one existing copy)", () => {
     expect(within(manage).queryByTestId("owner-remove")).toBeNull();
     expect(within(manage).queryAllByRole("link")).toHaveLength(2);
     expect(screen.queryByTestId("cta-make-offer")).toBeNull();
+  });
+
+  describe("once its owner changed its sale here, over reads from before it", () => {
+    const [NEW, OLD] = ["trade-just-signed", "trade-token-42"];
+    const token = { contractAddress: COLLECTION, tokenId: TOKEN_ID };
+    /** What the server answers now: on sale under a trade at a price, off sale, or in someone else's hands. */
+    let served: { trade: string | null; order?: string; mana?: number; owner?: string };
+    let reads = 0;
+    const qc = new QueryClient();
+    const listed = (mana: number) => patchManageCaches(qc, { address: RESELLER, ...token }, { kind: "listed", price: { kind: "mana", wei: (BigInt(mana) * 10n ** 18n) as ManaWei }, tradeId: NEW });
+    const open = async (viewer: EvmAddress = RESELLER) => {
+      const nfts = catalogFixtures.defaultAnswers()["/v1/nfts"]!;
+      tokenPage({
+        host: fixtureHost("web3", viewer),
+        overrides: {
+          "/v1/nfts": (url: URL) => {
+            if (!url.searchParams.get("tokenId")) return nfts(url);
+            const owner = served.owner ?? RESELLER;
+            const asked = url.searchParams.get("owner");
+            if (asked && asked.toLowerCase() !== owner.toLowerCase()) return { data: [], total: 0 };
+            reads++;
+            const row = catalogFixtures.tokenNft(owner, true) as { order: object };
+            // An on-chain order comes with an empty trade ID.
+            return { data: [{ ...row, order: served.trade === null ? null : { ...row.order, id: served.order ?? served.trade, tradeId: served.trade, price: `${served.mana}${"0".repeat(18)}` } }], total: 1 };
+          },
+          "/v3/catalog/unified": () => ({ data: [], total: 0 }),
+        },
+      });
+      return screen.findByTestId("manage-actions");
+    };
+    const later = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const onSale = (mana: number) => {
+      expect(screen.getByTestId("owner-price")).toHaveTextContent(String(mana));
+      expect(screen.getByTestId("owner-edit-price")).toBeInTheDocument();
+      expect(screen.getByTestId("owner-remove")).toBeInTheDocument();
+      expect(screen.queryByTestId("owner-transfer")).toBeNull();
+      expect(screen.queryByTestId("owner-resell")).toBeNull();
+    };
+    const offSale = () => {
+      expect(screen.getByTestId("owner-resell")).toBeInTheDocument();
+      expect(screen.queryByTestId("owner-price")).toBeNull();
+      expect(screen.queryByTestId("owner-remove")).toBeNull();
+    };
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => void vi.useRealTimers());
+      onTestFinished(resetConfirmedForTests);
+    });
+
+    it("should show a new listing at once, until the server has it, and then what the server says", async () => {
+      served = { trade: null };
+      await open();
+      offSale();
+      act(() => listed(11));
+      onSale(11);
+      await later(20_000);
+      onSale(11);
+      served = { trade: NEW, mana: 11 };
+      await later(30_000);
+      onSale(11);
+      // Taken down in another browser: nothing confirmed here holds the page any more.
+      served = { trade: null };
+      act(() => invalidateShopQueries());
+      await waitFor(offSale);
+    });
+
+    it("should show it on a page opened after it, too", async () => {
+      served = { trade: null };
+      listed(11);
+      await open();
+      onSale(11);
+      await later(10_000);
+      onSale(11);
+    });
+
+    it("should show the new price, not the one it replaced", async () => {
+      served = { trade: OLD, mana: 5 };
+      await open();
+      onSale(5);
+      act(() => markListingCancelled(qc, OLD));
+      act(() => listed(8));
+      onSale(8);
+      await later(10_000);
+      onSale(8);
+    });
+
+    it("should show a listing taken down as off sale, and one just signed too", async () => {
+      served = { trade: OLD, mana: 5 };
+      await open();
+      act(() => markListingCancelled(qc, OLD));
+      offSale();
+      await later(10_000);
+      offSale();
+      act(() => listed(8));
+      onSale(8);
+      act(() => markListingCancelled(qc, NEW));
+      offSale();
+    });
+
+    it("should show an on-chain order taken down as off sale, and stop asking in the end", async () => {
+      served = { trade: "", order: "order-on-chain", mana: 5 };
+      await open();
+      onSale(5);
+      act(() => markListingCancelled(qc, "order-on-chain"));
+      offSale();
+      const before = reads;
+      await later(10_000);
+      offSale();
+      expect(reads).toBeGreaterThan(before);
+      await later(11 * 60_000);
+      const asked = reads;
+      await later(5 * 60_000);
+      expect(reads).toBe(asked);
+      offSale();
+    });
+
+    it("should stop being its owner's once an offer on it was accepted", async () => {
+      served = { trade: null };
+      await open();
+      act(() => patchManageCaches(qc, { address: RESELLER, ...token, chainId: 137 }, { kind: "gone" }));
+      expect(screen.queryByTestId("manage-actions")).toBeNull();
+      await later(10_000);
+      expect(screen.queryByTestId("manage-actions")).toBeNull();
+      served = { trade: null, owner: BOOK.buyer };
+      await later(30_000);
+      expect(screen.queryByTestId("manage-actions")).toBeNull();
+      expect(screen.getByTestId("detail-meta")).toHaveAttribute("data-owner");
+    });
+
+    it("should be the next owner's, when the account it was sent to signs in here", async () => {
+      served = { trade: null };
+      await open();
+      act(() => patchManageCaches(qc, { address: RESELLER, ...token, chainId: 137 }, { kind: "gone" }));
+      expect(screen.queryByTestId("manage-actions")).toBeNull();
+      cleanup();
+      served = { trade: null, owner: BOOK.buyer };
+      act(() => invalidateShopQueries());
+      purchasesChangeHands(BOOK.buyer, RESELLER);
+      await open(BOOK.buyer);
+      offSale();
+      await later(200_000);
+      offSale();
+    });
+
+    it("should not be its owner's again after a reload, once the chain names another", async () => {
+      served = { trade: null };
+      let owner: string | null = null;
+      onTestFinished(setRpcTransport(async (_chain, method) => (method === "eth_call" && owner ? `0x${owner.slice(2).toLowerCase().padStart(64, "0")}` : Promise.reject(new Error("down")))));
+      sessionStorage.setItem("dcl-shop-sent:v1", JSON.stringify([{ ...token, chainId: 137, account: RESELLER.toLowerCase(), at: Date.now() }]));
+      await open();
+      await later(5_000);
+      offSale();
+      owner = BOOK.buyer;
+      await later(30_000);
+      expect(screen.queryByTestId("manage-actions")).toBeNull();
+    });
+
+    it("should go by the server again when it never has the change", async () => {
+      served = { trade: null };
+      await open();
+      act(() => listed(11));
+      await later(11 * 60_000);
+      await waitFor(offSale);
+    });
   });
 
   describe("a NAME, for its owner", () => {
@@ -2880,13 +3330,13 @@ describe("a LAND legacy order, bought from its token page", () => {
       // The success screen (its title and the status region both say so).
       expect(await within(dialog).findByTestId("order-complete")).toBeTruthy();
       // Not read under the success: the read drops the token until it answers, and would take the dialog with it.
-      // A whole task later (the page's reads answer as promises), still none.
+      // A whole task later (the page's reads answer as promises), still only what My items asked to show it at once.
       await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-      expect(tokenReads).toBe(before);
+      expect(tokenReads).toBe(before + 1);
       expect(screen.getByTestId("legacy-order-buy")).toBeTruthy();
 
       fireEvent.click(within(dialog).getByRole("button", { name: "Continue shopping" }));
-      await waitFor(() => expect(tokenReads).toBeGreaterThan(before));
+      await waitFor(() => expect(tokenReads).toBeGreaterThan(before + 1));
       expect(screen.queryByTestId("legacy-order-buy")).toBeNull();
     } finally {
       restore();

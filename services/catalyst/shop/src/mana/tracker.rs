@@ -162,7 +162,21 @@ pub fn proof_of(row: &ExecutionRow, receipt: &Receipt, payer: Address) -> Proof 
         let emitter = Some(log.address);
         let topic0 = log.topics.first().map(topic_hex).unwrap_or_default();
         let names_reference = |t: &B256| reference.as_deref() == Some(topic_hex(t).as_str());
-        if emitter == venue {
+        if row.chain_id == crate::market::listings::ETHEREUM_SEPOLIA && row.kind == "register_name"
+        {
+            // The controller takes the call. The registrar emits NameRegistered
+            // with the indexed caller, beneficiary and label hash.
+            if emitter == contract
+                && topic0 == TOPIC_NAME_REGISTERED
+                && log.topics.len() == 4
+                && Some(topic_address(&log.topics[1])) == venue
+                && Some(topic_address(&log.topics[2]))
+                    == row.expected_owner.as_deref().and_then(|s| s.parse().ok())
+                && token_id == Some(U256::from_be_bytes(log.topics[3].0))
+            {
+                proof.venue_event = Some("NameRegistered".into());
+            }
+        } else if emitter == venue {
             let event = match topic0.as_str() {
                 TOPIC_TRADED | TOPIC_TRADED_V3 => log
                     .topics
@@ -567,7 +581,7 @@ pub async fn step(
         next_check_at: now
             + ChronoDuration::from_std(backoff(row.attempts)).unwrap_or(ChronoDuration::minutes(1)),
     };
-    let Some(chain) = state.venues.chain(chain_id).cloned() else {
+    let Some(chain) = state.venues.execution_chain(chain_id, &row.kind).cloned() else {
         advance(
             &state.pool,
             row.id,
@@ -1288,6 +1302,39 @@ mod tests {
                 alloy_primitives::keccak256("Approval(address,address,uint256)")
             )
         );
+    }
+
+    #[test]
+    fn sepolia_name_proof_binds_the_registrar_label_and_beneficiary() {
+        let mut r = row("register_name", None);
+        r.chain_id = crate::market::listings::ETHEREUM_SEPOLIA;
+        let buyer = r.actor.parse().unwrap();
+        let registrar = r.contract_address.as_ref().unwrap().parse().unwrap();
+        let controller = r.venue.parse().unwrap();
+        let proof = |emitter, caller, beneficiary, token: u64| {
+            let receipt = receipt_from(
+                buyer,
+                vec![log(
+                    emitter,
+                    vec![
+                        TOPIC_NAME_REGISTERED.into(),
+                        topic_of(caller),
+                        topic_of(beneficiary),
+                        topic_word(U256::from(token)),
+                    ],
+                    vec![],
+                )],
+            );
+            proof_of(&r, &receipt, buyer).venue_event
+        };
+        assert_eq!(
+            proof(registrar, controller, buyer, 7).as_deref(),
+            Some("NameRegistered")
+        );
+        assert_eq!(proof(controller, controller, buyer, 7), None);
+        assert_eq!(proof(registrar, Address::ZERO, buyer, 7), None);
+        assert_eq!(proof(registrar, controller, Address::ZERO, 7), None);
+        assert_eq!(proof(registrar, controller, buyer, 8), None);
     }
 
     #[test]

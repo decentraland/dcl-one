@@ -73,9 +73,11 @@ export function usePlaces(account?: string | null, report = false): UsePlaces {
   // A search covers every place; Recent is the visit history, which no filter applies to.
   const scope: PlacesSection = searching ? 'all' : section
   const personalAccount = scope === 'favourites' || scope === 'my' ? account?.toLowerCase() : undefined
-  // Only the destinations feed reads Compatible Only: Recent takes no filter, and a short search reads the lists.
+  // Only the destinations feed takes the SDK filter: Recent takes no filter, and a short search reads the lists.
   const feed = scope !== 'recent' && !(searching && search.trim().length < FEED_SEARCH_MIN)
-  const key = JSON.stringify([search.trim(), scope === 'all' && !searching ? category : 'all', scope === 'recent' ? null : sort, feed ? compatibleOnly : null, scope, personalAccount])
+  // Favorites and My Places list everything the player saved or owns, whatever SDK built it.
+  const sdk7Only = feed && scope === 'all' && compatibleOnly
+  const key = JSON.stringify([search.trim(), scope === 'all' && !searching ? category : 'all', scope === 'recent' ? null : sort, sdk7Only, scope, personalAccount])
   const [page, setPage] = useState({ key, offset: 0 })
   const offset = page.key === key ? page.offset : 0
   // The query the shown rows answer: until it is the current one the rows are loading, from the
@@ -132,7 +134,7 @@ export function usePlaces(account?: string | null, report = false): UsePlaces {
           limit: BROWSE_ARGS.limit,
           offset,
           order_by: sort,
-          only_sdk7: compatibleOnly || undefined,
+          only_sdk7: sdk7Only || undefined,
           search: q || undefined,
           categories,
           only_favorites: scope === 'favourites' || undefined,
@@ -185,7 +187,7 @@ export function usePlaces(account?: string | null, report = false): UsePlaces {
     return () => {
       cancelled = true
     }
-  }, [search, searching, feed, category, sort, compatibleOnly, scope, key, offset, attempt, personalAccount, report])
+  }, [search, searching, feed, category, sort, compatibleOnly, sdk7Only, scope, key, offset, attempt, personalAccount, report])
 
   const current = resultKey === key
   const loadingMore = current && loading && offset > 0

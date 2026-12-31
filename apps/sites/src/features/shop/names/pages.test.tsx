@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import "../test-setup";
+import type { ComponentProps } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Hex } from "viem";
@@ -17,7 +19,7 @@ import { resetSentForTests } from "@shop/market/lib/sent";
 import { APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED } from "../market/lib/tx";
 import { CLEARING_FIRST } from "@shop/market/lib/allowance";
 import type { ShopSigner } from "@shop/api/signer";
-import { ShopHarness, type SessionKind } from "../land/testkit-react";
+import { ShopHarness as Harness, type SessionKind } from "../land/testkit-react";
 import { ShopServicesProvider } from "../checkout/services";
 import { marketplaceOn } from "../market/testing-flags";
 import { CHAIN } from "@shop/model/chain";
@@ -39,10 +41,22 @@ import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
 import { NAME_ROUTE_SELECTOR, nameRouteBinding } from "@shop/market/lib/purchaseIntent";
 
+/** The land harness, over the page's query client, fresh for each test. */
+let queries: QueryClient;
+beforeEach(() => void (queries = new QueryClient({ defaultOptions: { queries: { retry: false } } })));
+const ShopHarness = (props: ComponentProps<typeof Harness>) => (
+  <QueryClientProvider client={queries}>
+    <Harness {...props} />
+  </QueryClientProvider>
+);
+
 // The book lists no NAME executor while the registry lists none: here one is paired with the Shop's Polygon CreditsManager,
 // for the routes an in-app wallet signs.
 const NAME_EXECUTOR = "0x000000000000000000000000000000000000e0e0";
 const capability = vi.hoisted(() => ({ on: false }));
+const avatar = vi.hoisted(() => ({ read: vi.fn<(account: string) => Promise<unknown>>() }));
+vi.mock("@/data/lib/catalyst/initial-profile", async (original) => ({ ...(await original<object>()), readProfile: avatar.read }));
+beforeEach(() => void avatar.read.mockReset().mockResolvedValue({ id: "p1", metadata: { avatars: [{ name: "Ada#1234", hasClaimedName: false }] } }));
 vi.mock("../market/ethereum/capability", async (original) => ({ ...(await original<object>()), useEthereumByEmail: () => capability.on }));
 vi.mock("@shop/checkout/chain/contracts", async (original) => {
   const real = await original<typeof import("@shop/checkout/chain/contracts")>();
@@ -1509,7 +1523,7 @@ describe("the NAME buy dialog", () => {
     const done = await screen.findByRole("dialog", { name: "Purchase complete!" });
     expect(within(done).getByText("Your purchase was successful! Nacho shows in My Items in a few minutes.")).toBeInTheDocument();
     expect(within(done).getByRole("button", { name: "My items" })).toBeInTheDocument();
-    expect(within(done).getByRole("link", { name: "Assign to avatar" })).toHaveAttribute("href", "/shop/my-items?section=names");
+    expect(within(done).getByRole("button", { name: "Assign to avatar" })).toBeInTheDocument();
     expect(within(done).getByRole("link", { name: TX_LINK }).getAttribute("href")).toMatch(/^https:\/\/etherscan\.io\/tx\//);
     expect(within(done).getByRole("link", { name: TX_LINK }).querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
     expect(wallet.sent.map((t) => [t.to, t.fn])).toEqual([
@@ -1518,16 +1532,26 @@ describe("the NAME buy dialog", () => {
     ]);
   });
 
-  it("ASSIGN TO AVATAR opens the account's NAMEs in the page", async () => {
+  it.each<[string, () => void, boolean]>([
+    ["asks before putting the NAME on the buyer's avatar", () => {}, true],
+    ["leaves My items alone for an account without an avatar", () => avatar.read.mockResolvedValue(null), false],
+  ])("a registered NAME %s", async (_what, given, offered) => {
+    given();
     setup({ session: "web3" });
     const dialog = await open();
     fireEvent.click(await within(dialog).findByRole("radio", { name: "Ethereum MANA" }));
     reenter(dialog, "Nacho");
     fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
     const done = await screen.findByRole("dialog", { name: "Purchase complete!" });
-    // Routed in the page (the click's default is prevented), away from the NAMEs page this harness mounts.
-    expect(fireEvent.click(within(done).getByRole("link", { name: "Assign to avatar" }))).toBe(false);
-    await waitFor(() => expect(screen.queryByTestId("location")).toBeNull());
+    await waitFor(() => expect(avatar.read).toHaveBeenCalledWith(BUYER.toLowerCase(), expect.anything()));
+    if (!offered) return waitFor(() => expect(within(done).queryByRole("button", { name: "Assign to avatar" })).toBeNull());
+    await waitFor(() => expect(within(done).getByRole("button", { name: "Assign to avatar" })).not.toHaveAttribute("aria-disabled", "true"));
+    fireEvent.click(within(done).getByRole("button", { name: "Assign to avatar" }));
+    const asked = await screen.findByRole("dialog", { name: "Assign to avatar" });
+    expect(await within(asked).findByText(/will change/)).toHaveTextContent("Your avatar's name will change from Ada#1234 to Nacho. Everyone in Decentraland will see it.");
+    // Cancel is back on the purchase's screen, with its transaction.
+    fireEvent.click(within(asked).getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByRole("dialog", { name: "Purchase complete!" })).toBeInTheDocument();
   });
 
   it("asks a web3 wallet on Polygon to switch to Ethereum before a MANA registration", async () => {

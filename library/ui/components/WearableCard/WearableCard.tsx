@@ -60,6 +60,9 @@ export type WearableCardProps = {
   incompatible?: boolean
   /** False for an item that cannot be taken off: equipped, it offers no action. */
   unequippable?: boolean
+  /** Offers no action under the hovered card, with no cover or note (an item that can't be equipped yet); the card is
+   *  still pressed and selected. */
+  noAction?: boolean
   /** The glyph in the top-left flap, e.g. the wearable category's. */
   categoryIcon?: ReactNode
   /** A number shown top-right, e.g. the emote wheel slot the item is in. */
@@ -111,6 +114,7 @@ export function WearableCard({
   isSmart = false,
   incompatible = false,
   unequippable = true,
+  noAction = false,
   categoryIcon,
   slotNumber,
   onClick,
@@ -128,7 +132,7 @@ export function WearableCard({
   const covered = coverNote != null
   const text = { ...LABELS, ...labels }
   const action =
-    pick || covered
+    pick || covered || noAction
     ? null
     : incompatible && !equipped
       ? null

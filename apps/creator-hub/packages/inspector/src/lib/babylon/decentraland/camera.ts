@@ -7,6 +7,7 @@ import { fitSphereIntoCameraFrustum } from '../../logic/math';
 import { PARCEL_SIZE } from '../../utils/scene';
 import { Keys, keyState } from './keys';
 import type { EcsEntity } from './EcsEntity';
+import { TERRAIN_WATER_FILE } from './sdkComponents/gltf-container';
 import { LEFT_BUTTON, MIDDLE_BUTTON, RIGHT_BUTTON } from './mouse-utils';
 
 type SpeedChangeEvent = { change: number };
@@ -25,6 +26,31 @@ type AnimationData = {
   duration: number;
   isEased?: boolean;
 };
+
+const isTerrainWater = (node: BABYLON.Node) =>
+  TERRAIN_WATER_FILE.test((node as EcsEntity).ecsComponentValues?.gltfContainer?.src ?? '');
+
+/**
+ * The bounds of an entity and all under it. The terrain tool's water models reach far below
+ * their surface, only to sort by it, so of those only the surface counts.
+ */
+function boundsToView(entity: EcsEntity): { min: BABYLON.Vector3; max: BABYLON.Vector3 } {
+  const waters = [entity, ...entity.getDescendants(false, isTerrainWater)].filter(
+    isTerrainWater,
+  ) as EcsEntity[];
+  const { min, max } = entity.getHierarchyBoundingVectors(
+    true,
+    mesh => !waters.some(water => mesh.isDescendantOf(water)),
+  );
+  for (const water of waters) {
+    const surface = water.getHierarchyBoundingVectors();
+    if (surface.min.x > surface.max.x) continue; // its model has not loaded
+    surface.min.y = surface.max.y;
+    min.minimizeInPlace(surface.min);
+    max.maximizeInPlace(surface.max);
+  }
+  return { min, max };
+}
 
 export class CameraManager {
   private static ANGULAR_SENSIBILITY = 500;
@@ -101,7 +127,7 @@ export class CameraManager {
 
   centerViewOnEntity(entity: EcsEntity) {
     // get a bounding sphere from bounding box
-    const { min, max } = entity.getHierarchyBoundingVectors();
+    const { min, max } = boundsToView(entity);
     let center: BABYLON.Vector3;
     let radius: number;
     // Babylon returns (MAX_VALUE, MAX_VALUE, MAX_VALUE), (MIN_VALUE, MIN_VALUE, MIN_VALUE) for empty nodes

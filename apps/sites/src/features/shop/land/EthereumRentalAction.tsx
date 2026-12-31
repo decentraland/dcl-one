@@ -11,11 +11,12 @@ import type { RentalListing } from "@shop/land/rentalTerms";
 import { sameAddress } from "@shop/model/address";
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, DialogShell, ProcessingBody } from "../checkout/components/CheckoutDialog";
 import { useSendsOnEthereum } from "../detail/lib/useEthereumPay";
-import { BlockedBody, DialogHint, TokenAsset, TokenDoneBody, type Block } from "../market/components/tokenDialog";
+import { BlockedBody, DialogHint, TokenAsset, TokenDoneBody, useSignerBlock, type Block } from "../market/components/tokenDialog";
 import { useEthereumAction } from "../market/components/useEthereumAction";
 import { headBlock } from "../market/ethereum/chain";
 import type { EthereumPurchaseEnv } from "../market/ethereum/useEthereumPurchase";
 import { rentedAssetAt, type EthereumPurchase } from "../market/ethereum/venue";
+import { useEthereumAfterSignIn } from "../market/signerAway";
 import { isEthereumChain } from "@shop/market/lib/sendIntent";
 import { dateText } from "./format";
 import type { RentalTxKind } from "./RentalTxModal";
@@ -44,6 +45,8 @@ function RentalAction({ kind, asset, rental, onEnded, onClose, env }: EthereumRe
   const { account } = useShopWallet();
   const capable = useSendsOnEthereum(asset);
   const claim = kind === "claim";
+  const signsInFirst = useEthereumAfterSignIn();
+  const signerBlock = useSignerBlock({ what: claim ? "Claiming LAND back" : "Removing listings", managed: true, sendsOn: null });
   const word = asset.category === "estate" ? "Estate" : "parcel";
   const { chainId, contractAddress: contract, tokenId } = asset;
   const read = useResource(
@@ -139,7 +142,7 @@ function RentalAction({ kind, asset, rental, onEnded, onClose, env }: EthereumRe
   const title = claim ? `Claim ${word} back` : "Remove rental listing";
   const shell = { title, subject: asset.name, testId, onClose: close, phase: "review", status: "" };
   const block: Block | null = !capable
-    ? { text: claim ? <>Claiming LAND back from this account isn&apos;t available right now.</> : <>Removing listings from this account isn&apos;t available right now.</> }
+    ? (signsInFirst && signerBlock) || { text: claim ? <>Claiming LAND back from this account isn&apos;t available right now.</> : <>Removing listings from this account isn&apos;t available right now.</> }
     : read.status === "error"
       ? { text: "We couldn't check the rental. Try again in a moment.", action: <DialogButton variant="primary" onClick={read.reload}>Try again</DialogButton> }
       : ended === "back"

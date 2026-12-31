@@ -14,12 +14,13 @@ import Toggle from '/@/atoms/Toggle';
 
 import type { Project } from '/shared/types/projects';
 import FallbackThumbnail from '/assets/images/scene-thumbnail-fallback.png';
-import { misc } from '#preload';
+import { analytics, misc } from '#preload';
 import { useDispatch, useSelector } from '#store';
 
 import { config } from '/@/config';
 import { formatWorldSize, getBaseParcel, getWorldDimensions } from '/@/modules/world';
 import { t } from '/@/modules/store/translation/utils';
+import { CLAIM_NAME_URL } from '/@/modules/utils';
 import { fetchENSList } from '/@/modules/store/ens';
 import { ENSProvider } from '/@/modules/store/ens/types';
 import { getEnsProvider } from '/@/modules/store/ens/utils';
@@ -253,7 +254,7 @@ export function PublishToWorld(props: Props) {
       ) : namesFailed ? (
         <NamesError onRetry={handleRetryNames} />
       ) : emptyNames ? (
-        <EmptyNames />
+        <EmptyNames projectId={props.project.id} />
       ) : hasNames && project ? (
         <ProjectStepWrapper
           isWorld
@@ -383,12 +384,17 @@ function SelectWorld({
   }, [names, ensProvider]);
 
   const handleClaimNewName = useCallback(() => {
+    void analytics.track('Publish Buy Name Clicked', {
+      project_id: project.id,
+      source: 'name_list',
+      provider: ensProvider,
+    });
     if (ensProvider === ENSProvider.DCL) {
-      misc.openExternal('https://decentraland.org/marketplace/names/claim');
+      misc.openExternal(CLAIM_NAME_URL);
     } else {
       misc.openExternal('https://ens.domains');
     }
-  }, [ensProvider]);
+  }, [ensProvider, project.id]);
 
   const handleChangeSelectProvider = useCallback(
     (provider: ENSProvider) => {
@@ -1073,10 +1079,15 @@ function NamesError({ onRetry }: { onRetry: () => void }) {
   );
 }
 
-function EmptyNames() {
+function EmptyNames({ projectId }: { projectId: string }) {
   const handleClick = useCallback(() => {
-    misc.openExternal('https://decentraland.org/marketplace/names/claim');
-  }, []);
+    void analytics.track('Publish Buy Name Clicked', {
+      project_id: projectId,
+      source: 'no_names',
+      provider: ENSProvider.DCL,
+    });
+    misc.openExternal(CLAIM_NAME_URL);
+  }, [projectId]);
 
   const handleClickLearnMore = useCallback(() => {
     misc.openExternal(

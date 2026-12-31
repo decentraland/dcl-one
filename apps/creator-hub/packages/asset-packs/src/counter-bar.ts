@@ -8,6 +8,11 @@ const backgrounds = new Map<Entity, Entity>();
 
 const SCALE = 1;
 
+export function forgetCounterBar(entity: Entity) {
+  bars.delete(entity);
+  backgrounds.delete(entity);
+}
+
 export function createCounterBarSystem(engine: IEngine, components: EngineComponents) {
   const { Material, MeshRenderer, Transform, Billboard } = components;
   const { Counter, CounterBar } = getComponents(engine);

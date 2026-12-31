@@ -14,8 +14,9 @@ running two clients did.
 | Part | What it is |
 |---|---|
 | Protocol bots (`pulse`, `archipelago`, `gatekeeper`, `livekit`) | Thin clients. They sign, connect and send whatever a scenario tells them to, valid or not, and keep a view of what the server told them. They have no policy of their own: no reconnect, no pacing, no backoff. |
-| Fault link (`fault`) | A relay a client dials instead of the stack. A scenario can stall, drop, delay, reorder or duplicate either direction, give it a path with a delay, jitter that never reorders and loss (`Link`), queue what arrives and let it go together (`Queue`), half-open or cut the flows that exist, orphan TCP connections (closed towards the client, left open towards the stack) and close a UDP port so it answers "unreachable". A UDP link notes every datagram it receives, in time order, before its fault acts: its time, its size and what the fault did with it, or that the relay dropped it first (a closed port, a half-open or cut flow), as lost (`history`, `windows`, `cadence`). What a queue kept for a flow half-opened or cut before the queue ended is lost with that flow. |
-| Explorer actor (`explorer`) | The real headless explorer as a child process, behind fault links, driven through its loopback console. Bots observe it in protocol scenarios; the replication benchmarks pair two explorers. |
+| Fault link (`fault`) | A relay a client dials instead of the stack. A scenario can stall, drop, delay, reorder or duplicate either direction, give it a path with a delay, jitter that never reorders and loss (`Link`), queue what arrives and let it go together (`Queue`), give it the conditions of a real network (`Path`, see [Networks](#networks)) and hold that path on command (`hold`), half-open or cut the flows that exist, orphan TCP connections (closed towards the client, left open towards the stack) and close a UDP port so it answers "unreachable". A UDP link notes every datagram it receives, in time order, before its fault acts: its time, its size and what the fault did with it, or that the relay dropped it first (a closed port, a half-open or cut flow), as lost (`history`, `windows`, `cadence`). What a queue kept for a flow half-opened or cut before the queue ended is lost with that flow. |
+| Cases (`cases`) | Reads the shared case file: networks, movement scripts and references by name. |
+| Explorer actor (`explorer`) | The real headless explorer as a child process, behind fault links, driven through its loopback console. Bots observe it in protocol scenarios; the replication benchmarks and `replication` pair two. |
 | Oracles (`oracle`, `livekit::RoomService`) | The servers' own word: Prometheus metrics, the statistics routes, LiveKit's room service. |
 | Engine (`engine`) | Runs scenarios, repeats races with seeds, waits on conditions with deadlines, and reports. |
 
@@ -273,7 +274,19 @@ same size, nor a silence a long frame made from one the gate made: the readout s
 `explorer-uplink-cadence` checks the measure itself, walking and then standing still once the last
 leg has ended.
 
+## Live replication
+
+`comms-e2e replication` records two live clients on a private stack: one moves by a script, the
+other watches, and a fault link in front of each plays the networks of the shared case file. Two
+Chrome windows over WebTransport are the reference; two headless explorers over ENet compare builds
+with each other only. Each load leaves both recordings, `meta.json` and a journal of every
+datagram that crossed each link. See [the runbook](REPLICATION_BENCHMARK.md).
+
 ### Live movement and bandwidth
+
+The two-client benchmark scenarios below stay beside `replication` until it can run from `main`
+(it needs the explorer's `/live_record` and the shared case file with `after_hold_ms` and
+`tap_ms`); then they and the `replication_stack` fixture go.
 
 The two-client benchmark scenarios measure rendered movement against the sender's own path and
 record client-facing Pulse bandwidth over ENet. They run only when named, so ordinary test suites
@@ -290,14 +303,14 @@ uniform bounded non-reordering delay on the sender's uplink. The downlink is cle
 counts and rates, and per-client/direction UDP and IP bytes and bitrates for both phases.
 The scenario also writes `replication-trace.json` and a redacted `replication-console.json` to the repeat's work directory.
 
-See [the reproducible benchmark runbook](REPLICATION_BENCHMARK.md) for a small local fixture,
+See [their runbook](REPLICATION_SCENARIOS.md) for a small local fixture,
 stack file, A/B commands and report comparison. Use repeat runs to measure variability before drawing
 a conclusion from individual percentiles.
 
 ### What the explorer answers
 
-The headless explorer's console is the scenarios' view into the client. These are the commands
-they use and the shape of each answer:
+The explorer's console is the scenarios' and `replication`'s view into the client. These are the
+commands they use and the shape of each answer:
 
 | Command | Answer |
 |---|---|
@@ -307,8 +320,13 @@ they use and the shape of each answer:
 | `/transport_state` | JSON: `total` and `transports`, each with a `type` (`Pulse`, `Archipelago`) and its `players`, and `withoutSceneSlot`, the players no scene sees because every scene slot is taken |
 | `/move_player_to x y z [seconds]` | Text. Moves the player at once, which Pulse sees as a teleport, or over the seconds given, which it sees as movement. Preview mode only, so the scenarios that move the player start the explorer with `--preview`. |
 | `/connected_players`, `/get_user_data` | Text |
-| `/movement_profile <wallet>`, `/foreign_movement` | Select a remote subject, then read `count`, `wallet`, rendered `position` in Bevy coordinates (negate Z for world coordinates), `timestamp`, `age`, `timeline.lead_ms` (null until the subject plays) and `timeline.drawn_secs`, the engine's real time of the frame that drew `position` |
-| `/player_position` | Sender world coordinates as `(x, y, z)` text |
+| `/player_position` | World coordinates as `(x, y, z)` text |
+| `/movement_profile <wallet>`, `/foreign_movement` | Select a remote subject, then read `count`, `wallet`, rendered `position` in Bevy coordinates (negate Z for world coordinates), `timestamp`, `age`, `timeline.lead_ms` (null until the subject plays) and `timeline.drawn_secs`, the engine's real time of the frame that drew `position`. `replication` reads only `wallet` and whether there is a `position`; the `explorer-replication-*` scenarios read all of them |
+| `/live_record start [wallet]`, `drain [--max-lines n]`, `stop` | `replication`: JSON Lines (`header`; a frame's `t`, `dt`, `wz`, `player.pos` and `ghost.pos`, `ghost` absent while the other player is not drawn; `footer` with `frames` and `dropped`), drained until a reply is not full, and after `stop` until one is empty. Preview mode only. |
+| `/session_graphics fps <n>`, `/teleport x y --wait`, `/changerealm <realm>`, `/current_scene_state` | `replication` on the web: the frame rate, and the way to the scene (`tick` over 0 once it runs) |
+| `/pulse_connection disconnect\|connect` | `replication` on the web: ends the Pulse session and begins a new one, before every case. Not in the headless explorer. |
+| `/room_diagnostics island\|scene`, `/room_connection island\|scene connect\|disconnect` | `replication` on the web: JSON with `room.state` (`connected`), and leaving and joining that LiveKit room. The observer keeps drawing a player it shares a room with. |
+| `/hud_wait`, `/hud_click`, `/press_key <code> --state down\|up` | `replication` on the web: the start page's buttons `Advanced`, `Continue anyway` and `Play as guest`, and the script's keys; a reply that says `synthetic` was no real input and fails the load |
 
 A player in the headless explorer cannot play an emote from the console, so the emote limits are
 tested at the wire by `pulse-refusal-codes`, not through the explorer.
@@ -329,8 +347,44 @@ the problems it guards. Three rules keep scenarios worth having:
 The crate's own tests need no stack: they start a Pulse server in the test process
 (`tests/support`) and run the Pulse scenarios, the bots and the fault link against it.
 
+## Networks
+
+`Fault::Path` takes a `LinkProfile`: the conditions of one direction, with the names and meanings
+of a hop in the shared case file (`local-harness/replication/cases.json` in the explorer's
+workspace). `Cases::load` reads that file from a path it is given, and `Cases::case` finds a case
+by name. An unknown field, an unknown case and conditions that mean nothing are errors that say
+what is wrong.
+
+| Field | What it does |
+|---|---|
+| `delay_ms`, `jitter_ms` | Each packet's delay, off by the jitter. |
+| `jitter` | `uniform` (the default): up to `jitter_ms` either way, and packets overtake each other. `fifo`: the same draw, and none overtakes. `nr`: a Gaussian of that standard deviation cut at three, and none overtakes. |
+| `loss_pct`, `burst` | The share lost, and the mean number of packets a loss lasts (Gilbert-Elliott). |
+| `reorder_pct`, `reorder_ms` | The share held back that much longer, so later packets overtake them. |
+| `duplicate_pct` | The share that crosses twice, each copy with a delay of its own. |
+| `tail` | `pct` of the packets take a further exponential delay of `mean_ms`, cut at `max_ms`. |
+| `stall` | The path is blocked for `ms`, first at `at_ms` (without it, at a drawn point of the first period), again every `every_ms` give or take `spread_ms`, for up to a day or 144,000 stalls after the profile is set. |
+| `rate_kbps`, `queue_ms` | A bottleneck that passes packets one after another at this rate, IP and UDP headers counted. A packet that would wait longer than `queue_ms` for it is lost. |
+
+A stall and a `hold` lose nothing. A packet sent meanwhile, or still waiting for the bottleneck,
+sets out as the block ends and takes its delay. A stall, which the profile places in advance, also
+keeps a packet on its way that would arrive meanwhile until it ends, and a packet waits again for a
+stall that has begun by the time it would arrive. A `hold` starts on command, as a relay's does:
+what is on its way when it starts arrives when it is due, even meanwhile. So a block delays a
+packet by no more than its own length, and reorders nothing by itself. A path loses what is on it for a flow that is half-opened or cut, as a
+`Queue` does. `Fault::Stall` is the other thing, an outage
+that drops what it gets. The two directions draw from streams of their own, and a profile draws the
+same fates for the same seed whatever passed before it was set. Conditions count from the moment
+the profile is set, and its packets may overtake those sent under the profile before, whatever the
+jitter; `hold` starts a given time after the call.
+
+`tests/fixtures/link_conformance.json` holds the loss, burst, reordering and delays that a set of
+profiles must show, and what a stream shows under repeated holds, computed from these definitions. The relay's model is tested against it on a
+virtual clock. The Explorer's `link_sim.rs` has its own tests and does not read this fixture.
+
 ## Limits
 
-- Voice calls, load and soak runs, and a browser client are outside what this tool does.
+- Voice calls, load and soak runs are outside what this tool does. The scenarios drive the headless
+  explorer; only `replication` drives a browser, on Windows.
 - On Windows, give console commands that start with `/` to the tool from a shell that does not
   rewrite them as paths (in Git Bash: `MSYS_NO_PATHCONV=1`).

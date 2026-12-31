@@ -14,6 +14,7 @@ import {
   removeStateVariable,
   renameRoot,
   retypeStateVariable,
+  setStateVariableValue,
   spliceDuplicate,
   spliceAddWidget,
   spliceInsertComponent,
@@ -253,6 +254,39 @@ describe('when state has a type that takes any key', () => {
   });
 });
 
+describe('when state has a type the variables must fit', () => {
+  const file = (code: string) =>
+    `import ReactEcs, { UiEntity } from '@dcl/sdk/react-ecs'\n\n${code}\n\nexport const Panel = () => <UiEntity />\n`;
+
+  it('should leave an interface named State alone when state is not declared with it', async () => {
+    const row = "interface State {\n  id: string\n}\nconst row: State = { id: 'a' }";
+    await write(PANEL, file(`${row}\nconst state: Record<string, any> = { id: 1 }`));
+    await open(PANEL);
+
+    await addBindVariable('lives', 'number');
+    expect(await read(PANEL)).toContain('lives: 0');
+    await retypeStateVariable('id', 'boolean');
+    await removeStateVariable('id');
+
+    expect(await read(PANEL)).toContain(row);
+    expect(await read(PANEL)).not.toContain('id: 1');
+  });
+
+  it.each(['{ [id: number]: string }', 'Record<string, { r: number; g: number; b: number }>'])(
+    'should refuse a variable that does not fit %s',
+    async type => {
+      const source = file(`const state: ${type} = {}`);
+      await write(PANEL, source);
+      await open(PANEL);
+
+      expect(await addBindVariable('title', 'string')).toBe(false);
+      expect(await addBindVariable('tint', 'Color4')).toBe(false);
+
+      expect(await read(PANEL)).toBe(source);
+    },
+  );
+});
+
 describe('when a GUI has an event', () => {
   it('should follow a rename in the type of the event', async () => {
     await write(HUD, component('Hud'));
@@ -279,6 +313,118 @@ describe('when a GUI has an event', () => {
   });
 });
 
+describe('when another thing in the file has a member by the name of the GUI', () => {
+  it.each([
+    ['an enum member', 'enum Screen { Hud, Shop }\nconst first = Screen.Hud === 0'],
+    ['an enum member another one uses', 'enum Screen { Hud, Shop = Hud }'],
+    ['a type of a namespace', "import type * as Icons from './icons'\ntype Icon = Icons.Hud"],
+    ['a type of an import', "type Icon = import('./icons').Hud"],
+    ['a type its own namespace declares', 'namespace Icons { export type Hud = 1; type B = Hud }'],
+    ['a dotted namespace', 'namespace Icons.Small { export type Size = 1 }'],
+    ['a dotted namespace by that name', 'namespace Icons.Hud { export type Size = Hud.Size }'],
+  ])('should leave %s alone in a rename', async (_, code) => {
+    await write(HUD, `${component('Hud')}\n${code}\n`);
+    await open(HUD);
+
+    await renameRoot(HUD, 'Menu');
+
+    expect(await read('src/ui/Menu.tsx')).toBe(`${component('Menu')}\n${code}\n`);
+  });
+
+  it('should follow a rename in a file that imports the GUI and has a dotted namespace', async () => {
+    const importer = (name: string) =>
+      `import { ${name} } from '../../ui/${name}'\n${component('Panel')}
+namespace Icons.Small {
+  export const icon = () => <${name} />
+}
+`;
+    await write(HUD, component('Hud'));
+    await write(PANEL, importer('Hud'));
+    await open(HUD);
+
+    await renameRoot(HUD, 'Menu');
+
+    expect(await read(PANEL)).toBe(importer('Menu'));
+    expect(state.filename).toBe('src/ui/Menu.tsx');
+  });
+
+  it.each([
+    ['a type', 'type', 'namespace T { export type Hud = Parameters<typeof Hud>[0] }'],
+    ['an interface', 'type', 'namespace T { interface Hud { of: typeof Hud } }'],
+    ['a value', 'value', 'namespace T { const Hud = 1; const b = Hud; type C = Hud }'],
+  ])(
+    'should follow a rename in a namespace that declares only %s by that name',
+    async (_, kind, code) => {
+      await write(HUD, `${component('Hud')}\n${code}\n`);
+      await open(HUD);
+
+      await renameRoot(HUD, 'Menu');
+
+      const renamed =
+        kind === 'type'
+          ? code.replace('typeof Hud', 'typeof Menu')
+          : code.replace('type C = Hud', 'type C = Menu');
+      expect(await read('src/ui/Menu.tsx')).toBe(`${component('Menu')}\n${renamed}\n`);
+    },
+  );
+
+  it('should keep the name of the GUI in a file with the new name in a namespace', async () => {
+    const code = `${component('Panel')}
+namespace Icons {
+  export const Menu = () => null
+  export const icon = () => <Hud />
+}
+`;
+    await write(HUD, component('Hud'));
+    await write(PANEL, `import { Hud } from '../../ui/Hud'\n${code}`);
+    await open(HUD);
+
+    await renameRoot(HUD, 'Menu');
+
+    expect(await read(PANEL)).toBe(`import { Menu as Hud } from '../../ui/Menu'\n${code}`);
+  });
+
+  it.each([
+    ['a parameter by that name', 'export function f(Hud: number) {\n  return Hud\n}'],
+    ['an optional parameter by that name', 'export function f(Hud?: number) {\n  return Hud\n}'],
+    ['a parameter typed by the name', 'export const f = (Hud: Hud) => Hud'],
+  ])('should keep the type of %s in a rename and a copy', async (_, code) => {
+    await write(HUD, `${component('Hud')}\n${code}\n`);
+    await open(HUD);
+
+    await core.duplicateRootUnlocked(HUD);
+    const copy = state.filename!.replace(/^.*\/|\.tsx$/g, '');
+    expect(copy).not.toBe('Hud');
+    expect(await read(state.filename!)).toBe(`${component(copy)}\n${code.replace(/Hud/g, copy)}\n`);
+    await renameRoot(HUD, 'Menu');
+
+    expect(await read('src/ui/Menu.tsx')).toBe(
+      `${component('Menu')}\n${code.replace(/Hud/g, 'Menu')}\n`,
+    );
+  });
+
+  it('should keep the type the GUI itself is declared with in a rename', async () => {
+    const typed = (name: string) =>
+      component(name).replace(`const ${name} =`, `const ${name}: ReactEcs.FC<{ a: string }> =`);
+    await write(HUD, typed('Hud'));
+    await open(HUD);
+
+    await renameRoot(HUD, 'Menu');
+
+    expect(typed('Menu')).toContain('FC<');
+    expect(await read('src/ui/Menu.tsx')).toBe(typed('Menu'));
+  });
+
+  it('should follow a rename in a type an element is given', async () => {
+    await write(HUD, `${component('Hud')}\nconst list = <List<typeof Hud> />\n`);
+    await open(HUD);
+
+    await renameRoot(HUD, 'Menu');
+
+    expect(await read('src/ui/Menu.tsx')).toContain('<List<typeof Menu> />');
+  });
+});
+
 describe('when a color is the first variable of a new GUI', () => {
   it('should write a type that needs no import', async () => {
     await write(HUD, component('Hud'));
@@ -293,6 +439,40 @@ describe('when a color is the first variable of a new GUI', () => {
     await addBindVariable('score', 'number');
     await retypeStateVariable('score', 'Color4');
     expect(state.source).not.toContain('Color4');
+  });
+});
+
+describe('when a color or a list is given a default', () => {
+  it('should write a value of its type', async () => {
+    await write(HUD, component('Hud'));
+    await open(HUD);
+
+    await addBindVariable('tint', 'Color4', '#ff0000');
+    await addBindVariable('items', 'string[]', 'sword, shield');
+    expect(state.source).toContain('tint: { r: 1, g: 0, b: 0, a: 1 }');
+    expect(state.source).toMatch(/items: \[['"]sword['"], ['"]shield['"]\]/);
+
+    await setStateVariableValue('tint', 'Color4', '#0000ff');
+    await setStateVariableValue('items', 'string[]', 'bow');
+    expect(state.source).toContain('tint: { r: 0, g: 0, b: 1, a: 1 }');
+    expect(state.source).toMatch(/items: \[['"]bow['"]\]/);
+  });
+});
+
+describe('when an existing color is given a default that is no color', () => {
+  it('should keep the color and say why', async () => {
+    await write(HUD, component('Hud'));
+    await open(HUD);
+    await addBindVariable('tint', 'Color4', '#ff0000');
+    const source = state.source;
+
+    await setStateVariableValue('tint', 'Color4', '#ff00');
+    expect(state.source).toBe(source);
+    expect(state.error).toContain('#ff00');
+
+    await setStateVariableValue('tint', 'Color4', '#00f');
+    expect(state.source).toContain('tint: { r: 0, g: 0, b: 1, a: 1 }');
+    expect(state.error).toBeNull();
   });
 });
 
@@ -313,6 +493,28 @@ describe('when two elements share their interaction states', () => {
     const other = state.parsed!.root.children[1].entity as unknown as number;
     await removeInteractionStates(other);
     expect(state.source).not.toContain('box');
+  });
+});
+
+describe('when the interaction states share their statement with something else', () => {
+  const CALL = "box = useInteraction({ base: { key: 'a' } })";
+  const file = (declarations: string) =>
+    `import ReactEcs, { UiEntity } from '@dcl/sdk/react-ecs'\nimport { useInteraction } from './interaction'\n\nexport const Hud = () => {\n  const ${declarations}\n  return (\n    <UiEntity>\n      <UiEntity {...box} />\n    </UiEntity>\n  )\n}\n`;
+
+  it.each([
+    ['before', `${CALL}, size = 5`, 'const size = 5'],
+    ['after', `size = 5, ${CALL}`, 'const size = 5'],
+    ['between', `size = 5, ${CALL}, gap = 2`, 'const size = 5, gap = 2'],
+    ['read by', `${CALL}, copy = box`, `const ${CALL}, copy = box`],
+  ])('should keep what they stand %s', async (_, declarations, kept) => {
+    await write(HUD, file(declarations));
+    await open(HUD);
+
+    await removeInteractionStates(state.parsed!.root.children[0].entity as unknown as number);
+
+    expect(state.source.replace(/\s+/g, ' ').replace(/"/g, "'")).toContain(kept);
+    expect(state.source).not.toContain('{...box}');
+    expect(await errorsIn(HUD)).toHaveLength(0);
   });
 });
 
@@ -392,6 +594,11 @@ describe('when a UI file already uses the name state for something else', () => 
       '',
       `() => {\n  const [state] = useThing()\n  return <UiEntity key={state} />\n}`,
     ],
+    ['exports a module by it', `export * as state from '../state'\n`, `() => <UiEntity />`],
+    ['exports it from a module', `export { state } from '../state'\n`, `() => <UiEntity />`],
+    ['exports another name as it', `const a = 1\nexport { a as state }\n`, `() => <UiEntity />`],
+    ['gives it to a module', `import state = require('../state')\n`, `() => <UiEntity />`],
+    ['gives State to a type', `import State = ReactEcs.JSX\n`, `() => <UiEntity />`],
   ])('should refuse an event and a variable when it %s', async (_, imports, body) => {
     const text = `import ReactEcs, { UiEntity } from '@dcl/sdk/react-ecs'\n${imports}\nexport const Panel = ${body}\n`;
     await write(PANEL, text);
@@ -401,7 +608,7 @@ describe('when a UI file already uses the name state for something else', () => 
     expect(await addBindVariable('score', 'number')).toBe(false);
 
     expect(await read(PANEL)).toBe(text);
-    expect(state.error).toContain('state');
+    expect(state.error).toMatch(/uses the name state/i);
   });
 });
 

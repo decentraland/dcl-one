@@ -7,11 +7,13 @@ import {
   NetworkEntity as _NetworkEntity,
   NetworkParent as _NetworkParent
 } from '@dcl/ecs'
+import { getBuiltParts } from './level-parts'
 import { shouldSyncComponent } from './state'
 
 export function syncFilter(engine: IEngine) {
   const NetworkEntity = engine.getComponent(_NetworkEntity.componentId) as typeof _NetworkEntity
   const SyncComponents = engine.getComponent(_SyncComponents.componentId) as typeof _SyncComponents
+  const builtParts = getBuiltParts(engine)
 
   return function (message: Omit<TransportMessage, 'messageBuffer'>) {
     const componentId = (message as any).componentId
@@ -40,8 +42,10 @@ export function syncFilter(engine: IEngine) {
     if (!sync) return false
 
     // First component
+    const fromLevel = builtParts.get(message.entityId)
     if ((message as any).timestamp <= 1) {
-      return true
+      if (!fromLevel) return true
+      if (fromLevel.has(componentId)) return false
     }
 
     if (componentId === NetworkEntity.componentId) {

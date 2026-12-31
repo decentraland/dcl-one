@@ -9,6 +9,7 @@ import { Alert, Button } from "@dcl/one-ui";
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import type { ShopClient } from "@shop/api/shop";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
+import { landChainId } from "@/data/lib/shop/land-chain";
 import { sameAddress, shortAddress } from "@shop/model/address";
 import { chainLabel, gasTokenSymbol } from "@shop/model/chain";
 import { fetchNftResult, indexOutage, landData } from "@shop/land/api";
@@ -35,8 +36,9 @@ import { useSendsOnEthereum } from "../detail/lib/useEthereumPay";
 import { REPORTED_LINE, useReportedToken } from "../detail/reportedToken";
 import { useShopAccountKind } from "../market/components/kit";
 import { lookAtReceipt, useTxWatch } from "../market/components/useTxWatch";
-import { useTradesOnEthereum } from "../market/emailTrading";
+import { useTradesAfterSignIn, useTradesOnEthereum } from "../market/emailTrading";
 import { reportShopFailure } from "../market/lib/failureReport";
+import { useEthereumAfterSignIn } from "../market/signerAway";
 import {
   canBeClaimed,
   hasRentalEnded,
@@ -106,8 +108,11 @@ export default function ManageAsset(props: ManageAssetProps) {
   // What an email account does from its own address: `rental` as it was when it opened, which the page's reads don't change.
   const [byEmail, setByEmail] = useState<{ kind: RentalTxKind; rental: RentalListing } | null>(null);
   const [renting, setRenting] = useState(false);
-  const sendsHere = useSendsOnEthereum(asset.data?.nft);
-  const tradesHere = useTradesOnEthereum(asset.data?.nft ?? null);
+  // An email account whose signer isn't here sees what it does with it, and each dialog has it sign in again first.
+  const sendsLater = useEthereumAfterSignIn() && asset.data?.nft.chainId === landChainId();
+  const tradesLater = useTradesAfterSignIn(asset.data?.nft ?? null);
+  const sendsHere = useSendsOnEthereum(asset.data?.nft) || sendsLater;
+  const tradesHere = useTradesOnEthereum(asset.data?.nft ?? null) || tradesLater;
   const accountKind = useShopAccountKind();
   // The node refuses to sell or rent out a reported token; taking a listing down, claiming it back and transferring it stay.
   const reported = useReportedToken(asset.data?.nft ?? null);
