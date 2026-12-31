@@ -324,15 +324,6 @@ export const analyticsConfig: Record<string, AnalyticsHandler<any>> = {
       project_id: projectIdForPath(getState(), action.meta.arg.path),
     }),
   },
-  [editorActions.openTutorial.fulfilled.type]: {
-    eventName: 'Open Tutorial',
-    getPayload: (
-      action: ActionWithPayload<void, { id: string; title?: string }>,
-    ): Events['Open Tutorial'] => ({
-      video_id: action.meta.arg.id,
-      title: action.meta.arg.title ?? '',
-    }),
-  },
   [workspaceActions.deleteProject.fulfilled.type]: {
     eventName: 'Delete Project',
     getPayload: (

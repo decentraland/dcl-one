@@ -14,7 +14,6 @@ import { Container } from '../Container';
 import { FilterPills, FiltersBar, SelectField, type FilterOption } from '../FiltersBar';
 import { Navbar, NavbarItem } from '../Navbar';
 import { Title } from '../Title';
-import { TutorialsWrapper } from '../Tutorials';
 import { CreateProject } from '../Modals/CreateProject';
 
 import { templateCodeAction } from './code-action';
@@ -93,7 +92,7 @@ export function TemplatesPage() {
     >
       <Navbar active={NavbarItem.TEMPLATES} />
       <Container>
-        <TutorialsWrapper>
+        <div className="content">
           <Title
             value={t('templates.title')}
             onBack={handleBack}
@@ -139,7 +138,7 @@ export function TemplatesPage() {
               />
             ))}
           </div>
-        </TutorialsWrapper>
+        </div>
       </Container>
       {openModal?.type === 'create-project' && (
         <CreateProject

@@ -174,12 +174,6 @@ export async function openPreview(port: number) {
   await invoke('electron.openExternal', url);
 }
 
-export async function openTutorial(opts: { id: string; list?: string }) {
-  const { id, list } = opts;
-  const url = `https://youtu.be/${id}${list ? `?list=${list}` : ''}`.trim();
-  await invoke('electron.openExternal', url);
-}
-
 export async function openExternalURL(url: string) {
   await invoke('electron.openExternal', url);
 }

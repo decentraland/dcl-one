@@ -268,7 +268,6 @@ export const killPreviewScene = createAsyncThunk(
   'editor/killPreviewScene',
   editor.killPreviewScene,
 );
-export const openTutorial = createAsyncThunk('editor/openTutorial', editor.openTutorial);
 export const openExternalURL = createAsyncThunk('editor/openExternalURL', editor.openExternalURL);
 
 export const getMobileQR = createAsyncThunk(
@@ -552,7 +551,6 @@ export const actions = {
   startInspector,
   runScene,
   publishScene,
-  openTutorial,
   killPreviewScene,
   openExternalURL,
   getMobileQR,

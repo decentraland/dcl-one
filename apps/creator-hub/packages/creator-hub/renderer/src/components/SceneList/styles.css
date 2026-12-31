@@ -37,7 +37,8 @@
 }
 
 .SceneList {
-  max-width: 100%;
+  flex: 1;
+  min-width: 0;
   padding-bottom: 32px;
 }
 .SceneList .list {

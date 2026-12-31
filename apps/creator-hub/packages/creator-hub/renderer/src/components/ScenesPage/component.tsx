@@ -4,7 +4,6 @@ import { Container } from '../Container';
 import { Loader } from '../Loader';
 import { Navbar, NavbarItem } from '../Navbar';
 import { SceneList } from '../SceneList';
-import { TutorialsWrapper } from '../Tutorials';
 
 import { sortProjectsBy } from './utils';
 
@@ -20,17 +19,15 @@ export function ScenesPage() {
     >
       <Navbar active={NavbarItem.SCENES} />
       <Container>
-        <TutorialsWrapper>
-          {isLoading ? (
-            <Loader size={70} />
-          ) : (
-            <SceneList
-              projects={sortProjectsBy(projects, sortBy)}
-              sortBy={sortBy}
-              onSort={setSortBy}
-            />
-          )}
-        </TutorialsWrapper>
+        {isLoading ? (
+          <Loader size={70} />
+        ) : (
+          <SceneList
+            projects={sortProjectsBy(projects, sortBy)}
+            sortBy={sortBy}
+            onSort={setSortBy}
+          />
+        )}
       </Container>
     </main>
   );

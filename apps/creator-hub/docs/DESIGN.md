@@ -1004,7 +1004,7 @@ Every literal the Surfaces pages use (Accordion, Background, Cards, Menu, Modals
 | `#C640CD` smart-item icon disc, avatar fill | Brand/Lavender | `--lavender`, `--smart-item-icon-bg-color` | `--lavender` |
 | `rgba(255,255,255,.05)` card rest fill, AccordionEntry hover fill | not a Figma step (unnamed `#FFFFFF` 5%) | `--palette-whiteTransparent-faint` (accordion); `--ui-designer-control-empty-bg` (UI Designer fields) | `--palette-whiteTransparent-faint`, `--transparent-gray-dark` |
 | `rgba(255,255,255,.1)` card border, accordion rules, menu border and rule, secondary button fill, modal close fill | Transparencies/White 10 | `--palette-whiteTransparent-subtle` (aliased by `--ui-designer-control-border`), `--ui-designer-control-selected-bg` | `--palette-whiteTransparent-subtle` (`PublishedProjectCard` paints `--transparent-gray-dark`, White 5) |
-| `rgba(255,255,255,.15)` card hover fill | not a Figma step (unnamed `#FFFFFF` 15%) | `--palette-whiteTransparent-hover` | `--palette-whiteTransparent-hover` (`Tutorials` hovers with `.1`) |
+| `rgba(255,255,255,.15)` card hover fill | not a Figma step (unnamed `#FFFFFF` 15%) | `--palette-whiteTransparent-hover` | `--palette-whiteTransparent-hover` |
 | `rgba(255,255,255,.2)` location divider, Publish split divider | Transparencies/White 20 | `--palette-whiteTransparent-soft` (aliased by `--ui-designer-control-border-strong`) | `--palette-whiteTransparent-soft` |
 | `rgba(255,255,255,.4)` chevrons, kebab glyph, accordion group label, field border | Transparencies/White 40 | `--palette-whiteTransparent-blurry` (aliased by `--ui-designer-checkbox-border`) | `--palette-whiteTransparent-blurry` (`--transparent-gray-light` is .23) |
 | `rgba(255,255,255,.6)` scrollbar handle border, verification expiry text, modal group label, attach label | Transparencies/White 60 | `--palette-whiteTransparent-backdrop` | `--palette-whiteTransparent-backdrop` |
@@ -1013,7 +1013,7 @@ Every literal the Surfaces pages use (Accordion, Background, Cards, Menu, Modals
 | `#302C37` page boards | — (Figma presentation only) | not a surface | not a surface |
 | 8px radius (menu row, title-bar buttons) | — | `--shape-borderRadiusMedium` (`--ui-designer-radius-field` is 6px) | `--shape-borderRadiusMedium` (`SceneList` carries the literal) |
 | 12px radius (menu, published thumbnail, CTA buttons, grouped accordion, form fields) | — | `--shape-borderRadiusLarge` (aliased by `--ui-designer-radius-menu`) | `--shape-borderRadiusLarge` (`UserMenu` still carries the literal) |
-| 16px radius (cards, card thumbnails) | — | `--shape-borderRadiusXLarge` | `--shape-borderRadiusXLarge` (`Tutorials` carries the literal) |
+| 16px radius (cards, card thumbnails) | — | `--shape-borderRadiusXLarge` | `--shape-borderRadiusXLarge` |
 | 24px radius (modals) | — | `--shape-borderRadiusXXLarge` | `--shape-borderRadiusXXLarge` (ui2 `Modal` paper is 12px) |
 | 100px pill (kebab, modal close, radio, avatar ring, scrollbar handle) and 9999px (BackCTA, title Tag) | — | `--shape-borderRadiusPill` (100px; 9999px draws the same pill) | `--r-pill` (`EditorPage` and `Title` still carry `100%`) |
 | 34px pill (scene status chip) | — | missing | missing |
@@ -1201,9 +1201,9 @@ Identical to Scene-Card except the meta line is a subtitle (`H7 Regular` Silver,
 
 ### Learn-Video-Card (Cards)
 
-Set `20910:7560`, 2 variants (Default `20910:7561`, Hover `20910:7567`). Size 416 × 383. Read October 27, 2026. Code: main · inspector none · Creator Hub `VideosPage` → `Tutorials` (`.Tutorial`).
+Set `20910:7560`, 2 variants (Default `20910:7561`, Hover `20910:7567`). Size 416 × 383. Read October 27, 2026. Code: main · inspector none · Creator Hub `ContentCard`.
 
-Same chrome as Scene-Card; the thumbnail is the video poster (a placeholder image), 273 tall; title `H4 Semi` Snow "Video Tutorial", one line with an ellipsis; subtitle `H7 Regular` Silver, one paragraph set on two lines by a hard line break; no hover button. Code detail: Creator Hub `.Tutorial` has a 16px radius, transparent rest, hover `rgba(255,255,255,.1)`, padding 12, a 2px `--transparent-gray-light` poster border, a 16px / 500 title and a `#a09ba8` literal — drift on rest fill, hover alpha, padding and type.
+Same chrome as Scene-Card; the thumbnail is the video poster (a placeholder image), 273 tall; title `H4 Semi` Snow "Video Tutorial", one line with an ellipsis; subtitle `H7 Regular` Silver, one paragraph set on two lines by a hard line break; no hover button.
 
 | Variant | State | Fill | Border | Contrast | A11y | Inspector token | Creator Hub token |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -4104,7 +4104,6 @@ Code that doesn't follow Figma or these conventions yet. Every row is open: no P
 | Button-Contained-Text (Buttons) | 17 raw ui2 `contained` primary buttons in 14 Creator Hub files hover to ui2's `palette.primary.dark` | Creator Hub | the `packages/ui` work (ui2 theme) | open |
 | Slider (Slider) | Creator Hub's `RangeField` is exported but never imported | `packages/creator-hub/renderer/src/components/RangeField/` | Creator Hub specialist | open |
 | AccordionEntry (Accordion) | Creator Hub's hand-rolled `SettingsAccordion` (13px title, `--mui-palette-divider` top rule) is not an AccordionEntry instance: its board is App Settings → Experimental / Custom `21176:30197`, a local `ConnectDropdown` frame (`H6 Semi` 16, leading chevron, no row, no rule). It stays hand-rolled ([Conventions](#conventions)) | `Modals/AppSettings/Tabs/AiTab` | Creator Hub specialist, after a Match pass | open |
-| Scene-Card (Cards) | Creator Hub's empty-workspace Scenes card (`.no-scenes-card`) is a fixed 768px card while its column is capped at `calc(100% - 256px - 64px)`, so it overlaps the Tutorials column below a 1224px window | `SceneList/styles.css`, `Tutorials/styles.css` | Creator Hub specialist, after a Match pass | open |
 
 ### Figma-side defects (for design)
 
