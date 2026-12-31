@@ -3,7 +3,7 @@ import "../../test-setup";
 // The purchase's two steps, over a grant the test answers: what the press starts, what each failure says, and what follows
 // once the wallet answers. The real purchases run them in CartPage.test, BuyModal.test and CombinedBuy.test.
 
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AuthorizationKind, GrantCancelledError, GrantInProgressElsewhereError, GrantReviewError, type ShopAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
@@ -250,6 +250,17 @@ describe("what a checkout asks to be authorized", () => {
   it("is exactly what the contract takes where the wallet allows no more", () => {
     render(<Dialog asked={authorizationOf(approval({ direct: { usdPegged: false } }), [group()], names)} />);
     expect(screen.getByText("Only what this purchase needs").parentElement!.parentElement).toHaveTextContent("Up to 5 MANA");
+  });
+
+  it("says what it covers in a box, and as text once a failed request has a message of its own", async () => {
+    const grant = async () => Promise.reject(new Error("no answer"));
+    render(<Dialog asked={authorizationOf({ ...approval(), grant }, [group()], names)} />);
+    const step = screen.getByRole("group", { name: "Authorize MANA" });
+    expect(within(step).getByRole("status")).toHaveTextContent("Only the first time for this contractThis purchase takes 12 MANA.");
+    await act(async () => fireEvent.click(screen.getByTestId("authorize-step-action")));
+    expect(await screen.findByTestId("authorize-step-error")).toBeTruthy();
+    expect(within(step).queryByRole("status")).toBeNull();
+    expect(step).toHaveTextContent("Only the first time for this contract. This purchase takes 12 MANA.");
   });
 
   it("says which contract it is, of the ones the payment needs", () => {
