@@ -320,15 +320,15 @@ APEX_API_ROOTS = """
 # slow path could only be found by timing requests by hand. The scene storage server keeps the
 # same columns without the request headers and with the connection's own address, the only client
 # variables its configuration may name.
-def access_log(client, referer, agent, *, active=False):
+def access_log(client, request, referer, agent, *, active=False):
     correlation = " request_id=$request_id" if active else ""
-    return f"""    log_format timed '{client} - $remote_user [$time_local] "$request" $status $body_bytes_sent '
+    return f"""    log_format timed '{client} - $remote_user [$time_local] "{request}" $status $body_bytes_sent '
                      '"{referer}" "{agent}" $request_time $upstream_response_time{correlation}';
     access_log /dev/stdout timed;
 """
 
 
-STORAGE_ACCESS_LOG = access_log("$realip_remote_addr", "-", "-")
+STORAGE_ACCESS_LOG = access_log("$realip_remote_addr", "$request", "-", "-")
 
 
 RUNTIME = Path("/tmp/gateway")
@@ -376,7 +376,15 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
     real_ip = "\n".join(f"set_real_ip_from {net};" for net in cfg["trusted"])
     blocked = "|".join(re.escape(path.lstrip("/")) for path in table["internal"])
     active = cfg.get("active", False)
-    public_log = access_log("$remote_addr", "$http_referer", "$http_user_agent", active=active)
+    # Of a Cast link the log keeps the route only.
+    public_log = "".join(f"""    map ${source} ${name} {{
+        volatile;
+        default ${source};
+        "" "-";
+        "~*^(?<{name}_route>.*?/cast/(s|stream-info)/)[^ ]*(?<{name}_rest>.*)$" "${name}_route-${name}_rest";
+    }}
+""" for source, name in (("request", "logged_request"), ("http_referer", "logged_referer")))
+    public_log += access_log("$remote_addr", "$logged_request", "$logged_referer", "$http_user_agent", active=active)
     if members is None:
         members = {"apis": [], "primary": [], "connector": []}
 
