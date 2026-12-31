@@ -6,7 +6,7 @@ import { fakeChain } from "../../market/testing";
 import { payTheFee } from "../../market/components/payFee.testing";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { purchasesArrived, resetConfirmedForTests, updatePurchase, usePurchases } from "../../market/lib/confirmed-sales";
-import { CHECKOUT_KEY_PREFIX } from "@shop/checkout/persistenceKeys";
+import { CHECKOUT_KEY_PREFIX, manaPaymentLock } from "@shop/checkout/persistenceKeys";
 import { StrictMode, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { setSplitPaymentForTests } from "@shop/payment/present";
@@ -2254,6 +2254,35 @@ describe("a purchase the relay turns down for its fees", () => {
     await choice();
     unmount();
     await waitFor(() => expect(cancelled(demo)).toBe(1));
+    expect(asks(demo)).toBe(0);
+  });
+
+  it.each(["Credits", "MANA"] as const)("the page gone before the relay turns it down, paid in %s: nobody is asked, nothing is sent and nothing stays held", async (pays) => {
+    onTestFinished(marketplaceOn());
+    onTestFinished(fakeChain({}));
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const { demo, unmount } = renderBuy({ session: "web3" }, { ...(pays === "MANA" ? { item: { offer: (x) => wearableResale(x), listing: { tradeId: "trade-resale-1" }, name: "Vintage Jacket", rarity: "epic", category: "wearable" } } : {}), tweak: (d) => {
+      if (pays === "MANA") {
+        holdMana(10n ** 21n)(d);
+        d.chain.allowances.set(`137:${BOOK.buyer.toLowerCase()}:${BOOK.marketplace.contract.toLowerCase()}`, 10n ** 30n);
+      }
+      Object.assign(d.relay.state, { mode: "refuse", refuseStatus: 503 });
+      const post = d.services.fetchImpl!;
+      d.services.fetchImpl = (async (...args: Parameters<typeof post>) => {
+        const response = await post(...args);
+        await answered;
+        return response;
+      }) as typeof post;
+    } });
+    const paying = () => demo.services.locks!.request(manaPaymentLock(BOOK.buyer), { ifAvailable: true }, async (lock) => lock === null);
+    await pressBuy(await settledDialog());
+    await waitFor(() => expect(demo.relay.posts).toHaveLength(1), { timeout: 5000 });
+    if (pays === "MANA") expect(await paying()).toBe(true);
+    unmount();
+    await act(async () => answer());
+    if (pays === "MANA") await waitFor(async () => expect(await paying()).toBe(false));
+    else await waitFor(() => expect(cancelled(demo)).toBe(1));
     expect(asks(demo)).toBe(0);
   });
 

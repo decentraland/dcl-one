@@ -1980,6 +1980,19 @@ describe("a purchase the relay turns down on its own chain", () => {
       expect(meanwhile).toMatchObject({ status: "authorizing", txHash: null });
     });
 
+    it("asks no one once its page went before the relay turned it down", async () => {
+      const h = await paidWith(method);
+      if (method === "mana") cover(h);
+      const review = freshReview();
+      const payFee = vi.fn(async () => h.wallet);
+      const ctx = { ...h.deps.ctx, review: { ...review, live: () => h.relay.posts.length === 0 && review.live() }, payFee };
+      expect(await runGroup({ ...h.deps, ctx }, h.group, h.resolved)).toMatchObject({ status: "failed" });
+      expect(h.relay.posts).toHaveLength(1);
+      expect(payFee).not.toHaveBeenCalled();
+      expect(sent(h)).toEqual([]);
+      expect(cancels(h)).toHaveLength(method === "credits" ? 1 : 0);
+    });
+
     it("sends nothing once its page went while the buyer chose", async () => {
       const h = await paidWith(method);
       if (method === "mana") cover(h);

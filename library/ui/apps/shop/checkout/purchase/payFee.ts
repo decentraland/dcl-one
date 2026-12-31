@@ -40,6 +40,8 @@ export async function feePayer(ctx: RailContext, call: RefusedCall, error: unkno
   // One that can't be bought any more says so, whatever the relay did.
   await ctx.check?.();
   if (!payable(error) || ctx.relayOnly || !ctx.payFee || !canPayGasItself(ctx.walletKind)) throw error;
+  // Its page may have gone while the relay answered: nobody is left to choose.
+  assertReviewLive(ctx.review);
   const payer = await ctx.payFee({ error: Object.assign(error, { call: { ...call, signIn: call.signIn ?? ctx.review.signIn } }) });
   // The choice may have been open for long.
   assertReviewLive(ctx.review);
