@@ -39,6 +39,7 @@ import { lookAtReceipt, type TxEnd, type TxLook } from "../market/components/use
 import { lookAt, lookAtApproval, lookAtClearing } from "../market/purchase/lookAtPurchase";
 import { rentalsAbi } from "./rentals";
 import { fakeWallet, rentableReads, stubClient, type Answer } from "./testkit";
+import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { LandPage, ShopHarness, type SessionKind } from "./testkit-react";
 import { REPORTED_LINE } from "../detail/reportedToken";
 import * as reportedReads from "../market/lib/reported";
@@ -1693,6 +1694,36 @@ describe("the page of a LAND, for its owner", () => {
     await waitFor(() => expect(screen.queryByTestId("shop-land-wallet")).toBeNull());
     expect(await screen.findByRole("dialog", { name: title })).toBeInTheDocument();
     expect(wallet.sent).toEqual([]);
+  });
+
+  it("keeps the owner's dialog open while everything the Shop read is read again", async () => {
+    renderManage("web3", parcelResult({ rental: rentalListing() }), {}, fakeWallet({ account: OWNER, chainId: 1 }));
+    fireEvent.click(await enabledButton("Edit rent listing"));
+    const dialog = await screen.findByRole("dialog", { name: /^Edit listing/ });
+    // A purchase left pending elsewhere confirms.
+    await act(async () => invalidateShopQueries());
+    expect(dialog).toBeInTheDocument();
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(dialog).toBeInTheDocument();
+  });
+
+  it("opens nothing for another account that signs in while a dialog waited for the first one's wallet", async () => {
+    const result = parcelResult({ owner: NET.rentals, rental: endedRental() });
+    const client = stubClient({ "GET /shop-api/v1/nfts": nfts([result]) });
+    // The wallet is on the other account all along.
+    const wallet = fakeWallet({ account: TENANT, chainId: 1 });
+    const tree = (account: string) => (
+      <ShopHarness session="web3" account={account} provider={wallet} path={`/shop/token/${result.nft.contractAddress}/${result.nft.tokenId}`} route={route}>
+        <LandPage client={client} loadTiles={tiles} timing={timing} />
+      </ShopHarness>
+    );
+    const view = render(tree(OWNER));
+    fireEvent.click(await enabledButton("Claim Parcel"));
+    await screen.findByRole("dialog", { name: /^Claim Parcel/ });
+    view.rerender(tree(TENANT));
+    await waitFor(() => expect(screen.queryByTestId("land-owner-actions")).toBeNull());
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("keeps every action of an owner whose wallet isn't here, says so with a short address, and in each dialog", async () => {

@@ -219,7 +219,11 @@ export default function LandBranch({ contractAddress: rawContract, tokenId, view
   useEffect(() => {
     if (answered) setKept(null);
   }, [answered]);
-  const latest = (answered ? read : null) ?? (kept?.id === id ? kept.result : read);
+  // Everything the Shop read may be dropped to be read again (a purchase left elsewhere confirms): its owner's page stays for that too.
+  const last = useRef<{ id: string; result: NftResult } | null>(null);
+  const dropped = !nft.data && (nft.isLoading || !!nft.error) && last.current?.id === id ? last.current.result : null;
+  const latest = (answered ? read : null) ?? (kept?.id === id ? kept.result : read) ?? dropped;
+  last.current = latest && isOwnedBy(latest.nft, account, latest.rental) ? { id, result: latest } : null;
   const reload = () => {
     if (latest) setKept({ id, result: latest });
     nft.refetch();

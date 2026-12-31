@@ -40,6 +40,8 @@ import { useEthereumAfterSignIn } from "../market/signerAway";
 import { epochMs, manaText, mediumDateText, periodDays } from "./format";
 import { CREATOR_HUB_HREF, MANAGE_HASH, MANAGE_IN_CREATOR_HUB } from "./links";
 import type { RentalTxKind } from "./RentalTxModal";
+// Not on demand: it shares code with the entry, and the website preview needs the server's build in one file.
+import RentOnEthereum from "./RentOnEthereum";
 import { refreshRentalListing, waitUntilClaimed, waitUntilRentalCloses } from "./rentals";
 import { dropSentRental, keepSentRental, useSentRental, type SentRental } from "./sentRentals";
 import { REVERTED } from "./txText";
@@ -49,7 +51,6 @@ const EthereumRentalAction = preloadable(() => import("./EthereumRentalAction"))
 const LandWalletDialog = preloadable(() => import("./LandWalletDialog"));
 const RentalListingModal = preloadable(() => import("./RentalListingModal"));
 const RentalTxModal = preloadable(() => import("./RentalTxModal"));
-const RentOnEthereum = preloadable(() => import("./RentOnEthereum"));
 
 export type LandOwnerTiming = { poll?: { retries?: number; delayMs?: number }; wait?: { pollMs?: number; timeoutMs?: number }; watchMs?: number; rereadMs?: number };
 
@@ -128,8 +129,11 @@ export function useLandOwner({ result, account, reported, outdated, reload, clie
     setBlocked(null);
     setDialog(blocked);
   }, [blocked, walletReady]);
-  // Pressed by the account that was signed in then.
-  useEffect(() => setBlocked(null), [account]);
+  // Pressed by the account that was signed in then. After the one above, so that what it opened for another goes too.
+  useEffect(() => {
+    setBlocked(null);
+    setDialog(null);
+  }, [account]);
   // A dialog goes with its wallet, and doesn't come back by itself: a new one wouldn't know what that one sent.
   useEffect(() => {
     if (!canTransact) setDialog(null);
@@ -191,7 +195,7 @@ export function useLandOwner({ result, account, reported, outdated, reload, clie
   const isOwner = isOwnedBy(asset, account, rental);
   useEffect(() => {
     if (!isOwner) return;
-    for (const part of byEmailAccount ? [EthereumRentalAction, RentOnEthereum] : [LandWalletDialog, RentalListingModal, RentalTxModal]) void part.preload();
+    for (const part of byEmailAccount ? [EthereumRentalAction] : [LandWalletDialog, RentalListingModal, RentalTxModal]) void part.preload();
   }, [isOwner, byEmailAccount]);
 
   const land = landData(result);
