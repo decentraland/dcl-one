@@ -123,7 +123,10 @@ PATCHES = EXPLORER + "/patches"
 WORKSPACE = EXPLORER + "/source"
 MIRROR = "https://github.com/decentraland/dcl-one"
 # The other git repositories that the Explorer takes a crate from, each with the commit of the lock file.
-OTHER_GIT = {"https://github.com/gltf-rs/gltf": "50d65229477fe5f785c2c90df21eb59c93ea2261"}
+OTHER_GIT = {
+    "https://github.com/gltf-rs/gltf": "50d65229477fe5f785c2c90df21eb59c93ea2261",
+    "https://github.com/decentraland/segment": "97bf709e1ad9ee194bb3ff13c0166e2fe7f4644d",
+}
 IDENT = "patched-sources <patched-sources@invalid> 0 +0000"
 STAMP = ".patched-stamp.json"
 LOCAL = frozenset({".git", "target", STAMP})
