@@ -8215,10 +8215,13 @@ operator must hear about (`shop/src/credits/alerts.rs`), one row per
 - **the expiry sweep** (`alerts::expiry_ctes`, the CTEs both the
   `credits-fulfillment-maintenance` tick and `expire_stale_authorizations` run):
   - `submitted_unconsumed`, keyed by salt: a pledge it expires that has a
-    `submitted_tx_hash` and no `credits.usages` row (`usages_salt_idx`), unless
-    another pledge of the same wallet with that hash was consumed. The sweep
-    expires a pledge only once the CreditUsed index has folded past its
-    expiry (`usage::expiry_bound_sql`), and none on a node without the index;
+    `submitted_tx_hash`, unless another pledge of the same wallet with that
+    hash was consumed. The sweep expires a pledge only once the CreditUsed
+    index has folded past its expiry (`usage::expiry_bound_sql`), and none on
+    a node without the index. It never expires one that has a
+    `credits.usages` row (`usages_salt_idx`): a used credit keeps its hold
+    until its use is debited, so the wallet cannot spend those credits again
+    first;
     a NAME credit whose signature was never handed out (`signature_withheld`)
     is released at its expiry by the clock and raises neither alert ("Credits
     NAME route workload");
@@ -9163,9 +9166,10 @@ Workload: the retry reads the rows with `unpaid_credits` of one chain and
 manager in log order, 200 a statement, through the partial
 `usage_settlements_unpaid_idx` (`(chain_id, block_number, log_index) WHERE
 unpaid_credits IS NOT NULL`), joined to `credits.usages` by primary key for
-the manager. It runs only in the full pass of the fold (`/admin/reconcile`),
-after the unsettled logs, so a purchase's charge is debited before any
-headroom, and it skips the rows the same pass settled. The index holds a row
+the manager. Every leased pass of the usage index runs it, and so does the
+reconciler's full pass (`/admin/reconcile`), after the unsettled logs, so a
+purchase's charge is debited before any headroom. It skips the rows the same
+pass settled. The index holds a row
 only between a refused headroom debit and its retry that lands: empty unless
 headroom is above 100 and a wallet spent what its purchase did not hold.
 Each retry is one transaction: the settlement row `FOR UPDATE`, the spend
@@ -9173,6 +9177,15 @@ under the same key (so two passes debit once), then the one update a
 settlement row takes, `debited_credits = debited_credits + unpaid_credits,
 unpaid_credits = NULL`. A wallet that still cannot cover it changes nothing
 and is listed by the reconcile as unpaid (kind `headroom`).
+
+A debit the balance refuses leaves its log without a settlement row. The next
+pass folds again from the first log still owed, so the retry comes in log
+order and before any later use of the same credit. The process remembers that
+block; its first pass folds from the start of the log to find it. With no
+debt a pass reads the last 128 blocks (0.2 ms). Behind an old debt it reads
+every log since: 1.05 s and 627,000 buffers for 400,000 logs, half of them
+this node's (PostgreSQL 18, one core). Past that size, retry the owed logs by
+primary key instead.
 
 Readers: the purchase audit, the daily summary and the Shop activity read
 `debited_credits` and count the headroom once it is debited, in the row and the day of the purchase's `settled_at`. A daily
