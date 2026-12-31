@@ -6598,7 +6598,21 @@ aliases, including duplicates admitted by the pinned source registry.
 
 Each successful write retains the minimal public profile for 600 seconds, measured
 by the database clock. Reads ignore expired rows even if cleanup is delayed.
-Missing or invalid profiles are not cached. Accepted content updates do not
+Missing or invalid profiles are not cached. A miss asks the process's denylist
+projection (the operator's list and the remote ones) for the entity: a listed
+profile is retained as its wallet's address, with no picture or claimed name. An
+entity listed later is shown until its row expires, up to 600 seconds.
+`hasClaimedName` is kept only for a wallet that holds the NAME, asked of the
+node's display NAME source: the index in one read a page, however old its
+publication (the profile's own rule), a subgraph in one query a wallet, eight at a
+time. A node without a source answers the flag as deployed, where its lambdas claim no
+name. Of a source that fails or takes more than two seconds, what it told by then
+counts; the other flags are answered as deployed, their profiles are not cached, and it
+is not asked again for 30 seconds. The flag is only ever cleared: a profile
+deployed without it is not asked about, so a NAME bought later shows here once the
+profile is deployed again. The confirmation email and the unsubscribe page name a
+wallet through the same reader.
+Accepted content updates do not
 invalidate these facts; the source retains its previous value until expiry. The
 six V1 profile-enriched community reads (community listing, members, bans,
 community requests, member requests and posts) propagate cache-read failures to
