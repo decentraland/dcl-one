@@ -2,7 +2,6 @@
 // runManaGroup, its relayed and direct paths, the MANA guard, and the attempt kept at each checkpoint
 // (shell/shop/manaPurchase). The Shop server, the chain, the relay and the wallet are the checkout's fakes.
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { subscribeSpentCredits } from '@shop/credits/spentCredits'
 import { decodeFunctionData, keccak256, maxUint256, parseAbi, type Hex } from 'viem'
 import { batchAuthorization, createFakeChain, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet, creatorTrade, NOTHING_LOGGED } from '@dcl/one-ui/apps/shop/checkout/fakes'
 import { CREDITS_MANAGER_ABI, OFFCHAIN_META_TX_ABI } from '@shop/checkout/chain/abi'
@@ -15,6 +14,7 @@ import { WalletRefusal } from '../shell/shop/walletGuard'
 import { manaFingerprint } from '../shell/shop/manaPurchase'
 import { createLedger } from '../shell/shop/ledger'
 import { sharedClaims } from './tabLocks'
+import { subscribeSpentCredits } from '@shop/credits/spentCredits'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import type { UsdCents } from '@shop/model/money'
 import type { UsdBalance } from '@shop/credits/credits'
