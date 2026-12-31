@@ -52,12 +52,12 @@ pub struct ArchipelagoPlugin;
 impl Plugin for ArchipelagoPlugin {
     fn build(&self, app: &mut App) {
         app.add_event::<StartArchipelago>();
-        app.init_resource::<IslandChannel>();
-        app.init_resource::<RealmSubscribers>();
         // a scene server joins no island (`DisableRealmComms`)
         if server_mode() {
             return;
         }
+        app.init_resource::<IslandChannel>();
+        app.init_resource::<RealmSubscribers>();
         app.add_systems(
             Update,
             (

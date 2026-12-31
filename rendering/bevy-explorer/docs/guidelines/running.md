@@ -333,7 +333,7 @@ End-to-end tests drive the client through the console, the HUD included, so one 
 web and on the standalone, with no Playwright
 ([ADR](../../../../docs/adr/2026-10-29-explorer-tests-through-the-console.md)).
 
-State, in every build:
+State, in every client build:
 
 - `/world_state`: JSON with `inWorld` and its parts (signed in, world hold, realm connected, out
   of world), the position, and `arrivals`, the player's returns to the world. Every teleport and
@@ -827,8 +827,8 @@ Movement:
   first broadcast without the target, the frame the walk ends. Outside preview and editor mode the
   flag fails with `--ignore-input-modifiers works only in preview or editor mode` and no walk
   starts, as a published scene's freeze is not for a player to walk out of; the walk without the
-  flag works in every build. Only the engine's walk takes it: a scene's `walkPlayerTo` request has
-  no such field and always walks with the modifier.
+  flag works in every client build. Only the engine's walk takes it: a scene's `walkPlayerTo`
+  request has no such field and always walks with the modifier.
 - `/camera_mode first_person|third_person|drone`: sets the player's zoom level, as zooming in or
   out does (the drone level is third person to scenes). It replies JSON at once, `before`, `after`
   and `changed`; the camera then blends to the level as it does after a zoom (`/camera_state`
@@ -971,7 +971,7 @@ The HUD and input:
   cast) and `/raycast_budget [ms|auto]` (show the capped budget, a tenth of the target frame, or
   override it from 0 to 10 ms; `auto` ends the override).
 
-The accepted design makes these commands the client's agent surface in every build,
+The accepted design makes these commands the agent surface in every client build,
 so agents and tests share the same interface. Its native implementation asks the page where
 a control is, then clicks through CEF and types key by key (`src/react_hud_cef/automation.rs`),
 always `trusted`, and `/press_key`, `/click_at` and `/drag_at` feed the engine the window's own input events

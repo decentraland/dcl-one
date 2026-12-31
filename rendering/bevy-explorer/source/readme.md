@@ -260,7 +260,7 @@ cargo test --all --profile ci-test --locked -- --test-threads=1
 ## Agents and tests
 
 The console (`/help` lists it; `window.engine_console_command` in the app frame on the web) is the
-client's agent surface, the same in every build: end-to-end tests and people's own agents drive the
+agent surface, the same in every client build: end-to-end tests and people's own agents drive the
 deployed clients through it, the HUD included, so nothing outside the client rebuilds the plumbing.
 Replies are JSON where the command says so; a failed command rejects (web) or answers `ok: false`
 (loopback), with no marker in the text. Arguments split on whitespace, and a double-quoted run is
