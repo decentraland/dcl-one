@@ -12,9 +12,9 @@ import { accountLabel, accountName, shortAddress } from "@shop/model/address";
 import { chainLabel, type ChainId } from "@shop/model/chain";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { addressAvatarColor, avatarInitial } from "@web-core/profile/avatarColor";
-import { DialogBody, DialogButton, DialogCtas, DialogShell, DialogWarning, ErrorBody, LoadingBody } from "../../checkout/components/CheckoutDialog";
+import { DialogBody, DialogButton, DialogCtas, DialogShell, DialogWarning, ErrorBody, LoadingBody, ProcessingBody } from "../../checkout/components/CheckoutDialog";
 import { useSignerAway } from "../signerAway";
-import { useNoSigner, useShopProvider } from "./kit";
+import { LAST_REQUEST, useNoSigner, useShopProvider } from "./kit";
 import { useToken, type TokenRecord } from "./TokenAction";
 import styles from "./tokenDialog.module.css";
 
@@ -97,7 +97,7 @@ export type Block = { title?: string; text: ReactNode; /** It only says how some
 export function useSignerBlock({ what, managed, sendsOn }: { what: ReactNode; managed: boolean; sendsOn: ChainId | null }): Block | null {
   const wallet = useShopWallet();
   const provider = useShopProvider({ managed });
-  const { signsIn, action } = useNoSigner(managed);
+  const { byEmail, signsIn, action } = useNoSigner(managed);
   const away = useSignerAway();
   const { host } = wallet;
   if (!wallet.account)
@@ -109,9 +109,9 @@ export function useSignerBlock({ what, managed, sendsOn }: { what: ReactNode; ma
         </DialogButton>
       ) : undefined,
     };
-  if (!provider)
+  if (!provider || (wallet.signInUnknown && wallet.accountMismatch))
     return {
-      text: signsIn ? <>Sign in again to continue.</> : <>{what} needs a web3 wallet{away === "web3" ? " in this browser" : ""}.</>,
+      text: signsIn ? <>Sign in again to continue.</> : byEmail ? <>{what} isn&apos;t available from this account.</> : <>{what} needs a web3 wallet{away === "web3" ? " in this browser" : ""}.</>,
       action: action ? (
         <DialogButton variant="primary" onClick={action.run}>
           {action.label}
@@ -268,6 +268,27 @@ export function useKeptScreen(keep: TokenDialogSlot["keep"], on: boolean): boole
   const [openedAs] = useState(account);
   useLayoutEffect(() => keep(on ? { account: openedAs } : null), [keep, on, openedAs]);
   return account !== openedAs;
+}
+
+/**
+ * Whether what a dialog says of its last press is for whoever is signed in now. Another account reads none of it, nor does an
+ * email account what its own address pressed with a wallet, also one the host only guessed (`OthersWriteDialog`). It is still
+ * there for the one that pressed.
+ */
+export function useOwnWrite(): { mine: boolean; press: () => void } {
+  const { account, session } = useShopWallet();
+  const { kind } = session;
+  const [by, setBy] = useState({ account, kind });
+  return { mine: by.account === account && (by.kind === kind || by.kind === "web2"), press: () => setBy({ account, kind }) };
+}
+
+/** A dialog whose last press was another sign-in's: that it still goes on, and then why this one can't act here (`block`). */
+export function OthersWriteDialog({ title, titled, subject, testId, busy, asset, block, onClose }: { title: string; titled?: boolean; subject: string; testId: string; busy: boolean; asset: ReactNode; block: Block | null; onClose: () => void }) {
+  return (
+    <DialogShell title={title} titled={titled} subject={subject} testId={testId} busy={busy} onClose={onClose} tall={busy} phase={busy ? "working" : "review"} status={busy ? LAST_REQUEST : ""}>
+      {busy ? <ProcessingBody text={LAST_REQUEST} /> : block ? <BlockedBody asset={asset} block={block} onClose={onClose} testId={`${testId}-blocked`} /> : null}
+    </DialogShell>
+  );
 }
 
 /**

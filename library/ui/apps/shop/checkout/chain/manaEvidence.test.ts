@@ -3,6 +3,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { encodeAbiParameters, encodeEventTopics, keccak256, parseAbiItem, type Hex } from 'viem'
 import { boundedReader, createManaEvidence, decodeExecution, manaIncluded, resolveMana, type ManaAttempt, type ManaEvidence, type ManaExecution } from './manaEvidence'
+import { NOTHING_LOGGED } from '../fakes'
 import { createRpcReader, type ChainReader } from './rpc'
 
 const STORE = '0x214ffc0f0103735728dc66b61a22e4f163e275ae'
@@ -44,7 +45,7 @@ function chain(opts: { now?: bigint; executions?: ManaExecution[] | Error; unlog
     transaction: vi.fn(async (_c, hash) => opts.txs?.[hash] ?? null),
     receipt: vi.fn(async (_c, hash) => {
       const r = opts.receipts?.[hash]
-      return r ? { transactionHash: hash as Hex, status: r.status, blockNumber: r.blockNumber } : null
+      return r ? { transactionHash: hash as Hex, status: r.status, blockNumber: r.blockNumber, ...NOTHING_LOGGED } : null
     })
   }
   return evidence
@@ -189,6 +190,23 @@ describe('a MANA sale on chain', () => {
     const evidence = createManaEvidence({ url: () => 'https://rpc.test', fetchImpl: stalled as unknown as typeof fetch, reader: rpc, readMs: 20 })
     await expect(evidence.receipt(137, HASH)).rejects.toThrow()
     await vi.waitFor(() => expect(aborted).toEqual(['eth_call', 'eth_blockNumber', 'eth_call', 'eth_getTransactionReceipt']))
+  })
+
+  it('lets a bounded read go when its caller does, before its own deadline', async () => {
+    const signals: AbortSignal[] = []
+    const hung = (...args: unknown[]) => (signals.push(args.at(-1) as AbortSignal), new Promise<never>(() => {}))
+    const bounded = boundedReader({ call: hung, receipt: hung, balance: hung, code: hung, blockNumber: hung, callAt: hung }, 15_000)
+    const caller = new AbortController()
+    const { signal } = caller
+    void bounded.call(137, STORE, '0x', signal)
+    void bounded.receipt(137, HASH, signal)
+    void bounded.balance(137, BUYER, signal)
+    void bounded.code(137, STORE, signal)
+    void bounded.blockNumber!(137, signal)
+    void bounded.callAt!(137, STORE, '0x', 7n, signal)
+    expect(signals.map((s) => s.aborted)).toEqual(Array(6).fill(false))
+    caller.abort()
+    expect(signals.map((s) => s.aborted)).toEqual(Array(6).fill(true))
   })
 
   it('reads as of a block through a bounded reader only when the reader it bounds can', async () => {

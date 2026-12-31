@@ -451,9 +451,45 @@ class PlayImportTests(unittest.TestCase):
         for name in ('README.md', 'target/wasm32-unknown-unknown/release/x.wasm', 'web/pkg/x.wasm'):
             self.write(contract.PREVIEW + name, 'ignored')
             self.assertEqual((contract.inputs(self.root), contract.preview_inputs(self.root)), (whole, preview))
-        # An engine change recompiles the preview from the same crates.
-        self.write(contract.SOURCE + 'src/lib.rs', 'fn engine() { changed() }\n')
+        # The page copies the engine's content cache into both module directories.
+        self.write(contract.SOURCE + 'deploy/web/engine/content_cache.js', 'changed')
         self.assertNotEqual(contract.preview_inputs(self.root), preview)
+
+    def test_preview_uses_only_locked_explorer_sources_in_a_filtered_tree(self):
+        source = contract.SOURCE
+        self.write(source + 'Cargo.toml', '[package]\nname = "engine"')
+        self.write(source + 'crates/renderer/Cargo.toml', '[package]\nname = "avatar"')
+        self.write(source + 'crates/comms/Cargo.toml', '[package]\nname = "comms"')
+        lock = '[[package]]\nname = "dcl_avatar_preview"\n[[package]]\nname = "avatar"\n'
+        self.write(contract.PREVIEW + 'Cargo.lock', lock)
+        files = sorted([contract.PREVIEW + 'src/lib.rs', source + 'crates/renderer/src/lib.rs',
+                        source + 'crates/renderer/build.rs'])
+        for path in files:
+            self.write(path, 'original')
+        deps = {part: files for part in contract.PREVIEW_PARTS}
+
+        def key():
+            return contract.preview_inputs(self.root, dependencies=deps)
+
+        preview = key()
+        for name in ('src/lib.rs', 'crates/comms/src/lib.rs', 'local-harness/benchmark/src/main.rs'):
+            with self.subTest(name=name):
+                engine, whole = contract.engine_inputs(self.root), contract.inputs(self.root)
+                self.write(source + name, 'changed')
+                self.assertEqual(key(), preview)
+                self.assertNotEqual(contract.engine_inputs(self.root), engine)
+                self.assertNotEqual(contract.inputs(self.root), whole)
+        for name in ('crates/renderer/src/lib.rs', 'crates/renderer/build.rs',
+                     'deploy/web/engine/content_cache.js', 'unknown-input'):
+            with self.subTest(name=name):
+                self.write(source + name, 'changed')
+                self.assertNotEqual(key(), preview)
+                preview = key()
+        # An unresolved path dependency makes even engine-only changes invalidate the preview.
+        self.write(contract.PREVIEW + 'Cargo.lock', lock + '[[package]]\nname = "other"\n')
+        before = key()
+        self.write(source + 'src/lib.rs', 'changed again')
+        self.assertNotEqual(key(), before)
 
     def test_production_cannot_import_local_builds_or_only_print_a_path(self):
         for option in (['--from-build', str(self.build)], ['--print-directory']):
@@ -1062,7 +1098,7 @@ class PlayImportTests(unittest.TestCase):
         def engine_inputs(root=contract.ROOT, revision=None):
             return meta['engine']['inputs'] if revision else 'moved-on'
 
-        def preview_inputs(root=contract.ROOT, revision=None):
+        def preview_inputs(root=contract.ROOT, revision=None, dependencies=None):
             return meta['preview']['inputs'] if revision else 'moved-on'
 
         with patch.object(contract, 'inputs', side_effect=inputs), \
@@ -1128,7 +1164,7 @@ class PlayImportTests(unittest.TestCase):
         def engine_inputs(root=contract.ROOT, revision=None):
             return meta['engine']['inputs'] if revision == SHA else 'moved-on'
 
-        def preview_inputs(root=contract.ROOT, revision=None):
+        def preview_inputs(root=contract.ROOT, revision=None, dependencies=None):
             return meta['preview']['inputs'] if revision == SHA else 'moved-on'
 
         with patch.object(play, 'api', side_effect=[{'workflow_runs': [run()]}, {'total_count': 1, 'jobs': [passed]},
@@ -2018,52 +2054,94 @@ class PlayImportTests(unittest.TestCase):
         # Page one: `first`, then 99 failed main runs. Page two: `older`.
         return [[first] + [run(id=900 + n, head_sha='f' * 40, conclusion='failure') for n in range(99)], older]
 
-    def test_wait_polls_a_matching_run_under_way_before_it_reads_older_history(self):
+    @staticmethod
+    def inputs_of(revision):
+        return 'match' if revision == SHA else 'other'
+
+    def test_wait_polls_a_matching_run_under_way_before_it_reads_history_past_other_inputs(self):
         # The consumer of an engine change: its own run is the newest, and its build is not uploaded yet.
         under_way = run(id=60, status='in_progress', conclusion=None)
         pages = self.history(under_way, [run(id=41, head_sha='b' * 40), run(id=40, head_sha='c' * 40)])
         polls = iter([[under_way], [run(id=60)]])
-        first = [True]
-
-        def response(path, deadline):
-            page = int(path.rsplit('=', 1)[1])
-            if page == 1 and not first[0]:
-                return {'workflow_runs': next(polls)}
-            first[0] = False
-            return {'workflow_runs': pages[page - 1]}
-
-        with patch.object(play, 'api', side_effect=response) as api, \
-                patch.object(play, 'inputs_at', return_value='match') as inputs_at, \
-                patch.object(contract, 'inputs', return_value='match'), \
-                patch.object(play, 'download_run', return_value=self.build) as download, \
-                patch.object(play.time, 'sleep') as sleep:
-            self.assertEqual(play.fetch(wait=600, production=True), self.build)
-        self.assertEqual([call.args[0].rsplit('=', 1)[1] for call in api.call_args_list], ['1', '1', '1'])
-        self.assertEqual([call.args[0] for call in inputs_at.call_args_list], [SHA])  # no older commit fetched
-        self.assertEqual([call.args[0] for call in sleep.call_args_list], [60, 120])
-        download.assert_called_once_with(run(id=60), None, True, None, ANY, producer=None)
-
-    def test_history_goes_on_when_the_run_under_way_gives_no_build(self):
-        under_way = run(id=60, status='in_progress', conclusion=None)
-        older = run(id=41)
-        pages = self.history(under_way, [older])
         requests = []
 
         def response(path, deadline):
             requests.append(path.rsplit('=', 1)[1])
-            if requests == ['1', '1']:
-                return {'workflow_runs': [run(id=60, conclusion='cancelled')]}
+            self.assertEqual(requests[:2], ['1', '2'][:len(requests)])  # history is read before the first poll
+            if len(requests) > 2:
+                return {'workflow_runs': next(polls)}
             return {'workflow_runs': pages[int(requests[-1]) - 1]}
 
         with patch.object(play, 'api', side_effect=response), \
-                patch.object(play, 'inputs_at', return_value='match'), \
+                patch.object(play, 'inputs_at', side_effect=self.inputs_of) as inputs_at, \
                 patch.object(contract, 'inputs', return_value='match'), \
                 patch.object(play, 'download_run', return_value=self.build) as download, \
                 patch.object(play.time, 'sleep') as sleep:
             self.assertEqual(play.fetch(wait=600, production=True), self.build)
-        self.assertEqual(requests, ['1', '1', '2'])
+        self.assertEqual(requests, ['1', '2', '1', '1'])
+        # The first older run of other inputs ends the search; the one behind it is not fetched.
+        self.assertEqual([call.args[0] for call in inputs_at.call_args_list], [SHA, 'b' * 40])
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [60, 120])
+        download.assert_called_once_with(run(id=60), None, True, None, ANY, producer=None)
+
+    def test_wait_takes_a_finished_build_of_the_same_inputs_behind_a_run_under_way(self):
+        # A push that changes no engine input: its own run waits in the queue with the inputs of an
+        # older run that has finished. The receipt lets a run under way supply its upload.
+        receipt = self.root / 'receipt.json'
+        queued = run(id=60, head_sha='d' * 40, status='queued', conclusion=None)
+        older = run(id=41)
+        pages = self.history(queued, [older, run(id=40, head_sha='b' * 40)])
+        with patch.object(play, 'api', side_effect=[{'workflow_runs': page} for page in pages]) as api, \
+                patch.object(play, 'inputs_at', side_effect=lambda revision: 'other' if revision == 'b' * 40 else 'match'), \
+                patch.object(contract, 'inputs', return_value='match'), \
+                patch.object(play, 'download_run', side_effect=[None, self.build]) as download, \
+                patch.object(play.time, 'sleep') as sleep:
+            self.assertEqual(play.fetch(wait=4500, production=True, receipt=receipt), self.build)
+        self.assertEqual(api.call_count, 2)
+        sleep.assert_not_called()
+        self.assertEqual([call.args[0]['id'] for call in download.call_args_list], [60, 41])
+
+    def test_history_goes_on_when_the_run_under_way_gives_no_build(self):
+        under_way = run(id=60, status='in_progress', conclusion=None)
+        older = run(id=40)
+        pages = self.history(under_way, [run(id=41, head_sha='b' * 40), older])
+        requests = []
+
+        def response(path, deadline):
+            requests.append(path.rsplit('=', 1)[1])
+            self.assertEqual(requests[:2], ['1', '2'][:len(requests)])  # history is read before the first poll
+            if requests == ['1', '2', '1']:
+                return {'workflow_runs': [run(id=60, conclusion='cancelled')]}
+            return {'workflow_runs': pages[int(requests[-1]) - 1]}
+
+        with patch.object(play, 'api', side_effect=response), \
+                patch.object(play, 'inputs_at', side_effect=self.inputs_of), \
+                patch.object(contract, 'inputs', return_value='match'), \
+                patch.object(play, 'download_run', return_value=self.build) as download, \
+                patch.object(play.time, 'sleep') as sleep:
+            self.assertEqual(play.fetch(wait=600, production=True), self.build)
+        self.assertEqual(requests, ['1', '2', '1'])
         sleep.assert_called_once_with(60)
         download.assert_called_once_with(older, None, True, None, ANY, producer=None)
+
+    def test_wait_ends_when_a_newer_push_replaces_the_only_run_of_these_inputs(self):
+        # Main keeps one waiting run: a newer push with other engine inputs replaces this commit's.
+        # No run can build these inputs any more, so the rest of the wait is not used.
+        receipt = self.root / 'receipt.json'
+        queued = run(id=60, status='queued', conclusion=None)
+        newer = run(id=61, head_sha='b' * 40, status='queued', conclusion=None)
+        responses = [{'workflow_runs': [queued, run(id=41, head_sha='c' * 40)]},
+                     {'workflow_runs': [newer, run(id=60, conclusion='cancelled')]}]
+        with patch.object(play, 'api', side_effect=responses) as api, \
+                patch.dict(play.os.environ, {'GITHUB_SHA': SHA}), \
+                patch.object(play, 'inputs_at', side_effect=self.inputs_of), \
+                patch.object(contract, 'inputs', return_value='match'), \
+                patch.object(play, 'download_run', return_value=None), \
+                patch.object(play.time, 'sleep') as sleep, \
+                self.assertRaisesRegex(RuntimeError, r'The Bevy CI run of this commit did not succeed: 60 \(cancelled\)'):
+            play.fetch(wait=4500, production=True, receipt=receipt)
+        self.assertEqual(api.call_count, 2)
+        sleep.assert_called_once()
 
     def test_an_import_without_a_wait_reads_older_history_past_a_run_under_way(self):
         older = run(id=41)

@@ -1067,6 +1067,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             .with_flags(market.dapps_flags()),
     );
     shop::evm::spawn_jobs(&economy_state, &jobs);
+    samples
+        .relay
+        .get_or_init(|| shop::evm::metrics::GasBalances::new(&economy_state));
 
     let price = Arc::new(price::State::new(
         pool.clone(),
@@ -1514,6 +1517,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                 shop_url: config.shop.shop_base_url.clone(),
                 assets_url: config.shop_email_assets_url(),
                 preferences_url: config.social.account_base_url.clone(),
+                item_images: market.settings.item_image_base_url.clone(),
             },
             delivery_interval: Duration::from_secs(config.shop.shop_notify_delivery_interval_secs),
             skip_delivery: config.shop.shop_notify_skip_delivery,

@@ -2,8 +2,8 @@
 // not), the item on its rarity's glow, its price (and, for a buyer shown MANA, its MANA equivalent under it), rarity and
 // stock (and a sale's tag beside them), creator, description
 // and what it hides, and what can be done with it here.
-// A primary sale priced in credits is bought in-world; anything else (a resale, MANA only, not for
-// sale) is offered on the web Shop's item page.
+// A primary sale priced in credits is bought in-world; anything else (a resale, MANA only) is offered on the web Shop's
+// item page, and what is not for sale is shown there (View).
 
 import { useState } from 'react'
 import type { CardPrice } from '@shop/discovery/cardPrice'
@@ -34,6 +34,11 @@ export interface ShopItemPanelProps {
   /** Its category's glyph, before the name. */
   icon: React.ReactNode
   price: CardPrice
+  /**
+   * What it costs is still being read (the copies on sale of an item on Ethereum), or that read failed: no price is shown,
+   * and the web Shop's button only offers its page.
+   */
+  priceUnknown?: boolean
   /** A sale's tag beside the rarity, e.g. "-20%", as the item's card shows it; absent off sale. */
   discount?: string
   /** The network its MANA price is in, which picks the MANA mark; Polygon unless it says Ethereum. */
@@ -69,6 +74,7 @@ export function ShopItemPanel({
   tag,
   icon,
   price,
+  priceUnknown = false,
   discount,
   network,
   manaPrice,
@@ -112,7 +118,7 @@ export function ShopItemPanel({
           <span className={styles.prices}>
             <span className={styles.price}>
               {/* Credits with the design's full-colour coin (Figma shop/credits-coin). */}
-              <PriceTag price={price} size={24} coin="full" network={network} />
+              {priceUnknown ? <>&nbsp;</> : <PriceTag price={price} size={24} coin="full" network={network} />}
             </span>
             {price.kind === 'credits' && manaPrice != null && manaPrice > 0n && (
               <span className={styles.manaPrice} title={`${formatMana(manaPrice, { group: true })} MANA`}>
@@ -181,7 +187,8 @@ export function ShopItemPanel({
         ) : (
           onOpenOnWeb != null && (
             <button type="button" className={styles.resale} onClick={onOpenOnWeb}>
-              Buy resale
+              {/* Nothing to buy, or not known yet: its page on the web Shop, which says what it is. */}
+              {price.kind === 'notForSale' || priceUnknown ? 'View' : 'Buy resale'}
               <MaskIcon src={externalIcon} size={18} />
             </button>
           )

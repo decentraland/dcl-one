@@ -36,6 +36,7 @@ async function preview(backend, missingCache = false, files = null, initialise =
   let onEngineEvent = null;
   const window = {
     innerWidth: 700, innerHeight: 700,
+    frameElement: engine.frameElement,
     get sessionStorage() { return engine.sessionStorage; },
     addEventListener(type, listener, options) { listeners[type] = listener; listenerOptions[type] = options; },
     postMessage(message) { messages.push(message); },
@@ -240,6 +241,25 @@ test('the second failure is reported', async () => {
 
 // the emote commands the page sent to the engine, in order
 const emoteCommands = (commands) => commands.filter(command => command.op === 'emote' || command.op === 'stopEmote');
+
+test('a catalogue emote is silent before its first frame and on reuse, with sound restored by detail', async () => {
+  let card = true;
+  const frameElement = { hasAttribute: name => card && name === 'data-preview-card' };
+  const page = await preview('webgpu', false, null, async () => {}, '&emote=dance', null, {}, { frameElement });
+  await page.boot();
+  const sound = () => page.commands.filter(cmd => cmd.op === 'sound').map(cmd => cmd.enabled);
+  assert.deepEqual(sound(), [false]);
+  assert.ok(page.commands.findIndex(cmd => cmd.op === 'sound') < page.commands.findIndex(cmd => cmd.op === 'emote'));
+  card = false;
+  page.request('emote', 'enableSound');
+  assert.deepEqual(sound(), [false, true]);
+  assert.equal(emoteCommands(page.commands).length, 1);
+  await page.park();
+  card = true;
+  await page.update({ emote: 'wave' });
+  assert.deepEqual(sound(), [false, true, false]);
+  assert.equal(emoteCommands(page.commands).length, 2);
+});
 
 test('an update replaces the one before it', async () => {
   const page = await preview('webgpu', false, null, async () => {}, '&emote=dance');
@@ -788,6 +808,20 @@ test('a page with a switcher opens on the stored view and follows the visitor', 
   // a page without mode or type that hides the switcher opens on the item
   const disabled = await hatPage('&disableSwitcher=true');
   assert.deepEqual(views(disabled.commands).at(-1), { op: 'view', item: true, instant: undefined });
+});
+
+test('a card shows the avatar after the same wearable was shown alone in detail', async () => {
+  let card = false;
+  const frameElement = { hasAttribute: name => card && name === 'data-preview-card' };
+  const page = await preview('webgpu', false, null, async () => {},
+    `&mode=marketplace&type=avatar&disableDefaultEmotes=true&urn=${HAT}`, hatFetch, {}, { frameElement });
+  await page.boot();
+  page.click('show-item');
+  assert.equal(page.switcher().view, 'item');
+  await page.park();
+  card = true;
+  await page.update({ urns: [HAT] });
+  assert.equal(page.switcher().view, 'avatar');
 });
 
 test('a view choice survives updates to the same wearable and expires on a different product', async () => {
@@ -1895,7 +1929,7 @@ test('with the zoom locked the wheel and a touch start never reach the engine an
   assert.equal(page.listenerOptions.touchstart?.capture, true);
   assert.deepEqual(page.wheel(), { prevented: false, reachesEngine: false });
   assert.deepEqual(page.touch(), { prevented: false, reachesEngine: false });
-  // vertical swipes scroll the page (index.html: `page-scroll`); the engine reads no touch input, so a touch turns nothing
+  // Vertical swipes scroll the page. winit reads horizontal drags separately through pointer events.
   assert.equal(page.bodyClasses['page-scroll'], true);
 });
 

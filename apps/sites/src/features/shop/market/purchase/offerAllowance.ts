@@ -52,7 +52,7 @@ export class OfferTermsChangedError extends Error {
 export class OfferUnderWayError extends Error {
   override name = "OfferUnderWayError";
   constructor() {
-    super("Another of your offers is still being sent, so this one wasn't sent. It may be in another tab, or waiting for you in your wallet. Finish that one, then send this offer.");
+    super("Another of your offers is still being sent, so this one wasn't sent. It may be in another tab, or still waiting for you to confirm it. Finish that one, then send this offer.");
   }
 }
 
@@ -145,9 +145,10 @@ export async function readOfferTerms(account: string, chainId: ChainId): Promise
 /**
  * `provider` for the approval alone: it answers which account it is on, and signs MANA's relayed approve of exactly
  * `amount` for the terms' spender, from the terms' account, which is what the buyer was shown. Anything else is refused.
- * An in-app wallet signs approvals without asking, so this is what holds it.
+ * An in-app wallet signs approvals without asking, so this is what holds it. `paid`: the wallet sends that same approve
+ * itself instead, once its owner chose to pay the fee.
  */
-export function approvingOnly(provider: Eip1193Provider, { account, chainId, spender }: OfferTerms, amount: bigint): Eip1193Provider {
+export function approvingOnly(provider: Eip1193Provider, { account, chainId, spender }: OfferTerms, amount: bigint, paid = false): Eip1193Provider {
   const call = encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [spender as `0x${string}`, amount] });
   const shown = (params: unknown): boolean => {
     const [from, data] = (Array.isArray(params) ? params : []) as unknown[];
@@ -161,10 +162,19 @@ export function approvingOnly(provider: Eip1193Provider, { account, chainId, spe
       lower(typed.message.functionSignature) === call
     );
   };
+  const sent = (params: unknown): boolean => {
+    const [tx] = (Array.isArray(params) ? params : []) as unknown[];
+    return isRecord(tx) && lower(tx.from) === account && lower(tx.to) === manaToken(chainId).address && lower(tx.data) === call && tx.value === undefined;
+  };
+  const allowed = ({ method, params }: { method: string; params?: unknown }): boolean => {
+    if (method === "eth_accounts") return true;
+    if (!paid) return method === "eth_signTypedData_v4" && shown(params);
+    return method === "eth_chainId" || method === "eth_getTransactionByHash" || (method === "eth_sendTransaction" && sent(params));
+  };
   return {
     ...provider,
     request: async (args) => {
-      if (args.method === "eth_accounts" || (args.method === "eth_signTypedData_v4" && shown(args.params))) return provider.request(args);
+      if (allowed(args)) return provider.request(args);
       throw new Error("This isn't the approval you were shown, so nothing was signed.");
     },
   };

@@ -6,12 +6,15 @@ import type { SceneRpcClient } from '/@/modules/rpc/scene/client';
 import en from '/@/modules/store/translation/locales/en.json';
 import es from '/@/modules/store/translation/locales/es.json';
 import zh from '/@/modules/store/translation/locales/zh.json';
+import { tracked } from '../../../../tests/utils/analytics';
 import { OutdatedSmartItems } from '.';
 
 vi.mock('/@/modules/store/translation/utils', () => ({
   t: (id: string, values?: Record<string, unknown>) =>
     values ? `${id} ${JSON.stringify(values)}` : id,
 }));
+
+vi.mock('/@/hooks/useEditor', () => ({ useEditor: () => ({ project: { id: 'project-id' } }) }));
 
 describe('OutdatedSmartItems', () => {
   const updateSmartItems = vi.fn<() => Promise<void>>();
@@ -44,6 +47,9 @@ describe('OutdatedSmartItems', () => {
 
     expect(updateSmartItems).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalled();
+    expect(tracked('Scene Update Notice')).toEqual([
+      { notice: 'smart_items', action: 'update', project_id: 'project-id' },
+    ]);
   });
 
   it('should only close when it is dismissed', () => {
@@ -54,6 +60,9 @@ describe('OutdatedSmartItems', () => {
 
     expect(updateSmartItems).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalled();
+    expect(tracked('Scene Update Notice')).toEqual([
+      { notice: 'smart_items', action: 'dismiss', project_id: 'project-id' },
+    ]);
   });
 
   it.each([

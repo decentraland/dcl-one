@@ -69,8 +69,8 @@ function failureText(error: unknown): string {
   // The approval may have gone out before these, so it is the offer that wasn't sent, never "nothing".
   if (error instanceof EstateCheckError) return `${error.why} The offer wasn't sent${error.later ? "; try again in a moment" : ""}.`;
   // The sign-in or the switch changed: maybe before the wallet signed, maybe after, so only what wasn't sent is certain.
-  if (error instanceof SendRefusedError && error.reason === "capability") return "The offer wasn't sent. Check that your wallet is still available and try again.";
-  if (error instanceof SendRefusedError && (error.reason === "signer" || error.reason === "intent")) return "Your wallet couldn't sign the offer, so it wasn't sent. Try again in a moment.";
+  if (error instanceof SendRefusedError && error.reason === "capability") return "The offer wasn't sent. Your sign-in changed, or offers from this account aren't available right now.";
+  if (error instanceof SendRefusedError && (error.reason === "signer" || error.reason === "intent")) return "The offer couldn't be signed, so it wasn't sent. Try again in a moment.";
   return error instanceof Error && error.message && !isShopApiError(error) ? error.message : "The offer couldn't be sent. Try again in a moment.";
 }
 
@@ -230,7 +230,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
         return own.tradeId && (await fetchTrade(own.tradeId)).signature === trade.signature ? "this" : "another";
       },
       // The request is signed before it goes: closed by then, it doesn't.
-      post: (signed) => postTrade(signed, { review: { live: () => !signal.aborted } }),
+      post: (signed) => postTrade(signed, { review: { live: () => !signal.aborted, seen: undefined } }),
     }).then(finish, (error: unknown) => {
       if (closed.current!.signal.aborted) return;
       // Only the node's refusal of this very offer, or another one in its place, says that it isn't out.

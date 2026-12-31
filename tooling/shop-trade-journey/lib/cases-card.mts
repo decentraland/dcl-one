@@ -224,8 +224,9 @@ const goesOn = (c: Context, name: string, items: () => Item[], shown: () => numb
   };
 };
 const starts = (c: Context, email: boolean): Step[] => (email ? [holdsCredits(c, c.a, 1, true)] : []);
-const short = (v: string, title: string, steps: (c: Context) => Step[], email = false): Variant => ({
-  v, title, note: TESTED, unfilmed: true, pending: noReceipts, missing: CREATOR_NOTICE, roles: { a: email ? "buys the item with an email account" : NEW }, staged: email ? `${STAGED_CREDITS} ${STAGED_CREDIT}` : STAGED_CREDIT,
+/** `staged`: what a run without gas makes up, besides what an email account has. Empty for a case that ends before its Credits pay. */
+const short = (v: string, title: string, steps: (c: Context) => Step[], email = false, staged = STAGED_CREDIT): Variant => ({
+  v, title, note: TESTED, unfilmed: true, pending: noReceipts, missing: CREATOR_NOTICE, roles: { a: email ? "buys the item with an email account" : NEW }, ...(email || staged ? { staged: [email && STAGED_CREDITS, staged].filter(Boolean).join(" ") } : {}),
   ...(email ? { email: true, shares: ITS_CREDITS } : { newcomer: true }), steps: (c) => [...starts(c, email), ...steps(c)],
 });
 const itemGoesOn = (c: Context): Step[] => {
@@ -235,7 +236,7 @@ const itemGoesOn = (c: Context): Step[] => {
 };
 export const ITEM_BY_CARD: Variant[] = [
   short("b", "buys a pack with a test card, and the purchase goes on by itself", itemGoesOn),
-  short("c", "cancels at the card page", (c) => [shortOfCredits(c), leaves(c), nothingBought(c, () => 0)]),
+  short("c", "cancels at the card page", (c) => [shortOfCredits(c), leaves(c), nothingBought(c, () => 0)], false, ""),
   short("d", "the price goes up meanwhile", (c) => {
     let bought = NaN;
     return [
@@ -253,7 +254,7 @@ export const ITEM_BY_CARD: Variant[] = [
         },
       },
     ];
-  }),
+  }, false, "Staged: the higher price of the item. Only this run's window sees it."),
   short("e", "an email account buys the pack and the item", itemGoesOn, true),
 ];
 /** `fills`: puts the items in the cart. */

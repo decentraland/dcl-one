@@ -1,6 +1,7 @@
 // The web shell's side of Donate (shell/donate/donation): who may tip, what the panel shows, and what a send's
 // outcome means. Reads, the relay and the chain are fakes here; the guard is the real one, so a send that reaches
 // the fake wallet is one the guard let through.
+import '@dcl/one-ui/apps/shop/checkout/attempts-setup'
 import { reviewAttempt } from '@shop/model/review'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -357,6 +358,24 @@ describe('sending a tip', () => {
       expect(s.last()).toMatchObject({ step: 'form', error: expect.stringMatching(error), amount })
     }
     expect(s.w.calls).not.toContain('eth_signTypedData_v4')
+  })
+
+  it('holds a tip to the requests known when its form was read, and TRY AGAIN to the ones by then', async () => {
+    const known: (string | null | undefined)[] = []
+    const s = setup({
+      sendGasless: async (_p, _t, _d, _f, _n, review) => {
+        known.push(review.seen?.of('tip'))
+        throw Object.assign(new Error('User rejected the request.'), { code: 4001 })
+      }
+    })
+    await open(s.donate)
+    localStorage.setItem('dcl-shop-attempt-revision:v1:tip', 'other')
+    s.handlers().onSend!('166')
+    await flush()
+    s.handlers().onRetry!()
+    s.handlers().onSend!('166')
+    await flush()
+    expect(known).toEqual([null, 'other'])
   })
 
   it('sends one tip per SEND, however often it is pressed', async () => {

@@ -21,7 +21,6 @@ describe('[UNDO] remove entity', () => {
 
   const getName = (engine: IEngine) => components.Name(engine);
   const getTransform = (engine: IEngine) => components.Transform(engine);
-  const settleAutosave = () => new Promise(resolve => setTimeout(resolve, 150));
 
   let entity: Entity;
 
@@ -36,19 +35,16 @@ describe('[UNDO] remove entity', () => {
     } = context;
     await dataLayerEngine.update(1);
     await tick();
-    await settleAutosave();
 
     entity = inspectorOperations.addChild(0 as Entity, 'Fantasy Chest');
     await inspectorOperations.dispatch();
     await tick();
-    await settleAutosave();
     expect(getName(dataLayerEngine).get(entity).value).toBe('Fantasy Chest');
     expect(getTransform(rendererEngine).has(entity)).toBe(true);
 
     inspectorOperations.removeEntity(entity);
     await inspectorOperations.dispatch();
     await tick();
-    await settleAutosave();
     expect(getName(inspectorEngine).getOrNull(entity)).toBe(null);
 
     await dataLayer.undo({});
@@ -61,7 +57,6 @@ describe('[UNDO] remove entity', () => {
 
   it('propagates a later edit of the restored entity to the data layer', async () => {
     const { inspectorEngine, dataLayerEngine, inspectorOperations, tick } = context;
-    await settleAutosave();
 
     inspectorOperations.updateValue(getName(inspectorEngine), entity, { value: 'Treasure Chest' });
     await inspectorOperations.dispatch();

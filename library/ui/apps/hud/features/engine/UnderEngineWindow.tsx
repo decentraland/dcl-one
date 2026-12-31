@@ -4,7 +4,7 @@
 // (`display: contents`), so it changes nothing about where its children are laid out.
 
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { useEngineWindow, windowClip } from '../../lib/engineWindow'
+import { boxlessWindowClip, useEngineWindow } from '../../lib/engineWindow'
 
 export function UnderEngineWindow({ children }: { children: ReactNode }): React.JSX.Element {
   const engineWindow = useEngineWindow()
@@ -19,7 +19,7 @@ export function UnderEngineWindow({ children }: { children: ReactNode }): React.
     // The clip is in the wrapper's own pixels, from wherever its (empty) box starts.
     el.style.display = 'block'
     const box = el.getBoundingClientRect()
-    setClipPath(windowClip(engineWindow, { x: box.left, y: box.top }))
+    setClipPath(boxlessWindowClip(engineWindow, { x: box.left, y: box.top }))
   }, [engineWindow])
   return (
     <div ref={ref} style={clipPath != null ? { display: 'block', clipPath } : { display: 'contents' }}>

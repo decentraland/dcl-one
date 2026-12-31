@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
 
@@ -44,11 +44,11 @@ function show(payments: GroupProgress[], over: Partial<Props> = {}) {
 
 const CONFIRMING = "A purchase from this cart is still being confirmed";
 const UNFINISHED = "A purchase from this cart didn't finish";
-const cancelled = { failure: { kind: "rejected" as const, message: "You cancelled the request in your wallet." } };
+const cancelled = { failure: { kind: "rejected" as const, message: "The request was cancelled." } };
 
 describe("the notice of a purchase with one payment", () => {
   it.each<[string, GroupProgress, string, string, string]>([
-    ["failed", payment("failed", cancelled), "error", UNFINISHED, "You cancelled the request in your wallet. Not paid yet: Black Sun Glasses for 12 Credits."],
+    ["failed", payment("failed", cancelled), "error", UNFINISHED, "The request was cancelled. Not paid yet: Black Sun Glasses for 12 Credits."],
     ["failed on chain", payment("failed", { txHash: HASH, failure: { kind: "reverted", message: "The transaction failed on-chain. Nothing was bought." } }), "error", UNFINISHED, "The transaction failed on-chain. Nothing was bought. Not paid yet: Black Sun Glasses for 12 Credits. View transaction"],
     ["expired", payment("expired"), "error", UNFINISHED, "The reservation expired before it was used. Not paid yet: Black Sun Glasses for 12 Credits."],
     ["never started", payment("idle"), "warning", UNFINISHED, "Not paid yet: Black Sun Glasses for 12 Credits."],
@@ -154,6 +154,36 @@ describe("the notice of a purchase with one payment", () => {
   });
 });
 
+describe("the notice of a purchase whose discount ended", () => {
+  const failure = { kind: "refused" as const, message: "This item is no longer available, so nothing was bought.", final: true as const, gone: true as const, discountEnded: true as const };
+  const ended = payment("failed", { failure });
+  const ENDED = /This discount has ended, so nothing was bought\. Refresh the page to see the current price\./;
+
+  it("says so while the page it ended on is open, and not once it was refreshed", () => {
+    expect(show([ended], { results: { [ended.keyId]: { status: "failed", failure, released: [] } } }).notice).toHaveTextContent(ENDED);
+    cleanup();
+    expect(show([ended]).notice).toHaveTextContent(failure.message);
+  });
+
+  it("says what it said before once an earlier try may have bought it", () => {
+    const { notice } = show([ended], { results: { [ended.keyId]: { status: "failed", failure: { ...failure, maybeSent: true }, released: [] } } });
+    expect(notice).not.toHaveTextContent(ENDED);
+    expect(notice).toHaveTextContent(failure.message);
+  });
+});
+
+describe("the notice of a purchase whose discount ended after another payment", () => {
+  it.each(["confirmed", "submitted"] as const)("keeps what it said before: %s", (status) => {
+    const failure = { kind: "refused" as const, message: "This item is no longer available, so nothing was bought.", final: true as const, gone: true as const, discountEnded: true as const };
+    const ended = payment("failed", { failure, lineIds: ["line-0"] });
+    const other = payment(status, { txHash: HASH, lineIds: ["line-1"] }, "mana");
+    // The other payment as the checkout stored it, before this page loaded: it has no result here.
+    const { notice } = show([other, ended], { results: { [ended.keyId]: { status: "failed", failure, released: [] } } });
+    expect(notice).toHaveTextContent(failure.message);
+    expect(notice).not.toHaveTextContent("This discount has ended");
+  });
+});
+
 describe("the notice of a purchase with several payments", () => {
   it("names what each one left buys, and says the others won't be charged again", () => {
     const { says, notice } = show([
@@ -162,7 +192,7 @@ describe("the notice of a purchase with several payments", () => {
       payment("idle", { lineIds: ["line-1", "line-2"] }, "mana"),
     ]);
     expect(says()).toEqual([
-      "You cancelled the request in your wallet. Not paid yet: Black Sun Glasses for 12 Credits.",
+      "The request was cancelled. Not paid yet: Black Sun Glasses for 12 Credits.",
       "Not paid yet: Party Bundle and Rainbow Hat for 2.5 MANA on Polygon.",
       "Another payment went through and won't be charged again. View transaction",
     ]);
@@ -200,7 +230,7 @@ describe("the notice of a purchase with several payments", () => {
   it("numbers a payment's own link beside those of the ones that went through", () => {
     const { says } = show([payment("confirmed", { txHash: HASH, lineIds: ["a"] }), payment("failed", { ...cancelled, txHash: `0x${"2".repeat(64)}`, lineIds: ["removed"] })]);
     expect(says()).toEqual([
-      "You cancelled the request in your wallet. The item you removed won't be charged. View transaction 1",
+      "The request was cancelled. The item you removed won't be charged. View transaction 1",
       "Another payment went through and won't be charged again. View transaction 2",
     ]);
   });

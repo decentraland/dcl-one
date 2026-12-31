@@ -1,0 +1,420 @@
+/* The tab in the assets panel. */
+.browser {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  gap: var(--s-1);
+}
+
+.toolbar {
+  flex-wrap: wrap;
+}
+
+.sections {
+  flex: 1;
+  min-height: 0;
+  padding: 0 10px;
+  overflow-y: auto;
+  container: level-sections / size;
+}
+
+/* No box of its own, so its title sticks to the edges of the panel and not to its own. */
+.section {
+  display: contents;
+}
+
+.sectionHead {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  min-height: 32px;
+  align-items: center;
+  gap: 8px;
+  background-color: var(--base-20);
+}
+
+/* The titles of both sections would cover most of a low panel, and its cards with it. */
+@container level-sections (height < 130px) {
+  .sectionHead {
+    position: static;
+  }
+
+  .cards > .card {
+    scroll-margin: 0;
+  }
+}
+
+.fold {
+  display: flex;
+  height: 32px;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  padding: 0 4px 0 0;
+  border: none;
+  background: none;
+  color: var(--palette-neutral-softWhite);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.fold:focus-visible {
+  border-radius: 4px;
+  outline: var(--focus-ring-width) solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.fold svg {
+  transition: transform 150ms;
+}
+
+.fold[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+.sectionFact {
+  color: var(--palette-neutral-gray3);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.sectionHead .note {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 2px 4px 2px 10px;
+  border-radius: 6px;
+  background-color: var(--level-tint);
+  color: var(--level-text);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.note > * {
+  flex: none;
+}
+
+.cards {
+  --card-width: calc(var(--tile-size, 80px) + 44px);
+
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 10px;
+  margin: 0;
+  padding: 4px 0 10px;
+  border-radius: 9px;
+  list-style: none;
+}
+
+.cards.over {
+  outline: 2px solid var(--level);
+  outline-offset: -2px;
+  background-color: var(--level-tint);
+}
+
+.card {
+  position: relative;
+  box-sizing: border-box;
+  width: var(--card-width);
+  overflow: hidden;
+  scroll-margin: 36px 0;
+  border: 2px solid transparent;
+  border-radius: 9px;
+  background-color: var(--palette-neutral-onyxDark1);
+  transition:
+    transform 150ms,
+    background-color 150ms;
+}
+
+.card:hover {
+  background-color: var(--palette-neutral-onyx);
+  transform: translateY(-2px);
+}
+
+.card.selected {
+  border-color: var(--level);
+}
+
+.dragged {
+  opacity: 0.5;
+}
+
+.bad .picture {
+  filter: grayscale(1);
+  opacity: 0.35;
+}
+
+.bad .usage {
+  color: var(--warning-main);
+}
+
+.warning {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  display: flex;
+  padding: 3px;
+  border-radius: 5px;
+  background-color: color-mix(in srgb, var(--base-20) 88%, transparent);
+  color: var(--warning-main);
+}
+
+.fresh {
+  animation: appear 500ms cubic-bezier(0.2, 1.5, 0.4, 1);
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
+.face {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: grab;
+}
+
+.card:has(.face:focus-visible) {
+  outline: var(--focus-ring-width) solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.face:focus-visible {
+  outline: none;
+}
+
+.picture {
+  width: 100%;
+  aspect-ratio: 120 / 78;
+}
+
+.name,
+.usage {
+  overflow: hidden;
+  padding: 0 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.name {
+  padding-top: 5px;
+  color: var(--palette-neutral-softWhite);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+.usage {
+  padding-bottom: 7px;
+  color: var(--palette-neutral-gray3);
+  font-size: 11px;
+  line-height: 15px;
+}
+
+.renaming {
+  display: flex;
+  flex-direction: column;
+}
+
+.nameInput {
+  box-sizing: border-box;
+  height: 18px;
+  margin: 3px 4px 0;
+  padding: 0 3px;
+  border: 1px solid var(--level);
+  border-radius: 4px;
+  outline: none;
+  background-color: var(--base-20);
+  color: var(--palette-neutral-softWhite);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.card .open:global(.btn) {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  background-color: color-mix(in srgb, var(--base-20) 88%, transparent);
+  color: var(--level-text);
+  opacity: 0;
+  transition: opacity 120ms;
+}
+
+.card:hover .open:global(.btn),
+.card:focus-within .open:global(.btn) {
+  opacity: 1;
+}
+
+.card .open:global(.btn):hover {
+  background-color: var(--level);
+  color: var(--base-20);
+}
+
+.dropItem {
+  display: flex;
+}
+
+.drop {
+  display: flex;
+  box-sizing: border-box;
+  width: var(--card-width);
+  min-height: 122px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px;
+  border: 1.5px dashed var(--base-13);
+  border-radius: 9px;
+  background: none;
+  color: var(--palette-neutral-gray3);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    border-color 150ms,
+    color 150ms,
+    background-color 150ms;
+}
+
+.drop.small {
+  width: auto;
+  min-height: 26px;
+  flex-direction: row;
+  gap: 6px;
+  padding: 0 10px;
+  border-radius: 6px;
+}
+
+.drop:hover,
+.drop.over {
+  border-color: var(--level);
+  background-color: var(--level-tint);
+  color: var(--level-text);
+}
+
+.drop:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.intro {
+  max-width: 260px;
+  align-self: center;
+  padding-left: 8px;
+  color: var(--palette-neutral-gray4);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.browser .empty {
+  margin: auto;
+  color: var(--palette-neutral-gray4);
+  font-size: 12px;
+}
+
+.menuMark:global(svg) {
+  color: var(--level);
+}
+
+.menuKey {
+  margin-left: auto;
+  color: var(--palette-neutral-gray3);
+  font: inherit;
+}
+
+/* The pane beside the cards. */
+.preview {
+  gap: 6px;
+  box-sizing: border-box;
+  padding: 10px;
+  overflow-y: auto;
+}
+
+.previewPicture {
+  flex: 1 1 92px;
+  width: 100%;
+  min-height: 48px;
+  border-radius: 7px;
+}
+
+.previewName {
+  flex: none;
+  margin: 2px 0 0;
+  overflow: hidden;
+  color: var(--palette-neutral-softWhite);
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.previewFacts {
+  flex: none;
+  margin: 0;
+  color: var(--palette-neutral-gray3);
+  font-size: 12px;
+}
+
+.preview .previewWarning {
+  flex: none;
+  margin: 0;
+  color: var(--warning-main);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.previewActions {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+
+.previewActions > * {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card,
+  .card .open:global(.btn),
+  .fold svg,
+  .drop {
+    transition: none;
+  }
+
+  .card:hover {
+    transform: none;
+  }
+
+  .fresh {
+    animation: none;
+  }
+}

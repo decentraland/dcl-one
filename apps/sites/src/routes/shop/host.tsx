@@ -10,6 +10,7 @@ import ShopChrome from "./frames/ShopChrome";
 import { accountWallet } from "@/features/shop/market/lib/accountWallet";
 import { ShopManaHeldProvider } from "@/features/shop/market/mana-held";
 import ShopCreditsChip from "./frames/ShopCreditsChip";
+import { ShopDataAgain } from "@/features/shop/market/lib/ShopDataAgain";
 import { ShopWalletProvider, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import type { AuthIdentity } from "@web-core/auth/identity";
@@ -85,8 +86,8 @@ export function useSitesShopHost(): ShopWalletHost {
             ? () => managedShopProvider(identity.signer, undefined, undefined, shopEthereumSend, shopEthereumOffer, shopResale)
             : null,
       // The login page sends an account that is signed in straight back. One whose in-app signer isn't here needs a new
-      // sign-in to get it, so the one it has ends first.
-      onSignIn: (opts) => (identity && walletKind === "managed" && !managedSignerFor(identity.signer) ? signInAfresh(opts) : signIn(opts)),
+      // sign-in to get it, so the one it has ends first. The same for one that is only guessed to be a wallet's.
+      onSignIn: (opts) => (identity && (walletKind === "managed" ? !managedSignerFor(identity.signer) : !web3Usable(identity) && !signerAway(identity)) ? signInAfresh(opts) : signIn(opts)),
       // The same for an account whose wallet isn't here: the one it connects is a new sign-in.
       onConnectWallet: () => (identity && signerAway(identity) === "web3" ? signInAfresh() : signIn()),
       onSwitchAccount: () => signInAfresh(),
@@ -107,6 +108,7 @@ export function ShopProviders({ host, services, children }: { host: ShopWalletHo
     <RemoteFlagsProvider reader={readDappsFlags}>
       <ShopWalletProvider host={host}>
         <ShopServicesProvider value={value}>
+          <ShopDataAgain />
           <ShopManaHeldProvider>{children}</ShopManaHeldProvider>
         </ShopServicesProvider>
       </ShopWalletProvider>

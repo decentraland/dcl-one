@@ -33,6 +33,7 @@ import { ShopPaymentCtas as PaymentCtas } from "@dcl/one-ui";
 import type { CartLine } from "@shop/model/purchase";
 import { cartRails } from "@shop/checkout/lib/cart-rails";
 import { EnsureQueryClient, useShopServices } from "./services";
+import { partlyPaid, stoppedText } from "./stoppedText";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { groupInFlight } from "@shop/cart/machine";
 import { PRIORITY_LINE_COUNT } from "@shop/cart/pictureConfig";
@@ -163,6 +164,7 @@ function CartScreen() {
           urn: p.urn,
           contractAddress: p.contractAddress,
           itemId: p.itemId,
+          chainId: paidOn.get(p.keyId),
           ...(p.method === "credits" && p.credits !== undefined ? { credits: p.credits } : {}),
           ...(p.method === "mana" && paidOn.has(p.keyId) ? { manaNetwork: manaNetworkOf(paidOn.get(p.keyId)!) } : {}),
         })),
@@ -183,10 +185,10 @@ function CartScreen() {
   useEffect(() => {
     if (wasRunning.current && !co.running) {
       const failed = Object.values(co.results).find((r) => r.status === "failed" && !r.topUp);
-      if (failed?.status === "failed") setFailure({ message: failed.failure.message });
+      if (failed?.status === "failed") setFailure({ message: stoppedText(failed.failure, partlyPaid(co.checkout?.groups ?? [], co.results)) });
     }
     wasRunning.current = co.running;
-  }, [co.running, co.results]);
+  }, [co.running, co.results, co.checkout]);
   const host = co.wallet.host;
   const inFlight = !!co.checkout && !!co.summary && !co.summary.complete;
   const lineUnitsOf = (l: (typeof co.lines)[number]) => (l.asset.token.kind === "item" ? l.quantity : 1);
@@ -349,7 +351,16 @@ function CartScreen() {
         <CartCrumbs onBack={goBack} />
         <div className="shop-cart__inner">
           <div className="shop-cart__notices">
-            {co.wallet.accountMismatch ? (
+            {co.wallet.accountMismatch && co.wallet.signInUnknown ? (
+              <Alert
+                tone="warning"
+                role="alert"
+                title={<span id={titleIds.account}>Sign in again to continue</span>}
+                actions={host?.onSignIn ? <Button size="sm" variant="secondary" onClick={() => host.onSignIn?.()}>Sign in</Button> : undefined}
+              >
+                You're signed in as {shortAddress(co.account ?? "")}, but we can't confirm your purchase with that account here.
+              </Alert>
+            ) : co.wallet.accountMismatch ? (
               <Alert
                 tone="warning"
                 role="alert"

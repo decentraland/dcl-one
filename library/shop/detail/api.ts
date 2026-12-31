@@ -6,6 +6,7 @@ import type { NftResult } from "@catalyst-api/market/NftResult";
 import { fetchUnified, unifiedListingToItem, type UnifiedListingRaw, type Opts, type UnifiedListing } from "../discovery/api";
 import { catalogNetwork, toGender, type CatalogNetwork, type Gender } from "../discovery/lib/catalogItem";
 import { isResale } from "../market/access-rule";
+import { isEthereum, type ChainId } from "../model/chain";
 
 function o(opts: Opts) {
   return opts.signal ? { signal: opts.signal } : undefined;
@@ -124,10 +125,12 @@ function toOwnedToken(r: NftResult): OwnedToken {
   };
 }
 
-export async function fetchTokenById(contractAddress: string, tokenId: string, opts: Opts): Promise<OwnedToken | null> {
-  const json = await opts.client.market.nfts<DataTotal<NftResult>>({ contractAddress, tokenId, first: 1 }, o(opts));
+/** `chainId`: the token of that chain alone. An address can be a contract on Ethereum and another on Polygon. */
+export async function fetchTokenById(contractAddress: string, tokenId: string, opts: Opts, chainId?: number): Promise<OwnedToken | null> {
+  const network = chainId === undefined ? {} : { network: isEthereum(chainId as ChainId) ? "ETHEREUM" : "MATIC" };
+  const json = await opts.client.market.nfts<DataTotal<NftResult>>({ contractAddress, tokenId, ...network, first: 1 }, o(opts));
   const r = json.data?.[0];
-  return r && r.nft.tokenId === tokenId ? toOwnedToken(r) : null;
+  return r && r.nft.tokenId === tokenId && (chainId === undefined || r.nft.chainId === chainId) ? toOwnedToken(r) : null;
 }
 
 export async function fetchOwnedToken(owner: string, contractAddress: string, tokenId: string, opts: Opts): Promise<OwnedToken | null> {
