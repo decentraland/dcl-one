@@ -9,7 +9,8 @@ import { seenByShop } from "./shop-node.mts";
 
 type Chain = Context["chain"];
 const at = (chain: unknown, url = "https://rpc.example.org/sepolia") => ({ chain, transport: { url } }) as unknown as Chain;
-const quick = { node: at(sepolia), everyMs: 1, limitMs: 60 };
+// Long enough for a busy computer: a wait ends as soon as the node agrees.
+const quick = { node: at(sepolia), everyMs: 1, limitMs: 5_000 };
 /** Answers in turn, and the last one from then on. */
 const answers = (...list: (boolean | Error)[]) => {
   let n = 0;
@@ -29,12 +30,11 @@ describe("what the page's own node shows of a setup", () => {
   });
   it("starts again when a node that is behind, or a failed read, comes in between", async () => {
     const node = answers(true, true, false, true, new Error("busy"), true);
-    // Long enough for a busy computer: it ends as soon as the node agrees.
-    await seenByShop(at(sepolia), "it", node.read, { ...quick, limitMs: 5_000 });
+    await seenByShop(at(sepolia), "it", node.read, quick);
     assert.equal(node.asked(), 10);
   });
   it("stops the case when the node never shows it", async () => {
-    await assert.rejects(seenByShop(at(sepolia), "A's permission", answers(false).read, quick), /the Shop's own node for Sepolia doesn't show A's permission yet/);
+    await assert.rejects(seenByShop(at(sepolia), "A's permission", answers(false).read, { ...quick, limitMs: 60 }), /the Shop's own node for Sepolia doesn't show A's permission yet/);
   });
   it("asks no public node for Amoy, nor for a chain on this computer", async () => {
     const node = answers(false);

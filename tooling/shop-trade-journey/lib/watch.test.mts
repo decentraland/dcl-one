@@ -9,7 +9,7 @@ import { SEPOLIA } from "./places.mts";
 import { rents } from "./stops.mts";
 import { emailRentNotice, rentChoices } from "./land.mts";
 import { confirmedAt } from "./shop.mts";
-import { checkOwner, checkRentPrice, checkRentTerms, justListedForRent, landOffSale, landSalePrice, afterSending, observe, optionsCome, REMOVAL_MS, rentalPage, renterPage, sighting, watchAndReload, type OwnerView } from "./watch.mts";
+import { checkOwner, checkRentPrice, checkRentTerms, justListedForRent, landOffSale, landSalePrice, afterSending, observe, optionsCome, REMOVAL_MS, rentalPage, renterPage, sighting, soldAgain, watchAndReload, type OwnerView } from "./watch.mts";
 
 const listed: OwnerView = { view: "token", ready: true, price: "1.5", actions: ["Edit price", "Remove from sale"] };
 const off = { ...listed, price: "", actions: ["Transfer", "Resell item"] };
@@ -28,11 +28,16 @@ describe("what the renter sees", () => {
   const notice = "You are renting this parcel until December 31, 2026.";
   const manage = "MANAGE IN CREATOR HUB";
   const B = "0x" + "b".repeat(40);
-  /** `goneAt`: when the leftover control goes away. `price`, `ids`: what the page offers, and the newest listing at each read. */
-  async function visit(actions: string[], shown = notice, offered = "", { goneAt = Infinity, price = "1 MANA", ids = ["1"], notes = [] as string[] } = {}) {
+  /** `goneAt`: when the leftover control goes away. `price`, `ids`: what the page offers, and the newest listing at each read.
+   * `tenants`: who rents it at each read, null before the server knows and undefined when it doesn't answer. */
+  async function visit(actions: string[], shown = notice, offered = "", { goneAt = Infinity, price = "1 MANA", ids = ["1"], tenants = [B] as (string | null | undefined)[], notes = [] as string[] } = {}) {
     let now = 0, reads = 0;
     const real = globalThis.fetch;
-    globalThis.fetch = async () => Response.json({ data: { results: [{ id: ids[Math.min(reads++, ids.length - 1)], tenant: B }] } });
+    globalThis.fetch = async () => {
+      const read = reads++, tenant = tenants[Math.min(read, tenants.length - 1)];
+      if (tenant === undefined) throw new Error("no answer");
+      return Response.json({ data: { results: [{ id: ids[Math.min(read, ids.length - 1)], tenant }] } });
+    };
     const token = { contract: SEPOLIA_LAND, tokenId: "5" };
     const link = { first() { return this; }, click: async () => {} };
     const card = {
@@ -88,6 +93,14 @@ describe("what the renter sees", () => {
     await assert.rejects(visit([manage], notice, "land-rent", { goneAt: 40_000, ids: ["1", "2"] }), /another rental listing/);
     await assert.rejects(visit([manage], notice, "land-rent", { goneAt: 40_000, price: "2 MANA" }), /another rental, at “2 MANA”/);
     await assert.rejects(visit([manage], notice, "land-rent", { goneAt: 40_000, price: "11 MANA" }), /another rental, at “11 MANA”/);
+  });
+  it("waits for a server that doesn't say yet who rents it, and fails when it is somebody else", async () => {
+    for (const first of [null, undefined]) {
+      assert.match(await visit([manage], notice, "land-rent", { goneAt: 45_000, tenants: [first, B] }) ?? "", /^The page showed it 45s/);
+      assert.match(await visit([manage], notice, "land-rent", { goneAt: 120_000, tenants: [first, first, first, B] }) ?? "", /^Late: the page took 120s/);
+    }
+    await assert.rejects(visit([manage], notice, "land-rent", { tenants: [null] }), /still offered/);
+    await assert.rejects(visit([manage], notice, "land-rent", { goneAt: 45_000, tenants: [null, "0x" + "c".repeat(40)] }), /somebody else rents it/);
   });
   it("gives a Buy five seconds to go", async () => {
     await visit([manage], notice, "land-buy", { goneAt: 33_000 });
@@ -583,8 +596,8 @@ describe("a listing taken down on Ethereum", () => {
 });
 
 describe("what the owner can do after a purchase on Ethereum", () => {
-  const run = async (states: (at: number) => { buy: boolean; options: boolean; shown: string }) => {
-    let at = 0, reloads = 0;
+  const run = async (states: (at: number) => { buy: boolean; options: boolean; shown: string }, from = 0) => {
+    let at = from, reloads = 0;
     const notes: string[] = [];
     const time = { now: () => at, pause: async (ms: number) => { at += ms; } };
     const page = { reload: async () => { reloads++; } };
@@ -602,6 +615,14 @@ describe("what the owner can do after a purchase on Ethereum", () => {
   it("isn't late within a minute", async () => {
     assert.match((await run((at) => (at < 20_000 ? bought : options))).said, /^The page showed .* in 20s$/);
   });
+  it("doesn't call late what was there before the test came to look", async () => {
+    assert.match((await run(() => options, 65_000)).said, /^The page already showed .* when the test came to look, 65s after/);
+    assert.match((await run((at) => (at < 90_000 ? bought : options), 65_000)).said, /^Late: the page took 90s/);
+  });
+  it("ends when the page dies while it shows Buy", { timeout: 20_000 }, async () => {
+    const { error } = await run((at) => { if (at) throw new Error("the page was closed"); return { ...bought, buy: true, shown: "Buy" }; });
+    assert.match(error, /didn't come in 300s/);
+  });
   it("fails when they don't come in 5 minutes", async () => {
     assert.match((await run(() => bought)).error, /didn't come in 300s — You bought this/);
   });
@@ -613,6 +634,67 @@ describe("what the owner can do after a purchase on Ethereum", () => {
   it("fails when the page would sell the same token again", async () => {
     const { error } = await run((at) => (at < 10_000 ? bought : { ...bought, buy: true, shown: "Buy" }));
     assert.match(error, /still offers “Buy” 5s after it was first seen/);
+  });
+});
+
+describe("what a purchase's first watch and My items say", () => {
+  const shelf = async (section: "names" | "land" | undefined, breaks = "") => {
+    const { visitShelf } = await import("./buying-tab.mts");
+    let url = new URL("https://shop.example/shop/token/1");
+    const pressed: string[] = [], visit = { measure: false, settles: true } as { measure: boolean; settles: boolean; first?: number; unseen?: string };
+    const click = (to: string, name: string) => async (options?: { trial?: boolean }) => {
+      if (options?.trial) return;
+      if (name === breaks) throw new Error(`${name}: Timeout 6000ms exceeded.\nCall log: more`);
+      pressed.push(name);
+      url = new URL(to, url);
+    };
+    const link = { first() { return this; }, isVisible: async () => true, click: click("/shop/my-items", "My items") };
+    const page = {
+      locator: () => link,
+      getByRole: (_: string, { name }: { name: RegExp }) => {
+        const found = ["Wearables", "Names", "Lands"].find((label) => name.test(label))!;
+        return { first() { return this; }, click: click("?section=" + (found === "Lands" ? "land" : found.toLowerCase()), found) };
+      },
+      waitForURL: async (right: (url: URL) => boolean) => { if (!right(url)) throw new Error("the address didn't change"); },
+      // Bought first, then the server's: only in its own section.
+      getByTestId: () => ({ evaluateAll: async () => url.searchParams.get("section") === (section ?? null) ? [{ matches: true, bought: visit.first === undefined }] : [] }),
+      waitForTimeout: async () => {},
+    };
+    await visitShelf(page as never, "/shop/token/1", section, visit, { note: () => {}, shot: async () => {} } as never);
+    return { pressed, visit };
+  };
+  it("looks for a NAME among the Names, a LAND among the Lands and a wearable where My items opens", async () => {
+    for (const [section, pressed] of [["names", ["My items", "Names"]], ["land", ["My items", "Lands"]], [undefined, ["My items"]]] as const) {
+      const seen = await shelf(section);
+      assert.deepEqual(seen.pressed, pressed);
+      assert.ok(seen.visit.first);
+      assert.equal(seen.visit.unseen, undefined);
+    }
+  });
+  it("tells a list that it couldn't open from one without the purchase", async () => {
+    assert.equal((await shelf("names", "Names")).visit.unseen, "Names: Timeout 6000ms exceeded.");
+  });
+  it("gives Buy five seconds to go before it says that it was bought", async () => {
+    const view = { view: "token", ready: true, price: "", actions: [] } as OwnerView, notice = "You bought this. It can take a few minutes before you can sell or transfer it.";
+    const watch = async (goneAt: number, contract: string) => {
+      let now = 0;
+      await observe(async () => {
+        const seen = now < goneAt ? { ...view, price: "2", buy: true } : { ...view, notice };
+        return soldAgain(checkOwner(seen, "off", false, true), seen, { contract, tokenId: "1" });
+      }, { note: () => {}, shot: async () => {} }, "token in the buying tab", true, { now: () => now, pause: async (ms) => { now += ms; } });
+    };
+    await watch(3_000, SEPOLIA_NAMES);
+    await assert.rejects(watch(40_000, SEPOLIA_NAMES), /still offers “Buy” 5s after it was first seen/);
+    // Polygon keeps its minute.
+    await watch(40_000, "0x" + "a".repeat(40));
+  });
+  it("hears what the server answers about a purchase, which has a watch of its own", () => {
+    let hear = (_: { url(): string }) => {};
+    const page = { on: (_: string, listener: typeof hear) => void (hear = listener) };
+    const late = afterSending(page as never, { contract: SEPOLIA_NAMES, tokenId: "77" }, false, { now: () => 1_000, pause: async () => {} });
+    assert.deepEqual(late.options, {});
+    hear({ url: () => "https://shop.example/shop-api/v1/nfts?tokenId=77" });
+    assert.deepEqual(late.answered(), { at: 1_000, what: "nfts" });
   });
 });
 
