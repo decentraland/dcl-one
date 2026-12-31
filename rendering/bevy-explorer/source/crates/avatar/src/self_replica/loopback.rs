@@ -20,27 +20,22 @@ use comms::pulse::{PulseDecoder, PulseEvent, PulseParcelGrid, PulseReceipt};
 use dcl_component::proto_components::{kernel::comms::rfc4, pulse};
 use prost::Message as _;
 
-use super::server::{InputBudget, Server, Tier};
+use super::server::{Server, Tier};
 use crate::link_sim::{Delivery, Link, LinkSpec, LinkStats, Net};
 
 /// What reaches the observer's avatar from the network: a movement state of the source, as the
 /// Pulse decoder hands it on, rebuilt from its deltas. Nothing of the avatar's receive path has
 /// run.
 #[derive(Debug, Clone)]
-pub enum Arrival {
-    /// A movement state of the source, as the Pulse decoder hands it on: `timestamp` is the server
-    /// tick in seconds, and `teleport` marks a discontinuity.
-    Movement {
-        movement: Box<rfc4::Movement>,
-        timestamp: f64,
-        teleport: bool,
-        /// How and when the decoder took the state in: its kind, sequence, clock epoch and the
-        /// instant it was read.
-        receipt: PulseReceipt,
-    },
-    /// The server said the source left the observer's sight: the client shows it no more until it
-    /// joins again.
-    Left,
+pub struct Arrival {
+    pub movement: Box<rfc4::Movement>,
+    /// The server tick, seconds.
+    pub timestamp: f64,
+    /// A discontinuity.
+    pub teleport: bool,
+    /// How and when the decoder took the state in: its kind, sequence, clock epoch and the
+    /// instant it was read.
+    pub receipt: PulseReceipt,
 }
 
 /// What each hop did with its sends.
@@ -123,9 +118,6 @@ pub struct Loopback {
     stops_lost: u64,
     /// The probes sent up the observer's hop ([`Self::probe`]).
     probes_sent: u64,
-    /// How far east of the sender's first state the observer stands, until the server places it
-    /// there ([`Self::observe_east`]).
-    observer_east: Option<f32>,
 }
 
 impl Loopback {
@@ -152,15 +144,6 @@ impl Loopback {
             #[cfg(test)]
             stops_lost: 0,
             probes_sent: 0,
-            observer_east: None,
-        }
-    }
-
-    /// This network, its server holding the sender's inputs to `budget`.
-    pub fn with_input_budget(self, budget: InputBudget) -> Self {
-        Self {
-            server: self.server.with_input_budget(budget),
-            ..self
         }
     }
 
@@ -179,19 +162,6 @@ impl Loopback {
     #[cfg(test)]
     pub fn sends_sample_times(&self) -> bool {
         self.sample_times
-    }
-
-    /// Place the observer `east` metres east of the sender's first state, on the server's ground,
-    /// once the server has that state: from then on the server picks the tier by their distance
-    /// ([`Server::observe_from`]). `None` keeps the tier the network was made with.
-    pub fn observe_east(&mut self, east: Option<f32>) {
-        self.observer_east = east;
-    }
-
-    /// The tier the server sends the observer the sender at now, `None` while it is out of the
-    /// observer's sight ([`Server::tier_now`]).
-    pub fn tier_now(&self) -> Option<Tier> {
-        self.server.tier_now()
     }
 
     /// From now on, lose every delta that stops the subject on its way down to the observer, as
@@ -298,13 +268,6 @@ impl Loopback {
         for (_, request) in self.resyncs.deliver(now_ms) {
             self.server.resync(request);
         }
-        if let Some(east) = self.observer_east {
-            if let Some(first) = self.server.subject_ground() {
-                self.server
-                    .observe_from(Some(first + bevy::math::Vec2::X * east));
-                self.observer_east = None;
-            }
-        }
         #[cfg(test)]
         let stop = self.lose_stops && self.server.stops();
         for (message, reliable) in self.server.tick() {
@@ -339,7 +302,7 @@ impl Loopback {
                         ..
                     } => arrivals.push((
                         at_ms,
-                        Arrival::Movement {
+                        Arrival {
                             movement,
                             timestamp,
                             teleport,
@@ -352,7 +315,8 @@ impl Loopback {
                         self.resyncs
                             .send(now_ms, Delivery::ReliableOrdered, request)
                     }
-                    PulseEvent::Left { .. } => arrivals.push((at_ms, Arrival::Left)),
+                    // the player leaves only when the server disconnects it for 5 s of inputs past
+                    // the budget, which this client's sender never makes
                     _ => {}
                 }
             }
@@ -482,21 +446,16 @@ mod tests {
         let states: Vec<(PulseSampleKind, f64, Option<String>)> = loopback
             .deliver(200.0)
             .into_iter()
-            .filter_map(|(_, arrival)| match arrival {
-                Arrival::Movement {
-                    movement,
-                    timestamp,
-                    receipt,
-                    ..
-                } => Some((
-                    receipt.kind,
+            .map(|(_, arrival)| {
+                (
+                    arrival.receipt.kind,
                     // the state's time on the server's clock, from its start, milliseconds
-                    (timestamp * 1000.0).round() - super::super::server::CLOCK_START_MS,
-                    movement
+                    (arrival.timestamp * 1000.0).round() - super::super::server::CLOCK_START_MS,
+                    arrival
+                        .movement
                         .scene_driven_animation
                         .and_then(|animation| animation.content_hash),
-                )),
-                Arrival::Left => None,
+                )
             })
             .collect();
         assert_eq!(
@@ -543,21 +502,18 @@ mod tests {
         let states: Vec<(PulseSampleKind, f64, f32, Option<(String, Vec<String>)>)> = loopback
             .deliver(200.0)
             .into_iter()
-            .filter_map(|(_, arrival)| match arrival {
-                Arrival::Movement {
-                    movement,
-                    timestamp,
-                    receipt,
-                    ..
-                } => Some((
-                    receipt.kind,
-                    (timestamp * 1000.0).round() - super::super::server::CLOCK_START_MS,
-                    (movement.position_x * 10.0).round() / 10.0,
-                    movement.scene_driven_animation.and_then(|animation| {
-                        Some((animation.content_hash?, animation.sound_content_hashes))
-                    }),
-                )),
-                Arrival::Left => None,
+            .map(|(_, arrival)| {
+                (
+                    arrival.receipt.kind,
+                    (arrival.timestamp * 1000.0).round() - super::super::server::CLOCK_START_MS,
+                    (arrival.movement.position_x * 10.0).round() / 10.0,
+                    arrival
+                        .movement
+                        .scene_driven_animation
+                        .and_then(|animation| {
+                            Some((animation.content_hash?, animation.sound_content_hashes))
+                        }),
+                )
             })
             .collect();
         assert_eq!(
@@ -627,12 +583,7 @@ mod tests {
         let (loopback, arrivals) = run(&net("n0"), 1.0);
         let movements: Vec<(f64, &PulseReceipt, f32)> = arrivals
             .iter()
-            .filter_map(|(at, arrival)| match arrival {
-                Arrival::Movement {
-                    receipt, movement, ..
-                } => Some((*at, receipt, movement.position_x)),
-                Arrival::Left => None,
-            })
+            .map(|(at, arrival)| (*at, &arrival.receipt, arrival.movement.position_x))
             .collect();
         assert!(movements.len() >= 8, "{} movements", movements.len());
         assert_eq!(movements[0].1.kind, PulseSampleKind::Join);
@@ -681,18 +632,14 @@ mod tests {
                 loopback.tick(t);
             }
             for (at, arrival) in loopback.deliver(t) {
-                lines.push(match arrival {
-                    Arrival::Movement {
-                        movement,
-                        timestamp,
-                        teleport,
-                        receipt,
-                    } => format!(
-                        "{at} m {} {:?} {timestamp} {} {teleport}",
-                        receipt.seq, receipt.kind, movement.position_x
-                    ),
-                    Arrival::Left => format!("{at} l"),
-                });
+                lines.push(format!(
+                    "{at} m {} {:?} {} {} {}",
+                    arrival.receipt.seq,
+                    arrival.receipt.kind,
+                    arrival.timestamp,
+                    arrival.movement.position_x,
+                    arrival.teleport
+                ));
             }
             if t % 100.0 == 0.0 {
                 loopback.send(t, state(((t / 100.0) as f32 * 0.2) % 15.0));
@@ -766,14 +713,13 @@ mod tests {
         }
         let movements: Vec<(f64, bool, PulseSampleKind, f32)> = arrivals
             .iter()
-            .filter_map(|(at, arrival)| match arrival {
-                Arrival::Movement {
-                    movement,
-                    teleport,
-                    receipt,
-                    ..
-                } => Some((*at, *teleport, receipt.kind, movement.position_x)),
-                Arrival::Left => None,
+            .map(|(at, arrival)| {
+                (
+                    *at,
+                    arrival.teleport,
+                    arrival.receipt.kind,
+                    arrival.movement.position_x,
+                )
             })
             .collect();
         let teleports: Vec<_> = movements[1..].iter().filter(|m| m.1).collect();

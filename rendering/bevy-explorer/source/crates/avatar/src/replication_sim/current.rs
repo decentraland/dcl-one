@@ -52,28 +52,17 @@ fn deliver(mut inbox: ResMut<Inbox>, mut positions: EventWriter<PlayerPositionEv
         arrivals,
     } = &mut *inbox;
     for (at, arrival) in arrivals.drain(..) {
-        match arrival {
-            Arrival::Movement {
-                movement,
-                timestamp,
-                teleport,
-                receipt,
-            } => {
-                let receipt = PulseReceipt {
-                    received_at: *clock + Duration::from_secs_f64(at),
-                    ..receipt
-                };
-                positions.write(position_event(
-                    &movement,
-                    *avatar,
-                    timestamp,
-                    teleport,
-                    Some(receipt),
-                ));
-            }
-            // its observer keeps one tier and its sender the input budget
-            Arrival::Left => panic!("the rig's observer lost sight of the source"),
-        }
+        let receipt = PulseReceipt {
+            received_at: *clock + Duration::from_secs_f64(at),
+            ..arrival.receipt
+        };
+        positions.write(position_event(
+            &arrival.movement,
+            *avatar,
+            arrival.timestamp,
+            arrival.teleport,
+            Some(receipt),
+        ));
     }
 }
 
@@ -409,9 +398,7 @@ mod tests {
 
     impl Receiver for Tapped {
         fn receive(&mut self, at: f64, mut arrival: Arrival) {
-            let Arrival::Movement { receipt, .. } = &mut arrival else {
-                panic!("the source left");
-            };
+            let receipt = &mut arrival.receipt;
             self.arrived
                 .push((receipt.kind, receipt.seq, receipt.clock_epoch, at));
             receipt.received_at += Duration::from_secs(10);
