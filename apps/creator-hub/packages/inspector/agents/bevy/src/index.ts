@@ -36,7 +36,7 @@ import { setFloorShown, setupFloor } from './floor';
 import { landAfterReload, placeOnSpawn } from './reload-landing';
 import { nextSceneOffset } from './scene-origin';
 import type { ParcelCoords } from './scene-origin';
-import { createSceneUiVisibility, sceneUiVisibleAfter } from './scene-ui-visibility';
+import { createSceneUiVisibility, freezeEvent, sceneUiVisibleAfter } from './scene-ui-visibility';
 import { cleanErrorMessage, isDevWarning } from './scene-errors';
 import {
   isEngineFailure,
@@ -45,6 +45,7 @@ import {
   readSceneLogs,
   toConsoleEntry,
 } from './scene-logs';
+import { pinScene, repinScene } from './scene-pin';
 import { setCameraLockAllowed, setToolOverlay, setToolPointer, setupToolSurface } from './tool';
 
 /**
@@ -212,12 +213,16 @@ export function main(): void {
     // Freeze (static) or run the inspected scene (the toolbar's run/freeze toggle).
     if (msg.kind === 'set-scene-frozen') {
       setActivitySceneFrozen(msg.frozen);
-      void setSceneFrozen(msg.frozen);
+      void setSceneFrozen(msg.frozen, msg.stopped);
       return;
     }
     // Stop/reset: restart the inspected scene to its initial state (toolbar Stop).
     if (msg.kind === 'reset-scene' || msg.kind === 'reload-scene') {
       void resetScene(msg.kind, msg.id, msg.paused === true);
+      return;
+    }
+    if (msg.kind === 'repin-scene') {
+      void repinLostScene();
       return;
     }
     // Fly-camera keys held on the host, which swallows them on the engine window
@@ -439,11 +444,16 @@ function highlightEntities(entities: number[]): void {
  * over the editor viewport (above picking) while you edit. Play shows it; a Pause
  * keeps the scene as it was, UI included (see sceneUiVisibleAfter).
  */
-async function setSceneFrozen(frozen: boolean): Promise<void> {
+async function setSceneFrozen(frozen: boolean, stopped = false): Promise<void> {
   const api = getBevyApi();
   if (!api) return;
+  // First, in the order the messages came: a freeze can retry for seconds, and a stop that
+  // hid the UI only then could hide it under a later Play.
+  const uiSent = sceneUi.set(
+    sceneUiVisibleAfter(sceneUi.isVisible(), freezeEvent({ frozen, stopped })),
+  );
   await applyFreeze(frozen);
-  await sceneUi.set(sceneUiVisibleAfter(sceneUi.isVisible(), frozen ? 'pause' : 'play'));
+  await uiSent;
 }
 
 /**
@@ -523,6 +533,7 @@ async function resetScene(
     return;
   }
   const hash = pinnedSceneHash;
+  pinRun++;
   // Stop lands stopped: hide the UI before the reload, so the fresh instance's UI
   // root is created hidden instead of showing until the re-pin below.
   await sceneUi.set(sceneUiVisibleAfter(sceneUi.isVisible(), paused ? 'pause' : 'stop'));
@@ -532,12 +543,7 @@ async function resetScene(
   await reportSceneLogs();
   try {
     await api.consoleCommand('reload', [hash]);
-    // The fresh instance has a fresh log, and an error it throws again surfaces again (#1448).
-    reportedLogs.clear();
-    stopReported = false;
-    failedInLastRead = false;
-    sceneInstance += 1;
-    bus.postToPage({ kind: 'scene-logs', instance: sceneInstance, entries: [] });
+    startSceneInstanceLog();
   } catch (e) {
     console.error('[bevy-agent] reset (reload) failed:', e);
     bus.postToPage({ kind: 'reset-complete', ok: false, id, reloaded: false });
@@ -563,8 +569,7 @@ async function resetScene(
   for (let attempt = 0; attempt < 10; attempt++) {
     await new Promise<void>(resolve => setTimeout(() => resolve(), 500));
     try {
-      const reply = await api.consoleCommand('set_scene', [hash]);
-      if (!/could not find|not found|no longer exists/i.test(reply)) {
+      if (await pinScene((cmd, args) => api.consoleCommand(cmd, args), hash)) {
         // A reloaded scene is a fresh instance that ran main() again. Its UI root
         // is created hidden (sceneUi above); restate the wanted state anyway (the
         // `else` for the same reason as on boot — setSceneFrozen owns both halves,
@@ -599,6 +604,46 @@ async function resetScene(
   // block Play forever. Play may not work until the next reset, but a stuck
   // disabled button is worse.
   bus.postToPage({ kind: 'reset-complete', ok: false, id, reloaded: true });
+}
+
+/** A fresh instance has a fresh log, and an error it throws again surfaces again (#1448). */
+function startSceneInstanceLog(): void {
+  reportedLogs.clear();
+  stopReported = false;
+  failedInLastRead = false;
+  sceneInstance += 1;
+  bus.postToPage({ kind: 'scene-logs', instance: sceneInstance, entries: [] });
+}
+
+/** Raised by whatever pins the scene next, so an older re-pin still trying stops. */
+let pinRun = 0;
+
+/**
+ * The engine replaced the pinned instance without a `resetScene`: pin the live one. The host
+ * replays the edits, and Play when the scene was running, once this answers.
+ */
+async function repinLostScene(): Promise<void> {
+  const api = getBevyApi();
+  if (!api || !pinnedSceneHash) {
+    bus.postToPage({ kind: 'scene-repinned', ok: false });
+    return;
+  }
+  const run = ++pinRun;
+  const result = await repinScene({
+    command: (cmd, args) => api.consoleCommand(cmd, args),
+    hash: pinnedSceneHash,
+    isCurrent: () => run === pinRun,
+    sleep: ms => new Promise<void>(resolve => setTimeout(() => resolve(), ms)),
+  });
+  if (result === 'superseded') return;
+  if (result === 'pinned') {
+    startSceneInstanceLog();
+    // The new instance freezes itself after main(); a Play sent before that would be undone.
+    await waitForEngineAutoFreeze();
+    if (run !== pinRun) return;
+    await sceneUi.reassert();
+  }
+  bus.postToPage({ kind: 'scene-repinned', ok: result === 'pinned' });
 }
 
 const AUTO_FREEZE_POLL_MS = 250;

@@ -136,9 +136,9 @@ export function OfferReview({ token, bid, price, collectionName, contract }: Pro
 }
 
 /** What the page knew of a token that `address` sold to an offer: gone from its lists at once, and read again. */
-export function forgetSold(qc: QueryClient, address: string, token: { contractAddress: string; tokenId: string }): void {
+export function forgetSold(qc: QueryClient, address: string, token: { chainId: number; contractAddress: string; tokenId: string }): void {
   try {
-    patchManageCaches(qc, { address, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "gone" });
+    patchManageCaches(qc, { address, contractAddress: token.contractAddress, chainId: token.chainId, tokenId: token.tokenId }, { kind: "gone" });
   } catch {
     // The sale is confirmed: a list of this page that can't be updated says nothing about it, and the reads below still go.
   }

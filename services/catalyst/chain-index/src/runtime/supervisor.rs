@@ -31,6 +31,15 @@ pub trait NetworkDriver: Sized + Send {
     type Done: Send + 'static;
 
     fn projection_count(&self) -> usize;
+    /// Optional edge-triggered scheduling. Hints carry no targets or lease authority.
+    fn signal(&self) -> Option<std::sync::Arc<tokio::sync::Notify>> {
+        None
+    }
+    fn on_signal(&mut self, _slots: &[SlotFor<Self>]) {}
+    fn early_deadline(&self) -> Option<Instant> {
+        None
+    }
+    fn start_early(&mut self, _slots: &mut [SlotFor<Self>], _tasks: &mut JoinSet<Self::Done>) {}
     /// Work started by dispatch or settle observes the loop's shutdown token.
     /// Lease requests may finish during shutdown so the driver can release
     /// any acquired lock. Return a stable token for the driver's lifetime.
@@ -72,6 +81,7 @@ fn in_standby<A, C, B>(slots: &[Slot<A, C, B>]) -> bool {
 /// acquiring a lease. Drain pending acquisitions before releasing leases.
 pub async fn run<D: NetworkDriver>(mut driver: D) {
     let stop = driver.shutdown().clone();
+    let signal = driver.signal();
     let start = Instant::now();
     let mut slots: Vec<SlotFor<D>> = (0..driver.projection_count())
         .map(|_| Slot::new(start))
@@ -115,6 +125,7 @@ pub async fn run<D: NetworkDriver>(mut driver: D) {
             .filter_map(|s| s.acquisition.as_ref())
             .map(|a| a.lost().clone())
             .collect();
+        let early = driver.early_deadline();
         tokio::select! {
             biased;
             _ = stop.cancelled() => break,
@@ -132,6 +143,10 @@ pub async fn run<D: NetworkDriver>(mut driver: D) {
             }
             _ = any_cancelled(leases) => {}
             _ = sleep_until(next) => {}
+            _ = sleep_until(early), if early.is_some() => driver.start_early(&mut slots,&mut tasks),
+            _ = async { if let Some(s) = &signal { s.notified().await } }, if signal.is_some() => {
+                driver.on_signal(&slots);
+            }
         }
     }
     // In-flight lease requests must finish so their locks can be released.

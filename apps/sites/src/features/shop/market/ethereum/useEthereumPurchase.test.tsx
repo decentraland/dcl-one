@@ -310,6 +310,7 @@ describe("useEthereumPurchase", () => {
         env.records.write(wallet.account, records);
         listedAt(5n, estate);
         scriptCall(chain, estate, parseAbi(["function verifyFingerprint(uint256,bytes) view returns (bool)"]), "verifyFingerprint", true);
+        scriptCall(chain, estate, parseAbi(["function getEstateSize(uint256) view returns (uint256)"]), "getEstateSize", 2n);
         return renderHook(({ purchase }) => useEthereumPurchase(purchase, env), { wrapper, initialProps: { purchase: before } });
       };
 

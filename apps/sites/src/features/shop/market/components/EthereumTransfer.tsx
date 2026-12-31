@@ -153,7 +153,7 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
   useEffect(() => {
     if (!done || !view.done || handledDone.current === view.done) return;
     handledDone.current = view.done;
-    const target = { address: account ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId };
+    const target = { address: account ?? undefined, contractAddress: token.contractAddress, chainId: token.chainId, tokenId: token.tokenId };
     if (view.done.unverified) invalidateManageCaches(qc, target);
     else patchManageCaches(qc, target, { kind: "gone" });
     void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });

@@ -15,12 +15,13 @@ import { ASSET_TYPE, ZERO_ADDRESS } from "@shop/market/lib/intentParts";
 import { ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, manaToken, marketplaceForTrade } from "@shop/market/lib/contracts";
 import { ensRegistryAbi, nameRecordOf, registrarAbi } from "@shop/names/name";
 import { actionCall, type EthereumAction, type RentedAsset } from "@shop/market/lib/ethereumActions";
-import { OFFERS_CEILING, orderIdOf, rentAmount, type EthereumChainId, type EthereumPurchaseIntent, type EthereumVenue, type OnChainTrade } from "@shop/market/lib/sendIntent";
-import { tradeSignatureKeys } from "../lib/tradeSignatureKeys";
+import { estateIn, type GasRules } from "@shop/market/lib/gasLimits";
+import { gasLimitsOf, OFFERS_CEILING, orderIdOf, rentAmount, type EthereumChainId, type EthereumPurchaseIntent, type EthereumVenue, type OnChainTrade } from "@shop/market/lib/sendIntent";
+import { tradeSignatureKeys } from "@shop/market/lib/signatureKeys";
 import { seenThrough } from "@web-core/shop-rpc";
 import { onChainTrade, TRADE_ASSET, type Trade } from "../lib/trades";
 import { actionKey, actionProves, actionState, actionStep, isActionAlone } from "./actions";
-import { blockTime, callAt, codeAt, isRevert, onceBlockIsThere, RPC_DEADLINE_MS, type Sleep } from "./chain";
+import { blockTime, callAt, codeAt, gasRulesAt, isRevert, onceBlockIsThere, RPC_DEADLINE_MS, type Sleep } from "./chain";
 import { DeadlineError, withDeadline } from "./deadline";
 import { onChain, type SendRecord } from "./records";
 
@@ -414,6 +415,21 @@ const ESTATE_REGISTRY_ABI = parseAbi([
   "function verifyFingerprint(uint256 estateId, bytes fingerprint) view returns (bool)",
   "function getEstateSize(uint256 estateId) view returns (uint256)",
 ]);
+
+/**
+ * The most gas each step of `venue` may carry, by what `block` says alone: the rules its chain runs, and how many parcels an
+ * Estate it buys or rents has. The page asks it for its review, and the sender again for itself before it signs. Throws when
+ * the parcels can't be read.
+ */
+export async function gasLimitsAt(venue: EthereumVenue, chainId: EthereumChainId, block: bigint, sleep: Sleep): Promise<{ approve: bigint; buy: bigint; rules: GasRules }> {
+  const estate = estateIn(venue, chainId);
+  const [rules, parcels] = await Promise.all([
+    gasRulesAt(chainId, block, sleep),
+    estate && (onceBlockIsThere(() => callAt(chainId, block, { address: estate.contract, abi: ESTATE_REGISTRY_ABI, functionName: "getEstateSize", args: [estate.tokenId] }), sleep) as Promise<bigint>),
+  ]);
+  return { ...gasLimitsOf(venue, rules, parcels), rules };
+}
+
 const LEGACY_ORDER_ABI = parseAbi([
   "function orderByAssetId(address nftAddress, uint256 assetId) view returns (bytes32 id, address seller, address nftAddress, uint256 price, uint256 expiresAt)",
 ]);

@@ -128,6 +128,7 @@ export { ShopOutfitStudioList } from './ShopOutfitStudioList'
 export { ShopOutfitItemPicker } from './ShopOutfitItemPicker'
 export { ShopOutfitDetail } from './ShopOutfitDetail'
 export {
+  ShopCardStatus,
   ShopCataloguePrice,
   ShopCatalogueCreditsAmount,
   ShopCatalogueManaAmount
@@ -209,6 +210,7 @@ export {
   type ShopEthereumCheckState,
   type ShopEthereumCheckRows,
   type ShopEthereumFunds,
+  type ShopFeeToken,
   type ShopEthereumUsd,
   type ShopUsdRate
 } from './shopEthereumFunds'

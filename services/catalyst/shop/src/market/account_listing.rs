@@ -1031,7 +1031,7 @@ pub(super) async fn trade_orders(
                 w.token_id::text AS token_id, w.amount::text AS price, shop.account_listing_address_text(w.seller) AS owner,
                 w.beneficiary AS payee, (extract(epoch FROM w.created_at) * 1000)::bigint AS created_at,
                 (extract(epoch FROM w.expires_at) * 1000)::bigint AS expires_at, upper(w.network) AS network,
-                w.chain_id::bigint AS chain_id, mod(w.token_id, {shift}::numeric)::text AS issued_id
+                w.chain_id::bigint AS chain_id, {issued} AS issued_id
          FROM wanted k CROSS JOIN sc
          CROSS JOIN LATERAL (SELECT t.* FROM {tokens} t
              WHERE (t.seller, t.network, t.contract, t.token_id) = (shop.account_listing_address(k.owner), k.net, k.addr, k.tok::numeric)
@@ -1051,7 +1051,7 @@ pub(super) async fn trade_orders(
              ORDER BY o.created_at DESC, o.trade_id::text, o.amount, o.beneficiary LIMIT 1) w
          WHERE {backing}",
         tokens = shown(Position::AccountToken),
-        shift = super::catalog::ITEM_ID_SHIFT,
+        issued = super::catalogue::issued_id_sql("w.network", "w.contract", "w.token_id"),
         caught = by_chain("c_eth", "c_matic"),
         t_fold = by_chain("t_eth", "t_matic"),
         live = offer_live_sql("$1", "$2", "b.bumped"),

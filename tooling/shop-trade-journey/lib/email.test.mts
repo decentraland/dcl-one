@@ -77,6 +77,14 @@ describe("a signature of an account by email", () => {
     assert.equal((await asks(typed())).status, 403);
     assert.deepEqual([reached(), wallet.bound, wallet.wanted.length], [0, [], 1]);
   });
+  it("holds the offer for both senders when the email session changes", async () => {
+    const wallet = byEmail();
+    const { asks, reached } = await opened(wallet);
+    for (const from of [ME, OTHER]) assert.equal((await asks({ ...typed(), from })).status, 403);
+    assert.equal(reached(), 0);
+    assert.deepEqual(wallet.bound, []);
+    assert.deepEqual(wallet.sent, []);
+  });
   it("never reaches the site for another account", async () => {
     const wallet = byEmail();
     wallet.signsIn = true;
@@ -88,7 +96,7 @@ describe("a signature of an account by email", () => {
     const { asks, reached, cut } = await opened(byEmail());
     assert.equal((await asks(typed(TRADE, 137))).status, 403);
     assert.equal(reached(), 0);
-    assert.match(cut.join(), /for chain 137/);
+    assert.deepEqual(cut, ["email-request-refused"]);
   });
   it("lets the page have the site's own failure", async () => {
     const wallet = byEmail();
@@ -101,7 +109,7 @@ describe("a signature of an account by email", () => {
     wallet.signsIn = true;
     const { asks, cut } = await opened(wallet, null);
     assert.equal((await asks(message(LOGIN))).status, 403);
-    assert.match(cut.join(), /the site didn't answer \(connect ECONNREFUSED\)$/);
+    assert.deepEqual(cut, ["email-signer-unavailable"]);
   });
   it("is never asked of the service without the site", async () => {
     const { service, cut } = await opened(byEmail());
@@ -109,7 +117,7 @@ describe("a signature of an account by email", () => {
     assert.equal((await service("/api/2024-05-05/login/email")).status, "sent");
     assert.equal((await service("/api/v1/enclave-wallet/sign-transaction", "OPTIONS")).status, "sent");
     assert.equal((await service("/v1/transactions")).status, "cut off");
-    assert.deepEqual(cut, ["/api/v1/enclave-wallet/sign-transaction", "/v1/transactions"]);
+    assert.deepEqual(cut, ["email-service-refused", "email-service-refused"]);
   });
 });
 

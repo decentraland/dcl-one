@@ -36,7 +36,8 @@ export type HeldCredits = {
   cents: UsdCents;
   credits: number;
   releasesAtSeconds: number | null;
-  purchases: { credits: number; releasesAtSeconds: number | null; contractAddress: string | null; itemId: string | null }[];
+  /** `salt`: the id of the credit each one holds, as its authorization answered it. */
+  purchases: { salt: string | null; credits: number; releasesAtSeconds: number | null; contractAddress: string | null; itemId: string | null }[];
 };
 
 /**
@@ -118,6 +119,7 @@ function decodeHeld(v: unknown): HeldCredits | undefined {
     purchases: (Array.isArray(h.purchases) ? h.purchases : []).map((p) => {
       const o = obj(p) ?? {};
       return {
+        salt: typeof o.salt === "string" ? o.salt : null,
         credits: num(o.credits),
         releasesAtSeconds: typeof o.releasesAtSeconds === "number" ? o.releasesAtSeconds : null,
         contractAddress: typeof o.contractAddress === "string" ? o.contractAddress : null,

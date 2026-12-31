@@ -1,4 +1,5 @@
 import { createMetaTransactionRelay } from "@shop/checkout/chain/metatx";
+import { inTurn, revisionNow } from "./attempts";
 import { relayerUrl } from "./config";
 
 export {
@@ -28,4 +29,4 @@ export {
   type SignedCall,
 } from "@shop/checkout/chain/metatx";
 
-export const { relayMetaTransaction, relaySignedMetaTransaction } = createMetaTransactionRelay(relayerUrl, (url, request) => fetch(url, request));
+export const { relayMetaTransaction, relaySignedMetaTransaction } = createMetaTransactionRelay(relayerUrl, (url, request) => fetch(url, request), { inTurn, revisionNow });

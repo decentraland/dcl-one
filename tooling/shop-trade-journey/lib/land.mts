@@ -2,20 +2,22 @@
 // be so after it. Nothing is relayed there, so each wallet pays the gas of all it does.
 import type { Locator } from "playwright-core";
 import { encodeFunctionData, erc721Abi, formatEther, parseAbi, parseEther, toHex, type Hex } from "viem";
-import { startsWith } from "./case.mts";
+import { startsWith, TWO_DAYS } from "./case.mts";
+import { press } from "./timing.mts";
 import { named } from "./chain.mts";
 import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_RENTALS } from "./contracts.mts";
-import type { StepTools } from "./evidence.mts";
+import { Waiting, type StepTools } from "./evidence.mts";
 import { holds, people, type Pages } from "./given.mts";
 import { SEPOLIA } from "./places.mts";
 import { duration } from "./report.mts";
-import { INDEXED_MS, landNotForSale, listedAt, lower, PAGE_MS, type Context, type Person, type Step } from "./scenarios.mts";
-import { appears, finishWith, idleToken, listToken, ready, sendOffer, shopApi, text, tokenUrl, type Token } from "./shop.mts";
+import { INDEXED_MS, landNotForSale, listedAt, lower, PAGE_MS, shownAsOwner, type Context, type Person, type Step } from "./scenarios.mts";
+import { appears, finishWith, idleToken, listToken, ready, sendOffer, shopApi, text, tokenRecord, tokenUrl, type Token } from "./shop.mts";
 import { seesApproval, seesOnChain } from "./stage.mts";
 import { showRental, stagedRental, type StagedRental } from "./staged.mts";
+import { rentPrice } from "./watch.mts";
 import { rentsOut, type Period } from "./stops.mts";
 
-const RENTALS = parseAbi([
+export const RENTALS = parseAbi([
   "function getRental(address _contractAddress, uint256 _tokenId) view returns (address lessor, address tenant, uint256 endDate)",
   "function getAssetIndex(address _contractAddress, uint256 _tokenId, address _signer) view returns (uint256)",
 ]);
@@ -26,6 +28,8 @@ const DAY = 86_400_000;
 export const holderOf = (c: Context, t: Token) => c.chain.readContract({ address: t.contract as Hex, abi: erc721Abi, functionName: "ownerOf", args: [BigInt(t.tokenId)] });
 export const ownsLand = (c: Context, x: Person, got: (t: Token) => void) => holds(c, x, got, { contract: SEPOLIA_LAND, called: "a LAND" });
 export const ownsEstate = (c: Context, x: Person, got: (t: Token) => void) => holds(c, x, got, { contract: SEPOLIA_ESTATES, called: "an Estate" });
+
+export const zeroFeeBalance = (detail: string) => /Up to .+ ETH · you have 0$/i.test(detail.replace(/\s+/g, " ").trim());
 
 export const opensLand = async (c: Context, x: Person, land: Token) => {
   await x.page.goto(tokenUrl(c.sites, land));
@@ -82,20 +86,20 @@ export async function paysOnEthereum(x: Person, s: StepTools): Promise<void> {
   const buy = dialog.locator('[data-testid="order-buy"]:not([disabled])');
   await appears(x.page, s, buy);
   await s.shot("the purchase, before Buy");
-  await buy.click();
+  await press(buy);
   await finishWith(x.page, s, { what: "the purchase", done: dialog.getByTestId("order-complete"), failed: dialog.getByTestId("buy-error") });
 }
 
-export async function offersOnLand(c: Context, x: Person, land: Token, price: string, s: StepTools): Promise<void> {
+export async function offersOnLand(c: Context, x: Person, land: Token, price: string, s: StepTools, date?: "tomorrow"): Promise<void> {
   await opensLand(c, x, land);
   const offer = x.page.getByTestId("land-sale-box").getByTestId("make-offer");
   await offer.waitFor({ timeout: PAGE_MS });
   await s.shot("the LAND's page");
   await offer.click();
-  await sendOffer(x.page, price, s);
+  await sendOffer(x.page, price, s, date);
 }
 
-const onLand = (of: string): Pages => ({
+const onLand = (of: string): Pages & { of: string } => ({
   at: SEPOLIA,
   of,
   async list(c, x, t, price, s) {
@@ -111,8 +115,8 @@ const rentForm = (x: Person) => x.page.getByTestId("shop-land-rental");
 const PERIODS = ["1 day", "7 days", "30 days", "60 days", "90 days", "180 days", "365 days"];
 const label = (days: number) => (days === 1 ? "1 day" : `${days} days`);
 /** Fills in the form of a rental, up to `button`. */
-async function fillsRental(x: Person, periods: Period[], button: string, s: StepTools): Promise<void> {
-  const form = rentForm(x);
+export async function fillsRental(x: Person, periods: Period[], button: string, s: StepTools): Promise<void> {
+  const form = x.mail ? x.page.getByTestId("shop-rent-out") : rentForm(x);
   await form.getByLabel(/^Price per day/).fill(periods[0]!.perDay);
   const wanted = periods.map((p) => label(p.days));
   for (const name of PERIODS) {
@@ -173,38 +177,226 @@ export async function claimsLand(c: Context, x: Person, land: Token, s: StepTool
   await finishWith(x.page, s, { what: "claiming it", done: x.page.getByText(/ is back in your wallet\.$/), failed: rentalTx(x).getByRole("alert"), next: ready(rentalTx(x), "Claim Parcel") });
 }
 
-const periodsOf = (x: Person) => x.page.getByTestId("land-sale-box").getByRole("combobox").or(x.page.getByTestId("land-sale-box").getByRole("button", { name: /period/i })).first();
-/** Presses Rent on a LAND's page, for `days`. */
-export async function picksPeriod(c: Context, x: Person, land: Token, days: number, s: StepTools): Promise<void> {
-  await opensLand(c, x, land);
+const saleBox = (x: Person) => x.page.getByTestId("land-sale-box");
+const tabOf = (x: Person, name: "Sale" | "Rent") => saleBox(x).getByRole("tab", { name, exact: true });
+/** `x`, who doesn't own it, sees it on sale and for rent at once: a tab for each, with its own price and button and not the other's. */
+export const sellsAndRents = (c: Context, x: Person, land: () => Token, price: string, periods: Period[]): Step => ({
+  name: `Its page has a tab to buy it for ${price} MANA, and one to rent it`, part: "given",
+  actor: x.name,
+  async run(s) {
+    if (c.gas) {
+      await listedAt(c, s, land(), parseEther(price));
+      await forRentAt(c, s, land(), periods);
+    }
+    await opensLand(c, x, land());
+    const [buy, rent] = [x.page.getByTestId("land-buy"), x.page.getByTestId("land-rent")];
+    await tabOf(x, "Sale").click({ timeout: PAGE_MS });
+    await onSaleAt(x, price);
+    if (await rent.isVisible()) throw new Error("the Sale tab offers to rent it");
+    await s.shot("the Sale tab");
+    await tabOf(x, "Rent").click();
+    await rent.waitFor({ timeout: PAGE_MS });
+    if (await buy.isVisible()) throw new Error("the Rent tab offers to buy it");
+    const offer = await rentPrice(x.page, periods);
+    if (!offer.ok) throw new Error(`The Rent tab shows ${offer.shown}`);
+    return `Sale: ${price} MANA. Rent: ${offer.shown}`;
+  },
+});
+/** Nobody but its owner sees a way to buy it, though its listing was never taken down. `x`: who looks. */
+export const heldFromSale = (c: Context, x: Person, land: () => Token): Step => ({
+  name: `${x.name} can't buy it while the Rentals contract holds it`, part: "then",
+  actor: x.name,
+  async run(s) {
+    const offered = async () => {
+      await opensLand(c, x, land());
+      await saleBox(x).waitFor({ timeout: PAGE_MS });
+      return (await x.page.getByTestId("land-buy").count()) > 0;
+    };
+    // The page may be a moment behind the rental.
+    await s.wait("its page to stop offering it for sale", async () => ((await offered()) ? undefined : true), INDEXED_MS);
+    const order = (await tokenRecord(c.sites, land()))?.order;
+    if (order) throw new Error("the page doesn't offer it, and the Shop's API still has it on sale");
+    return "Neither its page nor the Shop's API has it on sale";
+  },
+});
+
+/** Follow the rental B just took, even if A has other parcels waiting to be claimed. */
+export const rentalEndsOnChain = (c: Context, land: () => Token): Step => ({
+  name: "The rental of this LAND ends", part: "when",
+  actor: "Chain",
+  async run(s) {
+    const token = land();
+    const [lessor, tenant, end] = await c.chain.readContract({
+      address: SEPOLIA_RENTALS, abi: RENTALS, functionName: "getRental", args: [token.contract as Hex, BigInt(token.tokenId)],
+    });
+    if (lower(lessor) !== lower(c.a.address) || lower(tenant) !== lower(c.b.address) || !end) throw new Error("this is no longer B's rental of A's LAND");
+    const until = new Date(Number(end) * 1000).toISOString();
+    console.log(`UC-30d waiting for a block after ${until} (timestamp ${end})`);
+    const what = "a block after the rental ends";
+    const time = await s.wait(what, async () => {
+      const { timestamp } = await c.chain.getBlock();
+      return timestamp > end ? timestamp : undefined;
+    }, INDEXED_MS).catch((e) => {
+      if (e instanceof Error && e.message === `Timed out: ${what}`) throw new Waiting(TWO_DAYS);
+      throw e;
+    });
+    // The Manage page checks the browser's clock. A local chain may have moved ahead by a day.
+    if (Date.now() <= Number(end) * 1000) await c.a.page.clock.setFixedTime(Number(time) * 1000);
+    return `The rental of ${named(token)} ended at ${until}`;
+  },
+});
+
+/** Ownership must return to A. Record each sale view even when they disagree. */
+export const saleAfterClaim = (c: Context, land: () => Token): Step => ({
+  name: "B checks the old sale on the page and in the Shop's API", part: "then",
+  actor: c.b.name,
+  async run(s) {
+    const token = land();
+    if (lower(await holderOf(c, token)) !== lower(c.a.address)) throw new Error("A did not get this LAND back");
+    await shownAsOwner(c, s, token, c.a);
+    await opensLand(c, c.b, token);
+    const page = c.b.page;
+    const price = page.getByTestId("land-price");
+    await price.or(page.getByTestId("land-not-for-sale")).waitFor({ timeout: PAGE_MS });
+    const buy = await page.getByTestId("land-buy").isVisible();
+    const shown = await price.isVisible() ? `${await text(page, "land-price")}, Buy ${buy ? "shown" : "absent"}` : "not listed";
+    const { order } = await s.wait("the parcel in the Shop's API", () => tokenRecord(c.sites, token), INDEXED_MS);
+    const api = order ? `${order.status} at ${formatEther(BigInt(order.price))} MANA` : "no order";
+    return `Page: ${shown}. Shop API: ${api}.`;
+  },
+});
+
+const rentDialog = (x: Person) => x.page.getByRole("dialog");
+const rentStep = (x: Person, step: string) => rentDialog(x).filter({ has: x.page.locator(`[data-step="${step}"]`) });
+const totalOf = (p: Period) => formatEther(parseEther(p.perDay) * BigInt(p.days));
+const compact = (value: string) => value.replace(/\s+/g, " ").trim();
+
+export function rentChoices(terms: Period[], choices: string[]): boolean {
+  const totals = choices.map((line) => {
+    const match = /^(\d+ days?)\s*·\s*([\d.,]+)\s*MANA$/.exec(compact(line));
+    return match && `${match[1]} at ${match[2]!.replaceAll(",", "")}`;
+  });
+  return terms.length === totals.length && terms.every((p) => totals.includes(`${label(p.days)} at ${totalOf(p)}`));
+}
+
+/** The LAND page lists the lengths. The visitor chooses one in Select dates. */
+async function rentalOnPage(x: Person, terms: Period[]) {
+  const price = await rentPrice(x.page, terms);
+  if (!price.ok) throw new Error(`The LAND shows ${price.shown}`);
   const rent = x.page.getByTestId("land-rent");
   await rent.waitFor({ timeout: PAGE_MS });
-  await periodsOf(x).click();
-  await s.shot("the periods to choose from");
-  await x.page.getByRole("option", { name: new RegExp(`^${days} days`) }).click();
-  await s.shot("the LAND for rent, with a period");
-  await rent.click();
+  return rent;
 }
-export async function opensRental(c: Context, x: Person, land: Token, days: number, s: StepTools): Promise<void> {
-  await picksPeriod(c, x, land, days, s);
-  await rentButton(x).waitFor({ timeout: PAGE_MS });
+
+const choice = (x: Person, days: number) => rentStep(x, "periods").locator("label").filter({ hasText: new RegExp("^" + label(days) + "\\s*·") });
+async function choices(x: Person, terms: Period[]) {
+  const labels = rentStep(x, "periods").locator("label").filter({ has: x.page.getByRole("radio") });
+  await rentStep(x, "periods").getByRole("heading", { name: "Select dates", exact: true }).waitFor({ timeout: PAGE_MS });
+  await labels.first().waitFor({ timeout: PAGE_MS });
+  const shown = (await labels.allInnerTexts()).map(compact);
+  if (!rentChoices(terms, shown)) throw new Error(`Select dates offers ${shown.join("; ")}`);
+  return shown;
 }
-const rentPage = (x: Person) => x.page.getByTestId("land-rent-page");
-export const rentButton = (x: Person) => rentPage(x).getByRole("button", { name: "Rent", exact: true });
-/** From the open rental, up to the press that pays for it. `operator`: who may build on it, if it isn't `x`. */
-export async function reviewsRental(x: Person, total: string, s: StepTools, operator?: string): Promise<void> {
-  await rentButton(x).click();
-  await rentPage(x).getByLabel("Price (MANA)").fill(total);
+
+export async function picksPeriod(c: Context, x: Person, land: Token, terms: Period[], s: StepTools): Promise<void> {
+  await opensLand(c, x, land);
+  await (await rentalOnPage(x, terms)).click();
+  await choices(x, terms);
+  const radio = choice(x, terms[0]!.days).getByRole("radio");
+  if (await ready(rentStep(x, "periods"), "Continue").isVisible()) throw new Error("Continue is available before picking a period");
+  await choice(x, terms[0]!.days).click();
+  if (!await radio.isChecked()) throw new Error("Select dates did not keep the chosen period");
+  await s.shot("Select dates with the period and total");
+}
+
+export async function continueRental(x: Person, step: "periods" | "review" | "confirm") {
+  await ready(rentStep(x, step), "Continue").click({ timeout: PAGE_MS });
+}
+
+export async function returnsToRental(c: Context, x: Person, land: Token, terms: Period[]) {
+  const wanted = new URL(tokenUrl(c.sites, land) + "/rent");
+  const actual = new URL(x.page.url());
+  if (actual.origin !== wanted.origin || lower(actual.pathname) !== lower(wanted.pathname)) throw new Error("Sign-in did not return to the same LAND’s rent page");
+  await choices(x, terms);
+  if (!await choice(x, terms[0]!.days).getByRole("radio").isChecked()) throw new Error("Select dates lost the chosen period after sign-in");
+  await ready(rentStep(x, "periods"), "Continue").waitFor({ timeout: PAGE_MS });
+  return `${label(terms[0]!.days)} is still selected and Continue is available`;
+}
+
+async function rentalDetails(x: Person, stage: "review" | "confirm" | "rent", period: Period, operator?: string) {
+  const details = rentStep(x, stage).getByTestId("rent-details");
+  await details.waitFor({ timeout: PAGE_MS });
+  const [length, total, who] = (await details.locator("dd").allInnerTexts()).map(compact);
+  const until = await x.page.evaluate((days) => new Date(Date.now() + days * 86_400_000).toLocaleDateString("en-US", { month: "short", day: "2-digit" }), period.days);
+  if (length !== `${label(period.days)} · until ${until}`) throw new Error(`${stage} shows “${length}” for the period`);
+  if (total?.replace(/[,\s]/g, "") !== totalOf(period) + "MANA") throw new Error(`${stage} shows “${total}” for the total`);
+  if (operator ? !lower(who ?? "").startsWith(lower(operator)) : !who?.startsWith("You ·")) throw new Error(`${stage} names a different operator`);
+  return details;
+}
+
+/** The email account sends everything left in one press of Continue. */
+export function emailRentNotice(shown: string, allowance: bigint, day: Period) {
+  const expected = allowance < parseEther(totalOf(day)) ? "approve the MANA and pay the rent" : "pay the rent";
+  if (compact(shown) !== `Type the total to confirm. We’ll ${expected}.`) throw new Error(`Confirm says “${shown}”. It should say it will ${expected}`);
+  return compact(shown);
+}
+
+/** Stop with the total typed. For an email account the next press would send the payment. */
+export async function reviewsRental(x: Person, period: Period, s: StepTools, operator?: string) {
+  await continueRental(x, "periods");
+  const details = await rentalDetails(x, "review", period);
   if (operator) {
-    await rentPage(x).getByRole("checkbox", { name: "I will be the operator of this LAND" }).click();
-    await rentPage(x).getByLabel("Operator address").fill(operator);
+    await details.getByRole("button", { name: "Change", exact: true }).click();
+    const form = x.page.getByTestId("shop-rent-operator");
+    await form.getByRole("checkbox", { name: "I will be the operator of this LAND" }).uncheck();
+    await form.getByLabel("Operator address").fill(operator);
+    await ready(form, "Continue").click();
+    await rentalDetails(x, "review", period, operator);
   }
-  await ready(rentPage(x), "Confirm").waitFor({ timeout: PAGE_MS });
-  await s.shot("the rental, before confirming it");
+  await s.shot("Review with the end date, total and operator");
+  await continueRental(x, "review");
+  await rentalDetails(x, "confirm", period, operator);
+  const confirm = rentStep(x, "confirm");
+  if (await ready(confirm, "Continue").isVisible()) throw new Error("Continue is available before typing the total");
+  await confirm.getByLabel(`Enter ${totalOf(period)} to confirm`, { exact: true }).fill(totalOf(period));
+  await ready(confirm, "Continue").waitFor({ timeout: PAGE_MS });
+  await s.shot("Confirm with the total typed");
 }
-export async function paysRental(x: Person, s: StepTools): Promise<void> {
-  await ready(rentPage(x), "Confirm").click();
-  await finishWith(x.page, s, { what: "the rental", done: x.page.getByRole("heading", { name: "LAND rented" }), failed: rentPage(x).getByRole("alert") });
+
+/** Confirm may approve MANA. Either way it must stop before sending the rental. */
+export async function approvesRental(x: Person, s: StepTools, alreadyAllowed: boolean) {
+  const approval = rentStep(x, "approval");
+  const rent = rentStep(x, "rent");
+  await continueRental(x, "confirm");
+  await finishWith(x.page, s, {
+    what: "the rental confirmation",
+    done: alreadyAllowed ? ready(rent, "Rent") : ready(approval, "Continue"),
+    failed: rentDialog(x).getByRole("alert").or(alreadyAllowed ? approval : rent),
+  });
+  if (!alreadyAllowed) {
+    await s.shot("the approval before Rent");
+    await ready(approval, "Continue").click();
+    await ready(rent, "Rent").waitFor({ timeout: PAGE_MS });
+  }
+}
+
+export async function paysRental(x: Person, land: Token, period: Period, s: StepTools, operator?: string) {
+  await rentalDetails(x, "rent", period, operator);
+  await s.shot("Rent before paying");
+  const sent = x.wallet.sent.length;
+  await press(ready(rentStep(x, "rent"), "Rent"));
+  await rentalResult(x, land, s, sent);
+}
+
+export async function rentalResult(x: Person, land: Token, s: StepTools, sent: number) {
+  const dialog = rentDialog(x);
+  const title = lower(land.contract) === SEPOLIA_ESTATES ? "Estate rented!" : "LAND rented!";
+  await finishWith(x.page, s, { what: "the rental", done: dialog.getByRole("heading", { name: title, exact: true }), failed: dialog.getByRole("alert") });
+  const link = dialog.getByRole("link", { name: "View transaction", exact: true });
+  await link.waitFor({ timeout: PAGE_MS });
+  const hash = x.wallet.sent[sent];
+  if (!hash || x.wallet.sent.length !== sent + 1 || !lower(await link.getAttribute("href") ?? "").endsWith("/" + lower(hash))) throw new Error("View transaction does not identify the rental payment");
+  await s.shot(title);
 }
 
 type Rental = { id: string; status: string; lessor: string | null; tenant: string | null; startedAt: number | null; rentedDays: number | null; tokenId: string; periods: { minDays: number; maxDays: number; pricePerDay: string }[] };
@@ -226,25 +418,20 @@ export const canRent = (c: Context, x: Person, land: () => Token, periods: Perio
   name: `${x.name} can rent it, for ${periods.map((p) => `${label(p.days)} at ${p.perDay} MANA a day`).join(" or ")}`, part: "then",
   actor: x.name,
   async run(s) {
-    await forRentAt(c, s, land(), periods);
+    if (c.gas) await forRentAt(c, s, land(), periods);
     await opensLand(c, x, land());
-    await periodsOf(x).click();
-    const options = x.page.getByRole("option");
-    await options.first().waitFor({ timeout: PAGE_MS });
-    const shown = (await options.allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim());
-    const wanted = periods.map((p) => new RegExp(`^${p.days} days .*· ${Number(p.perDay) * p.days} MANA$`));
-    if (shown.length !== periods.length || !wanted.every((w) => shown.some((t) => w.test(t)))) throw new Error(`the page offers ${shown.join("; ")}`);
-    return shown.join("; ");
+    await (await rentalOnPage(x, periods)).click();
+    return (await choices(x, periods)).join("; ");
   },
 });
 export const cantRent = (c: Context, x: Person, land: () => Token): Step => ({
   name: `${x.name} can no longer rent it`, part: "then",
   actor: x.name,
   async run(s) {
-    await forRentAt(c, s, land(), null);
+    if (c.gas) await forRentAt(c, s, land(), null);
     await opensLand(c, x, land());
     await landNotForSale(x);
-    if (await x.page.getByTestId("land-rent").isVisible()) throw new Error("its page still offers to rent it");
+    if (await x.page.getByTestId("land-rent").isVisible() || await x.page.getByTestId("land-rent-price").isVisible() || await tabOf(x, "Rent").isVisible()) throw new Error("its page still offers to rent it");
   },
 });
 
@@ -254,7 +441,7 @@ export const rentalsPermission = (c: Context, x: Person, on: boolean, of: typeof
   run: () => startsWith(c, x, { what: "items", for: SEPOLIA_RENTALS, of }, on),
 });
 /** The windows see that `x` lets the Rentals contract use its LAND: a run that sends nothing can't give that permission. */
-const seePermission = (c: Context, x: Person) => Promise.all(people(c).map((p) => seesApproval(p, SEPOLIA, { contract: SEPOLIA_LAND, owner: x.address, operator: SEPOLIA_RENTALS })));
+const seePermission = (c: Context, x: Person, of: string = SEPOLIA_LAND) => Promise.all(people(c).map((p) => seesApproval(p, SEPOLIA, { contract: of, owner: x.address, operator: SEPOLIA_RENTALS })));
 /** The page sees the count of `r`'s listings that the Rentals contract would have, if it were real. */
 export const seesItsCount = (x: Person, r: StagedRental): Promise<void> => {
   const asked = encodeFunctionData({ abi: RENTALS, functionName: "getAssetIndex", args: [r.contractAddress as Hex, BigInt(r.tokenId), r.lessor as Hex] }).toLowerCase();
@@ -262,10 +449,10 @@ export const seesItsCount = (x: Person, r: StagedRental): Promise<void> => {
 };
 
 /** `x` has it for rent. `got`: the staged listing, and how the windows are told of another, or of none. */
-export const isRentedOut = (c: Context, x: Person, land: () => Token, periods: Period[], got: (show: (r: StagedRental | null) => Promise<void>) => void = () => {}): Step[] => {
+export const isRentedOut = (c: Context, x: Person, land: () => Token, periods: Period[], got: (show: (r: StagedRental | null) => Promise<void>) => void = () => {}, of: typeof SEPOLIA_LAND | typeof SEPOLIA_ESTATES = SEPOLIA_LAND): Step[] => {
   const name = `${x.name} has it for rent: ${periods.map((p) => `${label(p.days)} at ${p.perDay} MANA a day`).join(", ")}`;
   if (c.gas) {
-    return [rentalsPermission(c, x, true), {
+    return [rentalsPermission(c, x, true, of), {
       name, part: "given",
       actor: x.name,
       asks: [(asked) => rentsOut(land(), periods)(asked)],
@@ -285,12 +472,17 @@ export const isRentedOut = (c: Context, x: Person, land: () => Token, periods: P
         offs = r ? await Promise.all(people(c).map((p) => showRental(p.page, r))) : [];
       };
       await show(await stagedRental(c, x, land(), periods));
-      await seePermission(c, x);
+      await seePermission(c, x, of);
       got(show);
       return "Only this run's windows see it";
     },
   }];
 };
+
+export async function rentedUntil(c: Context, land: Token) {
+  const [, , end] = await c.chain.readContract({ address: SEPOLIA_RENTALS, abi: RENTALS, functionName: "getRental", args: [land.contract as Hex, BigInt(land.tokenId)] });
+  return Number(end) * 1000;
+}
 
 /** `to` rents it from its owner, on chain and in the Shop. */
 export const rentedAfter = (c: Context, land: () => Token, { from, to, operator, days }: { from: Person; to: Person; operator: () => string; days: number }): Step[] => [
@@ -303,7 +495,7 @@ export const rentedAfter = (c: Context, land: () => Token, { from, to, operator,
       const [[lessor, tenant, end], holder, allowed] = await Promise.all([
         c.chain.readContract({ address: SEPOLIA_RENTALS, abi: RENTALS, functionName: "getRental", args }),
         holderOf(c, token),
-        c.chain.readContract({ address: SEPOLIA_LAND, abi: LANDS, functionName: "updateOperator", args: [args[1]] }),
+        c.chain.readContract({ address: args[0], abi: LANDS, functionName: "updateOperator", args: [args[1]] }),
       ]);
       if (lower(lessor) !== lower(from.address) || lower(tenant) !== lower(to.address)) throw new Error("the Rentals contract names someone else in the rental");
       if (lower(holder) !== SEPOLIA_RENTALS) throw new Error("the Rentals contract doesn't hold the LAND");
@@ -337,12 +529,12 @@ export async function isLocked(c: Context, x: Person, land: Token): Promise<stri
   return "Both say “Locked until the rent has finished…”";
 }
 
-type EndedRental = { tokenId: string; startedAt: number | null; rentedDays: number | null };
+type EndedRental = { contractAddress: string; tokenId: string; startedAt: number | null; rentedDays: number | null };
 /** The LANDs of `lessor` whose rental is over and that it hasn't claimed. */
 export async function overRentals(sites: string, lessor: string): Promise<Token[]> {
   const found = (await shopApi<{ data?: { results?: EndedRental[] } }>(sites, `rentals-listings?lessor=${lower(lessor)}&status=executed&limit=100`))?.data?.results;
   if (!found) throw new Error("the Shop doesn't say what is rented");
-  return found.filter((r) => r.startedAt && r.rentedDays && r.startedAt + r.rentedDays * DAY <= Date.now()).map((r) => ({ contract: SEPOLIA_LAND, tokenId: r.tokenId }));
+  return found.filter((r) => lower(r.contractAddress) === SEPOLIA_LAND && r.startedAt && r.rentedDays && r.startedAt + r.rentedDays * DAY <= Date.now()).map((r) => ({ contract: SEPOLIA_LAND, tokenId: r.tokenId }));
 }
 /** The rental of one of `x`'s LANDs is over, and it hasn't claimed it. */
 export const wasRented = (c: Context, x: Person, by: Person, got: (t: Token) => void): Step => ({
