@@ -23,7 +23,8 @@
 //!   the LiveKit token the worlds service minted was the only gate. Here a
 //!   world scene admits through `Policy::can_access` (blocked/platform/scene
 //!   bans, owner, the access setting; a shared secret travels in the signed
-//!   metadata), a Genesis scene through `Policy::is_banned`. A revocation
+//!   metadata) while the world is open (`Policy::world_admission`), a Genesis
+//!   scene through `Policy::is_banned`. A revocation
 //!   made through the worlds routes (an allow-list removal, an access
 //!   setting or secret change, an operator block) reaches the running
 //!   sockets at once: the host is a [`RevocationSink`] of the worlds core
