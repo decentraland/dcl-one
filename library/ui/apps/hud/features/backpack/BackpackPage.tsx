@@ -66,20 +66,17 @@ const BACKPACK_TABS: TitleBarSection[] = [
 const PAGE_SIZE = 16
 
 // An item bought here that the server doesn't list yet (./boughtRefresh): a card drawn from what its purchase said, its
-// picture the catalyst's for its urn, marked as just bought (the web Shop's My items says the same) and offering no
-// action: nothing is equipped before its token is held.
-const JUST_BOUGHT = 'Just bought'
-const JUST_BOUGHT_LABELS = { isNew: JUST_BOUGHT }
+// picture the catalyst's for its urn, marked NEW (the card's own mark for a new item) and offering no action: nothing is
+// equipped before its token is held.
 const NO_BOUGHT: readonly JustBought[] = []
 type Bought<T> = T & { justBought: true }
 const isBought = (item: Wearable | Emote): boolean => 'justBought' in item
 const boughtWearable = ({ urn, name, rarity, category, smart }: BoughtItem, count: number): Bought<Wearable> => ({ urn, name, rarity, category, thumbnail: catalystThumbUrl(urn), equipped: false, isSmart: smart, amount: count, justBought: true })
 const boughtEmote = ({ urn, name, rarity }: BoughtItem, count: number): Bought<Emote> => ({ urn, name, rarity, thumbnail: catalystThumbUrl(urn), amount: count, justBought: true })
-/** Whether a card listed by the server is marked as just bought: while the copies bought aren't all listed yet. Where the
- *  mark and the count don't both fit, the count wins. */
+/** Whether a card listed by the server is marked NEW: while the copies bought aren't all listed yet. */
 const markedBought = (awaited: ReadonlySet<string>, item: Wearable | Emote): boolean => {
   const key = boughtKey(item.urn)
-  return key != null && awaited.has(key) && (item.amount ?? 1) <= 1
+  return key != null && awaited.has(key)
 }
 
 type SortKey = 'newest' | 'oldest' | 'rarest' | 'lessRare' | 'nameAZ' | 'nameZA'
@@ -965,8 +962,7 @@ export function BackpackPage({
                             rarity={asRarity(w.rarity)}
                             isSmart={w.isSmart}
                             count={w.amount}
-                            isNew={(w.amount ?? 1) <= 1}
-                            labels={JUST_BOUGHT_LABELS}
+                            isNew
                             noAction
                             selected={selected != null && selected.urn === w.urn}
                             selectedRing
@@ -984,7 +980,6 @@ export function BackpackPage({
                             isSmart={w.isSmart}
                             count={w.amount}
                             isNew={markedBought(awaited, w)}
-                            labels={JUST_BOUGHT_LABELS}
                             selected={selected != null && 'urn' in selected && selected.urn === w.urn}
                             selectedRing
                             size={120}
@@ -1068,8 +1063,7 @@ export function BackpackPage({
                             name={e.name}
                             rarity={asRarity(e.rarity)}
                             count={e.amount}
-                            isNew={(e.amount ?? 1) <= 1}
-                            labels={JUST_BOUGHT_LABELS}
+                            isNew
                             noAction
                             selected={selected != null && selected.urn === e.urn}
                             selectedRing
@@ -1087,7 +1081,6 @@ export function BackpackPage({
                             slotNumber={e.slot ?? undefined}
                             count={e.amount}
                             isNew={markedBought(awaited, e)}
-                            labels={JUST_BOUGHT_LABELS}
                             selected={selected != null && 'urn' in selected && selected.urn === e.urn}
                             selectedRing
                             size={120}

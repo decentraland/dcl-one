@@ -45,7 +45,7 @@ describe('the Backpack with a wearable just bought', () => {
     const { backpack } = renderBackpack({ list: [wearable(1)], total: 1, justBought: [hatBought] })
     expect(cardNames()).toEqual(['Top Hat', 'Item 1'])
     const card = screen.getByRole('button', { name: 'Top Hat' })
-    expect(within(card).getByText('Just bought')).toBeInTheDocument()
+    expect(within(card).getByText('NEW')).toBeInTheDocument()
     expect(within(card).queryByText('EQUIP')).toBeNull()
     expect(within(screen.getByRole('button', { name: 'Item 1' })).getByText('EQUIP')).toBeInTheDocument()
     await userEvent.dblClick(card)
@@ -64,7 +64,7 @@ describe('the Backpack with a wearable just bought', () => {
     const card = screen.getByRole('button', { name: 'Top Hat' })
     expect(card).toHaveAttribute('aria-pressed', 'true')
     expect(within(card).getByText('EQUIP')).toBeInTheDocument()
-    expect(within(card).queryByText('Just bought')).toBeNull()
+    expect(within(card).queryByText('NEW')).toBeNull()
     expect(within(details()).getByText('Top Hat')).toBeInTheDocument()
   })
 
@@ -127,22 +127,26 @@ describe('the Backpack with a wearable just bought', () => {
     expect(screen.queryByText('No items in this category')).toBeNull()
   })
 
-  it('draws no second card for an item the page already shows: that card is marked, keeping its count when it has two', () => {
+  it('draws no second card for an item the page already shows: that card is marked NEW beside its count until the server counts the copies bought', () => {
     const owned = wearable(9, { urn: `${HAT_URN}:42`, name: 'Top Hat', category: 'hat' })
     const { rerender } = renderBackpack({ list: [owned], total: 1, justBought: [{ ...hatBought, count: 2 }] })
     expect(cardNames()).toEqual(['Top Hat'])
     const card = screen.getByRole('button', { name: 'Top Hat' })
-    expect(within(card).getByText('Just bought')).toBeInTheDocument()
+    expect(within(card).getByText('NEW')).toBeInTheDocument()
     expect(within(card).getByText('EQUIP')).toBeInTheDocument()
     rerender({ list: [{ ...owned, amount: 2 }], justBought: [{ ...hatBought, count: 3 }] })
     expect(within(screen.getByRole('button', { name: 'Top Hat' })).getByText('x2')).toBeInTheDocument()
-    expect(within(screen.getByRole('button', { name: 'Top Hat' })).queryByText('Just bought')).toBeNull()
+    expect(within(screen.getByRole('button', { name: 'Top Hat' })).getByText('NEW')).toBeInTheDocument()
+    rerender({ list: [{ ...owned, amount: 3 }], justBought: [] })
+    expect(within(screen.getByRole('button', { name: 'Top Hat' })).getByText('x3')).toBeInTheDocument()
+    expect(within(screen.getByRole('button', { name: 'Top Hat' })).queryByText('NEW')).toBeNull()
   })
 
-  it('shows two copies bought in one cart as one card with its count', () => {
+  it('shows two copies bought in one cart as one card with its count, marked NEW too', () => {
     renderBackpack({ list: [], total: 0, justBought: [{ ...hatBought, count: 2 }] })
     expect(cardNames()).toEqual(['Top Hat'])
     expect(within(screen.getByRole('button', { name: 'Top Hat' })).getByText('x2')).toBeInTheDocument()
+    expect(within(screen.getByRole('button', { name: 'Top Hat' })).getByText('NEW')).toBeInTheDocument()
   })
 
   it('leaves nothing selected once dropped unlisted', async () => {
@@ -159,7 +163,7 @@ describe('the Backpack with an emote just bought', () => {
     const { emotes } = renderBackpack({ justBought: [bowBought] }, [WAVE], 'emotes')
     expect(screen.getAllByRole('button', { pressed: false }).map((b) => b.getAttribute('aria-label')).filter((n) => n === 'Bow' || n === 'Wave')).toEqual(['Bow', 'Wave'])
     const card = screen.getByRole('button', { name: 'Bow' })
-    expect(within(card).getByText('Just bought')).toBeInTheDocument()
+    expect(within(card).getByText('NEW')).toBeInTheDocument()
     expect(within(card).queryByText('EQUIP')).toBeNull()
     await userEvent.dblClick(card)
     fireEvent.mouseEnter(card)

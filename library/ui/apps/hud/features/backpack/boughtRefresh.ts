@@ -8,7 +8,7 @@
 // get), for five minutes from opening it or from the last touch, waiting longer after a read that failed. Nothing is read while it is closed: each opening reads its page and the owned emotes. The session reads one
 // at a time, and a read that brings nothing new changes nothing on screen.
 // Until the server lists it, an item bought this way shows in the Backpack as the purchase's message describes it (its
-// `shown`), marked as just bought and not to be equipped: nothing is equipped without its token. A message that describes
+// `shown`), marked NEW and not to be equipped: nothing is equipped without its token. A message that describes
 // nothing, or not in the shape asked for, shows nothing and still counts for the reads.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
