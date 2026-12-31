@@ -1,0 +1,156 @@
+import type { Page } from "playwright-core";
+import type { Pins } from "./amoy-chain.mts";
+import type { AmoyGuard } from "./amoy-guard.mts";
+import { limits, requireAmoy as need, cardCase, tagFor, type Action } from "./amoy-limits.mts";
+import { atCardPage, paysByCard } from "./card.mts";
+import { cents } from "./credits.mts";
+import { STORE } from "./stops.mts";
+import type { StepTools } from "./evidence.mts";
+import {
+  acceptOffer, buyButton, buyItem, buyTokenWithMana, cancelOffer, fillCart, finishSending,
+  followPurchase, itemUrl, listToken, makeOffer, ownerAction, payCart, priceIn, removeListing,
+  sendTo, text, tokenUrl,
+} from "./shop.mts";
+
+const tokenOf = (t: Pins) => ({ contract: t.collection, tokenId: t.token });
+const itemsOf = (t: Pins) => t.items.map(itemId => ({ contract: t.collection, itemId }));
+
+function tools(gate: AmoyGuard, photo: () => Promise<void>): StepTools {
+  const never = (): never => { throw new Error("email-unexpected-send"); };
+  const check = () => need(gate.active());
+  return {
+    dispatched: never, sent: never, note: check, permission: check, permissions: () => 0,
+    shot: async () => { check(); await photo(); }, screen: async () => check(),
+    async wait<T>(_what: string, probe: () => Promise<T | undefined>, timeout: number) {
+      for (const end = Date.now() + timeout; Date.now() < end;) {
+        check();
+        const value = await probe();
+        if (value !== undefined) return value;
+        await new Promise(resolve => setTimeout(resolve, 300));
+      }
+      throw new Error("email-page-timeout");
+    },
+  };
+}
+
+async function orderPack(page: Page, t: Pins, s: StepTools, gate: AmoyGuard) {
+  const cart = t.items.length === 2;
+  if (cart) await page.getByTestId("pay-with-credits-topup").click();
+  else {
+    await page.goto(itemUrl(t.origin, itemsOf(t)[0]));
+    await buyButton(page).click();
+  }
+  const dialog = cart ? "cart-checkout" : "buy-modal";
+  const order = page.getByTestId(dialog + "-topup");
+  await order.waitFor();
+  const missing = (await text(page, dialog + "-insufficient")).match(/need to buy ([\d,]+) Credits/i);
+  need(missing && priceIn(await text(page, "topup-total-credits")) === 50 && gate.ready());
+  gate.price(cents(priceIn(missing[1])));
+  await order.click();
+  await atCardPage({ page }, s);
+  await paysByCard({ page }, s, "pays", tagFor(t.id));
+  await followPurchase(page, s, cart ? "success-done" : "buy-modal-complete");
+}
+
+export async function act(page: Page, t: Pins, gate: AmoyGuard, observed: (action: Action, credits?: () => Promise<unknown>) => Promise<void>,
+  photo: () => Promise<void>, ready: () => Promise<void>) {
+  const { id, origin } = t;
+  const cap = limits[id];
+  const s = tools(gate, photo);
+  const items = itemsOf(t);
+  const token = tokenOf(t);
+  await page.goto(origin + "/shop/overview");
+  await page.getByRole("button", { name: /^Account: / }).first().waitFor();
+  if (cap.credits) await s.wait("balance", async () => gate.ready() || undefined, 30_000)
+    .catch(() => need(false, "Credits balance"));
+  await ready();
+  gate.arm();
+  const final = cap.actions.at(-1)!;
+  switch (final) {
+    case "credits": case "buy": {
+      const method = cap.credits ? "credits" : "mana";
+      const price = (amount: string) => {
+        if (cap.credits) gate.price(cents(priceIn(amount)));
+        else need(priceIn(amount) === cap.mana);
+      };
+      if (items.length === 2) await fillCart(page, origin, items, s);
+      if (cardCase(id)) await orderPack(page, t, s, gate);
+      else if (items.length === 2) await payCart(page, method, s, price);
+      else await buyItem(page, origin, items[0], method, s, price);
+      break;
+    }
+    case "resale": await buyTokenWithMana(page, origin, token, "1", s); break;
+    case "list": case "reprice":
+      await ownerAction(page, origin, token, final === "list" ? "owner-resell" : "owner-edit-price", s);
+      await listToken(page, final === "list" ? "1" : "1.5", s);
+      break;
+    case "remove":
+      await ownerAction(page, origin, token, "owner-remove", s);
+      await removeListing(page, s);
+      break;
+    case "withdraw":
+      await makeOffer(page, origin, token, "1", s, "tomorrow");
+      await observed("offer");
+      await cancelOffer(page, origin, token, s);
+      break;
+    case "accept": await acceptOffer(page, origin, token, "1", s); break;
+    case "transfer":
+      await ownerAction(page, origin, token, "owner-transfer", s);
+      await sendTo(page, t.other, s);
+      await finishSending(page, s);
+      break;
+    case "revoke": {
+      await page.goto(origin + "/shop/settings");
+      const row = page.getByTestId("authorization").filter({ has: page.locator(`a[href*="${STORE}" i]`) });
+      await row.getByRole("button", { name: /^Turn off .*MANA/i }).click();
+      await row.waitFor({ state: "detached", timeout: 120_000 });
+      break;
+    }
+    default: throw new Error("email-amoy-action");
+  }
+  await observed(final, !cap.credits ? undefined : () => s.wait("settlement", async () => {
+    if (gate.settled()) return true;
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForTimeout(3000);
+    return gate.settled() || undefined;
+  }, 300_000));
+}
+
+// A fresh signed-out page must show this copy, even when the recipient already owns another one.
+export async function visitor(page: Page, t: Pins, action: Action, mints: string[], gate: AmoyGuard) {
+  const token = tokenOf(t);
+  async function shows() {
+    if (action === "offer" || action === "withdraw") {
+      await page.goto(tokenUrl(t.origin, token));
+      await page.getByTestId("item-activity").getByRole("tab", { name: "Offers" }).click();
+      const offered = page.getByTestId("activity-offer").locator(`a[href$="/accounts/${t.account}" i]`);
+      const empty = page.getByText("There are no offers yet", { exact: true });
+      await offered.or(empty).first().waitFor();
+      return action === "offer" ? await offered.first().isVisible() : await empty.isVisible();
+    }
+    if (action === "list" || action === "reprice" || action === "remove") {
+      await page.goto(tokenUrl(t.origin, token));
+      const off = page.getByTestId("detail-not-for-sale");
+      await buyButton(page).or(off).first().waitFor();
+      return action === "remove" ? await off.isVisible() && !await buyButton(page).isVisible() :
+        await buyButton(page).isVisible() && priceIn(await text(page, "item-price")) === (action === "list" ? 1 : 1.5);
+    }
+    const recipient = action === "transfer" || action === "accept" ? t.other : t.account;
+    const tokens = action === "buy" || action === "credits" ? mints : [t.token];
+    if (tokens.length !== t.items.length) return false;
+    for (const tokenId of tokens) {
+      await page.goto(itemUrl(t.origin, { contract: t.collection, itemId: String(BigInt(tokenId) >> 216n) }));
+      await page.getByTestId("item-activity").getByRole("tab", { name: "Owners" }).click();
+      const row = page.getByTestId("activity-owner").filter({ has: page.locator(`a[href$="/accounts/${recipient}" i]`) });
+      await page.getByTestId("activity-owner").first().waitFor();
+      if (!await row.locator(`a[href$="/token/${t.collection}/${tokenId}" i]`).first().isVisible()) return false;
+    }
+    return true;
+  }
+  page.setDefaultTimeout(5000);
+  for (const end = Date.now() + 300_000; gate.active() && Date.now() < end;) {
+    if (await shows().catch(() => false)) return Date.now();
+    await page.waitForTimeout(1500);
+  }
+  throw new Error("email-visitor-timeout");
+}

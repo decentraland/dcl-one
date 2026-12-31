@@ -193,7 +193,7 @@ const TRANSACTION = ENCLAVE + "v1/enclave-wallet/sign-transaction";
 const FRAME = "https://embedded-wallet.thirdweb.com/sdk/2022-08-12/embedded-wallet";
 const FACES = "/shop-api/v1/profiles/faces";
 
-async function sdkFrame(req: Request, page: Page, origin: string): Promise<boolean> {
+export async function sdkFrame(req: Request, page: Page, origin: string): Promise<boolean> {
   if (new URL(page.url()).origin !== origin || !req.isNavigationRequest() || req.resourceType() !== "document" ||
       req.frame().parentFrame() !== page.mainFrame()) return false;
   const clientId = await page.evaluate(() => (window as Window & { __DCL_PUBLIC__?: { thirdwebClientId?: string } }).__DCL_PUBLIC__?.thirdwebClientId);
@@ -272,7 +272,7 @@ export function requestKind(url: URL, origin: string, method: string, body: unkn
   if (node && batch.length && batch.every(q => rpc(q) && [...READS, "eth_chainId", "net_version"].includes(q.method))) return "read";
   if (!login && node && rpc(body) && body.method === "eth_sendRawTransaction" && body.params.length === 1 && SEPOLIA.rpc.test(url.origin + url.pathname)) return "broadcast";
   if (same && url.href === origin + url.pathname && fields(body) && !("method" in body) && !("jsonrpc" in body)) {
-    const quotes = QUOTES.includes(id) || (dry && id === "UC-43f");
+    const quotes = id === "amoy-relay" || QUOTES.includes(id) || (dry && id === "UC-43f");
     if ((login || quotes) && url.pathname === "/content/entities/active" && Array.isArray(body.pointers)) return "read";
     if (quotes && url.pathname === "/shop-api/v1/purchase-offers" && Array.isArray(body.lines)) return "read";
     if ((OFFERS.includes(id) || SALES.includes(id)) && url.pathname === "/shop-api/v1/trades") return "trade";
@@ -361,7 +361,7 @@ export function emailHandlers() {
   };
 }
 
-export type EmailGuard = EmailLimits & { dry?: boolean; rpc: string; caseId: string; login?: string; diagnostics?: Diagnostics };
+export type EmailGuard = EmailLimits & { dry?: boolean; rpc: string; caseId: string; login?: string; beforeLogin?: (account: Hex, token: string) => Promise<void>; diagnostics?: Diagnostics };
 export async function protectEmail(context: BrowserContext, page: Page, sites: string, wallet: TestnetWallet, cut: string[], limits: EmailGuard) {
   if (!wallet.holds && (!limits.mainnets || !limits.chain || !payableEmail(limits.caseId))) throw new Error("email-case-not-payable");
   const dry = limits.dry === true && wallet.holds;
@@ -370,7 +370,7 @@ export async function protectEmail(context: BrowserContext, page: Page, sites: s
   let active: string | undefined;
   let framesOk = Promise.resolve(true);
   if (origin !== sites || !origin.startsWith("https://")) throw new Error("email-origin-invalid");
-  const login = limits.login ? loginExchange(page, origin, wallet, limits.login) : undefined;
+  const login = limits.login ? loginExchange(page, origin, wallet, limits.login, limits.beforeLogin) : undefined;
   const handlers = emailHandlers();
   let closed = false, closing = false;
   const handle = guarded(async route => {

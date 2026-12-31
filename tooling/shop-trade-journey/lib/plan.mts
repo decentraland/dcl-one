@@ -32,6 +32,8 @@ const GAS = {
   "relayed: open sales": [110_000, 160_000, false], "close sales": [45_000, 80_000, false], "relayed: issue": [180_000, 260_000, false], "end a discount": [70_000, 110_000, false],
 } as const satisfies Record<string, readonly [number, number, boolean]>;
 type Gas = keyof typeof GAS;
+export const gasUnits = (action: "allow MANA" | "allow items" | "disallow" | "buy new" | "buy two new" | "buy a token" | "cancel" | "transfer") =>
+  GAS[`relayed: ${action}`][0];
 
 /** `part`: what it is for. `spare`: sent only when the relay refuses the one before it. */
 export type Sent = { part: "top-up" | "setup" | "use case" | "cleanup"; by: string; paidBy: string; does: string; gas: Gas; spare?: true; gives?: { to: Funded; gas?: number; mana?: number } };

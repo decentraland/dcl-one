@@ -14,6 +14,8 @@ import { fileURLToPath } from "node:url";
 import { formatEther, parseEther, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { allSent, leaked, openActor, relayFull, signIn, openShop, EmailFirstPage } from "./lib/actor.mts";
+import { amoyCase, rehearse } from "./lib/amoy-limits.mts";
+import { amoyPlan, runAmoy } from "./lib/amoy-run.mts";
 import { emailRentalPhase, onePurchase, type Parcels } from "./lib/email-cases.mts";
 import { purchaseBudget } from "./lib/purchase-fee.mts";
 import { claimSelection, emailCase, payableEmail } from "./lib/email-budget.mts";
@@ -137,14 +139,14 @@ const signsIn = (o: Setup, x: Person): Step =>
     : { name: `${x.name} signs in`, part: "given", actor: x.name, run: (s) => signIn(x, o.site.origin, IDLE_MS, s) };
 
 /** Signs in by email in a window of its own, the first time that it is asked, and keeps what the browser kept. */
-function signsInOnce(mail: Mail, sites: string, nodes: Nodes, gas: boolean): () => Promise<EmailAccount> {
+function signsInOnce(mail: Mail, sites: string, nodes: Nodes, gas: boolean, beforeLogin?: (account: Hex, session: string) => Promise<void>): () => Promise<EmailAccount> {
   let once: Promise<EmailAccount> | undefined;
   return () => (once ??= (async () => {
     const browser = await launchWithGraphics();
     try {
       const diagnostics = emailDiagnostics();
       const a = await openActor(browser, { name: "A", mail, transport: walletTransport(nodes), allowedTo: [], sites, holds: true,
-        chainId: SEPOLIA.chain.id, emailGuard: { caseId: "login", diagnostics, dry: !gas, login: mail.address, nonce: 0, budget: 0n, rpc: "", pending: async () => { throw new Error("email-login-only"); } } });
+        chainId: beforeLogin ? 80002 : SEPOLIA.chain.id, emailGuard: { caseId: "login", beforeLogin, diagnostics, dry: !gas, login: mail.address, nonce: 0, budget: 0n, rpc: "", pending: async () => { throw new Error("email-login-only"); } } });
       await signIn(a, sites, IDLE_MS);
       if (a.cut.length || !a.finishEmail || new URL(a.page.url()).origin !== sites) throw new Error("email-login-refused");
       const storage = await a.context.storageState();
@@ -472,7 +474,9 @@ async function tellsPlan(asked: Asked, scenarios: Scenario[], runs: string, simu
 }
 
 async function main(): Promise<boolean> {
-  const { gas, holds, atOnce, plan, maxGwei, picks, names } = modeOf(process.argv.slice(2));
+  const args = process.argv.slice(2);
+  const dry = rehearse(args);
+  const { gas, holds, atOnce, plan, maxGwei, picks, names } = modeOf(args.filter(arg => arg !== "--rehearse"));
   capAmoy(maxGwei);
   if (gas && names.includes("UC-01j")) {
     console.log("UC-01j = blocked: The local Shop has no email sign-in for this relay simulation");
@@ -481,9 +485,18 @@ async function main(): Promise<boolean> {
   const isolated = names.length === 1 && cancelledLocal(names[0]!);
   if (isolated && process.env.E2E_ENV_FILE !== undefined) throw new Error("The isolated purchase takes no environment file");
   if (gas && names.includes("UC-18n")) localEndpoints(process.env);
+  const amoyId = amoyCase(names, picks, gas || plan || dry);
+  if (amoyId) privateRun = true;
+  if (amoyId && plan) {
+    console.log(JSON.stringify(amoyPlan(amoyId)));
+    return true;
+  }
   const env = journeyEnv();
   const nodes = rpcNodes(env);
   const target = remoteOrigin(env.E2E_REMOTE_ORIGIN);
+  if (amoyId && (dry || gas && !holds)) return runAmoy(amoyId, env, target, nodes,
+    env.E2E_RUNS_DIR ?? fileURLToPath(new URL("../../state/shop-trade-journey/runs", import.meta.url)), maxGwei,
+    (mail, check) => signsInOnce(mail, target, nodes, gas, check)(), dry);
   const cases = gas || plan ? await localPaidCases(nodes, env.E2E_LOCAL_SHOP === "1", target, env.E2E_REMOTE_ORIGIN, names.length === 1 ? names[0] : undefined) : CASES;
   const localShop = env.E2E_LOCAL_SHOP === "1" || ["127.0.0.1", "localhost", "[::1]"].includes(new URL(target).hostname);
   const named = !localShop && (gas || plan) && !Object.keys(picks).length ? deployedCards(cases, names) : cases;
