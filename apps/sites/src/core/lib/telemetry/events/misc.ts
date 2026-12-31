@@ -21,6 +21,12 @@ export type MiscEvents = {
     utm_source?: string;
     utm_term?: string;
   };
+  "Delete Account Failure": {
+    error: string;
+  };
+  "Delete Account Request": Record<string, never>;
+  "Delete Account Success": Record<string, never>;
+  "Open BUY MANA modal": Record<string, never>;
   "Section Viewed": {
     mobile: boolean;
     section_viewed: "Creators Blog" | "Creators Connect" | "Creators Create" | "Creators Faqs" | "Creators Learn" | "Creators Live Scenes" | "Creators Why";

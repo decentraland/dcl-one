@@ -139,6 +139,27 @@
         }
       }
     },
+    "Delete Account Failure": {
+      "loose": false,
+      "props": {
+        "error": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
+    "Delete Account Request": {
+      "loose": false,
+      "props": {}
+    },
+    "Delete Account Success": {
+      "loose": false,
+      "props": {}
+    },
+    "Open BUY MANA modal": {
+      "loose": false,
+      "props": {}
+    },
     "Section Viewed": {
       "loose": false,
       "props": {
