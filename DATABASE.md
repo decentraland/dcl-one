@@ -8411,7 +8411,8 @@ The optional profile lookup seeks the active pointer and deployment for
 the event wallet and, on a single-item sale, the asset recipient. Both
 lookups share one statement and a 150 ms deadline. It updates the pending,
 unbatched row only when a name changes and the payer and asset lines still
-match. A missing or denied profile leaves that wallet masked and linked. The payment
+match. A missing profile, or one on the operator's list (`content.denylist.id`),
+leaves that wallet masked and linked. The payment
 beneficiary does not identify the recipient of the item. NAME registration
 lines link valid labels to their registrar tokens without inferring an
 asset recipient. For shared Credits the card apportions the rounded MANA
