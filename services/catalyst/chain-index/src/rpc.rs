@@ -13,6 +13,9 @@ const RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 // Allow one full timeout and a narrower retry, even with an unlimited
 // caller budget. The probe and any retries after it share this deadline.
 const LOG_READ_TIMEOUT: Duration = Duration::from_secs(2 * RPC_TIMEOUT.as_secs());
+/// The times one log read asks its range again after a node that has not
+/// reached the end: the next request can land on another node.
+const LAGGING_NODE_RETRIES: usize = 2;
 const RPC_BODY_CAP: usize = 64 * 1024 * 1024;
 pub const HEADER_BATCH: usize = 100;
 
@@ -635,6 +638,7 @@ impl<'a> Rpc<'a> {
                 return Ok(end);
             }
             if end.get("result") == Some(&Value::Null) {
+                self.record_refusal("log_end");
                 return Err(RpcError::BlockUnavailable(upper));
             }
             if numbered_header(&end["result"], upper).is_none() {
@@ -892,6 +896,7 @@ impl<'a> Rpc<'a> {
         let mut resume = None;
         let mut single = None;
         let mut requests = 0usize;
+        let mut lagging = 0;
         loop {
             if requests >= budget {
                 return Err(RpcError::Budget { upper, requests });
@@ -937,6 +942,15 @@ impl<'a> Rpc<'a> {
                     continue;
                 }
                 return Ok((logs, upper, requests, cause));
+            }
+            if matches!(answer, Err(RpcError::BlockUnavailable(_))) {
+                if lagging < LAGGING_NODE_RETRIES && requests < budget {
+                    lagging += 1;
+                    continue;
+                }
+                if single.is_some() {
+                    break;
+                }
             }
             cause = Shortening::Unknown;
             let hint = match answer {

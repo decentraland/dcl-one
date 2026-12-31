@@ -107,6 +107,69 @@ async fn a_block_that_arrives_during_the_batch_is_never_left_out() {
     assert_eq!(sent, 2);
 }
 
+/// Another node answers the next request. The range is the same, so the
+/// caller sees one read of the whole range.
+#[tokio::test]
+async fn a_lagging_node_costs_one_more_request() {
+    let (handle, recorder) = recorded();
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+    let seen = Arc::new(AtomicUsize::new(0));
+    let url = serve({
+        let seen = seen.clone();
+        move |body| {
+            let head = [199, 200][seen.fetch_add(1, Ordering::SeqCst).min(1)];
+            let answers = body.as_array().unwrap().iter();
+            (
+                StatusCode::OK,
+                answers.map(|call| node(call, head, &[200])).collect(),
+            )
+        }
+    })
+    .await;
+    let http = crate::http::Outbound::for_tests();
+    let holds = Cooldowns::default();
+    let rpc = Rpc::at(&http, &url).with_cooldowns(&holds);
+    let read = rpc
+        .get_logs_bounded(100, 200, &json!([ADDRESS]), &json!([TOPIC]), 2)
+        .await;
+    let (logs, upper, sent) = read.unwrap();
+    assert_eq!((logs.len(), upper, sent), (1, 200, 2));
+    assert_eq!(seen.load(Ordering::SeqCst), 2);
+    assert_eq!(refusals(&handle, "log_end"), 1);
+    assert!(holds.until(&url).is_none(), "a lagging node holds nothing");
+}
+
+/// The repeats end with the request budget, or after two.
+#[tokio::test]
+async fn an_endpoint_that_stays_behind_is_refused() {
+    let (handle, recorder) = recorded();
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+    let http = crate::http::Outbound::for_tests();
+    let mut refused = 0;
+    for (budget, expected) in [(1, 1), (2, 2), (usize::MAX, 3)] {
+        let sent = AtomicUsize::new(0);
+        let url = serve(|body| {
+            let answers = body.as_array().unwrap().iter();
+            (
+                StatusCode::OK,
+                answers.map(|call| node(call, 199, &[])).collect(),
+            )
+        })
+        .await;
+        let read = Rpc::at(&http, &url)
+            .counting(&sent)
+            .get_logs_bounded(100, 200, &json!([ADDRESS]), &json!([TOPIC]), budget)
+            .await;
+        assert!(
+            matches!(read, Err(RpcError::BlockUnavailable(200))),
+            "{read:?}"
+        );
+        assert_eq!(sent.load(Ordering::SeqCst), expected);
+        refused += u64::try_from(expected).unwrap();
+        assert_eq!(refusals(&handle, "log_end"), refused);
+    }
+}
+
 /// A limit on the whole batch can refuse the header and leave good logs. A
 /// narrower range fits.
 #[tokio::test]

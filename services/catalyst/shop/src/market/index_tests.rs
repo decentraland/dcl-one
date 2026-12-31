@@ -15692,6 +15692,79 @@ mod supervisor {
         }
     }
 
+    /// One log request of a shared window lands on a node without the last
+    /// block. It is asked again, and no member leaves the walk.
+    #[tokio::test]
+    async fn one_lagging_log_node_costs_one_request_and_keeps_the_walk_shared() {
+        let mut sends = Vec::new();
+        for lags in [0, 1] {
+            let Some(db) = ScratchDb::create().await else {
+                return;
+            };
+            let chain = FakeChain::new(52, vec![], 1_000, 1_000);
+            chain.finalized_lag.store(2, Ordering::SeqCst);
+            let url = serve(chain.clone()).await;
+            let settings = walk_settings();
+            let st = state_over(db.pool.clone(), &url, settings.clone(), false);
+            let indexes: [Arc<dyn ChainIndex>; 2] = [
+                Arc::new(super::super::mana_transfers::ManaTransfersIndex {
+                    net: ChainNet::Matic,
+                }),
+                Arc::new(TradeEventsIndex::mainnet(ChainNet::Matic)),
+            ];
+            for index in &indexes {
+                assert!(publish(&st, &url, index.as_ref()).await.published);
+            }
+            let at = chain_group::Checkpoint::of(
+                &chain_walk::cursor(&db.pool, chain_walk::INDEXER_MANA, ChainNet::Matic)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+            let members = indexes
+                .into_iter()
+                .enumerate()
+                .map(|(slot, index)| chain_group::Member {
+                    slot,
+                    index,
+                    holdings: Arc::default(),
+                    lease: None,
+                    gate: None,
+                })
+                .collect();
+            *chain.head.lock() = 100;
+            chain.logs_node_lags.store(lags, Ordering::SeqCst);
+            let counted = AtomicUsize::new(0);
+            let ends = chain_group::walk_together(
+                &db.pool,
+                Rpc::at(&st.http, &url),
+                &settings,
+                members,
+                &at,
+                Duration::from_secs(60),
+                &counted,
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(chain.logs_node_lags.load(Ordering::SeqCst), 0);
+            assert_eq!(ends.len(), 2);
+            for (slot, end) in &ends {
+                assert!(
+                    matches!(end, chain_group::MemberEnd::Walked { .. }),
+                    "member {slot} left the shared walk"
+                );
+            }
+            for indexer in [chain_walk::INDEXER_MANA, INDEXER_TRADE_EVENTS] {
+                assert_eq!(last_block(&db.pool, indexer).await, 98);
+            }
+            sends.push(counted.load(Ordering::SeqCst));
+            db.drop().await;
+        }
+        assert_eq!(sends[1], sends[0] + 1);
+    }
+
     /// Two windows committed, then the third window's second request
     /// refused: each member stays at the second window and falls back with
     /// what its own filters left it, the walk's count is every request the

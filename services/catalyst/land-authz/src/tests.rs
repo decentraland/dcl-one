@@ -4625,6 +4625,36 @@ async fn invalid_header_does_not_advance_the_cursor_or_persist_unknown_times() {
     db.drop().await;
 }
 
+/// A log read that finds the range's last block missing pauses the pass, as a
+/// header read does, once its own repeats are spent.
+#[tokio::test]
+async fn a_log_node_without_the_last_block_pauses_the_pass() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let token = land_token(1, 1);
+    let chain = FakeChain::new(
+        START,
+        vec![transfer(START, 0, LAND, ZERO_ADDR, ALICE, &token)],
+        1000,
+        u64::MAX,
+    );
+    let mut settings = Settings::for_tests();
+    settings.rpc_url = Some(serve(chain.clone()).await);
+    let state = state_over(db.pool.clone(), settings);
+    let (jobs, ctx) = job_ctx().await;
+    chain.logs_node_lags.store(3, Ordering::SeqCst);
+    let outcome = indexer::run_pass(&state, &ctx).await.unwrap();
+    assert!(outcome.paused && !outcome.published, "{outcome:?}");
+    assert_eq!(outcome.indexed_to, START as i64 - 1);
+    assert_eq!(event_count(&db.pool).await, 0);
+    assert_eq!(chain.logs_node_lags.load(Ordering::SeqCst), 0);
+    assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
+    assert_eq!(event_count(&db.pool).await, 1);
+    jobs.shutdown(std::time::Duration::from_secs(1)).await;
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn timestamp_migration_preserves_existing_history_and_requires_repair() {
     let Some(db) = ScratchDb::create().await else {

@@ -1995,16 +1995,21 @@ pub async fn sync_range(
                 budget.remaining(),
             )
             .await
-            .map_err(IndexError::from)
         {
             Ok(result) => result,
-            Err(IndexError::Budget { upper, requests }) => {
+            Err(RpcError::Budget { upper, requests }) => {
                 state.retry_upper.store(upper, Ordering::SeqCst);
                 outcome.requests += requests;
                 outcome.paused = true;
                 return Ok(());
             }
-            Err(error) => return Err(error),
+            // As when the header read finds the block missing.
+            Err(error @ RpcError::BlockUnavailable(_)) => {
+                tracing::warn!(network = %network, block = upper, %error, "land-authz: range end unavailable; retrying next pass");
+                outcome.paused = true;
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
         };
         outcome.requests += used;
         let blocks = log_blocks(

@@ -1523,8 +1523,11 @@ async fn logs_from_a_node_without_their_last_block_are_refused() {
     let log = json!({"address": A, "topics": [T0], "data": "0x", "blockNumber": "0x65", "logIndex": "0x0"});
     let http = crate::http::Outbound::for_tests();
     for logs in [json!([]), json!([log])] {
+        let behind = json!({"result": logs, "behind": true});
         let (url, seen) = scripted_rpc(vec![
-            json!({"result": logs, "behind": true}),
+            behind.clone(),
+            behind.clone(),
+            behind,
             json!({"result": logs}),
         ])
         .await;
@@ -1541,7 +1544,7 @@ async fn logs_from_a_node_without_their_last_block_are_refused() {
             (json!(found.len()), upper, sent),
             (json!(logs.as_array().unwrap().len()), 200, 1)
         );
-        assert_eq!(seen.load(Ordering::SeqCst), 2);
+        assert_eq!(seen.load(Ordering::SeqCst), 4);
     }
 }
 
