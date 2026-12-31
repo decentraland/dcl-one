@@ -2287,12 +2287,12 @@ describe("a purchase the relay turns down for its fees", () => {
   });
 
   const OTHER = `0x${"e".repeat(40)}`;
-  it.each((["Credits", "MANA"] as const).flatMap((pays) => (["the page is left", "the buyer signs out", "the wallet changes account"] as const).map((how) => [how, pays] as const)))("%s with the choice open, paid in %s: nothing is sent and nothing stays held", async (how, pays) => {
+  it.each((["Credits", "MANA"] as const).flatMap((pays) => (["the page is left", "the buyer signs out", "the wallet changes account", "the wallet locks"] as const).map((how) => [how, pays] as const)))("%s with the choice open, paid in %s: nothing is sent and nothing stays held", async (how, pays) => {
     const { demo, unmount, setHost, nothingHeld } = await pressed(pays);
     await choice();
     if (how === "the page is left") unmount();
     else if (how === "the buyer signs out") setHost({ identity: null, walletKind: null, web3Usable: false, provider: () => null });
-    else setHost({ provider: () => ({ ...demo.wallet, request: (call: Parameters<typeof demo.wallet.request>[0]) => (call.method === "eth_accounts" ? Promise.resolve([OTHER]) : demo.wallet.request(call)) }) as typeof demo.wallet });
+    else await act(async () => demo.wallet.emit("accountsChanged", how === "the wallet locks" ? [] : [OTHER]));
     await waitFor(() => expect(screen.queryByTestId("purchase-pays")).toBeNull());
     await nothingHeld();
   });

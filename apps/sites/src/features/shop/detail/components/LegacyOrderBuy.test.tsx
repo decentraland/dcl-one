@@ -405,7 +405,7 @@ function open({ display, walletChainId, quoted = null, mana, chainId = ORDER.cha
     <DemoShell demo={demo} path={`/shop/token/${BOOK.collection}/42`} routes={{ "/shop/my-items": <LocationProbe /> }}>
       <QueryProbe />
       <button type="button">Page action</button>
-      <LegacyOrderBuy name="Vintage Jacket" display={display} contractAddress={BOOK.collection} tokenId="42" order={{ ...ORDER, chainId }} quoted={quoted as ManaWei | null} onClose={() => {}} />
+      <LegacyOrderBuy name="Vintage Jacket" display={display} contractAddress={BOOK.collection} tokenId="42" order={{ ...ORDER, chainId }} quoted={quoted as ManaWei | null} onClose={() => {}} watchMs={5} />
     </DemoShell>,
   );
   return screen.getByRole("dialog", { name: "Buy Item — Vintage Jacket" });
@@ -640,6 +640,69 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
       expect(await screen.findByText("This listing is no longer available. Check My items to see if you bought it.")).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
       expect(executeLegacyOrder).toHaveBeenCalledTimes(2);
+    });
+
+    const MAY_BE_BOUGHT = "This listing is no longer available. Check My items to see if you bought it.";
+    /** Warned, and tried again: `then` is what becomes of that one. */
+    const retried = async (then: (opts: Parameters<typeof executeLegacyOrder>[0]) => Promise<string>) => {
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(held("sale", exit("buy"))).mockImplementationOnce(then);
+      open();
+      await act(async () => fireEvent.click(await buyButton()));
+      await screen.findByTestId("order-warned");
+      const read = vi.spyOn(pageQueries!, "invalidateQueries");
+      await press("Try again");
+      return { read };
+    };
+    /** The relay sent nothing of the retry, whose fee its owner may pay. */
+    const offered = async (opts: Parameters<typeof executeLegacyOrder>[0]): Promise<string> => {
+      opts.onStep?.("sale");
+      const refused = refusal("high_congestion");
+      refused.call!.exit = exit("pay");
+      throw refused;
+    };
+    const saysCheck = async (read: { mock: { calls: unknown[] } }) => {
+      expect(await screen.findByText(MAY_BE_BOUGHT, undefined, { timeout: 4_500 })).toBeInTheDocument();
+      expect(screen.getByRole("dialog")).not.toHaveTextContent("Nothing was bought");
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(read.mock.calls.length).toBeGreaterThan(0);
+    };
+
+    it("sends to My items when the relay says that the retry would fail", async () => {
+      const { read } = await retried(async (opts) => {
+        opts.onStep?.("sale");
+        throw refusal("invalid_transaction", 400);
+      });
+      await saysCheck(read);
+    });
+
+    it("sends to My items when the retry would fail while its fee is being chosen", async () => {
+      onTestFinished(fakeChain({ fee: { fails: true } }));
+      const { read } = await retried(offered);
+      await saysCheck(read);
+    });
+
+    it.each(["fails on chain", "is still confirming, then fails on chain"])("sends to My items when the retry whose fee was paid %s", async (how) => {
+      vi.mocked(lookAtPurchase).mockReset().mockResolvedValue("reverted");
+      const { read } = await retried(offered);
+      const pay = await screen.findByRole("button", { name: "Pay the fee yourself" });
+      await vi.waitFor(() => expect(pay).toBeEnabled());
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
+        opts.onStep?.("sale");
+        opts.onSubmitted?.(`0x${"5".repeat(64)}`);
+        throw how === "fails on chain" ? new TxRevertedError(`0x${"5".repeat(64)}`) : new TxPendingError(`0x${"5".repeat(64)}`, "The purchase");
+      });
+      await act(async () => fireEvent.click(pay));
+      await saysCheck(read);
+    });
+
+    it("doesn't say that nothing was bought when the retry was replaced in the wallet", async () => {
+      vi.mocked(lookAtPurchase).mockReset().mockResolvedValue("dropped");
+      await retried(async (opts) => {
+        opts.onStep?.("sale");
+        opts.onSubmitted?.(`0x${"5".repeat(64)}`);
+        throw new TxPendingError(`0x${"5".repeat(64)}`, "The purchase");
+      });
+      expect(await screen.findByTestId("order-unknown", undefined, { timeout: 4_500 })).toHaveTextContent("We couldn't tell whether you bought Vintage Jacket. Check your wallet's activity and My items before you try again.");
     });
   });
 

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { lazy, type ReactElement, type ReactNode } from "react";
 import { useLocation, useNavigate, type NavigateFunction } from "react-router";
 import { decodeFunctionData, maxUint256, type Hex } from "viem";
+import { manaPaymentLock } from "@shop/checkout/persistenceKeys";
 import { ERC20_ABI, MARKETPLACE_ABI } from "@shop/checkout/chain/abi";
 
 import { newCheckout } from "@shop/cart/machine";
@@ -713,6 +714,24 @@ describe("the cart page", () => {
       expect(left).toHaveTextContent("This payment wasn't sent. Not paid yet: Party Bundle for 2 MANA on Polygon.");
       expect(left).toHaveTextContent("Another payment went through and won't be charged again.");
       expect(within(left).getByRole("button", { name: "Resume" })).toBeEnabled();
+    }, 15_000);
+
+    it.each(["Credits", "MANA"] as const)("the wallet moving to another account ends the choice, paid in %s: no failure is shown, nothing is sent and nothing stays held", async (pays) => {
+      onTestFinished(marketplaceOn());
+      onTestFinished(fakeChain({}));
+      const { demo } = renderCart({ session: "web3", lines: [pays === "MANA" ? BUNDLE_LINE : HAT_LINE] }, (d) => {
+        d.chain.allowances.set(`137:${BOOK.buyer.toLowerCase()}:${BOOK.marketplace.contract.toLowerCase()}`, 10n ** 30n);
+        Object.assign(d.relay.state, { mode: "refuse", refuseStatus: 503 });
+      });
+      const paying = () => demo.services.locks!.request(manaPaymentLock(BOOK.buyer), { ifAvailable: true }, async (lock) => lock === null);
+      await clickWhenEnabled(() => screen.queryByTestId("pay-with-mana") ?? confirmButton());
+      await screen.findByTestId("purchase-pays", undefined, { timeout: 4000 });
+      expect(await paying()).toBe(pays === "MANA");
+      await act(async () => demo.wallet.emit("accountsChanged", [`0x${"e".repeat(40)}`]));
+      await waitFor(() => expect(screen.queryByTestId("purchase-pays")).toBeNull());
+      await waitFor(async () => expect([await paying(), demo.shop.log.filter((r) => r.name === "cancelCreditAuthorizations").length]).toEqual([false, pays === "MANA" ? 0 : 1]));
+      expect(screen.queryByText("Oops! Something went wrong")).toBeNull();
+      expect(asks(demo)).toBe(0);
     }, 15_000);
 
     it("left for later, the cart is back as it was, with no failure, nothing sent and its Credits given back", async () => {

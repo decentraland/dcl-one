@@ -4,6 +4,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
+import { subscribeWallet, TRANSIENT_DISCONNECT_CODE } from "@web-core/auth/wallet-events";
 
 import { Alert, Button, formatEth, shopEthereumChecks, ShopEthereumFundsCheck, useMediaQuery, type ShopFeeToken } from "@dcl/one-ui";
 import { revisionNow } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
@@ -55,15 +56,26 @@ const movedSince = (call: RefusedCall) => call.revision !== undefined && (call.r
 
 /**
  * `payFee`: the wallet moves to `chainId` if it isn't there, and `send` runs once it is, with a wallet that sends the call of
- * `offer` and nothing else, for the web3 sign-in and the wallet that were asked. `ended`: another one is here now, and
- * `onEnds` puts the choice away. `payable`: whether it can still be paid for, read again once the wallet answered.
+ * `offer` and nothing else, for the web3 sign-in and the wallet that were asked. `ended`: another one is here now, or
+ * that wallet moved to another account, locked or disconnected (even if it is back since), and `onEnds` puts the choice away. `payable`: whether it can still be paid for, read again once the wallet answered.
  */
 export function usePayFee({ chainId, offer, payable, onEnds, readTimeoutMs }: { chainId: ChainId; offer: PayOffer; payable: boolean; onEnds: () => void; readTimeoutMs?: number }) {
   const wallet = useShopWallet();
   const provider = useShopProvider();
   const [state, setState] = useState<"idle" | "switching" | "refused" | "unavailable">("idle");
   const [asked] = useState({ account: wallet.account, provider });
-  const ended = !asked.provider || provider !== asked.provider || wallet.account !== asked.account || wallet.account?.toLowerCase() !== offer.call.from.toLowerCase() || askedBefore(offer.call);
+  const [moved, setMoved] = useState(false);
+  const owner = offer.call.from.toLowerCase();
+  useEffect(
+    () =>
+      subscribeWallet(asked.provider, {
+        onAccountsChanged: (next) => next !== owner && setMoved(true),
+        // Older MetaMask's reconnect keeps the account.
+        onDisconnect: (code) => code !== TRANSIENT_DISCONNECT_CODE && setMoved(true),
+      }),
+    [asked.provider, owner],
+  );
+  const ended = moved || !asked.provider || provider !== asked.provider || wallet.account !== asked.account || wallet.account?.toLowerCase() !== owner || askedBefore(offer.call);
   const latest = useRef({ offer, payable, ended });
   latest.current = { offer, payable, ended };
   const open = useRef(true);

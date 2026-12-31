@@ -56,8 +56,8 @@ export async function feePayer(ctx: RailContext, call: RefusedCall, error: unkno
   // Its page may have gone while the relay answered: nobody is left to choose.
   assertReviewLive(ctx.review);
   const payer = await ctx.payFee({ error: Object.assign(error, { call: { ...call, signIn: call.signIn ?? ctx.review.signIn } }) });
+  if (!payer) throw new FeeDeclinedError();
   // The choice may have been open for long.
   assertReviewLive(ctx.review);
-  if (!payer) throw new FeeDeclinedError();
   return payer;
 }

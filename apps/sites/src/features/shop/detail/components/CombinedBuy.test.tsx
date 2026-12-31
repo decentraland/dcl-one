@@ -639,6 +639,21 @@ describe("a split whose outcome is not known", () => {
     expect(demo.shop.log.filter((r) => r.name === "cancelCreditAuthorizations")).toHaveLength(1);
   });
 
+  it("the wallet moving to another account with the choice of the fee open: nothing is sent, and nothing stays held", async () => {
+    const { demo, line } = setup();
+    demo.chain.allowances.set(managerKey(), 10n ** 21n);
+    Object.assign(demo.relay.state, { mode: "refuse", refuseStatus: 503 });
+    onTestFinished(fakeChain({}));
+    await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
+    await screen.findByTestId("purchase-pays", undefined, { timeout: 5000 });
+    await act(async () => demo.wallet.emit("accountsChanged", [`0x${"e".repeat(40)}`]));
+    await waitFor(() => expect(demo.shop.log.filter((r) => r.name === "cancelCreditAuthorizations")).toHaveLength(1));
+    await waitFor(() => expect(readSplitHoldRecord(BOOK.buyer, splitHoldLine(line.asset))).toBeNull());
+    expect(screen.queryByTestId("purchase-pays")).toBeNull();
+    expect((demo.services.locks as ReturnType<typeof createFakeLocks>).held.size).toBe(0);
+    expect(demo.wallet.requests.filter((r) => r.method === "eth_sendTransaction")).toEqual([]);
+  });
+
   it("the fee chosen once the Credits held for it expired: the wallet isn't asked, nothing stays held and the buyer is told", async () => {
     const { demo, line } = setup();
     demo.chain.allowances.set(managerKey(), 10n ** 21n);
