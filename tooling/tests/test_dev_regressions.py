@@ -1125,6 +1125,17 @@ class InventoryTests(unittest.TestCase):
             build.assert_called_once_with(guard.SELECTION.split(), ROOT / "services/catalyst",
                                           selected={"required"}, kind="test")
 
+    def test_provisioned_prepare_only_compiles_the_final_selection(self):
+        with mock.patch.object(guard, "provisioned_selection", return_value=["--workspace"]), \
+                mock.patch.object(guard, "run") as cargo, \
+                mock.patch.object(guard.sys, "argv", ["dev-regressions.py", "--build-archipelago"]):
+            guard.main()
+        filters = [argument for name, kind in sorted(guard.external_targets()) if kind != "lib"
+                   for argument in (f"--{kind}", name)]
+        cargo.assert_called_once_with(
+            ["cargo", "test", "--locked", "--workspace", "--lib", *filters, "--no-run",
+             "--message-format=json-render-diagnostics"], ROOT / "services/catalyst")
+
     def test_provisioned_build_keeps_every_required_target(self):
         with mock.patch.dict(os.environ, {"CATALYST_TEST_SHARD": "2/3"}), \
                 mock.patch.object(guard, "run", return_value="--exclude\ncatalyst-social\n") as planner:
