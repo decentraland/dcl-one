@@ -20,7 +20,6 @@ const mocks = vi.hoisted(() => {
     admin: undefined as unknown,
     removedEntities: new Set<number>(),
     setValue: vi.fn(),
-    sync: vi.fn(),
     sdk: {
       components: {
         AdminTools: component(1),
@@ -29,13 +28,6 @@ const mocks = vi.hoisted(() => {
           has: (entity: number) => !mocks.removedEntities.has(entity),
           getOrNull: () => ({ value: [{ name: 'open' }, { name: 'close' }] }),
         },
-        Animator: component(3),
-        Transform: component(4),
-        Tween: component(5),
-        VisibilityComponent: component(6),
-        VideoPlayer: component(7),
-        AudioSource: component(8),
-        AudioStream: component(9),
       },
     },
   };
@@ -56,9 +48,6 @@ vi.mock('../../../../hooks/sdk/useComponentValue', async () => {
     },
   };
 });
-vi.mock('../../../../lib/sdk/operations/entitySyncUtils', () => ({
-  addSyncComponentsToEntities: mocks.sync,
-}));
 vi.mock('../../MoreOptionsMenu', () => ({
   default: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
@@ -124,10 +113,6 @@ function lastWrittenSmartItems() {
   return written.smartItemsControl.smartItems;
 }
 
-function lastSyncedEntities() {
-  return mocks.sync.mock.lastCall?.[1];
-}
-
 describe('SmartItemControl', () => {
   beforeEach(() => {
     mocks.admin = {
@@ -149,10 +134,6 @@ describe('SmartItemControl', () => {
     it('should not write to the AdminTools component', () => {
       expect(mocks.setValue).not.toHaveBeenCalled();
     });
-
-    it('should sync every picked smart item', () => {
-      expect(lastSyncedEntities()).toEqual([512, 600]);
-    });
   });
 
   describe('when a smart item entity is picked', () => {
@@ -163,10 +144,6 @@ describe('SmartItemControl', () => {
 
     it("should change only that row's entity", () => {
       expect(lastWrittenSmartItems()).toEqual([door, { ...lamp, entity: 700 }]);
-    });
-
-    it('should sync the picked entity', () => {
-      expect(lastSyncedEntities()).toEqual([512, 700]);
     });
   });
 

@@ -473,4 +473,25 @@ describe('createInMemoryStorage', () => {
       expect(await storage.list('')).toHaveLength(0);
     });
   });
+
+  describe('move', () => {
+    it('should move a folder with all that is in it', async () => {
+      const storage = createInMemoryStorage({ 'a/b/1.txt': Buffer.from('1') });
+      await storage.move('a', 'c');
+      expect(await storage.exists('a')).toBe(false);
+      expect(await storage.readFile('c/b/1.txt')).toEqual(Buffer.from('1'));
+    });
+
+    it('should replace a file', async () => {
+      const storage = createInMemoryStorage({ a: Buffer.from('1'), b: Buffer.from('2') });
+      await storage.move('a', 'b');
+      expect(await storage.readFile('b')).toEqual(Buffer.from('1'));
+    });
+
+    it('should refuse a folder that has something in it, and what is not there', async () => {
+      const storage = createInMemoryStorage({ 'a/1': Buffer.from('1'), 'b/2': Buffer.from('2') });
+      await expect(storage.move('a', 'b')).rejects.toThrow('not empty');
+      await expect(storage.move('c', 'd')).rejects.toThrow("doesn't exist");
+    });
+  });
 });

@@ -31,7 +31,9 @@ describe('createSceneRunBridge', () => {
     expect(posted).toEqual([{ to: 'scene', msg: { kind: 'set-scene-frozen', frozen: false } }]);
   });
 
-  it('should post frozen:true when freezing the scene', () => {
+  it('should post frozen:true when pausing the scene', () => {
+    bridge.setRunning(true);
+    posted.length = 0;
     bridge.setRunning(false);
     expect(posted).toEqual([{ to: 'scene', msg: { kind: 'set-scene-frozen', frozen: true } }]);
   });
@@ -66,6 +68,38 @@ describe('createSceneRunBridge', () => {
       bridge.setRunning(true);
       bridge.markRestarted();
       expect(bridge.isStopped()).toBe(false);
+    });
+  });
+
+  describe('when the engine restarts a paused scene and the freeze is sent again', () => {
+    it('should tell the agent the scene is stopped, not paused', () => {
+      bridge.setRunning(true);
+      bridge.setRunning(false);
+      bridge.markRestarted();
+      posted.length = 0;
+      bridge.setRunning(bridge.isRunning());
+      expect(posted).toEqual([
+        { to: 'scene', msg: { kind: 'set-scene-frozen', frozen: true, stopped: true } },
+      ]);
+    });
+  });
+
+  describe('when the pinned scene instance is gone', () => {
+    it('should ask the agent to pin the live one, and report its answer', () => {
+      const answers: boolean[] = [];
+      const channel = {
+        postMessage: (m: unknown) => posted.push(m),
+        close: () => {},
+        onmessage: null as ((ev: { data: unknown }) => void) | null,
+      };
+      const repinning = createSceneRunBridge({ channel, onRepinned: ok => answers.push(ok) });
+      repinning.repin();
+      expect(posted).toEqual([{ to: 'scene', msg: { kind: 'repin-scene' } }]);
+
+      channel.onmessage?.({ data: { to: 'page', msg: { kind: 'scene-repinned', ok: true } } });
+      channel.onmessage?.({ data: { to: 'page', msg: { kind: 'scene-repinned', ok: false } } });
+      expect(answers).toEqual([true, false]);
+      repinning.disconnect();
     });
   });
 

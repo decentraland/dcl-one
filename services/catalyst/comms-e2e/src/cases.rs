@@ -4,7 +4,8 @@
 //! own.
 //!
 //! The fields are closed: one this module does not know fails the parse, so a case cannot ask for
-//! conditions the tool would silently leave out.
+//! conditions the tool would silently leave out. A field that only the simulated layers act on is
+//! declared too, as [`Simulated`]: it is read past knowingly, and a case it changes is not played.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -23,9 +24,26 @@ pub const SCENARIOS: &str = "scenarios";
 pub struct Cases {
     /// The places recordings of the cases are compared with, by name.
     pub references: BTreeMap<String, Reference>,
+    /// How long a play records past the end of its script when its case holds a hop: what a held
+    /// burst sets off in the observer's playback lasts up to several seconds.
+    pub after_hold_ms: f64,
+    /// How long a key a step taps stays down.
+    pub tap_ms: f64,
+    /// Absent, the file leaves the rule to the tools that measure.
+    pub settle: Option<Settle>,
     /// Movement scripts by name.
     pub scripts: BTreeMap<String, Vec<Step>>,
     pub cases: Vec<Case>,
+}
+
+/// The start of a window that the measures of position leave out, while the observer's delay still
+/// settles: `ms` of a window of `window_ms` or longer. A play records the whole window whatever this
+/// says; the tools that measure the recording apply it.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settle {
+    pub ms: f64,
+    pub window_ms: f64,
 }
 
 /// Where a set of recordings was made.
@@ -43,7 +61,8 @@ pub struct Reference {
 
 /// One step of a script: press `keys` and wait `ms`, play `during`, or move until the distance to
 /// the observer crosses `until_*_m` (giving up after `max_ms`), then release them; or `tap` a key;
-/// or move to a point (`move_to`); or start the case's [`Hold`] (`hold`).
+/// or move to a point (`move_to`); or start the case's [`Hold`] (`hold`); or wait for the clock
+/// (`until_clock`).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Step {
@@ -58,6 +77,23 @@ pub struct Step {
     pub until_closer_m: Option<f64>,
     pub max_ms: Option<f64>,
     pub move_to: Option<MoveTo>,
+    pub until_clock: Option<Clock>,
+}
+
+/// The next moment `at_ms` into a period of `every_ms` of the wall clock, unix milliseconds: where
+/// a scene that moves its platforms by that clock has them at one place.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Clock {
+    pub every_ms: f64,
+    pub at_ms: f64,
+}
+
+impl Clock {
+    /// How long after `wall` it is, milliseconds.
+    pub fn wait_ms(self, wall: f64) -> f64 {
+        (self.at_ms - wall).rem_euclid(self.every_ms)
+    }
 }
 
 /// A straight move at one speed over `ms`, to `x` metres east and `z` metres north of where the
@@ -89,7 +125,13 @@ pub enum Layer {
     OnRequest,
 }
 
-/// Where the sender stands before the script, and the point it faces: world metres.
+/// The value of a field that only the layers simulating a case act on, the replication rig and
+/// the self replica. Nothing here acts on it.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(transparent)]
+pub struct Simulated<T>(pub T);
+
+/// Where a client stands before the script, and the point it faces: world metres.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Start {
@@ -114,6 +156,8 @@ pub struct Case {
     pub hold: Option<Hold>,
     /// Absent, the sender starts where the runner places it.
     pub start: Option<Start>,
+    /// Absent, the observer stands `distance_m` from the sender's start, where the runner places it.
+    pub observer: Option<Start>,
     pub tier: Tier,
     /// How far the observer stands from the sender's start, metres.
     pub distance_m: Option<f64>,
@@ -123,9 +167,12 @@ pub struct Case {
     #[serde(default)]
     pub real_realm: bool,
     /// What the simulated layers cannot model of the case.
-    pub model_gap: Option<String>,
+    pub model_gap: Option<Simulated<String>>,
     /// Whether the simulated layers also model the live clients' own send timing.
-    pub hosts: Option<bool>,
+    pub hosts: Option<Simulated<bool>>,
+    /// The share of its scene's replies that the simulated sender takes in a frame late, percent.
+    /// A live client has no command for it.
+    pub late_replies_pct: Option<Simulated<f64>>,
 }
 
 /// One hop held for `ms` from the script's `hold` step ([`crate::fault::FaultLink::hold`]).
@@ -182,6 +229,22 @@ impl Cases {
     }
 
     fn validate(&self) -> Result<()> {
+        ensure!(
+            self.after_hold_ms.is_finite() && self.after_hold_ms >= 0.0,
+            "after_hold_ms {} is not a length",
+            self.after_hold_ms
+        );
+        ensure!(
+            self.tap_ms.is_finite() && self.tap_ms > 0.0,
+            "tap_ms {} is not a length",
+            self.tap_ms
+        );
+        if let Some(Settle { ms, window_ms }) = self.settle {
+            ensure!(
+                window_ms.is_finite() && (0.0..window_ms).contains(&ms),
+                "settle leaves out {ms} ms of a window of {window_ms} ms"
+            );
+        }
         for (name, steps) in &self.scripts {
             check_steps(steps).with_context(|| format!("script `{name}`"))?;
         }
@@ -230,7 +293,8 @@ impl Cases {
     }
 }
 
-fn any_hold(steps: &[Step]) -> bool {
+/// Whether a step of a script holds the case's hop.
+pub(crate) fn any_hold(steps: &[Step]) -> bool {
     steps.iter().any(|step| step.hold || any_hold(&step.during))
 }
 
@@ -239,6 +303,12 @@ fn check_steps(steps: &[Step]) -> Result<()> {
         let times = [step.ms, step.max_ms, step.move_to.map(|to| to.ms)];
         for ms in times.into_iter().flatten() {
             ensure!(ms.is_finite() && ms >= 0.0, "a step of {ms} ms");
+        }
+        if let Some(Clock { every_ms, at_ms }) = step.until_clock {
+            ensure!(
+                every_ms.is_finite() && (0.0..every_ms).contains(&at_ms),
+                "a wait for {at_ms} ms into a period of {every_ms} ms"
+            );
         }
         check_steps(&step.during)?;
     }
