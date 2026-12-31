@@ -210,6 +210,7 @@ export {
   type ShopEthereumCheckState,
   type ShopEthereumCheckRows,
   type ShopEthereumFunds,
+  type ShopFeeToken,
   type ShopEthereumUsd,
   type ShopUsdRate
 } from './shopEthereumFunds'

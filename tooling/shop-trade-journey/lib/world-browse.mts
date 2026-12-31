@@ -24,7 +24,10 @@ export const urnOf = (item: Item) => "urn:decentraland:amoy:collections-v2:" + i
 // An owned copy adds its token number to the item's URN: the Backpack selects one, and the Shop's try-on has none.
 const isOf = (item: Item) => {
   const urn = urnOf(item);
-  return (value: string) => value.toLowerCase() === urn || value.toLowerCase().startsWith(urn + ":");
+  return (value: string) => {
+    const candidate = value.toLowerCase();
+    return candidate === urn || (candidate.startsWith(urn + ":") && /^\d+$/.test(candidate.slice(urn.length + 1)));
+  };
 };
 export function wearState(reports: Preview[], item: Item) {
   const same = isOf(item);

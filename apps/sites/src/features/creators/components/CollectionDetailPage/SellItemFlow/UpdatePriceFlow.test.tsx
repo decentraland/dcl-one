@@ -165,7 +165,7 @@ describe('UpdatePriceFlow', () => {
   })
 
   it('shows only "Updating price" to a social-login creator', async () => {
-    prepared = { kind: 'ready', order: ORDER, review: { live: () => true } }
+    prepared = { kind: 'ready', order: ORDER, review: { live: () => true, seen: undefined } }
     renderFlow('managed')
     await submitPrice('80')
     expect(screen.getByTestId('update-price-pending-label')).toHaveTextContent(/updating price/i)
@@ -174,7 +174,7 @@ describe('UpdatePriceFlow', () => {
   })
 
   describe("when an email account's listing is read before it is re-priced", () => {
-    const review = { live: () => true }
+    const review = { live: () => true, seen: undefined }
     it('should wait for it, saying so, then send the order it read, once', async () => {
       prepared = { kind: 'reading' }
       renderFlow('managed')
@@ -252,7 +252,7 @@ describe('UpdatePriceFlow', () => {
       await act(async () => last(update.mutate)[1].onError?.(new Error('relay down')))
       expect(asked).toBe(1)
       // Read again under a sign-in that has since changed.
-      prepared = { kind: 'ready', order: ORDER, review: { live: () => false } }
+      prepared = { kind: 'ready', order: ORDER, review: { live: () => false, seen: undefined } }
       await userEvent.click(screen.getByTestId('sale-error-retry'))
       await userEvent.click(screen.getByTestId('update-price-submit'))
       expect(update.mutate).toHaveBeenCalledTimes(1)
@@ -261,7 +261,7 @@ describe('UpdatePriceFlow', () => {
 
     it('should offer no retry once the old order is down and its review is over, saying how to go on', async () => {
       let live = true
-      prepared = { kind: 'ready', order: ORDER, review: { live: () => live } }
+      prepared = { kind: 'ready', order: ORDER, review: { live: () => live, seen: undefined } }
       renderFlow('managed')
       await submitPrice('80')
       await act(async () => last(update.mutate)[0].onCancelled?.({ beneficiary: ADDRESS, expiresAt: NO_EXPIRATION }))
@@ -274,7 +274,7 @@ describe('UpdatePriceFlow', () => {
 
     it("should not say the old price was removed when the review ended before that", async () => {
       let live = true
-      prepared = { kind: 'ready', order: ORDER, review: { live: () => live } }
+      prepared = { kind: 'ready', order: ORDER, review: { live: () => live, seen: undefined } }
       renderFlow('managed')
       await submitPrice('80')
       live = false

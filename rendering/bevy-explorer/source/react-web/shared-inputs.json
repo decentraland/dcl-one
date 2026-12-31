@@ -1291,11 +1291,23 @@
           "kind": "regular"
         },
         {
+          "name": "last-try.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "last-try.ts",
+          "kind": "regular"
+        },
+        {
           "name": "mana-format.ts",
           "kind": "regular"
         },
         {
           "name": "ownership.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "relay-refusal.ts",
           "kind": "regular"
         },
         {
@@ -16034,7 +16046,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "eb0544bbc0ff832087be6c487a834b6b9cfdbce72164d9921b0afe65d4dc2091"
+      "sha256": "ed8bc24fc197f8c70d6dd968f58f9d3f76fd1f5c64bb22db73ed5e2655281f9f"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -20486,7 +20498,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
-      "sha256": "4ac28f4dfe7e24e698ef0f80dca10724214e383c4eaecaadec44dd3c455e3ec3"
+      "sha256": "e54c81bf43401a0f9dedf4072ecffe4abeb3214bd8c58cb6b5309c1bcc161c36"
     },
     {
       "path": "library/ui/apps/shop/ShopBids.module.css",
@@ -20614,7 +20626,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumFundsCheck.tsx",
-      "sha256": "34f993708b06691aec7128400a25c357569f9b52066042cf0ecaa44500fe4168"
+      "sha256": "398ab554ccaac107dfc24be5f4123df12b1e8cb649dc0e3cbeee8c218ca4cb4b"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumItemArt.module.css",
@@ -21150,7 +21162,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "6ea8c74ef9970a5f80467e976c7c626b3621ae7eada6126a99859f94eebc4c7c"
+      "sha256": "b0f76518a2a96b4d3ee5892c42ac7e196d14bcf4b3c8d35fb16c027fa156f365"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -21194,7 +21206,7 @@
     },
     {
       "path": "library/ui/apps/shop/shopEthereumFunds.ts",
-      "sha256": "970a8ec75e59b48cece9d593dc02d72b3f62f62a9fefc2eea0625a2e4fd963a0"
+      "sha256": "442796f4259e2a4869aabe18059c29f968f53a620d63bee87541786b03daf553"
     },
     {
       "path": "library/ui/apps/shop/tryOn.ts",

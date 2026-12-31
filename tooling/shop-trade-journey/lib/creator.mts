@@ -1,10 +1,14 @@
 // What a creator does with its own collections in My store and in Create, and what a buyer sees of it. The use cases find the
 // collections by the wallet of their creator and by the names that `collections.mts` gives them.
-import { parseEther, parseAbi, type Hex } from "viem";
-import { watchAndReload } from "./watch.mts";
+import { concatHex, encodeFunctionData, padHex, parseEther, parseAbi, size, toHex, type Hex } from "viem";
+import { CALLS } from "./asked.mts";
+import { checkPost, envelope } from "./polygon-relay.mts";
+import { guarded } from "./browser.mts";
+import { observers, closeObserver, readOnly } from "./timing-views.mts";
+import { observe, watchAndReload } from "./watch.mts";
 import { CREATOR } from "./case.mts";
 import { rowOf, type NewCollection } from "./create.mts";
-import { opensSalesTo } from "./direct.mts";
+import { LATE_MS, oneStoreCancellation, opensSalesTo } from "./direct.mts";
 import { opensSales, sellsNew } from "./stops.mts";
 import { Waiting, type Stops, type StepTools } from "./evidence.mts";
 import { AMOY } from "./places.mts";
@@ -105,7 +109,7 @@ export async function readHats(sites: string, creator: Hex, chain: Context["chai
 
 export async function hatsBlocked(id: string, sites: string, creator: Hex | undefined, chain: Context["chain"]) {
   if (!usesHats(id) && id !== PREPARE) return null;
-  if (id === "UC-23a" || id === "UC-23b") {
+  if (id === "UC-22b" || id === "UC-23a" || id === "UC-23b") {
     const flag = "dapps-offchain-public-item-orders";
     const reply = await fetch(sites + "/internal/feature-flags?app=dapps&variants=1", { signal: AbortSignal.timeout(20_000) });
     if (!reply.ok) {
@@ -212,19 +216,66 @@ export const PREPARE_HATS: Scenario = {
   steps: c => [prepareHat(c, "own"), prepareHat(c, "discount")],
 };
 
-/** Leaves the collection with the Shop not let to sell its items, as the next run of the use case needs it. */
-export const closesSales = (c: Context, item: () => Made | undefined): Step => ({
-  name: "The Shop can't sell the collection's items again, as before", part: "after", always: true,
-  actor: "Chain",
-  onFailure: "goes on",
-  async run() {
-    const its = item();
-    if (!its || !c.gas || !(await sellsIn(c, its.contract))) return "It couldn't already";
-    await opensSalesTo(c, c.a, its.contract, AMOY.marketplace, false);
-    if (await sellsIn(c, its.contract)) throw new Error("the chain still lets it");
-    return "The creator's wallet turned it off";
-  },
-});
+/** Remember only the dedicated collection that this run found disabled and then enabled. */
+export function firstSale(c: Context) {
+  let off: Hex | undefined, signed: Hex | undefined, first = 0;
+  let restoring = false;
+  const { a, chain } = c;
+  const check = async (item: Made) => {
+    const address = item.contract as Hex;
+    const [name, creator, enabled] = await Promise.all([
+      chain.readContract({ address, abi: MINTERS, functionName: "name" }),
+      chain.readContract({ address, abi: MINTERS, functionName: "creator" }),
+      sellsIn(c, address),
+    ]);
+    if (name !== KEPT || creator.toLowerCase() !== a.address.toLowerCase()) throw new Error("Expected A's dedicated collection");
+    if (enabled !== false) throw new Error("The marketplace must have no permission at the start");
+    if (!c.gas || a.wallet.holds) return;
+    if (a.wallet.signedMeta || chain.chain.id !== AMOY.chain.id) throw new Error("Expected an isolated Amoy wallet");
+    off = address;
+    first = a.relayed.length;
+    a.wallet.signedMeta = (to, call, signature, _nonce, split) => {
+      const enable = encodeFunctionData({ abi: CALLS, functionName: "setMinters", args: [[AMOY.marketplace], [true]] });
+      if (!split || signed || to.toLowerCase() !== address.toLowerCase() || call.toLowerCase() !== enable)
+        throw new Error("Unexpected collection permission");
+      signed = envelope(a.address, call, signature, split);
+    };
+  };
+  const restore: Step = {
+    name: "The Shop can't sell the collection's items again, as before", part: "after", always: true,
+    actor: "Chain", onFailure: "goes on",
+    async run() {
+      if (!off || restoring || (!signed && a.relayed.length === first)) return "No permission to restore";
+      const address = off;
+      const reconcile = new Error("Reconcile the enable of the collection before changing its permission");
+      if (!signed || a.relayed.length !== first + 1) throw reconcile;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const hash = await Promise.race([a.relayed[first]!, new Promise<null>(resolve => {
+        timer = setTimeout(resolve, LATE_MS, null);
+      })]).finally(() => clearTimeout(timer));
+      if (hash === "none") return "The relay refused the enable";
+      if (!hash) throw reconcile;
+      try {
+        const receipt = await chain.waitForTransactionReceipt({ hash, timeout: LATE_MS });
+        if (receipt.transactionHash !== hash || receipt.to?.toLowerCase() !== address.toLowerCase()) throw reconcile;
+        if (receipt.status === "reverted") return "The enable reverted";
+        const tx = await chain.getTransaction({ hash });
+        if (receipt.status !== "success" || tx.hash !== hash || tx.chainId !== AMOY.chain.id || tx.value !== 0n ||
+            !receipt.blockHash || tx.blockHash !== receipt.blockHash || tx.blockNumber !== receipt.blockNumber ||
+            tx.to?.toLowerCase() !== address.toLowerCase() || tx.input.toLowerCase() !== signed.toLowerCase()) throw reconcile;
+        const blockNumber = await chain.getBlockNumber({ cacheTime: 0 });
+        if (blockNumber < receipt.blockNumber) throw reconcile;
+        const enabled = await chain.readContract({ address, abi: MINTERS, functionName: "globalMinters", args: [AMOY.marketplace], blockNumber });
+        if (enabled !== true) throw reconcile;
+      } catch { throw reconcile; }
+      restoring = true;
+      await opensSalesTo(c, a, address, AMOY.marketplace, false);
+      if (await sellsIn(c, address) !== false) throw new Error("the chain still lets it");
+      return "The creator's wallet turned it off";
+    },
+  };
+  return { check, restore };
+}
 
 const link = (page: Person["page"], name: string) => page.getByRole("link", { name, exact: true });
 /** What a dialog of My store says when it fails, or its end. */
@@ -248,9 +299,10 @@ export async function storeRow(c: Context, s: StepTools, collection: string, nam
   await s.shot("the item, in My store");
   return row;
 }
-type StoreChange = { name: string; credits: number; collection?: string } | { name: string; left: () => number } | { discount: "active" | "cancelled" };
+type Listed = { name: string; credits: number; collection?: string };
+type StoreChange = Listed | { name: string; left: () => number } | { discount: "active" | "cancelled" };
 
-async function storeView(page: Person["page"], change: StoreChange) {
+async function storeView(page: Person["page"], change: StoreChange | { name: string; removed: true }) {
   if ("discount" in change) {
     const rows = page.getByTestId("creator-sale").filter({ visible: true });
     const running = rows.and(page.locator('[data-status="active"], [data-status="scheduled"]'));
@@ -277,10 +329,14 @@ async function storeView(page: Person["page"], change: StoreChange) {
   }
   const price = (await row.locator("[data-state]:visible").allInnerTexts()).join(" ").trim();
   const list = await row.getByTestId("store-item-list").isVisible();
+  if ("removed" in change) {
+    const unlisted = await row.locator('[data-state="unlisted"]:visible').isVisible();
+    return { ok: unlisted && list && !/on sale/i.test(price), shown: (price || "no status") + (list ? ", Put on sale" : "") };
+  }
   return { ok: !list && /on sale for/i.test(price) && /credits?/i.test(price) && figure(price) === change.credits, shown: (price || "no price") + (list ? ", Put on sale" : "") };
 }
 
-export function storePage(c: Context, change: StoreChange): Step {
+export function storePage(c: Context, change: StoreChange, keep?: (page: Person["page"]) => Promise<void>): Step {
   const discount = "discount" in change;
   const what = discount ? `the ${PCT}% discount ${change.discount === "active" ? "running" : "ended"}`
     : "left" in change ? "the stock after issuing copies" : `the item for ${change.credits} Credits`;
@@ -296,8 +352,28 @@ export function storePage(c: Context, change: StoreChange): Step {
         await dialog.getByRole("button", { name: done === "shop-primary-listed" ? "Done" : "Close", exact: true }).last().click();
         await dialog.waitFor({ state: "hidden", timeout: PAGE_MS });
       }
-      const failures = await watchAndReload(page, () => storeView(page, change), s, discount ? what : change.name);
-      if (failures.length) throw new Error(failures.join(". "));
+      // Measure the original tab first. Keep its document for the return from Manage.
+      await keep?.(page);
+      let tab: Person["page"] | undefined;
+      try {
+        const reload = keep ? { async reload(options: { waitUntil: "domcontentloaded"; timeout: number }) {
+          tab = await c.a.context.newPage();
+          observers.add(tab);
+          await tab.route("**/*", route => readOnly(route, c.sites));
+          c.a.page = tab;
+          s.note("Reloading in a separate read-only tab");
+          await tab.goto(page.url(), options);
+          await tab.reload(options);
+        } } : page;
+        const failures = await watchAndReload(reload, () => storeView(c.a.page, change), s, discount ? what : change.name);
+        if (failures.length) throw new Error(failures.join(". "));
+      } finally {
+        c.a.page = page;
+        if (tab) {
+          await closeObserver(tab);
+          await page.bringToFront();
+        }
+      }
     },
   };
 }
@@ -368,6 +444,7 @@ export async function endsDiscountInStore(c: Context, s: StepTools): Promise<str
   if ((await row.count()) > 1) throw new Error("more than one discount is running");
   await s.shot("the discount that is running");
   await row.getByTestId("creator-sale-end").click();
+  oneStoreCancellation(c.a);
   await row.getByTestId("creator-sale-end-confirm").click();
   const [ended, failed] = [page.getByTestId("creator-sale").and(page.locator('[data-status="cancelled"]')), page.getByTestId("creator-sale-end-error")];
   await appears(page, s, ended.or(failed).first(), INDEXED_MS);
@@ -404,7 +481,10 @@ export async function changesPrice(c: Context, s: StepTools, name: string, credi
   await finishesInCreate(c, s);
 }
 export async function takesOffSale(c: Context, s: StepTools, name: string): Promise<void> {
-  await (await opensInCreate(c, s, HATS, name)).getByTestId("item-actions").click();
+  await removeRow(c, s, await opensInCreate(c, s, HATS, name));
+}
+async function removeRow(c: Context, s: StepTools, row: ReturnType<typeof rowOf>) {
+  await row.getByTestId("item-actions").click();
   await c.a.page.getByTestId("item-remove-from-sale").click();
   const confirm = c.a.page.locator('[data-testid="remove-listing-confirm"]:enabled');
   await confirm.waitFor({ timeout: PAGE_MS });
@@ -467,3 +547,111 @@ export const cantBuyIt = (c: Context, item: () => Made): Step => ({
 });
 /** A check of one request about an item that is known only once the steps run. */
 export const about = (item: () => Made, stops: (i: Made) => Stops): Stops => (asked) => stops(item())(asked);
+
+// Create puts the signature length immediately after the unpadded call (functionDataCall).
+function createCancellation(from: Hex, call: Hex, signature: Hex) {
+  const word = (n: number) => toHex(n, { size: 32 });
+  if (size(signature) !== 65 || !/1[bc]$/i.test(signature)) throw new Error("Unexpected removal signature");
+  return concatHex(["0xd8ed1acc", padHex(from), word(96), word(128 + size(call)), word(size(call)),
+    call, word(65), padHex(signature, { size: 96, dir: "right" })]);
+}
+
+export const mayPayRemoval = (a: Person) => !a.cut.length && !a.wallet.submissions && a.relayed.length === 1 &&
+  a.relay.length === 1 && a.relay[0]!.notSent === true;
+
+/** Install before Manage opens its tab. Only that tab can post the cancellation this wallet just signed. */
+export async function guardRemoval(c: Context, url: string) {
+  const { a } = c;
+  const { wallet } = a;
+  if (!c.gas || wallet.holds || wallet.signedMeta || !a.relayReply || a.relayed.length || a.cut.length)
+    throw new Error("Expected one isolated removal");
+  oneStoreCancellation(a);
+  let tab: Person["page"] | undefined, submitted = false;
+  let signed: NonNullable<Parameters<typeof checkPost>[2]> | undefined;
+  const stop = () => {
+    a.cut.push("Unexpected removal request");
+    throw new Error("Unexpected removal request");
+  };
+  wallet.signedMeta = (to, call, signature, nonce, split) => {
+    if (!tab || signed || submitted || split || a.cut.length || to.toLowerCase() !== AMOY.marketplace.toLowerCase()) return stop();
+    signed = { to, call, nonce, data: createCancellation(a.address, call, signature) };
+  };
+  await a.context.route("**/transactions-api/**", guarded(async route => {
+    const req = route.request();
+    if (req.method() !== "POST") return route.fallback();
+    if (!tab || submitted || !signed || a.cut.length || req.url() !== c.sites + "/transactions-api/v1/transactions" ||
+        req.redirectedFrom() || req.frame() !== tab.mainFrame() || tab.url() !== url || a.relayed.length) return stop();
+    let postData: string;
+    try {
+      const body = req.postDataJSON();
+      checkPost(body, a.address, signed);
+      postData = JSON.stringify(body);
+    } catch { return stop(); }
+    submitted = true;
+    const record = a.relayReply!(req);
+    try {
+      const response = await route.fetch({ maxRedirects: 0, maxRetries: 0, postData });
+      record(response.status(), await response.json().catch(() => null));
+      await route.fulfill({ response });
+    } catch {
+      record(0, null);
+      a.cut.push("The removal reply could not be delivered");
+      await route.abort();
+    }
+  }));
+  return {
+    bind(page: Person["page"]) { tab = page; },
+    finish() {
+      if (!submitted || a.cut.length || !(a.relay[0]?.hash || wallet.sent.length)) throw new Error("No confirmed removal request from Manage");
+    },
+  };
+}
+
+async function removeInManage(c: Context, s: StepTools, item: Listed) {
+  const a = c.a;
+  const store = a.page;
+  if (!(await storeView(store, item)).ok) throw new Error("My store no longer shows the listing to remove");
+  const manage = store.getByTestId("store-collection").filter({ has: link(store, HATS) }).getByTestId("store-manage");
+  const url = new URL(await manage.getAttribute("href") ?? "", store.url());
+  if (url.origin !== c.sites || !/^\/create\/collections\/[\w-]+$/.test(url.pathname) ||
+      url.search || url.hash || await manage.getAttribute("target") !== "_blank") throw new Error("Expected Manage to open this collection in Create");
+  const gate = await guardRemoval(c, url.href);
+  const [tab] = await Promise.all([a.context.waitForEvent("page", { timeout: PAGE_MS }), manage.click()]);
+  try {
+    await tab.waitForURL(url.href, { timeout: PAGE_MS });
+    a.page = tab;
+    const row = rowOf(tab, item.name);
+    await row.getByTestId("item-sale-status").waitFor({ timeout: PAGE_MS });
+    await row.scrollIntoViewIfNeeded();
+    await s.shot("Manage opened this item’s collection");
+    gate.bind(tab);
+    await removeRow(c, s, row);
+    gate.finish();
+  } finally {
+    a.page = store;
+    await tab.close().catch(() => {});
+    await store.bringToFront();
+  }
+}
+
+export function storeRemoval(c: Context, item: Listed) {
+  let original: import("playwright-core").JSHandle<Document> | undefined;
+  const unchanged = async () => {
+    if (!original || !await original.evaluate(doc => doc === document).catch(() => false))
+      throw new Error("The original My store page was reloaded or closed");
+  };
+  const listed = storePage(c, item, async page => { original = await page.evaluateHandle(() => document); });
+  const removed: Step = {
+    name: "A sees the item off sale in My store without reloading", actor: "A", part: "then", onFailure: "goes on",
+    async run(s) {
+      await observe(async () => {
+        await unchanged();
+        return storeView(c.a.page, { name: item.name, removed: true });
+      }, s, item.name + " off sale", true);
+    },
+  };
+  return { listed, removed, async remove(s: StepTools) {
+    await unchanged();
+    await removeInManage(c, s, item);
+  } };
+}

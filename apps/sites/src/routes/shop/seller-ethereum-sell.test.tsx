@@ -519,8 +519,9 @@ describe("when an email account sells its token on Ethereum", () => {
     await waitFor(() => expect(asked).toBe(true));
     setThirdwebSession({ token: "example-session-1", address: SELLER });
     view.setHost({ identity: testIdentity(SELLER, 365 * 86_400_000), walletKind: "managed" });
-    // Still the sale under way, not this account's own empty form.
-    expect(screen.getByRole("progressbar", { name: /the listing/ })).toBeInTheDocument();
+    // Still the sale under way, not this account's own empty form, and with nothing of the wallet that sells.
+    expect(screen.getByRole("progressbar", { name: "Finishing the last request…" })).toBeInTheDocument();
+    expect(screen.getByTestId("shop-sell")).not.toHaveTextContent(/wallet/i);
     expect(screen.queryByLabelText("Price")).toBeNull();
     expect(screen.queryByTestId("shop-sell-blocked")).toBeNull();
   });

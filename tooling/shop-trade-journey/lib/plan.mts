@@ -24,7 +24,7 @@ const GAS = {
   "relayed: buy new": [380_600, 416_500, true], "relayed: buy two new": [597_000, 640_000, false], "relayed: buy a listed new item": [480_000, 560_000, false],
   "relayed: buy a token": [457_000, 489_000, true], "relayed: cancel": [95_300, 113_200, true], "relayed: transfer": [115_000, 160_000, false],
   "buy new": [349_700, 420_000, true], "buy two new": [565_000, 620_000, false], "take a listing or an offer": [424_400, 434_200, true],
-  "relayed: pay with Credits": [677_000, 780_000, true], "relayed: pay for two with Credits": [740_000, 860_000, false], "pay with Credits": [480_000, 580_000, false],
+  "relayed: pay with Credits": [677_000, 780_000, true], "relayed: pay for two with Credits": [893_000, 1_000_000, false], "pay with Credits": [480_000, 580_000, false],
   "allow MANA": [46_000, 60_000, false], "allow items": [47_000, 60_000, false], "disallow": [30_000, 50_000, false], "cancel": [72_000, 100_000, false], "transfer": [80_000, 120_000, false],
   "take a LAND's listing or offer": [350_000, 500_000, false], "transfer a LAND": [130_000, 220_000, false],
   "rent": [350_000, 500_000, false], "take a rental down": [55_000, 80_000, false], "claim": [140_000, 230_000, false],
@@ -32,6 +32,8 @@ const GAS = {
   "relayed: open sales": [110_000, 160_000, false], "close sales": [45_000, 80_000, false], "relayed: issue": [180_000, 260_000, false], "end a discount": [70_000, 110_000, false],
 } as const satisfies Record<string, readonly [number, number, boolean]>;
 type Gas = keyof typeof GAS;
+export const gasUnits = (action: "allow MANA" | "allow items" | "disallow" | "buy new" | "buy two new" | "buy a token" | "cancel" | "transfer") =>
+  GAS[`relayed: ${action}`][0];
 
 /** `part`: what it is for. `spare`: sent only when the relay refuses the one before it. */
 export type Sent = { part: "top-up" | "setup" | "use case" | "cleanup"; by: string; paidBy: string; does: string; gas: Gas; spare?: true; gives?: { to: Funded; gas?: number; mana?: number } };
@@ -648,7 +650,8 @@ export const SENDS: Record<string, (p: Pages) => void> = {
   },
   "UC-22b": (p) => {
     makerLists(p, ["the item"]);
-    makerCancels(p);
+    p.relayed(MAKER, "Removes the listing in Manage", "relayed: cancel", "Only the listing just signed.", "cancel");
+    p.entry.cancels.push("The creator cancels once if the page did not submit the removal.");
   },
   "UC-22e": (p) => {
     p.relayed(MAKER, "Issues two copies to B", "relayed: issue", `Gives B those copies. ${ONCE}`);

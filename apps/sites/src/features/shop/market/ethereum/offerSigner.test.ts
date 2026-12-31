@@ -24,7 +24,7 @@ const { land, estate } = landNetwork(CHAIN.ETHEREUM);
 const FINGERPRINT = `0x${"f0".repeat(32)}` as const;
 const PRICE = 5n * 10n ** 18n;
 /** A confirmation that stays live. */
-const REVIEW = { live: () => true };
+const REVIEW = { live: () => true, seen: undefined };
 const WEEK = 7 * 86_400_000;
 
 describe("an email account's offer on Ethereum", () => {
@@ -240,7 +240,7 @@ describe("an offer on Ethereum signed through Magic", () => {
     return createBidTrade(
       {
         provider: intentProvider(managedShopProvider(account, asked, everyday, undefined, signOffer), confirmIntent(intent), live),
-        review: { live },
+        review: { live, seen: undefined },
         asset: { contractAddress: land, chainId: CHAIN.ETHEREUM, tokenId: "7" },
         priceWei: PRICE,
         expiresAtMs,
@@ -271,7 +271,7 @@ describe("an offer on Ethereum signed through Magic", () => {
       return createBidTrade(
         {
           provider: intentProvider(managedShopProvider(account, asked, everyday, undefined, signOffer), confirmIntent(intent), live),
-          review: { live },
+          review: { live, seen: undefined },
           asset: { contractAddress: land, chainId: CHAIN.ETHEREUM, tokenId: "7" },
           priceWei: PRICE,
           expiresAtMs,
