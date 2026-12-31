@@ -6642,6 +6642,14 @@
           "kind": "regular"
         },
         {
+          "name": "backpackJustBought.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "backpackJustBoughtPage.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "backpackLists.test.tsx",
           "kind": "regular"
         },
@@ -14319,7 +14327,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/emotes.ts",
-      "sha256": "1752856bc54f54319ba8f02ec5e381ca6aa0c9af4efa8229571f45088c9bc593"
+      "sha256": "35695788a91baf0c789463832a341e542f326b364662096dfd200a711556399a"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/events.ts",
@@ -14443,7 +14451,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/urns.ts",
-      "sha256": "604d3992e96ee7bd1fd8f397524078ebd138ed200e2bb358ba8d1b16ed27654b"
+      "sha256": "c26254fc79601b0a5fceda0e272991b481df7531d4a8c473aea6bb8fa8d42769"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/voice.ts",
@@ -14455,7 +14463,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/wearables.ts",
-      "sha256": "63a064597f5c0a0b6244048ea9e4ab73ce622424b377df8b479c2c5050414110"
+      "sha256": "074f2d64e8b80a8f0b9979d7c8dedd9680f4726d9b3efbfabef7b7ea534de194"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/welcome.ts",
@@ -14643,7 +14651,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCatalog.test.ts",
-      "sha256": "a05b11bff0ee845fe3562ee59ad22c14d82cbc4eee8944019462586d3106af19"
+      "sha256": "422d96be7ac50177a5d944c826da2eef25b603f8955c74ab65e6587ec8c77cdb"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeChat.test.ts",
@@ -14719,7 +14727,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeOwnedCopies.test.ts",
-      "sha256": "1e4d4674919941ae7dfbb28bf6b6e9691b6e5455d4690a16d0dfe1bf6c57ff7a"
+      "sha256": "0174f042601bcc02e56fa891641d41d8e279c95765806ed9d19e56500038568f"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePassportPreview.test.ts",
@@ -15242,7 +15250,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "fa8f1d1b3d631d4131489213cd00f60dbc081696c0fd5029e8e51a36c9d8ad7d"
+      "sha256": "b11c975ab68acde2b6a55352143ee557c5b633ff765eceddba0865b002bd5bb6"
     },
     {
       "path": "library/explorer-core/engine/realmKind.ts",
@@ -15578,7 +15586,7 @@
     },
     {
       "path": "library/explorer-core/features/shop/shopEvent.ts",
-      "sha256": "64abc1eec034a12326c08335dc29d1ae60b2dcec5d548410dc343dc407adba06"
+      "sha256": "725211cb2b44ca1c04ff5af468e0378b328bd8095020c05888e39efdfd287281"
     },
     {
       "path": "library/explorer-core/features/voice/nearbyVoicePrefs.ts",
@@ -17886,11 +17894,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "sha256": "1717adbff6bb2d8bb34dd52edde008ee91e224ae5781b28bff209746cded4d40"
+      "sha256": "14f8f13b6179e6be5c6636fb6f33c9c7cce65d66c28b60bf1ce747e1f94e6381"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "71293418a87e55ea8d5df1de518444bce53ab79c4616b73534c5b9c2573fd290"
+      "sha256": "6f92af70f4b65c99c98e1c7f0ad1ef88bd91b2c63eaa9d93ed19d278a1699fef"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -17902,7 +17910,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/boughtRefresh.ts",
-      "sha256": "2a017bc72091d7f3f269e45861d269692534098c5d62a64070fe3cbcf7dd7ff4"
+      "sha256": "30d8659612395af8aa2788d1237e49a7c62685879694751afa2f9d4ecbe712b0"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/categoryIcons.tsx",
@@ -19082,7 +19090,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "f322a86a8bbca71b865cb68bf76cda91716c4590e93ca1b38e6be0bc58e9bd3f"
+      "sha256": "83d21039f1b29c04ba70f7c1c4e0571597f941402b68e14444b3e663f4a73fb2"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19647,6 +19655,14 @@
     {
       "path": "library/ui/apps/hud/test/hosted/backpackHints.test.tsx",
       "sha256": "69495749383c6237c7ae7be2f554f8972fa4ae798da00582d91c95deeb13b45d"
+    },
+    {
+      "path": "library/ui/apps/hud/test/hosted/backpackJustBought.test.tsx",
+      "sha256": "0ffbe73340a14eedcd5a8309d626cc218d14fa12241b5e3269a6f42c0680efc5"
+    },
+    {
+      "path": "library/ui/apps/hud/test/hosted/backpackJustBoughtPage.test.tsx",
+      "sha256": "9789d3ce62042663e0e2ed74995c1525d9598cdb9a15cb3018b63fcf260f1fcc"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackLists.test.tsx",
@@ -23818,7 +23834,7 @@
     },
     {
       "path": "library/ui/components/WearableCard/WearableCard.tsx",
-      "sha256": "02cbbe328916672c58023774326d304fefa9456a97860a59296d884e5569cea2"
+      "sha256": "71393622741da45080318438739c4648e59616f904df838f47ee2bff2a0976d7"
     },
     {
       "path": "library/ui/components/WearableCard/rarity.module.css",
@@ -32375,6 +32391,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/ui/apps/hud/features/backpack/boughtRefresh.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/ui/apps/hud/features/backpack/boughtRefresh.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/ui/apps/hud/features/backpack/boughtRefresh.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
       "to": "library/ui/apps/hud/features/backpack/categoryIcons.tsx",
       "kind": "native:runtime"
     },
@@ -60210,6 +60241,96 @@
     },
     {
       "from": "library/ui/apps/hud/test/hosted/backpackHints.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackJustBought.test.tsx",
+      "to": "library/explorer-core/features/shop/shopEvent.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackJustBought.test.tsx",
+      "to": "library/explorer-core/features/shop/shopEvent.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackJustBought.test.tsx",
+      "to": "library/explorer-core/features/shop/shopEvent.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackJustBought.test.tsx",
+      "to": "library/ui/apps/hud/features/backpack/boughtRefresh.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackJustBought.test.tsx",
+      "to": "library/ui/apps/hud/features/backpack/boughtRefresh.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackJustBought.test.tsx",
+      "to": "library/ui/apps/hud/features/backpack/boughtRefresh.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackJustBought.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackJustBought.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackJustBought.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackJustBoughtPage.test.tsx",
+      "to": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackJustBoughtPage.test.tsx",
+      "to": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackJustBoughtPage.test.tsx",
+      "to": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackJustBoughtPage.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackJustBoughtPage.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackJustBoughtPage.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackJustBoughtPage.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackJustBoughtPage.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackJustBoughtPage.test.tsx",
       "to": "library/ui/apps/hud/test/harness.tsx",
       "kind": "test:runtime"
     },
@@ -103156,6 +103277,16 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/hosted/backpackHints.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/hosted/backpackJustBought.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/hosted/backpackJustBoughtPage.test.tsx",
       "kind": "type"
     },
     {

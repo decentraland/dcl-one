@@ -378,10 +378,12 @@ describe("Evidence", () => {
       mkdirSync(temp);
       assert.throws(() => actors[0]!.wallet.onDispatched!(HASH, "relay"));
       rmSync(temp, { recursive: true });
+      actors[1]!.drainPayments = async () => { actors[1]!.cut.push("refused call"); };
       asks();
       await ended(evidence);
       const saved = JSON.parse(readFileSync(join(evidence.dir, "run.json"), "utf8")) as RunRecord;
       assert.ok(saved.late?.includes("Reconcile " + HASH));
+      assert.match(saved.late!, /Unexpected payment request during checkout.*refused call/);
       assert.match(saved.late!, /A's wallet: it was asked/);
       assert.ok(renderReport(saved).includes("Reconcile " + HASH));
     });

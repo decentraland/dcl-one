@@ -88,7 +88,7 @@ import { eventAnalytics } from '../events/eventFormat'
 import { useEventsData, type EventsData } from '../events/useEventsData'
 import { communityEvents as communityEventsOf } from '../events/eventsStore'
 import { donatePlaceOf, donateSceneKey } from '@explorer-core/features/donate/place'
-import { useBoughtRefresh } from '../backpack/boughtRefresh'
+import { useBoughtRefresh, type JustBought } from '../backpack/boughtRefresh'
 import type { DonatePlace } from '@explorer-core/hostContract'
 import type {
   AvatarColorTarget,
@@ -281,6 +281,8 @@ export interface BackpackState {
   list: Wearable[]
   /** Total matching items for the active filters (drives the pager). */
   total: number
+  /** What was bought in this page and isn't listed yet (../backpack/boughtRefresh): shown, not to be equipped. */
+  justBought?: readonly JustBought[]
   /** Waiting for the catalog page or the worn look. */
   loading: boolean
   /** The page or the look failed to load. */
@@ -5453,7 +5455,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     expireQuietRead(Date.now())
     return quietRead.current.failures
   }, [expireQuietRead])
-  useBoughtRefresh({
+  const justBought = useBoughtRefresh({
     account: chatAccount,
     open: backpackOpen,
     wearables: catalogItems,
@@ -7164,7 +7166,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     },
     queryGifting,
     backpack: {
-      list: lookRequest == null ? catalogItems : NO_WEARABLES, total: catalogTotal,
+      list: lookRequest == null ? catalogItems : NO_WEARABLES, total: catalogTotal, justBought,
       equipped: lookRequest == null ? equippedWearables : NO_WEARABLES,
       loading: catalogLoading || lookRequest === 'loading', failed: catalogFailed || lookRequest === 'failed',
       query: queryCatalog, retry: retryCatalog,
