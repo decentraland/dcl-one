@@ -45,6 +45,7 @@ function OwnedLand({ address, bought, left, onAgain }: { address: string; bought
     "LAND pages",
     (page) => fetchOwnedLandPage(address, page, { client: shopClient() }),
     (page) => page.results.length,
+    (page) => page.results.filter(({ nft }) => left(nft)).map(({ nft }) => tokenKey(nft)),
   );
   const [params] = useSearchParams();
   const mine = bought.filter(({ purchase }) => purchase.kind === "token" && isEthereum(purchase.chainId as ChainId) && landCategoryOf(purchase.contractAddress));
