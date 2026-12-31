@@ -698,9 +698,9 @@ impl Rig {
 }
 
 /// Why the way the observer drew the sender from `from` to `to` refuses `case`
-/// ([`gates::followed`]). Its two hops and its longest stop make even a perfect observer late. Their
-/// delay tails do not count: with their longest delay, a player that stood for a whole leg of a
-/// shuttle would pass.
+/// ([`gates::followed`]). Its two hops and its longest stop make even a perfect observer late. The
+/// hops' delay tails and queues do not count: with the longest tails, a player that stood for a whole
+/// four-second leg would pass in a case without a stop.
 fn follows(recordings: &Pair<Recording>, from: f64, to: f64, case: &Case) -> Option<String> {
     gates::followed(
         from,
@@ -1697,7 +1697,8 @@ mod tests {
     }
 
     /// The networks of the shared cases `n7` and `n10`, the second without its losses and with its
-    /// two-second stop; for each, a lag that they explain and a stand that they do not, seconds.
+    /// two-second stop; for each, seconds of a lag that takes both hops to explain, and of a stand
+    /// that they do not.
     fn long_paths() -> [(Case, f64, f64); 2] {
         let hop = r#"{"delay_ms":250,"jitter_ms":50,"jitter":"nr","tail":{"pct":10,"mean_ms":200,"max_ms":1000}}"#;
         let hop: LinkProfile = serde_json::from_str(hop).unwrap();
@@ -1708,11 +1709,11 @@ mod tests {
             case
         };
         [
-            (path(r#""down":{}"#), 1.5, 4.0),
+            (path(r#""down":{}"#), 1.7, 4.0),
             (
                 path(r#""down":{"stall":{"ms":2000,"at_ms":2000,"every_ms":10000}}"#),
-                3.5,
-                6.0,
+                3.7,
+                5.0,
             ),
         ]
     }
