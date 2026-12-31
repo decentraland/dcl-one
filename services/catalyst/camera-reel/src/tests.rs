@@ -757,10 +757,10 @@ fn ranking_repair_backs_off_only_after_a_clean_scan() {
     assert_eq!(pass.next_delay(false), minute);
 }
 
-/// The fee-free relay locks the hash of a wallet: an upload that is still
-/// writing its files must not hold that key.
+/// Other areas lock the hash of a wallet: an upload that is still writing its
+/// files must not hold that key, only the one the wallet's next upload takes.
 #[tokio::test]
-async fn an_upload_leaves_the_wallets_own_lock_free() {
+async fn an_upload_holds_the_wallets_photo_lock_alone() {
     let Some(mut s) = scratch(Settings::new(API_URL)).await else {
         return;
     };
@@ -773,12 +773,15 @@ async fn an_upload_leaves_the_wallets_own_lock_free() {
         .unwrap()
         .unwrap();
     let mut other = s.db().pool().begin().await.unwrap();
-    let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext($1))")
-        .bind(&owner)
-        .fetch_one(&mut *other)
-        .await
-        .unwrap();
-    assert!(free);
+    let free: (bool, bool) = sqlx::query_as(
+        "SELECT pg_try_advisory_xact_lock(hashtext($1)), \
+                pg_try_advisory_xact_lock(hashtext('camera-reel:' || $1))",
+    )
+    .bind(&owner)
+    .fetch_one(&mut *other)
+    .await
+    .unwrap();
+    assert_eq!(free, (true, false));
 }
 
 #[tokio::test]

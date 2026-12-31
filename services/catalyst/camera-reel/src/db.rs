@@ -554,7 +554,7 @@ impl Database {
         image_content_type: Option<&str>,
     ) -> Result<Option<u64>, sqlx::Error> {
         let user = image.metadata.user_address.to_lowercase();
-        // Its own prefix: the fee-free relay locks the wallet's bare hash.
+        // Its own prefix: other areas lock the wallet's bare hash.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext('camera-reel:' || $1))")
             .bind(&user)
             .execute(&mut *tx)
