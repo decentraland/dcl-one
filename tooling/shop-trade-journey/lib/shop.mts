@@ -103,6 +103,29 @@ export async function buyItem(page: Page, sites: string, item: Item, method: Met
   return amount;
 }
 
+/**
+ * Goes through `buy` when the relay won't send it: the Shop shows the network fee, and the wallet sends only after the buyer
+ * chooses to pay it. `sent`: how many transactions the wallet has sent.
+ */
+export async function choosesToPayFee(page: Page, tools: StepTools, sent: () => number, buy: () => Promise<unknown>): Promise<void> {
+  const before = sent(), choice = page.getByTestId("purchase-pays");
+  let over = false;
+  const bought = buy().finally(() => (over = true));
+  bought.catch(() => {});
+  while (!over && !(await choice.isVisible())) await page.waitForTimeout(LOOK_MS);
+  if (over) {
+    await bought;
+    throw new Error("the purchase went on without asking who pays the network fee");
+  }
+  if (sent() !== before) throw new Error("the wallet sent it before the buyer chose to pay the network fee");
+  await ready(choice, "Try again later").waitFor({ timeout: PAGE_MS });
+  await ready(choice, "Pay the fee yourself").waitFor({ timeout: PAGE_MS });
+  await tools.shot("the relay can't send it, and the Shop asks who pays the network fee");
+  if (sent() !== before) throw new Error("the wallet sent it before the buyer chose to pay the network fee");
+  await ready(choice, "Pay the fee yourself").click();
+  await bought;
+}
+
 /** The dialog's own Buy, with a way to pay chosen or with only one there. */
 export const payButton = (page: Page) => page.locator('[data-testid="confirm-payment"]:not([disabled]), [data-testid="buy-modal-buy"]:not([disabled])');
 /** The first number of what the Shop shows. */
