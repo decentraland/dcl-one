@@ -3,12 +3,16 @@
 // primitives' accessors are pointed at them, and the extension is stripped, so
 // the result is a plain gltf the engine can load.
 
+use std::collections::{HashMap, HashSet};
+
 use draco_oxide_core::{attribute::Attribute, mesh::Mesh};
 use gltf_json::{
     accessor::{ComponentType, GenericComponentType, Type},
     validation::Checked,
     Index,
 };
+
+use super::start_view;
 
 const DRACO_EXTENSION: &str = "KHR_draco_mesh_compression";
 
@@ -20,6 +24,8 @@ pub enum DracoError {
     Malformed(&'static str),
     #[error("unsupported {0}")]
     Unsupported(&'static str),
+    #[error("decoded geometry too large")]
+    TooLarge,
 }
 
 struct PrimitiveWork {
@@ -80,33 +86,50 @@ pub fn decompress(root: &mut gltf_json::Root, bin: &mut Vec<u8>) -> Result<Vec<u
         }
     }
 
+    // take the primitives that share a compressed view together, in the order the views are first
+    // used: the view is decoded once, and an accessor they share is written once
+    let mut first_use = HashMap::new();
+    for prim in &work {
+        let next = first_use.len();
+        first_use.entry(prim.view).or_insert(next);
+    }
+    work.sort_by_key(|prim| first_use[&prim.view]);
+
     let mut dead_views = Vec::new();
-    for prim in work {
+    for sharing in work.chunk_by(|a, b| a.view == b.view) {
+        let view_idx = sharing[0].view;
         let view = root
             .buffer_views
-            .get(prim.view)
+            .get(view_idx)
             .ok_or(DracoError::Malformed("bufferView out of range"))?;
         let compressed = super::view_range(view)
             .and_then(|range| bin.get(range))
-            .ok_or(DracoError::Malformed("bufferView out of binary range"))?
-            .to_vec();
+            .ok_or(DracoError::Malformed("bufferView out of binary range"))?;
 
-        let mesh = draco_oxide_decoder::decode_mesh(&compressed).map_err(DracoError::Decode)?;
+        let mesh = draco_oxide_decoder::decode_mesh(compressed).map_err(DracoError::Decode)?;
 
-        if let Some(acc_idx) = prim.indices {
-            write_indices(root, bin, &mesh, acc_idx)?;
+        let mut written = HashSet::new();
+        for prim in sharing {
+            if let Some(acc_idx) = prim.indices {
+                if written.insert((None, acc_idx)) {
+                    write_indices(root, bin, &mesh, acc_idx)?;
+                }
+            }
+
+            for &(unique_id, acc_idx) in &prim.attributes {
+                if !written.insert((Some(unique_id), acc_idx)) {
+                    continue;
+                }
+                let attribute = mesh
+                    .get_attributes()
+                    .iter()
+                    .find(|a| a.get_id().as_usize() == unique_id)
+                    .ok_or(DracoError::Malformed("attribute id not in draco stream"))?;
+                write_attribute(root, bin, attribute, acc_idx)?;
+            }
         }
 
-        for (unique_id, acc_idx) in prim.attributes {
-            let attribute = mesh
-                .get_attributes()
-                .iter()
-                .find(|a| a.get_id().as_usize() == unique_id)
-                .ok_or(DracoError::Malformed("attribute id not in draco stream"))?;
-            write_attribute(root, bin, attribute, acc_idx)?;
-        }
-
-        dead_views.push(prim.view);
+        dead_views.push(view_idx);
     }
 
     if !dead_views.is_empty() {
@@ -114,8 +137,6 @@ pub fn decompress(root: &mut gltf_json::Root, bin: &mut Vec<u8>) -> Result<Vec<u
         root.extensions_required.retain(|e| e != DRACO_EXTENSION);
     }
 
-    dead_views.sort_unstable();
-    dead_views.dedup();
     Ok(dead_views)
 }
 
@@ -148,17 +169,21 @@ fn write_indices(
         _ => ComponentType::U32,
     };
 
-    let mut data = Vec::with_capacity(faces.len() * 3 * component_type.size());
+    let offset = faces
+        .len()
+        .checked_mul(3 * component_type.size())
+        .and_then(|len| start_view(bin, len))
+        .ok_or(DracoError::TooLarge)?;
     for index in faces.iter().flatten() {
         let index = usize::from(*index);
         match component_type {
-            ComponentType::U8 => data.push(index as u8),
-            ComponentType::U16 => data.extend_from_slice(&(index as u16).to_le_bytes()),
-            _ => data.extend_from_slice(&(index as u32).to_le_bytes()),
+            ComponentType::U8 => bin.push(index as u8),
+            ComponentType::U16 => bin.extend_from_slice(&(index as u16).to_le_bytes()),
+            _ => bin.extend_from_slice(&(index as u32).to_le_bytes()),
         }
     }
 
-    let view = push_view(root, bin, &data);
+    let view = push_view(root, offset, bin.len() - offset);
     let accessor = &mut root.accessors[acc_idx];
     accessor.buffer_view = Some(view);
     accessor.byte_offset = None;
@@ -207,23 +232,28 @@ fn write_attribute(
 
     // flatten the unique-value buffer out to per-point values
     let element_size = component_type.size() * multiplicity;
+    let offset = attribute
+        .len()
+        // the unique values are copied out too
+        .max(attribute.num_unique_values())
+        .checked_mul(element_size)
+        .and_then(|len| start_view(bin, len))
+        .ok_or(DracoError::TooLarge)?;
     let values = attribute.get_data_as_bytes();
-    let data = match attribute.point_map_as_slice() {
-        None => values,
+    match attribute.point_map_as_slice() {
+        None => bin.extend_from_slice(&values),
         Some(map) => {
-            let mut data = Vec::with_capacity(map.len() * element_size);
             for value_idx in map {
-                let offset = usize::from(*value_idx) * element_size;
+                let start = usize::from(*value_idx) * element_size;
                 let value = values
-                    .get(offset..offset + element_size)
+                    .get(start..start + element_size)
                     .ok_or(DracoError::Malformed("point value out of range"))?;
-                data.extend_from_slice(value);
+                bin.extend_from_slice(value);
             }
-            data
         }
-    };
+    }
 
-    let view = push_view(root, bin, &data);
+    let view = push_view(root, offset, bin.len() - offset);
     let accessor = &mut root.accessors[acc_idx];
     accessor.buffer_view = Some(view);
     accessor.byte_offset = None;
@@ -234,18 +264,13 @@ fn write_attribute(
 
 fn push_view(
     root: &mut gltf_json::Root,
-    bin: &mut Vec<u8>,
-    data: &[u8],
+    offset: usize,
+    len: usize,
 ) -> Index<gltf_json::buffer::View> {
-    while !bin.len().is_multiple_of(4) {
-        bin.push(0);
-    }
-    let offset = bin.len() as u64;
-    bin.extend_from_slice(data);
     let index = Index::new(root.buffer_views.len() as u32);
     root.buffer_views.push(gltf_json::buffer::View {
         buffer: gltf_json::Index::new(0),
-        byte_length: data.len().into(),
+        byte_length: len.into(),
         byte_offset: Some(offset.into()),
         byte_stride: None,
         name: Some("Draco_Decoded".into()),
@@ -258,7 +283,7 @@ fn push_view(
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::super::{process_gltf, GltfProcessError};
+    use super::super::{process_gltf, view_range, GltfProcessError, MAX_REBUILT_BIN};
     use super::*;
     use base64::{engine::general_purpose::STANDARD, Engine};
     use draco_oxide_core::{
@@ -327,8 +352,60 @@ pub(super) mod tests {
         assert!(indices.iter().all(|index| *index < 24));
     }
 
+    /// Primitives that differ only in material usually share the compressed data and accessors.
+    #[test]
+    fn primitives_that_share_a_compressed_view_are_all_repaired() {
+        let mut cube: serde_json::Value = serde_json::from_slice(&draco_cube()).unwrap();
+        let accessors = cube["accessors"].as_array_mut().unwrap();
+        accessors.extend_from_within(..);
+        let primitives = cube["meshes"][0]["primitives"].as_array_mut().unwrap();
+        let mut own_accessors = primitives[0].clone();
+        own_accessors["indices"] = json!(2);
+        own_accessors["attributes"]["POSITION"] = json!(3);
+        primitives.extend([primitives[0].clone(), own_accessors]);
+
+        let output = process_gltf(cube.to_string().as_bytes(), true).unwrap();
+        let gltf = gltf::Gltf::from_slice(&output).unwrap();
+        let geometry: Vec<(Vec<[f32; 3]>, Vec<u32>)> = gltf
+            .meshes()
+            .flat_map(|mesh| mesh.primitives())
+            .map(|primitive| {
+                let reader = primitive.reader(|_| gltf.blob.as_deref());
+                (
+                    reader.read_positions().unwrap().collect(),
+                    reader.read_indices().unwrap().into_u32().collect(),
+                )
+            })
+            .collect();
+        assert_eq!(geometry.len(), 3);
+        assert_eq!((geometry[0].0.len(), geometry[0].1.len()), (24, 36));
+        assert!(geometry.iter().all(|decoded| *decoded == geometry[0]));
+        // two accessors for the primitives that share them, two for the one with its own
+        let decoded = gltf.views().filter(|view| view.length() > 0).count();
+        assert_eq!(decoded, 4);
+    }
+
+    #[test]
+    fn decoded_geometry_past_the_binary_limit_is_refused() {
+        for indexed in [true, false] {
+            let mut root: gltf_json::Root = serde_json::from_slice(&draco_cube()).unwrap();
+            if !indexed {
+                root.meshes[0].primitives[0].indices = None;
+            }
+            // the longest binary taken, with the compressed cube at its start
+            let mut bin = vec![0; MAX_REBUILT_BIN];
+            bin[..CUBE.len()].copy_from_slice(CUBE);
+
+            let result = decompress(&mut root, &mut bin);
+            assert!(matches!(result, Err(DracoError::TooLarge)));
+            assert_eq!(bin.len(), MAX_REBUILT_BIN);
+        }
+    }
+
     #[test]
     fn a_compressed_view_whose_end_overflows_is_refused() {
+        let root: gltf_json::Root = serde_json::from_slice(&cube_at(u64::MAX)).unwrap();
+        assert_eq!(view_range(&root.buffer_views[0]), None);
         assert!(matches!(
             process_gltf(&cube_at(u64::MAX), true),
             Err(GltfProcessError::Draco(DracoError::Malformed(_)))
