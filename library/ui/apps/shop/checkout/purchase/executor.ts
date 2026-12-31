@@ -690,7 +690,8 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
       assertUnchanged(deps, group);
       // Built once: what the buyer chooses to pay for is what the wallet is handed.
       const direct = buildGroupUseCreditsArgs(groupPurchases(purchases)[0]!, ctx.buyer);
-      const provider = await feePayer(saleCtx, { chainId, from: ctx.buyer, to: direct.manager.address, data: direct.data }, unsent);
+      const { payFee } = ctx;
+      const provider = await feePayer({ ...saleCtx, payFee: payFee && ((request) => payFee({ ...request, lines })) }, { chainId, from: ctx.buyer, to: direct.manager.address, data: direct.data }, unsent);
       if (Number(credit.expiresAt) * 1000 <= Date.now()) throw new CreditExpiredError();
       // A contract account's transaction is a call to itself, which carries no useCredits to read: such a group is
       // followed as any Credits group is, never kept by a call it can't be found by. What the account is must be known
@@ -893,7 +894,7 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
       dispatchSafe(store, keyId, { type: "failed", failure: { kind: "rejected", message: RELAY_REFUSED } });
       dispatchSafe(store, keyId, { type: "authorize" });
     }
-    return ctx.payFee!(request);
+    return ctx.payFee!({ ...request, lines });
   });
   let saleCtx: RailContext = { ...ctx, payFee, tooLow: ownFee };
   const spenders = spendersOf(lines);

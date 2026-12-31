@@ -18,7 +18,8 @@ import FittingRoom from "../detail/components/FittingRoom";
 import { clearTopUpHandoffs } from "../credits/returns";
 import { saveReceipt, type SuccessNavState } from "../history/receipt";
 import { shortAddress } from "@shop/model/address";
-import { creditsCeil, creditsFloor, ZERO_CENTS, type ManaWei } from "@shop/model/money";
+import type { ChainId } from "@shop/model/chain";
+import { chargeForQuote, creditsCeil, creditsFloor, mulMana, ZERO_CENTS, type ManaWei } from "@shop/model/money";
 import { manaNetworkOf } from "../market/components/kit";
 import { manaChainOf } from "@shop/payment/rule";
 import { SHOP_BASE } from "@shop/route-aliases";
@@ -322,21 +323,15 @@ function CartScreen() {
   // The cart's checkout dialog (upstream's CartCheckoutModal): the progress while the purchase runs (with the steps of a
   // payment whose MANA has to be authorized), the failure once it stops, the packs when the Credits fall short.
   const sent = !!co.checkout?.groups.some((g) => g.status === "submitted" || g.status === "pending");
-  const paidFor = co.fee ? co.checkout?.groups.find((g) => g.status === "authorizing") : undefined;
-  const feeLines: FeeLine[] = (paidFor?.lineIds ?? []).flatMap((id) => {
-    const line = co.lines.find((l) => l.id === id);
-    const quote = co.views[id]?.options.find((o) => o.method === paidFor!.key.method);
-    if (!line) return [];
-    return [{
-      id,
-      display: line.display,
-      quantity: lineUnitsOf(line),
-      priceCredits: quote?.charge == null ? 0 : creditsFloor(quote.charge),
-      ...(quote?.quote?.method === "mana" ? { priceMana: { network: manaNetworkOf(paidFor!.key.chainId), wei: quote.quote.amount } } : {}),
-    }];
-  });
+  const feeLines: FeeLine[] = (co.fee?.lines ?? []).map(({ line, quote, quantity }) => ({
+    id: line.id,
+    display: line.display,
+    quantity,
+    priceCredits: quote.method === "credits" ? creditsFloor(chargeForQuote(quote.quoted) ?? quote.quoted) : 0,
+    ...(quote.method === "mana" ? { priceMana: { network: manaNetworkOf(co.fee!.offer.call.chainId as ChainId), wei: mulMana(quote.amount, quantity) ?? quote.amount } } : {}),
+  }));
   const dialogPhase: CartCheckoutPhase | null = co.fee
-    ? { kind: "fee", choice: co.fee, lines: feeLines }
+    ? { kind: "fee", choice: co.fee, lines: feeLines, mana: co.railManaBalance as ManaWei | null }
     : steps
     ? {
         kind: "steps",

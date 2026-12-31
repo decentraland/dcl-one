@@ -8,6 +8,8 @@ import { PayFeeBody, payOffer, type PayOffer } from "../market/components/payFee
 
 export type FeeChoice = {
   offer: PayOffer;
+  /** What it pays for, at the prices it was confirmed with: the cart may price them again meanwhile, or not at all. */
+  lines: NonNullable<FeeRequest["lines"]>;
   /** Goes on with `from`, which sends only what was offered. */
   pay(from: Eip1193Provider): void;
   /** Ends the purchase with nothing sent. */
@@ -22,7 +24,7 @@ export function useFeeChoice(): { choice: FeeChoice | null; ask(request: FeeRequ
   const waiting = useRef<FeeChoice | null>(null);
   useEffect(() => () => waiting.current?.later(), []);
   const ask = useCallback(
-    ({ error }: FeeRequest) =>
+    ({ error, lines = [] }: FeeRequest) =>
       new Promise<Eip1193Provider | null>((resolve, reject) => {
         const offer = payOffer(error, { unsigned: true });
         if (!offer) return reject(error);
@@ -32,6 +34,7 @@ export function useFeeChoice(): { choice: FeeChoice | null; ask(request: FeeRequ
         };
         const next: FeeChoice = {
           offer,
+          lines,
           pay: (from) => (over(), resolve(from)),
           later: () => (over(), resolve(null)),
           fails: (e) => (over(), reject(e)),

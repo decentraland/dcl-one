@@ -6,16 +6,20 @@ import { relayRuns } from "../chain/sender";
 import { payInstead, type RefusedCall, TOO_LOW_TEXT } from "@shop/checkout/lib/relay-refusal";
 import { canPayGasItself } from "@shop/checkout/lib/wallet-kind";
 import { assertReviewLive } from "@shop/model/review";
+import type { ResolvedLine } from "./cart";
 import type { RailContext } from "./rail";
 
-/** What the buyer is asked: `error` says why the relay didn't carry its `call`, the only one that paying for it sends. */
-export type FeeRequest = { error: GaslessUnavailableError & { call: RefusedCall } };
+/**
+ * What the buyer is asked: `error` says why the relay didn't carry its `call`, the only one that paying for it sends. `lines`:
+ * what it buys, at the prices it was confirmed with, for a payment of a cart.
+ */
+export type FeeRequest = { error: GaslessUnavailableError & { call: RefusedCall }; lines?: readonly ResolvedLine[] };
 
 /** The buyer left it for later: nothing of the call was sent. */
 export class FeeDeclinedError extends Error {
   override name = "FeeDeclinedError";
   constructor() {
-    super("Nothing was bought.");
+    super("Nothing was sent.");
   }
 }
 

@@ -30,7 +30,7 @@ const TEXT = {
 /** A cart line as the dialog lists it: what it shows, its whole-credit price per unit and how many units. */
 export type CheckoutLine = { id: string; display: CartLineDisplay; priceCredits: number; quantity: number };
 
-/** A line of a payment whose fee is asked for, at what the payment takes for each unit: whole Credits, or MANA. */
+/** A line of a payment whose fee is asked for, at what the payment takes: whole Credits for each unit, or MANA for them all. */
 export type FeeLine = CheckoutLine & { priceMana?: { network: ReturnType<typeof manaNetworkOf>; wei: ManaWei } };
 
 /** The payment under way, of all the checkout has: "2/3". */
@@ -51,7 +51,7 @@ export type CartCheckoutPhase =
   /** The payment under way takes MANA that has to be authorized first, or has just been. `mana`: the buyer's, null unread. */
   | { kind: "steps"; steps: PurchaseSteps; sent: boolean; managed: boolean; mana: ManaWei | null }
   /** The relay didn't carry the payment under way, which buys `lines`. */
-  | { kind: "fee"; choice: FeeChoice; lines: FeeLine[] }
+  | { kind: "fee"; choice: FeeChoice; lines: FeeLine[]; mana: ManaWei | null }
   /** Preparing (the Credits reserved, the purchase signed) or completing (sent, being confirmed). */
   | { kind: "processing"; stage: "preparing" | "completing"; payment: PaymentCount | null }
   | { kind: "error"; message: string | null };
@@ -72,6 +72,7 @@ export default function CartCheckoutModal(props: {
 }) {
   const { phase } = props;
   const steps = phase.kind === "steps" ? phase.steps : null;
+  const inMana = phase.kind === "fee" ? phase.lines.find((l) => l.priceMana)?.priceMana : undefined;
   const busy = phase.kind === "processing" || !!steps?.busy;
   const close = () => {
     if (busy) return;
@@ -90,7 +91,7 @@ export default function CartCheckoutModal(props: {
     <DialogShell
       title={title}
       titled={!!steps}
-      balance={phase.kind === "steps" ? { mana: phase.mana, network: manaNetworkOf(phase.steps.asked.auth.chainId) } : { credits: props.balance }}
+      balance={phase.kind === "steps" ? { mana: phase.mana, network: manaNetworkOf(phase.steps.asked.auth.chainId) } : phase.kind === "fee" && inMana ? { mana: phase.mana, network: inMana.network } : { credits: props.balance }}
       testId="cart-checkout"
       busy={busy}
       onClose={close}

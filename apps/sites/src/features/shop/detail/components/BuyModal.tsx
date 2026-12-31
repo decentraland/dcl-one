@@ -538,7 +538,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const status = steps || fee ? "" : phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? saidDone : phase === "ready" && seller.reading ? CHECKING_SELLER : "";
   const spendable = co.balanceError ? null : creditsFloor(co.creditsBalance ?? ZERO_CENTS);
   const balance: DialogBalance =
-    steps || manaOnly
+    steps || manaOnly || (fee && payingMana)
       ? { mana: co.railManaBalance === null ? null : manaWei(co.railManaBalance), network: steps ? manaNetworkOf(steps.asked.auth.chainId) : manaNetwork }
       : { credits: spendable };
   return (

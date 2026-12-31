@@ -673,6 +673,48 @@ describe("the cart page", () => {
       await waitFor(() => expect(asks(demo)).toBe(1), { timeout: 4000 });
     }, 15_000);
 
+    it("keeps the price it was confirmed at when the cart can't price it any more", async () => {
+      onTestFinished(marketplaceOn());
+      onTestFinished(fakeChain({}));
+      let priced = true;
+      const hat: DemoLine = { ...HAT_LINE, offer: (s) => (priced ? storeMint(s) : withoutCredits(storeMint(s))) };
+      const { demo } = renderCart({ session: "web3", lines: [hat, BUNDLE_LINE] }, (d) => void Object.assign(d.relay.state, { mode: "refuse", refuseStatus: 503 }));
+      await clickWhenEnabled(confirmButton);
+      const pays = await screen.findByTestId("purchase-pays", undefined, { timeout: 4000 });
+      const price = within(pays).getByText(/^\d+ Credits$/).textContent;
+      expect(price).not.toBe("0 Credits");
+      priced = false;
+      // Another line leaving the cart has it priced again.
+      await act(async () => demo.cart.remove(demo.lines[1]!.id));
+      await waitFor(() => expect(screen.getAllByText(/Credits price/).length).toBeGreaterThan(0));
+      expect(within(screen.getByTestId("purchase-pays")).getByText(/^\d+ Credits$/).textContent).toBe(price);
+    }, 15_000);
+
+    it("left for later after another payment went through, the cart says which one is left to pay", async () => {
+      onTestFinished(marketplaceOn());
+      onTestFinished(fakeChain({}));
+      const { demo } = renderCart({ session: "web3", lines: MIXED }, (d) => {
+        d.chain.allowances.set(`137:${BOOK.buyer.toLowerCase()}:${BOOK.marketplace.contract.toLowerCase()}`, 10n ** 30n);
+        const relayed = d.services.fetchImpl!;
+        let posts = 0;
+        d.services.fetchImpl = (async (...args: Parameters<typeof fetch>) => {
+          if (++posts > 1) Object.assign(d.relay.state, { mode: "refuse", refuseStatus: 503 });
+          return relayed(...args);
+        }) as typeof fetch;
+      });
+      await clickWhenEnabled(confirmButton);
+      const pays = await screen.findByTestId("purchase-pays", undefined, { timeout: 6000 });
+      const dialog = pays.closest<HTMLElement>("dialog,[role=dialog]")!;
+      expect(within(dialog).getByTestId("cart-checkout-balance")).toHaveTextContent(/My MANA Balance/);
+      expect(asks(demo)).toBe(0);
+      await act(async () => fireEvent.click(within(pays).getByRole("button", { name: "Try again later" })));
+      const left = await screen.findByTestId("cart-unfinished");
+      expect(within(left).getAllByRole("listitem")).toHaveLength(2);
+      expect(left).toHaveTextContent("Nothing was sent. Not paid yet: Party Bundle for 2 MANA on Polygon.");
+      expect(left).toHaveTextContent("Another payment went through and won't be charged again.");
+      expect(within(left).getByRole("button", { name: "Resume" })).toBeEnabled();
+    }, 15_000);
+
     it("left for later, the cart is back as it was, with no failure, nothing sent and its Credits given back", async () => {
       const { demo, pays } = await turnedDown();
       await act(async () => fireEvent.click(within(pays).getByRole("button", { name: "Try again later" })));
