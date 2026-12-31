@@ -1006,8 +1006,7 @@ mod tests {
     /// observer's velocities on it, and the lag `k`, in grid points, the one shift of the source's
     /// path that lies closest on average to the observer's drawing while the source moves, `lag` the
     /// same between the points of the grid; `off`, how far the drawing is from the path shifted by
-    /// `lag` at each of those points, metres. A long window leaves out its start ([`START_WINDOW`]),
-    /// and `off` the spec's [`link_cases::Settle`] of a shorter one.
+    /// `lag` at each of those points, metres. A long window leaves out its start ([`START_WINDOW`]).
     struct Window {
         k: usize,
         lag: f64,
@@ -1050,15 +1049,15 @@ mod tests {
             let [x, z] = behind(&pa, i, lag);
             (pb[i][0] - x).hypot(pb[i][1] - z)
         };
-        let off = |k: usize, lag: f64, from: usize| -> Vec<f64> {
-            (k.max(lag.ceil() as usize).max(from)..n)
+        let off = |k: usize, lag: f64| -> Vec<f64> {
+            (k.max(lag.ceil() as usize)..n)
                 .filter(|i| moving[i - k])
                 .map(|i| dist(i, lag))
                 .collect()
         };
         let mut best: Option<(usize, f64)> = None;
         for k in 0..54 {
-            let d = off(k, k as f64, 0);
+            let d = off(k, k as f64);
             let mean = d.iter().sum::<f64>() / d.len() as f64;
             if d.len() >= 30 && best.is_none_or(|(_, b)| mean < b) {
                 best = Some((k, mean));
@@ -1077,13 +1076,7 @@ mod tests {
             .filter(|lag| *lag >= 0.0)
             .min_by(|a, b| sum(*a).total_cmp(&sum(*b)))
             .unwrap();
-        let settle = &link_cases::spec()._settle;
-        let settled = if whole < START_WINDOW && whole * 1000.0 >= settle._window_ms {
-            (settle._ms / 1000.0 / GRID).round() as usize
-        } else {
-            0
-        };
-        let off = off(k, lag, settled);
+        let off = off(k, lag);
         Window {
             k,
             lag,

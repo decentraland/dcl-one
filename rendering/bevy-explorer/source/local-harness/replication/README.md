@@ -66,11 +66,10 @@ measured is in `reference-<name>.json`. `path_ms` is the one-way delay of the pa
 for `production` half of the 135 ms round trip measured to the deployed server before they ran. It belongs
 to the recordings: a round trip measured later does not change it, no case has it, and only a comparison
 with that reference adds it. A window of 50 s or longer is measured without its first 25 s, which the
-reference files give apart as `start_*`, and `settle` is the start that a position error leaves out of a
-shorter one; the rig's tests measure a run the same way. The files leave out the sessions whose sender began
-the case on a faster path that the server still remembered, and the first of a session's repeats of a case
-whose repeats are all shorter than 30 s (`pause-1.0`), which the observer still draws at the delay of the
-case before.
+reference files give apart as `start_*`; the rig's tests measure a run the same way. The files leave out the
+sessions whose sender began the case on a faster path that the server still remembered, and the first of a
+session's repeats of a case whose repeats are all shorter than 30 s (`pause-1.0`), which the observer still
+draws at the delay of the case before.
 
 What a case is for, and what the player does in it, is its `about` in the file.
 
