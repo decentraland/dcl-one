@@ -2224,14 +2224,19 @@ async fn the_rules_follow_the_subgraph_around_the_rescue_start() {
     assert_eq!(both[d], curations::Newest::Unknown);
 }
 
-/// The release dropping the retired repair's tables refuses exactly while the
-/// counts hold an event only a rebuild settles: one without its transaction,
-/// or one resolved with no curator before the strict rule.
+/// The release that drops the retired repair's tables, on a database that still
+/// has them. It refuses before `schema migrate` recorded the retirement, and
+/// exactly while the counts hold an event only a rebuild settles: one without
+/// its transaction, or one resolved with no curator before the strict rule. It
+/// locks three tables that stay and changes none of their rows. A layout with
+/// the repair does not start after it, until that layout's own migration.
 #[tokio::test]
 async fn the_repair_tables_release_refuses_while_an_event_needs_a_rebuild() {
-    let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+    use crate::db::{MIGRATIONS_SQL, SCHEMA_SQL, schema_migrate};
+    let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
         return;
     };
+    const STEP: &str = "0154_shop_curation_repair_retired";
     const RETIRED: [&str; 10] = [
         "curation_attestation",
         "curation_attestation_staged",
@@ -2244,6 +2249,14 @@ async fn the_repair_tables_release_refuses_while_an_event_needs_a_rebuild() {
         "curation_recheck",
         "curation_status",
     ];
+    const RETIRED_INDEXES: [&str; 2] = [
+        "collection_event_tx_unchecked_idx",
+        "curation_repair_rowless_position_idx",
+    ];
+    let repair = include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/services/catalyst/tests/fixtures/schema/curation-repair.sql"
+    ));
     let release = include_str!(concat!(
         env!("DCL_ONE_ROOT"),
         "/schemas/releases/curation-repair-retired.sql"
@@ -2255,14 +2268,22 @@ async fn the_repair_tables_release_refuses_while_an_event_needs_a_rebuild() {
     let start = curations::rescue_start(chain);
     bind_collections_cursor(&pool, chain).await;
     let mut conn = pool.acquire().await.unwrap();
-    for table in RETIRED {
-        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-            "CREATE TABLE shop.{table} (network text)"
-        )))
+    sqlx::raw_sql(repair).execute(&mut *conn).await.unwrap();
+    sqlx::query("DELETE FROM meta.schema_steps WHERE step = $1")
+        .bind(STEP)
         .execute(&mut *conn)
         .await
         .unwrap();
-    }
+    let early = sqlx::raw_sql(sqlx::AssertSqlSafe(release.clone()))
+        .execute(&mut *conn)
+        .await
+        .unwrap_err();
+    assert!(early.to_string().contains("schema migrate"), "{early}");
+    sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await.unwrap();
+    let migrated = schema_migrate::migrate(&pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert_eq!(migrated.steps, [STEP]);
     let ev = |offset: i64, kind: &'static str, hash: Option<&str>| CollectionEvent {
         block_number: start + offset,
         block_time: start + offset,
@@ -2342,25 +2363,104 @@ async fn the_repair_tables_release_refuses_while_an_event_needs_a_rebuild() {
         }
     }
     assert_eq!(refused, [-2, -2, 0, 0, 3, 3]);
+    sqlx::raw_sql(
+        "INSERT INTO shop.curation_attestation (network) VALUES ('matic'); \
+         INSERT INTO shop.curation_attestation_retry \
+             SELECT network, block_number, log_index, 1, now() FROM shop.collection_event",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let kept = "SELECT (SELECT string_agg(e::text, ';' ORDER BY e) FROM shop.collection_event e) || '/' || \
+                (SELECT string_agg(x::text, ';' ORDER BY x) FROM shop.collection_event_tx x)";
+    let before: String = sqlx::query_scalar(kept)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(release.replace("COMMIT;", "")))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let locked: Vec<String> = sqlx::query_scalar(
+        "SELECT c.oid::regclass::text FROM pg_locks l JOIN pg_class c ON c.oid = l.relation \
+         WHERE l.pid = pg_backend_pid() AND l.mode = 'AccessExclusiveLock' AND c.relkind = 'r' \
+         ORDER BY 1",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(
+        locked,
+        [
+            "shop.collection_event",
+            "shop.collection_event_tx",
+            "shop.curation_repair_debt"
+        ]
+    );
+    sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await.unwrap();
     // The second run finds nothing left to drop.
     for _ in 0..2 {
         sqlx::raw_sql(sqlx::AssertSqlSafe(release.clone()))
             .execute(&mut *conn)
             .await
             .unwrap();
-        for table in RETIRED {
+        for relation in RETIRED.into_iter().chain(RETIRED_INDEXES) {
             let left: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
-                .bind(format!("shop.{table}"))
+                .bind(format!("shop.{relation}"))
                 .fetch_one(&mut *conn)
                 .await
                 .unwrap();
-            assert!(!left, "{table}");
+            assert!(!left, "{relation}");
         }
     }
+    let after: String = sqlx::query_scalar(kept)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(after, before);
     let counts = curations::repair_counts(&mut conn, chain, start + 100)
         .await
         .unwrap();
     assert!(counts.complete(), "{counts:?}");
+
+    // `bootstrap` refuses a layout on these fatal gaps, and only warns of indexes.
+    let sorted = |mut names: Vec<String>| {
+        names.sort();
+        names
+    };
+    let named = |kind: &str, names: &[&str]| {
+        sorted(names.iter().map(|n| format!("{kind} shop.{n}")).collect())
+    };
+    let current = schema_migrate::gaps(&pool, SCHEMA_SQL).await.unwrap();
+    assert!(current.fatal().is_empty() && current.indexes().is_empty());
+    let older = format!("{SCHEMA_SQL}\n{repair}");
+    let gaps = schema_migrate::gaps(&pool, &older).await.unwrap();
+    assert_eq!(sorted(gaps.fatal()), named("relation", &RETIRED));
+    assert_eq!(sorted(gaps.indexes()), named("index", &RETIRED_INDEXES));
+    let older_steps: String = MIGRATIONS_SQL
+        .split_inclusive('\n')
+        .scan(false, |retired, line| {
+            if line.starts_with("-- ════ step ") {
+                *retired = line.contains(STEP);
+            }
+            Some(if *retired { "" } else { line })
+        })
+        .collect();
+    assert!(!older_steps.contains(STEP) && older_steps.contains("0152_"));
+    schema_migrate::migrate(&pool, &older, &older_steps)
+        .await
+        .unwrap();
+    let gaps = schema_migrate::gaps(&pool, &older).await.unwrap();
+    assert!(
+        gaps.fatal().is_empty() && gaps.indexes().is_empty(),
+        "{gaps:?}"
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(release))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let gaps = schema_migrate::gaps(&pool, &older).await.unwrap();
+    assert_eq!(sorted(gaps.fatal()), named("relation", &RETIRED));
 }
 
 #[tokio::test]

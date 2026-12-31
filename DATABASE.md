@@ -12592,16 +12592,38 @@ unknown, and the gate never reads them again. An operator's rebuild of the
 its transaction.
 
 **The retired repair.** Earlier binaries repaired both from the Polygon
-collections subgraph. Its tables, and two indexes only it read, stay until the
-release script `schemas/releases/curation-repair-retired.sql` drops them. Run it once, with
-the administrative role, after every replica runs a binary without the repair:
+collections subgraph. Fresh databases do not have the repair's ten tables, nor
+the two indexes only it read. An existing database keeps them until the release
+script `schemas/releases/curation-repair-retired.sql` drops them. Rollout, in
+order:
 
-```sh
-psql "$DATABASE_URL" -X -f schemas/releases/curation-repair-retired.sql
-```
+1. Read `curations.rowless` and `curations.unchecked` in `/v1/indexes` before
+   the deploy. While either is above 0, let the earlier binary finish the
+   repair, or plan the rebuild above.
+2. Deploy the binary without the repair on every replica and run its
+   `catalyst schema migrate`, which records step
+   `0154_shop_curation_repair_retired`. Confirm that no older replica is left:
+   the step does not prove it.
+3. Run the release once, with the administrative role:
 
-It runs in one transaction, waits at most 10 s for its locks, and refuses,
-changing nothing, while any candidate is row-less or unchecked.
+   ```sh
+   psql "$DATABASE_URL" -X -f schemas/releases/curation-repair-retired.sql
+   ```
+
+The release refuses, changing nothing, a database without `meta.schema_steps`,
+one where that step is not recorded, and one where any candidate is row-less or
+unchecked. It runs in one transaction. Besides what it drops, it takes ACCESS
+EXCLUSIVE on `shop.collection_event`, `shop.collection_event_tx` and
+`shop.curation_repair_debt` until it commits, so their reads and writes wait
+behind it, also while it waits for a lock. It waits at most 10 s for each lock,
+not in total. A timeout changes nothing, so run it again. A second run finds
+nothing to drop.
+
+An older process that is running when the tables go logs warnings and reports
+unknown counts. An older `serve` that starts after the drop fails its bootstrap
+on the missing relations. Its own `catalyst schema migrate` creates them again,
+empty, and it starts. The step stays recorded, so run the release again only
+once no older replica is left.
 
 **The counts and their projection.**
 - **Counts.** `/v1/indexes` reports `curations`, counted in one snapshot:

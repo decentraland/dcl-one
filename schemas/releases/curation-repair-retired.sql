@@ -1,8 +1,9 @@
 \set ON_ERROR_STOP on
 -- Retires the tables of the pre-upgrade curation repair. Run it once, with the
--- administrative role, after every replica runs a binary without the repair.
--- An older binary still running logs warnings and reports unknown curation
--- counts; it writes nothing wrong.
+-- administrative role, after every replica runs a binary without the repair and
+-- `catalyst schema migrate` recorded step 0154_shop_curation_repair_retired. It
+-- refuses without that step, which shows that the new schema was migrated, not
+-- that no older replica is left: check that yourself.
 --   shop.curation_attestation and its _staged, _height, _log, _covered,
 --     _retry and _absent tables: the subgraph scan and its evidence.
 --   shop.curation_disagreement: the events the subgraph and the chain
@@ -10,9 +11,18 @@
 --   shop.curation_recheck: the counts of the pre-strict rows checked again.
 --   shop.curation_status: a summary nothing wrote.
 --   Two partial indexes only the repair read.
--- It refuses while an event has no transaction or was resolved before the
+-- An older process that is already running logs warnings and reports unknown
+-- curation counts; it writes nothing wrong. An older `serve` that starts after
+-- the drop refuses the schema until its own `catalyst schema migrate` creates
+-- the tables again, empty. Then run this again, once no older replica is left.
+-- It also refuses while an event has no transaction or was resolved before the
 -- strict rule: finish the repair with the earlier binary, or rebuild the
 -- `collections` index, which stores and resolves every event again.
+-- It takes ACCESS EXCLUSIVE on what it drops and, until it commits, on
+-- shop.collection_event, shop.collection_event_tx and
+-- shop.curation_repair_debt. Reads and writes of those wait behind it, also
+-- while it waits for a lock. lock_timeout is 10 s for each lock, not for the
+-- run. A timeout changes nothing: run it again.
 --   psql "$DATABASE_URL" -X -f schemas/releases/curation-repair-retired.sql
 BEGIN;
 SET LOCAL lock_timeout = '10s';
@@ -22,6 +32,9 @@ DECLARE
 BEGIN
     IF to_regclass('meta.schema_steps') IS NULL THEN
         RAISE EXCEPTION 'not a migrated catalyst database (no meta.schema_steps)';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM meta.schema_steps WHERE step = '0154_shop_curation_repair_retired') THEN
+        RAISE EXCEPTION 'run catalyst schema migrate with the binary without the curation repair first';
     END IF;
     -- The events that can be a curation, as `chain_index::curations` reads them
     -- around the block where the chain's item rescues started.
