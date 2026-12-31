@@ -68,7 +68,9 @@ export function checkPurchase(asked: Asked, buyer: string, card: Card, hold?: Is
   const credits = discount?.credits ?? card.credits;
   const fail = () => new Error(`The wallet was asked ${asked.what}. Expected one ${card.name} for ${credits} Credits and no MANA`);
   if (asked.by?.chain !== AMOY.chain.id || !same(asked.by.from, buyer) || !asked.what.endsWith("with a signature") ||
-      !same(asked.contract, AMOY_CREDITS_MANAGER) || asked.call?.name !== "useCredits" || asked.credits?.length !== 1) throw fail();
+      !same(asked.contract, AMOY_CREDITS_MANAGER) || asked.call?.name !== "useCredits" ||
+      // The page can ask again for the same credit when an answer is late, and then has it twice.
+      !asked.credits?.[0] || !asked.credits.every(g => g && g.salt === asked.credits![0]!.salt && g.signature === asked.credits![0]!.signature)) throw fail();
   if (discount && (!card.trade || !hold)) throw fail();
   if (!card.trade) return buysWithCredits(buyer, [{ item: card, price: card.price }], () => card.credits)(asked);
   const given = asked.credits[0];

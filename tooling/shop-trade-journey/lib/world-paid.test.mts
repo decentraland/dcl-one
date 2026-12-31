@@ -22,6 +22,8 @@ for (const id of ["IW-02", "IW-21"] as const) test(id + " skips a worn copy befo
   assert.equal(purchaseCandidate(id, card, look([urn.toUpperCase() + ":7"], [])), false);
   assert.equal(purchaseCandidate(id, card, look([], [urn])), false);
   assert.equal(purchaseCandidate(id, card, look([urn + "1"], [])), true);
+  for (const inside of [urn, urn.toUpperCase() + ":7"]) assert.equal(purchaseCandidate(id, card, [], ["wave", inside]), false);
+  assert.equal(purchaseCandidate(id, card, [], ["wave", urn + "1"]), true);
 });
 
 const by = { from: buyer, chain: AMOY.chain.id };
