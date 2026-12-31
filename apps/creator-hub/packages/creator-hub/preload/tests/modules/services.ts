@@ -30,6 +30,7 @@ export const getMockServices = (): DeepMock<Services> => ({
     cp: vi.fn(),
     rename: vi.fn(),
     showItemInFolder: vi.fn(),
+    trash: vi.fn(),
   },
   ipc: {
     invoke: vi.fn(),

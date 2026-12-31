@@ -6,6 +6,7 @@ import { getWorldMatrix } from '../../logic/math';
 import type { EditorComponents } from '../components';
 import { EditorComponentNames } from '../components';
 import { pushChild, removeChild } from '../nodes';
+import { syncPlatformTween } from './platform-tween';
 
 export function setParent(engine: IEngine) {
   return function setParent(entity: Entity, parent: Entity) {
@@ -30,6 +31,8 @@ export function setParent(engine: IEngine) {
     } else {
       Transform.createOrReplace(entity, { parent });
     }
+
+    syncPlatformTween(engine, entity);
 
     // remove child from previous parent
     if (currentParent !== undefined) {

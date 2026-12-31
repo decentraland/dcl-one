@@ -15,14 +15,14 @@
 //   - "Buy Item" with the price in MANA for a resale, which nothing else pays: no Credits, no packs and nothing to choose;
 //   - the approval a self-custody wallet grants, the progress, a purchase still being confirmed, "Purchase complete!"
 //     and the error.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
 import { groupSent } from "@shop/cart/machine";
 import { removeSentToken } from "@shop/cart/sentToken";
 import { cartLineId, type CartAddInput, type CartStorage, type CartStore } from "@shop/cart/store";
-import { createCartStore, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { createCartStore, noteSpent, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import {
   CompleteBody,
   DialogAsset,
@@ -45,13 +45,17 @@ import {
 import { authorizationOf, paymentSent, PURCHASE_STEPS_TITLE, PurchaseStepsBody, usePurchaseSteps } from "../../checkout/components/PurchaseSteps";
 import { EnsureQueryClient, ShopServicesProvider, useShopServices } from "../../checkout/services";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
+import { stoppedText } from "../../checkout/stoppedText";
 import { useCheckout, type Blocker, type BlockerKind, type PurchasedLine } from "../../checkout/useCheckout";
 import { buyNowNamespace } from "@shop/checkout/persistenceKeys";
+import { useQueryClient } from "@tanstack/react-query";
 import { manaNetworkOf } from "../../market/components/kit";
+import { readBoughtToken } from "../../market/lib/arrivals";
+import { confirmBought, copiesInMyItems, followSent, inMyItems, startBuying, stopBuying, usePurchases } from "../../market/lib/confirmed-sales";
 import { CHECKING_SELLER, SELLER_STOP, useSellerPermission } from "../../market/purchase/useSellerPermission";
 import { unanswered, UNANSWERED_TEXT } from "../../checkout/unanswered";
 import { readSellerPermission } from "@dcl/one-ui/apps/shop/checkout/lib/sellerPermission";
-import { listedTokens } from "@dcl/one-ui/apps/shop/checkout/purchase/sellerCheck";
+import { GONE_AFTER_TRY, heldByBuyer, listedTokens } from "@dcl/one-ui/apps/shop/checkout/purchase/sellerCheck";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { bindBuyNowTopUp, dropBuyNowTopUp, stashBuyNowTopUp, type BuyNowReturn } from "../../credits/returns";
 import { Alert, GeneralVerified, JumpInCTA, ShopManaText } from "@dcl/one-ui";
@@ -84,6 +88,8 @@ const TEXT = {
   switchAccount: "Sign in with this wallet",
   unbuyable: "This item can't be bought as it is right now.",
   success: "Your purchase was successful! You can find it in My Items.",
+  /** A copy bought from its owner whose transaction isn't known here: My items has it once the server does. */
+  successAlone: "Your purchase was successful!",
   continueShopping: "Continue shopping",
   tryInWorld: "Try in world",
   goToBackpack: "Go to backpack",
@@ -162,7 +168,7 @@ function buyNowCart(account: string | null, lineId: string): CartStore {
   const key = storeKey(account, lineId);
   let cart = stores.get(key);
   if (!cart) {
-    cart = createCartStore({ storage: sessionStorageFor(buyNowNamespace(lineId)) });
+    cart = createCartStore({ storage: sessionStorageFor(buyNowNamespace(lineId)), onSpent: noteSpent });
     cart.scopeTo(account);
     stores.set(key, cart);
   }
@@ -254,6 +260,11 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // Each confirmation runs on a review token of its own, revoked for good by the first change of the listing (`changed`)
   // and when the dialog goes: nothing more of it is signed for or sent, even if the page comes back to the same listing.
   const co = useCheckout({ onComplete: (lines) => setPurchased(lines), claimsCartResume: false, shopCheckout: "buy_now", takesResales: true, changed });
+  const confirm = () => {
+    const { chainId, contract: contractAddress, token } = line.asset;
+    if (token.kind === "token" && co.account) startBuying({ chainId, contractAddress, tokenId: token.tokenId }, co.account);
+    void co.confirm();
+  };
   // The pack checkout's own confirmation, on the same terms.
   const packs = useReviewAttempts(changed);
   const display: CartLineDisplay = line.display;
@@ -281,9 +292,12 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const manaNetwork = manaNetworkOf(manaChain);
   const manaShort = manaOnly && mana?.state.kind === "insufficientMana" ? mana.state : null;
   const creditsShort = credits?.state.kind === "topUpRequired" ? creditsCeil(credits.state.short) : null;
+  // An earlier try whose answer was lost, found to have bought the token once its seller doesn't hold it any more.
+  const [boughtBefore, setBoughtBefore] = useState(false);
+  const earlierTry = () => !!cartLine && services.cart.maybeSent([cartLine.id]);
   // The split settles in one transaction of its own (CombinedBuy's), shown on this dialog's screens, on the offer the
   // checkout has just priced.
-  const combined = useCombinedBuy({ line, offer: cartLine ? (co.offers[cartLine.id] ?? null) : null, mixed, changed });
+  const combined = useCombinedBuy({ line, offer: cartLine ? (co.offers[cartLine.id] ?? null) : null, mixed, changed, earlierTry });
   const run = combined.phase;
   // A split sent earlier and not known to be confirmed (CombinedBuy's record): shown as still confirming, never a second.
   const splitSent = run.kind === "pending" || combined.remembered;
@@ -330,7 +344,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
           ? "pending"
           : run.kind === "error"
             ? "error"
-            : purchased || confirmed
+            : purchased || confirmed || boughtBefore
               ? "complete"
               : co.running
                 ? "processing"
@@ -363,9 +377,38 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // A token is its seller's until it is sold, and they may have stopped letting the marketplace take it.
   const seller = useSellerPermission(tokenId === null || !cartLine ? null : [tokenChain, tokenContract, tokenId, line.listing?.tradeId ?? ""], async () => {
     const trade = await services.resolvers.trade(cartLine!);
-    return trade ? readSellerPermission(trade.chainId as typeof tokenChain, listedTokens(trade), services.reader) : "moved";
+    const answer = trade ? await readSellerPermission(trade.chainId as typeof tokenChain, listedTokens(trade), services.reader) : "moved";
+    if (answer === "moved" && buyer && earlierTry()) setBoughtBefore(await heldByBuyer({ reader: services.reader, buyer }, tokenChain, [{ contractAddress: tokenContract, tokenId: tokenId! }]));
+    return answer;
   });
   const stopped = changed ? null : seller.stop;
+  // A copy bought from its owner: My items shows it at once, from what this dialog saw.
+  const qc = useQueryClient();
+  const tradeId = line.listing?.tradeId ?? null;
+  const boughtIn = phase === "complete" && tokenId !== null && buyer ? (result?.status === "confirmed" ? result.txHash : null) : undefined;
+  // One this page didn't send, found done after a reload, may still be missing from My items, or have been sold since.
+  const [kept, setKept] = useState<string | null>(null);
+  const purchases = usePurchases();
+  const token = { chainId: tokenChain, contractAddress: tokenContract, tokenId: tokenId ?? "" };
+  const itemId = line.asset.token.kind === "item" ? line.asset.token.itemId : null;
+  const promised = itemId !== null ? !!buyer && copiesInMyItems(purchases, { chainId: tokenChain, contractAddress: tokenContract, itemId }, buyer) : boughtIn === undefined || (boughtIn !== null && kept === boughtIn && !!buyer && inMyItems(purchases, token, buyer));
+  const success = promised ? TEXT.success : TEXT.successAlone;
+  // Where new copies are is known a moment after they are bought: it is added to the text, and not read out again.
+  const saidDone = itemId !== null ? TEXT.successAlone : success;
+  // Before the finished screen paints, so it is read out once.
+  useLayoutEffect(() => {
+    if (boughtIn === undefined || !buyer || tokenId === null) return;
+    if (!confirmBought({ kind: "token", contractAddress: tokenContract, tokenId, hash: boughtIn, tradeId }, buyer, tokenChain) || !boughtIn) return;
+    setKept(boughtIn);
+    readBoughtToken(qc, buyer, { chainId: tokenChain, contractAddress: tokenContract, tokenId });
+  }, [boughtIn, buyer, tokenChain, tokenContract, tokenId, tradeId, qc]);
+  useEffect(() => {
+    if (phase === "error" && buyer && tokenId !== null) stopBuying({ chainId: tokenChain, contractAddress: tokenContract, tokenId }, buyer);
+  }, [phase, buyer, tokenChain, tokenContract, tokenId]);
+  const pendingIn = phase === "pending" && result?.status === "pending" ? result.txHash : null;
+  useEffect(() => {
+    if (pendingIn && buyer && tokenId !== null) followSent({ chainId: tokenChain, contractAddress: tokenContract, tokenId }, pendingIn, buyer);
+  }, [pendingIn, buyer, tokenChain, tokenContract, tokenId]);
   const tellSent = useRef(onSent);
   tellSent.current = onSent;
   useEffect(() => {
@@ -409,7 +452,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
     // A listing the page has moved from since the top-up started is never paid for on its own, nor one only MANA pays:
     // the buyer agreed to a price in Credits.
     if (changed || manaOnly || resume.account !== co.account?.toLowerCase() || cartLine.id !== resume.lineId || priceChanged || cartLine.method) return;
-    void co.confirm();
+    confirm();
   }, [resume, phase, cartLine, co, priceChanged, onResumeUsed, changed, manaOnly]);
 
   // The page moved to another listing while an approval step was open: none is started and none goes on. The split goes
@@ -437,7 +480,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
       co.acceptChanges();
       return;
     }
-    void co.confirm();
+    confirm();
   };
 
   // The method step's pick. Credits or MANA alone is the line's own method, which the checkout prices and pays; the
@@ -465,7 +508,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
       return;
     }
     if (chosen === "combined") void combined.start();
-    else if (chosen === selected) void co.confirm();
+    else if (chosen === selected) confirm();
   };
 
   // MANA the purchase's contract may not take yet: Authorize, then Buy. The page moving to another listing ends the first.
@@ -474,7 +517,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const steps = usePurchaseSteps(asked, () => busy, co.session.kind === "web2");
 
   // What stopped it can't be tried again now: only closing is offered.
-  const ended = run.kind !== "error" && !outage && !gone && result?.status === "failed" && !!result.failure.final;
+  const ended = run.kind === "error" ? !!run.final : !outage && !gone && result?.status === "failed" && !!result.failure.final;
   const title = steps ? PURCHASE_STEPS_TITLE : phase === "complete" ? TEXT.titleComplete : phase === "error" ? TEXT.titleError : phase === "nofunds" ? TEXT.titleNoFunds : TEXT.titleBuy;
   const processingText = resume ? TEXT.completingResume : TEXT.completing;
   const lost = unanswered(co.checkout?.groups[0], !!services.locks);
@@ -482,7 +525,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // What is read out as the purchase moves, through the shell's status region (kept from the first render): the
   // purchase on its way, still confirming, then done. Failures, notices and a moved price announce where they are drawn.
   // The steps read out their own.
-  const status = steps ? "" : phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? TEXT.success : phase === "ready" && seller.reading ? CHECKING_SELLER : "";
+  const status = steps ? "" : phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? saidDone : phase === "ready" && seller.reading ? CHECKING_SELLER : "";
   const spendable = co.balanceError ? null : creditsFloor(co.creditsBalance ?? ZERO_CENTS);
   const balance: DialogBalance =
     steps || manaOnly
@@ -542,7 +585,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
 
         {phase === "error" ? (
           <ErrorBody
-            message={run.kind === "error" ? run.message : outage ? TEXT.outage : gone ? TEXT.gone : result?.status === "failed" ? result.failure.message : null}
+            message={run.kind === "error" ? run.message : outage ? TEXT.outage : gone ? (earlierTry() ? GONE_AFTER_TRY : TEXT.gone) : result?.status === "failed" ? stoppedText(result.failure) : null}
             link={run.kind === "error" && run.held ? { href: run.held.href, label: `Open ${run.held.name}` } : undefined}
             closeLabel={ended ? TEXT.close : undefined}
             onClose={close}
@@ -614,7 +657,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
               priceMana={manaOnly ? { network: manaNetwork, wei: priceManaWei } : undefined}
               testId="buy-modal-asset"
             />
-            {stopped ? <DialogWarning testId="seller-permission">{SELLER_STOP[stopped]}</DialogWarning> : null}
+            {stopped ? <DialogWarning testId="seller-permission">{stopped === "moved" && earlierTry() ? GONE_AFTER_TRY : SELLER_STOP[stopped]}</DialogWarning> : null}
             {stopped ? null : manaShort ? (
               <ManaShortWarning balance={manaShort.balance} chainId={manaChain} />
             ) : manaOnly ? (
@@ -707,7 +750,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
               </DialogCtas>
             }
           >
-            {TEXT.success}
+            {success}
           </CompleteBody>
         ) : null}
     </DialogShell>

@@ -264,6 +264,7 @@ mod tests {
             t_play: None,
             playback: None,
             ground: None,
+            pair: None,
         }
     }
 

@@ -4,6 +4,7 @@ import {
   type ShopCardLinkComponent
 } from '../../components/ShopCard/ShopCard'
 import { GeneralMapPin } from '../../foundations/icons/general'
+import { ShopCardStatus } from './ShopCataloguePrice'
 import { ShopLandAerial, type ShopLandAerialShot } from './ShopLandAerial'
 import styles from './ShopPropertyCards.module.css'
 
@@ -34,7 +35,8 @@ export function ShopLandCard({
   location,
   kind = 'parcel',
   aerial,
-  owned = false
+  owned = false,
+  status
 }: {
   name: string
   href: string
@@ -52,6 +54,8 @@ export function ShopLandCard({
   aerial?: ShopLandAerialShot
   /** The account's own LAND: it keeps its price, with nothing to buy. */
   owned?: boolean
+  /** How it stands, said where the price goes, such as "Just bought". */
+  status?: string
 }) {
   const Anchor = linkComponent ?? 'a'
   const rentalPrice =
@@ -104,7 +108,9 @@ export function ShopLandCard({
         </>
       }
       price={
-        sale === undefined ? (
+        status !== undefined ? (
+          <ShopCardStatus label={status} />
+        ) : sale === undefined ? (
           rentalPrice
         ) : (
           <ShopCardPrice kind="mana" amount={sale} network={network} />
