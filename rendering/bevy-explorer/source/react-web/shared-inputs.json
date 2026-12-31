@@ -1299,6 +1299,10 @@
           "kind": "regular"
         },
         {
+          "name": "relay-refusal.ts",
+          "kind": "regular"
+        },
+        {
           "name": "reportedText.test.ts",
           "kind": "regular"
         },
@@ -20598,7 +20602,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumFundsCheck.tsx",
-      "sha256": "34f993708b06691aec7128400a25c357569f9b52066042cf0ecaa44500fe4168"
+      "sha256": "398ab554ccaac107dfc24be5f4123df12b1e8cb649dc0e3cbeee8c218ca4cb4b"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumItemArt.module.css",
@@ -21134,7 +21138,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "6ea8c74ef9970a5f80467e976c7c626b3621ae7eada6126a99859f94eebc4c7c"
+      "sha256": "b0f76518a2a96b4d3ee5892c42ac7e196d14bcf4b3c8d35fb16c027fa156f365"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -21178,7 +21182,7 @@
     },
     {
       "path": "library/ui/apps/shop/shopEthereumFunds.ts",
-      "sha256": "970a8ec75e59b48cece9d593dc02d72b3f62f62a9fefc2eea0625a2e4fd963a0"
+      "sha256": "442796f4259e2a4869aabe18059c29f968f53a620d63bee87541786b03daf553"
     },
     {
       "path": "library/ui/apps/shop/tryOn.ts",

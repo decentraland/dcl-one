@@ -22,6 +22,9 @@ const cancelled = new Set<string>();
 const listeners = new Set<() => void>();
 let version = 0;
 
+/** What a listing is known by: a signed one by its trade, an on-chain order by its own id. The server gives an order's trade as null or empty. */
+export const listingId = (tradeId: string | null | undefined, orderId: string | null | undefined): string | undefined => tradeId || orderId || undefined;
+
 /** How a copy made here looks, from the item it is of: the server has nothing of it yet. */
 export type ItemLook = { name: string; image: string; category: "wearable" | "emote"; rarity?: string; urn?: string };
 
@@ -385,7 +388,7 @@ const offSale = (row: OwnedToken): OwnedToken => ({ ...row, isOnSale: false, ord
 
 /** The token as `row` tells it and what was confirmed since: `row` itself when it already has it. One given away, or bought by `viewer`, names no owner. */
 export function withConfirmed(row: OwnedToken, viewer: string | null): OwnedToken {
-  const listing = row.tradeId || row.legacyOrder?.id;
+  const listing = listingId(row.tradeId, row.legacyOrder?.id);
   const change = changes.get(keyOf(row));
   if (leftHere(readSent(), row, row.owner)) return { ...offSale(row), owner: "" };
   if (change && change.owner === row.owner.toLowerCase() && Date.now() - change.at < CONFIRMED_FOR_MS) {

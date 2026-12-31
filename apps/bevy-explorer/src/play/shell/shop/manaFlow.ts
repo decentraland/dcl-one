@@ -22,7 +22,9 @@ import { confirmIntent, intentProvider } from '@shop/market/lib/intentProvider'
 import { gaslessEnabled, settlementChainId } from '@dcl/one-ui/apps/shop/checkout/chain/config'
 import { chainLabel } from '@shop/model/chain'
 import { friendlyError, isRejection, relayLimitText } from '@shop/checkout/lib/errors'
-import { getAuthorizationStatus, setAuthorization } from '@dcl/one-ui/apps/shop/checkout/lib/authorizations'
+import { getAuthorizationStatus, GrantReviewError, setAuthorization } from '@dcl/one-ui/apps/shop/checkout/lib/authorizations'
+import { EARLIER_ENDED } from '@shop/checkout/chain/attempts'
+import { seenNow } from '@dcl/one-ui/apps/shop/checkout/chain/attempts'
 import { isPendingTxError } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
 import type { ManaWei, UsdCents } from '@shop/model/money'
 import type { CartLine, GroupFailure, PurchaseOffer } from '@shop/model/purchase'
@@ -68,9 +70,9 @@ function relayOff(e: unknown): boolean {
  * The relay's failures are read by their type, before any wording: their text is the relay's or the transport's (a
  * "Request cancelled", a transaction "rejected"), never the wallet's, so it never reads as the buyer's decline. A decline
  * in the wallet comes as its own type (SignatureDeclinedError, or the wallet's 4001). The relay being off says so, and
- * asks for nothing again: no TRY AGAIN can send it while it is.
+ * asks for nothing again: no TRY AGAIN can send it while it is. `boughtSome`: an earlier payment of its cart went through.
  */
-export function authorizeFailure(e: unknown): string {
+export function authorizeFailure(e: unknown, boughtSome = false): string {
   if (relayOff(e)) return AUTHORIZE_RELAY_OFF
   if (isGaslessUnavailable(e)) {
     return relayLimitText(e) ?? (provedNotSent(e) ? AUTHORIZE_NOT_THROUGH : "We couldn't confirm the authorization, and your purchase hasn't been submitted. Try again.")
@@ -79,6 +81,11 @@ export function authorizeFailure(e: unknown): string {
   if (limit) return limit
   // Refused by the page's own guard, before the wallet was asked: its words say why.
   if (e instanceof RefusedBeforeWallet) return e.message
+  // What was confirmed is old by now, and only a new purchase asks again. What an earlier payment bought isn't bought again.
+  if (e instanceof GrantReviewError) {
+    const why = e.earlierEnded ? EARLIER_ENDED : 'This changed since you opened it, so nothing was sent.'
+    return `${why} ${boughtSome ? "Close this and buy what's left in your cart." : 'Close this and start the purchase again.'}`
+  }
   if (isSignatureDeclined(e) || isRejection(e)) return 'You declined the authorization in your wallet.'
   if (isPendingTxError(e)) return "Your authorization is still confirming, and your purchase hasn't been submitted. Try again in a moment."
   return friendlyError(e, AUTHORIZE_NOT_THROUGH)
@@ -638,11 +645,13 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
       return refused(e instanceof WalletRefusal ? `${e.message} No MANA was spent.` : cannotPayMana(quote))
     }
     const rail = svc.rail()
+    // Before the allowance is read: another request for it since makes the approval step old.
+    const seen = seenNow()
     const relay = attempt.relay(rail.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a)))
     // Only through the relay: a sale whose answer is lost can then be retried at its nonce and land once.
     // Each read bounded too: a receipt read that stalls gives way, and the rails' own wait ends on its deadline.
     // The purchase's review token (`@shop/model/review`) is its attempt: open until the buyer cancels it, and never again.
-    const ctx: RailContext = { buyer: quote.buyer, provider, reader: boundedReader(svc.reader(), timeouts.readMs), client: quote.client, walletKind: quote.kind, ...rail, fetchImpl: relay, relayOnly: true, review: { live: () => attempt.open() } }
+    const ctx: RailContext = { buyer: quote.buyer, provider, reader: boundedReader(svc.reader(), timeouts.readMs), client: quote.client, walletKind: quote.kind, ...rail, fetchImpl: relay, relayOnly: true, review: { seen, live: () => attempt.open() } }
     let unmirror = (): void => {}
     let result: GroupResult
     try {
@@ -802,7 +811,7 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
         attempt.retry()
         if (attempt.handOff({ rail: 'relay', nonce, data: record.data })) {
           const send = attempt.relay(rail.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a)))
-          attempt.answered(await relaySignedMetaTransaction({ from: buyer, to: venue.address, data: signed, relayerUrl: rail.relayerUrl, fetchImpl: send, review: { live: () => attempt.open() && sameBuyer() } }))
+          attempt.answered(await relaySignedMetaTransaction({ from: buyer, to: venue.address, data: signed, relayerUrl: rail.relayerUrl, fetchImpl: send, review: { live: () => attempt.open() && sameBuyer(), seen: undefined } }))
         }
       }
     } catch (e) {
@@ -909,8 +918,9 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
             return
           }
           state = 'failed'
-          message = authorizeFailure(e)
-          retry = !relayOff(e)
+          // A later payment starts only once the ones before it are bought.
+          message = authorizeFailure(e, !!progress && progress.at > 1)
+          retry = !relayOff(e) && !(e instanceof GrantReviewError)
           draw()
           return
         }

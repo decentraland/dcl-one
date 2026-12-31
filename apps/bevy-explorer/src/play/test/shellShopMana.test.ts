@@ -1,8 +1,11 @@
 // The shell purchase paid in Polygon MANA (behind `shop-mana-in-world`) on the web Shop's real rails: the executor's
 // runManaGroup, its relayed and direct paths, the MANA guard, and the attempt kept at each checkpoint
 // (shell/shop/manaPurchase). The Shop server, the chain, the relay and the wallet are the checkout's fakes.
+import '@dcl/one-ui/apps/shop/checkout/attempts-setup'
+import { inTurn } from '@dcl/one-ui/apps/shop/checkout/chain/attempts'
+import { freshReview } from '@dcl/one-ui/apps/shop/checkout/fresh-review'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { decodeFunctionData, keccak256, maxUint256, parseAbi, type Hex } from 'viem'
+import { decodeFunctionData, encodeFunctionData, keccak256, maxUint256, parseAbi, type Hex } from 'viem'
 import { batchAuthorization, createFakeChain, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet, creatorTrade, NOTHING_LOGGED } from '@dcl/one-ui/apps/shop/checkout/fakes'
 import { CREDITS_MANAGER_ABI, OFFCHAIN_META_TX_ABI } from '@shop/checkout/chain/abi'
 import { claimSplitHold, readSplitHold, readSplitHoldRecord, settleSplitHold, splitHoldKey, splitHoldLine, writeSplitHold } from '@dcl/one-ui/apps/shop/checkout/purchase/splitHold'
@@ -21,7 +24,7 @@ import type { PurchaseOffer } from '@shop/model/purchase'
 import type { Session } from '@shop/model/settlement'
 import { BOOK, cheapMint, cheapResale, ITEM, serverOffer, storeMint, storePrice } from '@shop/payment/fixtures'
 import { itemAsset } from '@shop/model/asset'
-import { exactGrantLock, getManaSpendingAuthorization } from '@dcl/one-ui/apps/shop/checkout/lib/authorizations'
+import { exactGrantLock, GrantReviewError, getManaSpendingAuthorization } from '@dcl/one-ui/apps/shop/checkout/lib/authorizations'
 import { CHAIN } from '@shop/model/chain'
 import { minedThrough } from '@web-core/shop-rpc'
 import type { StoredLogin } from '@explorer-core/features/auth/sso'
@@ -65,6 +68,14 @@ const LISTING = {
   wearableCategory: 'upper_body',
   available: 10
 } as unknown as CatalogItem
+
+/** Another tab gives `spender` the same permission and takes it away, and both are over. */
+async function givenAndTaken(spender: string) {
+  for (const amount of [5n, 0n]) {
+    const data = encodeFunctionData({ abi: parseAbi(['function approve(address spender, uint256 amount)']), functionName: 'approve', args: [spender as Hex, amount] })
+    await inTurn({ chainId: 137, from: BUYER, to: MANA, data }, 'relay', { review: freshReview(), reads: { nonce: async () => 0n, over: async () => false } }, async (turn) => turn.open(0n).refused())
+  }
+}
 
 /** An item only MANA can buy: its offer names no Credits venue. */
 const manaOnly = (session: Session): PurchaseOffer =>
@@ -1433,6 +1444,23 @@ describe('the in-world purchase with MANA', () => {
       await p.open()
       ;(await p.until('method')).handlers.onPay?.('split')
       expect((await p.until('failed')).view).toMatchObject({ message: expect.stringContaining('Another purchase with Credits and MANA') })
+      expect(w.relay.posts).toHaveLength(0)
+    })
+
+    it('signs and sends nothing for terms read before another tab gave and took the same permission, and asks for a new review', async () => {
+      on()
+      const w = world()
+      splitShop(w)
+      const p = page(w, { split: splitOn, creditsCents: 50, services: managed })
+      await p.open()
+      ;(await p.until('method')).handlers.onPay?.('split')
+      const auth = await p.until('authorize')
+      await givenAndTaken(MANAGER)
+      auth.handlers.onAuthorize?.()
+      await vi.waitFor(() => expect(p.shown.at(-1)?.view).toMatchObject({ step: 'authorize', state: 'failed', retry: false, message: 'This changed since you opened it, so nothing was sent. Close this and start the purchase again.' }))
+      p.shown.at(-1)!.handlers.onAuthorize?.()
+      await new Promise((done) => setTimeout(done, 20))
+      expect(w.wallet.requests.filter(({ method }) => /sign|send/i.test(method))).toEqual([])
       expect(w.relay.posts).toHaveLength(0)
     })
 
@@ -2830,6 +2858,16 @@ describe('the in-world purchase with MANA', () => {
     it('says what an approve that isn’t in place leaves: declined, a relay limit, still confirming, unconfirmed, not sent, or the relay off', () => {
       expect(authorizeFailure(Object.assign(new Error('User rejected the request.'), { code: 4001 }))).toBe('You declined the authorization in your wallet.')
       expect(authorizeFailure(new GaslessUnavailableError('quota', 'relayer-rejected', { error: 'quota_reached', quota: 30 }))).toMatch(/^You've used all 30 fee-free transactions/)
+      const changed = new GrantReviewError('old')
+      const ended = new GrantReviewError('old', true)
+      expect([changed, ended].map((e) => authorizeFailure(e))).toEqual([
+        'This changed since you opened it, so nothing was sent. Close this and start the purchase again.',
+        'An earlier request for this has finished, so nothing new was sent. Close this and start the purchase again.'
+      ])
+      expect([changed, ended].map((e) => authorizeFailure(e, true))).toEqual([
+        "This changed since you opened it, so nothing was sent. Close this and buy what's left in your cart.",
+        "An earlier request for this has finished, so nothing new was sent. Close this and buy what's left in your cart."
+      ])
       expect(authorizeFailure(new TxPendingError('0x01', 'The authorization'))).toBe("Your authorization is still confirming, and your purchase hasn't been submitted. Try again in a moment.")
       expect(authorizeFailure(new GaslessUnavailableError('lost', 'relayer-unreachable'))).toBe("We couldn't confirm the authorization, and your purchase hasn't been submitted. Try again.")
       expect(authorizeFailure(new GaslessUnavailableError('refused', 'relayer-rejected'))).toBe("The authorization didn't go through. Try again.")
@@ -4109,6 +4147,19 @@ describe('the in-world purchase with MANA', () => {
       p.shown.at(-1)!.handlers.onAuthorize?.()
       await p.until('success')
       expect(relayedTo(w)).toEqual([MANA, STORE, MANA, MARKET])
+    })
+
+    it('sends the buyer to the rest of the cart when a later permission changed, as the first payment was bought', async () => {
+      const w = world({ advancing: true })
+      allowed(w, STORE)
+      const p = cartPage(w)
+      await p.payMana()
+      const second = await p.until('authorize')
+      expect(second.view).toMatchObject({ venue: 'the Marketplace', progress: { at: 2, of: 2 } })
+      await givenAndTaken(MARKET)
+      second.handlers.onAuthorize?.()
+      await vi.waitFor(() => expect(p.shown.at(-1)?.view).toMatchObject({ step: 'authorize', state: 'failed', retry: false, message: "This changed since you opened it, so nothing was sent. Close this and buy what's left in your cart." }))
+      expect(relayedTo(w)).toEqual([STORE])
     })
 
     it('refuses all of it, with nothing signed or sent, when a later sale changed since it was shown', async () => {

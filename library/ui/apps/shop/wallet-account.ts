@@ -1,5 +1,6 @@
 import { createElement, useMemo, useSyncExternalStore, type ReactNode, createContext, useContext, useCallback, useEffect, useRef, useState } from "react";
 
+import { useSignInTurns } from "./checkout/sign-in-turn";
 import { shopSession, type ShopWalletHost } from "./session";
 import { SIGNED_OUT, sessionAccount, type Session } from "@shop/model/settlement";
 import type { Eip1193Provider } from "../../../web-core/auth/eip1193";
@@ -136,6 +137,8 @@ export type ShopWalletState = WalletChain & {
   walletUnread: boolean;
   resolving: boolean;
   revision: string;
+  /** The sign-in as it is when asked, for what goes on after the component that began it is gone. */
+  now(): Pick<ShopWalletState, "host" | "session" | "account">;
 };
 
 const SIGNED_OUT_STATE: ShopWalletState = {
@@ -151,6 +154,7 @@ const SIGNED_OUT_STATE: ShopWalletState = {
   pendingChainId: null,
   switchTo: async () => {},
   revision: "out",
+  now: () => SIGNED_OUT_STATE,
 };
 
 export const ShopWalletContext = createContext<ShopWalletState>(SIGNED_OUT_STATE);
@@ -174,6 +178,8 @@ export function ShopWalletProvider({
     () => (session.kind === "web3" ? (host.provider?.() ?? null) : null),
     [session.kind, host.provider],
   );
+  // The delegated key tells one sign-in from the next of the same account, whose in-app signer is another one then.
+  useSignInTurns(account, session.kind, provider, host.identity?.ephemeral.address);
   const chain = useWalletChain(provider);
   const { account: walletAccount, read: walletRead } = useWalletAccountRead(provider);
 
@@ -187,8 +193,12 @@ export function ShopWalletProvider({
   // account first.
   const accountMismatch = !!account && (walletAccount ? walletAccount !== account : signInUnknown && !!provider && walletRead);
   const resolving = !!host.resolving;
+  const latest = useRef({ host, session, account });
+  latest.current = { host, session, account };
+  const now = useCallback(() => latest.current, []);
   const value = useMemo<ShopWalletState>(
     () => ({
+      now,
       ...chain,
       host,
       session,
@@ -200,7 +210,7 @@ export function ShopWalletProvider({
       resolving,
       revision: `${session.kind}:${account ?? "-"}:${walletAccount ?? "-"}:${chain.chainId ?? "-"}`,
     }),
-    [chain, host, session, account, walletAccount, accountMismatch, signInUnknown, walletUnread, resolving],
+    [now, chain, host, session, account, walletAccount, accountMismatch, signInUnknown, walletUnread, resolving],
   );
   return createElement(ShopWalletContext.Provider, { value }, children);
 }

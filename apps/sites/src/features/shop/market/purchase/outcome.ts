@@ -6,13 +6,13 @@ import { wasRefusedBeforeWallet } from "@shop/checkout/chain/wallet-network";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { MetaTransactionError } from "../lib/metaTx";
 import { GaslessCancelFailedError } from "../lib/trades";
-import { isTxPending, isTxReverted, OutcomeUnknownError, walletRefused } from "../lib/tx";
+import { EarlierMayRunError, isTxPending, isTxReverted, OutcomeUnknownError, walletRefused } from "../lib/tx";
 
 export { noFundsForFee, OutcomeUnknownError } from "../lib/tx";
 
 /** The relay's word that it broadcast nothing. A refusal without it, or any other answer, may have sent the write. */
 export function relayRefused(e: unknown): boolean {
-  return e instanceof MetaTransactionError && e.notSent;
+  return e instanceof EarlierMayRunError || (e instanceof MetaTransactionError && e.notSent);
 }
 
 /**

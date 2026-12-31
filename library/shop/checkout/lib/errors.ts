@@ -3,6 +3,7 @@
 // shown: every path returns curated copy or the caller's own fallback. Wallet-state failures (wrong
 // network, an unauthorized wallet) are named on every screen, because "try again" is false for them.
 
+import { AttemptError } from "../chain/attempts";
 import { isShopApiError } from "../../api/client";
 import { isWalletUnauthorizedError, isWrongNetworkError } from "../chain/wallet-network";
 import { chainLabel } from "../../model/chain";
@@ -128,6 +129,7 @@ export function wrongNetworkText(current: number, required: number): string {
  */
 export function friendlyError(e: unknown, fallback: string, opts: { sale?: boolean; inApp?: boolean } = {}): string {
   if ((e as Refused | null)?.refusal?.error === "sale_price_too_low") return ERROR_COPY.tooLowToRelay;
+  if (e instanceof AttemptError) return e.message;
   if (isRejection(e)) return ERROR_COPY.rejected;
   const limit = relayLimitText(e);
   if (limit) return limit;
