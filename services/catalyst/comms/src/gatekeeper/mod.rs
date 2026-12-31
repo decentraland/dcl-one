@@ -1224,6 +1224,15 @@ impl CommsState {
         }
     }
 
+    /// Whether the running island subscriber holds a current assignment of `session` of `wallet`
+    /// that it renews by itself.
+    pub fn island_settled(&self, wallet: &str, session: &str) -> bool {
+        self.island_feed
+            .lock()
+            .upgrade()
+            .is_some_and(|subscriber| subscriber.settled(wallet, session))
+    }
+
     /// The existing island subscriber authority, without extending its process lifetime.
     #[cfg(any(test, feature = "test-support"))]
     pub fn island_subscriber(&self) -> Weak<admission::cluster::subscriber::ClusterSubscriber> {

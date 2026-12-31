@@ -239,7 +239,8 @@ including pings, when deciding that a peer is unreachable.
 | insights service → telemetry store | read-only queries |
 
 `/ws` limits : `WS_MAX_SOCKETS` (default 3,000, sized by the 10 ms-per-socket
-re-announce sweep's 30 s cadence), beyond it 503 with `Retry-After: 5`; sockets that have not
+re-announce sweep's 30 s cadence; the sweep passes over a socket whose island assignment the
+subscriber renewed in the last 30 s, except after the link comes back), beyond it 503 with `Retry-After: 5`; sockets that have not
 completed the handshake hold at most `WS_MAX_PENDING_HANDSHAKES` of it (default a quarter).
 A full pending share makes room for an otherwise admissible socket by closing the oldest
 pending handshake without a close frame, as at the handshake deadline. The Bevy Explorer
@@ -342,9 +343,9 @@ handshake success and latency, upgrade 429 and 503 responses, and pending-handsh
   about 35 seconds later: a lost change hint, a change in the wallet's
   admission (a ban, its safety generation or token floor), or a Pulse that
   stopped answering before a successor registered. After a lost hint or a new
-  safety generation, the sweep that announces every socket each 30 seconds can
-  replace the row sooner. Every delivery makes its own complete check. Bans
-  close sockets through `comms-connected-bans`.
+  safety generation, the subscriber's own renewal of the assignment, about 30
+  seconds after the last one, can replace the row sooner. Every delivery makes
+  its own complete check. Bans close sockets through `comms-connected-bans`.
   Compare `dcl_connector_legacy_fenced_sockets` with the rate of
   `dcl_connector_legacy_assignment_attempts_total`. The rate of
   `dcl_connector_legacy_assignment_reads_total` counts successful reads
