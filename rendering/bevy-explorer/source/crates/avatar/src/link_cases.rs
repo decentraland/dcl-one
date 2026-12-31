@@ -35,6 +35,13 @@ pub(crate) struct Spec {
     /// The recorded sessions the layers compare their runs with, by name.
     #[serde(rename = "references")]
     pub _references: BTreeMap<String, Reference>,
+    /// How long a play records past the end of its script when its case holds a hop, milliseconds:
+    /// what a held burst sets off in the observer's playback outlasts the script.
+    #[serde(rename = "after_hold_ms")]
+    pub _after_hold_ms: f64,
+    /// How long the live drivers hold a key a step taps, milliseconds.
+    #[serde(rename = "tap_ms")]
+    pub _tap_ms: f64,
     /// Movement scripts by name, as the keys the sender presses.
     pub scripts: BTreeMap<String, Vec<Step>>,
     pub cases: Vec<Case>,

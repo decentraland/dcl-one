@@ -27,7 +27,8 @@ order sent) or `nr` (a σ, in the order sent), `loss_pct` with `burst` (the mean
 over the first copy), `rate_kbps` with `queue_ms` (a bottleneck and the longest a send waits in its
 queue; past it the send is dropped), `tail` (`pct`,
 `mean_ms`, `max_ms`) and `stall` (`ms`, `at_ms` from when the conditions take effect, `every_ms`,
-`spread_ms`). `hold` blocks one hop for `ms` from the script's `hold` step. `sender_fps` is a weak
+`spread_ms`). `hold` blocks one hop for `ms` from the script's `hold` step, and a live run of
+such a case records on for the file's `after_hold_ms`. `sender_fps` is a weak
 sender's frame rates, `tier` and `distance_m` the observer's, and `script` a key script of the
 file's `scripts` or `scenarios` (the rig's and the recorder's own; a live run plays `s62` for
 it). `model_gap` says what the rig and the self replica cannot model of a case; one that still runs is
@@ -35,7 +36,8 @@ read with that limit, which the recorder writes into the recording's `.meta.json
 not define fails the parse.
 
 A stall holds what it blocks and releases it at once; an outage that loses it is another fault, and no
-case has one. A script's step presses `keys`, taps one, waits `ms`, plays steps `during` it, or moves the
+case has one. A script's step presses `keys`, taps one
+for the file's `tap_ms`, waits `ms`, plays steps `during` it, or moves the
 player with `move_to`: to `x` metres east and `z` north of where it stood when the script began, at one
 speed over `ms`, or at once when `ms` is 0. `start` is where a script that needs a place of its own begins
 (world metres, `z` north).
