@@ -70,6 +70,18 @@ impl CrdtLWWState {
         }
     }
 
+    /// Whether `try_update` would take this write.
+    pub fn would_update(
+        &self,
+        entity: SceneEntityId,
+        new_timestamp: SceneCrdtTimestamp,
+        maybe_new_data: Option<&DclReader>,
+    ) -> bool {
+        self.last_write
+            .get(&entity)
+            .is_none_or(|entry| Self::check_update(entry, new_timestamp, maybe_new_data))
+    }
+
     fn perform_update(
         &mut self,
         entity: SceneEntityId,

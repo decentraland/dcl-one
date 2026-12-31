@@ -538,9 +538,35 @@ pub(super) async fn quote_line(
             Ok(r) => r,
             Err(e) => return OfferAnswer::Error(line_error(index, e)),
         };
+    // A trade its signer took down, one already sold and one outside its dates
+    // are offered no more than one this node never held.
+    if let Listing::Trade { trade, verdict, .. } = &resolved.listing {
+        let ended = verdict
+            .as_ref()
+            .map(|(status, _)| status.as_str())
+            .filter(|status| matches!(*status, "cancelled" | "sold"));
+        let dates = || {
+            crate::market::trades::outside_its_dates(
+                trade.checks.expiration,
+                trade.checks.effective,
+                now_ms,
+            )
+        };
+        if let Some(why) = ended.or_else(dates) {
+            return OfferAnswer::Error(LineError {
+                index,
+                error: "Bad Request",
+                message: format!("trade {} is no longer open ({why})", trade.id),
+                refusal: None,
+                source: None,
+            });
+        }
+    }
+    // A refusal of this line's asset answers `Bad Request`, by which a cart
+    // marks the line and still prices the others.
     if let Err(refusal) = crate::reported::refuse(&state.pool, sold_tokens(&resolved)).await {
         let (error, source) = match refusal {
-            crate::reported::Refusal::Reported => ("Forbidden", None),
+            crate::reported::Refusal::Reported => ("Bad Request", None),
             crate::reported::Refusal::Unchecked => (
                 "Service Unavailable",
                 Some(crate::market::Source::LandAuthzIndex.name()),
@@ -558,7 +584,7 @@ pub(super) async fn quote_line(
         return OfferAnswer::Error(LineError {
             index,
             error: match refusal {
-                moderation::Refusal::Flagged => "Forbidden",
+                moderation::Refusal::Flagged => "Bad Request",
                 moderation::Refusal::Unchecked(_) => "Service Unavailable",
             },
             message: refusal.to_string(),

@@ -13,7 +13,7 @@ import { CELL_HOLE, TerrainField, parcelKey } from './field';
 import type { BakedGrass } from './grass';
 import { bakeGrass, grassDemand } from './grass';
 import type { BakedWater } from './water';
-import { bakeWater } from './water';
+import { bakeWater, coveredWater } from './water';
 import type { ChunkMesh, ChunkPart, GeometryCache } from './mesh';
 import { visibleTriangles } from './mesh';
 import type { BakedChunk } from './bake';
@@ -245,6 +245,7 @@ export class TerrainEngine {
     if (!field || !settings) return { ground: [], grass: [], water: [] };
     const baked = this.baked();
     const parcels = unique(request.parcels).filter(p => field.isOwned(p));
+    const covered = coveredWater(baked, request.water);
     return {
       ground: request.ground
         ? parcels.map(parcel => bakeChunk(field, parcel, settings, baked, [], this.cache))
@@ -252,7 +253,10 @@ export class TerrainEngine {
       grass: request.grass
         ? parcels.map(parcel => ({ parcel, baked: bakeGrass(baked, parcel, settings) }))
         : [],
-      water: request.water.map(body => ({ body, baked: bakeWater(baked, body) })),
+      water: request.water.map(body => ({
+        body,
+        baked: covered.has(body.id) ? null : bakeWater(baked, body),
+      })),
     };
   }
 

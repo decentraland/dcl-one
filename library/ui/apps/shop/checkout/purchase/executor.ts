@@ -33,21 +33,24 @@ import { deadline, type ManaEvidence } from "../chain/manaEvidence";
 import { isGaslessUnavailable, isSignatureDeclined, readMetaTxNonce, relaySignedMetaTransaction, type SignedCall } from "../chain/metatx";
 import { assertSender, isNoSender, offRelayChain, relayRuns } from "../chain/sender";
 import { accountCodeKind, isPendingTxError, isRevertedTxError, isWalletRefusal, wasRefusedBeforeWallet } from "../chain/wallet";
-import { AuthorizationKind, needsApprovalStep, ensureAuthorization, type ShopAuthorization } from "../lib/authorizations";
+import { AuthorizationKind, needsApprovalStep, ensureAuthorization, type AuthorizationContext, type ShopAuthorization } from "../lib/authorizations";
 import { AllowanceShortError, AllowanceUnreadError, directAllowance, directGrantHold, DirectSaleHeldError, raiseDirectFloorLocked, SaleAllowanceUnreadError } from "../lib/directGrant";
+import { readSellerPermission } from "../lib/sellerPermission";
 import { manaAllowance } from "@shop/checkout/lib/allowance";
 import { ASSET_TYPE } from "@shop/checkout/lib/trade";
 import { ERROR_COPY, friendlyError, isRejection, relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
 import { isWrongNetworkError, requireChain } from "@shop/checkout/chain/wallet-network";
-import { canPayGasItself } from "@shop/checkout/lib/wallet-kind";
+import { canPayGasItself, isManagedWallet } from "@shop/checkout/lib/wallet-kind";
 import { belowRelayMinimum } from "@shop/payment/rule";
 import { chainContracts, requireContracts } from "../chain/contracts";
 import { checkoutLineFor, purchaseTargetFor, toUnits, tradeManaPrice, type ResolvedLine } from "./cart";
-import { buyManyWithCredits, CallNotKeptError, groupPurchases, type AnyPurchase, type BuiltUseCredits } from "./credits";
+import { buyManyWithCredits, CallNotKeptError, groupPurchases, type AnyPurchase, type BuiltUseCredits, type ListingCoupon } from "./credits";
+import type { SignedTrade } from "./encoding";
 import { buyManyGasless, isSettlementPending, waitForSettlement } from "./gasless";
 import { acceptPayingMana, ApprovalNotGivenError, manaSpenderFor, mintPayingMana, NOT_APPROVED, purchaseFor, relayedAllowanceCovers, SaleCancelledError, splitTerms, type MintToBuy } from "./mana";
 import { assertReviewLive, NO_REVIEW, ReviewEndedError } from "@shop/model/review";
 import type { RailContext } from "./rail";
+import { heldByBuyer, listedTokens, listingCheck, sellerCheck, SellerStoppedError, tokensOfCall, type AlreadySent, type CreditsHeld } from "./sellerCheck";
 import { expiredCredit, expiryProvenSince, findCreditRecords } from "./splitHold";
 import { createSpendGuard, type SpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { isMetaTxPending, isMetaTxReverted } from "./tx-confirm";
@@ -66,9 +69,10 @@ export type DirectApproval = { usdPegged: boolean; replaces?: bigint; heldCleari
 
 /**
  * `inEffect`: for a sale the relay carries, settles once the approval given shows on the chain, or after about 15 s without
- * it. The step stays on screen until then; the purchase itself reads how that ended.
+ * it. The step stays on screen until then; the purchase itself reads how that ended. `check`: what its grant awaits before
+ * each of its requests (`AuthorizationContext`).
  */
-export type ApprovalRequest = { auth: ShopAuthorization; index: number; total: number; requiredWei: bigint; keyId: string; direct?: DirectApproval; inEffect?(): Promise<void> };
+export type ApprovalRequest = { check?: AuthorizationContext["check"]; auth: ShopAuthorization; index: number; total: number; requiredWei: bigint; keyId: string; direct?: DirectApproval; inEffect?(): Promise<void> };
 
 /**
  * Paying ONE unit with Credits and MANA together: a credit for the Credits part (`creditsCents` of the line's whole quote),
@@ -81,6 +85,8 @@ export type SplitPlan = {
   creditsCents: number;
   confirmedWei: bigint;
   session: SignedSession;
+  /** The buyer approved its MANA in this purchase, which a stop after it says. */
+  authorized?: boolean;
   /**
    * The credit the node issued, once checked to be the share it must be: before anything is signed for it. False: the
    * caller couldn't keep the purchase's record, so nothing is signed or sent and the credit is released.
@@ -167,6 +173,8 @@ export type CheckoutDeps = {
    * the caller couldn't keep it, and then the credit is released and nothing is signed or sent.
    */
   onAuthorized?: (credit: { id: string; expiresAt: number }) => boolean | void;
+  /** For a caller whose every try has a store of its own (the in-world shell): `CartStore.maybeSent` of the tries before this one. */
+  maybeSentBefore?: boolean;
 };
 
 /** How long one named authorization post may take, its answer read whole, before it counts as unanswered. */
@@ -222,7 +230,7 @@ export const ACCOUNT_READ_MS = 10_000;
 /** Thrown before the wallet is handed anything when what the buyer's account is couldn't be read: nothing was sent. */
 class AccountUnreadError extends Error {
   constructor() {
-    super("We couldn't check your wallet's account, so nothing was sent and nothing was charged. Try again.");
+    super("We couldn't check your account, so nothing was sent and nothing was charged. Try again.");
     this.name = "AccountUnreadError";
   }
 }
@@ -244,10 +252,12 @@ async function accountKind(ctx: RailContext, chainId: number): Promise<"eoa" | "
   }
 }
 
-function failureFor(e: unknown, kind?: GroupFailure["kind"]): GroupFailure {
-  if (kind) return { kind, message: friendlyError(e, FALLBACK, { sale: true }) };
+function failureFor(e: unknown, inApp: boolean, kind?: GroupFailure["kind"]): GroupFailure {
+  if (kind) return { kind, message: friendlyError(e, FALLBACK, { sale: true, inApp }) };
   // The purchase stopped being its caller's (`RailContext.review` ended) before anything of it was sent.
   if (e instanceof ReviewEndedError) return { kind: "refused", message: e.message };
+  // The seller's token can't be sold, or that couldn't be read: nothing was signed for or sent.
+  if (e instanceof SellerStoppedError) return { kind: "refused", message: e.message, ...(e.stop === "unread" ? {} : { final: true }), ...(e.stop === "moved" ? { gone: true } : {}), ...(e.creditsHeld === true ? { creditsHeld: true } : {}), ...(e.earlier ? { maybeSent: true } : {}) };
   // No one here may send it on its chain (chain/sender): refused before anything was signed or sent.
   if (isNoSender(e)) return { kind: "refused", message: e.message };
   // Short of allowance with no step to ask for it: told as a step the buyer declined, and the next try asks.
@@ -257,10 +267,22 @@ function failureFor(e: unknown, kind?: GroupFailure["kind"]): GroupFailure {
   if (e instanceof AllowanceUnreadError || e instanceof AllowanceShortError || e instanceof SaleAllowanceUnreadError || e instanceof DirectSaleHeldError) {
     return { kind: "refused", message: e.message };
   }
-  if (isRejection(e) || isSignatureDeclined(e)) return { kind: "rejected", message: friendlyError(e, FALLBACK) };
-  if (isShopApiError(e)) return { kind: "refused", message: friendlyError(e, FALLBACK, { sale: true }) };
-  return { kind: "error", message: friendlyError(e, FALLBACK, { sale: true }) };
+  if (isRejection(e) || isSignatureDeclined(e)) return { kind: "rejected", message: friendlyError(e, FALLBACK, { inApp }) };
+  if (isShopApiError(e)) return { kind: "refused", message: friendlyError(e, FALLBACK, { sale: true, inApp }) };
+  return { kind: "error", message: friendlyError(e, FALLBACK, { sale: true, inApp }) };
 }
+
+/** What the buyer reads of a try that may have been sent. An email account has no wallet to speak of. */
+const mayHaveGone = (inApp: boolean): string =>
+  `${inApp ? "We couldn't confirm whether your purchase was sent" : "Your wallet didn't say whether it sent this purchase"}, so it may have gone through. Check My Items before you try again.`;
+
+/**
+ * Whether the wallet, handed a transaction and answering `e` with no hash, may have sent it: anything but the buyer's own
+ * refusal there, or the page's before the wallet got it (a disconnect, an abort after it broadcast, a timeout).
+ */
+const walletMayHaveSent = (e: unknown): boolean => !isWalletRefusal(e) && !wasRefusedBeforeWallet(e) && !(e instanceof ReviewEndedError);
+/** The wallet's words for a transaction it didn't send, with no code to prove it: enough for what the buyer reads. */
+const walletSaysUnsent = (e: unknown): boolean => /insufficient funds|user (rejected|denied)/i.test((e as { message?: string } | null)?.message ?? "");
 
 async function release(deps: CheckoutDeps, salts: string[]): Promise<string[]> {
   const guard = deps.guard;
@@ -284,7 +306,7 @@ type Asked =
   | { kind: "authorized"; auth: CreditBatchAuthorization }
   | { kind: "refused"; error: unknown }
   | { kind: "unkept" }
-  /** `error`: the node did answer the last post, saying that it can't serve it now. */
+  /** `error`: the node did answer the last post, saying that it can't serve it now, or the listing ended before the request went once more. */
   | { kind: "unknown"; error?: unknown };
 
 /** An answer that doesn't name a credit as the node issues one; it is read as no answer. */
@@ -401,7 +423,8 @@ async function postWithin(
  * post. A refusal in the node's own words, or a stop before anything was posted, is a refusal. Anything else (no answer, a
  * timeout, an abort, an answer that isn't the node's) may have reserved: the same request goes once more while the caller
  * lets it, and a credit then is the one the node keys by this id; anything else leaves it unknown, a refusal included,
- * because it speaks of the retry and the first post may still have reserved.
+ * because it speaks of the retry and the first post may still have reserved. `check` runs before that second post: when it
+ * throws, the listing has ended, and the request doesn't go again.
  */
 async function authorizeNamed(
   deps: CheckoutDeps,
@@ -409,6 +432,7 @@ async function authorizeNamed(
   request: Omit<CreditBatchRequest, "operationId">,
   session: SignedSession | undefined,
   post: (named: NamedAuthorization) => Promise<CreditBatchAuthorization>,
+  check: (() => Promise<void>) | undefined,
 ): Promise<Asked> {
   const body: CreditBatchRequest = { ...request, operationId };
   const ms = deps.authorizeTimeoutMs ?? AUTHORIZE_MS;
@@ -419,12 +443,24 @@ async function authorizeNamed(
   } catch (error) {
     if (beforePost(error) || nodeRefusal(error)) return { kind: "refused", error };
   }
+  if (!deps.ctx.review.live()) return { kind: "unknown" };
+  try {
+    await check?.();
+  } catch (error) {
+    return { kind: "unknown", error };
+  }
   if (!deps.ctx.review.live() || !dispatch(2)) return { kind: "unknown" };
   try {
     return { kind: "authorized", auth: await postWithin(post, operationId, deps.ctx.review, ms) };
   } catch (error) {
     return nodeAnswer(error) === 503 ? { kind: "unknown", error } : { kind: "unknown" };
   }
+}
+
+/** The signed listings a group buys and their coupons, unit by unit as the sale takes them: one bought twice needs two of its uses left. */
+function signedUnits(lines: ResolvedLine[]): { trades: SignedTrade[]; coupons: ListingCoupon[] } {
+  const units = toUnits(lines).flatMap((u) => (u.acquisition === "trade" ? [u] : []));
+  return { trades: units.map((u) => u.trade), coupons: units.flatMap((u) => u.coupon ?? []) };
 }
 
 /** The Credits the group's credit takes from the balance. */
@@ -451,13 +487,26 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
   try {
     assertSender({ chainId: group.key.chainId, walletKind: ctx.walletKind, relayOnly: ctx.relayOnly });
   } catch (e) {
-    const failure = failureFor(e);
+    const failure = failureFor(e, isManagedWallet(ctx));
+    dispatchSafe(store, keyId, { type: "failed", failure });
+    return { status: "failed", failure, released: [] };
+  }
+  // A listing that ended holds no credit: read before one is asked for, and again before each request of the sale.
+  let creditHeld: CreditsHeld = false;
+  const { trades, coupons } = signedUnits(lines);
+  const standing = listingCheck(ctx, group.key.chainId, trades, coupons, () => triedBefore(deps, group));
+  const check = standing && ((sent?: AlreadySent) => standing(sent ?? (split?.authorized ? "authorized" : undefined), creditHeld));
+  const saleCtx: RailContext = check ? { ...ctx, check } : ctx;
+  try {
+    await check?.();
+  } catch (e) {
+    const failure = failureFor(e, isManagedWallet(ctx));
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };
   }
   // Still its caller's purchase (`RailContext.review`: the listing the buyer reviewed): else no credit is asked for.
   if (!ctx.review.live()) {
-    const failure = failureFor(new SaleCancelledError());
+    const failure = failureFor(new SaleCancelledError(), isManagedWallet(ctx));
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };
   }
@@ -472,10 +521,17 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
   }
   const request = !named(deps) && deps.keepCreditRequests ? store.creditRequest(group, JSON.stringify(items), chargedCents(group, split), () => crypto.randomUUID()) : undefined;
   const operationId = deps.operationId ?? request?.id;
-  const asked = operationId !== undefined ? await authorizeNamed(deps, operationId, { items, ...creditOrigin(surface, deps.shopCheckout) }, split?.session, post) : await authorizeOnce(post);
+  // The first request may have reserved, with no answer read.
+  const checkAgain =
+    check &&
+    (() => {
+      creditHeld = "maybe";
+      return check();
+    });
+  const asked = operationId !== undefined ? await authorizeNamed(deps, operationId, { items, ...creditOrigin(surface, deps.shopCheckout) }, split?.session, post, checkAgain) : await authorizeOnce(post);
   if (asked.kind === "unknown") {
     if (named(deps)) return { status: "authUnknown", operationId: deps.operationId! };
-    const failure: GroupFailure = asked.error ? failureFor(asked.error) : { kind: "error", message: NO_CREDIT_ANSWER };
+    const failure: GroupFailure = asked.error ? failureFor(asked.error, isManagedWallet(ctx)) : { kind: "error", message: NO_CREDIT_ANSWER };
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };
   }
@@ -501,12 +557,13 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
             : refusal === "tooManyLive"
               ? "You have too many purchases in progress. Complete or cancel one first."
               : undefined;
-    const failure = message ? { kind: "refused" as const, message } : failureFor(e);
+    const failure = message ? { kind: "refused" as const, message } : failureFor(e, isManagedWallet(ctx));
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [], ...(short ? { topUp: { requiredCents: short.requiredCents, balanceCents: short.balanceCents } } : {}), ...(refusal ? { refusal } : {}) };
   }
   const auth = asked.auth;
   const creditId = auth.credit.id;
+  creditHeld = true;
   const authorized: GroupEvent = { type: "authorized", creditIds: [creditId], expiresAt: Math.floor(Number(auth.credit.expiresAt)) };
   // The caller keeps the credit before anything else is done with it: unkept, it is released and nothing is signed.
   if (!checkpoint(() => deps.onAuthorized?.({ id: creditId, expiresAt: Math.floor(Number(auth.credit.expiresAt)) }))) {
@@ -582,7 +639,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
     let settled = false;
     if (relayRuns(chainId, ctx.gasless ?? gaslessEnabled())) {
       try {
-        await buyManyGasless(ctx, {
+        await buyManyGasless(saleCtx, {
           purchases,
           onBuilt,
           onSigned: handoff,
@@ -629,7 +686,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
           kept = false;
         }
       }
-      await buyManyWithCredits(ctx, {
+      await buyManyWithCredits(saleCtx, {
         purchases,
         onBuilt,
         ...(kept && deps.onCreditsEnvelope ? { onDispatch: keepEnvelope } : {}),
@@ -675,11 +732,12 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
     // buyer's own in the wallet (4001, ACTION_REJECTED), or the page's guard refusing the request before passing it on.
     // Anything else (a disconnect, an abort or a "cancelled" after it broadcast, a timeout) may be on its way: held, its
     // credit kept, for its caller to find out by the node's record. What the buyer is told is another matter.
-    if (kept && walletHandedOff && !isWalletRefusal(e) && !wasRefusedBeforeWallet(e)) {
+    const maybeSent = walletHandedOff && walletMayHaveSent(e);
+    if (kept && maybeSent) {
       guard.unobservable(creditId);
       return { status: "pending", txHash: null };
     }
-    const failure = handedOff ? { ...failureFor(e), kind: "rejected" as const } : failureFor(e);
+    const failure = handedOff ? { ...failureFor(e, isManagedWallet(ctx)), kind: "rejected" as const } : failureFor(e, isManagedWallet(ctx));
     if (isWrongNetworkError(e)) {
       failure.message = friendlyError(e, FALLBACK);
       failure.switchTo = e.required;
@@ -687,7 +745,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
         failure.feeFreeUnavailable = true;
         if (feeFreeNote) failure.feeFreeNote = feeFreeNote;
       }
-    }
+    } else if (maybeSent && !walletSaysUnsent(e)) Object.assign(failure, { message: `${mayHaveGone(isManagedWallet(ctx))} Any Credits it held come back on their own.`, maybeSent: true });
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: await release(deps, [creditId]) };
   }
@@ -733,6 +791,9 @@ const PAYING_ELSEWHERE = "Another tab is paying in MANA from this account. Nothi
 const CHAIN_UNREAD = "We couldn't check the network before this payment, so it wasn't sent. Nothing was charged. Try again in a moment.";
 /** Why a group didn't run, or isn't followed any more: storage shows another tab moved it on, or took its items. */
 export const CHANGED_ELSEWHERE = "another tab changed this cart";
+
+/** Whether an earlier try of the group may have been sent, its result unknown: this cart's, or one its caller knows of. */
+const triedBefore = ({ store, maybeSentBefore }: CheckoutDeps, group: CartGroup): boolean => maybeSentBefore === true || store.maybeSent(group.lineIds);
 
 /** Ends a group before anything of it is signed. */
 function refuse(store: CartStore, keyId: string, message: string): GroupResult {
@@ -786,8 +847,23 @@ async function runManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
 
 /** The group's allowance (explicit for a self-custody wallet), then accept or mint. `keep`: before the relayed call goes. */
 async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: ResolvedLine[], keep?: (call: SignedCall) => void): Promise<GroupResult> {
-  const { ctx, store } = deps;
+  const { store } = deps;
+  let authorized = false;
+  const { trades: listed, coupons: discounts } = signedUnits(lines);
+  const sellable = sellerCheck(deps.ctx, group.key.chainId, listed, discounts, () => triedBefore(deps, group));
+  const check = sellable && ((sent?: AlreadySent) => sellable(sent ?? (authorized ? "authorized" : undefined)));
+  const ctx: RailContext = check ? { ...deps.ctx, check } : deps.ctx;
   const keyId = group.keyId;
+  /** The end of a try stopped because the token isn't its seller's any more, when an earlier one bought it. */
+  const boughtBefore = async (e: unknown): Promise<GroupResult | null> => {
+    if (!(e instanceof SellerStoppedError) || e.stop !== "moved" || !e.earlier) return null;
+    // An item not minted yet has no owner to say who got it.
+    const tokens = listed.flatMap(listedTokens);
+    if (tokens.length !== listed.flatMap((trade) => trade.sent).length || !(await heldByBuyer(deps.ctx, group.key.chainId, tokens))) return null;
+    if (progressOf(store, keyId)?.status === "authorizing") dispatchSafe(store, keyId, { type: "submit" });
+    dispatchSafe(store, keyId, { type: "confirmed" });
+    return { status: "confirmed", txHash: null };
+  };
   // The relay would refuse this sale after the buyer signed it: the wallet sends it instead, or no approval is asked for.
   const ownFee = belowMinimum(lines);
   if (ownFee && (ctx.relayOnly || !canPayGasItself(ctx.walletKind))) return refuse(store, keyId, ERROR_COPY.tooLowToRelay);
@@ -828,26 +904,32 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
     for (const [i, { auth, requiredWei, direct }] of pending.entries()) {
       // Each approval starts only while the purchase is still its caller's: the one before may have waited on the wallet.
       if (!ctx.review.live()) throw new SaleCancelledError();
+      // No step asks for an approval that can buy nothing.
+      await check?.();
       if (deps.approvalStepAlways === true || needsApprovalStep(ctx.walletKind, false)) {
         // Asked once, by the step or else here: a node a few blocks behind doesn't show the approval yet.
         let shows: Promise<boolean | null> | undefined;
         const inEffect = () => (shows ??= relayedAllowanceCovers(ctx, auth, requiredWei, "covered"));
         const waits = !direct;
         const granted = deps.requestApproval
-          ? await deps.requestApproval({ auth, index: i + 1, total: pending.length, requiredWei, keyId, ...(direct ? { direct } : {}), ...(waits ? { inEffect: async () => void (await inEffect().catch(() => null)) } : {}) })
+          ? await deps.requestApproval({ auth, index: i + 1, total: pending.length, requiredWei, keyId, ...(check ? { check } : {}), ...(direct ? { direct } : {}), ...(waits ? { inEffect: async () => void (await inEffect().catch(() => null)) } : {}) })
           : false;
         if (!granted) {
+          // Its page went before the step answered: the approval itself may have been given.
+          if (!ctx.review.live()) throw new SaleCancelledError();
           const failure: GroupFailure = { kind: "rejected", message: NOT_APPROVED };
           dispatchSafe(store, keyId, { type: "failed", failure });
           return { status: "failed", failure, released: [] };
         }
+        authorized = true;
         if (waits) {
           const covered = await inEffect();
           if (!covered) throw covered === null ? new SaleAllowanceUnreadError() : new AllowanceShortError();
         }
       } else {
         // A managed wallet signs it without a step of ours: the review is read before the signature and once it is back.
-        await ensureAuthorization({ auth, provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl, gasless: ctx.gasless, relayOnly: ctx.relayOnly, requiredWei, review: ctx.review });
+        const granted = await ensureAuthorization({ auth, provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl, gasless: ctx.gasless, relayOnly: ctx.relayOnly, requiredWei, review: ctx.review, check });
+        authorized ||= granted;
       }
     }
     // The approvals waited on the wallet: a purchase no longer its caller's by now sends nothing.
@@ -855,7 +937,9 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
     // The sale reads its allowance again and sets none: the buyer may have turned it off since, or a node be behind it.
     if (!unread) saleCtx = { ...saleCtx, approvedOnly: pending.length > 0 ? "asked" : "unasked" };
   } catch (e) {
-    const failure = failureFor(e);
+    const before = await boughtBefore(e);
+    if (before) return before;
+    const failure = failureFor(e, isManagedWallet(ctx));
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };
   }
@@ -874,7 +958,12 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
     dispatchSafe(store, keyId, { type: "observed" });
   };
   // The wallet sends its own transaction only after the relay sent nothing: the relayed payment must not go again beside it.
-  const sent = { onSignedCall: keep, onWalletSend: keep && (() => keepPayment(store, keyId, null)) };
+  let walletAsked = false;
+  const onWalletSend = () => {
+    if (keep) keepPayment(store, keyId, null);
+    walletAsked = true;
+  };
+  const sent = { onSignedCall: keep, onWalletSend };
   const units = toUnits(lines);
   const required = spenders.reduce((sum, s) => sum + s.requiredWei, 0n);
   try {
@@ -903,7 +992,10 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
     }
     if (isMetaTxPending(e) || isPendingTxError(e) || txHash) return { status: "pending", txHash };
     if (isGaslessUnavailable(e) && e.reason === "relayer-unreachable" && handedOff) return { status: "pending", txHash: null, wait: relayWaitText(e) };
-    const known = e instanceof CallNotKeptError ? { kind: "refused" as const, message: e.message } : failureFor(e);
+    const before = await boughtBefore(e);
+    if (before) return before;
+    const maybeSent = walletAsked && walletMayHaveSent(e) && !walletSaysUnsent(e);
+    const known: GroupFailure = maybeSent ? { kind: "rejected", message: mayHaveGone(isManagedWallet(ctx)), maybeSent: true } : e instanceof CallNotKeptError ? { kind: "refused" as const, message: e.message } : failureFor(e, isManagedWallet(ctx));
     const failure = handedOff ? { ...known, kind: "rejected" as const } : known;
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };
@@ -1061,6 +1153,22 @@ function stillKept(store: CartStore): boolean {
   return store.checkoutKept();
 }
 
+const STOPPED_AGAIN = {
+  off: "The seller isn't selling this item right now",
+  moved: "This item is no longer available",
+  unread: "We couldn't check this listing",
+} as const;
+
+/** Why the kept payment isn't sent again, when what it buys can't be sold now or that can't be read. */
+async function stoppedAgain(ctx: RailContext, { venue, call, chainId }: UnansweredPayment): Promise<string | null> {
+  if (venue.metaTx !== "functionData") return null;
+  const tokens = tokensOfCall(venue.address, call);
+  if (tokens?.length === 0) return null;
+  const answer = tokens ? await readSellerPermission(chainId, tokens, ctx.reader, ctx.wait?.sleep ? { sleep: ctx.wait.sleep } : {}) : "unread";
+  if (answer === "on") return null;
+  return `${STOPPED_AGAIN[answer]}, so your payment wasn't sent again. The one sent before may still go through.`;
+}
+
 /**
  * Sends the kept payment again: its transaction, a refusal that ends it, or neither while its outcome stays unknown.
  * `held.txHash`: the transaction the relay sent it in before, when it answered one. Then its answer is news only when it
@@ -1069,6 +1177,9 @@ function stillKept(store: CartStore): boolean {
  */
 async function resend(deps: CheckoutDeps, keyId: string, p: UnansweredPayment, kept: SignedPayment, held: { txHash: string | null; reverted: boolean }): Promise<{ txHash: Hex } | { failure: GroupFailure } | { wait?: string }> {
   const { ctx, store } = deps;
+  // A token its seller doesn't sell now isn't paid for again. The payment sent before may still go through, so it stays pending.
+  const stopped = await stoppedAgain(ctx, p);
+  if (stopped) return { wait: stopped };
   const again = { ...kept, unansweredAt: Date.now() };
   try {
     keepPayment(store, keyId, again);
@@ -1089,7 +1200,7 @@ async function resend(deps: CheckoutDeps, keyId: string, p: UnansweredPayment, k
     if (wait !== undefined || !over) return { wait };
     const nonce = await readMetaTxNonce(ctx.reader, { ...p.venue, chainId: p.chainId }, ctx.buyer).catch(() => null);
     if (nonce?.toString() !== kept.nonce) return { wait };
-    return { failure: held.reverted ? { kind: "reverted", message: REVERTED } : { ...failureFor(e), kind: "rejected" } };
+    return { failure: held.reverted ? { kind: "reverted", message: REVERTED } : { ...failureFor(e, isManagedWallet(ctx)), kind: "rejected" } };
   }
 }
 

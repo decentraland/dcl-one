@@ -22,7 +22,7 @@ import { landNetwork } from "@shop/land/contracts";
 import { manaToken } from "@shop/market/lib/contracts";
 import { NAME_PRICE_WEI } from "@shop/names/name";
 import { approveCallData, sendRequestParams, type EthereumPurchaseIntent } from "@shop/market/lib/sendIntent";
-import { currentWalletKind, managedShopProvider, playShopWallet, sitesWalletKind, web3Usable } from "./shop-wallet";
+import { currentWalletKind, managedShopProvider, playShopWallet, signerAway, sitesWalletKind, web3Usable } from "./shop-wallet";
 
 const ACCOUNT = "0x" + "ab".repeat(20);
 
@@ -111,6 +111,24 @@ describe("the identity's kind from this browser's facts", () => {
     facts.recorded = "web3";
     expect(web3Usable(me)).toBe(false);
     expect(playShopWallet().marketplace?.(ACCOUNT)).toBe(false);
+  });
+
+  it("tells how an account signed in once nothing here signs as it, and never of a sign-in it only guesses", () => {
+    // By email, with its in-app session gone; a browser wallet here isn't its signer.
+    facts.recorded = "managed";
+    expect(signerAway(me)).toBe("managed");
+    facts.injected = true;
+    expect(signerAway(me)).toBe("managed");
+    facts.inApp = { address: ACCOUNT, token: "example-session-1" };
+    expect(signerAway(me)).toBeNull();
+    facts.inApp = null;
+    // With a wallet: here, then WalletConnect or an extension that is gone.
+    facts.recorded = "web3";
+    expect(signerAway(me)).toBeNull();
+    facts.injected = false;
+    expect(signerAway(me)).toBe("web3");
+    facts.recorded = null;
+    expect(signerAway(me)).toBeNull();
   });
 });
 

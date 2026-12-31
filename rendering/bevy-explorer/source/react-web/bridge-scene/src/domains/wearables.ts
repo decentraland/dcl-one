@@ -7,12 +7,13 @@ import { getPlayer } from '@dcl/sdk/players'
 import { catalystBase, getJson } from '../http'
 import { resolveDefsByUrn, resolveDefsByUrnChecked, thumbnailUrl } from './collections'
 import { resolveShopUrls } from './marketplace'
-import { itemUrn, ownedCopies, tokenUrnOf } from './urns'
+import { isLinked, itemUrn, ownedCopies, tokenUrnOf } from './urns'
 import type { Ctx } from '../bridge'
 import type { Wearable } from '@explorer-core/engine/protocol'
 import { currentLook, editLook } from './avatarDraft'
 import { bodyShapesOf, splitBodyShape } from '@explorer-core/engine/bodyShape'
 import { itemHides, type HideData } from '@explorer-core/engine/avatarHides'
+import { isWornItem } from '@explorer-core/engine/wornItem'
 import { identity } from '../identity'
 
 // An item's shown name: its `i18n` English text when there is one, else `name`. Base wearables need it: their `name` is the item id
@@ -39,7 +40,7 @@ type CatalogElement = {
   entity?: { metadata?: { description?: unknown; i18n?: unknown; thumbnail?: string; data?: HideData }; content?: Array<{ file: string; hash: string }> }
 }
 
-// item-urn → deployable token urn (see tokenUrnOf), what the equip handler sends. The map
+// item-urn (lower case) → deployable token urn (see tokenUrnOf), what the equip handler sends. The map
 // accumulates across fetched pages + the equipped set, so any item the user has actually
 // seen/equipped can be equipped.
 const tokenUrnByItem = new Map<string, string>()
@@ -53,13 +54,17 @@ identity.onChange(() => {
 function accumulateTokens(elements: CatalogElement[]): void {
   for (const el of elements) {
     const full = tokenUrnOf(el)
-    if (full !== el.urn) tokenUrnByItem.set(el.urn, full)
+    if (full !== el.urn) tokenUrnByItem.set(el.urn.toLowerCase(), full)
   }
 }
 
-/** The urn the look deploys for an item seen in a fetched page or the equipped set. */
+/** The urn the look deploys for an item: the token seen last in a fetched page or the equipped set, else
+ *  the one it is worn with. A linked wearable that stays on keeps the NFT it is worn with. */
 export function deployableUrn(urn: string): string {
-  return tokenUrnByItem.get(urn) ?? urn
+  const item = urn.toLowerCase()
+  const seen = tokenUrnByItem.get(item)
+  const worn = currentLook()?.wearables.find((w) => itemUrn(w) !== w && itemUrn(w).toLowerCase() === item)
+  return (isLinked(urn) ? worn ?? seen : seen ?? worn) ?? urn
 }
 
 export type CatalogPageParams = {
@@ -120,7 +125,7 @@ export async function fetchWearablesPage(
       rarity: el.rarity,
       category: el.category,
       thumbnail: hash != null ? `${baseUrl}/content/contents/${hash}` : undefined,
-      equipped: owned.some((w) => w === el.urn || w.startsWith(`${el.urn}:`)),
+      equipped: owned.some((w) => isWornItem(w, el.urn)),
       bodyShapes: bodyShapesOf(el.entity?.metadata?.data?.representations),
       isSmart: el.entity?.content?.some((c) => c.file.endsWith('.js')) === true,
       hides: itemHides(el.category, el.entity?.metadata?.data, look?.bodyShape),
@@ -150,7 +155,9 @@ export async function resolveWearables(urns: string[], opts: ResolveOpts = {}): 
   const baseUrl = await catalystBase()
   const requested = [...new Set(urns.map(itemUrn))]
   const { defs: resolved, failed } = await resolveDefsByUrnChecked('wearables', baseUrl, requested)
-  const equippedItemUrns = opts.dropFailed === true ? requested.filter((u) => !failed.has(u)) : requested
+  // Two spellings of one item are one item: a profile that names it twice is rejected.
+  const distinct = [...new Map(requested.map((u) => [(resolved.get(u)?.id ?? u).toLowerCase(), u])).values()]
+  const equippedItemUrns = opts.dropFailed === true ? distinct.filter((u) => !failed.has(u)) : distinct
   if (equippedItemUrns.length === 0 && requested.length > 0) throw new Error('wearables resolve failed')
   const shopUrls =
     opts.shopUrls === true
@@ -159,7 +166,8 @@ export async function resolveWearables(urns: string[], opts: ResolveOpts = {}): 
   return equippedItemUrns.map((item): Wearable => {
     const def = resolved.get(item)
     return {
-      urn: item,
+      // The catalog's spelling, so its card is the same item.
+      urn: def?.id ?? item,
       name: displayName(def?.name, def?.i18n),
       rarity: def?.rarity ?? 'base',
       // No def (resolve failure or an urn the lambda doesn't know): keep the item under 'unknown'
@@ -186,7 +194,7 @@ export async function resolveWearables(urns: string[], opts: ResolveOpts = {}): 
 export async function resolveEquippedSet(urns: string[], opts: ResolveOpts = {}): Promise<Wearable[]> {
   for (const u of urns) {
     const item = itemUrn(u)
-    if (item !== u) tokenUrnByItem.set(item, u)
+    if (item !== u) tokenUrnByItem.set(item.toLowerCase(), u)
   }
   return await resolveWearables(urns, opts)
 }

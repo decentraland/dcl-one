@@ -27,7 +27,8 @@
 //! reports the status of trades answers the unavailable envelope naming
 //! this index until it is current on every network ([`require_current`],
 //! called by `trades::ready`; the stored records of `/v1/trades` carry no
-//! status and wait for the trades mirror only), and
+//! status and wait for the trades mirror only, and the one record of
+//! `/v1/trades/{id}` says `unknown` until then, [`status_of`]), and
 //! `unified_trades` lists a trade only while its network's cursor is ready
 //! and its open verdict is published ([`listable_on_cursors_sql`]), in the same
 //! statement, so a cursor that falls behind after the gate drops the trade
@@ -495,7 +496,7 @@ const DIGEST_RETRY: &str = "10 minutes";
 /// signature of an EOA (this node's `POST /v1/trades`, marketplace-server's
 /// `resolveTradeSignature`), so a digest that fails here keys no
 /// cancellation of that trade.
-fn signed_over(digest: &str, signature: &str, signer: &str) -> bool {
+pub(super) fn signed_over(digest: &str, signature: &str, signer: &str) -> bool {
     let Ok(bytes) = hex::decode(digest.trim_start_matches("0x")) else {
         return false;
     };
@@ -973,8 +974,8 @@ pub fn unverifiable_sql(t: &str) -> String {
 /// fold ([`caught_up_sql`]): every one of them reads only such events.
 ///
 /// The reference form, reading the cursor once per trade: the feeds read
-/// [`listable_on_cursors_sql`], the same check over the statement's cursors, and this crate's
-/// tests read this one.
+/// [`listable_on_cursors_sql`], the same check over the statement's cursors; one trade's status
+/// ([`status_of`]) and this crate's tests read this one.
 pub fn listable_on_chain_sql(t: &str, now_p: &str) -> String {
     listable_on_chain_with(t, now_p, &caught_up_sql("c"))
 }
@@ -1178,6 +1179,53 @@ pub fn chain_status_sql(t: &str, now_p: &str) -> String {
           WHERE tcs.trade_id = {t}.id AND tcs.status <> 'open' AND {ready})",
         ready = verdicts_ready_sql("tcc", now_p)
     )
+}
+
+/// What the chain made of a stored trade, as far as the published verdicts tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TradeStatus {
+    /// The marketplace still takes it: the open-listing feeds may list it.
+    Open,
+    Cancelled,
+    Sold,
+    /// The verdicts are not published, or hold none that settles this trade.
+    Unknown,
+}
+
+impl TradeStatus {
+    /// The status under its wire name when the trade is over for good.
+    pub fn ended(self) -> Option<&'static str> {
+        match self {
+            Self::Cancelled => Some("cancelled"),
+            Self::Sold => Some("sold"),
+            Self::Open | Self::Unknown => None,
+        }
+    }
+}
+
+/// The status of the stored trade `id`, in one statement: closed as
+/// [`chain_status_sql`] reads it, open as the feeds list it
+/// ([`listable_on_chain_sql`]). Expiry stays the reader's rule. A trade this
+/// node does not hold reads `Unknown`.
+pub async fn status_of(pool: &PgPool, id: &str) -> Result<TradeStatus, sqlx::Error> {
+    let status: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT COALESCE({closed}, CASE WHEN {open} THEN 'open' END) \
+         FROM shop.trades t WHERE t.id = $1::uuid",
+        closed = chain_status_sql("t", "$2"),
+        open = listable_on_chain_sql("t", "$2"),
+    )))
+    .bind(id)
+    .bind(Utc::now().naive_utc())
+    .fetch_optional(pool)
+    .await?
+    .flatten();
+    Ok(match status.as_deref() {
+        Some("open") => TradeStatus::Open,
+        Some("cancelled") => TradeStatus::Cancelled,
+        Some("sold") => TradeStatus::Sold,
+        _ => TradeStatus::Unknown,
+    })
 }
 
 /// What the notification needs of one asset.

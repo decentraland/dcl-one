@@ -26,8 +26,8 @@ export default defineConfig({
       },
       { find: '@dcl/one-ui', replacement: resolve(__dirname, '../../../../library/ui') },
     ],
-    // The atom and library sources sit outside this package and must use the React installed here.
-    dedupe: ['react', 'react-dom'],
+    // The atom, library and SDK sources sit outside this package and must use what is installed here.
+    dedupe: ['react', 'react-dom', '@dcl/ecs'],
   },
   optimizeDeps: {
     exclude: [

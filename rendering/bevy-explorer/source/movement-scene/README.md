@@ -48,7 +48,9 @@ move's emote rule (`src/emote.ts`), the 0.25 s blend out of standing when the an
 non-idle, a playing emote included (`src/start-blend.ts`), the movement sounds each tick lists, with the glider's opening
 and closing timed with the clips that open and close it (`src/sounds.ts`), the glider's loops, their
 volumes and where they play (`src/glider-sound.ts`), and the files the scene preloads, which must
-hold every audio file under `assets/` (`src/index.ts`).
+hold every audio file under `assets/` (`src/index.ts`). `test/short-jump.test.ts` instead runs the
+scene's `main()` through `engine.update` and the SDK input system, to cover Jump events that share
+one update.
 
 `typecheck` checks the scene (`tsconfig.json`, which covers `src/`) and then the tests with the
 modules they import (`test/tsconfig.json`), with Node.js's types in place of the scene runtime's.

@@ -7,7 +7,7 @@ import { TabsBar } from '../../components/TabsBar/TabsBar'
 import { CheckboxLabel } from '../../components/CheckboxLabel/CheckboxLabel'
 import { GeneralSearch } from '../../foundations/icons/general'
 import type { FilterStatus } from '../../../shop/discovery/lib/urlFilters'
-import { ShopStatusFilter } from './ShopCatalogueFilters'
+import { ShopNetworkFilter, ShopStatusFilter } from './ShopCatalogueFilters'
 import { ShopFilterSection, ShopRarityFilter } from './ShopCategoryFilter'
 import { ShopSkeletonCards } from './ShopLoading'
 import { ShopManaText } from './ShopManaText'
@@ -107,19 +107,23 @@ export function ShopInventorySearch({
   )
 }
 
-/** My Items' Rarity (for wearables and emotes) and Status: shop-filters' filter-rarity and filter-status, each with its divider. */
+/** My Items' Rarity (for wearables and emotes), Status and, with `onNetwork`, Advanced filters: shop-filters' own sections, each with its divider. */
 export function ShopInventoryFilters({
   rarities,
   showRarity,
   onRarity,
   status,
-  onStatus
+  onStatus,
+  network = 'all',
+  onNetwork
 }: {
   rarities: readonly string[]
   showRarity: boolean
   onRarity: (rarity: string) => void
   status: FilterStatus
   onStatus: (status: FilterStatus) => void
+  network?: string
+  onNetwork?: (network: string) => void
 }) {
   const [rarityOpen, setRarityOpen] = useState(false)
   const [statusOpen, setStatusOpen] = useState(true)
@@ -145,6 +149,7 @@ export function ShopInventoryFilters({
       >
         <ShopStatusFilter status={status} onChange={onStatus} />
       </ShopFilterSection>
+      {onNetwork ? <ShopNetworkFilter network={network} onChange={onNetwork} /> : null}
     </>
   )
 }

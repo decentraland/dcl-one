@@ -47,13 +47,13 @@
   display: flex;
 }
 
-.Shortcuts .Buttons .ZoomButtons .btn:first-of-type {
+.Shortcuts .Buttons .ZoomButtons .InfoTooltipTrigger:first-of-type .btn {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
   border-right: 1.5px solid var(--base-19);
 }
 
-.Shortcuts .Buttons .ZoomButtons .btn:last-of-type {
+.Shortcuts .Buttons .ZoomButtons .InfoTooltipTrigger:last-of-type .btn {
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
   border-left: 1.5px solid var(--base-19);

@@ -2,7 +2,10 @@
 // it reaches the site, but for what an account by email signs, which the site signs for it.
 import type { Page, Route } from "playwright-core";
 import { encodeFunctionData, erc20Abi, erc721Abi, pad, toHex, type Hex } from "viem";
+import { armSimulation } from "./relay-access.mts";
 import { guarded } from "./browser.mts";
+import { AMOY_CREDITS_MANAGER } from "./contracts.mts";
+import { CREDIT, issued } from "./credits.mts";
 import { AMOY, type Place } from "./places.mts";
 import { untraced } from "./evidence.mts";
 import type { Person } from "./scenarios.mts";
@@ -36,10 +39,13 @@ type StoreRow = { contractAddress?: string; itemId?: string; manaWei?: string; p
  * looks again right before it pays.
  */
 export async function restage(page: Page, item: Item, to: "gone" | { tenths: number }): Promise<void> {
+  await stagePrice(page, item, to);
+}
+export async function stagePrice(page: Page, item: Item, to: "gone" | { tenths: number }): Promise<() => Promise<void>> {
   const is = (contract?: string, itemId?: string) => contract?.toLowerCase() === item.contract.toLowerCase() && itemId === item.itemId;
   const wei = (amount: string) => String((BigInt(amount) * BigInt(to === "gone" ? 10 : to.tenths)) / 10n);
   const credits = (n: number) => Math.ceil((n * (to === "gone" ? 10 : to.tenths)) / 10);
-  await stage(page, OFFERS, (body) => ({
+  const offers = await stage(page, OFFERS, (body) => ({
     ...body,
     offers: ((body.offers as OfferRow[]) ?? []).map((o, index) => {
       if (!is(o.asset?.contract, o.asset?.token?.itemId)) return o;
@@ -47,10 +53,11 @@ export async function restage(page: Page, item: Item, to: "gone" | { tenths: num
       return { ...o, quotes: o.quotes?.map((q) => ({ ...q, ...(q.quoted === undefined ? {} : { quoted: credits(q.quoted) }), ...(q.amount === undefined ? {} : { amount: wei(q.amount) }) })) };
     }),
   }));
-  await stage(page, /\/v3\/catalog\/unified$/, (body) => {
+  const catalog = await stage(page, /\/v3\/catalog\/unified$/, (body) => {
     const rows = ((body.data as StoreRow[]) ?? []).filter((r) => to !== "gone" || !is(r.contractAddress, r.itemId));
     return { ...body, data: rows.map((r) => (is(r.contractAddress, r.itemId) ? { ...r, ...(r.manaWei ? { manaWei: wei(r.manaWei) } : {}), ...(r.priceCredits ? { priceCredits: credits(r.priceCredits) } : {}) } : r)), total: rows.length };
   });
+  return async () => { await offers(); await catalog(); };
 }
 
 /** A request to a chain's RPC. */
@@ -75,8 +82,8 @@ export async function seesOnChain(x: Person, at: Place, says: (to: string, data:
   }));
 }
 /** The page of `x` sees that it lets `spender` spend `wei` of its MANA. */
-export const seesAllowance = (x: Person, spender: string, wei: bigint, at: Place): Promise<void> => {
-  const asked = encodeFunctionData({ abi: erc20Abi, functionName: "allowance", args: [x.address, spender as Hex] }).toLowerCase();
+export const seesAllowance = (x: Person, spender: string, wei: bigint, at: Place, of: Person = x): Promise<void> => {
+  const asked = encodeFunctionData({ abi: erc20Abi, functionName: "allowance", args: [of.address, spender as Hex] }).toLowerCase();
   return seesOnChain(x, at, (to, data) => (to === at.mana && data.toLowerCase() === asked ? toHex(wei, { size: 32 }) : null));
 };
 /** The page of `x` sees that `owner` lets `operator` move its tokens of `contract`. */
@@ -120,6 +127,16 @@ export async function seesOwner(x: Person, at: Place, token: Token, owner: Hex):
   const asked = encodeFunctionData({ abi: erc721Abi, functionName: "ownerOf", args: [BigInt(token.tokenId)] }).toLowerCase();
   await seesOnChain(x, at, (to, data) => (to === token.contract.toLowerCase() && data.toLowerCase() === asked ? pad(owner, { size: 32 }) : null));
 }
+/** Only this account's fee balance, in a window that cannot send. */
+export async function seesGasBalance(x: Person, at: Place, wei: bigint) {
+  if (!x.wallet.holds) throw new Error("A fee balance can only be staged in a run that sends nothing");
+  await x.page.route((url) => at.rpc.test(url.origin + url.pathname), guarded((route) => {
+    const call = route.request().method() === "POST" ? route.request().postDataJSON() as { method?: string; params?: string[]; id?: unknown } | null : null;
+    return call?.method === "eth_getBalance" && call.params?.[0]?.toLowerCase() === x.address.toLowerCase()
+      ? route.fulfill({ json: { jsonrpc: "2.0", id: call.id, result: toHex(wei) } }) : route.fallback();
+  }));
+}
+
 /** The page sees none of the testnet's coins in any wallet. */
 export const seesNoCoins = (page: Page, at: Place): Promise<void> =>
   page.route((url) => at.rpc.test(url.origin + url.pathname), guarded((route) => {
@@ -131,6 +148,53 @@ export async function seesMana(page: Page, who: Hex, wei: bigint, at: Place = AM
   await page.route((url) => at.rpc.test(url.origin + url.pathname), guarded((route) => {
     const answer = route.request().method() === "POST" ? manaAnswer(route.request().postDataJSON() as Call | null, who, wei, at) : null;
     return answer ? route.fulfill({ json: answer }) : route.fallback();
+  }));
+}
+
+/** Intercept just this account's balanceOf, leaving other reads on the same node alone. */
+export async function watchMana(x: Person, wei: bigint, read: () => Promise<"balance" | "error">) {
+  const matches = (url: URL) => AMOY.rpc.test(url.origin + url.pathname);
+  const handler = guarded(async (route) => {
+    const call = route.request().method() === "POST" ? route.request().postDataJSON() as Call : null;
+    const answer = manaAnswer(call, x.address, wei);
+    if (!answer) return route.fallback();
+    return route.fulfill({ json: await read() === "balance" ? answer :
+      { jsonrpc: "2.0", id: answer.id, error: { code: -32000, message: "Balance unavailable" } } });
+  });
+  await x.page.route(matches, handler);
+  return () => x.page.unroute(matches, handler);
+}
+
+/** The page of `x` sees that it has this many Credits, whatever it has. `grows`: and what it gets from then on. */
+export async function seesCredits(x: Person, credits: number, grows = false): Promise<void> {
+  let hidden: number | undefined;
+  await stage(x.page, (url) => url.pathname.toLowerCase().endsWith(`/users/${x.address.toLowerCase()}/credits`), (body) => {
+    const has = Number((body.usd as { balanceCents?: number | string } | undefined)?.balanceCents ?? 0);
+    hidden ??= has - credits * CREDIT;
+    return { ...body, usd: { balanceCents: grows ? has - hidden : credits * CREDIT } };
+  });
+}
+
+/** `usdPriceCents`: the price. `creditsCents`: the part of it that Credits pay, when MANA pays the rest. */
+type Line = { usdPriceCents: number; creditsCents?: number };
+/**
+ * Stands in for the site where the page of `x` asks it for the Credits of a purchase, of items at `price` each. So the site
+ * holds none of them, and nothing takes the credit that the page gets: nobody signed it.
+ */
+export async function fakeCredits(x: Person, price: bigint): Promise<void> {
+  if (!x.wallet.holds) throw new Error("a wallet that sends would pay for a purchase that fails: nobody signed its Credits");
+  await x.page.route((url) => /\/credit-authorizations(\/(batch|cancel))?$/.test(url.pathname), guarded((route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const body = route.request().postDataJSON() as { items: Line[] } | { salts: string[] } | Line;
+    if ("salts" in body) return route.fulfill({ json: { released: body.salts.length, retired: 0, spendableAtSeconds: null } });
+    const lines = "items" in body ? body.items : [body];
+    const paid = lines.map((l) => ({ all: l.usdPriceCents, credits: l.creditsCents ?? l.usdPriceCents }));
+    const wei = String(paid.reduce((sum, { all, credits }) => sum + (price * BigInt(credits)) / BigInt(all), 0n));
+    const credit = { id: toHex(crypto.getRandomValues(new Uint8Array(32))), amount: wei, availableAmount: wei, expiresAt: Math.floor(Date.now() / 1000) + 300, signature: toHex(0, { size: 65 }), contract: AMOY_CREDITS_MANAGER };
+    // As the site charges for each: whole Credits, rounded up.
+    const json = { credit, maxCreditedValue: wei, usdCents: paid.reduce((sum, { credits }) => sum + Math.ceil(credits / CREDIT) * CREDIT, 0), oracleRate: "0", lines };
+    x.wallet.credits.push(Promise.resolve(issued(body, json)));
+    return route.fulfill({ json });
   }));
 }
 
@@ -154,7 +218,7 @@ export async function realRelay(x: Person): Promise<void> {
  */
 export async function fakeRelay(x: Person, answers: RelayAnswers): Promise<Relayed[]> {
   const got: Relayed[] = [];
-  const standIn = (x.wallet.standIn = { signed: [], got: [] as string[] });
+  const standIn = await armSimulation(x);
   untraced.add(x.page);
   await x.page.route(TO_RELAY, guarded((route) => {
     if (route.request().method() !== "POST") return route.fallback();

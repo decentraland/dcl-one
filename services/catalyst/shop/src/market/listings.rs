@@ -1023,6 +1023,7 @@ async fn verify_sent_ownership(
 }
 
 alloy_sol_types::sol! {
+    function cancelledSignatures(bytes32 key) external view returns (bool);
     function orderByAssetId(address nft, uint256 tokenId) external view
         returns (bytes32 id, address seller, address nftAddress, uint256 price, uint256 expiresAt);
 }
@@ -1209,30 +1210,115 @@ async fn verify_estate_fingerprint(
     Ok(())
 }
 
-/// marketplace-server ae872a4a `validateTradeByType`'s duplicate refusals,
-/// over the trades this node counts as open (unexpired, not cancelled, not
-/// closed on chain), each scoped to the signer: one open bid per bidder and
-/// asset, one open order per NFT and one per collection item. Upstream
-/// counts any signer's open order, so a previous owner's order that was
-/// never executed would block the new owner until it expired; here the
-/// signer has just been checked as the NFT's owner (`ownerOf`) or the item's
-/// creator, and an order signed by anyone else cannot execute, so only the
-/// signer's own open orders count. Run inside the insert's transaction under
-/// a lock on the asset, so two concurrent posts cannot both pass. The same
-/// signature is left to the insert's own 409.
-///
-/// Workload: one lookup per trade post (rate limited per signer and per
-/// client). It is driven by `idx_trades_signer_created` (signer, then the
-/// signer's trades) and joins each candidate's assets by
-/// `idx_trade_assets_trade`; both writers store `contract_address`
-/// lowercase, so it is compared as stored.
-pub(crate) async fn refuse_duplicate_open(
-    tx: &mut sqlx::PgConnection,
+// Several price changes can land before the index publishes the first cancellation.
+const MAX_CANCELLATIONS: usize = 4;
+const CANCELLATION_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[derive(PartialEq, Eq, sqlx::FromRow)]
+struct OpenTrade {
+    id: uuid::Uuid,
+    chain_id: i32,
+    contract: String,
+    signature: String,
+    hashed_signature: String,
+    digest: Option<String>,
+}
+
+impl OpenTrade {
+    /// Each deployment keys cancelledSignatures by the signer and exactly
+    /// one handle. Never try another venue or an alternative slot.
+    fn cancellation(&self, trade: &TradeCreation) -> Option<(Address, B256)> {
+        use alloy_sol_types::SolValue;
+        if i64::from(self.chain_id) != trade.chain_id {
+            return None;
+        }
+        let venue = offchain_marketplaces(trade.chain_id)
+            .into_iter()
+            .find(|m| m.address.eq_ignore_ascii_case(&self.contract))?;
+        let signer = trade.signer.parse::<Address>().ok()?;
+        let raw = hex_bytes(&self.signature).ok()?;
+        let hash = keccak256(&raw);
+        if raw.len() != 65 || hash != self.hashed_signature.parse::<B256>().ok()? {
+            return None;
+        }
+        let handle = if venue.cancels_by_digest {
+            let digest = self.digest.as_deref()?;
+            if !super::trade_events::signed_over(digest, &self.signature, &trade.signer) {
+                return None;
+            }
+            digest.parse::<B256>().ok()?
+        } else {
+            hash
+        };
+        Some((
+            venue.address.parse().ok()?,
+            keccak256((signer, handle).abi_encode()),
+        ))
+    }
+}
+
+/// A missing or ambiguous reply cannot permit a second order. Require
+/// matching JSON-RPC envelopes and canonical results even on a shared RPC.
+async fn cancelled_at_head(
+    state: &MarketplaceState,
+    trade: &TradeCreation,
+    open: &[OpenTrade],
+) -> Option<()> {
+    #[derive(Deserialize)]
+    struct Reply {
+        jsonrpc: String,
+        id: usize,
+        result: String,
+        error: Option<serde_json::Value>,
+    }
+    let url = state
+        .settings
+        .market
+        .trade_rpc_urls
+        .for_chain(trade.chain_id)
+        .filter(|url| state.upstream_allowed(url))?;
+    let read = async |id: usize, method: &str, params: serde_json::Value| {
+        let response = state
+            .http
+            .post(url)
+            .max_redirects(0)
+            .json(&json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params}))
+            .send()
+            .await
+            .ok()?;
+        if response.status() != StatusCode::OK {
+            return None;
+        }
+        let body = crate::http::read_body_capped(response, 4096).await.ok()?;
+        let reply: Reply = serde_json::from_slice(&body).ok()?;
+        (reply.jsonrpc == "2.0" && reply.id == id && reply.error.is_none()).then_some(reply.result)
+    };
+    if read(1, "eth_chainId", json!([])).await? != format!("0x{:x}", trade.chain_id) {
+        return None;
+    }
+    for (i, previous) in open.iter().enumerate() {
+        let (venue, key) = previous.cancellation(trade)?;
+        let data = cancelledSignaturesCall { key }.abi_encode();
+        let params =
+            json!([{"to":format!("{venue:#x}"),"data":format!("0x{}",hex::encode(data))},"latest"]);
+        if read(i + 2, "eth_call", params).await? != format!("0x{:064x}", 1) {
+            return None;
+        }
+    }
+    Some(())
+}
+
+/// One bid per bidder and asset, one order per signer and NFT or item.
+/// The same signature is left to the insert's unique constraint. Return
+/// the transaction holding the asset lock so the insert cannot race.
+pub(crate) async fn begin_trade(
+    pool: &PgPool,
+    state: Option<&MarketplaceState>,
     trade: &TradeCreation,
     network: &str,
     since: Option<chrono::NaiveDateTime>,
     now: chrono::NaiveDateTime,
-) -> Result<(), TradeCreationError> {
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, TradeCreationError> {
     let (asset, message) = match trade.trade_type.as_str() {
         TRADE_TYPE_BID => (
             &trade.received[0],
@@ -1264,12 +1350,10 @@ pub(crate) async fn refuse_duplicate_open(
         item_id.unwrap_or_default(),
         signer,
     );
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
-        .bind(&key)
-        .execute(&mut *tx)
-        .await?;
     let sql = format!(
-        "SELECT EXISTS (SELECT 1 FROM shop.trades t \
+        "SELECT t.id, t.chain_id, t.contract, t.signature, t.hashed_signature, \
+                COALESCE(t.trade_digest, (SELECT s.digest FROM shop.trade_chain_state s WHERE s.trade_id = t.id)) AS digest \
+           FROM shop.trades t \
            JOIN shop.trade_assets a ON a.trade_id = t.id AND a.direction = $3::shop.asset_direction_type \
            LEFT JOIN shop.trade_assets_erc721 e ON e.asset_id = a.id \
            LEFT JOIN shop.trade_assets_item i ON i.asset_id = a.id \
@@ -1279,27 +1363,62 @@ pub(crate) async fn refuse_duplicate_open(
             AND t.signer = $7 \
             AND t.hashed_signature <> $8 AND t.expires_at > $9 \
             AND NOT EXISTS (SELECT 1 FROM shop.trade_cancellations c WHERE c.target_hashed_signature = t.hashed_signature) \
-            AND NOT {closed} AND {counted})",
+            AND NOT {closed} AND {counted} LIMIT {limit}",
+        limit = MAX_CANCELLATIONS + 1,
         closed = super::trade_events::closed_on_chain_sql("t", "$9"),
         counted = super::trades::counted_sql("t.", "$10"),
     );
-    let open: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-        .bind(&trade.trade_type)
-        .bind(network)
-        .bind(side)
-        .bind(&contract)
-        .bind(token_id)
-        .bind(item_id)
-        .bind(&signer)
-        .bind(hashed_signature(&trade.signature.to_lowercase()))
-        .bind(now)
-        .bind(since)
-        .fetch_one(&mut *tx)
-        .await?;
-    if open {
-        return Err(TradeCreationError::DuplicateOpen(message));
+    let locked = async || {
+        // A waiter must see the insert committed by the previous lock holder.
+        let mut tx = pool
+            .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+            .await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+            .bind(&key)
+            .execute(&mut *tx)
+            .await?;
+        let open = sqlx::query_as::<_, OpenTrade>(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(&trade.trade_type)
+            .bind(network)
+            .bind(side)
+            .bind(&contract)
+            .bind(token_id)
+            .bind(item_id)
+            .bind(&signer)
+            .bind(hashed_signature(&trade.signature.to_lowercase()))
+            .bind(now)
+            .bind(since)
+            .fetch_all(&mut *tx)
+            .await?;
+        Ok::<_, sqlx::Error>((tx, open))
+    };
+    let (tx, open) = locked().await?;
+    if open.is_empty() {
+        return Ok(tx);
     }
-    Ok(())
+    tx.rollback().await?;
+    let conflict = || TradeCreationError::DuplicateOpen(message);
+    if open.len() > MAX_CANCELLATIONS {
+        return Err(conflict());
+    }
+    // A mined cancellation can precede its confirmed index event. The
+    // evidence expires with this attempt and never updates the index.
+    let deadline = tokio::time::Instant::now() + CANCELLATION_BUDGET;
+    tokio::time::timeout_at(
+        deadline,
+        cancelled_at_head(state.ok_or_else(conflict)?, trade, &open),
+    )
+    .await
+    .ok()
+    .flatten()
+    .ok_or_else(conflict)?;
+    let (tx, current) = tokio::time::timeout_at(deadline, locked())
+        .await
+        .map_err(|_| conflict())??;
+    if current.len() > MAX_CANCELLATIONS || current.iter().any(|row| !open.contains(row)) {
+        return Err(conflict());
+    }
+    Ok(tx)
 }
 
 fn ms_to_utc(ms: i64) -> Result<DateTime<Utc>, TradeCreationError> {
@@ -1453,8 +1572,7 @@ pub async fn create_trade(
     };
     let now = ms_to_utc(now_ms)?.naive_utc();
     let since = super::trades::mirrored_since(settings, now);
-    let mut tx = pool.begin().await?;
-    refuse_duplicate_open(&mut tx, trade, network, since, now).await?;
+    let mut tx = begin_trade(pool, state, trade, network, since, now).await?;
     let trade_id = insert_trade(&mut *tx, trade, network, matched.marketplace.address).await?;
     let mut pending = false;
     if let Some(n) = bid_asset.and_then(|a| {
@@ -1742,7 +1860,8 @@ async fn post_trade_inner(
         Err(e) => return Ok(creation_error_to_api(e)),
     };
     state.catalog_cache.invalidate();
-    // The stored trade as `GET /v1/trades/{id}` answers it; its id alone if that read fails.
+    // The stored trade as `GET /v1/trades/{id}` answers it, less its status: no verdict covers it yet. Its id alone if
+    // that read fails.
     let data = match super::trades::get_trade_by_id(
         &state.pool,
         &id,
@@ -2555,6 +2674,94 @@ mod tests {
             creation_error_to_api(TradeCreationError::OrderLookupUnavailable).status(),
             StatusCode::SERVICE_UNAVAILABLE
         );
+    }
+
+    #[tokio::test]
+    async fn a_mined_cancellation_releases_only_that_listing_before_the_fold() {
+        use alloy_sol_types::SolValue;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let Some(db) = crate::market::tests::support::OwnDb::create("relist").await else {
+            return;
+        };
+        let chain = ETHEREUM_SEPOLIA;
+        let market = offchain_marketplace_v3(chain).unwrap();
+        let seller = signer().address();
+        let mut old = signed_trade_on(chain, &market);
+        old.network = "ETHEREUM".into();
+        let digest = signing_hash(&old, &market).unwrap();
+        let slot = keccak256((seller, digest).abi_encode());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let app = axum::Router::new().route("/", axum::routing::post(move |Json(req): Json<serde_json::Value>| {
+            let seen = seen.clone();
+            async move {
+                let call = &req["params"][0];
+                let result = if req["method"] == "eth_chainId" {
+                    format!("0x{chain:x}")
+                } else if call["to"] == format!("{:#x}", Address::repeat_byte(0x11)) {
+                    format!("0x{}", hex::encode(seller.abi_encode()))
+                } else if call["to"] == market.address {
+                    assert_eq!(req["params"][1], "latest");
+                    let cancelled = call["data"] == format!("0xb74f4404{slot:x}");
+                    match seen.fetch_add(1, Ordering::SeqCst) {
+                        0 => "0x01".into(),
+                        1 => format!("0x{:064x}", 2),
+                        2 => return Json(json!({"jsonrpc":"2.0","id":req["id"],"error":{"code":-32000,"message":"unavailable"}})),
+                        3 => {
+                            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+                            format!("0x{:064x}", 1)
+                        }
+                        _ => format!("0x{}", hex::encode(cancelled.abi_encode())),
+                    }
+                } else {
+                    format!("0x{}", "00".repeat(160))
+                };
+                Json(json!({"jsonrpc":"2.0","id":req["id"],"result":result}))
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let state = crate::market::tests::support::state_without_db_settings(
+            crate::market::Settings::for_tests().with_market(crate::market::MarketSettings {
+                indexes: super::super::chain_walk::IndexSettings {
+                    chain_id_ethereum: chain,
+                    chain_id_matic: MATIC_AMOY,
+                    ..Default::default()
+                },
+                trade_rpc_urls: RpcEndpoints::from_env(Some(&format!("{chain}=http://{addr}/"))),
+                ..Default::default()
+            }),
+        );
+        state.test_allow_loopback.store(true, Ordering::Relaxed);
+        create_trade(&db.pool, Some(&state), &old, &old.signer, *NOW_MS)
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let mut new = old;
+        new.received[0].amount = Some("2000".into());
+        sign(&mut new, &market);
+        for _ in 0..4 {
+            assert!(matches!(
+                create_trade(&db.pool, Some(&state), &new, &new.signer, *NOW_MS).await,
+                Err(TradeCreationError::DuplicateOpen(_))
+            ));
+        }
+        create_trade(&db.pool, Some(&state), &new, &new.signer, *NOW_MS)
+            .await
+            .expect("mined cancellation before the index publishes");
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
+        new.received[0].amount = Some("3000".into());
+        sign(&mut new, &market);
+        assert!(matches!(
+            create_trade(&db.pool, Some(&state), &new, &new.signer, *NOW_MS).await,
+            Err(TradeCreationError::DuplicateOpen(_))
+        ));
+        server.abort();
+        db.drop().await;
     }
 
     #[tokio::test]

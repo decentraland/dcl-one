@@ -296,6 +296,14 @@ export function resetUnconfirmedAllowancesForTests(): void {
 
 export { ApprovalBusyError } from "../../../../web-core/approvalQueue";
 
+/** The allowance doesn't cover what is about to be spent, and the caller asked for no approval (`askNone`). Nothing was asked. */
+export class AllowanceShortError extends Error {
+  constructor() {
+    super("The MANA authorization doesn't cover this any more.");
+    this.name = "AllowanceShortError";
+  }
+}
+
 /** The chain a transaction was sent on, and the reader of its newest block. */
 type SentOn = { chainId: number; reader: ChainReader };
 
@@ -370,6 +378,8 @@ export async function ensureAllowance(
      * approval prompt, within the decision's read limit. What it throws ends the decision, with nothing more asked.
      */
     beforePrompt?: () => Promise<void>;
+    /** Only checks: an allowance that is short throws `AllowanceShortError`, and the wallet is asked for nothing. */
+    askNone?: boolean;
     /** How long to wait behind an earlier decision on the same key; tests shorten it. */
     queueTimeoutMs?: number;
     /** How long each read of the decision may take, receipts included; tests shorten it. */
@@ -467,6 +477,7 @@ async function decideAllowance(provider: Eip1193Provider, opts: Parameters<typeo
   // Ended: it no longer holds a second approval back.
   if (earlier && unconfirmedApprovals.get(key) === earlier) unconfirmedApprovals.delete(key);
   if (allowance >= opts.required) return null;
+  if (opts.askNone) throw new AllowanceShortError();
   const approve = async (amount: bigint) => {
     if (opts.beforePrompt) await bounded(opts.beforePrompt(), readMs);
     return sendTransaction(provider, { chainId: opts.chainId, from: opts.owner, to: opts.token, data: encodeCall(erc20Abi, "approve", [opts.spender, amount]), review: opts.review, readTimeoutMs: readMs });

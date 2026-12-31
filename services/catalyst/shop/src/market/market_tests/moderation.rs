@@ -759,17 +759,16 @@ const PAGED: &str = "0x00000000000000000000000000000000000a11c3";
 /// Row `n` of the subgraph's list, the newest and cheapest first, a copy of
 /// `item`. One with `expired` ran out since the subgraph's filter began.
 fn listed(n: usize, item: u64, expired: bool) -> Value {
-    let expires_at = if expired {
-        chrono::Utc::now().timestamp_millis()
-    } else {
-        4_102_444_800_000
-    };
-    json!({
+    let mut row = json!({
         "id": format!("row-{n:04}"), "nftAddress": PAGED, "tokenId": copy(item, n as u64), "price": (1_000 + n).to_string(),
-        "status": "open", "expiresAt": expires_at.to_string(), "createdAt": (1_700_000_000 - n).to_string(),
+        "status": "open", "expiresAt": "4102444800000", "createdAt": (1_700_000_000 - n).to_string(),
         "updatedAt": "1700000000", "marketplaceAddress": "0xm", "bidAddress": "0xb", "blockchainId": "1",
         "owner": sf::address(), "seller": sf::address(), "bidder": format!("{:#x}", bidder().address()),
-    })
+    });
+    if expired {
+        row["expiresAtAfterFilter"] = json!("1700000000000");
+    }
+    row
 }
 
 impl Fx {
@@ -828,7 +827,8 @@ async fn the_pages_of_a_subgraph_skip_no_row_over_a_flag() {
     };
     for entity in ["orders", "bids"] {
         graph.set(entity, rows(&flagged, 25));
-        let (ids, _, asked) = read(entity, 0).await;
+        let (ids, total, asked) = read(entity, 0).await;
+        assert_eq!(total, "25", "{entity}: count before flagging");
         assert_eq!((ids.len(), asked), (9, 2), "{entity}: {ids:?}");
 
         super::super::moderation::tests::flag(&pool, "matic", PAGED, "item", "3").await;

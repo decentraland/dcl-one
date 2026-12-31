@@ -14,3 +14,8 @@ export function pressedWith(event: { detail: number; nativeEvent?: Event }, poin
   if ('sourceCapabilities' in native) return native.sourceCapabilities === null ? 'keyboard' : 'pointer'
   return pointerDown === false ? 'keyboard' : 'pointer'
 }
+
+/** After a pointer click, drops the focus the click gave the control: the next Space or Enter is the game's. */
+export function releasePointerFocus(event: { detail: number; nativeEvent?: Event; currentTarget: EventTarget & HTMLElement }): void {
+  if (pressedWith(event) === 'pointer') event.currentTarget.blur()
+}

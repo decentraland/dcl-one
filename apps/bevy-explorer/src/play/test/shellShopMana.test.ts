@@ -1,9 +1,9 @@
 // The shell purchase paid in Polygon MANA (behind `shop-mana-in-world`) on the web Shop's real rails: the executor's
 // runManaGroup, its relayed and direct paths, the MANA guard, and the attempt kept at each checkpoint
 // (shell/shop/manaPurchase). The Shop server, the chain, the relay and the wallet are the checkout's fakes.
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { decodeFunctionData, keccak256, maxUint256, parseAbi, type Hex } from 'viem'
-import { batchAuthorization, createFakeChain, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet, creatorTrade } from '@dcl/one-ui/apps/shop/checkout/fakes'
+import { batchAuthorization, createFakeChain, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet, creatorTrade, NOTHING_LOGGED } from '@dcl/one-ui/apps/shop/checkout/fakes'
 import { CREDITS_MANAGER_ABI, OFFCHAIN_META_TX_ABI } from '@shop/checkout/chain/abi'
 import { claimSplitHold, readSplitHold, readSplitHoldRecord, settleSplitHold, splitHoldKey, splitHoldLine, writeSplitHold } from '@dcl/one-ui/apps/shop/checkout/purchase/splitHold'
 import { ASSET_TYPE, buildStoreUseCreditsArgs, encodeStoreBuy, encodeUseCredits, type UseCreditsArgs } from '@dcl/one-ui/apps/shop/checkout/purchase/encoding'
@@ -23,11 +23,18 @@ import { BOOK, cheapMint, cheapResale, ITEM, serverOffer, storeMint, storePrice 
 import { itemAsset } from '@shop/model/asset'
 import { exactGrantLock, getManaSpendingAuthorization } from '@dcl/one-ui/apps/shop/checkout/lib/authorizations'
 import { CHAIN } from '@shop/model/chain'
+import { minedThrough } from '@web-core/shop-rpc'
 import type { StoredLogin } from '@explorer-core/features/auth/sso'
 import { cartStampFor } from './cartRecordFixture'
 import { SHOP_PROTOCOL, type ShopOperationEvent } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { createShellShop, RETRY_AFTER_MS, splitQuoteFor, splitRefusedNotice, type ShellPurchaseHandlers, type ShellPurchaseView, type ShellShopServices } from '../shell/shop/purchase'
 import type { ManaEvidence, ManaExecution } from '@dcl/one-ui/apps/shop/checkout/chain/manaEvidence'
+
+// The block this page saw mined is the page's own: a test that needs one says it here, so it isn't left for the next.
+vi.mock('@web-core/shop-rpc', async (original) => {
+  const real = await original<typeof import('@web-core/shop-rpc')>()
+  return { ...real, minedThrough: vi.fn(real.minedThrough) }
+})
 
 const BUYER = BOOK.buyer.toLowerCase()
 const CONTRACT = BOOK.collection.toLowerCase()
@@ -177,7 +184,7 @@ function world(opts: { gasless?: boolean; allowance?: bigint; walletChain?: numb
     finalizedTime: async () => onChain.chainTime,
     receipt: async (_c, hash) => {
       const status = chain.receipts.get(hash.toLowerCase())
-      return status ? { transactionHash: hash as Hex, status, blockNumber: onChain.blocks.get(hash.toLowerCase()) ?? onChain.receiptBlock } : null
+      return status ? { transactionHash: hash as Hex, status, blockNumber: onChain.blocks.get(hash.toLowerCase()) ?? onChain.receiptBlock, ...NOTHING_LOGGED } : null
     }
   }
   const clock = { now: 1_000_000 }
@@ -732,6 +739,108 @@ describe('the in-world purchase with MANA', () => {
       expect(useCreditsOf(w.relay.posts[1])).toEqual(expect.objectContaining({ maxCreditedValue: BigInt(PRICE) - gap, maxUncreditedValue: gap }))
       expect(w.wallet.sent).toHaveLength(0)
       expect(p.events.at(-1)).toMatchObject({ state: 'succeeded' })
+    })
+
+    it.each(['before it asks for the MANA', 'once the MANA is approved'] as const)('ends with the reason when the sign-in changes %s, and another purchase can start', async (when) => {
+      on()
+      const w = world()
+      splitShop(w)
+      let changed = false
+      const p = page(w, { split: splitOn, creditsCents: 50, services: managed, login: () => (changed ? { ...LOGIN, identity: { ...LOGIN.identity, expiration: new Date(Date.now() + 7_200_000).toISOString() } } : LOGIN) })
+      await p.open()
+      const method = await p.until('method')
+      if (when === 'before it asks for the MANA') {
+        const read = w.chain.allowances.get.bind(w.chain.allowances)
+        vi.spyOn(w.chain.allowances, 'get').mockImplementation((key) => {
+          changed = true
+          return read(key)
+        })
+        method.handlers.onPay?.('split')
+      } else {
+        method.handlers.onPay?.('split')
+        const relay = w.relay.fetchImpl
+        w.relay.fetchImpl = (async (...a: Parameters<typeof fetch>) => {
+          const answer = await relay(...a)
+          changed = true
+          return answer
+        }) as typeof fetch
+        ;(await p.until('authorize')).handlers.onAuthorize?.()
+      }
+      const { view, handlers } = await p.until('failed')
+      expect(view).toEqual({ step: 'failed', message: 'Your sign-in changed meanwhile. Open the item again to buy it.', retry: false })
+      expect(relayedTo(w)).toEqual(when === 'before it asks for the MANA' ? [] : [MANA])
+      expect(w.shop.log.some((q) => q.name === 'authorizeCreditBatch')).toBe(false)
+      handlers.onClose?.()
+      p.shown.length = 0
+      await p.open()
+      await p.until('method')
+    })
+
+    describe('when the listing ends after it was shown', () => {
+      const end = (w: World) => w.chain.signatures.push({ functionName: 'cancelledSignatures', contract: BOOK.marketplace.contract, result: true })
+      const listed = (w: World, opts: Parameters<typeof page>[1] = {}) => {
+        const listing = manaTrade()
+        const offer = (session: Session) =>
+          serverOffer(
+            { asset: itemAsset(CHAIN.POLYGON, BOOK.collection, ITEM), kind: 'wearable', sale: 'primaryMint', price: { manaWei: storePrice('wearable') }, venues: { credits: BOOK.marketplace, mana: BOOK.marketplace }, call: { kind: 'accept' }, available: 10 },
+            session
+          )
+        return page(w, { split: true, creditsCents: 50, services: managed, offer, trade: () => listing, ...opts })
+      }
+      const asked = (w: World) => w.wallet.requests.filter((q) => q.method === 'eth_signTypedData_v4' || q.method === 'eth_sendTransaction')
+
+      it.each(['before', 'on'] as const)('asks for no approval when it ends %s Authorize MANA, and holds no Credits', async (when) => {
+        const w = world()
+        splitShop(w)
+        const p = listed(w)
+        await p.open()
+        const method = await p.until('method')
+        if (when === 'before') end(w)
+        method.handlers.onPay?.('split')
+        if (when === 'on') {
+          const auth = await p.until('authorize')
+          end(w)
+          auth.handlers.onAuthorize?.()
+        }
+        const { view } = await p.until('failed')
+        expect(view).toMatchObject({ message: 'This item is no longer available, so nothing was bought.' })
+        expect(view).not.toMatchObject({ retry: true })
+        expect(p.shown.some((s) => s.view.step === 'authorize')).toBe(when === 'on')
+        expect(asked(w)).toHaveLength(0)
+        expect(w.shop.log.some((q) => q.name === 'authorizeCreditBatch')).toBe(false)
+      })
+
+      it('sends no sale when it ends once the MANA is approved, and says so', async () => {
+        const w = world()
+        splitShop(w)
+        const p = listed(w)
+        await p.open()
+        ;(await p.until('method')).handlers.onPay?.('split')
+        const auth = await p.until('authorize')
+        const relay = w.relay.fetchImpl
+        w.relay.fetchImpl = (async (...a: Parameters<typeof fetch>) => {
+          const answer = await relay(...a)
+          end(w)
+          return answer
+        }) as typeof fetch
+        auth.handlers.onAuthorize?.()
+        const { view } = await p.until('failed')
+        expect(view).toMatchObject({ message: 'Your MANA is authorized, but this item is no longer available, so nothing was bought.' })
+        expect(relayedTo(w)).toEqual([MANA])
+        expect(w.shop.log.some((q) => q.name === 'authorizeCreditBatch')).toBe(false)
+      })
+
+      it.each(['web3', 'managed'] as const)('holds no Credits of a %s buyer who pays with Credits alone', async (kind) => {
+        const w = world()
+        const p = listed(w, { kind, split: false, creditsCents: 7000 })
+        await p.open()
+        const method = await p.until('method')
+        end(w)
+        method.handlers.onPay?.('credits')
+        expect((await p.until('failed')).view).toMatchObject({ message: 'This item is no longer available, so nothing was bought.' })
+        expect(asked(w)).toHaveLength(0)
+        expect(w.shop.log.some((q) => q.name === 'authorizeCreditBatch')).toBe(false)
+      })
     })
 
     it('completes with Web Locks the browser frees a moment after their release, from the approval to the sale', async () => {
@@ -2340,6 +2449,20 @@ describe('the in-world purchase with MANA', () => {
       expect(p.events.at(-1)).toMatchObject({ state: 'succeeded' })
     })
 
+    it('asks for no other allowance when the first node to answer is still behind the one this page saw mined', async () => {
+      vi.mocked(minedThrough).mockReturnValue(1n)
+      onTestFinished(() => void vi.mocked(minedThrough).mockReset())
+      const w = world({ allowance: maxUint256 })
+      // At latest, a node from before the approval; as of its block, the approval is there.
+      const call: typeof w.chain.call = async (chainId, to, data) => (data.startsWith('0xdd62ed3e') ? (`0x${'0'.repeat(64)}` as Hex) : w.chain.call(chainId, to, data))
+      const p = page(w, { services: { reader: () => ({ ...w.chain, call, callAt: (chainId, to, data) => w.chain.call(chainId, to, data) }) } })
+      await p.payMana()
+      await p.until('success')
+      expect(p.shown.some((s) => s.view.step === 'authorize')).toBe(false)
+      expect(relayedTo(w)).toEqual([STORE])
+      expect(signatures(w)).toHaveLength(1)
+    })
+
     it('says to confirm in the wallet while it asks for each signature, then shows the step it showed before', async () => {
       const w = world()
       const p = page(w)
@@ -2804,6 +2927,20 @@ describe('the in-world purchase with MANA', () => {
       expect(relayedTo(w)).toEqual([BOOK.marketplace.contract.toLowerCase()])
     })
 
+    it.each(['web3', 'managed'] as const)('asks a %s wallet for no approval once its listing was taken down, and ends with the reason', async (kind) => {
+      const w = world()
+      const listing = manaTrade()
+      const p = page(w, { kind, offer: manaListingOffer, trade: () => listing })
+      await p.payMana()
+      const auth = await p.until('authorize')
+      w.chain.signatures.push({ functionName: 'cancelledSignatures', contract: BOOK.marketplace.contract, result: true })
+      auth.handlers.onAuthorize?.()
+      const failed = await p.until('failed')
+      expect(failed.view).toMatchObject({ message: 'This item is no longer available, so nothing was bought.' })
+      expect(w.wallet.requests.some((q) => q.method === 'eth_signTypedData_v4' || q.method === 'eth_sendTransaction')).toBe(false)
+      expect(w.relay.posts).toHaveLength(0)
+    })
+
     it('asks for a new confirmation when the listing it would accept isn’t the one shown, even at the same price', async () => {
       const w = world()
       w.chain.allowances.set(`137:${BUYER}:${BOOK.marketplace.contract.toLowerCase()}`, maxUint256)
@@ -2815,6 +2952,19 @@ describe('the in-world purchase with MANA', () => {
       await p.payMana()
       const failed = await p.until('failed')
       expect(failed.view).toMatchObject({ step: 'failed', retry: true, message: 'Its price or terms changed. Try again to see the new ones. No MANA was spent.' })
+      expect(w.wallet.requests.some((q) => q.method === 'eth_signTypedData_v4' || q.method === 'eth_sendTransaction')).toBe(false)
+      expect(w.relay.posts).toHaveLength(0)
+    })
+
+    it.each(['cancelled', 'sold'] as const)('asks for no signature when the listing was %s after it was shown', async (status) => {
+      const w = world()
+      w.chain.allowances.set(`137:${BUYER}:${BOOK.marketplace.contract.toLowerCase()}`, maxUint256)
+      let reads = 0
+      const listing = manaTrade()
+      const p = page(w, { offer: manaListingOffer, trade: () => (++reads === 1 ? listing : { ...listing, status }) })
+      await p.payMana()
+      const failed = await p.until('failed')
+      expect((failed.view as { message: string }).message).toContain("This item can't be bought right now.")
       expect(w.wallet.requests.some((q) => q.method === 'eth_signTypedData_v4' || q.method === 'eth_sendTransaction')).toBe(false)
       expect(w.relay.posts).toHaveLength(0)
     })
@@ -3973,6 +4123,18 @@ describe('the in-world purchase with MANA', () => {
       expect(failed.view).toMatchObject({ retry: true, message: 'The price or terms of one of these items changed. Try again to see the new ones. No MANA was spent.' })
       expect(w.wallet.requests.some((q) => q.method === 'eth_signTypedData_v4' || q.method === 'eth_sendTransaction')).toBe(false)
       expect(w.relay.posts).toHaveLength(0)
+    })
+
+    it('says an item is no longer available when its listing ended after another part was bought', async () => {
+      const w = world({ advancing: true })
+      allowed(w, STORE, MARKET)
+      w.chain.signatures.push({ functionName: 'cancelledSignatures', contract: BOOK.marketplace.contract, result: true })
+      const p = cartPage(w)
+      await p.payMana()
+      expect((await p.until('failed')).view).toMatchObject({
+        message: 'Part of your purchase went through. One of the items is no longer available, so it wasn’t bought. What wasn’t bought is still in your cart.'
+      })
+      expect(relayedTo(w)).toEqual([STORE])
     })
 
     it('refuses all of it as one purchase when its first sale is refused, with TRY AGAIN', async () => {

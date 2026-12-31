@@ -136,6 +136,156 @@ describe('createForwardEditBridge', () => {
     });
   });
 
+  describe('when the engine replaced the pinned scene instance', () => {
+    const FROZEN = 'tick: 3\nstatus: blocked({"frozen"})\nbroken: false';
+    let pinned: boolean;
+    let status: string;
+    let accepted: Array<{ cmd: string; args: string[] }>;
+    let lost: string[];
+    let errors: string[];
+    let reloads: string[];
+    let losing: ReturnType<typeof createForwardEditBridge>;
+    let ground: Entity;
+
+    const shownModels = () =>
+      accepted
+        .filter(s => s.cmd === 'set_component' && s.args[1] === 'GltfContainer')
+        .map(s => JSON.parse(s.args[2]).src);
+
+    const paint = async (src: string) => {
+      components.GltfContainer(ctx.engine).createOrReplace(ground, { src });
+      await ctx.engine.update(1);
+      await vi.advanceTimersByTimeAsync(300);
+    };
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      vi.spyOn(console, 'debug').mockImplementation(() => {});
+      pinned = true;
+      status = FROZEN;
+      accepted = [];
+      lost = [];
+      errors = [];
+      reloads = [];
+      ground = ctx.engine.addEntity();
+      losing = createForwardEditBridge({
+        context: ctx,
+        engineWindow,
+        shouldForward: () => true,
+        send: async (cmd, args) => {
+          if (!pinned) {
+            throw new Error('active inspection scene no longer exists; use /set_scene to update');
+          }
+          if (cmd === 'scene_stats') return status;
+          accepted.push({ cmd, args });
+          return '';
+        },
+        onSceneLost: cmd => lost.push(cmd),
+        requestReload: reason => reloads.push(reason),
+        onError: label => errors.push(label),
+      });
+      await paint('ground.1.glb');
+      pinned = false;
+    });
+
+    afterEach(() => {
+      losing.disconnect();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    it('should hold the refused edits and send them, in order, once a scene is pinned', async () => {
+      await paint('ground.2.glb');
+      await paint('ground.3.glb');
+      expect(lost).toEqual(['scene_content']);
+      expect(shownModels()).toEqual(['ground.1.glb']);
+
+      pinned = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(shownModels()).toEqual(['ground.1.glb', 'ground.2.glb', 'ground.3.glb']);
+      expect(errors).toEqual([]);
+    });
+
+    it('should send them once the scene is pinned again, even if it plays already', async () => {
+      await paint('ground.2.glb');
+      status = 'tick: 9\nstatus: running\nbroken: false';
+      pinned = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(shownModels()).toEqual(['ground.1.glb']);
+
+      losing.releaseHeldEdits();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(shownModels()).toContain('ground.2.glb');
+      await vi.advanceTimersByTimeAsync(70_000);
+      expect(errors).toEqual([]);
+    });
+
+    it('should notice a second loss too', async () => {
+      await paint('ground.2.glb');
+      pinned = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      pinned = false;
+      await paint('ground.3.glb');
+      expect(lost).toHaveLength(2);
+
+      pinned = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(shownModels().at(-1)).toBe('ground.3.glb');
+    });
+
+    describe('and an entity is deleted while it is gone', () => {
+      let crate: Entity;
+
+      const recover = async () => {
+        pinned = true;
+        losing.releaseHeldEdits();
+        losing.reconcileAfterReplacement();
+        await vi.advanceTimersByTimeAsync(1000);
+      };
+      const restore = async () => {
+        ctx.Name.create(crate, { value: 'Crate' });
+        await ctx.engine.update(1);
+        await vi.advanceTimersByTimeAsync(300);
+      };
+      const sentFor = (cmd: string) =>
+        accepted.filter(s => s.cmd === cmd && s.args.includes(String(crate)));
+
+      beforeEach(async () => {
+        pinned = true;
+        crate = ctx.engine.addEntity();
+        await restore();
+        accepted.length = 0;
+        pinned = false;
+        // The delete is the command that notices the loss.
+        ctx.Name.deleteFrom(crate);
+        await ctx.engine.update(1);
+        await vi.advanceTimersByTimeAsync(300);
+      });
+
+      it('should ask for a reload when it is restored after the recovery', async () => {
+        expect(lost).toEqual(['delete_entity']);
+        await recover();
+        expect(sentFor('delete_entity')).toHaveLength(1);
+
+        await restore();
+        expect(reloads).toHaveLength(1);
+        expect(sentFor('new_entity')).toEqual([]);
+      });
+
+      it('should leave it to the reload when it is restored before the recovery', async () => {
+        await restore();
+        await recover();
+        expect(reloads.length).toBeGreaterThan(0);
+        expect(sentFor('new_entity')).toEqual([]);
+
+        losing.noteReloadStarted(1);
+        losing.reconcileAfterReload(1);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(sentFor('new_entity')).toHaveLength(1);
+      });
+    });
+  });
+
   describe('when an entity is deleted', () => {
     it('should send delete_entity', async () => {
       const entity = ctx.engine.addEntity();
@@ -145,6 +295,7 @@ describe('createForwardEditBridge', () => {
 
       ctx.engine.removeEntity(entity);
       await ctx.engine.update(1);
+      await new Promise(r => setTimeout(r, 0));
 
       expect(sent).toContainEqual({ cmd: 'delete_entity', args: [String(entity)] });
     });
@@ -980,8 +1131,7 @@ describe('createForwardEditBridge', () => {
       ctx.Name.create(entity, { value: 'Trigger Area' });
       ctx.editorComponents.Placeholder.create(entity, { src: 'assets/placeholder.glb' });
       await ctx.engine.update(1);
-      await Promise.resolve();
-      await Promise.resolve();
+      await new Promise(r => setTimeout(r, 0));
       sent.length = 0;
 
       ctx.editorComponents.Placeholder.deleteFrom(entity);
@@ -2169,6 +2319,26 @@ describe('createForwardEditBridge', () => {
           await drain();
 
           expect(rootSets().LightSource).toMatchObject({ active: true, intensity: 7 });
+        });
+      });
+
+      describe('and the engine then replaces the scene with one that predates the edit', () => {
+        it('should show the edited value on the next Play', async () => {
+          bridge.refreshEngineScene();
+          await drain();
+          const LightSource = components.LightSource(ctx.engine);
+          LightSource.create(ctx.engine.RootEntity, { active: true, intensity: 3 });
+          await ctx.engine.update(1);
+          await drain();
+
+          snapshot = { '0': { LightSource: { active: true, intensity: 1 } } };
+          bridge.reconcileAfterReplacement();
+          await drain();
+          sent.length = 0;
+          play();
+          await drain();
+
+          expect(rootSets().LightSource).toMatchObject({ active: true, intensity: 3 });
         });
       });
 

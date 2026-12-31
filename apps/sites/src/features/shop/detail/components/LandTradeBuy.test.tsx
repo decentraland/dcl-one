@@ -10,7 +10,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, demoIdentity, DemoShell } from "../../checkout/demo";
 import { ReportedTokenError } from "../../market/lib/reported";
-import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, SellerPermissionOffError, SellerPermissionUnreadError, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
 import { buyTradeWithMana, type OrderPhase } from "../../market/purchase/executeOrder";
 import type { ManaWei } from "@shop/model/money";
@@ -23,6 +23,7 @@ import { tokenAsset } from "@shop/model/asset";
 import { READ_TIMEOUT_MS } from "@web-core/bounded";
 import { BOOK } from "@shop/payment/fixtures";
 import { lookAtPurchase } from "../../market/purchase/lookAtPurchase";
+import { tradeSellerPermission } from "../../market/purchase/sellerPermission";
 import LandTradeBuy from "./LandTradeBuy";
 import { readEthereumFee, readEthereumHeld } from "../../market/ethereum/purchase";
 import { learnNonce, resetSentForTests } from "@shop/market/lib/sent";
@@ -34,12 +35,21 @@ vi.mock("../../market/purchase/executeOrder", async (importOriginal) => ({
   buyTradeWithMana: vi.fn(async () => `0x${"e".repeat(64)}`),
 }));
 
+/** What the chain says of the seller's permission: given, unless a test says otherwise. */
+vi.mock("../../market/purchase/sellerPermission", async (original) => ({ ...(await original<typeof import("../../market/purchase/sellerPermission")>()), tradeSellerPermission: vi.fn() }));
+
 /** What the network says of a purchase still confirming: nothing yet, unless a test says so. */
+const readProfile = vi.hoisted(() => vi.fn());
+vi.mock("@/data/lib/catalyst/initial-profile", async (original) => ({ ...(await original<object>()), readProfile }));
 vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtPurchase: vi.fn() }));
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
 /** The network fee and the wallet's ETH on Ethereum: not told unless a test says otherwise, so Buy never waits on them. */
 vi.mock("../../market/ethereum/purchase", async (original) => ({ ...(await original<typeof import("../../market/ethereum/purchase")>()), readEthereumFee: vi.fn(), readEthereumHeld: vi.fn(async () => null) }));
+// ETH/USD as the fee row shows it: none unless a test sets it (no feed is read).
+const ethUsd = vi.hoisted(() => ({ rate: null as { rate: bigint; decimals: number } | null }));
+vi.mock("../../market/ethereum/usd", async (original) => ({ ...(await original<typeof import("../../market/ethereum/usd")>()), useEthUsd: () => ethUsd.rate }));
 beforeEach(() => {
+  vi.mocked(tradeSellerPermission).mockReset().mockResolvedValue("on");
   vi.mocked(readEthereumFee).mockReset().mockResolvedValue(null);
 });
 
@@ -97,14 +107,14 @@ const SAVED = { asset: tokenAsset(137, evmAddress(LAND.contractAddress), LAND.to
 let onPending = vi.fn();
 
 /** Opens the dialog over a page holding those queries, and presses Buy. */
-async function buy(land?: typeof LAND, listed = trade, { saved = false } = {}) {
+async function buy(land?: typeof LAND, listed = trade, { saved = false, openedBy, onClose = () => {} }: { saved?: boolean; openedBy?: string; onClose?: () => void } = {}) {
   onPending = vi.fn();
   const demo = buyerDemo();
   if (saved) demo.cart.add(SAVED);
   const page = (shown: typeof demo) => (
     <DemoShell demo={shown} path="/shop/lands">
       <QueryProbe />
-      <LandTradeBuy name="Parcel 1,2" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={() => {}} loadTrade={async () => listed} land={land} onPending={onPending} watchMs={5} />
+      <LandTradeBuy name="Parcel 1,2" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={onClose} openedBy={openedBy} loadTrade={async () => listed} land={land} onPending={onPending} watchMs={5} />
     </DemoShell>
   );
   const { rerender } = render(page(demo));
@@ -114,7 +124,11 @@ async function buy(land?: typeof LAND, listed = trade, { saved = false } = {}) {
   invalidations = vi.spyOn(pageQueries!, "invalidateQueries");
   // Enabled once the listing and the wallet's network are read.
   expect(screen.getByRole("dialog", { name: "Buy Item — Parcel 1,2" }).tagName).toBe("DIALOG");
-  await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+  // Enabled while it still reads the balance or the seller's permission too, and a press then does nothing.
+  await vi.waitFor(() => {
+    expect(screen.getByTestId("order-buy")).toBeEnabled();
+    expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true");
+  });
   await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
   /** Another account signs in with the dialog open. */
   const signIn = (account: string) => rerender(page({ ...demo, host: { ...demo.host, identity: demoIdentity(account) } }));
@@ -189,6 +203,35 @@ describe("LandTradeBuy", () => {
       const { cart } = await buy(LAND, trade, { saved: true });
       await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent(new RegExp(shown, "i")));
       expect(cart.getSnapshot().lines).toHaveLength(1);
+    });
+
+    it("follows a sale that went out, unseen by another account that signs in, and shows it to its buyer again", async () => {
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(saleStillConfirming);
+      const onClose = vi.fn();
+      const { signIn } = await buy(LAND, trade, { openedBy: `web3:known:${BOOK.buyer.toLowerCase()}`, onClose });
+      expect(await screen.findByTestId("order-pending")).toBeInTheDocument();
+      signIn(BOOK.reseller);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(onClose).not.toHaveBeenCalled();
+      signIn(BOOK.buyer);
+      expect(screen.getByTestId("order-pending")).toBeInTheDocument();
+      signIn(BOOK.reseller);
+      vi.mocked(lookAtPurchase).mockResolvedValue("confirmed");
+      await waitFor(() => expect(onClose).toHaveBeenCalled());
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("asks the wallet nothing more once another account signs in before the sale is sent", async () => {
+      let live = () => true;
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(async (opts) => {
+        live = opts.review.live;
+        return new Promise<never>(() => {});
+      });
+      const { signIn } = await buy(LAND, trade, { openedBy: `web3:known:${BOOK.buyer.toLowerCase()}` });
+      expect(live()).toBe(true);
+      signIn(BOOK.reseller);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(live()).toBe(false);
     });
 
     it.each(["before the sale is sent", "while it confirms"])("another account that signs in %s keeps its own cart", async (when) => {
@@ -266,6 +309,32 @@ describe("LandTradeBuy", () => {
     });
   });
 
+  it("asks for nothing more once the listing is gone: neither Buy after its approval, nor the new price", async () => {
+    const loadTrade = async () => trade;
+    vi.mocked(lookAtPurchase).mockResolvedValue("confirmed");
+    vi.mocked(buyTradeWithMana).mockRejectedValueOnce(new TxPendingError(`0x${"a".repeat(64)}`, "The MANA approval"));
+    const demo = buyerDemo();
+    const page = (gone: boolean) => (
+      <DemoShell demo={demo} path="/shop/lands">
+        <LandTradeBuy name="Parcel 1,2" tradeId="trade-1" quoted={(PRICE * 2n) as ManaWei} onClose={() => {}} loadTrade={loadTrade} watchMs={5} gone={gone} />
+      </DemoShell>
+    );
+    const { rerender } = render(page(false));
+    fireEvent.click(within(await screen.findByTestId("order-price-moved")).getByRole("checkbox"));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("order-buy")).toBeEnabled();
+      expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true");
+    });
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    // Drawn, and read out.
+    await vi.waitFor(() => expect(screen.getByTestId("land-trade-buy-status")).toHaveTextContent(APPROVAL_CONFIRMED));
+    rerender(page(true));
+    expect(screen.getByTestId("seller-permission")).toHaveTextContent("This listing is no longer available.");
+    expect(screen.queryAllByText(APPROVAL_CONFIRMED)).toEqual([]);
+    expect(screen.queryByTestId("order-price-moved")).toBeNull();
+    expect(screen.queryByTestId("order-buy")).toBeNull();
+  });
+
   it("Buy is offered only once the loaded trade is the one the dialog shows, never on an earlier order's", async () => {
     const demo = buyerDemo();
     const trade2 = { ...trade, id: "trade-2" } as unknown as Trade;
@@ -315,10 +384,10 @@ describe("LandTradeBuy", () => {
     await act(async () => release());
     expect(sent).toEqual([]);
     // The revoked press ends on its failure. Its review could only say the listing changed, with Buy off: no Try again,
-    // and Cancel closes it.
+    // and Close closes it.
     expect(screen.getByText(/This purchase changed or was closed before this step, so nothing more was sent\./)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel" })));
+    await act(async () => fireEvent.click(within(screen.getByTestId("buy-error").parentElement!).getByRole("button", { name: "Close" })));
     expect(closed).toHaveBeenCalledOnce();
   });
 
@@ -516,7 +585,7 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
     act(() => step("confirming"));
     await vi.waitFor(() => expect(status).toHaveTextContent("Confirm the purchase in your wallet…"));
     await act(async () => wallet.settle(`0x${"e".repeat(64)}`));
-    await vi.waitFor(() => expect(status).toHaveTextContent("Purchase complete. Parcel 1,2 is on its way to your wallet."));
+    await vi.waitFor(() => expect(status).toHaveTextContent("Purchase complete. Parcel 1,2 is yours. You can find it in My Items."));
     // The same region the whole time: a screen reader keeps reading the one it was given.
     expect(status.isConnected).toBe(true);
   });
@@ -812,6 +881,62 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
     expect(screen.queryByTestId("mana-short")).toBeNull();
   });
 
+  it("keeps My items where it is while the buyer's profile loads, and once there is none", async () => {
+    const NAMES = "0x2a187453064356c898cae034eaed119e1663acb8";
+    const onClose = vi.fn();
+    let read = (_profile: null) => {};
+    readProfile.mockReturnValue(new Promise((resolve) => (read = resolve)));
+    render(
+      <DemoShell demo={buyerDemo()} path="/shop/names">
+        <LandTradeBuy name="Nacho" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={onClose} loadTrade={async () => ({ ...trade, sent: sells({ contractAddress: NAMES, tokenId: "77" }) })} land={{ contractAddress: NAMES, tokenId: "77" }} />
+      </DemoShell>,
+    );
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    const items = await screen.findByRole("button", { name: "My items" });
+    const row = () => within(items.parentElement!).getAllByRole("button");
+    const main = screen.getByRole("button", { name: "Assign to avatar" });
+    expect(row()).toEqual([items, main]);
+    main.focus();
+    fireEvent.click(main);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId("order-complete")).toBeInTheDocument();
+    await act(async () => read(null));
+    expect(await screen.findByRole("button", { name: "Continue shopping" })).toBe(main);
+    expect(main).toHaveFocus();
+    expect(row()).toEqual([items, main]);
+    expect(items).toHaveTextContent("My items");
+    fireEvent.click(main);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("offers a bought NAME to the avatar, and nothing else", async () => {
+    readProfile.mockResolvedValue({ id: "p1", metadata: { avatars: [{ name: "Ada#1234", hasClaimedName: false }] } });
+    const page = (token: string) => (
+      <DemoShell demo={buyerDemo()} path="/shop/names">
+        <LandTradeBuy name="Nacho" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={() => {}} loadTrade={async () => ({ ...trade, sent: sells({ contractAddress: token, tokenId: "77" }) })} land={{ contractAddress: token, tokenId: "77" }} />
+      </DemoShell>
+    );
+    const buys = async (token: string) => {
+      render(page(token));
+      await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+      await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+      await screen.findByTestId("order-complete");
+    };
+    await buys("0x2a187453064356c898cae034eaed119e1663acb8");
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Assign to avatar" })).not.toHaveAttribute("aria-disabled", "true"));
+    expect(readProfile.mock.lastCall?.[0]).toBe(BOOK.buyer.toLowerCase());
+    expect(screen.getByRole("button", { name: "My items" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Assign to avatar" }));
+    expect(await screen.findByText(/will change/)).toHaveTextContent("from Ada#1234 to Nacho.");
+    cleanup();
+    readProfile.mockClear();
+    await buys(LAND.contractAddress);
+    expect(screen.getByRole("button", { name: "Go to my items" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Assign to avatar" })).toBeNull();
+    expect(readProfile).not.toHaveBeenCalled();
+  });
+
   it("My items after a LAND bought on a trade opens the LAND shelf, a parcel's or an Estate's", async () => {
     for (const category of ["parcel", "estate"]) {
       here = "";
@@ -888,6 +1013,15 @@ describe("LandTradeBuy on Ethereum, with the wallet's ETH for the network fee", 
     expect(readEthereumFee).toHaveBeenCalledWith(expect.objectContaining({ kind: "trade", trade: expect.objectContaining({ id: "trade-1", chainId: 1 }), manaQuote: null }), BOOK.buyer.toLowerCase(), 1, expect.any(Function));
   });
 
+  it("shows that fee in USD too once ETH/USD is known", async () => {
+    ethUsd.rate = { rate: 340_012_345_678n, decimals: 8 };
+    onTestFinished(() => void (ethUsd.rate = null));
+    vi.mocked(readEthereumFee).mockResolvedValue(fee(10n ** 14n));
+    const dialog = openOnEthereum();
+    await within(dialog).findByTestId("wallet-fee-short");
+    expect(dialog).toHaveTextContent("About 0.002 ETH (≈ $6.81) · you have 0.0001");
+  });
+
   it("lets Buy go once the ETH covers that fee, below the most a node could take", async () => {
     vi.mocked(readEthereumFee).mockResolvedValue(fee(3n * 10n ** 15n));
     const dialog = openOnEthereum();
@@ -896,6 +1030,15 @@ describe("LandTradeBuy on Ethereum, with the wallet's ETH for the network fee", 
     expect(dialog).toHaveTextContent("Paid with MANA from your wallet on Ethereum. Your wallet also pays the network fee.");
     await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
     expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+  });
+
+  it("says, once bought, that it is in My Items", async () => {
+    vi.mocked(readEthereumFee).mockResolvedValue(fee(3n * 10n ** 15n));
+    openOnEthereum();
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    expect(await screen.findByTestId("order-complete")).toHaveTextContent("Your purchase was successful! Parcel 1,2 is yours. You can find it in My Items.");
+    expect(screen.getByTestId("land-trade-buy-status")).toHaveTextContent("Purchase complete. Parcel 1,2 is yours. You can find it in My Items.");
   });
 
   it.each([
@@ -1120,7 +1263,7 @@ describe("LandTradeBuy on a trade that changes", () => {
   it.each([
     ["before the approval", "This purchase changed or was closed before this step, so nothing more was sent."],
     ["after the approval went out", "Your MANA authorization went out, but this listing changed or its dialog closed first, so nothing was bought. Review it and buy again."],
-  ])("changed while the wallet asks (%s), the press sends nothing more, says so, and offers Cancel alone", async (_when, message) => {
+  ])("changed while the wallet asks (%s), the press sends nothing more, says so, and offers Close alone", async (_when, message) => {
     const user = userEvent.setup();
     const wallet = held<void>();
     const sent: string[] = [];
@@ -1137,7 +1280,7 @@ describe("LandTradeBuy on a trade that changes", () => {
     expect(sent).toEqual([]);
     expect(await screen.findByRole("alert")).toHaveTextContent(message);
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(within(screen.getByTestId("buy-error").parentElement!).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(opener).toHaveFocus();
   });
@@ -1145,7 +1288,7 @@ describe("LandTradeBuy on a trade that changes", () => {
   it.each([
     ["before the approval", false, "This item was reported as stolen, so this can't be completed."],
     ["after the approval went out", true, "Your MANA authorization went out, but this item was then reported as stolen, so nothing was bought. You can turn that authorization off in Settings."],
-  ])("reported while the wallet asks (%s), it says that and offers Cancel alone", async (_when, approvalSent, message) => {
+  ])("reported while the wallet asks (%s), it says that and offers Close alone", async (_when, approvalSent, message) => {
     const user = userEvent.setup();
     const wallet = held<void>();
     vi.mocked(buyTradeWithMana).mockImplementationOnce(async (opts) => {
@@ -1164,14 +1307,14 @@ describe("LandTradeBuy on a trade that changes", () => {
   it.each([
     ["before the approval", false, "This item was reported as stolen, so this can't be completed."],
     ["after the approval went out", true, "Your MANA authorization went out, but this item was then reported as stolen, so nothing was bought. You can turn that authorization off in Settings."],
-  ])("found reported by the purchase itself (%s), it says that and offers Cancel alone", async (_when, approvalSent, message) => {
+  ])("found reported by the purchase itself (%s), it says that and offers Close alone", async (_when, approvalSent, message) => {
     const user = userEvent.setup();
     vi.mocked(buyTradeWithMana).mockRejectedValueOnce(new ReportedTokenError({ approvalSent }));
     await openFromPage(user);
     await user.click(screen.getByTestId("order-buy"));
     expect(await screen.findByRole("alert")).toHaveTextContent(message);
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
+    expect(within(screen.getByTestId("buy-error").parentElement!).getByRole("button", { name: "Close" })).toBeEnabled();
   });
 
   it.each(["User rejected the request.", "The network is busy."])("unchanged, a failed press offers Try again, whose review buys it with one more sale: %s", async (failure) => {
@@ -1228,5 +1371,84 @@ describe("LandTradeBuy of an Estate", () => {
     expect(readEstateAsShown).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ chainId: 1 }), estate, "7", parcels, expect.anything());
     fireEvent.click(screen.getByTestId("order-buy"));
     expect(buyTradeWithMana).not.toHaveBeenCalled();
+  });
+});
+
+describe("LandTradeBuy while its seller lets no marketplace take it", () => {
+  const shows = () => {
+    open();
+  };
+
+  it.each([
+    ["off", "The seller isn't selling this item right now."],
+    ["moved", "This listing is no longer available. Refresh the page to see it as it is now."],
+  ] as const)("offers no Buy, and says so (%s)", async (stop, text) => {
+    vi.mocked(buyTradeWithMana).mockClear();
+    vi.mocked(tradeSellerPermission).mockResolvedValue(stop);
+    shows();
+    expect(await screen.findByTestId("seller-permission")).toHaveTextContent(text);
+    expect(screen.queryByTestId("order-buy")).toBeNull();
+    expect(document.body).not.toHaveTextContent("Paid with");
+    expect(screen.queryByTestId("order-check-again")).toBeNull();
+    expect(buyTradeWithMana).not.toHaveBeenCalled();
+  });
+
+  it("shows the notice to no other account that signs in, nor again on its own", async () => {
+    vi.mocked(tradeSellerPermission).mockResolvedValue("off");
+    const demo = buyerDemo();
+    const onClose = vi.fn();
+    const page = (account?: string) => (
+      <DemoShell demo={account ? { ...demo, host: { ...demo.host, identity: demoIdentity(account) } } : demo} path="/shop/lands">
+        <LandTradeBuy name="Parcel 1,2" tradeId="trade-1" quoted={PRICE as ManaWei} loadTrade={async () => trade} openedBy={`web3:known:${BOOK.buyer.toLowerCase()}`} onClose={onClose} />
+      </DemoShell>
+    );
+    const { rerender } = render(page());
+    expect(await screen.findByTestId("seller-permission")).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    rerender(page(BOOK.reseller));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByTestId("seller-permission")).toBeNull();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("offers to check again when it couldn't be read, and Buy once it could", async () => {
+    vi.mocked(tradeSellerPermission).mockResolvedValueOnce("unread").mockRejectedValueOnce(new Error("offline"));
+    shows();
+    for (let asked = 1; asked < 3; asked++) {
+      await waitFor(() => expect(tradeSellerPermission).toHaveBeenCalledTimes(asked));
+      expect(await screen.findByTestId("seller-permission")).toHaveTextContent("We couldn't check this listing. Try again in a moment.");
+      expect(screen.queryByTestId("order-buy")).toBeNull();
+      fireEvent.click(screen.getByTestId("order-check-again"));
+    }
+    await waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    expect(screen.queryByTestId("seller-permission")).toBeNull();
+  });
+
+  it.each([
+    ["off", new SellerPermissionOffError({ approvalSent: true }), false],
+    ["unread", new SellerPermissionUnreadError({ approvalSent: true }), true],
+  ] as const)("stopped once Buy is pressed (%s): only what can be read again is offered again", async (_stop, stopped, again) => {
+    vi.mocked(tradeSellerPermission).mockResolvedValue("on");
+    vi.mocked(buyTradeWithMana).mockRejectedValueOnce(stopped);
+    shows();
+    await waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    const error = await screen.findByTestId("buy-error");
+    expect(error).toHaveTextContent(stopped.message);
+    expect(screen.queryAllByRole("button", { name: "Try again" })).toHaveLength(again ? 1 : 0);
+    expect(screen.queryAllByRole("button", { name: "Cancel" })).toHaveLength(again ? 1 : 0);
+  });
+
+  it("holds Buy while it is read", async () => {
+    let answer!: (found: "on") => void;
+    vi.mocked(tradeSellerPermission).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    shows();
+    await waitFor(() => expect(screen.getByTestId("land-trade-buy-status")).toHaveTextContent("Checking the listing…"));
+    expect(screen.getByTestId("order-buy")).toHaveAttribute("aria-busy", "true");
+    vi.mocked(buyTradeWithMana).mockClear();
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    expect(buyTradeWithMana).not.toHaveBeenCalled();
+    await act(async () => answer("on"));
+    await waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
   });
 });
