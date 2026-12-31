@@ -176,14 +176,52 @@ describe('the Backpack after a purchase in this page', () => {
     wait(1_000)
     page(h, [], true)
     await settle()
-    // An emote bought 2 s after the hat: the wearables stay on their 3 s step, from then.
+    // An emote bought 2 s after the hat: the wearables stay on their 3 s step, counted from the failed answer at 1 s.
     wait(1_000)
     bought('op-2', [{ contract: BOW, itemId: '0' }], { shown: [bowShown] })
-    wait(2_999)
+    wait(1_999)
     expect(reads(h).pages).toBe(1)
     wait(1)
     expect(reads(h).pages).toBe(2)
     expect(reads(h).emotes).toBe(1)
+  })
+
+  it("leaves another account's purchase reads untouched by a read asked for the account before", async () => {
+    const h = await signedIn()
+    open(h)
+    h.driver.clearSent()
+    bought('op-1', [{ contract: BOW, itemId: '0' }], { shown: [bowShown] })
+    wait(1_000)
+    expect(reads(h).emotes).toBe(1)
+    // Another account signs in while that read is unanswered; its failure, when it comes, is not this account's.
+    act(() => h.driver.emit({ kind: 'profile', profile: { address: OTHER, name: 'Other', hasClaimedName: false, isGuest: true } }))
+    emotes(h, [])
+    await settle()
+    const before = reads(h).emotes
+    bought('op-2', [{ contract: BOW, itemId: '0' }], { shown: [bowShown], buyer: OTHER })
+    wait(999)
+    expect(reads(h).emotes).toBe(before)
+    wait(1)
+    expect(reads(h).emotes).toBe(before + 1)
+  })
+
+  it('takes the answer of a read under way when a purchase of the other kind starts the loops again, and waits its step from it', async () => {
+    const h = await signedIn()
+    open(h)
+    h.driver.clearSent()
+    bought('op-1', [{ contract: HAT, itemId: '7' }], { shown: [hatShown] })
+    wait(1_000)
+    expect(reads(h).pages).toBe(1)
+    // The emote bought while that read is still unanswered.
+    bought('op-2', [{ contract: BOW, itemId: '0' }], { shown: [bowShown] })
+    wait(900)
+    page(h, [], true)
+    await settle()
+    // Failed at 1.9 s: the next wearables read 3 s after it, at 4.9 s, and none before.
+    wait(2_999)
+    expect(reads(h).pages).toBe(1)
+    wait(1)
+    expect(reads(h).pages).toBe(2)
   })
 
   it('starts a new purchase of the same kind on its own 1 s steps, the slower step after a failure forgotten', async () => {
@@ -520,6 +558,24 @@ describe('the Backpack when the player comes back to this tab', () => {
     expect(reads(h)).toEqual({ pages: 2, emotes: 1 })
     wait(500)
     expect(reads(h)).toEqual({ pages: 2, emotes: 1 })
+  })
+
+  it('takes the answer of a purchase read under way when the player comes back meanwhile, and waits its step from it', async () => {
+    const h = await signedIn()
+    open(h)
+    h.driver.clearSent()
+    bought('op-1', [{ contract: HAT, itemId: '7' }], { shown: [hatShown] })
+    wait(1_000)
+    expect(reads(h)).toEqual({ pages: 1, emotes: 0 })
+    comeBack()
+    wait(900)
+    page(h, [], true)
+    await settle()
+    // Failed at 1.9 s: no read until the return's own next one, 3 s after it came, at 4 s.
+    wait(2_099)
+    expect(reads(h).pages).toBe(1)
+    wait(1)
+    expect(reads(h).pages).toBe(2)
   })
 
   it('the read of the return waits while a purchase read is unanswered', async () => {

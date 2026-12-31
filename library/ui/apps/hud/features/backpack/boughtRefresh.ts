@@ -178,6 +178,12 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread, rer
   // while that kind is still awaited, and forgotten once it isn't, or when a purchase of that kind starts its own steps
   // (they count from the purchase).
   const slowestRef = useRef(new Map<BoughtKind, number>())
+  // Each kind's purchase read under way, kept across the loops' restarts (a purchase, a return to the tab): its answer sets
+  // that kind's steps whichever loop asked it, and no loop asks again before it answers. And when that kind's last read
+  // answered, from which the next wait counts. Both belong to the account they were asked for (`accountEpoch`).
+  const kindReadRef = useRef(new Map<BoughtKind, Promise<boolean>>())
+  const answeredAtRef = useRef(new Map<BoughtKind, number>())
+  const accountEpoch = useRef(0)
   const failuresRef = useRef(failures)
   failuresRef.current = failures
   const shownRef = useRef<{ wearables: readonly Shown[]; emotes: readonly Shown[] }>({ wearables, emotes })
@@ -187,6 +193,9 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread, rer
     bought.current.clear()
     heard.current.clear()
     slowestRef.current.clear()
+    kindReadRef.current.clear()
+    answeredAtRef.current.clear()
+    accountEpoch.current += 1
     returnedUntil.current = 0
     publish()
     // Only the shell's own messages count (onShellMessage checks their source and origin); a page with no shell gets none.
@@ -274,8 +283,9 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread, rer
   }, [open, restarts])
 
   // While a purchase is awaited and the Backpack is open: one loop for each kind bought, however many purchases, on the
-  // steps of AWAITED_STEPS from the newest purchase of that kind, each read asked once the last one answered. A loop ends
-  // when nothing of its kind is awaited any more (listed, or past ten minutes); a purchase heard starts it again.
+  // steps of AWAITED_STEPS from the newest purchase of that kind, each read asked a step after the last one answered (one
+  // asked before a restart included). A loop ends when nothing of its kind is awaited any more (listed, or past ten
+  // minutes); a purchase heard starts it again.
   useEffect(() => {
     if (!open || rereadKindRef.current == null) return
     let stopped = false
@@ -290,13 +300,23 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread, rer
       return at
     }
     for (const kind of KINDS) {
-      const next = (): void => {
+      // `again`: the last attempt read nothing (another read under way), so wait a whole step, not from the last answer.
+      const next = (again = false): void => {
+        if (stopped) return
         const since = newest(kind)
         if (since == null) {
           slowestRef.current.delete(kind)
           return
         }
+        const pending = kindReadRef.current.get(kind)
+        if (pending != null) {
+          void pending.then(() => next())
+          return
+        }
         const step = Math.max(awaitedStep(Date.now() - since), slowestRef.current.get(kind) ?? 0)
+        const wait = AWAITED_STEPS[step].every
+        const answeredAt = answeredAtRef.current.get(kind)
+        const delay = again || answeredAt == null ? wait : Math.max(0, Math.min(wait, answeredAt + wait - Date.now()))
         timers.set(kind, setTimeout(() => {
           if (stopped) return
           if (newest(kind) == null) {
@@ -304,13 +324,18 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread, rer
             return
           }
           const read = rereadKindRef.current?.(kind)
-          if (read == null) return next()
-          void read.then((ok) => {
-            if (stopped) return
+          if (read == null) return next(true)
+          const epoch = accountEpoch.current
+          const asked: Promise<boolean> = read.then((ok) => {
+            if (epoch !== accountEpoch.current) return ok
             if (!ok) slowestRef.current.set(kind, Math.min(step + 1, AWAITED_STEPS.length - 1))
-            next()
+            answeredAtRef.current.set(kind, Date.now())
+            if (kindReadRef.current.get(kind) === asked) kindReadRef.current.delete(kind)
+            return ok
           })
-        }, AWAITED_STEPS[step].every))
+          kindReadRef.current.set(kind, asked)
+          void asked.then(() => next())
+        }, delay))
       }
       next()
     }
