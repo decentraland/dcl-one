@@ -1,9 +1,5 @@
 .Box {
-  height: calc(100% - 4.8px);
-}
-
-.Box {
-  border-radius: 2.4px;
+  height: 100%;
 }
 
 .Box > .content {

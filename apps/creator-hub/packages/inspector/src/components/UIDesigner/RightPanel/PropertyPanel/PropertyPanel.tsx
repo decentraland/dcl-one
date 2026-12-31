@@ -577,11 +577,10 @@ const PropertyPanelComponent: React.FC = () => {
   if (selected === null || type === null) {
     return (
       <EmptyState
-        icon={<IoOptionsOutline />}
         title="No node selected"
         message={
           <>
-            Select a <strong>node</strong> to start editing its properties.
+            Select a <strong>node</strong> to start editing its properties and logic.
           </>
         }
       />

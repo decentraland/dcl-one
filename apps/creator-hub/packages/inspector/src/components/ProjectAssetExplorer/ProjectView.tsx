@@ -32,6 +32,7 @@ import {
 import { getStorage } from '../../lib/data-layer/client/storage';
 import { DIRECTORY } from '../../lib/data-layer/host/fs-utils';
 import { AssetSearchField } from '../AssetSearchField';
+import { TileSizeSlider } from '../Assets/TileSize';
 import { removeEmptyFolders } from '../../lib/data-layer/remove-assets';
 import { getSceneClient } from '../../lib/rpc/scene';
 import { copyBuiltInEmoteName } from '../../lib/logic/built-in-emotes';
@@ -1214,17 +1215,17 @@ function ProjectView({ nodes, thumbnails }: Props) {
         >
           <div className="Assets-toolbar">
             <button
-              className={cx('Assets-toggle', { active: showTree })}
+              className="Assets-iconButton small"
               onClick={() => setShowTree(value => !value)}
               title={showTree ? 'Hide folder tree' : 'Show folder tree'}
               aria-label={showTree ? 'Hide folder tree' : 'Show folder tree'}
               aria-pressed={showTree}
             >
-              <PanelToggleIcon mirrored={showTree} />
+              <PanelToggleIcon open={showTree} />
             </button>
             <AssetSearchField
               value={search}
-              placeholder="Search local assets"
+              label="Search local assets"
               onChange={setSearch}
             />
             <Filters
@@ -1232,6 +1233,7 @@ function ProjectView({ nodes, thumbnails }: Props) {
               active={activeFilter}
               onClick={handleFilterClick}
             />
+            <TileSizeSlider />
           </div>
           {/* The path only earns its row inside a subfolder; at the root it would be a dead pill. */}
           {(lastSelected !== ROOT || isFiltering) && (

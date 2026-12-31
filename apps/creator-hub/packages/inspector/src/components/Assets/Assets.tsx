@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useState, useMemo, useRef } from 'react';
 import {
-  MdKeyboardArrowDown,
-  MdKeyboardArrowUp,
-  MdOutlineSpeed as OptimizeIcon,
-} from 'react-icons/md';
-import { EditorNodeTypePrefab } from '@dcl/one-ui';
-import { HiOutlinePlus } from 'react-icons/hi';
-import { HiOutlineRefresh as RefreshIcon } from 'react-icons/hi';
-import { IoIosFolderOpen, IoIosUndo } from 'react-icons/io';
+  EditorNodeTypePrefab,
+  GeneralCleanup,
+  GeneralCollapseVertically,
+  GeneralExpandVertically,
+  GeneralFolderOpen,
+  GeneralOptimize,
+  GeneralSync,
+  GeneralUndo,
+} from '@dcl/one-ui';
 import { VscTerminal } from 'react-icons/vsc';
 import { cx } from '../../lib/utils/cx';
 import {
@@ -44,8 +45,7 @@ import { AssetsTab } from '../../redux/ui/types';
 import { useScanAssets } from '../../hooks/useScanAssets';
 import { useImportAssetToFilesystem } from '../../hooks/useImportAssetToFilesystem';
 import { AssetPacksIcon, CustomItemsIcon, LocalAssetsIcon } from '../Icons/AssetsTabs';
-import CleanupIcon from '../Icons/Cleanup';
-import { PreviewHiddenIcon, PreviewVisibleIcon } from '../Icons/AssetsPanel';
+import { ImportIcon, PreviewHiddenIcon, PreviewVisibleIcon } from '../Icons/AssetsPanel';
 import { AssetsCatalog } from '../AssetsCatalog';
 import { CatalogAssetContextMenu } from '../AssetsCatalog/Asset/ContextMenu/CatalogAssetContextMenu';
 import { ProjectAssetExplorer } from '../ProjectAssetExplorer';
@@ -64,11 +64,9 @@ import { InfoTooltip } from '../ui';
 import DebugConsole from './DebugConsole';
 import MobileDebugSession from './MobileDebugSession/MobileDebugSession';
 
-import './Assets.css';
+import { TileSizeProvider, useTileSize } from './TileSize';
 
-const DEFAULT_TILE_SIZE = 80;
-const MIN_TILE_SIZE = 56;
-const MAX_TILE_SIZE = 140;
+import './Assets.css';
 
 function removeSmartItems(assetPack: AssetPack) {
   return {
@@ -87,7 +85,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
   const levels = useLevels();
   const { select, selection } = useAssetSelection();
   const selectionHasPreview = !(selection?.source === 'local' && selection.previewless);
-  const [tileSize, setTileSize] = useState(DEFAULT_TILE_SIZE);
+  const tileSize = useTileSize();
   const [showPreview, setShowPreview] = useState(true);
   const tab = useAppSelector(getSelectedAssetsTab);
   const removedAssets = useAppSelector(selectRemovedFiles);
@@ -314,16 +312,19 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
                 className="import-button"
                 onClick={handleImportClick}
               >
-                <HiOutlinePlus />
+                <ImportIcon />
                 IMPORT ASSETS
               </Button>
               <InfoTooltip
                 text="Refresh assets"
                 trigger={
-                  <RefreshIcon
+                  <button
                     className="icon-item"
                     onClick={handleRefreshClick}
-                  />
+                    aria-label="Refresh assets"
+                  >
+                    <GeneralSync aria-hidden />
+                  </button>
                 }
                 openOnTriggerMouseEnter={true}
                 closeOnTriggerClick={true}
@@ -333,10 +334,13 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
                 <InfoTooltip
                   text={openInExplorerTooltipText}
                   trigger={
-                    <IoIosFolderOpen
+                    <button
                       className="icon-item"
                       onClick={handleOpenInExplorer}
-                    />
+                      aria-label={openInExplorerTooltipText}
+                    >
+                      <GeneralFolderOpen aria-hidden />
+                    </button>
                   }
                   openOnTriggerMouseEnter={true}
                   closeOnTriggerClick={true}
@@ -350,8 +354,9 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
                     <button
                       className="icon-item"
                       onClick={handleCleanAssetsClick}
+                      aria-label="Clean unused assets"
                     >
-                      <CleanupIcon />
+                      <GeneralCleanup aria-hidden />
                     </button>
                   }
                   openOnTriggerMouseEnter={true}
@@ -366,8 +371,9 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
                     <button
                       className="icon-item"
                       onClick={handleOptimizeClick}
+                      aria-label="Optimize"
                     >
-                      <OptimizeIcon />
+                      <GeneralOptimize aria-hidden />
                     </button>
                   }
                   openOnTriggerMouseEnter={true}
@@ -379,10 +385,13 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
                 <InfoTooltip
                   text="Recover assets removed"
                   trigger={
-                    <IoIosUndo
+                    <button
                       className="icon-item"
                       onClick={handleRecoverAssets}
-                    />
+                      aria-label="Recover assets removed"
+                    >
+                      <GeneralUndo aria-hidden />
+                    </button>
                   }
                   openOnTriggerMouseEnter={true}
                   closeOnTriggerClick={true}
@@ -466,21 +475,6 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
         </div>
         <div className="Assets-buttons-right">
           {hasPreviewPane && !isAssetsPanelCollapsed && (
-            <label className="Assets-size">
-              <span className="visually-hidden">Thumbnail size</span>
-              <input
-                type="range"
-                min={MIN_TILE_SIZE}
-                max={MAX_TILE_SIZE}
-                value={tileSize}
-                onChange={event => setTileSize(Number(event.target.value))}
-                aria-label="Thumbnail size"
-                title="Thumbnail size"
-                data-test-id="assets-tile-size"
-              />
-            </label>
-          )}
-          {hasPreviewPane && !isAssetsPanelCollapsed && (
             <InfoTooltip
               text={showPreview ? 'Hide preview' : 'Show preview'}
               trigger={
@@ -511,7 +505,11 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
                 aria-expanded={!isAssetsPanelCollapsed}
                 data-test-id="assets-collapse-toggle"
               >
-                {isAssetsPanelCollapsed ? <MdKeyboardArrowUp /> : <MdKeyboardArrowDown />}
+                {isAssetsPanelCollapsed ? (
+                  <GeneralExpandVertically aria-hidden />
+                ) : (
+                  <GeneralCollapseVertically aria-hidden />
+                )}
               </button>
             }
             openOnTriggerMouseEnter={true}
@@ -609,7 +607,9 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
 function Assets(props: Props) {
   return (
     <AssetSelectionProvider>
-      <AssetsInner {...props} />
+      <TileSizeProvider>
+        <AssetsInner {...props} />
+      </TileSizeProvider>
     </AssetSelectionProvider>
   );
 }

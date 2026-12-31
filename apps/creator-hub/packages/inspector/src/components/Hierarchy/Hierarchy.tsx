@@ -1,8 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AiOutlineSearch as SearchIcon } from 'react-icons/ai';
 import { VscClose as ClearIcon } from 'react-icons/vsc';
 import type { Entity } from '@dcl/ecs';
-import { EditorNodeTypePrefab } from '@dcl/one-ui';
+import { EditorNodeTypePrefab, GeneralSearch } from '@dcl/one-ui';
 
 import { CAMERA, PLAYER, ROOT, findParent } from '../../lib/sdk/tree';
 import { useEntitiesWith } from '../../hooks/sdk/useEntitiesWith';
@@ -386,7 +385,12 @@ const Hierarchy = withSdk(({ sdk }) => {
           value={search}
           onChange={handleSearchChange}
           onKeyDown={handleSearchKeyDown}
-          leftIcon={<SearchIcon />}
+          leftIcon={
+            <GeneralSearch
+              size={12}
+              aria-hidden
+            />
+          }
           rightIcon={
             search ? (
               <ClearIcon

@@ -175,7 +175,7 @@
   --secondary-main: var(--accent);
   --secondary-dark: #f45708;
   /* Page, text and status colours that component styles and `theme/base.css` name directly. */
-  --background: #18141a;
+  --background: var(--base-21);
   --modal: #242129;
   --text: var(--white);
   --secondary-text: #676370;

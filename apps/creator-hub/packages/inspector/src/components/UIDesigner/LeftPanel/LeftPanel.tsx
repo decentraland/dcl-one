@@ -1,8 +1,7 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels';
-import { AiOutlineSearch as SearchIcon } from 'react-icons/ai';
 import { VscClose as ClearIcon } from 'react-icons/vsc';
-import { GeneralAdd } from '@dcl/one-ui';
+import { GeneralAdd, GeneralSearch } from '@dcl/one-ui';
 
 import { analytics, Event } from '../../../lib/logic/analytics';
 import { useAppSelector } from '../../../redux/hooks';
@@ -73,7 +72,12 @@ const LeftPanel: React.FC = () => {
           value={search}
           onChange={e => setSearch(e.target.value)}
           onKeyDown={handleSearchKeyDown}
-          leftIcon={<SearchIcon />}
+          leftIcon={
+            <GeneralSearch
+              size={12}
+              aria-hidden
+            />
+          }
           rightIcon={
             search ? (
               <button

@@ -8,6 +8,7 @@ import { useSnackbar } from '../../hooks/useSnackbar';
 import { canRearrange, countCopies, findCreateProblem } from '../../lib/sdk/levels';
 import { cx } from '../../lib/utils/cx';
 import { AssetSearchField } from '../AssetSearchField';
+import { TileSizeSlider } from '../Assets/TileSize';
 import { Alert } from '../ui';
 import { useLevels } from './context';
 import { LevelCard } from './LevelCard';
@@ -100,7 +101,7 @@ export function LevelsTab() {
       <div className={cx('Assets-toolbar', styles.toolbar)}>
         <AssetSearchField
           value={search}
-          placeholder="Search levels"
+          label="Search levels"
           onChange={setSearch}
         />
         <SmallButton
@@ -114,6 +115,7 @@ export function LevelsTab() {
           />
           New from selection
         </SmallButton>
+        <TileSizeSlider />
       </div>
       {problems.map(problem => (
         <Alert

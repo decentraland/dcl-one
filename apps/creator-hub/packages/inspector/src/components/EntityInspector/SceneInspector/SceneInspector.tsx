@@ -44,6 +44,7 @@ import {
   validateThumbnailPath,
 } from './utils';
 import { SceneInfoInput } from './SceneInfoInput';
+import { TipsIcon } from './TipsIcon';
 import { ThumbnailInfo, ThumbnailPreview } from './ThumbnailPreview';
 import type { ThumbnailDimensions } from './utils';
 
@@ -271,7 +272,9 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
             {...nameProps}
           />
           <TextArea
+            className="SceneDescription"
             label="Description"
+            placeholder="Write a description for your scene here"
             {...descriptionProps}
           />
           <div className="ThumbnailRow">
@@ -321,23 +324,33 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
           />
           <TextField
             autoSelect
-            label="Creator name"
-            placeholder="Decentraland user"
+            label="Created by"
+            placeholder="Write your user or studio name"
             {...authorProps}
           />
           <TextField
             autoSelect
-            label="Creator contact email (optional)"
-            placeholder="your@email.com"
+            label="Creator Contact Email (optional)"
+            placeholder="name@email.com"
             {...emailProps}
           />
-          <Block className="CreatorAddrressContainer">
-            <Label text="Creator wallet address (optional)" />
+          <Block className="SceneCard">
             <Label
-              className="CreatorAddrressLabel"
-              text="Enter the wallet address that will act as the beneficiary for transactions."
+              className="SceneCardTitle"
+              keepCase
+              text={
+                <>
+                  <TipsIcon /> Tips Recipient's Wallet
+                </>
+              }
             />
+            <p className="SceneCardHelp">
+              Enter the wallet address that will act as the beneficiary for transactions sent by
+              your scene visitors.
+            </p>
             <WalletField
+              aria-label="Tips Recipient's Wallet"
+              placeholder="Enter a wallet address"
               value={componentValue?.creator ?? ''}
               onChange={handleCreatorChange}
             />

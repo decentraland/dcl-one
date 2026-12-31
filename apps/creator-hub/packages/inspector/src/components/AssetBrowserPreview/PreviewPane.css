@@ -4,7 +4,7 @@
   flex: none;
   width: 300px;
   min-height: 0;
-  border-left: 1px solid var(--border-gray);
+  border-left: 1px solid var(--base-21);
   background: var(--base-19);
 }
 

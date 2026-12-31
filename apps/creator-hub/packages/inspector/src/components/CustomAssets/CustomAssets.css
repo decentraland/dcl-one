@@ -77,7 +77,7 @@
   flex-direction: column;
   align-items: center;
   justify-content: safe center;
-  gap: 16px;
+  gap: 24px;
   box-sizing: border-box;
   width: 100%;
   height: 100%;
@@ -95,7 +95,7 @@
   height: 80px;
   border-radius: 50%;
   background: var(--palette-whiteTransparent-faint);
-  color: var(--palette-neutral-softWhite);
+  color: var(--palette-neutral-gray3);
 }
 
 .custom-assets-empty-icon svg {
@@ -117,8 +117,13 @@
 
 .custom-assets-empty a {
   color: var(--brand);
-  font-size: 14px;
   font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.custom-assets-empty a:hover {
+  text-decoration: underline;
 }
 
 /* The panel is short: at the height Creator Hub opens it, the icon gives its room to the text. */

@@ -252,7 +252,7 @@ describe('the levels tab', () => {
     const names = () => getCards().map(card => card.textContent);
     expect(names()).toEqual(['DoorNot placed yet', 'TreeNot placed yet']);
 
-    fireEvent.change(screen.getByPlaceholderText('Search levels'), {
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search levels' }), {
       target: { value: 'tr' },
     });
 

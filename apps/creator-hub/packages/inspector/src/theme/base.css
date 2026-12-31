@@ -239,26 +239,22 @@ textarea::selection {
 
 body ::-webkit-scrollbar {
   -webkit-appearance: none;
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
 }
 
 body ::-webkit-scrollbar-track {
   border-radius: 0;
-  background: rgba(0, 0, 0, 0.1);
+  background: transparent;
 }
 
 body ::-webkit-scrollbar-thumb {
-  border-radius: 5px;
-  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--palette-whiteTransparent-backdrop);
+  border-radius: 100px;
+  background: var(--palette-blackTransparent-blurry);
   cursor: pointer;
-  transition: color 0.2s ease;
-}
-
-body ::-webkit-scrollbar-thumb:window-inactive {
-  background: rgba(0, 0, 0, 0.15);
 }
 
 body ::-webkit-scrollbar-thumb:hover {
-  background: rgba(128, 135, 139, 0.8);
+  background: var(--palette-whiteTransparent-soft);
 }

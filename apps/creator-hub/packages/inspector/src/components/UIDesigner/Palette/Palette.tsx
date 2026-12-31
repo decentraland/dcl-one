@@ -46,16 +46,27 @@ const PaletteComponent: React.FC = () => {
     ? 'Not available while the MobileHUD is selected'
     : 'Create a GUI first to add elements';
   return (
-    <div className="ui-designer-palette">
-      {WIDGET_LIST.map(entry => (
-        <PaletteCard
-          key={entry.id}
-          entry={entry}
-          enabled={enabled}
-          disabledTitle={disabledTitle}
-        />
-      ))}
-    </div>
+    <section
+      className="ui-designer-palette-section"
+      aria-labelledby="ui-designer-palette-title"
+    >
+      <h2
+        className="ui-designer-palette-title"
+        id="ui-designer-palette-title"
+      >
+        Nodes
+      </h2>
+      <div className="ui-designer-palette">
+        {WIDGET_LIST.map(entry => (
+          <PaletteCard
+            key={entry.id}
+            entry={entry}
+            enabled={enabled}
+            disabledTitle={disabledTitle}
+          />
+        ))}
+      </div>
+    </section>
   );
 };
 

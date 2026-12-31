@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { GeneralCustomItem } from '@dcl/one-ui';
 import { useDrag } from 'react-dnd';
 import { cx } from '../../lib/utils/cx';
 import { scrollOnWheel } from '../../lib/utils/wheel';
@@ -6,7 +7,6 @@ import { scrollOnWheel } from '../../lib/utils/wheel';
 import './CustomAssets.css';
 import type { CustomAsset } from '../../lib/logic/catalog';
 import CustomAssetIcon from '../Icons/CustomAsset';
-import { CustomItemsIcon } from '../Icons/AssetsTabs';
 import { useAppDispatch, useAppSelector } from '../../redux/hooks';
 import { selectCustomAssets } from '../../redux/app';
 import { DropTypesEnum } from '../../lib/sdk/drag-drop';
@@ -14,6 +14,7 @@ import { deleteCustomAsset, setAssetToRename } from '../../redux/data-layer';
 import { AssetsTab } from '../../redux/ui/types';
 import { selectAssetsTab } from '../../redux/ui';
 import { AssetSearchField } from '../AssetSearchField';
+import { TileSizeSlider } from '../Assets/TileSize';
 import { useAssetSelection, useIsAssetSelected } from '../AssetBrowserPreview';
 import { openCustomAssetContextMenu } from './ContextMenu/ContextMenu';
 import { CustomAssetContextMenu } from './ContextMenu/CustomAssetContextMenu';
@@ -81,19 +82,19 @@ const EmptyCustomAssets = () => {
   return (
     <div className="custom-assets-empty">
       <span className="custom-assets-empty-icon">
-        <CustomItemsIcon />
+        <GeneralCustomItem aria-hidden />
       </span>
       <p>
         Create custom items by selecting one or more entities, then choosing “
-        <strong>Create Custom Item</strong>” from the right-click menu.
+        <strong>Create Custom Item</strong>” from the right-click menu.{' '}
+        <a
+          href="https://www.youtube.com/watch?v=7cGLu8P7dso"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          Watch tutorial <span aria-hidden>→</span>
+        </a>
       </p>
-      <a
-        href="https://www.youtube.com/watch?v=7cGLu8P7dso"
-        target="_blank"
-        rel="noopener noreferrer"
-      >
-        WATCH TUTORIAL
-      </a>
     </div>
   );
 };
@@ -158,7 +159,7 @@ export function CustomAssets({ onAddToFilesystem }: CustomAssetsProps) {
       <div className="Assets-toolbar">
         <AssetSearchField
           value={search}
-          placeholder="Search custom items"
+          label="Search custom items"
           onChange={setSearch}
         />
         {search && (
@@ -166,6 +167,7 @@ export function CustomAssets({ onAddToFilesystem }: CustomAssetsProps) {
             {visibleAssets.length} of {customAssets.length} items
           </span>
         )}
+        <TileSizeSlider />
       </div>
       {visibleAssets.length === 0 ? (
         <div className="custom-assets-no-results">No custom items match your search.</div>
