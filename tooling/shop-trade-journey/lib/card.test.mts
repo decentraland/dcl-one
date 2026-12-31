@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chargesNobody, formOf, leavesCardPage, noReceipts, ordersPacks } from "./card.mts";
+import { bindTestOrder, chargesNobody, formOf, leavesCardPage, noReceipts, ordersPacks, paysByCard, tellsAt } from "./card.mts";
 import { pictured, untraced } from "./evidence.mts";
 import type { Person } from "./scenarios.mts";
 
@@ -27,6 +27,7 @@ describe("a card page", () => {
       process.env.E2E_ENV_FILE = join(dir, "e2e.env");
       writeFileSync(process.env.E2E_ENV_FILE, "E2E_INBOX_ADDRESS=tests@example.com\n");
       assert.equal(await noReceipts(), null);
+      assert.equal(tellsAt(), "tests+notify@example.com");
     } finally {
       for (const [name, was] of [["E2E_ENV_FILE", file], ["E2E_INBOX_ADDRESS", address]] as const) was === undefined ? delete process.env[name] : (process.env[name] = was);
       rmSync(dir, { recursive: true });
@@ -149,5 +150,34 @@ describe("a card page", () => {
     const of = (frames: object[]) => formOf({ frames: () => frames } as never);
     assert.equal(await of([...others, form]), form);
     assert.equal(await of(others), undefined);
+  });
+
+  it("pays from an email account only while the field still holds the published test card", async () => {
+    const was = process.env.E2E_INBOX_ADDRESS;
+    process.env.E2E_INBOX_ADDRESS = "tests@example.com";
+    try {
+      for (const [shown, card, pays] of [["4242 4242 4242 4242", "pays", true], ["4242 4242 4242 4241", "pays", false], ["", "pays", false], ["hidden", "pays", false], ["4000 0000 0000 0002", "declined", false]] as const) {
+        let at = TEST, clicks = 0;
+        const filled: Record<string, string> = {};
+        const element = (name: string) => ({
+          isVisible: async () => name === "button" || name === "email" || name === "number" && shown !== "hidden",
+          isChecked: async () => false, inputValue: async () => shown,
+          elementHandle: async () => ({
+            fill: async (value: string) => void (filled[name] = value),
+            click: async () => { clicks++; at = `${SHOP}/shop/success`; },
+          }),
+        });
+        const form = { url: () => "https://js.stripe.com/v3/form.html", getByTestId: () => element("button"),
+          locator: (selector: string) => element(/name="(\w+)"/.exec(selector)![1]!), getByText: () => ({ first: () => element("declined") }) };
+        const page = { url: () => at, video: () => null, frames: () => [form], goto: async () => {} } as never;
+        bindTestOrder(page, SHOP, TEST);
+        const tools = { wait: async (_: string, probe: () => Promise<unknown>) => probe() } as never;
+        const paying = paysByCard({ page }, tools, card, "amoy-card");
+        if (pays) await paying;
+        else await assert.rejects(paying, /^Error: Expected the published test card$/);
+        assert.equal(clicks, Number(pays), shown);
+        assert.equal(filled.email, "tests+amoy-card@example.com");
+      }
+    } finally { was === undefined ? delete process.env.E2E_INBOX_ADDRESS : (process.env.E2E_INBOX_ADDRESS = was); }
   });
 });

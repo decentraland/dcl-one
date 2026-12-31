@@ -12,7 +12,7 @@ import { createCartStore } from "@shop/cart/store";
 import { partitionCart } from "@shop/cart/partition";
 import type { CartLine, PurchaseOffer } from "@shop/model/purchase";
 import { rarityCardPalette } from "@shop/discovery/lib/rarity";
-import { bundleOrder, creatorOrder, legacyOrder, storeMint, wearableResale, nameResale, parcelResale, serverOffer, BOOK, web3 } from "@shop/payment/fixtures";
+import { bundleOrder, creatorOrder, legacyOrder, storeMint, wearableResale, nameResale, parcelResale, serverOffer, BOOK, CREATOR_COUPON_ADDRESS, web3 } from "@shop/payment/fixtures";
 import { shortAddress } from "@shop/model/address";
 import { itemAsset } from "@shop/model/asset";
 import { CHAIN } from "@shop/model/chain";
@@ -23,6 +23,11 @@ import { checkoutTerms, lineRule, useCheckout } from "./useCheckout";
 import { loadReceipt } from "../history/receipt";
 import SuccessPage from "../history/SuccessPage";
 import { batchAuthorization, createFakeLocks, creatorTrade, mintLog, relayedApproval } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { inTurn } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
+import { freshReview } from "@dcl/one-ui/apps/shop/checkout/fresh-review";
+import { encodeAuthorizationCall, getManaSpendingAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
+import { getCouponManagerForTrade } from "@dcl/one-ui/apps/shop/checkout/lib/marketplace";
+import type { ListingCoupon } from "@dcl/one-ui/apps/shop/checkout/purchase/encoding";
 import { createDemo, DemoShell, type DemoLine, type DemoScenario } from "./demo";
 import { cartPicturesScript } from "@web-core/cartPictures";
 import { CART_PICTURES, PRIORITY_LINE_COUNT } from "@shop/cart/pictureConfig";
@@ -584,6 +589,63 @@ describe("the cart page", () => {
     expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
     await act(async () => demo.wallet.release());
     expect(await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 })).toBeTruthy();
+  });
+
+  describe("with an authorization the wallet never answered for", () => {
+    const auth = getManaSpendingAuthorization(CHAIN.POLYGON, BOOK.marketplace.contract);
+    /** One asked of the wallet from another page, with no word of whether it went. */
+    const lost = (amount?: bigint) =>
+      inTurn({ chainId: CHAIN.POLYGON, from: BOOK.buyer, to: auth.contractAddress, data: encodeAuthorizationCall(auth, true, amount) }, "wallet", { review: freshReview(), reads: { nonce: async () => 0n, over: async () => false } }, async (turn) => void turn.open());
+    const asked = (demo: ReturnType<typeof renderCart>["demo"]) => demo.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction").length;
+    const authorize = async () => {
+      await clickWhenEnabled(confirmButton);
+      await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action", undefined, { timeout: 4000 })));
+      return screen.findByTestId("authorize-step-warned", undefined, { timeout: 4000 });
+    };
+    const again = async () => {
+      await act(async () => void (await new Promise((r) => setTimeout(r, 600))));
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
+    };
+    const WARNS = "We couldn't confirm your last try. It may still go through and allow all your MANA again, even if you turn that off later. Wait a few minutes before you try again. If it's pending in your wallet, cancel it there first.";
+
+    it("warns before it asks for anything, and Try again authorizes once and buys", async () => {
+      onTestFinished(marketplaceOn());
+      await lost();
+      const { demo } = renderCart({ session: "web3", lines: [MIXED[1]!] });
+      expect(within(await authorize()).getByRole("alert").textContent).toBe(WARNS);
+      expect(screen.getByRole("dialog", { name: "Check your last try" })).toBeTruthy();
+      expect([asked(demo), demo.relay.posts.length]).toEqual([0, 0]);
+      await again();
+      expect(await screen.findByText("SUCCESS PAGE", undefined, { timeout: 4000 })).toBeTruthy();
+      expect([demo.relay.posts.length, demo.wallet.sent.length]).toEqual([2, 0]);
+    }, 15_000);
+
+    it("closed on the warning, the next checkout starts with nothing chosen", async () => {
+      onTestFinished(marketplaceOn());
+      await lost();
+      const { demo } = renderCart({ session: "web3", lines: [MIXED[1]!] });
+      await authorize();
+      await act(async () => fireEvent.click(within(screen.getByTestId("authorize-step-warned")).getByRole("button", { name: "Close" })));
+      await waitFor(() => expect(screen.queryByTestId("authorize-step-warned")).toBeNull());
+      const close = screen.queryByRole("button", { name: "Close" });
+      if (close) await act(async () => fireEvent.click(close));
+      await authorize();
+      expect([asked(demo), demo.relay.posts.length]).toEqual([0, 0]);
+    }, 15_000);
+
+    it("turned down by the relay, it is paid for only once that is chosen too", async () => {
+      onTestFinished(marketplaceOn());
+      await lost();
+      const { demo } = renderCart({ session: "web3", lines: [MIXED[1]!] });
+      demo.relay.state.mode = "refuse";
+      await authorize();
+      await again();
+      await waitFor(() => expect(within(screen.getByTestId("authorize-step-warned")).getByRole("alert").textContent).toBe(`${WARNS} If your last try also goes through, you may pay the network fee twice.`), { timeout: 4000 });
+      expect(demo.wallet.sent).toHaveLength(0);
+      await again();
+      await waitFor(() => expect(demo.wallet.sent.length).toBeGreaterThan(0), { timeout: 4000 });
+      expect(demo.wallet.sent[0]!.to.toLowerCase()).toBe(auth.contractAddress.toLowerCase());
+    }, 15_000);
   });
 
   it("says that a payment was sent once the relay has it, whatever became of the one before it", async () => {
@@ -2856,6 +2918,45 @@ describe("the cart page", () => {
     await clickWhenEnabled(confirmButton);
     expect(within(await screen.findByTestId("cart-checkout", undefined, { timeout: 5000 })).getByTestId("buy-error")).toHaveTextContent(/The transaction failed on-chain/);
     expect(demo.cart.getSnapshot().lines).toHaveLength(1);
+  });
+
+  it("says that only the discount ended, in the failure panel and in the cart", async () => {
+    const ENDED = "This discount has ended, so nothing was bought. Refresh the page to see the current price.";
+    const manager = getCouponManagerForTrade(creatorTrade())!;
+    const coupon = { id: "sale-1", signer: BOOK.creator, couponManager: manager, couponAddress: CREATOR_COUPON_ADDRESS, checks: creatorTrade().checks, discountType: 1, discount: 100_000, root: `0x${"00".repeat(32)}`, signature: `0x${"bb".repeat(65)}`, proof: [] } as unknown as ListingCoupon;
+    const { demo } = renderCart({ session: "web3", lines: [{ offer: (s) => creatorOrder(s, "wearable", 100_000), listing: { tradeId: "trade-creator-1" }, name: "Rainbow Hat" }], resolvers: { coupon: async () => coupon } });
+    demo.chain.signatures.push({ functionName: "cancelledSignatures", contract: manager, result: true });
+    await clickWhenEnabled(confirmButton);
+    const dialog = await screen.findByTestId("cart-checkout", undefined, { timeout: 5000 });
+    expect(await within(dialog).findByTestId("buy-error", undefined, { timeout: 5000 })).toHaveTextContent(ENDED);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByTestId("cart-unfinished")).toHaveTextContent(ENDED);
+    expect(demo.cart.getSnapshot().lines).toHaveLength(1);
+    expect(demo.relay.posts).toHaveLength(0);
+  });
+
+  it("keeps the earlier text for a discount that ended once another item of the cart was bought", async () => {
+    const GONE = "This item is no longer available, so nothing was bought.";
+    const manager = getCouponManagerForTrade(creatorTrade())!;
+    const coupon = { id: "sale-1", signer: BOOK.creator, couponManager: manager, couponAddress: CREATOR_COUPON_ADDRESS, checks: creatorTrade().checks, discountType: 1, discount: 100_000, root: `0x${"00".repeat(32)}`, signature: `0x${"bb".repeat(65)}`, proof: [] } as unknown as ListingCoupon;
+    const { demo } = renderCart({
+      session: "web3",
+      lines: [
+        { offer: (s) => storeMint(s), name: "Rainbow Hat" },
+        { offer: (s) => creatorOrder(s, "wearable", 100_000), listing: { tradeId: "trade-creator-1" }, name: "Order" },
+      ],
+      resolvers: { coupon: async () => coupon },
+    });
+    demo.chain.signatures.push({ functionName: "cancelledSignatures", contract: manager, result: true });
+    await clickWhenEnabled(confirmButton);
+    const dialog = await screen.findByTestId("cart-checkout", undefined, { timeout: 5000 });
+    expect(await within(dialog).findByTestId("buy-error", undefined, { timeout: 5000 })).toHaveTextContent(GONE);
+    expect(demo.cart.getSnapshot().lines.map((l) => l.display.name)).toEqual(["Order"]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    const notice = await screen.findByTestId("cart-unfinished");
+    expect(notice).toHaveTextContent(GONE);
+    expect(notice).toHaveTextContent(/Another payment went through/);
+    expect(notice).not.toHaveTextContent("This discount has ended");
   });
 
   it("the failure panel's Try again runs again only what didn't complete", async () => {

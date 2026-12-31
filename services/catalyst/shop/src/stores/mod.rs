@@ -286,7 +286,9 @@ pub async fn store_stats(
             contract_address: contract.clone(),
             item_id: item_id.clone(),
             name: r.get("name"),
-            thumbnail: r.get("image"),
+            thumbnail: r
+                .get::<Option<String>, _>("image")
+                .map(|image| state.settings.item_image(image)),
             rarity: r.get("rarity"),
             category: if r.get::<String, _>("item_type").starts_with("emote") {
                 "emote".into()

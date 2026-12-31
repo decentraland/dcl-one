@@ -73,6 +73,8 @@ type LandTradeBuyProps = {
    * and the press's token (`@shop/model/review`) is revoked for good. Buying it takes closing and confirming again.
    */
   changed?: boolean;
+  /** The page read that it isn't on sale any more. */
+  gone?: boolean;
   /** The token was reported as stolen: nothing more is asked for either. */
   reported?: boolean;
   /** Who opened it (`useReviewer`): anyone else who signs in meanwhile never sees it. */
@@ -95,7 +97,7 @@ export function tradeManaPrice(trade: Trade): ManaWei | null {
   return leg?.assetType === TRADE_ASSET.ERC20 ? (BigInt(leg.amount) as ManaWei) : null;
 }
 
-export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, onDone, onPending, loadTrade = fetchTrade, land, parcels, changed: listingChanged = false, reported = false, openedBy, watchMs }: LandTradeBuyProps) {
+export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, onDone, onPending, loadTrade = fetchTrade, land, parcels, changed: listingChanged = false, gone = false, reported = false, openedBy, watchMs }: LandTradeBuyProps) {
   const wallet = useShopWallet();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -105,7 +107,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   // Each Buy press is a confirmation with a review token of its own (`@shop/model/review`): revoked for good on the first
   // change of the order on the page, and when the dialog goes.
   const kept = useKeptFromReviewer(openedBy, phase.kind === "working" || phase.kind === "pending" || phase.kind === "approval-pending", onClose);
-  const changed = listingChanged || reported || kept;
+  const changed = listingChanged || gone || reported || kept;
   const reportedNow = useRef(reported);
   reportedNow.current = reported;
   const attempts = useReviewAttempts(changed);
@@ -146,7 +148,8 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
               ? WALLET_ON_ANOTHER_ACCOUNT
               : estate.blocked;
   const seller = useSellerPermission(current && price !== null ? [chainId, current.contract.toLowerCase(), current.id] : null, () => tradeSellerPermission(current!));
-  const stopped = changed || blocked ? null : seller.stop;
+  const ended = gone && !reported;
+  const stopped = ended ? "moved" : changed || blocked ? null : seller.stop;
   const ready = !changed && !blocked && !stopped && !estate.changed && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
   const busy = phase.kind === "working";
   const shown = price ?? quoted;
@@ -259,7 +262,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
         ? stillPending(confirming)
           : phase.kind === "success"
             ? `Purchase complete.${arriving}`
-            : phase.kind === "review" && phase.note
+            : phase.kind === "review" && phase.note && !ended
               ? phase.note
               : phase.kind === "review" && ready && mana.reading
                 ? CHECKING_MANA
@@ -292,7 +295,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
 
       {phase.kind === "review" ? (
         <DialogBody>
-          {moved ? (
+          {moved && !ended ? (
             <DialogWarning alert testId="order-price-moved">
               <CheckboxLabel
                 checked={accepted}
@@ -305,16 +308,16 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
               />
             </DialogWarning>
           ) : null}
-          {phase.note ? <DialogNote>{phase.note}</DialogNote> : null}
+          {phase.note && !ended ? <DialogNote>{phase.note}</DialogNote> : null}
           <DialogAsset display={item} priceCredits={0} priceMana={{ network: manaNetwork, wei: shown }} testId="order-asset" priceTestId="order-price" />
           {stopped ? null : <ManaPaymentNote payment={mana} chainId={chainId} feeShort={fee.short} />}
           {stopped ? null : <WalletFeeNote fee={fee} chainId={chainId} manaShort={mana.short !== null} />}
-          {changed ? (
+          {changed && !ended ? (
             <DialogWarning testId="purchase-changed">
               {purchaseStopped(reported)}
             </DialogWarning>
           ) : null}
-          {blocked ? <DialogWarning>{blocked}</DialogWarning> : null}
+          {blocked && !ended ? <DialogWarning>{blocked}</DialogWarning> : null}
           {stopped ? <DialogWarning testId="seller-permission">{SELLER_STOP[stopped]}</DialogWarning> : null}
           {!blocked && !stopped && wrongNetwork ? (
             <DialogWarning testId="order-network">

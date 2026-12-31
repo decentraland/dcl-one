@@ -256,7 +256,7 @@ pub(crate) async fn record_pack_credited(
 
 /// Queues the feed line of a reversal in the Stripe webhook's transaction,
 /// once per event: [`PACK_REVERSED`] when it clawed credits back,
-/// [`REVERSAL_UNMATCHED`] when it matched no paid purchase.
+/// [`REVERSAL_UNMATCHED`] when it matched no paid purchase, which says whether it ended an order.
 pub(crate) async fn record_reversal(
     conn: &mut PgConnection,
     outcome: &super::packs::ReversalOutcome,
@@ -304,12 +304,13 @@ pub(crate) async fn record_reversal(
             )
             .await
         }
-        ReversalOutcome::NoPaidPurchase => {
+        ReversalOutcome::NoPaidPurchase | ReversalOutcome::OrderEnded => {
+            let order_ended = matches!(outcome, ReversalOutcome::OrderEnded);
             queue(
                 conn,
                 REVERSAL_UNMATCHED,
                 &key,
-                json!({ "paymentIntent": payment_intent, "reason": reason }),
+                json!({ "paymentIntent": payment_intent, "reason": reason, "orderEnded": order_ended }),
             )
             .await
         }
@@ -1078,6 +1079,10 @@ pub(crate) fn render(kind: &str, payload: &Value, shop: &str) -> String {
                 text("reason"),
             )
         }
+        REVERSAL_UNMATCHED if payload["orderEnded"] == true => format!(
+            ":warning: *Refunded before it was credited* — PaymentIntent `{}` went back in full; its order ended, and nothing credits it",
+            text("paymentIntent").replace('`', "'"),
+        ),
         REVERSAL_UNMATCHED => format!(
             ":warning: *Unmatched {}* — PaymentIntent `{}` matched no paid purchase; recorded, and applied if that purchase is credited later",
             text("reason"),
@@ -1579,6 +1584,15 @@ mod unit_tests {
         assert_eq!(
             unmatched,
             ":warning: *Unmatched chargeback* — PaymentIntent `pi_1` matched no paid purchase; recorded, and applied if that purchase is credited later"
+        );
+        let ended = render(
+            REVERSAL_UNMATCHED,
+            &json!({ "paymentIntent": "pi_1", "reason": "refund", "orderEnded": true }),
+            SHOP,
+        );
+        assert_eq!(
+            ended,
+            ":warning: *Refunded before it was credited* — PaymentIntent `pi_1` went back in full; its order ended, and nothing credits it"
         );
     }
 

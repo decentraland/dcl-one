@@ -2,11 +2,12 @@
 //       app/src/components/CreatorBadge/CreatorBadge.tsx;
 //       shop@2d3bf62:app/src/hooks/useFavoriteCount.ts, app/src/components/CreatorName/CreatorName.tsx
 
-import { useEffect, useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 import { rarityDescription, rarityLabel } from "@shop/discovery/lib/rarity";
-import { Button, ShopCard, ShopCardFavorite, ShopCart, ShopCreatorBadge, ShopView, shopCreditsCoinUrl, useShopQuery, useThumbnailPublicBase } from "@dcl/one-ui";
+import { Button, ShopCard, ShopCardFavorite, ShopCart, ShopCreatorBadge, ShopView, Skeleton, shopCreditsCoinUrl, useShopQuery, useThumbnailPublicBase } from "@dcl/one-ui";
 
+import { initialPreviewDecision } from "../../detail/lib/previewDevice";
 import { CardLink, DetailItem, DetailPlace } from "./CardLink";
 import { reportCartAdd } from "../../market/lib/funnelEvents";
 import { shopCartDrawer } from "@shop/cart/drawer";
@@ -38,6 +39,12 @@ import { publicThumbnail, publicThumbnailSet } from "@web-core/thumbnail";
 import { sameOriginContentUrl } from "@web-core/catalyst/profile";
 import styles from "./AssetCard.module.css";
 import accessibility from "../../ShopAccessibility.module.css";
+
+const CardPreview = lazy(() =>
+  import("../../detail/components/ItemPreview").then(({ CardPreview }) => ({ default: CardPreview }), () => ({ default: () => null })),
+);
+const HOVER_DELAY_MS = 180;
+const pendingPreview = <span hidden data-card-preview="loading" />;
 
 export type CardSource =
   "grid" | "trending" | "deals" | "new_creations" | "suggested" | "related" | "recently_viewed" | "collection" | "creator" | "search" | "campaign";
@@ -160,6 +167,21 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
   const thumbnailBase = useThumbnailPublicBase();
   const { session } = useShopWallet();
   const lines = useCart((s) => s.lines);
+  const [hover, setHover] = useState<{ id: string; started: boolean } | null>(null);
+  const hoverTimer = useRef<number | undefined>(undefined);
+  const leave = () => {
+    window.clearTimeout(hoverTimer.current);
+    setHover(null);
+  };
+  useEffect(() => () => window.clearTimeout(hoverTimer.current), [item.id]);
+  useEffect(() => {
+    if (!hover) return;
+    const hide = () => {
+      if (document.hidden) setHover(null);
+    };
+    document.addEventListener("visibilitychange", hide);
+    return () => document.removeEventListener("visibilitychange", hide);
+  }, [hover]);
   const [thumbFailures, setThumbFailures] = useState(0);
   const thumbSource = item.thumbnail ? (thumbFailures ? item.thumbnail : publicThumbnail(item.thumbnail, 320, thumbnailBase)) : undefined;
   const early = position !== undefined && position < 10;
@@ -245,6 +267,20 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
       <DetailPlace.Provider value={place}>
       <ShopCard
         variant="catalogue"
+        onPointerEnter={(event) => {
+          if (event.pointerType !== "mouse" || !detailPath || (item.category !== "wearable" && item.category !== "emote") || outdated) return;
+          if (!["grid", "collection", "creator", "search", "campaign"].includes(source)) return;
+          if (window.dclAvatarPreview || window.dclAvatarPreviewExpected || !window.matchMedia?.("(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)").matches) return;
+          if (initialPreviewDecision().renderer !== "full") return;
+          const card = event.currentTarget;
+          setHover({ id: item.id, started: false });
+          window.clearTimeout(hoverTimer.current);
+          hoverTimer.current = window.setTimeout(() => {
+            setHover(!document.hidden && card.matches(":hover") ? { id: item.id, started: true } : null);
+          }, HOVER_DELAY_MS);
+        }}
+        onPointerLeave={leave}
+        onPointerCancel={leave}
         data-testid="card"
         data-mode={mode}
         data-position={position}
@@ -274,19 +310,29 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
           </>
         }
         artwork={
-          thumbSource && thumbFailures < 2 ? (
-            <img
-              className={styles.img}
-              src={thumbSource}
-              alt=""
-              loading={early ? "eager" : "lazy"}
-              decoding="async"
-              fetchPriority={early && source === "grid" && position! < 5 ? "high" : undefined}
-              srcSet={thumbFailures ? undefined : publicThumbnailSet(item.thumbnail, [320, 640], thumbnailBase)}
-              sizes="(max-width: 640px) 45vw, 240px"
-              onError={() => setThumbFailures((n) => (thumbSource === item.thumbnail ? 2 : n + 1))}
-            />
-          ) : null
+          <>
+            {thumbSource && thumbFailures < 2 ? (
+              <img
+                className={styles.img}
+                src={thumbSource}
+                alt=""
+                loading={early ? "eager" : "lazy"}
+                decoding="async"
+                fetchPriority={early && source === "grid" && position! < 5 ? "high" : undefined}
+                srcSet={thumbFailures ? undefined : publicThumbnailSet(item.thumbnail, [320, 640], thumbnailBase)}
+                sizes="(max-width: 640px) 45vw, 240px"
+                onError={() => setThumbFailures((n) => (thumbSource === item.thumbnail ? 2 : n + 1))}
+              />
+            ) : null}
+            {hover?.id === item.id && !outdated && (
+              <>
+                <Suspense fallback={pendingPreview}>
+                  {hover.started ? <CardPreview key={item.id} item={item} pending={pendingPreview} /> : pendingPreview}
+                </Suspense>
+                <Skeleton tone="band" className={styles.previewLoader} data-testid="card-skeleton" />
+              </>
+            )}
+          </>
         }
         subtitle={
           item.issuedId ? (

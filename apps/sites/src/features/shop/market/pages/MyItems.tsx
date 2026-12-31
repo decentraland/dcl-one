@@ -31,7 +31,7 @@ import { EnsureQueryClient, LoadFailure, Loading } from "../components/kit";
 import { usePagedList } from "../components/usePagedList";
 import gridPager from "../../discovery/components/GridPager.module.css";
 import { tokenKey } from "../store/cancelledOffers";
-import { useArrivals, useBought, withBought, type Bought } from "../lib/arrivals";
+import { useArrivals, useSentAway, useBought, withBought, type Bought, type Left } from "../lib/arrivals";
 import { useListsReadAgain } from "../lib/readAgain";
 import { useTypedSearch } from "../components/useTypedSearch";
 import { LandSection } from "./myitems/LandSection";
@@ -132,7 +132,7 @@ function filtersOf(asked: typeof FILTERS, section: OwnedSection): OwnedFilters {
   };
 }
 
-function useOwned(address: string, section: OwnedSection, f: OwnedFilters) {
+function useOwned(address: string, section: OwnedSection, f: OwnedFilters, left: Left) {
   return usePagedList(myAssetsKey(address, CATEGORY[section], f.status, f.rarities, f.subCategory, f.search, f.sort, f.network), `${SECTION_LABEL[section]} pages`, async (page) => {
     const sub = f.subCategory ? SUBCAT_MAP[f.subCategory] : undefined;
     const res = await fetchMyAssets(shopClient(), address, {
@@ -148,13 +148,14 @@ function useOwned(address: string, section: OwnedSection, f: OwnedFilters) {
       emoteCategories: section === "emotes" ? sub : undefined,
     });
     return { items: res.assets, total: res.total };
-  }, (page) => page.items.length);
+  }, (page) => page.items.length, (page) => page.items.filter(left).map(tokenKey));
 }
 
 function OwnedGrid({
   section,
   owned,
   bought,
+  left,
   onSale,
   filtered,
   onClear,
@@ -163,6 +164,8 @@ function OwnedGrid({
   owned: ReturnType<typeof useOwned>;
   /** Bought here and not in the server's list yet: shown first. */
   bought: readonly MyAsset[];
+  /** Sent away here and still in the server's list: not shown. */
+  left: Left;
   onSale: boolean;
   /** A search, status, rarity, network or sub-category narrows the list: an empty grid is then no match, not an empty backpack. */
   filtered: boolean;
@@ -176,7 +179,7 @@ function OwnedGrid({
   const failure = failed ? <LoadFailure error={query.error} what={`Your ${what}`} onRetry={() => void query.refetch()} /> : null;
   if (failure && bought.length === 0) return failure;
   if (!current && !failure) return <ShopInventorySkeleton label={`Loading your ${what}…`} count={skeletons} />;
-  const cards = withBought(current?.items ?? [], bought, (asset) => asset);
+  const cards = withBought(current?.items ?? [], bought, (asset) => asset, left);
   return (
     <>
       <ShopInventoryGrid
@@ -255,6 +258,7 @@ const CreationsSection = lazy(async () => ({ default: (await import("../../selle
 function OwnedMain({
   address,
   bought,
+  left,
   onAgain,
   section,
   filters,
@@ -265,6 +269,7 @@ function OwnedMain({
 }: {
   address: string;
   bought: readonly Bought[];
+  left: Left;
   onAgain: () => void;
   section: OwnedSection;
   filters: OwnedFilters;
@@ -275,7 +280,7 @@ function OwnedMain({
 }) {
   const { status, rarities, subCategory, search, sort, network } = filters;
   const [typed, setTyped] = useTypedSearch(search, (next) => onFilters({ search: next }));
-  const owned = useOwned(address, section, filters);
+  const owned = useOwned(address, section, filters, left);
   const [params] = useSearchParams();
   // One whose kind isn't known yet can be any section's.
   const mine = bought.filter(({ row }) => !row || row.nft.category === CATEGORY[section]);
@@ -320,7 +325,7 @@ function OwnedMain({
       />
       <BoughtNotice bought={mine} shown={shown} onAgain={onAgain} />
       <div {...owned.list}>
-        <OwnedGrid section={section} owned={owned} bought={shown.flatMap(({ row }) => (row ? [toMyAsset(row)] : []))} onSale={status === "on_sale"} filtered={filtered} onClear={clearAll} />
+        <OwnedGrid left={left} section={section} owned={owned} bought={shown.flatMap(({ row }) => (row ? [toMyAsset(row)] : []))} onSale={status === "on_sale"} filtered={filtered} onClear={clearAll} />
       </div>
       {owned.pager}
     </BrowseLayout>
@@ -349,6 +354,7 @@ export function MyItemsView({
   // While the answer is pending a link to them waits, rather than mounting the wearables (and their reads) first.
   const landAccess = useMarketplaceAccess("everyone");
   const { purchases, again } = useArrivals(address);
+  const left = useSentAway(address);
   useListsReadAgain(address);
   const bought = useBought(address, purchases);
   const bidsAccess = landAccess;
@@ -418,7 +424,7 @@ export function MyItemsView({
     return (
       <BrowseLayout sidebar={renderSidebar(null)} sidebarWidth={291} open={filtersOpen} onClose={() => setFiltersOpen(false)} testId="my-items-browse">
         <ImportNudge address={address} />
-        <LandSection address={address} bought={bought} onAgain={again} tab={landTab} onTab={onLandTab} onOpenFilters={() => setFiltersOpen(true)} />
+        <LandSection address={address} bought={bought} left={left} onAgain={again} tab={landTab} onTab={onLandTab} onOpenFilters={() => setFiltersOpen(true)} />
       </BrowseLayout>
     );
   }
@@ -442,6 +448,7 @@ export function MyItemsView({
       key={shown}
       address={address}
       bought={bought}
+      left={left}
       onAgain={again}
       section={shown}
       filters={filtersOf(asked, shown)}

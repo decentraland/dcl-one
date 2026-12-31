@@ -4,7 +4,7 @@
 // reads, the state they are read with, and the flows.
 
 import { useQueryClient } from "@tanstack/react-query";
-import { forwardRef, useCallback, useEffect, useMemo, useState } from "react";
+import { forwardRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLinkClickHandler, useSearchParams } from "react-router";
 
 import { Dropdown } from "@dcl/one-ui";
@@ -44,6 +44,7 @@ import {
   type StoreRewardItem,
   type StoreTab,
 } from "@dcl/one-ui/apps/shop/store";
+import type { Exit } from "@shop/checkout/chain/attempts";
 import { t } from "@shop/discovery/intl";
 import { shopPath } from "@shop/route-pages";
 import { usdBy, usdOfWei, type StoreCurrency } from "@shop/market/manaUsd";
@@ -55,6 +56,7 @@ import type { StoreCollection, StoreItem } from "@shop/market/storeStats";
 import type { ColumnSort } from "@shop/market/tableSort";
 import type { SaleableCollection } from "@shop/market/saleableCollections";
 import { LoadFailure, useShopAccountKind, useShopProvider } from "../../market/components/kit";
+import { retryOf, warningText } from "../../market/components/tryAgain";
 import { reportShopFailure } from "../../market/lib/failureReport";
 import { WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError } from "../../market/lib/tx";
 import { SellerDiscountModal } from "../components/CreatorSales";
@@ -164,16 +166,24 @@ function EndConfirm({ sale, onKeep, onEnded }: { sale: CreatorSale; onKeep: () =
   const provider = useShopProvider();
   const attempts = useReviewAttempts();
   const accountKind = useShopAccountKind();
+  // An earlier try to end it may still go through: the confirmation says so, and its next press is the one retry after that.
+  const warned = useRef<Exit | null>(null);
   return (
     <StoreEndConfirm
       onKeep={onKeep}
       onEnded={onEnded}
-      errorText={(error) => (error instanceof WalletAccountChangedError ? WALLET_ON_ANOTHER_ACCOUNT : undefined)}
+      errorText={(error) => {
+        const exit = retryOf(error);
+        return exit ? { mayRun: warningText(exit, false, "fee") } : error instanceof WalletAccountChangedError ? WALLET_ON_ANOTHER_ACCOUNT : undefined;
+      }}
       onConfirm={async () => {
         if (!provider) throw new Error("The discount can't be ended from this account.");
+        const exit = warned.current;
+        warned.current = null;
         try {
-          await endSale({ provider, review: attempts.begin(), sale });
+          await endSale({ provider, review: attempts.begin(exit ?? undefined), sale });
         } catch (error) {
+          warned.current = retryOf(error);
           // The confirmation shows the failure; the report only counts it.
           void reportShopFailure({ flow: "end_sale", error, chainId: sale.chainId, account: accountKind });
           throw error;

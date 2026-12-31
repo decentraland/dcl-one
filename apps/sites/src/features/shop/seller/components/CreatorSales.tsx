@@ -8,12 +8,14 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { Button, Chip, EmptyState, FieldError, GeneralVerified, InputWebCreatorTools, Modal, WebSelect } from "@dcl/one-ui";
+import { Alert, Button, Chip, EmptyState, FieldError, GeneralVerified, InputWebCreatorTools, Modal, WebSelect } from "@dcl/one-ui";
+import { answersWarning } from "@shop/checkout/lib/last-try";
 import type { ChainId } from "@shop/model/chain";
 import { CENTS_PER_CREDIT, COUPON_PPM, creditsCeil, discountedCents, usdCents } from "@shop/model/money";
 import { dataUnavailable } from "@shop/market/lib/api";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { formatDate, LoadFailure, Loading, useShopProvider, useSignsInApp, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
+import { retryOf, warningText } from "../../market/components/tryAgain";
 import { useCreatorSales } from "../hooks";
 import {
   createCollectionSale,
@@ -261,8 +263,8 @@ export function SellerDiscountModal({
                 {example !== null && !problem ? (
                   <p className={styles.note} data-testid="shop-sale-preview">
                     {salePrice(example, pct) < example
-                      ? `Example: an item priced ${example} credits sells for ${salePrice(example, pct)} credits while the discount runs.`
-                      : `An item priced ${example} credits would still sell for the same price: prices are whole Credits, so pick a bigger discount.`}
+                      ? `Example: an item priced ${t("assetCard.credits", { count: example })} sells for ${t("assetCard.credits", { count: salePrice(example, pct) })} while the discount runs.`
+                      : `An item priced ${t("assetCard.credits", { count: example })} would still sell for the same price: prices are whole Credits, so pick a bigger discount.`}
                   </p>
                 ) : null}
                 {problem ? <FieldError>{PROBLEM_TEXT[problem]}</FieldError> : null}
@@ -304,6 +306,9 @@ function SaleRow({ sale, names }: { sale: CreatorSale; names: Record<string, str
   const write = useWrite(false, { flow: "end_sale", chainId: sale.chainId });
   const status = liveSaleStatus(sale);
   const live = status === "active" || status === "scheduled";
+  // An earlier try to end it may still go through: the row says so, and only then may it be pressed again.
+  const exit = write.state.kind === "failed" ? retryOf(write.state.error) : null;
+  const warnedAt = useMemo(() => (exit ? Date.now() : 0), [exit]);
   return (
     <li className="mk-row" data-testid="shop-creator-sale" data-collections={sale.collections.map((c) => c.toLowerCase()).join(",")} data-status={status}>
       <div className="mk-row__main">
@@ -322,19 +327,26 @@ function SaleRow({ sale, names }: { sale: CreatorSale; names: Record<string, str
           variant="secondary"
           disabled={!provider || write.busy || write.state.kind === "done"}
           onClick={() =>
+            answersWarning(warnedAt) &&
             void write.run("Confirm in your wallet…", "Ended.", async (_progress, review) => {
               const hash = await endSale({ provider: provider!, review, sale });
               await qc.invalidateQueries({ queryKey: ["creator-sales"] });
               return hash;
-            })
+            }, exit ?? undefined)
           }
         >
-          End now
+          {exit ? "Try again" : "End now"}
         </Button>
       ) : (
         <span />
       )}
-      <WriteStatus state={write.state} />
+      {exit ? (
+        <Alert className="mk-write" tone="warning" role="alert">
+          {warningText(exit, false, "fee")}
+        </Alert>
+      ) : (
+        <WriteStatus state={write.state} />
+      )}
     </li>
   );
 }

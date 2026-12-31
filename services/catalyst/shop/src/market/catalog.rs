@@ -2023,7 +2023,14 @@ pub fn v3_minter_expr() -> String {
 fn build_offchain_orders_cte(b: &mut Builder, f: &CatalogFilters, books: Option<&CatalogScope>) {
     // Ethereum v1 token IDs are sequential. The collection's Issue gives the
     // wearable name used by its item URN, even for a resale on a v3 venue.
-    let (item, joins) = if let Some(books) = books.filter(|_| !f.only_minting) {
+    let (item, joins) = if f.only_minting {
+        ("u.item_id", String::new())
+    } else {
+        // A price histogram has no books, and joins its items by chain itself.
+        let served = |alias: &str| match books {
+            Some(books) => catalogue_chain_sql(alias, books.catalogue),
+            None => format!("{alias}.chain_id = u.chain_id"),
+        };
         // Behind OFFSET 0 a Polygon trade looks nothing up, and the planner
         // can't compare the trades with every collection.
         let joins = format!(
@@ -2039,15 +2046,13 @@ fn build_offchain_orders_cte(b: &mut Builder, f: &CatalogFilters, books: Option<
                 OFFSET 0
               ) i ON true",
             token = uint_or_null("u.token_id"),
-            collection_chain = catalogue_chain_sql("c", books.catalogue),
-            item_chain = catalogue_chain_sql("i", books.catalogue),
+            collection_chain = served("c"),
+            item_chain = served("i"),
         );
         (
             "CASE WHEN lower(u.network) = 'ethereum' AND u.type = 'public_nft_order' THEN i.item_id ELSE u.item_id END",
             joins,
         )
-    } else {
-        ("u.item_id", String::new())
     };
     let rate = f.mana_rate.as_ref().map(|rate| b.bind_string(rate.clone()));
     let mana = mana_value_sql(
@@ -4121,7 +4126,12 @@ async fn fetch_page_answering(
         }
         None => 0,
     };
-    Ok((rows.iter().map(row_to_item).collect(), total))
+    let page = rows.iter().map(|r| {
+        let mut item = row_to_item(r);
+        item.thumbnail = state.settings.item_image(item.thumbnail);
+        item
+    });
+    Ok((page.collect(), total))
 }
 
 /// A read of the mainnet catalogue's legacy listings takes them from

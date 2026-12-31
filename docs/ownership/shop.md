@@ -2,6 +2,10 @@
 
 One of the [area contracts](../../AGENTS.md#ownership). A change that affects a paragraph updates it, and the `DATABASE.md` section it names, in the same change.
 
+- Shop owns [early Polygon walks](../../DATABASE.md#earlier-polygon-walks-after-a-local-relay-submission).
+  Its local relay can signal a recorded submission. The Polygon supervisor
+  controls the timing and membership of the early group. Only the index
+  owners publish the verified state.
 - Shop owns the [transaction publication check](../adr/2026-12-30-shop-transaction-publication.md).
   The read checks the NFT and trade publications. For LAND and estate transfers it uses
   the LAND index readiness check and reads `land_authz.index_cursor` (network, folded_block,

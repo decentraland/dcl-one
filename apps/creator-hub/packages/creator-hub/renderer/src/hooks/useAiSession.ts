@@ -4,7 +4,9 @@ import { shallowEqual } from 'react-redux';
 import { ai as aiPreload } from '#preload';
 
 import { useDispatch, useSelector } from '#store';
+import type { AiMirrorState, AiSharingView } from '/shared/types/ai';
 import { actions as aiActions } from '/@/modules/store/ai';
+import type { AiState } from '/@/modules/store/ai/types';
 import { recordingAttachmentLabel } from '/@/modules/store/ai/labels';
 import { actions as aiSharingActions, selectSharingView } from '/@/modules/store/aiSharing';
 import { useAuth } from './useAuth';
@@ -22,10 +24,23 @@ export type AiSessionHandlers = {
   onSendRecording?: () => void;
 };
 
+/** What the detached window shows: the chat on screen, without what waits for another scene. */
+function mirrorState({
+  aiState: { aside, unsentRecording: _, ...shown },
+  projectTitle,
+  sharing,
+}: {
+  aiState: AiState;
+  projectTitle?: string;
+  sharing: AiSharingView;
+}): AiMirrorState {
+  return { ...shown, busyElsewhere: aside !== null, projectTitle, sharing };
+}
+
 // The AI session engine, mounted once in the editor (main window) whenever the assistant
 // is enabled — independent of whether the chat is shown inline or popped out (#1504). It
-// owns provider detection, the turn event stream, transcript persistence and conversation
-// loading, so they keep running while the inline panel is hidden. It also bridges the
+// owns provider detection and conversation loading, so they keep running while the inline
+// panel is hidden (the turn's events are `useAiTurnEvents`, app-wide). It also bridges the
 // detached window: it mirrors the store's `ai` slice to it and applies the actions it
 // sends back, so the main window stays the single source of truth (no forked store).
 export function useAiSession(
@@ -46,34 +61,8 @@ export function useAiSession(
   const latest = useRef({ aiState, projectTitle, sharing, handlers });
   latest.current = { aiState, projectTitle, sharing, handlers };
 
-  // Provider detection + the turn event stream (fold events into the store, persist on done).
   useEffect(() => {
-    if (!enabled) return;
-    // If the editor was left mid-turn and the CLI child has since exited, its `done` event
-    // was dropped and the store is stuck busy:true (which also blocks loadConversation).
-    // Reconcile with main's real state so the UI doesn't hang on a spinner.
-    void aiPreload.isBusy().then(mainBusy => {
-      if (!mainBusy) dispatch(aiActions.stopped());
-    });
-    dispatch(aiActions.fetchProviders());
-    const stream = aiPreload.subscribeAiStream(event => {
-      dispatch(aiActions.applyEvent(event));
-      if (event.kind === 'done') {
-        dispatch(aiActions.persistConversation());
-        // A stop isn't a failure: don't re-detect providers for it.
-        void dispatch(aiActions.recheckAfterTurn(event.ok || event.cancelled === true));
-      }
-    });
-    // Interactive `ask_user` prompts arrive on their own channel (they block an MCP tool call,
-    // not a stream token) — fold each into the transcript.
-    const ask = aiPreload.onAskRequest(req => dispatch(aiActions.pushPrompt(req)));
-    // Main gave up waiting on a prompt: close it so it can't take an answer that goes nowhere.
-    const expired = aiPreload.onAskExpired(({ id }) => dispatch(aiActions.expirePrompt(id)));
-    return () => {
-      stream.cleanup();
-      ask.cleanup();
-      expired.cleanup();
-    };
+    if (enabled) dispatch(aiActions.fetchProviders());
   }, [enabled, dispatch]);
 
   // Billing mode decides whether an agent's own sign-in counts (a signed-out CLI still runs
@@ -88,8 +77,8 @@ export function useAiSession(
   }, [enabled, apiKeyFromEnv, dispatch]);
 
   // Killing the CLI child when the assistant is turned OFF mid-turn (not on navigate-away —
-  // that leaves the turn to finish and reconciles on return, above). A running child edits
-  // files with bypassPermissions, so a disable must stop it, not just hide the UI.
+  // that leaves the turn to finish in its own chat). A running child edits files with
+  // bypassPermissions, so a disable must stop it, not just hide the UI.
   const prevEnabled = useRef(enabled);
   useEffect(() => {
     if (prevEnabled.current && !enabled) {
@@ -198,11 +187,7 @@ export function useAiSession(
           dispatch(aiActions.rateTurn({ id: command.id, rating: command.rating }));
           break;
         case 'sync':
-          aiPreload.pushAiMirrorState({
-            ...latest.current.aiState,
-            projectTitle: latest.current.projectTitle,
-            sharing: latest.current.sharing,
-          });
+          aiPreload.pushAiMirrorState(mirrorState(latest.current));
           break;
         default: {
           // Compile error if a new AiRemoteCommand variant is added without a case here.
@@ -223,11 +208,7 @@ export function useAiSession(
     if (!enabled || !detachedOpen) return;
     const push = () => {
       lastMirror.current = Date.now();
-      aiPreload.pushAiMirrorState({
-        ...latest.current.aiState,
-        projectTitle: latest.current.projectTitle,
-        sharing: latest.current.sharing,
-      });
+      aiPreload.pushAiMirrorState(mirrorState(latest.current));
     };
     const elapsed = Date.now() - lastMirror.current;
     if (elapsed >= MIRROR_THROTTLE_MS) {

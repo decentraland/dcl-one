@@ -11,6 +11,7 @@ import { accountWallet } from "@/features/shop/market/lib/accountWallet";
 import { useShopPageViewed } from "@/features/shop/market/lib/funnelEvents";
 import { ShopManaHeldProvider } from "@/features/shop/market/mana-held";
 import ShopCreditsChip from "./frames/ShopCreditsChip";
+import { ShopDataAgain } from "@/features/shop/market/lib/ShopDataAgain";
 import { ShopWalletProvider, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import type { AuthIdentity } from "@web-core/auth/identity";
@@ -108,6 +109,7 @@ export function ShopProviders({ host, services, children }: { host: ShopWalletHo
     <RemoteFlagsProvider reader={readDappsFlags}>
       <ShopWalletProvider host={host}>
         <ShopServicesProvider value={value}>
+          <ShopDataAgain />
           <ShopManaHeldProvider>{children}</ShopManaHeldProvider>
         </ShopServicesProvider>
       </ShopWalletProvider>

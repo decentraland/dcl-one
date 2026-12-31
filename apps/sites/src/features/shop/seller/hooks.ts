@@ -6,16 +6,18 @@
 
 import type { StoreDown } from "@dcl/one-ui/apps/shop/store";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 
 import { type ShopSigner } from "@shop/api/signer";
 import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { CONFIRMED_FOR_MS, FIRST_READ_MS, forgetItemsListed, LAST_READ_MS, useDiscountsEnded, useItemsListed } from "../market/lib/confirmed-sales";
 import { fetchFavoriteStats } from "../market/lib/favoriteStats";
+import { fetchTrade, type Trade } from "../market/lib/trades";
 import { fetchPublishableItems } from "@shop/market/publishableInventory";
 import { builderInventoryReads } from "./lib/builder";
 import { fetchCollectionSaleState, type CollectionSaleState, type PublishableItem } from "@shop/market/collections";
-import { fetchCreatorSales } from "./lib/coupons";
+import { fetchCreatorSales, type CreatorSale } from "./lib/coupons";
 import { fetchImportable } from "./lib/import";
 import { countSales, fetchSalesPage, fetchSalesSummary, fetchSellerSales, weiOf, type SaleRow } from "@shop/market/sales";
 import { fetchManaUsdRates, type RateBook } from "@shop/market/manaUsd";
@@ -29,6 +31,7 @@ import { fetchPublicCatalogue, withMissingCollections } from "@shop/market/store
 import { fetchStore } from "./lib/store";
 import { identitySigner } from "@web-core/auth/shopRequest";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
+import { isWaited, saleOf, useSaleChanges } from "@/data/lib/shop/sale-changes";
 
 /** The Shop signer for the signed-in account's own identity; null when signed out or expired. */
 export function useSellerSigner(): ShopSigner | null {
@@ -36,14 +39,34 @@ export function useSellerSigner(): ShopSigner | null {
   return useMemo(() => identitySigner(host?.identity ?? null), [host?.identity]);
 }
 
+/** The Builder's published items of `address`, sold out ones too: what the put-on-sale and issue dialogs open on. */
+export function useCreations(address: string | null) {
+  const signer = useSellerSigner();
+  return useQuery({
+    queryKey: ["store-catalogue", address],
+    enabled: !!address && !!signer,
+    queryFn: () => fetchPublishableItems(address!, builderInventoryReads({ signer: signer!, includeSoldOut: true })),
+  });
+}
+
 export function useStore(address?: string | null) {
   return useQuery({ queryKey: ["store", address?.toLowerCase()], enabled: !!address, staleTime: 5 * 60_000, queryFn: () => fetchStore(address!) });
 }
 
 export function useCreatorSales(address: string | null | undefined, enabled = true) {
+  const ended = useDiscountsEnded();
+  // One ended here is over for good, whatever an older answer says; any other end is the server's to tell.
+  const select = useCallback(
+    (sales: CreatorSale[]) =>
+      sales.map((sale) =>
+        (sale.status === "active" || sale.status === "scheduled") && ended.some((d) => d.id === sale.id && d.account === sale.signer.toLowerCase()) ? { ...sale, status: "cancelled" as const } : sale,
+      ),
+    [ended],
+  );
   return useQuery({
     queryKey: ["creator-sales", address?.toLowerCase()],
     queryFn: () => fetchCreatorSales(address!),
+    select,
     enabled: !!address && enabled,
     staleTime: 30_000,
     refetchInterval: 60_000,
@@ -53,6 +76,97 @@ export function useCreatorSales(address: string | null | undefined, enabled = tr
 
 export function useImportable(address: string | null | undefined) {
   return useQuery({ queryKey: ["importable", address], queryFn: () => fetchImportable(address!), enabled: !!address, staleTime: 5 * 60_000, retry: false });
+}
+
+type SaleStates = Record<string, CollectionSaleState>;
+const NO_STATES: SaleStates = {};
+/** On sale for Credits. An old listing in MANA that is still read isn't the one made here. */
+const inCredits = (state: CollectionSaleState | undefined): boolean => !!state?.isOnSale && !state.manaWei;
+
+/** Whether the Shop says the listing is over: taken down, in any tab, or sold out. One it can't tell of isn't. */
+export async function listingOver({ tradeId }: { tradeId: string }): Promise<boolean> {
+  const trade: (Trade & { status?: string }) | null = await fetchTrade(tradeId).catch(() => null);
+  return trade?.status === "cancelled" || trade?.status === "sold";
+}
+
+/**
+ * The items' sale state with what `address` put on sale here and the reads don't have yet. Its collections are read again
+ * until they do or the listing is over, more and more apart, and then `readAll` once. For what is shown only: nothing may be done on its word.
+ */
+function useWithListedHere(address: string | null, read: SaleStates | undefined, readAll: () => Promise<unknown>): SaleStates {
+  const listed = useItemsListed();
+  const states = read ?? NO_STATES;
+  const mine = useMemo(() => listed.filter((i) => i.account === address?.toLowerCase()), [listed, address]);
+  const waiting = useMemo(() => mine.filter((i) => !inCredits(states[`${i.contractAddress}-${i.itemId}`])), [mine, states]);
+  const latest = useRef({ waiting, readAll });
+  latest.current = { waiting, readAll };
+  useEffect(() => {
+    forgetItemsListed(mine.filter((i) => !waiting.includes(i)));
+  }, [mine, waiting]);
+  const pending = waiting.map((i) => `${i.contractAddress}-${i.itemId}-${i.at}`).join();
+  useEffect(() => {
+    if (!pending) return;
+    let wait = FIRST_READ_MS;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const later = () => {
+      timer = setTimeout(async () => {
+        const asked = latest.current.waiting;
+        const old = asked.filter((i) => Date.now() - i.at >= CONFIRMED_FOR_MS);
+        if (old.length > 0) return forgetItemsListed(old);
+        const has = async (collection: string) => {
+          const its = await fetchCollectionSaleState(collection, shopClient()).catch(() => NO_STATES);
+          return asked.some((i) => i.contractAddress === collection && inCredits(its[i.itemId]));
+        };
+        const [found, over] = await Promise.all([Promise.all([...new Set(asked.map((i) => i.contractAddress))].map(has)), Promise.all(asked.map(listingOver))]);
+        if (!live) return;
+        if (over.includes(true)) return forgetItemsListed(asked.filter((_, i) => over[i]));
+        if (found.includes(true)) await latest.current.readAll();
+        if (!live) return;
+        wait = Math.min(wait * 2, LAST_READ_MS);
+        later();
+      }, wait);
+    };
+    later();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [pending]);
+  return useMemo(() => {
+    if (waiting.length === 0) return states;
+    return { ...states, ...Object.fromEntries(waiting.map((i) => [`${i.contractAddress}-${i.itemId}`, { isOnSale: true, priceCredits: i.priceCredits, tradeId: i.tradeId }])) };
+  }, [states, waiting]);
+}
+
+/**
+ * Reads again, while the Shop doesn't have yet what `address` did in Create, the collections it was done in, more and more apart
+ * and only with this tab in view, and then `readAll` once. What is shown is still what the Shop answers.
+ */
+function useAgainAfterCreate(address: string | null, collections: string[], read: { states: SaleStates; unreadable: Set<string> } | undefined, readAll: () => Promise<unknown>): void {
+  const changes = useSaleChanges();
+  const waiting = changes.flatMap((change) => {
+    const contract = change.account === address?.toLowerCase() && collections.find((c) => c.toLowerCase() === change.contractAddress);
+    const has = !read || (!read.unreadable.has(change.contractAddress) && saleOf(read.states[`${contract}-${change.itemId}`]) === change.sale);
+    return contract && !has ? [{ ...change, contract }] : [];
+  });
+  useQuery({
+    queryKey: ["store-sale-changes", address, waiting.map((c) => `${c.contract}-${c.itemId}-${c.at}`)],
+    enabled: waiting.length > 0,
+    refetchOnWindowFocus: false,
+    refetchInterval: ({ state }) => waiting.some(isWaited) && Math.min(FIRST_READ_MS * 2 ** Math.max(state.dataUpdateCount - 1, 0), LAST_READ_MS),
+    queryFn: async () => {
+      if (document.hidden || !waiting.some(isWaited)) return false;
+      const contracts = [...new Set(waiting.map((c) => c.contract))];
+      const states = await Promise.all(contracts.map((contract) => fetchCollectionSaleState(contract, shopClient()).catch(() => null)));
+      const found = waiting.some((c) => {
+        const its = states[contracts.indexOf(c.contract)];
+        return !!its && saleOf(its[c.itemId]) === c.sale;
+      });
+      if (found) await readAll();
+      return found;
+    },
+  });
 }
 
 export type StorePeriod = "7d" | "30d" | "all";
@@ -92,11 +206,7 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
     queryFn: () => fetchSalesSummary({ seller: address!, from: before!.from, to: before!.to }, shopClient()),
   });
   const mints = useQuery({ queryKey: ["store-mints", address, ...period], enabled: !!address, queryFn: () => countSales({ seller: address!, from, to: now, type: "mint" }, shopClient()) });
-  const builderCatalogue = useQuery({
-    queryKey: ["store-catalogue", address],
-    enabled: !!address && !!signer,
-    queryFn: () => fetchPublishableItems(address!, builderInventoryReads({ signer: signer!, includeSoldOut: true })),
-  });
+  const builderCatalogue = useCreations(address);
   // Fail-soft and bounded: the Builder's catalogue is enough to run the page, this only fills the collections it
   // missed, so a slow or failing feed must not hold the page or replace it with an error.
   const publicCatalogue = useQuery({
@@ -144,6 +254,8 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
       return { states, unreadable };
     },
   });
+  const shownState = useWithListedHere(address, saleState.data?.states, saleState.refetch);
+  useAgainAfterCreate(address, addresses, saleState.data, saleState.refetch);
   const saves = useQuery({
     queryKey: ["store-saves", addresses, (catalogue.data ?? []).length],
     enabled: (catalogue.data ?? []).length > 0,
@@ -165,12 +277,12 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
       mints: mints.data ?? null,
       summary: summary.data ?? null,
       catalogue: catalogue.data,
-      saleState: saleState.data?.states ?? {},
+      saleState: shownState,
       unreadable: saleState.data?.unreadable,
       days,
       now,
     });
-  }, [catalogue.data, sales.data, mints.data, summary.data, saleState.data, days, now]);
+  }, [catalogue.data, sales.data, mints.data, summary.data, saleState.data, shownState, days, now]);
 
   const statusUnread = !!saleState.data?.unreadable.size;
   const collectionsUnread = !!publicCatalogue.data?.failed;

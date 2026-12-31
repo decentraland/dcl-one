@@ -1,4 +1,4 @@
-// Test fixture: an in-memory Web Locks manager (exclusive locks only) for jsdom, which has none. Every page rendered in
+// Test fixture: an in-memory Web Locks manager (exclusive locks only) for jsdom, which has none of its own. Every page rendered in
 // one test shares it, as the tabs of one browser share theirs.
 
 type Waiter = { start: () => void; abandon: () => void };
@@ -85,7 +85,6 @@ export function installFakeLocks(): FakeLocks {
     request,
     query: async () => ({ held: [...held].map((name) => ({ name, mode: "exclusive" })), pending: [] }),
   };
-  const previous = Object.getOwnPropertyDescriptor(navigator, "locks");
   Object.defineProperty(navigator, "locks", { value: locks, configurable: true });
 
   return {
@@ -95,9 +94,7 @@ export function installFakeLocks(): FakeLocks {
       void request(name, () => new Promise<void>((done) => (letGo = done)));
       return () => letGo();
     },
-    uninstall: () => {
-      if (previous) Object.defineProperty(navigator, "locks", previous);
-      else delete (navigator as { locks?: unknown }).locks;
-    },
+    // Leaves a browser without Web Locks, whatever the test setup gave this one: the next test gets its own again.
+    uninstall: () => void Reflect.deleteProperty(navigator, "locks"),
   };
 }

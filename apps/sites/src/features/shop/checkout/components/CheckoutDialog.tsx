@@ -24,6 +24,7 @@ import {
   type ButtonHTMLAttributes,
   type KeyboardEvent,
   type ReactNode,
+  type Ref,
   type RefObject,
 } from "react";
 
@@ -603,7 +604,7 @@ export function DialogNote({ testId, children }: { testId?: string; children: Re
 const Notice = createContext<ReactNode>(null);
 
 /** The phone layout of the stylesheet's `(max-width: 767px)` rules, which stacked buttons follow. */
-const PHONE = "(max-width: 767px)";
+export const PHONE = "(max-width: 767px)";
 
 /**
  * The screen's buttons (Figma `shop-purchase-modal`'s Buttons), the main one last: side by side at the same width, 12px
@@ -631,7 +632,7 @@ type Variant = "primary" | "secondary";
 const LOOK = { primary: "primary", secondary: "secondaryLight" } as const;
 
 /** A dialog button: the design system's lg Button, larger on a phone. `loading` while it waits for what it needs. */
-export function DialogButton({ variant, children, ...rest }: { variant: Variant; children: Label; loading?: boolean } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "dangerouslySetInnerHTML">) {
+export function DialogButton({ variant, children, ...rest }: { variant: Variant; children: Label; loading?: boolean; ref?: Ref<HTMLButtonElement> } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "dangerouslySetInnerHTML">) {
   return (
     <Button type="button" {...rest} size="lg" viewport="responsive" variant={LOOK[variant]}>
       {children}
@@ -736,13 +737,15 @@ export function CompleteBody({ testId, lines, children, ctas }: { testId?: strin
  * this one, say).
  */
 /** `closeLabel`: what the button that closes the dialog says, "Cancel" unless the dialog names it otherwise. */
+/** `headline`: empty when it isn't known yet that it failed. */
 export function ErrorBody({ headline = TEXT.errorHeadline, message, closeLabel = TEXT.cancel, onClose, onRetry, link }: { headline?: string; message: ReactNode; closeLabel?: string; onClose(): void; onRetry?: () => void; link?: { href: string; label: string } }) {
   return (
     <DialogBody>
       <div className={styles.outcome} data-testid="buy-error">
         <img className={styles.illustration} src={shopModalIllustrationErrorUrl} alt="" width={60} height={60} />
         <p className={styles.outcomeText} role="alert">
-          <span>{headline}</span> {message ?? (onRetry ? TEXT.errorBody : null)}
+          {headline ? <><span>{headline}</span> </> : null}
+          {message ?? (onRetry ? TEXT.errorBody : null)}
         </p>
         {link ? (
           <Link className={styles.errorLink} to={link.href} data-testid="buy-error-link">

@@ -3,6 +3,7 @@ import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 import type { AiSharingQueuedItem } from '/shared/types/ai-sharing';
 
 import type * as api from '/@/lib/aiSharingApi';
+import { accountChanged } from '/@/modules/store/account';
 
 import { decide, deleteEverything } from './consent';
 import {
@@ -88,6 +89,14 @@ const initialState: AiSharingState = {
   digests: { status: 'idle', generation: 0, digests: [], next: null, pages: 0 },
 };
 
+// Each keeps counting its generation, so an answer still on its way is dropped.
+const dropShared = (state: AiSharingState) => {
+  state.shared = { ...initialState.shared, generation: state.shared.generation + 1 };
+};
+const dropDigests = (state: AiSharingState) => {
+  state.digests = { ...initialState.digests, generation: state.digests.generation + 1 };
+};
+
 /** A rejection from a load that a newer reset or erasure already replaced. */
 const isStale = (payload: unknown, generation: number) =>
   typeof payload === 'object' &&
@@ -145,23 +154,22 @@ const slice = createSlice({
       state.deleteStatus = 'idle';
       state.deletedCount = null;
     },
-    clearSharedTurns: state => {
-      state.shared = { ...initialState.shared, generation: state.shared.generation + 1 };
-    },
-    clearDigests: state => {
-      state.digests = { ...initialState.digests, generation: state.digests.generation + 1 };
-    },
+    clearSharedTurns: dropShared,
+    clearDigests: dropDigests,
   },
   extraReducers: builder => {
     builder
+      .addCase(accountChanged, state => {
+        dropShared(state);
+        dropDigests(state);
+      })
       .addCase(refreshQueue.fulfilled, (state, { payload }) => {
         state.queued = payload;
       })
       .addCase(deleteEverything.pending, state => {
         state.deleteStatus = 'deleting';
         state.deletedCount = null;
-        state.shared.generation += 1;
-        state.digests.generation += 1;
+        for (const list of [state.shared, state.digests]) list.generation += 1;
       })
       .addCase(deleteEverything.fulfilled, (state, { payload }) => {
         state.deleteStatus = 'deleted';
@@ -169,6 +177,10 @@ const slice = createSlice({
       })
       .addCase(deleteEverything.rejected, state => {
         state.deleteStatus = 'failed';
+        // Its answer was dropped when the deletion started, so nothing else ends its loading.
+        for (const list of [state.shared, state.digests]) {
+          if (list.status === 'loading') list.status = 'failed';
+        }
       })
       .addCase(loadSharedTurns.pending, (state, { meta }) => {
         if (meta.arg.reset) state.shared.generation += 1;
@@ -182,7 +194,8 @@ const slice = createSlice({
         state.shared.next = payload.next;
         state.shared.status = 'loaded';
       })
-      .addCase(loadSharedTurns.rejected, state => {
+      .addCase(loadSharedTurns.rejected, (state, { payload }) => {
+        if (isStale(payload, state.shared.generation)) return;
         state.shared.status = 'failed';
       })
       .addCase(loadDigests.pending, (state, { meta }) => {
