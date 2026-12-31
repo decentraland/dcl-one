@@ -651,6 +651,13 @@ pub(crate) struct TerrainCollider {
 }
 
 impl TerrainCollider {
+    #[cfg(test)]
+    pub(crate) fn at(centre: IVec2) -> Self {
+        Self {
+            centre: Some(centre),
+        }
+    }
+
     /// Bevy x/z bounds of the patch in metres.
     pub(crate) fn patch(&self) -> Option<(Vec2, Vec2)> {
         let half = Vec2::splat((COLLIDER_SIZE / 2) as f32);

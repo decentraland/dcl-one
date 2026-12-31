@@ -23,6 +23,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use crate::shared::image_type::image_type;
 use crate::shared::routing::get;
 use anyhow::Context as _;
 use axum::Router;
@@ -34,7 +35,7 @@ use parking_lot::Mutex;
 use serde_json::json;
 
 use super::Shared;
-use super::mirror::{self, Conditional};
+use super::mirror;
 
 /// The vhost this bucket answered on, and the gateway prefix it maps to.
 pub const HOST_PREFIX: &str = "events-assets-099ac00";
@@ -71,23 +72,6 @@ pub fn valid_file(file: &str) -> bool {
         && bytes
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
-/// The image type the bytes are, among the four the events service accepted.
-pub fn sniff(body: &[u8]) -> Option<&'static str> {
-    if body.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if body.starts_with(&[0xff, 0xd8, 0xff]) {
-        Some("image/jpeg")
-    } else if body.starts_with(b"GIF87a") || body.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if body.get(..4) == Some(b"RIFF".as_slice())
-        && body.get(8..12) == Some(b"WEBP".as_slice())
-    {
-        Some("image/webp")
-    } else {
-        None
-    }
 }
 
 /// Recognize AVIF from a complete leading ISO-BMFF file-type box. The
@@ -198,6 +182,29 @@ async fn lookup(state: &Shared, kind: Kind, file: &str) -> anyhow::Result<Option
     }
 }
 
+/// The bucket may return 403 for an absent object when listing is disabled.
+async fn fetch(state: &Shared, url: &str) -> anyhow::Result<Option<Vec<u8>>> {
+    let target = state.settings.guarded_url(url)?;
+    let response = state
+        .http
+        .get(target)
+        .timeout(FETCH_TIMEOUT)
+        .send()
+        .await
+        .with_context(|| format!("{}: request failed", mirror::shown(url)))?;
+    let status = response.status();
+    if matches!(status.as_u16(), 403 | 404 | 410) {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        anyhow::bail!("{} answered {status}", mirror::shown(url));
+    }
+    let body = crate::http::read_body_capped(response, BODY_CAP)
+        .await
+        .with_context(|| format!("{}: reading the body", mirror::shown(url)))?;
+    Ok(Some(body))
+}
+
 /// The index, then (once per name at a time) the upstream bucket.
 pub async fn serve(state: &Shared, kind: Kind, file: &str) -> anyhow::Result<Served> {
     if let Some(hit) = lookup(state, kind, file).await? {
@@ -217,47 +224,42 @@ pub async fn serve(state: &Shared, kind: Kind, file: &str) -> anyhow::Result<Ser
             return Ok(hit);
         }
         let url = format!("{}/{}/{file}", upstream.trim_end_matches('/'), kind.as_str());
-        match mirror::fetch_conditional(&state.http, &state.settings, &url, None, None, BODY_CAP, FETCH_TIMEOUT, mirror::Reach::Public).await? {
-            Conditional::Fetched { body, .. } => {
-                let content_type = sniff(&body)
-                    .or_else(|| avif_file_type(&body).then_some("image/avif"))
-                    .with_context(|| format!("{} is not a poster image", mirror::shown(&url)))?;
-                let body = Bytes::from(body);
-                let cid = {
-                    let body = body.clone();
-                    tokio::task::spawn_blocking(move || crate::auth::hash::hash_bytes_v1(&body)).await.context("poster hash task")?
-                };
-                let storage = &state.content.storage;
-                if !storage.published(&cid).await.context("probing the poster blob")? {
-                    storage.store(&cid, body.clone()).await.context("storing the poster blob")?;
-                }
-                sqlx::query(
-                    "INSERT INTO explore.poster (kind, file, blob_cid, content_type, byte_size, origin, fetched_at)
-                     VALUES ($1, $2, $3, $4, $5, 'upstream', timezone('UTC', now()))
-                     ON CONFLICT (kind, file) DO UPDATE
-                     SET blob_cid = EXCLUDED.blob_cid, content_type = EXCLUDED.content_type,
-                         byte_size = EXCLUDED.byte_size, fetched_at = EXCLUDED.fetched_at
-                     WHERE explore.poster.origin = 'upstream'",
-                )
-                .bind(kind.as_str())
-                .bind(file)
-                .bind(&cid)
-                .bind(content_type)
-                .bind(crate::casts::len_i64(body.len()))
-                .execute(&state.pool)
-                .await
-                .context("recording explore.poster")?;
-                if storage.check(&cid).await?.is_none() {
-                    return Ok(Served::Miss);
-                }
-                Ok(Served::Hit { body, content_type: content_type.to_owned(), cid })
-            }
-            Conditional::Missing(_) => {
-                state.posters.remember_miss(key.clone());
-                Ok(Served::Miss)
-            }
-            Conditional::NotModified => anyhow::bail!("{} answered 304 to an unconditional GET", mirror::shown(&url)),
+        let Some(body) = fetch(state, &url).await? else {
+            state.posters.remember_miss(key.clone());
+            return Ok(Served::Miss);
+        };
+        let content_type = image_type(&body)
+            .or_else(|| avif_file_type(&body).then_some("image/avif"))
+            .with_context(|| format!("{} is not a poster image", mirror::shown(&url)))?;
+        let body = Bytes::from(body);
+        let cid = {
+            let body = body.clone();
+            tokio::task::spawn_blocking(move || crate::auth::hash::hash_bytes_v1(&body)).await.context("poster hash task")?
+        };
+        let storage = &state.content.storage;
+        if !storage.published(&cid).await.context("probing the poster blob")? {
+            storage.store(&cid, body.clone()).await.context("storing the poster blob")?;
         }
+        sqlx::query(
+            "INSERT INTO explore.poster (kind, file, blob_cid, content_type, byte_size, origin, fetched_at)
+             VALUES ($1, $2, $3, $4, $5, 'upstream', timezone('UTC', now()))
+             ON CONFLICT (kind, file) DO UPDATE
+             SET blob_cid = EXCLUDED.blob_cid, content_type = EXCLUDED.content_type,
+                 byte_size = EXCLUDED.byte_size, fetched_at = EXCLUDED.fetched_at
+             WHERE explore.poster.origin = 'upstream'",
+        )
+        .bind(kind.as_str())
+        .bind(file)
+        .bind(&cid)
+        .bind(content_type)
+        .bind(crate::casts::len_i64(body.len()))
+        .execute(&state.pool)
+        .await
+        .context("recording explore.poster")?;
+        if storage.check(&cid).await?.is_none() {
+            return Ok(Served::Miss);
+        }
+        Ok(Served::Hit { body, content_type: content_type.to_owned(), cid })
     }
     .await
 }
@@ -434,16 +436,5 @@ mod tests {
         ] {
             assert!(!valid_file(bad), "{bad}");
         }
-    }
-
-    #[test]
-    fn only_the_four_upload_formats_pass() {
-        assert_eq!(sniff(b"\x89PNG\r\n\x1a\n...."), Some("image/png"));
-        assert_eq!(sniff(&[0xff, 0xd8, 0xff, 0xe0]), Some("image/jpeg"));
-        assert_eq!(sniff(b"GIF89a..."), Some("image/gif"));
-        assert_eq!(sniff(b"RIFF\x00\x00\x00\x00WEBPVP8 "), Some("image/webp"));
-        assert_eq!(sniff(b"<svg xmlns=...>"), None);
-        assert_eq!(sniff(b"<html>"), None);
-        assert_eq!(sniff(b"\0\0\0\x10ftypavif\0\0\0\0"), None);
     }
 }

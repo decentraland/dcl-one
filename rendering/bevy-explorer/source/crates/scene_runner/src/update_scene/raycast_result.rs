@@ -6,8 +6,11 @@
 // [ ] - move into scene loop
 // [/] - consider how global raycasts interact with this setup (it works, pointer events use a global raycast already. but need to optimise by ordering scenes based on ray)
 
+use std::sync::Arc;
+
 use bevy::{
     color::palettes::basic,
+    platform::collections::HashSet,
     prelude::*,
     tasks::{ComputeTaskPool, ParallelSliceMut},
 };
@@ -26,7 +29,9 @@ use crate::{
     },
     update_world::{
         gltf_container::GLTF_LOADING,
-        mesh_collider::{GlobalGroundCollider, RaycastResult, SceneColliderData},
+        mesh_collider::{
+            GlobalGroundCollider, RaycastResult, SceneColliderData, LANDSCAPE_CAMERA_MASK,
+        },
         raycast::Raycast,
     },
     ContainingScene, RendererSceneContext, SceneEntity, SceneSets, SceneUpdates,
@@ -36,7 +41,7 @@ use dcl_component::{
     proto_components::{
         common::Vector3,
         sdk::components::{
-            common::RaycastHit, pb_raycast::Direction, ColliderLayer, PbRaycastResult,
+            common::RaycastHit, pb_raycast::Direction, ColliderLayer, PbRaycast, PbRaycastResult,
             RaycastQueryType, RaycastShape,
         },
         RoughRoundExt,
@@ -91,7 +96,27 @@ struct DebugRaycast(bool);
 /// both — letting the editor identify what it hit in the scene it's inspecting (cross-scene ids are
 /// otherwise stripped). None = unpinned; super-user raycasts then behave normally.
 #[derive(Resource, Default)]
-pub struct SuperUserRaycastScene(pub Option<Entity>);
+pub struct SuperUserRaycastScene {
+    pub scene: Option<Entity>,
+    /// While the editor shows one entity alone, its scene and the entities it shows there: the
+    /// pointer passes through everything else but super-user scenes, and a pinned raycast through
+    /// every other entity of its target. What the pointer passes through counts as out of
+    /// proximity range. None = no filter.
+    pub only: Option<(Entity, Arc<HashSet<SceneEntityId>>)>,
+}
+
+impl SuperUserRaycastScene {
+    /// The entities of `target` a ray can hit, or None for all of them. Ids, since the casts run on
+    /// the compute pool and know colliders by id; an id means nothing in another scene.
+    pub(super) fn only_in(&self, target: Entity) -> Option<Arc<HashSet<SceneEntityId>>> {
+        let (scene, shown) = self.only.as_ref()?;
+        Some(if *scene == target {
+            shown.clone()
+        } else {
+            default()
+        })
+    }
+}
 
 /// Toggle debug lines for raycasts
 #[derive(clap::Parser, ConsoleCommand)]
@@ -151,7 +176,7 @@ enum RaycastTargets {
     /// A super-user scene that has pinned a target (/set_scene) raycasts only its own scene and
     /// that target scene, returning entity ids for both — a known, unambiguous pair, so it can
     /// identify what it hit in the scene it's operating on.
-    Pinned(Entity),
+    Pinned(Entity, Option<Arc<HashSet<SceneEntityId>>>),
     /// The scenes the cast meets, nearest first, with the distance from which each can answer,
     /// then global ground: the scenes on a ray's line, and for the avatar's shape those its
     /// capsule touches as well. Cross-scene ids are stripped.
@@ -288,7 +313,7 @@ impl RaycastJob {
         global_ground: &[(Entity, &SceneColliderData)],
     ) -> Vec<(Entity, RaycastResult)> {
         match &self.targets {
-            RaycastTargets::Pinned(target) => {
+            RaycastTargets::Pinned(target, only) => {
                 let mut hits: Vec<(Entity, RaycastResult)> = Vec::new();
                 // the caster's own scene, then the pinned target scene
                 let mut scenes = vec![self.scene_root];
@@ -299,6 +324,30 @@ impl RaycastJob {
                     let Some(colliders) = scene_colliders(scene) else {
                         continue;
                     };
+                    if let Some(only) = only.as_ref().filter(|_| scene == *target) {
+                        match (self.query, self.shape) {
+                            (RaycastQueryType::RqtNone, _) => {}
+                            (RaycastQueryType::RqtHitFirst, RaycastShape::RsRay) => hits.extend(
+                                colliders
+                                    .cast_ray_nearest_of_flushed(
+                                        self.origin,
+                                        self.direction,
+                                        self.max_distance,
+                                        self.mask,
+                                        only,
+                                    )
+                                    .map(|hit| (scene, hit)),
+                            ),
+                            // hit-first keeps the nearest of these below
+                            _ => hits.extend(
+                                self.all(colliders)
+                                    .into_iter()
+                                    .filter(|hit| only.contains(&hit.id.entity))
+                                    .map(|hit| (scene, hit)),
+                            ),
+                        }
+                        continue;
+                    }
                     match self.query {
                         RaycastQueryType::RqtHitFirst => {
                             if let Some(hit) = self.nearest(colliders) {
@@ -424,7 +473,7 @@ fn prepare(
     scene_context: &mut SceneContexts,
     target_positions: &Query<&GlobalTransform>,
     containing_scene: &ContainingScene,
-    su_target: Option<Entity>,
+    su_target: &SuperUserRaycastScene,
     global_ground: &mut GlobalGround,
     ground_flushed: &mut bool,
 ) -> Prepared {
@@ -472,15 +521,13 @@ fn prepare(
     }
     .normalize();
 
-    let mask = raycast
-        .collision_mask
-        .unwrap_or(ColliderLayer::ClPointer as u32 | ColliderLayer::ClPhysics as u32);
+    let mask = raycast_layers(raycast);
 
     // Everything else (normal scenes, and super-user scenes with no pinned target) is own
     // scene, or the world via `include_world`.
-    let su_target = if super_user { su_target } else { None };
-    let targets = if let Some(target) = su_target {
-        RaycastTargets::Pinned(target)
+    let pinned = if super_user { su_target.scene } else { None };
+    let targets = if let Some(target) = pinned {
+        RaycastTargets::Pinned(target, su_target.only_in(target))
     } else if context.is_portable || raycast.include_world() {
         let full_ray = direction * raycast.max_distance;
         RaycastTargets::World(world_scenes(
@@ -500,7 +547,7 @@ fn prepare(
     };
     match &targets {
         RaycastTargets::Own => flush(scene_ent.root),
-        RaycastTargets::Pinned(target) => {
+        RaycastTargets::Pinned(target, _) => {
             flush(scene_ent.root);
             flush(*target);
         }
@@ -530,6 +577,15 @@ fn prepare(
         targets,
         results: Vec::new(),
     })
+}
+
+/// The layers a raycast asks for, short of the bit that only the camera asks for: a scene that
+/// asks for every layer doesn't hit the landscape's leaves, which nothing else meets.
+fn raycast_layers(raycast: &PbRaycast) -> u32 {
+    raycast
+        .collision_mask
+        .unwrap_or(ColliderLayer::ClPointer as u32 | ColliderLayer::ClPhysics as u32)
+        & !LANDSCAPE_CAMERA_MASK
 }
 
 /// Casts prepared jobs, on the compute pool once there are enough of them. Reads colliders only;
@@ -580,7 +636,7 @@ fn write_result(
     let scene_origin = job.origin - job.scene_translation;
     let direction = job.direction;
     let scene_root = job.scene_root;
-    let scoped = matches!(job.targets, RaycastTargets::Pinned(_));
+    let scoped = matches!(job.targets, RaycastTargets::Pinned(..));
 
     let make_hit = |(scene, result): (Entity, RaycastResult)| -> RaycastHit {
         RaycastHit {
@@ -713,7 +769,7 @@ fn run_raycasts(
                 &mut scene_context,
                 &target_positions,
                 &containing_scene,
-                su_target_res.0,
+                &su_target_res,
                 &mut global_ground,
                 &mut ground_flushed,
             ) {
@@ -754,7 +810,7 @@ fn run_raycasts(
                 &mut scene_context,
                 &target_positions,
                 &containing_scene,
-                su_target_res.0,
+                &su_target_res,
                 &mut global_ground,
                 &mut ground_flushed,
             ) {
@@ -790,7 +846,9 @@ mod world_target_tests {
         update_world::mesh_collider::{regions_of_parcels, ColliderId},
     };
     use bevy::ecs::system::RunSystemOnce;
-    use rapier3d_f64::prelude::{ColliderBuilder, Group, InteractionGroups, InteractionTestMode};
+    use rapier3d_f64::prelude::{
+        ColliderBuilder, Group, InteractionGroups, InteractionTestMode, SharedShape,
+    };
 
     const MASK: u32 = ColliderLayer::ClPointer as u32 | ColliderLayer::ClPhysics as u32;
 
@@ -908,6 +966,34 @@ mod world_target_tests {
     }
 
     #[test]
+    fn a_raycast_for_every_layer_hits_a_landscape_trunk_through_the_leaves() {
+        let landscape = |index| ColliderId::new(SceneEntityId::ROOT, Some("tree".into()), index);
+        let mut ground = SceneColliderData::default();
+        ground.set_camera_shape(
+            &landscape(0),
+            SharedShape::ball(1.0),
+            Vec3::new(5.0, 0.0, 0.0),
+            Quat::IDENTITY,
+        );
+        let trunk = landscape(1);
+        ground.set_physics_capsule(
+            &trunk,
+            Vec3::new(7.0, -1.0, 0.0),
+            Vec3::new(7.0, 1.0, 0.0),
+            0.5,
+            true,
+        );
+        for collision_mask in [None, Some(u32::MAX)] {
+            let layers = raycast_layers(&PbRaycast {
+                collision_mask,
+                ..Default::default()
+            });
+            let hit = ground.cast_ray_nearest(Vec3::ZERO, Vec3::X, 10.0, layers, true, false, None);
+            assert_eq!(hit.map(|hit| hit.id), Some(trunk.clone()), "{layers:#x}");
+        }
+    }
+
+    #[test]
     fn a_world_ray_hits_another_scene_only_where_that_scene_is() {
         let (hits, [_, past_the_notch]) = cast(
             another_scene(),
@@ -943,6 +1029,44 @@ mod world_target_tests {
             world(),
         );
         assert_eq!(hits, vec![(past_the_notch, 37.2)]);
+    }
+
+    #[test]
+    fn a_target_other_than_the_scene_shown_alone_has_nothing_in_view() {
+        let shown = Arc::new(HashSet::from_iter([SceneEntityId::PLAYER]));
+        let mut pinned = SuperUserRaycastScene::default();
+        assert_eq!(pinned.only_in(scene()), None);
+        pinned.only = Some((scene(), shown.clone()));
+        assert_eq!(pinned.only_in(scene()), Some(shown));
+        assert_eq!(pinned.only_in(another_scene()), Some(default()));
+    }
+
+    #[test]
+    fn a_pinned_ray_passes_through_what_the_editor_does_not_show() {
+        let (_, [near, far]) = scene_with_posts();
+        let only = |ids: &[&ColliderId]| {
+            let shown = ids.iter().map(|id| id.entity).collect();
+            RaycastTargets::Pinned(scene(), Some(Arc::new(shown)))
+        };
+        for (query, targets, expected) in [
+            (RaycastQueryType::RqtHitFirst, only(&[&far]), vec![&far]),
+            (
+                RaycastQueryType::RqtHitFirst,
+                only(&[&near, &far]),
+                vec![&near],
+            ),
+            (RaycastQueryType::RqtQueryAll, only(&[&far]), vec![&far]),
+            (RaycastQueryType::RqtHitFirst, only(&[]), vec![]),
+            (
+                RaycastQueryType::RqtHitFirst,
+                RaycastTargets::Pinned(scene(), None),
+                vec![&near],
+            ),
+        ] {
+            let (hits, _) = cast(another_scene(), RaycastShape::RsRay, query, targets);
+            let hit: Vec<_> = hits.iter().map(|(id, _)| id).collect();
+            assert_eq!(hit, expected);
+        }
     }
 
     #[test]

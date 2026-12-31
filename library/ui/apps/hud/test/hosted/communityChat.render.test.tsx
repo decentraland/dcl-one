@@ -70,6 +70,19 @@ describe('community chat panel', () => {
     expect(screen.queryByRole('button', { name: 'View Cy' })).toBeNull()
   })
 
+  it('@mention autocomplete offers the online members other than the local user', async () => {
+    const members = [
+      { address: MOJITO, name: 'Mojito', role: 'moderator' },
+      { address: '0x3333333333333333333333333333333333333333', name: 'Momo', role: 'member' }
+    ]
+    const chat = chatWith({ channel: 'community:c1', communities: [community({ members, online: 2 })] })
+    render(<Chat chat={chat} me={{ address: MOJITO.toUpperCase().replace('0X', '0x'), name: 'Mojito' }} />)
+    await userEvent.type(screen.getByRole('textbox'), '@Mo')
+    const options = screen.getAllByRole('option')
+    expect(options).toHaveLength(1)
+    expect(options[0]).toHaveTextContent('Momo')
+  })
+
   it("the community's thumbnail and name open a menu that views the community", async () => {
     vi.mocked(openCommunityModal).mockClear()
     render(<Chat chat={chatWith({ channel: 'community:c1', communities: [community()] })} />)

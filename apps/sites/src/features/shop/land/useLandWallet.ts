@@ -9,7 +9,7 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 
 export type LandWallet = ReturnType<typeof useShopWallet> & {
   provider: Eip1193Provider | null;
-  /** The account that signs: the session's, when the wallet agrees with it. */
+  /** The account that signs: the session's, when the wallet agrees with it (and has said so, for one only guessed to be its own). */
   signer: string | null;
   onChain(chainId: number): boolean;
 };
@@ -17,6 +17,6 @@ export type LandWallet = ReturnType<typeof useShopWallet> & {
 export function useLandWallet(): LandWallet {
   const wallet = useShopWallet();
   const provider = useMemo(() => (wallet.session.kind === "web3" ? (wallet.host?.provider?.() ?? null) : null), [wallet.session.kind, wallet.host]);
-  const signer = wallet.session.kind === "web3" && !wallet.accountMismatch ? wallet.account : null;
+  const signer = wallet.session.kind === "web3" && !wallet.accountMismatch && !wallet.walletUnread ? wallet.account : null;
   return { ...wallet, provider, signer, onChain: (chainId: number) => wallet.chainId === chainId };
 }

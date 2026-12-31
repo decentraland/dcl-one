@@ -28,6 +28,8 @@ import {
   UNDO_ALT,
   useHotkey,
 } from '../../../hooks/useHotkey';
+import { useLevelTabs } from '../../Levels/context';
+import { EditorToolButtons } from '../../EditorTools';
 import { Gizmos } from '../Gizmos';
 import { Preferences } from '../Preferences';
 import { ToolbarButton } from '../ToolbarButton';
@@ -47,6 +49,8 @@ const BabylonToolbar = withSdk(({ sdk }) => {
   const sceneInfoContent = useAppSelector(selectSceneInfo).content;
   const dispatch = useAppDispatch();
   const [uiState, updateUIState] = useInspectorUIState();
+  // An open level has a save button of its own, and nothing of the scene's.
+  const isDocument = !!useLevelTabs()?.document;
 
   const showSceneInfoButton = !!sceneInfoContent;
   const isSceneInfoPanelOpen = !!uiState?.sceneInfoPanelVisible;
@@ -73,7 +77,7 @@ const BabylonToolbar = withSdk(({ sdk }) => {
   const handleToggleSceneInfo = useCallback(() => {
     updateUIState({ sceneInfoPanelVisible: !isSceneInfoPanelOpen });
   }, [isSceneInfoPanelOpen, updateUIState]);
-  useHotkey([SAVE, SAVE_ALT], handleSaveClick);
+  useHotkey([SAVE, SAVE_ALT], handleSaveClick, undefined, { enabled: !isDocument });
   useHotkey([UNDO, UNDO_ALT], handleUndoShortcut);
   useHotkey([REDO, REDO_2, REDO_ALT, REDO_ALT_2], handleRedoShortcut);
 
@@ -84,7 +88,7 @@ const BabylonToolbar = withSdk(({ sdk }) => {
 
   return (
     <div className="Toolbar">
-      {!isAutosaveEnabled && (
+      {!isAutosaveEnabled && !isDocument && (
         <ToolbarButton
           className="save"
           onClick={canSave ? handleSaveClick : undefined}
@@ -110,16 +114,19 @@ const BabylonToolbar = withSdk(({ sdk }) => {
         <BiRedo />
       </ToolbarButton>
       <Gizmos />
+      <EditorToolButtons variant="babylon" />
       <Preferences />
       <div className="RightContent">
-        <ToolbarButton
-          className="edit-scene"
-          onClick={handleEditScene}
-          title="Edit Scene"
-        >
-          <FaPencilAlt />
-        </ToolbarButton>
-        {showSceneInfoButton && (
+        {!isDocument && (
+          <ToolbarButton
+            className="edit-scene"
+            onClick={handleEditScene}
+            title="Edit Scene"
+          >
+            <FaPencilAlt />
+          </ToolbarButton>
+        )}
+        {showSceneInfoButton && !isDocument && (
           <ToolbarButton
             className={cx('scene-info', { active: isSceneInfoPanelOpen })}
             onClick={handleToggleSceneInfo}

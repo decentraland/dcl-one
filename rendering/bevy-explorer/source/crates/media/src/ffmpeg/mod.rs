@@ -1,5 +1,7 @@
 mod audio_context;
 mod stream_processor;
+#[cfg(test)]
+mod test_output;
 mod util;
 mod video_context;
 
@@ -147,18 +149,19 @@ pub fn ffmpeg_worker(
     };
 
     // try and get an audio context
-    let audio_context: Option<AudioContext> = match AudioContext::init(&input_context, audio) {
-        Ok(ac) => Some(ac),
-        Err(AudioError::NoStream) => None,
-        Err(AudioError::Failed(ffmpeg_err)) => Err(ffmpeg_err)?,
-    };
+    let audio_output = AudioOutput::new(audio_handle);
+    let audio_context: Option<AudioContext> =
+        match AudioContext::init(&input_context, audio, audio_output.mono()) {
+            Ok(ac) => Some(ac),
+            Err(AudioError::NoStream) => None,
+            Err(AudioError::Failed(ffmpeg_err)) => Err(ffmpeg_err)?,
+        };
 
     if video_context.is_none() && audio_context.is_none() {
         debug!("No data for video from path {path}.");
     }
 
     let input_context = InputWrapper::new(input_context, path);
-    let audio_output = AudioOutput::new(audio_handle);
 
     match (video_context, audio_context) {
         (None, None) => Ok(()),

@@ -163,7 +163,7 @@ export function ProfileFriendsDialog({
   }, [showingProfile])
   const listRef = useRef<HTMLUListElement>(null)
   const endRef = useRef<HTMLLIElement>(null)
-  const { friends: copy, tryAgain, verified } = useProfileCopy()
+  const { friends: copy, tryAgain, verified, placeDetail } = useProfileCopy()
   const needle = search.trim().toLowerCase()
   const visible = friends?.filter(
     ({ name, key, addressLabel }) =>
@@ -189,6 +189,7 @@ export function ProfileFriendsDialog({
     <Modal
       layout={profileView ? 'gallery' : 'titled'}
       closeButton={!profileView}
+      closeLabel={placeDetail.close}
       className={profileView ? styles.profileDialog : styles.friendsDialog}
       title={profileView?.title ?? title}
       returnFocusRef={returnFocusRef}
@@ -206,7 +207,7 @@ export function ProfileFriendsDialog({
               aria-label={copy.back(mutual)}
               onClick={profileView.onBack}
             />
-            <CloseButton variant="thick" onClick={close} />
+            <CloseButton aria-label={placeDetail.close} variant="thick" onClick={close} />
           </div>
           <div className={styles.profileScroll}>{profileView.content}</div>
         </>
@@ -215,6 +216,7 @@ export function ProfileFriendsDialog({
         <SearchBar
           appearance="semiTransparent"
           label={copy.search}
+          clearLabel={copy.clearSearch}
           placeholder={copy.search}
           value={search}
           onValueChange={setSearch}
@@ -326,16 +328,20 @@ export function ProfileFriendsDialog({
 export function ProfileFriendsButton({
   count,
   mutual = false,
+  avatars,
   onOpen,
   triggerRef
 }: {
   count: number
   mutual?: boolean
+  avatars?: readonly Pick<Friend, 'key' | 'name' | 'picture' | 'nameColor'>[]
   onOpen: () => void
   triggerRef?: RefObject<HTMLButtonElement | null>
 }) {
   const copy = useProfileCopy().friends
   const label = copy.button(count, mutual)
+  const number = String(count)
+  const start = label.indexOf(number)
   return (
     <Button
       ref={triggerRef}
@@ -343,10 +349,44 @@ export function ProfileFriendsButton({
       size="md"
       aria-haspopup="dialog"
       aria-label={mutual ? copy.mutualButtonName(count) : undefined}
-      leadingIcon={<GeneralPlayers size={18} aria-hidden="true" />}
+      className={avatars?.length ? styles.mutualButton : undefined}
+      leadingIcon={
+        avatars?.length ? (
+          <span className={styles.mutualPictures}>
+            {avatars.map(({ key, name, picture, nameColor }) => (
+              <ProfilePic
+                key={key}
+                name={name}
+                fallback={name ? 'initial' : 'blockie'}
+                seed={key}
+                src={picture}
+                nameColor={nameColor}
+                size={28}
+                alt=""
+              />
+            ))}
+          </span>
+        ) : (
+          <GeneralPlayers size={18} aria-hidden="true" />
+        )
+      }
       onClick={onOpen}
     >
-      {label}
+      {mutual ? (
+        <span className={styles.mutualLabel}>
+          {start < 0 ? (
+            label
+          ) : (
+            <>
+              {label.slice(0, start)}
+              <strong>{number}</strong>
+              {label.slice(start + number.length)}
+            </>
+          )}
+        </span>
+      ) : (
+        label
+      )}
     </Button>
   )
 }

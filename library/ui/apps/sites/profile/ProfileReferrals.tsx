@@ -70,7 +70,7 @@ function ReferralHero({
   const [stepsOpen, setStepsOpen] = useState(false)
   const [termsOpen, setTermsOpen] = useState(false)
   const termsId = useId()
-  const { linkCopyFailed, referrals: copy } = useProfileCopy()
+  const { linkCopyFailed, referrals: copy, placeDetail } = useProfileCopy()
   return (
     <section className={styles.hero} aria-labelledby={`${stepsId}-title`}>
       <img className={styles.envelope} src={envelopeImage} alt="" />
@@ -106,6 +106,7 @@ function ReferralHero({
         <CopyFeedback
           as="div"
           value={inviteUrl}
+          copiedLabel={placeDetail.copied}
           successAnnouncement={copy.linkCopied}
           errorAnnouncement={linkCopyFailed}
         >

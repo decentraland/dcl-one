@@ -1,6 +1,6 @@
 // The engine draws the stage and the avatar behind this transparent page.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import closeIcon from '../../assets/map/panel/close-thin.png'
 import creditsIcon from '../../assets/sidebar-shop/credits.svg?no-inline'
 import cursorRotate from '../../assets/lobby/cursor-rotate.png'
@@ -27,6 +27,7 @@ import { checkRealm, realmCheckMessage } from '@explorer-core/lib/realmCheck'
 import { lobbyStagePreset } from '@explorer-core/engine/lobbyStage'
 import { eventDestination } from '@explorer-core/features/events/eventsApi'
 import { placeTeleport } from '@explorer-core/features/places/placesApi'
+import { isLandingPlace } from '@explorer-core/features/map/home'
 import { LobbyLayout, familyTitle, widgetFamily, widgetSpan } from '@explorer-core/features/lobby/layout'
 import { loadLayout, saveLayout } from '@explorer-core/features/lobby/layoutStorage'
 import { fetchCrowd, type LobbyPlace } from '@explorer-core/features/lobby/lobbyApi'
@@ -40,6 +41,7 @@ import { createAvatarTurner, type AvatarTurner } from '../engine/avatarTurner'
 import { openCommunityModal } from '../communities/CommunityModal'
 import { trackCommunityProfileClick } from '@explorer-core/features/communities/analytics'
 import { useBuyCredits, useCredits, wholeCredits } from '../credits/useCredits'
+import { EditorOffered } from '../editorHost/EditorOffered'
 import { openEventDetail } from '../events/EventDetail'
 import { eventCalendarUrl, eventCopyLink, eventShareUrl } from '../events/eventFormat'
 import { lobbyEvents } from '../events/eventsStore'
@@ -51,7 +53,8 @@ import { useStoredProfile } from '../login/useStoredProfile'
 import { openPlaceDetail } from '../places/PlaceDetail'
 import { openPassport } from '../profile/Passport'
 import { openWebShop, shopInWorld } from '../shop/whereShopOpens'
-import { signOutOfWorld } from '../gate/signOutOfWorld'
+import { createArt } from '../sidebar/railIcons'
+import { signOutFor } from '../gate/signOutFor'
 import { useSession } from '../session/SessionContext'
 import { SIGNING_IN_PICK, type Destination } from '../session/useEngineSession'
 import { LobbyPicture, type ConnectedFriend } from './LobbyCards'
@@ -253,6 +256,9 @@ export function LobbyHome({
 
   const landing = useLanding(session.homeScene())
   const places = usePlaces()
+  // the landing card, while it is on the board, already offers the home place
+  const homeCard = saved.all.some((p) => widgetFamily(p.widget) === 'Landing') ? landing.dest : null
+  const recent = homeCard == null ? places.recent : (places.recent?.filter((p) => !isLandingPlace(homeCard, p)) ?? null)
   const eventStore = session.events.data.store
   const eventsQuery = eventStore.queries.lobby
   const events = useMemo(() => splitEvents(lobbyEvents(eventStore)), [eventStore])
@@ -329,6 +335,15 @@ export function LobbyHome({
     else openWebShop()
   }
 
+  const createOffered = useContext(EditorOffered)
+  const openCreate = (): void => {
+    clickButton('CREATE', 'LOBBY')
+    moveOn()
+    // a scene opened from Create travels, as a pick does
+    if (startup && busyRef.current) showToast(SIGNING_IN_PICK)
+    else session.create.show(true)
+  }
+
   /** False when the place names nowhere to travel to or the pick is refused. */
   const jumpPlace = (p: LobbyPlace, origin: lobbyAnalytics.CardOrigin): boolean => {
     const dest = placeTeleport(p)
@@ -357,7 +372,7 @@ export function LobbyHome({
   const ctx: LobbyWidgetContext = {
     welcomeName: profile?.name || null,
     landing: { ...landing, title: landing.place?.title ?? (landing.dest ? offlineTitle(landing.dest) : '') },
-    recent: places.recent,
+    recent,
     recommended: places.recommended,
     live,
     upcoming: events.upcoming,
@@ -636,6 +651,12 @@ export function LobbyHome({
       </header>
 
       <nav className={styles.topBar} aria-label="Lobby">
+        {createOffered && (
+          <BarButton tone="brand" onClick={openCreate}>
+            <img src={createArt} alt="" width={26} height={26} draggable={false} />
+            <span className={styles.pillLabel}>Create with AI</span>
+          </BarButton>
+        )}
         <BarButton onClick={() => openSection('map')}>
           <img src={mapIcon} alt="" width={32} height={32} />
           <span className={styles.pillLabel}>Map</span>
@@ -744,8 +765,7 @@ export function LobbyHome({
           }
           onSettings={() => openSection('settings')}
           onReportBug={() => window.open(bugReportUrl(), '_blank', 'noopener')}
-          // in world the engine keeps its account while a realm is loaded
-          onSignOut={onClose == null ? session.logout : session.login.signedInAs != null && !isNativeHud() ? signOutOfWorld : null}
+          onSignOut={startup || (session.login.signedInAs != null && !isNativeHud()) ? signOutFor(session) : null}
           onExit={exitApplication}
         />
       )}

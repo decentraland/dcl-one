@@ -15,14 +15,18 @@ import { useReadOnClose } from "./useReadOnClose";
 
 const EthereumPay = preloadable(() => import("../components/EthereumPay"));
 
-/**
- * Whether this page may pay on Ethereum, from the account's own address, for `sold`: the token or the item on the page, or
- * null until it is read. Not for a used NAME: its new owner has to reclaim its ENS record in another transaction, which the
- * Shop doesn't send yet, and an email account has no other way to.
- */
-export function useSendsOnEthereum(sold: { chainId: number; contractAddress: string } | null | undefined): boolean {
+type Sold = { chainId: number; contractAddress: string } | null | undefined;
+
+/** Whether this page may buy `sold` on Ethereum, from the account's own address: the token or the item on the page, or null until it is read. */
+export function useBuysOnEthereum(sold: Sold): boolean {
   const capable = useEthereumByEmail();
-  return capable && !!sold && sold.chainId === landChainId() && !isNameRegistrar(sold.contractAddress);
+  return capable && !!sold && sold.chainId === landChainId();
+}
+
+/** Whether it may do the rest there too: make an offer on it, sell it, rent it. Not yet for a NAME, which an email account buys, transfers and takes off sale. */
+export function useSendsOnEthereum(sold: Sold): boolean {
+  const buys = useBuysOnEthereum(sold);
+  return buys && !isNameRegistrar(sold!.contractAddress);
 }
 
 type Token = { chainId: number; contractAddress: string; tokenId: string };
@@ -32,6 +36,8 @@ type Options = {
   token: Token | null;
   /** What is on sale on the page, or null when nothing is. */
   listing: EthereumPayListing | null;
+  /** It was reported as stolen: a purchase open on it goes no further, and says so. */
+  reported?: boolean;
   item: ShopEthereumItem;
   subject: string;
   manaQuote?: ManaWei | null;
@@ -41,8 +47,8 @@ type Options = {
 };
 
 /** `offered`: the page has something to open, a purchase to make or (`underWay`) one this browser already sent. */
-export function useEthereumPay({ token, listing, item, subject, manaQuote, onRead, onMyItems }: Options): { offered: boolean; underWay: boolean; open(): void; dialog: ReactNode } {
-  const capable = useSendsOnEthereum(token);
+export function useEthereumPay({ token, listing, reported, item, subject, manaQuote, onRead, onMyItems }: Options): { offered: boolean; underWay: boolean; open(): void; dialog: ReactNode } {
+  const capable = useBuysOnEthereum(token);
   const { account } = useShopWallet();
   const [open, setOpen] = useState(false);
   // The last listing the page had: an open dialog stays on it when the page loses its own, or the switch goes off.
@@ -72,6 +78,7 @@ export function useEthereumPay({ token, listing, item, subject, manaQuote, onRea
               token={token}
               listing={last.current}
               gone={listing === null}
+              reported={reported}
               manaQuote={manaQuote}
               kept={kept}
               onClose={close}

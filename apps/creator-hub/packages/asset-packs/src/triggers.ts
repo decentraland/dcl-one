@@ -38,9 +38,21 @@ import { tickSet } from './timer';
 
 const initedEntities = new Set<Entity>();
 const actionQueue: { entity: Entity; action: Action }[] = [];
+const globalListeners = new Map<Entity, (() => void)[]>();
 
 export const damageTargets = new Set<Entity>();
 export const healTargets = new Set<Entity>();
+
+export function forgetTriggers(entity: Entity) {
+  initedEntities.delete(entity);
+  damageTargets.delete(entity);
+  healTargets.delete(entity);
+  globalListeners.get(entity)?.forEach(stop => stop());
+  globalListeners.delete(entity);
+  for (let i = actionQueue.length - 1; i >= 0; i--) {
+    if (actionQueue[i].entity === entity) actionQueue.splice(i, 1);
+  }
+}
 
 let internalInitTriggers: ((entity: Entity) => void) | null = null;
 
@@ -406,25 +418,24 @@ export function createTriggersSystem(
     healTargets.add(entity);
   }
 
+  function onGlobalInput(entity: Entity, button: InputAction, trigger: TriggerType) {
+    const listener = () => getTriggerEvents(entity).emit(trigger);
+    globalInputActions.on(button, listener);
+    const listeners = globalListeners.get(entity) ?? [];
+    listeners.push(() => globalInputActions.off(button, listener));
+    globalListeners.set(entity, listeners);
+  }
+
   function initOnGlobalCick(entity: Entity) {
-    globalInputActions.on(InputAction.IA_POINTER, () => {
-      const triggerEvents = getTriggerEvents(entity);
-      triggerEvents.emit(TriggerType.ON_GLOBAL_CLICK);
-    });
+    onGlobalInput(entity, InputAction.IA_POINTER, TriggerType.ON_GLOBAL_CLICK);
   }
 
   function initOnGlobalPrimary(entity: Entity) {
-    globalInputActions.on(InputAction.IA_PRIMARY, () => {
-      const triggerEvents = getTriggerEvents(entity);
-      triggerEvents.emit(TriggerType.ON_GLOBAL_PRIMARY);
-    });
+    onGlobalInput(entity, InputAction.IA_PRIMARY, TriggerType.ON_GLOBAL_PRIMARY);
   }
 
   function initOnGlobalSecondary(entity: Entity) {
-    globalInputActions.on(InputAction.IA_SECONDARY, () => {
-      const triggerEvents = getTriggerEvents(entity);
-      triggerEvents.emit(TriggerType.ON_GLOBAL_SECONDARY);
-    });
+    onGlobalInput(entity, InputAction.IA_SECONDARY, TriggerType.ON_GLOBAL_SECONDARY);
   }
 
   function initOnTick(entity: Entity) {

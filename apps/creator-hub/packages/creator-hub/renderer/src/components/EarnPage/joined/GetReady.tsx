@@ -3,7 +3,7 @@ import { cx } from '/@/lib/cx';
 import { misc } from '#preload';
 import { useSelector } from '#store';
 import { selectors } from '/@/modules/store/creatorFund';
-import { DISCORD_URL } from '/@/modules/utils';
+import { CLAIM_NAME_URL, DISCORD_URL } from '/@/modules/utils';
 import type { TranslationPath } from '/@/modules/store/translation/types';
 import { getCurrentLocale, t } from '/@/modules/store/translation/utils';
 
@@ -18,7 +18,7 @@ import styles from './GetReady.module.css';
 const LINKS = {
   docs: 'https://docs.decentraland.org/creator/',
   refs: 'https://github.com/decentraland/sdk7-test-scenes',
-  name: 'https://decentraland.org/marketplace/names/claim',
+  name: CLAIM_NAME_URL,
   discord: DISCORD_URL,
 };
 

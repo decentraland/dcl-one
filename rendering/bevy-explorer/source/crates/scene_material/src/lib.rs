@@ -24,8 +24,17 @@ use common::{
 use highlight::HighlightPlugin;
 
 pub mod highlight;
+pub mod imposter_light;
+pub mod lod;
 
 pub type SceneMaterial = ExtendedMaterial<SceneBound>;
+
+// Bits 8..23 hold a fade slot or inline threshold. Bit 30 selects its coarse side.
+const LOD_FADE_SHIFT: u32 = 8;
+const LOD_FADE_MASK: u32 = 0xffff << LOD_FADE_SHIFT;
+const LOD_COARSE: u32 = 1 << 30;
+#[cfg(not(feature = "webgl2"))]
+const LOD_NOISE: Handle<ShaderStorageBuffer> = weak_handle!("44de4ab1-21d0-4a3b-8820-2484bec100d6");
 
 pub const SCENE_MATERIAL_SHOW_OUTSIDE_BOUNDS_MESH_TAG: u32 = 0x01000000;
 pub const SCENE_MATERIAL_NO_DITHERING_MESH_TAG: u32 = 0x02000000;
@@ -44,6 +53,8 @@ pub const SCENE_MATERIAL_FACIAL_FEATURE_MESH_TAG: u32 = 0x20000000;
 /// `SCENE_MATERIAL_REVEAL_HIDE_HEIGHT` to `SCENE_MATERIAL_REVEAL_FULL_HEIGHT` above the mesh
 /// origin (bound_material_effect.wgsl, which takes the encoding from `reveal_shader_defs`)
 pub const SCENE_MATERIAL_REVEAL_MESH_TAG_MASK: u32 = 0x000000FF;
+/// drawn whole wherever it is: neither cut nor tinted at the edge of its scene
+pub const SCENE_MATERIAL_NO_BOUNDS_MESH_TAG: u32 = 0x80000000;
 /// the reveal range, in millimetres so the shaders get it as integer defs
 const SCENE_MATERIAL_REVEAL_HIDE_MILLIMETRES: i32 = -50;
 const SCENE_MATERIAL_REVEAL_FULL_MILLIMETRES: i32 = 2050;
@@ -89,6 +100,7 @@ pub fn avatar_style_shader_defs() -> Vec<ShaderDefVal> {
             "CAMERA_OBSTACLE_MESH_TAG",
             SCENE_MATERIAL_CAMERA_OBSTACLE_MESH_TAG,
         ),
+        ("NO_BOUNDS_MESH_TAG", SCENE_MATERIAL_NO_BOUNDS_MESH_TAG),
         ("TOON_MESH_TAG", SCENE_MATERIAL_TOON_MESH_TAG),
         ("OUTLINE_MESH_TAG", SCENE_MATERIAL_OUTLINE_MESH_TAG),
         (
@@ -201,9 +213,15 @@ pub struct SceneBound {
     #[texture(102)]
     #[sampler(103)]
     pub alpha_texture: Option<Handle<Image>>,
+    #[cfg(not(feature = "webgl2"))]
+    #[storage(104, read_only, visibility(fragment))]
+    lod_noise: Handle<ShaderStorageBuffer>,
     /// Meshes that have 1 or 3 negative scale axis require special handling
     /// of the face culling
     pub inverted_scale: bool,
+    /// The glTF file for the base failed to load or a failed texture was removed.
+    /// A later file repair does not rebuild the material. Only the baker reads this flag.
+    pub missing_source: bool,
 }
 
 impl SceneBound {
@@ -215,7 +233,10 @@ impl SceneBound {
             },
             cells: bounds.cells.clone(),
             alpha_texture: None,
+            #[cfg(not(feature = "webgl2"))]
+            lod_noise: LOD_NOISE,
             inverted_scale: false,
+            missing_source: false,
         }
     }
 
@@ -267,7 +288,7 @@ pub const SCENE_ALPHA_TEXTURE: u32 = 16;
 /// scenes with a larger bounding box fall back to the bounding box itself
 const MAX_SCENE_CELLS: u64 = 1 << 20;
 /// empty cell table for unbounded and full-rect scenes, which never read it
-pub const EMPTY_SCENE_CELLS: Handle<ShaderStorageBuffer> =
+const EMPTY_SCENE_CELLS: Handle<ShaderStorageBuffer> =
     weak_handle!("7f375a13-2034-4519-b4e9-c570a0fb345b");
 
 /// a scene's bounds in the form the scene-bound shaders read (see scene_bounds.wgsl). built once
@@ -583,6 +604,7 @@ impl MaterialExtension for SceneBound {
             ));
             fragment.shader_defs.extend(avatar_style_shader_defs());
             fragment.shader_defs.extend(reveal_shader_defs());
+            fragment.shader_defs.extend(lod::shader_defs());
             // the material has no cell table (`webgl2`), so scene_bounds.wgsl leaves it out too
             if cfg!(feature = "webgl2") {
                 fragment.shader_defs.push("NO_SCENE_CELLS".into());
@@ -622,6 +644,7 @@ impl Plugin for SceneBoundPlugin {
         app.add_plugins((
             MaterialExtPlugin::<SceneMaterial>::default(),
             HighlightPlugin,
+            lod::LodPlugin,
         ));
 
         app.init_resource::<InvertedMaterials>();
@@ -638,11 +661,32 @@ impl Plugin for SceneBoundPlugin {
     }
 
     fn finish(&self, app: &mut App) {
-        // not present when running without rendering
-        if let Some(mut buffers) = app
-            .world_mut()
-            .get_resource_mut::<Assets<ShaderStorageBuffer>>()
-        {
+        Self::init_buffers(app.world_mut());
+    }
+}
+
+impl SceneBoundPlugin {
+    /// Also used by isolated render tests that install just the material plugin.
+    pub fn init_buffers(world: &mut World) {
+        if let Some(mut buffers) = world.get_resource_mut::<Assets<ShaderStorageBuffer>>() {
+            // Four ranks per word keep the fragment stage within WebGPU's texture budget.
+            // Red channel, row-major, from Christoph Peters' CC0 blue noise (64_64/LDR_LLL1_0.png).
+            // https://github.com/Calinou/free-blue-noise-textures
+            #[cfg(not(feature = "webgl2"))]
+            {
+                const TILE: &[u8; 4096] = include_bytes!("lod_noise.r8");
+                let mut buffer = ShaderStorageBuffer::new(TILE, RenderAssetUsages::RENDER_WORLD);
+                // Append a threshold per active transition. One write updates
+                // all draws without rebuilding the material or its bind group.
+                buffer
+                    .data
+                    .as_mut()
+                    .unwrap()
+                    .resize(TILE.len() + lod::fades::SLOT_COUNT * 4, 0);
+                buffer.buffer_description.usage |=
+                    bevy::render::render_resource::BufferUsages::COPY_DST;
+                buffers.insert(LOD_NOISE.id(), buffer);
+            }
             // header + one (unused) cell word: a runtime-sized array binding can't be empty
             buffers.insert(
                 EMPTY_SCENE_CELLS.id(),
@@ -671,6 +715,7 @@ where
 {
     fn build(&self, app: &mut App) {
         app.register_required_components::<MeshMaterial3d<T>, MeshTag>();
+        app.register_required_components::<MeshMaterial3d<T>, SceneBoundMesh>();
 
         app.add_plugins(MaterialPlugin::<T>::default());
         let preview_mode = app
@@ -685,6 +730,12 @@ where
         app.add_observer(scene_material_removed::<T>);
     }
 }
+
+/// A mesh whose material draws the edge of its scene: its `MeshTag` holds the
+/// `SCENE_MATERIAL_*` bits. Other materials keep something else in the tag (a particle emitter
+/// its live particles).
+#[derive(Component, Default)]
+pub struct SceneBoundMesh;
 
 fn update_show_outside_bounds<T: Material>(
     trigger: Trigger<OnInsert, MeshMaterial3d<T>>,
@@ -777,7 +828,9 @@ fn scene_material_removed<T: Material>(
     trigger: Trigger<OnRemove, MeshMaterial3d<T>>,
     mut commands: Commands,
 ) {
-    commands.entity(trigger.target()).try_remove::<MeshTag>();
+    commands
+        .entity(trigger.target())
+        .try_remove::<(MeshTag, SceneBoundMesh)>();
 }
 
 #[cfg(test)]
@@ -960,10 +1013,7 @@ mod test {
         use bevy::{
             asset::RenderAssetUsages,
             prelude::*,
-            render::{
-                render_resource::{Extent3d, TextureDimension, TextureFormat},
-                storage::ShaderStorageBuffer,
-            },
+            render::render_resource::{Extent3d, TextureDimension, TextureFormat},
         };
         use boimp::{
             bake::ImposterBakeMaterialPlugin, ImposterBakeBundle, ImposterBakeCamera,
@@ -972,7 +1022,7 @@ mod test {
         use common::sync::MutexExt;
         use pipeline_test::{compile_pipelines, fragment_pipelines, headless_app};
 
-        use crate::{BoundRegion, SceneBound, SceneBounds, SceneMaterial, EMPTY_SCENE_CELLS};
+        use crate::{BoundRegion, SceneBound, SceneBounds, SceneMaterial};
 
         const TILE: u32 = 64;
 
@@ -986,11 +1036,7 @@ mod test {
         app.cleanup();
 
         let world = app.world_mut();
-        // the unbounded scene's cell table, as SceneBoundPlugin inserts it
-        world.resource_mut::<Assets<ShaderStorageBuffer>>().insert(
-            EMPTY_SCENE_CELLS.id(),
-            ShaderStorageBuffer::new(&[0; 8], RenderAssetUsages::RENDER_WORLD),
-        );
+        crate::SceneBoundPlugin::init_buffers(world);
 
         let mut images = world.resource_mut::<Assets<Image>>();
         let mut texel = |rgba: [u8; 4]| {
@@ -1347,13 +1393,12 @@ mod test {
                     CachedPipelineState, Extent3d, PipelineCache, PipelineDescriptor,
                     TextureDimension, TextureFormat,
                 },
-                storage::ShaderStorageBuffer,
                 RenderApp,
             },
         };
         use pipeline_test::{compile_pipelines, headless_app, render_target};
 
-        use crate::{SceneBound, SceneMaterial, EMPTY_SCENE_CELLS};
+        use crate::{SceneBound, SceneMaterial};
 
         let mut app = headless_app();
         app.add_plugins(MaterialPlugin::<SceneMaterial>::default());
@@ -1362,11 +1407,7 @@ mod test {
 
         let target = render_target(&mut app);
         let world = app.world_mut();
-        // the unbounded scene's cell table, as SceneBoundPlugin inserts it
-        world.resource_mut::<Assets<ShaderStorageBuffer>>().insert(
-            EMPTY_SCENE_CELLS.id(),
-            ShaderStorageBuffer::new(&[0; 8], RenderAssetUsages::RENDER_WORLD),
-        );
+        crate::SceneBoundPlugin::init_buffers(world);
 
         let normal_map = world.resource_mut::<Assets<Image>>().add(Image::new_fill(
             Extent3d::default(),
@@ -1451,12 +1492,11 @@ mod test {
                 camera::RenderTarget,
                 gpu_readback::{Readback, ReadbackComplete},
                 render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
-                storage::ShaderStorageBuffer,
             },
         };
         use pipeline_test::{assert_web_binding_budget, compile_pipelines, headless_app};
 
-        use crate::{SceneBound, SceneMaterial, EMPTY_SCENE_CELLS};
+        use crate::{SceneBound, SceneMaterial};
 
         let mut app = headless_app();
         app.add_plugins(MaterialPlugin::<SceneMaterial>::default());
@@ -1483,11 +1523,7 @@ mod test {
             TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC;
         let world = app.world_mut();
         let target = world.resource_mut::<Assets<Image>>().add(target);
-        // the unbounded scene's cell table, as SceneBoundPlugin inserts it
-        world.resource_mut::<Assets<ShaderStorageBuffer>>().insert(
-            EMPTY_SCENE_CELLS.id(),
-            ShaderStorageBuffer::new(&[0; 8], RenderAssetUsages::RENDER_WORLD),
-        );
+        crate::SceneBoundPlugin::init_buffers(world);
 
         let quad = world
             .resource_mut::<Assets<Mesh>>()

@@ -293,6 +293,17 @@ export function formatManaPrice(wei: ManaWei): string {
   return formatMana((divCeil(wei, WEI_PER_CENT_MANA) * WEI_PER_CENT_MANA) as ManaWei, { group: true });
 }
 
+/**
+ * A MANA price on a card or an item panel: as `formatManaPrice` (grouped, at most two decimals, rounded up), except an
+ * amount under 0.01, which keeps its first two significant digits, rounded up ("0.0013", "0.000000000000000001"),
+ * so a copy resold for a few wei reads as what it is, never as 0.01 or as free.
+ */
+export function formatManaCardPrice(wei: ManaWei): string {
+  if (wei <= 0n || wei >= WEI_PER_CENT_MANA) return formatManaPrice(wei);
+  const step = 10n ** BigInt(Math.max(wei.toString().length - 2, 0));
+  return formatMana((divCeil(wei, step) * step) as ManaWei, { group: true });
+}
+
 /** "$12.34" from exact cents. */
 export function formatUsd(cents: UsdCents): string {
   const sign = cents < 0 ? "-" : "";

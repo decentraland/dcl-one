@@ -4,7 +4,8 @@
 //! profile deployed without snapshots gets the face the lambdas name for its
 //! entity, or no picture when the node derives none.
 //! List procedures omit unavailable profiles; block/unblock keep address-only
-//! fallbacks. Connectivity subscriptions skip missing profiles. Public identity
+//! fallbacks, as do the friend and block lists when the source can't be read.
+//! Connectivity subscriptions skip missing profiles. Public identity
 //! and source cache facts are shared with communities, separate from actor keys.
 
 use std::collections::HashMap;
@@ -41,6 +42,19 @@ pub struct ProfileInfo {
     pub profile_picture_url: String,
     pub has_claimed_name: bool,
     pub name_color: Option<NameColor>,
+}
+
+impl ProfileInfo {
+    /// What is known of a wallet while the profile source can't be read.
+    pub(crate) fn address_only(address: &str) -> Self {
+        Self {
+            address: address.to_lowercase(),
+            name: String::new(),
+            profile_picture_url: String::new(),
+            has_claimed_name: false,
+            name_color: None,
+        }
+    }
 }
 
 /// Preserves first-seen order without a quadratic scan.

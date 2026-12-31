@@ -1032,9 +1032,12 @@ impl Worker {
             tracing::debug!(entity, "a profile image job was taken by another worker");
         }
         tx.commit().await?;
-        self.cache.note_written(crate::shared::casts::len_u64(
-            pictures.body.len() + pictures.face.len(),
-        ));
+        // Reused pictures are blobs the budget counts already.
+        if closed != Closed::Reused {
+            self.cache.note_written(crate::shared::casts::len_u64(
+                pictures.body.len() + pictures.face.len(),
+            ));
+        }
         Ok(())
     }
 

@@ -16,7 +16,7 @@ const DirectoryItem = CommunityListItemSchema.pick({
 const Page = z.object({ data: z.object({ results: z.array(DirectoryItem), total: z.number() }) });
 const PAGE_SIZE = 100;
 
-/** The directory shows up to 200 communities. The social API caps each read at 100. */
+/** The directory's rows, up to 200 communities, and how many there are. The social API caps each read at 100. */
 export async function fetchCommunityDirectory(search: string, signal: AbortSignal) {
   const read = async (offset: number) => {
     const raw = await getJSON<unknown>("/v1/communities", {
@@ -33,5 +33,5 @@ export async function fetchCommunityDirectory(search: string, signal: AbortSigna
     const next = await read(PAGE_SIZE);
     for (const row of next.results) rows.set(row.id, row);
   }
-  return [...rows.values()].sort((a, b) => b.membersCount - a.membersCount);
+  return { rows: [...rows.values()].sort((a, b) => b.membersCount - a.membersCount), total };
 }

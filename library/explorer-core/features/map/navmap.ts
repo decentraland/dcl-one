@@ -95,6 +95,8 @@ export interface NavmapSnapshot {
     /** False once back has dismissed the list. */
     shown: boolean
     loading: boolean
+    /** The search could not be read, so it is not known to have no results. */
+    failed: boolean
     places: DiscoverPlace[]
     /** Base parcels of the listed places with a live event. */
     live: ReadonlySet<string>
@@ -140,7 +142,7 @@ const INITIAL: NavmapSnapshot = {
   input: { text: '', interactable: true, back: false, clear: false, category: null },
   chip: null,
   sort: 'most_active',
-  results: { shown: true, loading: false, places: [], live: new Set(), page: 0, total: 0 },
+  results: { shown: true, loading: false, failed: false, places: [], live: new Set(), page: 0, total: 0 },
   place: null,
   event: null,
   searchMarkers: [],
@@ -268,11 +270,18 @@ export class Navmap {
     void this.search({ ...top.params, page: top.params.page + delta })
   }
 
+  /** Run the search in view again, after it failed. */
+  retrySearch(): void {
+    const top = this.history[this.history.length - 1]
+    if (top?.type === 'search') void this.showSearch(top)
+  }
+
   private async search(params: SearchParams): Promise<void> {
     await this.showSearch({ type: 'search', params, result: null, live: null }, true)
   }
 
-  /** A `fresh` search enters the history once its places are listed, so a place opened from the list has it to go back to. */
+  /** A `fresh` search enters the history once it is answered, so a place opened from the list has it to go back to. A
+   *  failed read is not kept in its entry: going back to it reads again. */
   private async showSearch(entry: Extract<Entry, { type: 'search' }>, fresh = false): Promise<void> {
     const run = ++this.viewRun
     const { params } = entry
@@ -284,7 +293,7 @@ export class Navmap {
       categoryMarkers: [],
       resultHover: null,
       resultSelected: null,
-      results: { shown: true, loading: true, places: [], live: new Set(), page: params.page, total: 0 },
+      results: { shown: true, loading: true, failed: false, places: [], live: new Set(), page: params.page, total: 0 },
       input: {
         ...this.state.input,
         text: params.text !== '' ? params.text : params.category != null ? categoryName(params.category) : '',
@@ -297,12 +306,20 @@ export class Navmap {
     try {
       entry.result ??= await this.api.searchPlaces(toSearch(params))
     } catch {
-      entry.result = { places: [], total: 0 }
+      // shown as failed below
     }
     if (run !== this.viewRun) return
-    const { places, total } = entry.result
-    this.set({ results: { ...this.state.results, loading: false, places, total } })
     if (fresh) this.push(entry)
+    if (entry.result == null) {
+      this.set({ results: { ...this.state.results, loading: false, failed: true } })
+      return
+    }
+    const { places, total } = entry.result
+    const markers = resultMarkers(places)
+    this.set({
+      results: { ...this.state.results, loading: false, places, total },
+      ...(params.category != null ? { categoryMarkers: markers, markerCategory: params.category } : { searchMarkers: markers })
+    })
 
     if (entry.live == null) {
       const bases: Vec2[] = []
@@ -310,20 +327,15 @@ export class Navmap {
         const base = parseParcel(place.base_position)
         if (base != null) bases.push(base)
       }
-      const live = new Set<string>()
       try {
-        for (const event of await this.api.fetchEventsAt(bases, true)) if (event.live === true) live.add(`${event.x},${event.y}`)
+        const events = await this.api.fetchEventsAt(bases, true)
+        entry.live = new Set(events.filter((event) => event.live === true).map((event) => `${event.x},${event.y}`))
       } catch {
         // the list still stands without its live badges
       }
-      entry.live = live
     }
     if (run !== this.viewRun) return
-    this.set({ results: { ...this.state.results, live: entry.live } })
-
-    const markers = resultMarkers(places)
-    if (params.category != null) this.set({ categoryMarkers: markers, markerCategory: params.category, searchMarkers: [] })
-    else this.set({ searchMarkers: markers, categoryMarkers: [] })
+    this.set({ results: { ...this.state.results, live: entry.live ?? new Set() } })
   }
 
   /** A search still on its way no longer lands over what is being opened; one already listed stays. */
@@ -406,12 +418,13 @@ export class Navmap {
       try {
         entry.events = await this.api.fetchEventsAt(parcels, true)
       } catch {
-        entry.events = []
+        // the place still stands without its live event
       }
     }
     if (run !== this.viewRun) return false
     const view = this.state.place
-    if (view != null && view.place === place && entry.events.length > 0) this.set({ place: { ...view, liveEvent: entry.events[0] } })
+    const liveEvent = entry.events?.[0]
+    if (view != null && view.place === place && liveEvent != null) this.set({ place: { ...view, liveEvent } })
     return true
   }
 
@@ -480,7 +493,7 @@ export class Navmap {
   }
 }
 
-const NO_RESULTS: NavmapSnapshot['results'] = { shown: false, loading: false, places: [], live: new Set(), page: 0, total: 0 }
+const NO_RESULTS: NavmapSnapshot['results'] = { shown: false, loading: false, failed: false, places: [], live: new Set(), page: 0, total: 0 }
 
 function toSearch(params: SearchParams): MapSearch {
   return {

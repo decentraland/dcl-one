@@ -346,6 +346,23 @@ fn the_local_avatar_entering_a_player_trigger_area_reports_the_layers_the_area_r
     );
 }
 
+/// A player no scene sees holds a collider on a layer outside the SDK's, for the local pointer
+/// alone: a trigger area that reacts to every layer still does not see it.
+#[test]
+fn a_trigger_area_reacting_to_every_layer_does_not_see_a_pointer_only_avatar() {
+    let (mut world, scene) = world_with_trigger_area(u32::MAX, (0, 0));
+    let shared = world.resource::<CrdtContexts>().shared();
+    add_avatar(
+        &mut world,
+        shared,
+        SceneEntityId::ROOT,
+        POINTER_ONLY_AVATAR_LAYER,
+        AREA_CENTRE,
+    );
+
+    assert!(event_types(&results(&mut world, scene)).is_empty());
+}
+
 #[test]
 fn an_avatar_whose_collider_is_gone_exits_with_no_layers_and_no_transform() {
     let (mut world, scene) = world_with_trigger_area(PLAYER, (0, 0));

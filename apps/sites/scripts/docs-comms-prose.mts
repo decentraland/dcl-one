@@ -43,6 +43,81 @@ const catalystOwner: readonly (readonly [RegExp, string])[] = [
 const sceneInsights = "creator/sdk7/debugging/scene-insights.md";
 
 const updates: Record<string, readonly (readonly [string | RegExp, string])[]> = {
+  // The Explorer's budget: MAX_SCENE_PARTICLES and SMALL_EMITTER_PARTICLES in its particle_system crate.
+  "creator/sdk7/3d-essentials/particle-system.md": [
+    [
+      "The engine enforces a per-scene particle budget and will automatically scale down emission rates across all active particle systems in the scene if the total particle count would exceed the limit. Plan your scenes accordingly:",
+      [
+        "The Bevy-based explorer gives each scene a budget, currently about 5000 live particles. It adds up what the scene's particle systems ask for: the particles that each system's `rate` × `lifetime` and bursts keep alive, up to its `maxParticles`. A system with `loop: false` emits its rate for one second only, and stops counting once its particles have died.",
+        [
+          "- Within the budget, every system emits exactly as configured.",
+          "- Over the budget, every system that asks for more than 10 particles is reduced by the same factor, so that the scene holds about 5000. Both rates and bursts are scaled down, but a burst always emits at least one particle.",
+          "- Systems that ask for 10 particles or fewer emit in full, unless they fill the budget on their own.",
+        ].join("\n"),
+        "The budget can change, so don't tune a scene to the exact number. Plan your scenes accordingly:",
+      ].join("\n\n"),
+    ],
+    [
+      "- Use `active` or `playbackState` to disable systems that are off-screen or out of range.",
+      [
+        "- Turn off systems that are off-screen or out of range with `active: false` or `PS_STOPPED`. A paused system (`PS_PAUSED`) still counts in full against the budget, even if it shows few or no particles.",
+        "- Go easy on large particles close to the camera. On a weak GPU they cost far more than the same number of small ones.",
+      ].join("\n"),
+    ],
+    [
+      "The engine caps the number of maximum particles that are rendered at any given time to 1000. If you're emitting more particles than that, you may not be seeing all of them.",
+      "Other explorers have their own limits. The Unity explorer lowers emission rates once more than 1000 particles are alive in the scene. For the mobile app, see [Lights and particles](/docs/creator/build-for-mobile/develop/optimize-performance/#lights-and-particles).",
+    ],
+  ],
+  // Levels are made in this repository: `@dcl/sdk/levels` and the Creator Hub's level actions.
+  "creator/scene-editor/interactivity/smart-items-advanced.md": [
+    [
+      /^- \*\*Spawn Entity\*\*.*$/m,
+      [
+        "$&",
+        "- **Load Level**: Loads a level where the item is, in place of the one it loaded before. See [About loading levels](/docs/creator/scene-editor/interactivity/smart-items-advanced/#about-loading-levels).",
+        "- **Unload Level**: Removes the level that the item loaded, with everything in it.",
+      ].join("\n"),
+    ],
+    [
+      /^## About click triggers$/m,
+      [
+        "## About loading levels",
+        "A level is a group of items that you make once and place as many times as you want, such as a room or an enemy. Use a **Load Level** action to bring one into the scene while it's running, for example to replace one room of a game with the next.",
+        "Levels are experimental. To see them, turn on **Levels** under **Experimental** in the settings of the Creator Hub. The scene needs a version of `@dcl/sdk` that includes `@dcl/sdk/levels`.",
+        "A **Load Level** action has two fields:",
+        "- **Level**: The level to load. Pick from the levels of your scene.\n- **Visible to**: **Everyone** loads it for all players, and those who arrive later see it too. **Only the player who triggers it** loads it for that player alone, and the others see no change.",
+        "The level appears at the position of the item with the action, and turns, scales and moves with it. An invisible item works well for this. An item has one level at a time: loading another one takes its place, and loading the same one again changes nothing. **Unload Level** removes it, along with what its scripts and smart items made.\n\nA player's own level hides the one that everyone has at that item, for that player only. It stays in front if somebody then loads another level for everyone. **Unload Level** first removes the player's own level, and the player then sees what everyone has there. Without a level of their own, it removes the one for everyone. The hidden level goes on running, so you can still hear its sounds.",
+        "Smart items and scripts inside a level start when it's loaded. Each copy has its own actions, triggers, states and counters.\n\n> [!WARNING]\n> **📔 Note**: In a scene with an [authoritative server](/docs/creator/sdk7/networking/authoritative-servers/), players can't share levels. Use **Only the player who triggers it** there.",
+        "> [!NOTE]\n> **💡 Tip**: To load levels from code instead, see [Load and unload levels](/docs/creator/sdk7/architecture/composites/#load-and-unload-levels).",
+      ].join("\n\n") + "\n\n\n$&",
+    ],
+  ],
+  "creator/sdk7/architecture/composites.md": [
+    [
+      /^## Related pages$/m,
+      [
+        "## Load and unload levels",
+        "A level is a group of entities that you make once in the Creator Hub and place as many times as you want. Its original is in `assets/levels`. Use `levels` to load and unload them while the scene runs. Players share what is loaded by default, and those who arrive later see the same.",
+        "Levels are experimental. They need a version of `@dcl/sdk` that includes `@dcl/sdk/levels`.\n\n> [!WARNING]\n> **📔 Note**: In a scene with an [authoritative server](/docs/creator/sdk7/networking/authoritative-servers/), players can't share levels. Use `shared: false` there, which loads a level for one player.",
+        "### A place for one level at a time",
+        "Use `levels.slot()` for the part of a scene that changes for everyone, such as the current stage of a game:",
+        "```ts\nimport { levels } from '@dcl/sdk/levels'\n\nexport function main() {\n  const stage = levels.slot('stage', {\n    initial: 'Forest',\n    position: { x: 8, y: 0, z: 8 }\n  })\n\n  // Later, for example when the players win\n  stage.load('Castle')\n\n  // Leaves the place empty\n  stage.unload()\n}\n```",
+        "The name of the slot is the same for every player, so call `levels.slot()` from code that every player runs, such as `main()`. Loading the level that is already there does nothing. A name that isn't a level of the scene throws an error that lists the ones there are.",
+        "What `main()` loads right away is only a starting point: a player who arrives later keeps what the others have loaded since.",
+        "### Copies made during play",
+        "Use `levels.spawn()` to add a copy each time, for example for each enemy:",
+        "```ts\nimport { Transform } from '@dcl/sdk/ecs'\nimport { levels } from '@dcl/sdk/levels'\n\nconst enemy = levels.spawn('Enemy', { position: { x: 4, y: 0, z: 4 } })\n\n// Moves the copy, for everyone\nTransform.getMutable(enemy.entity).position.x = 6\n\nenemy.unload()\n```",
+        "Each call makes a copy that all players see. Code that every player runs, such as `main()`, makes one for each player, so spawn from code that runs for one of them, such as the handler of a click. To remove a copy use `unload()`, and not `engine.removeEntity()`.",
+        "### Options",
+        "| Option | What it does |\n| --- | --- |\n| `position`, `rotation`, `scale` | Where the level stands. |\n| `parent` | The entity it hangs from. For a level that players share, every player must have the parent: use an entity shared with `syncEntity`. A shared slot can also hang from an entity made in the Creator Hub, or from a part of the level whose script makes the slot. To move such a slot for everyone, move its parent: moving `slot.entity` only shows to the player whose code does it. |\n| `shared` | `false` loads it only for this player. `true` by default. |\n| `initial` | For a slot: the level that is there until somebody loads another. |",
+        "### Scripts",
+        "The scripts of a level start when it loads. A script can have a `stop()` method, which runs when the level is unloaded. Entities, systems, timers and handlers of clicks, triggers, component changes and players who enter or leave go away with the level.",
+        "> [!WARNING]\n> **📔 Note**: This doesn't cover what a script makes after an `await`, nor handlers of messages, such as those of a `MessageBus`. Remove those things in `stop()`.",
+        "$&",
+      ].join("\n\n"),
+    ],
+  ],
   // Hosted lifecycle logs, persistent quotas and pod metrics are specific to Scene Insights on ONE.
   [sceneInsights]: [
     [

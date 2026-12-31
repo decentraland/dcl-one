@@ -27,8 +27,9 @@ switch is off in the binary and on under the mirror posture. It is independent
 of `CONTENT_WRITES_ENABLED`.
 
 The prune never touches a scene this node deployed (`local_entities`), the rows
-that scene superseded, the files of `GLOBAL_SCENES_URN` scenes, or
-`failed_deployments`, `processed_snapshots` and the sync cursors.
+that scene superseded, the newest superseded scene of an empty parcel, the files
+of `GLOBAL_SCENES_URN` scenes, or `failed_deployments`, `processed_snapshots` and
+the sync cursors.
 
 Once a row is pruned, `/audit`, `/deployments` and `/pointer-changes` stop
 returning it. On a node with pruning on, those routes cover active entities plus
@@ -40,15 +41,19 @@ routes list every superseded entity, even after its files are gone.
 
 With history pruning on, the retry worker
 (`services/catalyst/content/src/sync/retry_failed.rs`) discards a retried entity
-that a newer active entity of its type has overtaken on any of its pointers: it
-deletes the entity's failure record and writes no deployment row. Pointer
-succession supersedes an entity as a whole, so such an entity could only land as
-a superseded row, and the prune would remove that row again. The worker checks
-this after it fetches the entity file and before it downloads content or
-validates, and only when that file hashes to the entity id. It does not discard
-a scene when a newer scene of this node's own (`local_entities`) shares one of
-its pointers, since the prune keeps the rows such a scene superseded. A
-wearable or an emote this node deployed has a provenance row too
+that a newer active entity of its type has overtaken on any of its pointers, a
+scene only once newer active scenes hold every one of its parcels: it deletes
+the entity's failure record and writes no deployment row. Pointer succession
+supersedes an entity as a whole, so such an entity could only land as a
+superseded row, and the prune would remove that row again. A scene that newer
+ones cover in part is deployed as a superseded row: it replaces an older scene on
+its other parcels, and on an empty parcel its row shows that older scenes were
+replaced. The worker checks this after it fetches the entity file and before it
+downloads content or validates, and only when that file hashes to the entity id.
+It does not discard a scene when a newer scene of this node's own
+(`local_entities`) shares one of its pointers, since the prune keeps the rows
+such a scene superseded. A wearable or an emote this node deployed has a
+provenance row too
 ([asset-bundle hand-off](2026-12-01-abgen-conversion-by-direct-invocation.md))
 and gets no such exception: once superseded it is pruned as a peer's is, with
 its provenance row. With pruning off, the entity is deployed as a superseded row.
@@ -94,12 +99,15 @@ stays undeployed.
   is already known reads only deployment rows (`is_entity_deployed`, and
   `deployed_entity_ids` for a snapshot batch), so a pruned entity a peer offers
   again is downloaded again and lands as a superseded row. Pointer
-  succession never moves a pointer back to an older entity, so a re-offer costs a
-  download, never a wrong pointer. The grace period covers what a restart can
-  replay from snapshots and the pointer-changes feed.
-- Keeping only active entities and a short tail bounds the database and the blob
-  store by the active set rather than by every version ever deployed. The legacy
-  approach bounds only the blobs.
+  succession never moves a pointer back to an older entity while a newer row
+  names it, so a re-offer costs a download, never a wrong pointer. The newest
+  replaced scene of an empty parcel is therefore kept until that parcel is served
+  again: no other row shows that older scenes were replaced there. The grace
+  period covers what a restart can replay from snapshots and the
+  pointer-changes feed.
+- Keeping only active entities, a short tail and one replaced scene for an empty
+  parcel keeps the database and the blob store near the active set rather than at
+  every version ever deployed. The legacy approach bounds only the blobs.
 - Expiring profiles takes avatars away from players who have not redeployed in a
   year. Keeping them costs only their rows and images.
 - Retrying a refusal repeats a check that already gave a definite answer.

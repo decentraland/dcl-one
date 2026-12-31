@@ -55,12 +55,33 @@ function friendsDialog(props: Partial<DialogProps> = {}) {
 }
 
 describe('Friends dialog language', () => {
+  it('names the close control inside a friend profile', () => {
+    inLocale('es', friendsDialog({ profileView: { title: 'Sam', content: 'Sam', onBack: NO_OP } }))
+    expect(screen.getByRole('button', { name: 'Cerrar' })).toBeTruthy()
+  })
+
+  it('uses the same Japanese term in friendship notices as in the controls', () => {
+    const n = profileCopy.ja.friends.notices
+    for (const message of [
+      n.requestSent,
+      n.requestCancelled,
+      n.nowFriends('Sam'),
+      n.requestRejected,
+      n.removed('Sam'),
+      n.friendshipFailed
+    ]) {
+      expect(message).toContain('友だち')
+    }
+  })
+
   it("titles the dialog and names its search, rows and verified mark in the site's language", async () => {
     inLocale('es', friendsDialog())
     expect(screen.getByText('Amigos (2)')).toBeTruthy()
     expect(screen.getAllByText('Ver perfil')).toHaveLength(2)
     expect(screen.getByRole('img', { name: 'Verificado' })).toBeTruthy()
     await userEvent.setup().type(screen.getByLabelText('Buscar amigos'), 'sam')
+    expect(screen.getByRole('button', { name: 'Cerrar' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Borrar búsqueda' })).toBeTruthy()
     expect(screen.getByText('1 amigo coincide con tu búsqueda.')).toBeTruthy()
   })
 
@@ -83,6 +104,17 @@ describe('Friends dialog language', () => {
 })
 
 describe('Friends and invite buttons language', () => {
+  it.each(Object.keys(profileCopy) as SitesLocale[])(
+    'emphasizes only the count in the %s mutual label',
+    (locale) => {
+      inLocale(locale, <ProfileFriendsButton count={16} mutual onOpen={NO_OP} />)
+      const copy = profileCopy[locale].friends
+      const button = screen.getByRole('button', { name: copy.mutualButtonName(16) })
+      expect(button.textContent).toBe(copy.button(16, true))
+      expect(button.querySelector('strong')?.textContent).toBe('16')
+    }
+  )
+
   it("names the counts and the invite in the site's language", () => {
     inLocale(
       'es',

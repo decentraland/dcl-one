@@ -7,12 +7,15 @@ import type { OfferFetcher } from "../../../shop/cart/revalidate";
 import type { CartStore } from "../../../shop/cart/store";
 import { liveResolvers, type SettlementResolvers, type ReceiptWaitOptions } from "../../../shop/checkout/settlement-resolvers";
 import type { ChainReader } from "../../../web-core/shop-rpc";
+import { createManaEvidence, type ManaEvidence } from "./checkout/chain/manaEvidence";
 import { pageLocks } from "../../../web-core/web-lock";
 import { shopCart } from "./wallet-account";
 
 export type ShopServices = {
   client: ShopClient;
   reader: ChainReader;
+  /** What the chain says of a MANA payment whose answer was lost. */
+  manaEvidence: ManaEvidence;
   cart: CartStore;
   /** Override cart quoting; undefined uses the shared live offer source, null explicitly disables it. */
   fetchOffers: OfferFetcher | null | undefined;
@@ -26,8 +29,6 @@ export type ShopServices = {
   openExternal: (url: string) => void;
   /** Signs the credits balance stream; without one the balance polls while credits are held. */
   signer?: ShopSigner | null;
-  /** A page on setting up a web3 wallet, for the MANA guidance. */
-  walletSetupUrl?: string;
   /** The browser's Web Locks (the page's by default): one tab at a time runs a credits + MANA sale of an item. */
   locks?: LockManager | null;
   /** How long a read of the chain's finalized time (what proves a credit expired) may take; FINALIZED_TIME_MS unless set. */
@@ -42,9 +43,11 @@ const Ctx = createContext<Partial<ShopServices>>({});
 
 function defaults(partial: Partial<ShopServices>, getClient: () => ShopClient, getReader: () => ChainReader): ShopServices {
   const client = partial.client ?? getClient();
+  const reader = partial.reader ?? getReader();
   return {
     client,
-    reader: partial.reader ?? getReader(),
+    reader,
+    manaEvidence: partial.manaEvidence ?? createManaEvidence({ reader }),
     cart: partial.cart ?? shopCart,
     fetchOffers: partial.fetchOffers,
     offerSource: partial.offerSource,
@@ -59,7 +62,6 @@ function defaults(partial: Partial<ShopServices>, getClient: () => ShopClient, g
         window.location.assign(url);
       }),
     signer: partial.signer ?? null,
-    walletSetupUrl: partial.walletSetupUrl ?? "https://decentraland.org/help/wallets/",
     locks: partial.locks !== undefined ? partial.locks : pageLocks(),
     finalizedTimeMs: partial.finalizedTimeMs,
     listingReadMs: partial.listingReadMs,

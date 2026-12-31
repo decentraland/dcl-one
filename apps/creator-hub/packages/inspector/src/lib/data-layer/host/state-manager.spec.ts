@@ -15,7 +15,7 @@ function deferred() {
 function createStateManager() {
   return new StateManager({
     fs: {} as FileSystemInterface,
-    engine: {} as IEngine,
+    engine: { componentsIter: () => [] } as unknown as IEngine,
     getInspectorPreferences: () => ({}) as InspectorPreferences,
     compositePath: 'main.composite',
   });
@@ -101,6 +101,35 @@ describe('StateManager.executeTransaction', () => {
 
     await expect(failed).rejects.toThrow('boom');
     await expect(next).resolves.toBe('ok');
+  });
+
+  it('gives the next edit the value an undo left, when another edit was still uncommitted', async () => {
+    const stateManager = createStateManager();
+    const change = stateManager.createOnChangeHandler();
+    const move = (x: number) =>
+      change(512 as Entity, CrdtMessageType.PUT_COMPONENT, transform, { x });
+    const commit = () => new Promise(resolve => setTimeout(resolve, 0));
+    const previousValues: unknown[] = [];
+    let onFirstComplete: (() => void) | null = () => move(2);
+    stateManager.registerProvider({
+      name: 'recorder',
+      canHandle: () => true,
+      async processOperation(operation) {
+        previousValues.push(operation.previousValue);
+      },
+      async onTransactionComplete() {
+        onFirstComplete?.();
+        onFirstComplete = null;
+      },
+    });
+
+    move(1);
+    await stateManager.executeTransaction('undo', async () => move(0));
+    await commit();
+    move(3);
+    await commit();
+
+    expect(previousValues).toEqual([undefined, { x: 1 }, { x: 0 }]);
   });
 
   describe('when the scene write never finishes', () => {

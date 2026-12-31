@@ -168,6 +168,20 @@ fn emote_metadata_preserves_loop_audio_props_and_social_outcomes() {
 }
 
 #[test]
+fn emote_metadata_marks_the_sound_of_an_ogg_file() {
+    let mut snapshot = snapshot();
+    let item = &mut snapshot["items"][0];
+    item["type"] = json!("emote");
+    item["data"]["category"] = json!("dance");
+    item["data"]["loop"] = json!(false);
+    item["contents"]["sound.ogg"] = json!(hash_bytes_v1(b"audio"));
+    assert_eq!(
+        prepare(snapshot, OWNER, &POLYGON).unwrap().items[0].metadata,
+        "1:e:Hat:A blue hat:dance:BaseFemale,BaseMale:0:s"
+    );
+}
+
+#[test]
 fn free_item_and_existing_salt_are_preserved() {
     let mut snapshot = snapshot();
     let salt = format!("0x{}", "ab".repeat(32));

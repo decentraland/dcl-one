@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event'
 import { DEFAULT_REALM } from '@hud-host'
 import type { SceneToPage } from '@explorer-core/engine/protocol'
-import { fixMapPublicReads, receiveMapReply, setMapTransport, type MapRequest } from '@explorer-core/features/map/mapApi'
+import { PHOTOS_PAGE_SIZE, fixMapPublicReads, receiveMapReply, setMapTransport, type MapRequest } from '@explorer-core/features/map/mapApi'
 import type { DiscoverPlace } from '@explorer-core/features/places/placesApi'
 import type { EventData } from '@explorer-core/engine/protocol'
 import { mapLayers } from '@explorer-core/features/map/mapLayersStore'
@@ -11,10 +11,10 @@ import { mapPins } from '@explorer-core/features/map/mapPins'
 import { navigation } from '@explorer-core/features/map/navigation'
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { eventOf, placeOf } from '@explorer-core/test/mapFixtures'
-import { MapPage } from '../../features/map/MapPage'
+import { MapPage, resetWorldWarningForTests } from '../../features/map/MapPage'
 import { MARKER_ART } from '../../features/map/mapArt'
 import chromeStyles from '../../features/map/MapChrome.module.css'
-import type { MapState, TravelOutcome } from '../../features/session/useEngineSession'
+import type { MapState, MinimapState, TravelOutcome } from '../../features/session/useEngineSession'
 import { SessionProvider } from '../../features/session/SessionContext'
 import { UiSoundRoot } from '../../features/sound/UiSoundRoot'
 import { fakeProfileState, fakeSession, soundsPlayed } from '../harness'
@@ -59,6 +59,8 @@ interface Services {
   total?: number
   events?: EventData[]
   photos?: number
+  /** All the photos of the place, where they are more than one page. */
+  photosTotal?: number
   /** Requests the services refuse. */
   fail?: MapRequest['kind'][]
 }
@@ -88,7 +90,7 @@ function serve(services: Services = {}): MapRequest[] {
           kind: 'placePhotos',
           request: request.request,
           images: Array.from({ length: services.photos ?? 0 }, (_, i) => ({ id: `photo-${i}`, url: `https://photos.test/${i}.jpg` })),
-          total: services.photos ?? 0,
+          total: services.photosTotal ?? services.photos ?? 0,
           failed: failed(request)
         }
     }
@@ -100,10 +102,10 @@ function serve(services: Services = {}): MapRequest[] {
   return seen
 }
 
-function renderMap(over: Partial<MapState> = {}, genesis = true, compact?: { onTravel: () => void }): MapState {
+function renderMap(over: Partial<MapState> = {}, genesis = true, compact?: { onTravel: () => void }, minimapOver: Partial<MinimapState> = {}): MapState {
   const session = fakeSession()
   const map: MapState = { ...session.map, open: true, teleportToPlace: vi.fn(() => 'sent' as const), changeRealm: vi.fn(() => 'sent' as const), toggle: vi.fn(), setHome: vi.fn(), clearHome: vi.fn(), ...over }
-  const minimap = genesis ? session.minimap : { ...session.minimap, satelliteView: null }
+  const minimap = { ...(genesis ? session.minimap : { ...session.minimap, satelliteView: null }), ...minimapOver }
   render(<MapPage map={map} minimap={minimap} profile={fakeProfileState()} gallery={session.gallery} compact={compact} onNavigate={vi.fn()} />)
   return map
 }
@@ -119,6 +121,7 @@ async function search(text: string): Promise<void> {
 
 beforeEach(() => {
   fixMapPublicReads({ pois: [], peers: [] })
+  resetWorldWarningForTests()
 })
 
 afterEach(() => {
@@ -180,6 +183,27 @@ describe('map page controls', () => {
     expect(zoomIn).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Zoom out' })).toBeEnabled()
     vi.useRealTimers()
+  })
+
+  it('takes a city that advertises no satellite map for Genesis City, so it warns of no world, and draws no player on imagery it does not have', async () => {
+    serve()
+    await act(async () => { renderMap({}, false, undefined, { realmKind: 'genesisCity' }) })
+    expect(screen.queryByText(/This is the Genesis City map/)).not.toBeInTheDocument()
+    expect(within(view()).queryByRole('img', { name: 'You are here' })).not.toBeInTheDocument()
+  })
+
+  it('draws the player in a city that advertises a satellite map, by the kind the engine reports', async () => {
+    serve()
+    await act(async () => { renderMap({}, true, undefined, { realmKind: 'genesisCity' }) })
+    expect(within(view()).getByRole('img', { name: 'You are here' })).toBeInTheDocument()
+    expect(screen.queryByText(/This is the Genesis City map/)).not.toBeInTheDocument()
+  })
+
+  it('warns in a world that advertises Genesis City\'s map: the kind decides, not the map', async () => {
+    serve()
+    renderMap({}, true, undefined, { realmKind: 'world' })
+    expect(screen.getByText(/This is the Genesis City map/)).toBeInTheDocument()
+    expect(within(view()).queryByRole('img', { name: 'You are here' })).not.toBeInTheDocument()
   })
 
   it('warns that the map is Genesis City while the player is in a world, until dismissed', async () => {
@@ -320,6 +344,19 @@ describe('map search', () => {
     await search('nowhere')
     expect(await within(panel()).findByText('No results founds')).toBeInTheDocument()
     expect(within(panel()).getByText('Make sure your search is spelled correctly.')).toBeInTheDocument()
+  })
+
+  it('says so when the search fails, and lists the results on Retry', async () => {
+    const services: Services = { search: [PLAZA], fail: ['searchPlaces'] }
+    serve(services)
+    renderMap()
+    await search('plaza')
+    expect(await within(panel()).findByText("Couldn't load the results")).toBeInTheDocument()
+    expect(within(panel()).queryByText('No results founds')).not.toBeInTheDocument()
+    services.fail = []
+    await userEvent.click(within(panel()).getByRole('button', { name: 'Retry' }))
+    expect(await within(panel()).findByRole('list', { name: 'Results' })).toBeInTheDocument()
+    expect(within(panel()).queryByText("Couldn't load the results")).not.toBeInTheDocument()
   })
 
   it('shows placeholders until the search answers', async () => {
@@ -705,6 +742,75 @@ describe('map place panel', () => {
     await userEvent.click(within(panel()).getByRole('tab', { name: 'overview' }))
     await userEvent.click(within(panel()).getByRole('tab', { name: 'events' }))
     expect(await within(panel()).findByText('No Upcoming Events')).toBeInTheDocument()
+  })
+
+  it("says so when the place's photos fail, with no count, and lists them on Retry", async () => {
+    const services: Services = { search: [CLUB], photos: 2, fail: ['getPlacePhotos'] }
+    serve(services)
+    renderMap()
+    await search('club')
+    await userEvent.click(await within(panel()).findByRole('button', { name: /Sugar Club/ }))
+    await userEvent.click(await within(panel()).findByRole('tab', { name: 'photos' }))
+    expect(await within(panel()).findByText("Couldn't load the photos")).toBeInTheDocument()
+    expect(within(panel()).queryByText('No photos here yet!')).not.toBeInTheDocument()
+    expect(within(panel()).getByRole('tab', { name: 'photos' })).toBeInTheDocument()
+    services.fail = []
+    await userEvent.click(within(panel()).getByRole('button', { name: 'Retry' }))
+    expect(await within(panel()).findAllByRole('button', { name: 'Open photo' })).toHaveLength(2)
+    expect(within(panel()).getByRole('tab', { name: 'photos (2)' })).toBeInTheDocument()
+  })
+
+  it('keeps the photos and their count when a later page fails, and reads it again only on Retry', async () => {
+    const services: Services = { search: [CLUB], photos: PHOTOS_PAGE_SIZE, photosTotal: PHOTOS_PAGE_SIZE + 1 }
+    const seen = serve(services)
+    renderMap()
+    await search('club')
+    await userEvent.click(await within(panel()).findByRole('button', { name: /Sugar Club/ }))
+    await userEvent.click(await within(panel()).findByRole('tab', { name: 'photos' }))
+    const photos = await within(panel()).findAllByRole('button', { name: 'Open photo' })
+    services.fail = ['getPlacePhotos']
+    await act(async () => { fireEvent.scroll(photos[0].closest('ul') as HTMLElement) })
+    expect(seen.filter((r) => r.kind === 'getPlacePhotos')).toHaveLength(2)
+    expect(within(panel()).getAllByRole('button', { name: 'Open photo' })).toHaveLength(photos.length)
+    expect(within(panel()).getByRole('tab', { name: `photos (${PHOTOS_PAGE_SIZE + 1})` })).toBeInTheDocument()
+    expect(within(panel()).getByText("Couldn't load the photos")).toBeInTheDocument()
+    await act(async () => { fireEvent.scroll(photos[0].closest('ul') as HTMLElement) })
+    expect(seen.filter((r) => r.kind === 'getPlacePhotos')).toHaveLength(2)
+    services.fail = []
+    services.photos = 1
+    await userEvent.click(within(panel()).getByRole('button', { name: 'Retry' }))
+    expect(await within(panel()).findAllByRole('button', { name: 'Open photo' })).toHaveLength(photos.length + 1)
+    expect(within(panel()).queryByText("Couldn't load the photos")).not.toBeInTheDocument()
+  })
+
+  it("says so when the place's events fail, and lists them on Retry", async () => {
+    const services: Services = { search: [CLUB], events: [event('later', 'Trivia Night', -20, 60)], fail: ['getEvents'] }
+    serve(services)
+    renderMap()
+    await search('club')
+    await userEvent.click(await within(panel()).findByRole('button', { name: /Sugar Club/ }))
+    await userEvent.click(await within(panel()).findByRole('tab', { name: 'events' }))
+    expect(await within(panel()).findByText("Couldn't load the events")).toBeInTheDocument()
+    expect(within(panel()).queryByText('No Upcoming Events')).not.toBeInTheDocument()
+    services.fail = []
+    await userEvent.click(within(panel()).getByRole('button', { name: 'Retry' }))
+    expect(await within(panel()).findByRole('button', { name: 'Trivia Night' })).toBeInTheDocument()
+  })
+
+  it('keeps the events listed when the read after a like fails', async () => {
+    const services: Services = { search: [CLUB], events: [event('later', 'Trivia Night', -20, 60)] }
+    const seen = serve(services)
+    renderMap()
+    await search('club')
+    await userEvent.click(await within(panel()).findByRole('button', { name: /Sugar Club/ }))
+    await userEvent.click(await within(panel()).findByRole('tab', { name: 'events' }))
+    await within(panel()).findByRole('button', { name: 'Trivia Night' })
+    services.fail = ['getEvents']
+    const reads = seen.length
+    await userEvent.click(within(panel()).getByRole('button', { name: 'Like' }))
+    await waitFor(() => expect(seen.slice(reads).some((r) => r.kind === 'getEvents')).toBe(true))
+    await act(async () => {})
+    expect(within(panel()).getByRole('button', { name: 'Trivia Night' })).toBeInTheDocument()
   })
 
   it("offers JUMP IN on a live event's card and REMIND ME on one yet to start", async () => {
