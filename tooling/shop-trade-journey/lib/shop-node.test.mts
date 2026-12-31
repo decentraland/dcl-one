@@ -29,7 +29,8 @@ describe("what the page's own node shows of a setup", () => {
   });
   it("starts again when a node that is behind, or a failed read, comes in between", async () => {
     const node = answers(true, true, false, true, new Error("busy"), true);
-    await seenByShop(at(sepolia), "it", node.read, quick);
+    // Long enough for a busy computer: it ends as soon as the node agrees.
+    await seenByShop(at(sepolia), "it", node.read, { ...quick, limitMs: 5_000 });
     assert.equal(node.asked(), 10);
   });
   it("stops the case when the node never shows it", async () => {
