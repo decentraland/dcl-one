@@ -600,6 +600,25 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
       expect(chosen()).toEqual([[undefined, undefined, undefined], [undefined, undefined, "buy"]]);
     });
 
+    it("offers the fee to pay once the relay sends nothing of the retry, says that it may be paid twice, and pays for that one", async () => {
+      const refused = refusal("high_congestion");
+      refused.call!.exit = exit("pay");
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(held("sale", exit("buy"))).mockImplementationOnce(async (opts) => {
+        opts.onStep?.("sale");
+        throw refused;
+      });
+      open();
+      await act(async () => fireEvent.click(await buyButton()));
+      await screen.findByTestId("order-warned");
+      await press("Try again");
+      const pay = await screen.findByRole("button", { name: "Pay the fee yourself" });
+      expect(screen.getByRole("dialog")).toHaveTextContent("If your last try also goes through, you may pay the network fee twice.");
+      await vi.waitFor(() => expect(pay).toBeEnabled());
+      await act(async () => fireEvent.click(pay));
+      await screen.findByTestId("order-complete");
+      expect(chosen().at(-1)).toEqual(["sale", undefined, "pay"]);
+    });
+
     it("keeps that choice while the approval before it is warned of too", async () => {
       vi.mocked(executeLegacyOrder).mockImplementationOnce(held("sale", exit("buy"))).mockImplementationOnce(held("approval", exit("allow")));
       open();

@@ -2209,17 +2209,68 @@ describe("a MANA approval still confirming", () => {
       expect(nonces[1]).toBe(nonces[0]);
     });
 
-    it("isn't paid for from the wallet while the relay may still run the first one", async () => {
+    /** The first try's answer is lost by the relay, and then the relay refuses the retry: what its buyer may pay for. */
+    const refusedRetry = async (wallet: FakeWallet) => {
       book(ONE);
       loses(1);
-      const wallet = fakeWallet();
       await buyOne(wallet);
       const again = chosen((await buyOne(wallet)).error);
       refuses(1, "high_congestion", 503);
-      const refused = (await buyOne(wallet, { again })).error;
-      expect(refused).toBeInstanceOf(EarlierMayRunError);
-      expect(refused).toMatchObject({ exit: undefined });
+      const refused = (await buyOne(wallet, { again })).error as MetaTransactionError;
+      expect(refused).toMatchObject({ name: "MetaTransactionError", notSent: true });
+      return { again, paying: refused.call!.exit! };
+    };
+
+    it("is paid for once while the relay may still run the first one, only after the relay said that it sent nothing", async () => {
+      const wallet = fakeWallet();
+      const { again, paying } = await refusedRetry(wallet);
       expect((await buyOne(wallet, { again, paid: "sale" })).error).toBeInstanceOf(EarlierMayRunError);
+      expect(wallet.sent).toEqual([]);
+      expect((await buyOne(wallet, { again: paying, paid: "sale" })).error).toBeUndefined();
+      expect(wallet.sent.map((tx) => calls(LEGACY_MARKETPLACE_ABI, tx.data))).toEqual([["executeOrder", [BOOK.collection.toLowerCase(), 42n, AMOUNT]]]);
+      expect((await buyOne(wallet, { again: paying, paid: "sale" })).error).toBeDefined();
+      expect(wallet.sent).toHaveLength(1);
+    });
+
+    it("is offered again after each refusal while the relay keeps refusing", async () => {
+      const wallet = fakeWallet();
+      const { paying } = await refusedRetry(wallet);
+      refuses(1, "quota_reached", 503);
+      const next = (await buyOne(wallet, { again: paying })).error as MetaTransactionError;
+      expect(next).toMatchObject({ name: "MetaTransactionError", notSent: true });
+      expect((await buyOne(wallet, { again: next.call!.exit, paid: "sale" })).error).toBeUndefined();
+      expect(wallet.sent).toHaveLength(1);
+    });
+
+    it("can be tried as often as its buyer wants, and never paid for, while the relay doesn't answer", async () => {
+      book(ONE);
+      const wallet = fakeWallet();
+      loses(1);
+      await buyOne(wallet);
+      const nonces = new Set<unknown>();
+      for (let n = 0; n < 3; n++) {
+        const again = chosen((await buyOne(wallet)).error);
+        expect((await buyOne(wallet, { again, paid: "sale" })).error).toBeInstanceOf(EarlierMayRunError);
+        loses(1);
+        const { error } = await buyOne(wallet, { again });
+        expect(error).toBeInstanceOf(OutcomeUnknownError);
+        expect(error).not.toBeInstanceOf(MetaTransactionError);
+      }
+      for (const typed of wallet.signed) nonces.add((typeof typed === "string" ? JSON.parse(typed) : typed).message.nonce);
+      expect([wallet.signed.length, nonces.size, wallet.sent.length]).toEqual([4, 1, 0]);
+    });
+
+    it.each<[string, () => ReturnType<typeof orderedBy>]>([
+      ["another order", () => orderedBy(SELLER, AMOUNT, OTHER)],
+      ["another price", () => orderedBy(SELLER, AMOUNT + 1n, ONE)],
+      ["another seller", () => orderedBy(OTHER_SELLER, AMOUNT, ONE)],
+      ["an order it can't read", () => ({ ...orderedBy(SELLER, AMOUNT, ONE), answer: () => { throw new Error("no answer"); } })],
+    ])("sends nothing for whoever chose to pay when the chain then has %s", async (_, now) => {
+      const wallet = fakeWallet();
+      const { paying } = await refusedRetry(wallet);
+      restore?.();
+      restore = fakeChain({ contracts: { [VENUE]: now(), [BOOK.collection]: heldBy(SELLER, VENUE), [MANA_POLYGON]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "allowance" ? AMOUNT : 0n) } } });
+      expect((await buyOne(wallet, { again: paying, paid: "sale" })).error).toBeDefined();
       expect(wallet.sent).toEqual([]);
     });
 

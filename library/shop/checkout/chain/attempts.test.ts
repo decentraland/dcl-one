@@ -284,9 +284,22 @@ describe("an order bought by its token alone", () => {
     expect(await again("0xaa", { ...chose(exit), nonce: 4n })).toMatchObject({ nonce: 4n });
   });
 
-  it("isn't paid for beside one the relay may still run, though its owner was warned", async () => {
+  it("isn't paid for beside one the relay may still run until the relay says that it sent nothing of the retry", async () => {
     await again("0xaa");
     await expect(again("0xaa", { route: "wallet", ...chose(await warnedOf("0xaa", { route: "wallet" })) })).rejects.toThrow(AttemptOpenError);
+    const turn = await again("0xaa", { ...chose(await warnedOf("0xaa")), answer: "refused" });
+    const paying = chose(turn.exit!());
+    await again("0xaa", { route: "wallet", ...paying });
+    // The choice was of one payment.
+    await expect(again("0xaa", { route: "wallet", ...paying })).rejects.toThrow(AttemptOpenError);
+  });
+
+  it("isn't paid for once the chain shows the relay's over, nor while it can't be read", async () => {
+    await again("0xaa");
+    const turn = await again("0xaa", { ...chose(await warnedOf("0xaa")), answer: "refused" });
+    const paying = chose(turn.exit!());
+    await expect(again("0xaa", { route: "wallet", ...paying, nonce: new Error("no answer") })).rejects.toThrow(AttemptOpenError);
+    await expect(again("0xaa", { route: "wallet", ...paying, nonce: 5n })).rejects.toThrow(AttemptEndedError);
   });
 
   it("goes by the relay, or paid for, beside one from the wallet, and each time with a warning of its own", async () => {

@@ -257,8 +257,9 @@ export type Seen = {
  * this sign-in, while its thing's revision is this one. Any other call, or a request more or less, takes a new warning.
  * For the warning's words: `hashes`, the transactions known of those, and `other`, that one of them is for another order, or
  * allows another amount of MANA. `pays`: it was held back on its way to the wallet, which sends it for its network fee.
+ * `refused`: the relay was asked for this retry and said that it sent nothing.
  */
-export type Exit = { readonly call: string; readonly open: readonly string[]; readonly revision: string | null; readonly signIn?: number; readonly hashes?: readonly string[]; readonly other?: boolean; readonly pays?: boolean };
+export type Exit = { readonly call: string; readonly open: readonly string[]; readonly revision: string | null; readonly signIn?: number; readonly hashes?: readonly string[]; readonly other?: boolean; readonly pays?: boolean; readonly refused?: boolean };
 
 /** How the chain tells that a request is over. A read that fails throws, or answers false: the request stays open. */
 export type AttemptReads = {
@@ -517,8 +518,10 @@ export function createAttempts(host: AttemptHost) {
       const check = () => stillOpen(subject, reads, seen);
       const exitNow = () => exitOf(call, route, subject, earlier, review, reviewed);
       const exit = again ? undefined : exitNow();
-      // The relay's pins the nonce, so that at most one of the two runs: none is paid for beside it.
-      const warned = !!exit && sameExit(review.exit, exit) && (route === "relay" || nonces.size === 0);
+      // The relay's pins the nonce, so that at most one of the two runs: none is paid for beside it. What it signed for never
+      // expires, so an order, which its marketplace sells once, may be, after the relay said that it sent nothing of the retry.
+      const soldOnce = buysOrderOnce(call);
+      const warned = !!exit && sameExit(review.exit, exit) && (route === "relay" || nonces.size === 0 || (soldOnce && !!review.exit?.refused));
       if (earlier.length > 0 && !again && !warned) throw new AttemptOpenError([...new Set(earlier.map((attempt) => attempt.route))], check, exit);
       const [nonce] = nonces;
       // It goes at that one's nonce only while the chain is there: unread, or read by a node behind, nothing tells that it is.
@@ -530,7 +533,10 @@ export function createAttempts(host: AttemptHost) {
         check,
         nonce: nonce === undefined ? undefined : BigInt(nonce),
         earlier: earlier.length > 0,
-        exit: () => (warned && nonces.size === 0 ? exitNow() : undefined),
+        exit() {
+          const next = warned && (nonces.size === 0 || soldOnce) ? exitNow() : undefined;
+          return next && route === "relay" ? { ...next, refused: true } : next;
+        },
         open(signed) {
           const attempt: Omit<Attempt, "id"> = { route, call: operation, exact, nonce: signed?.toString(), at: Date.now(), by: signInOf(review) };
           const key = host.newId();
