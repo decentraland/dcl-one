@@ -250,9 +250,11 @@ async function callsMade(c: Context, note: (text: string) => void) {
   return made.flat();
 }
 
-/** The only send in these store cases is the cancellation. Cleanup can take over until a submission is possible. */
-const storeCancellations = new WeakSet<Person>();
-export function oneStoreCancellation(x: Person) { storeCancellations.add(x); }
+/** A price change closes the first listing and creates a separate listing to clean up. */
+const storeCancellations = new WeakMap<Person, { original?: Hex; replacementAttempted?: boolean }>();
+export function oneStoreCancellation(x: Person, reprice = false) {
+  storeCancellations.set(x, { original: reprice ? x.wallet.signed[0]?.signature : undefined });
+}
 
 /** Cancels each listing, offer and discount that `x` signed in the run and that nobody took or cancelled in it, whether or not the
  * Shop has it. A listing of a token that moved is no longer shown, and would be good again if the token came back. `left`:
@@ -262,6 +264,8 @@ export async function cancelLeftOpen(c: Context, x: Person, note: (text: string)
   const made = open.length ? await callsMade(c, note) : [];
   const left: string[] = [];
   let cancelled = 0;
+  const store = storeCancellations.get(x);
+  let originalClosed = false;
   for (const trade of open) {
     let cancellation: Hex;
     try { cancellation = trade.ends(); }
@@ -272,11 +276,16 @@ export async function cancelLeftOpen(c: Context, x: Person, note: (text: string)
     const previous = made.find(({ to, input }) => to === trade.contract.toLowerCase() &&
       terminal(input, cancellation, !trade.usageKey && trade.message.sent !== undefined));
     if (previous) {
+      if (store?.original === trade.signature) originalClosed = true;
       if (previous.timeout) note(`The transaction named in the relay’s 504 already succeeded for ${x.name}’s signed order. No second cancellation was sent.`);
       continue;
     }
+    // A verified cancellation of the first listing does not spend the replacement's cleanup attempt.
     // A definite RPC refusal retracts the hash, but still consumes the single direct attempt.
-    if (storeCancellations.has(x) && (x.wallet.submissions || (await allSent(x, 0)).length)) {
+    if (store && originalClosed && !store.replacementAttempted && x.wallet.signed.length === 2 &&
+        trade.signature === x.wallet.signed[1]!.signature && trade.signature !== store.original) {
+      store.replacementAttempted = true;
+    } else if (store && (x.wallet.submissions || (await allSent(x, 0)).length)) {
       left.push("Reconcile " + x.name + "’s store cancellation before trying again. It may still be open. No second payment was requested.");
       continue;
     }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Browser } from "playwright-core";
 import { concatHex, encodeFunctionData, padHex, stringToHex, toHex, zeroHash, type Hex } from "viem";
-import { CALLS } from "./asked.mts";
+import { askedToSend, askedToSign, CALLS } from "./asked.mts";
 import { AMOY } from "./places.mts";
 import { cancelCall, cancelLeftOpen } from "./direct.mts";
 import type { Context, Person } from "./scenarios.mts";
@@ -720,7 +720,7 @@ describe("relayFull", () => {
   });
 });
 
-describe("a removal through Manage", () => {
+describe("a cancellation in Create or through Manage", () => {
   const hash = toHex(71, { size: 32 });
   const from = toHex(45, { size: 20 });
   const collection = toHex(42, { size: 20 });
@@ -737,26 +737,41 @@ describe("a removal through Manage", () => {
   const word = (n: number) => toHex(n, { size: 32 });
   const data = concatHex(["0xd8ed1acc", padHex(from), word(96), word(128 + (call.length - 2) / 2),
     word((call.length - 2) / 2), call, word(65), padHex(sig, { size: 96, dir: "right" })]);
-  async function setup() {
+  async function setup(create = false) {
     const { guardRemoval, mayPayRemoval } = await import("./creator.mts");
-    const { actor, routes } = await opened(false);
+    const { actor, routes, relays, main } = await opened(false);
     const a = Object.assign(actor, { address: from }) as Person;
     a.wallet.signed.push(listing);
-    let forwards = 0, direct = 0, aborts = 0;
-    a.wallet.sendOwn = async () => { direct++; a.wallet.sent.push(hash); return hash; };
+    let forwards = 0, aborts = 0;
+    const sends: Hex[] = [];
+    a.wallet.sendOwn = async tx => {
+      const directHash = toHex(72 + sends.length, { size: 32 });
+      sends.push(tx.data!);
+      a.wallet.submissions++;
+      a.wallet.sent.push(directHash);
+      return directHash;
+    };
     const c = { a, b: {}, gas: true, sites: SITE, chain: {
       chain: { id: 80002 },
       waitForTransactionReceipt: async () => ({ status: "success" }),
-      getTransaction: async () => ({ to, input: direct ? call : data }),
+      getTransaction: async (q: { hash: Hex }) => ({ to, input: q.hash === hash ? data : sends[Number(BigInt(q.hash)) - 72] }),
     } } as unknown as Context;
     const url = SITE + "/create/collections/fixture";
-    const main = {};
-    const gate = await guardRemoval(c, url);
-    gate.bind({ mainFrame: () => main, url: () => url } as never);
+    const before = routes.length;
+    if (!create) {
+      const gate = await guardRemoval(c, url);
+      gate.bind({ mainFrame: () => main, url: () => url } as never);
+    }
     const sign = () => a.wallet.signedMeta!(to, call, sig, 0n, false);
     const post = async (status: number, reply: object, body: unknown = { transactionData: { from, params: [to, data] } }) => {
-      const req = { frame: () => main, method: () => "POST", url: () => SITE + "/transactions-api/v1/transactions",
-        redirectedFrom: () => null, postDataJSON: () => body, postData: () => JSON.stringify(body) };
+      const event = create ? relays("/transactions-api/v1/transactions", "POST", body as object) : undefined;
+      if (routes.length === before) {
+        event?.fails();
+        return;
+      }
+      const req = Object.assign(event?.request ?? { frame: () => main, method: () => "POST",
+        url: () => SITE + "/transactions-api/v1/transactions", postDataJSON: () => body },
+        { redirectedFrom: () => null, postData: () => JSON.stringify(body) });
       await routes.at(-1)!.handler({
         request: () => req,
         fetch: async (opts: { postData: string; maxRetries: number; maxRedirects: number }) => {
@@ -765,11 +780,78 @@ describe("a removal through Manage", () => {
           if (!status) throw new Error("lost");
           return { status: () => status, json: async () => reply };
         },
-        fulfill: async () => {}, abort: async () => { aborts++; },
+        fulfill: async () => { event?.answers(status, reply); },
+        abort: async () => { aborts++; event?.fails(); },
       } as never);
     };
-    return { a, sign, post, counts: () => [forwards, direct, aborts], mayPay: () => mayPayRemoval(a),
+    return { a, c, url, sends, sign, post, counts: () => [forwards, sends.length, aborts], mayPay: () => mayPayRemoval(a),
       cleanup: () => cancelLeftOpen(c, a) };
+  }
+  for (const id of ["UC-23a", "UC-23b"]) {
+    for (const mode of ["lost", "stale", "refused", "fallback", "missing receipt", "confirmed"]) {
+      it(id + " checks the original listing and the relay reply through cleanup when " + mode, async t => {
+        const { CASES } = await import("./cases.mts");
+        const { OFF_SALE } = await import("./creator.mts");
+        const f = await setup(true);
+        const steps = CASES.find(s => s.id === id)!.steps(f.c);
+        t.mock.method(globalThis, "fetch", async () => Response.json({ data: [
+          { name: OFF_SALE, contractAddress: collection, itemId: "2", available: 10 },
+        ] }));
+        await steps[1]!.run({} as never);
+        const action = steps.find(step => step.part === "when")!;
+        const by = { from, chain: 80002 };
+        const asks = action.asks!;
+        assert.ok(asks !== "any" && typeof asks[0] === "function" && asks[1] && typeof asks[1] !== "function");
+        const sign = asks[0], fallback = asks[1].maybe;
+        const request = (functionData: Hex) => askedToSign({ domain: { verifyingContract: to }, primaryType: "MetaTransaction",
+          message: { functionData }, types: {} }, by);
+        const replacement = { ...listing, signature: ("0x" + "11".repeat(64) + "1c") as Hex };
+        const other = cancelCall(from, replacement);
+        const submit = id === "UC-23a" ? "update-price-submit" : "remove-listing-confirm";
+        const element = (name: string) => ({
+          getByTestId: element, filter() { return this; }, getByText() { return this; },
+          or() { return this; }, first() { return this; }, isVisible: async () => name !== "sale-error-modal",
+          waitFor: async () => {}, scrollIntoViewIfNeeded: async () => {}, fill: async () => {},
+          click: async () => {
+            if (!name.includes(submit)) return;
+            sign(request(call));
+            f.sign();
+            if (mode === "stale") {
+              const stale = data.replace(sig.slice(2), replacement.signature.slice(2));
+              await f.post(200, { txHash: hash }, { transactionData: { from, params: [to, stale] } });
+            } else if (mode === "refused" || mode === "fallback") {
+              await f.post(503, { ok: false, not_sent: true });
+              if (mode === "fallback") {
+                assert.throws(() => fallback(askedToSend({ to, data: other }, by)), /signed in this run/);
+                fallback(askedToSend({ to, data: call }, by));
+                await f.a.wallet.sendOwn({ to, data: call }, 80002);
+              }
+            } else if (mode === "lost") await f.post(0, {});
+            else await f.post(200, { ok: true, txHash: hash });
+          },
+        });
+        Object.assign(f.a.page, { url: () => f.url, goto: async () => {}, getByTestId: element, locator: element });
+        const attempt = action.run({ shot: async () => {} } as never);
+        const accepted = ["confirmed", "fallback", "missing receipt"].includes(mode);
+        if (accepted) await attempt;
+        else await assert.rejects(attempt, /removal request/);
+        assert.equal(f.counts()[0], Number(mode !== "stale"));
+        assert.equal(f.a.relayed.length, 1);
+        if (mode === "stale") assert.ok(f.a.cut.length);
+        assert.throws(() => sign(request(other)), /signed in this run/);
+        if (accepted && id === "UC-23a") f.a.wallet.signed.push(replacement);
+        if (mode === "missing receipt") t.mock.method(f.c.chain, "waitForTransactionReceipt", async () => { throw new Error("pending"); });
+        const result = await f.cleanup();
+        if (mode === "lost" || mode === "missing receipt") assert.match(result.left.join(" "), /Reconcile/);
+        if (mode === "confirmed" || mode === "fallback") assert.deepEqual(result.left, []);
+        const expected = mode === "refused" || mode === "fallback" ? [call] : [];
+        if (id === "UC-23a" && (mode === "confirmed" || mode === "fallback")) expected.push(other);
+        assert.deepEqual(f.sends, expected);
+        await f.cleanup();
+        assert.deepEqual(f.sends, expected);
+        assert.throws(() => fallback(askedToSend({ to, data: call }, by)));
+      });
+    }
   }
   for (const [name, status, reply] of [
     ["bare throttle", 429, { ok: false, code: "rate_limited" }],

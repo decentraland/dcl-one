@@ -494,7 +494,24 @@ test("the report saves only checked Shop pictures and separates a missing view f
   const { readFileSync, readdirSync } = await import("node:fs");
   try {
     const history = amoyReport(dir, "UC-01i", origin, false);
+    const { runInNewContext } = await import("node:vm");
+    const waits: number[] = [];
+    const readiness: boolean[] = [];
     const page = (path: string, safe: boolean, after = path) => ({
+      waitForFunction: async (ready: () => boolean, _arg: unknown, opts: { timeout: number }) => {
+        waits.push(opts.timeout);
+        const image = (top: number, visible = true) => ({
+          complete: false, checkVisibility: () => visible,
+          getBoundingClientRect: () => ({ top, left: 0, bottom: top + 50, right: 50, height: 50, width: 50 }),
+        });
+        const card = image(100);
+        const document = { images: [card, image(1000), image(50, false)] };
+        const check = () => runInNewContext("(" + ready + ")()", { document, innerHeight: 600, innerWidth: 800 });
+        readiness.push(check());
+        card.complete = true;
+        readiness.push(check());
+        throw new Error("thumbnail is slow");
+      },
       url: () => path, frames: () => [{ evaluate: () => Promise.resolve(safe) }],
       evaluate: () => Promise.resolve(safe),
       screenshot: async () => { path = after; return Buffer.from("safe"); },
@@ -508,6 +525,8 @@ test("the report saves only checked Shop pictures and separates a missing view f
     await history.pageStopped(page(shop, true), "reading the pack");
     await history.photo(page(shop, true), "Visitor");
     const saved = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+    assert.deepEqual(waits, [5000, 5000, 5000]);
+    assert.deepEqual(readiness, [false, true, false, true, false, true]);
     assert.ok(saved.steps[0].notes.includes("Stopped while reading the pack."));
     assert.deepEqual(saved.steps[0].shots.map((s: {window: string}) => s.window), ["A", "Visitor"]);
     assert.ok(saved.planned.length > 1 && readdirSync(dir).includes("report.html"));

@@ -473,15 +473,26 @@ async function finishesInCreate(c: Context, s: StepTools): Promise<void> {
   await s.shot("Create says that it is done");
   await done.click();
 }
+async function openRemoval(c: Context, s: StepTools, name: string, reprice: boolean) {
+  const gate = c.gas ? await guardRemoval(c, undefined, reprice) : undefined;
+  const row = await opensInCreate(c, s, HATS, name);
+  gate?.bind(c.a.page);
+  return { row, gate };
+}
+
 export async function changesPrice(c: Context, s: StepTools, name: string, credits: number): Promise<void> {
-  await (await opensInCreate(c, s, HATS, name)).getByTestId("item-row-edit-price").click();
+  const { row, gate } = await openRemoval(c, s, name, true);
+  await row.getByTestId("item-row-edit-price").click();
   await c.a.page.getByTestId("update-price-input").fill(String(credits));
   await s.shot("the new price");
   await c.a.page.locator('[data-testid="update-price-submit"]:enabled').click({ timeout: PAGE_MS });
   await finishesInCreate(c, s);
+  gate?.finish();
 }
 export async function takesOffSale(c: Context, s: StepTools, name: string): Promise<void> {
-  await removeRow(c, s, await opensInCreate(c, s, HATS, name));
+  const { row, gate } = await openRemoval(c, s, name, false);
+  await removeRow(c, s, row);
+  gate?.finish();
 }
 async function removeRow(c: Context, s: StepTools, row: ReturnType<typeof rowOf>) {
   await row.getByTestId("item-actions").click();
@@ -559,13 +570,21 @@ function createCancellation(from: Hex, call: Hex, signature: Hex) {
 export const mayPayRemoval = (a: Person) => !a.cut.length && !a.wallet.submissions && a.relayed.length === 1 &&
   a.relay.length === 1 && a.relay[0]!.notSent === true;
 
-/** Install before Manage opens its tab. Only that tab can post the cancellation this wallet just signed. */
-export async function guardRemoval(c: Context, url: string) {
+export function requireRemoval(a: Person) {
+  const reply = a.relay[0];
+  const accepted = reply?.hash ? !a.wallet.submissions : reply?.notSent && a.wallet.sent.length === 1;
+  if (a.cut.length || a.relayed.length !== 1 || a.relay.length !== 1 || !accepted)
+    throw new Error("No confirmed removal request from Create");
+}
+
+/** Install before opening Create. Bind the collection page only once its item is visible. */
+export async function guardRemoval(c: Context, url?: string, reprice = false) {
   const { a } = c;
   const { wallet } = a;
-  if (!c.gas || wallet.holds || wallet.signedMeta || !a.relayReply || a.relayed.length || a.cut.length)
+  if (!c.gas || wallet.holds || wallet.signedMeta || wallet.signed.length !== 1 || wallet.submissions ||
+      !a.relayReply || a.relayed.length || a.cut.length)
     throw new Error("Expected one isolated removal");
-  oneStoreCancellation(a);
+  oneStoreCancellation(a, reprice);
   let tab: Person["page"] | undefined, submitted = false;
   let signed: NonNullable<Parameters<typeof checkPost>[2]> | undefined;
   const stop = () => {
@@ -580,7 +599,7 @@ export async function guardRemoval(c: Context, url: string) {
     const req = route.request();
     if (req.method() !== "POST") return route.fallback();
     if (!tab || submitted || !signed || a.cut.length || req.url() !== c.sites + "/transactions-api/v1/transactions" ||
-        req.redirectedFrom() || req.frame() !== tab.mainFrame() || tab.url() !== url || a.relayed.length) return stop();
+        req.redirectedFrom() || req.frame() !== tab.mainFrame() || tab.url() !== url) return stop();
     let postData: string;
     try {
       const body = req.postDataJSON();
@@ -588,7 +607,12 @@ export async function guardRemoval(c: Context, url: string) {
       postData = JSON.stringify(body);
     } catch { return stop(); }
     submitted = true;
+    // The original page registers its request before routing. The Manage tab has no such listener.
     const record = a.relayReply!(req);
+    if (a.relayed.length !== 1 || a.relay.length) {
+      record(0, null);
+      return stop();
+    }
     try {
       const response = await route.fetch({ maxRedirects: 0, maxRetries: 0, postData });
       record(response.status(), await response.json().catch(() => null));
@@ -600,9 +624,16 @@ export async function guardRemoval(c: Context, url: string) {
     }
   }));
   return {
-    bind(page: Person["page"]) { tab = page; },
+    bind(page: Person["page"]) {
+      const target = new URL(page.url());
+      if (tab || target.origin !== c.sites || !/^\/create\/collections\/[\w-]+$/.test(target.pathname) ||
+          target.search || target.hash || (url ? url !== target.href : page !== a.page)) return stop();
+      url = target.href;
+      tab = page;
+    },
     finish() {
-      if (!submitted || a.cut.length || !(a.relay[0]?.hash || wallet.sent.length)) throw new Error("No confirmed removal request from Manage");
+      if (!submitted) return stop();
+      requireRemoval(a);
     },
   };
 }
