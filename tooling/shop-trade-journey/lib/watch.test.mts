@@ -351,3 +351,83 @@ describe("A's NAME after a transfer", () => {
     });
   }
 });
+
+describe("returning to My store after Manage", () => {
+  for (const fails of [false, true]) it("changes visibility once each way when Manage " + (fails ? "fails" : "finishes"), async () => {
+    const { runInNewContext } = await import("node:vm");
+    const { visitTab } = await import("./browser.mts");
+    const events: string[] = [], notes: string[] = [];
+    const document = Object.create({ hidden: false, visibilityState: "visible" });
+    document.dispatchEvent = (e: Event) => {
+      assert.equal(e.type, "visibilitychange");
+      assert.ok(e.bubbles);
+      events.push(document.visibilityState + " " + document.hidden);
+    };
+    const store = {
+      evaluateHandle: async (start: () => unknown) => {
+        const handle = runInNewContext("(" + start + ")()", { document, Event });
+        return { evaluate: async (fn: (value: unknown) => unknown) => fn(handle), dispose: async () => {} };
+      },
+      bringToFront: async () => { events.push("front"); },
+    };
+    const tab = { close: async () => { events.push("closed"); } };
+    const work = visitTab(store as never, tab as never, { note: message => notes.push(message) }, async () => {
+      assert.equal(document.hidden, true);
+      events.push("Manage");
+      if (fails) throw new Error("Manage failed");
+    });
+    if (fails) await assert.rejects(work, /Manage failed/);
+    else await work;
+    assert.deepEqual(events, ["hidden true", "Manage", "closed", "front", "visible false"]);
+    assert.ok(!Object.hasOwn(document, "hidden") && !Object.hasOwn(document, "visibilityState"));
+    assert.match(notes.join(" "), /simulat/i);
+  });
+
+  it("judges the original store tab by the sale status and records whether the page read again", async () => {
+    const { EventEmitter } = await import("node:events");
+    const { storeReads } = await import("./creator.mts");
+    const origin = "https://shop.invalid";
+    const contract = "collection";
+    const request = (path = "items", collection = contract, host = origin) => ({
+      method: () => "GET", existingResponse: () => ({ ok: () => true }),
+      url: () => host + "/shop-api/v3/catalog/" + path + "?contractAddress=" + collection + "&first=1000&listingType=primary",
+    });
+    for (const again of [false, true]) for (const offSale of [false, true]) {
+      let now = 0;
+      const page = new EventEmitter();
+      const notes: string[] = [];
+      const s = { note: (message: string) => notes.push(message), shot: async () => {} };
+      const reads = storeReads(page as never, origin, contract, () => now);
+      page.emit("requestfinished", request());
+      now = 1500;
+      page.emit("requestfinished", request("shop"));
+      const previous = request();
+      page.emit("request", previous);
+      now = 10_000;
+      page.emit("requestfinished", request("items", "different"));
+      const at = now = again ? 41_500 : 12_500;
+      reads.returned();
+      page.emit("requestfinished", previous);
+      for (const req of [request("items", "another"), request("items", contract, "https://other.invalid")])
+        page.emit("request", req);
+      if (again) {
+        page.emit("request", request("shop"));
+        page.emit("request", request());
+      }
+      const clock = { now: () => now, pause: async (ms: number) => { now += ms; } };
+      const check = reads.check(s, () => observe(async () =>
+        ({ ok: offSale, shown: offSale ? "Put on sale" : "On sale for 2 Credits" }), s, "Hat off sale", true, clock));
+      const timing = again ? /41[.]5s.*new items read after.*40[.]0s.*new shop read after/ :
+        /12[.]5s.*under 30s.*no new items read.*11[.]0s.*no new shop read/;
+      if (offSale) await check;
+      else await assert.rejects(check, error => {
+        assert.match(String(error), /On sale for 2 Credits/);
+        assert.match(String(error), timing);
+        return true;
+      });
+      assert.equal(now, at + (offSale ? 30_000 : 60_000));
+      assert.match(notes.join(" "), timing);
+      assert.equal(page.listenerCount("request") + page.listenerCount("requestfinished"), 0);
+    }
+  });
+});

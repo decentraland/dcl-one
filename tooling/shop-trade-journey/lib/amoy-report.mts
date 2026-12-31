@@ -28,6 +28,13 @@ async function picture(page: Page, origin: string) {
   purchasePictures(page, origin);
   const safe = async () => page.url() === url.href && await pictured.get(page)!() && await safeShopPage(page, origin);
   if (!await safe()) return;
+  await page.waitForFunction(() => Array.from(document.images).every(image => {
+    if (image.complete || !image.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return true;
+    const rect = image.getBoundingClientRect();
+    return rect.width === 0 || rect.height === 0 || rect.bottom <= 0 || rect.right <= 0 ||
+      rect.top >= innerHeight || rect.left >= innerWidth;
+  }), undefined, { timeout: 5000, polling: 100 }).then(handle => handle.dispose()).catch(() => {});
+  if (!await safe()) return;
   const image = await page.screenshot({ timeout: 5000,
     style: "[data-e2e-address], [data-testid^=otp-input], input[type=email], iframe { visibility:hidden!important }" });
   if (await safe() && page.url() === url.href) return image;
