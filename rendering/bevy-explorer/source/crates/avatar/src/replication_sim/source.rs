@@ -188,9 +188,16 @@ pub struct SourceFrame {
     /// Under the movement scene, the clip the scene plays and whether it is an idle one; it rides
     /// the animation packet. `None` when no scene drives the avatar.
     pub scene_clip: Option<(Clip, bool)>,
+    /// The scene's clip is its Run, a file of its own to the sender, which the rig shows as its one
+    /// clip for the jog and the run.
+    pub runs: bool,
     /// The speed the scene plays its clip at: 1 but for a key script's locomotion
     /// ([`Locomotion`]).
     pub scene_speed: f32,
+    /// The gait whose step the scene sounds on this frame, as a foot lands: a key script's player
+    /// alone steps ([`Locomotion`]). The scene's other sounds (jumps, landings, the glider) are not
+    /// modelled.
+    pub step: Option<Gait>,
 }
 
 /// The gait clip for a horizontal speed, at the velocity fallback's thresholds.
@@ -253,7 +260,7 @@ const TAP_MARGIN: f64 = 1e-6;
 /// movement blend's indices; `common::structs::MoveKind` starts with the same four but goes on to
 /// the jumps, falls and glides the fallback picks, which the blend has no index for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Gait {
+pub enum Gait {
     #[default]
     Idle,
     Walk,
@@ -271,7 +278,37 @@ impl Gait {
     fn clip_speed(self) -> f32 {
         [0.0, WALK_CLIP_SPEED, JOG_CLIP_SPEED, RUN_CLIP_SPEED][self.index()]
     }
+
+    /// The gait's step files, by name and how many there are, and the least time between two of its
+    /// steps, seconds (`STEPS` of `movement-scene/src/sounds.ts`). Standing keys take the walk's.
+    fn steps(self) -> (&'static str, usize, f32) {
+        match self {
+            Self::Idle | Self::Walk => ("walk", 8, 0.37),
+            Self::Jog => ("light", 4, 0.31),
+            Self::Run => ("run", 8, 0.25),
+        }
+    }
+
+    /// The step file that `draw`, in `[0, 1)`, picks of the gait's.
+    pub fn step_file(self, draw: f64) -> String {
+        let (name, files, _) = self.steps();
+        let file = (draw * files as f64) as usize + 1;
+        format!("avatar_footstep_{name}{file:02}")
+    }
 }
+
+/// The frames, 60 a second, at which the feet land on the scene's Walk, Jog and Run, by their index
+/// in the locomotion tree, less one (`STEP_MARKS` of `movement-scene/src/sounds.ts`).
+const STEP_MARKS: [[f32; 2]; 3] = [[1.0, 31.0], [3.0, 23.0], [1.0, 17.0]];
+/// How far Run's normalized time stands from the gait phase, which is Walk's
+/// (`movement-scene/src/animation-parameters.ts`).
+const RUN_GAIT_PHASE_OFFSET: f32 = -0.08;
+/// Where the feet pass each other in the gait phase, and how far past it a start from Idle opens
+/// (`FEET_PASS` and `START_PAST_FEET_PASS` of `movement-scene/src/animation-parameters.ts`).
+const FEET_PASS: [f32; 2] = [0.286, 0.784];
+const START_PAST_FEET_PASS: f32 = 0.107;
+/// A step sounds only above this movement blend (`movement-scene/src/sounds.ts`).
+const STEP_MOVE_BLEND: f32 = 0.1;
 
 /// The rig's clip for each of the scene's locomotion clips: it has one for the jog and the run.
 const LOCOMOTION_CLIPS: [Clip; 4] = [Clip::Idle, Clip::Walk, Clip::Run, Clip::Run];
@@ -290,12 +327,35 @@ struct Locomotion {
     stop_from_walk: bool,
     /// The scene's clip on the last frame, by its index in the locomotion tree.
     clip: usize,
+    /// How far through its cycle the gait clip is, as Walk has it: the gaits share it, and it moves
+    /// on at Idle's rate while Idle plays.
+    phase: f32,
+    /// Whether a foot landed on the last frame. The scene sounds its step a frame after it lands: it
+    /// hears the foot in the engine's report of the playback, which a tick reads a frame old
+    /// (`movement-scene/src/sounds.ts`). In 30 jogs of live sessions, timed by the inputs that carry
+    /// the steps, they sound 33 ms later than they would with neither this frame nor the one by
+    /// which the locomotion follows the player's speed ([`Self::step`]).
+    landed: bool,
+    /// Seconds since the last step sounded; `None` before the first.
+    since_step: Option<f32>,
+}
+
+/// What the movement scene's locomotion plays on one frame.
+struct Played {
+    clip: Clip,
+    /// [`SourceFrame::runs`].
+    runs: bool,
+    speed: f32,
+    /// The cross-fade into the clip, seconds.
+    transition: f32,
+    /// The step that sounds, for a player on the ground.
+    step: Option<Gait>,
 }
 
 impl Locomotion {
-    /// The clip the scene plays this frame of `dt` seconds, its speed and the cross-fade into it,
-    /// for the gait the keys ask and the horizontal speed the player came into the frame at.
-    fn step(&mut self, gait: Gait, speed: f32, dt: f32) -> (Clip, f32, f32) {
+    /// What the scene plays this frame of `dt` seconds for the gait the keys ask and the horizontal
+    /// speed the player came into the frame at.
+    fn step(&mut self, gait: Gait, speed: f32, dt: f32, grounded: bool) -> Played {
         let target = match gait {
             Gait::Idle => 0.0,
             _ => (speed / gait.clip_speed()).min(1.0) * gait.index() as f32,
@@ -325,7 +385,7 @@ impl Locomotion {
         if self.stop_from_walk && clip == 1 {
             clip = 0;
         }
-        self.clip = clip;
+        let before = std::mem::replace(&mut self.clip, clip);
         // the tree plays its children at their lengths weighed by the blend between the two
         // nearest; above the gait's clip speed, faster still
         let i = (self.blend.floor() as usize).min(2);
@@ -340,11 +400,67 @@ impl Locomotion {
         } else {
             TRANS_LOCOMOTION
         };
-        (
-            LOCOMOTION_CLIPS[clip],
-            LOCOMOTION_LENGTHS[clip] / tree * raised,
+        let speed = LOCOMOTION_LENGTHS[clip] / tree * raised;
+        Played {
+            clip: LOCOMOTION_CLIPS[clip],
+            runs: clip == Gait::Run.index(),
+            speed,
             transition,
-        )
+            step: self.foot(gait, before, speed, dt, grounded),
+        }
+    }
+
+    /// Moves the gait phase on by a frame of `dt` seconds of the clip at `speed`, `before` being the
+    /// last frame's clip, and gives the step that sounds on it: a foot landed, no sooner than the
+    /// gait's interval after the last.
+    fn foot(
+        &mut self,
+        gait: Gait,
+        before: usize,
+        speed: f32,
+        dt: f32,
+        grounded: bool,
+    ) -> Option<Gait> {
+        if let Some(since) = &mut self.since_step {
+            *since += dt;
+        }
+        let idle = Gait::Idle.index();
+        if before == idle && self.clip != idle {
+            let pass = FEET_PASS.into_iter().find(|pass| *pass >= self.phase);
+            self.phase = (pass.unwrap_or(FEET_PASS[0]) + START_PAST_FEET_PASS).fract();
+            self.landed = false;
+            return None;
+        }
+        let from = self.phase;
+        // Idle's own rate while it plays, though the tree still blends out of the gait
+        let rate = if self.clip == idle { 1.0 } else { speed };
+        self.phase = (from + dt * rate / LOCOMOTION_LENGTHS[self.clip]).fract();
+        let marks = STEP_MARKS.get(self.clip.checked_sub(1)?)?;
+        let to = self.phase;
+        let offset = if self.clip == Gait::Run.index() {
+            RUN_GAIT_PHASE_OFFSET
+        } else {
+            0.0
+        };
+        let crossed = |frame: f32| {
+            let mark = frame / 60.0 / LOCOMOTION_LENGTHS[self.clip] - offset;
+            if to < from {
+                mark > from || mark <= to
+            } else {
+                mark > from && mark <= to
+            }
+        };
+        let lands = marks.iter().any(|mark| crossed(*mark));
+        let heard = std::mem::replace(&mut self.landed, lands);
+        let (_, _, interval) = gait.steps();
+        let sounds = grounded
+            && self.blend > STEP_MOVE_BLEND
+            && heard
+            && self.since_step.is_none_or(|since| since >= interval);
+        sounds.then(|| {
+            self.since_step = Some(0.0);
+            gait
+        })
     }
 }
 
@@ -994,17 +1110,22 @@ impl Body {
         let landing = self.landed_at.is_some_and(|at| t - at < LANDING_TAIL);
         // a key script's player under the scene: its locomotion runs every frame, in the air too,
         // on the speed the frames up to this one gave the player
-        let locomotion = (input.keyed && input.scene)
-            .then(|| self.locomotion.step(input.gait, across.length(), dt));
+        let locomotion = (input.keyed && input.scene).then(|| {
+            self.locomotion
+                .step(input.gait, across.length(), dt, grounded)
+        });
+        let step = locomotion.as_ref().and_then(|played| played.step);
         let mut scene_speed = 1.0;
+        let mut runs = false;
         let (clip, transition) = match air {
             Air::DoubleJump => (Clip::DoubleJump, 0.1),
             Air::GlideOpen | Air::Gliding | Air::GlideClose => (Clip::Glide, 0.1),
             Air::Rise | Air::Fall => (Clip::Air, 0.1),
             Air::Ground => match locomotion {
-                Some((clip, speed, transition)) => {
-                    scene_speed = speed;
-                    (clip, transition)
+                Some(played) => {
+                    scene_speed = played.speed;
+                    runs = played.runs;
+                    (played.clip, played.transition)
                 }
                 // the scene plays the gait the input asks, from the moment it asks; the rig gives
                 // it the fallback's thresholds
@@ -1040,7 +1161,9 @@ impl Body {
             clip,
             transition,
             scene_clip: input.scene.then_some((clip, clip == Clip::Idle)),
+            runs,
             scene_speed,
+            step,
         }
     }
 }
@@ -1254,6 +1377,7 @@ impl Scenario {
             frame.clip = next.clip;
             frame.scene_clip = next.scene_clip;
             frame.scene_speed = next.scene_speed;
+            frame.runs = next.runs;
             frame.transition = next.transition;
         }
         if next.scene_clip.is_none() || idle(next) {
@@ -1916,6 +2040,23 @@ mod tests {
         assert_eq!(s.frames[stop].transition, TRANS_WALK_STOP);
     }
 
+    #[test]
+    fn a_stopped_players_gait_phase_moves_on_at_idles_rate() {
+        // half-way through the blend's ease back from the walk
+        let mut locomotion = Locomotion {
+            clip: Gait::Idle.index(),
+            blend: 0.5,
+            phase: 0.2,
+            ..Default::default()
+        };
+        locomotion.step(Gait::Idle, 0.0, 1.0 / 60.0, true);
+        let moved = locomotion.phase - 0.2;
+        assert!(
+            (moved - 1.0 / 60.0 / LOCOMOTION_LENGTHS[0]).abs() < 1e-5,
+            "{moved}"
+        );
+    }
+
     /// the rig's flight and locomotion copy these of the movement scene's numbers, which its file of
     /// constants does not hold or which leave the rig nothing to model
     #[test]
@@ -1936,6 +2077,18 @@ mod tests {
             env!("DCL_ONE_ROOT"),
             "/rendering/bevy-explorer/source/movement-scene/src/settings.ts"
         ));
+        const SOUNDS: &str = include_str!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/rendering/bevy-explorer/source/movement-scene/src/sounds.ts"
+        ));
+        let marks = |gait: Gait| {
+            let [right, left] = STEP_MARKS[gait.index() - 1];
+            format!("[frames({right}), frames({left})],")
+        };
+        let steps = |gait: Gait| {
+            let (name, files, interval) = gait.steps();
+            format!("{{ sounds: pool('{name}', {files}), interval: {interval} }}")
+        };
         for (source, line) in [
             // a released axis stops at once
             (CONSTANTS, "const HORIZONTAL_DAMP_TIME_GROUND = 0;".into()),
@@ -1948,6 +2101,38 @@ mod tests {
                 ANIMATOR,
                 "tr('Down', [AIRBORNE], 0.1, true, { exitTime: 0.778, interruption: SRC }),".into(),
             ),
+            (
+                PARAMETERS,
+                format!("const FEET_PASS = [{}, {}];", FEET_PASS[0], FEET_PASS[1]),
+            ),
+            (
+                PARAMETERS,
+                format!("const START_PAST_FEET_PASS = {START_PAST_FEET_PASS};"),
+            ),
+            (
+                PARAMETERS,
+                format!("= {{ [LOCOMOTION.run]: {RUN_GAIT_PHASE_OFFSET} }};"),
+            ),
+            (
+                SOUNDS,
+                format!("const STEP_MOVE_BLEND = {STEP_MOVE_BLEND:?};"),
+            ),
+            (
+                SOUNDS,
+                "avatar_footstep_${name}${String(i + 1).padStart(2, '0')}".into(),
+            ),
+            (SOUNDS, "const frames = (n: number) => n / 60;".into()),
+            (SOUNDS, format!("[LOCOMOTION.walk]: {}", marks(Gait::Walk))),
+            (SOUNDS, format!("[LOCOMOTION.jog]: {}", marks(Gait::Jog))),
+            (SOUNDS, format!("[LOCOMOTION.run]: {}", marks(Gait::Run))),
+            (
+                SOUNDS,
+                format!("WALK_STEPS: Steps = {};", steps(Gait::Walk)),
+            ),
+            (SOUNDS, "idle: WALK_STEPS,".into()),
+            (SOUNDS, "walk: WALK_STEPS,".into()),
+            (SOUNDS, format!("jog: {},", steps(Gait::Jog))),
+            (SOUNDS, format!("run: {},", steps(Gait::Run))),
             (
                 PARAMETERS,
                 format!("const MOVE_BLEND_RATE = {MOVE_BLEND_RATE};"),
@@ -1977,6 +2162,38 @@ mod tests {
             LOCOMOTION_LENGTHS.map(|secs| (secs * 60.0).round()),
             [120.0, 60.0, 40.0, 32.0]
         );
+    }
+
+    /// A step sounds as the scene hears of it, a frame after the jog puts the foot down.
+    #[test]
+    fn a_step_sounds_a_frame_after_the_foot_lands() {
+        let (mut legs, dt) = (Locomotion::default(), SOURCE_FRAME as f32);
+        let marks = STEP_MARKS[Gait::Jog.index() - 1]
+            .map(|frame| frame / 60.0 / LOCOMOTION_LENGTHS[Gait::Jog.index()]);
+        let (mut landed, mut sounded) = (Vec::new(), Vec::new());
+        for i in 0..300 {
+            let (before, clip) = (legs.phase, legs.clip);
+            let step = legs.step(Gait::Jog, JOG_CLIP_SPEED, dt, true).step;
+            let jogs = clip == Gait::Jog.index() && legs.clip == clip;
+            if jogs
+                && marks.iter().any(|m| {
+                    (legs.phase - m).rem_euclid(1.0) < (legs.phase - before).rem_euclid(1.0)
+                })
+            {
+                landed.push(i);
+            }
+            sounded.extend(step.map(|_| i));
+        }
+        let steady = |frames: &[i32]| -> Vec<i32> {
+            frames
+                .iter()
+                .copied()
+                .filter(|i| (100..280).contains(i))
+                .collect()
+        };
+        let heard: Vec<i32> = landed.iter().map(|i| i + 1).collect();
+        assert!(steady(&heard).len() > 6, "{landed:?}");
+        assert_eq!(steady(&sounded), steady(&heard));
     }
 
     /// the engine has no air jump: without the movement scene a second press in the air does
