@@ -11,8 +11,9 @@
 //     its way, from any confirmation, is refused; one the network never got may be replaced, only at its own nonce, so at
 //     most one of the two can be mined;
 //  4. pins a block no older than the purchase's last mined step and simulates the step there (an estimate that reverts
-//     signs nothing), after checking, before the first step, that the venue would still sell (before every step of a
-//     transfer, and before a NAME's record goes, that the NAME itself would go to its recipient); its gas must fit the step's;
+//     signs nothing), after checking that no step's gas is past its fixed limit on this chain (`gasLimitsAt`) and, before the
+//     first step, that the venue would still sell (before every step of a transfer, and before a NAME's record goes, that the
+//     NAME itself would go to its recipient); its gas must fit the step's;
 //  5. builds the whole type-2 transaction at the account's next nonce, never past a step of its own that the node doesn't
 //     know, signs it through the in-app wallet, and parses the signed bytes back: they must be exactly that transaction,
 //     from the account, or nothing is broadcast. Signing can take a while too: 1 and 2 are checked again right before the
@@ -40,7 +41,7 @@ import { SendLockUnavailableError, type SendLock } from "./lock";
 import { feeFloor, minedFloor, onChain, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
 import { nonceFor, resolveRecords } from "./resolve";
 import { SignInEndedError, type SignerFactory } from "./thirdweb";
-import { ethereumMana, intentPurchaseKey, isUsdPegged, pairedCause, recordRent, recordToken, rentFactsOf, readsStand, rivals, saleFloor, sellsToken, venueState, whyItFailed, type VenueState } from "./venue";
+import { ethereumMana, gasLimitsAt, intentPurchaseKey, isUsdPegged, pairedCause, recordRent, recordToken, rentFactsOf, readsStand, rivals, saleFloor, sellsToken, venueState, whyItFailed, type VenueState } from "./venue";
 
 /** How long the in-app wallet may take to load, connect and sign. A signature that comes later is dropped, never sent. */
 export const SIGNER_DEADLINE_MS = 60_000;
@@ -181,6 +182,10 @@ export function createEthereumSender(deps: SenderDeps) {
       // Simulated where every step of the account that was mined shows, whichever node answers.
       const block = await readable(() => headAtLeast(chainId, () => saleFloor(intent.venue.kind, chainId, minedFloor(all, chainId)), deps.sleep));
       if (block === null) throw new SendRefusedError("unreadable");
+      // Every step's gas, by this read of the chain and not by the page's, before any of them: the first is never paid for when
+      // a later one asks for more than it may carry.
+      const limits = await readable(() => gasLimitsAt(intent.venue, chainId, block, deps.sleep));
+      if (intent.fee.gas.buy > limits.buy || (intent.fee.gas.approve ?? 0n) > limits.approve) throw new SendRefusedError("fee");
       // Before the first step: a purchase's own call is simulated below, but a cancel's or an action's can go through even when it is late.
       // A transfer, and a purchase of a token somebody owns, are read before each of their steps (`transferHolds`, `stillHolds`).
       if (intent.venue.kind === "transfer") await transferHolds(intent, step, self, chainId, block, deps.sleep);

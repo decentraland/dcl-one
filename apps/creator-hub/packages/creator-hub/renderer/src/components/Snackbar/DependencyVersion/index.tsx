@@ -8,6 +8,7 @@ import { useEditor } from '/@/hooks/useEditor';
 import { useWorkspace } from '/@/hooks/useWorkspace';
 
 import { SnackbarAction, SnackbarAlert } from '../Alert';
+import { trackUpdateNotice } from '../update-notice';
 
 type Props = {
   updates: DependencyState;
@@ -20,11 +21,17 @@ export function NewDependencyVersion({ updates, onClose }: Props) {
 
   const handleClickUpdate = useCallback(() => {
     if (isInstallingProject) return;
+    trackUpdateNotice('dependencies', 'update', project?.id);
     if (project) {
       updatePackages(project);
     }
     onClose();
   }, [project, isInstallingProject]);
+
+  const handleDismiss = useCallback(() => {
+    trackUpdateNotice('dependencies', 'dismiss', project?.id);
+    onClose();
+  }, [project?.id, onClose]);
 
   return (
     <SnackbarAlert
@@ -38,7 +45,7 @@ export function NewDependencyVersion({ updates, onClose }: Props) {
           {t('snackbar.new_dependency_version.actions.update')}
         </SnackbarAction>
       }
-      onClose={onClose}
+      onClose={handleDismiss}
     >
       {t('snackbar.new_dependency_version.title')}
     </SnackbarAlert>

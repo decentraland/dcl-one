@@ -2,15 +2,15 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { page } from "./page.mts";
-import { asides, caseHtml, evidenceHtml, file, named, outcome, RESULT, shown, TONE, took, type BatchRow, type RunRecord, type UseCase } from "./report.mts";
+import { restoredHtml, type Restored, asides, caseHtml, evidenceHtml, file, named, outcome, RESULT, shown, TONE, took, type BatchRow, type RunRecord, type UseCase } from "./report.mts";
 
 type Ran = { run: RunRecord; folder: string };
 type Row = Ran | { of: UseCase; broke: string } | { of: UseCase; pending: string };
 /** `id`: its folder's name, which starts with its date and time. `note`: what a reader must know of it before opening it. */
-export type Batch = { id: string; site: string; commit: string; startedAt: string; note?: string; rows: Row[] };
+export type Batch = { restored?: Restored[]; id: string; site: string; commit: string; startedAt: string; note?: string; rows: Row[] };
 
 /** What batch.json keeps: a run by its folder, whose own run.json has the rest. */
-export const batchRecord = (batch: { site: string; commit: string; startedAt: string; rows: BatchRow[] }) => ({
+export const batchRecord = (batch: { restored?: Restored[]; site: string; commit: string; startedAt: string; rows: BatchRow[] }) => ({
   ...batch,
   rows: batch.rows.map((r) => ("run" in r ? { folder: basename(dirname(r.report)) } : r)),
 });
@@ -161,12 +161,13 @@ export function renderHistory(batches: Batch[], { note = "", catalogue = "" } = 
   const newest = past.every((b) => b.startedAt <= first.startedAt);
   const marks = (b: Batch) => b.rows.map((r) => `<span class="${said(r).tone}">${shown(of(r).uc)} ${said(r).said.toLowerCase()}</span>`).join("");
   const row = (b: Batch, age: number) => `<details class="card past" id="${file(b.id)}"><summary><div class="head"><h3>${when(b.startedAt)}</h3><code>${shown(b.commit.slice(0, 10))}</code><span>${countsHtml(b.rows)}</span></div><div class="marks">${b.note ? `<b>${shown(b.note)}</b>` : ""}${marks(b)}</div></summary>
-${age >= WITH_PICTURES ? `<p class="soft">Only the results are kept of a batch this old.</p>` : ""}${b.rows.map((r) => rowHtml(r, age)).join("\n")}</details>`;
+${age >= WITH_PICTURES ? `<p class="soft">Only the results are kept of a batch this old.</p>` : ""}${restoredHtml(b.restored)}${b.rows.map((r) => rowHtml(r, age)).join("\n")}</details>`;
   return page("Shop scenarios", `<h1>Shop scenarios</h1>
 <p>${countsHtml(first.rows)}</p>
 ${catalogue ? `<p><a href="${file(catalogue)}">Every use case, with its result</a></p>` : ""}${note ? `<p class="soft">${shown(note)}</p>` : ""}
 <div class="facts"><span><b>${newest ? "Latest run" : "Run"}</b>${when(first.startedAt)}</span><span><b>Site</b>${shown(first.site)}</span><span><b>Commit</b><code>${shown(first.commit.slice(0, 10))}</code></span></div>
 <p class="folds"><button data-fold="open">Expand all</button> <button data-fold="close">Collapse all</button></p>
+${restoredHtml(first.restored)}
 ${first.rows.length < GROUPED_FROM ? first.rows.map((r) => rowHtml(r, 0, { open: true })).join("\n") : `<p class="folds" role="group" aria-label="Which variants to show">${filterHtml(first.rows)}</p>
 <div class="latest">${groupedHtml(first.rows)}</div>`}
 <h2 class="earlier">${newest ? "Earlier runs" : "Other runs, newest first"}</h2>

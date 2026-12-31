@@ -442,7 +442,7 @@ pub async fn resolve_report(
     }
     let sql = format!(
         "UPDATE explore.place_reports SET status = $2, upload_token_hash = CASE WHEN $2 <> 'open' THEN NULL ELSE upload_token_hash END, resolution = COALESCE($3, resolution),
-             moderator_notes = COALESCE($4, moderator_notes), resolved_by = $5,
+             moderator_notes = COALESCE($4, moderator_notes), resolved_by = CASE WHEN $2 <> 'open' THEN $5 END,
              resolved_at = CASE WHEN $2 <> 'open' THEN $6 ELSE NULL END
          WHERE id = $1 RETURNING {REPORT_COLUMNS}"
     );

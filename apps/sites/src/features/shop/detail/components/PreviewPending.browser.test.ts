@@ -41,16 +41,17 @@ it.each(["no-preference", "reduce"])("reveals Bevy over the cover and immediatel
       animation.pause();
       animation.currentTime = 90;
     }
-    const halfway = read();
+    const halfway = [...read(), getComputedStyle(cover).filter];
     await toggle();
     return [loading, halfway, read()];
   })()`);
   const covered = ["0", "1", "visible", "none"];
   expect(states[0]).toEqual(covered);
   if (motion === "reduce") {
-    expect(states[1]).toEqual(["1", "0", "hidden", "none"]);
+    expect(states[1]).toEqual(["1", "0", "hidden", "none", "none"]);
   } else {
-    const [frame, cover, visibility, pointer] = states[1];
+    const [frame, cover, visibility, pointer, filter] = states[1];
+    expect(filter).toMatch(/^blur\([1-9][0-9.]*px\)$/);
     expect(Number(frame)).toBeCloseTo(0.5);
     expect(Number(cover)).toBeGreaterThan(0);
     expect(Number(cover)).toBeLessThan(Number(frame));

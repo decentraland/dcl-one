@@ -18,6 +18,7 @@ import type { ReviewToken } from '@shop/model/review'
 import { encodeFunctionData } from 'viem'
 import type { Eip1193Provider } from '@web-core/auth/eip1193'
 import { fetchProfile, mapProfile, profileFaceUrl } from '@web-core/catalyst/profile'
+import { seenNow } from '@dcl/one-ui/apps/shop/checkout/chain/attempts'
 import { settlementChainId } from '@dcl/one-ui/apps/shop/checkout/chain/config'
 import { readRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
 import { shopClient } from '../../shop/api/host'
@@ -288,6 +289,8 @@ export function createShellGift(deps: ShellGiftDeps): ShellGift {
       if (live(s)) deps.ui.show({ step: 'failed' }, handlers(() => live(s) && void run(req, who, s, retryNonce)))
     }
     deps.ui.show({ step: 'loading' }, handlers(() => undefined))
+    // Before the token is read: another request for it since makes what the player confirms old. TRY AGAIN reads both again.
+    const seen = seenNow()
     const checked = await check(req, who)
     if (typeof checked === 'string') {
       console.warn('[gift] refused:', checked)
@@ -357,7 +360,7 @@ export function createShellGift(deps: ShellGiftDeps): ShellGift {
     // The nonce the wallet signs, read the way the sender reads it, so a refusal can tell whether it was used.
       signedNonce = pinned ?? (await svc.nonce(collection, who))
       const data = encodeFunctionData({ abi: ERC721_ABI, functionName: 'transferFrom', args: [who as `0x${string}`, req.recipient as `0x${string}`, tokenId] })
-      await svc.sendGasless(guarded, collection, data, signedNonce, { live: () => account() === who && live(s) })
+      await svc.sendGasless(guarded, collection, data, signedNonce, { live: () => account() === who && live(s), seen })
       settle('sent')
     } catch (e) {
       // Nothing signed (declined, refused by the guard, no wallet, a read that failed, closed first): nothing can land.

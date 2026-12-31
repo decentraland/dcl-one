@@ -4,7 +4,7 @@ import { InMemoryTransport, RPC } from '@dcl/mini-rpc';
 import type { Project } from '/shared/types/projects';
 import { isSceneContentPath } from '/shared/writable-path';
 
-import { fs } from '#preload';
+import { fs, myLevels } from '#preload';
 
 import { StorageRPC } from './storage';
 
@@ -96,6 +96,67 @@ describe('StorageRPC', () => {
 
     expect(fs.resolveWritableWithin).not.toHaveBeenCalled();
     expect(fs.readFile).toHaveBeenCalledWith('/scenes/my-scene/package.json');
+  });
+
+  describe('when the inspector works in the folder of the levels that all scenes share', () => {
+    beforeEach(() => {
+      vi.mocked(myLevels.getPath).mockResolvedValue('/user-data/My Levels');
+    });
+
+    it('resolves its paths against that folder and not against the project', async () => {
+      await inspector.request('list', { path: '~my-levels' }).catch(() => undefined);
+      await inspector.request('write_file', {
+        path: '~my-levels/gate/level.json',
+        content: Buffer.from('{}'),
+      });
+
+      expect(fs.resolveWithin).toHaveBeenCalledWith('/user-data/My Levels', '');
+      expect(fs.resolveWritableWithin).toHaveBeenCalledWith(
+        '/user-data/My Levels',
+        'gate/level.json',
+      );
+    });
+
+    it('keeps a folder of the project whose name only starts the same in the project', async () => {
+      await inspector.request('exists', { path: '~my-levels-old/a.txt' });
+
+      expect(fs.resolveWithin).toHaveBeenCalledWith('/scenes/my-scene', '~my-levels-old/a.txt');
+    });
+
+    it('keeps a folder of the project called my-levels in the project', async () => {
+      await inspector.request('exists', { path: 'my-levels/a.txt' });
+
+      expect(fs.resolveWithin).toHaveBeenCalledWith('/scenes/my-scene', 'my-levels/a.txt');
+    });
+
+    it('moves a folder and sends one to the trash', async () => {
+      await inspector.request('move', { from: '~my-levels/~new-1', to: '~my-levels/gate' });
+      await inspector.request('trash', { path: '~my-levels/gate' });
+
+      expect(fs.rename).toHaveBeenCalledWith(
+        '/user-data/My Levels/~new-1',
+        '/user-data/My Levels/gate',
+      );
+      expect(fs.trash).toHaveBeenCalledWith('/user-data/My Levels/gate');
+    });
+
+    it('refuses to move or trash the whole folder', async () => {
+      await expect(inspector.request('trash', { path: '~my-levels' })).rejects.toThrow();
+      await expect(
+        inspector.request('move', { from: '~my-levels', to: '~my-levels/gate' }),
+      ).rejects.toThrow();
+
+      expect(fs.trash).not.toHaveBeenCalled();
+      expect(fs.rename).not.toHaveBeenCalled();
+    });
+  });
+
+  it('refuses to move a file over package configuration', async () => {
+    await expect(
+      inspector.request('move', { from: 'assets/a.json', to: 'package.json' }),
+    ).rejects.toThrow();
+
+    expect(fs.rename).not.toHaveBeenCalled();
   });
 
   it('reads only the byte range the inspector asks for', async () => {

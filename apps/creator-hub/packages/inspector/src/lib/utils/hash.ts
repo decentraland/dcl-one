@@ -20,6 +20,12 @@ export async function generateHash(input: string): Promise<string> {
   return hashHex.slice(0, 16); // Return first 16 characters for brevity
 }
 
+/** The SHA-256 of `bytes`, whatever their size. */
+export async function hashBytes(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
 const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
 const RAW = 0x55;
 const DAG_PB = 0x70;
