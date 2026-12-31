@@ -11,6 +11,7 @@ import { manaLandedOn } from "../shop/mana/followTransakOrder";
 import { readPendingManaOrder, usePendingManaOrder, type PendingManaOrder } from "../shop/mana/pendingManaOrder";
 import { useBuyManaByCard } from "../shop/mana/useBuyManaByCard";
 import { useBuyManaPending, type BuyManaPace } from "../shop/mana/useBuyManaPending";
+import { reportBuyManaOpened } from "./accountEvents";
 import { ACCOUNT_COPY } from "./copy";
 import styles from "./WalletsSettings.module.css";
 import { useManaBalance } from "./useWallet";
@@ -201,7 +202,14 @@ export function WalletsSettings({ identity, pace = {} }: { identity: AuthIdentit
           identity={identity}
           network={network}
           buyRef={buyRefs[network]}
-          onBuy={byCard === "on" && !kept ? () => setBuying({ account, network }) : undefined}
+          onBuy={
+            byCard === "on" && !kept
+              ? () => {
+                  void reportBuyManaOpened();
+                  setBuying({ account, network });
+                }
+              : undefined
+          }
         />
       ))}
       {modal}
