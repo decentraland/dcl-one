@@ -208,6 +208,7 @@ describe("the plan", () => {
   });
   it("follows the MANA, with the marketplace's fee", () => {
     const [entry] = plan("UC-18a", both({ allows: { items: true } }, { allows: { market: true } }));
+    assert.deepEqual(entry!.sends.filter(s => s.part === "use case").map(s => s.paidBy), ["the relay"]);
     assert.deepEqual(entry!.moves, [{ from: "B", to: "A", mana: 0.975 }, { from: "B", to: "the marketplace's fee and the creator's", mana: 0.025 }]);
   });
   it("leaves the wallets it was given as they were", () => {
