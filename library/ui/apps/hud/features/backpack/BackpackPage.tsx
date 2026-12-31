@@ -699,6 +699,8 @@ export function BackpackPage({
   }, [emotes.list, emoteSlot])
   useEffect(() => {
     if (!backpack.open) return
+    // The drops above take effect at the next render: a press whose conditions changed in the same update that lists its
+    // item is checked here again, and dropped.
     // Every press listed now goes on in one look: one by one, each would start from the look before the others.
     let look: readonly Wearable[] | null = null
     for (const [category, press] of wearablePresses) {
@@ -710,7 +712,8 @@ export function BackpackPage({
         next.delete(category)
         return next
       })
-      if (listed != null && !listed.equipped && isCompatible(listed, backpack.bodyShape)) {
+      const unchanged = press.look === categoryLook(backpack.equipped, category, backpack.bodyShape)
+      if (listed != null && unchanged && !listed.equipped && isCompatible(listed, backpack.bodyShape)) {
         look = [...(look ?? backpack.equipped).filter((x) => x.category !== listed.category), listed]
       }
     }
@@ -722,10 +725,11 @@ export function BackpackPage({
       const listed = emotes.list.find((e) => itemKey(e.urn) === emotePress.key)
       if (listed != null || !awaited.has(emotePress.key)) {
         setEmotePress((press) => (press === emotePress ? null : press))
-        if (listed != null && listed.slot == null) equipEmote(emotePress.slot, listed.urn)
+        const unchanged = emotePress.slot === emoteSlot && emotePress.wheel === wheelOf(emotes.list)
+        if (listed != null && unchanged && listed.slot == null) equipEmote(emotePress.slot, listed.urn)
       }
     }
-  }, [backpack.open, backpack.list, backpack.equipped, backpack.bodyShape, backpack.equip, backpack.preview, emotes.list, awaited, wearablePresses, emotePress, equipEmote])
+  }, [backpack.open, backpack.list, backpack.equipped, backpack.bodyShape, backpack.equip, backpack.preview, emotes.list, emoteSlot, awaited, wearablePresses, emotePress, equipEmote])
 
   // The preview camera follows the selected category; emotes and outfits show the whole avatar.
   useEffect(() => {

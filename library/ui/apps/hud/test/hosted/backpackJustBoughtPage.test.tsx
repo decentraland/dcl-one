@@ -392,6 +392,14 @@ describe("the player's later choice wins over a kept press", () => {
     expect(backpack.equip).not.toHaveBeenCalled()
   })
 
+  it('drops it when one update both changes that category and lists the item', async () => {
+    const otherHat = wearable(5, { urn: 'urn:other-hat', name: 'Cap', category: 'hat', equipped: true })
+    const { backpack, rerender } = renderBackpack({ list: [wearable(1)], total: 1, equipped: [], justBought: [hatBought] })
+    await press('Top Hat')
+    rerender({ equipped: [otherHat], list: [hatListed(), wearable(1)], total: 2, justBought: [] })
+    expect(backpack.equip).not.toHaveBeenCalled()
+  })
+
   it('an outfit put on drops it', async () => {
     const grey = { r: 0.5, g: 0.5, b: 0.5, a: 1 }
     const outfit = { bodyShape: '', eyes: { color: grey }, hair: { color: grey }, skin: { color: grey }, wearables: ['urn:item:1'], forceRender: [] }
@@ -435,6 +443,13 @@ describe('a press on EQUIP of an emote bought here', () => {
     await userEvent.click(screen.getByRole('button', { name: '3 None' }))
     expect(equipOf(card('Bow'))).toBe('ready')
     rerender({ justBought: [] }, { list: [WAVE, bowListed] })
+    expect(emotes.equip).not.toHaveBeenCalled()
+  })
+
+  it('is dropped when one answer both changes the wheel and lists the emote', async () => {
+    const { emotes, rerender } = renderBackpack({ justBought: [bowBought] }, [WAVE], 'emotes')
+    await press('Bow')
+    rerender({ justBought: [] }, { list: [{ ...WAVE, slot: undefined }, bowListed] })
     expect(emotes.equip).not.toHaveBeenCalled()
   })
 
