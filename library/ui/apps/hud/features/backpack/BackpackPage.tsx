@@ -1086,7 +1086,6 @@ export function BackpackPage({
                             isSmart={w.isSmart}
                             count={w.amount}
                             isNew
-                            pending
                             actionLoading={wearablePresses.get(w.category)?.key === boughtKey(w.urn)}
                             selected={selected != null && selected.urn === w.urn}
                             selectedRing
@@ -1189,7 +1188,6 @@ export function BackpackPage({
                             rarity={asRarity(e.rarity)}
                             count={e.amount}
                             isNew
-                            pending
                             actionLoading={emotePress?.key === boughtKey(e.urn)}
                             selected={selected != null && selected.urn === e.urn}
                             selectedRing

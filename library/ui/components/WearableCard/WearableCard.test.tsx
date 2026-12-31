@@ -230,17 +230,6 @@ describe('WearableCard', () => {
       expect(onClick).toHaveBeenCalledTimes(1)
     })
 
-    it('should mark a pending card data-pending, and no other', () => {
-      render(
-        <>
-          <WearableCard name="Hat" pending />
-          <WearableCard name="Cap" />
-        </>
-      )
-      expect(card('Hat')).toHaveAttribute('data-pending', 'true')
-      expect(card('Cap')).not.toHaveAttribute('data-pending')
-    })
-
     it('should leave UNEQUIP as it is on an equipped card with actionLoading', () => {
       render(<WearableCard name="Hat" equipped actionLoading />)
       const action = screen.getByText('UNEQUIP')

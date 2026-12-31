@@ -65,9 +65,6 @@ export type WearableCardProps = {
    *  `aria-busy`. It still takes a press, which calls `onEquip` (the host decides what a press on a busy action does,
    *  such as cancel), and keeps its size when it becomes the action again. */
   actionLoading?: boolean
-  /** An item the host shows before it holds it (a purchase not listed yet): marks the card `data-pending` for automation.
-   *  Nothing on screen changes. */
-  pending?: boolean
   /** The glyph in the top-left flap, e.g. the wearable category's. */
   categoryIcon?: ReactNode
   /** A number shown top-right, e.g. the emote wheel slot the item is in. */
@@ -120,7 +117,6 @@ export function WearableCard({
   incompatible = false,
   unequippable = true,
   actionLoading = false,
-  pending = false,
   categoryIcon,
   slotNumber,
   onClick,
@@ -171,7 +167,6 @@ export function WearableCard({
         .join(' ')}
       style={hostArt}
       data-rarity={rarity}
-      data-pending={pending || undefined}
       title={name}
       aria-label={name}
       aria-pressed={selected}

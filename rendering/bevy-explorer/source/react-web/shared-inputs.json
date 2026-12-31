@@ -17898,7 +17898,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "fe2fa92cfa9ee9d4c4c784ef54410d95dbb0fb8ebee1f40394f55cea7525e6ca"
+      "sha256": "cd4d556a51e74d369ff5e30f8fe8a8b860474c5077af2ab1884a8034b12f870f"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -19658,7 +19658,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackJustBoughtPage.test.tsx",
-      "sha256": "f0cf346ff1f5edbbb7d7d81fc78fd024d8c03befe937ff03751ba5fe3068deea"
+      "sha256": "44d134117d3c40c07cfa1a2e3ae8ce657e4402aebca9c38d3b4bbd4eb1842338"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackLists.test.tsx",
@@ -23830,7 +23830,7 @@
     },
     {
       "path": "library/ui/components/WearableCard/WearableCard.tsx",
-      "sha256": "d3725d2dc3708db1214cbbd805af61f82375c0cd5d6aaf2f37870473afd57fdd"
+      "sha256": "10c0e2f915e37154c5314bddd8f18d9e189ea1527516407ce7d1af923628d3bc"
     },
     {
       "path": "library/ui/components/WearableCard/rarity.module.css",

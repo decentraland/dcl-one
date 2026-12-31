@@ -361,22 +361,6 @@ describe('a press on EQUIP of a wearable bought here', () => {
     expect(vi.mocked(backpack.equip).mock.calls.flat(2)).not.toContain(HAT_URN)
   })
 
-  it('marks the card bought here data-pending until the server lists it, pressed or not, and never the server card', async () => {
-    const { rerender } = renderBackpack({ list: [wearable(1)], total: 1, equipped: [], justBought: [hatBought] })
-    expect(card('Top Hat')).toHaveAttribute('data-pending', 'true')
-    expect(card('Item 1')).not.toHaveAttribute('data-pending')
-    await press('Top Hat')
-    expect(card('Top Hat')).toHaveAttribute('data-pending', 'true')
-    rerender({ list: [hatListed(), wearable(1)], total: 2, justBought: [] })
-    expect(card('Top Hat')).not.toHaveAttribute('data-pending')
-  })
-
-  it('marks an emote bought here data-pending too', () => {
-    renderBackpack({ justBought: [bowBought] }, [WAVE], 'emotes')
-    expect(card('Bow')).toHaveAttribute('data-pending', 'true')
-    expect(card('Wave')).not.toHaveAttribute('data-pending')
-  })
-
   it('is cancelled by a second press on the busy pill: EQUIP again, and nothing goes on once listed', async () => {
     const { backpack, rerender } = renderBackpack({ list: [wearable(1)], total: 1, equipped: [], justBought: [hatBought] })
     await press('Top Hat')
