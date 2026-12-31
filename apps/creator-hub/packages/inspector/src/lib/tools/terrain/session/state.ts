@@ -179,8 +179,11 @@ export type TerrainScatterView = ScatterModel & {
   problem: string | null;
 };
 
-/** A water body as the panel shows it; `empty` when its level is below the ground it was put on. */
-export type TerrainWaterView = WaterBody & { empty: boolean };
+/**
+ * A water body as the panel shows it; `empty` when nothing of it is drawn, because its level is
+ * below the ground it was put on or, with `covered`, because other water lies over it.
+ */
+export type TerrainWaterView = WaterBody & { empty: boolean; covered: boolean };
 
 export type TerrainState = {
   status: 'loading' | 'empty' | 'ready' | 'error';

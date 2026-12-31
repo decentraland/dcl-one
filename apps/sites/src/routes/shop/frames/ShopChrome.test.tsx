@@ -32,6 +32,7 @@ import ShopCreditsChip from "./ShopCreditsChip";
 import { HOLIDAY_DECORATIONS_COOKIE, holidayDecorationsOffIn } from "./holidayDecorations";
 import shopThemeCss from "./shoptheme.css?raw";
 import { formatCreditsBalance } from "@shop/credits/balance-query";
+import { noteSpentCredits } from "@shop/credits/spentCredits";
 
 beforeEach(resetIapModeCache);
 beforeEach(() => {
@@ -203,6 +204,26 @@ describe("the Shop frame", () => {
     const note = await screen.findByTestId("held-credits");
     expect(note.textContent).toContain("9");
     expect(note.compareDocumentPosition(screen.getAllByRole("link", { name: /buy credits/i })[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("no longer shows as held what a purchase confirmed here or in another tab spent, and leaves the balance as the node says", async () => {
+    const purchase = (salt: string) => ({ salt, credits: 27, releasesAtSeconds: null, contractAddress: "0xc", itemId: "1" });
+    const held = { cents: 540, credits: 54, releasesAtSeconds: null, purchases: [purchase("0xAA"), purchase("0xbb")] };
+    const balance = { credits: [], totalCredits: 0, totals: { expiring: 0, nonExpiring: 0 }, usd: { balanceCents: 1_000, credits: 100, held } };
+    const transport = catalogTransport("ok", { "/v1/users/0x0000000000000000000000000000000000000b0b/credits": balance });
+    const signer = { address: "0x0000000000000000000000000000000000000001", sign: async () => ({}) };
+    await chrome("/shop/items", "web2", createShopClient({ base: "http://shop.test", mode: "canonical", transport, signer: async () => signer }), true);
+    expect(await screen.findByTestId("held-credits")).toHaveTextContent("54");
+    const account = "0x0000000000000000000000000000000000000B0b";
+    act(() => noteSpentCredits(localStorage, account, ["0xaa"]));
+    expect(screen.getByTestId("held-credits")).toHaveTextContent("27");
+    const key = "dcl-shop-spent-credits:v1:" + account.toLowerCase();
+    act(() => {
+      localStorage.setItem(key, JSON.stringify(["0xaa", "0xbb"]));
+      window.dispatchEvent(new StorageEvent("storage", { key }));
+    });
+    expect(screen.queryByTestId("held-credits")).toBeNull();
+    expect(screen.getByTestId("navbar-credits")).toHaveTextContent("100");
   });
 
   it.each(["open", "paused"])("keeps the subnav's Buy Credits whatever the node's card switch says: %s", async (cardPurchases) => {

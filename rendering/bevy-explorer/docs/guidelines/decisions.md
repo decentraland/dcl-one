@@ -3044,7 +3044,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   Playwright tiers and the scene-kill harness are outside this decision and are not supplied
   in this public checkout. See the
   [ADR](../../../../docs/adr/2026-10-29-explorer-tests-through-the-console.md).
-- **The automation surface ships in every build.** The console commands, the HUD and input
+- **The automation surface ships in every client build.** The console commands, the HUD and input
   commands natively, and the loopback `dcl/console` server behind `--automation-token` are the
   client's agent surface, so people's own agents drive the deployed clients instead of rebuilding
   the plumbing. The preview-only commands stay preview-only. Same ADR.

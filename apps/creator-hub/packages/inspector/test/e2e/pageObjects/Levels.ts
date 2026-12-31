@@ -10,7 +10,7 @@ declare const page: Page;
 class LevelsPageObject {
   /** The part of the entity header about the copy that the selected entity is in. */
   get details() {
-    return page.getByRole('region', { name: 'Level' });
+    return page.getByRole('region', { name: 'Level', exact: true });
   }
 
   get changes() {
@@ -31,11 +31,20 @@ class LevelsPageObject {
     await page.getByText(item, { exact: true }).click();
   }
 
-  /** Picks an item of the menu of a level's card. */
+  /** The card in My levels, the levels that all scenes share. */
+  getMine(name: string) {
+    return page
+      .getByRole('region', { name: 'My levels' })
+      .locator('[data-test-id="level-tile"]')
+      .filter({ has: page.getByText(name, { exact: true }) });
+  }
+
+  /** Picks an item of the menu of the card of a level of the scene. */
   async chooseOnCard(name: string, itemId: string) {
     await Assets.selectTab(AssetsTab.Levels);
     await page
-      .locator('.Assets [data-test-id="level-tile"]')
+      .getByRole('region', { name: 'This scene' })
+      .locator('[data-test-id="level-tile"]')
       .filter({ has: page.getByText(name, { exact: true }) })
       .click({ button: 'right' });
     await page.locator(`.contexify_item[itemid="${itemId}"]`).click();
@@ -66,7 +75,10 @@ class LevelsPageObject {
 
   async names() {
     await Assets.selectTab(AssetsTab.Levels);
-    return page.locator('.Assets [data-test-id="level-name"]').allTextContents();
+    return page
+      .getByRole('region', { name: 'This scene' })
+      .locator('[data-test-id="level-name"]')
+      .allTextContents();
   }
 
   /** Drags the first level into the scene. */

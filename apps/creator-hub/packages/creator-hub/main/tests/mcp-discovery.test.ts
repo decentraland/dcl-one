@@ -14,6 +14,9 @@ const mocks = vi.hoisted(() => ({
   setExternalMcpAccess: vi.fn(),
   writeConfig: vi.fn(),
   send: vi.fn(),
+  track: vi.fn(),
+  getProjectId: vi.fn(),
+  clientConnected: null as null | ((client: { name: string; version: string }) => void),
 }));
 
 vi.mock('electron', () => ({ app: { getVersion: () => '9.9.9-test' } }));
@@ -23,6 +26,10 @@ vi.mock('../src/mainWindow', () => ({ MAIN_WINDOW_ID: 'main' }));
 vi.mock('../src/modules/window', () => ({
   getWindow: () => ({ isDestroyed: () => false, webContents: { send: mocks.send } }),
 }));
+vi.mock('../src/modules/analytics', () => ({
+  track: mocks.track,
+  getProjectId: mocks.getProjectId,
+}));
 vi.mock('../src/modules/config', () => ({
   getConfig: vi.fn(async () => ({ settings: { exposeMcpServer: mocks.exposeMcpServer } })),
   writeConfig: mocks.writeConfig,
@@ -30,6 +37,9 @@ vi.mock('../src/modules/config', () => ({
 vi.mock('../src/modules/scene-mcp', () => ({
   setSceneMcpProject: mocks.setSceneMcpProject,
   setExternalMcpAccess: mocks.setExternalMcpAccess,
+  onExternalMcpClientConnected: (listener: typeof mocks.clientConnected) => {
+    mocks.clientConnected = listener;
+  },
   getExternalMcpInfo: vi.fn(async () => {
     if (mocks.serverDown) throw new Error('port busy');
     if (!mocks.externalAccess) return null;
@@ -222,6 +232,55 @@ describe('outside access to the MCP server', () => {
 
       expect(mocks.setExternalMcpAccess).not.toHaveBeenCalledWith(true);
       expect(fs.existsSync(discoveryFile())).toBe(false);
+    });
+  });
+
+  describe('when an outside agent connects', () => {
+    beforeEach(async () => {
+      mocks.track.mockReset();
+      mocks.getProjectId.mockReset().mockResolvedValue('project-id');
+      await m.initMcpDiscovery();
+    });
+
+    it('should track which one, with the open scene', async () => {
+      await m.sceneOpened(scene);
+
+      mocks.clientConnected!({ name: 'claude-code', version: '2.1.0' });
+
+      await vi.waitFor(() => expect(mocks.track).toHaveBeenCalledTimes(1));
+      expect(mocks.getProjectId).toHaveBeenCalledWith(scene);
+      expect(mocks.track).toHaveBeenCalledWith('External MCP Client Connected', {
+        client_name: 'claude-code',
+        client_version: '2.1.0',
+        project_id: 'project-id',
+      });
+    });
+
+    it('should track it without a project when no scene is open', async () => {
+      mocks.clientConnected!({ name: 'codex', version: '1' });
+
+      await vi.waitFor(() => expect(mocks.track).toHaveBeenCalledTimes(1));
+      expect(mocks.getProjectId).not.toHaveBeenCalled();
+      expect(mocks.track.mock.calls[0][1]).toMatchObject({ project_id: null });
+    });
+
+    it('should track it without a project when the project id cannot be read', async () => {
+      mocks.getProjectId.mockRejectedValue(new Error('EACCES'));
+      await m.sceneOpened(scene);
+
+      mocks.clientConnected!({ name: 'codex', version: '1' });
+
+      await vi.waitFor(() => expect(mocks.track).toHaveBeenCalledTimes(1));
+      expect(mocks.track.mock.calls[0][1]).toMatchObject({ project_id: null });
+    });
+
+    it('should cap the length of what the agent says about itself', async () => {
+      mocks.clientConnected!({ name: 'n'.repeat(500), version: 'v'.repeat(500) });
+
+      await vi.waitFor(() => expect(mocks.track).toHaveBeenCalledTimes(1));
+      const [, sent] = mocks.track.mock.calls[0];
+      expect(sent.client_name).toHaveLength(100);
+      expect(sent.client_version).toHaveLength(100);
     });
   });
 

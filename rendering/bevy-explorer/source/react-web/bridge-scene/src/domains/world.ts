@@ -285,6 +285,7 @@ export function registerWorld(ctx: Ctx): void {
           parcel: { x: px, y: py },
           scene: current?.hash,
           realm: realmInfo.realmName,
+          baseUrl: realmInfo.baseUrl,
           genesis: isGenesisRealm({ realmKind, satelliteView: satelliteView ?? null }),
           preview: realmInfo.isPreview
         })

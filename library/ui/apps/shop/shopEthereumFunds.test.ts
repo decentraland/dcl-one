@@ -256,6 +256,33 @@ describe('shopEthereumChecks', () => {
     })
   })
 
+  describe('when a connected wallet pays it in POL', () => {
+    const pol = { walletFee: true, feeToken: 'POL' as const }
+    const polUsd = { rate: 5_600_000n, decimals: 8 }
+    const eth = { likelyFee: milli(0.3), maxFee: milli(0.3), balance: milli(2.4) }
+
+    it('should name POL, with the dollars and the balance', () => {
+      expect(shopEthereumChecks(funds({ eth }), { ...pol, ethUsd: polUsd }).eth).toEqual({ state: 'ready', detail: 'About 0.3 POL (≈\u00a0$0.02) · you\u00a0have\u00a02.4' })
+      expect(shopEthereumChecks(funds({ eth: { ...eth, balance: 0n } }), pol).eth).toEqual({ state: 'short', detail: 'About 0.3 POL · you\u00a0have\u00a00' })
+      expect(shopEthereumChecks(funds({ eth: { ...eth, balance: null } }), pol).eth.detail).toBe("We couldn't check your POL balance")
+    })
+
+    it('should say that it is under a cent, which only ETH rounds up', () => {
+      const small = { ...eth, likelyFee: milli(0.018) }
+      expect(shopEthereumChecks(funds({ eth: small }), { ...pol, ethUsd: polUsd }).eth.detail).toBe('About 0.018 POL (less than $0.01) · you\u00a0have\u00a02.4')
+      expect(shopEthereumChecks(funds({ eth: small }), { walletFee: true, ethUsd: polUsd }).eth.detail).toBe('About 0.018 ETH (≈\u00a0$0.01) · you\u00a0have\u00a02.4')
+    })
+
+    it.each([
+      ['just under a cent', milli(0.009), 'less than $0.01'],
+      ['exactly a cent', milli(0.01), '≈\u00a0$0.01'],
+      ['just over a cent', milli(0.011), '≈\u00a0$0.02']
+    ])('should tell %s', (_, likelyFee, says) => {
+      const oneDollar = { rate: 100_000_000n, decimals: 8 }
+      expect(shopEthereumChecks(funds({ eth: { likelyFee, maxFee: likelyFee, balance: milli(2) } }), { ...pol, ethUsd: oneDollar }).eth.detail).toContain(`(${says})`)
+    })
+  })
+
   describe('when a connected wallet sends it', () => {
     const wallet = { walletFee: true }
 

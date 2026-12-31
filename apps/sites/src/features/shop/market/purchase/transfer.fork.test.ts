@@ -4,6 +4,7 @@
 // another account with no more gas than its estimate, as the relay does. It goes to an account and to a contract that takes
 // tokens; a contract that can't receive it is refused with nothing signed, and the collection turns it down by itself too.
 // Skipped unless POLYGON_FORK_RPC_URL is set: it needs a fork and the network, so a person runs it.
+import { freshReview } from "@dcl/one-ui/apps/shop/checkout/fresh-review";
 import { createPublicClient, createTestClient, encodeFunctionData, http, parseAbi, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { polygon } from "viem/chains";
@@ -21,7 +22,6 @@ import { RecipientRefusesError, transferItem } from "./transfer";
 const FORK = process.env.POLYGON_FORK_RPC_URL;
 const API = "https://marketplace-api.decentraland.org/v1";
 const COLLECTIONS = 12;
-const REVIEW = { live: () => true };
 const MANA = manaToken(137).address.toLowerCase();
 /** Answers `onERC721Received` with its selector, whatever it is asked. */
 const TAKES_TOKENS = "0x63150b7a0260e01b60005260206000f3" as Hex;
@@ -68,13 +68,12 @@ describe.skipIf(!FORK)("a relayed transfer on the deployed collections, on a for
   const transfer = (contract: string, tokenId: bigint, to: string) =>
     transferItem({
       provider: intentProvider(wallet, confirmIntent({ kind: "transfer", account, chainId: 137, contract, tokenId, to, call: "safeTransferFrom" }), () => true),
-      review: REVIEW,
+      review: freshReview(),
       account,
       contractAddress: contract,
       chainId: 137,
       tokenId: tokenId.toString(),
       to,
-      relayOnly: true,
     });
 
   beforeAll(async () => {
@@ -130,7 +129,7 @@ describe.skipIf(!FORK)("a relayed transfer on the deployed collections, on a for
     for (const { contract, tokenId } of tokens) {
       const functionData = encodeFunctionData({ abi: ERC721_ABI, functionName: "safeTransferFrom", args: [account as Hex, MANA as Hex, tokenId] });
       const intent = confirmIntent({ kind: "transfer", account, chainId: 137, contract, tokenId, to: MANA, call: "safeTransferFrom" });
-      const refused = sendMetaTransaction({ provider: intentProvider(wallet, intent, () => true), review: REVIEW, contract: collectionV2(137, contract), kind: "collection", functionData });
+      const refused = sendMetaTransaction({ provider: intentProvider(wallet, intent, () => true), review: freshReview(), contract: collectionV2(137, contract), kind: "collection", functionData });
       await expect(refused).rejects.toBeInstanceOf(MetaTransactionError);
       expect(await ownerOf(contract, tokenId)).toBe(account);
     }

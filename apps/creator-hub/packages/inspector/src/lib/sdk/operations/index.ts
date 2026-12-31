@@ -7,6 +7,7 @@ import { notifySceneEdited } from '../../rpc/scene/scene-edit-notifier';
 import { notifyBeforeDispatch } from './before-dispatch';
 import removeEntity from './remove-entity';
 import updateValue from './update-value';
+import pasteValue from './paste-value';
 import addChild from './add-child';
 import updateSelectedEntity, {
   getPreferredGizmo,
@@ -37,6 +38,7 @@ export function createOperations(engine: IEngine, { isDocument = false } = {}) {
   return {
     removeEntity: removeEntity(engine),
     updateValue: updateValue(engine),
+    pasteValue: pasteValue(engine),
     addChild: addChild(engine),
     addAsset: addAsset(engine),
     setParent: setParent(engine),

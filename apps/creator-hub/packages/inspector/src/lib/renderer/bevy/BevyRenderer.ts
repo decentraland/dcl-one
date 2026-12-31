@@ -149,6 +149,7 @@ export class BevyRenderer implements IRenderer {
   // poster (injected by `register`) forwards the intent to the agent.
   #sceneRunning = false;
   #postSceneRunning: ((running: boolean) => void) | null = null;
+  #focusEngine: (() => void) | null = null;
   #sceneRunHandlers = new Set<(running: boolean) => void>();
   // Viewport editing (click-to-select + gizmo). Default ENABLED; the "Interact"
   // toolbar toggle disables it so clicks reach the running scene (#1458). The
@@ -412,6 +413,11 @@ export class BevyRenderer implements IRenderer {
     this.#postSceneRunning = post;
   }
 
+  /** Wire what moves the keyboard focus into the engine frame, for a Run that the user asks for. */
+  setEngineFocuser(focus: () => void): void {
+    this.#focusEngine = focus;
+  }
+
   /** Wire the editing-enabled poster (forwards the Interact toggle to the agent). */
   setEditingEnabledPoster(post: (enabled: boolean) => void): void {
     this.#postEditingEnabled = post;
@@ -507,7 +513,7 @@ export class BevyRenderer implements IRenderer {
     // the player kept where it stands) restart the scene the same way.
     const restart = async (
       player: PlayerOnRestart,
-      { paused }: { paused?: boolean } = {},
+      { paused, thenRun = false }: { paused?: boolean; thenRun?: boolean } = {},
     ): Promise<void> => {
       // Reboot the engine to the scene's authored initial state, then land on
       // frozen (static) — the editor's default — regardless of the prior
@@ -518,7 +524,7 @@ export class BevyRenderer implements IRenderer {
       // A Stop during a hot reload drops the Play that reload was waiting on.
       this.#updatePendingRun(() => {
         this.#resetting = true;
-        this.#pendingRun = false;
+        this.#pendingRun = thenRun;
       });
       // Land on frozen locally + reflect it in the toolbar right away (the button
       // should read Play immediately on Stop, even while the reload settles).
@@ -531,6 +537,10 @@ export class BevyRenderer implements IRenderer {
     return {
       isRunning: () => this.#sceneRunning,
       setRunning: (running: boolean) => {
+        // Run is pressed in the toolbar, which keeps the keyboard focus on the host page;
+        // the player walks only with keys the engine frame receives. A scene that runs again
+        // after a reload (`thenRun`) leaves the focus where the user has it by then.
+        if (running) this.#focusEngine?.();
         // While a reset is in flight the reloaded scene isn't pinned yet, so an
         // unfreeze would no-op and leave Play in a false "running" state (#1420).
         // Remember the request and apply it when `reset-complete` arrives.
@@ -540,10 +550,7 @@ export class BevyRenderer implements IRenderer {
           });
           return;
         }
-        if (running === this.#sceneRunning) return;
-        this.#sceneRunning = running;
-        this.#postSceneRunning?.(running);
-        for (const cb of this.#sceneRunHandlers) cb(running);
+        this.#applyRunning(running);
       },
       onRunChange: (cb: (running: boolean) => void): Unsubscribe => {
         this.#sceneRunHandlers.add(cb);
@@ -552,6 +559,13 @@ export class BevyRenderer implements IRenderer {
       reset: options => restart('spawn', options),
       reload: options => restart('kept', options),
     };
+  }
+
+  #applyRunning(running: boolean): void {
+    if (running === this.#sceneRunning) return;
+    this.#sceneRunning = running;
+    this.#postSceneRunning?.(running);
+    for (const cb of this.#sceneRunHandlers) cb(running);
   }
 
   #createInteraction(): RendererInteraction {
@@ -615,7 +629,7 @@ export class BevyRenderer implements IRenderer {
       this.#pendingRun = false;
     });
     // Apply the deferred Play now that the scene is pinned.
-    if (run) this.sceneRun.setRunning(true);
+    if (run) this.#applyRunning(true);
   }
 
   async getPointerRay(ndc?: { x: number; y: number }): Promise<PointerRay | null> {

@@ -10,7 +10,7 @@ import { landNetwork } from "@shop/land/contracts";
 import { RENTALS_ABI } from "@shop/land/rentalsAbi";
 import { registerBoundSender } from "@shop/market/lib/intentProvider";
 import { manaToken } from "@shop/market/lib/contracts";
-import { RENT_PARCELS_CEILING, rentGasCeiling, TRANSACTION_GAS_LIMIT } from "@shop/market/lib/sendIntent";
+import { rentGasLimit, rentParcelsLimit, TRANSACTION_GAS_LIMIT } from "@shop/market/lib/gasLimits";
 import { RpcError } from "../lib/rpc";
 import { EthereumPurchaseStore, SETTLED_RECENT_MS } from "./purchase";
 import { LOST_AFTER_MS } from "./resolve";
@@ -159,7 +159,7 @@ describe("a rent on Ethereum", () => {
     }
     answer(ESTATE, TOKEN_READS, "getEstateSize", () => size);
     answer(ESTATE, TOKEN_READS, "verifyFingerprint", () => sameParcels);
-    chain.estimate = () => 400_000n;
+    chain.estimate = ({ data }) => (data.startsWith(toFunctionSelector("approve(address,uint256)")) ? 46_000n : 400_000n);
     chain.broadcast = (raw) => {
       raws.push(raw);
       if (fate === "lost") throw new RpcError("timeout", null);
@@ -380,6 +380,8 @@ describe("a rent on Ethereum", () => {
     await s.refresh();
     chain.estimate = (call) => {
       if (isApproveCall(call)) return 46_000n;
+      // Before it, the rent can go.
+      if (allowance === 0n) return 400_000n;
       throw new RpcError("execution reverted", 3);
     };
     // Once the authorization is mined, the Rentals contract can't be read.
@@ -754,11 +756,11 @@ describe("a rent on Ethereum", () => {
     });
 
     it("should send no more than the cap when the margin would go past it", async () => {
-      chain.estimate = () => rentGasCeiling(100n) - 1_000n;
+      chain.estimate = () => rentGasLimit(100n, "osaka") - 1_000n;
       const s = store(estate(100));
       await s.refresh();
       await s.confirm();
-      expect(parseTransaction(raws.at(-1)!).gas).toBe(rentGasCeiling(100n));
+      expect(parseTransaction(raws.at(-1)!).gas).toBe(rentGasLimit(100n, "osaka"));
     });
 
     it("should offer the new gas, and not call the Estate too large, when a rent with no authorization takes more at the send under its cap", async () => {
@@ -770,7 +772,7 @@ describe("a rent on Ethereum", () => {
       expect(s.snapshot().send).toMatchObject({ kind: "fee-moved", steps: [{ step: "rent", state: "waiting" }] });
       expect(raws).toEqual([]);
       expect(await s.confirmFee()).toBe(true);
-      expect(parseTransaction(raws.at(-1)!).gas).toBe(rentGasCeiling(100n));
+      expect(parseTransaction(raws.at(-1)!).gas).toBe(rentGasLimit(100n, "osaka"));
     });
 
     describe("after MANA's authorization went through", () => {
@@ -781,7 +783,7 @@ describe("a rent on Ethereum", () => {
       });
 
       it.each<[string, number, bigint]>([
-        ["an Estate of 100 parcels, its estimate just under its cap", 100, rentGasCeiling(100n) - 1_000n],
+        ["an Estate of 100 parcels, its estimate just under its cap", 100, rentGasLimit(100n, "osaka") - 1_000n],
         ["an Estate of 2,001 parcels, at the gas measured on mainnet", 2_001, 5_010_008n],
         ["a LAND whose estimate takes more than the cap with its margin", 0, 470_000n],
       ])("should rent %s with the margin stopping at the cap, and no new fee to confirm", async (_, parcels, estimate) => {
@@ -792,11 +794,11 @@ describe("a rent on Ethereum", () => {
         await s.confirm();
         expect(s.snapshot()).toMatchObject({ done: { kind: "rented" }, send: null });
         expect(sent()).toEqual(["approve", "rent"]);
-        expect(parseTransaction(raws[1]!).gas).toBe(rentGasCeiling(BigInt(parcels)) < (estimate * 120n + 99n) / 100n ? rentGasCeiling(BigInt(parcels)) : (estimate * 120n + 99n) / 100n);
+        expect(parseTransaction(raws[1]!).gas).toBe(rentGasLimit(BigInt(parcels), "osaka") < (estimate * 120n + 99n) / 100n ? rentGasLimit(BigInt(parcels), "osaka") : (estimate * 120n + 99n) / 100n);
       });
 
       it("should stop at an estimate past the Estate's cap, say it is too large, and keep the authorization", async () => {
-        chain.estimate = (call) => (isApproveCall(call) ? 46_000n : rentGasCeiling(100n) + 1n);
+        chain.estimate = (call) => (isApproveCall(call) ? 46_000n : allowance === 0n ? 600_000n : rentGasLimit(100n, "osaka") + 1n);
         const s = store(estate(100));
         await s.refresh();
         await s.confirm();
@@ -808,27 +810,52 @@ describe("a rent on Ethereum", () => {
 
     it("should call an Estate larger than one transaction can check too large before its authorization, and review one at the bound", async () => {
       allowance = 0n;
-      size = RENT_PARCELS_CEILING + 1n;
-      const over = store(estate(Number(RENT_PARCELS_CEILING) + 1));
+      size = rentParcelsLimit("osaka") + 1n;
+      const over = store(estate(Number(rentParcelsLimit("osaka")) + 1));
       await over.refresh();
       expect(over.snapshot()).toMatchObject({ review: null, send: { kind: "failed", cause: "too-large" } });
       expect(raws).toHaveLength(0);
-      size = RENT_PARCELS_CEILING;
-      const at = store(estate(Number(RENT_PARCELS_CEILING)));
+      size = rentParcelsLimit("osaka");
+      const at = store(estate(Number(rentParcelsLimit("osaka"))));
       await at.refresh();
       expect(at.snapshot().review).not.toBeNull();
-      expect(rentGasCeiling(RENT_PARCELS_CEILING)).toBeLessThanOrEqual(TRANSACTION_GAS_LIMIT);
+      expect(rentGasLimit(rentParcelsLimit("osaka"), "osaka")).toBeLessThanOrEqual(TRANSACTION_GAS_LIMIT);
+    });
+
+    it("should call an Estate of 4,779 parcels too large before anything is paid once the chain runs Amsterdam's rules", async () => {
+      allowance = 0n;
+      size = 4_779n;
+      const today = store(estate(4_779));
+      await today.refresh();
+      expect(today.snapshot().review).not.toBeNull();
+      chain.rules = "amsterdam";
+      // The sender reads the new rules by itself, on a review from before them.
+      expect(await today.confirm()).toBe(false);
+      const s = store(estate(4_779));
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ review: null, send: { kind: "failed", cause: "too-large", steps: [] } });
+      expect(raws).toHaveLength(0);
+    });
+
+    it("should rent a LAND under Amsterdam's rules, its authorization first", async () => {
+      allowance = 0n;
+      chain.rules = "amsterdam";
+      chain.estimate = (call) => (call.data.startsWith(toFunctionSelector("approve(address,uint256)")) ? 129_561n : 1_292_583n);
+      const s = store(rent());
+      await s.refresh();
+      expect(await s.confirm()).toBe(true);
+      expect(raws.map((raw) => parseTransaction(raw).gas)).toEqual([155_474n, 1_551_100n]);
     });
 
     it("should bound a rent to the 16,777,216 gas one transaction may take, which is 6,490 parcels", () => {
       expect(TRANSACTION_GAS_LIMIT).toBe(16_777_216n);
-      expect(RENT_PARCELS_CEILING).toBe(6_490n);
-      expect(rentGasCeiling(RENT_PARCELS_CEILING)).toBeLessThanOrEqual(16_777_216n);
-      expect(rentGasCeiling(RENT_PARCELS_CEILING + 1n)).toBeGreaterThan(16_777_216n);
+      expect(rentParcelsLimit("osaka")).toBe(6_490n);
+      expect(rentGasLimit(rentParcelsLimit("osaka"), "osaka")).toBeLessThanOrEqual(16_777_216n);
+      expect(rentGasLimit(rentParcelsLimit("osaka") + 1n, "osaka")).toBeGreaterThan(16_777_216n);
     });
 
     it("should refuse a rent the network estimates above the cap for its size, with nothing sent", async () => {
-      chain.estimate = () => rentGasCeiling(100n) + 1n;
+      chain.estimate = () => rentGasLimit(100n, "osaka") + 1n;
       const s = store(estate(100));
       await s.refresh();
       expect(s.snapshot()).toMatchObject({ review: null, send: { kind: "failed", cause: "too-large" } });

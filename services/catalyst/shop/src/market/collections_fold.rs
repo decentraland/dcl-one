@@ -316,6 +316,28 @@ fn decimal(v: &Option<String>) -> Option<U256> {
 
 /// The mainnet catalogue's base of an item's thumbnail, as the subgraph writes it.
 pub const IMAGE_BASE: &str = "https://peer.decentraland.org/lambdas/collections/contents";
+/// The same base of the Amoy catalogue.
+pub const IMAGE_BASE_AMOY: &str = "https://peer.decentraland.zone/lambdas/collections/contents";
+
+/// An item's picture as this node answers it: the thumbnail the catalogue
+/// stored under [`IMAGE_BASE`] or [`IMAGE_BASE_AMOY`] on the configured
+/// catalyst (`SHOP_ITEM_IMAGE_BASE_URL`), at the same path. Any other
+/// address, and every one without that setting, comes back as it is.
+pub fn item_image_url(base: Option<&str>, image: String) -> String {
+    let item = |peer: &str| {
+        let pointer = image
+            .strip_prefix(peer)?
+            .strip_prefix('/')?
+            .strip_suffix("/thumbnail")?;
+        (!pointer.is_empty() && !pointer.contains(['/', '?', '#'])).then_some(pointer)
+    };
+    match (base, item(IMAGE_BASE).or_else(|| item(IMAGE_BASE_AMOY))) {
+        (Some(base), Some(pointer)) => {
+            format!("{base}/lambdas/collections/contents/{pointer}/thumbnail")
+        }
+        _ => image,
+    }
+}
 
 impl CollectionState {
     fn item(&mut self, id: Option<U256>) -> Result<Option<&mut ItemState>, NeedsReplay> {
@@ -1484,6 +1506,34 @@ mod tests {
                 .unwrap(),
             );
             named(resume(factories, c, items, &[issue(5, 3, MINTER)]).unwrap());
+        }
+    }
+
+    #[test]
+    fn only_a_stored_item_thumbnail_moves_to_the_configured_catalyst() {
+        let node = Some("https://node.example.org");
+        let urn = "urn:decentraland:amoy:collections-v2:0xaaa:1";
+        for peer in [IMAGE_BASE, IMAGE_BASE_AMOY] {
+            let stored = format!("{peer}/{urn}/thumbnail");
+            assert_eq!(item_image_url(None, stored.clone()), stored);
+            assert_eq!(
+                item_image_url(node, stored),
+                format!("https://node.example.org/lambdas/collections/contents/{urn}/thumbnail")
+            );
+        }
+        let path = format!("lambdas/collections/contents/{urn}/thumbnail");
+        for other in [
+            String::new(),
+            "/v1/parcels/1/2/map.png".to_string(),
+            format!("https://peer.example/{path}"),
+            format!("https://peer.decentraland.org.example/{path}"),
+            format!("{IMAGE_BASE}/{urn}/image"),
+            format!("{IMAGE_BASE}/{urn}/thumbnail?width=80"),
+            format!("{IMAGE_BASE}/a/{urn}/thumbnail"),
+            format!("{IMAGE_BASE}//thumbnail"),
+            "https://peer.decentraland.org/content/contents/bafy".to_string(),
+        ] {
+            assert_eq!(item_image_url(node, other.clone()), other);
         }
     }
 }
