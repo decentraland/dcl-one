@@ -854,9 +854,9 @@ mod tests {
         assert_eq!(waits, 1, "`aoi-exit` comes back to the observer");
     }
 
-    /// What a link does with a steady stream, and around a stall and a change of profile: the
-    /// numbers the end-to-end tool's fault link, a relay of real packets, gives for the same
-    /// profiles. The file says how each is counted.
+    /// What a link does with a steady stream, and around a hold, a stall and a change of profile,
+    /// computed from what the profiles' fields mean. The end-to-end tool's fault link, a relay of
+    /// real packets, is held to the same file, which says how each number is counted.
     #[derive(Deserialize)]
     struct Conformance {
         packets: u32,
