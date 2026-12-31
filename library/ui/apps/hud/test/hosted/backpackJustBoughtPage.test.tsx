@@ -258,6 +258,32 @@ describe('the Backpack with something just bought, under another sort', () => {
     expect(within(screen.getByRole('button', { name: 'Top Hat' })).getByText('EQUIP')).toBeInTheDocument()
   })
 
+  it('leaves nothing selected when a selected wearable bought here stops being drawn: another category, another page', async () => {
+    const list = Array.from({ length: 16 }, (_, i) => wearable(i + 1))
+    const { rerender } = renderBackpack({ list, total: 20, justBought: [hatBought] })
+    await userEvent.click(screen.getByRole('button', { name: 'Top Hat' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Feet' }))
+    expect(screen.getByText('No item selected')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear Feet' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Top Hat' }))
+    fireEvent.click(screen.getByRole('button', { name: '2' }))
+    rerender({ list: list.slice(0, 4), total: 20, justBought: [hatBought] })
+    expect(screen.getByText('No item selected')).toBeInTheDocument()
+  })
+
+  it('leaves nothing selected when a search hides a selected emote bought here, and keeps it while the emotes are read again', async () => {
+    const { rerender } = renderBackpack({ justBought: [bowBought] }, [WAVE], 'emotes')
+    await userEvent.click(screen.getByRole('button', { name: 'Bow' }))
+    rerender({}, { loading: true })
+    rerender({}, { loading: false })
+    expect(within(details()).getByText('Bow')).toBeInTheDocument()
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'zz')
+    expect(screen.queryByRole('button', { name: 'Bow' })).toBeNull()
+    await userEvent.clear(screen.getByPlaceholderText('Search'))
+    expect(screen.getByRole('button', { name: 'Bow' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByText('No item selected')).toBeInTheDocument()
+  })
+
   it('keeps an emote bought here first in its list, read whole and sorted here', () => {
     renderBackpack({ justBought: [bowBought] }, [WAVE, { urn: 'urn:a:1', name: 'Aardvark', rarity: 'epic' }], 'emotes')
     sortBy('Name A-Z')

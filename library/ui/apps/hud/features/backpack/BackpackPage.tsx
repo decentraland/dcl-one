@@ -644,18 +644,28 @@ export function BackpackPage({
   }, [emotes.loading, emotes.list, emoteItems, justBought, query])
   const emotePageCount = Math.max(1, Math.ceil(emoteGrid.length / PAGE_SIZE))
   const safeEmotePage = Math.min(emotePage, emotePageCount - 1)
+  // The emotes the grid draws on the page shown.
+  const emotePageItems = useMemo(() => emoteGrid.slice(safeEmotePage * PAGE_SIZE, (safeEmotePage + 1) * PAGE_SIZE), [emoteGrid, safeEmotePage])
 
   // A selected card bought here gives way to the server's card for it once listed, still selected; one no longer drawn
-  // unlisted (its ten minutes over, another account, another sort, page or filter) leaves nothing selected.
+  // unlisted (its ten minutes over, another account, another sort, page or filter) leaves nothing selected. While its list
+  // is being read again, what is drawn says nothing: the selection waits for the answer.
   useEffect(() => {
     if (selected == null || !isBought(selected)) return
     const key = boughtKey(selected.urn)
     const wearable = 'category' in selected
     const listed = wearable ? backpack.list.find((w) => boughtKey(w.urn) === key) : emotes.list.find((e) => boughtKey(e.urn) === key)
-    const drawn = (wearable ? gridItems : emoteGrid.slice(safeEmotePage * PAGE_SIZE, (safeEmotePage + 1) * PAGE_SIZE)).some((item) => isBought(item) && item.urn === selected.urn)
-    if (listed != null) setSelected(listed)
-    else if (!awaited.has(key ?? '') || !drawn) setSelected(null)
-  }, [selected, backpack.list, emotes.list, awaited, gridItems, emoteGrid, safeEmotePage])
+    if (listed != null) {
+      setSelected(listed)
+      return
+    }
+    if (!awaited.has(key ?? '')) {
+      setSelected(null)
+      return
+    }
+    if (wearable ? backpack.loading : emotes.loading) return
+    if (!(wearable ? gridItems : emotePageItems).some((item) => isBought(item) && item.urn === selected.urn)) setSelected(null)
+  }, [selected, backpack.list, backpack.loading, emotes.list, emotes.loading, awaited, gridItems, emotePageItems])
 
   // The preview camera follows the selected category; emotes and outfits show the whole avatar.
   useEffect(() => {
@@ -1073,7 +1083,7 @@ export function BackpackPage({
                     <EmptyResults kind="emote" search={emotes.list.length > 0} />
                   ) : (
                     <div className={styles.grid}>
-                      {emoteGrid.slice(safeEmotePage * PAGE_SIZE, (safeEmotePage + 1) * PAGE_SIZE).map((e) =>
+                      {emotePageItems.map((e) =>
                         isBought(e) ? (
                           <WearableCard
                             key={`bought:${e.urn}`}
