@@ -829,6 +829,48 @@ mod payment_path_facts_tests {
         }
     }
 
+    /// A Sepolia token is read at its index's publication while a pass is ahead
+    /// of it, until the log holds a later event of the token.
+    #[tokio::test]
+    async fn a_sepolia_token_stays_readable_while_a_pass_is_ahead_of_the_fold() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
+            return;
+        };
+        sqlx::query("INSERT INTO shop.nft (network, contract_address, token_id, owner, minted_block, minted_at, transferred_block, transferred_log, transferred_at) VALUES ('ethereum', $1, 7, $2, 1, 0, 1, 0, 0)")
+            .bind(COLLECTION)
+            .bind(CREATOR)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, folded_block, folded_at, full_history, chain_id) VALUES ('nft', 'ethereum', 0, 210, 200, timezone('UTC', now()), true, $1)")
+            .bind(crate::types::chain_id_column::<i64>(ChainId::SEPOLIA.0).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (sepolia, mainnet) = (Book::testnet(|_| None), Book::production(|_| None));
+        let read = |book: &Book, asked: ChainId| {
+            let (pool, chain) = (pool.clone(), book.chain(asked).unwrap().clone());
+            async move {
+                let contract = EvmAddress::parse(COLLECTION).unwrap().address();
+                let role = Lookup::Found(ContractRole::Collection);
+                token_record(&pool, &chain, &role, contract, U256::from(7))
+                    .await
+                    .unwrap()
+            }
+        };
+        let found = read(&sepolia, ChainId::SEPOLIA).await;
+        assert!(matches!(found, Lookup::Found(_)), "{found:?}");
+        assert_eq!(read(&mainnet, ChainId::ETHEREUM).await, Lookup::Unknown);
+        sqlx::query("INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, to_address) VALUES ('ethereum', 205, 0, 1, 'transfer', $1, $1, 7, $2)")
+            .bind(COLLECTION)
+            .bind(COLLECTION)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(read(&sepolia, ChainId::SEPOLIA).await, Lookup::Unknown);
+    }
+
     #[tokio::test]
     async fn credits_and_mana_read_the_same_contract_role_and_item_record() {
         // Its own database, so the mirror_state, collection and item rows it
