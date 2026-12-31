@@ -178,9 +178,62 @@ pub struct MaskedEmote {
     /// Clip nodes by urn, added to the avatar graph with the lower body masked out, and when each
     /// was last played (see `clip_node`).
     clips: HashMap<String, (AnimationNodeIndex, f32)>,
-    /// The node being driven (playing, or fading out after the request ended) and its fade
-    /// fraction, the share of the upper body it gets.
-    playing: Option<(AnimationNodeIndex, f32)>,
+    /// What is on the player: playing, or fading out after the request ended.
+    playing: Option<Overlay>,
+}
+
+/// The upper-body clips on an avatar's player. They split one share between them, so a clip
+/// replacing another hands the pose over without locomotion showing through.
+struct Overlay {
+    /// The share of the upper body the clips take from locomotion.
+    share: f32,
+    clip: AnimationNodeIndex,
+    /// The part of `share` that `clip` gets; the outgoing clips' parts add up to the rest.
+    part: f32,
+    outgoing: Vec<(AnimationNodeIndex, f32)>,
+}
+
+impl Overlay {
+    fn new(clip: AnimationNodeIndex) -> Self {
+        Self {
+            share: 0.0,
+            clip,
+            part: 1.0,
+            outgoing: Vec::new(),
+        }
+    }
+
+    /// Drives `clip` from here on. One still handing over takes back the part it has left.
+    fn replace(&mut self, clip: AnimationNodeIndex) {
+        if clip == self.clip {
+            return;
+        }
+        self.outgoing.push((self.clip, self.part));
+        self.clip = clip;
+        self.part = match self.outgoing.iter().position(|(ix, _)| *ix == clip) {
+            Some(returning) => self.outgoing.swap_remove(returning).1,
+            None => 0.0,
+        };
+    }
+
+    fn advance_handover(&mut self, step: f32, player: &mut AnimationPlayer) {
+        let part = (self.part + step).min(1.0);
+        if part < 1.0 {
+            let left = (1.0 - part) / (1.0 - self.part);
+            for (_, outgoing) in &mut self.outgoing {
+                *outgoing *= left;
+            }
+        } else {
+            for (clip, _) in self.outgoing.drain(..) {
+                player.stop(clip);
+            }
+        }
+        self.part = part;
+    }
+
+    fn clips(&self) -> impl Iterator<Item = (AnimationNodeIndex, f32)> + '_ {
+        std::iter::once((self.clip, self.part)).chain(self.outgoing.iter().copied())
+    }
 }
 
 struct MaskedRequest {
@@ -2161,13 +2214,12 @@ enum Slot<'a> {
     /// The locomotion main clip, cross-faded in through the `AnimationTransitions`.
     FullBody { transition_seconds: f32 },
     /// The upper-body overlay: the clip is added with the lower body masked out and run outside the
-    /// transitions at the weight for its share (see `masked_weight`), replacing any other overlay
-    /// clip still fading out.
+    /// transitions at the weight for its share (see `masked_weight`), taking over from any other
+    /// overlay clip.
     UpperBody {
         /// the overlay's graph nodes, by urn
         clips: &'a mut HashMap<String, (AnimationNodeIndex, f32)>,
-        /// the overlay clip running and its share
-        playing: &'a mut Option<(AnimationNodeIndex, f32)>,
+        playing: &'a mut Option<Overlay>,
     },
 }
 
@@ -2416,17 +2468,11 @@ fn play_slot(
                 None => player.start(clip_ix),
             },
             Slot::UpperBody { playing, .. } => {
-                // a different clip still fading out is cut; the new one fades in over it
-                let share = match playing.take() {
-                    Some((running, share)) if running == clip_ix => share,
-                    Some((running, _)) => {
-                        player.stop(running);
-                        0.0
-                    }
-                    None => 0.0,
-                };
-                *playing = Some((clip_ix, share));
-                player.start(clip_ix).set_weight(masked_weight(share))
+                let overlay = playing.get_or_insert_with(|| Overlay::new(clip_ix));
+                overlay.replace(clip_ix);
+                player
+                    .start(clip_ix)
+                    .set_weight(masked_weight(overlay.share) * overlay.part)
             }
         };
         active_animation.seek_to(0.0);
@@ -2885,7 +2931,7 @@ fn play_masked_emote(
 
         // the share of the upper body the request wants this frame: 1 while it plays, 0 once it
         // ends or is suspended, unchanged while its clip loads
-        let current_share = playing.map(|(_, share)| share).unwrap_or(0.0);
+        let current_share = playing.as_ref().map_or(0.0, |overlay| overlay.share);
         let target_share = 'request: {
             let Some(request) = rendered else {
                 break 'request 0.0;
@@ -2928,19 +2974,27 @@ fn play_masked_emote(
             continue;
         };
 
-        // drive the fade; a fully faded-out clip is stopped
-        if let Some((clip_ix, share)) = playing.as_mut() {
+        // drive the fade and the handover; fully faded-out clips are stopped
+        if let Some(overlay) = playing.as_mut() {
             let step = params.time.delta_secs() / EMOTE_TRANSITION_SECONDS;
-            *share = if target_share > *share {
-                (*share + step).min(target_share)
+            overlay.share = if target_share > overlay.share {
+                (overlay.share + step).min(target_share)
             } else {
-                (*share - step).max(target_share)
+                (overlay.share - step).max(target_share)
             };
-            if *share <= 0.0 {
-                player.stop(*clip_ix);
+            overlay.advance_handover(step, &mut player);
+            if overlay.share <= 0.0 {
+                for (clip, _) in overlay.clips() {
+                    player.stop(clip);
+                }
                 *playing = None;
-            } else if let Some(active_animation) = player.animation_mut(*clip_ix) {
-                active_animation.set_weight(masked_weight(*share));
+            } else {
+                let weight = masked_weight(overlay.share);
+                for (clip, part) in overlay.clips() {
+                    if let Some(active_animation) = player.animation_mut(clip) {
+                        active_animation.set_weight(weight * part);
+                    }
+                }
             }
         }
     }
@@ -5377,5 +5431,166 @@ mod emote_ownership_tests {
             })
             .unwrap();
         assert_eq!(held(&app, "bafyclap", data_file()), metadata);
+    }
+}
+
+#[cfg(test)]
+mod upper_body_handover_tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    use crate::tests::{
+        app_with_avatar_scenes, gltf_with_scene, register_test_emote_gltf, render_definition,
+        TEST_BODY_SHAPE,
+    };
+
+    const GUARD: &str = "urn:decentraland:matic:collections-v2:0xabc:0";
+    const SLASH: &str = "urn:decentraland:matic:collections-v2:0xabc:1";
+    /// Seconds: eight frames to a full fade.
+    const FRAME: f32 = EMOTE_TRANSITION_SECONDS / 8.0;
+
+    struct Harness {
+        app: App,
+        avatar: Entity,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let mut app = app_with_avatar_scenes();
+            app.init_asset::<AnimationClip>()
+                .init_asset::<bevy_kira_audio::AudioSource>()
+                .init_resource::<SceneDrivenAnimationFeedback>();
+            let world = app.world_mut();
+            for urn in [GUARD, SLASH] {
+                let mut clip = AnimationClip::default();
+                clip.set_duration(1.0);
+                let clip = world.resource_mut::<Assets<AnimationClip>>().add(clip);
+                let mut gltf = gltf_with_scene(None);
+                gltf.named_animations.insert("Pose_Avatar".into(), clip);
+                let gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
+                register_test_emote_gltf(world, urn, gltf);
+            }
+            let graph = world
+                .resource_mut::<Assets<AnimationGraph>>()
+                .add(AnimationGraph::new());
+            let avatar = world
+                .spawn((
+                    AnimationPlayer::default(),
+                    Clips::default(),
+                    AnimationGraphHandle(graph),
+                    MaskedEmote::default(),
+                ))
+                .id();
+            world.entity_mut(avatar).insert(AvatarAnimPlayer(avatar));
+            let mut render = render_definition(true, false);
+            render.body_shape = TEST_BODY_SHAPE.to_owned();
+            world.spawn((
+                AvatarDefinition {
+                    render,
+                    emote: None,
+                },
+                ChildOf(avatar),
+            ));
+            Self { app, avatar }
+        }
+
+        fn request(&mut self, urn: Option<&str>) {
+            let mut masked = self.app.world_mut().get_mut::<MaskedEmote>(self.avatar);
+            masked.as_mut().unwrap().request = urn.map(|urn| MaskedRequest {
+                playback: EmotePlayback {
+                    urn: EmoteUrn::new(urn).unwrap(),
+                    restart: true,
+                    mask: EmoteMask::UpperBody,
+                    ..default()
+                },
+                active: true,
+            });
+        }
+
+        fn step(&mut self) {
+            let mut time = Time::<()>::default();
+            time.advance_by(Duration::from_secs_f32(FRAME));
+            self.app.insert_resource(time);
+            self.app
+                .world_mut()
+                .run_system_once(play_masked_emote)
+                .unwrap();
+        }
+
+        /// The share of the arms each emote has, and the rest: what locomotion still shows.
+        fn shares(&self) -> (f32, f32, f32) {
+            let world = self.app.world();
+            let player = world.get::<AnimationPlayer>(self.avatar).unwrap();
+            let clips = &world.get::<MaskedEmote>(self.avatar).unwrap().clips;
+            let weight = |urn| {
+                clips
+                    .get(EmoteUrn::new(urn).unwrap().as_str())
+                    .and_then(|(ix, _)| player.animation(*ix))
+                    .map_or(0.0, |animation| animation.weight())
+            };
+            let (guard, slash) = (weight(GUARD), weight(SLASH));
+            // the locomotion transitions always sum to weight 1
+            let total = 1.0 + guard + slash;
+            (guard / total, slash / total, 1.0 / total)
+        }
+
+        fn guarding() -> Self {
+            let mut harness = Self::new();
+            harness.request(Some(GUARD));
+            for _ in 0..8 {
+                harness.step();
+            }
+            assert!(harness.shares().0 > 0.99, "{:?}", harness.shares());
+            harness
+        }
+    }
+
+    #[test]
+    fn one_upper_body_emote_replacing_another_never_shows_locomotion() {
+        let mut harness = Harness::guarding();
+        harness.request(Some(SLASH));
+        let mut slash_before = 0.0;
+        for frame in 1..=8 {
+            harness.step();
+            let (_, slash, locomotion) = harness.shares();
+            assert!(locomotion < 0.01, "frame {frame}: {locomotion}");
+            assert!(slash > slash_before, "frame {frame}: {slash}");
+            slash_before = slash;
+        }
+        assert!(slash_before > 0.99);
+        assert_eq!(harness.shares().0, 0.0);
+    }
+
+    #[test]
+    fn an_emote_that_returns_mid_handover_takes_its_share_back() {
+        let mut harness = Harness::guarding();
+        harness.request(Some(SLASH));
+        for _ in 0..4 {
+            harness.step();
+        }
+        let (guard, _, _) = harness.shares();
+        harness.request(Some(GUARD));
+        harness.step();
+        let (returned, _, locomotion) = harness.shares();
+        assert!(locomotion < 0.01, "{locomotion}");
+        assert!(
+            (returned - guard - 0.125).abs() < 0.01,
+            "{guard} {returned}"
+        );
+    }
+
+    #[test]
+    fn an_emote_that_ends_mid_handover_fades_every_clip_out() {
+        let mut harness = Harness::guarding();
+        harness.request(Some(SLASH));
+        harness.step();
+        harness.request(None);
+        harness.step();
+        let (_, _, locomotion) = harness.shares();
+        assert!((locomotion - 0.125).abs() < 0.01, "{locomotion}");
+        for _ in 0..8 {
+            harness.step();
+        }
+        assert_eq!(harness.shares(), (0.0, 0.0, 1.0));
     }
 }
