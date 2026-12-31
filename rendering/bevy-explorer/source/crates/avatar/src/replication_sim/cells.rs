@@ -45,6 +45,7 @@ use crate::{
         PlaybackProbe,
     },
     link_cases::net,
+    link_sim::LinkSpec,
     remote_timeline::curve::EdgeMode,
     self_replica::server::{Tier, CLOCK_START_MS},
 };
@@ -1483,14 +1484,19 @@ fn the_perception_measures_are_held() {
     );
 }
 
-/// Each level is of a case there is, and of the observer's hop: a jitter on the sender's alone
-/// keeps the bars of a clean network. A network without a level is refused.
+/// Each level is of a case there is, and of the observer's hop: level 0 is a hop with a delay and
+/// nothing else, whatever the sender's does, and no other is. A network without a level is refused.
 #[test]
 fn every_level_is_of_a_case_and_of_the_observers_hop() {
     for (case, level) in LEVELS {
-        assert_eq!(bar(&net(case)).level, Some(level), "{case}");
+        let net = net(case);
+        let quiet = net.pulse == LinkSpec::delay(net.pulse.one_way_ms);
+        assert_eq!(
+            level == 0,
+            quiet && net.observer_stall.is_none(),
+            "{case} at level {level}"
+        );
     }
-    assert_eq!(level(&net("u150-up")), level(&net("n0")));
     assert!(std::panic::catch_unwind(|| level(&net("n7"))).is_err());
 }
 

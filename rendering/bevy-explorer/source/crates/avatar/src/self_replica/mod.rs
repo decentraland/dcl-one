@@ -2,7 +2,8 @@
 //! sends the other players, sent back through a model of the network between two clients
 //! ([`loopback`], under the conditions `/net_impair` sets) into the receive path that plays remote
 //! avatars (`foreign_dynamics`, then `animate`). It shows, and records, what another player sees
-//! of this one.
+//! of this one through a Pulse server that carries the animation a scene drives; through one that
+//! does not, other players get that animation over LiveKit, which the model leaves out.
 //!
 //! The ghost plays by the remote playback settings every remote avatar plays by
 //! (`foreign_dynamics::RemotePlayback`, `/remote_playback`): the self replica has none of its own.
