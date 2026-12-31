@@ -1821,6 +1821,14 @@ class StartTest(unittest.TestCase):
                 code, text = run_cli([*traces(name, layer, **played), '--reference', str(ref), '--min-fps', '58'])
                 self.assertEqual((code, text.count('"why": "loses the player"')), (3, lost))
 
+    def test_a_run_without_frame_times_passes_no_check_with_slow_observers_left_out(self):
+        layer = self.runs('no dt')
+        for path in layer.iterdir():
+            rows = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
+            write_jsonl(path, [{k: v for k, v in r.items() if k != 'dt'} for r in rows])
+        code, text = run_cli([str(layer), '--reference', str(self.ref), '--min-fps', '58'])
+        self.assertEqual((code, text.count('"why": "records no frame time"')), (3, rm.MIN_RUNS))
+
     def test_a_case_is_measured_as_most_of_its_runs(self):
         ref = self.dir / 'short.json'
         run_cli([str(self.runs('most short', secs=(48, 48, 58))), '--write-reference', str(ref), '--sha', 'client=abc'])

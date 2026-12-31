@@ -48,7 +48,7 @@ nothing to measure after its start, is measured whole, with no start; from 30 s 
 8 s, which the observer still draws at the delay of the case before. The 25 s count from the window's start, so a
 recording on its own is cut 26 s after it begins, and a live run's case that follows another 25 s after its mark. Positions are horizontal (x, z), linear between frames, on a 1/60 s grid; a
 velocity is the change over 0.1 s (backward difference on the grid). Teleports are not left out. A metric of a
-field that no frame of B records (extrapolation, correction, band, delay) is NaN, not 0; output has null for NaN.
+field that no frame of B records (extrapolation, correction, band, delay) is NaN, not 0; the JSON output has null for NaN.
 
   lag_ms         the shift of A's path with the smallest mean distance to B's drawing over the grid points
                  where A, shifted, moves (>= 0.5 m/s); at least 30 such points. The shift is searched in whole
@@ -196,8 +196,8 @@ has a value of it (`share_with`; a repeat without one is left out of the pooled 
 not in the reference or is played otherwise (`<case>__<what>`), no metric of it could be decided (too few runs), a
 steady metric would fail but has too few runs to decide (`n<10: would fail`), one
 reference run holding most of the spread decides position after the start (`spread` in `Rule`), the reference's runs lack a value that the
-layer's have or neither has a lag, `--min-fps` left out a run that also loses A, an input
-gave no window or stopped early (its
+layer's have or neither has a lag, `--min-fps` left out a run that also loses A or that
+records no `dt`, an input gave no window or stopped early (its
 shortest window under 80 % of the reference runs', 40 % on a pause, or fewer repeats `#<n>` of its case than the
 reference's run with the most, `repeats`), the runs' shortest windows fall on both sides of
 SETTLE_WINDOW (position, which leaves out SETTLE s only of a window that long, is not compared), or a case
@@ -893,12 +893,6 @@ def pause(hold, ax, az, bx, bz, va, speed, speed_b, vb):
     if arrived is not None:
         out['rel_late_s'] = (arrived - run[-1]) * STEP
     return out
-
-
-def window(A, B, t0, t1):
-    """The metrics of one window (see the docstring), None when it is too short or A barely moves."""
-    raw = split_raw(A, B, t0, t1)
-    return summarize(raw) if raw else None
 
 
 def split_raw(A, B, t0, t1):
@@ -1672,6 +1666,8 @@ def case_runs(windows, aliases=None, min_fps=0.0, lost=(), split=None):
                 # B's rate counts only the frames that draw A, so whether B was slow or lost A is unknown: `compare`
                 # exits 3 for it. A run that never draws A has no rate and stays in a layer, to fail its time undrawn
                 dropped[case].append({'input': input_name(name), 'why': LOST})
+            elif min_fps and fps != fps and raw['lags']:
+                dropped[case].append({'input': input_name(name), 'why': 'records no frame time'})
             elif fps < min_fps:
                 dropped[case].append({'input': input_name(name), 'b_fps': fps})
             else:
