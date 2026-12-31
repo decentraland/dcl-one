@@ -8,7 +8,7 @@
  */
 import { SETUP_GUIS } from './aggregator';
 import { applyEdits, type Edit } from './emit-adapter';
-import { importsName, usesOfName } from './identifiers';
+import { importsName, spanOfName, usesOfName } from './identifiers';
 
 interface AstNode {
   type: string;
@@ -160,8 +160,7 @@ function replaceSetup(name: string, from: string, next: string): Step {
     const renamed = usesOfName(program, local)
       .filter(u => !gone(u.node))
       .map(({ node, shorthand }) => ({
-        start: node.start,
-        end: node.end,
+        ...spanOfName(node),
         text:
           shorthand === 'property'
             ? `${local}: ${next}`

@@ -17,7 +17,7 @@ import { createRpcReader, type ChainReader } from "../chain/rpc";
 import { isNoSender } from "../chain/sender";
 import { RefusedBeforeWallet, TxRevertedError } from "../chain/wallet";
 import { refusedBeforeWallet, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
-import { createFakeChain, createFakeLocks, createFakeRelay, createFakeWallet } from "../fakes";
+import { createFakeChain, createFakeLocks, createFakeRelay, createFakeWallet, NOTHING_LOGGED } from "../fakes";
 import {
   AuthorizationKind,
   encodeAuthorizationCall,
@@ -38,6 +38,9 @@ import {
   type DirectGrantLeg,
   type NonceLookup,
 } from "./directGrant";
+
+/** `NOTHING_LOGGED` as a node says it. */
+const RAW = { blockHash: NOTHING_LOGGED.blockHash, transactionIndex: "0x0", logs: [] };
 
 const MANA = 10n ** 18n;
 const BUYER = BOOK.buyer.toLowerCase();
@@ -262,7 +265,7 @@ async function nodeAnswer(chain: ChainReader, chainId: typeof CHAIN.ETHEREUM, me
       return hex(await chain.blockNumber!(chainId));
     case "eth_getTransactionReceipt": {
       const r = await chain.receipt(chainId, first as Hex);
-      return r && { transactionHash: r.transactionHash, status: r.status === "success" ? "0x1" : "0x0", blockNumber: hex(r.blockNumber) };
+      return r && { transactionHash: r.transactionHash, status: r.status === "success" ? "0x1" : "0x0", blockNumber: hex(r.blockNumber), ...RAW };
     }
     case "eth_getTransactionByHash": {
       const tx = await chain.transactionSender!(chainId, first as Hex);
@@ -755,12 +758,12 @@ describe("what the RPC answers", () => {
   });
 
   it.each([
-    ["another transaction's", () => ({ transactionHash: HASH(87), status: "0x1", blockNumber: "0x7" })],
-    ["one with no hash", () => ({ status: "0x1", blockNumber: "0x7" })],
-    ["one with no block", (hash: string) => ({ transactionHash: hash, status: "0x1", blockNumber: null })],
-    ["one with an empty block", (hash: string) => ({ transactionHash: hash, status: "0x1", blockNumber: "" })],
-    ["one with no status", (hash: string) => ({ transactionHash: hash, blockNumber: "0x7" })],
-    ["one whose status is neither", (hash: string) => ({ transactionHash: hash, status: "0x2", blockNumber: "0x7" })],
+    ["another transaction's", () => ({ transactionHash: HASH(87), status: "0x1", blockNumber: "0x7", ...RAW })],
+    ["one with no hash", () => ({ status: "0x1", blockNumber: "0x7", ...RAW })],
+    ["one with no block", (hash: string) => ({ transactionHash: hash, status: "0x1", blockNumber: null, ...RAW })],
+    ["one with an empty block", (hash: string) => ({ transactionHash: hash, status: "0x1", blockNumber: "", ...RAW })],
+    ["one with no status", (hash: string) => ({ transactionHash: hash, blockNumber: "0x7", ...RAW })],
+    ["one whose status is neither", (hash: string) => ({ transactionHash: hash, status: "0x2", blockNumber: "0x7", ...RAW })],
   ])("takes %s receipt for none, waiting and on the next attempt: no purchase goes on and nothing more is sent", async (_name, receipt) => {
     const s = setup({ mines: false, rpc: (method, params) => (method === "eth_getTransactionReceipt" ? receipt(params[0] as string) : undefined) });
     // The first wait reads it: no success, and an outcome it can't know.

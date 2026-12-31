@@ -6,7 +6,7 @@ import Text from '/@/atoms/Text';
 import { misc } from '#preload';
 
 import { t } from '/@/modules/store/translation/utils';
-import { CREATE_EVENT_URL } from '/@/modules/utils';
+import { CLAIM_NAME_URL, CREATE_EVENT_URL } from '/@/modules/utils';
 
 import CollectionsPng from '/assets/images/collections.png';
 import NamesPng from '/assets/images/names.png';
@@ -19,7 +19,6 @@ import './styles.css';
 
 const BUILDER_URL = 'https://decentraland.org/builder';
 const COLLECTIONS_URL = 'https://decentraland.org/create/collections';
-const NAMES_URL = 'https://decentraland.org/shop/items?category=names';
 
 const HorizontalCardWithImage: React.FC<{
   className?: string;
@@ -101,7 +100,7 @@ export function MorePage() {
             <HorizontalCardWithImage
               title={t('more.cards.manage.names.title')}
               description={t('more.cards.manage.names.description')}
-              action={() => misc.openExternal(NAMES_URL)}
+              action={() => misc.openExternal(CLAIM_NAME_URL)}
               image={NamesPng}
             />
           </div>

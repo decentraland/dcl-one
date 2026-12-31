@@ -57,7 +57,7 @@ describe("when the LAND page draws its price", () => {
 
   it("should read the rental price per day once with its network's MANA", async () => {
     await visit("rent");
-    expect(await heard(".shop-landtoken__price-value")).toBe("1 MANA on Sepolia /day");
+    expect(await heard(".shop-landtoken__price-value")).toBe("1 MANA on Sepolia / day (30 days)");
     expect((await drawn()).unit).toMatch(/^" MANA"/);
   });
 });

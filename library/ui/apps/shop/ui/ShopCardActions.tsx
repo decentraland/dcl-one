@@ -1,5 +1,7 @@
 // A Shop card's actions, shown on hover in place of its price row: trying it on (TAKE OFF or STOP while
 // it is on), then BUY when it is bought in-world, else VIEW on the web Shop. A LAND card's: JUMP IN, then BUY.
+// Two of them never look alike: BUY is the main one, and VIEW, which leaves for the web, is outlined, as the item
+// panel's way to the web Shop is, beside the filled TRY ON or JUMP IN.
 // The item card's two share its 155px row (a 187px card), so its VIEW goes without the external mark: TAKE OFF and
 // VIEW with it would need 171px. The LAND card's wider column keeps it.
 
@@ -34,7 +36,7 @@ export function ShopCardActions({
         </Button>
       ) : (
         onView != null && (
-          <Button appearance="hud" variant="secondary" size="card" className={styles.action} onClick={onView}>
+          <Button appearance="hud" variant="ghost" size="card" className={styles.action} onClick={onView}>
             VIEW
           </Button>
         )
@@ -52,7 +54,7 @@ export function ShopLandActions({ onJumpIn, onBuy, onSale }: { onJumpIn?: () => 
           JUMP IN
         </Button>
       )}
-      <Button appearance="hud" variant={onSale ? 'primary' : 'secondary'} size="card" className={styles.action} onClick={onBuy}>
+      <Button appearance="hud" variant={onSale ? 'primary' : 'ghost'} size="card" className={styles.action} onClick={onBuy}>
         {onSale ? 'BUY' : 'VIEW'}
         {!onSale && <MaskIcon src={externalIcon} size={20} />}
       </Button>
