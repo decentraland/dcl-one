@@ -66,9 +66,19 @@ const BACKPACK_TABS: TitleBarSection[] = [
 const PAGE_SIZE = 16
 
 // An item bought here that the server doesn't list yet (./boughtRefresh): a card drawn from what its purchase said, its
-// picture the catalyst's for its urn, marked NEW (the card's own mark for a new item), its EQUIP shown busy: nothing is
-// equipped before its token is held.
+// picture the catalyst's for its urn, marked NEW (the card's own mark for a new item), with its EQUIP: a press on it is
+// kept until the server lists the item (see `pressBought`), since nothing is equipped before its token is held.
 const NO_BOUGHT: readonly JustBought[] = []
+// A press on a card bought here, kept until the item is listed. A wearable's, with its category of the look and the body
+// shape as they were then; an emote's, with the wheel slot selected then and the wheel as it was.
+type WearablePress = { key: string; category: string; look: string }
+type EmotePress = { key: string; slot: number; wheel: string }
+const NO_PRESSES: ReadonlyMap<string, WearablePress> = new Map()
+const itemKey = (urn: string): string => boughtKey(urn) ?? urn
+const categoryLook = (equipped: readonly Wearable[], category: string, bodyShape: string | undefined): string =>
+  JSON.stringify([bodyShape ?? '', equipped.filter((w) => w.category === category).map((w) => itemKey(w.urn)).sort()])
+const wheelOf = (list: readonly Emote[]): string =>
+  JSON.stringify(list.filter((e) => e.slot != null).map((e) => `${e.slot}:${itemKey(e.urn)}`).sort())
 type Bought<T> = T & { justBought: true }
 const isBought = (item: Wearable | Emote): boolean => 'justBought' in item
 const boughtWearable = ({ urn, name, rarity, category, smart }: BoughtItem, count: number): Bought<Wearable> => ({ urn, name, rarity, category, thumbnail: catalystThumbUrl(urn), equipped: false, isSmart: smart, amount: count, justBought: true })
@@ -669,6 +679,54 @@ export function BackpackPage({
     if (!(wearable ? gridItems : emotePageItems).some((item) => isBought(item) && item.urn === selected.urn)) setSelected(null)
   }, [selected, backpack.list, catalogBusy, emotes.list, emotes.loading, awaited, gridItems, emotePageItems])
 
+  // A press on the EQUIP of a card bought here (pressBought), kept while the Backpack stays open until the server lists the
+  // item, then done with the token that list holds, never the purchase's: a wearable's put on, an emote's put in the slot
+  // it was pressed for. Each wearable category keeps one (another press there replaces it), the emotes one. The player's
+  // later choice wins: a change to that category of the look or to the body shape (an equip or unequip there, an outfit,
+  // whoever made it), or for an emote another slot selected or any change to the wheel, drops it, and so do ten minutes
+  // unlisted and another account (nothing awaited any more, nothing listed). The pill shows it busy; a second press on it
+  // cancels it.
+  const [wearablePresses, setWearablePresses] = useState<ReadonlyMap<string, WearablePress>>(NO_PRESSES)
+  const [emotePress, setEmotePress] = useState<EmotePress | null>(null)
+  useEffect(() => {
+    setWearablePresses((presses) => {
+      const kept = [...presses].filter(([category, press]) => press.look === categoryLook(backpack.equipped, category, backpack.bodyShape))
+      return kept.length === presses.size ? presses : new Map(kept)
+    })
+  }, [backpack.equipped, backpack.bodyShape])
+  useEffect(() => {
+    setEmotePress((press) => (press != null && (press.slot !== emoteSlot || press.wheel !== wheelOf(emotes.list)) ? null : press))
+  }, [emotes.list, emoteSlot])
+  useEffect(() => {
+    if (!backpack.open) return
+    // Every press listed now goes on in one look: one by one, each would start from the look before the others.
+    let look: readonly Wearable[] | null = null
+    for (const [category, press] of wearablePresses) {
+      const listed = backpack.list.find((w) => itemKey(w.urn) === press.key)
+      if (listed == null && awaited.has(press.key)) continue
+      setWearablePresses((presses) => {
+        if (presses.get(category) !== press) return presses
+        const next = new Map(presses)
+        next.delete(category)
+        return next
+      })
+      if (listed != null && !listed.equipped && isCompatible(listed, backpack.bodyShape)) {
+        look = [...(look ?? backpack.equipped).filter((x) => x.category !== listed.category), listed]
+      }
+    }
+    if (look != null) {
+      backpack.equip(look.map((x) => x.urn))
+      backpack.preview(null)
+    }
+    if (emotePress != null) {
+      const listed = emotes.list.find((e) => itemKey(e.urn) === emotePress.key)
+      if (listed != null || !awaited.has(emotePress.key)) {
+        setEmotePress((press) => (press === emotePress ? null : press))
+        if (listed != null && listed.slot == null) equipEmote(emotePress.slot, listed.urn)
+      }
+    }
+  }, [backpack.open, backpack.list, backpack.equipped, backpack.bodyShape, backpack.equip, backpack.preview, emotes.list, awaited, wearablePresses, emotePress, equipEmote])
+
   // The preview camera follows the selected category; emotes and outfits show the whole avatar.
   useEffect(() => {
     if (!backpack.open) return
@@ -696,6 +754,8 @@ export function BackpackPage({
     if (!backpack.open) {
       setSelected(null)
       backpack.preview(null)
+      setWearablePresses(NO_PRESSES)
+      setEmotePress(null)
     }
   }, [backpack.open, backpack.preview])
 
@@ -745,6 +805,35 @@ export function BackpackPage({
       : equipSetWith(w)
     backpack.equip(next)
     backpack.preview(null)
+  }
+  // EQUIP on a card bought here: done at once when the server already lists the item (with its token), else kept until it
+  // does (the presses above); on a kept press, it cancels it.
+  const pressBought = (item: Wearable | Emote): void => {
+    const key = boughtKey(item.urn)
+    if (key == null) return
+    if ('category' in item) {
+      if (wearablePresses.get(item.category)?.key === key) {
+        setWearablePresses((presses) => new Map([...presses].filter(([category]) => category !== item.category)))
+        return
+      }
+      const listed = backpack.list.find((w) => itemKey(w.urn) === key)
+      if (listed != null) {
+        if (!listed.equipped && isCompatible(listed, backpack.bodyShape)) toggleEquip(listed)
+        return
+      }
+      setWearablePresses((presses) => new Map(presses).set(item.category, { key, category: item.category, look: categoryLook(backpack.equipped, item.category, backpack.bodyShape) }))
+      return
+    }
+    if (emotePress?.key === key) {
+      setEmotePress(null)
+      return
+    }
+    const listed = emotes.list.find((e) => itemKey(e.urn) === key)
+    if (listed != null) {
+      if (listed.slot == null) equipEmote(emoteSlot, listed.urn)
+      return
+    }
+    setEmotePress({ key, slot: emoteSlot, wheel: wheelOf(emotes.list) })
   }
   const selectEmote = (e: Emote): void => {
     setSelected(e)
@@ -911,7 +1000,11 @@ export function BackpackPage({
                               inert={outfitWorkSlot != null && outfitWorkSlot !== i}
                               onSave={() => backpack.saveOutfit(i)}
                               onPreview={() => backpack.previewOutfit(i)}
-                              onEquip={() => backpack.equipOutfit(i)}
+                              onEquip={() => {
+                                // An outfit put on is the player's later choice: it drops every wearable press.
+                                setWearablePresses(NO_PRESSES)
+                                backpack.equipOutfit(i)
+                              }}
                               onDelete={() => confirmDeleteOutfit(i)}
                             />
                           )
@@ -993,12 +1086,13 @@ export function BackpackPage({
                             isSmart={w.isSmart}
                             count={w.amount}
                             isNew
-                            actionLoading
+                            actionLoading={wearablePresses.get(w.category)?.key === boughtKey(w.urn)}
                             selected={selected != null && selected.urn === w.urn}
                             selectedRing
                             size={120}
                             categoryIcon={<CategoryIcon category={w.category} size={16} />}
                             onClick={() => select(w)}
+                            onEquip={() => pressBought(w)}
                           />
                         ) : (
                           <WearableCard
@@ -1094,12 +1188,13 @@ export function BackpackPage({
                             rarity={asRarity(e.rarity)}
                             count={e.amount}
                             isNew
-                            actionLoading
+                            actionLoading={emotePress?.key === boughtKey(e.urn)}
                             selected={selected != null && selected.urn === e.urn}
                             selectedRing
                             size={120}
                             categoryIcon={<MaskIcon src={emotesIcon} size={16} />}
                             onClick={() => setSelected(e)}
+                            onEquip={() => pressBought(e)}
                           />
                         ) : (
                           <WearableCard

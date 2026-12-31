@@ -211,21 +211,21 @@ describe('WearableCard', () => {
       expect(card('Hat')).toHaveTextContent('')
     })
 
-    it('should show EQUIP busy in its place with actionLoading: a spinner over its hidden text, aria-busy, and no press', async () => {
+    it('should show EQUIP busy in its place with actionLoading: a spinner over its hidden text, aria-busy, still pressable', async () => {
       const onClick = vi.fn()
       const onEquip = vi.fn()
       const { container } = render(<WearableCard name="Hat" actionLoading onClick={onClick} onEquip={onEquip} />)
       const action = screen.getByText('EQUIP').parentElement!
       expect(action).toHaveAttribute('role', 'button')
       expect(action).toHaveAttribute('aria-busy', 'true')
-      expect(action).toHaveAttribute('aria-disabled', 'true')
+      expect(action).not.toHaveAttribute('aria-disabled')
       expect(action).not.toHaveAttribute('data-ui-sound')
       expect(action.querySelector('[class*="spinner"]')).not.toBeNull()
       expect(container.querySelector('[class*="incompatibleCover"]')).toBeNull()
+      // A press on the busy action is the host's (to cancel, say), never the card's.
       await userEvent.click(action)
-      expect(onEquip).not.toHaveBeenCalled()
+      expect(onEquip).toHaveBeenCalledTimes(1)
       expect(onClick).not.toHaveBeenCalled()
-      // The card itself still takes a press.
       await userEvent.click(card('Hat'))
       expect(onClick).toHaveBeenCalledTimes(1)
     })

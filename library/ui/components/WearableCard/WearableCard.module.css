@@ -245,13 +245,7 @@
   background: var(--dcl-neutrals-black);
 }
 /* A busy EQUIP (`actionLoading`): its text kept for its size but hidden, the library's Spinner over it with its arc in
-   the text's colour, and no hover tint or pointer. */
-.busy {
-  cursor: default;
-}
-.equip.busy:hover {
-  background: var(--dcl-brand-ruby);
-}
+   the text's colour. */
 .busyLabel {
   opacity: 0;
 }

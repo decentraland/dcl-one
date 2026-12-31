@@ -61,8 +61,9 @@ export type WearableCardProps = {
   incompatible?: boolean
   /** False for an item that cannot be taken off: equipped, it offers no action. */
   unequippable?: boolean
-  /** Shows the EQUIP action in its place as busy: disabled, the library's Spinner over its hidden text, `aria-busy`.
-   *  Pressing it does nothing; it keeps its size when it becomes the action. */
+  /** Shows the EQUIP action in its place as busy: the library's Spinner over its hidden text, `aria-busy`. It still
+   *  takes a press, which calls `onEquip` (the host decides what a press on a busy action does, such as cancel), and
+   *  keeps its size when it becomes the action again. */
   actionLoading?: boolean
   /** The glyph in the top-left flap, e.g. the wearable category's. */
   categoryIcon?: ReactNode
@@ -221,14 +222,13 @@ export function WearableCard({
       />
       {action != null && (
         <span
-          className={[styles.action, equipped ? styles.unequip : styles.equip, busy && styles.busy].filter(Boolean).join(' ')}
+          className={[styles.action, equipped ? styles.unequip : styles.equip].join(' ')}
           role="button"
           aria-busy={busy || undefined}
-          aria-disabled={busy || undefined}
           data-ui-sound={busy ? undefined : equipped ? 'unequip' : 'equip'}
           onClick={(event) => {
             event.stopPropagation()
-            if (!busy) onEquip?.()
+            onEquip?.()
           }}
           // The card's own double press is not this action's.
           onDoubleClick={(event) => event.stopPropagation()}

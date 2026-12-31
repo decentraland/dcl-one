@@ -69,54 +69,149 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+const hatShown = { contract: HAT, itemId: '7', urn: `urn:decentraland:amoy:collections-v2:${HAT}:7`, name: 'Top Hat', category: 'hat', rarity: 'rare' }
+const bowShown = { contract: BOW, itemId: '0', urn: `urn:decentraland:amoy:collections-v2:${BOW}:0`, name: 'Bow', category: 'emote', rarity: 'epic' }
+/** Lets an answer settle, so that the next read is planned. */
+const settle = async (): Promise<void> => {
+  await act(async () => {})
+}
+/** For `ms`, answers each read of a kind as it comes and says when each came, in ms after the start. */
+async function readTimes(h: Harness, ms: number, kind: 'pages' | 'emotes', answer: () => void): Promise<number[]> {
+  const start = Date.now()
+  const times: number[] = []
+  let seen = reads(h)[kind]
+  for (let t = 0; t < ms; t += 500) {
+    wait(500)
+    if (reads(h)[kind] === seen) continue
+    seen = reads(h)[kind]
+    times.push(Date.now() - start)
+    answer()
+    await settle()
+  }
+  return times
+}
+const seconds = (...s: number[]): number[] => s.map((x) => x * 1_000)
+
 describe('the Backpack after a purchase in this page', () => {
-  it('reads again 3 s after the purchase, then 6, 12 and 24 s later, then every 30 s, quietly, until it shows what was bought', async () => {
+  it('reads the kind bought again 1 s after the purchase, every 1 s to 10 s, every 3 s to 30 s, every 10 s to two minutes, then every 30 s, quietly', async () => {
+    const h = await signedIn()
+    open(h)
+    h.driver.clearSent()
+    bought('op-1', [{ contract: HAT, itemId: '7' }], { shown: [hatShown] })
+    wait(999)
+    expect(reads(h)).toEqual({ pages: 0, emotes: 0 })
+    wait(1)
+    expect(reads(h)).toEqual({ pages: 1, emotes: 0 })
+    // Quietly: the page shown stays, with no loading state, until the new one comes.
+    expect(h.session().backpack.loading).toBe(false)
+    expect(h.driver.last('catalogQuery')).toMatchObject({ catalog: 'wearables', ...QUERY })
+    page(h, [])
+    await settle()
+    const times = await readTimes(h, 159_000, 'pages', () => page(h, []))
+    expect([1_000, ...times.map((t) => t + 1_000)]).toEqual(seconds(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 13, 16, 19, 22, 25, 28, 31, 41, 51, 61, 71, 81, 91, 101, 111, 121, 151))
+    // Only the kind bought: a wearable's purchase reads no emotes.
+    expect(reads(h).emotes).toBe(0)
+  })
+
+  it('stops once it shows what was bought, with its token', async () => {
+    const h = await signedIn()
+    open(h)
+    h.driver.clearSent()
+    bought('op-1', [{ contract: HAT, itemId: '7' }], { shown: [hatShown] })
+    wait(1_000)
+    page(h, [`urn:decentraland:amoy:collections-v2:${HAT}:7:105312291668557186697918027683670432318895095400549111254310977543`])
+    await settle()
+    wait(10 * 60_000)
+    expect(reads(h)).toEqual({ pages: 1, emotes: 0 })
+  })
+
+  it('reads both kinds for a purchase that says nothing of its item', async () => {
     const h = await signedIn()
     open(h)
     h.driver.clearSent()
     bought('op-1', [{ contract: HAT, itemId: '7' }])
-    wait(2_999)
-    expect(reads(h)).toEqual({ pages: 0, emotes: 0 })
-    wait(1)
+    wait(1_000)
     expect(reads(h)).toEqual({ pages: 1, emotes: 1 })
-    // Quietly: the page shown stays, with no loading state, until the new one comes.
-    expect(h.session().backpack.loading).toBe(false)
-    expect(h.session().emotes.loading).toBe(false)
     expect(h.driver.last('getEmotes')).toEqual({ kind: 'getEmotes', fresh: true, requestId: expect.any(Number) })
-    expect(h.driver.last('catalogQuery')).toMatchObject({ catalog: 'wearables', ...QUERY })
-    answered(h)
-    wait(6_000)
-    expect(reads(h).pages).toBe(2)
-    answered(h)
-    wait(12_000)
-    expect(reads(h).pages).toBe(3)
-    answered(h)
-    wait(24_000)
-    expect(reads(h).pages).toBe(4)
-    answered(h)
-    wait(30_000)
-    expect(reads(h).pages).toBe(5)
-    // Shown, with its token: nothing more is read.
-    page(h, [`urn:decentraland:amoy:collections-v2:${HAT}:7:105312291668557186697918027683670432318895095400549111254310977543`])
-    expect(h.session().backpack.list.map((w) => w.urn)).toHaveLength(1)
-    wait(10 * 60_000)
-    expect(reads(h)).toEqual({ pages: 5, emotes: 5 })
   })
 
-  it('an emote bought shows once the emotes read again hold it', async () => {
+  it('keeps one loop for each kind, however many purchases', async () => {
     const h = await signedIn()
     open(h)
     h.driver.clearSent()
-    bought('op-1', [{ contract: BOW, itemId: '0' }])
-    wait(3_000)
-    emotes(h, [`urn:decentraland:matic:collections-v2:${BOW}:0`])
-    expect(h.session().emotes.list.map((e) => e.urn)).toEqual([`urn:decentraland:matic:collections-v2:${BOW}:0`])
-    answered(h)
-    wait(10 * 60_000)
-    expect(reads(h)).toEqual({ pages: 1, emotes: 1 })
+    const CAP = `0x${'e6'.repeat(20)}`
+    bought('op-1', [{ contract: HAT, itemId: '7' }], { shown: [hatShown] })
+    bought('op-2', [{ contract: CAP, itemId: '1' }], { shown: [{ ...hatShown, contract: CAP, itemId: '1', urn: `urn:decentraland:amoy:collections-v2:${CAP}:1`, name: 'Cap' }] })
+    wait(1_000)
+    expect(reads(h)).toEqual({ pages: 1, emotes: 0 })
+    page(h, [])
+    await settle()
+    wait(1_000)
+    expect(reads(h)).toEqual({ pages: 2, emotes: 0 })
   })
 
-  it('reads nothing while the Backpack is closed; opened, it reads once and goes on from there', async () => {
+  it('asks the next read only once the last one answered; one unanswered for 30 s failed', async () => {
+    const h = await signedIn()
+    open(h)
+    h.driver.clearSent()
+    bought('op-1', [{ contract: HAT, itemId: '7' }], { shown: [hatShown] })
+    wait(1_000)
+    expect(reads(h).pages).toBe(1)
+    wait(29_999)
+    expect(reads(h).pages).toBe(1)
+    // Out of time at 31 s: a failure, so the next slower step than the 3 s of then, 10 s.
+    wait(1)
+    await settle()
+    wait(9_999)
+    expect(reads(h).pages).toBe(1)
+    wait(1)
+    expect(reads(h).pages).toBe(2)
+  })
+
+  it('moves to the next slower step for good after each read that failed', async () => {
+    const h = await signedIn()
+    open(h)
+    h.driver.clearSent()
+    bought('op-1', [{ contract: HAT, itemId: '7' }], { shown: [hatShown] })
+    wait(1_000)
+    page(h, [], true)
+    await settle()
+    // 3 s, not 1.
+    wait(2_999)
+    expect(reads(h).pages).toBe(1)
+    wait(1)
+    expect(reads(h).pages).toBe(2)
+    page(h, [], true)
+    await settle()
+    // 10 s, not 1.
+    wait(9_999)
+    expect(reads(h).pages).toBe(2)
+    wait(1)
+    expect(reads(h).pages).toBe(3)
+    // An answer keeps it there: 10 s again, though 14 s after the purchase the step would be 3 s.
+    page(h, [])
+    await settle()
+    wait(9_999)
+    expect(reads(h).pages).toBe(3)
+    wait(1)
+    expect(reads(h).pages).toBe(4)
+  })
+
+  it('an emote bought: only the emotes are read again, and it shows once they hold it', async () => {
+    const h = await signedIn()
+    open(h)
+    h.driver.clearSent()
+    bought('op-1', [{ contract: BOW, itemId: '0' }], { shown: [bowShown] })
+    wait(1_000)
+    expect(reads(h)).toEqual({ pages: 0, emotes: 1 })
+    emotes(h, [`urn:decentraland:matic:collections-v2:${BOW}:0`])
+    await settle()
+    expect(h.session().emotes.list.map((e) => e.urn)).toEqual([`urn:decentraland:matic:collections-v2:${BOW}:0`])
+    wait(10 * 60_000)
+    expect(reads(h)).toEqual({ pages: 0, emotes: 1 })
+  })
+
+  it('reads nothing while the Backpack is closed; opened, it reads once and goes on on the step of the time since the purchase', async () => {
     const h = await signedIn()
     open(h)
     act(() => h.session().backpack.toggle())
@@ -129,31 +224,36 @@ describe('the Backpack after a purchase in this page', () => {
     expect(reads(h)).toEqual({ pages: 0, emotes: 1 })
     act(() => h.session().backpack.query(QUERY))
     answered(h)
-    emotes(h, [])
-    wait(3_000)
+    // Five minutes after the purchase: every 30 s.
+    wait(29_999)
+    expect(reads(h)).toEqual({ pages: 1, emotes: 1 })
+    wait(1)
     expect(reads(h)).toEqual({ pages: 2, emotes: 2 })
+    answered(h)
+    await settle()
     // Closed again: the next read never comes.
     act(() => h.session().backpack.toggle())
     wait(60_000)
     expect(reads(h)).toEqual({ pages: 2, emotes: 2 })
   })
 
-  it('keeps one schedule for a cart of several purchases, until each item shows', async () => {
+  it('keeps one loop for each kind of a cart, until each item shows', async () => {
     const h = await signedIn()
     open(h)
     h.driver.clearSent()
-    bought('op-1', [{ contract: HAT, itemId: '7' }])
-    bought('op-2', [{ contract: BOW, itemId: '0' }])
-    wait(3_000)
+    bought('op-1', [{ contract: HAT, itemId: '7' }], { shown: [hatShown] })
+    bought('op-2', [{ contract: BOW, itemId: '0' }], { shown: [bowShown] })
+    wait(1_000)
     expect(reads(h)).toEqual({ pages: 1, emotes: 1 })
     page(h, [`urn:decentraland:matic:collections-v2:${HAT}:7`])
     emotes(h, [])
-    wait(6_000)
-    expect(reads(h)).toEqual({ pages: 2, emotes: 2 })
-    page(h, [`urn:decentraland:matic:collections-v2:${HAT}:7`])
+    await settle()
+    wait(1_000)
+    expect(reads(h)).toEqual({ pages: 1, emotes: 2 })
     emotes(h, [`urn:decentraland:matic:collections-v2:${BOW}:0`])
+    await settle()
     wait(10 * 60_000)
-    expect(reads(h)).toEqual({ pages: 2, emotes: 2 })
+    expect(reads(h)).toEqual({ pages: 1, emotes: 2 })
   })
 
   it('a cart part heard again after a reload, bought over ten minutes ago, reads nothing', async () => {
@@ -202,12 +302,14 @@ describe('the Backpack after a purchase in this page', () => {
       purchases.forEach((items, i) => bought(`op-${i}`, items))
       h.driver.clearSent()
       openOn(h, 1)
-      wait(3_000)
+      wait(1_000)
       expect(reads(h).pages).toBe(2)
       copies(h, 1)
-      wait(6_000)
+      await settle()
+      wait(1_000)
       expect(reads(h).pages).toBe(3)
       copies(h, 2)
+      await settle()
       wait(10 * 60_000)
       expect(reads(h).pages).toBe(3)
     })
@@ -235,12 +337,14 @@ describe('the Backpack after a purchase in this page', () => {
     emotes(h, [])
     h.driver.clearSent()
     bought('op-1', [{ contract: HAT, itemId: '7' }])
-    wait(3_000)
+    wait(1_000)
     // not in the index yet: the one copy held before
     copies(1)
-    wait(6_000)
+    await settle()
+    wait(1_000)
     expect(reads(h).pages).toBe(2)
     copies(2)
+    await settle()
     wait(10 * 60_000)
     expect(reads(h).pages).toBe(2)
   })
@@ -249,23 +353,20 @@ describe('the Backpack after a purchase in this page', () => {
     const h = await signedIn()
     open(h)
     h.driver.clearSent()
-    bought('op-1', [{ contract: HAT, itemId: '7' }])
-    for (let i = 0; i < 30; i++) {
-      wait(30_000)
-      if (h.driver.sentOf('catalogQuery').length > 0) answered(h)
-    }
-    const after = reads(h).pages
-    expect(after).toBeGreaterThan(10)
-    expect(after).toBeLessThan(30)
+    bought('op-1', [{ contract: HAT, itemId: '7' }], { shown: [hatShown] })
+    const times = await readTimes(h, 11 * 60_000, 'pages', () => page(h, []))
+    // The last at 9 min 31 s; the next would come past the ten minutes.
+    expect(times.at(-1)).toBe(571_000)
+    expect(times.filter((t) => t >= 151_000)).toHaveLength(15)
     wait(BOUGHT_FOR_MS)
-    expect(reads(h).pages).toBe(after)
+    expect(reads(h).pages).toBe(times.length)
   })
 
   it('a quiet read that fails keeps the page shown, not failed', async () => {
     const h = await signedIn()
     open(h, [`urn:decentraland:matic:collections-v2:${BOW}:3`])
     bought('op-1', [{ contract: HAT, itemId: '7' }])
-    wait(3_000)
+    wait(1_000)
     page(h, [], true)
     expect(h.session().backpack.failed).toBe(false)
     expect(h.session().backpack.list.map((w) => w.urn)).toEqual([`urn:decentraland:matic:collections-v2:${BOW}:3`])
@@ -289,9 +390,10 @@ describe('the Backpack after a purchase in this page', () => {
     open(h)
     h.driver.clearSent()
     bought('op-1', [{ contract: HAT, itemId: '7' }])
-    wait(3_000)
+    wait(1_000)
     page(h, [`urn:decentraland:matic:collections-v2:${HAT}:7`])
     emotes(h, [])
+    await settle()
     bought('op-1', [{ contract: HAT, itemId: '7' }], { next: 'backpack' })
     wait(60_000)
     expect(reads(h)).toEqual({ pages: 1, emotes: 1 })
