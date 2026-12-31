@@ -504,10 +504,11 @@ const NOT_BOUGHT = variants("UC-05", "An item that can't be bought", [
     steps: (c) => {
       let item!: Made;
       let asked = 0;
+      let target: Item | undefined;
       return [
         finds(c, OFF_SALE!, (i) => (item = i)),
         {
-          name: "B asks on its page to be told when it is available", part: "when",
+          name: "B clears any earlier test request for this item and asks to be notified", part: "when",
           actor: "B",
           async run(s) {
             const { page } = c.b;
@@ -515,8 +516,12 @@ const NOT_BOUGHT = variants("UC-05", "An item that can't be bought", [
             await page.addInitScript(COVER_EMAIL);
             await page.goto(itemUrl(c.sites, item));
             const [form, waiting] = [page.getByTestId("notify"), page.getByTestId("notify-subscribed")];
-            await appears(page, s, form.or(waiting).first());
-            if (await waiting.isVisible()) throw new Error("the page says that B asked already, from an earlier run");
+            if (!c.clearNotify) throw new Error("B's test wallet cannot clear this notification");
+            target = { contract: item.contract, itemId: item.itemId };
+            const cleared = await c.clearNotify(target);
+            s.note(cleared ? "Cleared B's old test request for this item." : "B had no pending request for this item.");
+            await page.reload({ waitUntil: "domcontentloaded" });
+            await form.waitFor({ timeout: PAGE_MS });
             await form.getByRole("textbox").fill(tellsAt());
             await s.shot("the email that B leaves");
             await form.getByRole("button", { disabled: false }).click();
@@ -537,7 +542,15 @@ const NOT_BOUGHT = variants("UC-05", "An item that can't be bought", [
           },
         },
         storePage(c, { name: OFF_SALE!, credits: 2 }),
-        notified(c, c.b, "the item is available", () => nowOnSale(item)),
+        { ...notified(c, c.b, "the item is available", () => nowOnSale(item)),
+          name: "B sees the item available in the bell. Email delivery is outside this check" },
+        {
+          name: "B clears the notification request for this item", part: "after", actor: "B", always: true, onFailure: "goes on",
+          async run() {
+            if (!target) return "No item request was started";
+            return await c.clearNotify!(target) ? "Cleared B's request" : "No pending request remained";
+          },
+        },
       ];
     },
   }, `a pass that spends gas, and ${CREATOR}`),

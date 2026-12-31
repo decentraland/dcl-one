@@ -39,3 +39,71 @@ describe("signedHeaders", () => {
     assert.ok(!JSON.stringify(h).includes(KEY.slice(2)));
   });
 });
+
+describe("B's item notification", () => {
+  const origin = "https://shop.example";
+  const contract = "0x" + "ab".repeat(20);
+  const item = { contract, itemId: "0" };
+  const buyer = privateKeyToAccount(KEY).address;
+  it("refuses a missing or invalid item, a different wallet or a different site before sending", async t => {
+    const { clearItemNotice } = await import("./signed.mts");
+    const calls = t.mock.method(globalThis, "fetch", async () => Response.json({ unsubscribed: 0 }));
+    for (const invalid of [undefined, {}, { contract }, { itemId: "0" }, { contract: "", itemId: "0" },
+      { contract, itemId: "" }, { contract, itemId: "0&itemId=2" }, { contract, itemId: null }])
+      await assert.rejects(clearItemNotice(origin, origin, buyer, KEY, invalid as never), /item/);
+    await assert.rejects(clearItemNotice(origin, origin, contract as typeof buyer, KEY, item), /wallet/);
+    await assert.rejects(clearItemNotice("https://other.example", origin, buyer, KEY, item), /site/);
+    assert.equal(calls.mock.callCount(), 0);
+  });
+
+  it("sends a single scoped DELETE with B's signature and accepts an already cleared item", async t => {
+    const { clearItemNotice } = await import("./signed.mts");
+    let count = 0;
+    const calls = t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+      assert.equal(String(url), origin + "/shop-api/v1/notify-requests?contractAddress=" + contract + "&itemId=0");
+      assert.equal(init.method, "DELETE");
+      assert.equal(init.redirect, "error");
+      const headers = new Headers(init.headers);
+      const link = (i: number) => JSON.parse(headers.get("x-identity-auth-chain-" + i)!) as AuthLink;
+      assert.equal(link(0).payload, buyer.toLowerCase());
+      const metadata = headers.get("x-identity-metadata")!;
+      assert.deepEqual(JSON.parse(metadata), { origin, contractAddress: contract, itemId: "0" });
+      assert.equal(link(2).payload, requestPayload("delete", "/shop-api/v1/notify-requests", headers.get("x-identity-timestamp")!, metadata));
+      return Response.json({ unsubscribed: count });
+    });
+    for (count of [1, 0]) assert.equal(await clearItemNotice(origin, origin, buyer, KEY, item), count);
+    count = 2;
+    await assert.rejects(clearItemNotice(origin, origin, buyer, KEY, item));
+    assert.equal(calls.mock.callCount(), 3);
+  });
+
+  it("clears the same item on both sides of a failed request and requires the form after reload", async t => {
+    const { CASES } = await import("./cases.mts");
+    const { OFF_SALE } = await import("./creator.mts");
+    const events: string[] = [];
+    const notes: string[] = [];
+    t.mock.method(globalThis, "fetch", async () => Response.json({ data: [
+      { contractAddress: contract, itemId: "0", name: OFF_SALE, available: 2 },
+    ] }));
+    const page = { addInitScript: async () => {}, goto: async () => { events.push("open"); },
+      reload: async () => { events.push("reload"); },
+      getByTestId: (name: string) => ({
+        waitFor: async () => { events.push(name); throw new Error("no form"); },
+      }),
+    };
+    const steps = CASES.find(s => s.id === "UC-05f")!.steps({ gas: true, sites: origin, a: { address: contract }, b: { page },
+      clearNotify: async (target: typeof item) => {
+        assert.equal(target.contract, contract);
+        assert.equal(target.itemId, "0");
+        events.push("clear");
+        return 1;
+      },
+    } as never);
+    const tools = { note: (note: string) => notes.push(note) } as never;
+    await steps[1]!.run(tools);
+    await assert.rejects(steps.find(step => step.actor === "B" && step.part === "when")!.run(tools), /no form/);
+    await steps.find(step => step.actor === "B" && step.always)!.run(tools);
+    assert.deepEqual(events, ["open", "clear", "reload", "notify", "clear"]);
+    assert.match(notes.join(" "), /cleared/i);
+  });
+});

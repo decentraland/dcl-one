@@ -1,7 +1,8 @@
 // A signed fetch (ADR-44) from a wallet key held in Node: the headers decentraland-crypto-fetch sends,
 // so the journey can call the stack's signed routes (the mock card top-up) as the wallet itself. The
 // key never leaves Node; a fresh ephemeral key signs the request and expires after five minutes.
-import { sha256, type Hex } from "viem";
+import { isAddress, sha256, zeroAddress, type Hex } from "viem";
+import type { Item } from "./shop.mts";
 import { remoteOrigin } from "./target.mts";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
@@ -32,6 +33,27 @@ async function signedLinks(key: Hex, payload: string, now: number): Promise<Auth
     { type: "ECDSA_EPHEMERAL", payload: login, signature: await wallet.signMessage({ message: login }) },
     { type: "ECDSA_SIGNED_ENTITY", payload, signature: await ephemeral.signMessage({ message: payload }) },
   ];
+}
+
+/** The API unsubscribes every item if both selectors are missing. Build only the single-item request. */
+export async function clearItemNotice(origin: string, configured: string | undefined, buyer: Hex, key: Hex, item: Item) {
+  const { contract, itemId } = item ?? {};
+  if (typeof contract !== "string" || !isAddress(contract) || contract === zeroAddress ||
+      typeof itemId !== "string" || !/^(?:0|[1-9]\d{0,77})$/.test(itemId)) throw new Error("Expected one item for the notification");
+  if (origin !== remoteOrigin(configured)) throw new Error("The notification belongs to a different site");
+  if (privateKeyToAccount(key).address.toLowerCase() !== buyer.toLowerCase()) throw new Error("Expected B's test wallet");
+  const path = "/shop-api/v1/notify-requests";
+  const scope = { contractAddress: contract, itemId };
+  const url = origin + path + "?" + new URLSearchParams(scope);
+  const headers = await signedHeaders(key, "delete", path, Date.now(), { origin, ...scope });
+  const reply = await fetch(url, { method: "DELETE", redirect: "error", headers, signal: AbortSignal.timeout(20_000) });
+  if (reply.status !== 200) {
+    await reply.body?.cancel().catch(() => {});
+    throw new Error("The Shop refused the notification change (HTTP " + reply.status + ")");
+  }
+  const result = await reply.json().catch(() => null);
+  if (result?.unsubscribed !== 0 && result?.unsubscribed !== 1) throw new Error("Could not verify the item notification change");
+  return result.unsubscribed as number;
 }
 
 /** Sites' v3 profile with no attached files. Its one raw block has a CIDv1 with a SHA-256 digest. */
