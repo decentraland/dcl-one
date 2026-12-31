@@ -288,6 +288,29 @@ fn trades_leg_sql(extra: &str, network: Option<&str>) -> String {
     }
 }
 
+/// [`trades_leg_sql`] for one seller's book of one Ethereum token, without
+/// the listings a price change replaced, in the same order.
+fn seller_token_leg_sql(extra: &str, network: Option<&str>) -> String {
+    format!(
+        "{} ORDER BY {}",
+        super::shop::leave_out_replaced(
+            &trades_leg_sql(extra, network),
+            "$1",
+            ["id", "owner", "nft_address"],
+        ),
+        latest_trade_order_sql("v.created_at", "v.id", "v.price::numeric", "v.payee"),
+    )
+}
+
+/// Whether `f` names one seller's book of one Ethereum token: what the
+/// screens that remove or replace a listing read.
+fn names_seller_token(f: &OrderFilters) -> bool {
+    f.network == Some(Network::Ethereum)
+        && f.owner.is_some()
+        && f.contract_address.is_some()
+        && f.token_id.is_some()
+}
+
 /// An open v3 listing ([`trade_order_columns`]' row) as an order: its id is the
 /// trade's, and `tradeId` names it so a client cancels that trade.
 pub(super) fn trade_row_order(r: &sqlx::postgres::PgRow) -> Order {
@@ -897,17 +920,24 @@ fn trades_filters(f: &OrderFilters) -> Option<(String, Vec<String>, Option<Strin
 }
 
 /// The backed open v3 listings matching `f` on the caller's snapshot.
+/// `seller_token`: `f` names one seller's book of one Ethereum token
+/// ([`names_seller_token`]), read without its replaced listings.
 pub(super) async fn read_trades(
     conn: &mut PgConnection,
     state: &MarketplaceState,
     f: &OrderFilters,
+    seller_token: bool,
     now: DateTime<Utc>,
 ) -> Result<Vec<Keyed>, sqlx::Error> {
     let Some((extra, binds, network)) = trades_filters(f) else {
         return Ok(Vec::new());
     };
     let now = now.naive_utc();
-    let sql = trades_leg_sql(&extra, network.as_deref());
+    let sql = if seller_token {
+        seller_token_leg_sql(&extra, network.as_deref())
+    } else {
+        trades_leg_sql(&extra, network.as_deref())
+    };
     let mut q = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(now)
         .bind(super::trades::mirrored_since(&state.settings, now));
@@ -1633,6 +1663,8 @@ pub(super) async fn list_orders_for(
     let offset = clamp_skip(f.skip);
     readers::check_window(limit, offset)?;
     let window = offset + limit;
+    // As the request names it: `scoped_filter` can add a network to `f`.
+    let seller_token = names_seller_token(f);
     let (mut merged, legacy_total, trades) = if owned_items::walks_here(state) {
         let mut read = book_snapshot(
             state,
@@ -1650,7 +1682,7 @@ pub(super) async fn list_orders_for(
             let rows = book_rows(&mut read.tx, state, &legacy, window, read.land, now_ms).await?;
             let cap = readers::count_cap(0, window);
             let total = book_total(&mut read.tx, state, &legacy, cap, read.land, now_ms).await?;
-            let trades = read_trades(&mut read.tx, state, &f, read.now).await?;
+            let trades = read_trades(&mut read.tx, state, &f, seller_token, read.now).await?;
             Ok::<_, sqlx::Error>((rows, total, trades))
         }
         .await
@@ -1661,7 +1693,7 @@ pub(super) async fn list_orders_for(
         readers::require_networks(state, f.network.map(|n| n.graph()))?;
         let (trades, now) = if reads_trades(f) {
             let (mut tx, now) = trade_snapshot(state, nets_of(f.network)).await?;
-            let trades = read_trades(&mut tx, state, f, now)
+            let trades = read_trades(&mut tx, state, f, seller_token, now)
                 .await
                 .map_err(read_error)?;
             drop(tx);
@@ -2048,6 +2080,26 @@ mod tests {
             );
         }
         own.drop().await;
+    }
+
+    #[test]
+    fn only_a_sellers_ethereum_token_leaves_replaced_listings_out() {
+        let query = [
+            ("network", "ETHEREUM"),
+            ("owner", "0xaa"),
+            ("contractAddress", "0xc1"),
+            ("tokenId", "7"),
+        ];
+        let names = |q: &[(&str, &str)]| names_seller_token(&parse_filters(&pairs(q)).unwrap());
+        assert!(names(&query));
+        for left_out in 0..query.len() {
+            let mut q = query.to_vec();
+            q.remove(left_out);
+            assert!(!names(&q), "{q:?}");
+        }
+        let mut polygon = query;
+        polygon[0].1 = "MATIC";
+        assert!(!names(&polygon));
     }
 
     /// A read filtered only by its network verifies its candidates newest first
