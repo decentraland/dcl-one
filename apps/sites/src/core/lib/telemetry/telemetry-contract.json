@@ -156,6 +156,19 @@
       "loose": false,
       "props": {}
     },
+    "Login": {
+      "loose": false,
+      "props": {
+        "providerType": {
+          "kind": "string",
+          "optional": true
+        },
+        "restoreSession": {
+          "kind": "boolean",
+          "optional": false
+        }
+      }
+    },
     "Open BUY MANA modal": {
       "loose": false,
       "props": {}
