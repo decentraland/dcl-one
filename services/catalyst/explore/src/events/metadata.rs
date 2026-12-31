@@ -659,6 +659,7 @@ mod tests {
             Some(&previous),
             EVENTS,
             None,
+            None,
         )
         .await
         .unwrap();

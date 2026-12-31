@@ -219,6 +219,7 @@ impl State {
             );
         }
         let last_held = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mail_denylist = denylist.clone();
         if !configured {
             tracing::warn!(
                 "SENDGRID_API_KEY, SENDGRID_FROM_EMAIL or SENDGRID_NOTIFICATION_TEMPLATE_ID unset, or SENDGRID_API_URL empty: notification emails stay pending until they are set"
@@ -240,6 +241,7 @@ impl State {
                 .with_error_backoff(Duration::from_secs(300)),
             move |ctx| {
                 let (state, last_held) = (state.clone(), last_held.clone());
+                let denylist = mail_denylist.clone();
                 async move {
                     let pool = state.store.pool();
                     let expired = delivery::expire(
@@ -253,7 +255,8 @@ impl State {
                         tracing::warn!(expired, "stale notification deliveries expired unsent");
                     }
                     let summary =
-                        delivery::run_pass(pool, &state.email, configured, max_age).await?;
+                        delivery::run_pass(pool, &denylist, &state.email, configured, max_age)
+                            .await?;
                     let previous =
                         last_held.swap(summary.held, std::sync::atomic::Ordering::Relaxed);
                     if summary.held != previous && summary.held > 0 && !summary.key_refused {
@@ -394,7 +397,7 @@ mod delivery_registration_tests {
                 None,
             ));
             let jobs = Jobs::new();
-            state.spawn_jobs(&jobs);
+            state.spawn_jobs(&jobs, Arc::default());
             let name = "notification-broadcast-retention";
             assert_eq!(
                 jobs.delivery_names().iter().any(|n| n == name),
@@ -417,7 +420,7 @@ mod delivery_registration_tests {
             None,
         ));
         let jobs = Jobs::new();
-        state.spawn_jobs(&jobs);
+        state.spawn_jobs(&jobs, Arc::default());
         assert!(
             jobs.delivery_names()
                 .iter()

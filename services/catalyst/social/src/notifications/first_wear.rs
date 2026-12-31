@@ -852,15 +852,6 @@ pub fn spawn(state: &Arc<super::State>, jobs: &crate::jobs::Jobs, denylist: Arc<
 mod tests {
     use super::*;
 
-    /// A pass of a node that denies nothing.
-    async fn run_once(
-        pool: &PgPool,
-        items: Option<&dyn ItemSource>,
-        settings: &FirstWearSettings,
-    ) -> anyhow::Result<u64> {
-        super::run_once(pool, items, settings, &Denylist::default()).await
-    }
-
     #[test]
     fn cyrb53_matches_the_js_reference() {
         assert_eq!(cyrb53("a"), 7929297801672961);
@@ -982,6 +973,15 @@ mod tests {
 mod pg_tests {
     use super::*;
     use crate::notifications::store::test_support::*;
+
+    /// A pass of a node that denies nothing.
+    async fn run_once(
+        pool: &PgPool,
+        items: Option<&dyn ItemSource>,
+        settings: &FirstWearSettings,
+    ) -> anyhow::Result<u64> {
+        super::run_once(pool, items, settings, &Denylist::default()).await
+    }
 
     async fn deploy_profile(
         pool: &PgPool,
