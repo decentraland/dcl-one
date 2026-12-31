@@ -10,5 +10,5 @@ export { ResetField } from './ResetField';
 export { SelectionBar } from './SelectionBar';
 export { TabBar } from './TabBar';
 export { ViewportFrame } from './ViewportFrame';
-export { useLevels, useLevelTabs } from './context';
+export { useAreCustomItemsLevels, useLevels, useLevelTabs, useMyLevels } from './context';
 export { useCopyRow, useIsLevel } from './useOverview';

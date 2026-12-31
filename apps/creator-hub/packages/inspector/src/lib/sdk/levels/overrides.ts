@@ -2,7 +2,9 @@ import type { Entity, IEngine } from '@dcl/ecs';
 
 import type { LevelOverride } from '../components';
 import { CoreComponents, EditorComponentNames } from '../components';
+import { getPlatformConfig, movePlatformTween } from '../operations/platform-tween';
 import { createTokens } from '../smart-item-updates/composite';
+import type { Json } from '../smart-item-updates/merge';
 import { isEqual } from '../smart-item-updates/merge';
 import type { Copy } from './copies';
 import { findCopy, getPart } from './copies';
@@ -198,7 +200,16 @@ export function readWithout(
   const values = readPart(engine, part, entity, tokens);
   const next = setAt(values.get(component), [...path], original);
   if (!next || next.value === undefined) return null;
-  if (component !== CoreComponents.TRANSFORM) return tokens.write(component, next.value) as object;
+  const value = next.value as object;
+  const Transform = getTransforms(engine);
+  if (component !== CoreComponents.TRANSFORM) {
+    const platform =
+      part === TOP_PART && component === CoreComponents.TWEEN && getPlatformConfig(engine, entity);
+    const moved = platform
+      ? movePlatformTween(platform, value, Transform.get(entity).position)
+      : value;
+    return tokens.write(component, moved as Json) as object;
+  }
   // Where the top of a copy stands isn't one of the values of a level.
-  return { ...getTransforms(engine).get(entity), ...(next.value as object) };
+  return { ...Transform.get(entity), ...value };
 }

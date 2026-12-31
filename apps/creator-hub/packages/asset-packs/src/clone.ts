@@ -54,9 +54,12 @@ export function clone(
 ) {
   const idMap = createIdMap();
   const entityMap = createEntityMap();
+  // What is loaded there isn't cloned: a level belongs to the place it was loaded in
+  const loaded = sdkHelpers?.levels?.getLoaded(entity);
   const tree = getComponentEntityTree(engine, entity, Transform);
   const { NetworkEntity, SyncComponents } = getExplorerComponents(engine);
   for (const original of tree) {
+    if (loaded?.has(original)) continue;
     const cloned = engine.addEntity();
 
     for (const component of engine.componentsIter()) {
@@ -90,6 +93,9 @@ export function clone(
 
       if (syncComponent && sdkHelpers?.syncEntity) {
         sdkHelpers?.syncEntity(cloned, [...syncComponent.componentIds]);
+      } else if (!syncComponent) {
+        // Two entities can't have one name. In a level a part that isn't synced itself can have one.
+        NetworkEntity.deleteFrom(cloned);
       }
     }
     // TODO: should we fix the parent network entity also ?

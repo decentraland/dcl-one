@@ -76,7 +76,7 @@ export async function createDocumentHost(
     fs,
     engine,
     listener => listeners.push(listener),
-    new DocumentProvider(engine, onChange),
+    new DocumentProvider(onChange),
   );
   return {
     dataLayer: methods as unknown as DataLayerRpcClient,

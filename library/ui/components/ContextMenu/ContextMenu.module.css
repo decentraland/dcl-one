@@ -299,6 +299,14 @@
 .kebabPortal {
   position: fixed;
 }
+.kebabMenu[data-side='top'],
+.kebabPortal[data-side='top'] {
+  margin: 0 0 var(--dcl-space-4);
+}
+.kebabMenu[data-side='top'] {
+  top: auto;
+  bottom: 100%;
+}
 
 /* Opened from a point and re-applies the scale its opener is drawn at. */
 .anchored {

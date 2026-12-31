@@ -51,12 +51,14 @@ export interface KebabMenuProps {
    * focus inside the menu goes back to the button.
    */
   disabled?: boolean
-  /** A class on the box that holds the button and positions the menu below it. */
+  /** Which side of the button the menu opens on: below it by default. */
+  side?: 'bottom' | 'top'
+  /** A class on the box that holds the button and positions the menu beside it. */
   className?: string
 }
 
 /**
- * A kebab button that opens a ContextMenu below it, right-aligned, moved right when that would cross the viewport's
+ * A kebab button that opens a ContextMenu below it (above it with `side="top"`), right-aligned, moved right when that would cross the viewport's
  * left edge. It closes on a press outside. Without a host's cancel (`whileOpen`), Down or Up on the button opens it on
  * its first or last row, and outside a dialog a pointer press also moves the focus to its first row. With one, as in
  * a host that keeps the game's keys behind the page, a pointer press leaves the focus on the button and the arrow keys on a
@@ -70,6 +72,7 @@ export function KebabMenu({
   whileOpen,
   trigger: drawTrigger,
   disabled = false,
+  side = 'bottom',
   className
 }: KebabMenuProps) {
   const [open, setOpen] = useState(false)
@@ -79,7 +82,7 @@ export function KebabMenu({
   const surface = useRef<HTMLDivElement>(null)
   const focusOnOpen = useRef<'first' | 'last' | false>(false)
   const returnFocus = useRef(false)
-  const [position, setPosition] = useState<{ top: number; right: number } | null>(null)
+  const [position, setPosition] = useState<{ top?: number; bottom?: number; right: number } | null>(null)
   const closed = useRef(onClosed)
   const opened = useRef(whileOpen)
   // Whether the focus went into the open menu, by any means; a forced close gives it back to the button.
@@ -124,7 +127,8 @@ export function KebabMenu({
       const rect = trigger.current?.getBoundingClientRect()
       if (!rect) return
       // A fixed box's `right` is measured from the viewport without its scrollbar.
-      setPosition({ top: rect.bottom, right: document.documentElement.clientWidth - rect.right })
+      const right = document.documentElement.clientWidth - rect.right
+      setPosition(side === 'top' ? { bottom: window.innerHeight - rect.top, right } : { top: rect.bottom, right })
     }
     measure()
     window.addEventListener('resize', measure)
@@ -133,7 +137,7 @@ export function KebabMenu({
       window.removeEventListener('resize', measure)
       window.removeEventListener('scroll', measure, true)
     }
-  }, [open, portal])
+  }, [open, portal, side])
 
   useLayoutEffect(() => {
     const menu = surface.current
@@ -221,6 +225,7 @@ export function KebabMenu({
     <div
       ref={surface}
       className={portal ? styles.kebabPortal : styles.kebabMenu}
+      data-side={side}
       onFocus={() => {
         focusedInside.current = true
       }}
