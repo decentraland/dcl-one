@@ -19,7 +19,7 @@ import { ruleFor } from "@shop/payment/rule";
 import { assetKindOf } from "@shop/discovery/cardPrice";
 import { subscribeWallet, TRANSIENT_DISCONNECT_CODE } from "@web-core/auth/wallet-events";
 import { cancelUsdIntents, type UsdBalance } from "@shop/credits/credits";
-import { manaRelayed, shownManaBalance, useBalance, useManaBalance } from "../credits/hooks";
+import { manaRelayed, readCreditsAgain, shownManaBalance, useBalance, useManaBalance } from "../credits/hooks";
 import { bindTopUpReturn, stashCartTopUp, takePressedCart } from "../credits/returns";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { stashResumeIntent, takeResumeIntent } from "@web-core/shop-auth-return";
@@ -754,7 +754,9 @@ export function useCheckout(
       // Whatever this run made of a group: another check of it may have seen it confirmed.
       if (allDone) for (const g of stored.groups) if (results[g.keyId]?.status !== "confirmed") results[g.keyId] = { status: "confirmed", txHash: g.txHash };
       const confirmedKeys = Object.keys(results).filter((keyId) => results[keyId]?.status === "confirmed");
+      const paidInCredits = (keyId: string) => (ran.get(keyId) ?? stored?.groups.find((g) => g.keyId === keyId))?.key.method === "credits";
       if (confirmedKeys.length > 0) readAgain();
+      else if (Object.keys(results).some(paidInCredits)) readCreditsAgain(qc);
       const made = new Map<string, { hash: string; chainId: number; copies: Copies[] }>();
       const purchased: PurchasedLine[] = confirmedKeys.flatMap((keyId) => {
         const g = ran.get(keyId);
@@ -798,7 +800,7 @@ export function useCheckout(
         opts.onComplete?.(receipt, results, settled);
       }
     },
-    [readAgain, services.cart, services.reader, opts, offers, account],
+    [readAgain, qc, services.cart, services.reader, opts, offers, account],
   );
 
   /** What the buyer confirms of `groups`: each line as the review shows it, with the offer it is shown at. */

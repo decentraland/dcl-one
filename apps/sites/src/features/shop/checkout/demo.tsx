@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AuthIdentity } from "@web-core/auth/identity";
 import { managedTypedDataCheck } from "@/data/lib/auth/managed-typed-data";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
-import { createCartStore, ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
+import { createCartStore, noteSpent, ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { type CartStorage, type CartStore } from "@shop/cart/store";
 import type { OfferFetcher } from "@shop/cart/revalidate";
 import type { CartListingRef, PurchaseOffer, PurchaseState } from "@shop/model/purchase";
@@ -83,7 +83,7 @@ function bump(offer: PurchaseOffer): PurchaseOffer {
 export function createDemo(s: DemoScenario) {
   const session = sessionOf(s.session);
   const storage = s.storage ?? memoryStorage();
-  const cart = createCartStore({ storage: () => storage });
+  const cart = createCartStore({ storage: () => storage, onSpent: noteSpent });
   if (session.kind !== "signedOut") cart.scopeTo(BOOK.buyer);
   const lines = (s.lines ?? []).map((l) => {
     const offer = l.offer(session);

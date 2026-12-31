@@ -15582,7 +15582,7 @@
     },
     {
       "path": "library/explorer-core/features/shop/commerceAnalytics.ts",
-      "sha256": "c95d3db43c665bd239a5733f1f214554527a9239243854bc900d3c773c057e29"
+      "sha256": "213b7794a7b3e836624e362be995644974a2b65d8d3fa750701392198158156e"
     },
     {
       "path": "library/explorer-core/features/shop/commerceWire.json",
@@ -17902,7 +17902,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "3f730923603da38173c7d0c08875d09adb78fe0927c281f110a10ffc92006f69"
+      "sha256": "a403215c6d68150c0dfcf724fff394485223716b831a8b177707d3c40e9c2745"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -17914,7 +17914,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/boughtRefresh.ts",
-      "sha256": "30d8659612395af8aa2788d1237e49a7c62685879694751afa2f9d4ecbe712b0"
+      "sha256": "1dda015c596bb4469b5acbf101291b55dbfd809fbeb25bb060021e9610040165"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/categoryIcons.tsx",
@@ -19094,7 +19094,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "f62e515b7d2f915893b62017188b2df146cce5e48898562b352b01d88fa76e8d"
+      "sha256": "05a1b5cae331d01821773519c65e168bd8b5bf1873a169e63c89528e7c29fe04"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19626,7 +19626,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackAfterPurchase.test.tsx",
-      "sha256": "185a879b1051b84bb8e214f8ed3776a11bd189c7b89ffff61e9c5e42de83527f"
+      "sha256": "a5953d09dc1ce6edd78d66269dba25302be33a2f10c65c316fe6c9aa028e13ab"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackColors.test.tsx",
@@ -19662,7 +19662,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackJustBoughtPage.test.tsx",
-      "sha256": "713c949120dd950ee048356c14e52e8b98d611aba03fe2f723146c1be1c0070b"
+      "sha256": "85df083b6541be26334fa0cc44e569050ed8a699cbbd9c21cedb2727a18a3f39"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackLists.test.tsx",
@@ -23830,11 +23830,11 @@
     },
     {
       "path": "library/ui/components/WearableCard/WearableCard.module.css",
-      "sha256": "e5222ae5d518cf8944ca00efdb039ac307b2dc5032466c85793d1e18e076996f"
+      "sha256": "78f5a6389a58d5460cd7bd4f31447f8c3e1c39d434e0911ca9d5c85acdd129d3"
     },
     {
       "path": "library/ui/components/WearableCard/WearableCard.tsx",
-      "sha256": "71393622741da45080318438739c4648e59616f904df838f47ee2bff2a0976d7"
+      "sha256": "afb0a184d5c2f383f15be2b21b30f97f93610b89d5997ec8c7e13faf10aeb9f3"
     },
     {
       "path": "library/ui/components/WearableCard/rarity.module.css",
@@ -96407,6 +96407,21 @@
     {
       "from": "library/ui/components/WearableCard/WearableCard.tsx",
       "to": "library/ui/components/ItemLabel/ItemLabel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/WearableCard/WearableCard.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/WearableCard/WearableCard.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/WearableCard/WearableCard.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
       "kind": "test:runtime"
     },
     {
