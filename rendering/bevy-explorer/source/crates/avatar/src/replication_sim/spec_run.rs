@@ -277,7 +277,7 @@ mod tests {
             env!("DCL_ONE_ROOT"),
             "/rendering/bevy-explorer/source/local-harness/replication/reference-local.json"
         ));
-        recorded_in(RECORDED, 6, case, metric)
+        recorded_in(RECORDED, case, metric)
     }
 
     /// What headed web sessions over the path to a deployed server measured, as [`recorded`].
@@ -286,17 +286,12 @@ mod tests {
             env!("DCL_ONE_ROOT"),
             "/rendering/bevy-explorer/source/local-harness/replication/reference-production.json"
         ));
-        recorded_in(RECORDED, 5, case, metric)
+        recorded_in(RECORDED, case, metric)
     }
 
-    /// `metric` of `case` in a reference file, whose format's number goes up when a metric's meaning
-    /// changes.
-    fn recorded_in(reference: &str, format: u32, case: &str, metric: &str) -> f64 {
+    fn recorded_in(reference: &str, case: &str, metric: &str) -> f64 {
         let file: Value = serde_json::from_str(reference).unwrap();
-        assert_eq!(
-            file["format"],
-            format!("dcl-replication-reference/{format}")
-        );
+        assert_eq!(file["format"], "dcl-replication-reference/6");
         let case = &file["cases"][case];
         assert!(case["n"].as_u64().is_some_and(|n| n >= 5), "{case}");
         case["values"][metric].as_f64().unwrap()
@@ -1311,7 +1306,7 @@ mod tests {
     /// as it does with the local ones without it: on `clean` its jumps, its median position error
     /// and its lag stand within the agreement's tolerances of theirs, and on `n3` its lag.
     #[test]
-    fn the_rig_on_the_path_measures_as_the_production_sessions_do() {
+    fn the_rig_measures_as_the_production_sessions_do() {
         let clean = ["jumps04_pm", "pos_p50_cm", "lag_ms_med"];
         hold_to_the_sessions("clean", production(), recorded_on_the_path, &clean);
         let lag = ["lag_ms_med"];
