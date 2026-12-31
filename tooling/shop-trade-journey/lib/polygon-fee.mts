@@ -6,19 +6,20 @@ import type { StepTools, Stops } from "./evidence.mts";
 import { holds, offered, onSale } from "./given.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 import { bids, offeredToken, oldOrder, orders } from "./polygon-local.mts";
+import { priceNotice, watchOldOrder } from "./polygon-price.mts";
 import { isolateRelay, relayScript, type RelayState } from "./polygon-relay.mts";
 import { PAGE_MS, type Context, type Scenario, type Step } from "./scenarios.mts";
-import { acceptOffer, buyButton, cancelOffer, ownerAction, removeListing, sendTo, tokenUrl, type Token } from "./shop.mts";
+import { acceptOffer, cancelOffer, ownerAction, removeListing, sendTo, type Token } from "./shop.mts";
 import { seesAllowance, seesApproval, seesMana } from "./stage.mts";
 import { onlyOf } from "./staged.mts";
 import { accepts, cancels, MARKETPLACE, stopsMana, transfers } from "./stops.mts";
 import { WalletRefusal } from "./wallet.mts";
 
 const titles = {
-  "11k": "Buy an old listing: pay the fee when the service is down",
-  "11l": "Buy an old listing below 1 MANA: cancel, then choose to pay",
-  "11m": "Buy an old listing: the relay declines the price",
-  "11n": "Buy an old listing below 1 MANA without enough POL",
+  "11k": "Buy an old listing: pay the fee when the service is down. " + priceNotice,
+  "11l": "Buy an old listing below 1 MANA: cancel, then choose to pay. " + priceNotice,
+  "11m": "Buy an old listing: the relay declines the price. " + priceNotice,
+  "11n": "Buy an old listing below 1 MANA without enough POL. " + priceNotice,
   "15e": "Take down an old listing: try again later",
   "15f": "Take it down: the wallet can't switch networks",
   "17d": "Cancel an old bid: pay the fee",
@@ -122,7 +123,7 @@ async function readChoice(panel: Locator, id: Id, short: boolean) {
 
 function stepsFor(c: Context, id: Id): Step[] {
   const { a, b } = c;
-  const buy = id.startsWith("11"), remove = id.startsWith("15"), cancel = id.startsWith("17"), accept = id.startsWith("18");
+  const buy = id === "11k" || id === "11l" || id === "11m" || id === "11n", remove = id.startsWith("15"), cancel = id.startsWith("17"), accept = id.startsWith("18");
   const transfer = id.startsWith("20"), settings = id === "21i", importing = id === "23d";
   const old = local(id) && !importing;
   const low = id === "11l" || id === "11n";
@@ -133,6 +134,7 @@ function stepsFor(c: Context, id: Id): Step[] {
   const failure = id === "20i" || id === "18j" || id === "20j";
   const target = buy ? "order-pays" : remove ? "shop-gasless-failed" : cancel ? "shop-cancel-offer-pays" :
     accept ? "shop-accept-pays" : transfer ? "shop-transfer-pays" : settings ? "authorization-pays" : "shop-import-pays";
+  let openOrder: Awaited<ReturnType<typeof watchOldOrder>>;
   let token!: Token & { bid?: string }, item!: Made, relay!: RelayState, fee!: Awaited<ReturnType<typeof simulateFee>>;
   const call = (): Call | undefined => low ? { to: orders, call: encodeFunctionData({
     abi: CALLS, functionName: "executeOrder", args: [token.contract as Hex, BigInt(token.tokenId), parseEther(price)],
@@ -146,11 +148,12 @@ function stepsFor(c: Context, id: Id): Step[] {
     },
   }];
   if (old) steps.push({
-    name: buy || remove ? `${buy ? "B" : "A"} has a local old order for ${price} MANA${buy ? ". A's MANA and permission are simulated" : ""}` :
+    name: buy || remove ? `${buy ? "B" : "A"} has a local old order for ${price} MANA${buy ? ". A's MANA and permission are simulated. " + priceNotice : ""}` :
       `${cancel ? "A" : "B"} has a real local bid of 1 MANA on the other's wearable`,
     part: "given", actor: "Chain", async run() {
       token = buy || remove ? await oldOrder(c, buy ? b : a, price) : await offeredToken(c, true, cancel ? b : a, cancel ? a : b);
       if (buy) {
+        openOrder = await watchOldOrder(c, id, token);
         await seesMana(a.page, a.address, parseEther("5"));
         await seesAllowance(a, orders, parseEther(price), AMOY);
       }
@@ -192,8 +195,7 @@ function stepsFor(c: Context, id: Id): Step[] {
   const submit = async (s: StepTools) => {
     const { page } = a;
     if (buy) {
-      await page.goto(tokenUrl(c.sites, token));
-      await buyButton(page).click({ timeout: PAGE_MS });
+      await openOrder(s);
       if (id === "11l") relay.payAllowed = true;
       await page.getByTestId("order-buy").click({ timeout: PAGE_MS });
     } else if (remove || transfer) {

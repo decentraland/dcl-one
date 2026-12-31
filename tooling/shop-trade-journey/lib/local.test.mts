@@ -159,7 +159,7 @@ describe("Shop cases on the local copies", () => {
     catalogue.forEach((s, i) => {
       if (s.id === "UC-18n") {
         assert.equal(s.sends, "alone");
-        assert.ok(s.localOnly && s.polygonFirst && !s.pending);
+        assert.ok(s.localOnly && s.polygonFirst && s.pending);
         assert.ok(CASES[i]?.pending && !CASES[i]?.sends);
       } else if (!ids.includes(s.id)) assert.equal(s, CASES[i]);
     });

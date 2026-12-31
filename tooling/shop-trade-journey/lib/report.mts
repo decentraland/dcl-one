@@ -22,6 +22,7 @@ export type StepRecord = {
   waits: { what: string; ms: number }[];
   notes: string[];
   tx: Tx[];
+  unresolved?: string[];
   shots: Shot[];
   /** The run ended here, as it should: the wallet was asked for what would cost gas, and declined. */
   stopped?: boolean;
@@ -54,6 +55,7 @@ export type RunRecord = UseCase & {
   /** Someone stopped it by hand, so its last step's error is only that. */
   stopped?: boolean;
   spend?: Spend[];
+  restored?: Restored[];
   /** A run that may send nothing: every account's balance around it, and what moved or left it, if anything did. */
   unsent?: { balances: Balance[]; moved: string | null };
   /** What the wallets were asked once the last step was over, if anything was. */
@@ -61,7 +63,7 @@ export type RunRecord = UseCase & {
 };
 
 /** What one payer spent on gas, from the receipts; for the relay, also its whole balance around the run. */
-export type Spend = { payer: string; gas: number | null; transactions: number; before?: number; after?: number };
+export type Spend = { payer: string; gas: number | null; transactions: number; unresolved?: number; before?: number; after?: number };
 
 /** `0x1234…abcd` for each address in `text`, no address of the tests' inbox, and no link of a card page. Transaction hashes stay whole; longer data, which can hold an address, is cut. */
 export function maskAddresses(text: string): string {
@@ -84,12 +86,16 @@ export function plainError(e: unknown): string {
 
 const payerOf = (tx: Tx) => (tx.by.startsWith("the relay") ? "the relay" : tx.by.replace(/'s wallet$/, ""));
 /** Each payer's gas over the run, `always` first and named even when it paid nothing. */
-export function spendOf(run: Pick<RunRecord, "steps">, always: string[]): Spend[] {
+export function spendOf(run: { steps: Pick<StepRecord, "tx" | "unresolved">[] }, always: string[]): Spend[] {
   const spent = new Map<string, Spend>(always.map((payer) => [payer, { payer, gas: 0, transactions: 0 }]));
   for (const tx of run.steps.flatMap((s) => s.tx)) {
     const payer = payerOf(tx);
     const row = spent.get(payer) ?? { payer, gas: 0, transactions: 0 };
     spent.set(payer, { ...row, gas: row.gas === null || tx.fee === null ? null : row.gas + (tx.fee ?? 0), transactions: row.transactions + 1 });
+  }
+  for (const payer of run.steps.flatMap(step => step.unresolved ?? [])) {
+    const row = spent.get(payer) ?? { payer, transactions: 0 };
+    spent.set(payer, { ...row, gas: null, unresolved: (spent.get(payer)?.unresolved ?? 0) + 1 });
   }
   return [...spent.values()];
 }
@@ -176,7 +182,7 @@ ${s.shots.length ? `<div class="shots">${s.shots.map(shot).join("")}</div>` : ""
 }
 
 function spendHtml(spend: Spend[], on: Testnet): string {
-  const rows = spend.map((s) => `<tr><td>${shown(s.payer)}</td><td class="n">${coins(s.gas, on)}</td><td class="n">${s.transactions}</td><td>${s.before !== undefined && s.after !== undefined ? `${s.before.toFixed(3)} to ${s.after.toFixed(3)} ${on.coin}` : ""}</td></tr>`);
+  const rows = spend.map((s) => `<tr><td>${shown(s.payer)}</td><td class="n">${coins(s.gas, on)}</td><td class="n">${s.transactions}${s.unresolved ? " + " + s.unresolved + " unknown" : ""}</td><td>${s.before !== undefined && s.after !== undefined ? `${s.before.toFixed(3)} to ${s.after.toFixed(3)} ${on.coin}` : ""}</td></tr>`);
   return `<div class="table"><table><tr><th>Gas paid by</th><th>${on.coin}</th><th>Transactions</th><th>Its balance over the run</th></tr>${rows.join("")}<tr><td><b>Total</b></td><td class="n"><b>${coins(totalGas(spend), on)}</b></td><td></td><td></td></tr></table></div>
 <p class="soft">Each amount adds up this run's own receipts. The relay's balance also moves with anyone else's purchases.</p>`;
 }
@@ -205,6 +211,7 @@ export function evidenceHtml(run: RunRecord, at: Place): string {
   const left = run.planned.slice(run.steps.length);
   const filmed = run.windows.some((w) => w.video);
   return `${videosHtml(run, at)}
+${restoredHtml(run.restored)}
 ${run.steps.map((s, n) => stepHtml(s, n, filmed, at, testnetOf(run))).join("\n")}
 ${left.length ? `<section class="card"><h2>${notRun(run.steps)}</h2><ul>${left.map((p) => `<li>${shown(p.name)}</li>`).join("")}</ul></section>` : ""}
 ${run.emailOffer ? `<section class="card no"><h2>Check My offers</h2><p>A 1 MANA offer ${run.emailOffer.published ? "is still open" : "may still be open"}. It expires at ${shown(run.emailOffer.until)}. Check it in the Shop and cancel it manually if still open.</p></section>` : ""}
@@ -249,18 +256,34 @@ ${traces.length ? `<section class="card"><h2>Traces</h2><ul>${traces.map((w) => 
 <p class="soft">Do not share them: they record the page's requests, which carry the test wallets' session signatures. A window with a staged listing, offer or relay has none, since the signatures in it are real.</p></section>` : ""}`, { viewer: true });
 }
 
+export type Restored = Pick<StepRecord, "tx" | "unresolved"> & { on: Testnet["name"] };
+
+export function restoredHtml(rows: Restored[] = []) {
+  if (!rows.length) return "";
+  const payments = rows.flatMap(row => {
+    const on = testnetOf(row);
+    return [
+      ...row.tx.map(t => `<li>${shown(t.by)} on ${on.name} paid ${coins(t.fee ?? null, on)} for ${txLink(t.hash, on)}</li>`),
+      ...(row.unresolved ?? []).map(name => `<li>${shown(name)} on ${on.name} submitted a permission change. The result and fee are unknown.</li>`),
+    ];
+  });
+  return `<section class="card"><h2>Restoring permissions</h2><ul>${payments.join("")}</ul></section>`;
+}
+
 /** What several runs spent on gas, in each coin they used. */
-const spentIn = (runs: RunRecord[]) =>
+const spentIn = (runs: RunRecord[], restored: Restored[] = []) =>
   [AMOY, SEPOLIA].flatMap((on) => {
     const there = runs.filter((r) => testnetOf(r) === on);
-    return there.length || on === AMOY ? [coins(there.reduce((sum, r) => sum + totalGas(r.spend ?? []), 0), on)] : [];
+    const cleanup = restored.filter(row => row.on === on.name);
+    const fees = totalGas(spendOf({ steps: cleanup }, []));
+    return there.length || cleanup.length || on === AMOY ? [coins(there.reduce((sum, r) => sum + totalGas(r.spend ?? []), fees), on)] : [];
   }).join(" and ");
 
 /** One scenario of a batch: one that ran, with its report's place, one that broke before it had a report, or one that waits for something. */
 export type BatchRow = { run: RunRecord; report: string } | { of: UseCase; broke: string } | { of: UseCase; pending: string };
 
 /** The page of a batch: every scenario with its result, and then each as a use case, with links to its report. */
-export function renderIndex(batch: { site: string; commit: string; startedAt: string; rows: BatchRow[] }): string {
+export function renderIndex(batch: { restored?: Restored[]; site: string; commit: string; startedAt: string; rows: BatchRow[] }): string {
   const cases = batch.rows.map((r) => {
     if ("pending" in r) return { of: r.of, said: RESULT.blocked, tone: "wait", why: r.pending, steps: [], report: "" };
     if ("broke" in r) return { of: r.of, said: "Failed", tone: "bad", why: r.broke, steps: [], report: "" };
@@ -278,7 +301,8 @@ export function renderIndex(batch: { site: string; commit: string; startedAt: st
     `<section class="card${c.tone === "bad" ? " no" : ""}" id="${id(c.of)}"><div class="head"><h2>${c.report ? `<a href="${c.report}">${named(c.of)}</a>` : named(c.of)}</h2><b class="${c.tone}">${c.said}</b><span class="t">${c.run ? took(c.run) : ""}</span></div>${caseHtml(c.of, c.steps, c.report ? `${c.report}#step-` : undefined)}</section>`;
   return page(`Shop scenarios: ${said.map((r) => r.text).join(", ")}`, `<h1>Shop scenarios</h1>
 <p>${said.map((r) => `<b class="${r.tone}">${r.text}</b>`).join(", ")}</p>
-<div class="facts"><span><b>Site</b>${shown(batch.site)}</span><span><b>Commit</b><code>${shown(batch.commit.slice(0, 10))}</code></span><span><b>Started</b>${escape(batch.startedAt)}</span><span><b>Gas, everyone's</b>${spentIn(cases.flatMap((c) => c.run ?? []))}</span></div>
+<div class="facts"><span><b>Site</b>${shown(batch.site)}</span><span><b>Commit</b><code>${shown(batch.commit.slice(0, 10))}</code></span><span><b>Started</b>${escape(batch.startedAt)}</span><span><b>Gas, everyone's</b>${spentIn(cases.flatMap((c) => c.run ?? []), batch.restored)}</span></div>
+${restoredHtml(batch.restored)}
 <section class="card"><div class="table"><table><tr><th>Case</th><th>Scenario</th><th>Result</th><th>Steps</th><th>Took</th><th>Gas</th><th></th></tr>${cases.map(row).join("")}</table></div></section>
 ${cases.map(card).join("\n")}`);
 }

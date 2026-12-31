@@ -1,5 +1,6 @@
 // The catalogue's purchases with Credits: a new item, alone or with MANA for the rest. The cart takes its own from here.
 import { EMAIL_CANCELLED } from "./email-cancelled.mts";
+import { matchedMint } from "./actor.mts";
 import { copyPage } from "./watch.mts";
 import { formatEther, parseEther } from "viem";
 import { byEmail, CREATOR, mustSay, needsGas, owned, seesFunds, seesPermission, variants, waits } from "./case.mts";
@@ -103,7 +104,7 @@ export const WITH_CREDITS = variants("UC-02", "Buy a new item with Credits", [
     steps(c) {
       let [had, price] = [NaN, NaN];
       let salt: string;
-      let since: bigint;
+      let since: bigint, beforePost: number;
       let before: Cents;
       const now = () => centsOf(c.a.key, c.a.address, c.sites);
       const credits = () => creditsOf(c.a.key, c.a.address, c.sites);
@@ -117,6 +118,7 @@ export const WITH_CREDITS = variants("UC-02", "Buy a new item with Credits", [
             ({ before, had } = await s.wait("no Credits of A's to be on hold", () => startsFrom(now, credits), HELD_MS));
             since = await c.chain.getBlockNumber();
             price = priceIn(await reviewItem(c.a.page, c.sites, c.item, "credits", s));
+            beforePost = c.a.relayed.length;
             const sent = c.a.page.waitForRequest((r) => r.method() === "POST" && new URL(r.url()).pathname.endsWith("/transactions"), { timeout: 2 * PAGE_MS });
             await Promise.all([sent, payButton(c.a.page).click({ timeout: PAGE_MS })]);
             // The wallet signed for no other: this is the purchase to follow.
@@ -137,6 +139,10 @@ export const WITH_CREDITS = variants("UC-02", "Buy a new item with Credits", [
             const minted = async () => (await mintsAfter(c.chain, c.item.contract, c.a.address, since)).filter((t) => t.itemId === c.item.itemId);
             const got = end[0]!.status === "SETTLED" ? await s.wait("the item to be A's on the chain too", async () => ((await minted()).length ? minted() : undefined), PAGE_MS) : await minted();
             const how = settledOrBack(end, c.item, got, { had, left: await credits(), price });
+            if (got[0]) {
+              await matchedMint(c.a, beforePost, got[0].hash);
+              s.sent(got[0].hash, "the relay, for A");
+            }
             await s.wait("nothing of it to be on hold", async () => released(before, await now(), price, end[0]!.status === "SETTLED") || undefined, PAGE_MS);
             return `${how}. Nothing of it is on hold`;
           },

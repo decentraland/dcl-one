@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import type { Locator, Page } from "playwright-core";
 import type { Hex } from "viem";
 import { waitUntil } from "../../../library/async/index.ts";
-import type { Actor } from "./actor.mts";
+import { submissions, type Actor } from "./actor.mts";
 import { cancelledLocal, duplicatePurchase } from "./listing-states.mts";
 import { onlyAt, type Asked } from "./asked.mts";
 import { acts, coins, duration, maskAddresses, plainError, renderReport, spendOf, testnetOf, totalGas, type RunRecord, type StepRecord, type Tx } from "./report.mts";
@@ -192,6 +192,11 @@ export type StepTools = {
   permissions(): number;
 };
 
+export function saveRun(dir: string, run: RunRecord) {
+  writeFileSync(join(dir, "run.json"), `${maskAddresses(JSON.stringify(run, null, 2))}\n`);
+  writeFileSync(join(dir, "report.html"), renderReport(run));
+}
+
 export class Evidence {
   readonly run: RunRecord;
   readonly dir: string;
@@ -229,8 +234,7 @@ export class Evidence {
   }
 
   save(): void {
-    writeFileSync(join(this.dir, "run.json"), `${maskAddresses(JSON.stringify(this.run, null, 2))}\n`);
-    writeFileSync(join(this.dir, "report.html"), renderReport(this.run));
+    saveRun(this.dir, this.run);
   }
 
   #inTurn<T>(work: () => Promise<T>): Promise<T> {
@@ -450,7 +454,7 @@ export class Evidence {
       for (const hash of a.wallet.sent.slice(sent)) record.tx.push({ hash, by: `${a.name}'s wallet` });
       for (const r of a.relay.slice(relay)) {
         if (r.hash) record.tx.push({ hash: r.hash, by: `the relay, for ${a.name}` });
-        else if (r.status === 504) record.notes.push(`The relay answered 504 for ${a.name}. Whether it sent the transaction is unknown.`);
+        else if (!r.notSent) record.notes.push(`The relay answered ${r.status} for ${a.name}. Whether it sent the transaction is unknown.`);
         else record.notes.push(`The relay sent nothing for ${a.name} and answered ${r.status}${!this.run.emailGuard && r.message ? `: ${r.message}` : ""}`);
       }
     }
@@ -493,6 +497,10 @@ export class Evidence {
         this.run.late = "email-close-failed";
         await a.page.close().catch(() => {});
       }
+      if (a.drainPayments) {
+        await a.drainPayments();
+        if (a.cut.length) this.run.late ??= "Unexpected payment request during checkout. " + a.cut.join(". ");
+      }
       if (!video) continue;
       const name = `video-${a.name}.webm`;
       await video.saveAs(join(this.dir, name)).then(() => (window.video = name), (e: Error) => console.log(`  no video of ${a.name}: ${e.message.split("\n")[0]}`));
@@ -505,17 +513,33 @@ export class Evidence {
       // A relay can answer after the last step took its pictures, including while allSent waits.
       // Count a transaction once even if the relay returned the same hash again.
       const last = this.run.steps.at(-1);
-      const known = new Set(this.run.steps.flatMap(s => s.tx.map(t => t.hash.toLowerCase())));
-      if (last) for (const actor of this.#actors) for (const { hash } of actor.relay) {
-        if (!hash || known.has(hash.toLowerCase())) continue;
-        last.tx.push({ hash, by: "the relay, for " + actor.name });
-        last.notes.push("The relay returned a transaction for " + actor.name + " outside a step.");
-        known.add(hash.toLowerCase());
+      const known = new Set<string>();
+      const fresh = (tx: Tx) => {
+        const key = tx.hash.toLowerCase();
+        if (known.has(key)) return false;
+        known.add(key);
+        return true;
+      };
+      for (const step of this.run.steps) step.tx = step.tx.filter(fresh);
+      if (last) for (const actor of this.#actors) {
+        const { wallet, relay } = await submissions(actor, 0);
+        const record = (by: string, payer: string, sent: (Hex | null)[]) => {
+          for (const hash of sent) {
+            if (!hash) {
+              (last.unresolved ??= []).push(payer);
+              last.notes.push("Submission by " + by + " has no confirmed result. Gas is unknown.");
+            } else if (fresh({ hash, by })) {
+              last.tx.push({ hash, by });
+              last.notes.push("A transaction by " + by + " was recorded outside a step.");
+            }
+          }
+        };
+        record(actor.name + "'s wallet", actor.name, wallet);
+        record("the relay, for " + actor.name, "the relay", [...relay, ...actor.relay.flatMap(r => r.hash ? [r.hash] : [])]);
       }
       await this.#price();
-      // An unmined relay call still has a cost. An unknown final fee stops the next paid case.
-      for (const step of this.run.steps) for (const tx of step.tx)
-        if (tx.by.startsWith("the relay")) tx.fee ??= null;
+      // A missing receipt leaves the fee unknown regardless of who submitted it.
+      for (const step of this.run.steps) for (const tx of step.tx) tx.fee ??= null;
     }
     await finish(this.run);
     if (this.run.emailGuard) {

@@ -14,10 +14,10 @@ const asset = { chainId: AMOY.chain.id, contract: token.contract, token: { kind:
 const line = { asset, listing: { orderId: order.id } };
 const refusal = { index: 1, error: "Bad Request", message: "the chain has no legacy marketplace" };
 
-test("only three local purchases disclose a simulated old order price", () => {
+test("only seven local purchases disclose a simulated old order price", () => {
   const warning = "On test networks the server doesn't sell old listings. The price is simulated and the server's price was not tested.";
   const cases = CASES.filter(s => s.title.includes(warning));
-  assert.deepEqual(cases.map(s => s.id).sort(), ["UC-11o", "UC-11p", "UC-11q"]);
+  assert.deepEqual(cases.map(s => s.id).sort(), ["UC-11k", "UC-11l", "UC-11m", "UC-11n", "UC-11o", "UC-11p", "UC-11q"]);
   for (const s of cases) assert.ok(s.localOnly && onPaper(s).some(step => step.name.includes(warning)));
 });
 
@@ -76,7 +76,7 @@ test("Buy waits for the matching response and an enabled button on every visit",
     transport: { url: "http://127.0.0.1" }, getBlockNumber: async () => 1n, getGasPrice: async () => 3n,
     request: async ({ method }: { method: string }) => method === "web3_clientVersion" ? "anvil" : AMOY.chain.id,
     readContract: async ({ functionName }: { functionName: string }) => functionName === "ownerOf" ? order.seller :
-      [order.id, order.seller, order.contract, BigInt(order.price), BigInt(expiresAt / 1000)],
+      [order.id, order.seller, order.contract, BigInt(row.price), BigInt(expiresAt / 1000)],
   };
   const open = await watchOldOrder({ sites: "https://127.0.0.1", chain, a: { page }, b: { address: order.seller } } as never, "11q", token);
   const notes: string[] = [];
@@ -96,6 +96,23 @@ test("Buy waits for the matching response and an enabled button on every visit",
   answer = { error: "Bad Request", source: "other", message: "listing expired" };
   await assert.rejects(open(step), /Bad Request.*other.*listing expired/);
   assert.equal(clicks, 2);
+  const c = { sites: "https://127.0.0.1", chain, a: { page, cut: [] }, b: { address: order.seller } };
+  for (const id of ["11k", "11l", "11m", "11n"] as const) {
+    const low = id === "11l" || id === "11n";
+    row.price = String(parseEther(low ? "1" : "0.5"));
+    await assert.rejects(watchOldOrder(c as never, id, token), /price or expiry/);
+    row.price = String(parseEther(low ? "0.5" : "1"));
+    const visit = await watchOldOrder(c as never, id, token);
+    answer = refusal;
+    await visit(step);
+    const quote: { mana: { amount: string } } = (received as unknown as { json: { offers: { mana: { amount: string } }[] } }).json.offers[1]!;
+    assert.equal(quote.mana.amount, row.price);
+    answer = { quotes: [{ method: "mana", amount: row.price }] };
+    await assert.rejects(visit(step), /No matching price/);
+    await assert.rejects(watchOldOrder({ ...c, sites: "https://shop.example" } as never, id, token));
+    await assert.rejects(watchOldOrder({ ...c, gas: true } as never, id, token));
+  }
+  assert.equal(clicks, 6);
 });
 
 test("the price uses local gas, and only the signed buyer's real balances and estimate", async () => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { decodeFunctionData, encodeAbiParameters, erc20Abi, maxUint256, verifyTypedData, type Hex } from "viem";
+import { decodeFunctionData, encodeFunctionData, encodeAbiParameters, erc20Abi, maxUint256, verifyTypedData, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { polygonAmoy, sepolia } from "viem/chains";
 import { CALLS, COUPON_CALLS } from "./asked.mts";
@@ -66,7 +66,7 @@ const chain = (holds = false) => {
       if (hash === late) throw new Error("Timed out while waiting for the transaction");
       return { status: "success" };
     },
-    getTransaction: async ({ hash }: { hash: Hex }) => ({ input: calls[Number(BigInt(hash)) - 1]!.data }),
+    getTransaction: async ({ hash }: { hash: Hex }) => ({ to: calls[Number(BigInt(hash)) - 1]!.to, input: calls[Number(BigInt(hash)) - 1]!.data }),
   };
   const late = `0x${"f".repeat(64)}`;
   const x = { name: "A", address: wallet.address, wallet, relay: [] as { hash: string }[] } as unknown as Person;
@@ -243,6 +243,49 @@ describe("cancelLeftOpen", () => {
       if (result === "timeout") assert.match(notes.join(" "), /unknown/i);
     });
   }
+  for (const mismatch of ["destination", "action", "zero uses", "discount", "relayed cancellation"]) {
+    it("checks the target and action of a successful receipt with the same signature for " + mismatch, async () => {
+      const { c, x, wallet, calls } = chain();
+      const trade = signed("ab");
+      const hash = ("0x" + "1".padStart(64, "0")) as Hex;
+      x.relay.push({ status: 504, hash, message: "timed out" });
+      if (mismatch === "discount") {
+        const creator = testnetWallet({ key: KEY });
+        await creator.request({ method: "eth_signTypedData_v4", params: [SIGNER, JSON.stringify(discount())] });
+        const made = creator.discounts[0]!;
+        wallet.discounts.push(made);
+        calls.push({ to: made.contract, data: ("0x12345678" + made.signature.slice(2)) as Hex });
+      } else {
+        const sale = mismatch === "zero uses";
+        const contract = sale ? SEPOLIA.marketplace : MARKETPLACE;
+        if (sale) Object.assign(c.chain, { chain: sepolia, readContract: async () => 0n });
+        x.wallet.signed.push({ ...trade, contract, ...(sale ? { usageKey: ZEROS } : {}) });
+        const cancel = cancelCall(SIGNER, trade);
+        const { envelope } = await import("./polygon-relay.mts");
+        const data = mismatch === "relayed cancellation" ? envelope(SIGNER, cancel, trade.signature, false) :
+          mismatch === "destination" ? cancel : ("0x12345678" + cancel.slice(10)) as Hex;
+        calls.push({ to: mismatch === "destination" ? ITEMS : contract, data });
+      }
+      const count = mismatch === "relayed cancellation" ? 0 : 1;
+      assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: count, left: [] });
+      assert.equal(calls.length, 1 + count);
+    });
+  }
+  it("skips a consumed single-use trade only when its signed terms match", async () => {
+    for (const change of [false, true]) {
+      const { c, x, calls, wallet } = chain();
+      const offer = signed("ab");
+      wallet.signed.push(offer);
+      const decoded = decodeFunctionData({ abi: CALLS, data: cancelCall(SIGNER, offer) });
+      assert.equal(decoded.functionName, "cancelSignature");
+      const trade = decoded.args[0][0]!;
+      const sent = trade.sent.map(s => ({ ...s, beneficiary: ITEMS as Hex, value: s.value + BigInt(change) }));
+      const data = encodeFunctionData({ abi: CALLS, functionName: "accept", args: [[{ ...trade, sent }]] });
+      calls.push({ to: MARKETPLACE, data });
+      x.relay.push({ status: 200, hash: ("0x" + "1".padStart(64, "0")) as Hex });
+      assert.equal((await cancelLeftOpen(c, x)).cancelled, Number(change));
+    }
+  });
   it("takes one whose transaction isn't mined yet as open", async () => {
     const { c, x, late, wallet } = chain();
     wallet.signed.push(signed("ab"));

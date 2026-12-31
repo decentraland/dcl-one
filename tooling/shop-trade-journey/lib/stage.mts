@@ -2,6 +2,7 @@
 // it reaches the site, but for what an account by email signs, which the site signs for it.
 import type { Page, Route } from "playwright-core";
 import { encodeFunctionData, erc20Abi, erc721Abi, pad, toHex, type Hex } from "viem";
+import { armSimulation } from "./relay-access.mts";
 import { guarded } from "./browser.mts";
 import { AMOY_CREDITS_MANAGER } from "./contracts.mts";
 import { CREDIT, issued } from "./credits.mts";
@@ -217,7 +218,7 @@ export async function realRelay(x: Person): Promise<void> {
  */
 export async function fakeRelay(x: Person, answers: RelayAnswers): Promise<Relayed[]> {
   const got: Relayed[] = [];
-  const standIn = (x.wallet.standIn = { signed: [], got: [] as string[] });
+  const standIn = await armSimulation(x);
   untraced.add(x.page);
   await x.page.route(TO_RELAY, guarded((route) => {
     if (route.request().method() !== "POST") return route.fallback();

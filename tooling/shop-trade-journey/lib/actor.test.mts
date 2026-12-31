@@ -2,12 +2,25 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Browser } from "playwright-core";
 import { stringToHex } from "viem";
-import { allSent, leaked, lockWallet, openActor, passLogin, signIn, relayFull, switchAccount } from "./actor.mts";
+import { allSent, forwarding, leaked, lockWallet, openActor, passLogin, signIn, relayFull, switchAccount } from "./actor.mts";
 import { untraced } from "./evidence.mts";
 import { PAGE_PROVIDER, WalletRefusal } from "./wallet.mts";
 
 const KEY = `0x${"11".repeat(32)}` as const;
 const SITE = "https://testnet.example.com";
+
+it("keeps an isolated forward without a reply unknown and counts a confirmed result once", async () => {
+  const { actor } = await opened(true, true);
+  forwarding(actor);
+  forwarding(actor)(504, {});
+  forwarding(actor)(500, { not_sent: true });
+  forwarding(actor)(429, { code: "rate_limited", not_sent: false });
+  const reply = forwarding(actor);
+  assert.deepEqual(await allSent(actor, 10), [null, null, null, null]);
+  const hash = "0x" + "12".repeat(32);
+  reply(200, { txHash: hash });
+  assert.deepEqual(await allSent(actor, 10), [null, null, null, hash]);
+});
 
 /** A window of a browser that opens nothing, and what became of each request its page made. */
 async function opened(holds: boolean, singlePage = false) {
@@ -165,7 +178,7 @@ describe("what a window sent", () => {
     relays("/shop-api/v1/trades").answers(200, { ok: true });
     relays("/transactions", "GET").answers(200, {});
     assert.deepEqual(await allSent(actor, 1000), [mine, theirs]);
-    assert.deepEqual(actor.relay, [{ status: 200, hash: theirs }, { status: 503, hash: null, code: "expectation_failed" }, { status: 429, hash: null, code: "rate_limited" }]);
+    assert.deepEqual(actor.relay, [{ status: 200, hash: theirs }, { status: 503, hash: null, code: "expectation_failed", notSent: true }, { status: 429, hash: null, code: "rate_limited", notSent: true }]);
   });
   it("waits for an answer on its way", async () => {
     const { actor, relays } = await opened(false);

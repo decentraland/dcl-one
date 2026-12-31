@@ -10,6 +10,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { polygonAmoy, sepolia } from "viem/chains";
 import { getTransactionError } from "viem/utils";
 import { asSigned, askedToSend, askedToSign, type Asked, type TypedData } from "./asked.mts";
+import { checkedRelay } from "./relay-access.mts";
 import { feesFor } from "./fees.mts";
 import type { Issued } from "./credits.mts";
 
@@ -349,6 +350,7 @@ export function testnetWallet(opts: {
         // One that sends can still be made to pay for what it signs for a stand-in.
         const local = data.primaryType === "MetaTransaction" && wallet.holds ? wallet.localPurchase : undefined;
         await ask(one!, asked, !local && !(toStandIn && wallet.holds), true);
+        if (toStandIn && (toStandIn !== wallet.standIn || !checkedRelay(wallet))) throw new WalletRefusal("The local simulation was not verified");
         if (local) {
           if (!account || toStandIn || params.length !== 2) throw new WalletRefusal("Unexpected purchase signer");
           await local.beforeSign(raw);

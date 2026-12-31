@@ -18,7 +18,7 @@ type Line = {
 const book = parseAbi(["function orderByAssetId(address, uint256) view returns (bytes32, address, address, uint256, uint256)"]);
 const same = (a: unknown, b: string) => typeof a === "string" && a.toLowerCase() === b.toLowerCase();
 
-async function checkedOrder({ chain, b, sites }: Context, token: Token): Promise<Order> {
+async function checkedOrder({ chain, b, sites }: Context, token: Token, expected: bigint): Promise<Order> {
   const address = token.contract as Hex, tokenId = BigInt(token.tokenId);
   const blockNumber = await chain.getBlockNumber({ cacheTime: 0 });
   const [record, holder, [id, seller, nft, price, expiry]] = await Promise.all([
@@ -32,7 +32,7 @@ async function checkedOrder({ chain, b, sites }: Context, token: Token): Promise
   }) | null;
   if (!row || row.status !== "open" || row.tradeId || !same(row.marketplaceAddress, orders) || row.chainId !== AMOY.chain.id ||
       !same(row.contractAddress, address) || !same(nft, address) || row.tokenId !== token.tokenId || !same(row.id, id) || !BigInt(id) ||
-      ![holder, record?.owner, row.owner, seller].every(who => same(who, b.address)) || price !== parseEther("1") ||
+      ![holder, record?.owner, row.owner, seller].every(who => same(who, b.address)) || price !== expected ||
       row.price !== String(price) || !Number.isSafeInteger(row.expiresAt) || BigInt(row.expiresAt) !== expiry * 1000n ||
       row.expiresAt <= Date.now()) throw new Error("B's local order and its owner, price or expiry no longer match the fork");
   return { ...token, seller: seller.toLowerCase(), id, price: row.price, expiresAt: row.expiresAt };
@@ -130,10 +130,11 @@ export function oldPriceLine(order: Order, line: Line, answer: unknown, index: n
   };
 }
 
-export async function watchOldOrder(c: Context, id: "11o" | "11p" | "11q", token: Token) {
-  if (!["11o", "11p", "11q"].includes(id) || c.gas || !/^https:\/\/127\.0\.0\.1(:\d+)?$/.test(c.sites) ||
+export async function watchOldOrder(c: Context, id: "11k" | "11l" | "11m" | "11n" | "11o" | "11p" | "11q", token: Token) {
+  const feeChoice = ["11k", "11l", "11m", "11n"].includes(id);
+  if ((!feeChoice && !["11o", "11p", "11q"].includes(id)) || c.gas || !/^https:\/\/127\.0\.0\.1(:\d+)?$/.test(c.sites) ||
       !await loopbackAnvil(c.chain, AMOY.chain.id)) throw new Error("The old order price requires the local Shop and Amoy fork without gas");
-  const order = await checkedOrder(c, token);
+  const order = await checkedOrder(c, token, parseEther(id === "11l" || id === "11n" ? "0.5" : "1"));
   const page = c.a.page;
   type Visit = { step: StepTools; result?: "priced" | "refused"; reason?: string };
   let active: Visit | undefined;
@@ -153,6 +154,7 @@ export async function watchOldOrder(c: Context, id: "11o" | "11p" | "11q", token
     const response = await route.fetch({ maxRedirects: 0 });
     const body = await response.json().catch(() => null);
     const refuse = async (why: string) => {
+      if (feeChoice) c.a.cut.push("The server did not give the expected old order refusal");
       await route.fulfill({ response });
       visit.reason = why;
       visit.result = "refused";
@@ -172,7 +174,7 @@ export async function watchOldOrder(c: Context, id: "11o" | "11p" | "11q", token
       }
       await route.fulfill({ response, json: body });
       visit.step.note("The Shop replied “the chain has no legacy marketplace”. " + priceNotice);
-    } else if (Array.isArray(answer?.quotes) && answer.quotes.some((q: { method: string; amount: string }) => q?.method === "mana" && q.amount === order.price)) {
+    } else if (!feeChoice && Array.isArray(answer?.quotes) && answer.quotes.some((q: { method: string; amount: string }) => q?.method === "mana" && q.amount === order.price)) {
       await route.fulfill({ response });
       visit.step.note("The Shop supplied B's real price of 1 MANA. Used it unchanged.");
     } else return refuse("No matching price for B's order. " + refusalDetail(answer));

@@ -1,4 +1,6 @@
 import { encodeFunctionData, parseAbi, parseSignature, type Hex } from "viem";
+import { forwarding } from "./actor.mts";
+import { armSimulation } from "./relay-access.mts";
 import type { Route } from "playwright-core";
 import { AMOY, SEPOLIA } from "./places.mts";
 import type { Person } from "./scenarios.mts";
@@ -87,14 +89,13 @@ export async function forbidPaidIssue(x: Person) {
   await x.page.evaluate(watchPayments);
 }
 
-export async function isolateRelay(x: Person, origin: string, id: string, sendLocal = false) {
+export async function isolateRelay(x: Person, origin: string, id: string, sendLocal?: (body: unknown) => void) {
   const { context, wallet, address, cut } = x;
   const replies = relayScript(id);
   if (!wallet.holds || wallet.chainId() !== SEPOLIA.chain.id || !replies ||
-      (sendLocal !== (id === "18n")) || (sendLocal && !/^https:\/\/127\.0\.0\.1(:\d+)?$/.test(origin)))
+      (!!sendLocal !== (id === "18n")) || (sendLocal && !/^https:\/\/127\.0\.0\.1(:\d+)?$/.test(origin)))
     throw new Error("Expected the held wallet on Sepolia and an isolated relay");
-  const standIn = { signed: [] as Hex[], got: [] as string[] };
-  if (replies.length) wallet.standIn = standIn;
+  const standIn = replies.length && !sendLocal ? await armSimulation(x, origin) : undefined;
   const signed: Post[] = [];
   let release!: () => void;
   const waiting = new Promise<void>(resolve => { release = resolve; });
@@ -123,12 +124,17 @@ export async function isolateRelay(x: Person, origin: string, id: string, sendLo
     if (!reply || !relayRoute(origin, req.url(), req.method(), index, replies.length) || cut.length)
       throw new Error("Unexpected relay request");
     checkPost(req.postDataJSON(), address, signed[index]);
-    standIn.got.push(signed[index]!.data);
+    standIn?.got.push(signed[index]!.data);
     if (reply === "local") {
       // Only the prechecked local acceptance. No redirect, retry or second fetch.
-      if (!sendLocal || index !== 0) throw new Error();
-      const response = await route.fetch({ maxRedirects: 0, maxRetries: 0, timeout: 60_000 });
+      if (!sendLocal || index !== 0 || req.redirectedFrom() || req.frame() !== x.page.mainFrame() ||
+          new URL(req.frame().url()).origin !== origin) throw new Error();
+      const bodyToSend = req.postDataJSON();
+      sendLocal(bodyToSend);
+      const received = forwarding(x);
+      const response = await route.fetch({ postData: JSON.stringify(bodyToSend), maxRedirects: 0, maxRetries: 0, timeout: 60_000 });
       const body = await response.json();
+      received(response.status(), body);
       if (!response.ok() || body.ok !== true || body.deduplicated || !/^0x[\da-f]{64}$/i.test(body.txHash)) throw new Error();
       state.hash = body.txHash;
       x.relay.push({ status: response.status(), hash: body.txHash });

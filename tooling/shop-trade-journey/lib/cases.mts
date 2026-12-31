@@ -43,7 +43,7 @@ export async function localPaidCases(nodes: Nodes, enabled: boolean, origin: str
   if (!verified.every(Boolean)) return CASES;
   return CASES.map(s => {
     if (s.id === only && (cancelledLocal(only) || newCards(only))) return { ...s, sends: "alone", pending: undefined };
-    if (s.id === "UC-18n") return { ...s, sends: "alone", pending: undefined };
+    if (s.id === "UC-18n") return { ...s, sends: "alone" };
     if (s.id === "UC-08g") return {
       ...s, localOnly: true, sends: "alone", needs: price => ({ a: 3n * price, b: 0n }),
       note: "The first quote shows the second item at half price. A pays the Store's real total.", steps: c => c.gas ? paidReprice(c) : s.steps(c),

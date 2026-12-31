@@ -4,6 +4,7 @@ import { guarded } from "./browser.mts";
 import { cents, issued, type Issued } from "./credits.mts";
 import { Waiting } from "./evidence.mts";
 import { AMOY } from "./places.mts";
+import { emailHandlers as routeHandlers } from "./email-gate.mts";
 import { checkPost, envelope, relayRoute } from "./polygon-relay.mts";
 import { buysNew, STORE } from "./stops.mts";
 import type { Person } from "./scenarios.mts";
@@ -129,7 +130,9 @@ export async function protectWorldBuy(a: Person, origin: string) {
   let hold: Issued | undefined;
   let verify: (() => Promise<void>) | undefined;
   wallet.signedMeta = (to, call, sig, nonce, split) => gate.queue({ to, call, nonce, data: envelope(a.address, call, sig, split) });
-  await a.context.route(url => /\/(?:transactions|trades|rentals-listings|coupons|credits|credit-authorizations|pack-orders|payment-intents)(?:\/|$)/i.test(url.pathname), guarded(async route => {
+  const handlers = routeHandlers();
+  a.drainPayments = handlers.drain;
+  const handle = guarded(async route => {
     const req = route.request();
     if (["GET", "HEAD", "OPTIONS"].includes(req.method())) return route.fallback();
     try {
@@ -151,6 +154,8 @@ export async function protectWorldBuy(a: Person, origin: string) {
       a.cut.push("a failed or unexpected in-world payment request");
       await route.abort();
     }
-  }));
+  });
+  await a.context.route(url => /\/(?:transactions|trades|rentals-listings|coupons|credits|credit-authorizations|pack-orders|payment-intents)(?:\/|$)/i.test(url.pathname),
+    route => handlers.track(handle(route)));
   return { ...gate, expiry: () => hold && gate.beforeRelay() ? holdExpiry + " Authorization expires at " + new Date(Number(hold.expires) * 1000).toISOString() : undefined, hold: () => hold, verifyHold(check: () => Promise<void>) { verify = check; } };
 }

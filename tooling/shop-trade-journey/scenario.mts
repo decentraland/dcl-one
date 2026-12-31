@@ -9,7 +9,7 @@
 //   E2E_ENV_FILE=<private file> node scenario.mts --spend-gas all  the journeys and the use cases with something to send, or those it names, for real
 //   --at-once=<n>                                                  how many run at the same time when nothing is sent (3)
 import { writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatEther, parseEther, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
@@ -22,10 +22,13 @@ import { emailFunds, reconcileEmail, type Mainnets } from "./lib/email-funds.mts
 import { mailFor, type EmailAccount, type Mail } from "./lib/email.mts";
 import { launchWithGraphics } from "./lib/browser.mts";
 import { journeyEnv, parseItem, parseTopup } from "./lib/env.mts";
-import { COVER_ADDRESSES, Evidence, purchasePictures, newFolder, runFolder, untraced } from "./lib/evidence.mts";
-import { TWO_OF_EACH, amountFrom, loopbackAnvil, rpcNodes, walletTransport, type Nodes, fundsOf, planTopUps, readFees, relayBalance, targetFunds, topUp, treasuryShortfall, type ChainClient, type Funds } from "./lib/funding.mts";
+import { COVER_ADDRESSES, Evidence, saveRun, purchasePictures, newFolder, runFolder, untraced } from "./lib/evidence.mts";
+import { TWO_OF_EACH, amountFrom, loopbackAnvil, rpcNodes, walletTransport, type Nodes, fundsOf, planTopUps, permissionFees, readFees, relayBalance, targetFunds, topUp, treasuryShortfall, type ChainClient, type Funds } from "./lib/funding.mts";
 import { duplicatePurchase } from "./lib/listing-states.mts";
 import { cancelledLocal, localSettings, preparePurchase, protectPurchase, type LocalRun } from "./lib/cancelled-gate.mts";
+import { simulatesRelay, simulationAccess } from "./lib/relay-access.mts";
+import { acceptanceSeed, localEndpoints } from "./lib/local-acceptance.mts";
+import { withOfferSeed } from "./lib/cases-polygon.mts";
 import { CASES, localPaidCases, localShopCases } from "./lib/cases.mts";
 import { batchMana, storePurchase } from "./lib/world-limits.mts";
 import { deployedCards, newCards } from "./lib/new-cards.mts";
@@ -40,7 +43,7 @@ import { cancelLeftOpen, LATE_MS, permissionsNow, putBack } from "./lib/direct.m
 import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
 import { inbox } from "./lib/notifications.mts";
 import { allowedTo, AMOY, SEPOLIA, type Place } from "./lib/places.mts";
-import { maskAddresses, outcome, plainError, renderIndex, spendOf, totalGas, type BatchRow, type RunRecord } from "./lib/report.mts";
+import { maskAddresses, outcome, plainError, renderIndex, spendOf, totalGas, type BatchRow, type Restored, type RunRecord } from "./lib/report.mts";
 import { INDEXED_MS, nothingElse, permissionsAtStart, permissionsOff, SCENARIOS, startsBlocked, useCaseOf, type Context, type Person, type Scenario, type Step } from "./lib/scenarios.mts";
 import { batchRecord } from "./lib/history.mts";
 import { maskBatch, maskBudget, restoreMasks, tradesMasks, withMaskChecks } from "./lib/masks.mts";
@@ -65,6 +68,7 @@ type There = { chain: ChainClient; rpc: string; target: Funds; maxGas: number; m
 type Setup = Pick<Context, "item" | "price" | "topup"> & {
   site: Site;
   purchase?: LocalRun;
+  simulations: ReturnType<typeof simulationAccess>;
   configuredOrigin?: string;
   paidEmail?: bigint;
   maskGas?: ReturnType<typeof maskBudget>;
@@ -173,6 +177,9 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
   const relay = on === AMOY ? o.site.payTo : null;
   // A dry issue exercises a refusal in the isolated relay. The normal issue still goes through the free relay.
   if (!o.gas && scenario.id === "UC-22e") scenario = { ...scenario, polygonFirst: true };
+  const simulated = simulatesRelay(scenario, o.gas);
+  const unsupported = await o.simulations.pending(scenario, o.gas);
+  if (unsupported) throw new Error(unsupported);
   const isolated = cancelledLocal(scenario.id);
   if (isolated && (!o.purchase || o.purchase.id !== scenario.id || !o.gas || o.holds ||
       o.purchase.origin !== origin || o.price !== "1" || o.item.itemId !== "0" || on !== AMOY))
@@ -220,12 +227,25 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
       const [name, key, address] = [x.toUpperCase(), keys[x], addresses[x]];
       if (!names.includes(x)) return { name, key, address } as Person;
       const by = x === "a" && email ? { ...email, emailGuard, signedIn: !scenario.signedOut?.includes(x) } : { key };
-      const window = await openActor(browser, { name, ...by, transport: walletTransport(o.at), chainId: scenario.polygonFirst || scenario.id === "UC-22e" ? SEPOLIA.chain.id : on.chain.id, allowedTo: allowedTo(o.item.contract, o.gas, x === "a" ? its : [], !!o.maskGas && x === "a"), sites: origin, ...(scenario.unfilmed || email ? {} : { videoDir: dir }), initScript: COVER_ADDRESSES, singlePage: isolated, originalPageOnly: store, privateWindow: isolated || store || !!email || !!scenario.polygonFirst || !!scenario.inWorld, inWorld: scenario.inWorld, holds: isolated || !!scenario.polygonFirst || o.holds || (!!email && x !== "a") });
+      const window = await openActor(browser, { name, ...by, transport: walletTransport(o.at), chainId: scenario.polygonFirst || scenario.id === "UC-22e" ? SEPOLIA.chain.id : on.chain.id, allowedTo: allowedTo(o.item.contract, o.gas, x === "a" ? its : [], !!o.maskGas && x === "a"), sites: origin, ...(scenario.unfilmed || email ? {} : { videoDir: dir }), initScript: COVER_ADDRESSES, singlePage: isolated || scenario.id === "UC-18n", originalPageOnly: store || simulated, privateWindow: isolated || simulated || store || !!email || !!scenario.polygonFirst || !!scenario.inWorld, inWorld: scenario.inWorld, holds: isolated || !!scenario.polygonFirst || o.holds || (!!email && x !== "a") });
       if (scenario.polygonFirst || scenario.id === "UC-22e") {
         window.wallet.beforeSwitch = () => {
           window.cut.push("Network switch before choosing payment");
           throw new Error("The relay must be tried from Sepolia");
         };
+      }
+      if (simulated) o.simulations.bind(window.wallet);
+      if (scenario.id === "UC-18n") {
+        await window.context.routeWebSocket("**/*", socket => socket.close());
+        await window.context.route("**/*", route => {
+          const req = route.request();
+          if (new URL(req.url()).origin !== origin || req.redirectedFrom()) return route.abort();
+          if (window.wallet.localPurchase?.containsSignature([req.url(), req.postData(), req.headers()])) {
+            window.cut.push("The signed acceptance must go only to the local relay");
+            return route.abort();
+          }
+          return route.fallback();
+        });
       }
       if (scenario.polygonFirst || store) {
         // Last line of defence before sign-in and behind the per-case relay handler.
@@ -257,7 +277,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
     const people = [...[a, b].filter((x) => names.includes(x.name.toLowerCase() as "a")), ...(c ? [c] : [])];
     if (newCards(scenario.id)) purchasePictures(a.page, origin);
     const localPurchase = purchase && { ...purchase, lock: await protectPurchase(b, purchase.run) };
-    const known = new Set(o.gas && scenario.id !== PREPARE && !isolated && !scenario.inWorld ? (await Promise.all((email ? (scenario.roles.b ? [b] : []) : [a, b]).map((x) => inbox(x.key, origin)))).flat().map((n) => n.id) : []);
+    const known = new Set(o.gas && scenario.id !== PREPARE && scenario.id !== "UC-18n" && !isolated && !scenario.inWorld ? (await Promise.all((email ? (scenario.roles.b ? [b] : []) : [a, b]).map((x) => inbox(x.key, origin)))).flat().map((n) => n.id) : []);
     const context: Context = { creatorAddress: scenario.id === "UC-02i" && o.keys.third ? address(o.keys.third) : undefined, worldLocal: o.local, localPurchase, ...purchaseBudget(scenario.id, o.gas ? emailGuard?.budget : undefined), expected: check?.expected, parcels: o.parcels, walletA: address(o.keys.a), grantsPort: o.grantsPort, gas: o.gas, a, b, ...(c ? { third: c } : {}), known, sites: origin, chain, item: o.item, price: o.price, topup: o.topup };
     if (scenario.id === "UC-32h" && o.gas && !o.holds && !a.mail && a.key === o.keys.a && a.address === address(o.keys.a)) {
       profileOrigin(origin, o.configuredOrigin);
@@ -387,13 +407,13 @@ async function eachOf<T>(items: T[], limit: number, work: (item: T, n: number) =
 }
 
 /** Says what `scenarios` would send with `--spend-gas`, and leaves it in a file. */
-async function tellsPlan(asked: Asked, scenarios: Scenario[], runs: string): Promise<boolean> {
+async function tellsPlan(asked: Asked, scenarios: Scenario[], runs: string, simulations: Setup["simulations"]): Promise<boolean> {
   const skipped: { id: string; title: string; why: string }[] = [];
   const would: Scenario[] = [];
   for (const s of scenarios) {
     if (s === PREFLIGHT) throw new Error("--plan is for use cases");
     if (isJourney(s)) continue;
-    const why = await hatsBlocked(s.id, asked.origin, asked.third, asked.at.Amoy.chain) ?? await leavesOut(s, asked);
+    const why = await simulations.pending(s, true) ?? await hatsBlocked(s.id, asked.origin, asked.third, asked.at.Amoy.chain) ?? await leavesOut(s, asked);
     if (why) skipped.push({ id: s.id, title: s.title, why });
     else would.push(s);
   }
@@ -409,8 +429,13 @@ async function tellsPlan(asked: Asked, scenarios: Scenario[], runs: string): Pro
 async function main(): Promise<boolean> {
   const { gas, holds, atOnce, plan, maxGwei, picks, names } = modeOf(process.argv.slice(2));
   capAmoy(maxGwei);
+  if (gas && names.includes("UC-01j")) {
+    console.log("UC-01j = blocked: The local Shop has no email sign-in for this relay simulation");
+    return false;
+  }
   const isolated = names.length === 1 && cancelledLocal(names[0]!);
   if (isolated && process.env.E2E_ENV_FILE !== undefined) throw new Error("The isolated purchase takes no environment file");
+  if (gas && names.includes("UC-18n")) localEndpoints(process.env);
   const env = journeyEnv();
   const nodes = rpcNodes(env);
   const target = remoteOrigin(env.E2E_REMOTE_ORIGIN);
@@ -437,6 +462,7 @@ async function main(): Promise<boolean> {
   const mail = inboxFrom(env);
   const mailed = mail && mailFor(mail, "buyer");
   const setup: Setup = {
+    simulations: simulationAccess(env, site.origin, nodes, Object.values(keys).map(k => privateKeyToAccount(k).address)),
     keys, purchase,
     email: mail && mailed ? { mail: mailed, account: signsInOnce(mailed, site.origin, nodes, gas), other: signsInOnce(mailFor(mail, "other"), site.origin, nodes, gas) } : null,
     grantsPort: env.E2E_LOCAL_GRANTS_PORT,
@@ -474,16 +500,15 @@ async function main(): Promise<boolean> {
   if (masks || (plan && selected.every(tradesMasks))) setup.at.Sepolia.maxBatchGas = Math.min(0.002, setup.at.Sepolia.maxBatchGas);
   const { origin, commit } = setup.site;
   const local = await localShopCases(selected.map(s => withReceipt(s, env.E2E_LOCAL_LAND_RECEIPT, env.E2E_LOCAL_SALE_RECEIPT, env.E2E_LOCAL_CANCEL_PORT, env.E2E_LOCAL_CANCEL_TOKEN)), setup.at, env.E2E_LOCAL_SHOP === "1");
-  const resalePermission = "UC-11r";
-  if (local.some(s => s.id === resalePermission && !s.pending) &&
-      (!holds || !await localLobby(setup.at, origin, env.E2E_LOCAL_SHOP === "1", env, Object.values(keys).map(key => privateKeyToAccount(key).address))))
-    throw new Error("UC-11r needs the isolated local Shop, disposable wallets and both local Anvil forks without gas");
-  const phases = local.map(s => emailRentalPhase(s, env.E2E_EMAIL_RENTAL_PHASE, setup.at.Sepolia.chain, setup.parcels.rental));
+  const phases = local.map(s => s.id === "UC-18n" && (gas || plan) && s.sends && names.join() === s.id
+    ? withOfferSeed(s, acceptanceSeed(env, nodes, site, setup.item, privateKeyToAccount(keys.a).address,
+      privateKeyToAccount(keys.b).address, Object.values(keys).map(key => privateKeyToAccount(key).address)))
+    : emailRentalPhase(s, env.E2E_EMAIL_RENTAL_PHASE, setup.at.Sepolia.chain, setup.parcels.rental));
   const scenarios = await Promise.all(phases.map((s, i) => withRentalClock(withMaskChecks(s, setup.at.Sepolia.chain, phases.slice(i)), setup.at.Sepolia.chain, env.E2E_ADVANCE_RENTAL_TIME === "1")));
   const creatorAt = keys.third && privateKeyToAccount(keys.third).address;
   const here = { a: privateKeyToAccount(keys.a).address, b: privateKeyToAccount(keys.b).address };
   if (plan && setup.price !== PRICE) throw new Error(`--plan is for a price of ${PRICE} MANA: leave E2E_PRICE out`);
-  if (plan) return tellsPlan({ origin, item: setup.item, third: creatorAt, at: setup.at, wallets: { A: here.a, B: here.b, "the treasury": privateKeyToAccount(keys.treasury).address, "the relay": setup.site.payTo } }, scenarios.map(s => s.inWorld ? { ...s, worldLocal: setup.local } : s), setup.runs);
+  if (plan) return tellsPlan({ origin, item: setup.item, third: creatorAt, at: setup.at, wallets: { A: here.a, B: here.b, "the treasury": privateKeyToAccount(keys.treasury).address, "the relay": setup.site.payTo } }, scenarios.map(s => s.inWorld ? { ...s, worldLocal: setup.local } : s), setup.runs, setup.simulations);
   console.log(`${origin} at ${commit.slice(0, 10)}, settling on Amoy and Sepolia. ${gas ? "This run sends for real and spends gas" : "This run sends nothing"}`);
 
   const required = gas && !localShop ? batchMana(selected.map(s => s.id)) : undefined;
@@ -495,12 +520,12 @@ async function main(): Promise<boolean> {
   }
   const started = new Date();
   const rows: (BatchRow | undefined)[] = scenarios.map(() => undefined);
-  const index = scenarios.length > 1 ? newFolder(join(setup.runs, runFolder(names.includes("all") ? "all" : "some", started))) : null;
+  let index = scenarios.length > 1 ? newFolder(join(setup.runs, runFolder(names.includes("all") ? "all" : "some", started))) : null;
   // One that breaks before its first step has no report; the others still run.
   const brokeRow = (scenario: Scenario, e: unknown): BatchRow => ({ of: useCaseOf(scenario, gas), broke: scenario.email ? (e instanceof EmailFirstPage ? "email-first-page-refused" : emailFailure(e, setup.mainnets)) : maskAddresses(plainError(e)) });
   const waits = async (scenario: Scenario): Promise<BatchRow | null> => {
     try {
-      const seed = await hatsBlocked(scenario.id, origin, creatorAt, setup.at.Amoy.chain);
+      const seed = await setup.simulations.pending(scenario, gas) ?? await hatsBlocked(scenario.id, origin, creatorAt, setup.at.Amoy.chain);
       if (scenario.id === "UC-43f" && setup.local) return { of: useCaseOf(scenario, gas), pending: "The local Shop has no email sign-in" };
       const why = seed ?? (startsBlocked(scenario, gas) ? scenario.blocked : scenario.email && !setup.email ? NO_INBOX : await scenario.pending?.(origin, { gas, ...here, third: creatorAt }));
       return why ? { of: useCaseOf(scenario, gas), pending: why } : null;
@@ -517,7 +542,8 @@ async function main(): Promise<boolean> {
   const were = await Promise.all(used.flatMap((p) => people.map(async ([name, key]) => {
     const [{ chain }, wallet] = [setup.at[p.name], testnetWallet({ key, transport: walletTransport(setup.at), allowedTo: allowedTo(setup.item.contract, true) })];
     const back = await permissionsNow({ chain, item: setup.item }, name, wallet);
-    return () => ({ chain, sent: sent[p.name].get(wallet.address) ?? [], back });
+    return { put: () => ({ chain, sent: sent[p.name].get(wallet.address) ?? [], back }),
+      costs: () => permissionFees(chain, name, wallet) };
   })));
   const spent = { Amoy: 0, Sepolia: 0 };
   const atItsTurn = turns<BatchRow>(INDEXED_MS);
@@ -547,7 +573,14 @@ async function main(): Promise<boolean> {
     if (masks && (!("run" in row) || outcome(row.run) !== "passed")) stopped = true;
     if (checksEmail(scenario) && ("broke" in row || ("run" in row && outcome(row.run) === "failed"))) stopped = true;
     if ("run" in row) spent[on.name] += totalGas(row.run.spend ?? []);
+    else if (gas && "broke" in row) spent[on.name] = Infinity;
     return row;
+  };
+  const saveBatch = (restored?: Restored[]) => {
+    if (!index) return;
+    const batch = { site: origin, commit, startedAt: started.toISOString(), rows: rows.filter(r => r !== undefined), restored };
+    writeFileSync(join(index, "index.html"), renderIndex(batch));
+    writeFileSync(join(index, "batch.json"), JSON.stringify(batchRecord(batch), null, 2));
   };
   const all = eachOf(scenarios, scenarios.some(checksEmail) ? 1 : atOnce, async (scenario, n) => {
     const row = await turn(scenario, n);
@@ -555,17 +588,27 @@ async function main(): Promise<boolean> {
     if ("broke" in row) console.error(`${row.of.uc} = failed: ${row.broke}`);
     rows[n] = row;
     // Rewritten after each one, so a batch that dies leaves what it did.
-    if (index) {
-      const batch = { site: origin, commit, startedAt: started.toISOString(), rows: rows.filter((r) => r !== undefined) };
-      writeFileSync(join(index, "index.html"), renderIndex(batch));
-      writeFileSync(join(index, "batch.json"), JSON.stringify(batchRecord(batch), null, 2));
-    }
+    saveBatch();
   });
   let permissionsLeft = false;
-  await all.finally(() => putBack(were.map((w) => w()), ({ said, left }) => {
-    console.log([said, ...left].join("\n"));
-    permissionsLeft ||= left.length > 0;
-  }));
+  await all.finally(async () => {
+    await putBack(were.map(w => w.put()), ({ said, left }) => {
+      console.log([said, ...left].join("\n"));
+      permissionsLeft ||= left.length > 0;
+    });
+    const restored = (await Promise.all(were.map(w => w.costs()))).filter(row => row !== undefined);
+    if (!restored.length) return;
+    const row = rows[0];
+    if (!index && row && "run" in row) {
+      const { run } = row;
+      run.restored = restored;
+      run.spend = [...(run.spend ?? []), ...spendOf({ steps: restored }, []).map(s => ({ ...s, payer: s.payer + " restoring permissions" }))];
+      saveRun(join(setup.runs, basename(dirname(row.report))), run);
+    } else {
+      index ??= newFolder(join(setup.runs, runFolder("some", started)));
+      saveBatch(restored);
+    }
+  });
   if (index) console.log(`\nAll of them: ${join(index, "index.html")}`);
   // One that waits for something is no failure in a batch; asked for alone, it did not do what was asked.
   if (masks) return !stopped && rows.every(r => r && "run" in r && outcome(r.run) === "passed");

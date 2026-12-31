@@ -47,14 +47,14 @@ export function acceptsSeed(c: Context, token: Token): Stops {
   };
 }
 
-export async function oneAcceptance(c: Context, token: Token, relay: RelayState, fromBlock: bigint) {
+export async function oneAcceptance(c: Context, token: Token, relay: RelayState, fromBlock: bigint, payer: Hex | null) {
   const { chain, a, b } = c;
   const { hash, signed } = relay;
-  if (!hash || relay.posts !== 1 || signed.length !== 1 || chain.chain.id !== AMOY.chain.id) throw new Error("Missing local acceptance");
+  if (!payer || !hash || relay.posts !== 1 || signed.length !== 1 || chain.chain.id !== AMOY.chain.id) throw new Error("Missing local acceptance");
   const receipt = await chain.waitForTransactionReceipt({ hash, timeout: 60_000 });
   const tx = await chain.getTransaction({ hash });
   if (receipt.status !== "success" || receipt.transactionHash !== hash || !same(tx.to, MARKETPLACE) || tx.input !== signed[0]!.data ||
-      tx.value !== 0n || same(tx.from, a.address) || same(tx.from, b.address)) throw new Error("The relay did not mine the checked acceptance");
+      tx.value !== 0n || !same(tx.from, payer) || same(tx.from, a.address) || same(tx.from, b.address)) throw new Error("The relay did not mine the checked acceptance");
   const address = token.contract as Hex;
   const tokenId = BigInt(token.tokenId);
   const toBlock = await chain.getBlockNumber({ cacheTime: 0 });
@@ -66,7 +66,7 @@ export async function oneAcceptance(c: Context, token: Token, relay: RelayState,
     const block = await chain.getBlock({ blockNumber, includeTransactions: true });
     for (const transaction of block.transactions) {
       if (same(transaction.from, a.address) || same(transaction.from, b.address)) throw new Error("A wallet sent another transaction");
-      if (same(transaction.to, MARKETPLACE) && same(transaction.from, tx.from)) calls++;
+      if (same(transaction.to, MARKETPLACE)) calls++;
     }
   }
   if (calls !== 1 || transfers.length !== 1 || transfers[0]?.transactionHash !== hash || !same(transfers[0].args.from, a.address) ||

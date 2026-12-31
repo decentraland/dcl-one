@@ -314,11 +314,15 @@ describe("an answer that is changed on its way to the page", () => {
   });
 });
 
+import { localOrigin, localWallet } from "./relay-fixture.mts";
 describe("a stand-in for the relay", () => {
   const CALL = { transactionData: { from: "0x0a", params: ["0x0b", "0x1234"] } };
   const window = (holds: boolean) => {
     const { page, ask } = fakePage(() => "the site's own relay");
-    return { x: { name: "A", page, wallet: { holds } } as unknown as Person, ask };
+    const address = ("0x" + "01".repeat(20)) as Hex;
+    const x = { name: "A", address, page: Object.assign(page, { url: () => localOrigin }), wallet: { address, holds } } as unknown as Person;
+    localWallet(x.wallet);
+    return { x, ask };
   };
   it("gets what the page sends in the relay's place, counts it, and leaves no trace of the window", async () => {
     const { x, ask } = window(true);

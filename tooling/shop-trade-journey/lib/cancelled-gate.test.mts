@@ -123,9 +123,9 @@ it("cuts redirects, duplicate POSTs, another host, a frame and raw broadcasts ac
       route(_: string, fn: typeof handler) { handler = fn; } };
     const wallet = { holds: true, chainId: () => AMOY.chain.id, address: buyer } as Person["wallet"];
     const cut: string[] = [];
-    const lock = await protectPurchase({ context, page, wallet, address: buyer, cut } as unknown as Person, run);
+    const lock = await protectPurchase({ context, page, wallet, address: buyer, cut, relayed: [] } as unknown as Person, run);
     if (mode === "success") {
-      const held = await protectPurchase({ context: { ...context, route() {} }, page, wallet, address: buyer, cut } as unknown as Person,
+      const held = await protectPurchase({ context: { ...context, route() {} }, page, wallet, address: buyer, cut, relayed: [] } as unknown as Person,
         localSettings("UC-12i", env, seller, buyer));
       assert.throws(() => held.arm(call, 0n, async () => {}));
       assert.equal(wallet.localPurchase, undefined);
@@ -176,7 +176,7 @@ it("intercepts the purchase POST at the context, cancels and returns the refusal
   const context = { on() {}, pages: () => [page], routeWebSocket() {}, route(_: string, fn: typeof handler) { handler = fn; } };
   const wallet = { holds: true, chainId: () => AMOY.chain.id, address: buyer } as Person["wallet"];
   const cut: string[] = [];
-  const lock = await protectPurchase({ context, page, wallet, address: buyer, cut } as unknown as Person,
+  const lock = await protectPurchase({ context, page, wallet, address: buyer, cut, relayed: [] } as unknown as Person,
     localSettings("UC-12x", env, seller, buyer));
   const events: unknown[] = [];
   lock.arm(call, 0n, async () => {}, {

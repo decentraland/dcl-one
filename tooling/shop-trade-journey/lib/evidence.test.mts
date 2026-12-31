@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, existsSync, mkdtempSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { allSent, type Actor } from "./actor.mts";
+import { allSent, matchedMint, type Actor } from "./actor.mts";
 import type { Asked } from "./asked.mts";
 import { COVER_ADDRESSES, purchasePictures, Evidence, Held, newFolder, pictured, shopMessage, runFolder, toldFrom, untraced, Waiting, type Screen } from "./evidence.mts";
 import { outcome, renderReport, spendOf, totalGas, type RunRecord } from "./report.mts";
@@ -568,6 +568,84 @@ describe("Evidence", () => {
     assert.ok(evidence.run.steps[0]!.ok);
     assert.ok(evidence.run.steps[1]!.stopped);
     assert.equal(evidence.run.steps[1]!.detail, "asked to buy");
+  });
+  for (const kind of ["lost Credits purchase", "gateway", "ambiguous", "unpriced permission", "definite refusal", "late receipt", "settled mint"] as const) {
+    it("starts the next paid case only with a known result after " + kind, async () => {
+      const { actors } = await filmed("batch", {});
+      const a = actors[0]!;
+      for (const actor of actors) {
+        Object.assign(actor.wallet, { lost: 0 });
+        Object.assign(actor, { relayed: [] });
+        Object.assign(actor.context, { close: async () => {}, tracing: { start: async () => {}, stop: async () => {} } });
+        Object.assign(actor.page, { video: () => null });
+      }
+      const run = record(["buy", "cleanup"]);
+      run.windows = actors.map(x => ({ name: x.name, role: "", address: "" }));
+      const evidence = new Evidence(newFolder(join(root, "batch-step")), run, ["late receipt", "settled mint"].includes(kind) ? priced(0.03) : async () => {}, 1);
+      await evidence.film(actors);
+      await evidence.step("buy", "A", async () => {
+        if (kind === "unpriced permission") a.wallet.sent.push(HASH);
+        else if (kind === "late receipt") a.relayed.push(Promise.resolve(HASH));
+        else {
+          const refused = kind === "definite refusal";
+          a.relayed.push(Promise.resolve(refused ? "none" : null));
+          if (kind !== "lost Credits purchase") a.relay.push({ status: kind === "gateway" ? 504 : 500, hash: null, notSent: refused });
+        }
+      });
+      if (kind === "settled mint") await matchedMint(a, 0, HASH);
+      const cleaned: string[] = [];
+      await evidence.cleansUp([{ name: "cleanup", actor: "A", run: async () => { cleaned.push("done"); } }]);
+      assert.deepEqual(cleaned, ["done"]);
+      if (kind === "late receipt") a.relay.push({ status: 200, hash: HASH }, { status: 200, hash: HASH });
+      await evidence.close(r => { r.spend = spendOf(r, []); });
+      const total = totalGas(run.spend!);
+      const known = ["definite refusal", "late receipt", "settled mint"].includes(kind);
+      const { whyStop, turns } = await import("./mode.mts");
+      let starts = 0;
+      const batch = turns<string>(0);
+      for (const spent of [0, total]) await batch("Amoy", {
+        waits: async () => null, stops: async () => whyStop(spent, 1, null), sent: () => 0,
+        run: async () => { starts++; return "done"; },
+      });
+      assert.equal(starts, known ? 2 : 1);
+      assert.equal(total, known ? (kind === "definite refusal" ? 0 : 0.03) : Infinity);
+      if (!known) assert.doesNotMatch(JSON.stringify(run.steps), /relay sent nothing/i);
+    });
+  }
+
+  for (const duplicate of [true, false]) it("drains the last checkout request " + (duplicate ? "and fails a late duplicate" : "with one payment"), async () => {
+    const { protectWorldBuy } = await import("./world-settlement.mts");
+    const { evidence, actors } = await filmed("world-close", {});
+    const a = actors[0]! as import("./scenarios.mts").Person;
+    const origin = evidence.run.site;
+    let handle!: (route: unknown) => Promise<void>;
+    let forwarded = 0, aborted = 0;
+    for (const actor of actors) {
+      Object.assign(actor, { relayed: [] });
+      Object.assign(actor.context, { close: async () => {}, tracing: { stop: async () => {} },
+        route: async (_: unknown, handler: typeof handle) => { handle = handler; } });
+      Object.assign(actor.page, { video: () => null, mainFrame: () => frame });
+    }
+    const frame = { url: () => origin };
+    a.address = "0x" + "01".repeat(20) as typeof HASH;
+    const gate = a.worldGate = await protectWorldBuy(a, origin);
+    const to = ("0x" + "02".repeat(20)) as typeof HASH;
+    const route = {
+      request: () => ({ method: () => "POST", frame: () => frame, redirectedFrom: () => null,
+        url: () => origin + "/transactions-api/v1/transactions",
+        postDataJSON: () => ({ transactionData: { from: a.address, params: [to, "0xaa"] } }) }),
+      fetch: async () => { forwarded++; return { ok: () => true, status: () => 200, json: async () => ({ txHash: HASH }) }; },
+      fulfill: async () => {}, abort: async () => { await new Promise(resolve => setImmediate(resolve)); aborted++; },
+    };
+    await evidence.step("one", "A", async () => {
+      gate.startStore();
+      gate.queue({ to, data: "0xaa", nonce: 0n, call: "0x" });
+      await handle(route);
+    });
+    if (duplicate) Object.assign(a.context, { close: async () => { void handle(route); } });
+    await evidence.close(() => {});
+    assert.equal(outcome(evidence.run), duplicate ? "failed" : "passed");
+    assert.deepEqual([forwarded, aborted, a.wallet.wanted.length], [1, Number(duplicate), 0]);
   });
   it("counts a relay answer during the final allSent wait exactly once, even without a receipt", async () => {
     for (const mined of [true, false]) {

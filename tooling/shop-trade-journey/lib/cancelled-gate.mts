@@ -1,3 +1,4 @@
+import { forwarding as trackForward } from "./actor.mts";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { decodeFunctionData, encodeFunctionData, erc20Abi, erc721Abi, parseAbi, maxUint256, verifyTypedData, isAddress, parseEther, toHex, zeroHash, type Hex } from "viem";
@@ -73,8 +74,8 @@ export function verifySeed(run: LocalRun, s: Seed, contract: Hex, payer: Hex | n
 }
 
 type View = { version: string; chain: number; pin: string; height: number; hash: string };
-export function verifyFork(s: Seed, direct: View, site: View) {
-  for (const v of [direct, site]) requireLocal(/^anvil(?:\/|$)/i.test(v.version) && v.chain === AMOY.chain.id &&
+export function verifyFork(s: Pick<Seed, "pinBlock" | "pinHash">, direct: View, site: View, chain: number = AMOY.chain.id) {
+  for (const v of [direct, site]) requireLocal(/^anvil(?:\/|$)/i.test(v.version) && v.chain === chain &&
     same(v.pin, s.pinHash) && block(v.height) && v.height >= s.pinBlock && digest.test(v.hash));
   requireLocal(direct.height === site.height && same(direct.hash, site.hash));
 }
@@ -98,9 +99,9 @@ async function view(url: string, pin: number): Promise<View> {
   return { version, chain: Number(chain), pin: base.hash, height, hash: head.hash };
 }
 
-export async function proveFork(run: LocalRun, seed: Seed) {
-  const [direct, site] = await Promise.all([view(run.rpc, seed.pinBlock), view(run.origin + "/rpc/amoy", seed.pinBlock)]);
-  verifyFork(seed, direct, site);
+export async function proveFork(run: Pick<LocalRun, "rpc" | "origin">, seed: Pick<Seed, "pinBlock" | "pinHash">, place = AMOY) {
+  const [direct, site] = await Promise.all([view(run.rpc, seed.pinBlock), view(run.origin + "/rpc/" + place.name.toLowerCase(), seed.pinBlock)]);
+  verifyFork(seed, direct, site, place.chain.id);
   return BigInt(direct.height);
 }
 
@@ -347,10 +348,12 @@ export async function protectPurchase(b: Person, run: LocalRun) {
         requireLocal(signsPurchase(run.id) || run.id === "UC-12w" && moment);
         state.posted = true;
         state.answer = "no reply confirmed";
+        const received = trackForward(b);
         const response = await route.fetch({ postData: JSON.stringify(body), maxRedirects: 0, maxRetries: 0, timeout: 60_000 });
         const status = response.status();
         requireLocal(status < 300 || status >= 400);
         const result = await response.json().catch(() => null);
+        received(status, result);
         if (run.id === "UC-12w") {
           requireLocal(moment && response.ok() && result?.ok === true && !result.deduplicated);
           await settleMoment(run.id, () => moment!.approved(result.txHash), moment.cancel);

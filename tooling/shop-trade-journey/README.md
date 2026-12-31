@@ -179,6 +179,9 @@ several values with commas between them, and a use case has to match every optio
 They work the same without sending, with `--spend-gas` and with `--plan`, and leave the journeys out. The limits, the
 cleaning and the permissions put back at the end are the same for any selection.
 
+The batch report lists the permission changes made at the end, with their transaction hashes and fees.
+If a submission or its cost remains unknown, the next paid case on that chain waits. Cleanup still runs.
+
 ### What it would send
 
 `--plan` sends nothing and opens no page. It reads what the wallets hold and allow and the price of gas, and says for each
@@ -229,8 +232,9 @@ stopped before sending, or that it wasn't reached.
   hour, and shown only in the run's own windows (`lib/staged.mts`). A staged rental carries no signature that a contract takes.
 - What an earlier transaction would have left on Sepolia, such as a permission, is staged in what the run's windows read from
   the chain, theirs and their wallets' (`seesOnChain` in `lib/stage.mts`). The checks of the harness read the chain itself.
-- The site's answers that a case needs to go wrong are staged too, and so are the relay's (`lib/stage.mts`). The wallet signs
-  the calls that its step expects for a relay that is a stand-in, since the Shop checks who signed, and they go nowhere.
+- A simulated relay can require a real signature, even when a run spends no gas. These cases require the local Shop,
+  both Anvil forks and disposable signing wallets. The runner checks them before setup and again before enabling
+  signatures. UC-18n forwards one checked acceptance to the local relay and drops its reply.
 - A purchase with Credits ends at the same place as one with MANA. The credit it would spend is staged, with no signature
   that a contract takes, since the site puts a real one on hold for minutes. A wallet with few Credits gets
   some from the site's mock card first, at no charge.

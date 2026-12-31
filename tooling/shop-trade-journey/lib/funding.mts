@@ -4,7 +4,7 @@ import { createPublicClient, createWalletClient, erc20Abi, formatEther, http, pa
 import { privateKeyToAccount } from "viem/accounts";
 import { feesFor } from "./fees.mts";
 import { AMOY, SEPOLIA, placeOf, type Place } from "./places.mts";
-import type { Tx } from "./report.mts";
+import type { Restored, Tx } from "./report.mts";
 import { DEFAULT_RPC } from "./wallet.mts";
 
 /** `gas`: what the chain's gas is paid in, POL on Amoy and ETH on Sepolia. */
@@ -115,6 +115,15 @@ export async function topUp(chain: ChainClient, key: Hex, plan: TopUp[], onSent:
     if (t.gas > 0n) await mined(await treasury.sendTransaction({ to: t.to, value: t.gas, ...(await feesFor(at.id, chain)) }));
     if (t.mana > 0n) await mined(await treasury.writeContract({ address: mana, abi: erc20Abi, functionName: "transfer", args: [t.to, t.mana], ...(await feesFor(at.id, chain)) }));
   }
+}
+
+/** Each wallet here is used only to restore the batch's permissions. */
+export async function permissionFees(chain: ChainClient, name: string, wallet: { sent: Hex[]; lost: number }): Promise<Restored | undefined> {
+  if (!wallet.sent.length && !wallet.lost) return;
+  const tx: Tx[] = [...new Set(wallet.sent)].map(hash => ({ hash, by: name }));
+  await readFees(chain, tx);
+  for (const payment of tx) payment.fee ??= null;
+  return { on: placeOf(chain.chain.id).name, tx, unresolved: Array.from({ length: wallet.lost }, () => name) };
 }
 
 /** Fills in what each transaction cost, from its receipt; one that isn't mined yet stays without a fee. */

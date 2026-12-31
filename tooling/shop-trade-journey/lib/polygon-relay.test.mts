@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { localOrigin, localWallet } from "./relay-fixture.mts";
 import { reopenTransfer } from "./cases-polygon.mts";
 import { CASES } from "./cases.mts";
 import { tierOf, flowsOf } from "./levels.mts";
@@ -41,21 +42,25 @@ test("every tab and reload shares the same stand-in, including a refused second 
       addInitScript: async () => {},
       route: async (_: unknown, handler: typeof invoke) => invoke = handler,
     };
-    const wallet = { holds: true, chainId: () => SEPOLIA.chain.id } as import("./wallet.mts").TestnetWallet;
-    const actor = { context, wallet, address, cut, relay: [] } as unknown as import("./scenarios.mts").Person;
-    const origin = trial === "local" ? "https://127.0.0.1:8080" : site;
+    const wallet = { address, holds: true, chainId: () => SEPOLIA.chain.id } as import("./wallet.mts").TestnetWallet;
+    const actor = { context, wallet, address, cut, relay: [], relayed: [] } as unknown as import("./scenarios.mts").Person;
+    const origin = trial === "remote real" ? site : localOrigin;
+    localWallet(wallet);
     if (trial === "remote real") {
-      await assert.rejects(isolateRelay(actor, origin, "18n", true));
+      await assert.rejects(isolateRelay(actor, origin, "18n", () => {}));
       continue;
     }
     const local = trial === "local";
+    const frame = { url: () => origin };
+    actor.page = { url: () => origin, mainFrame: () => frame, evaluate: async () => {} } as unknown as typeof actor.page;
     const issue = trial === "free issue", retry = trial === "warned retry";
-    const state = await isolateRelay(actor, origin, local ? "18n" : issue ? "22e" : retry ? "20v" : trial === "while switching" ? "20y" : "20k", local);
+    const state = await isolateRelay(actor, origin, local ? "18n" : issue ? "22e" : retry ? "20v" : trial === "while switching" ? "20y" : "20k", local ? () => {} : undefined);
     assert.equal(state.payAllowed, false);
     wallet.signedMeta!(AMOY.marketplace, "0x12", signature, 0n, !local);
     const data = envelope(address, "0x12", signature, !local);
     const route = {
       request: () => ({
+        frame: () => frame, redirectedFrom: () => null,
         method: () => "POST", url: () => (trial === "foreign" ? "https://other.example" : origin) + "/transactions-api/v1/transactions",
         postDataJSON: () => ({ transactionData: { from: address, params: [AMOY.marketplace, trial === "changed" ? data + "00" : data] } }),
       }),
@@ -63,7 +68,7 @@ test("every tab and reload shares the same stand-in, including a refused second 
       fulfill: async (body: unknown) => { assert.deepEqual(body, relayAnswer("high")); },
       fetch: async (args: unknown) => {
         fetches++;
-        assert.deepEqual(args, { maxRedirects: 0, maxRetries: 0, timeout: 60_000 });
+        assert.deepEqual(args, { postData: JSON.stringify(route.request().postDataJSON()), maxRedirects: 0, maxRetries: 0, timeout: 60_000 });
         return { status: () => 200, ok: () => true, json: async () => ({ ok: true, txHash: "0x" + "12".repeat(32) }) };
       },
     };
@@ -76,6 +81,7 @@ test("every tab and reload shares the same stand-in, including a refused second 
     await response;
     const valid = local || trial === "reset" || issue || retry || trial === "while switching";
     assert.equal(state.finished, Number(valid));
+    assert.deepEqual(await Promise.all(actor.relayed), local ? ["0x" + "12".repeat(32)] : []);
     assert.equal(cut.length, Number(!valid));
     if (issue || retry) {
       assert.equal(state.payAllowed, retry);

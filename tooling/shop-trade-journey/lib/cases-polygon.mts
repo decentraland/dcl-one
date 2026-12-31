@@ -4,7 +4,7 @@ import type { Stops, StepTools } from "./evidence.mts";
 import { holds, offered, onSale } from "./given.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 import { simulateFee } from "./polygon-fee.mts";
-import { acceptsSeed, offeredToken, oldOrder, oneAcceptance, orders } from "./polygon-local.mts";
+import { acceptsSeed, oldOrder, oneAcceptance, orders } from "./polygon-local.mts";
 import { priceNotice, watchOldOrder } from "./polygon-price.mts";
 import { earlierOrder, onlyButtons, transferMessage } from "./polygon-retry.mts";
 import { isolateRelay, relayScript, type RelayState } from "./polygon-relay.mts";
@@ -229,7 +229,13 @@ function purchasePermission(c: Context): Step[] {
   ];
 }
 
-function polygonSteps(c: Context, id: Id): Step[] {
+type Seed = ReturnType<typeof import("./local-acceptance.mts").acceptanceSeed>;
+export function withOfferSeed(s: Scenario, seed: Seed): Scenario {
+  return { ...s, pending: seed.pending, steps: c => polygonSteps(c, "18n", seed) };
+}
+
+function polygonSteps(c: Context, id: Id, seed?: Seed): Step[] {
+  let armed: Awaited<ReturnType<Seed["arm"]>> | undefined;
   if (id === "11r") return purchasePermission(c);
   const { a, b } = c;
   const local = id === "18n";
@@ -260,14 +266,19 @@ function polygonSteps(c: Context, id: Id): Step[] {
       if ((buy || local) && !/^https:\/\/127\.0\.0\.1(:\d+)?$/.test(c.sites)) throw new Error("Old orders and the real relay require the local Shop");
       if (c.gas !== local) throw new Error("Wrong run mode for the Polygon case");
       page = a.page;
-      relay = await isolateRelay(a, c.sites, id, local);
+      relay = await isolateRelay(a, c.sites, id, local ? body => {
+        if (!armed) throw new Error("Missing local offer");
+        armed.post(body);
+      } : undefined);
     },
   }];
   if (local) steps.push({
     name: "B has one real 1 MANA offer on A's free wearable on local Amoy", actor: "Chain", part: "given",
     async run() {
-      token = await offeredToken(c);
-      start = await c.chain.getBlockNumber({ cacheTime: 0 }) + 1n;
+      if (!seed) throw new Error("Missing local offer seed");
+      armed = await seed.arm(c);
+      token = { contract: c.item.contract, tokenId: "1" };
+      start = armed.fromBlock;
     },
   });
   else if (buy) steps.push({
@@ -591,7 +602,7 @@ function polygonSteps(c: Context, id: Id): Step[] {
       id === "20p" ? "Only after the simulated nonce change can A pay. A chooses Try again later" :
       "No tab offers payment, switches networks or automatically retries the simulated request",
     actor: "A", part: "then", async run() {
-      if (local) await oneAcceptance(c, token, relay, start);
+      if (local) await oneAcceptance(c, token, relay, start, seed!.relay);
       if (advanced) await page.getByRole("button", { name: "Try again later", exact: true }).click();
       await page.waitForTimeout(1000);
       for (const tab of a.context.pages()) if (await pay(tab).isVisible()) throw new Error("Pay the fee yourself is still offered");
@@ -605,6 +616,6 @@ export const POLYGON: Scenario[] = (Object.keys(titles) as Id[]).map(id => ({
   id: "UC-" + id, uc: "UC-" + id, title: titles[id], polygonFirst: true, unfilmed: true,
   roles: { a: "uses the Shop from Sepolia", b: "the other account" },
   ...(id === "11o" || id === "11p" || id === "11r" || id === "18n" ? { localOnly: true } : {}),
-  ...(id === "18n" ? { pending: async () => "the real local relay and a seeded offer on the isolated Amoy fork" } : {}),
+  ...(id === "18n" ? { pending: async () => "Select UC-18n alone with --spend-gas on the isolated local forks" } : {}),
   steps: c => polygonSteps(c, id),
 }));

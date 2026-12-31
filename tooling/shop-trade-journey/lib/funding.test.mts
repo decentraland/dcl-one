@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseEther, type Hex } from "viem";
 import { polygonAmoy, sepolia } from "viem/chains";
-import { planTopUps, targetFunds, topUp, treasuryShortfall, type ChainClient } from "./funding.mts";
+import { permissionFees, planTopUps, targetFunds, topUp, treasuryShortfall, type ChainClient } from "./funding.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 
 const A = `0x${"a".repeat(40)}` as Hex;
@@ -58,4 +58,18 @@ describe("topUp", () => {
     await assert.rejects(topUp(chain, `0x${"1".repeat(64)}`, [], (hash) => sent.push(hash)), /the RPC is on chain 80002, not Sepolia/);
     assert.deepEqual(sent, []);
   });
+});
+
+it("reports each permission restoration once, including a lost reply and a missing receipt", async () => {
+  const hash = ("0x" + "12".repeat(32)) as Hex, late = ("0x" + "34".repeat(32)) as Hex;
+  for (const network of [AMOY, SEPOLIA]) {
+    const chain = { chain: network.chain, getTransactionReceipt: async (req: { hash: Hex }) => {
+      if (req.hash === late) throw new Error("not mined");
+      return { gasUsed: 75000n, effectiveGasPrice: 3_000_000_000n };
+    } } as unknown as ChainClient;
+    assert.equal(await permissionFees(chain, "A", { sent: [], lost: 0 }), undefined);
+    assert.deepEqual(await permissionFees(chain, "B", { sent: [hash, hash, late], lost: 1 }), {
+      on: network.name, tx: [{ hash, by: "B", fee: 0.000225 }, { hash: late, by: "B", fee: null }], unresolved: ["B"],
+    });
+  }
 });

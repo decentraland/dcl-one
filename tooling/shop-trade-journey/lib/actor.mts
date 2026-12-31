@@ -16,7 +16,7 @@ import { maskAddresses } from "./report.mts";
 import { answer, PAGE_PROVIDER, testnetWallet, type TestnetWallet } from "./wallet.mts";
 
 /** One answer of the Shop's relay: the hash of the call it sent, or none when it refused, and then what it said. */
-export type RelayAnswer = { status: number; hash: Hex | null; message?: string; code?: string };
+export type RelayAnswer = { notSent?: boolean; status: number; hash: Hex | null; message?: string; code?: string };
 /** Why the relay takes no more calls for now, from what it answered, or null. A wallet asked to pay for them all is no failure of the Shop. */
 export function relayFull(actors: Pick<Actor, "name" | "relay">[]): string | null {
   for (const { name, relay } of actors) {
@@ -28,18 +28,51 @@ export function relayFull(actors: Pick<Actor, "name" | "relay">[]): string | nul
 /** `mail`: it signs in by email, with no wallet. `filmedFrom`: when its page opened, which is where its video starts. `cut`: what its page tried to send that a wallet
  * that holds never signed, and that was cut off. `relayed`: what became of each call that its page gave the relay. `losesWallet`: from the
  * next page that it opens, its browser has no wallet, and keeps the rest. */
-export type Actor = { finishEmail?: (() => Promise<void>) & { closing?(): void }; checkLogin?: () => void; name: string; wallet: TestnetWallet; context: BrowserContext; page: Page; relay: RelayAnswer[]; relayed: Promise<Relayed>[]; cut: string[]; filmedFrom: number; mail?: Mail; losesWallet?: () => Promise<void>; useWallet?: (next: TestnetWallet) => void };
+export type Actor = { drainPayments?: () => Promise<void>; finishEmail?: (() => Promise<void>) & { closing?(): void }; checkLogin?: () => void; name: string; wallet: TestnetWallet; context: BrowserContext; page: Page; relay: RelayAnswer[]; relayed: Promise<Relayed>[]; cut: string[]; filmedFrom: number; mail?: Mail; losesWallet?: () => Promise<void>; useWallet?: (next: TestnetWallet) => void };
 /** The transaction that the relay sent for a call, "none" when it said that it sent nothing, or null when nobody can tell. */
 type Relayed = Hex | "none" | null;
+
+function result(status: number, body: unknown): RelayAnswer {
+  const { txHash, message, code, not_sent } = (body ?? {}) as Record<string, unknown>;
+  if (typeof txHash === "string" && /^0x[0-9a-fA-F]{64}$/.test(txHash)) return { status, hash: txHash as Hex };
+  const notSent = not_sent === true || (status === 429 && code === "rate_limited" && not_sent === undefined);
+  return { status, hash: null, ...(notSent ? { notSent } : {}), ...(typeof message === "string" ? { message } : {}), ...(typeof code === "string" ? { code } : {}) };
+}
+
+const outcome = (r: RelayAnswer): Relayed => r.hash ?? (r.notSent ? "none" : null);
+
+/** An isolated page forwards one request itself. A lost response leaves that submission unresolved. */
+export function forwarding(a: Pick<Actor, "relayed">) {
+  const index = a.relayed.push(Promise.resolve(null)) - 1;
+  return (status: number, body: unknown) => {
+    a.relayed[index] = Promise.resolve(outcome(result(status, body)));
+  };
+}
+
+/** The Credits line for the signed salt and the observed mint have agreed on this hash. */
+export async function matchedMint(a: Pick<Actor, "relayed">, before: number, hash: Hex) {
+  if (a.relayed.length !== before + 1) throw new Error("The purchase did not make exactly one relay request");
+  const answer = await Promise.race([a.relayed[before]!, Promise.resolve(null)]);
+  if (answer !== null && answer.toLowerCase() !== hash.toLowerCase()) throw new Error("The relay and the mint disagree");
+  a.relayed[before] = Promise.resolve(hash);
+}
 
 /** Every transaction of `a`'s window, by its wallet or by the relay for it, once each request has its answer or `ms` are
  * over. Null: one that may have gone out, and nobody knows. */
 export async function allSent(a: Pick<Actor, "wallet" | "relayed">, ms: number): Promise<(Hex | null)[]> {
+  const { wallet, relay } = await submissions(a, ms);
+  return [...wallet, ...relay];
+}
+
+export async function submissions(a: Pick<Actor, "wallet" | "relayed">, ms: number) {
   let timer: NodeJS.Timeout;
   const over = new Promise<null>((done) => (timer = setTimeout(done, ms, null)));
-  const [asked, relayed] = await Promise.all([Promise.all(a.wallet.wanted.map((w) => Promise.race([w.answered.then(() => "answered"), over]))), Promise.all(a.relayed.map((r) => Promise.race([r, over])))]);
+  const [asked, relayed] = await Promise.all([Promise.all(a.wallet.wanted.map((w) => Promise.race([w.answered.then(() => "answered"), over]))), Promise.all((a.relayed ?? []).map((r) => Promise.race([r, over])))]);
   clearTimeout(timer!);
-  return [...a.wallet.sent, ...Array.from({ length: a.wallet.lost }, () => null), ...asked.filter((x) => x === null), ...relayed.filter((r) => r !== "none")] as (Hex | null)[];
+  return {
+    wallet: [...a.wallet.sent, ...Array.from({ length: a.wallet.lost }, () => null), ...asked.filter(x => x === null)],
+    relay: relayed.filter(r => r !== "none"),
+  };
 }
 
 /** The transactions `a` causes from now on, sent by its wallet or by the relay for it. */
@@ -160,12 +193,9 @@ export async function openActor(
     const tell = answers.get(request);
     if (!tell) return;
     const add = (body: unknown) => {
-      const { txHash: hash, message, code, not_sent } = (body ?? {}) as { txHash?: unknown; message?: unknown; code?: unknown; not_sent?: unknown };
-      const sent = typeof hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(hash) ? (hash as Hex) : null;
-      relay.push(sent ? { status: response.status(), hash: sent } : { status: response.status(), hash: null, ...(typeof message === "string" ? { message } : {}), ...(typeof code === "string" ? { code } : {}) });
-      // One turned away for asking too often was never read. The relay doesn't say `not_sent` then, for a page that asks again
-      // about the same call: here each of those has its own answer.
-      tell(sent ?? (not_sent === true || (response.status() === 429 && code === "rate_limited") ? "none" : null));
+      const answer = result(response.status(), body);
+      relay.push(answer);
+      tell(outcome(answer));
     };
     response.json().then(add, () => add(null));
   });
