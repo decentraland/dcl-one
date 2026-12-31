@@ -13,8 +13,8 @@ type Token = { contractAddress: string; tokenId: string };
 
 /** How long a change is shown over reads that don't have it. Past it, what they say stands. */
 export const CONFIRMED_FOR_MS = 10 * 60_000;
-const FIRST_READ_MS = 3_000;
-const LAST_READ_MS = 30_000;
+export const FIRST_READ_MS = 3_000;
+export const LAST_READ_MS = 30_000;
 
 const changes = new Map<string, Change>();
 /** Listings taken down here: one never goes back on sale. */
@@ -57,6 +57,18 @@ export type SentAway = Token & { account: string; chainId: number; at: number; s
 /** The public facts it takes to ask again after a reload. */
 const SENT_KEY = "dcl-shop-sent:v1";
 let sentAway: readonly SentAway[] | null = null;
+
+/** An item its creator put on sale here, new copies of it, for My Store: its reads may not have it on sale yet. */
+export type ItemListed = { account: string; contractAddress: string; itemId: string; priceCredits: number; tradeId: string; at: number };
+const NO_ITEMS: readonly ItemListed[] = [];
+let itemsListed = NO_ITEMS;
+
+/** A discount its creator ended here, seen confirmed: the server can have it as running for minutes, also after a reload. */
+type DiscountEnded = { account: string; id: string; at: number };
+/** The public facts it takes to still say so after a reload. */
+const ENDED_KEY = "dcl-shop-ended-discounts:v1";
+const NO_DISCOUNTS: readonly DiscountEnded[] = [];
+let discountsEnded: readonly DiscountEnded[] | null = null;
 
 const keyOf = ({ contractAddress, tokenId }: Token) => `${contractAddress.toLowerCase()}-${tokenId}`;
 
@@ -124,6 +136,49 @@ export function confirmCancelled(id: string): void {
   for (const [key, change] of changes) if (change.tradeId.toLowerCase() === id.toLowerCase()) changes.delete(key);
   notify();
 }
+
+const isItem = (a: { contractAddress: string; itemId: string }, b: { contractAddress: string; itemId: string }) =>
+  a.itemId === b.itemId && a.contractAddress.toLowerCase() === b.contractAddress.toLowerCase();
+
+export function confirmItemListed(listed: Omit<ItemListed, "at">): void {
+  const account = listed.account.toLowerCase();
+  if (holder !== undefined && holder !== account) return;
+  itemsListed = [...itemsListed.filter((i) => i.account !== account || !isItem(i, listed)), { ...listed, account, at: Date.now() }];
+  notify();
+}
+
+/** My Store's reads have them on sale, or never did in all the time they are waited for: what the reads say stands. */
+export function forgetItemsListed(those: readonly ItemListed[]): void {
+  const left = itemsListed.filter((i) => !those.includes(i));
+  if (left.length === itemsListed.length) return;
+  itemsListed = left;
+  notify();
+}
+
+export const useItemsListed = (): readonly ItemListed[] => useSyncExternalStore(subscribe, () => itemsListed, () => NO_ITEMS);
+
+function readEnded(): readonly DiscountEnded[] {
+  if (discountsEnded) return discountsEnded;
+  if (typeof window === "undefined") return NO_DISCOUNTS;
+  const now = Date.now();
+  return (discountsEnded = readKept(ENDED_KEY).flatMap((v): DiscountEnded[] =>
+    v && text(v.account) && text(v.id) && typeof v.at === "number" && now - v.at < KEPT_FOR_MS ? [{ account: v.account, id: v.id, at: v.at }] : [],
+  ));
+}
+
+function writeEnded(next: readonly DiscountEnded[]): void {
+  discountsEnded = next;
+  keep(ENDED_KEY, next);
+  notify();
+}
+
+export function confirmDiscountEnded(id: string, creator: string): void {
+  const account = creator.toLowerCase();
+  if (holder !== undefined && holder !== account) return;
+  writeEnded([...readEnded().filter((d) => d.account !== account || d.id !== id), { account, id, at: Date.now() }]);
+}
+
+export const useDiscountsEnded = (): readonly DiscountEnded[] => useSyncExternalStore(subscribe, readEnded, () => NO_DISCOUNTS);
 
 const goalId = (goal: Goal, chainId: number) =>
   goal.kind === "token"
@@ -271,6 +326,10 @@ export function purchasesChangeHands(account: string | null, before: string | nu
     buying.clear();
     arrived.clear();
   }
+  if (before && before.toLowerCase() !== holder) {
+    forgetItemsListed(itemsListed.filter((i) => i.account === before.toLowerCase()));
+    if (readEnded().length > 0) writeEnded(readEnded().filter((d) => d.account !== before.toLowerCase()));
+  }
   if (before && before.toLowerCase() !== holder && readSent().length > 0) writeSent(readSent().filter((s) => s.account !== before.toLowerCase()));
   if (before && before.toLowerCase() !== holder) forgetPurchases(readPurchases().filter((p) => p.account === before.toLowerCase()).map((p) => p.id));
 }
@@ -396,5 +455,8 @@ export function resetConfirmedForTests(): void {
   purchases = null;
   writeSent([]);
   sentAway = null;
+  itemsListed = NO_ITEMS;
+  writeEnded([]);
+  discountsEnded = null;
   holder = undefined;
 }

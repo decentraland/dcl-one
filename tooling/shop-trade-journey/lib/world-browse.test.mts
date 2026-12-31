@@ -128,6 +128,11 @@ test("the avatar must render the selected wearable in the preview", () => {
     assert.equal(isWorn(reports, item), undefined);
   assert.equal(isWorn([report], item), true);
   assert.equal(isWorn([report], { ...item, itemId: "40" }), false);
+  // The Backpack selects the copy it equips, and the engine draws the item.
+  const copy = { ...report, selected: { wearables: [urn + ":1"] } };
+  assert.equal(isWorn([empty, copy], item), true);
+  assert.equal(isWorn([empty, copy], { ...item, itemId: "40" }), false);
+  assert.equal(isWorn([{ ...copy, selected: { wearables: [urn + "0:1"] } }], item), undefined);
   assert.equal(isWorn([{ ...report, kind: "player" }], item), undefined);
   assert.equal(isWorn([{ ...report, rendered: null }], item), undefined);
   assert.equal(isWorn([{ ...report, rendered: { processed: true, wearables: [] } }], item), undefined);

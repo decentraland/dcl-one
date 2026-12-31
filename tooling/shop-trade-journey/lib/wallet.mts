@@ -87,7 +87,7 @@ export type TestnetWallet = {
   /** Hashes of the transactions this wallet broadcast, in order. */
   sent: Hex[];
   /** Save a known hash immediately. Undo only a definitive refusal before broadcast. */
-  onDispatched?: (hash: Hex, via: "wallet" | "relay") => () => void;
+  onDispatched?: (hash: Hex, via: "wallet" | "relay" | "unconfirmed") => () => void;
   /** Attempts at the sender, including any that get no hash back. */
   submissions: number;
   trackPublicListing?: boolean;

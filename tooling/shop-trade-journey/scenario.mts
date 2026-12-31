@@ -379,7 +379,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
       await evidence.close(async (r) => {
         const around = await relayAround(r.steps.flatMap(s => s.tx));
         // Read once the windows are closed, when no page can send anything any more.
-        if (localPurchase?.lock.state.duplicates) r.late = duplicatePurchase;
+        if (localPurchase?.lock.state.duplicates) r.late = [r.late, duplicatePurchase].filter(Boolean).join(" ");
         else if (localPurchase && b.cut.length) r.blocked ??= "Repeat the isolated run. " + b.cut.join(". ");
         if (localPurchase && (b.wallet.submissions || b.wallet.bound.length))
           r.late ??= "An unexpected transaction left the isolated wallet";
@@ -698,8 +698,9 @@ export async function runBatch(setup: Setup, scenarios: Scenario[], names: strin
       permissionsLeft ||= left.length > 0;
     });
     const restored = (await Promise.all(wallets.map(w => w.costs()))).filter(row => row !== undefined);
-    if (!restored.length) return;
-    saveRestored(restored, true);
+    if (restored.length) saveRestored(restored, true);
+    // A single case can first need a batch folder during restoration, even if the node then refuses the send.
+    else if (index && rows.length === 1) saveBatch();
   });
   if (index) console.log(`\nAll of them: ${join(index, "index.html")}`);
   // One that waits for something is no failure in a batch; asked for alone, it did not do what was asked.

@@ -257,7 +257,7 @@ function failureFor(e: unknown, inApp: boolean, kind?: GroupFailure["kind"]): Gr
   // The purchase stopped being its caller's (`RailContext.review` ended) before anything of it was sent.
   if (e instanceof ReviewEndedError) return { kind: "refused", message: e.message };
   // The seller's token can't be sold, or that couldn't be read: nothing was signed for or sent.
-  if (e instanceof SellerStoppedError) return { kind: "refused", message: e.message, ...(e.stop === "unread" ? {} : { final: true }), ...(e.stop === "moved" ? { gone: true } : {}), ...(e.creditsHeld === true ? { creditsHeld: true } : {}), ...(e.earlier ? { maybeSent: true } : {}) };
+  if (e instanceof SellerStoppedError) return { kind: "refused", message: e.message, ...(e.stop === "unread" ? {} : { final: true }), ...(e.stop === "moved" ? { gone: true } : {}), ...(e.discountEnded ? { discountEnded: true } : {}), ...(e.creditsHeld === true ? { creditsHeld: true } : {}), ...(e.earlier ? { maybeSent: true } : {}) };
   // No one here may send it on its chain (chain/sender): refused before anything was signed or sent.
   if (isNoSender(e)) return { kind: "refused", message: e.message };
   // Short of allowance with no step to ask for it: told as a step the buyer declined, and the next try asks.

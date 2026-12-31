@@ -217,6 +217,7 @@ export async function runCollections<T>(collections: readonly T[], gas: boolean,
   const runs: RunRecord[] = [];
   for (const wanted of collections) {
     const run = await make(wanted);
+    if (run.late) throw new Error("Check the last collection before continuing. " + maskAddresses(run.late));
     if (!run.spend || !Number.isFinite(totalGas(run.spend)))
       throw new Error("Collection cost unknown. Check the last run before starting another collection.");
     runs.push(run);

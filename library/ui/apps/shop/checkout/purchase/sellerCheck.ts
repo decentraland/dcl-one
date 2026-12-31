@@ -1,4 +1,4 @@
-// A purchase of signed listings reads, before each of its requests, whether they still stand (`signedSaleEnded`) and, for a
+// A purchase of signed listings reads, before each of its requests, whether they still stand (`saleEnd`) and, for a
 // token somebody owns, whether its seller lets the marketplace take it (`readSellerPermission`). One that can't be sold
 // stops there: nothing more is asked of the buyer or sent. One that Credits pay, in whole or in part, reads only the first.
 
@@ -7,7 +7,7 @@ import { MARKETPLACE_ABI } from "@shop/checkout/chain/abi";
 import { refusedBeforeWallet } from "@shop/checkout/chain/wallet-network";
 import type { ChainId } from "@shop/model/chain";
 import { decodeFunctionData, type Hex } from "viem";
-import { signedSaleEnded } from "../lib/listingEnded";
+import { saleEnd, type SaleEnd } from "../lib/listingEnded";
 import { readSellerPermission, type ListedToken, type SellerPermission } from "../lib/sellerPermission";
 import { getOnChainCoupon, getOnChainTrade, type ListingCoupon, type SignedTrade } from "./encoding";
 import type { RailContext } from "./rail";
@@ -45,13 +45,17 @@ export const GONE_AFTER_TRY = said("moved", undefined, false, true);
 /** Nothing of what it stopped was signed for or sent. `earlier`: a try before it may have been (`EarlierTry`). */
 export class SellerStoppedError extends Error {
   override name = "SellerStoppedError";
+  /** Only its discount ended, the listing proved to stand, with nothing sent, held or tried before: a screen may say that instead. */
+  readonly discountEnded: boolean;
   constructor(
     readonly stop: Stop,
     sent?: AlreadySent,
     readonly creditsHeld?: CreditsHeld,
     readonly earlier = false,
+    end?: SaleEnd | null,
   ) {
     super(said(stop, sent, creditsHeld, earlier));
+    this.discountEnded = end === "discount" && !sent && !creditsHeld && !earlier;
   }
 }
 
@@ -97,7 +101,8 @@ export function listingCheck(ctx: CheckContext, chainId: ChainId, trades: readon
   return async (sent, creditsHeld) => {
     // Prepared by the first check, as `sellerCheck` does.
     sale ??= saleOf(ctx, trades, coupons);
-    if (await signedSaleEnded(chainId, sale, ctx.reader)) throw refusedBeforeWallet(new SellerStoppedError("moved", sent, creditsHeld, earlier?.()));
+    const end = await saleEnd(chainId, sale, ctx.reader);
+    if (end) throw refusedBeforeWallet(new SellerStoppedError("moved", sent, creditsHeld, earlier?.(), end));
   };
 }
 
@@ -121,8 +126,9 @@ export function sellerCheck(
     const { tokens, sale } = (prepared ??= prepare());
     // Read at once: a listing that ended says so, whatever its seller's permission is.
     const permission = tokens.length > 0 ? readSellerPermission(chainId, tokens, ctx.reader, ctx.wait?.sleep ? { sleep: ctx.wait.sleep } : {}) : "on";
-    const answer = (await signedSaleEnded(chainId, sale, ctx.reader)) ? "moved" : await permission;
-    if (answer !== "on") throw refusedBeforeWallet(new SellerStoppedError(answer, sent, undefined, earlier?.()));
+    const end = await saleEnd(chainId, sale, ctx.reader);
+    const answer = end ? "moved" : await permission;
+    if (answer !== "on") throw refusedBeforeWallet(new SellerStoppedError(answer, sent, undefined, earlier?.(), end));
   };
 }
 
