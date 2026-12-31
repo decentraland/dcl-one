@@ -637,11 +637,14 @@ impl Policy {
             let Some(mut snapshot) = land.ready_snapshot().await else {
                 return Err(AuthorityNotEstablished::land_index_not_ready());
             };
+            // No reader of the document uses the order of the grants.
             let rights = land
                 .store()
-                .rights_on(&mut snapshot.tx, parcel.x, parcel.y)
+                .deploy_rights_batch_on(&mut snapshot.tx, &[(parcel.x, parcel.y)])
                 .await
-                .map_err(|e| store_unavailable("land_authz store", &e))?;
+                .map_err(|e| store_unavailable("land_authz store", &e))?
+                .pop()
+                .flatten();
             // The deploy column, as `can_deploy` reads it: no cleared leg
             // (the zero address lamb2's `/operators` answers), and the
             // estate's update operator beside the parcel's own. The document

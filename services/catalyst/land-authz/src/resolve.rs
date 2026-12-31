@@ -352,8 +352,8 @@ impl Store {
         self.deploy_rights_batch_on(&mut conn, parcels).await
     }
 
-    /// [`Self::rights_batch_on`] for the deploy check, which reads only
-    /// whether the actor is among the grant legs: the operators come in
+    /// [`Self::rights_batch_on`] for the deploy check and the LAND document,
+    /// which read only who is among the grant legs: the operators come in
     /// address order, without the two history lookups per operator that
     /// lamb2's order costs.
     pub async fn deploy_rights_batch_on(
