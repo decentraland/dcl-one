@@ -1,0 +1,18 @@
+{
+  "base": "8a27d338e72be93c7ac129ca98d8def52a4b75ec docs(adr): Pulse is the online authority (#4282)",
+  "cases": {
+    "keyboard": {
+      "parent": "8d8789ab51762828803b378256bb6a3fdef75d03 refactor(explorer): grow world_ui views in world_ui (#4338)",
+      "tip": "f875632528c1b4eec6e0d9e669fd5a23b2b9f6db test(explorer): cover ordered movement bindings"
+    },
+    "jump": {
+      "parent": "c38b8820128ca80d67709c443ecd731b82126550 feat: hang the holiday theme on the in-world shop's campaign catalogue (#4255)",
+      "tip": "bdbd65b3b3789098160d93a7598602e5635e8424 fix(locomotion): preserve jump presses between controller reads"
+    },
+    "ready": {
+      "parent": "8a27d338e72be93c7ac129ca98d8def52a4b75ec docs(adr): Pulse is the online authority (#4282)",
+      "tip": "2e03fe7a3bb544516f035ff253d3d03084059aed merge: isolate the extra movement pass from scene message delivery"
+    }
+  },
+  "combinedTree": "5987aac8f58d97ef04e087ff5bef2dcf36ccf0b6"
+}
