@@ -248,6 +248,50 @@ describe('the Backpack after a purchase in this page', () => {
     expect(reads(h).pages).toBe(3)
   })
 
+  it('gives a new purchase of the same kind a whole first step from its purchase, not from the last answer', async () => {
+    const h = await signedIn()
+    open(h)
+    h.driver.clearSent()
+    bought('op-1', [{ contract: HAT, itemId: '7' }], { shown: [hatShown] })
+    wait(1_000)
+    page(h, [], true)
+    await settle()
+    wait(1_500)
+    // Bought again at 2.5 s: its first read at 3.5 s.
+    bought('op-2', [{ contract: HAT, itemId: '7' }], { shown: [hatShown] })
+    wait(999)
+    expect(reads(h).pages).toBe(1)
+    wait(1)
+    expect(reads(h).pages).toBe(2)
+  })
+
+  it("keeps a new purchase of the same kind on its own steps when an older read under way then fails, with no overlap", async () => {
+    const h = await signedIn()
+    open(h)
+    h.driver.clearSent()
+    bought('op-1', [{ contract: HAT, itemId: '7' }], { shown: [hatShown] })
+    wait(1_000)
+    page(h, [], true)
+    await settle()
+    wait(3_000)
+    expect(reads(h).pages).toBe(2)
+    page(h, [], true)
+    await settle()
+    wait(10_000)
+    // The third read, at 14 s, is under way when the hat is bought again; it fails 100 ms later.
+    expect(reads(h).pages).toBe(3)
+    bought('op-2', [{ contract: HAT, itemId: '7' }], { shown: [hatShown] })
+    wait(100)
+    expect(reads(h).pages).toBe(3)
+    page(h, [], true)
+    await settle()
+    // That old failure slows nothing: the new purchase's 1 s step, after the old answer.
+    wait(999)
+    expect(reads(h).pages).toBe(3)
+    wait(1)
+    expect(reads(h).pages).toBe(4)
+  })
+
   it("a read of one kind that never answers doesn't hold the other kind's reads", async () => {
     const h = await signedIn()
     open(h)

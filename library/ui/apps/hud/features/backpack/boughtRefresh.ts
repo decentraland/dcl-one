@@ -184,6 +184,9 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread, rer
   const kindReadRef = useRef(new Map<BoughtKind, Promise<boolean>>())
   const answeredAtRef = useRef(new Map<BoughtKind, number>())
   const accountEpoch = useRef(0)
+  // Each kind's generation: a purchase of that kind starts a new one, with its own steps from its purchase. A read asked
+  // in an older generation still holds its slot until it answers, but its answer sets nothing of the new one.
+  const kindGenRef = useRef(new Map<BoughtKind, number>())
   const failuresRef = useRef(failures)
   failuresRef.current = failures
   const shownRef = useRef<{ wearables: readonly Shown[]; emotes: readonly Shown[] }>({ wearables, emotes })
@@ -217,7 +220,11 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread, rer
         const before = earlier?.atLeast ?? (showing != null ? (showing.amount ?? 1) : 0)
         const item = purchase.shown?.get(key) ?? earlier?.item
         bought.current.set(key, { at, atLeast: before + quantity, ...(item ? { item } : {}) })
-        for (const kind of kindsOf(item)) slowestRef.current.delete(kind)
+        for (const kind of kindsOf(item)) {
+          slowestRef.current.delete(kind)
+          answeredAtRef.current.delete(kind)
+          kindGenRef.current.set(kind, (kindGenRef.current.get(kind) ?? 0) + 1)
+        }
       }
       publish()
       setRestarts((n) => n + 1)
@@ -326,11 +333,13 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread, rer
           const read = rereadKindRef.current?.(kind)
           if (read == null) return next(true)
           const epoch = accountEpoch.current
+          const generation = kindGenRef.current.get(kind) ?? 0
           const asked: Promise<boolean> = read.then((ok) => {
             if (epoch !== accountEpoch.current) return ok
+            if (kindReadRef.current.get(kind) === asked) kindReadRef.current.delete(kind)
+            if (generation !== (kindGenRef.current.get(kind) ?? 0)) return ok
             if (!ok) slowestRef.current.set(kind, Math.min(step + 1, AWAITED_STEPS.length - 1))
             answeredAtRef.current.set(kind, Date.now())
-            if (kindReadRef.current.get(kind) === asked) kindReadRef.current.delete(kind)
             return ok
           })
           kindReadRef.current.set(kind, asked)
