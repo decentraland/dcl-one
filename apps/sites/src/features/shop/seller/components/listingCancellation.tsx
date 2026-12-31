@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import { orderMarketplaces } from "@shop/market/lib/contracts";
+import { sameAddress } from "@shop/model/address";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import type { ReviewToken } from "@shop/model/review";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
@@ -16,7 +17,7 @@ import { onChainTrade } from "../../market/lib/trades";
 import { bounded, isTxPending, OutcomeUnknownError, READ_TIMEOUT_MS, type WaitOptions } from "../../market/lib/tx";
 import { relayCancelOrder } from "../../market/purchase/executeOrder";
 import { guardStep } from "../../market/purchase/outcome";
-import { verifyOwnTrade, orderGone, type ListingRef, removedOrder, type SellerOrder } from "../../market/purchase/ownListing";
+import { verifyOwnTrade, orderGone, orderRef, type ListingRef, removedOrder, type SellerOrder } from "../../market/purchase/ownListing";
 import {
   canRetryCancellation, type CancellationAttempt, cancellationAttempt, CancellationBusy, CancellationUnavailable, endedCancellation, onCancellationUnlock, settleCancellation, useCancellationAttempt, withCancellation,
 } from "../../market/store/cancellationAttempts";
@@ -85,13 +86,18 @@ export const inactiveListing = "This listing is no longer active. Check My items
 
 export class RemovalCheckFailed extends Error {}
 
-async function ended(token: Token, { listing, market }: Target) {
+/** Whether the network says now that `order`, exactly, came down. Throws when that can't be told. */
+export const endedNow = (token: Token, order: SellerOrder): Promise<boolean> =>
+  bounded(ended(token, cancellationTarget(token, orderRef(order), order.marketplaceAddress), order.marketplaceAddress), READ_TIMEOUT_MS);
+
+/** `venue`: the marketplace a signed listing has to be for, when it is known. */
+async function ended(token: Token, { listing, market }: Target, venue?: string) {
   if (listing.kind === "order") {
     if (!market) throw new RemovalCheckFailed();
     return orderGone(market, listing.id, token);
   }
   const trade = await verifyOwnTrade(listing.id, token.owner, token);
-  if (!trade) throw new RemovalCheckFailed();
+  if (!trade || (venue && !sameAddress(trade.contract, venue))) throw new RemovalCheckFailed();
   const keys = tradeSignatureKeys(onChainTrade(trade, token.owner) as unknown as OnChainTrade, trade.contract, token.chainId);
   const reads = await Promise.allSettled(keys.map((key) => readContract({
     chainId: token.chainId as ChainId, address: trade.contract, abi: SIGNATURES_ABI, functionName: "cancelledSignatures", args: [key],
