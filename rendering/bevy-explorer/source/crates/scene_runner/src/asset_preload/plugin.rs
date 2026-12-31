@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::path::PathBuf;
 
 use bevy::{
     asset::{
@@ -28,7 +28,6 @@ use ipfs::{
 use crate::{
     asset_preload::AssetLoad,
     renderer_context::RendererSceneContext,
-    scene_lod::{Descriptor, DescriptorLoader},
     update_world::{gltf_container::scene_gltf_loader_settings, AddCrdtInterfaceExt},
     ContainerEntity,
 };
@@ -51,14 +50,7 @@ fn register_preload_systems(app: &mut App) {
         .add_observer(asset_load_on_insert)
         .add_observer(asset_load_on_replace);
 
-    if common::structs::server_mode() {
-        app.init_asset::<Descriptor>()
-            .register_asset_loader(DescriptorLoader)
-            .add_systems(
-                Update,
-                preload_startup_models.in_set(common::sets::SceneSets::Init),
-            );
-    } else {
+    if !common::structs::server_mode() {
         app.add_systems(Update, verify_preload_state);
     }
 }
@@ -117,7 +109,6 @@ fn asset_load_on_insert(
     no_render_app: Option<Res<NoRenderApp>>,
     audio_assets: Option<Res<Assets<bevy_kira_audio::AudioSource>>>,
 ) {
-    let asset_server = ipfas.asset_server();
     let entity = trigger.target();
 
     let Ok((asset_load, maybe_container_entity)) = asset_loads.get(entity) else {
@@ -158,28 +149,17 @@ fn asset_load_on_insert(
             report(file, LoadingState::Loading);
         }
         let context = ipfas.ipfs().context.blocking_read();
-        let mut has_model = false;
         for file in &asset_load.assets {
             if context.deployed_file_hash(&scene_hash, file).is_some() {
                 report(file, LoadingState::Finished);
-                has_model |= is_model(&file.to_lowercase());
             } else {
                 report(file, LoadingState::NotFound);
-            }
-        }
-        drop(context);
-
-        if has_model && common::structs::server_mode() && !renderer_scene_context.content_shown() {
-            if let Some(path) = ipfas.ipfs().server_lod_descriptor(&scene_hash) {
-                commands.spawn((
-                    PreloadedAssetOf(entity),
-                    StartupModels::Waiting(asset_server.load(PathBuf::from(&path))),
-                ));
             }
         }
         return;
     }
 
+    let asset_server = ipfas.asset_server();
     for file_path in &asset_load.assets {
         let ipfs_path = IpfsPath::new(IpfsType::new_content_file(
             scene_hash.clone(),
@@ -198,7 +178,7 @@ fn asset_load_on_insert(
         // nothing once its load settles; with no audio loader that load fails as a missing
         // loader, which is reported finished.
         let lower_file_path = file_path.to_lowercase();
-        let is_gltf = is_model(&lower_file_path);
+        let is_gltf = lower_file_path.ends_with(".glb") || lower_file_path.ends_with(".gltf");
         let is_audio = audio_assets.is_some()
             && AUDIO_EXTENSIONS
                 .iter()
@@ -239,85 +219,6 @@ fn asset_load_on_insert(
             file_path: file_path.to_owned(),
             handle,
         });
-    }
-}
-
-fn is_model(lower_path: &str) -> bool {
-    lower_path.ends_with(".glb") || lower_path.ends_with(".gltf")
-}
-
-/// Owned by the AssetLoad until replacement or the end of startup. Only live containers
-/// create colliders and keep their handles afterwards.
-#[derive(Component)]
-enum StartupModels {
-    Waiting(Handle<Descriptor>),
-    Holding { _handles: Vec<Handle<Gltf>> },
-}
-
-fn preload_startup_models(
-    mut commands: Commands,
-    preloads: Populated<(Entity, &PreloadedAssetOf, &mut StartupModels)>,
-    lists: Query<(&ContainerEntity, &AssetLoad)>,
-    scenes: Query<&RendererSceneContext>,
-    descriptors: Res<Assets<Descriptor>>,
-    ipfas: IpfsAssetServer,
-) {
-    for (entity, owner, mut preload) in preloads.into_inner() {
-        let Some((scene, list)) = lists.get(owner.get()).ok().and_then(|(container, list)| {
-            scenes.get(container.root).ok().map(|scene| (scene, list))
-        }) else {
-            commands.entity(entity).try_despawn();
-            continue;
-        };
-        if scene.content_shown() {
-            commands.entity(entity).try_despawn();
-            continue;
-        }
-        let StartupModels::Waiting(handle) = &*preload else {
-            continue;
-        };
-        let Some(descriptor) = descriptors.get(handle.id()) else {
-            if matches!(
-                ipfas.load_state(handle.id()),
-                bevy::asset::LoadState::Failed(_)
-            ) {
-                commands.entity(entity).try_despawn();
-            }
-            continue;
-        };
-
-        // The descriptor only selects hashes. Load the scene's own requested path so that
-        // GltfContainer shares the handle, even for a model deployed under several names.
-        let Ok(context) = ipfas.ipfs().context.try_read() else {
-            continue;
-        };
-        // Bound the lookup by the requested models, even for a large descriptor.
-        let mut requested = HashMap::new();
-        for file in &list.assets {
-            if is_model(&file.to_lowercase()) {
-                if let Some(hash) = context.deployed_file_hash(&scene.hash, file) {
-                    requested.entry(hash).or_insert(file);
-                }
-            }
-        }
-        let handles: Vec<_> = descriptor
-            .model_hashes()
-            .filter_map(|hash| requested.remove(hash))
-            .filter_map(|file| {
-                ipfas
-                    .load_content_file_with_settings::<Gltf, GltfLoaderSettings>(
-                        file,
-                        &scene.hash,
-                        scene_gltf_loader_settings(RenderAssetTransferPriority::Priority(0), true),
-                    )
-                    .ok()
-            })
-            .collect();
-        if handles.is_empty() {
-            commands.entity(entity).try_despawn();
-        } else {
-            *preload = StartupModels::Holding { _handles: handles };
-        }
     }
 }
 

@@ -699,13 +699,6 @@ impl VariantsBaseUrl {
     fn as_str(&self) -> &str {
         &self.0
     }
-
-    fn lod_descriptor(&self, scene: &str) -> String {
-        format!(
-            "{self}/LOD/lods-unity/manifests/{}_InitialSceneState.json",
-            scene.to_lowercase()
-        )
-    }
 }
 
 impl std::fmt::Display for VariantsBaseUrl {
@@ -1100,20 +1093,11 @@ impl IpfsIo {
     /// LOD, under the variants base; `None` when variants are off or the base is pending
     /// ([`IpfsIo::bevy_variants_pending`]).
     pub fn bevy_lod_descriptor(&self, scene: &str) -> Option<String> {
-        Some(self.bevy_variants.config.base()?.lod_descriptor(scene))
-    }
-
-    /// Servers have no GPU variants route. Only the engine can name the descriptor URL:
-    /// a content-file URL supplied by a scene still fails on a content-map miss.
-    pub fn server_lod_descriptor(&self, scene: &str) -> Option<IpfsPath> {
-        let context = self.context.try_read().ok()?;
-        if context.require_content_map {
-            return None;
-        }
-        let contents = context.contents_base_url(scene);
-        scene_eligibility(scene, contents.as_deref(), self.is_preview).ok()?;
-        let base = VariantsBaseUrl::parse(&base_domain::service(base_domain::Service::AbgenCdn))?;
-        Some(IpfsPath::new_from_url(&base.lod_descriptor(scene), "json"))
+        let base = self.bevy_variants.config.base()?;
+        Some(format!(
+            "{base}/LOD/lods-unity/manifests/{}_InitialSceneState.json",
+            scene.to_lowercase()
+        ))
     }
 
     /// abgen's one simplified mesh for a scene, its far LOD, under the variants base. Offered
