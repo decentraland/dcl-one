@@ -2,7 +2,7 @@ import type { APIResponse, Page, Request, Route } from "playwright-core";
 import { emailHandlers, noRedirect, refusedReadOnly, requestKind, sdkFrame } from "./email-gate.mts";
 import { RELAY_MS } from "./actor.mts";
 import { bindTestOrder, chargesNobody } from "./card.mts";
-import { routes, type AmoyGuard } from "./amoy-guard.mts";
+import { ClosingWindows, routes, type AmoyGuard } from "./amoy-guard.mts";
 import { Refused, requireAmoy as need } from "./amoy-limits.mts";
 import type { Pins } from "./amoy-chain.mts";
 import type { Fields } from "./amoy-intent.mts";
@@ -211,6 +211,7 @@ export async function protectAmoy(page: Page, t: Pins, gate: AmoyGuard, visitor 
     return route.fulfill({ response }).catch(() => failed(req, "no answer"));
   };
   await context.route("**/*", route => handlers.track(handle(route).catch(async error => {
+    if (error instanceof ClosingWindows) return route.abort().catch(() => {});
     failed(route.request(), "stopped by the guard");
     const { hostname: host, origin: site } = new URL(route.request().url());
     const safeHost = /^[a-z0-9.-]{1,120}$/.test(host) && !/[a-z\d-]{32}|\d{6}/i.test(host);

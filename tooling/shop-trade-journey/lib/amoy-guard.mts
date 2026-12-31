@@ -43,10 +43,13 @@ export function relayReply(reply: Reply): Hex {
   return body.txHash as Hex;
 }
 
+/** A submission that came while the windows were closing. It never left, and the run's result stands. */
+export class ClosingWindows extends Error {}
+
 // One state machine across the entire context. Only an observed receipt can advance a relay step.
 export function amoyGuard(t: Pins, session: string, chain: Chain, record: RecordAction, track: (id?: string) => void, observed: (action: Action) => void,
   verify = verifyTypedData, options: { dry?: boolean; before?: (action: Action, path: string) => Promise<void> } = {}) {
-  let rehearsed = false, reason = "";
+  let rehearsed = false, closing = false, reason = "";
   let notifyStop!: () => void, notifyBound!: () => void;
   const stoppedAt = new Promise<void>(resolve => { notifyStop = resolve; });
   const checkoutBound = new Promise<void>(resolve => { notifyBound = resolve; });
@@ -186,6 +189,11 @@ export function amoyGuard(t: Pins, session: string, chain: Chain, record: Record
     held: () => rehearsed,
     stoppedAt,
     drain: async () => { if (judging) await judging; await pending; },
+    /** Waits for the call in flight and lets no other one leave. */
+    async close() {
+      closing = true;
+      await this.drain();
+    },
     bound() {
       live();
       need(card && pack && !options.dry);
@@ -237,6 +245,7 @@ export function amoyGuard(t: Pins, session: string, chain: Chain, record: Record
         live();
         if (pending) await pending;
         live();
+        if (closing) throw new ClosingWindows();
         need(!busy, "overlapping submission");
         busy = owns = true;
         judging = new Promise<void>(resolve => { judged = resolve; });
@@ -254,6 +263,7 @@ export function amoyGuard(t: Pins, session: string, chain: Chain, record: Record
         }, release);
         live();
       } catch (error) {
+        if (error instanceof ClosingWindows) throw error;
         fail(error instanceof Refused && error.message !== "email-amoy-refused" ? error.message :
           "request shape for " + (current() ?? "completed case"));
         throw new Error("email-amoy-stopped");

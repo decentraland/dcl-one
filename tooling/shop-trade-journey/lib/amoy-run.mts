@@ -234,7 +234,7 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
     } finally {
       try {
         // Closing the windows would lose the hash of a call that the relay is still sending.
-        if (!dry) await gate.drain();
+        if (!dry) await gate.close();
         await Promise.all(close.map(finish => finish()));
       }
       finally { await browser.close(); }
