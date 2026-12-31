@@ -153,7 +153,7 @@ impl LinkSpec {
 pub enum Delivery {
     /// Each send arrives once or not at all, in whatever order the path leaves them: no channel
     /// of the loopback's, but the path itself, which the tests read by it.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     Unreliable,
     /// As [`Self::Unreliable`], and a send older than one already delivered is dropped.
     UnreliableSequenced,
@@ -448,7 +448,16 @@ impl<T> Link<T> {
         let index = self.next_index;
         self.next_index += 1;
         match delivery {
-            Delivery::Unreliable | Delivery::UnreliableSequenced => {
+            Delivery::ReliableOrdered => {
+                self.reliable.push_back(Reliable {
+                    index,
+                    payload,
+                    next_attempt: Some((now_ms, self.spec.retransmit_timeout_ms())),
+                    arrival_ms: f64::NAN,
+                });
+                self.advance(now_ms);
+            }
+            _ => {
                 let bytes = (self.size)(&payload);
                 let arrival = if self.lose() {
                     None
@@ -465,15 +474,6 @@ impl<T> Link<T> {
                     delivery,
                     payload,
                 });
-            }
-            Delivery::ReliableOrdered => {
-                self.reliable.push_back(Reliable {
-                    index,
-                    payload,
-                    next_attempt: Some((now_ms, self.spec.retransmit_timeout_ms())),
-                    arrival_ms: f64::NAN,
-                });
-                self.advance(now_ms);
             }
         }
     }
