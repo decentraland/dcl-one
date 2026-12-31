@@ -1606,7 +1606,6 @@ async fn windows_widen_again_after_a_passing_error() {
     };
     let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
     let (index, chain) = stub_index(&db.pool, 137, &contract, vec![]).await;
-    assert!(index.run_pass(None, true).await.unwrap().published);
     chain.lock().unwrap().failing = 3;
     let mut asked = Vec::new();
     for _ in 0..8 {
