@@ -97,6 +97,9 @@ export interface WorldState {
    *  action. Null where the client takes no input; absent from builds older than the suite, which
    *  the keyboard waits refuse. */
   keyboardClaimed?: boolean | null
+  /** Where the last whole frame left the player and that frame's real time, in seconds: replies to
+   *  commands sent close together can come out of order. Absent from older builds. */
+  lastFrame?: { secs: number; position: [number, number, number] } | null
 }
 
 /** A scene's lifecycle state as `/scene_loading_state` and the settling waits name it: `none` on a

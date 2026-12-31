@@ -41,7 +41,9 @@ impl Plugin for WorldStatePlugin {
                 kind: DebugInputKind::Text,
             });
         }
-        app.add_console_command::<WorldStateCommand, _>(world_state_cmd)
+        app.register_required_components::<PrimaryUser, LastFrame>()
+            .add_systems(Last, record_last_frame)
+            .add_console_command::<WorldStateCommand, _>(world_state_cmd)
             .add_debug_section(DebugSection {
                 title: "World",
                 inputs: &inputs,
@@ -82,6 +84,18 @@ impl WorldState {
     }
 }
 
+/// The real time of the last whole frame, seconds, and where it left the player; none before the
+/// player's first frame ends. A command runs before or after the player moves in its frame, so the
+/// two are read together at the frame's end.
+#[derive(Component, Default)]
+struct LastFrame(Option<(f64, Vec3)>);
+
+fn record_last_frame(real: Res<Time<Real>>, mut player: Query<(&Transform, &mut LastFrame)>) {
+    for (player, mut last) in &mut player {
+        last.0 = Some((real.elapsed_secs_f64(), player.translation));
+    }
+}
+
 // Realm-advertised endpoints can contain credentials in userinfo, paths or signed queries.
 fn http_origin(value: &str) -> Option<String> {
     let url = url::Url::parse(value).ok()?;
@@ -94,7 +108,10 @@ fn http_origin(value: &str) -> Option<String> {
 /// in, no world hold, the realm connected and the player not out of world. `arrivals` counts the
 /// player's returns to the world: read it before a teleport or realm change and wait for it to grow.
 /// `keyboardClaimed` is whether a text field (the HUD's or the engine's) holds the keyboard, so keys
-/// are typed and resolve no action: a key sent while it is true never reaches a binding
+/// are typed and resolve no action: a key sent while it is true never reaches a binding.
+/// `lastFrame` is where the last whole frame left the player (`position`) and that frame's real
+/// time, seconds since the engine started (`secs`): commands sent close together can be answered
+/// out of order, and it tells their order
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/world_state")]
 struct WorldStateCommand;
@@ -107,7 +124,7 @@ fn world_state_cmd(
     world_hold: Option<Res<WorldHold>>,
     realm: Res<CurrentRealm>,
     priorities: Option<Res<InputPriorities>>,
-    player: Query<(&Transform, Has<OutOfWorld>), With<PrimaryUser>>,
+    player: Query<(&Transform, &LastFrame, Has<OutOfWorld>), With<PrimaryUser>>,
 ) {
     if let Some(Ok(_)) = input.take() {
         let player = player.single().ok();
@@ -116,7 +133,7 @@ fn world_state_cmd(
             signed_in: address.is_some(),
             world_held: world_hold.is_some(),
             realm_connected: realm.connected,
-            out_of_world: player.map(|(_, out)| out),
+            out_of_world: player.map(|(.., out)| out),
         };
         input.reply_ok(
             serde_json::json!({
@@ -136,7 +153,10 @@ fn world_state_cmd(
                 // none where the app takes no input (the headless client)
                 "keyboardClaimed": priorities.map(|p| p.keyboard_claimed()),
                 // the same axes as /player_position
-                "position": player.map(|(t, _)| [t.translation.x, t.translation.y, -t.translation.z]),
+                "position": player.map(|(t, ..)| [t.translation.x, t.translation.y, -t.translation.z]),
+                "lastFrame": player.and_then(|(_, last, _)| last.0).map(|(secs, at)| {
+                    serde_json::json!({ "secs": secs, "position": [at.x, at.y, -at.z] })
+                }),
             })
             .to_string(),
         );
@@ -190,12 +210,101 @@ mod tests {
         .in_world());
     }
 
+    /// Sends `/world_state` and runs the frame that answers it.
+    fn ask(app: &mut App) -> serde_json::Value {
+        let answer = Arc::new(Mutex::new(None));
+        let responder: ConsoleResponder = {
+            let answer = answer.clone();
+            Arc::new(move |result| *answer.lock_ignore_poison() = Some(result))
+        };
+        app.world_mut().send_event(ConsoleCommandEntered {
+            command_name: "/world_state".to_owned(),
+            args: Vec::new(),
+            responder: Some(responder),
+        });
+        app.update();
+        let reply = answer.lock_ignore_poison().take().expect("no reply");
+        serde_json::from_str(&reply.unwrap()).unwrap()
+    }
+
+    /// The time and the position come from one frame, whether the player moves before the command
+    /// or after it.
+    #[test]
+    fn world_state_pairs_the_last_frames_time_with_its_position() {
+        fn step(mut player: Single<&mut Transform, With<PrimaryUser>>) {
+            player.translation.x += 1.0;
+        }
+        for moves_first in [true, false] {
+            let mut app = App::new();
+            app.add_plugins((
+                bevy::time::TimePlugin,
+                ConsolePlugin {
+                    add_bevy_console: false,
+                },
+                WorldStatePlugin,
+                ArrivalsPlugin,
+            ))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(16),
+            ))
+            .init_resource::<Wallet>()
+            .init_resource::<CurrentRealm>();
+            if moves_first {
+                app.add_systems(PreUpdate, step);
+            } else {
+                app.add_systems(PostUpdate, step);
+            }
+            app.world_mut()
+                .spawn((PrimaryUser::default(), Transform::from_xyz(0.0, 0.0, -24.0)));
+            app.update();
+            app.update();
+            let secs = app.world().resource::<Time<Real>>().elapsed_secs_f64();
+            assert!(secs > 0.0);
+
+            let state = ask(&mut app);
+            assert_eq!(
+                state["lastFrame"],
+                serde_json::json!({ "secs": secs, "position": [2.0, 0.0, 24.0] }),
+                "moves first: {moves_first}"
+            );
+            assert_eq!(ask(&mut app)["lastFrame"]["position"][0], 3.0);
+        }
+    }
+
+    #[test]
+    fn world_state_reports_no_last_frame_for_a_player_who_replaced_another() {
+        let mut app = App::new();
+        app.add_plugins((
+            bevy::time::TimePlugin,
+            ConsolePlugin {
+                add_bevy_console: false,
+            },
+            WorldStatePlugin,
+            ArrivalsPlugin,
+        ))
+        .init_resource::<Wallet>()
+        .init_resource::<CurrentRealm>();
+        let first = app
+            .world_mut()
+            .spawn((PrimaryUser::default(), Transform::from_xyz(8.0, 0.0, 0.0)))
+            .id();
+        app.update();
+        assert_eq!(ask(&mut app)["lastFrame"]["position"][0], 8.0);
+
+        app.world_mut().despawn(first);
+        app.world_mut()
+            .spawn((PrimaryUser::default(), Transform::from_xyz(1.0, 0.0, 0.0)));
+        assert_eq!(ask(&mut app)["lastFrame"], serde_json::Value::Null);
+        assert_eq!(ask(&mut app)["lastFrame"]["position"][0], 1.0);
+    }
+
     /// The command in the app the headless client has: the console without bevy_console's UI, and
     /// no window, HUD or input.
     #[test]
     fn world_state_answers_without_a_window() {
         let mut app = App::new();
         app.add_plugins((
+            bevy::time::TimePlugin,
             ConsolePlugin {
                 add_bevy_console: false,
             },
@@ -212,20 +321,7 @@ mod tests {
         // Startup registers the command with the console
         app.update();
 
-        let answer = Arc::new(Mutex::new(None));
-        let responder: ConsoleResponder = {
-            let answer = answer.clone();
-            Arc::new(move |result| *answer.lock_ignore_poison() = Some(result))
-        };
-        app.world_mut().send_event(ConsoleCommandEntered {
-            command_name: "/world_state".to_owned(),
-            args: Vec::new(),
-            responder: Some(responder),
-        });
-        app.update();
-
-        let reply = answer.lock_ignore_poison().take().expect("no reply");
-        let state: serde_json::Value = serde_json::from_str(&reply.unwrap()).unwrap();
+        let state = ask(&mut app);
         assert_eq!(state["inWorld"], false);
         assert_eq!(state["signedIn"], false);
         assert_eq!(state["outOfWorld"], true);
@@ -242,6 +338,7 @@ mod tests {
 
         let mut app = App::new();
         app.add_plugins((
+            bevy::time::TimePlugin,
             ConsolePlugin {
                 add_bevy_console: false,
             },
@@ -252,22 +349,6 @@ mod tests {
         .init_resource::<CurrentRealm>()
         .init_resource::<InputPriorities>();
         app.update();
-
-        let ask = |app: &mut App| -> serde_json::Value {
-            let answer = Arc::new(Mutex::new(None));
-            let responder: ConsoleResponder = {
-                let answer = answer.clone();
-                Arc::new(move |result| *answer.lock_ignore_poison() = Some(result))
-            };
-            app.world_mut().send_event(ConsoleCommandEntered {
-                command_name: "/world_state".to_owned(),
-                args: Vec::new(),
-                responder: Some(responder),
-            });
-            app.update();
-            let reply = answer.lock_ignore_poison().take().expect("no reply");
-            serde_json::from_str(&reply.unwrap()).unwrap()
-        };
 
         assert_eq!(ask(&mut app)["keyboardClaimed"], false);
         // a HUD panel takes the world's input, not the keyboard

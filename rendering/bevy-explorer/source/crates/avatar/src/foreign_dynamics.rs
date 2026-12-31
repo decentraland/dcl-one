@@ -327,8 +327,8 @@ fn foreign_movement(
 /// animation state and, once a state arrived, the newest one and its playback.
 ///
 /// `timeline.drawn_secs` is the real time, seconds since the engine started, of the frame that
-/// drew `position`. Commands run before a frame's poses are written, so that is the frame before
-/// the one that answers.
+/// drew `position`. The two are written together, so they agree wherever in a frame the command
+/// runs.
 ///
 /// The comms end-to-end tool reads `position` (rendered translation in Bevy coordinates),
 /// `timestamp`, `age`, `timeline.lead_ms` and `timeline.drawn_secs`, along with the report's
@@ -385,7 +385,7 @@ fn movement_report(
     report["timeline"] = json!({
         "delay_target_ms": timeline.target_delay() * 1000.0,
         "lead_ms": timeline.step.map(|step| (sample.server_secs - step.t_play) * 1000.0),
-        "drawn_secs": timeline.stepped_secs,
+        "drawn_secs": timeline.drawn_secs,
         "rate": timeline.step.map(|step| step.rate),
         "buffered": timeline.buffer.points().len(),
         "offset_m": timeline.pose.map(|pose| pose.offset.length()),
@@ -444,8 +444,9 @@ pub(crate) struct RemoteTimeline {
     newest: Option<Received>,
     /// This frame's playhead, from [`advance_remote_playheads`].
     step: Option<PlayheadStep>,
-    /// The real time `step` was made at, seconds: the pose drawn from it is the avatar's then.
-    stepped_secs: Option<f64>,
+    /// The real time of the frame that drew the avatar where its transform is, seconds, from
+    /// [`write_remote_poses`].
+    drawn_secs: Option<f64>,
     /// This frame's pose, from [`sample_remote_poses`].
     pose: Option<RenderedPose>,
     states: StateSampler,
@@ -507,7 +508,7 @@ impl RemoteTimeline {
             cadence: Cadence::default(),
             newest: None,
             step: None,
-            stepped_secs: None,
+            drawn_secs: None,
             pose: None,
             states: StateSampler::default(),
             locomotion: None,
@@ -631,7 +632,6 @@ impl RemoteTimeline {
             self.delay
                 .advance_to(now_real, theta, dt_real, &playback.pace),
         );
-        self.stepped_secs = Some(now_real);
     }
 
     /// Reads the path and the movement state at this frame's playhead, `now` being the frame's
@@ -1195,18 +1195,19 @@ fn write_remote_poses(
     mut commands: Commands,
     mut avatars: Query<(
         Entity,
-        &RemoteTimeline,
+        &mut RemoteTimeline,
         &mut Transform,
         &mut AvatarDynamicState,
         (&mut RemoteGait, &mut RemotePace, &mut RemoteStance),
         Option<&mut PendingSceneAnim>,
     )>,
     time: Res<Time>,
+    real: Res<Time<Real>>,
 ) {
     let now = time.elapsed_secs_f64();
     for (
         foreign_ent,
-        timeline,
+        mut timeline,
         mut actual,
         mut dynamic_state,
         (mut gait, mut pace, mut stance),
@@ -1219,6 +1220,7 @@ fn write_remote_poses(
         // No lower than the world's floor, as the local player is held: a run-on down with no
         // collider in its way stops there.
         actual.translation = pose.position.with_y(pose.position.y.max(0.0));
+        timeline.drawn_secs = Some(real.elapsed_secs_f64());
         // On the ground the legs follow the motion drawn, corrections included. In the air the
         // velocity stays the path's own.
         dynamic_state.velocity = if locomotion.grounded {
@@ -1272,7 +1274,7 @@ fn write_remote_poses(
 mod tests {
     use std::{collections::VecDeque, time::Duration};
 
-    use bevy::time::TimeUpdateStrategy;
+    use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy};
     use common::structs::EmoteLifecycleEvent;
     use comms::{
         global_crdt::{position_event, SentFall},
@@ -2248,6 +2250,7 @@ mod tests {
         assert!(waiting["timeline"]["drawn_secs"].is_null());
 
         timeline.advance(5.75, 1.0 / 60.0, &clock.floor, &RemotePlayback::default());
+        timeline.drawn_secs = Some(5.75);
         let report = report(&timeline);
         assert_eq!(report["position"], json!([1.0, 2.0, 3.0]));
         assert_eq!(report["target"], json!([5.0, 0.0, 0.0]));
@@ -2256,6 +2259,34 @@ mod tests {
         assert!(report["timeline"]["lead_ms"].is_f64());
         // The frame that drew the pose, not the later one that answers.
         assert_eq!(report["timeline"]["drawn_secs"], json!(5.75));
+    }
+
+    /// A command can run between a frame's playhead and its pose: the report must not pair the new
+    /// frame's time with the old frame's position.
+    #[test]
+    fn the_drawn_time_changes_with_the_drawn_position() {
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        let states = walk(&app, avatar, (SERVER_AHEAD + 0.5, 0.0), 31, 0, SERVER_AHEAD);
+        let mut feed = feed(states);
+        until_first_state(&mut app, avatar, &mut feed);
+        while real_now(&app) < 2.0 {
+            frame(&mut app, &mut feed);
+        }
+        let (drawn, x) = (real_now(&app), rendered_x(&app, avatar));
+        assert_eq!(timeline(&app, avatar).drawn_secs, Some(drawn));
+
+        let world = app.world_mut();
+        world
+            .resource_mut::<Time<Real>>()
+            .update_with_duration(FRAME);
+        world.run_system_once(advance_remote_playheads).unwrap();
+        world.run_system_once(sample_remote_poses).unwrap();
+        assert_eq!(rendered_x(&app, avatar), x);
+        assert_eq!(timeline(&app, avatar).drawn_secs, Some(drawn));
+
+        app.world_mut().run_system_once(write_remote_poses).unwrap();
+        assert!(rendered_x(&app, avatar) > x);
+        assert_eq!(timeline(&app, avatar).drawn_secs, Some(real_now(&app)));
     }
 
     /// A regular delta at `s`, at `x = s` and moving at `velocity`, as playback takes it in.

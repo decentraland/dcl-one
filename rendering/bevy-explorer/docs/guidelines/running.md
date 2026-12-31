@@ -340,7 +340,9 @@ State, in every build:
   waits for it to grow with `inWorld` (`/teleport --wait` waits for the landing and the scene). `keyboardClaimed` is whether a text field (the HUD's or a
   scene's) holds the keyboard: while it is true keys are typed and resolve no action, so a test
   waits for it to turn true after filling a field and false after leaving one (null where the
-  client takes no input).
+  client takes no input). `lastFrame` is where the last whole frame left the player
+  (`position`) and that frame's real time in seconds (`secs`): commands sent close together can be
+  answered out of order, and it tells their order.
 - `/teleport_state`: the landings on a named spawn point as JSON, the Teleport debug section's
   readout: `pending`, the name the landing under way looks for (or the realm change that has yet
   to start one), and `last`, the `name` the player's last such landing looked for with `found`,

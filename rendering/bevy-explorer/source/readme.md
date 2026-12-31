@@ -270,7 +270,8 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
 (quoting, normalized coordinates).
 
 - State: `/world_state` (`inWorld`, `arrivals`, which grows on every return to the world, so a wait
-  after a teleport reads it first; `keyboardClaimed`, true while a text field holds the keys),
+  after a teleport reads it first; `keyboardClaimed`, true while a text field holds the keys;
+  `lastFrame`, where the last whole frame left the player and that frame's real time),
   `/teleport_state` (`pending`, the spawn point a landing under way looks for by name, and `last`:
   the `name` the last such landing looked for and `found`, whether its scene had it;
   `/teleport <x> <y> [realm] --spawn <name>` asks for such a landing),

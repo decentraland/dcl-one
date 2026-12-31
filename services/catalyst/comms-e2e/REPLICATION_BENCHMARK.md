@@ -25,10 +25,10 @@ Get a headless Explorer build for each revision being compared. Prefer the match
 engine artifact; extract the engine and `dcl_deno_ipc` sidecar together. To build locally, follow
 [the headless build instructions](../../../rendering/bevy-explorer/source/docs/headless-sdk-preview.md#testing-it-locally).
 Use the same operating system and build profile for both revisions. The engine must expose
-`/world_state`, `/pulse_state`, `/move_player_to`, `/player_position`, `/movement_profile` and
+`/world_state` with `lastFrame`, `/pulse_state`, `/move_player_to`, `/movement_profile` and
 `/foreign_movement` with `timeline.lead_ms` and `timeline.drawn_secs`. Against a build that does not
-report `timeline.drawn_secs` the scenarios stop before sampling and say so; to measure such a
-revision, add the field to its `movement_report`.
+report `lastFrame` or `timeline.drawn_secs` the scenarios stop before sampling and say so; to
+measure such a revision, add the fields to its `world_state_cmd` and `movement_report`.
 
 ## 2. Start a private Pulse stack
 
@@ -124,12 +124,12 @@ Each repeat provides a `replication` note in `results[].notes[]`. Within the not
   `wire.moving.total_kbit_s` sums both directions for both clients.
   `wire.idle` gives the corresponding five-second idle measurement. `pulse_fronts` names both relay addresses, and `pulse_flows` confirms each link handled exactly one client flow.
 - `trace` names the saved `replication-trace.json` containing both sampled paths, timing and leg
-  boundaries. The observer's samples carry the time of the frame that drew them
-  (`timeline.drawn_secs`), moved onto the run's clock by one constant, so neither when a command
-  reached the engine nor the order the engine answered in adds jitter to them. The sender's
-  samples use console acceptance time, which can be a frame off. That noise shows in
-  `sender_velocity_change_m_s` and is part of the residual: compare it across runs, and repeat runs
-  with unusually high sender jitter before attributing the residual to the network. The
+  boundaries. Each client's samples carry its engine's time of the frame they belong to: the frame
+  that drew the avatar on the observer (`timeline.drawn_secs`), the frame that moved the player on
+  the sender (`lastFrame.secs`). One constant per client moves them onto the run's clock, so neither when a
+  command reached an engine nor the order it answered in adds jitter. What the sender's own movement
+  adds shows in `sender_velocity_change_m_s` and is part of the residual: compare it across runs, and
+  repeat runs with unusually high sender jitter before attributing the residual to the network. The
   `console_trace` file contains redacted raw timed console responses and is retained before metric
   validation.
 
@@ -174,6 +174,8 @@ for profile in ("clean", "100ms-jitter", "150ms-jitter"):
               "n=", len(rows),
               "P50/P95/P99 m/s=", *(round(metric("movement", "velocity_change_m_s", p), 3)
                                    for p in ("p50", "p95", "p99")),
+              "sender P50/P95/P99 m/s=", *(round(metric("movement", "sender_velocity_change_m_s", p), 3)
+                                          for p in ("p50", "p95", "p99")),
               "position error P50/P95/P99 cm=", *(round(metric("movement", "position_error_cm", p), 1)
                                                   for p in ("p50", "p95", "p99")),
               "lag ms=", metric("movement", "lag_ms"),
