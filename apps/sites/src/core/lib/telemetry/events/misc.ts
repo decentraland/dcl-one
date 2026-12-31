@@ -21,6 +21,10 @@ export type MiscEvents = {
     utm_source?: string;
     utm_term?: string;
   };
+  Login: {
+    providerType?: string;
+    restoreSession: boolean;
+  };
   "Section Viewed": {
     mobile: boolean;
     section_viewed: "Creators Blog" | "Creators Connect" | "Creators Create" | "Creators Faqs" | "Creators Learn" | "Creators Live Scenes" | "Creators Why";

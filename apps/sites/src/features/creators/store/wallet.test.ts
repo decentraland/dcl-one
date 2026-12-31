@@ -66,4 +66,13 @@ describe('wallet store', () => {
 
     expect(signin.openSignIn).toHaveBeenCalled()
   })
+
+  it('marks the sign-in it starts before leaving for it', () => {
+    sessionStorage.clear()
+    signin.openSignIn.mockImplementationOnce(() => expect(sessionStorage.getItem('creators:signing_in')).toBe('1'))
+
+    useWallet.getState().signIn()
+
+    expect(sessionStorage.getItem('creators:signing_in')).toBe('1')
+  })
 })
