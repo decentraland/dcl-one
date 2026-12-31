@@ -62,6 +62,8 @@ export const CALLS = parseAbi([
   "function cancelBid(address nft, uint256 tokenId)",
   "function executeOrder(address nft, uint256 tokenId, uint256 price)",
   "function accept(Trade[] trades)",
+  "struct Coupon { bytes signature; Checks checks; address couponAddress; bytes data; bytes callerData; }",
+  "function acceptWithCoupon(Trade[] trades, Coupon[] coupons)",
   "function cancelSignature(Trade[] trades)",
   "function buy(ItemToBuy[] items)",
   "function useCredits(UseCreditsArgs args)",

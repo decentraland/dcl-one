@@ -1,25 +1,24 @@
 // The catalogue's areas about a creator's store, where A is the creator, and the bell.
 import { parseEther } from "viem";
-import type { Asked } from "./asked.mts";
 import { byEmail, CREATOR, INBOX, owned, variants, waits } from "./case.mts";
 import { holdsCredits, STAGED_CREDIT } from "./cases-credits.mts";
 import { creditsOff } from "./credits.mts";
 import type { Minted } from "./chain.mts";
-import { AMOY } from "./places.mts";
 import { fakeCredits } from "./stage.mts";
-import { cardFor, checkPurchase, type Card } from "./world-guard.mts";
+import type { Card } from "./world-guard.mts";
+import { discounted, listingCard, paysListing } from "./creator-credits.mts";
 import { forbidPaidIssue, isolateRelay } from "./polygon-relay.mts";
 import { onlyOf } from "./staged.mts";
 import { putsOnSale } from "./create.mts";
 import {
   about, asCreator, called, requireListing, cantBuyIt, changesPrice, firstSale, EMOTE, endsDiscountInStore, finds, findsInShop, FOR_DISCOUNTS, FULL, HATS, issuesCopies, KEPT, listsInStore, madeBy, NEVER,
-  OFF_SALE, ON_SALE, opensInCreate, PCT, REDUCED, seesPrice, mayPayRemoval, requireRemoval, startsDiscountInStore, storePage, storeRemoval, storeRow, takesOffSale, type Made,
+  OFF_SALE, ON_SALE, opensInCreate, REDUCED, seesPrice, mayPayRemoval, requireRemoval, storePage, storeRemoval, storeRow, takesOffSale, type Made,
 } from "./creator.mts";
 import { Waiting, type StepTools } from "./evidence.mts";
 import { inbox, linksTo, linksToItem, recentShopNotice, shopDestination, parcelAt, verifyDestination, type Notice } from "./notifications.mts";
 import { creditsDown, hasCredits, INDEXED_MS, inMyItems, lower, notified, opensBell, purchase, PAGE_MS, panelOf, watchBell, type Context, type Scenario, type Step } from "./scenarios.mts";
 import { buyItem, figure, itemOf, priceIn, tokensOf, type Token } from "./shop.mts";
-import { cancels, endsDiscount, issues, opensSales, payment, sellsNew, startsDiscount } from "./stops.mts";
+import { cancels, endsDiscount, issues, opensSales, payment, sellsNew } from "./stops.mts";
 
 /** How many copies A gives away. */
 const COPIES = 2;
@@ -54,29 +53,6 @@ const cancelsIt = (c: Context, item: () => Made) => payment(gas => about(item, i
   if (gas && !mayPayRemoval(c.a)) throw new Error("The relay may already have sent the removal");
   return onlyOf(c.a, i, cancels(i, gas))(asked);
 }));
-/** A starts a discount on its collection, which the run ends if nothing else does. */
-const discounted = (c: Context, item: () => Made, part: Step["part"]): Step => ({
-  name: `A starts a discount of ${PCT}% for a day in My store, and signs`, part,
-  actor: "A",
-  stops: about(item, (i) => startsDiscount(i.contract, PCT, 1)),
-  run: (s) => startsDiscountInStore(c, s),
-});
-
-/** The creator's listing of `item`, as the Shop has it: signed by `creator`, for `credits` Credits. */
-export async function listingCard(sites: string, item: Made, creator: string, credits: number): Promise<Card> {
-  const card = await cardFor(sites, { category: item.category ?? "", contractAddress: item.contract, itemId: item.itemId, name: item.name, priceCredits: credits,
-    available: item.available, listingType: "primary", chainId: AMOY.chain.id, tradeId: item.trade });
-  if (!card?.trade || card.trade.currency !== "dollars" || lower(card.trade.signer) !== lower(creator) || lower(card.trade.beneficiary) !== lower(creator))
-    throw new Error(`“${item.name}” needs its creator's own listing at ${credits} Credits`);
-  return card;
-}
-/** Pays that listing with the one credit that the site gave in this step, and with no MANA. */
-export function paysListing(asked: Asked, buyer: string, card: Card | undefined, sends: boolean) {
-  if (!card) throw new Error("The wallet was asked before the listing was read");
-  checkPurchase(asked, buyer, card, sends ? asked.credits?.[0] ?? undefined : undefined);
-  return asked.what;
-}
-
 const STORE = [
   ...variants("UC-22", "Put a new item on sale", [
     {

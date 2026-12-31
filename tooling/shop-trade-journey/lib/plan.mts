@@ -653,6 +653,13 @@ export const SENDS: Record<string, (p: Pages) => void> = {
     p.relayed(MAKER, "Removes the listing in Manage", "relayed: cancel", "Only the listing just signed.", "cancel");
     p.entry.cancels.push("The creator cancels once if the page did not submit the removal.");
   },
+  "UC-02f": (p) => {
+    discounts(p);
+    p.buysWithCredits("B", { sure: false });
+    p.send("cleanup", MAKER, "Ends its discount", "end a discount");
+    p.entry.cancels.push(`${MAKER} ends its discount`);
+    p.entry.stays.push("The copy that B bought. The creator's listing stays open for the copies left.");
+  },
   "UC-22c": (p) => {
     p.buysWithCredits("B", { sure: false });
     p.entry.stays.push("The copy that B bought. The creator's listing stays open for the copies left.");

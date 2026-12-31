@@ -31,9 +31,9 @@ test("only an explicit single command can prepare the collection", () => {
   assert.equal(onPaper(PREPARE_HATS, true).filter(s => s.asks).length, 2);
 });
 
-test("ten cases require both existing listings without preparing them, also with gas", async t => {
+test("eleven cases require both existing listings without preparing them, also with gas", async t => {
   const cases = CASES.filter(s => usesHats(s.id));
-  assert.deepEqual(cases.map(s => s.id).sort(), ["UC-05c", "UC-05f", "UC-22b", "UC-22c", "UC-22e", "UC-22f", "UC-23a", "UC-23b", "UC-24a", "UC-24b"]);
+  assert.deepEqual(cases.map(s => s.id).sort(), ["UC-02f", "UC-05c", "UC-05f", "UC-22b", "UC-22c", "UC-22e", "UC-22f", "UC-23a", "UC-23b", "UC-24a", "UC-24b"]);
   let allowed = true, flag = false, listed = true, owner = AMOY.mana;
   const hat = { name: "Hat not on sale", itemId: "2", category: "wearable", available: 2, isOnSale: false, contractAddress: AMOY.mana };
   const emote = { ...hat, name: "Emote not on sale", category: "emote", itemId: "3" };
