@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeEach, vi } from "vitest";
 
 import { resetProfileCache } from "@web-core/catalyst/shopProfileCache";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
+import { resetConfirmedForTests } from "./market/lib/confirmed-sales";
 import { FIXTURE_NOW } from "./market/fixtureNow";
 
 vi.hoisted(() => {
@@ -30,6 +31,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"], now: FIXTURE_NOW, shouldAdvanceTime: true });
   primeRemoteFlags({});
   resetProfileCache();
+  resetConfirmedForTests();
 });
 afterEach(() => {
   cleanup();

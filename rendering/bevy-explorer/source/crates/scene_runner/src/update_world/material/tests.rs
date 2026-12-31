@@ -17,7 +17,7 @@ use crate::{
     scene_spawn_slice::{slice, tests::SIXTY_FPS},
     update_world::mesh_renderer::{
         tests::{
-            a_box, charged, fit, marked, marker_written, preset_charges, record_charges,
+            a_box, app_from, charged, fit, marked, marker_written, preset_charges, record_charges,
             scene_entity, test_app,
         },
         PendingPrimitive, PRIMITIVE_COST,
@@ -34,7 +34,10 @@ fn material_app() -> (App, Entity) {
 /// `loading` off leaves a created material as it was built: `update_loading_materials` takes a
 /// texture that fails to load off it, and a test's textures have no file.
 fn material_app_with(loading: bool) -> (App, Entity) {
-    let (mut app, root) = test_app();
+    add_material_systems(test_app(), loading)
+}
+
+fn add_material_systems((mut app, root): (App, Entity), loading: bool) -> (App, Entity) {
     app.init_asset::<Image>()
         .init_asset::<StandardMaterial>()
         .init_resource::<ProfileCache>()
@@ -622,6 +625,83 @@ fn until_the_face_waits(app: &mut App, address: &str) {
     }
 }
 
+fn missing_source(app: &App, entity: Entity) -> bool {
+    let id = drawn(app, entity).0;
+    app.world()
+        .resource::<Assets<SceneMaterial>>()
+        .get(id)
+        .unwrap()
+        .extension
+        .missing_source
+}
+
+#[test]
+fn a_material_without_its_gltf_base_stays_incomplete_after_the_model_reloads() {
+    use crate::update_world::mesh_collider::build_retry_tests::{
+        model_path, serve, BoxGltfLoader, MODEL,
+    };
+    use bevy::{asset::io::memory::Dir, gltf::Gltf};
+
+    let files = Dir::default();
+    let mut app = App::new();
+    serve(&mut app, &files);
+    let (mut app, root) = add_material_systems(app_from(app), true);
+    app.register_asset_loader(BoxGltfLoader::default());
+    // Hold the same file as a glTF container while the material resolves its base.
+    let server = app.world().resource::<AssetServer>().clone();
+    let model: Handle<Gltf> = server.load(model_path());
+    let material = PbMaterialComponent(PbMaterial {
+        material: None,
+        gltf: Some(pb_material::GltfMaterial {
+            gltf_src: MODEL.to_owned(),
+            name: "material".to_owned(),
+        }),
+    });
+    let entity = app
+        .world_mut()
+        .spawn((container(root), material.clone()))
+        .id();
+    app.update();
+    for _ in 0..2_000 {
+        if app.world().get::<RetryMaterial>(entity).is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        app.update();
+    }
+    assert!(server.load_state(model.id()).is_failed());
+    assert!(missing_source(&app, entity));
+    let original = drawn(&app, entity).0;
+
+    files.insert_asset(&model_path(), Vec::new());
+    server.reload(model_path());
+    for _ in 0..2_000 {
+        app.update();
+        if server.load_state(model.id()).is_loaded() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(server.load_state(model.id()).is_loaded());
+    let second = app
+        .world_mut()
+        .spawn((container(root), material.clone()))
+        .id();
+    app.update();
+    assert_eq!(drawn(&app, entity).0, original);
+    assert_eq!(drawn(&app, second).0, original);
+    assert!(missing_source(&app, second));
+
+    // A different name misses the cache. The repaired file exists, but it
+    // has no such material. Reloading the same file cannot fix the name.
+    let mut other = material;
+    other.0.gltf.as_mut().unwrap().name = "absent".to_owned();
+    let unknown = app.world_mut().spawn((container(root), other)).id();
+    app.update();
+    assert_ne!(drawn(&app, unknown).0, original);
+    assert!(!missing_source(&app, unknown));
+}
+
 #[test]
 fn a_face_image_that_fails_to_load_is_reported_and_the_material_made_without_it() {
     let (mut app, root) = material_app();
@@ -632,6 +712,7 @@ fn a_face_image_that_fails_to_load_is_reported_and_the_material_made_without_it(
         .spawn((container(root), avatar_material(OWNER)))
         .id();
     until_the_face_waits(&mut app, OWNER);
+    assert!(missing_source(&app, entity));
 
     // so the material is made again as one of a profile without a face, which the end of
     // the wait makes stale

@@ -340,6 +340,11 @@
   width: 570px;
   height: 582px;
 }
+/* A first page holding more than its 16 cards (items just bought that the server doesn't list yet, past what fits). */
+.gridScroll {
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
 .pager {
   position: absolute;
   left: 0;

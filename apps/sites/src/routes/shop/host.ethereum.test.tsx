@@ -79,7 +79,7 @@ describe("the web Shop's wallet host for an email account", () => {
     const expiresAtMs = Math.floor(Date.now() / 1000) * 1000 + 86_400_000;
     const intent = confirmIntent({ kind: "bid" as const, account: ACCOUNT, chainId: 1 as const, asset: { kind: "token" as const, contract: land, tokenId: 7n }, priceWei, expiresAtMs });
     const trade = await createBidTrade(
-      { provider: intentProvider(result.current.provider!()!, intent, () => true), review: { live: () => true }, asset: { contractAddress: land, chainId: 1, tokenId: "7" }, priceWei, expiresAtMs },
+      { provider: intentProvider(result.current.provider!()!, intent, () => true), review: { live: () => true, seen: undefined }, asset: { contractAddress: land, chainId: 1, tokenId: "7" }, priceWei, expiresAtMs },
       { readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 0 }) },
     );
     expect(trade.signature).toBe(`0x${"cd".repeat(65)}`);

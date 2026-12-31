@@ -71,6 +71,7 @@ describe('NumberUtils', () => {
   describe('initializeAnimatorComponent', () => {
     it('initializes animator component with provided animations', async () => {
       const sdk = {
+        components: { Animator },
         operations: {
           addComponent: vi.fn(),
           updateValue: vi.fn(),
@@ -105,6 +106,7 @@ describe('NumberUtils', () => {
 
     it('initializes animator component with empty animations array', async () => {
       const sdk = {
+        components: { Animator },
         operations: {
           addComponent: vi.fn(),
           updateValue: vi.fn(),

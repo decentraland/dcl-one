@@ -32,6 +32,38 @@ describe('when reading the typed state convention', () => {
   });
 });
 
+describe('when the type of state is built from an interface', () => {
+  const types = (annotation: string, more = '') => {
+    const src = `interface State { score: number }\n${more}\nconst state: ${annotation} = { score: START }`;
+    return readStateVariables(prog(src)).map(v => v.type);
+  };
+
+  it.each([
+    ['Readonly<State>'],
+    ['(Partial<State>)'],
+    ['State & Extra', 'interface Extra { lives: number }'],
+    ['Alias', 'type Alias = Readonly<State>'],
+    ['{ score: number }'],
+  ])('should read the types of the variables through %s', (annotation, more) => {
+    expect(types(annotation, more)).toEqual(['number']);
+  });
+
+  it.each([
+    ['Record<string, State>'],
+    ['Record<string, any>'],
+    ['Loop', 'type Loop = Loop & Loop'],
+  ])('should not take %s for the interface', (annotation, more) => {
+    expect(types(annotation, more)).toEqual(['string']);
+  });
+
+  it('should write a default and an alpha that fit it', () => {
+    const src =
+      'interface State { score: number; tint: { r: number; g: number; b: number; a?: number } }\nconst state: Readonly<State> = { score: START, tint: { r: 1, g: 1, b: 1 } }';
+    const next = applyEdits(src, setStatePropertyValue(prog(src), 'tint', 'Color4', '#ff000080'));
+    expect(next).toContain('tint: { r: 1, g: 0, b: 0, a: 0.502 }');
+  });
+});
+
 describe('when writing a new state property', () => {
   it('should add to a non-empty object and its interface', () => {
     const src =
@@ -171,4 +203,49 @@ describe('when reading and writing default values', () => {
     expect(literalForType('string', 'hi')).toBe('"hi"');
     expect(literalForType('string', '')).toBe("''");
   });
+
+  it.each([
+    ['#ff0000', '{ r: 1, g: 0, b: 0, a: 1 }'],
+    ['00ff0080', '{ r: 0, g: 1, b: 0, a: 0.502 }'],
+    ['#f00', '{ r: 1, g: 0, b: 0, a: 1 }'],
+    ['red', '{ r: 1, g: 1, b: 1, a: 1 }'],
+    ['#12345g', '{ r: 1, g: 1, b: 1, a: 1 }'],
+  ])('should write the color %s as an object', (raw, literal) => {
+    expect(literalForType('Color4', raw)).toBe(literal);
+  });
+
+  it.each([
+    ['a, b', '["a", "b"]'],
+    ['a,,', '["a"]'],
+    ['["a, b", "c"]', '["a, b", "c"]'],
+    ['[1]', '["[1]"]'],
+    [' ', '[]'],
+  ])('should write the list %j as an array of strings', (raw, literal) => {
+    expect(literalForType('string[]', raw)).toBe(literal);
+  });
+
+  const RGB = 'r: number; g: number; b: number';
+  const OPAQUE = '{ r: 1, g: 0, b: 0 }';
+  const HALF = '{ r: 1, g: 0, b: 0, a: 0.502 }';
+
+  it.each([
+    ['a type without alpha', `interface State { tint: { ${RGB} } }\nconst state: State`, OPAQUE],
+    [
+      'an optional alpha',
+      `interface State { tint: { ${RGB}; a?: number } }\nconst state: State`,
+      HALF,
+    ],
+    ['an optional alpha for any key', `const state: Record<string, { ${RGB}; a?: number }>`, HALF],
+    ['no alpha for any key', `const state: { [key: string]: { ${RGB} } }`, OPAQUE],
+    ['any value for any key', 'const state: Record<string, any>', HALF],
+    ['a named type', 'interface State { tint: Color3 }\nconst state: State', OPAQUE],
+    ['no type', 'const state', OPAQUE],
+  ])(
+    'should write alpha in a color that has none only where its type takes it: %s',
+    (_, decl, color) => {
+      const src = `${decl} = { tint: { r: 1, g: 1, b: 1 } }`;
+      const next = applyEdits(src, setStatePropertyValue(prog(src), 'tint', 'Color4', '#ff000080'));
+      expect(next).toBe(`${decl} = { tint: ${color} }`);
+    },
+  );
 });

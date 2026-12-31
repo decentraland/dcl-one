@@ -60,7 +60,7 @@ beforeEach(() => {
 describe('when a creator re-prices a listing', () => {
   it('should require the old order to be provably theirs only when the in-app wallet signs the new one', async () => {
     sales.updatePrice.mockResolvedValue({ itemId: '3', tradeId: 'trade-2' })
-    const review = { live: () => true }
+    const review = { live: () => true, seen: undefined }
     for (const [session, signsWithoutAsking, prepared] of [
       [managed, true, { order, review }],
       [web3, false, undefined]

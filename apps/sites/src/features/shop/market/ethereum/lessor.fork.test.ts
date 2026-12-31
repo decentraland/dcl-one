@@ -94,7 +94,7 @@ describe.skipIf(!FORK)("an email account that rents out its LAND, on a fork", ()
       const nonces = await readRentalNonces(reader as never, { contractAddress: contract, tokenId: tokenId.toString() }, account);
       const expiration = Date.now() + 90 * 86_400_000;
       const intent = confirmIntent({ kind: "rentalListing" as const, account, chainId: 1 as const, contract, tokenId, pricePerDay: PER_DAY, days: [7], expiresAtMs: expiration, indexes: [BigInt(nonces[0]), BigInt(nonces[1]), BigInt(nonces[2])] as const });
-      const { signature } = await signRental({ provider: intentProvider(wallet, intent, () => true), review: { live: () => true }, account, asset: { chainId: 1, contractAddress: contract, tokenId: tokenId.toString() }, periods: listingPeriods("1", [PeriodOption.ONE_WEEK]), expiresAt: expiration, nonces });
+      const { signature } = await signRental({ provider: intentProvider(wallet, intent, () => true), review: { live: () => true, seen: undefined }, account, asset: { chainId: 1, contractAddress: contract, tokenId: tokenId.toString() }, periods: listingPeriods("1", [PeriodOption.ONE_WEEK]), expiresAt: expiration, nonces });
       const listing = { signer: account, contractAddress: contract, tokenId, expiration: BigInt(Math.trunc(expiration / 1000)), indexes: nonces.map(BigInt), pricePerDay: [PER_DAY], maxDays: [7n], minDays: [7n], target: NOBODY, signature };
       return encodeFunctionData({ abi: RENTALS_ABI, functionName: "acceptListing", args: [listing, tenant, 0n, 7n, fingerprint] } as never);
     };

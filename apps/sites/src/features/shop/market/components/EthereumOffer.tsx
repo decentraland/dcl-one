@@ -230,7 +230,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
         return own.tradeId && (await fetchTrade(own.tradeId)).signature === trade.signature ? "this" : "another";
       },
       // The request is signed before it goes: closed by then, it doesn't.
-      post: (signed) => postTrade(signed, { review: { live: () => !signal.aborted } }),
+      post: (signed) => postTrade(signed, { review: { live: () => !signal.aborted, seen: undefined } }),
     }).then(finish, (error: unknown) => {
       if (closed.current!.signal.aborted) return;
       // Only the node's refusal of this very offer, or another one in its place, says that it isn't out.
