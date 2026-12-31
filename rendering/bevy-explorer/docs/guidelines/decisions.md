@@ -3214,12 +3214,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   listed file `Finished` when the scene's content has it and `NotFound` when it does not, and load a
   model only when the scene places it. A preloaded model stays loaded for as long as its
   `AssetLoad`, and here nothing uses it until it is placed: with a scene that lists 46 files and
-  places 17 other models, a server's engine settles at 82 MiB instead of 130 MiB. `Finished`
-  therefore says that the file is deployed, not that it loads. A damaged file reports `Finished`
-  too, and its error comes from `GltfContainerLoadingState` once it is placed. The cost is time: a
-  listed model placed after the scene has started, and its colliders, are ready later than with a
-  preload. Loading early only the models that abgen's near LOD descriptor places was tried and
-  removed: it showed no clear gain in time, and models placed late were read twice.
+  places 17 other models, a server's engine settles at about 80 MiB instead of about 130 MiB.
+  `Finished` therefore says that the file is deployed, not that it loads. A damaged file reports
+  `Finished` too, and its error comes from `GltfContainerLoadingState` once it is placed. The cost
+  is time: a listed model placed after the scene has started, and its colliders, are ready later
+  than with a preload. Loading early only the models that abgen's near LOD descriptor places was
+  tried and removed: it showed no clear gain in time, and models placed late were read twice.
 - **`shouldReset` restarts a playing clip on every Animator write.** The protocol's comment says
   the state is restored when it goes from stopped to playing. Scenes restart a clip that is
   already playing by writing it again with `playing` and `shouldReset`
