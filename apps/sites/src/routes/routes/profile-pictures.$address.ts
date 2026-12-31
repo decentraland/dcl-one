@@ -17,7 +17,7 @@ function localFace(face: string | null) {
   if (protocol !== "https:" && protocol !== "http:") return placeholder;
   // A valid profile may not have finished rendering. The avatar route substitutes a
   // non-cacheable placeholder on 404 while preserving transient failures.
-  const entity = pathname.match(/^\/profile-images\/entities\/([a-zA-Z0-9]+)\/face\.png$/);
+  const entity = pathname.match(/^\/(?:profile-images\/)?entities\/([a-zA-Z0-9]+)\/face\.png$/);
   if (entity) return `/profile-images/event-avatars/${entity[1]}/face.png`;
   return /^\/content\/contents\/[a-zA-Z0-9]+$/.test(pathname) ? pathname : placeholder;
 }

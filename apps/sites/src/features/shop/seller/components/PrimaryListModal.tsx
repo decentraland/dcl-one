@@ -9,7 +9,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { useLinkClickHandler } from "react-router";
 
-import { Button, CartItem, GeneralVerified, InputWebCreatorTools, ItemThumb, Modal, cardRarity } from "@dcl/one-ui";
+import { Alert, Button, CartItem, GeneralVerified, InputWebCreatorTools, ItemThumb, Modal, cardRarity } from "@dcl/one-ui";
 import { useCreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { shortAddress } from "@shop/model/address";
 import { sameAddress } from "@shop/model/address";
@@ -18,6 +18,8 @@ import { CENTS_PER_CREDIT, formatUsd, usdCents } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { useShopProvider, useSignsInApp, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
 import { createPrimaryUsdPeggedListing, ensureMinter, isMarketplaceMinter, primaryListingUses, usdCentsToUsdWei } from "../../market/lib/trades";
+import { confirmItemListed } from "../../market/lib/confirmed-sales";
+import { WalletAccountChangedError } from "../../market/lib/tx";
 import type { PublishableItem } from "@shop/market/collections";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -143,9 +145,10 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
           let approvalNotShown = false;
           void (async () => {
             const done = await write.run("Enabling sales for this collection…", "On sale.", async (progress, review) => {
-              await ensureMinter({
+              const approval = await ensureMinter({
                 provider,
                 review,
+                account: account ?? undefined,
                 contractAddress: item.contractAddress,
                 chainId,
                 beforeEnable: () => {
@@ -180,13 +183,19 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
               const trade = await createPrimaryUsdPeggedListing({
                 provider: intentProvider(provider, confirmed, () => review.live()),
                 review,
+                account: account ?? undefined,
                 item: { contractAddress: item.contractAddress, itemId: item.blockchainItemId, chainId },
                 usdCents: value * CENTS_PER_CREDIT,
                 uses: item.remainingSupply,
                 expiresAtMs,
+              }).catch((e: unknown) => {
+                // The collection's approval went out on this press, so it isn't said that nothing did: the next one asks for the listing alone.
+                if (inApp && approval !== null && e instanceof WalletAccountChangedError) throw new Error("Your sign-in changed before the last step was sent. Try again.", { cause: e });
+                throw e;
               });
               progress("Publishing your item…");
               const created = await postListingWithRetry(trade, { review });
+              if (account) confirmItemListed({ account, contractAddress: item.contractAddress, itemId: item.blockchainItemId, priceCredits: value, tradeId: created.id });
               // What an import left unlisted is for sale again.
               if (account) settleMoving(account, (m) => sameAddress(m.contractAddress, item.contractAddress) && m.itemId === item.blockchainItemId);
               await qc.invalidateQueries({ queryKey: ["store-sale-state"] });
@@ -216,9 +225,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
               : `First time selling from “${item.collectionName}”? It needs a one-time approval, then you’ll confirm the listing — two quick confirmations. After this, listing more items from this collection is a single step.`}
           </p>
         ) : unread && !write.busy ? (
-          <p className={styles.note} role="alert">
-            We couldn’t check whether this collection is ready to sell. Try again.
-          </p>
+          <Alert tone="error">We couldn’t check whether this collection is ready to sell. Try again.</Alert>
         ) : enabled === true && !write.busy ? (
           <p className={styles.note}>{inApp ? "This collection is ready — publishing is instant." : "This collection is ready — publishing is a single confirmation."}</p>
         ) : null}

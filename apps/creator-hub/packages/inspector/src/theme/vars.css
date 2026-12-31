@@ -236,6 +236,16 @@
   --accent-blue-09: #094771;
   --accent-blue-10: #062f4a;
 
+  /* Levels and everything that belongs to one: the mark, what is written, and what is behind. */
+  --level: var(--accent-blue-02);
+  --level-text: var(--accent-blue-01);
+  --level-text-soft: #a9c7e2;
+  --level-muted: #5d88b0;
+  --level-tint: color-mix(in srgb, var(--level) 14%, transparent);
+  --level-tint-strong: color-mix(in srgb, var(--level) 26%, transparent);
+  --level-surface: linear-gradient(#16283a, #17202b);
+  --level-picture: #35424f;
+
   /* Status Colors */
   --success: #34ce77;
   --success-main: var(--success);

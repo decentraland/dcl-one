@@ -247,6 +247,8 @@ async fn pump<R, W>(
                 let delay = match shared.fault(direction) {
                     Fault::Delay { by } => by,
                     Fault::Link { delay, .. } => delay,
+                    Fault::Path(profile) => Duration::try_from_secs_f64(profile.delay_ms / 1000.0)
+                        .unwrap_or(super::HELD_FOR_GOOD),
                     _ => Duration::ZERO,
                 };
                 held.push_back(Held {

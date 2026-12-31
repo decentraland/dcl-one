@@ -363,6 +363,7 @@ fn anchor_entity(attach_points: &AttachPoints, anchor: AvatarAnchorPointType) ->
 
 #[derive(Component)]
 struct DitheredMaterial<M: Asset> {
+    /// the bit this holds, as it was; the tag's other bits are not its own
     previous_mesh_tag: u32,
     _phantom_data: PhantomData<M>,
 }
@@ -388,7 +389,7 @@ fn undither_materials_on_attached_items(
         commands
             .entity(ent)
             .try_insert(DitheredMaterial::<SceneMaterial> {
-                previous_mesh_tag: mesh_tag.0,
+                previous_mesh_tag: mesh_tag.0 & SCENE_MATERIAL_NO_DITHERING_MESH_TAG,
                 _phantom_data: PhantomData,
             });
 
@@ -398,7 +399,8 @@ fn undither_materials_on_attached_items(
     }
 
     for (ent, mut mesh_tag, dithered) in old.iter_mut() {
-        mesh_tag.0 = dithered.previous_mesh_tag;
+        mesh_tag.0 =
+            (mesh_tag.0 & !SCENE_MATERIAL_NO_DITHERING_MESH_TAG) | dithered.previous_mesh_tag;
         commands
             .entity(ent)
             .try_remove::<DitheredMaterial<SceneMaterial>>();
@@ -906,5 +908,31 @@ mod tests {
 
         assert!(app.world().get::<DisableCollisions>(attached).is_none());
         assert_eq!(translation(&app, attached), Vec3::new(1.0, 0.0, 1.0));
+    }
+
+    #[test]
+    fn a_detached_item_gets_back_only_its_dithering() {
+        const OTHER: u32 = 1 << 31;
+        let mut app = App::new();
+        app.add_systems(Update, undither_materials_on_attached_items);
+        let item = app
+            .world_mut()
+            .spawn((
+                MeshMaterial3d::<SceneMaterial>(Handle::default()),
+                MeshTag(OTHER),
+                AttachedToPlayer { is_primary: true },
+            ))
+            .id();
+        let tag = |app: &App| app.world().get::<MeshTag>(item).unwrap().0;
+        app.update();
+        assert_eq!(tag(&app), OTHER | SCENE_MATERIAL_NO_DITHERING_MESH_TAG);
+
+        // another system takes its own bit away meanwhile
+        app.world_mut().get_mut::<MeshTag>(item).unwrap().0 &= !OTHER;
+        app.world_mut()
+            .entity_mut(item)
+            .remove::<AttachedToPlayer>();
+        app.update();
+        assert_eq!(tag(&app), 0);
     }
 }

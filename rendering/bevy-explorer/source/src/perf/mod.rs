@@ -7,7 +7,8 @@
 //!   `PerformanceSnapshot` every 15 s of sampled time;
 //! - [`frame_time_breakdown`]: where the previous frame's wall time went;
 //! - [`profiled_scopes`]: the in-app scope profiler over Bevy's tracing spans;
-//! - [`performance_issue_log`]: the warn-level signal for a long frame or a slow sample;
+//! - [`performance_issue`]: the decision that a freeze or a low frame rate happened, logged at
+//!   warn level (a simulated freeze at info level) and offered to the player to report;
 //! - [`benchmark_summary`]: the autopilot run's `perf_summary` log lines, from the same inputs;
 //! - [`allocation_counter`]: allocations per frame;
 //! - [`debug_panel`], [`profiler_debug_panel`]: the Performance section, and the Render and
@@ -23,7 +24,7 @@ pub mod benchmark_summary;
 mod debug_panel;
 pub mod frame_inputs;
 pub mod frame_time_breakdown;
-pub mod performance_issue_log;
+pub(crate) mod performance_issue;
 pub mod populating_sample;
 #[cfg(feature = "performance-profiler")]
 pub mod profiled_scopes;
@@ -48,19 +49,33 @@ pub struct PerformanceMonitoringPlugin;
 impl Plugin for PerformanceMonitoringPlugin {
     fn build(&self, app: &mut App) {
         use debug_panel::{performance_state, PerformanceStateCommand};
+        use performance_issue::{
+            publish_performance_issue_system, simulate_freeze, SimulateFreezeCommand,
+        };
         app.add_plugins(PerformanceMeasurementPlugin);
+        app.add_systems(Update, publish_performance_issue_system)
+            .add_console_command::<SimulateFreezeCommand, _>(simulate_freeze);
         app.add_console_command::<PerformanceStateCommand, _>(performance_state)
             .add_debug_section(DebugSection {
                 title: "Performance",
-                inputs: &[DebugInput {
-                    label: "30 FPS limit",
-                    field: "limit30",
-                    command: "/session_graphics fps {value}",
-                    kind: DebugInputKind::ActionButton {
-                        enable: ("Limit to 30 FPS", "30"),
-                        disable: ("Use configured FPS", ""),
+                inputs: &[
+                    DebugInput {
+                        label: "30 FPS limit",
+                        field: "limit30",
+                        command: "/session_graphics fps {value}",
+                        kind: DebugInputKind::ActionButton {
+                            enable: ("Limit to 30 FPS", "30"),
+                            disable: ("Use configured FPS", ""),
+                        },
                     },
-                }],
+                    #[cfg(target_arch = "wasm32")]
+                    DebugInput {
+                        label: "Run in Background (session)",
+                        field: "runInBackground",
+                        command: "/session_graphics run_in_background {value}",
+                        kind: DebugInputKind::Toggle,
+                    },
+                ],
                 query: "/performance_state",
                 fields: &[
                     ("Client version", "version"),
@@ -103,8 +118,19 @@ impl Plugin for PerformanceMonitoringPlugin {
                     ("CPU usage (system % / process %)", "system.cpuUsage"),
                     ("System (OS / CPU / cores / RAM)", "system.info"),
                     ("Engine memory (MiB)", "engineMemoryMiB"),
+                    (
+                        "Performance issue detector (episode, simulation / last issue)",
+                        "performanceIssue",
+                    ),
                 ],
-                actions: &[],
+                actions: &[
+                    ("Simulate a freeze", "/simulate_freeze"),
+                    #[cfg(target_arch = "wasm32")]
+                    (
+                        "Restore saved background setting",
+                        "/session_graphics run_in_background",
+                    ),
+                ],
             });
         #[cfg(feature = "performance-profiler")]
         {
@@ -162,6 +188,8 @@ pub(crate) struct PerformanceMeasurementPlugin;
 impl Plugin for PerformanceMeasurementPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<common::perf::SamplingPause>()
+            // written by Auto Graphics; without it the offer reads it as off
+            .init_resource::<common::perf::AutoGraphicsWorking>()
             .insert_resource(frame_inputs::FrameInputs::new())
             .insert_resource(populating_sample::PerformancePopulatingSample::new())
             .insert_resource(frame_time_breakdown::MainWorldFrameTimer::new())
@@ -178,6 +206,8 @@ impl Plugin for PerformanceMeasurementPlugin {
                 bottleneck: None,
             })
             .add_event::<PerformanceSnapshot>()
+            .init_resource::<performance_issue::PerformanceIssueDetector>()
+            .add_event::<performance_issue::PerformanceIssueDetected>()
             .register_diagnostic(Diagnostic::new(PERF_MAIN_WORLD_SCHEDULES_MS).with_suffix("ms"))
             .register_diagnostic(Diagnostic::new(PERF_SCENE_RUNTIME_LOOP_MS).with_suffix("ms"))
             .register_diagnostic(Diagnostic::new(PERF_FRAME_LIMITER_SLEEP_MS).with_suffix("ms"))
@@ -200,7 +230,7 @@ impl Plugin for PerformanceMeasurementPlugin {
                 Update,
                 (
                     populating_sample::advance_populating_sample_system,
-                    performance_issue_log::log_performance_issue_system,
+                    performance_issue::detect_performance_issue_system,
                 )
                     .chain(),
             )

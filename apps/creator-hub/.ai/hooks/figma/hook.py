@@ -3,6 +3,10 @@
 load the project's figma skill first — and, if the third-party skills it and the
 design agents use are not installed, the command to install them. Reads the hook payload as JSON on
 stdin; prints only on a Figma match; always exits 0 so it never blocks a prompt.
+
+The shell `case` check in front of it in `.claude/settings.json` is the only way to skip
+starting Python on non-Figma prompts: `UserPromptSubmit` ignores `matcher`, and an `if`
+field stops the hook from running at all.
 """
 import json
 import os

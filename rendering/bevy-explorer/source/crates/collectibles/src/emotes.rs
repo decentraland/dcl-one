@@ -17,10 +17,12 @@ use crate::{
     CollectiblesTypePlugin,
 };
 
+pub const BASE_MALE_BODY_SHAPE: &str = "urn:decentraland:off-chain:base-avatars:basemale";
+
 pub fn base_bodyshapes() -> Vec<String> {
     vec![
         format!("urn:decentraland:off-chain:base-avatars:{}", "baseFemale").to_lowercase(),
-        format!("urn:decentraland:off-chain:base-avatars:{}", "baseMale").to_lowercase(),
+        BASE_MALE_BODY_SHAPE.to_owned(),
     ]
 }
 

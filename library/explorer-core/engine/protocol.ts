@@ -17,8 +17,10 @@ import type {
   OutfitData,
   OutfitSlotData,
   OutfitsData,
+  PerformanceIssue,
   PlatformBanNotice,
   PortableInfo,
+  PortableInfoKind,
   ReactionData,
   RealmKind,
   SatelliteView,
@@ -392,6 +394,13 @@ export interface SceneLoadingMessage {
  *  socket (re)connected (library/ui/apps/hud/features/preview/textureOptimizationToast.ts). */
 export interface TextureOptimizationMessage extends TextureOptimizationStatus {
   kind: 'textureOptimization'
+}
+
+/** A freeze or sustained low frame rate the engine detected while the player was in world; the
+ *  HUD offers to report it (library/ui/apps/hud/features/performance/performanceIssueToast.tsx). */
+export interface PerformanceIssueMessage {
+  kind: 'performanceIssue'
+  issue: PerformanceIssue
 }
 
 /** Mirrors SystemApi ChatMessageDefinition (sender_address → sender). */
@@ -984,6 +993,12 @@ export interface Emote {
 export interface EmotesMessage {
   kind: 'emotes'
   emotes: Emote[]
+  /** The owned emotes could not be read, so `emotes` has the base ones only. */
+  failed?: boolean
+  /** A fresh read that failed: `emotes` holds the owned emotes as read before, not as they are now. */
+  stale?: true
+  /** The request's own number, when it gave one. */
+  requestId?: number
 }
 
 /** Assign an owned emote to a wheel slot (0–9), or clear the slot with urn:''. */
@@ -1189,6 +1204,8 @@ export interface SceneInfoMessage {
   /** The parcel the title was resolved for, and the realm it is in. */
   parcel?: { x: number; y: number }
   realm?: string
+  /** That realm's address, which names a World whose realm goes by another name; absent from an older bridge. */
+  baseUrl?: string
   /** Hash of the scene on that parcel; absent when it has none. */
   scene?: string
   /** Genesis City; anything else is a World or a local realm. */
@@ -1296,15 +1313,17 @@ export interface PermissionWithdrawnMessage {
 }
 
 /** A scene used a permission, allowed or refused (scene → page, from the engine's permission-used
- *  stream). The HUD keeps the latest outcome per type for the scene the player stands in, so the
- *  rail can highlight the answer or rule that decided it and count the refusals the player did
- *  not click themselves. */
+ *  stream). The HUD keeps the latest outcome per type for the scene the player stands in and for
+ *  each portable, so the rail can highlight the answer or rule that decided it and count the
+ *  refusals the player did not click themselves. */
 export interface PermissionUsedMessage {
   kind: 'permissionUsed'
   ty: string
   sceneName: string
   scene: string
   realm: string
+  /** The scene is a portable experience (its live scene info): it counts wherever the player stands. */
+  isPortable: boolean
   allowed: boolean
   /** Absent for a use. Present when what the permission allows starts (true) or stops (false)
    *  acting on the player, such as a camera the scene holds; `allowed` is then true. */
@@ -1428,7 +1447,8 @@ export interface ShopRequestRefusedRequest {
 
 /** Which scope an Allow/Deny applies to. `once` = just this request (dismissing the prompt);
  *  `visit` = this request, and the page answers the same scene's later requests of the type the
- *  same way until the player leaves the scene or reloads it; the rest persist a rule in the engine. */
+ *  same way until the player leaves the scene or reloads it, or the portable stops; the rest persist
+ *  a rule in the engine. */
 export type PermissionLevelChoice = 'once' | 'visit' | 'scene' | 'realm' | 'global'
 
 /** Scope of a rule written from the permissions review (page → scene): the "Always for …" levels
@@ -1445,8 +1465,10 @@ export interface PermissionRuleRequest {
   /** Ignored for 'visit' (the page keeps that answer); null clears the stored rule at `level`
    *  (at 'global', stores Ask: the built-in default allows some types outright). */
   allow: boolean | null
-  scene: string
-  realm: string
+  /** Absent where the player stands in no scene, for a realm or a global rule. */
+  scene?: string
+  /** Absent for a portable, to which no realm rule applies: 'visit' then leaves the realm's alone. */
+  realm?: string
 }
 
 /** Forget every stored permission answer, at every level, back to the built-in defaults
@@ -1463,18 +1485,30 @@ export interface PermissionRuleItem {
   allow: PermissionRuleValue
 }
 
-/** Fetch the stored rules for a scene, the current realm and global (page → scene →
- *  getPermanentPermissions ×3); answered with `permissionRules`. */
+/** Fetch the stored rules for a scene, the current realm, global and each running portable (page →
+ *  scene → getPermanentPermissions); answered with `permissionRules`. */
 export interface GetPermissionRulesRequest {
   kind: 'getPermissionRules'
+  /** Absent where the player stands in no scene. */
+  scene?: string
+}
+
+/** The scene-level rules stored for one running portable. */
+export interface PortableRules {
   scene: string
+  sceneName: string
+  kind: PortableInfoKind
+  rules: PermissionRuleItem[]
 }
 
 export interface PermissionRulesMessage {
   kind: 'permissionRules'
-  scene: string
+  scene?: string
   realm: string
   rules: { scene: PermissionRuleItem[]; realm: PermissionRuleItem[]; global: PermissionRuleItem[] }
+  /** Every loaded portable but the super-user scenes (the HUD's own, the scene editor's), startup
+   *  ones included, which `PortablesMessage` leaves out. */
+  portables: PortableRules[]
 }
 
 /** The user's decision on a permission prompt (page → scene → SystemApi). */
@@ -1847,7 +1881,8 @@ export interface GetCommunityInvitesCountRequest {
 /** How many invites and requests received wait on the user (scene → page). */
 export interface CommunityInvitesCountMessage {
   kind: 'communityInvitesCount'
-  count: number
+  /** Unset when one of its reads failed: the page keeps the counts it has, and adds `received` to them. */
+  count?: number
   /** The join requests each private community the user owns or moderates received, by community
    *  id, for its My Communities row; a community whose read failed is left out. */
   received?: Record<string, number>
@@ -1862,6 +1897,8 @@ export interface CommunityInvitesMessage {
   /** Communities the user asked to join, each with its `pendingRequestId`. */
   requestsSent: Community[]
   failed: Array<'invites' | 'requestsReceived' | 'requestsSent'>
+  /** Some of the invites or of the requests received could not be read now, so the lists do not give the counter. */
+  partial?: boolean
 }
 
 /** The card's Members tab sections an owner or moderator sees beside Members: banned members,
@@ -2037,6 +2074,8 @@ export interface CreateCommunityPostRequest {
   kind: 'createCommunityPost'
   id: string
   content: string
+  /** The same for each try of one announcement: this node's social API stores one post for it. */
+  idempotencyKey?: string
 }
 
 /** How an announcement's post went (scene → page): the composer clears on `ok`, and a failure is toasted. */
@@ -2044,6 +2083,8 @@ export interface CommunityPostCreatedMessage {
   kind: 'communityPostCreated'
   id: string
   ok: boolean
+  /** The request's own, so an answer that comes late is not taken for the announcement sent after it. */
+  idempotencyKey?: string
 }
 
 /** Delete an announcement: the owner any, an author their own (page → scene → signed DELETE
@@ -2445,11 +2486,11 @@ export interface WatchSkyTimeRequest {
 export interface SkyTime {
   /** The hour the sky shows, 0 to 24. */
   hours: number
-  /** The scene the player stands in holds the time of day and the player may not change it. */
+  /** The scene the player stands in, or the realm, holds the time of day and the player may not change it. */
   locked: boolean
   /** The speed of the player's clock; 0 when it is stopped. */
   speed: number
-  /** The player's clock sets the sky: no scene's time does. */
+  /** The player's clock sets the sky: no scene's or realm's time does. */
   followsClock: boolean
 }
 
@@ -2830,6 +2871,8 @@ export type OutfitsMetadata = Omit<OutfitsData, 'outfits'> & { outfits: OutfitSl
 export interface OutfitsMessage {
   kind: 'outfits'
   metadata: OutfitsMetadata
+  /** The saved outfits could not be read, so `metadata` is empty but not known to be. */
+  failed?: boolean
   /** Present only when this reply confirms that a new outfit was saved. */
   savedWearables?: string[]
   /** The selected outfit is intact because deleting it would also clear the second row. */
@@ -2862,7 +2905,7 @@ export interface GetOutfitsRequest {
   kind: 'getOutfits'
 }
 
-/** Save the player's CURRENT look into a slot (scene captures getPlayer(); re-emits outfits). */
+/** Save the Backpack's look into a slot, putting away an outfit on preview first (re-emits outfits). */
 export interface SaveOutfitRequest {
   kind: 'saveOutfit'
   slot: number
@@ -2932,6 +2975,11 @@ export interface OutfitHistoryMessage {
 
 export interface GetEmotesRequest {
   kind: 'getEmotes'
+  /** Read the owned emotes again rather than answer the list read before: an emote bought, received or sent away
+   *  since then shows. A read that fails answers the list read before, when there is one (`stale` on the answer). */
+  fresh?: true
+  /** Said back on the answer, so the page tells its own read apart from any other answer. */
+  requestId?: number
 }
 
 export interface TriggerEmoteRequest {
@@ -3145,6 +3193,7 @@ export type SceneToPage =
   | LoginCodeMessage
   | SceneLoadingMessage
   | TextureOptimizationMessage
+  | PerformanceIssueMessage
   | ChatRelayMessage
   | ChatReactionMessage
   | ReactionMessage
@@ -3297,13 +3346,12 @@ export interface EventData {
 }
 
 /** A list of events (page → scene → events service, signed so each event carries `attending`).
- *  With `from` and `to` it is the events starting in that range; with `list` it is that list. */
+ *  With `to` it is the events whose next start is before it; with `list` it is that list. */
 export interface GetEventsRequest {
   kind: 'getEvents'
   /** Echoed in the answer, so the page drops an answer to a request it no longer waits for. */
   request: number
-  /** UTC, `yyyy-MM-ddTHH:mm:ssZ`. */
-  from?: string
+  /** UTC, `yyyy-MM-ddTHH:mm:ssZ`. A daily or weekly event comes with each of its dates before it; any other with its next ten. */
   to?: string
   list?: 'live' | 'highlight'
   /** Only the events held at these parcels. */

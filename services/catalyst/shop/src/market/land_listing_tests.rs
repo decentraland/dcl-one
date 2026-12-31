@@ -2180,6 +2180,13 @@ async fn the_offers_read_a_bounded_number_of_buffers() {
             "a geography histogram touches {prices} buffers"
         );
     }
+    // Give the live reference reads statistics for the 1,000 offers just
+    // inserted. Keep the buffer and staging checks above on their own plans.
+    fx.sql(
+        "ANALYZE shop.trades, shop.trade_assets, shop.trade_assets_erc20, \
+         shop.trade_assets_erc721, shop.trade_chain_state, shop.nft_order",
+    )
+    .await;
     fx.compare("1,000 offers").await;
     fx.compare_shapes("1,000 offers", &GEO_SHAPES, fx.now, None)
         .await;

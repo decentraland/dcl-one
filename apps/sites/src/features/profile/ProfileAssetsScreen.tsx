@@ -22,16 +22,15 @@ import {
 } from "@dcl/one-ui";
 
 
-import { assetPage, SHOP_BASE } from "@/core/lib/shop/redirects";
+import { SHOP_BASE } from "@/core/lib/shop/redirects";
 import {
   OPTIONAL_ASSET_CATEGORIES,
   type AssetCategory,
-  type ProfileAsset,
 } from "@/data/lib/catalyst/marketplace/profile-collectibles";
 import type { ProfileVM } from "@/data/lib/catalyst/social/profile";
 
-import { catalogueTotal, listText, loadedRows, loadMore, unreadyState, useRouterClick, ShopCardRouterLink } from "./collectibles";
-import { useProfileAssetCategories, useProfileAssets } from "./hooks";
+import { catalogueTotal, itemCreator, listText, loadedRows, loadMore, tokenHref, unreadyState, useRouterClick, ShopCardRouterLink } from "./collectibles";
+import { useAssetCreators, useProfileAssetCategories, useProfileAssets } from "./hooks";
 import { GET_A_NAME_HREF } from "./ProfileShell";
 
 /** Where the owner's empty Assets sends them: the Shop. */
@@ -63,10 +62,6 @@ function categoryTabs(copy: ProfileCopy["screens"]): CategoryOption<AssetCategor
   ];
 }
 
-function tokenHref(asset: ProfileAsset): string {
-  return assetPage(asset.contractAddress, asset.tokenId, "token");
-}
-
 /** The owner's Assets tab: every token they hold, or one category, a page at a time. */
 export function ProfileAssetsScreen({ profile }: ProfileAssetsScreenProps) {
   const [selectedCategory, setCategory] = useState<AssetCategory | null>(null);
@@ -82,6 +77,7 @@ export function ProfileAssetsScreen({ profile }: ProfileAssetsScreenProps) {
   const category = categories.some(({ value }) => value === selectedCategory) ? selectedCategory : null;
   if (category !== selectedCategory) setCategory(category);
   const query = useProfileAssets(profile.address, category);
+  const { wallets, members } = useAssetCreators(query.data?.pages);
   const rows = query.data ? loadedRows(query.data) : [];
   const focus = useFocusNewRows(rows.length, query.dataUpdatedAt + query.errorUpdatedAt);
   const routerClick = useRouterClick();
@@ -159,6 +155,7 @@ export function ProfileAssetsScreen({ profile }: ProfileAssetsScreenProps) {
               ) : (
                 <AssetCard
                   asset={asset}
+                  creator={itemCreator(asset.urn && wallets.get(asset.urn), members)}
                   href={tokenHref(asset)}
                   navigate={routerClick}
                   linkComponent={ShopCardRouterLink}

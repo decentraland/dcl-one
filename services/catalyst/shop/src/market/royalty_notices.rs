@@ -124,7 +124,7 @@ impl Venue {
         format!(
             "WITH bound AS (SELECT LEAST(c.folded_block, $4::bigint) AS upto FROM shop.chain_cursor c \
                 WHERE c.network = $1 AND c.indexer = $10 AND {ready} \
-                  AND c.folded_block <= c.last_block AND c.folded_at <= $9), \
+                  AND c.folded_block <= c.last_block), \
              st AS (SELECT {state}, {wait} FROM (SELECT $1::text AS network) AS n {joins}) \
              SELECT st.*, bound.upto, page.* FROM bound CROSS JOIN st LEFT JOIN LATERAL ( \
              SELECT {key} AS id_key, e.block_number, e.log_index, e.block_time, e.contract_address, e.token_id::text AS token_id, \
@@ -628,8 +628,22 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(cursor, (103, i32::MAX));
+        // The database's clock can be ahead of this one, up to the clock skew.
         publish(&pool, 105).await;
-        assert_eq!(run_once(&pool, BASE).await.unwrap(), Pass::Emitted(1));
+        for (minutes, pass) in [(11, Pass::NotReady), (1, Pass::Emitted(1))] {
+            sqlx::query(
+                "UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) + make_interval(mins => $1)",
+            )
+            .bind(minutes)
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                run_once(&pool, BASE).await.unwrap(),
+                pass,
+                "{minutes} minutes ahead"
+            );
+        }
 
         pool.close().await;
         let _ = sqlx::query(sqlx::AssertSqlSafe(format!(

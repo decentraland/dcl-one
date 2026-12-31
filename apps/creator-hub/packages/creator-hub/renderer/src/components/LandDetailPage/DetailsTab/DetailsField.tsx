@@ -19,6 +19,8 @@ const INPUT = { single: FormTextInput, multi: DescriptionInput };
 type Props = {
   label: string;
   value: string;
+  /** The value's length, when its limit is not counted in plain characters. */
+  length?: number;
   max: number;
   error: FieldError;
   placeholder: string;
@@ -30,6 +32,7 @@ type Props = {
 export function DetailsField({
   label,
   value,
+  length = value.length,
   max,
   error,
   placeholder,
@@ -53,9 +56,9 @@ export function DetailsField({
           inputProps={{ 'aria-describedby': helpId, 'aria-invalid': !!error }}
         />
         <Help id={helpId}>
-          {error && <ErrorText>{t(error.key, { max: error.max })}</ErrorText>}
-          <Counter over={value.length > max ? 'over' : 'within'}>
-            {t('land_detail.details.counter', { count: value.length, max })}
+          {error && <ErrorText>{t(error.key, { min: error.min, max: error.max })}</ErrorText>}
+          <Counter over={length > max ? 'over' : 'within'}>
+            {t('land_detail.details.counter', { count: length, max })}
           </Counter>
         </Help>
       </InputSlot>

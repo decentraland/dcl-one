@@ -45,6 +45,22 @@ describe('backpack hints', () => {
     expect(emotes.equip).toHaveBeenCalledWith(3, 'urn:wave')
   })
 
+  it('a number key over an emote that a refresh took away puts nothing in the wheel', () => {
+    const s = fakeSession()
+    const equip = vi.fn()
+    const page = (list: Array<{ urn: string; name: string }>) => (
+      <SessionProvider value={s}>
+        <BackpackPage backpack={{ ...s.backpack, open: true }} emotes={{ ...s.emotes, list, equip }} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} initialTab="emotes" />
+      </SessionProvider>
+    )
+    const view = render(page([{ urn: 'urn:wave', name: 'Wave' }, { urn: 'urn:bow', name: 'Bow' }]))
+    fireEvent.mouseEnter(screen.getByRole('button', { name: 'Bow' }))
+    // sent away: the next read no longer lists it, and the pointer hasn't moved
+    view.rerender(page([{ urn: 'urn:wave', name: 'Wave' }]))
+    fireEvent.keyDown(window, { key: '1' })
+    expect(equip).not.toHaveBeenCalled()
+  })
+
   it('number keys do nothing when no emote is hovered', () => {
     const emotes = renderBackpack('emotes')
     const card = screen.getByRole('button', { name: 'Wave' })

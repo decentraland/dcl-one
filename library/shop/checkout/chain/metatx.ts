@@ -12,14 +12,15 @@ import type { ChainId } from "../../model/chain";
 import { assertReviewLive, ReviewEndedError, type ReviewToken } from "../../model/review";
 import { NATIVE_META_TX_ABI, OFFCHAIN_META_TX_ABI } from "./abi";
 import type { MetaTxStyle } from "./contracts";
-import { accountCodeKind, type WalletRequests } from "./wallet-network";
+import { accountCodeKind, askingFor, wasRefusedBeforeWallet, type WalletRequests } from "./wallet-network";
 
 type MetaTxReader = {
   call(chainId: ChainId, target: string, data: Hex): Promise<Hex>;
   code(chainId: ChainId, address: string): Promise<Hex>;
 };
 
-type RelayTransport = (url: string, request: { method: "POST"; headers: { "content-type": string }; body: string }) => Promise<{ status: number; json(): Promise<unknown> }>;
+type RelayResponse = { status: number; headers?: { get(name: string): string | null } };
+type RelayTransport = (url: string, request: { method: "POST"; headers: { "content-type": string }; body: string }) => Promise<RelayResponse & { json(): Promise<unknown> }>;
 
 export type MetaTxTarget = {
   address: string;
@@ -61,6 +62,33 @@ export function relayRefusal(body: unknown): RelayRefusal {
     ...(positive(answer.retryAt) ? { retryAt: answer.retryAt } : {}),
     ...(count(answer.quota) ? { quota: answer.quota } : {}),
   };
+}
+
+// Shared by checkout and seller writes in this document. A limit on one relay does not block another.
+const retryAfter = new Map<string, number>();
+
+export function relayCooldown(base: string): RelayRefusal | null {
+  const until = retryAfter.get(base);
+  if (until === undefined) return null;
+  if (until > Date.now()) return { error: "rate_limited", retryAt: Math.ceil(until / 1000) };
+  retryAfter.delete(base);
+  return null;
+}
+
+export function readRelayRefusal(base: string, response: RelayResponse, body: unknown): RelayRefusal {
+  const refusal = relayRefusal(body);
+  if (response.status !== 429 || refusal.error !== "rate_limited") return refusal;
+  const value = response.headers?.get("Retry-After")?.trim() ?? "";
+  const now = Date.now();
+  const until = /^\d+$/.test(value) ? now + Number(value) * 1000 : value.endsWith(" GMT") ? Date.parse(value) : NaN;
+  // A broken header must not disable the relay for the lifetime of the page.
+  if (until > now && until - now <= 86_400_000) retryAfter.set(base, Math.max(until, retryAfter.get(base) ?? 0));
+  return relayCooldown(base) ?? refusal;
+}
+
+function checkCooldown(base: string) {
+  const refusal = relayCooldown(base);
+  if (refusal) throw new GaslessUnavailableError("Relay rate limited", "relayer-rejected", refusal);
 }
 
 export class GaslessUnavailableError extends Error {
@@ -186,6 +214,8 @@ export type RelayOptions = NonceChoice & {
    * and again once it has signed, before anything goes to the relay. Ended at either point, nothing is signed for or sent.
    */
   review: ReviewToken;
+  /** Awaited before the wallet is asked to sign and again once it has: a throw stops it there, with nothing sent. */
+  check?: () => Promise<void>;
   /** Fired once the buyer signed (the prompt is gone), before the relay is called. */
   onSigned?: () => void;
   /**
@@ -214,6 +244,8 @@ export class NonceMovedError extends Error {
 export function createMetaTransactionRelay(configuredRelayer: () => string, transport: RelayTransport) {
   async function relayMetaTransaction(opts: RelayOptions): Promise<Relayed> {
     const { provider, reader, target, from, functionData } = opts;
+    const base = (opts.relayerUrl ?? configuredRelayer()).replace(/\/$/, "");
+    checkCooldown(base);
     // The type keeps the two apart; a caller that passes both anyway is refused here when they can't both hold.
     const { exactNonce, minNonce } = opts;
     if (exactNonce !== undefined && minNonce !== undefined && minNonce > exactNonce) {
@@ -229,24 +261,29 @@ export function createMetaTransactionRelay(configuredRelayer: () => string, tran
     const nonce = exactNonce ?? (minNonce !== undefined && minNonce > read ? minNonce : read);
     const typed = metaTxTypedData(target, from, nonce, functionData);
 
+    await opts.check?.();
     assertReviewLive(opts.review);
+    checkCooldown(base);
     let signature: Hex;
     try {
-      signature = (await provider.request({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed)] })) as Hex;
+      signature = (await provider.request(askingFor({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed)] }, { review: opts.review }))) as Hex;
     } catch (e) {
       // The review ended while the wallet signed (its signer checks it too): that, not a signing failure.
       if (e instanceof ReviewEndedError) throw e;
+      // The page refused it for a reason of its own, which another way of sending it doesn't lift.
+      if (wasRefusedBeforeWallet(e)) throw e;
       if (declined(e)) throw new SignatureDeclinedError((e as Error)?.message ?? "Signature declined");
       throw new GaslessUnavailableError((e as Error)?.message ?? "The wallet could not sign", "signing-failed");
     }
     signature = normalizeSignature(signature);
+    await opts.check?.();
     // The wallet's wait: the review may have ended while it asked.
     assertReviewLive(opts.review);
     opts.onSigned?.();
 
     const data = encodeExecuteMetaTransaction(target.metaTx, from, functionData, signature);
     opts.onSignedCall?.({ to: target.address, data, nonce });
-    const txHash = await relaySignedMetaTransaction({ from, to: target.address, data, relayerUrl: opts.relayerUrl, fetchImpl: opts.fetchImpl, review: opts.review });
+    const txHash = await relaySignedMetaTransaction({ from, to: target.address, data, relayerUrl: base, fetchImpl: opts.fetchImpl, review: opts.review });
     return { txHash, nonce };
   }
 
@@ -260,25 +297,27 @@ export function createMetaTransactionRelay(configuredRelayer: () => string, tran
     // The buyer's confirmation this call is for, read right before the relay is asked: ended, nothing is sent.
     assertReviewLive(opts.review);
     const base = (opts.relayerUrl ?? configuredRelayer()).replace(/\/$/, "");
+    checkCooldown(base);
     const fetchImpl = opts.fetchImpl ?? transport;
     type RelayerBody = { ok?: boolean; txHash?: string; message?: string; code?: unknown; error?: unknown; not_sent?: unknown };
     let body: RelayerBody | null = null;
-    let status = 0;
+    let response: RelayResponse;
     try {
       const res = await fetchImpl(`${base}/transactions`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ transactionData: { from, params: [opts.to, data] } }),
       });
-      status = res.status;
+      response = res;
       body = (await res.json().catch(() => null)) as RelayerBody | null;
     } catch (e) {
       throw new GaslessUnavailableError((e as Error)?.message ?? "relayer unreachable", "relayer-unreachable");
     }
+    const { status } = response;
     if (!body) throw new GaslessUnavailableError(`relayer answered ${status} with no body`, "relayer-unreachable");
     if (body.ok !== false && body.txHash) return body.txHash as Hex;
     const reason = refusedBeforeBroadcast(body) ? "relayer-rejected" : "relayer-unreachable";
-    throw new GaslessUnavailableError(body.message ?? `relayer ${status}`, reason, relayRefusal(body));
+    throw new GaslessUnavailableError(body.message ?? `relayer ${status}`, reason, readRelayRefusal(base, response, body));
   }
 
   return { relayMetaTransaction, relaySignedMetaTransaction };

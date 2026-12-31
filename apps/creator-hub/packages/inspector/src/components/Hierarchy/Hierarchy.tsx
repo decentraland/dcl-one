@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AiOutlineSearch as SearchIcon } from 'react-icons/ai';
 import { VscClose as ClearIcon } from 'react-icons/vsc';
 import type { Entity } from '@dcl/ecs';
+import { EditorNodeTypePrefab } from '@dcl/one-ui';
 
 import { CAMERA, PLAYER, ROOT, findParent } from '../../lib/sdk/tree';
 import { useEntitiesWith } from '../../hooks/sdk/useEntitiesWith';
@@ -11,6 +12,11 @@ import { withSdk } from '../../hoc/withSdk';
 import './Hierarchy.css';
 import { useAppSelector } from '../../redux/hooks';
 import { selectCustomAssets } from '../../redux/app';
+import { findCopy } from '../../lib/sdk/levels';
+import { getTop } from '../../lib/sdk/stage';
+import { cx } from '../../lib/utils/cx';
+import { CopyRowTools, useCopyRow, useIsLevel, useLevelTabs } from '../Levels';
+import ActionArea from '../Tree/ActionArea/ActionArea';
 import { TextField } from '../ui';
 import { ContextMenu } from './ContextMenu';
 import PlayerTree from './PlayerTree';
@@ -48,22 +54,35 @@ const HierarchyIcon = withSdk<{ value: Entity }>(({ sdk, value }) => {
     return node && node.children.length > 0;
   }, [value]);
 
+  const row = useCopyRow(value);
+  const isLevel = useIsLevel(value);
+  const isPart = !!row && !row.isCopy;
+  const isInnerCopy = isPart && sdk.components.LevelInstance.has(value);
+
   if (value === ROOT) {
     return <span style={{ marginRight: '4px' }}></span>;
   } else if (value === PLAYER) {
     return <span className="tree-icon player-icon"></span>;
   } else if (value === CAMERA) {
     return <span className="tree-icon camera-icon"></span>;
+  } else if (isLevel || isInnerCopy) {
+    return (
+      <EditorNodeTypePrefab
+        className={cx('tree-icon', isLevel ? 'copy-icon' : 'part-icon')}
+        size={16}
+        aria-hidden
+      />
+    );
   } else if (isCustom) {
-    return <span className="tree-icon custom-icon"></span>;
+    return <span className={cx('tree-icon custom-icon', { 'part-icon': isPart })}></span>;
   } else if (isGroup) {
-    return <span className="tree-icon group-icon"></span>;
+    return <span className={cx('tree-icon group-icon', { 'part-icon': isPart })}></span>;
   } else if (isSmart) {
-    return <span className="tree-icon smart-icon"></span>;
+    return <span className={cx('tree-icon smart-icon', { 'part-icon': isPart })}></span>;
   } else if (isTile) {
-    return <span className="tree-icon tile-icon"></span>;
+    return <span className={cx('tree-icon tile-icon', { 'part-icon': isPart })}></span>;
   } else {
-    return <span className="tree-icon entity-icon"></span>;
+    return <span className={cx('tree-icon entity-icon', { 'part-icon': isPart })}></span>;
   }
 });
 
@@ -87,6 +106,7 @@ const Hierarchy = withSdk(({ sdk }) => {
     isOpen,
     isHidden,
     canRename,
+    canAddChild,
     canRemove,
     canDuplicate,
     canDrag,
@@ -94,6 +114,10 @@ const Hierarchy = withSdk(({ sdk }) => {
     centerViewOnEntity,
     isRoot,
   } = useTree();
+  const levelTabs = useLevelTabs();
+  // An open level has one top, and no player or camera.
+  const top = getTop(sdk.engine);
+  const rootEntity = top ?? ROOT;
   const selectedEntities = useEntitiesWith(components => components.Selection);
   const [lastSelectedItem, setLastSelectedItem] = useState<Entity | undefined>(undefined);
   const [search, setSearch] = useState('');
@@ -104,8 +128,9 @@ const Hierarchy = withSdk(({ sdk }) => {
 
   // Entities that match the search (or have a matching descendant), or null when not filtering
   const visibleEntities = useMemo(
-    () => (searchTerm ? filterEntityTree([ROOT, CAMERA], getChildren, getLabel, searchTerm) : null),
-    [searchTerm, getChildren, getLabel],
+    () =>
+      searchTerm ? filterEntityTree([rootEntity, CAMERA], getChildren, getLabel, searchTerm) : null,
+    [searchTerm, rootEntity, getChildren, getLabel],
   );
   const isFiltering = visibleEntities !== null;
 
@@ -155,10 +180,10 @@ const Hierarchy = withSdk(({ sdk }) => {
       }
     };
 
-    traverse(ROOT);
+    traverse(rootEntity);
 
     return entities;
-  }, [getFilteredChildren, isOpenInTree, isHiddenInTree]);
+  }, [rootEntity, getFilteredChildren, isOpenInTree, isHiddenInTree]);
 
   const handleRangeSelection = useCallback(
     (fromEntity: Entity, toEntity: Entity) => {
@@ -294,7 +319,32 @@ const Hierarchy = withSdk(({ sdk }) => {
     setScrollTarget(null);
   }, [scrollTarget, tree, visibleEntities]);
 
-  const showPlayer = !isFiltering || 'player'.includes(searchTerm);
+  const showPlayer = top === undefined && (!isFiltering || 'player'.includes(searchTerm));
+
+  const openCopy = useCallback(
+    (entity: Entity): boolean => {
+      const copy = levelTabs ? findCopy(sdk.engine, entity) : null;
+      if (copy?.top !== entity) return false;
+      levelTabs?.open(copy.link.level, entity);
+      return true;
+    },
+    [sdk, levelTabs],
+  );
+  const handleDoubleSelect = useCallback(
+    (entity: Entity) => {
+      if (!openCopy(entity)) centerViewOnEntity(entity);
+    },
+    [openCopy, centerViewOnEntity],
+  );
+  const renderActionArea = useCallback(
+    (entity: Entity) => (
+      <>
+        <CopyRowTools entity={entity} />
+        <ActionArea entity={entity} />
+      </>
+    ),
+    [],
+  );
 
   const props = {
     getExtraContextMenu: ContextMenu,
@@ -303,7 +353,7 @@ const Hierarchy = withSdk(({ sdk }) => {
     onRemove: remove,
     onRename: rename,
     onSelect: handleSelect,
-    onDoubleSelect: centerViewOnEntity,
+    onDoubleSelect: handleDoubleSelect,
     onSetOpen: handleSetOpen,
     onDuplicate: duplicate,
     getId: getId,
@@ -315,12 +365,14 @@ const Hierarchy = withSdk(({ sdk }) => {
     isSelected: isSelected,
     isHidden: isHiddenInTree,
     canRename: canRename,
+    canAddChild: canAddChild,
     canRemove: canRemove,
     canDuplicate: canDuplicate,
     canDrag: canDrag,
     canReorder: canReorder,
     onLastSelectedChange: handleLastSelectedChange,
     isRoot: isRoot,
+    renderActionArea,
   };
 
   return (
@@ -353,12 +405,14 @@ const Hierarchy = withSdk(({ sdk }) => {
         {showPlayer && (
           <PlayerTree onSelect={(entity, multiple) => void select(entity, !!multiple)} />
         )}
+        {top === undefined && (
+          <EntityTree
+            value={CAMERA}
+            {...props}
+          />
+        )}
         <EntityTree
-          value={CAMERA}
-          {...props}
-        />
-        <EntityTree
-          value={ROOT}
+          value={rootEntity}
           {...props}
         />
       </div>

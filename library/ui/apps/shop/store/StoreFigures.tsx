@@ -16,23 +16,37 @@ import styles from './MyStore.module.css'
 /** Which currency the page's amounts are written in; read by every {@link StoreAmount} without threading it through. */
 export const StoreCurrencyContext = createContext<StoreCurrency>('mana')
 
-/** The MANA mark and figure, as every MANA amount on the page writes it. */
-export function StoreMana({ wei, size = 14 }: { wei: bigint; size?: number }) {
+/**
+ * The MANA mark and figure, as every MANA amount on the page writes it. The store's totals add up both networks, and take
+ * Ethereum's mark, which names no network on hover; an amount on one network takes that one's.
+ */
+export function StoreMana({ wei, size = 14, network }: { wei: bigint; size?: number; network?: 'ethereum' | 'polygon' }) {
   return (
     <>
-      <ShopManaMark network="polygon" size={size} />
+      <ShopManaMark network={network} size={size} tip={network !== undefined} />
       {mana(wei)}
     </>
+  )
+}
+
+/** A figure no read could tell: a dash, said in words to a screen reader. Never a zero. */
+export function StoreUnknown() {
+  return (
+    <span data-testid="store-unknown">
+      <span aria-hidden>—</span>
+      <span className={styles.hidden}>{t('myStore.unavailable')}</span>
+    </span>
   )
 }
 
 /**
  * An amount in MANA, or in dollars when the creator switched to them. Without a dollar figure (a day the server
  * has no rate for, or a total it does not price) it says so with a dash rather than showing MANA under a dollar
- * heading.
+ * heading. One that could not be read (`null`) is a dash too.
  */
-export function StoreAmount({ wei, usd }: { wei: bigint; usd: number | null | undefined }) {
+export function StoreAmount({ wei, usd, network }: { wei: bigint | null; usd: number | null | undefined; network?: 'ethereum' | 'polygon' }) {
   const currency = useContext(StoreCurrencyContext)
+  if (wei == null) return <StoreUnknown />
   if (currency === 'usd') {
     return usd == null ? (
       <span title={t('myStore.noUsd')}>—</span>
@@ -45,7 +59,7 @@ export function StoreAmount({ wei, usd }: { wei: bigint; usd: number | null | un
       </>
     )
   }
-  return <StoreMana wei={wei} />
+  return <StoreMana wei={wei} network={network} />
 }
 
 /** Whether {@link StoreDelta} draws anything, so a tile's bottom row knows if it is already spoken for. */

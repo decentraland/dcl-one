@@ -13,6 +13,7 @@ import { COLLECTION_V2_ABI, ERC721_ABI } from "@shop/market/lib/contracts";
 import { BOOK } from "@shop/payment/fixtures";
 import { nftRow } from "../fixtures";
 import { RpcError } from "../lib/rpc";
+import { WalletAccountChangedError } from "../lib/tx";
 import { fakeChain, fakeShop, fakeWallet, noWait } from "../testing";
 import { TransferDialog } from "./TransferDialog";
 
@@ -93,7 +94,7 @@ describe("TransferDialog", () => {
     const { wallet } = await ready();
     wallet.failNext("eth_sendTransaction", Object.assign(new Error("User rejected the request."), { code: 4001 }));
     await confirm();
-    expect(await screen.findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet. Nothing was sent.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("The request was cancelled. Nothing was sent.");
     expect(wallet.sent).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(within(await screen.findByTestId("shop-transfer-confirm")).getByTestId("shop-transfer-address").textContent!.toLowerCase()).toBe(TO);
@@ -145,6 +146,7 @@ describe("TransferDialog", () => {
 
   it.each([
     ["0x0000000000000000000000000000000000000000", "That address can't receive items."],
+    ["0x000000000000000000000000000000000000dEaD", "That address can't receive items."],
     [fakeWallet().address, "That's your own address. Enter a different one."],
   ])("should not go on with %s", async (address, says) => {
     await ready();
@@ -224,6 +226,17 @@ describe("TransferDialog", () => {
       expect(wallet.sent).toHaveLength(0);
     });
 
+    it.each<[string, Error, string]>([
+      ["its sign-in ends", Object.assign(new Error("ended"), { code: 4100 }), "Nothing was sent. Try again in a moment."],
+      ["it signs for another account", new WalletAccountChangedError(), "Your sign-in changed before this was sent, so it wasn't. Try again."],
+    ])("should tell an email account nothing of a wallet when %s", async (_when, error, text) => {
+      const { wallet } = await ready({ item: true, network, managed: true });
+      wallet.failNext("eth_signTypedData_v4", error);
+      await confirm("There is no network fee.");
+      expect(await screen.findByRole("alert")).toHaveTextContent(text);
+      expect(wallet.sent).toHaveLength(0);
+    });
+
     it.each<[string, boolean]>([
       ["changes", false],
       ["changes and comes back", true],
@@ -261,8 +274,11 @@ describe("TransferDialog", () => {
   });
 
   describe("what is at the address", () => {
-    const at = (code: Hex, refuses = false): Parameters<typeof fakeChain>[0] => ({
+    /** `elsewhere`: what is at the address on the other chain; null when that chain doesn't answer. */
+    const at = (code: Hex, refuses = false, elsewhere?: Hex | null): Parameters<typeof fakeChain>[0] => ({
+      chainId: 1,
       code: { [TO]: code },
+      ...(elsewhere === null ? {} : { elsewhere: elsewhere ? { [TO]: elsewhere } : {} }),
       contracts: {
         [BOOK.registrar.contract]: {
           abi: ERC721_ABI,
@@ -286,6 +302,7 @@ describe("TransferDialog", () => {
       await waitFor(() => expect(transfer()).toBeEnabled());
       expect(screen.queryByTestId("shop-transfer-contract")).toBeNull();
       expect(screen.queryByTestId("shop-transfer-refuses")).toBeNull();
+      expect(screen.queryByTestId("shop-transfer-other-chain-unread")).toBeNull();
     });
 
     it("should say that it is a contract before it can be confirmed, and let it go on", async () => {
@@ -298,6 +315,50 @@ describe("TransferDialog", () => {
       fireEvent.click(transfer());
       await screen.findByTestId("shop-transfer-done");
       expect(wallet.sent).toHaveLength(1);
+    });
+
+    it("should say that a contract is at the address on the other chain alone, and let it go on", async () => {
+      const { wallet } = await ready({ network: at("0x", false, "0x6001") });
+      await review();
+      expect(await screen.findByTestId("shop-transfer-other-chain")).toHaveTextContent("This address is a contract on Polygon, but not on Ethereum. What you send to it on Ethereum can be lost.");
+      expect(screen.getByTestId("shop-transfer-other-chain")).toHaveAttribute("role", "alert");
+      expect(screen.queryByTestId("shop-transfer-other-chain-unread")).toBeNull();
+      expect(screen.queryByTestId("shop-transfer-contract")).toBeNull();
+      await waitFor(() => expect(transfer()).toBeEnabled());
+      fireEvent.click(transfer());
+      await screen.findByTestId("shop-transfer-done");
+      expect(wallet.sent).toHaveLength(1);
+    });
+
+    it("should say when the other chain couldn't be read for an address with nothing here, and let it go on", async () => {
+      const { wallet } = await ready({ network: at("0x", false, null) });
+      await review();
+      // Nothing is said while the address is still being read.
+      expect(transfer()).toBeDisabled();
+      expect(screen.queryByTestId("shop-transfer-other-chain-unread")).toBeNull();
+      const unread = await screen.findByTestId("shop-transfer-other-chain-unread");
+      expect(unread).toHaveTextContent("We couldn't check whether this address is a contract on Polygon. If it is, what you send to it on Ethereum can be lost.");
+      // It may show after the review is on screen, and nothing is known to be wrong: told, not alerted.
+      expect(unread).toHaveAttribute("role", "status");
+      expect(screen.queryByTestId("shop-transfer-other-chain")).toBeNull();
+      await waitFor(() => expect(transfer()).toBeEnabled());
+      fireEvent.click(transfer());
+      await screen.findByTestId("shop-transfer-done");
+      expect(wallet.sent).toHaveLength(1);
+    });
+
+    it("should say nothing of an unread other chain for a contract that is here", async () => {
+      await ready({ network: at("0x6001", false, null) });
+      await review();
+      expect(await screen.findByTestId("shop-transfer-contract")).toBeInTheDocument();
+      expect(screen.queryByTestId("shop-transfer-other-chain-unread")).toBeNull();
+    });
+
+    it("should say nothing of the other chain for a contract that is here too", async () => {
+      await ready({ network: at("0x6001", false, "0x6001") });
+      await review();
+      expect(await screen.findByTestId("shop-transfer-contract")).toBeInTheDocument();
+      expect(screen.queryByTestId("shop-transfer-other-chain")).toBeNull();
     });
 
     it("should not let it be confirmed for one that can't receive it, and ask again for another address", async () => {

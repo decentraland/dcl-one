@@ -3,11 +3,11 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { Button } from '../../../components/Button/Button'
-import { GeneralDownArrow } from '../../../foundations/icons/general'
+import { GeneralDownArrow, GeneralPlayers } from '../../../foundations/icons/general'
 import { t } from '../../../../shop/discovery/intl'
 import { rarityMedia } from '../../../../shop/discovery/lib/rarity'
 import { usdOfSale, type RateBook } from '../../../../shop/market/manaUsd'
-import { weiOf } from '../../../../shop/market/sales'
+import { saleNetwork, weiOf } from '../../../../shop/market/sales'
 import { royaltyOf, type RoyaltyRow, type TopOwner, type TopOwnersSort } from '../../../../shop/market/storeAudience'
 import type { Buyer, Collectors, Delta } from '../../../../shop/market/storeMetrics'
 import type { RangeKey } from '../../../../shop/market/storeRange'
@@ -22,11 +22,12 @@ import {
   StoreMana,
   StoreTile,
   StoreTileAction,
-  StoreTileUnit
+  StoreTileUnit,
+  StoreUnknown
 } from './StoreFigures'
 import type { StoreProfiles } from './StoreOverview'
 import {
-  StoreEmpty,
+  StoreEmpty, StoreUnavailable,
   StoreFeed,
   StoreItemCell,
   StoreListFoot,
@@ -50,7 +51,8 @@ export function StoreAudienceTiles({
   onToggleRoyalties
 }: {
   stats: StoreStats
-  collectors: Collectors
+  /** Null when the sales could not be read. */
+  collectors: Collectors | null
   royaltiesDelta: Delta | null
   period: RangeKey
   royaltiesOpen: boolean
@@ -64,9 +66,11 @@ export function StoreAudienceTiles({
         testId="store-tile-collectors"
         mark="👥"
         hint={t('myStore.collectorsHint')}
-        value={<span data-testid="store-collectors">{collectors.total.toLocaleString('en-US')}</span>}
+        value={<span data-testid="store-collectors">{collectors ? collectors.total.toLocaleString('en-US') : <StoreUnknown />}</span>}
         foot={
-          collectors.total === 0 ? (
+          !collectors ? (
+            t('myStore.unavailable')
+          ) : collectors.total === 0 ? (
             t('myStore.tileCollectorsNone')
           ) : (
             <>
@@ -107,7 +111,7 @@ export function StoreAudienceTiles({
                     {
                       m: chunk => (
                         <>
-                          <ShopManaMark network="polygon" size={12} />
+                          <ShopManaMark network="ethereum" size={12} tip={false} />
                           {chunk}
                         </>
                       )
@@ -135,7 +139,16 @@ export function StoreAudienceTiles({
             ) : null
           }
         />
-      ) : null}
+      ) : (
+        <StoreTile
+          label={t('myStore.tileRoyalties')}
+          testId="store-tile-royalties"
+          mark="🤝"
+          hint={t('myStore.royaltiesHint')}
+          value={<StoreUnknown />}
+          foot={t('myStore.unavailable')}
+        />
+      )}
     </div>
   )
 }
@@ -217,12 +230,12 @@ export function StoreRoyalties({
                 </td>
                 <td data-money data-dim>
                   <StoreMoney>
-                    <StoreAmount wei={weiOf(row.priceWei)} usd={usdOfSale({ ...at, price: row.priceWei }, rateBook)} />
+                    <StoreAmount wei={weiOf(row.priceWei)} usd={usdOfSale({ ...at, price: row.priceWei }, rateBook)} network={saleNetwork(row.network)} />
                   </StoreMoney>
                 </td>
                 <td data-money data-testid="store-royalty-amount">
                   <StoreMoney>
-                    <StoreAmount wei={weiOf(row.royaltyWei)} usd={usdOfSale({ ...at, price: row.royaltyWei }, rateBook)} />
+                    <StoreAmount wei={weiOf(row.royaltyWei)} usd={usdOfSale({ ...at, price: row.royaltyWei }, rateBook)} network={saleNetwork(row.network)} />
                   </StoreMoney>
                 </td>
               </tr>
@@ -251,17 +264,19 @@ export function StoreRoyalties({
 
 type BuyerColumn = 'items' | 'collections' | 'last' | 'spent'
 const BUYERS_PER_PAGE = 5
+const NO_BUYERS: Buyer[] = []
 
 /** Everyone who bought in the period, ranked by what they spent, five at a time. */
 export function StoreBuyers({
-  buyers,
+  buyers: read,
   profiles,
   onShown,
   buyerUsd,
   accountHref,
   onTrack = () => {}
 }: {
-  buyers: Buyer[]
+  /** Null when the sales could not be read. */
+  buyers: Buyer[] | null
   /** Names and faces by lowercased address. */
   profiles: StoreProfiles | undefined
   /**
@@ -273,6 +288,7 @@ export function StoreBuyers({
   accountHref: (address: string) => string
   onTrack?: Track
 }) {
+  const buyers = read ?? NO_BUYERS
   const [sort, setSort] = useState<ColumnSort<BuyerColumn> | null>(null)
   const [page, setPage] = useState(0)
   const sorted = useMemo(() => {
@@ -314,7 +330,9 @@ export function StoreBuyers({
   })
   return (
     <StorePanel title={t('myStore.buyers')} titleId="store-buyers-h" hint={t('myStore.buyersHint')} align="baseline">
-      {buyers.length === 0 ? (
+      {!read ? (
+        <StoreUnavailable testId="store-buyers-unavailable" icon={<GeneralPlayers size={32} />} />
+      ) : buyers.length === 0 ? (
         <StoreEmpty testId="store-buyers-none">{t('myStore.noBuyers')}</StoreEmpty>
       ) : (
         <StoreFeed
@@ -375,11 +393,12 @@ const OWNER_COLUMNS: { key: TopOwnersSort; label: string; first: SortDir }[] = [
 ]
 
 /**
- * Who holds the creator's items today, however they got them, ranked and paged on the server. Without an answer
- * (a store too large to rank) it says so; hidden by the host while the read fails for any other reason.
+ * Who holds the creator's items today, however they got them, ranked and paged on the server. Without a ranking it
+ * says whether the store is too large for one or none can be read now; the host hides it for any other failure.
  */
 export function StoreOwners({
   owners,
+  tooLarge = false,
   sort,
   onSort,
   page,
@@ -390,6 +409,7 @@ export function StoreOwners({
   onTrack = () => {}
 }: {
   owners: { data: TopOwner[]; total: number } | undefined
+  tooLarge?: boolean
   sort: ColumnSort<TopOwnersSort>
   onSort: (sort: ColumnSort<TopOwnersSort>) => void
   page: number
@@ -418,7 +438,9 @@ export function StoreOwners({
       }
     >
       {!owners ? (
-        <StoreEmpty testId="store-owners-unavailable">{t('myStore.ownersUnavailable')}</StoreEmpty>
+        <StoreEmpty testId="store-owners-unavailable">
+          {t(tooLarge ? 'myStore.ownersTooMany' : 'myStore.ownersUnavailable')}
+        </StoreEmpty>
       ) : owners.total === 0 ? (
         <StoreEmpty testId="store-owners-none">{t('myStore.noOwners')}</StoreEmpty>
       ) : (

@@ -41,7 +41,7 @@ The Decentraland Creator Hub Monorepo is a comprehensive ecosystem for creating,
 
 ### Runtime & Language
 
-- **Runtime**: Node.js 22.x
+- **Runtime**: Node.js 24.x or higher
 - **Language**: TypeScript 7.0.2
 - **Module System**: ESM (ES Modules)
 

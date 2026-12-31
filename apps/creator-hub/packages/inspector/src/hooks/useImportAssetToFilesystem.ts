@@ -23,6 +23,8 @@ type ImportCatalogAssetOptions = {
   skipContent?: (path: string) => boolean;
   /** The path a file of the item gets in its folder, when it isn't its own. */
   renameContent?: (path: string) => string;
+  /** The caller places the item in the scene next, and reports `Add Item` itself. */
+  willPlace?: boolean;
 };
 
 export function useImportAssetToFilesystem() {
@@ -39,7 +41,10 @@ export function useImportAssetToFilesystem() {
   );
 
   const importCatalogAssetToFilesystem = useCallback(
-    async (asset: Asset, { skipContent, renameContent }: ImportCatalogAssetOptions = {}) => {
+    async (
+      asset: Asset,
+      { skipContent, renameContent, willPlace }: ImportCatalogAssetOptions = {},
+    ) => {
       const fileContent: Record<string, Uint8Array> = {};
       const destFolder = DIRECTORY.ASSET_PACKS;
       const assetPackageName = getAssetFolderName(asset);
@@ -94,13 +99,15 @@ export function useImportAssetToFilesystem() {
         dispatch(saveAnimatedThumbnail({ content: animatedThumbnail, path: thumbnailPath }));
       }
 
-      analytics.track(Event.ADD_ITEM, {
-        itemId: asset.id,
-        itemName: asset.name,
-        itemPath: assetPath ?? '',
-        isSmart: false,
-        isCustom: false,
-      });
+      if (!willPlace) {
+        analytics.track(Event.ADD_ITEM, {
+          itemId: asset.id,
+          itemName: asset.name,
+          itemPath: assetPath ?? '',
+          isSmart: false,
+          isCustom: false,
+        });
+      }
 
       return {
         basePath: withAssetDir(`${destFolder}/${assetPackageName}`),

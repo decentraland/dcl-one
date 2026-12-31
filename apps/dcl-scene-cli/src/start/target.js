@@ -32,12 +32,6 @@
       const nextKind = world ? 'world' : 'land';
       try { sessionStorage.setItem('target-tab:' + location.pathname + ':' + nextKind, nextKind); } catch {}
     }
-    if (form.action.endsWith('/target/connect')) {
-      // Keep the selected destination visible while authorization opens separately.
-      form.target = '_blank';
-      const before = document.querySelector('.bar__acct')?.outerHTML;
-      pageRefreshWhen((doc) => doc.getElementById('connect-pending') || doc.querySelector('.bar__acct')?.outerHTML !== before, 300000);
-    }
     if (form.matches('.tgt__scene-remove')) {
       event.preventDefault();
       const button = form.querySelector('button');

@@ -59,7 +59,7 @@ function whiteOpacity(shown: number[], background: number[]): number {
 /** Samples the screenshot across each neighbour, where a hard cut would show, and the current slide. */
 async function sample(): Promise<Sample> {
   const geometry = await browser.evaluate<{
-    middle: number
+    sampleY: number
     current: number[]
     ramps: number[][]
     mask: string
@@ -70,7 +70,8 @@ async function sample(): Promise<Sample> {
     const s = current.querySelector('img').getBoundingClientRect()
     const left = Math.ceil(c.left), right = Math.floor(Math.min(c.right, innerWidth)) - 1
     return {
-      middle: Math.round(s.top + s.height / 2),
+      // Sample above the centred navigation arrows so their fill does not mask the fade.
+      sampleY: Math.round(s.top + s.height / 3),
       current: [Math.ceil(s.left) + 2, Math.round(s.left + s.width / 2), Math.floor(s.right) - 3],
       ramps: [...track.children]
         .filter((slide) => slide !== current && Number(getComputedStyle(slide).opacity) > 0)
@@ -84,7 +85,7 @@ async function sample(): Promise<Sample> {
     }
   })()`)
   const xs = [...geometry.current, ...geometry.ramps.flat()]
-  const points = JSON.stringify(xs.map((x) => [x, geometry.middle]))
+  const points = JSON.stringify(xs.map((x) => [x, geometry.sampleY]))
   const pixels = async () => {
     const png = (await browser.session.send('Page.captureScreenshot', { format: 'png' })) as {
       data: string

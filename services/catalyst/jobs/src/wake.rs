@@ -56,23 +56,35 @@ pub(super) struct Wakes {
 }
 
 #[derive(Default)]
-struct Subscribers(Mutex<HashMap<&'static str, Vec<Weak<Notify>>>>);
+struct Subscribers(Mutex<HashMap<&'static str, Vec<Subscription>>>);
+
+struct Subscription {
+    job: Weak<Notify>,
+    catch_up: bool,
+}
 
 impl Subscribers {
     fn subscribe(&self, topics: &[&'static str]) -> Arc<Notify> {
+        self.register(topics, true)
+    }
+
+    fn register(&self, topics: &[&'static str], catch_up: bool) -> Arc<Notify> {
         let wake = Arc::new(Notify::new());
         let mut by_topic = self.0.lock();
         for &topic in topics {
             let jobs = by_topic.entry(topic).or_default();
-            jobs.retain(|job| job.strong_count() > 0);
-            jobs.push(Arc::downgrade(&wake));
+            jobs.retain(|s| s.job.strong_count() > 0);
+            jobs.push(Subscription {
+                job: Arc::downgrade(&wake),
+                catch_up,
+            });
         }
         wake
     }
 
     fn signal(&self, topic: &str) {
         if let Some(jobs) = self.0.lock().get(topic) {
-            for job in jobs.iter().filter_map(Weak::upgrade) {
+            for job in jobs.iter().filter_map(|s| s.job.upgrade()) {
                 // One pending permit per job even when several topics fired.
                 job.notify_one();
             }
@@ -81,7 +93,11 @@ impl Subscribers {
 
     fn catch_up(&self) {
         for jobs in self.0.lock().values() {
-            for job in jobs.iter().filter_map(Weak::upgrade) {
+            for job in jobs
+                .iter()
+                .filter(|s| s.catch_up)
+                .filter_map(|s| s.job.upgrade())
+            {
                 job.notify_one();
             }
         }
@@ -277,8 +293,18 @@ impl Jobs {
             .is_some_and(|subscribers| {
                 subscribers
                     .iter()
-                    .any(|subscriber| std::ptr::eq(subscriber.as_ptr(), Arc::as_ptr(signal)))
+                    .any(|subscriber| std::ptr::eq(subscriber.job.as_ptr(), Arc::as_ptr(signal)))
             })
+    }
+
+    /// Only actual messages can advance this timer. Use when an ordinary
+    /// periodic pass covers missed notifications, including during reconnect.
+    pub fn message_signal(&self, topic: &'static str) -> Arc<Notify> {
+        let signal = self.wakes.subscribers.register(&[topic], false);
+        if self.wakes.pool.is_some() {
+            self.start_listener();
+        }
+        signal
     }
 
     /// A request consumes the pending permit. No observer or timer is needed.
@@ -372,6 +398,8 @@ async fn listen(
     loop {
         let registered = async {
             let mut listener = PgListener::connect_with(pool).await?;
+            // A lost connection comes back through this loop, which catches up.
+            listener.eager_reconnect(false);
             listener.listen_all(channels.iter().copied()).await?;
             Ok::<_, sqlx::Error>(listener)
         };
@@ -395,8 +423,9 @@ async fn listen(
                         payloads.dispatch(message.channel(), message.payload());
                     }
                     Ok(Ok(None)) => {
-                        subscribers.catch_up();
-                        payloads.catch_up();
+                        return Err(sqlx::Error::Io(
+                            std::io::ErrorKind::ConnectionAborted.into(),
+                        ));
                     }
                     Ok(Err(error)) => return Err(error),
                     Err(_) => {
@@ -523,6 +552,14 @@ mod tests {
         let held = pool.acquire().await.unwrap();
         assert_eq!(send_batch(&pool, "batch").await, "busy");
         drop(held);
+        // The pool takes the connection back on a task of its own.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while pool.num_idle() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
         let mut listener = PgListener::connect_with(
             &PgPoolOptions::new().connect_lazy_with((*pool.connect_options()).clone()),
         )
@@ -531,16 +568,18 @@ mod tests {
         listener.listen(CHANNEL).await.unwrap();
         let jobs = Jobs::new();
         let signal = Arc::new(Notify::new());
+        // A send that misses its 50 ms budget on a loaded host is retried
+        // after one interval. Keep the interval longer than the quiet window.
         jobs.forward_wakes(
             signal.clone(),
             pool.clone(),
             "batch",
-            Duration::from_secs(60),
+            Duration::from_secs(2),
         );
         for _ in 0..100 {
             signal.notify_one();
         }
-        let first = tokio::time::timeout(Duration::from_secs(3), listener.recv())
+        let first = tokio::time::timeout(Duration::from_secs(30), listener.recv())
             .await
             .unwrap()
             .unwrap();
@@ -1019,6 +1058,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn repeated_reconnects_do_not_invent_messages() {
+        let jobs = Jobs::new();
+        let messages = jobs.message_signal("purchase");
+        let regular = jobs.lazy_signal("purchase");
+        for _ in 0..10 {
+            jobs.wakes.subscribers.catch_up();
+            assert!(regular.notified().now_or_never().is_some());
+            assert!(messages.notified().now_or_never().is_none());
+        }
+        jobs.wakes.subscribers.dispatch(&[], CHANNEL, "purchase");
+        assert!(messages.notified().now_or_never().is_some());
+        assert!(regular.notified().now_or_never().is_some());
+    }
+
+    #[tokio::test]
     async fn channel_filters_and_reconnect_catch_up_only_signal_live_subscribers() {
         let subscribers = Subscribers::default();
         let all = subscribers.subscribe(&["all"]);
@@ -1059,6 +1113,13 @@ mod tests {
         .unwrap();
         assert_eq!(stopped, [true]);
         receive().await.expect("catch up after reconnect");
+        // The loop that registers and catches up made the new connection.
+        let report = jobs.report();
+        assert_eq!(
+            report[0].last_error.as_deref(),
+            Some("job wake listener disconnected"),
+            "{report:?}"
+        );
         notify(&pool, "reconnected").await;
         receive().await.expect("message on replacement session");
         assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());

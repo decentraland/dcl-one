@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../test-setup";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -10,6 +10,7 @@ import { SIGNED_OUT, type Session } from "@shop/model/settlement";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import type { MarketplaceAudience } from "@shop/market/access-rule";
+import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 import { fixtureHost, type SessionKind } from "../discovery/fixtures";
 import { MarketplaceGate } from "./MarketplaceGate";
 import { marketplaceAccess, marketplaceSession } from "@shop/market/access-rule";
@@ -138,6 +139,124 @@ describe("a web3-only Marketplace page (selling)", () => {
     expect(router.state.location.pathname).toBe("/shop/token/x/1/sell");
     expect(screen.queryByText("SELL PAGE")).toBeNull();
     expect(screen.queryByText("OVERVIEW")).toBeNull();
+  });
+});
+
+describe("a page an email account may open while it can send on Ethereum", () => {
+  beforeEach(() => vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {}))));
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    setThirdwebSession(null);
+  });
+
+  function page(flags: Record<string, boolean> | null) {
+    primeRemoteFlags(flags);
+    const router = createMemoryRouter(
+      [
+        { path: "/shop/page", element: <MarketplaceGate audience="web3" ethereumByEmail><p>PAGE</p></MarketplaceGate> },
+        { path: "/shop/overview", element: <p>OVERVIEW</p> },
+      ],
+      { initialEntries: ["/shop/page"] },
+    );
+    const host = fixtureHost("web2");
+    setThirdwebSession({ token: "example-session-1", address: host.identity!.signer });
+    const view = render(<ShopWalletProvider host={host}><RouterProvider router={router} /></ShopWalletProvider>);
+    onTestFinished(() => {
+      view.unmount();
+      router.dispose();
+    });
+    return () => router.state.location.pathname;
+  }
+  const ON = { "dapps-shop-marketplace-features": true, "dapps-shop-ethereum-by-email": true };
+
+  it("draws it, and keeps it once a switch goes off", () => {
+    const at = page(ON);
+    expect(screen.getByText("PAGE")).toBeInTheDocument();
+    act(() => primeRemoteFlags({ ...ON, "dapps-shop-ethereum-by-email": false }));
+    expect(screen.getByText("PAGE")).toBeInTheDocument();
+    expect(at()).toBe("/shop/page");
+  });
+
+  it.each(Object.keys(ON))("sends it to the overview with %s off", (flag) => {
+    expect(page({ ...ON, [flag]: false })()).toBe("/shop/overview");
+  });
+
+  it("waits while the switches haven't answered", () => {
+    expect(page(null)()).toBe("/shop/page");
+    expect(screen.queryByText("PAGE")).toBeNull();
+    // Nor while the host declares the Marketplace's own, and only this one is unread.
+    onTestFinished(marketplaceOn(true));
+    expect(page(null)()).toBe("/shop/page");
+  });
+});
+
+describe("a page an email account may open to sign in again, while its signer isn't here (managing a LAND)", () => {
+  beforeEach(() => vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {}))));
+  afterEach(() => vi.unstubAllGlobals());
+
+  const ON = { "dapps-shop-marketplace-features": true, "dapps-shop-ethereum-by-email": true };
+  it.each([
+    ["draws it", true, ON, "/shop/page"],
+    ["sends it to the overview where the page doesn't ask for that", false, ON, "/shop/overview"],
+    ["sends it to the overview with the Ethereum switch off", true, { ...ON, "dapps-shop-ethereum-by-email": false }, "/shop/overview"],
+    ["sends it to the overview with the Marketplace off", true, { ...ON, "dapps-shop-marketplace-features": false }, "/shop/overview"],
+  ])("%s", (_, signsInAgain, flags, at) => {
+    primeRemoteFlags(flags);
+    const router = createMemoryRouter(
+      [
+        { path: "/shop/page", element: <MarketplaceGate audience="web3" ethereumByEmail signsInAgain={signsInAgain}><p>PAGE</p></MarketplaceGate> },
+        { path: "/shop/overview", element: <p>OVERVIEW</p> },
+      ],
+      { initialEntries: ["/shop/page"] },
+    );
+    const view = render(<ShopWalletProvider host={{ ...fixtureHost("web2"), provider: null, signerAway: () => "managed" }}><RouterProvider router={router} /></ShopWalletProvider>);
+    onTestFinished(() => {
+      view.unmount();
+      router.dispose();
+    });
+    expect(router.state.location.pathname).toBe(at);
+  });
+});
+
+describe("a page a signed-out visitor opens too (renting a LAND)", () => {
+  beforeEach(() => vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {}))));
+  afterEach(() => vi.unstubAllGlobals());
+
+  function page(session: SessionKind, marketplace: boolean | null = true) {
+    primeRemoteFlags(marketplace === null ? null : { "dapps-shop-marketplace-features": marketplace, "dapps-shop-ethereum-by-email": false });
+    const router = createMemoryRouter(
+      [
+        { path: "/shop/page", element: <MarketplaceGate audience="web3" ethereumByEmail signedOut><p>PAGE</p></MarketplaceGate> },
+        { path: "/shop/overview", element: <p>OVERVIEW</p> },
+      ],
+      { initialEntries: ["/shop/page"] },
+    );
+    const view = render(<ShopWalletProvider host={fixtureHost(session)}><RouterProvider router={router} /></ShopWalletProvider>);
+    onTestFinished(() => {
+      view.unmount();
+      router.dispose();
+    });
+    return () => router.state.location.pathname;
+  }
+
+  it("draws it for a signed-out visitor, whom the page asks to sign in before anything is sent", () => {
+    expect(page("signedOut")()).toBe("/shop/page");
+    expect(screen.getByText("PAGE")).toBeInTheDocument();
+  });
+
+  it("sends a signed-out visitor to the overview while the Marketplace is off", () => {
+    expect(page("signedOut", false)()).toBe("/shop/overview");
+    expect(screen.queryByText("PAGE")).toBeNull();
+  });
+
+  it("draws nothing for a signed-out visitor while the switch isn't known", () => {
+    expect(page("signedOut", null)()).toBe("/shop/page");
+    expect(screen.queryByText("PAGE")).toBeNull();
+  });
+
+  it("still sends an email account that can't send on Ethereum to the overview", () => {
+    expect(page("web2")()).toBe("/shop/overview");
+    expect(screen.queryByText("PAGE")).toBeNull();
   });
 });
 

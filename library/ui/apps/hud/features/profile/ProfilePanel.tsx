@@ -5,9 +5,17 @@ import { Avatar, ControlButton } from '../../design'
 import { shortAddr, splitName, userColor } from '@explorer-core/lib/identity'
 import { isValidLinkUrl } from '@explorer-core/features/profile/profileFields'
 import type { ProfileState } from '../session/useEngineSession'
+import { promptedLink } from '../../lib/promptedLink'
 import styles from './ProfilePanel.module.css'
 
-export function ProfilePanel({ profile }: { profile: ProfileState }): React.JSX.Element | null {
+export function ProfilePanel({
+  profile,
+  onOpenLink
+}: {
+  profile: ProfileState
+  /** Asks the player, then opens a profile link: the links open only through it. */
+  onOpenLink: (url: string) => void
+}): React.JSX.Element | null {
   if (!profile.open) return null
   const p = profile.data
   const labelName = p ? (p.name.trim() ? p.name : shortAddr(p.address)) : ''
@@ -40,7 +48,7 @@ export function ProfilePanel({ profile }: { profile: ProfileState }): React.JSX.
           {links.length > 0 && (
             <div className={styles.links}>
               {links.map((l) => (
-                <a key={l.url} className={styles.link} href={l.url} target="_blank" rel="noreferrer">
+                <a key={l.url} className={styles.link} {...promptedLink(l.url, onOpenLink)}>
                   {l.title}
                 </a>
               ))}

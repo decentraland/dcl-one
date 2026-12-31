@@ -1,4 +1,4 @@
-import { Document, WebIO, type GLTF, type Node, type Primitive } from "@gltf-transform/core";
+import { Accessor, Document, WebIO, type GLTF, type Node, type Primitive, type Skin } from "@gltf-transform/core";
 import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
 import { manifest } from "../manifest/index.js";
 
@@ -165,6 +165,26 @@ export function colliderNodes(doc: Document): Set<Node> {
   return colliders;
 }
 
+/** What the Explorer hides of an emote's file, by the name of a node or of a mesh primitive (`show_prop` in its avatar crate). */
+const HIDDEN_IN_EMOTES = /_reference|_basemesh$|^m_mask_/i;
+
+/** The mesh primitives of an emote's file that the Explorer draws beside the avatar, each with its node: those of its default scene, colliders too. */
+export function emotePropPrimitives(doc: Document): [Node, Primitive][] {
+  const hidden = new Set<Node>();
+  const drawn: [Node, Primitive][] = [];
+  walkDown(doc, (node, parent) => {
+    if (HIDDEN_IN_EMOTES.test(node.getName()) || (parent && hidden.has(parent))) hidden.add(node);
+    const mesh = node.getMesh();
+    if (!mesh || hidden.has(node)) return;
+    const primitives = mesh.listPrimitives();
+    primitives.forEach((primitive, i) => {
+      const name = primitives.length > 1 ? `${mesh.getName()}/Primitive${i}` : mesh.getName();
+      if (!HIDDEN_IN_EMOTES.test(name)) drawn.push([node, primitive]);
+    });
+  }, doc.getRoot().getDefaultScene()?.listChildren() ?? []);
+  return drawn;
+}
+
 /** Every node's world matrix, parents before children, instead of gltf-transform's per-node ancestor walk. */
 export function worldMatrices(doc: Document): Map<Node, number[]> {
   const worlds = new Map<Node, number[]>();
@@ -175,9 +195,10 @@ export function worldMatrices(doc: Document): Map<Node, number[]> {
   return worlds;
 }
 
-function walkDown(doc: Document, visit: (node: Node, parent: Node | null) => void): void {
+/** Visits every node of the file, or those under `roots`. */
+function walkDown(doc: Document, visit: (node: Node, parent: Node | null) => void, roots?: Node[]): void {
   const nodes = doc.getRoot().listNodes();
-  const pending: [Node, Node | null][] = nodes.filter((node) => !node.getParentNode()).map((node) => [node, null]);
+  const pending: [Node, Node | null][] = (roots ?? nodes.filter((node) => !node.getParentNode())).map((node) => [node, null]);
   const seen = new Set<Node>();
   for (let entry = pending.pop(); entry; entry = pending.pop()) {
     const [node, parent] = entry;
@@ -186,7 +207,7 @@ function walkDown(doc: Document, visit: (node: Node, parent: Node | null) => voi
     visit(node, parent);
     for (const child of node.listChildren()) pending.push([child, node]);
   }
-  if (seen.size !== nodes.length) throw new Error("The model contains a cycle in its node hierarchy. Re-export it as GLB.");
+  if (!roots && seen.size !== nodes.length) throw new Error("The model contains a cycle in its node hierarchy. Re-export it as GLB.");
 }
 
 /** Column-major 4×4 identity. Read-only: copy before changing it. */
@@ -259,35 +280,125 @@ function primitiveTriangles(prim: Primitive, markStripFan: (m: boolean) => void)
   return 0; // points/lines contribute no triangles
 }
 
-/** Rest-pose world AABB of node-transformed POSITION min/max; colliders excluded. */
+/** The model has more skinned vertices than `computeAabb` places one by one (`skinDeformation.maxVertices`). */
+export class TooManyVerticesError extends Error {}
+
+/** Rest-pose world AABB of the meshes; colliders excluded. */
 export function computeAabb(doc: Document): { width: number; height: number; depth: number } | null {
-  let min = [Infinity, Infinity, Infinity];
-  let max = [-Infinity, -Infinity, -Infinity];
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
   let any = false;
+  const add = (point: number[]): void => {
+    for (let i = 0; i < 3; i++) {
+      if (point[i] < min[i]) min[i] = point[i];
+      if (point[i] > max[i]) max[i] = point[i];
+    }
+    any = true;
+  };
   const colliders = colliderNodes(doc);
   const worlds = worldMatrices(doc);
+  const jointsOf = new Map<Skin, number[][]>();
+  const idOf = identityNumbers();
+  const measured = new Set<string>();
+  const { maxVertices } = manifest.skinDeformation;
+  let skinnedVertices = 0;
   for (const node of doc.getRoot().listNodes()) {
     const mesh = node.getMesh();
     if (!mesh || colliders.has(node)) continue;
     const world = worlds.get(node)!;
+    const skin = node.getSkin();
     for (const prim of mesh.listPrimitives()) {
       const pos = prim.getAttribute("POSITION");
       if (!pos) continue;
-      const pMin = pos.getMin([0, 0, 0]);
-      const pMax = pos.getMax([0, 0, 0]);
-      // transform the 8 AABB corners — exact for affine transforms
-      for (const x of [pMin[0], pMax[0]]) for (const y of [pMin[1], pMax[1]]) for (const z of [pMin[2], pMax[2]]) {
-        const c = transformPoint(world, [x, y, z]);
-        for (let i = 0; i < 3; i++) {
-          if (c[i] < min[i]) min[i] = c[i];
-          if (c[i] > max[i]) max[i] = c[i];
+      // a quantizer keeps a skinned mesh's scale and offset in its inverse bind matrices, not on its node
+      if (skin && pos.getComponentType() !== Accessor.ComponentType.FLOAT) {
+        const joints = jointsOf.get(skin) ?? jointMatrices(skin, worlds);
+        jointsOf.set(skin, joints);
+        if (joints.length > 0) {
+          // the same vertices under the same skin land in the same place, whatever node or material draws them
+          const vertices = [skin, pos, ...SKIN_ATTRIBUTES.map((name) => prim.getAttribute(name))].map(idOf).join(",");
+          if (measured.has(vertices)) continue;
+          measured.add(vertices);
+          skinnedVertices += pos.getCount();
+          if (skinnedVertices > maxVertices) throw new TooManyVerticesError(`More than ${maxVertices} skinned vertices.`);
+          eachSkinnedVertex(prim, pos, joints, add);
+          continue;
         }
-        any = true;
       }
+      // KHR_mesh_quantization stores normalized integers: decode them to the values the vertices stand for
+      const pMin = pos.getMinNormalized([0, 0, 0]);
+      const pMax = pos.getMaxNormalized([0, 0, 0]);
+      // transform the 8 AABB corners — exact for affine transforms
+      for (const x of [pMin[0], pMax[0]]) for (const y of [pMin[1], pMax[1]]) for (const z of [pMin[2], pMax[2]]) add(transformPoint(world, [x, y, z]));
     }
   }
   if (!any) return null;
   return { width: max[0] - min[0], height: max[1] - min[1], depth: max[2] - min[2] };
+}
+
+/** The attributes that tie a vertex to its joints. */
+export const SKIN_ATTRIBUTES = ["JOINTS_0", "WEIGHTS_0", "JOINTS_1", "WEIGHTS_1"] as const;
+
+/** Numbers things in the order it first sees them: the same number for the same thing, one for null. */
+export function identityNumbers(): (thing: object | null) => number {
+  const ids = new Map<object | null, number>();
+  return (thing) => {
+    const known = ids.get(thing);
+    if (known !== undefined) return known;
+    ids.set(thing, ids.size);
+    return ids.size - 1;
+  };
+}
+
+/**
+ * Multiplies a matrix by the inverse bind matrix of one of the skin's joints. A joint the accessor has no matrix for, or
+ * an unreadable one, is bound at the origin, as glTF reads a skin without matrices: the matrix comes back as it is. One
+ * whose entries overflow once multiplied is as unreadable as one that already holds NaN.
+ */
+export function timesInverseBind(skin: Skin): (matrix: readonly number[], joint: number) => number[] {
+  const inverseBind = skin.getInverseBindMatrices();
+  // an accessor of another type holds no matrices to read
+  const stored = inverseBind?.getType() === "MAT4" ? inverseBind.getCount() : 0;
+  return (matrix, joint) => {
+    if (joint >= stored) return [...matrix];
+    const product = multiply(matrix, inverseBind!.getElement(joint, new Array<number>(16).fill(NaN)));
+    return product.every((value) => Number.isFinite(value)) ? product : [...matrix];
+  };
+}
+
+/** Where each joint of a skin puts its vertices in the rest pose: joint world matrix × inverse bind matrix. */
+function jointMatrices(skin: Skin, worlds: Map<Node, number[]>): number[][] {
+  const bound = timesInverseBind(skin);
+  return skin.listJoints().map((joint, index) => bound(worlds.get(joint)!, index));
+}
+
+/** Visits each vertex where its joints put it, by weight. One without weight follows the first joint: its stored numbers are not metres. */
+function eachSkinnedVertex(prim: Primitive, position: Accessor, joints: number[][], visit: (point: number[]) => void): void {
+  const sets = [0, 1].flatMap((set) => {
+    const joint = prim.getAttribute(`JOINTS_${set}`);
+    const weight = prim.getAttribute(`WEIGHTS_${set}`);
+    return joint && weight ? [{ joint, weight }] : [];
+  });
+  const stored: [number, number, number] = [0, 0, 0];
+  const indices = [0, 0, 0, 0];
+  const weights = [0, 0, 0, 0];
+  for (let v = 0; v < position.getCount(); v++) {
+    position.getElement(v, stored);
+    const drawn = [0, 0, 0];
+    let total = 0;
+    for (const { joint, weight } of sets) {
+      joint.getElement(v, indices);
+      weight.getElement(v, weights);
+      for (let c = 0; c < 4; c++) {
+        // an infinite weight says no more about the place than none
+        if (!(weights[c] > 0 && weights[c] < Infinity) || !(indices[c] in joints)) continue;
+        const point = transformPoint(joints[indices[c]], stored);
+        for (let i = 0; i < 3; i++) drawn[i] += weights[c] * point[i];
+        total += weights[c];
+      }
+    }
+    visit(total > 0 ? drawn.map((value) => value / total) : transformPoint(joints[0], stored));
+  }
 }
 
 export function transformPoint(m: readonly number[], p: [number, number, number]): [number, number, number] {

@@ -14,8 +14,22 @@ import {
   type ProfileCopy,
 } from "@dcl/one-ui";
 
+import { shortAddress } from "@/data/lib/catalyst/format/address";
+import type { MemberProfiles } from "@/data/lib/catalyst/social/member-profiles";
 import { assetPage } from "@/core/lib/shop/redirects";
+import { resalePayment } from "@/data/lib/catalyst/marketplace/index";
 import type { CollectiblePage, ProfileCreation } from "@/data/lib/catalyst/marketplace/profile-collectibles";
+import { useEthereumResale } from "@/data/lib/shop/ethereum-resale";
+import { useResalesHere } from "@/data/lib/shop/marketplace-access";
+
+export function itemCreator(address?: string, profiles?: MemberProfiles): ShopCardCreator | undefined {
+  if (!address) return undefined;
+  const profile = profiles?.[address];
+  return {
+    name: profile?.name || shortAddress(address),
+    picture: profile?.picture ?? undefined,
+  };
+}
 
 export type CollectiblesQuery<T> = UseInfiniteQueryResult<InfiniteData<CollectiblePage<T>>, Error>;
 
@@ -166,25 +180,37 @@ export function useRouterClick(): (href: string) => (event: MouseEvent<HTMLAncho
   };
 }
 
+/** The Shop page of a token its owner holds, where they can sell it. */
+export function tokenHref(token: { contractAddress: string; tokenId: string }): string {
+  return assetPage(token.contractAddress, token.tokenId, "token");
+}
+
 /** The public ShopCard's link: this router's, loaded on hover or focus. */
 export function ShopCardRouterLink({ href, ...props }: ShopCardLinkProps) {
   return <Link to={href} prefetch="intent" {...props} />;
 }
 
+/** An item's card. Its image, title and action open one page: the item's, or its token's when `tokenId` names a copy. */
 export function CreationCard({
   item,
+  tokenId,
   creator,
   actions,
 }: {
   item: ProfileCreation;
+  tokenId?: string;
   creator?: ShopCardCreator;
   actions?: boolean | "view";
 }) {
   const navigate = useRouterClick();
-  const href = assetPage(item.contractAddress, item.itemId, "item");
+  const { contractAddress, itemId } = item;
+  // The Shop's item catalogue names no resales, the only sales there are on Ethereum: read for whoever would see them.
+  const unsaid = item.network === "ethereum" && item.payment.kind === "resalesUnknown";
+  const resale = useEthereumResale(useResalesHere(unsaid) ? item : null);
+  const href = tokenId === undefined ? assetPage(contractAddress, itemId, "item") : tokenHref({ contractAddress, tokenId });
   return (
     <CreationView
-      item={item}
+      item={resale === undefined ? item : { ...item, payment: resalePayment(resale) }}
       creator={creator}
       actions={actions}
       href={href}

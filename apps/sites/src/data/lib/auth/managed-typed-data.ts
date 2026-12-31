@@ -6,17 +6,19 @@
 //
 // It also reads the call a meta-transaction signs where that call alone could hand the account's assets to someone else.
 // MANA is only approved, and only to a contract that spends it for a purchase, a bid or a creator's fee, up to a bound
-// no purchase or fee comes near. An NFT is approved only to one of those contracts, and moved only from the account's
-// own address. The older venues (the legacy marketplace, its bids, the rentals) are not among them: the Shop offers them
-// to browser wallets only, so an email account approves none of them, and only revokes what it may have approved there.
+// no purchase or fee comes near, or in full to one that sells for MANA, as the Shop's Authorize step asks. An NFT is
+// approved only to one of those contracts, and moved only from the account's own address. The older venues (the legacy
+// marketplace, its bids, the rentals) are not among them: the Shop offers them to browser wallets only, so an email
+// account approves none of them, and only revokes what it may have approved there. From their order books it only takes
+// the account's own listing down.
 // Every NFT of a collection is approved only to the chain's current off-chain marketplace, and only on a collection a
 // Decentraland factory deployed, whatever else its address is.
 // A call that buys, sells, bids, moves an NFT or approves all of them is signed only as the account confirmed it
 // (`shop-wallet.ts`).
 
-import { decodeFunctionData, parseAbi, toFunctionSelector, type Hex } from "viem";
+import { decodeFunctionData, maxUint256, parseAbi, toFunctionSelector, type Hex } from "viem";
 
-import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
+import { isOrderMarketplace, latestOffChainMarketplace } from "@shop/market/lib/contracts";
 
 import { isDecentralandCollection, trustedRpc, type RpcCall } from "../creators/chain/collectionFactories";
 import { ContractName, getContract, isRegistryContract } from "../creators/chain/contracts";
@@ -56,10 +58,11 @@ const OPERATIONS = parseAbi([
   "function batchTransferFrom(address from, address to, uint256[] tokenIds)",
   "function safeBatchTransferFrom(address from, address to, uint256[] tokenIds, bytes data)",
 ]);
+const CANCEL_ORDER = toFunctionSelector("cancelOrder(address,uint256)");
 const SELECTORS: ReadonlySet<string> = new Set(OPERATIONS.map((item) => toFunctionSelector(item)));
 
-// One billion MANA, in wei. The Shop and the creators approve exactly what one purchase, bid or fee needs, far below it;
-// an approval above it (MaxUint256 is the usual one) is an open-ended allowance, which no flow here asks for.
+// One billion MANA, in wei. A bid, a fee and a purchase paid in Credits and MANA approve exactly what they need, far below
+// it. Above it only the Shop's Authorize step asks: for MaxUint256, to a contract purchases are made on (`isSaleVenue`).
 const MANA_ALLOWANCE_CEILING = 10n ** 27n;
 
 // The registry's contracts that take MANA from the account: a creator's publication fee and third-party slots, and
@@ -166,6 +169,17 @@ function isSpender(chainId: number, address: string): boolean {
 }
 
 /**
+ * Whether purchases in MANA are made on `address`: the store, or an off-chain marketplace (an older one still settles the
+ * orders signed for it). The Shop's Authorize step approves MANA in full to these alone (`encodeAuthorizationCall`), once
+ * for every later purchase there.
+ */
+function isSaleVenue(chainId: number, address: string): boolean {
+  const wanted = address.toLowerCase();
+  const book = chainContracts(chainId);
+  return book !== null && [book.collectionStore, ...book.offChainMarketplaces].some((contract) => contract?.address === wanted);
+}
+
+/**
  * The call field a MetaTransaction type declares, when the type is exactly Decentraland's: nonce, from, and the call
  * under one of its two names. Only the declared field is signed, so it is the one read.
  */
@@ -221,17 +235,17 @@ function checkOperation(typedData: Record<string, unknown>, chainId: number, con
       // an NFT the second argument is a token id, so a zero there is token #0, not a revocation.)
       if (mana ? amount === 0n : spender.toLowerCase() === ZERO_ADDRESS) return false;
       if (!isSpender(chainId, spender)) refuse("The in-app wallet approves only Decentraland's contracts.");
-      if (mana && amount > MANA_ALLOWANCE_CEILING) refuse("The in-app wallet approves only what one purchase or fee needs.");
+      if (mana && amount > MANA_ALLOWANCE_CEILING && !(amount === maxUint256 && isSaleVenue(chainId, spender))) {
+        refuse("The in-app wallet approves only what one purchase or fee needs.");
+      }
       return false;
     }
     case "setApprovalForAll": {
       const [operator, approved] = decoded.args;
       if (mana) refuse("The in-app wallet approves only Decentraland's contracts.");
       if (!approved) return false;
-      // Defence in depth: selling and accepting an offer are web3-only today, so no screen asks an email account for
-      // this grant. Should one, it is a listing's or an acceptance's, to the chain's current marketplace only. An offer
-      // on an older marketplace stays refused here, and the acceptance itself needs a relayed path before an email
-      // account can be granted this, or the grant would stand with nothing sent.
+      // A listing's or an offer's acceptance's (`resaleAuthority.ts`), to the chain's current marketplace only: an offer on
+      // an older marketplace stays refused here, and its screen says so before it asks for anything.
       if (operator.toLowerCase() !== latestOffChainMarketplace(chainId).address) refuse("The in-app wallet approves only Decentraland's contracts.");
       return true;
     }
@@ -256,6 +270,8 @@ export function managedTypedDataCheck(rpc: () => RpcCall = lazyTrustedRpc()): Ma
     const grant = checkOperation(typedData as Record<string, unknown>, chainId, contract);
     // A grant of every NFT is signed only on a collection, which only a factory proves, even at a contract's address.
     if (!grant && (contractAt(chainId, contract) || isRegistryContract(chainId, contract))) return;
+    // The first Polygon marketplace is in neither table: the Shop only takes listings down from it.
+    if (isOrderMarketplace(chainId, contract) && metaTransactionCall(typedData as Record<string, unknown>)?.data.slice(0, 10).toLowerCase() === CANCEL_ORDER) return;
     if (domain.name !== COLLECTION_DOMAIN.name || domain.version !== COLLECTION_DOMAIN.version) {
       refuse("The in-app wallet signs only for Decentraland's contracts.");
     }

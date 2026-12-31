@@ -61,8 +61,8 @@ pub enum PostUpdateSets {
     Nametag,
     AttachSync,
     Billboard,
-    /// Geometry fitted to a camera's final projection: after bevy's `CameraUpdateSystem`, which
-    /// resets a projection's aspect ratio when its target is resized.
+    /// Geometry fitted to a camera's final pose or projection. Runs after Bevy's
+    /// `CameraUpdateSystem`, which resets the aspect ratio when its target is resized.
     CameraFit,
     /// Cameras' `Tonemapping`, `ColorGrading`, `Bloom` and `DepthOfField`, written from their
     /// `CameraLook` with scenes' settings over it: after every writer of a look, and after

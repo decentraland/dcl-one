@@ -72,7 +72,7 @@ function app(): void {
   const real = window.fetch.bind(window)
   window.fetch = async (input, init) => {
     const { pathname } = new URL(input instanceof Request ? input.url : String(input), location.href)
-    if (pathname.endsWith('/dapps.json')) return Response.json({ flags: { 'dapps-shop-marketplace-features': true }, variants: {} })
+    if (pathname === '/internal/feature-flags') return Response.json({ flags: { 'dapps-shop-marketplace-features': true }, variants: {} })
     if (pathname.endsWith('/v1/campaigns/active')) return Response.json({ ok: true, data: CAMPAIGN })
     if (pathname.includes('/v3/catalog/')) return Response.json({ data: [], total: 0 })
     return pathname.startsWith('/@') || pathname.includes('/node_modules/') ? real(input, init) : new Response('', { status: 404 })

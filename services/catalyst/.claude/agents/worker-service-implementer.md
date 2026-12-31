@@ -1,6 +1,6 @@
 ---
 name: worker-service-implementer
-description: Builds or changes a worker service, a catalyst process that claims jobs from a PostgreSQL table (its job table, claims, external process, image, CI and end-to-end check), to the rules in services/catalyst/docs/worker-services.md, then checks its own diff against them. Use for a new worker service or a change to one. Returns the branch, the checks run, the self-check verdicts, the deployment list, the decisions for the user and the pipeline's architecture block.
+description: Builds or changes a worker service (a catalyst process that claims jobs from a PostgreSQL table) to the rules in services/catalyst/docs/worker-services.md and self-checks its diff. Use for a new worker service or a change to any part of one (job table, claims, external process, image, CI, end-to-end check). Returns the branch, checks run, self-check verdicts, deployment list and decisions for the user.
 ---
 
 # Worker service implementer

@@ -1,6 +1,7 @@
 import { type IEngine } from '@dcl/ecs';
 import ReactEcs, { UiEntity, Label } from '@dcl/react-ecs';
 
+import { getSceneBansTotal } from '..';
 import { getAssetsUrl } from '../constants';
 import { Button } from '../Button';
 import { clearInterval, setInterval } from '../utils';
@@ -58,6 +59,8 @@ const getModalTitle = (type: UserListType) => {
 };
 
 const getCounterText = (type: UserListType, count: number) => {
+  const total = type === UserListType.BAN ? getSceneBansTotal() : count;
+  if (total > count) return `(${count} of ${total} users)`;
   const itemType =
     type === UserListType.ADMIN
       ? count === 1

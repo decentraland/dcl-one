@@ -25,6 +25,8 @@ import { useGiftingAvailable } from '../gifting/useGifting'
 import { canJumpToFriend, jumpToFriend } from '../friends/jumpToFriend'
 import { travelToPhoto } from '../gallery/reelActions'
 import { openWebShop } from '../shop/whereShopOpens'
+import { openBackpack } from '../backpack/backpackOpener'
+import { confirmOpenLink } from '../chat/chatLinkPrompts'
 
 const AVATAR_WAIT_MS = 5000
 
@@ -96,6 +98,7 @@ export function Passport({
   // where that won't open, the Shop opens on the item as VIEW does. Another purchase still open keeps its own
   // confirmation up.
   const buyShopItem = session.shop.buyItem
+  // Only while the session can show the Backpack; it opens through the HUD's opener (openBackpack), which names its tab.
   const showBackpack = useRef(session.backpack.show)
   showBackpack.current = session.backpack.show
   // This passport's life, which ends as it closes: a purchase it opened is no longer followed to the Backpack, and an
@@ -108,7 +111,8 @@ export function Passport({
   }, [])
   const buyItem = (urn: string, kind: ShopItemKind, input: 'pointer' | 'keyboard'): void => {
     if (buyShopItem == null) return shopItem(urn, kind)
-    const toBackpack = (): void => leaveFor(showBackpack, (show) => show())
+    // on the tab that holds what was bought
+    const toBackpack = (): void => leaveFor(showBackpack, () => openBackpack(kind === 'emote' ? 'emotes' : 'wearables'))
     const signal = life.current?.signal
     const top = topPopupOrder()
     void buyShopItem(urn, input, toBackpack, signal).then((opening) => {
@@ -253,6 +257,7 @@ export function Passport({
       onUnblock={() => void confirmUnblock(splitName(friendUser.name).base).then((ok) => ok && session.friends.act('unblock', userId))}
       onBlock={() => void confirmBlock(splitName(friendUser.name).base).then((ok) => ok && session.friends.act('block', userId))}
       onReport={() => void reportUser(session.profile.data?.address, userId, session.openExternalUrl)}
+      onOpenLink={(url) => void confirmOpenLink(url, session.openExternalUrl)}
       onJump={
         !isSelf && canJumpToFriend(session.friends, userId)
           ? (a) => void jumpToFriend(session.map, a, 'passport').then((to) => to != null && onClose())

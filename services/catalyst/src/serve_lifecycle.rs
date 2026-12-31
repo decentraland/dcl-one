@@ -41,6 +41,7 @@ fn warn_retired_metrics_settings() {
 pub(super) struct ServeSamples {
     pub(super) comms: std::sync::OnceLock<comms::metrics::ServeSample>,
     pub(super) social: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+    pub(super) relay: std::sync::OnceLock<crate::shop::evm::metrics::GasBalances>,
 }
 
 pub(super) fn install_metrics(
@@ -63,6 +64,9 @@ pub(super) fn install_metrics(
                 if let Some(report) = reader.social.get() {
                     report();
                 }
+                if let Some(balances) = reader.relay.get() {
+                    balances.refresh();
+                }
                 if let Some(sample) = reader.comms.get() {
                     tokio::join!(sync.refresh(), sample.refresh());
                 } else {
@@ -82,6 +86,7 @@ fn registry() -> anyhow::Result<dcl_metrics::Registry> {
         crate::abgen::FAMILIES,
         crate::presence::collector::FAMILIES,
         crate::shared::fleet_limit::FAMILIES,
+        crate::shared::rpc::drpc::server::FAMILIES,
         crate::storage::FAMILIES,
         crate::worlds::core::metrics::FAMILIES,
         crate::social::rpc::FAMILIES,
@@ -108,6 +113,7 @@ fn registry() -> anyhow::Result<dcl_metrics::Registry> {
         crate::shop::market::bids::FAMILIES,
         crate::shop::market::activity::FAMILIES,
         crate::shop::market::orders::FAMILIES,
+        crate::shop::market::catalog::FAMILIES,
         crate::shop::market::sale_fold::FAMILIES,
         crate::shop::market::nft_reads::FAMILIES,
         crate::db::read_scope::FAMILIES,
