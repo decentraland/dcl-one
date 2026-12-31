@@ -278,7 +278,7 @@ export const issues = (item: Item, to: string, count: number): Stops => (asked) 
 /** What a discount on this collection alone is signed over: the root of a tree with one leaf, which is the leaf. */
 export const rootOf = (collection: string): Hex => keccak256(keccak256(encodeAbiParameters([{ type: "address" }], [collection as Hex])));
 /** The Shop signs a discount of a part of the price, and one with no limit for this many. */
-const [A_PART, NO_LIMIT] = [1n, 1_000_000];
+export const [A_PART, NO_LIMIT] = [1n, 1_000_000];
 /** A discount of `pct`% on the items of `collection` and no other, for `days` from now. */
 export const startsDiscount = (collection: string, pct: number, days: number): Stops => (asked) => {
   const { discount } = asked;

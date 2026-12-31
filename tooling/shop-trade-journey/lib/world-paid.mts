@@ -8,7 +8,7 @@ import { AMOY } from "./places.mts";
 import { CHAIN_MS, INDEXED_MS, PAGE_MS, type Context, type Scenario, type Step } from "./scenarios.mts";
 import { lobby } from "./cases-world.mts";
 import { copies } from "./world-balance.mts";
-import { boughtTile, listsLate, noList, readsSaid, seesBought, UNLISTED_MS } from "./world-bought.mts";
+import { boughtTile, listsLate, noList, readsSaid, equipsBought, UNLISTED_MS } from "./world-bought.mts";
 import { alreadyWorn, avatars, isWorn, originalLook, search, urnOf, type Preview } from "./world-browse.mts";
 import { choiceHeading, openQuote, paymentRow, pickOnly, worldDialog } from "./world-choice.mts";
 import type { Card, Row } from "./world-guard.mts";
@@ -236,28 +236,30 @@ function stepsFor(id: WorldBuy, c: Context): Step[] {
       return "Purchase successful! One copy minted for A. " + (mana ? card.price + " MANA" : card.credits + " Credits");
     },
   }, {
-    name: "Go to backpack shows the purchase at once, marked NEW, and offers Equip once the server lists it. No reload" +
+    name: "Go to backpack shows the purchase at once, marked NEW. A presses Equip once, and the item is equipped when the server lists it. No reload" +
       (local ? ". The test keeps it off the server's list for " + UNLISTED_MS / 1000 + " seconds" : ""),
     actor: "A", part: "then", async run(s) {
       guard();
       const tile = boughtTile(hud, card.name);
-      const said = await seesBought(s, tile, async () => {
+      // The click can already start a read before it resolves, so the report counts from just before it.
+      let pressed: number | undefined;
+      const said = await equipsBought(s, tile, async () => {
+        const from = Date.now();
         await view().getByRole("button", { name: /^Go to backpack$/i }).click(wait);
+        pressed = from;
         listedFrom = Date.now() + UNLISTED_MS;
-      }, { owned: owned > 0, held: local, guard, unjudged: () => noList(unlisted) }).finally(() => { if (unlisted) s.note(readsSaid(unlisted.reads, listedFrom - UNLISTED_MS)); });
+      }, { ...(unlisted ? { unlisted: () => Date.now() < listedFrom } : {}), kept: wearable, guard, unjudged: () => noList(unlisted) }).finally(() => { if (unlisted && pressed !== undefined) s.note(readsSaid(unlisted.reads, pressed)); });
       const unjudged = noList(unlisted);
       if (unjudged) throw new Error(unjudged);
       return said;
     },
-  }, {
+  }, ...(wearable ? [] : [{
     name: "A picks it in the Backpack",
-    actor: "A", part: "when", async run() {
-      const tile = boughtTile(hud, card.name).first();
-      if (wearable) await tile.dblclick(wait);
-      else await tile.click(wait);
+    actor: "A", part: "when" as const, async run() {
+      await boughtTile(hud, card.name).first().click(wait);
       guard();
     },
-  }, {
+  }]), {
     name: "A " + (wearable ? "wears the wearable" : "plays the emote") + " in the preview. Ownership and the single charge agree",
     actor: "A", part: "then", async run(s) {
       await s.wait("the engine to show the purchased item", async () => {

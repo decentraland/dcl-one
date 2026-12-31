@@ -8,7 +8,7 @@ import { outcome, type RunRecord } from "./report.mts";
 import { SEPOLIA } from "./places.mts";
 import { rents } from "./stops.mts";
 import { emailRentNotice, rentChoices } from "./land.mts";
-import { checkOwner, checkRentPrice, checkRentTerms, justListedForRent, landOffSale, landSalePrice, observe, rentalPage, renterPage, watchAndReload, type OwnerView } from "./watch.mts";
+import { checkOwner, checkRentPrice, checkRentTerms, justListedForRent, landOffSale, landSalePrice, lateRemoval, observe, REMOVAL_MS, rentalPage, renterPage, watchAndReload, type OwnerView } from "./watch.mts";
 
 const listed: OwnerView = { view: "token", ready: true, price: "1.5", actions: ["Edit price", "Remove from sale"] };
 const off = { ...listed, price: "", actions: ["Transfer", "Resell item"] };
@@ -509,5 +509,49 @@ describe("returning to My store after Manage", () => {
     await assert.rejects(failure, /still on sale\..*After one reload it is off sale/);
     assert.match(notes.at(-1)!, /items HTTP 200 at 0[.]3s, on sale[.] shop HTTP 200 at 0[.]4s, on sale[.] items HTTP 200 at 61[.]0s, off sale[.] shop HTTP 200 at 61[.]1s, off sale$/);
     assert.equal(notes.join(" ").includes("0.0s, on sale"), false);
+  });
+});
+
+describe("a listing taken down on Ethereum", () => {
+  const token = { contract: SEPOLIA_NAMES, tokenId: "1" };
+  const watch = async (goneAt: number, down = (_: number) => false) => {
+    let now = 0, reloads = 0, loadedAt = 0;
+    const notes: string[] = [];
+    const page = { reload: async () => { reloads++; if (down(reloads)) throw new Error("net::ERR_TIMED_OUT"); loadedAt = now; } };
+    // The page keeps what it read when it was opened.
+    const read = async () => reloads === 0 || loadedAt >= goneAt ? { ok: true, shown: "no sale price" } : { ok: false, shown: "2 MANA" };
+    const failures = await watchAndReload(page, read, { note: n => void notes.push(n), shot: async () => {} }, "token", { now: () => now, pause: async ms => void (now += ms) }, lateRemoval(token, "off"));
+    return { failures, notes, reloads };
+  };
+  it("is given five minutes, and the report says how long it took", async () => {
+    const { failures, notes, reloads } = await watch(150_000);
+    assert.deepEqual(failures, []);
+    assert.ok(reloads > 2);
+    assert.ok(notes.some(n => /token after reloading was late: it took 1[2-5]\d/.test(n)), notes.join());
+  });
+  it("goes on after one of its reloads fails", async () => {
+    const { failures, notes } = await watch(100_000, n => n === 3);
+    assert.deepEqual(failures, []);
+    assert.ok(notes.some(n => /couldn't be opened again/.test(n)));
+  });
+  it("goes on after the first of them fails, and trusts nothing until one works", async () => {
+    const { failures, notes, reloads } = await watch(1_000, n => n === 1);
+    assert.deepEqual(failures, []);
+    assert.equal(reloads, 2);
+    assert.ok(notes.some(n => /token after reloading .*couldn't be opened again for 30/.test(n)), notes.join());
+  });
+  it("fails when none of them works", async () => {
+    const { failures } = await watch(1_000, () => true);
+    assert.equal(failures.length, 1);
+    assert.match(failures[0]!, /after reloading.*couldn't be opened again/);
+  });
+  it("fails when it is still there after that", async () => {
+    const { failures } = await watch(REMOVAL_MS * 2);
+    assert.equal(failures.length, 1);
+    assert.match(failures[0]!, /2 MANA/);
+  });
+  it("doesn't change any other watch", () => {
+    assert.deepEqual(lateRemoval(token, "1.5"), {});
+    assert.deepEqual(lateRemoval({ contract: "0x" + "a".repeat(40), tokenId: "1" }, "off"), {});
   });
 });

@@ -7,7 +7,7 @@ import { checkPost, envelope } from "./polygon-relay.mts";
 import type { Request } from "playwright-core";
 import { guarded, visitTab } from "./browser.mts";
 import { observers, closeObserver, readOnly } from "./timing-views.mts";
-import { observe, watchAndReload } from "./watch.mts";
+import { closeResult, observe, watchAndReload } from "./watch.mts";
 import { CREATOR } from "./case.mts";
 import { rowOf, type NewCollection } from "./create.mts";
 import { LATE_MS, oneStoreCancellation, opensSalesTo } from "./direct.mts";
@@ -70,7 +70,7 @@ export const finds = (c: Context, name: string, got: (i: Made) => void, collecti
 const MINTERS = parseAbi(["function globalMinters(address) view returns (bool)", "function name() view returns (string)", "function creator() view returns (address)"]);
 export const sellsIn = (c: Pick<Context, "chain">, collection: string): Promise<boolean> =>
   c.chain.readContract({ address: collection as Hex, abi: MINTERS, functionName: "globalMinters", args: [AMOY.marketplace] });
-export const usesHats = (id: string) => ["UC-05c", "UC-05f", "UC-22b", "UC-22e", "UC-22f", "UC-23a", "UC-23b", "UC-24a", "UC-24b"].includes(id);
+export const usesHats = (id: string) => ["UC-02f", "UC-05c", "UC-05f", "UC-22b", "UC-22c", "UC-22e", "UC-22f", "UC-23a", "UC-23b", "UC-24a", "UC-24b"].includes(id);
 export const PREPARE = "prepare-hats";
 export type HatsState = { enabled: boolean; discount: boolean; own: boolean };
 
@@ -354,6 +354,9 @@ async function storeView(page: Person["page"], change: StoreChange | { name: str
   return { ok: !list && /on sale for/i.test(price) && /credits?/i.test(price) && figure(price) === change.credits, shown: (price || "no price") + (list ? ", Put on sale" : "") };
 }
 
+/** The result that the action before left open, over My store. A discount's step closes its own. */
+export const leftOpen = (change: StoreChange) => "discount" in change ? null : "left" in change ? "shop-issue-done" : "shop-primary-listed";
+
 export function storePage(c: Context, change: StoreChange, keep?: (page: Person["page"]) => Promise<void>): Step {
   const discount = "discount" in change;
   const what = discount ? `the ${PCT}% discount ${change.discount === "active" ? "running" : "ended"}`
@@ -363,8 +366,7 @@ export function storePage(c: Context, change: StoreChange, keep?: (page: Person[
     actor: "A", onFailure: "goes on",
     async run(s) {
       const { page } = c.a;
-      const done = discount ? (change.discount === "active" ? "shop-sale-started" : null)
-        : "left" in change ? "shop-issue-done" : "shop-primary-listed";
+      const done = leftOpen(change);
       if (done) {
         const dialog = page.getByRole("dialog").filter({ has: page.getByTestId(done) });
         await dialog.getByRole("button", { name: done === "shop-primary-listed" ? "Done" : "Close", exact: true }).last().click();
@@ -451,7 +453,11 @@ export async function startsDiscountInStore(c: Context, s: StepTools): Promise<s
   await dialog.getByText(new RegExp(`${PCT}% off, starts now`)).waitFor({ timeout: PAGE_MS });
   await s.shot("the review, before Start");
   await dialog.getByRole("button", { name: "Start", exact: true, disabled: false }).click();
-  return finishes(c.a, s, "shop-sale-started");
+  const said = await finishes(c.a, s, "shop-sale-started");
+  await s.shot("the discount has started");
+  // Left open, it covers the bell.
+  await closeResult(page, "shop-sale-started");
+  return said;
 }
 /** Ends the discount that runs, from its row in My store. */
 export async function endsDiscountInStore(c: Context, s: StepTools): Promise<string> {
