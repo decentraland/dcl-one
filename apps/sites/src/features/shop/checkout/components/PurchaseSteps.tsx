@@ -230,6 +230,7 @@ export function PurchaseStepsBody({ steps, sent, managed }: { steps: PurchaseSte
     <ShopAuthorizeSteps
       {...shared}
       at="authorize"
+      plain={!!steps.warned}
       permission={{
         of: "mana",
         network: manaNetworkOf(auth.chainId),

@@ -202,6 +202,29 @@ describe("the listing import keeps its outcome until the creator closes it", () 
       expect(vi.mocked(importListing).mock.calls.slice(0, before).every(([, , o]) => o.review.exit === undefined)).toBe(true);
     });
 
+    it("leaves a warned row out of List, which sends only the others", async () => {
+      importable([listing("o1", "Neon Jacket"), listing("o2", "Cyber Boots")]);
+      const exit = { call: "0x1", open: ["a"], revision: "1", other: false, pays: false };
+      vi.mocked(importListing)
+        .mockRejectedValueOnce(new GaslessCancelFailedError(new EarlierMayRunError(undefined, true, undefined, exit)))
+        .mockRejectedValueOnce(new Error("rejected"))
+        .mockResolvedValue(undefined as never);
+      const dialog = await mount();
+      await waitFor(() => expect(within(dialog).getByRole("button", { name: "List 2 items" })).toBeEnabled());
+      fireEvent.click(within(dialog).getByRole("button", { name: "List 2 items" }));
+      const list = await within(dialog).findByRole("button", { name: "List 1 item" });
+      const row = within(dialog).getByRole("checkbox", { name: "Include Neon Jacket" });
+      expect(row).not.toBeChecked();
+      expect(row).toBeDisabled();
+      expect(within(dialog).getByRole("checkbox", { name: "Include Cyber Boots" })).toBeChecked();
+      await waitFor(() => expect(list).toBeEnabled());
+      const before = vi.mocked(importListing).mock.calls.length;
+      fireEvent.click(list);
+      await waitFor(() => expect(importListing).toHaveBeenCalledTimes(before + 1));
+      expect(vi.mocked(importListing).mock.calls.at(-1)![0].oldTradeId).toBe("o2");
+      expect(await within(dialog).findByRole("button", { name: "Try again" })).toBeInTheDocument();
+    });
+
     it("never offers it once an earlier try may have removed the old listing", async () => {
       importable([listing("o1", "Neon Jacket")]);
       vi.mocked(importListing)

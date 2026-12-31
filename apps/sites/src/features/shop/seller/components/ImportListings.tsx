@@ -133,6 +133,9 @@ function usePreparedRows(on: boolean, creations: readonly ImportItem[], account:
   return on ? state : null;
 }
 
+/** A row's warning that an earlier try may still go through: only its own button does it again. */
+const warnedOf = (outcome: Outcome | undefined) => (outcome?.state === "failed" ? outcome.warned : undefined);
+
 /**
  * The import dialog, the Shop's purchase modal: the creations to price in its body, Cancel and List in its actions, and
  * the owned resales that stay in MANA under them.
@@ -200,7 +203,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
   const prepared = usePreparedRows(inApp, creations, account, again);
 
   const chosen = useMemo(
-    () => creations.filter((c) => selected[c.oldTradeId] && outcomes[c.oldTradeId]?.state !== "done" && !holds.get(c.oldTradeId)),
+    () => creations.filter((c) => selected[c.oldTradeId] && outcomes[c.oldTradeId]?.state !== "done" && !holds.get(c.oldTradeId) && !warnedOf(outcomes[c.oldTradeId])),
     [creations, selected, outcomes, holds],
   );
   // An email account lists only rows whose old listing was read and matched (or is known to be down already).
@@ -388,9 +391,9 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                   <li key={c.oldTradeId} className={styles.importRow} data-testid="shop-import-row">
                     <label className={styles.importItem}>
                       <Checkbox
-                        // A held row is left out, whatever was chosen for it.
-                        checked={!!selected[c.oldTradeId] && !held(c)}
-                        disabled={running || outcome?.state === "done" || held(c)}
+                        // A held or a warned row is left out, whatever was chosen for it.
+                        checked={!!selected[c.oldTradeId] && !held(c) && !warnedOf(outcome)}
+                        disabled={running || outcome?.state === "done" || held(c) || !!warnedOf(outcome)}
                         onCheckedChange={(checked) => setSelected((s) => ({ ...s, [c.oldTradeId]: checked }))}
                         aria-label={`Include ${c.name}`}
                       />
@@ -450,7 +453,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                             {OLD_LISTING_CHANGED_MESSAGE}
                           </Alert>
                         );
-                      const warned = outcome?.state === "failed" && !held(c) ? outcome.warned : undefined;
+                      const warned = held(c) ? undefined : warnedOf(outcome);
                       if (warned)
                         return (
                           <Alert
