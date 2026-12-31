@@ -810,6 +810,20 @@ test('a page with a switcher opens on the stored view and follows the visitor', 
   assert.deepEqual(views(disabled.commands).at(-1), { op: 'view', item: true, instant: undefined });
 });
 
+test('a card shows the avatar after the same wearable was shown alone in detail', async () => {
+  let card = false;
+  const frameElement = { hasAttribute: name => card && name === 'data-preview-card' };
+  const page = await preview('webgpu', false, null, async () => {},
+    `&mode=marketplace&type=avatar&disableDefaultEmotes=true&urn=${HAT}`, hatFetch, {}, { frameElement });
+  await page.boot();
+  page.click('show-item');
+  assert.equal(page.switcher().view, 'item');
+  await page.park();
+  card = true;
+  await page.update({ urns: [HAT] });
+  assert.equal(page.switcher().view, 'avatar');
+});
+
 test('a view choice survives updates to the same wearable and expires on a different product', async () => {
   const page = await hatPage('&mode=marketplace&type=avatar');
   page.click('show-item');

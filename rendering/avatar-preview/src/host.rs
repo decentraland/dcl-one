@@ -2346,10 +2346,7 @@ fn fit_item(
     // the visible meshes after the seek, keeping the fallback for missing bounds.
     let settled = state.loaded.is_some_and(|at| now - at > 0.3);
     let fallback = settled || now - state.changed_at >= 10.0;
-    let ready = gate.marketplace
-        && control.paused
-        && control.seek.is_none()
-        && state.loaded.is_some_and(|at| now > at);
+    let ready = gate.marketplace && state.pose_ready(now, control);
     if state.done || (!fallback && !ready) {
         return;
     }
@@ -2457,6 +2454,14 @@ struct ItemFitState {
 }
 
 impl ItemFitState {
+    fn pose_ready(&self, now: f32, control: &avatar::animate::EmoteControl) -> bool {
+        // A seek can leave the control while the clip is still loading.
+        control.paused
+            && control.seek.is_none()
+            && control.duration > 0.0
+            && self.loaded.is_some_and(|at| now > at)
+    }
+
     // Hidden updates run at the same instant. Confirm the bounds in another frame.
     fn stable_bounds(&mut self, now: f32, bounds: Option<(Vec3, Vec3)>) -> bool {
         let Some((min, max)) = bounds else {
@@ -2711,6 +2716,10 @@ const FIT_SAMPLES: u32 = 20;
 // A seek needs the normal avatar and transform systems, but no intermediate draw.
 // Stop as soon as the animation needs another real frame or the budget runs out.
 fn advance_hidden_poses(world: &mut World) {
+    step_hidden_poses(world, std::time::Duration::from_millis(5));
+}
+
+fn step_hidden_poses(world: &mut World, budget: std::time::Duration) {
     let gate = world.resource::<LoadGate>();
     if !gate.marketplace || !gate.armed || gate.avatar_framed {
         return;
@@ -2742,7 +2751,7 @@ fn advance_hidden_poses(world: &mut World) {
         let Some(next) = progress(world) else {
             break;
         };
-        if next <= sample || start.elapsed() >= std::time::Duration::from_millis(5) {
+        if next <= sample || start.elapsed() >= budget {
             break;
         }
         sample = next;
@@ -3264,6 +3273,23 @@ mod tests {
     }
 
     #[test]
+    fn fast_item_fit_waits_for_a_playable_clip_after_the_seek_is_taken() {
+        let state = ItemFitState {
+            loaded: Some(1.0),
+            ..default()
+        };
+        let mut control = avatar::animate::EmoteControl {
+            paused: true,
+            seek: Some(0.0),
+            ..default()
+        };
+        control.seek.take();
+        assert!(!state.pose_ready(1.1, &control));
+        control.duration = 1.0;
+        assert!(state.pose_ready(1.1, &control));
+    }
+
+    #[test]
     fn fast_item_fit_needs_matching_visible_bounds_in_two_frames() {
         let mut state = ItemFitState::default();
         let bounds = Some((Vec3::ZERO, Vec3::ONE));
@@ -3300,6 +3326,27 @@ mod tests {
         advance_hidden_poses(&mut world);
         world.resource_mut::<FitState>().samples = Some(FIT_SAMPLES - 1);
         advance_hidden_poses(&mut world);
+    }
+
+    #[test]
+    fn hidden_steps_batch_four_poses_and_leave_the_final_pose_for_a_normal_frame() {
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default())
+            .insert_resource(LoadGate {
+                armed: true,
+                marketplace: true,
+                ..default()
+            })
+            .insert_resource(measuring().0)
+            .add_systems(Update, |mut fit: ResMut<FitState>| {
+                *fit.samples.as_mut().unwrap() += 1;
+            })
+            .add_systems(PostUpdate, || {});
+        for (start, expected) in [(5, 9), (17, FIT_SAMPLES - 1)] {
+            app.world_mut().resource_mut::<FitState>().samples = Some(start);
+            step_hidden_poses(app.world_mut(), std::time::Duration::MAX);
+            assert_eq!(app.world().resource::<FitState>().samples, Some(expected));
+        }
     }
 
     #[test]
