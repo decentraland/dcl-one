@@ -7,6 +7,8 @@ import { shell } from 'electron';
 import { resolveWithin } from '/shared/resolve-within';
 import { isEditorWritablePath } from '/shared/writable-path';
 
+import { invoke } from './ipc';
+
 type WriteFileData = Parameters<typeof fs.writeFile>[1];
 type WriteFileOptions = Parameters<typeof fs.writeFile>[2];
 
@@ -57,6 +59,11 @@ export async function rm(path: string, options?: { recursive?: boolean }) {
 
 export async function rename(oldPath: string, newPath: string) {
   await fs.rename(oldPath, newPath);
+}
+
+/** Moves the file or folder to the trash of the OS, where the user can get it back. */
+export async function trash(path: string) {
+  await invoke('electron.trashItem', path);
 }
 
 export async function readdir(path: string) {

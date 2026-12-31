@@ -70,7 +70,7 @@ describe.skipIf(!FORK)("a listing an email account signs, on a fork", () => {
     const fingerprint = contract === net.estate ? await read<Hex>(contract, "getFingerprintV2", [tokenId]) : undefined;
     const expiresAtMs = (Number((await chain.getBlock()).timestamp) + 30 * 86_400) * 1000;
     const intent = confirmIntent({ kind: "listing" as const, account, chainId: 1 as const, asset: { kind: "token" as const, contract, tokenId, ...(fingerprint ? { extra: fingerprint } : {}) }, price: { kind: "mana" as const, wei: PRICE }, beneficiary: account, uses: 1, expiresAtMs });
-    const made = await createManaListing({ provider: intentProvider(wallet, intent, () => true), review: { live: () => true }, nft: { contractAddress: contract, tokenId: tokenId.toString(), chainId: 1 }, priceWei: PRICE, expiresAtMs, fingerprint }, { now: () => Date.now() - 86_400_000 });
+    const made = await createManaListing({ provider: intentProvider(wallet, intent, () => true), review: { live: () => true, seen: undefined }, nft: { contractAddress: contract, tokenId: tokenId.toString(), chainId: 1 }, priceWei: PRICE, expiresAtMs, fingerprint }, { now: () => Date.now() - 86_400_000 });
 
     const trade = onChainTrade({ ...made, id: "listing", contract: MARKET }, buyer);
     expect(await send(buyer, MARKET, encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [[trade]] } as never))).toBe("success");

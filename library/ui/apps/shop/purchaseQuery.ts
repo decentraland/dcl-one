@@ -34,6 +34,7 @@ import {
   type ShopItemOperation,
   type ShopLine,
   type ShopNamesMode,
+  type ShopBackpackTab,
   type ShopNameOperation,
   type ShopOperation
 } from './shopProtocol'
@@ -391,9 +392,10 @@ function outcomes(op: ShopOperation): string[] {
 
 /**
  * Buying through the shell; `onBackpack` runs when the buyer leaves an item's success dialog for the
- * Backpack, and `names` says what to do as a NAME's purchase ends.
+ * Backpack, with the tab it opens on (Wearables when the shell says none), and `names` says what to do
+ * as a NAME's purchase ends.
  */
-export function useShopPurchase(onBackpack: () => void, names: ShopNameActions = {}): ShopPurchase {
+export function useShopPurchase(onBackpack: (tab: ShopBackpackTab) => void, names: ShopNameActions = {}): ShopPurchase {
   const queryClient = useQueryClient()
   const toBackpack = useRef(onBackpack)
   toBackpack.current = onBackpack
@@ -430,7 +432,7 @@ export function useShopPurchase(onBackpack: () => void, names: ShopNameActions =
       }
       leaveCart(op)
       // A purchase a HUD surface opened (the passport's BUY) goes where that surface sends it.
-      if (op.next === 'backpack' && !followedByHud(op.operation, op.parts) && once(`${op.operation}:backpack`)) toBackpack.current()
+      if (op.next === 'backpack' && !followedByHud(op.operation, op.parts) && once(`${op.operation}:backpack`)) toBackpack.current(op.backpackTab ?? 'wearables')
     }
     // A reloaded app picks up where the shell is: what its operations came to before is past (a purchase
     // still settling reports to it as it ends), and what its cart's purchases bought while the app wasn't

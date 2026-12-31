@@ -11,8 +11,8 @@ interface Drop<T, K = object> {
 export type LocalAssetDrop = Drop<string, { tree: Map<string, TreeNode> }>;
 export type CatalogAssetDrop = Drop<Asset>;
 export type CustomAssetDrop = Drop<CustomAsset>;
-/** The id of a level. */
-export type LevelDrop = Drop<string>;
+/** The id of a level: one of My levels when it is shared, which the scene may not have yet. */
+export type LevelDrop = Drop<string, { isShared: boolean }>;
 export type IDrop = LocalAssetDrop | CatalogAssetDrop | CustomAssetDrop | LevelDrop;
 
 export enum DropTypesEnum {
