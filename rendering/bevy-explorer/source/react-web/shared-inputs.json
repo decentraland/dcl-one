@@ -1291,6 +1291,14 @@
           "kind": "regular"
         },
         {
+          "name": "last-try.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "last-try.ts",
+          "kind": "regular"
+        },
+        {
           "name": "mana-format.ts",
           "kind": "regular"
         },
@@ -16030,7 +16038,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "eb0544bbc0ff832087be6c487a834b6b9cfdbce72164d9921b0afe65d4dc2091"
+      "sha256": "ed8bc24fc197f8c70d6dd968f58f9d3f76fd1f5c64bb22db73ed5e2655281f9f"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",

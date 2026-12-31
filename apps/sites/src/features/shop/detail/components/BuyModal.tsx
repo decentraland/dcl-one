@@ -42,7 +42,7 @@ import {
   useLeaveHold,
   type DialogBalance,
 } from "../../checkout/components/CheckoutDialog";
-import { authorizationOf, paymentSent, PURCHASE_STEPS_TITLE, PurchaseStepsBody, usePurchaseSteps } from "../../checkout/components/PurchaseSteps";
+import { authorizationOf, paymentSent, PurchaseStepsBody, stepsTitle, usePurchaseSteps } from "../../checkout/components/PurchaseSteps";
 import { EnsureQueryClient, ShopServicesProvider, useShopServices } from "../../checkout/services";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useCheckout, type Blocker, type BlockerKind, type PurchasedLine } from "../../checkout/useCheckout";
@@ -517,7 +517,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
 
   // What stopped it can't be tried again now: only closing is offered.
   const ended = run.kind === "error" ? !!run.final : !outage && !gone && result?.status === "failed" && !!result.failure.final;
-  const title = steps ? PURCHASE_STEPS_TITLE : phase === "complete" ? TEXT.titleComplete : phase === "error" ? TEXT.titleError : phase === "nofunds" ? TEXT.titleNoFunds : TEXT.titleBuy;
+  const title = steps ? stepsTitle(steps) : phase === "complete" ? TEXT.titleComplete : phase === "error" ? TEXT.titleError : phase === "nofunds" ? TEXT.titleNoFunds : TEXT.titleBuy;
   const processingText = resume ? TEXT.completingResume : TEXT.completing;
   const lost = unanswered(co.checkout?.groups[0], !!services.locks);
   const pendingText = splitSent ? combined.unsent || TEXT.stillConfirming : lost ? UNANSWERED_TEXT[lost] : TEXT.stillConfirming;

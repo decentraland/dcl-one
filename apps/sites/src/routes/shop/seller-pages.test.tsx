@@ -1228,6 +1228,35 @@ describe("My store", () => {
       expect(wallet.sent).toHaveLength(0);
     });
 
+    it("warns after a try the wallet never answered, and sends one more only when it is pressed again", async () => {
+      const wallet = fakeWallet();
+      const request = wallet.request.bind(wallet);
+      let asked = 0;
+      wallet.request = (async (args: { method: string }) => {
+        if (args.method === "eth_sendTransaction" && asked++ === 0) throw Object.assign(new Error("Internal JSON-RPC error."), { code: -32603 });
+        return request(args as never);
+      }) as typeof wallet.request;
+      mountShop({ path: "/shop/my-store?tab=discounts", who: "web3", wallet, routes: storeRoutes([{ method: "GET", path: /^\/v1\/coupons$/, reply: () => ({ body: { data: [runningSale(wallet.address)] } }) }]) });
+      fireEvent.click(await screen.findByTestId("creator-sale-end"));
+      const press = async () => {
+        await waitFor(() => expect(screen.getByTestId("creator-sale-end-confirm")).toBeEnabled());
+        fireEvent.click(screen.getByTestId("creator-sale-end-confirm"));
+      };
+      await press();
+      await screen.findByTestId("creator-sale-end-error");
+      expect([asked, wallet.sent.length]).toEqual([1, 0]);
+      await press();
+      await waitFor(() => expect(screen.getByTestId("creator-sale-end-error")).toHaveTextContent("We couldn't confirm your last try. It may still go through, so wait a few minutes before you try again. If it's pending in your wallet, cancel it there first. If your last try also goes through, you may pay the network fee twice."));
+      expect(screen.getByTestId("creator-sale-end-confirm")).toHaveTextContent("Try again");
+      // The second click of the press that brought it.
+      await press();
+      expect(asked).toBe(1);
+      await act(async () => void (await new Promise((r) => setTimeout(r, 600))));
+      await press();
+      await waitFor(() => expect(screen.getByTestId("creator-sale")).toHaveAttribute("data-status", "cancelled"));
+      expect([asked, wallet.sent.length]).toEqual([2, 1]);
+    });
+
     it("asks the wallet for nothing when it is on another account, and says so", async () => {
       vi.mocked(reportShopFailure).mockClear();
       const wallet = fakeWallet();

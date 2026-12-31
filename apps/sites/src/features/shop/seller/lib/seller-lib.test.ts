@@ -20,7 +20,10 @@ import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { myLandKey } from "@shop/land/my-land";
 import type { MyAsset, MyAssetsCategory } from "@shop/market/lib/api";
 import { cancelTrade, createPrimaryUsdPeggedListing, GaslessCancelFailedError, TRADE_ASSET, type Trade } from "../../market/lib/trades";
-import { OutcomeUnknownError, WalletAccountChangedError } from "../../market/lib/tx";
+import { EarlierMayRunError, OutcomeUnknownError, WalletAccountChangedError } from "../../market/lib/tx";
+import type { Exit } from "@shop/checkout/chain/attempts";
+import { tryingAgain } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
+import { SIGNATURES_ABI } from "@shop/market/lib/signatureKeys";
 import { issueTokens } from "./issue";
 import { fakeChain, fakeShop, fakeWallet, noWait } from "../../market/testing";
 import { fetchCreatorCollections, fetchPublishableItems, isPublishable, RARITY_MAX_SUPPLY } from "@shop/market/publishableInventory";
@@ -152,6 +155,62 @@ describe("creator sales (coupons)", () => {
     expect(problem({ endsAtMs: NOW + 31 * DAY })).toBe("duration");
     expect(problem({ uses: 0 })).toBe("uses");
     expect(problem({ collections: [] })).toBe("collections");
+  });
+
+  describe("ending a sale after a try whose answer was lost", () => {
+    const manager = COUPON_MANAGERS.v2[CHAIN.POLYGON]!.address;
+    const saleOf = (signer: string, over: Partial<CreatorSale> = {}): CreatorSale => ({
+      id: "c1", signer, chainId: CHAIN.POLYGON, network: "MATIC",
+      checks: { uses: 10, expiration: NOW + DAY, effective: NOW, salt: "0x01", contractSignatureIndex: 0, signerSignatureIndex: 0, allowedRoot: "0x", externalChecks: [] },
+      couponManager: manager, couponAddress: "0xc914507fe297b2dddd1232ac3a8903f1c125e794", discountType: 1, discount: 200_000, root: `0x${"11".repeat(32)}`,
+      collections: [BOOK.collection], signature: `0x${"22".repeat(65)}`, createdAt: NOW, state: null, status: "active", ...over,
+    });
+    /** The first send is lost; `over()`: the chain has the sale as ended. */
+    async function lostOnce() {
+      const wallet = fakeWallet();
+      const request = wallet.request.bind(wallet);
+      let asked = 0;
+      let over = false;
+      wallet.request = (async (args: { method: string }) => {
+        if (args.method === "eth_sendTransaction" && asked++ === 0) throw Object.assign(new Error("Internal JSON-RPC error."), { code: -32603 });
+        return request(args as never);
+      }) as typeof wallet.request;
+      restore = fakeChain({ contracts: { [manager]: { abi: SIGNATURES_ABI, answer: () => over } } });
+      const end = (sale: CreatorSale, exit?: Exit) => endSale({ review: tryingAgain(freshReview(), exit), provider: wallet, sale, wait: noWait });
+      const sale = saleOf(wallet.address);
+      await expect(end(sale)).rejects.toThrow();
+      return { wallet, sale, end, asked: () => asked, over: () => (over = true) };
+    }
+    const stopped = async (sent: Promise<unknown>) => (await sent.catch((e: unknown) => e)) as EarlierMayRunError;
+
+    it("sends nothing until its creator chooses to, then once, and says it may be paid for twice", async () => {
+      const { sale, end, asked } = await lostOnce();
+      const { exit } = await stopped(end(sale));
+      expect([exit?.pays, asked()]).toEqual([true, 1]);
+      expect(await end(sale, exit)).toMatch(/^0x/);
+      expect(asked()).toBe(2);
+    });
+
+    it("finds it ended on the chain and sends nothing, before the warning and after it", async () => {
+      const first = await lostOnce();
+      const { exit } = await stopped(first.end(first.sale));
+      first.over();
+      expect(await first.end(first.sale)).toBeNull();
+      expect(await first.end(first.sale, exit)).toBeNull();
+      expect(first.asked()).toBe(1);
+    });
+
+    it("isn't chosen for another sale", async () => {
+      const { sale, end, wallet } = await lostOnce();
+      const { exit } = await stopped(end(sale));
+      const other = saleOf(wallet.address, { id: "c2", root: `0x${"33".repeat(32)}`, signature: `0x${"44".repeat(65)}` });
+      const request = wallet.request;
+      wallet.request = (async (args: { method: string }) => (args.method === "eth_sendTransaction" ? Promise.reject(Object.assign(new Error("Internal JSON-RPC error."), { code: -32603 })) : request(args as never))) as typeof wallet.request;
+      await expect(end(other)).rejects.toThrow();
+      wallet.request = request;
+      expect(await stopped(end(other, exit))).toBeInstanceOf(EarlierMayRunError);
+      expect(wallet.sent).toHaveLength(0);
+    });
   });
 
   it("ends a sale on the manager it was signed against, and refuses an unknown manager", async () => {

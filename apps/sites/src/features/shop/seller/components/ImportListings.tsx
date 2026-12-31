@@ -27,6 +27,9 @@ import { GaslessCancelFailedError, onChainTrade, primaryListingUses, randomSalt,
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { LoadFailure, Loading, useRelaysOnly, useShopAccountKind, useShopProvider, useSignsInApp, useWalletBlock, writeFailureText } from "../../market/components/kit";
 import { PayFeeAlert, payOffer, type PayOffer } from "../../market/components/payFee";
+import { retryOf, warningText } from "../../market/components/tryAgain";
+import type { Exit } from "@shop/checkout/chain/attempts";
+import { answersWarning } from "@shop/checkout/lib/last-try";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { useImportable } from "../hooks";
 import {
@@ -64,7 +67,7 @@ const PHASE_TEXT: Record<ImportPhase["step"], string> = {
 /** The step of a row that the wallet sends, once its creator chose to pay. */
 type Paid = { step: "cancellation" | "approval" };
 
-type Outcome = { state: "done" } | { state: "failed"; message: string; /** Its creator can pay for this step: the relay sent nothing. */ pays?: Paid & { offer: PayOffer } } | { state: "working"; phase: string };
+type Outcome = { state: "done" } | { state: "failed"; message: string; /** Its creator can pay for this step: the relay sent nothing. */ pays?: Paid & { offer: PayOffer }; /** An earlier try to send it from the wallet may still go through: the one retry its creator may choose. */ warned?: { exit: Exit; since: number } } | { state: "working"; phase: string };
 
 /** An email account's old listing for a row, as read when the dialog opened (`prepareImportRow`). */
 type PreparedRow = { kind: "reading" } | { kind: "ready"; trade: Trade } | { kind: "unread" } | { kind: "changed" };
@@ -221,9 +224,9 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
     };
   }, [account, chosen]);
 
-  /** `one`: that row alone, with the step its creator chose to pay for. */
-  async function run(one?: { item: ImportItem; from: Eip1193Provider } & Paid) {
-    const attempt = attempts.begin();
+  /** `one`: that row alone, with the step its creator chose to pay for, or the retry they chose after its warning. */
+  async function run(one?: { item: ImportItem; from?: Eip1193Provider; step?: Paid["step"]; exit?: Exit }) {
+    const attempt = attempts.begin(one?.exit);
     const paying = one?.from ?? provider;
     if (!paying || !account) return;
     // An email account's run takes the sign-in its rows were read under: once it ends, nothing more is signed or sent.
@@ -312,8 +315,10 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
         // A cancellation that may have gone out, now or before, is never paid for: it could be charged twice.
         const step = e instanceof GaslessCancelFailedError ? "cancellation" : "approval";
         const cause = e instanceof RelistFailedError || e instanceof GaslessCancelFailedError ? e.original : e;
-        const offer = relayOnly || (step === "cancellation" && maybeSent.current.has(item.oldTradeId)) ? null : payOffer(cause);
-        setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "failed", message: offer && step === "cancellation" ? UNSENT_ROW : message, pays: offer ? { step, offer } : undefined } }));
+        const payable = payOffer(cause);
+        const offer = relayOnly || (step === "cancellation" && maybeSent.current.has(item.oldTradeId) && !payable?.call.exit) ? null : payable;
+        const exit = relayOnly ? null : retryOf(cause);
+        setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "failed", message: offer && step === "cancellation" ? UNSENT_ROW : message, pays: offer ? { step, offer } : undefined, warned: exit ? { exit, since: Date.now() } : undefined } }));
         void reportShopFailure({ flow: "import_listings", error: e, chainId: item.chainId, account: accountKind });
       }
     }
@@ -435,7 +440,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                             onFails={(error) => setOutcomes((o) => ({ ...o, [c.oldTradeId]: { state: "failed", message: removed[c.oldTradeId] ? RELIST_FAILED_MESSAGE : rowFailureText(error, inApp, false) } }))}
                             onLater={() => setOutcomes((o) => ({ ...o, [c.oldTradeId]: { state: "failed", message: pays.message } }))}
                             onEnds={() => setOutcomes((o) => ({ ...o, [c.oldTradeId]: { state: "failed", message: pays.message } }))}
-                            send={(from) => void run({ item: c, step, from })}
+                            send={(from) => void run({ item: c, step, from, exit: offer.call.exit })}
                           />
                         );
                       }
@@ -443,6 +448,23 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                         return (
                           <Alert tone="warning" role="alert" className={styles.importNotice}>
                             {OLD_LISTING_CHANGED_MESSAGE}
+                          </Alert>
+                        );
+                      const warned = outcome?.state === "failed" && !held(c) ? outcome.warned : undefined;
+                      if (warned)
+                        return (
+                          <Alert
+                            tone="warning"
+                            role="alert"
+                            className={styles.importNotice}
+                            actions={
+                              <Button size="sm" variant="secondary" disabled={running || priceOf(c) === null} onClick={() => answersWarning(warned.since) && void run({ item: c, exit: warned.exit })}>
+                                Try again
+                              </Button>
+                            }
+                          >
+                            {removed[c.oldTradeId] ? "Its old listing was removed. " : ""}
+                            {warningText(warned.exit, false, "wait")}
                           </Alert>
                         );
                       return (

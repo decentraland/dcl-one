@@ -77,6 +77,12 @@ async function givenAndTaken(spender: string) {
   }
 }
 
+/** The wallet was asked elsewhere to let `spender` use `amount`, and never said whether it did. */
+async function lostApprove(spender: string, amount: bigint) {
+  const data = encodeFunctionData({ abi: parseAbi(['function approve(address spender, uint256 amount)']), functionName: 'approve', args: [spender as Hex, amount] })
+  await inTurn({ chainId: 137, from: BUYER, to: MANA, data }, 'wallet', { review: freshReview(), reads: { nonce: async () => 0n, over: async () => false } }, async (turn) => void turn.open())
+}
+
 /** An item only MANA can buy: its offer names no Credits venue. */
 const manaOnly = (session: Session): PurchaseOffer =>
   serverOffer(
@@ -1031,6 +1037,45 @@ describe('the in-world purchase with MANA', () => {
         [BUYER, 'Shop Started Purchase', { payment_type: 'credits_and_mana' }],
         [BUYER, 'Shop Purchase Failed', { step: 'purchase', payment_type: 'credits_and_mana' }]
       ])
+      expect(w.relay.posts).toHaveLength(0)
+    })
+
+    it('warns of an approval the wallet never answered for, sends nothing until AUTHORIZE is chosen again, then buys with one', async () => {
+      on()
+      const w = world()
+      splitShop(w)
+      await lostApprove(MANAGER, 7n)
+      const p = page(w, { split: splitOn, creditsCents: 50, services: managed })
+      await p.open()
+      ;(await p.until('method')).handlers.onPay?.('split')
+      ;(await p.until('authorize')).handlers.onAuthorize?.()
+      await vi.waitFor(() => expect(p.shown.at(-1)?.view).toMatchObject({ step: 'authorize', state: 'warned', message: expect.stringMatching(/^We couldn't confirm an earlier try to allow a different amount of MANA\./) }))
+      expect(w.relay.posts).toHaveLength(0)
+      expect(w.wallet.requests.some((r) => r.method === 'eth_signTypedData_v4')).toBe(false)
+      expect(w.shop.log.some((q) => q.name === 'authorizeCreditBatch')).toBe(false)
+      p.shown.at(-1)!.handlers.onAuthorize?.()
+      await p.until('success')
+      expect(relayedTo(w)).toEqual([MANA, MANAGER])
+      expect(w.wallet.sent).toHaveLength(0)
+    })
+
+    it('left on that warning, the next purchase starts with nothing chosen', async () => {
+      on()
+      const w = world()
+      splitShop(w)
+      await lostApprove(MANAGER, 7n)
+      const p = page(w, { split: splitOn, creditsCents: 50, services: managed })
+      for (const _ of [1, 2]) {
+        p.shown.length = p.events.length = 0
+        await vi.waitFor(() => p.open())
+        ;(await p.until('method')).handlers.onPay?.('split')
+        const asked = await p.until('authorize')
+        expect(asked.view).toMatchObject({ state: 'ready' })
+        asked.handlers.onAuthorize?.()
+        await vi.waitFor(() => expect(p.shown.at(-1)?.view).toMatchObject({ step: 'authorize', state: 'warned' }))
+        p.shown.at(-1)!.handlers.onClose?.()
+        await vi.waitFor(() => expect(p.events.at(-1)).toMatchObject({ state: 'cancelled' }))
+      }
       expect(w.relay.posts).toHaveLength(0)
     })
 

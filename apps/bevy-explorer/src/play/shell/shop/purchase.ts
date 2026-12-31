@@ -55,7 +55,9 @@ import { belowRelayMinimum } from '@shop/payment/rule'
 import { isRejection } from '@shop/checkout/lib/errors'
 import { readManaBalanceWei } from '@dcl/one-ui/apps/shop/checkout/lib/mana'
 import { REMOTE_FLAG } from '@shop/discovery/lib/rolloutFlags'
-import type { Seen } from '@shop/checkout/chain/attempts'
+import type { Exit, Seen } from '@shop/checkout/chain/attempts'
+import { lastTryText } from '@shop/checkout/lib/last-try'
+import { tryingAgain } from '@dcl/one-ui/apps/shop/checkout/useReviewAttempts'
 import { requestChainSwitch } from '@shop/checkout/chain/wallet-network'
 import { itemAsset } from '@shop/model/asset'
 import { creditsCeil, creditsFloor, manaForRemainder, subCents, wholeCreditsFloor, type ManaWei, type UsdCents } from '@shop/model/money'
@@ -99,7 +101,7 @@ import { withUtm } from '@explorer-core/lib/utm'
 import { trustedCreditsManager, type TrustedManager } from './config'
 import { cartOwed, createLedger, partOver, planOver, STORAGE_REFUSED, type CartSplitPart, type CartSplitPartView, type CartSplitReceipt, type CartSplitRecord, type OperationRecord } from './ledger'
 import { readShellBalance, signedInBuyer } from './balance'
-import { authorizeFailure, createManaFlow, GONE_PART_START, gonePart, MANA_AFTER_PENDING_PART, MANA_BALANCE_TIMEOUT_MS, MANA_REST_CANCELLED_PART, MANA_REST_UNHELD_PART, manaPart, noManaSpent, type ManaQuoted, type ManaSale } from './manaFlow'
+import { authorizeFailure, chosenAgain, createManaFlow, GONE_PART_START, gonePart, MANA_AFTER_PENDING_PART, MANA_BALANCE_TIMEOUT_MS, MANA_REST_CANCELLED_PART, MANA_REST_UNHELD_PART, manaPart, noManaSpent, type ManaQuoted, type ManaSale } from './manaFlow'
 import { mayHoldMana, seesCartSplit, seesMana, seesSplit } from './manaGate'
 import { listingCheck, SellerStoppedError, type ListingCheck } from '@dcl/one-ui/apps/shop/checkout/purchase/sellerCheck'
 import { splitEnvelope, splitExecution, type SplitSale } from '@dcl/one-ui/apps/shop/checkout/purchase/splitEvidence'
@@ -3254,8 +3256,10 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       let approving = false
       // Why the approval was held back under its lock (another split may still spend the allowance), if it was.
       let heldBack: string | null = null
-      let state: 'ready' | 'waiting' | 'failed' = 'ready'
+      let state: 'ready' | 'waiting' | 'failed' | 'warned' = 'ready'
       let message: string | undefined
+      // The one retry this step warned of: the next AUTHORIZE chooses it, once.
+      let again: Exit | undefined
       // False once what was confirmed is old: only a new purchase asks again.
       let retry = true
       const answer = (granted: (() => void) | null): void => {
@@ -3298,6 +3302,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       }
       const grant = async (): Promise<void> => {
         if (state === 'waiting' || answered || !retry) return
+        const exit = again
+        again = undefined
         state = 'waiting'
         message = undefined
         // Each AUTHORIZE is its own attempt: what held an earlier one back says nothing of this one.
@@ -3358,13 +3364,16 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
             // Read after the wallet signs and before anything is recorded or sent (or sent again), under the approval's
             // lock: a CANCEL meanwhile leaves no grant, and neither does a split of this item held by another purchase or
             // another item's split that may still spend the allowance (an exact approve would take its MANA from under it).
-            review: {
-              seen,
-              live: () => {
-                heldBack = elsewhere()
-                return heldBack === null && approving && !answered && slot.holds(op) && current()
-              }
-            },
+            review: tryingAgain(
+              {
+                seen,
+                live: () => {
+                  heldBack = elsewhere()
+                  return heldBack === null && approving && !answered && slot.holds(op) && current()
+                }
+              },
+              exit
+            ),
             relayerUrl: rail.relayerUrl,
             fetchImpl: gated
           })
@@ -3377,11 +3386,12 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
             reject(e)
             return
           }
-          state = 'failed'
+          again = heldBack === null ? chosenAgain(e, quote.kind) : undefined
+          state = again ? 'warned' : 'failed'
           // What held it back under the lock first, then the approval's own outcome (a cancel reads like a refusal to
           // isRejection), then what Authorize MANA says of the rest: the relay's own refusal or limit read as the relay's,
           // whatever its words, the wallet's decline, else the generic failure.
-          message = heldBack ?? (saysItself(e) && !(e instanceof GrantReviewError) ? e.message : authorizeFailure(e))
+          message = again ? lastTryText(again, { mana: 'exact', byEmail: false }) : heldBack ?? (saysItself(e) && !(e instanceof GrantReviewError) ? e.message : authorizeFailure(e))
           retry = !(e instanceof GrantReviewError)
           draw()
           return

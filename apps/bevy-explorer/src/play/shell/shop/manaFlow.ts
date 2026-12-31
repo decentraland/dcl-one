@@ -23,7 +23,9 @@ import { gaslessEnabled, settlementChainId } from '@dcl/one-ui/apps/shop/checkou
 import { chainLabel } from '@shop/model/chain'
 import { friendlyError, isRejection, relayLimitText } from '@shop/checkout/lib/errors'
 import { getAuthorizationStatus, GrantReviewError, setAuthorization } from '@dcl/one-ui/apps/shop/checkout/lib/authorizations'
-import { EARLIER_ENDED } from '@shop/checkout/chain/attempts'
+import { AttemptOpenError, EARLIER_ENDED, type Exit } from '@shop/checkout/chain/attempts'
+import { lastTryText } from '@shop/checkout/lib/last-try'
+import { tryingAgain } from '@dcl/one-ui/apps/shop/checkout/useReviewAttempts'
 import { seenNow } from '@dcl/one-ui/apps/shop/checkout/chain/attempts'
 import { isPendingTxError } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
 import type { ManaWei, UsdCents } from '@shop/model/money'
@@ -62,6 +64,13 @@ const AUTHORIZE_RELAY_OFF = "Fee-free transactions aren't available right now, s
 function relayOff(e: unknown): boolean {
   return isGaslessUnavailable(e) && e.reason === 'disabled'
 }
+/**
+ * The retry that a stopped approve leaves its buyer to choose, once warned: a wallet's send that may still land. One only the
+ * relay may still run takes none: AUTHORIZE again asks for it in that one's place. An email account has no wallet to send from.
+ */
+export const chosenAgain = (e: unknown, kind: ShopWalletKind | null | undefined): Exit | undefined =>
+  e instanceof AttemptOpenError && e.routes.includes('wallet') && kind !== 'managed' ? e.exit : undefined
+
 /**
  * What Authorize MANA says when its approve isn't in place. Only an answer proving nothing went says it didn't go through:
  * a lost answer (the relay may hold the signed approve) or a receipt not in yet may still land, so those say it couldn't
@@ -849,8 +858,10 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
   ): Promise<boolean> =>
     new Promise((resolve, reject) => {
       let answered = false
-      let state: 'ready' | 'waiting' | 'failed' = 'ready'
+      let state: 'ready' | 'waiting' | 'failed' | 'warned' = 'ready'
       let message: string | undefined
+      // The one retry this step warned of: the next AUTHORIZE chooses it, once.
+      let again: Exit | undefined
       // False once the relay is found off: CLOSE alone, as AUTHORIZE again could send nothing.
       let retry = true
       const answer = (granted: boolean): void => {
@@ -896,6 +907,8 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
        */
       const grant = async (): Promise<void> => {
         if (state === 'waiting' || answered || !retry) return
+        const exit = again
+        again = undefined
         state = 'waiting'
         message = undefined
         draw()
@@ -905,7 +918,7 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
           const landed = await getAuthorizationStatus(request.auth, ctx.buyer, request.requiredWei, ctx.reader).catch(() => false)
           if (!landed) {
             await attempt.authorize(() =>
-              setAuthorization({ auth: request.auth, active: true, provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl, gasless: ctx.gasless, relayOnly: ctx.relayOnly, review: ctx.review, check: request.check })
+              setAuthorization({ auth: request.auth, active: true, provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl, gasless: ctx.gasless, relayOnly: ctx.relayOnly, review: tryingAgain(ctx.review, exit), check: request.check })
             )
           }
           await request.inEffect?.()
@@ -917,9 +930,10 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
             reject(e)
             return
           }
-          state = 'failed'
+          again = chosenAgain(e, ctx.walletKind)
+          state = again ? 'warned' : 'failed'
           // A later payment starts only once the ones before it are bought.
-          message = authorizeFailure(e, !!progress && progress.at > 1)
+          message = again ? lastTryText(again, { mana: 'any', byEmail: false }) : authorizeFailure(e, !!progress && progress.at > 1)
           retry = !relayOff(e) && !(e instanceof GrantReviewError)
           draw()
           return

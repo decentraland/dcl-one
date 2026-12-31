@@ -3,8 +3,11 @@ import "../../test-setup";
 import { seenForForm, seenNow } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { chromeNotificationsQuery } from "@/data/lib/chrome";
+import { listingCancelled, markListingCancelled } from "./dead-listings";
 import { ShopDataAgain } from "./ShopDataAgain";
 
 let read: () => Promise<string>;
@@ -12,12 +15,18 @@ function Page() {
   const { data } = useQuery({ queryKey: ["token"], queryFn: () => read(), retry: false });
   return <p>{data}</p>;
 }
-function show() {
+let readSite: () => Promise<string[]>;
+function TopBar() {
+  const { data } = useQuery({ ...chromeNotificationsQuery("0xa"), queryFn: () => readSite() as never, retry: false });
+  return <p>{data ? "bell" : null}</p>;
+}
+function show(bar?: ReactNode) {
   const qc = new QueryClient();
   render(
     <QueryClientProvider client={qc}>
       <ShopDataAgain />
       <Page />
+      {bar}
     </QueryClientProvider>,
   );
   return qc;
@@ -74,6 +83,30 @@ it("stays old while the read fails, and asks for it again", async () => {
   await waitFor(() => expect(failing).toHaveBeenCalledTimes(2));
   read = async () => "after";
   await act(async () => void seenForForm(null));
+  await screen.findByText("after");
+  expect(seenForForm(null).old).toBe(false);
+});
+
+it("keeps what this page saw cancelled, which no page reads", async () => {
+  read = async () => "before";
+  const qc = show();
+  await screen.findByText("before");
+  markListingCancelled(qc, "trade-1");
+  read = async () => "after";
+  await otherTab();
+  await screen.findByText("after");
+  expect(listingCancelled(qc, "trade-1")).toBe(true);
+});
+
+it("goes on once the Shop's data is read, whatever the site's top bar can't read", async () => {
+  read = async () => "before";
+  readSite = async () => [];
+  show(<TopBar />);
+  await screen.findByText("before");
+  await screen.findByText("bell");
+  read = async () => "after";
+  readSite = () => Promise.reject(new Error("down"));
+  await otherTab();
   await screen.findByText("after");
   expect(seenForForm(null).old).toBe(false);
 });

@@ -12,7 +12,7 @@ import { setShopClient } from "@shop/api/document-client";
 import { MANA } from "@/features/shop/market/fixtures";
 import { fakeShop, fakeWallet } from "@/features/shop/market/testing";
 import { marketplaceOn } from "@/features/shop/market/testing-flags";
-import { TxPendingError, WalletAccountChangedError } from "@/features/shop/market/lib/tx";
+import { EarlierMayRunError, TxPendingError, WalletAccountChangedError } from "@/features/shop/market/lib/tx";
 import ImportListings from "@/features/shop/seller/components/ImportListings";
 import { importListing, OLD_LISTING_CHANGED_MESSAGE, OldListingChangedError, prepareImportRow, RelistFailedError } from "@/features/shop/seller/lib/import";
 import type { Trade } from "@/features/shop/market/lib/trades";
@@ -177,6 +177,29 @@ describe("the listing import keeps its outcome until the creator closes it", () 
       expect(within(dialog).queryByTestId("shop-import-pays")).toBeNull();
       expect(within(dialog).getByRole("alert")).toHaveTextContent("We couldn't remove its old listing right now, so nothing changed. Try again in a moment.");
       expect(importListing).toHaveBeenCalledTimes(1);
+    });
+
+    it("warns in the row of a try its wallet never answered, and does that row again only from its own button", async () => {
+      importable([listing("o1", "Neon Jacket"), listing("o2", "Cyber Boots")]);
+      const exit = { call: "0x1", open: ["a"], revision: "1", other: false, pays: false };
+      vi.mocked(importListing)
+        .mockRejectedValueOnce(new GaslessCancelFailedError(new EarlierMayRunError(undefined, true, undefined, exit)))
+        .mockResolvedValue(undefined as never);
+      const dialog = await mount();
+      await waitFor(() => expect(within(dialog).getByRole("button", { name: "List 2 items" })).toBeEnabled());
+      fireEvent.click(within(dialog).getByRole("button", { name: "List 2 items" }));
+      const again = await within(dialog).findByRole("button", { name: "Try again" });
+      expect(within(dialog).getByRole("alert")).toHaveTextContent("We couldn't confirm your last try. It may still go through, so wait a few minutes before you try again. If it's pending in your wallet, cancel it there first.");
+      await waitFor(() => expect(again).toBeEnabled());
+      const before = vi.mocked(importListing).mock.calls.length;
+      fireEvent.click(again);
+      expect(importListing).toHaveBeenCalledTimes(before);
+      await act(async () => void (await new Promise((r) => setTimeout(r, 600))));
+      fireEvent.click(again);
+      await waitFor(() => expect(importListing).toHaveBeenCalledTimes(before + 1));
+      const [item, , opts] = vi.mocked(importListing).mock.calls.at(-1)!;
+      expect([item.oldTradeId, opts.review.exit]).toEqual(["o1", exit]);
+      expect(vi.mocked(importListing).mock.calls.slice(0, before).every(([, , o]) => o.review.exit === undefined)).toBe(true);
     });
 
     it("never offers it once an earlier try may have removed the old listing", async () => {

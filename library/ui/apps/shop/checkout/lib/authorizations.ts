@@ -1,7 +1,7 @@
 // from: shop@94584a5c:app/src/lib/authorizations.ts; marketplace@f3956826:webapp/src/components/SettingsPage/SettingsPage.tsx
 //       (the MANA/NFT approvals a buyer and seller hold). Marketplace UI: Apache-2.0, Copyright 2020 Metaverse Holdings Ltd.
 import { readerAttempts } from "@shop/checkout/chain/attempt-reads";
-import { AttemptEndedError, AttemptError, AttemptStaleError } from "@shop/checkout/chain/attempts";
+import { AttemptEndedError, AttemptError, AttemptOpenError, AttemptStaleError } from "@shop/checkout/chain/attempts";
 import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import { decodeFunctionResult, encodeFunctionData, maxUint256, type Hex } from "viem";
 
@@ -469,7 +469,8 @@ async function resendPendingGrant(opts: AuthorizationContext & { auth: ShopAutho
   } catch (e) {
     // Refused, reverted (its nonce may be spent already) or lost: still reconciled by its nonce on the next try. Settled
     // by `confirmGrant` (still confirming, or past its nonce and not in place): as it said.
-    throw e instanceof TxPendingError || e instanceof GrantNotInEffectError || e instanceof GrantUncheckedError ? e : new AuthorizationPendingError();
+    // Held back beside another that may still run, it wasn't sent: its owner may choose to send it all the same.
+    throw e instanceof TxPendingError || e instanceof GrantNotInEffectError || e instanceof GrantUncheckedError || e instanceof AttemptOpenError ? e : new AuthorizationPendingError();
   }
 }
 
@@ -498,7 +499,8 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
   const relayed = target !== null && relayRuns(auth.chainId, opts.gasless ?? gaslessEnabled()) ? target : null;
   // Relay only, and no relay to run it: nothing is signed, and the wallet never sends it instead.
   if (opts.relayOnly && relayed === null) throw new GaslessUnavailableError("Fee-free approvals are off, so nothing was sent.", "disabled");
-  if (relayed !== null) {
+  // Held back on its way to the wallet, and tried again: its owner was told that it costs the fee, and the relay had turned it down.
+  if (relayed !== null && !(opts.review.exit?.pays && !opts.relayOnly)) {
     try {
       const { txHash } = await relayMetaTransaction({
         provider,
@@ -524,13 +526,8 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
       if (e instanceof AttemptError || isSignatureDeclined(e) || e instanceof TxPendingError || e instanceof ReviewEndedError || wasRefusedBeforeWallet(e)) throw e;
       // Relay only: refused, lost or reverted, it is never sent from the wallet instead.
       if (opts.relayOnly || (e instanceof GaslessUnavailableError && e.refusal.error === "rate_limited")) throw e;
-      // Unlike a purchase, this falls back to the wallet even when the relay may have sent the
-      // call (`relayer-unreachable`): the same change applied twice leaves it applied once, so the
-      // cost is a second prompt and its gas, and a web3 buyer can still approve or revoke while the
-      // relay is down. The risk taken: the relayed call may still land later, after the wallet sent
-      // the opposite change meanwhile (the wallet's own transaction does not consume the
-      // meta-transaction nonce). A late relayed grant turns back on an authorization revoked since,
-      // and a late relayed revoke turns off one granted again since. Accepted, not handled.
+      // Refused for certain, a wallet that pays its own gas sends it. One the relay may have sent keeps its record, and
+      // beside it the wallet sends nothing (`AttemptOpenError`): the next press asks the relay again, at that one's nonce.
       const fallback = canPayGasItself(opts.walletKind) && (await onChain(provider, auth.chainId));
       if (!fallback) throw e;
       opts.onRelayFailed?.(e);
