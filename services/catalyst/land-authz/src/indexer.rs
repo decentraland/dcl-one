@@ -2069,6 +2069,12 @@ pub async fn sync_range(
         // after the pass checked the cursor) would otherwise leave the
         // committed tail of the abandoned fork under a canonical hash.
         let checkpoint = committed.as_deref().map(|hash| (row_block(next) - 1, hash));
+        // The pass's time limit can drop this read before it answers a
+        // narrower range, so the next pass would ask for the same blocks.
+        // The commit clears the hint.
+        state
+            .retry_upper
+            .store(next + (upper - next) / 2, Ordering::SeqCst);
         let source = LandSource {
             state,
             rpc: *rpc,

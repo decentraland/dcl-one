@@ -4607,6 +4607,49 @@ async fn a_one_address_endpoint_progresses_at_the_minimum_budget() {
     }
 }
 
+/// The time limit of a pass drops its log read, and with it the narrower
+/// range the reader would have answered.
+#[tokio::test]
+async fn a_pass_dropped_in_its_log_read_asks_for_fewer_blocks_next_time() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let chain = FakeChain::new(
+        START + 100,
+        vec![transfer(START, 0, LAND, ZERO_ADDR, ALICE, TOKEN_37_55)],
+        1000,
+        u64::MAX,
+    );
+    let mut settings = Settings::for_tests();
+    settings.rpc_url = Some(serve(chain.clone()).await);
+    let state = state_over(db.pool.clone(), settings);
+    let (_jobs, ctx) = job_ctx().await;
+    assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
+    assert_eq!(state.retry_upper.load(Ordering::SeqCst), u64::MAX);
+
+    chain.push(transfer(START + 150, 0, LAND, ALICE, BOB, TOKEN_37_55));
+    chain.head.store(START + 500, Ordering::SeqCst);
+    let read = chain.answered_logs().len();
+    for upper in [START + 300, START + 200] {
+        chain.hold_next_logs.store(true, Ordering::SeqCst);
+        tokio::select! {
+            result = indexer::run_pass(&state, &ctx) => panic!("the pass ended: {result:?}"),
+            _ = chain.logs_held.notified() => {}
+            _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => panic!("no log request"),
+        }
+        assert_eq!(state.retry_upper.load(Ordering::SeqCst), upper);
+    }
+
+    let out = indexer::run_pass(&state, &ctx).await.unwrap();
+    assert!(out.published && out.events_written == 1, "{out:?}");
+    assert_eq!(
+        chain.answered_logs()[read..],
+        [(START + 101, START + 200), (START + 201, START + 500)]
+    );
+    assert_eq!(state.retry_upper.load(Ordering::SeqCst), u64::MAX);
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn invalid_header_does_not_advance_the_cursor_or_persist_unknown_times() {
     let Some(db) = ScratchDb::create().await else {
