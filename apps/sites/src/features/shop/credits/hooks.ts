@@ -5,6 +5,7 @@
 // sweep, 15 s cadence otherwise) and refetched on focus while held; an ordinary session never polls.
 
 import { useQuery } from "@tanstack/react-query";
+import { useCallback, useSyncExternalStore } from "react";
 
 import { useManaBalanceRead } from "@/data/lib/shop/mana-balance";
 import { manaRateQueryOptions } from "@dcl/one-ui/apps/shop/checkout/lib/mana-rate";
@@ -15,6 +16,8 @@ import type { Session } from "@shop/model/settlement";
 import { useShopServices } from "@dcl/one-ui/apps/shop/checkout/services";
 import { getUsdBalance, type UsdBalance } from "@shop/credits/credits";
 import { creditsBalanceKey, nextBalancePoll } from "@shop/credits/balance-query";
+import { heldWithoutSpent, spentCredits, subscribeSpentCredits, type ShownHeldCredits } from "@shop/credits/spentCredits";
+import { pageLocalStorage } from "@web-core/pageStorage";
 import { fetchCreditPacks, type CreditPack } from "@shop/credits/packs";
 
 /** The signed-in account's spendable credits (1 credit = $0.10). */
@@ -28,6 +31,23 @@ export function useBalance(address: string | null | undefined) {
     refetchInterval: (query) => nextBalancePoll(query.state.data),
     queryFn: ({ signal }) => getUsdBalance(address!, client, signal),
   });
+}
+
+/** Hears of a purchase that went through here or in another tab. */
+function subscribeSpent(listener: () => void): () => void {
+  const off = subscribeSpentCredits(listener);
+  window.addEventListener("storage", listener);
+  return () => {
+    off();
+    window.removeEventListener("storage", listener);
+  };
+}
+
+/** The credits shown as on hold: those of purchases not yet known to have gone through. For display only (see `useBalance`). */
+export function useHeldCredits(address: string | null | undefined): ShownHeldCredits | undefined {
+  const { data } = useBalance(address);
+  const spent = useSyncExternalStore(subscribeSpent, useCallback(() => spentCredits(pageLocalStorage(), address), [address]), () => "[]");
+  return address ? heldWithoutSpent(data?.held, spent) : undefined;
 }
 
 /** A dash when the balance failed to load: a misleading 0 reads as "you have no credits". */

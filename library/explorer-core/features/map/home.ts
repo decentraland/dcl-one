@@ -37,12 +37,14 @@ export function isHomeParcel(home: Home, parcel: Vec2 | null): boolean {
 }
 
 /**
- * The two places that say whether something is home, side by side so they can't drift apart:
+ * The three places that say whether something is home, side by side so they can't drift apart:
  * - the map's place panel: the place is home when any parcel of it is, and a road also when the
  *   parcel it was picked at is home; a World's name compares exactly;
  * - the minimap's Set as Home: the place under the player is home when any parcel of it is, but a
  *   road, which spans the city, or a parcel with no place, only on the home parcel itself; a
- *   World's name compares without case.
+ *   World's name compares without case;
+ * - the Lobby's landing card, which Jump Back In does not repeat: a place is the card's when any
+ *   parcel of it is; a World's name compares without case.
  */
 export function isPlacePanelHome(home: Home, place: DiscoverPlace, origin: Vec2 | null): boolean {
   return isHomePlace(home, place) || (isRoad(place.title) && isHomeParcel(home, origin))
@@ -60,4 +62,11 @@ export function isStandingInHome(home: Home, world: string | null, parcel: Vec2,
   if (world != null) return home.world != null && home.world.toLowerCase() === world.toLowerCase()
   if (place != null && !isRoad(place.title)) return isHomePlace(home, place)
   return isHomeParcel(home, parcel)
+}
+
+/** See `isPlacePanelHome`. `landing` is where the card goes: Genesis Plaza when the account pinned no
+ *  home, where `homeOf` gives none. A World's parcel does not count: the card stands for the whole World. */
+export function isLandingPlace(landing: { world: string | null; parcel: Vec2 }, place: DiscoverPlace): boolean {
+  if (landing.world != null) return isWorldPlace(place) && place.world_name?.toLowerCase() === landing.world.toLowerCase()
+  return isHomePlace({ world: null, parcel: landing.parcel }, place)
 }

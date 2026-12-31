@@ -6,6 +6,7 @@ use bevy_console::{
     ConsoleSet, PrintConsoleLine,
 };
 use clap::Parser;
+use common::structs::server_mode;
 use common::sync::MutexExt;
 use common::{rpc::RpcResultReceiver, sets::SceneSets};
 use std::sync::Mutex;
@@ -39,13 +40,17 @@ pub fn is_preview_or_editor(
     preview.is_some_and(|p| p.is_preview) || editor.is_some_and(|e| e.0)
 }
 
-// hook console commands
+// hook console commands. A scene server registers none: it has no console, no HUD and no
+// automation server, so nothing can enter one, and each command is a system that runs every frame
 #[cfg(not(test))]
 impl DoAddConsoleCommand for App {
     fn add_console_command<T: bevy_console::Command, U>(
         &mut self,
         system: impl IntoScheduleConfigs<ScheduleSystem, U>,
     ) -> &mut Self {
+        if server_mode() {
+            return self;
+        }
         bevy_console::AddConsoleCommand::add_console_command::<T, U>(self, system)
     }
 
@@ -53,6 +58,9 @@ impl DoAddConsoleCommand for App {
         &mut self,
         system: impl IntoScheduleConfigs<ScheduleSystem, U>,
     ) -> &mut Self {
+        if server_mode() {
+            return self;
+        }
         let register = |mut config: ResMut<ConsoleConfiguration>| {
             config
                 .commands
@@ -118,24 +126,24 @@ impl Plugin for ConsolePlugin {
             app.add_event::<PrintConsoleLine>();
         }
 
-        app.add_systems(
-            Update,
-            remove_default_commands.run_if(|mut once: Local<bool>| {
-                let run = !*once;
-                *once = true;
-                run
-            }),
-        )
-        .add_console_command::<ClearCommand, _>(clear_command)
-        .add_console_command::<HelpCommand, _>(help_command)
-        .init_resource::<debug_panel::DebugSections>()
-        .add_console_command::<debug_panel::DebugPanelCommand, _>(debug_panel::debug_panel)
-        .add_console_command::<ExitCommand, _>(exit_command)
-        .init_resource::<PendingCommands>()
-        .add_systems(Update, send_pending);
+        app.add_console_command::<ClearCommand, _>(clear_command)
+            .add_console_command::<HelpCommand, _>(help_command)
+            .init_resource::<debug_panel::DebugSections>()
+            .add_console_command::<debug_panel::DebugPanelCommand, _>(debug_panel::debug_panel)
+            .add_console_command::<ExitCommand, _>(exit_command)
+            .init_resource::<PendingCommands>()
+            .init_resource::<PendingConsoleResponses>();
 
-        app.init_resource::<PendingConsoleResponses>()
-            .add_systems(Update, poll_console_responses);
+        if !server_mode() {
+            app.add_systems(
+                Update,
+                (
+                    remove_default_commands.run_if(run_once),
+                    send_pending,
+                    poll_console_responses,
+                ),
+            );
+        }
 
         app.configure_sets(
             Update,

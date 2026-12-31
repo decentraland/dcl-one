@@ -12,7 +12,7 @@ export function createInMemoryStorage(initialFs: Record<string, Buffer> = {}): S
       storage.set(path, content);
     },
     async exists(path: string) {
-      return storage.has(path);
+      return storage.has(path) || [...storage.keys()].some(key => key.startsWith(`${path}/`));
     },
     async readFile(path: string) {
       const content = storage.get(path);
@@ -60,6 +60,21 @@ export function createInMemoryStorage(initialFs: Record<string, Buffer> = {}): S
         throw new Error(`File ${path} doesn't exists`);
       }
       return { size: content.length };
+    },
+    async move(from: string, to: string) {
+      const moved = [...storage].filter(([path]) => path === from || path.startsWith(`${from}/`));
+      if (!moved.length) throw new Error(`"${from}" doesn't exist`);
+      if ([...storage.keys()].some(path => path.startsWith(`${to}/`))) {
+        throw new Error(`"${to}" is not empty`);
+      }
+      for (const [path, content] of moved) {
+        storage.delete(path);
+        storage.set(`${to}${path.slice(from.length)}`, content);
+      }
+    },
+    async trash(path: string) {
+      storage.delete(path);
+      await this.rmdir(path);
     },
   };
 }

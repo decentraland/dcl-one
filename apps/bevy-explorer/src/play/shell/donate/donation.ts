@@ -18,6 +18,7 @@ import type { Eip1193Provider } from '@web-core/auth/eip1193'
 import { catalystBase, forwardFailure, getJSON, sendJSON } from '@web-core/catalyst/client'
 import { fetchProfile, mapProfile, profileFaceUrl } from '@web-core/catalyst/profile'
 import { encodeManaTransfer, fetchTipTarget, manaToWei, TIP_DELIVERY_WINDOW_MS, TIP_FORWARD_PATH, type TipTarget } from './manaTip'
+import { seenNow } from '@dcl/one-ui/apps/shop/checkout/chain/attempts'
 import { settlementChainId } from '@dcl/one-ui/apps/shop/checkout/chain/config'
 import { readRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
 import { manaToken, type ContractData } from '@shop/market/lib/contracts'
@@ -719,6 +720,8 @@ export function createShellDonate(deps: ShellDonateDeps): ShellDonate {
     if (!place) throw new Error('This place has no creator to tip.')
     // The button is hidden for the player's own scene (donate.target); a request for one is refused here too.
     if (place.creator === who) throw new ShellError(DONATE_UNAVAILABLE, 'You can’t tip your own scene.')
+    // Before the balance is read: another tip like it since makes the form old, and TRY AGAIN opens it anew.
+    let seen = seenNow()
     const [creator, balanceWei, usdRate, presets] = await bounded(
       Promise.all([svc.creator(place.creator), svc.balance(who, token), svc.usdRate().catch(() => null), svc.presets().catch(() => DEFAULT_PRESETS)]),
       left()
@@ -733,7 +736,10 @@ export function createShellDonate(deps: ShellDonateDeps): ShellDonate {
       })
     const failed = (amount: string): void =>
       show({ step: 'failed' }, {
-        onRetry: () => toForm(amount),
+        onRetry: () => {
+          seen = seenNow()
+          toForm(amount)
+        },
         onSupport: () => deps.openExternal(svc.supportUrl())
       })
 
@@ -851,7 +857,7 @@ export function createShellDonate(deps: ShellDonateDeps): ShellDonate {
 
       let hash: string
       try {
-        hash = await svc.sendGasless(wallet, token, encodeManaTransfer(intent.to, wei), relayFetch, pin, { live })
+        hash = await svc.sendGasless(wallet, token, encodeManaTransfer(intent.to, wei), relayFetch, pin, { live, seen })
       } catch (e) {
         const p = signed()
         if (!p) {

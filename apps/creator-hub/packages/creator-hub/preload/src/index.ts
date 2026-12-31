@@ -12,7 +12,7 @@ export const workspace = initializeWorkspace(services);
  *
  * The `preloadExpose` plugin in `../expose-plugin.js` puts every export of this module on
  * `window.__electron_preload__*`, so re-exporting the whole service module would also expose
- * the ones only preload itself uses: `cp`, `isWritable`, `rename`, and `openPath`. The
+ * the ones only preload itself uses: `cp`, `isWritable`, and `openPath`. The
  * `#preload` virtual module is generated from this list, so renderer imports are unaffected.
  *
  * Note this list is a surface, not a boundary — the entries below still take absolute paths.
@@ -26,6 +26,7 @@ export const fs = {
   readFile: fsService.readFile,
   readFileRange: fsService.readFileRange,
   readdir: fsService.readdir,
+  rename: fsService.rename,
   resolve: fsService.resolve,
   resolveWithin: fsService.resolveWithin,
   resolveWritableWithin: fsService.resolveWritableWithin,
@@ -33,6 +34,7 @@ export const fs = {
   rmdir: fsService.rmdir,
   showItemInFolder: fsService.showItemInFolder,
   stat: fsService.stat,
+  trash: fsService.trash,
   writeFile: fsService.writeFile,
 };
 
@@ -52,6 +54,7 @@ export * as skills from './services/skills';
 export * as settings from './modules/settings';
 export * as scene from './modules/scene';
 export * as custom from './modules/custom';
+export * as myLevels from './modules/my-levels';
 export * as oxc from './modules/oxc';
 export * as optimizer from './modules/optimizer';
 export * as recording from './modules/recording';
