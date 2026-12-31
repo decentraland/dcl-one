@@ -425,7 +425,7 @@
       "script": "scenarios"
     },
     {
-      "name": "j30-nr-both",
+      "name": "j30-fifo-both",
       "about": "j30-both with the sends of every hop kept in order: what its reordering alone does is the difference",
       "layers": ["ci", "on-request"],
       "up": { "delay_ms": 30, "jitter_ms": 30, "jitter": "fifo" },

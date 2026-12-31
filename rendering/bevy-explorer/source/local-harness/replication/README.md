@@ -61,7 +61,7 @@ that reference adds it.
 | `j30-up` | 30±30 ms | 0 | CI, live |
 | `j30-up-far` | 30±30 ms | 0; far tier | CI, live |
 | `j30-both` | 30±30 ms | 30±30 ms | CI, live |
-| `j30-nr-both` | 30±30 ms in order | 30±30 ms in order | CI, live on request |
+| `j30-fifo-both` | 30±30 ms in order | 30±30 ms in order | CI, live on request |
 | `loss3-both` | 30 ms, 3 % lost | 30 ms, 3 % lost | CI, live |
 | `loss10-up` | 30 ms, 10 % lost | 0 | CI, live on request |
 | `wifi-spike` | 20±5 σ ms in order | 20±5 σ ms in order, out 0.3 s every 8 ± 4 s | CI, live |

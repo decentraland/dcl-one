@@ -394,11 +394,12 @@ mod tests {
     use super::*;
 
     /// every case parses, has a name of its own and a script there is, and runs in the link model
-    /// unless it says what the models lack
+    /// but for the ones listed here, which say what the models lack
     #[test]
     fn every_case_maps_to_the_link_model_or_names_its_gap() {
         let spec = spec();
         let mut names = BTreeSet::new();
+        let mut refused = Vec::new();
         for case in &spec.cases {
             assert!(
                 names.insert(case.name.to_ascii_lowercase()),
@@ -425,12 +426,19 @@ mod tests {
                         );
                     }
                 }
-                Err(error) => assert!(
-                    case._model_gap.is_some(),
-                    "{error}, and the case names no model gap"
-                ),
+                Err(error) => {
+                    assert!(
+                        case._model_gap.is_some(),
+                        "{error}, and the case names no model gap"
+                    );
+                    refused.push(case.name.as_str());
+                }
             }
         }
+        assert_eq!(
+            refused,
+            ["wifi-spike", "handover-obs", "sender-stall-2s", "real-realm"]
+        );
         for (name, steps) in &spec.scripts {
             let length: f64 = steps.iter().map(Step::length).sum();
             assert!(length > 0.0, "script `{name}` waits for nothing");
@@ -457,8 +465,6 @@ mod tests {
         let net = find("dl-burst").unwrap().net().unwrap();
         assert_eq!((net.pulse.loss, net.pulse.burst_len), (0.05, 3.0));
         assert_eq!(net.sender_hop(), LinkSpec::delay(30.0));
-        assert!(find("wifi-spike").unwrap().net().is_err());
-        assert!(find("real-realm").unwrap().net().is_err());
         assert!(find("N9").is_some());
     }
 
@@ -491,12 +497,12 @@ mod tests {
             assert!(overtaken(uniform, 25.0) > 50);
             assert_eq!(overtaken(fifo, 25.0), 0);
         }
-        // `j30-nr-both` is `j30-both` in order, on every hop and in all else
+        // `j30-fifo-both` is `j30-both` in order, on every hop and in all else
         let in_order = |spec: LinkSpec| LinkSpec {
             jitter_shape: Jitter::Fifo,
             ..spec
         };
-        let (both, ordered) = (net("j30-both"), net("j30-nr-both"));
+        let (both, ordered) = (net("j30-both"), net("j30-fifo-both"));
         assert_eq!(
             ordered,
             Net {
@@ -506,7 +512,7 @@ mod tests {
                 ..both
             }
         );
-        let (case, twin) = (find("j30-both").unwrap(), find("j30-nr-both").unwrap());
+        let (case, twin) = (find("j30-both").unwrap(), find("j30-fifo-both").unwrap());
         assert_eq!(
             (&case.script, case._tier, case._distance_m),
             (&twin.script, twin._tier, twin._distance_m)

@@ -103,7 +103,8 @@ pub struct LinkSpec {
     pub reorder_ms: Option<f64>,
     /// The share of the sends the path does not lose that it carries twice, each copy with a delay
     /// of its own. The transport hands the first copy to arrive over and drops the other, as ENet
-    /// and QUIC do, so a duplicate shows only when it overtakes the original.
+    /// and QUIC do. The dropped copy still takes its time in a bottleneck, and under a jitter that
+    /// keeps the order it can hold back the sends behind it.
     pub duplicate: f64,
     pub bottleneck: Option<Bottleneck>,
     /// The path is blocked from the first time to the second: sends made then, and sends on their
