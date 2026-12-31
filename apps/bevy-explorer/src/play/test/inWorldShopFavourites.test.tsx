@@ -14,6 +14,7 @@ import * as hudDesign from '@hud/design'
 import { PopupHost, resetPopups } from '@hud/design'
 import type { Profile } from '@explorer-core/engine/protocol'
 import { fakeProfileState } from '@hud/test/harness'
+import { pending } from '@explorer-core/lib/analytics'
 
 const BUYER = '0x00000000000000000000000000000000000ab47f'
 const OTHER = '0x00000000000000000000000000000000000cafe0'
@@ -251,6 +252,38 @@ describe('in-world shop favourites', () => {
     await waitFor(() => expect(picks(f)).toEqual([{ key: ARMOR, body: { unpickedFrom: [DEFAULT_LIST_ID] } }]))
     expect(await screen.findByText('Nothing saved yet')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Favourites (0)' })).toBeInTheDocument()
+  })
+
+  it('reports each press of the panel\'s heart with the size the list takes, a refused save included', async () => {
+    const first = pending().length
+    serve({ saved: [`${CONTRACT}-9`], refusePicks: true })
+    const notice = vi.spyOn(hudDesign, 'showToast')
+    renderShop()
+    await openTab('Wearables')
+    const panel = await openPanel()
+    await waitFor(() => expect(heart(panel)).toBeEnabled())
+    await userEvent.click(heart(panel))
+    await waitFor(() => expect(notice).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(heart(panel)).toBeEnabled())
+    const favourites = (): unknown[] => pending().slice(first).filter((event) => event.event.endsWith('Favorites'))
+      .map((event) => [event.event, event.properties.source, event.properties.favorites_size, event.properties.platform])
+    expect(favourites()).toEqual([['Shop Added To Favorites', 'item_detail', 2, 'explorer']])
+    // No item, price or account rides on it.
+    const sent = pending().slice(first).find((event) => event.event === 'Shop Added To Favorites')!
+    expect(Object.keys(sent.properties).sort()).toEqual(['favorites_size', 'platform', 'session_id', 'source'])
+  })
+
+  it('reports a removal from the panel\'s heart', async () => {
+    const first = pending().length
+    serve({ saved: [ARMOR] })
+    renderShop()
+    await openTab('Favourites')
+    const panel = await openPanel()
+    await waitFor(() => expect(heart(panel)).toHaveAccessibleName('Remove from favourites'))
+    await userEvent.click(heart(panel))
+    expect(pending().slice(first).filter((event) => event.event.endsWith('Favorites'))
+      .map((event) => [event.event, event.properties.source, event.properties.favorites_size, event.properties.platform]))
+      .toEqual([['Shop Removed From Favorites', 'item_detail', 0, 'explorer']])
   })
 
   it('sends nothing for a login whose sign-in this browser does not hold, not even an unsigned read', async () => {
