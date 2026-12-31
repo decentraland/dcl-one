@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import type { PageToScene, SceneToPage } from '@explorer-core/engine/protocol'
 import type { Ctx } from '../../bridge-scene/src/bridge'
-import { ownedCopies } from '../../bridge-scene/src/domains/urns'
+import { acquired, ownedCopies } from '../../bridge-scene/src/domains/urns'
 
 const ITEM = 'urn:decentraland:matic:collections-v2:0xa42e166edac870aa5351b098ae6458d39ca0fca6:3'
 
@@ -26,6 +26,17 @@ describe('ownedCopies', () => {
   it('gives no issue number for an Ethereum or base item, and drops an unreadable amount', () => {
     expect(ownedCopies({ urn: 'urn:decentraland:ethereum:collections-v1:mf:hat', amount: 2, individualData: [{ tokenId: '7' }] })).toEqual({ amount: 2 })
     expect(ownedCopies({ urn: 'urn:decentraland:off-chain:base-avatars:hat', amount: 'many' })).toEqual({})
+  })
+})
+
+describe('acquired', () => {
+  it('reads when the oldest and the newest copy came, from each copy\'s transferredAt in seconds', () => {
+    expect(acquired({ individualData: [{ transferredAt: '1700000500' }, { transferredAt: 1700000000 }, { transferredAt: '1700000200' }] })).toEqual({ firstAcquiredAt: 1700000000, lastAcquiredAt: 1700000500 })
+  })
+
+  it('says nothing for copies with no date, a zero, a negative or an unreadable one', () => {
+    expect(acquired({ individualData: [{}, { transferredAt: '0' }, { transferredAt: -5 }, { transferredAt: 'soon' }] })).toEqual({})
+    expect(acquired({})).toEqual({})
   })
 })
 

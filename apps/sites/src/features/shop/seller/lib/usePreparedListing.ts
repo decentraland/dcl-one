@@ -6,6 +6,7 @@ import { signedInAs } from "@/data/lib/auth/typed-data";
 
 import type { SellerOrder } from "../../market/purchase/ownListing";
 import { ListingNotShownError, prepareListing, samePreparedListing, type ListedToken, type PreparedListing } from "./emailResale";
+import { listingId } from "../../market/lib/confirmed-sales";
 
 /**
  * `off`: nothing to prepare. `ready`: the listing, and the sign-in it was read under. `unread`: the read failed. `changed`:
@@ -28,7 +29,7 @@ export function usePreparedListing(order: SellerOrder | null, token: ListedToken
   const latest = useRef({ order, token });
   latest.current = { order, token };
   // The row's terms, not its object: a list read again with the same listing keeps what was prepared.
-  const terms = order && [order.tradeId ?? order.id, order.marketplaceAddress, order.price, order.expiresAt, order.owner, order.contractAddress, order.tokenId, order.chainId].join(":");
+  const terms = order && [listingId(order.tradeId, order.id), order.marketplaceAddress, order.price, order.expiresAt, order.owner, order.contractAddress, order.tokenId, order.chainId].join(":");
   useEffect(() => {
     const row = latest.current.order;
     if (!on || !row || !account) {

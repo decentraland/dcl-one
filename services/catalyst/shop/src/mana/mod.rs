@@ -546,7 +546,7 @@ mod tests {
             let answer = quote::quote_line(&state, session, 0, &line, &rates, 1_000, &reads).await;
             let refused = matches!(
                 &answer,
-                wire::OfferAnswer::Error(e) if e.error == "Forbidden" && Some(&e.message) == refusal
+                wire::OfferAnswer::Error(e) if e.error == "Bad Request" && Some(&e.message) == refusal
             );
             assert_eq!(refused, reported, "quote of {token_id}: {answer:?}");
 

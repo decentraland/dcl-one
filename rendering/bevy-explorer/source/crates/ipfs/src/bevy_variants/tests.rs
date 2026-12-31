@@ -38,8 +38,8 @@ fn served_path(id: &str) -> String {
     served_path_of("ktx2-bc", id)
 }
 
-fn variant(id: &str, kind: &str, format: &str) -> Variant {
-    Variant {
+fn variant(id: &str, kind: &str, format: &str) -> BevyVariantFile {
+    BevyVariantFile {
         path: served_path_of(format, id),
         kind: kind.to_owned(),
         format: format.to_owned(),
@@ -276,6 +276,31 @@ fn io_with_cache(label: &str) -> (Arc<IpfsIo>, PathBuf) {
     (io, dir)
 }
 
+#[test]
+fn a_variants_base_url_is_http_and_normalised() {
+    for (url, expected) in [
+        ("https://abgen.example", Some("https://abgen.example")),
+        ("https://abgen.example/", Some("https://abgen.example")),
+        (
+            "https://abgen.example/v1/",
+            Some("https://abgen.example/v1"),
+        ),
+        (" https://ABGEN.example ", Some("https://abgen.example")),
+        ("http://127.0.0.1:8000/", Some("http://127.0.0.1:8000")),
+        ("file:///tmp/variants", None),
+        ("abgen.example", None),
+        ("", None),
+    ] {
+        assert_eq!(
+            VariantsBaseUrl::parse(url)
+                .as_ref()
+                .map(VariantsBaseUrl::as_str),
+            expected,
+            "{url}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn variants_are_off_by_default() {
     let (io, dir) = io_with_cache("off");
@@ -295,6 +320,7 @@ async fn preview_and_local_scenes_ask_for_no_manifest() {
     io.request_bevy_variants(SCENE, VariantEntityKind::Scene);
     let mut state = io.bevy_variants.manifest(SCENE).unwrap();
     let state = state
+        .state
         .wait_for(|state| !matches!(state, ManifestState::Pending))
         .await
         .unwrap()
@@ -334,7 +360,7 @@ async fn a_far_lod_is_offered_with_a_base_on_an_eligible_scene_and_bc() {
         }),
         ..Default::default()
     });
-    let _ = io.bevy_variants.bc.set(true);
+    let _ = io.bevy_variants.config.bc.set(true);
     assert_eq!(
         io.bevy_far_lod(SCENE),
         FarLodSource::Url(format!(
@@ -365,7 +391,7 @@ async fn a_missing_far_lod_is_remembered_and_failures_pause_far_lods() {
         }),
         ..Default::default()
     });
-    let _ = io.bevy_variants.bc.set(true);
+    let _ = io.bevy_variants.config.bc.set(true);
     let url = |scene: &str| match io.bevy_far_lod(scene) {
         FarLodSource::Url(url) => url,
         other => panic!("{scene}: {other:?}"),
@@ -539,7 +565,7 @@ async fn scene_with_variant_of(
         spawn_parcel: None,
     }));
     io.set_bevy_variants_base(Some(base), "test");
-    let _ = io.bevy_variants.bc.set(true);
+    let _ = io.bevy_variants.config.bc.set(true);
     let manifest = format!(
         r#"{{"v": 3, "lanes": {{"texture": "t2", "mesh": "m1"}}, "files": {{"{ORIGINAL_CID}": ["{}"]}}}}"#,
         served_path_of(format, variant_cid)
@@ -549,10 +575,21 @@ async fn scene_with_variant_of(
     // the scene's own content server is loopback here, which `request_bevy_variants` refuses
     let (sender, receiver) = watch::channel(ManifestState::Loaded(Arc::new(variants)));
     drop(sender);
-    io.bevy_variants
-        .manifests
-        .lock_ignore_poison()
-        .insert(SCENE.to_owned(), receiver);
+    insert_manifest(io, receiver, web_time::Instant::now());
+}
+
+fn insert_manifest(
+    io: &IpfsIo,
+    state: watch::Receiver<ManifestState>,
+    requested_at: web_time::Instant,
+) {
+    io.bevy_variants.manifests.lock_ignore_poison().insert(
+        SCENE.to_owned(),
+        RequestedManifest {
+            state,
+            requested_at,
+        },
+    );
 }
 
 async fn read_all(io: &Arc<IpfsIo>, path: &Path) -> Vec<u8> {
@@ -786,13 +823,14 @@ async fn a_wearable_entity_fetches_its_manifest_and_reads_its_variants() {
         spawn_parcel: None,
     }));
     io.set_bevy_variants_base(Some(&base), "test");
-    let _ = io.bevy_variants.bc.set(true);
+    let _ = io.bevy_variants.config.bc.set(true);
 
     io.request_bevy_variants(WEARABLE, VariantEntityKind::Wearable);
     // A read waits for the manifest only until its deadline, then reads the original. The
     // deadline has its own test; this one reads after the manifest is there.
     let mut manifest = io.bevy_variants.manifest(WEARABLE).unwrap();
     let state = manifest
+        .state
         .wait_for(|state| !matches!(state, ManifestState::Pending))
         .await
         .unwrap()
@@ -1164,8 +1202,10 @@ fn repeated_transport_failures_turn_variants_off_for_the_session() {
 fn the_debug_snapshot_reports_state_and_fallbacks() {
     let variants = BevyVariants::default();
     assert_eq!(snapshot_of(&variants)["state"], "off");
-    variants.settle(Some("http://localhost:5147/"), "test");
-    let _ = variants.bc.set(true);
+    variants
+        .config
+        .settle(Some("http://localhost:5147/"), "test");
+    let _ = variants.config.bc.set(true);
     variants.fail(
         SCENE,
         "tex.png",
@@ -1198,23 +1238,28 @@ async fn files_wait_for_a_pending_manifest_only_until_its_deadline() {
     let (base, log) = serve(vec![(variant_route.clone(), ktx2.clone())]).await;
     // a loaded manifest first, for the entity and realm setup, then put back to pending
     scene_with_variant(&io, &base, &cid).await;
-    let loaded = io.bevy_variants.manifest(SCENE).unwrap().borrow().clone();
+    let loaded = io
+        .bevy_variants
+        .manifest(SCENE)
+        .unwrap()
+        .state
+        .borrow()
+        .clone();
     let (sender, receiver) = watch::channel(ManifestState::Pending);
-    io.bevy_variants
-        .manifests
-        .lock_ignore_poison()
-        .insert(SCENE.to_owned(), receiver);
+    insert_manifest(&io, receiver, web_time::Instant::now());
     // the base settled long ago, so the deadline counts from the request alone
-    io.bevy_variants.route.send_modify(|route| {
+    io.bevy_variants.config.route.send_modify(|route| {
         if let Base::On(_, settled_at) = &mut route.base {
             *settled_at = web_time::Instant::now() - MANIFEST_DEADLINE * 2;
         }
     });
     let requested = |ago: Duration| {
         io.bevy_variants
-            .requested_at
+            .manifests
             .lock_ignore_poison()
-            .insert(SCENE.to_owned(), web_time::Instant::now() - ago);
+            .get_mut(SCENE)
+            .unwrap()
+            .requested_at = web_time::Instant::now() - ago;
     };
     let path = content_path("tex.png");
     let ipfs_path = IpfsPath::new_from_path(&path).unwrap().unwrap();
@@ -1247,10 +1292,7 @@ async fn files_wait_for_a_pending_manifest_only_until_its_deadline() {
 
     // a read that is waiting when the manifest arrives in time is served too
     let (sender, receiver) = watch::channel(ManifestState::Pending);
-    io.bevy_variants
-        .manifests
-        .lock_ignore_poison()
-        .insert(SCENE.to_owned(), receiver);
+    insert_manifest(&io, receiver, web_time::Instant::now());
     requested(Duration::ZERO);
     let io2 = io.clone();
     let path2 = path.clone();
@@ -1328,12 +1370,16 @@ async fn the_base_settles_from_an_http_url_or_off() {
     let (io, dir) = io_with_cache("settle");
     io.set_bevy_variants_base(Some("https://abgen.example/"), "test");
     assert_eq!(
-        io.bevy_variants.base().as_deref(),
+        io.bevy_variants
+            .config
+            .base()
+            .as_ref()
+            .map(VariantsBaseUrl::as_str),
         Some("https://abgen.example")
     );
     // a url that is not http(s) is off, and says so
     io.set_bevy_variants_base(Some("ftp://abgen.example"), "launch option");
-    assert!(io.bevy_variants.is_off());
+    assert!(io.bevy_variants.config.is_off());
     assert_eq!(
         snapshot_of(&io.bevy_variants)["baseSource"],
         "launch option: not an http(s) url"
@@ -1353,15 +1399,18 @@ async fn files_wait_for_a_pending_base_then_for_the_manifest_deadline() {
     let variant_route = format!("/{}", served_path(&cid));
     let (base, log) = serve(vec![(variant_route.clone(), ktx2.clone())]).await;
     scene_with_variant(&io, &base, &cid).await;
-    let loaded = io.bevy_variants.manifest(SCENE).unwrap().borrow().clone();
+    let loaded = io
+        .bevy_variants
+        .manifest(SCENE)
+        .unwrap()
+        .state
+        .borrow()
+        .clone();
     let (sender, receiver) = watch::channel(ManifestState::Pending);
-    io.bevy_variants
-        .manifests
-        .lock_ignore_poison()
-        .insert(SCENE.to_owned(), receiver);
     // requested long enough ago that a deadline counted from the request is over
-    io.bevy_variants.requested_at.lock_ignore_poison().insert(
-        SCENE.to_owned(),
+    insert_manifest(
+        &io,
+        receiver,
         web_time::Instant::now() - MANIFEST_DEADLINE * 2,
     );
     io.route_bevy_variants_by_flag(Some(&base), "test");
@@ -1376,7 +1425,7 @@ async fn files_wait_for_a_pending_base_then_for_the_manifest_deadline() {
     let reading = tokio::spawn(async move { read_all(&io2, &path2).await });
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert!(!reading.is_finished());
-    io.bevy_variants.settle(Some(&base), "test");
+    io.bevy_variants.config.settle(Some(&base), "test");
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     sender.send_replace(loaded);
     assert_eq!(reading.await.unwrap(), ktx2);
@@ -1394,10 +1443,7 @@ async fn a_pending_base_that_settles_off_serves_nothing() {
     let (base, log) = serve(vec![(variant_route.clone(), ktx2)]).await;
     scene_with_variant(&io, &base, &cid).await;
     let (_sender, receiver) = watch::channel(ManifestState::Pending);
-    io.bevy_variants
-        .manifests
-        .lock_ignore_poison()
-        .insert(SCENE.to_owned(), receiver);
+    insert_manifest(&io, receiver, web_time::Instant::now());
     io.route_bevy_variants_by_flag(Some(&base), "test");
     io.request_bevy_variants("bafkreiother", VariantEntityKind::Scene);
     let path = content_path("tex.png");
@@ -1408,10 +1454,11 @@ async fn a_pending_base_that_settles_off_serves_nothing() {
         io2.read_bevy_variant(&ipfs_path, &path2).await.is_none()
     });
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    io.bevy_variants.settle(None, "test");
+    io.bevy_variants.config.settle(None, "test");
     assert!(reading.await.unwrap());
     let mut other = io.bevy_variants.manifest("bafkreiother").unwrap();
     let state = other
+        .state
         .wait_for(|state| !matches!(state, ManifestState::Pending))
         .await
         .unwrap()
@@ -1442,7 +1489,15 @@ fn the_flag_settles_the_base_once_the_flags_are_read() {
             app.update();
         }
         assert!(!io.bevy_variants_pending(), "{ff}");
-        assert_eq!(io.bevy_variants.base().as_deref(), expected, "{ff}");
+        assert_eq!(
+            io.bevy_variants
+                .config
+                .base()
+                .as_ref()
+                .map(VariantsBaseUrl::as_str),
+            expected,
+            "{ff}"
+        );
         let source = snapshot_of(&io.bevy_variants)["baseSource"].clone();
         let source = source.as_str().unwrap();
         assert!(source.starts_with("endpoint flag"), "{ff}: {source}");
@@ -1499,7 +1554,14 @@ async fn a_flagged_base_outside_decentraland_is_never_requested() {
     }
     assert_eq!(requests_for(&flags_log, "/explorer.json"), 1);
     assert!(!io.bevy_variants_pending());
-    assert_eq!(io.bevy_variants.base().as_deref(), Some(default.as_str()));
+    assert_eq!(
+        io.bevy_variants
+            .config
+            .base()
+            .as_ref()
+            .map(VariantsBaseUrl::as_str),
+        Some(default.as_str())
+    );
     assert!(snapshot_of(&io.bevy_variants)["baseSource"]
         .as_str()
         .unwrap()
@@ -1507,6 +1569,7 @@ async fn a_flagged_base_outside_decentraland_is_never_requested() {
 
     let mut state = io.bevy_variants.manifest(SCENE).unwrap();
     let state = state
+        .state
         .wait_for(|state| !matches!(state, ManifestState::Pending))
         .await
         .unwrap()

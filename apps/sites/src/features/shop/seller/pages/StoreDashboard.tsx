@@ -4,7 +4,7 @@
 // reads, the state they are read with, and the flows.
 
 import { useQueryClient } from "@tanstack/react-query";
-import { forwardRef, useCallback, useEffect, useMemo, useState } from "react";
+import { forwardRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLinkClickHandler, useSearchParams } from "react-router";
 
 import { Dropdown } from "@dcl/one-ui";
@@ -30,6 +30,7 @@ import {
   StoreRecentSales,
   StoreRewardOwners,
   StoreRoyalties,
+  StoreSalesNotice,
   StoreSalesPanel,
   StoreSkeleton,
   StoreTabsBar,
@@ -43,16 +44,19 @@ import {
   type StoreRewardItem,
   type StoreTab,
 } from "@dcl/one-ui/apps/shop/store";
+import type { Exit } from "@shop/checkout/chain/attempts";
 import { t } from "@shop/discovery/intl";
 import { shopPath } from "@shop/route-pages";
 import { usdBy, usdOfWei, type StoreCurrency } from "@shop/market/manaUsd";
 import { TopOwnersUnavailableError, type TopOwnersSort } from "@shop/market/storeAudience";
+import type { SaleRow } from "@shop/market/sales";
 import { deltaOf, type Buyer } from "@shop/market/storeMetrics";
 import { resolveRange, type CompareMode, type StoreRange } from "@shop/market/storeRange";
 import type { StoreCollection, StoreItem } from "@shop/market/storeStats";
 import type { ColumnSort } from "@shop/market/tableSort";
 import type { SaleableCollection } from "@shop/market/saleableCollections";
 import { LoadFailure, useShopAccountKind, useShopProvider } from "../../market/components/kit";
+import { retryOf, warningText } from "../../market/components/tryAgain";
 import { reportShopFailure } from "../../market/lib/failureReport";
 import { WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError } from "../../market/lib/tx";
 import { SellerDiscountModal } from "../components/CreatorSales";
@@ -64,6 +68,7 @@ import { useCreatorSales, useManaUsdRates, useStore, useStoreComparison, useStor
 import { endSale, isSaleCapped, liveSaleStatus, type CreatorSale } from "../lib/coupons";
 import "./sellerpages.css";
 
+const NO_SALES: SaleRow[] = [];
 const SALES_PER_PAGE = 5;
 const OWNERS_PER_PAGE = 5;
 const ROYALTIES_PER_PAGE = 5;
@@ -161,16 +166,24 @@ function EndConfirm({ sale, onKeep, onEnded }: { sale: CreatorSale; onKeep: () =
   const provider = useShopProvider();
   const attempts = useReviewAttempts();
   const accountKind = useShopAccountKind();
+  // An earlier try to end it may still go through: the confirmation says so, and its next press is the one retry after that.
+  const warned = useRef<Exit | null>(null);
   return (
     <StoreEndConfirm
       onKeep={onKeep}
       onEnded={onEnded}
-      errorText={(error) => (error instanceof WalletAccountChangedError ? WALLET_ON_ANOTHER_ACCOUNT : undefined)}
+      errorText={(error) => {
+        const exit = retryOf(error);
+        return exit ? { mayRun: warningText(exit, false, "fee") } : error instanceof WalletAccountChangedError ? WALLET_ON_ANOTHER_ACCOUNT : undefined;
+      }}
       onConfirm={async () => {
         if (!provider) throw new Error("The discount can't be ended from this account.");
+        const exit = warned.current;
+        warned.current = null;
         try {
-          await endSale({ provider, review: attempts.begin(), sale });
+          await endSale({ provider, review: attempts.begin(exit ?? undefined), sale });
         } catch (error) {
+          warned.current = retryOf(error);
           // The confirmation shows the failure; the report only counts it.
           void reportShopFailure({ flow: "end_sale", error, chainId: sale.chainId, account: accountKind });
           throw error;
@@ -294,12 +307,12 @@ export default function StoreDashboard({ address, preview = false }: { address: 
   const itemUsd = useMemo(
     () =>
       preview
-        ? new Map((stats?.collections ?? []).flatMap((c) => c.items.map((i) => [i.key.toLowerCase(), usdOfWei(i.earnedWei, MOCK_TODAY_RATE)] as const)))
+        ? new Map((stats?.collections ?? []).flatMap((c) => c.items.map((i) => [i.key.toLowerCase(), usdOfWei(i.earnedWei ?? 0n, MOCK_TODAY_RATE)] as const)))
         : // First sales only, like the MANA figure beside it: a resale moves a copy that already sold.
-          usdBy(live.sales.rows, rateBook, (row) => (row.itemId === null || row.type !== "mint" ? null : `${row.contractAddress.toLowerCase()}-${row.itemId}`)).totals,
+          usdBy(live.sales.rows ?? NO_SALES, rateBook, (row) => (row.itemId === null || row.type !== "mint" ? null : `${row.contractAddress.toLowerCase()}-${row.itemId}`)).totals,
     [preview, stats, live.sales.rows, rateBook],
   );
-  const buyerTotals = useMemo(() => usdBy(live.sales.rows, rateBook, (row) => row.buyer.toLowerCase()).totals, [live.sales.rows, rateBook]);
+  const buyerTotals = useMemo(() => usdBy(live.sales.rows ?? NO_SALES, rateBook, (row) => row.buyer.toLowerCase()).totals, [live.sales.rows, rateBook]);
   const buyerUsd = (buyer: Buyer) => (preview ? usdOfWei(buyer.spentWei, MOCK_TODAY_RATE) : (buyerTotals.get(buyer.address.toLowerCase()) ?? null));
   // In dollars the delta compares dollars: a flat month in MANA can be a bad one in dollars, and the reverse.
   const earningsDelta =
@@ -466,6 +479,7 @@ export default function StoreDashboard({ address, preview = false }: { address: 
               <StoreSkeleton />
             ) : (
               <>
+                {live.salesDown ? <StoreSalesNotice down={live.salesDown} retrying={live.salesRetrying} onRetry={live.refetchSales} /> : null}
                 {shows("overview") ? (
                   <>
                     <StoreTiles
@@ -495,7 +509,7 @@ export default function StoreDashboard({ address, preview = false }: { address: 
                         page={salesPage}
                         pages={preview ? 1 : sales.pages}
                         onPage={setSalesPage}
-                        status={preview ? "ready" : sales.isError ? "failed" : sales.isPending ? "loading" : "ready"}
+                        status={preview ? "ready" : live.salesDown && sales.down ? "unavailable" : sales.isError ? "failed" : sales.isPending ? "loading" : "ready"}
                         onRetry={sales.refetch}
                         collections={stats.collections}
                         profiles={profiles}

@@ -1,5 +1,6 @@
 import { createElement, useMemo, useSyncExternalStore, type ReactNode, createContext, useContext, useCallback, useEffect, useRef, useState } from "react";
 
+import { useSignInTurns } from "./checkout/sign-in-turn";
 import { shopSession, type ShopWalletHost } from "./session";
 import { SIGNED_OUT, sessionAccount, type Session } from "@shop/model/settlement";
 import type { Eip1193Provider } from "../../../web-core/auth/eip1193";
@@ -8,13 +9,20 @@ import { subscribeWallet } from "../../../web-core/auth/wallet-events";
 import { READ_TIMEOUT_MS } from "../../../web-core/bounded";
 
 import { pageLocalStorage } from "../../../web-core/pageStorage";
-import { createCartStore as createStoredCart, type CartStorage, type CartSnapshot, type CartStore } from "../../../shop/cart/store";
+import { noteSpentCredits } from "../../../shop/credits/spentCredits";
+import { createCartStore as createStoredCart, type CartSnapshot, type CartStore, type CartStoreOptions } from "../../../shop/cart/store";
 
-export function createCartStore(opts: { storage?: () => CartStorage | null; now?: () => number } = {}): CartStore {
+export function createCartStore(opts: Partial<CartStoreOptions> = {}): CartStore {
   return createStoredCart({ ...opts, storage: opts.storage ?? pageLocalStorage });
 }
 
-export const shopCart = createCartStore();
+/**
+ * A web Shop cart's `onSpent`: its credits are no longer shown as on hold. In the page's own storage, wherever the cart is
+ * kept: the header reads it from any page. Not for the in-world Shop, which tells a purchase went through only later.
+ */
+export const noteSpent = (account: string, creditIds: readonly string[]): void => noteSpentCredits(pageLocalStorage(), account, creditIds);
+
+export const shopCart = createCartStore({ onSpent: noteSpent });
 
 export function useCart<T>(select: (snapshot: CartSnapshot) => T, store: CartStore = shopCart): T {
   return select(useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot));
@@ -136,6 +144,8 @@ export type ShopWalletState = WalletChain & {
   walletUnread: boolean;
   resolving: boolean;
   revision: string;
+  /** The sign-in as it is when asked, for what goes on after the component that began it is gone. */
+  now(): Pick<ShopWalletState, "host" | "session" | "account">;
 };
 
 const SIGNED_OUT_STATE: ShopWalletState = {
@@ -151,6 +161,7 @@ const SIGNED_OUT_STATE: ShopWalletState = {
   pendingChainId: null,
   switchTo: async () => {},
   revision: "out",
+  now: () => SIGNED_OUT_STATE,
 };
 
 export const ShopWalletContext = createContext<ShopWalletState>(SIGNED_OUT_STATE);
@@ -174,6 +185,8 @@ export function ShopWalletProvider({
     () => (session.kind === "web3" ? (host.provider?.() ?? null) : null),
     [session.kind, host.provider],
   );
+  // The delegated key tells one sign-in from the next of the same account, whose in-app signer is another one then.
+  useSignInTurns(account, session.kind, provider, host.identity?.ephemeral.address);
   const chain = useWalletChain(provider);
   const { account: walletAccount, read: walletRead } = useWalletAccountRead(provider);
 
@@ -187,8 +200,12 @@ export function ShopWalletProvider({
   // account first.
   const accountMismatch = !!account && (walletAccount ? walletAccount !== account : signInUnknown && !!provider && walletRead);
   const resolving = !!host.resolving;
+  const latest = useRef({ host, session, account });
+  latest.current = { host, session, account };
+  const now = useCallback(() => latest.current, []);
   const value = useMemo<ShopWalletState>(
     () => ({
+      now,
       ...chain,
       host,
       session,
@@ -200,7 +217,7 @@ export function ShopWalletProvider({
       resolving,
       revision: `${session.kind}:${account ?? "-"}:${walletAccount ?? "-"}:${chain.chainId ?? "-"}`,
     }),
-    [chain, host, session, account, walletAccount, accountMismatch, signInUnknown, walletUnread, resolving],
+    [now, chain, host, session, account, walletAccount, accountMismatch, signInUnknown, walletUnread, resolving],
   );
   return createElement(ShopWalletContext.Provider, { value }, children);
 }

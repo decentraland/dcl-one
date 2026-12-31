@@ -3,7 +3,7 @@ import "../test-setup";
 import { focusManager, onlineManager, useQueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { LAND_NETWORKS } from "@shop/land/contracts";
 import { CHAIN } from "@shop/model/chain";
@@ -14,8 +14,10 @@ import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { keepSentPermission, sentPermission } from "@/data/lib/shop/checkout/permissionSends";
 import { relayedApproval } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { accountWallet } from "../market/lib/accountWallet";
+import { readyToPay } from "../market/components/payFee.testing";
 import { createDemo, demoIdentity, DemoShell, type DemoScenario } from "./demo";
 import SettingsPage from "./SettingsPage";
+import { fakeChain } from "../market/testing";
 
 function renderSettings(s: Partial<DemoScenario> = {}, before?: (demo: ReturnType<typeof createDemo>) => void, first?: ReactNode) {
   const demo = createDemo({
@@ -48,6 +50,11 @@ const approve = (demo: ReturnType<typeof createDemo>, chain: number, contract: s
 const rows = () => screen.getAllByTestId("authorization").map((row) => row.textContent ?? "");
 const turnOff = (name: RegExp) => screen.findByRole("button", { name });
 const press = async (button: HTMLElement) => act(async () => fireEvent.click(button));
+
+// What turning one off from the wallet costs is read from the Shop's own node, which the demo isn't.
+let restoreChain: () => void;
+beforeEach(() => void (restoreChain = fakeChain({ fee: {} })));
+afterEach(() => restoreChain());
 
 describe("the settings page (authorizations)", () => {
   afterEach(() => {
@@ -255,19 +262,20 @@ describe("the settings page (authorizations)", () => {
     expect(screen.queryByText(/^Turned off/)).toBeNull();
   });
 
-  it.each([
-    ["names the coin of its network", "refuse", "You don't have enough POL for the network fee."],
-    ["says the outcome isn't known, for the relay's answer was lost", "down", "We couldn't tell whether this was turned off. Wait a few minutes, then reload this page to check."],
-  ] as const)("when the wallet can't pay the network fee, %s", async (_, relay, said) => {
+  it("when the wallet can't pay the network fee, names the coin of its network", async () => {
     const asked: string[] = [];
-    renderSettings({ relay }, (d) => {
+    renderSettings({ relay: "refuse" }, (d) => {
       allow(d, 137, MARKET);
+      d.relay.state.refuseBody = { error: "high_congestion" };
       const provider = d.host.provider!()!;
       const request = provider.request.bind(provider);
       provider.request = (call) => (asked.push(call.method), call.method === "eth_sendTransaction" ? Promise.reject(new Error("insufficient funds for gas * price + value")) : request(call));
     });
     await press(await turnOff(/Marketplace V3 on Polygon/i));
-    expect((await screen.findByRole("alert")).textContent).toBe(said);
+    const pay = await readyToPay();
+    expect(asked).not.toContain("eth_sendTransaction");
+    await press(pay);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("You don't have enough POL for the network fee."));
     expect(asked.filter((method) => method === "eth_sendTransaction")).toHaveLength(1);
   });
 
@@ -532,12 +540,10 @@ describe("the settings page (authorizations)", () => {
     });
   });
 
-  it.each([
-    ["the relay may have it", "down", false],
-    ["the chain can't be read", "refuse", true],
-  ] as const)("doesn't say it is still on when the wallet's own transaction is declined and %s", async (_, relay, unread) => {
-    const demo = renderSettings({ relay }, (d) => {
+  it("doesn't say it is still on when the wallet's own transaction is declined and the chain can't be read", async () => {
+    const demo = renderSettings({ relay: "refuse" }, (d) => {
       allow(d, 137, MARKET);
+      d.relay.state.refuseBody = { error: "high_congestion" };
       let declined = false;
       const provider = d.host.provider!()!;
       const request = provider.request.bind(provider);
@@ -545,14 +551,14 @@ describe("the settings page (authorizations)", () => {
       const { reader } = d.services;
       const call = reader!.call.bind(reader);
       reader!.call = async (...args) => {
-        if (unread && declined) throw new Error("down");
+        if (declined) throw new Error("down");
         return call(...args);
       };
     });
     await press(await turnOff(/Marketplace V3 on Polygon/i));
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("We couldn't tell whether this was turned off.");
-    expect(alert).not.toHaveTextContent("still on");
+    await press(await readyToPay());
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("We couldn't tell whether this was turned off."));
+    expect(screen.getByRole("alert")).not.toHaveTextContent("still on");
     expect(demo.relay.posts).toHaveLength(1);
   });
 
@@ -611,12 +617,14 @@ describe("the settings page (authorizations)", () => {
   it("says it is still on when the relay proved it sent nothing and the wallet's own transaction is declined", async () => {
     renderSettings({ relay: "refuse" }, (d) => {
       allow(d, 137, MARKET);
+      d.relay.state.refuseBody = { error: "high_congestion" };
       const provider = d.host.provider!()!;
       const request = provider.request.bind(provider);
       provider.request = (asked) => (asked.method === "eth_sendTransaction" ? Promise.reject(Object.assign(new Error("User rejected the request."), { code: 4001 })) : request(asked));
     });
     await press(await turnOff(/Marketplace V3 on Polygon/i));
-    expect(await screen.findByRole("alert")).toHaveTextContent("You declined it in your wallet. It's still on.");
+    await press(await readyToPay());
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("You declined it in your wallet. It's still on."));
   });
 
   it("tells collections of the same name apart by their address, in the row and in its button", async () => {

@@ -2,13 +2,13 @@ import React, { useCallback, useMemo, useState } from 'react';
 
 import { useSceneSdk } from '../../hooks/sdk/useSceneSdk';
 import { useSnackbar } from '../../hooks/useSnackbar';
-import { findDropPosition } from '../../lib/logic/drop-position';
 import type { SdkContextValue } from '../../lib/sdk/context';
 import type { Documents, LevelSession, LevelsState } from '../../lib/sdk/levels';
 import { countCopies, readOverview } from '../../lib/sdk/levels';
 import type { CardState, LevelActions } from './context';
 import { DeleteLevelModal } from './DeleteLevelModal';
 import { countCopiesLabel } from './labels';
+import { getPlacePosition } from './position';
 
 type Options = {
   /** What is on screen: the scene or an open level. */
@@ -20,24 +20,6 @@ type Options = {
   setCard: (change: Partial<CardState>) => void;
   run: (edit: () => Promise<unknown>) => Promise<void>;
 };
-
-const MIDDLE = { x: 0, y: 0 };
-/** How far apart copies are that are placed one after another without moving the camera. */
-const PLACE_STEP = 2;
-const MAX_STEPS = 50;
-
-/** A free spot at `position`, or beside it. */
-function findFreePosition(sdk: SdkContextValue, position: { x: number; y: number; z: number }) {
-  const { Transform } = sdk.components;
-  const taken = [...sdk.engine.getEntitiesWith(Transform)]
-    .filter(([, { parent }]) => !parent)
-    .map(([, transform]) => transform.position);
-  const isTaken = (x: number) =>
-    taken.some(other => Math.hypot(other.x - x, other.z - position.z) < PLACE_STEP / 2);
-  let { x } = position;
-  for (let step = 0; step < MAX_STEPS && isTaken(x); step++) x += PLACE_STEP;
-  return { ...position, x };
-}
 
 /** What can be done with a level, from any panel, and the question that deleting one asks. */
 export function useActions({ sdk, session, documents, state, setCard, run }: Options) {
@@ -52,9 +34,7 @@ export function useActions({ sdk, session, documents, state, setCard, run }: Opt
       place: (id, position) =>
         run(async () => {
           if (!sdk || !session) return;
-          const at =
-            position ?? findFreePosition(sdk, await findDropPosition(sdk.renderer, MIDDLE));
-          session.place(id, at);
+          session.place(id, await getPlacePosition(sdk, position));
           await sdk.operations.dispatch();
         }),
 

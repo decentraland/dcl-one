@@ -13,7 +13,7 @@ use axum::{
 use crate::db::read_scope::{self, ReadScope};
 
 /// The POST routes that only read: the profile reads, the signature check,
-/// the historical holdings reads and the profile faces read. Compared with
+/// historical holdings, profile faces and transaction publication. Compared with
 /// the end of the matched template, which carries the mount's prefix.
 const READ_POSTS: &[&str] = &[
     "/lambdas/profiles",
@@ -25,6 +25,7 @@ const READ_POSTS: &[&str] = &[
     super::historical::READ_PATHS[3],
     super::historical::READ_PATHS[4],
     super::profiles::faces::PATH,
+    super::transaction_effects::PATH,
 ];
 
 /// The request id a read request echoes and its log lines carry.
@@ -102,6 +103,12 @@ mod tests {
             (Method::POST, "/lambdas/profiles", true),
             (Method::POST, "/lambdas/profiles/metadata", true),
             (Method::POST, "/marketplace-api/v1/profiles/faces", true),
+            (Method::POST, "/shop-api/v1/transaction-effects", true),
+            (
+                Method::POST,
+                "/marketplace-api/v1/transaction-effects",
+                true,
+            ),
             (Method::POST, "/v1/lists", false),
             (Method::POST, "/marketplace-api/v1/trades", false),
             (Method::PUT, "/v1/lists/{id}", false),

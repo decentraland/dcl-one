@@ -152,6 +152,7 @@ pub mod trade_events;
 pub mod trade_listing;
 pub mod trades;
 pub mod trades_count;
+mod transaction_effects;
 pub mod transak;
 pub mod transfer_notices;
 pub mod trending_sales;
@@ -267,6 +268,9 @@ pub struct Settings {
     pub lambdas_catalog_extensions: bool,
     /// `LAND_IMAGE_BASE_URL`: the map service `/lambdas/users/{a}/lands` points its images at.
     pub land_image_base_url: String,
+    /// `SHOP_ITEM_IMAGE_BASE_URL`: the catalyst the items' pictures are
+    /// answered from ([`Settings::item_image`]).
+    pub item_image_base_url: Option<String>,
     pub trades_sync_upstream_url: Option<String>,
     pub trades_sync_interval: Duration,
     pub trades_sync_pages_per_run: usize,
@@ -537,6 +541,8 @@ impl Settings {
             nft_worker_base_url: checked("NFT_WORKER_BASE_URL", &upstreams.nft_worker_base_url)?,
             lambdas_catalog_extensions: upstreams.lambdas_catalog_extensions_enabled,
             land_image_base_url: config.map_urls().land_image_base,
+            item_image_base_url: Some(config.shop.shop_item_image_base_url.clone())
+                .filter(|base| !base.is_empty()),
             trades_sync_upstream_url: checked(
                 "TRADES_SYNC_UPSTREAM_URL",
                 &upstreams.trades_sync_upstream_url,
@@ -573,6 +579,11 @@ impl Settings {
             third_party_registry_subgraph_url: self.third_party_registry_subgraph_url.clone(),
             eth_network: self.eth_network.clone(),
         }
+    }
+
+    /// The address this node answers for an item's stored picture.
+    pub fn item_image(&self, image: String) -> String {
+        collections_fold::item_image_url(self.item_image_base_url.as_deref(), image)
     }
 
     /// The catalogue pair selected by the validated chain settings.
@@ -655,6 +666,7 @@ impl Settings {
             nft_worker_base_url: None,
             lambdas_catalog_extensions: true,
             land_image_base_url: "https://api.decentraland.org".to_string(),
+            item_image_base_url: None,
             trades_sync_upstream_url: None,
             trades_sync_interval: Duration::from_secs(900),
             trades_sync_pages_per_run: trades::MAX_PAGES_PER_RUN,
@@ -750,6 +762,7 @@ pub struct MarketplaceState {
     /// read under another publication of the nft index is never served.
     pub(crate) by_owner_cache:
         TtlMap<(String, String, bool, owned_items::Publications), Arc<Value>>,
+    effects: transaction_effects::Checks,
     pub(crate) contracts: contracts::Caches,
     /// The readers' memo, one map per freshness budget (`readers::Ttl`).
     pub readers: readers::Caches,
@@ -868,6 +881,7 @@ impl MarketplaceState {
                 2 * pointer.capacity() + json_bytes(profile)
             }),
             profile_flights: Default::default(),
+            effects: Default::default(),
             by_owner_cache: TtlMap::bounded(Duration::from_secs(30), 50_000).max_bytes(
                 BY_OWNER_CACHE_BYTES,
                 |(owner, category, ..), items| {
@@ -1031,6 +1045,7 @@ impl MarketplaceState {
         royalty_notices::spawn(
             self.pool.clone(),
             self.settings.market.marketplace_base_url.clone(),
+            self.settings.item_image_base_url.clone(),
             self.settings.market.indexes.nft_enabled,
             self.settings.market.indexes.sales_enabled,
             self.settings.market.mirrors_enabled,
@@ -1040,6 +1055,7 @@ impl MarketplaceState {
             bid_notices::Settings {
                 marketplace: self.settings.market.marketplace_base_url.clone(),
                 land_images: self.settings.land_image_base_url.clone(),
+                item_images: self.settings.item_image_base_url.clone(),
                 items_mirror_enabled: self.settings.market.mirrors_enabled,
             },
             self.settings.market.indexes.sales_enabled,
@@ -1436,6 +1452,7 @@ const OPEN_PATHS: &[&str] = &[
     historical::READ_PATHS[3],
     historical::READ_PATHS[4],
     profiles::faces::PATH,
+    transaction_effects::PATH,
     wert::PATH,
     transak::WIDGET_PATH,
     transak::TOKEN_PATH,
@@ -1451,6 +1468,10 @@ pub fn market_router(state: SharedState) -> Router {
     let request_timeout = state.settings.request_timeout;
     let writes_enabled = state.settings.data_writes_enabled;
     let app = Router::new()
+        .route(
+            transaction_effects::PATH,
+            post(transaction_effects::check).layer(DefaultBodyLimit::max(512)),
+        )
         .route("/v1/contracts", get(collections::get_contracts))
         .route("/v1/collections", get(collections::get_collections))
         .route("/v1/accounts", get(accounts::get_accounts))

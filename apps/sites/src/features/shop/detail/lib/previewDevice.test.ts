@@ -29,9 +29,9 @@ afterEach(() => {
 
 /** A new page load in the same tab: the module's reading goes, sessionStorage stays. */
 function resetPageReadingOnly() {
-  const kept = sessionStorage.getItem("shop-preview-link-mbps");
+  const kept = sessionStorage.getItem("shop-preview-link-mbps-v2");
   resetMeasuredLinkForTests();
-  if (kept !== null) sessionStorage.setItem("shop-preview-link-mbps", kept);
+  if (kept !== null) sessionStorage.setItem("shop-preview-link-mbps-v2", kept);
 }
 
 const decide = () => {
@@ -108,6 +108,14 @@ describe("decidePreviewDevice", () => {
       await vi.waitFor(() => expect(seen).toEqual([{ renderer: "full", reason: "optimistic-default" }]));
     });
 
+    it("rechecks a cached speed that could have come from a tiny final read", async () => {
+      sessionStorage.setItem("shop-preview-link-mbps", JSON.stringify({ mbps: 3.312, at: Date.now() }));
+      probe.measure.mockResolvedValue(80);
+      const { seen } = decide();
+      await vi.waitFor(() => expect(seen).toEqual([{ renderer: "full", reason: "connection-ok" }]));
+      expect(probe.measure).toHaveBeenCalledOnce();
+    });
+
     it("keeps the reading for the tab's session: the next page load decides at once, without the probe", async () => {
       probe.measure.mockResolvedValue(80);
       const first = decide();
@@ -120,13 +128,13 @@ describe("decidePreviewDevice", () => {
     });
 
     it("measures again once the tab's reading is stale, and keeps no failed reading", async () => {
-      sessionStorage.setItem("shop-preview-link-mbps", JSON.stringify({ mbps: 4, at: Date.now() - LINK_READING_TTL_MS - 1 }));
+      sessionStorage.setItem("shop-preview-link-mbps-v2", JSON.stringify({ mbps: 4, at: Date.now() - LINK_READING_TTL_MS - 1 }));
       probe.measure.mockResolvedValue(null);
       const { seen } = decide();
       await vi.waitFor(() => expect(seen).toEqual([{ renderer: "full", reason: "optimistic-default" }]));
       expect(probe.measure).toHaveBeenCalledOnce();
       // the stale reading stays stale: a failed probe leaves nothing newer behind
-      expect(JSON.parse(sessionStorage.getItem("shop-preview-link-mbps")!).mbps).toBe(4);
+      expect(JSON.parse(sessionStorage.getItem("shop-preview-link-mbps-v2")!).mbps).toBe(4);
     });
 
     it("keeps no timed-out probe: this page load reads it as a slow link, the next one measures again", async () => {
@@ -134,7 +142,7 @@ describe("decidePreviewDevice", () => {
       probe.measure.mockResolvedValueOnce(0);
       const first = decide();
       await vi.waitFor(() => expect(first.seen).toEqual([{ renderer: "lite", reason: "slow-connection" }]));
-      expect(sessionStorage.getItem("shop-preview-link-mbps")).toBeNull();
+      expect(sessionStorage.getItem("shop-preview-link-mbps-v2")).toBeNull();
       resetPageReadingOnly();
       probe.measure.mockResolvedValueOnce(80);
       const second = decide();
@@ -152,7 +160,7 @@ describe("decidePreviewDevice", () => {
     });
 
     it("measures again for a reading stamped in the future (a clock set back)", async () => {
-      sessionStorage.setItem("shop-preview-link-mbps", JSON.stringify({ mbps: 80, at: Date.now() + 60_000 }));
+      sessionStorage.setItem("shop-preview-link-mbps-v2", JSON.stringify({ mbps: 80, at: Date.now() + 60_000 }));
       probe.measure.mockResolvedValue(80);
       const { seen } = decide();
       expect(seen).toEqual([]);

@@ -28,14 +28,18 @@ entity inside it, and an **override** is a value changed on one copy.
    for anything else. The top entity of the copy also has `inspector::LevelInstance`: the
    level's id, its revision, the entity of each part and the overrides. Clients, asset
    bundles, scene builds and `dcl-scene-cli` need no knowledge of levels.
-2. **The source is `assets/levels/<slug>/level.json`:** `format`, `id`, `name`, `nextPart`
-   and `composite`. The name never ends in `.composite`, which every scene build would load. The
+2. **The source is `assets/levels/<slug>/level.json`:** `format`, `id`, `name` and
+   `composite`. The name never ends in `.composite`, which every scene build would load. The
    id stays when the level is renamed or its folder moves.
 3. **`composite` reads like a scene.** Parts are its entities, numbered from 512, so 0, 1 and 2
-   keep meaning the scene, the player and the camera. A part's number never changes, and
-   `nextPart` keeps a deleted part's number from being used again. Entity 0 holds only the order
-   of the tree and the counter for action ids. Files are named by their path in the project and are
-   not duplicated.
+   keep meaning the scene, the player and the camera. A part's number never changes. One that is
+   added gets a random number, so that two scenes never give the same number to different parts, and
+   a deleted part's number is not used again. A part that comes from a level inside gets a number
+   made from its place there, which is the same in every scene. Both stay below 16,744,448
+   (511 × 32,768): when a scene loads a level during play, the SDK has no name between players for
+   a part from there on. A test on each side fails when one of them moves. Entity 0 holds only the
+   order of the tree and the counter for action ids. Files are named by their path in the project
+   and are not duplicated.
 4. **The revision is a hash of the contents,** independent of formatting and key order. A copy
    whose revision differs from the file's is out of date. Copies are brought up to date when the
    scene opens and when the file changes while it is open. A copy keeps its entity numbers and
@@ -47,7 +51,12 @@ entity inside it, and an **override** is a value changed on one copy.
    written in the same step as the edit, so undo takes both back. Storing them, instead of
    comparing when needed, lets a copy be updated after its level changed outside the
    editor, such as with a git pull. An override whose part or property is gone is dropped and
-   reported. A copy's own position, rotation and name are never overrides.
+   reported. One of a script's input follows its script to another path when an update from My
+   levels changes that: to the script with the same contents, or else in the same place in the
+   level. Without a clear match it is dropped, never given to another script. A copy's own
+   position, rotation and name are never overrides. A smart platform at the top of a level has
+   its position in its Tween as well, so the level holds only how far it moves, and each copy
+   starts from where it stands.
 7. **A level inside another is stored as in a scene:** a link and its entities. Every file is
    flat. Updates run from the innermost level out. In a scene only the outermost copy records
    overrides; the links inside it are written from its level. Levels that contain each
@@ -123,7 +132,59 @@ entity inside it, and an **override** is a value changed on one copy.
 18. **A scene can load and unload its levels while it plays.** [Loading levels during
     play](2026-12-30-loading-levels-during-play.md) records how.
 
-Custom Items keep their own format and behaviour. The level format takes nothing from it.
+19. **My levels are the levels that all scenes of the user share.** A scene owns its levels, and
+    My levels hold a version of any of them to take to other scenes. They are in the folder
+    `My Levels` of the user data, which Creator Hub serves to the editor as `~my-levels`. Each has
+    a folder with `level.json`, `picture.jpg`, `files.json` with the hash of each file, `files/`,
+    and `levels/<id>/level.json` for each level that it contains or loads. Paths in these files start
+    with `{assetPath}/`. A folder is written under another name and moved to its place when it is
+    whole, so another window or a crash never leaves half of one. A deleted one goes to the
+    trash of the system.
+20. **A level takes the files it names, and says what it can't take.** Those are the files named by
+    its components, the files a model names, and the files a script imports with a relative path.
+    It isn't saved when one that a component names or a script imports is missing, or when a script
+    imports a file by its path in the project, since it would break in the other scene. A missing
+    file that a model names, such as a texture, or that an input or an action names, stops an update
+    when the version in My levels has it for the same model, input or action, so a better version is
+    never lost. A path that leaves the project is a missing file too. Without such a version
+    the level is saved, and the creator is told, also on the card until it is saved with the file.
+    A file that is there and can't be read always stops it. Files that code only names in a text
+    stay behind, and the creator is told. A level isn't placed in a scene that lacks an npm package
+    its scripts use.
+21. **Nothing moves between scenes by itself.** Placing a level that the scene lacks writes it to
+    `assets/levels/<slug>/` with its files in `files/` there, under the same id, in one undo step
+    with the copy. The tags of its parts are added to the ones that the scene offers, in the same
+    step. When the scene has the level, its own version is placed. The creator updates My
+    levels from a scene, or a scene from My levels, by asking for it; both refuse while the
+    level, or an open one with a copy of it, has edits that are not saved. Whether both are the same is told by their contents and the
+    contents of their files, not by the revision, which also depends on where the files are. Of
+    the inputs of a script only the values count, since the editor reads the rest from its file.
+22. **With levels on, Custom Items are My levels.** Each becomes a level once, with its
+    own id, and the tab and the command of Custom Items are not shown. The items' folder is only
+    read, so with levels off everything is as before. An item that can't become a level keeps a card
+    that says why, with Try again and Hide. It is tried again each time the editor opens. A
+    reference to an entity that the item never had is cleared, and the card says so. An animated
+   model without an `Animator` gets one that stands still, as when the item is placed. What was
+    placed from an item stays as it is: it holds no trace of the item that a link could be made
+    from. `converted.json` in `My Levels` records what was done, with the folder of each item: a
+    folder that was copied by hand has the id of the item too, and becomes a level of its own.
+    When that file can't be read, nothing is converted or recorded.
+23. **What can't be read only holds up itself.** The name of a level's folder ends with a hash of
+    its id, so its level is known while nothing in it can be read, and no second copy is written.
+    Each level that can't be used has a card that says why, with Try again and Delete, and all
+    others work as before.
+
+    | What is wrong | Placing, renaming | Saving it from a scene | The way out |
+    | --- | --- | --- | --- |
+    | A `level.json` or `files.json` is there and can't be read | refused | refused | Try again, or delete it |
+    | A `level.json` is missing or damaged | refused | repairs it, unless a file would be lost | Save it, or delete it |
+    | A newer Creator Hub made it | refused | refused | Update Creator Hub, or delete it |
+    | `files.json` is missing or damaged | works: the list is made again from `files/` | works, and writes the list | none needed |
+    | `converted.json` can't be read | works | works | Only converting, and deleting a level that comes from an item, wait until it can |
+    | `converted.json` is missing or damaged | works | works | Items are looked at again. One that has a level isn't converted twice, but one whose level was deleted becomes a level again |
+
+    A folder that was renamed by hand has no hash, and is known by what was last read from it. If
+    that never worked, it has a card and holds up nothing.
 
 ### Alternatives
 
@@ -135,6 +196,8 @@ Custom Items keep their own format and behaviour. The level format takes nothing
 | `composite::root` | Placements collide in the build and are lost on save |
 | Load an open level as a scene of its own | The engine takes over a second to load one, with a black viewport, each way |
 | Hide everything else piece by piece, or draw the level far below the scene | Each kind of thing in view (landscape, sea, sky, fog, avatars, lamps) needs its own switch, and the engine marks what is outside the scene's parcels |
+| Keep My levels up to date in all scenes by themselves | A change in one scene would change others that nobody is looking at, some of them published |
+| Read Custom Items as they are, beside levels | Two kinds of reusable thing to explain, and every feature of levels would need a second version |
 | Keep drafts among the scene's assets | They would be uploaded with the scene, and each would make the engine load it again |
 
 ## Consequences
@@ -160,3 +223,6 @@ Custom Items keep their own format and behaviour. The level format takes nothing
 - While a level is on screen the scene is stopped. Running it goes back to the scene first, and
   loads it again when a level was shown since the last load, so the scene's code never meets the
   parts of one.
+- A level taken from My levels has its own copy of its files, also when the scene has the same
+  ones elsewhere. A change to the scene's own files then can't break it.
+- My levels are on one computer. A level reaches another person with the scene that has it.
