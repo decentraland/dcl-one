@@ -92,6 +92,20 @@ describe("authTracker", () => {
     expect(raw).not.toContain(ACCOUNT.slice(2).toLowerCase());
   });
 
+  it("sends a new account's accepted terms and saved avatar without its name, e-mail or wallet", () => {
+    const tracker = authTracker("sid-1");
+    tracker.termsAccepted();
+    tracker.avatarSaved({ bodyShape: "urn:decentraland:off-chain:base-avatars:BaseMale", wearables: ["urn:w:1"], name: "Ada" } as never);
+    expect(tracks()).toEqual([
+      ["Terms of service success", { is_guest: false }],
+      ["Avatar Edit Success", { is_guest: false, avatar_shape: { bodyShape: "urn:decentraland:off-chain:base-avatars:BaseMale", wearables: ["urn:w:1"] } }],
+    ]);
+    for (const body of bodies) {
+      expect(body.writeKey).toBe("auth-key");
+      expect(body.userId).toBeUndefined();
+    }
+  });
+
   it("names no account and identifies none, and carries the method only when asked", () => {
     authTracker("sid-1").loginSuccess(ACCOUNT, "web2", "email");
     expect(bodies.map((b) => b.type)).toEqual(["track"]);
