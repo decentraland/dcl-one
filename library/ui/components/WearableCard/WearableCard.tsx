@@ -1,6 +1,7 @@
 import { useState, type CSSProperties, type ReactNode } from 'react'
 import rarityStyles from './rarity.module.css'
 import { ItemLabel } from '../ItemLabel/ItemLabel'
+import { Spinner } from '../Spinner/Spinner'
 import styles from './WearableCard.module.css'
 
 /** The rarities the foundations colour, and `base` for an item with none. */
@@ -60,11 +61,8 @@ export type WearableCardProps = {
   incompatible?: boolean
   /** False for an item that cannot be taken off: equipped, it offers no action. */
   unequippable?: boolean
-  /** Offers no action under the hovered card, with no cover or note (an item that can't be equipped yet); the card is
-   *  still pressed and selected. */
-  noAction?: boolean
-  /** Shows the EQUIP action in its place as busy, as the library Button's loading state does: disabled, a spinner over
-   *  its hidden text, `aria-busy`. Pressing it does nothing; it keeps its size when it becomes the action. */
+  /** Shows the EQUIP action in its place as busy: disabled, the library's Spinner over its hidden text, `aria-busy`.
+   *  Pressing it does nothing; it keeps its size when it becomes the action. */
   actionLoading?: boolean
   /** The glyph in the top-left flap, e.g. the wearable category's. */
   categoryIcon?: ReactNode
@@ -117,7 +115,6 @@ export function WearableCard({
   isSmart = false,
   incompatible = false,
   unequippable = true,
-  noAction = false,
   actionLoading = false,
   categoryIcon,
   slotNumber,
@@ -136,7 +133,7 @@ export function WearableCard({
   const covered = coverNote != null
   const text = { ...LABELS, ...labels }
   const action =
-    pick || covered || noAction
+    pick || covered
     ? null
     : incompatible && !equipped
       ? null
@@ -239,7 +236,7 @@ export function WearableCard({
           {busy ? (
             <>
               <span className={styles.busyLabel}>{action}</span>
-              <span className={styles.spinner} aria-hidden="true" />
+              <Spinner variant="thin" size={20} className={styles.spinner} aria-hidden="true" />
             </>
           ) : (
             action

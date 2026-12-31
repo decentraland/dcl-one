@@ -244,8 +244,8 @@
 .unequip:active {
   background: var(--dcl-neutrals-black);
 }
-/* A busy EQUIP (`actionLoading`), drawn as the library Button's loading state: its text kept for its size but hidden,
-   a ring of the text's colour turning over it, and no hover tint or pointer. */
+/* A busy EQUIP (`actionLoading`): its text kept for its size but hidden, the library's Spinner over it with its arc in
+   the text's colour, and no hover tint or pointer. */
 .busy {
   cursor: default;
 }
@@ -257,23 +257,7 @@
 }
 .spinner {
   position: absolute;
-  width: 1.25em;
-  height: 1.25em;
-  box-sizing: border-box;
-  border: 2px solid currentColor;
-  border-right-color: transparent;
-  border-radius: var(--dcl-radius-full);
-  animation: wearable-card-spin 800ms linear infinite;
-}
-@keyframes wearable-card-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .spinner {
-    animation: none;
-  }
+  --spinner-arc: currentColor;
 }
 /* A tile to pick: a smaller lift on hover, and the ring marks the selection and stays on hover. */
 .pick:hover {

@@ -236,18 +236,6 @@ describe('WearableCard', () => {
       expect(action).not.toHaveAttribute('aria-busy')
       expect(action).toHaveAttribute('data-ui-sound', 'unequip')
     })
-
-    it('should offer nothing with no action, and neither cover the tile nor say why, while it still takes a press', async () => {
-      const onClick = vi.fn()
-      const onEquip = vi.fn()
-      const { container } = render(<WearableCard name="Hat" noAction onClick={onClick} onEquip={onEquip} />)
-      expect(card('Hat')).toHaveTextContent('')
-      expect(container.querySelector('[class*="incompatibleCover"]')).toBeNull()
-      expect(card('Hat')).not.toHaveAttribute('aria-disabled')
-      await userEvent.click(card('Hat'))
-      expect(onClick).toHaveBeenCalledTimes(1)
-      expect(onEquip).not.toHaveBeenCalled()
-    })
   })
 
   describe('when it shows its marks', () => {

@@ -48,7 +48,7 @@ const equipOf = (card: HTMLElement): 'ready' | 'busy' | 'none' => {
 }
 
 describe('the Backpack with a wearable just bought', () => {
-  it('shows it first, marked, offering no equip, and a double click equips nothing', async () => {
+  it('shows it first, marked, its EQUIP busy, and a double click equips nothing', async () => {
     const { backpack } = renderBackpack({ list: [wearable(1)], total: 1, justBought: [hatBought] })
     expect(cardNames()).toEqual(['Top Hat', 'Item 1'])
     const card = screen.getByRole('button', { name: 'Top Hat' })
@@ -166,7 +166,7 @@ describe('the Backpack with a wearable just bought', () => {
 })
 
 describe('the Backpack with an emote just bought', () => {
-  it('shows it first, offering no equip; neither a double click nor a numeral key puts it in the wheel', async () => {
+  it('shows it first, its EQUIP busy; neither a double click nor a numeral key puts it in the wheel', async () => {
     const { emotes } = renderBackpack({ justBought: [bowBought] }, [WAVE], 'emotes')
     expect(screen.getAllByRole('button', { pressed: false }).map((b) => b.getAttribute('aria-label')).filter((n) => n === 'Bow' || n === 'Wave')).toEqual(['Bow', 'Wave'])
     const card = screen.getByRole('button', { name: 'Bow' })
@@ -248,7 +248,7 @@ describe('the Backpack with something just bought, under another sort', () => {
     expect(cardNames()).toHaveLength(16)
   })
 
-  it('buy, change the sort, the item listed on page 2: every owned item shows once, and the card with no Equip goes, its selection too', async () => {
+  it('buy, change the sort, the item listed on page 2: every owned item shows once, and the card bought here goes, its selection too', async () => {
     const page1 = Array.from({ length: 16 }, (_, i) => wearable(i + 1))
     const { rerender } = renderBackpack({ list: page1, total: 16, justBought: [hatBought] })
     await userEvent.click(screen.getByRole('button', { name: 'Top Hat' }))
