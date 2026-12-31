@@ -592,8 +592,10 @@ export function BackpackPage({
   const noEmotesRead = emotes.failed && emoteItems.length === 0
 
   // What was bought here and isn't listed yet goes first, where the list shown has no card for it and it meets the filters:
-  // on the wearables' first page, before the server's (the page count stays the server's, so for those seconds the page's
-  // last cards wait for the next read), and before the emotes, which count it in their pages.
+  // on the wearables' first page, before the server's, and before the emotes, which count it in their pages. The page count
+  // stays the server's, so for those seconds the first page's last server cards wait for the next read, which lists the
+  // purchase first and moves them on; but never a card selected or still waited for (the one just listed and selected, one
+  // already owned that was bought again). Where those and the cards bought don't fit the page, the grid scrolls.
   const justBought = backpack.justBought ?? NO_BOUGHT
   const awaited = useMemo(() => new Set(justBought.map((b) => b.key)), [justBought])
   const wearableRows = useMemo((): Wearable[] => {
@@ -605,7 +607,20 @@ export function BackpackPage({
         : []
     )
   }, [justBought, pageItems, searchDebounced, cat, smartOnly])
-  const gridItems = useMemo(() => (page === 0 ? [...wearableRows, ...pageItems].slice(0, PAGE_SIZE) : pageItems), [page, wearableRows, pageItems])
+  // The selected item, by its key: the card bought here and the server's card for it are the same item.
+  const selectedKey = selected != null ? (boughtKey(selected.urn) ?? selected.urn) : null
+  const gridItems = useMemo((): Wearable[] => {
+    if (page !== 0 || wearableRows.length === 0) return pageItems
+    let over = wearableRows.length + pageItems.length - PAGE_SIZE
+    const kept: Wearable[] = []
+    for (let i = pageItems.length - 1; i >= 0; i--) {
+      const w = pageItems[i]
+      const key = boughtKey(w.urn)
+      if (over > 0 && (key ?? w.urn) !== selectedKey && (key == null || !awaited.has(key))) over--
+      else kept.unshift(w)
+    }
+    return [...wearableRows, ...kept]
+  }, [page, wearableRows, pageItems, selectedKey, awaited])
   const emoteGrid = useMemo((): Emote[] => {
     if (emotes.loading) return emoteItems
     const listed = new Set(emotes.list.map((e) => boughtKey(e.urn)))
@@ -940,7 +955,7 @@ export function BackpackPage({
                   ) : gridItems.length === 0 ? (
                     <EmptyResults kind="wearable" search={searchDebounced !== ''} />
                   ) : (
-                    <div className={styles.grid}>
+                    <div className={`${styles.grid} ${gridItems.length > PAGE_SIZE ? styles.gridScroll : ''}`.trim()}>
                       {gridItems.map((w) =>
                         isBought(w) ? (
                           <WearableCard

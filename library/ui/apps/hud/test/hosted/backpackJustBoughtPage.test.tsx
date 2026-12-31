@@ -82,6 +82,34 @@ describe('the Backpack with a wearable just bought', () => {
     expect(cardNames()).not.toContain('Top Hat')
   })
 
+  it('shows every item bought, past the page, and the grid scrolls to them', () => {
+    const many: JustBought[] = Array.from({ length: 17 }, (_, i) => {
+      const contract = `0x${(i + 16).toString(16).padStart(2, '0').repeat(20)}`
+      return { key: `${contract}:0`, count: 1, at: 0, item: { urn: `urn:decentraland:amoy:collections-v2:${contract}:0`, name: `Bought ${i + 1}`, category: 'hat', rarity: 'rare', smart: false } }
+    })
+    renderBackpack({ list: [], total: 0, justBought: many })
+    expect(cardNames()).toEqual(many.map((b) => b.item!.name))
+    expect(within(grid()).getByRole('button', { name: 'Bought 17' }).parentElement!.className).toMatch(/gridScroll/)
+  })
+
+  it('keeps a selected item that the server lists last on a full page while another one waits, with Equip there and not on the other', async () => {
+    const A = `0x${'a5'.repeat(20)}`
+    const aBought: JustBought = { key: `${A}:3`, count: 1, at: 0, item: { urn: `urn:decentraland:amoy:collections-v2:${A}:3`, name: 'Scarf', category: 'neck', rarity: 'epic', smart: false } }
+    const list = Array.from({ length: 16 }, (_, i) => wearable(i + 1))
+    const { rerender } = renderBackpack({ list, total: 30, justBought: [aBought, hatBought] })
+    await userEvent.click(screen.getByRole('button', { name: 'Scarf' }))
+    // The server lists the scarf as its page's last card; the hat still waits.
+    const listed = [...list.slice(0, 15), wearable(99, { urn: `urn:decentraland:amoy:collections-v2:${A}:3:7`, name: 'Scarf', category: 'neck', rarity: 'epic' })]
+    rerender({ list: listed, total: 31, justBought: [hatBought] })
+    expect(cardNames()).toContain('Scarf')
+    expect(cardNames()).toContain('Top Hat')
+    expect(cardNames()).toHaveLength(16)
+    const scarf = screen.getByRole('button', { name: 'Scarf' })
+    expect(scarf).toHaveAttribute('aria-pressed', 'true')
+    expect(within(scarf).getByText('EQUIP')).toBeInTheDocument()
+    expect(within(screen.getByRole('button', { name: 'Top Hat' })).queryByText('EQUIP')).toBeNull()
+  })
+
   it('shows only under the filters it meets', async () => {
     renderBackpack({ list: [wearable(1)], total: 1, justBought: [hatBought] })
     fireEvent.click(screen.getByRole('button', { name: 'Feet' }))
