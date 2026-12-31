@@ -186,7 +186,7 @@ pub struct SourceFrame {
     pub clip: Clip,
     pub transition: f32,
     /// Under the movement scene, the clip the scene plays and whether it is an idle one; it rides
-    /// the animation packet. `None` when no scene drives the avatar.
+    /// the source's Pulse inputs. `None` when no scene drives the avatar.
     pub scene_clip: Option<(Clip, bool)>,
     /// The speed the scene plays its clip at: 1 but for a key script's locomotion
     /// ([`Locomotion`]).
@@ -359,9 +359,6 @@ pub struct Scenario {
     start: Vec3,
     /// How long one play of the script takes, seconds.
     period: f64,
-    /// The source's client is on a Pulse server that carries the scene-driven animation: its
-    /// scene clips go in its Pulse inputs, and none in the animation packet.
-    pub clips_over_pulse: bool,
     /// The source's client renders on a live client's frame clock, which strays around the
     /// display's refresh: its 0.1 s pace sends six or seven frames apart, and its player stands
     /// where it has got to by each frame's own time ([`Self::rendered`]). A key script's client
@@ -1056,7 +1053,7 @@ impl Scenario {
     }
 
     /// This scenario with its script played `times` over, back to back: each play starts with the
-    /// body where and as the one before left it. It keeps its server, tier and warm-up.
+    /// body where and as the one before left it. It keeps its tier and warm-up.
     pub fn repeated(&self, times: usize) -> Self {
         self.replayed(times)
     }
@@ -1106,7 +1103,6 @@ impl Scenario {
 
     fn replayed(&self, times: usize) -> Self {
         let played = Self {
-            clips_over_pulse: self.clips_over_pulse,
             live_frame_clock: self.live_frame_clock,
             tier: self.tier,
             warm_up: self.warm_up,
@@ -1145,15 +1141,6 @@ impl Scenario {
         }
     }
 
-    /// This scenario on a Pulse server that carries the scene-driven animation
-    /// ([`Self::clips_over_pulse`]).
-    pub fn over_pulse(self) -> Self {
-        Self {
-            clips_over_pulse: true,
-            ..self
-        }
-    }
-
     /// This scenario seen by an observer the Pulse server sends the source at `tier`.
     pub fn at_tier(self, tier: Tier) -> Self {
         Self { tier, ..self }
@@ -1186,7 +1173,6 @@ impl Scenario {
             script,
             start,
             period,
-            clips_over_pulse: false,
             live_frame_clock: false,
             tier: Tier::Near,
             warm_up: 0.0,
@@ -1374,7 +1360,7 @@ impl Scenario {
         };
         Self {
             live_frame_clock: true,
-            ..Self::play(name, PARCEL_MIDDLE, duration, 1, Arc::new(script)).over_pulse()
+            ..Self::play(name, PARCEL_MIDDLE, duration, 1, Arc::new(script))
         }
     }
 
@@ -1870,7 +1856,6 @@ mod tests {
                 held(6.0, 8.0, Vec::new(), true),
             ],
         );
-        assert!(s.clips_over_pulse);
         let at = |t: f64| &s.frames[(t / SOURCE_FRAME).round() as usize];
         assert_eq!(at(1.9).scene_clip, Some((Clip::Run, false)));
         assert!(

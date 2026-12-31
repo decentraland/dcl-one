@@ -463,56 +463,41 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   out of its range is refused, changing nothing. The debug panel's
   "Multiplayer snapshot interpolation" section sets the same keys.
 - What other players see of the player (preview only, as `/noclip`): `/self_replica start
-  [--offset <m>] [--seed <n>] [--tier near|mid|far] [--observer-east <m>] [--input-budget
-  drop|refuse]` shows a ghost of the player, drawn `--offset` metres east of where it plays (0 by
-  default: on the player). It plays what this client sends other players, sent back through a
-  model of the network between two clients (the Pulse server's ticks and teleports included, at
-  the distance tier `--tier` names: `near` every 50 ms, the default, `mid` every 100 ms, `far`
-  every 200 ms; or, with `--observer-east`, at the tier the Pulse server picks for an observer
-  standing that many metres east of the player's first position: 30, 60 and 200 m, nothing past
-  that; inputs past the server's budget of 20 a second, 16 at once, are dropped, `drop` by
-  default, as the Pulse server drops them, disconnecting the player only after 5 s of drops, or
-  disconnect the player at once, `refuse`) and the receive path of remote avatars, on
+  [--offset <m>] [--seed <n>] [--tier near|mid|far]` shows a ghost of the player, drawn `--offset`
+  metres east of where it plays (0 by default: on the player). It plays what this client sends
+  other players, sent back through a model of the network between two clients (the Pulse
+  server's ticks and teleports included, at the distance tier `--tier` names: `near` every 50 ms,
+  the default, `mid` every 100 ms, `far` every 200 ms; inputs past its budget of 20 a second, 16 at
+  once, dropped as it drops them) and the receive path of remote avatars, on
   a clock of its own, by the settings `/remote_playback` sets; nothing of it goes out, and scenes do not see it. A second `start` while it runs is refused, naming
-  `self_replica start` as the holder. The start's reply and the recording's header say whether
-  this client's Pulse connection carries the scene animation (`overPulse`), as the live clients'
-  does; without it the clips go in the animation packet. It records the player and the ghost frame by frame on one
+  `self_replica start` as the holder. It records the player and the ghost frame by frame on one
   clock: `/self_replica drain [--max-lines <n>]` replies the oldest JSON Lines not yet drained, at
   most 500 by default and 5000 at most, so drain until the reply is empty (a header first, one
   `frame` per rendered frame with each side's position, yaw, velocity, movement state, selected
   clip and clip weights, and the ghost's playback delay, playhead, the time the player sent what
   it plays (`tSent`), rate, hard resets and extrapolation; a `net` line when the conditions
-  change; a `playback` line when `/remote_playback` changes the settings; a `teleport` line when the player is moved at once; a `left` line when the player leaves the sight of the
-  `--observer-east` observer or is disconnected, which removes the ghost until the player is back in sight, or for the rest of the run once disconnected; a `footer` on stop).
+  change; a `playback` line when `/remote_playback` changes the settings; a `teleport` line when the player is moved at once; a `footer` on stop).
   `/self_replica status` replies JSON (`running`, `net`, `ghost`, `recording`, `links`), and
   `/self_replica stop` removes the ghost.
   `/self_replica hide-avatar on|off` stops drawing the player's avatar; it changes neither input
   nor movement. `/net_impair [profile] [--delay ms] [--jitter ms] [--jitter-shape
   uniform|fifo|nr] [--tail share] [--tail-mean ms] [--tail-max ms] [--loss share] [--burst sends]
-  [--reorder share] [--reorder-ms ms] [--path both|pulse|livekit] [--hosts on|off]
-  [--server-timer on|off] [--reference local|production]` sets that
-  model's conditions,
-  and only those, from the next send on: `clean`, the replication rig's `n0` to `n6`
-  (`n5-livekit-late`, `n5-pulse-late`), its bad networks `n7` to `n10` and `weak-sender`, the
-  non-reordering twins (`n1-nr`, `n2-nr`, `n4-nr`,
-  `n5-livekit-late-nr`, `n5-pulse-late-nr`, `n6-nr`), `custom`, or a case of
-  `local-harness/replication/cases.json` by name, which sets the sender's and the observer's Pulse
-  hops apart, with any parameter changed (a Pulse change applies to both hops). `--hosts` puts
-  a browser's send path under the sender's Pulse hop and the probes of the clients' WebTransport
-  connection under both, or takes them away, on by default for a case the live tools play; on,
-  the observer takes each Pulse message in and stamps its receipt a frame or two after it
-  arrived, 12 ms past the clock its playback reads on that frame, as the web client does, its
-  resync requests also go up a hop the live
-  tools' relay leaves clean, a frame or two after the delta that made them, and a lost reliable
-  message goes again once the probes are acknowledged; on, a case of `cases.json` (the rig's
-  own among them) plays as the live tools play it, with LiveKit as they leave it;
-  `--reference` plays a case so too, over the path to that reference's server (`production`, 64 ms
-  each way; `local`, none), which nothing else adds;
-  `--server-timer` puts a local Pulse server's default Windows timer under the observer's, off
-  unless given (`local-harness/replication/README.md`, "The cases").
+  [--reorder share] [--reorder-ms ms] [--hosts on|off] [--reference local|production]` sets that
+  model's conditions, and only those, from the next send on: a case of
+  `local-harness/replication/cases.json` by name, which sets the sender's and the observer's hops apart
+  (`clean`, the replication rig's `n0` to `n4` and `n6` to `n10`, `u150-up` and so on), a non-reordering
+  twin (`n1-nr`, `n2-nr`, `n4-nr`, `n6-nr`) or `custom`, with any parameter changed on both hops.
+  `--hosts` puts a browser's send path under the sender's hop and the probes of the clients'
+  WebTransport connection under both, or takes them away, on by default for a case the live tools play.
+  On, the observer takes each Pulse message in and stamps its receipt a frame or two after it arrived,
+  12 ms past the clock its playback reads on that frame, as the web client does; its resync requests go
+  up a hop the live tools' relay leaves clean, a frame or two after the delta that made them; and a lost
+  reliable message goes again once the probes are acknowledged. `--reference` plays a case as the live
+  tools do, over the path to that reference's server (`production`, 64 ms each way; `local`, none), which
+  nothing else adds (`local-harness/replication/README.md`, "The cases").
   `fifo` is the uniform jitter with the sends kept in order, and `nr` is RFC 8868's
   non-reordering jitter, under which a late send holds back the ones behind
-  it; its `--jitter` is a standard deviation of at most a third of `--delay`. The rig's profiles
+  it; its `--jitter` is a standard deviation of at most a third of `--delay`. The rig's cases
   keep the rig's uniform jitter, whose independent draws reorder sends and so lose the ones the
   sequenced Pulse channel then finds stale: use them to compare with the rig's cells, and the
   `-nr` twins (the same spread, no reordering but N2's own reorder share) to watch the playback

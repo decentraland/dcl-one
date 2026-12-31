@@ -26,8 +26,7 @@
 //! `spec <case> s<seed> | …`, or why a case is left out as `spec <case> | left out: …`.
 //! `REPLICATION_SIM_SCRIPT` plays that key script in every case instead of the case's own, for the
 //! cases of the rig's scenarios that a live session ran with a key script, as that session ran
-//! them: with the live rig's hosts, LiveKit as the live tools leave it and the observer's uplink
-//! unimpaired ([`Case::net_live`]). `REPLICATION_SIM_REFERENCE=production` runs the cases as the
+//! them: with the live rig's hosts and the observer's uplink unimpaired ([`Case::net_live`]). `REPLICATION_SIM_REFERENCE=production` runs the cases as the
 //! sessions of that reference of the spec ran, over the path to its server; unset, it is `local`,
 //! which has none.
 //!
@@ -463,8 +462,7 @@ mod tests {
     }
 
     /// A case of the rig's scenarios played on a key script runs as the live session that played
-    /// it: under the live rig's hosts and the path to its reference's server, LiveKit unimpaired
-    /// but for the path, and its observer's resync requests up over the path alone whatever its
+    /// it: under the live rig's hosts and the path to its reference's server, and its observer's resync requests up over the path alone whatever its
     /// downlink. Against the local reference there is no path: `clean` has no delay at all. A case
     /// the live tools play runs the same network with and without the script named.
     #[test]
@@ -478,11 +476,6 @@ mod tests {
             let (_, net) = scenario(case, Some("s62"), production()).unwrap();
             assert_eq!(net, case.net_live(production()).unwrap(), "{name}");
             assert_eq!(net.observer_up, Some(LinkSpec::delay(64.0)), "{name}");
-            assert_eq!(
-                (net.livekit.path_ms, net.livekit.one_way_ms),
-                (64.0, 0.0),
-                "{name}"
-            );
             assert_eq!(
                 (net.pulse.path_ms, net.pulse.one_way_ms),
                 (64.0, rig.pulse.one_way_ms),
@@ -500,7 +493,7 @@ mod tests {
         for reference in [local(), production()] {
             let (_, net) = scenario(clean, None, reference).unwrap();
             assert_eq!(net, scenario(clean, Some("s62"), reference).unwrap().1);
-            for hop in [net.sender_hop(), net.pulse, net.livekit] {
+            for hop in [net.sender_hop(), net.pulse] {
                 assert_eq!(hop.delay_ms(), reference.path_ms);
             }
         }
@@ -610,7 +603,7 @@ mod tests {
     /// the play it records.
     fn recorded_play(case: &Case, scenario: &Scenario, net: &Net, seed: u64) -> Recording {
         let (played, net) = warmed(case, scenario, net);
-        let mut receiver = CurrentReceiver::of(SOURCE_WALLET, &played);
+        let mut receiver = CurrentReceiver::new(SOURCE_WALLET);
         run(&played, &net, FPS, seed, &mut receiver).from(played.warm_up)
     }
 
@@ -902,7 +895,7 @@ mod tests {
                         (first..=seeds)
                             .step_by(workers as usize)
                             .flat_map(|seed| {
-                                let mut receiver = CurrentReceiver::of(SOURCE_WALLET, scenario);
+                                let mut receiver = CurrentReceiver::new(SOURCE_WALLET);
                                 holes(&run(scenario, net, FPS, seed, &mut receiver))
                             })
                             .collect::<Vec<_>>()
@@ -1153,7 +1146,7 @@ mod tests {
         let clean = link_cases::find("clean").unwrap();
         let measured = |script: &str| {
             let (scenario, net) = scenario(clean, Some(script), local()).unwrap();
-            let mut receiver = CurrentReceiver::of(SOURCE_WALLET, &scenario);
+            let mut receiver = CurrentReceiver::new(SOURCE_WALLET);
             let mut recording = run(&scenario, &net, Frames::at(60.0), 1, &mut receiver);
             recording.observer = recording.source.clone();
             let settled = recording.source[0].t + 1.0 + WARMUP;
@@ -1261,7 +1254,7 @@ mod tests {
                 &net,
                 Frames::at(60.0),
                 seed,
-                &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
+                &mut CurrentReceiver::new(SOURCE_WALLET),
             );
             let (n, s) = analyzer_jumps(&recording);
             jumps += n;
@@ -1286,7 +1279,7 @@ mod tests {
         let (scenario, net) = scenario(clean, None, local()).unwrap();
         let mut off: Vec<f64> = (1..=seeds("clean"))
             .flat_map(|seed| {
-                let mut receiver = CurrentReceiver::of(SOURCE_WALLET, &scenario);
+                let mut receiver = CurrentReceiver::new(SOURCE_WALLET);
                 analyzer_window(&run(&scenario, &net, Frames::at(60.0), seed, &mut receiver)).off
             })
             .collect();
@@ -1343,7 +1336,7 @@ mod tests {
                     &net,
                     Frames::at(60.0),
                     seed,
-                    &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
+                    &mut CurrentReceiver::new(SOURCE_WALLET),
                 ))
             })
             .collect();
@@ -1366,7 +1359,7 @@ mod tests {
                     net,
                     Frames::at(60.0),
                     seed,
-                    &mut CurrentReceiver::of(SOURCE_WALLET, scenario),
+                    &mut CurrentReceiver::new(SOURCE_WALLET),
                 );
                 analyzer_window(&recording).lag * GRID * 1000.0
             })

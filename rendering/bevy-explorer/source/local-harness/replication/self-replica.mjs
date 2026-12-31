@@ -24,10 +24,7 @@
 //
 // `--pulse` and `--cert` name the Pulse server the page connects to (`pulseServer`,
 // `pulseCertificateHash`), as the live sessions do; the recorder answers the page's launch gate for
-// those two values and no other. A cell of a cases.json case is refused unless
-// `/self_replica start` replies `overPulse: true`: the client's Pulse connection carries the scene
-// animation, as the live clients' does, so its clips go in its Pulse inputs and not in the
-// animation packet.
+// those two values and no other.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -39,7 +36,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 // cases of cases.json, the rig's conditions among them; `custom` takes parameters
 const SPEC = JSON.parse(fs.readFileSync(path.join(HERE, 'cases.json'), 'utf8'))
 const CASES = SPEC.cases.map((c) => c.name)
-export const PROFILES = [...CASES, 'n1-nr', 'n2-nr', 'n4-nr', 'n5-livekit-late-nr', 'n5-pulse-late-nr', 'n6-nr']
+export const PROFILES = [...CASES, 'n1-nr', 'n2-nr', 'n4-nr', 'n6-nr']
 // the flags of the web client's benchmark runs, muted; no vsync or frame cap (the engine's cap is
 // /session_graphics fps)
 const CHROME_FLAGS = ['--disable-search-engine-choice-screen', '--disable-session-crashed-bubble',
@@ -359,14 +356,6 @@ export async function runCell(driver, o, cell) {
     }
   }
 
-  // --- a case's cell runs only with the scene animation over Pulse, as the live clients send it
-  const needsPulse = CASES.includes(cell.profile)
-  if (needsPulse) {
-    meta.replies.pulse = await waitFor('Pulse carrying the scene animation (/pulse_state sceneAnimation)', 60_000,
-      async () => { const p = await json('/pulse_state'); return p.sceneAnimation === true && p })
-      .catch((e) => { meta.errors.push(e.message); return null })
-  }
-
   // --- the conditions and the playback settings, then the replica, served at the case's tier
   const tier = caseOf(cell.profile)?.tier ?? 'near'
   meta.replies.netImpair = await json(`/net_impair ${impairArgs(cell, o)}`)
@@ -383,14 +372,6 @@ export async function runCell(driver, o, cell) {
   }
   const tStart = now()
   meta.replies.start = safeJson(started)
-  meta.overPulse = meta.replies.start?.overPulse ?? null
-  if (needsPulse && meta.overPulse !== true) {
-    await con('/self_replica stop').catch(() => {})
-    for (let n = 0; n < 100 && linesOf(await con('/self_replica drain --max-lines 5000')).length; n++);
-    throw new Error(`refused: the case ${cell.profile} runs with the scene animation over Pulse, as the live clients ` +
-      `send it, and /self_replica start replied overPulse ${meta.overPulse}: give --pulse <host:port> ` +
-      '(and --cert for a self-signed server) of a Pulse server that carries it')
-  }
 
   // --- drain beside the script: the header first, the footer last
   let header = false, footer = false, ghost = false, draining = true, maxSpeed = 0
