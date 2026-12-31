@@ -2,6 +2,7 @@
 //! NAME, or a source that cannot establish it.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::chain_index::names::{
@@ -15,6 +16,8 @@ type Failure = fn(String) -> NamesError;
 pub(crate) struct Held {
     names: Mutex<HashMap<String, Vec<OwnedName>>>,
     failing: Mutex<Option<Failure>>,
+    hanging: AtomicBool,
+    hung: AtomicUsize,
 }
 
 impl Held {
@@ -40,6 +43,16 @@ impl Held {
     /// transient fault, ...) until called with `None`.
     pub(crate) fn fail_with(&self, failure: Option<Failure>) {
         *self.failing.lock().unwrap() = failure;
+    }
+
+    /// Every read of a wallet's NAMEs from now on never ends.
+    pub(crate) fn hang(&self) {
+        self.hanging.store(true, Ordering::SeqCst);
+    }
+
+    /// The reads that [`Self::hang`] held.
+    pub(crate) fn hung(&self) -> usize {
+        self.hung.load(Ordering::SeqCst)
     }
 
     fn available(&self) -> Result<(), NamesError> {
@@ -68,6 +81,10 @@ impl NameAuthority for Held {
         _purpose: Purpose,
     ) -> Result<Answer<Arc<Vec<OwnedName>>>, NamesError> {
         self.available()?;
+        if self.hanging.load(Ordering::SeqCst) {
+            self.hung.fetch_add(1, Ordering::SeqCst);
+            std::future::pending::<()>().await;
+        }
         let names = self
             .names
             .lock()

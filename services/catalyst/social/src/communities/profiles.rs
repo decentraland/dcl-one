@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use sqlx::PgPool;
@@ -19,7 +20,9 @@ use crate::chain_index::names::{NameAuthority, Purpose};
 use crate::content::Denylist;
 
 /// How long a page waits for the NAME source before it shows the flags as deployed.
-const NAMES_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+const NAMES_WAIT: Duration = Duration::from_secs(2);
+/// How long no page asks a NAME source that took longer than that.
+const NAMES_REST: Duration = Duration::from_secs(30);
 
 /// A profile's `nameColor` as production writes it: upstream passes any
 /// truthy value through as stored (`src/logic/profiles.ts` at `fb3dcb8`,
@@ -252,6 +255,7 @@ pub struct RegistryReader {
     pool: Option<PgPool>,
     /// Who holds a NAME now; a node without one shows `hasClaimedName` as deployed.
     names: std::sync::OnceLock<Arc<dyn NameAuthority>>,
+    names_rest_until: parking_lot::Mutex<Option<Instant>>,
     /// The operator's list and the remote ones, as the lambdas filter by them.
     denylist: Arc<Denylist>,
     /// Derives the picture of a profile that deployed no `face256`.
@@ -264,6 +268,7 @@ impl RegistryReader {
         Self {
             pool,
             names: std::sync::OnceLock::new(),
+            names_rest_until: Default::default(),
             denylist: Arc::default(),
             faces: None,
             #[cfg(test)]
@@ -395,6 +400,7 @@ impl RegistryReader {
             .collect())
     }
     /// Keeps `hasClaimedName` only for a wallet that still holds the NAME, as the lambdas answer it.
+    /// It only clears the flag: a profile deployed without it isn't asked about.
     /// `false` while the source can't tell: the flags are then as deployed.
     async fn settle_claimed_names(&self, read: &mut [(String, Option<RegistryProfile>)]) -> bool {
         let Some(names) = self.names.get() else {
@@ -411,6 +417,10 @@ impl RegistryReader {
         if wallets.is_empty() {
             return true;
         }
+        let resting = *self.names_rest_until.lock();
+        if resting.is_some_and(|until| Instant::now() < until) {
+            return false;
+        }
         let read_names = names.owned_names_of(&wallets, Purpose::Display);
         let owned = match tokio::time::timeout(NAMES_WAIT, read_names).await {
             Ok(Ok(answer)) => answer.value,
@@ -419,6 +429,7 @@ impl RegistryReader {
                 return false;
             }
             Err(_) => {
+                *self.names_rest_until.lock() = Some(Instant::now() + NAMES_REST);
                 tracing::warn!("claimed names shown as deployed: the NAME source took too long");
                 return false;
             }

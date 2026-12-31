@@ -729,6 +729,7 @@ pub(super) fn social_states(
 
     let notifications = Arc::new(notifications::State::new(
         pool.clone(),
+        social_rpc::profiles::Profiles::from_registry(communities.profiles.registry()),
         notifications::Settings {
             admin_token: non_empty(&config.social.catalyrst_notifications_admin_token),
             events_base_url: config.events_site_url(),

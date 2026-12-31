@@ -73,4 +73,44 @@ async fn a_member_shows_no_withheld_profile_and_no_name_it_sold() {
     ] {
         assert_eq!(shown(&rig, id, &owner, member).await, expected);
     }
+
+    // The mail settings read a wallet's profile too, and keep it where the lists look.
+    let notifications = crate::notifications::State::new(
+        rig.pool.clone(),
+        crate::rpc::profiles::Profiles::from_registry(rig.state.profiles.registry()),
+        Default::default(),
+        crate::http::Outbound::for_tests(),
+        None,
+    );
+    sqlx::query("DELETE FROM social.registry_profile_cache WHERE profile_key = $1")
+        .bind(&denied.address)
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+    let email = format!("{}@example.com", uuid::Uuid::new_v4().simple());
+    notifications
+        .store
+        .set_email(&denied.address, None, &email, false, false)
+        .await
+        .unwrap();
+    assert_eq!(shown(&rig, id, &owner, &denied).await, withheld(&denied));
+}
+
+#[tokio::test]
+async fn one_page_waits_for_a_name_source_that_hangs_and_the_next_does_not() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let (owner, member) = (wallet(), wallet());
+    let id = rig.community(&owner, false).await;
+    rig.member(id, &member, "member").await;
+    rig.profile(&member, "Holder", true).await;
+    rig.names.hang();
+    for _ in 0..3 {
+        assert_eq!(
+            shown(&rig, id, &owner, &member).await,
+            json!(["Holder", "bafkface", true])
+        );
+        assert_eq!(rig.names.hung(), 1);
+    }
 }
