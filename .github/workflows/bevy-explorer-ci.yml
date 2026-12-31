@@ -473,7 +473,7 @@ jobs:
             --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests-render.jsonl
           cargo test --manifest-path ../bevy/Cargo.toml -p bevy_render --lib --target-dir target/fork-tests \
             -- --include-ignored texture::gpu_image::tests:: | tee target/fork-tests/texture-uploads.log
-          grep -F 'test result: ok. 10 passed' target/fork-tests/texture-uploads.log
+          grep -F 'test result: ok. 11 passed' target/fork-tests/texture-uploads.log
       # The crate the colliders use. Its code is the same on every system, so one job tests it.
       - name: Test the patched parry crate
         if: runner.os == 'Linux'
