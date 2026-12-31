@@ -166,9 +166,12 @@ promtool test rules reads.test.yml
 ## Pulse admission alerts
 
 Scrape `catalyst pulse` on `PULSE_METRICS_BIND`, `127.0.0.1:5005` by default,
-every minute with the Prometheus job name `catalyst-pulse`. Load
-`pulse.rules.yml` through `rule_files` and add this child route beside the
-others.
+every minute with the Prometheus job name `catalyst-pulse`, from a collector in
+the same network namespace or through a private scrape proxy. Keep the scrape
+target's `job`, `instance` and, when present, `cluster` labels: every node
+reports the loopback default as its `instance`, so `cluster` is what tells which
+node an alert is about. Load `pulse.rules.yml` through `rule_files` and add this
+child route beside the others.
 
 ```yaml
 - matchers: ['job="catalyst-pulse"', 'team="operators"']
@@ -184,7 +187,8 @@ describes both states and what to do.
 - `CatalystPulseReplayJournalStalled` fires when the journal has finished no
   write for more than 10 s while records wait, for one minute. A write that hangs
   reports no error, so the first alert stays quiet. It clears when the write
-  finishes. It needs a new player to notice: without one, no record waits.
+  finishes. After startup, which writes a record itself, it needs a new player to
+  notice: without one, no record waits.
 
 A stopped Pulse exports neither series. Alert on the scrape target for that.
 
