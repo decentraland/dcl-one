@@ -6,8 +6,8 @@
 //! SQL registry cache with the source600-second key lifetime. Public profile
 //! identity is separate from requested actor/authentication. Batch decoration
 //! can omit unavailable data; single owner lookups preserve source errors.
-//! A profile on the content denylist shows no name or picture of its own, and
-//! `hasClaimedName` holds only while the wallet holds the NAME, as the lambdas answer.
+//! A profile on any of the node's content denylists shows no name or picture of its
+//! own, and `hasClaimedName` holds only while the wallet holds the NAME, as the lambdas answer.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -16,6 +16,10 @@ use serde::Serialize;
 use sqlx::PgPool;
 
 use crate::chain_index::names::{NameAuthority, Purpose};
+use crate::content::Denylist;
+
+/// How long a page waits for the NAME source before it shows the flags as deployed.
+const NAMES_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A profile's `nameColor` as production writes it: upstream passes any
 /// truthy value through as stored (`src/logic/profiles.ts` at `fb3dcb8`,
@@ -234,8 +238,7 @@ pub enum RegistryError {
 }
 
 const PROFILE_SQL: &str = "\
-    SELECT ap.pointer, d.entity_id, d.entity_metadata::jsonb #> '{v,avatars,0}' AS avatar, \
-      EXISTS (SELECT 1 FROM content.denylist l WHERE l.id = d.entity_id) AS denied \
+    SELECT ap.pointer, d.entity_id, d.entity_metadata::jsonb #> '{v,avatars,0}' AS avatar \
     FROM content.active_pointers ap \
     JOIN content.deployments d ON d.entity_id=ap.entity_id \
     WHERE ap.pointer=ANY($1::text[]) AND d.entity_type='profile' \
@@ -249,6 +252,8 @@ pub struct RegistryReader {
     pool: Option<PgPool>,
     /// Who holds a NAME now; a node without one shows `hasClaimedName` as deployed.
     names: std::sync::OnceLock<Arc<dyn NameAuthority>>,
+    /// The operator's list and the remote ones, as the lambdas filter by them.
+    denylist: Arc<Denylist>,
     /// Derives the picture of a profile that deployed no `face256`.
     faces: Option<FaceUrls>,
     #[cfg(test)]
@@ -259,16 +264,18 @@ impl RegistryReader {
         Self {
             pool,
             names: std::sync::OnceLock::new(),
+            denylist: Arc::default(),
             faces: None,
             #[cfg(test)]
             seen: Default::default(),
         }
     }
     /// A reader that derives the picture of a profile with no deployed `face256` from `faces`,
-    /// as the lambdas' snapshots do.
-    pub fn with_faces(pool: Option<PgPool>, faces: FaceUrls) -> Self {
+    /// as the lambdas' snapshots do, and withholds what `denylist` names.
+    pub fn with_faces(pool: Option<PgPool>, faces: FaceUrls, denylist: Arc<Denylist>) -> Self {
         Self {
             faces: Some(faces),
+            denylist,
             ..Self::new(pool)
         }
     }
@@ -358,15 +365,14 @@ impl RegistryReader {
                 .or_insert_with(|| key.clone());
         }
         let pointers = first_seen(keys.iter().map(|key| key.to_lowercase()));
-        let rows: Vec<(String, String, Option<serde_json::Value>, bool)> =
-            sqlx::query_as(PROFILE_SQL)
-                .bind(&pointers)
-                .fetch_all(pool)
-                .await?;
+        let rows: Vec<(String, String, Option<serde_json::Value>)> = sqlx::query_as(PROFILE_SQL)
+            .bind(&pointers)
+            .fetch_all(pool)
+            .await?;
         let mut read: Vec<(String, Option<RegistryProfile>)> = rows
             .into_iter()
-            .map(|(pointer, entity_id, avatar, denied)| {
-                let profile = if denied {
+            .map(|(pointer, entity_id, avatar)| {
+                let profile = if self.denylist.contains(&entity_id) {
                     Some(RegistryProfile::withheld(&pointer))
                 } else {
                     avatar.and_then(|avatar| {
@@ -405,10 +411,15 @@ impl RegistryReader {
         if wallets.is_empty() {
             return true;
         }
-        let owned = match names.owned_names_of(&wallets, Purpose::Display).await {
-            Ok(answer) => answer.value,
-            Err(error) => {
+        let read_names = names.owned_names_of(&wallets, Purpose::Display);
+        let owned = match tokio::time::timeout(NAMES_WAIT, read_names).await {
+            Ok(Ok(answer)) => answer.value,
+            Ok(Err(error)) => {
                 tracing::warn!(%error, "claimed names shown as deployed: the NAME source can't tell");
+                return false;
+            }
+            Err(_) => {
+                tracing::warn!("claimed names shown as deployed: the NAME source took too long");
                 return false;
             }
         };
@@ -548,9 +559,9 @@ pub struct ProfilesCache {
     registry: Arc<RegistryReader>,
 }
 impl ProfilesCache {
-    pub fn new(pool: PgPool, faces: FaceUrls) -> Self {
+    pub fn new(pool: PgPool, faces: FaceUrls, denylist: Arc<Denylist>) -> Self {
         Self {
-            registry: Arc::new(RegistryReader::with_faces(Some(pool), faces)),
+            registry: Arc::new(RegistryReader::with_faces(Some(pool), faces, denylist)),
         }
     }
     pub fn registry(&self) -> Arc<RegistryReader> {
@@ -799,7 +810,7 @@ mod tests {
                 .iter()
                 .all(|(actor, profile)| actor == &pointer && profile.address == alias)
         );
-        let community = ProfilesCache::new(pool.clone(), FaceUrls::default());
+        let community = ProfilesCache::new(pool.clone(), FaceUrls::default(), Arc::default());
         assert_eq!(
             community.get_owner_name(&pointer).await.unwrap(),
             "Old public name"
@@ -1121,6 +1132,7 @@ mod tests {
         let profiles = ProfilesCache::new(
             pool,
             FaceUrls::new(None, "https://node/profile-images/", false),
+            Arc::default(),
         );
         let mut rows = vec![serde_json::json!({
             "communityId": "c1",

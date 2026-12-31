@@ -1,5 +1,5 @@
-//! The two rules every other profile read of the node applies: a profile on the content denylist shows
-//! nothing of its own, and `hasClaimedName` holds only while the wallet holds the NAME.
+//! The two rules every other profile read of the node applies: a profile on any of its content denylists
+//! shows nothing of its own, and `hasClaimedName` holds only while the wallet holds the NAME.
 use super::*;
 use crate::chain_index::names::NamesError;
 
@@ -27,23 +27,34 @@ async fn a_member_shows_no_withheld_profile_and_no_name_it_sold() {
     let Some(rig) = Rig::new(Settings::for_tests()).await else {
         return;
     };
-    let (owner, holder, seller, denied) = (wallet(), wallet(), wallet(), wallet());
+    let (owner, holder, seller) = (wallet(), wallet(), wallet());
+    let (denied, listed_elsewhere) = (wallet(), wallet());
     let id = rig.community(&owner, false).await;
-    for (member, name) in [(&holder, "Holder"), (&seller, "Sold"), (&denied, "Denied")] {
+    for (member, name) in [
+        (&holder, "Holder"),
+        (&seller, "Sold"),
+        (&denied, "Denied"),
+        (&listed_elsewhere, "Listed"),
+    ] {
         rig.member(id, member, "member").await;
         rig.profile(member, name, true).await;
     }
     rig.names.clear();
     rig.name_owner(&holder, "Holder");
     rig.name_owner(&denied, "Denied");
-    sqlx::query(
-        "INSERT INTO content.denylist (id, added_by) SELECT entity_id, 'test' FROM content.active_pointers WHERE pointer = $1",
-    )
-    .bind(&denied.address)
-    .execute(&rig.pool)
-    .await
-    .unwrap();
-    let withheld = json!([denied.address.as_str(), "", false]);
+    rig.name_owner(&listed_elsewhere, "Listed");
+    let entity = async |of: &Wallet| -> String {
+        sqlx::query_scalar("SELECT entity_id FROM content.active_pointers WHERE pointer = $1")
+            .bind(&of.address)
+            .fetch_one(&rig.pool)
+            .await
+            .unwrap()
+    };
+    // The operator's own list and one of `DENYLIST_URLS`.
+    let denylist = rig.state.storage.denylist();
+    denylist.operator_insert(&entity(&denied).await);
+    denylist.set_remote("remote", [entity(&listed_elsewhere).await]);
+    let withheld = |of: &Wallet| json!([of.address.as_str(), "", false]);
 
     // While the NAME source can't tell, the flag is as deployed, and that answer is not kept.
     rig.names.fail_with(Some(NamesError::NotEstablished));
@@ -51,13 +62,14 @@ async fn a_member_shows_no_withheld_profile_and_no_name_it_sold() {
         shown(&rig, id, &owner, &seller).await,
         json!(["Sold", "bafkface", true])
     );
-    assert_eq!(shown(&rig, id, &owner, &denied).await, withheld);
+    assert_eq!(shown(&rig, id, &owner, &denied).await, withheld(&denied));
 
     rig.names.fail_with(None);
     for (member, expected) in [
         (&holder, json!(["Holder", "bafkface", true])),
         (&seller, json!(["Sold", "bafkface", false])),
-        (&denied, withheld),
+        (&denied, withheld(&denied)),
+        (&listed_elsewhere, withheld(&listed_elsewhere)),
     ] {
         assert_eq!(shown(&rig, id, &owner, member).await, expected);
     }

@@ -394,7 +394,11 @@ impl State {
         explore: crate::explore::SharedState,
         referral: Arc<referral::Referral>,
     ) -> Self {
-        let profiles = ProfilesCache::new(pool.clone(), settings.faces.clone());
+        let profiles = ProfilesCache::new(
+            pool.clone(),
+            settings.faces.clone(),
+            storage.denylist().clone(),
+        );
         let dm_limiter = FleetLimiter::new(
             "social.dm_sends",
             DM_SENDS_PER_MINUTE,
@@ -506,7 +510,6 @@ impl State {
 
     /// Attaches the node's DCL NAME source (selected once, by the shop).
     pub fn set_name_authority(&self, names: Arc<dyn crate::chain_index::names::NameAuthority>) {
-        self.profiles.registry().set_names(names.clone());
         let _ = self.name_authority.set(names);
     }
 

@@ -268,6 +268,7 @@ impl Rig {
         ));
         let names = Arc::new(super::test_names::Held::default());
         state.set_name_authority(names.clone());
+        state.profiles.registry().set_names(names.clone());
         let app = Router::new().merge(router(state.clone())).nest(
             "/social-api",
             crate::social_api_gateway(router(state.clone())),
