@@ -24,7 +24,9 @@
 //! stands off it are printed, not held.
 //!
 //! Each cell also holds the perception measures with a bar (M1 to M13, [`HELD`], from
-//! [`perception`]), past their bars like any other measure, and prints all of them.
+//! [`perception`]), past their bars like any other measure, and prints all of them. One with
+//! nothing to measure, as the stops of a run without one, is no miss, unless the cell's movement has
+//! what it is taken on ([`Part`], [`MOVEMENTS`]).
 //!
 //! The receive path draws its pairs with the shipped edges. [`EDGES_VAR`] runs every cell with
 //! other edges instead, any name `/remote_playback edges` takes (`RIG_EDGES=shared`): the cells
@@ -38,6 +40,8 @@
 //! play, which leaves the second N1's.
 
 use std::f32::consts::{PI, TAU};
+
+use bevy::math::Vec3;
 
 use crate::{
     foreign_dynamics::{
@@ -84,6 +88,18 @@ struct Bar {
     weights_p95: f64,
     anim_offset_ms: f64,
     extra_changes: f64,
+    /// What the cell's movement has ([`MOVEMENTS`]): the perception measures taken on it
+    /// ([`taken_on`]) must have a value.
+    parts: &'static [Part],
+}
+
+/// A part of a movement that perception measures are taken on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Smooth,
+    Stop,
+    Jump,
+    Turn,
 }
 
 const CLEAN: Bar = Bar {
@@ -103,6 +119,7 @@ const CLEAN: Bar = Bar {
     weights_p95: 0.25,
     anim_offset_ms: 50.0,
     extra_changes: 0.0,
+    parts: &[],
 };
 
 const POOR: Bar = Bar {
@@ -122,6 +139,7 @@ const POOR: Bar = Bar {
     weights_p95: 0.35,
     anim_offset_ms: 80.0,
     extra_changes: 1.0,
+    parts: &[],
 };
 
 /// A measure a cell misses.
@@ -157,6 +175,7 @@ enum Miss {
     StopOvershoot,
     StopReturn,
     StopBack,
+    Unsettled,
     TakeOffLag,
     TakeOffDip,
     GravityLow,
@@ -185,7 +204,9 @@ enum Miss {
 /// - M4: the perceived velocity's error at most 0.4 m/s;
 /// - M5: under 5 % of the pairs on smooth motion not drawn as one cubic, and their steps at most
 ///   0.13 m/s;
-/// - M6: a stop's overshoot and return at most 5 cm each, its speed back at most 0.4 m/s;
+/// - M6: a stop's overshoot and return at most 5 cm each, its speed back at most 0.4 m/s, and up to
+///   N2 no stop the avatar is still over 5 cm off a second later, which has no overshoot, ghost move
+///   or drift to show;
 /// - M7: a take-off's lag at most a frame, its dip at most 1 cm, g_eff 0.92 to 1.30 of the
 ///   source's, as seen on the observer's clock;
 /// - M8: no backward, freeze or ghost move (counts, which take [`COUNT_SLACK`] as the jerks do) and
@@ -225,6 +246,7 @@ const HELD: &[Held] = &[
     held(Miss::StopOvershoot, "m6_over_cm", 5.0, None),
     held(Miss::StopReturn, "m6_return_cm", 5.0, None),
     held(Miss::StopBack, "m6_v_back", 0.4, None),
+    held(Miss::Unsettled, "m6_unsettled", 0.0, Some(2)),
     held(Miss::TakeOffLag, "m7_lag_frames", 1.0, None),
     held(Miss::TakeOffDip, "m7_dip_cm", 1.0, None),
     held(Miss::GravityLow, "m7_g_min", 0.92, None),
@@ -241,6 +263,23 @@ const HELD: &[Held] = &[
     held(Miss::PosAcross, "m13_h_p95", 10.0, Some(1)),
     held(Miss::PosHeight, "m13_v_p95", 10.0, Some(1)),
 ];
+
+/// The part of a movement `miss` is taken on, when every run of a movement with it has a value: not
+/// so M3, which takes a whole second of smooth motion, M5's steps, which take a stepped pair, and
+/// M8's ghost moves and drift, which take a stop the avatar settled on.
+fn taken_on(miss: Miss) -> Option<Part> {
+    match miss {
+        Miss::DvSmooth | Miss::DvStrictRate | Miss::DvSeenRate => Some(Part::Smooth),
+        Miss::StopOvershoot | Miss::StopReturn | Miss::StopBack | Miss::Unsettled => {
+            Some(Part::Stop)
+        }
+        Miss::TakeOffLag | Miss::TakeOffDip | Miss::GravityLow | Miss::GravityHigh => {
+            Some(Part::Jump)
+        }
+        Miss::TurnOver | Miss::TurnLag => Some(Part::Turn),
+        _ => None,
+    }
+}
 
 /// How bad the observer's hop is in each network the cells run, on the scale of `n0` to `n10`: the
 /// perception bars that hold only up to a level ([`Held::up_to`]) read it, and each `cell` line
@@ -358,7 +397,8 @@ const OBSERVER_FRAME_MS: f64 = 1000.0 / 30.0;
 /// `atan2`, `asin` and `to_euler` or on the playback's delay, whose last bit can differ between the
 /// platforms' maths libraries, so a count on its bar could flip between them. A missed clip change
 /// takes no slack: it is a source clip change the observer never makes within a second of it, a
-/// discrete event that does not hang on a last bit.
+/// discrete event that does not hang on a last bit. Nor does a stop never settled on: a slack of one
+/// would let every cell's only stop through.
 const COUNT_SLACK: f64 = 1.0;
 /// The least band of a measure whose bar may be 0 but that is no count: the velocity jumps'
 /// episodes a second, a share of frames heading off, %: half an episode a second, half a percent.
@@ -375,6 +415,7 @@ fn is_count(miss: Miss) -> bool {
             | Miss::HardResets
             | Miss::MissedChanges
             | Miss::ExtraChanges
+            | Miss::Unsettled
             | Miss::Backward
             | Miss::Freeze
             | Miss::GhostMove
@@ -386,7 +427,7 @@ fn is_count(miss: Miss) -> bool {
 /// held negated, its limit below zero, and moves by its own size the same way.
 fn widen(miss: Miss, limit: f64, side: f64) -> f64 {
     match miss {
-        Miss::MissedChanges => limit,
+        Miss::MissedChanges | Miss::Unsettled => limit,
         _ if is_count(miss) => (limit + side * COUNT_SLACK).max(0.0),
         Miss::ClipOffset => limit + side * (limit * ON_THE_BAR).max(OBSERVER_FRAME_MS),
         Miss::DvStrictRate | Miss::DvSeenRate | Miss::Heading => {
@@ -525,7 +566,7 @@ fn measures(m: &Metrics, bar: &Bar) -> Vec<(Miss, f64, f64, String)> {
         format!("extra clip changes {}", m.extra_changes),
     );
     // the perception measures a cell has: one with nothing to measure, as the stops of a run
-    // without one, is no miss
+    // without one, is no miss, but one whose part the movement has misses without a value
     for held in HELD {
         let key = held.key;
         let value = m.perception.get(key);
@@ -533,7 +574,8 @@ fn measures(m: &Metrics, bar: &Bar) -> Vec<(Miss, f64, f64, String)> {
             (Some(up_to), Some(level)) => level <= up_to,
             _ => true,
         };
-        if value.is_nan() || !holds {
+        let expected = taken_on(held.miss).is_some_and(|part| bar.parts.contains(&part));
+        if (value.is_nan() && !expected) || !holds {
             continue;
         }
         let row = perception::row(key);
@@ -635,10 +677,11 @@ fn measure_cell<R: Receiver>(
         .expect("a cell has runs")
 }
 
-fn bar(net: &Net) -> Bar {
+fn bar(scenario: &Scenario, net: &Net) -> Bar {
     let base = if net.clean() { CLEAN } else { POOR };
     Bar {
         level: Some(level(net)),
+        parts: movement(scenario).2,
         ..base
     }
 }
@@ -763,7 +806,7 @@ fn print_cell(
     let m = measure_cell(scenario, net, runs, || {
         CurrentReceiver::new(SOURCE_WALLET).with_edges(edges)
     });
-    let bar = &bar(net);
+    let bar = &bar(scenario, net);
     let mut missed = misses(&m, bar, 0.0);
     missed.sort_by_key(|(miss, _, _)| *miss);
     let list: Vec<String> = missed
@@ -801,7 +844,7 @@ fn hold(
     if edges != EdgeMode::default() {
         return;
     }
-    let verdict = judge(&m, &bar(&net), expected);
+    let verdict = judge(&m, &bar(&scenario, &net), expected);
     assert!(
         verdict.passes(),
         "new misses {:?}, fixed {:?}, worse than listed {:?}, better than listed {:?}; \
@@ -975,7 +1018,7 @@ cells! {
 
     platform_ride_clean: Scenario::platform_ride(false), "n0" => [Latency(180.0), LagPeak(210.2), DvEvents(0.701), TempoHigh(1.07)];
     platform_ride_n1: Scenario::platform_ride(false), "n1" => [Latency(150.0), DvEvents(0.863), PerceivedDv(0.435), GhostMove(1.0), RestDrift(0.934), TempoHigh(1.07)];
-    platform_ride_n2: Scenario::platform_ride(false), "n2" => [LagPeak(250.6), DvEvents(1.64), DvStart(1.67), PerceivedDv(1.39), StopBack(1.54), GhostMove(2.0), RestDrift(2.80), TempoHigh(1.10)];
+    platform_ride_n2: Scenario::platform_ride(false), "n2" => [LagPeak(250.6), DvEvents(1.64), DvStart(1.67), PerceivedDv(1.39), StopBack(1.54), Unsettled(1.0), GhostMove(2.0), RestDrift(2.80), TempoHigh(1.10)];
     platform_ride_n3: Scenario::platform_ride(false), "n3" => [Latency(185.0), VelocityJumps(2.23), DvEvents(2.39), DvStart(2.02), PerceivedDv(1.19), TempoHigh(1.11)];
     platform_ride_n6: Scenario::platform_ride(false), "n6" => [Latency(170.0), DvEvents(1.31), PerceivedDv(0.574), StopBack(0.866)];
     platform_ride_scene_pulse_clean: Scenario::platform_ride(true), "n0" => [Latency(180.0), LagPeak(210.2), DvEvents(0.701), TempoHigh(1.07)];
@@ -1094,7 +1137,7 @@ impl Receiver for ExactCopy {
 /// A receiver that copies the source exactly scores next to nothing on every scenario at every
 /// frame rate: its lag, and no position, peak, facing or clip error, jerk or clip change of its own
 /// beyond one frame, and no perceived error of speed or gravity of its own, nor at a steady frame
-/// rate a take-off lag.
+/// rate a take-off lag. It has every part [`MOVEMENTS`] gives its movement, and no other.
 /// The measures count only what a receiver adds, never what the source does itself or what the
 /// frame rate makes of it.
 #[test]
@@ -1177,8 +1220,84 @@ fn an_exact_copy_scores_next_to_nothing() {
                 frames.hiccup,
                 report(&m)
             );
+            let counted = [
+                (Part::Smooth, "m2_smooth_s"),
+                (Part::Stop, "m6_stops"),
+                (Part::Jump, "m7_jumps"),
+                (Part::Turn, "m9_turns"),
+            ];
+            let found: Vec<Part> = counted
+                .into_iter()
+                .filter(|(_, count)| m.perception.get(count) > 0.0)
+                .map(|(part, _)| part)
+                .collect();
+            assert_eq!(found, movement(&scenario).2, "{}", scenario.name);
         }
     }
+}
+
+/// An exact copy that stops 10 cm short of where the source ends.
+struct StopsShort {
+    copy: ExactCopy,
+    end: Vec3,
+}
+
+impl Receiver for StopsShort {
+    fn receive(&mut self, _at: f64, _arrival: Arrival) {}
+
+    fn frame(&mut self, now: f64) -> Option<RemotePose> {
+        let mut pose = self.copy.frame(now)?;
+        let left = self.copy.frames[0].pos - self.end;
+        if (pose.pos - self.end).length() < 0.1 {
+            pose.pos = self.end + left.normalize() * 0.1;
+        }
+        Some(pose)
+    }
+}
+
+/// A stop the avatar never settles on is missed, though it runs past nothing, comes back from
+/// nowhere and never stands to move or drift: a copy that stops 10 cm short misses that alone of M6
+/// and M8.
+#[test]
+fn a_stop_never_settled_on_is_missed() {
+    let (scenario, n0) = (Scenario::jog_start_stop(false), net("n0"));
+    let m = measure_cell(&scenario, &n0, &RUNS, || StopsShort {
+        copy: ExactCopy {
+            frames: scenario.frames.clone(),
+            delay: n0.pulse_delay() + 0.1,
+            server_zero: (CLOCK_START_MS + n0.pulse.one_way_ms) / 1000.0,
+        },
+        end: scenario.frames[scenario.frames.len() - 1].pos,
+    });
+    let mut new = judge(&m, &bar(&scenario, &n0), &[]).new;
+    new.retain(|miss| (Miss::StopOvershoot..=Miss::RestDrift).contains(miss));
+    assert_eq!(new, [Miss::Unsettled], "{}", report(&m));
+}
+
+/// A detector that finds no event where the movement has one fails the cell: here the jog's stop
+/// and smooth motion, looked for in a source that only stands. The same run under a movement
+/// without them passes.
+#[test]
+fn a_part_of_the_movement_never_found_fails_the_cell() {
+    let n0 = net("n0");
+    let stand = Scenario::stand();
+    let m = measure_cell(&stand, &n0, &RUNS, || CurrentReceiver::new(SOURCE_WALLET));
+    assert!(judge(&m, &bar(&stand, &n0), &[]).passes());
+    let new = judge(&m, &bar(&Scenario::jog_start_stop(false), &n0), &[]).new;
+    assert_eq!(
+        new,
+        [
+            Miss::DvSmooth,
+            Miss::DvStrictRate,
+            Miss::DvSeenRate,
+            Miss::StopOvershoot,
+            Miss::StopReturn,
+            Miss::StopBack,
+            Miss::Unsettled
+        ],
+        "{}",
+        report(&m)
+    );
 }
 
 /// Measures that meet the clean bar, every one.
@@ -1473,6 +1592,9 @@ fn the_perception_measures_are_held() {
         judge(&stronger, &CLEAN, &listed).improved,
         [Miss::GravityLow]
     );
+    // one a cell lists fails it once it has no value, whatever its movement has
+    let gone = with(&[("m7_g_min", 0.5), ("m8_backward", 2.0)]);
+    assert_eq!(judge(&gone, &CLEAN, &listed).fixed, [Miss::DvSmooth]);
     // past N2 a backward step has no bar
     let n3 = Bar {
         level: Some(3),
@@ -1592,46 +1714,61 @@ fn a_clip_offset_one_frame_off_holds() {
     );
 }
 
-/// The rig's scenarios by the code their names start with, each with the key script of the shared
-/// spec that plays its movement on the layers with a real client, or why the spec has none.
-const MOVEMENTS: [(&str, Result<&str, &str>); 15] = [
-    ("S1", Ok("walk")),
-    ("S2/S5", Ok("startstop")),
-    ("S4", Ok("start-after-standing")),
-    ("S6", Ok("reverse")),
-    ("S8", Ok("turn90")),
-    ("S7", Ok("zigzag")),
-    ("C1", Ok("jog-from-start")),
-    ("C2", Ok("walk-from-start")),
-    ("S21", Ok("stand")),
-    ("S9", Ok("jump-standing")),
-    ("S10", Ok("jump-running")),
-    ("S11", Ok("double-jump")),
-    ("S12", Ok("glide")),
+/// A movement of the rig's scenarios: the code their names start with; the key script of the
+/// shared spec that plays it on the layers with a real client, or why the spec has none; and the
+/// parts it has.
+type Movement = (
+    &'static str,
+    Result<&'static str, &'static str>,
+    &'static [Part],
+);
+
+const NO_PLATFORM: Result<&str, &str> = Err("keys move no platform: it takes a scene with one");
+
+const MOVEMENTS: &[Movement] = &[
+    ("S1", Ok("walk"), &[Part::Smooth, Part::Stop]),
+    ("S2/S5", Ok("startstop"), &[Part::Smooth, Part::Stop]),
     (
-        "P1",
-        Err("keys move no platform: it takes a scene with one"),
+        "S4",
+        Ok("start-after-standing"),
+        &[Part::Smooth, Part::Stop],
     ),
+    ("S6", Ok("reverse"), &[Part::Smooth, Part::Stop, Part::Turn]),
+    ("S8", Ok("turn90"), &[Part::Smooth, Part::Stop, Part::Turn]),
+    ("S7", Ok("zigzag"), &[Part::Stop, Part::Turn]),
+    ("C1", Ok("jog-from-start"), &[Part::Smooth, Part::Stop]),
+    ("C2", Ok("walk-from-start"), &[Part::Smooth, Part::Stop]),
+    ("S21", Ok("stand"), &[]),
+    ("S9", Ok("jump-standing"), &[Part::Jump]),
     (
-        "P2",
-        Err("keys move no platform: it takes a scene with one"),
+        "S10",
+        Ok("jump-running"),
+        &[Part::Smooth, Part::Stop, Part::Jump],
     ),
+    ("S11", Ok("double-jump"), &[Part::Jump]),
+    ("S12", Ok("glide"), &[Part::Smooth, Part::Stop, Part::Jump]),
+    ("P1", NO_PLATFORM, &[Part::Stop]),
+    ("P2", NO_PLATFORM, &[Part::Smooth, Part::Stop]),
 ];
+
+/// The movement `scenario` plays; fails one [`MOVEMENTS`] leaves out.
+fn movement(scenario: &Scenario) -> &'static Movement {
+    let code = scenario.name.split(' ').next();
+    MOVEMENTS
+        .iter()
+        .find(|(known, _, _)| Some(*known) == code)
+        .unwrap_or_else(|| panic!("the scenario `{}` is not in `MOVEMENTS`", scenario.name))
+}
 
 /// Fails a cell that plays a movement [`MOVEMENTS`] leaves out.
 pub(super) fn assert_in_the_spec(scenario: &Scenario) {
-    let code = scenario.name.split(' ').next();
-    assert!(
-        MOVEMENTS.iter().any(|(known, _)| Some(*known) == code),
-        "the scenario `{}` is not in `MOVEMENTS`",
-        scenario.name
-    );
+    movement(scenario);
 }
 
 /// The key script of every movement is a case of the spec, and every scenario has its movement.
 #[test]
 fn every_movement_of_the_cells_is_in_the_spec() {
-    for (name, script) in MOVEMENTS {
+    for &(name, script, _) in MOVEMENTS {
         match script {
             Ok(script) => {
                 let case = crate::link_cases::find(script)
