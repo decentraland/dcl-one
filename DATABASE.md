@@ -11725,8 +11725,27 @@ pass claims the projection again and acts.
   reorg. NFT deletes its rows by network, without reading back their keys; a
   recovery that leaves none of its events does the same.
 
-  It then walks and folds again; the other network and the other
-  projections are untouched. Trade events also drop their derived verdict
+  A pass that stops, or loses its lease, does not stop the statement that it
+  sent, while its process keeps the connection. PostgreSQL can go on with it
+  for up to 3,600 s, and for NFT and sales the cursor row stays locked. The
+  next owner cannot claim the projection then: its passes log "claiming the
+  projection on the lease's session" with a lock timeout. Find the session
+  that holds the row:
+
+  ```sql
+  SELECT a.pid, a.client_addr, now() - a.xact_start AS age, a.state, left(a.query, 80) AS query
+    FROM shop.chain_cursor c JOIN pg_stat_activity a ON a.backend_xid = c.xmax
+   WHERE c.indexer = '<indexer>' AND c.network = '<network>';
+  ```
+
+  Only the holder of the lease claims. If its claims keep failing and the
+  same `pid` stays, the owner of that session is gone. Cancel the statement
+  with `SELECT pg_cancel_backend(<pid>);`, as the same role or as one with
+  `pg_signal_backend`. PostgreSQL rolls the whole cleanup back and the rebuild
+  request stays, so the new owner's next pass starts the cleanup again.
+
+  After the cleanup, the index walks and folds again; the other network and
+  the other projections are untouched. Trade events also drop their derived verdict
   rows, so every digest is settled again from the stored trades (see "Shop
   trade verdicts").
 
