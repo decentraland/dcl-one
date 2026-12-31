@@ -1707,6 +1707,23 @@ describe("the page of a LAND, for its owner", () => {
     expect(dialog).toBeInTheDocument();
   });
 
+  it("opens the dialog of a button pressed the moment it shows", async () => {
+    // As it is drawn, before anything the page does once it is.
+    const pressed = new Promise<void>((resolve) => {
+      const watch = new MutationObserver(() => {
+        const button = screen.queryByRole<HTMLButtonElement>("button", { name: "Claim Parcel" });
+        if (!button || button.disabled) return;
+        watch.disconnect();
+        button.click();
+        resolve();
+      });
+      watch.observe(document.body, { childList: true, subtree: true, attributes: true });
+    });
+    renderManage("web3", parcelResult({ owner: NET.rentals, rental: endedRental() }), {}, fakeWallet({ account: OWNER, chainId: 1, writes: [rentalsAbi], autoMine: false }));
+    await pressed;
+    expect(await screen.findByRole("dialog", { name: /^Claim Parcel/ })).toBeInTheDocument();
+  });
+
   it("opens nothing for another account that signs in while a dialog waited for the first one's wallet", async () => {
     const result = parcelResult({ owner: NET.rentals, rental: endedRental() });
     const client = stubClient({ "GET /shop-api/v1/nfts": nfts([result]) });

@@ -129,8 +129,12 @@ export function useLandOwner({ result, account, reported, outdated, reload, clie
     setBlocked(null);
     setDialog(blocked);
   }, [blocked, walletReady]);
-  // Pressed by the account that was signed in then. After the one above, so that what it opened for another goes too.
+  // Pressed by the account that was signed in then. After the one above, so that what it opened for another goes too; and
+  // only for another one: a button pressed as the page shows opens its dialog before this first runs.
+  const pressedBy = useRef(account);
   useEffect(() => {
+    if (pressedBy.current === account) return;
+    pressedBy.current = account;
     setBlocked(null);
     setDialog(null);
   }, [account]);
