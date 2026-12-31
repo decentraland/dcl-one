@@ -8,7 +8,7 @@ import { AMOY } from "./places.mts";
 import { CHAIN_MS, INDEXED_MS, PAGE_MS, type Context, type Scenario, type Step } from "./scenarios.mts";
 import { lobby } from "./cases-world.mts";
 import { copies } from "./world-balance.mts";
-import { boughtTile, listsLate, noList, seesBought, UNLISTED_MS } from "./world-bought.mts";
+import { boughtTile, listsLate, noList, readsSaid, seesBought, UNLISTED_MS } from "./world-bought.mts";
 import { alreadyWorn, avatars, isWorn, originalLook, search, urnOf, type Preview } from "./world-browse.mts";
 import { choiceHeading, openQuote, paymentRow, pickOnly, worldDialog } from "./world-choice.mts";
 import type { Card, Row } from "./world-guard.mts";
@@ -244,7 +244,7 @@ function stepsFor(id: WorldBuy, c: Context): Step[] {
       const said = await seesBought(s, tile, async () => {
         await view().getByRole("button", { name: /^Go to backpack$/i }).click(wait);
         listedFrom = Date.now() + UNLISTED_MS;
-      }, { owned: owned > 0, guard, unjudged: () => noList(unlisted) });
+      }, { owned: owned > 0, guard, unjudged: () => noList(unlisted) }).finally(() => { if (unlisted) s.note(readsSaid(unlisted.reads, listedFrom - UNLISTED_MS)); });
       const unjudged = noList(unlisted);
       if (unjudged) throw new Error(unjudged);
       return said;

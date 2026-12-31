@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { boughtCard, judge, listsLate, noList, seesBought, SEEN_MS, withoutItem } from "./world-bought.mts";
+import { boughtCard, judge, listsLate, noList, readsSaid, seesBought, SEEN_MS, withoutItem } from "./world-bought.mts";
 
 const pending = "NEW", listed = "NEWx1EQUIP";
 
@@ -26,8 +26,8 @@ async function backpack(says: [from: number, words: string | undefined][], owned
   const words = () => says.filter(([from]) => from <= clock).at(-1)?.[1];
   const tile = { count: async () => { clock += 100; return words() === undefined ? 0 : 1; }, first: () => ({ textContent: async () => words() }) };
   const tools = { note: (text: string) => notes.push(text), shot: async () => {},
-    wait: async (_: string, probe: () => Promise<unknown>) => { for (let i = 0; i < 600; i++) { const got = await probe(); if (got) return got; } throw new Error("never listed"); } };
-  const result = await seesBought(tools as never, tile as never, async () => {}, { owned, guard() {}, ...(unjudged ? { unjudged } : {}) }, () => clock).then(said => ({ said }), (error: Error) => ({ error: error.message }));
+    wait: async (_: string, probe: () => Promise<unknown>) => { for (let i = 0; i < 9; i++) { const got = await probe(); if (got) return got; clock += 5_000; } throw new Error("never listed"); } };
+  const result = await seesBought(tools as never, tile as never, async () => {}, { owned, guard() {}, ...(unjudged ? { unjudged } : {}) }, () => clock, async () => {}).then(said => ({ said }), (error: Error) => ({ error: error.message }));
   return { ...result, notes };
 }
 
@@ -35,6 +35,11 @@ test("both moments are timed from the press", async () => {
   const { said, notes } = await backpack([[0, undefined], [400, pending], [6000, listed]]) as { said: string; notes: string[] };
   assert.equal(said, "NEW after 0.4 s, Equip after 6.0 s");
   assert.equal(notes.length, 2);
+});
+
+test("Equip is looked for all the time, so a wait's own pauses don't count as the Shop's", async () => {
+  const { said } = await backpack([[0, pending], [9_100, listed]]) as { said: string };
+  assert.equal(said, "NEW after 0.1 s, Equip after 9.1 s");
 });
 
 test("a card that only shows once listed fails, and says when that was", async () => {
@@ -64,13 +69,15 @@ test("the item is off A's list until the moment given, and then the server's own
   assert.ok(match(new URL("https://x.test/lambdas/explorer/0xaa/emotes?pageNum=1")));
   assert.ok(!match(new URL("https://x.test/lambdas/explorer/0xbb/emotes")));
   const answered: unknown[] = [];
-  const route = { request: () => ({ method: () => "GET" }), fetch: async () => ({ ok: () => true, json: async () => ({ elements: [{ urn }], totalAmount: 1 }) }),
-    fulfill: async (o: { json: unknown }) => { answered.push(o.json); }, continue: async () => { answered.push("server"); }, abort: async () => { answered.push("cut"); } };
+  const route = { request: () => ({ method: () => "GET", url: () => "https://x.test/explorer/0xaa/emotes?pageNum=1" }), fetch: async () => ({ ok: () => true, json: async () => ({ elements: [{ urn }], totalAmount: 1 }) }),
+    fulfill: async (o: { json?: unknown }) => { clock += 100; answered.push(o.json ?? "server"); }, continue: async () => { answered.push("server"); }, abort: async () => { answered.push("cut"); } };
   await handle(route);
   clock = 1000;
   await handle(route);
   assert.deepEqual(answered, [{ elements: [], totalAmount: 0 }, "server"]);
   assert.equal(seen.answers, 1);
+  assert.equal(readsSaid(seen.reads, 0), "Lists the Backpack read after Go to backpack: emotes at 0.0 s, answered at 0.1 s with the item, which the test took out; emotes at 1.0 s, answered at 1.1 s with the item");
+  assert.match(readsSaid(seen.reads, 5000), /read no list/);
 });
 
 test("a server without the list is the test's failure and not the Shop's", async () => {
