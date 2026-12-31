@@ -1203,6 +1203,114 @@ async fn an_event_stored_before_the_table_waits_for_a_rebuild() {
     );
 }
 
+/// What a process that walks the Polygon collections logs of its curations as
+/// it starts, through the jobs it registers.
+async fn startup_lines(pool: &PgPool) -> String {
+    use crate::jobs::{JobState, Jobs};
+    let logs = super::super::tests::support::Logs::capture();
+    let jobs = Jobs::new().with_fleet_jobs(false);
+    super::super::chain_jobs::spawn_jobs(&walking(pool, true), &jobs, None);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !jobs
+            .report()
+            .iter()
+            .any(|j| j.name == "curation-rebuild-check" && j.state == JobState::Finished)
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    let text = logs.take();
+    let lines: Vec<&str> = text.lines().filter(|l| l.contains("curations")).collect();
+    lines.join("\n")
+}
+
+/// A node on Polygon mainnet with the collections index on or off.
+fn walking(pool: &PgPool, collections: bool) -> Arc<super::super::MarketplaceState> {
+    use super::super::chain_walk::IndexSettings;
+    use super::super::listings::RpcEndpoints;
+    use super::super::{MarketSettings, MarketplaceState, Settings};
+    let market = MarketSettings {
+        trade_rpc_urls: RpcEndpoints::from_env(Some("137=https://rpc.example/")),
+        ..MarketSettings::default()
+    }
+    .with_indexes(IndexSettings {
+        collections_enabled: collections,
+        ..IndexSettings::default()
+    });
+    Arc::new(MarketplaceState::new(
+        pool.clone(),
+        crate::http::Outbound::for_tests(),
+        Settings::for_tests().with_market(market),
+    ))
+}
+
+/// A process that walks the Polygon collections logs one error as it starts
+/// while events are left that only a rebuild settles, and names the rebuild:
+/// one without its transaction, or one resolved with no curator before the
+/// strict rule. An unresolved event is the gate's, so it gives no line. The
+/// events counted are the walked chain's.
+#[tokio::test]
+async fn a_start_names_the_rebuild_while_only_it_settles_an_event() {
+    let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+        return;
+    };
+    let run = async |sql: &'static str| {
+        sqlx::raw_sql(sql).execute(&pool).await.unwrap();
+    };
+    assert_eq!(startup_lines(&pool).await, "", "no cursor");
+    without_transactions(&pool, &curation_fixture()).await;
+    run("DELETE FROM shop.collection_event; \
+         UPDATE shop.chain_cursor SET last_block = 97895000")
+    .await;
+    assert_eq!(startup_lines(&pool).await, "", "no event");
+    insert_events(
+        &mut *pool.acquire().await.unwrap(),
+        ChainNet::Matic,
+        &curation_rows(&curation_fixture()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(startup_lines(&pool).await, "", "unresolved only");
+
+    let owed = |lines: &str, counts: &str| {
+        assert_eq!(lines.lines().count(), 1, "{lines}");
+        for part in ["ERROR", counts, "rebuilds the `collections` index"] {
+            assert!(lines.contains(part), "no {part}: {lines}");
+        }
+    };
+    run(
+        "UPDATE shop.collection_event_tx SET resolved = true, tx_index = 0, strict = false \
+         WHERE (block_number, log_index) = (97780435, 8)",
+    )
+    .await;
+    owed(&startup_lines(&pool).await, "rowless=0 unchecked=1");
+    run("DELETE FROM shop.collection_event_tx \
+         WHERE (block_number, log_index) = (97780435, 8)")
+    .await;
+    owed(&startup_lines(&pool).await, "rowless=1 unchecked=0");
+
+    run("DELETE FROM shop.collection_event; \
+         INSERT INTO shop.collection_event \
+             (network, block_number, log_index, block_time, kind, contract_address, flag) \
+         VALUES ('matic', 10000000, 0, 1, 'set_approved', \
+                 '0x00000000000000000000000000000000000000c0', true)")
+    .await;
+    owed(&startup_lines(&pool).await, "rowless=1 unchecked=0");
+    run("UPDATE shop.chain_cursor SET chain_id = 80002").await;
+    assert_eq!(startup_lines(&pool).await, "", "no curation on Amoy");
+
+    let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
+    super::super::chain_jobs::spawn_jobs(&walking(&pool, false), &jobs, None);
+    assert!(
+        jobs.report()
+            .iter()
+            .all(|j| j.name != "curation-rebuild-check")
+    );
+}
+
 /// Another branch's log at an event's position, with the same payload
 /// but another block, transaction and committee sender, is not the
 /// event's: a hashless event takes no transaction from it (it has no

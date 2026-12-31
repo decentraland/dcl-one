@@ -377,5 +377,37 @@ pub(super) async fn publish_debt(pool: &PgPool) -> anyhow::Result<()> {
     }
 }
 
+/// At startup of a process that walks the Polygon collections: one error while
+/// events are left that only a rebuild of the index settles. The gate reads the
+/// unresolved ones again, so they are not counted.
+pub(super) async fn report_rebuild_owed(pool: &PgPool) {
+    let deadline = Instant::now() + PROJECTION_WITHIN;
+    let read = tokio::time::timeout_at(deadline, async {
+        let mut tx = pool.begin().await?;
+        bound_by(&mut tx, deadline).await?;
+        let Some((_, _, Some(through), chain, _)) = status_cursor(&mut *tx).await? else {
+            return Ok(curations::RepairCounts::default());
+        };
+        let chain = chain.unwrap_or_else(|| ChainNet::Matic.chain_id());
+        bound_by(&mut tx, deadline).await?;
+        curations::repair_counts(&mut tx, chain, through).await
+    });
+    match read.await {
+        Ok(Ok(counts)) if counts.rowless + counts.unchecked > 0 => tracing::error!(
+            rowless = counts.rowless,
+            unchecked = counts.unchecked,
+            "collections matic: some curations stay unknown until an operator rebuilds the \
+             `collections` index (DATABASE.md, \"What only a rebuild settles\")"
+        ),
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "collections matic: the startup count of unsettled curations failed")
+        }
+        Err(_) => {
+            tracing::warn!("collections matic: the startup count of unsettled curations timed out")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

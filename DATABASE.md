@@ -12587,9 +12587,20 @@ has no row. A curation log without a well-formed hash fails its window.
 
 **What only a rebuild settles.** An event with no row, and a row resolved with
 a NULL curator before the strict rule (not `strict`), leave their collection
-unknown, and the gate never reads them again. An operator's rebuild of the
-`collections` index deletes the stored events and walks them again, each with
-its transaction.
+unknown, and the gate never reads them again. `/v1/indexes` counts them as
+`rowless` and `unchecked`, and a process that walks the index logs one error
+as it starts while either is above 0. An operator's rebuild of the
+`collections` index settles both: it deletes the stored events and walks them
+again, each with its transaction. Run *Rebuild* under "Operator procedures" in
+[Market chain index cursors](#market-chain-index-cursors) for `collections` on
+`matic`.
+
+The rebuild withdraws the Polygon publication at once, until the walk from the
+first factory's block (15,202,000 on mainnet) ends and folds. Until then:
+- the Builder's curation queue answers `collections: null`;
+- where the index owns the Polygon catalogue, each catalogue read that needs
+  Polygon answers 503 `collections-index`;
+- account inventory and creator rankings have no publication to read.
 
 **The retired repair.** Earlier binaries repaired both from the Polygon
 collections subgraph. Fresh databases do not have the repair's ten tables, nor

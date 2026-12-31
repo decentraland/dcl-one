@@ -1954,6 +1954,17 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
             leases = ?projections.iter().map(|p| p.lease.as_str()).collect::<Vec<_>>(),
             "marketplace chain index supervisor"
         );
+        if projections
+            .iter()
+            .any(|p| p.lease == lease_name("collections-index", ChainNet::Matic))
+        {
+            let pool = state.pool.clone();
+            jobs.spawn("curation-rebuild-check", |ctx| async move {
+                let check = super::curation_status::report_rebuild_owed(&pool);
+                ctx.cancel.run_until_cancelled(check).await;
+                Ok(())
+            });
+        }
         let portal = state.settings.market.portal.as_ref();
         let shadow = portal
             .filter(|p| p.mode == PortalMode::Shadow)
