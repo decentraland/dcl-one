@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use bevy::math::Vec3;
 
 use super::{
-    metrics::{along, climb, quantile, source_ground, source_pos, take_offs, MOVING},
+    metrics::{along, climb, quantile, source_ground, source_pos, take_offs, wrap_deg, MOVING},
     rig::Sample,
     Drawn, DrawnPair,
 };
@@ -338,16 +338,6 @@ fn horizontal(v: Vec3) -> f32 {
 /// (`-z`), counter-clockwise.
 fn course_deg(v: Vec3) -> f64 {
     f64::from((-v.x).atan2(-v.z).to_degrees())
-}
-
-/// An angle in degrees as `(-180, 180]`'s nearest.
-fn wrap_deg(degrees: f64) -> f64 {
-    let d = (degrees + 180.0).rem_euclid(360.0) - 180.0;
-    if d <= -180.0 {
-        d + 360.0
-    } else {
-        d
-    }
 }
 
 /// Angles in degrees, each moved by whole turns to within half a turn of the one before.

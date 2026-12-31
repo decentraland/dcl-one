@@ -44,87 +44,18 @@ speed over `ms`, or at once when `ms` is 0. `start` is where a script that needs
 
 `layers` names what a case is meant for: `ci` (the rig), `self-replica`, `live` (every live run) and
 `on-request` (a live run that names it). `ci` is not yet coverage: the rig's cells run the networks `n0` to
-`n10`, `long-path`, `weak-sender`, `drifting-sender`, `u150-up` and `gap-2s`, and their own scenarios of the movements
-below but `aoi-exit`, `shuttle`, `shuttle-6`, `turn-stop`, `cold-start`, `turn-into-jump`, `teleport-run` and
-`ledge`. Of every other `ci` case, CI checks only that it maps to the link model or names its `model_gap`. `references` are the recorded sessions the layers compare with:
+`n4`, `long-path`, `n6` to `n10`, `weak-sender`, `drifting-sender`, `u150-up` and `gap-2s`, and their own
+scenarios of the scripts' movements but `aoi-exit`, `shuttle`, `shuttle-6`, `turn-stop`, `cold-start`,
+`turn-into-jump`, `teleport-run` and `ledge`. Of every other `ci` case, CI checks only that it maps to the
+link model or names its `model_gap`. `references` are the recorded sessions the layers compare with:
 `local`, our own server on the measuring machine, and `production`, a deployed one. `path_ms` there is the
 one-way delay to that server. It belongs to the reference, so no case has it, and only a comparison with
 that reference adds it.
 
-| Network | Sender's hop | Observer's hop | Meant for |
-| --- | --- | --- | --- |
-| `clean` | 0 | 0 | CI, self replica, live |
-| `clean-mid` | 0 | 0; middle tier | CI, live on request |
-| `clean-far` | 0 | 0; far tier | CI, live |
-| `u100-up` | 100±20 ms | 0 | CI, live on request |
-| `u150-up` | 150±30 ms | 0 | CI, live |
-| `fifo100-up` | 100±20 ms in order | 0 | CI, live |
-| `fifo150-up` | 150±30 ms in order | 0 | CI, live |
-| `j30-up` | 30±30 ms | 0 | CI, live |
-| `j30-up-far` | 30±30 ms | 0; far tier | CI, live |
-| `j30-both` | 30±30 ms | 30±30 ms | CI, live |
-| `j30-fifo-both` | 30±30 ms in order | 30±30 ms in order | CI, live on request |
-| `loss3-both` | 30 ms, 3 % lost | 30 ms, 3 % lost | CI, live |
-| `loss10-up` | 30 ms, 10 % lost | 0 | CI, live on request |
-| `wifi-spike` | 20±5 σ ms in order | 20±5 σ ms in order, out 0.3 s every 8 ± 4 s | CI, live |
-| `dl-burst` | 30 ms | 30 ms, 5 % lost in bursts of 3 | CI, live |
-| `mobile-4g-both` | 100±12 σ ms in order, 4 % lost in bursts of 2 | 100±12 σ ms in order, 4 % lost in bursts of 2 | CI, live |
-| `home-wifi-both` | 32±7 σ ms in order, 2 % lost in bursts of 2 | 32±7 σ ms in order, 2 % lost in bursts of 2 | CI, live |
-| `handover-obs` | 40±5 σ ms in order | 40±5 σ ms in order, out 1.5 s every 15 ± 3 s | CI, live |
-| `bloat-up` | 250±50 σ ms in order, 10 % up to 1000 ms later | 5 ms | CI, live |
-| `rate-up` | 30 ms, 12 kbit/s with a 300 ms queue | 0 | CI, live on request |
-| `dup-reorder` | 30 ms, 5 % reordered, 2 % twice | 30 ms, 5 % reordered, 2 % twice | CI, live on request |
-| `sender-stall-2s` | 40 ms, out 2 s every 15 ± 3 s | 40 ms | CI, live |
-| `pause-0.5` | 40 ms; held 0.5 s mid-run | 40 ms | CI |
-| `pause-1.0` | 40 ms; held 1 s mid-run | 40 ms | CI, live |
-| `pause-1.3` | 40 ms; held 1.3 s mid-run | 40 ms | CI |
-| `pause-1.5` | 40 ms; held 1.5 s mid-run | 40 ms | CI |
-| `pause-1.7` | 40 ms; held 1.7 s mid-run | 40 ms | CI |
-| `pause-1.8` | 40 ms; held 1.8 s mid-run | 40 ms | CI |
-| `pause-2.0` | 40 ms; held 2 s mid-run | 40 ms | CI, live |
-| `pause-3.0` | 40 ms; held 3 s mid-run | 40 ms | CI, live |
-| `real-realm` | the deployment's | the deployment's | live on request |
-| `n0` | 5 ms | 5 ms | CI |
-| `n1` | 40±10 ms | 40±10 ms | CI |
-| `n2` | 80±40 ms, 2 % lost in bursts of 3, 5 % reordered | 80±40 ms, 2 % lost in bursts of 3, 5 % reordered | CI, live on request |
-| `n3` | 30 ms, 10 % lost | 30 ms, 10 % lost | CI, live |
-| `n4` | 40±10 ms | 40±10 ms, out 0.5 s once | CI |
-| `long-path` | 115±10 ms | 115±10 ms | CI |
-| `n6` | 150±30 ms | 150±30 ms | CI |
-| `n7` | 250±50 σ ms in order, 10 % up to 1000 ms later | 250±50 σ ms in order, 10 % up to 1000 ms later | CI |
-| `n8` | 60±20 ms, 20 % lost in bursts of 4 | 60±20 ms, 20 % lost in bursts of 4 | CI |
-| `n9` | 40±10 ms | 40±10 ms, out 2 s every 10 s | CI |
-| `n10` | 250±50 σ ms in order, 20 % lost in bursts of 4, 10 % up to 1000 ms later; a sender at 10 to 20 fps | 250±50 σ ms in order, 20 % lost in bursts of 4, 10 % up to 1000 ms later, out 2 s every 10 s | CI |
-| `weak-sender` | 40±10 ms; a sender at 10 to 20 fps | 40±10 ms | CI, live on request |
-| `drifting-sender` | 5 ms; a sender at 17 fps | 5 ms | CI, live on request |
-| `gap-2s` | 40±10 ms | 40±10 ms, out 2 s once | CI |
-
-| Movement | What the sender does | Meant for |
-| --- | --- | --- |
-| `aoi-exit` | The sender runs out past the server's 200 m area of interest, waits, and comes back | live on request |
-| `shuttle` | The sender sprinting 40 m back and forth at 10 m/s, the sprint held throughout: eight 4 s legs, seven turns with no stop | CI, live |
-| `shuttle-6` | The sender moved 24 m back and forth at exactly 6 m/s: eight 4 s legs of one straight, without keys | CI, live |
-| `startstop` | Jog bursts of 1.2 s with pauses of 0.15, 0.3, 0.6, 1.5, 0.15, 0.3 s, then walk bursts with 0.3 and 0.6 s | CI, self replica |
-| `reverse` | W 2 s, S 2 s, W 2 s (180° turns on the move); stop; W 1.5 s, S 0.6 s, W 1.5 s | CI, self replica |
-| `turn90` | W 2 s, D 2 s, W 1.5 s (90° turns on the run); stop; W 1.5 s, A 1.5 s | CI, self replica |
-| `zigzag` | W held, A and D swapped every 0.7 s for 5 s; stop; every 0.35 s for 3 s | CI, self replica |
-| `turn-stop` | W 2 s then D 0.3 s and release; W 2 s then S 0.25 s and release; W 2 s then W+D 0.3 s and release | CI, self replica |
-| `cold-start` | Stand 8 s (the observer has joined, nothing is sent), W 3 s, stand 6 s, W 3 s, stand 3 s | CI, self replica |
-| `stand` | Stand 10 s | CI |
-| `walk` | Stand, walk 3 s, stop | CI |
-| `start-after-standing` | Stand 5 s, jog 2 s, stop | CI |
-| `jog-from-start` | Jog from the first frame for 4 s, stop | CI |
-| `walk-from-start` | Walk from the first frame for 4 s, stop | CI |
-| `jump-standing` | Two jumps from standing | CI, live |
-| `jump-running` | Two jumps on a jog | CI, live |
-| `double-jump` | A jump from standing and an air jump near its top | CI, live |
-| `glide` | On a jog, a jump, an air jump, the glider open for 1.8 s and closed in the air | CI, live |
-| `turn-into-jump` | A jog that turns 90° as it jumps and 90° again near the landing | CI |
-| `teleport-run` | A jog, moved at once to 20 m east of where it began, and 2 s later to where it began, with the key held | CI, live |
-| `ledge` | A jog west off the Locomotion Track's 4.7 m ledge and the fall from it | live |
+What a case is for, and what the player does in it, is its `about` in the file.
 
 The moving platforms of the rig (`platform_ride`, `platform_walk`) have no case: keys move no platform.
-A rig cell whose network or scenario is missing here fails.
+A rig cell whose network or scenario is missing from the file fails.
 
 The `shuttle` script sprints 40 m back and forth at 10 m/s and `shuttle-6` covers 24 m at 6 m/s, both
 turning every 4 s, so read their Δv split into the straight and after a turn: most of their samples lie
