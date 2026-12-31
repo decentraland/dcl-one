@@ -995,6 +995,10 @@ export interface EmotesMessage {
   emotes: Emote[]
   /** The owned emotes could not be read, so `emotes` has the base ones only. */
   failed?: boolean
+  /** A fresh read that failed: `emotes` holds the owned emotes as read before, not as they are now. */
+  stale?: true
+  /** The request's own number, when it gave one. */
+  requestId?: number
 }
 
 /** Assign an owned emote to a wheel slot (0–9), or clear the slot with urn:''. */
@@ -1200,6 +1204,8 @@ export interface SceneInfoMessage {
   /** The parcel the title was resolved for, and the realm it is in. */
   parcel?: { x: number; y: number }
   realm?: string
+  /** That realm's address, which names a World whose realm goes by another name; absent from an older bridge. */
+  baseUrl?: string
   /** Hash of the scene on that parcel; absent when it has none. */
   scene?: string
   /** Genesis City; anything else is a World or a local realm. */
@@ -2537,6 +2543,9 @@ export interface Wearable {
   isSmart?: boolean
   /** Categories it hides when worn on the current body shape. */
   hides?: string[]
+  /** When the oldest and the newest owned copy were transferred to the player, in seconds. Base items have neither. */
+  firstAcquiredAt?: number
+  lastAcquiredAt?: number
   /** How many copies the player owns, from the owned catalog. Base items have none. */
   amount?: number
   /** The issue number of the player's lowest-numbered copy of a Polygon collectible, which counts up to its
@@ -2899,7 +2908,7 @@ export interface GetOutfitsRequest {
   kind: 'getOutfits'
 }
 
-/** Save the player's CURRENT look into a slot (scene captures getPlayer(); re-emits outfits). */
+/** Save the Backpack's look into a slot, putting away an outfit on preview first (re-emits outfits). */
 export interface SaveOutfitRequest {
   kind: 'saveOutfit'
   slot: number
@@ -2969,6 +2978,11 @@ export interface OutfitHistoryMessage {
 
 export interface GetEmotesRequest {
   kind: 'getEmotes'
+  /** Read the owned emotes again rather than answer the list read before: an emote bought, received or sent away
+   *  since then shows. A read that fails answers the list read before, when there is one (`stale` on the answer). */
+  fresh?: true
+  /** Said back on the answer, so the page tells its own read apart from any other answer. */
+  requestId?: number
 }
 
 export interface TriggerEmoteRequest {

@@ -1220,6 +1220,9 @@ class InventoryTests(unittest.TestCase):
                     workflow.replace(command, ""), workflow + command,
                     workflow.replace(command, "        if: false\n" + command),
                     workflow.replace(command, "          echo disabled\n"),
+                    workflow.replace("test_runner=()", "test_runner=(true)"),
+                    workflow.replace("--parallel-avatar", "--skip-avatar"),
+                    workflow.replace(command, "          test_runner=(true)\n" + command),
                     workflow.replace("runtime_features=()", "runtime_features=(--lib)"),
                     workflow.replace("DCL_TEST_REQUIRE_SCENE_HOST_SANDBOX: '1'",
                                      "DCL_TEST_REQUIRE_SCENE_HOST_SANDBOX: '0'"),
@@ -1376,8 +1379,10 @@ echo "$FIXTURE_KERNEL"''')
             executable("python3", '''echo "python:$*" >> "$CALLS"
 [ "$SCENARIO" != guard-fail ]
 if [ "$*" = "tooling/dev-regressions.py --archipelago-external" ]; then
-  # Outlasts the broad run, which must not stop the stack before it ends.
-  sleep 1
+  # Only the three cleanup checks need a slow external process.
+  case "$SCENARIO" in
+    slow-external|broad-fail|external-fail) sleep 1 ;;
+  esac
   echo "provisioned fixture output"
   echo external-done >> "$CALLS"
   if [ "$SCENARIO" = external-fail ]; then exit 8; fi
@@ -1446,11 +1451,12 @@ export -f ulimit
             self.assertEqual(calls.count("python:tooling/archipelago-fixtures.py check"), 1, calls)
 
     def test_the_provisioned_tests_start_after_the_broad_run_has_finished(self):
-        result, calls = self.run_fixture()
+        result, calls = self.run_fixture("slow-external")
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = calls.splitlines()
         self.assertLess(lines.index("verified-exports"),
                         lines.index("python:tooling/dev-regressions.py --archipelago-external"), calls)
+        self.assertLess(lines.index("external-done"), lines.index("foundation:down"), calls)
 
     def test_external_failure_fails_the_step_after_the_broad_runtime(self):
         result, calls = self.run_fixture("external-fail")

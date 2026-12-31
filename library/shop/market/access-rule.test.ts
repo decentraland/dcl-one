@@ -98,9 +98,11 @@ describe("who a Marketplace feature is for", () => {
     }
   });
 
-  it("`ethereumResales` takes a web3 session and a visitor who isn't signed in, never a web2 account", () => {
+  it("`ethereumResales` takes a web3 session, a visitor who isn't signed in, and a web2 account only where it can pay on Ethereum", () => {
     expect([web3, out].map((s) => access(s, "ethereumResales"))).toEqual(["on", "on"]);
     expect(access(web2, "ethereumResales", true)).toBe("off");
+    expect([true, false].map((sendsOnEthereum) => marketplaceAccess(true, { session: web2, resolving: false, manaHeld: true, sendsOnEthereum }, true, "ethereumResales"))).toEqual(["on", "off"]);
+    expect([null, false].map((flag) => marketplaceAccess(flag, { session: web2, resolving: false, sendsOnEthereum: true }, true, "ethereumResales"))).toEqual(["pending", "off"]);
   });
 
   it("a cart line is priced for who may see its sale: a Polygon resale, an Ethereum one, or a rental", () => {

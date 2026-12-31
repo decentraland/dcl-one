@@ -152,16 +152,15 @@ export type ShopPurchaseStep =
    * Authorize MANA. `venue`: what the allowance is for, named ("the Marketplace"); `network`: its chain, named;
    * `required`: the MANA this purchase needs, in wei. `waiting`: the wallet or the chain is confirming it; `failed`:
    * it didn't go through (`message` says why), and AUTHORIZE tries again, unless `retry` is false: what it needs to go out
-   * (the relay) is off, so pressing again can't send it either, and the step offers only CLOSE.
+   * (the relay) is off, so pressing again can't send it either, and the step offers only CLOSE. `warned`: an earlier try may
+   * still go through beside this one (`message` says so), and TRY AGAIN chooses to send it all the same.
    */
   | {
       step: 'authorize'
       venue: string
       network: string
-      /** The mark before `required`: `ethereum` for an allowance on Ethereum, else Polygon's (the relay's and the Credits manager's). */
-      manaNetwork?: 'ethereum'
       required: bigint
-      state: 'ready' | 'waiting' | 'failed'
+      state: 'ready' | 'waiting' | 'failed' | 'warned'
       message?: string
       retry?: false
       progress?: ShopPaymentProgress
@@ -235,7 +234,7 @@ const what = (items: readonly ShopPurchaseItem[]): string => (isName(items) ? 't
  * The button a step offers to leave it, as each step below draws it, or null where it offers none (Processing, and
  * Confirm in your wallet itself). Confirm in your wallet keeps it, so a wallet that never answers can't trap the buyer.
  */
-export function shopStepLeave(view: { step: ShopPurchaseStep['step']; retry?: boolean; switchTo?: string }): string | null {
+export function shopStepLeave(view: { step: ShopPurchaseStep['step']; state?: string; retry?: boolean; switchTo?: string }): string | null {
   switch (view.step) {
     case 'processing':
     case 'wallet':
@@ -246,7 +245,7 @@ export function shopStepLeave(view: { step: ShopPurchaseStep['step']; retry?: bo
     case 'namePending':
       return 'Close'
     case 'authorize':
-      return view.retry === false ? 'Close' : 'Cancel'
+      return view.retry === false || view.state === 'warned' ? 'Close' : 'Cancel'
     case 'failed':
       return view.retry || view.switchTo != null ? 'Cancel' : 'Close'
     default:
@@ -272,7 +271,7 @@ export function ShopPurchaseDialog({
 }: ShopPurchaseDialogProps): React.JSX.Element {
   const cancel = (
     <Button appearance="hud" variant="dark" size="dialog" onClick={onClose}>
-      Cancel
+      {view.step === 'authorize' && view.state === 'warned' ? 'Close' : 'Cancel'}
     </Button>
   )
   const txLink = (hash: string | null, label: string) => {
@@ -491,9 +490,11 @@ export function ShopPurchaseDialog({
       // Nothing it could send: CLOSE alone, the step's own way out (as `shopStepLeave` names it). The flow sends
       // `retry: false` only with a failed authorization, and never asks again once it has.
       const closeOnly = view.retry === false
+      const warned = view.state === 'warned'
+      const title = warned ? 'Check your last try' : 'Authorize MANA'
       return (
         <ShopModal
-          label="Authorize MANA"
+          label={title}
           busy={waiting}
           actions={
             closeOnly ? (
@@ -504,22 +505,22 @@ export function ShopPurchaseDialog({
               <>
                 {cancel}
                 {/* It appears where BUY was: a click meant for that one doesn't authorize. */}
-                <ArmedButton size="dialog" disabled={waiting} onClick={onAuthorize}>
-                  {waiting ? 'Authorizing...' : view.state === 'failed' ? 'Try again' : 'Authorize'}
+                <ArmedButton key={warned ? 'warned' : 'ask'} size="dialog" disabled={waiting} onClick={onAuthorize}>
+                  {waiting ? 'Authorizing...' : view.state === 'failed' || warned ? 'Try again' : 'Authorize'}
                 </ArmedButton>
               </>
             )
           }
         >
           <ShopModalHeader>
-            <h2 className={styles.title}>Authorize MANA</h2>
+            <h2 className={styles.title}>{title}</h2>
             <PaymentCount progress={view.progress} />
           </ShopModalHeader>
           <div className={styles.texts}>
             <p className={styles.text}>
               To buy with MANA, allow <strong>{view.venue}</strong> on {view.network} to spend MANA from your wallet. This purchase needs{' '}
               <strong>
-                <ShopManaText network={view.manaNetwork ?? 'polygon'} amount={formatMana(view.required as ManaWei, { group: true })} />
+                <ShopManaText network="polygon" amount={formatMana(view.required as ManaWei, { group: true })} />
               </strong>
               .
             </p>
@@ -536,7 +537,7 @@ export function ShopPurchaseDialog({
             )}
           </div>
           {waiting && <Working label="Waiting for the authorization to confirm" size="small" />}
-          {view.state === 'failed' && view.message && (
+          {(view.state === 'failed' || warned) && view.message && (
             <p className={styles.message} role="alert">
               {view.message}
             </p>

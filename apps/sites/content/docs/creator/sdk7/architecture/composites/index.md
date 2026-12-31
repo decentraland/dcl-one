@@ -93,6 +93,74 @@ Spawning works for self-contained composites and Custom Items. A composite can r
 
 When spawning, `Composite.instance()` recurses into nested references that are already in memory. If a nested composite isn't loaded (anything other than `main.composite`, the only composite bundled with your scene), that branch logs a warning and is skipped. To spawn a composite with nested references, call `loadComposite()` for each referenced file first — or simpler, keep the composites you spawn self-contained.
 
+## Load and unload levels
+
+A level is a group of entities that you make once in the Creator Hub and place as many times as you want. Its original is in `assets/levels`. Use `levels` to load and unload them while the scene runs. Players share what is loaded by default, and those who arrive later see the same.
+
+Levels are experimental. They need a version of `@dcl/sdk` that includes `@dcl/sdk/levels`.
+
+> [!WARNING]
+> **📔 Note**: In a scene with an [authoritative server](/docs/creator/sdk7/networking/authoritative-servers/), players can't share levels. Use `shared: false` there, which loads a level for one player.
+
+### A place for one level at a time
+
+Use `levels.slot()` for the part of a scene that changes for everyone, such as the current stage of a game:
+
+```ts
+import { levels } from '@dcl/sdk/levels'
+
+export function main() {
+  const stage = levels.slot('stage', {
+    initial: 'Forest',
+    position: { x: 8, y: 0, z: 8 }
+  })
+
+  // Later, for example when the players win
+  stage.load('Castle')
+
+  // Leaves the place empty
+  stage.unload()
+}
+```
+
+The name of the slot is the same for every player, so call `levels.slot()` from code that every player runs, such as `main()`. Loading the level that is already there does nothing. A name that isn't a level of the scene throws an error that lists the ones there are.
+
+What `main()` loads right away is only a starting point: a player who arrives later keeps what the others have loaded since.
+
+### Copies made during play
+
+Use `levels.spawn()` to add a copy each time, for example for each enemy:
+
+```ts
+import { Transform } from '@dcl/sdk/ecs'
+import { levels } from '@dcl/sdk/levels'
+
+const enemy = levels.spawn('Enemy', { position: { x: 4, y: 0, z: 4 } })
+
+// Moves the copy, for everyone
+Transform.getMutable(enemy.entity).position.x = 6
+
+enemy.unload()
+```
+
+Each call makes a copy that all players see. Code that every player runs, such as `main()`, makes one for each player, so spawn from code that runs for one of them, such as the handler of a click. To remove a copy use `unload()`, and not `engine.removeEntity()`.
+
+### Options
+
+| Option | What it does |
+| --- | --- |
+| `position`, `rotation`, `scale` | Where the level stands. |
+| `parent` | The entity it hangs from. For a level that players share, every player must have the parent: use an entity shared with `syncEntity`. A shared slot can also hang from an entity made in the Creator Hub, or from a part of the level whose script makes the slot. To move such a slot for everyone, move its parent: moving `slot.entity` only shows to the player whose code does it. |
+| `shared` | `false` loads it only for this player. `true` by default. |
+| `initial` | For a slot: the level that is there until somebody loads another. |
+
+### Scripts
+
+The scripts of a level start when it loads. A script can have a `stop()` method, which runs when the level is unloaded. Entities, systems, timers and handlers of clicks, triggers, component changes and players who enter or leave go away with the level.
+
+> [!WARNING]
+> **📔 Note**: This doesn't cover what a script makes after an `await`, nor handlers of messages, such as those of a `MessageBus`. Remove those things in `stop()`.
+
 ## Related pages
 
 - [Entities & Components](/docs/creator/sdk7/architecture/entities-components/) — the building blocks a composite describes.

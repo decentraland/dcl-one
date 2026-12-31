@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Listing an Estate for sale, over its page: signed for the parcels on screen, with the fingerprint the Marketplace asks for.
 import "@/features/shop/test-setup";
-import { emptyBooks } from "./listing-test-setup";
+import { emptyBooks, emptyOrder } from "./listing-test-setup";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
@@ -15,18 +15,24 @@ import { setIntentMismatchReporter, type IntentMismatchReport } from "@shop/mark
 import { reviewAttempt } from "@shop/model/review";
 import { createManaListing, resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
 import { nftRow } from "@/features/shop/market/fixtures";
-import { fakeChain, fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
+import { fakeChain, fakeWallet, orderCancelledLog, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop, permissionNote } from "./market-test-harness";
 
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
 
 const { estate } = landNetwork(1);
+const VENUE = LEGACY_MARKETPLACE[1]!.address;
+const ORDER_ID = `0x${"07".repeat(32)}`;
 const FINGERPRINT = `0x${"cd".repeat(32)}` as const;
 const PARCELS = [{ x: 12, y: -4 }, { x: 13, y: -4 }, { x: 14, y: -4 }];
 let restore: () => void;
 let posted: { sent: { extra: string }[] }[];
 /** Whether the Marketplace may move the wallet's Estates, as the registry answers it now. */
 let approved: () => boolean;
+/** The old Marketplace's order of the Estate, as its book answers it now. */
+let book: () => readonly unknown[];
+/** Whose order that is: its book says so when it takes it down. */
+let seller: string | null;
 /** What the browser wallet was asked to sign that isn't what was confirmed: it is asked anyway, so this is how it shows. */
 let mismatches: IntentMismatchReport[];
 
@@ -39,12 +45,16 @@ beforeEach(() => {
   resetShopQueries();
   posted = [];
   approved = () => true;
+  book = () => emptyOrder;
+  seller = null;
   mismatches = [];
   setIntentMismatchReporter((report) => mismatches.push(report));
   vi.mocked(readEstateAsShown).mockReset().mockResolvedValue({ fingerprint: FINGERPRINT, asShown: true } as never);
   restore = fakeChain({
+    logs: () => (seller ? [orderCancelledLog(VENUE, ORDER_ID, seller, { contractAddress: estate, tokenId: "7" })] : []),
     contracts: {
       ...emptyBooks,
+      [VENUE]: { abi: LEGACY_MARKETPLACE_ABI, answer: () => book() },
       [latestOffChainMarketplace(1).address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
       [manaToken(1).address]: { abi: ERC20_ABI, answer: () => 0n },
       [estate]: { abi: ERC721_ABI, answer: (fn) => (fn === "isApprovedForAll" ? approved() : 0n) },
@@ -66,8 +76,6 @@ const trades: FakeRoute = {
   },
 };
 
-const VENUE = LEGACY_MARKETPLACE[1]!.address;
-
 /**
  * The sale dialog of the wallet's Estate 7, over its page. `listed`: on sale already, by a classic order of the old Marketplace,
  * or by a listing signed for the Marketplace.
@@ -79,7 +87,11 @@ async function review(parcels = PARCELS, listed: "order" | "trade" | null = null
   const signedBefore = listed === "trade" ? await createManaListing({ review: reviewAttempt(), provider: fakeWallet({ chainId: 1 }), nft: { contractAddress: estate, tokenId: "7", chainId: 1 }, priceWei: 50n * 10n ** 18n, expiresAtMs: Date.now() + 9e8, fingerprint: FINGERPRINT }) : null;
   const row = nftRow({ tokenId: "7", itemId: "7", name: "Dragon City", owner: wallet.address, ...(listed ? { onSale: { price: "50000000000000000000", tradeId: listed === "trade" ? "t-old" : null } } : {}) });
   const nft = { ...row.nft, contractAddress: estate, itemId: null, chainId: 1, network: "ETHEREUM", category: "estate", data: { estate: { size: parcels.length, parcels, description: null } } };
-  const order = row.order && { ...row.order, contractAddress: estate, chainId: 1, network: "ETHEREUM", marketplaceAddress: listed === "trade" ? market : VENUE, tradeId: listed === "trade" ? "t-old" : null };
+  const order = row.order && { ...row.order, ...(listed === "order" ? { id: ORDER_ID } : {}), contractAddress: estate, chainId: 1, network: "ETHEREUM", marketplaceAddress: listed === "trade" ? market : VENUE, tradeId: listed === "trade" ? "t-old" : null };
+  if (order && listed === "order") {
+    seller = wallet.address;
+    book = () => (sentCalls(wallet).includes("cancelOrder") ? emptyOrder : [ORDER_ID, wallet.address, estate, BigInt(order.price), BigInt(order.expiresAt)]);
+  }
   const nfts: FakeRoute = { method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [{ ...row, nft, order }], total: 1 } }) };
   const orders: FakeRoute = { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: order ? [order] : [], total: order ? 1 : 0 } }) };
   const old: FakeRoute = { method: "GET", path: /^\/v1\/trades\/t-old$/, reply: () => ({ body: { ok: true, data: { ...signedBefore, id: "t-old", contract: market } } }) };

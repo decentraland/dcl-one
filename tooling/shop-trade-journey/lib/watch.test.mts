@@ -1,0 +1,433 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { CASES } from "./cases.mts";
+import { onPaper } from "./scenarios.mts";
+import { parseEther } from "viem";
+import { SEPOLIA_LAND, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
+import { outcome, type RunRecord } from "./report.mts";
+import { SEPOLIA } from "./places.mts";
+import { rents } from "./stops.mts";
+import { emailRentNotice, rentChoices } from "./land.mts";
+import { checkOwner, checkRentPrice, observe, renterPage, watchAndReload, type OwnerView } from "./watch.mts";
+
+const listed: OwnerView = { view: "token", ready: true, price: "1.5", actions: ["Edit price", "Remove from sale"] };
+const off = { ...listed, price: "", actions: ["Transfer", "Resell item"] };
+const sample = async (at: (second: number) => OwnerView) => {
+  let now = 0;
+  const notes: string[] = [];
+  const shots: number[] = [];
+  const run = observe(async () => checkOwner(at(now / 1000), "1.5"), {
+    note: (note) => notes.push(note), shot: async () => { shots.push(now); },
+  }, "owner", true, { now: () => now, pause: async (ms) => { now += ms; } });
+  await run;
+  return { notes: notes.join(" "), shots };
+};
+
+describe("what the renter sees", () => {
+  const notice = "You are renting this parcel until December 31, 2026.";
+  const manage = "MANAGE IN CREATOR HUB";
+  function visit(actions: string[], shown = notice, offered = "") {
+    let now = 0;
+    const token = { contract: SEPOLIA_LAND, tokenId: "5" };
+    const link = { first() { return this; }, click: async () => {} };
+    const card = {
+      filter() { return this; }, first() { return this; }, locator() { return this; },
+      count: async () => 1, isVisible: async () => true, getAttribute: async () => null,
+      allInnerTexts: async () => ["Rented until Dec 31, 2026 · 1 day · 1 MANA"],
+    };
+    const box = {
+      locator: (selector: string) => ({
+        allInnerTexts: async () => selector.startsWith(".shop-landtoken__upper") ? [shown] : actions,
+        count: async () => Number(selector.includes(`[data-testid="${offered}"]`)),
+      }),
+    };
+    const page = {
+      url: () => "https://shop.example/shop/token/" + token.contract + "/5",
+      evaluate: async () => ["December 31, 2026", "Dec 31, 2026"],
+      getByTestId: (id: string) => id === "rented-land" ? card : id === "land-sale-box" ? box : { isVisible: async () => false },
+      locator: () => link, getByRole: () => ({ getByText: () => link }),
+      waitForURL: async () => {}, reload: async () => {}, goBack: async () => {},
+    };
+    const time = { now: () => now, pause: async (ms: number) => { now += ms; } };
+    return renterPage({ name: "B", page } as never, () => token, { days: 1, perDay: "1" }, async () => 0, time)
+      .run({ note() {}, shot: async () => {} } as never);
+  }
+
+  it("recognizes the Creator Hub action in capitals before and after reload", async () => {
+    await visit([manage, "MAKE AN OFFER"]);
+    await visit(["Manage in Creator Hub"]);
+  });
+  it("requires the whole Creator Hub action even when another action is present", async () => {
+    await assert.rejects(visit(["MAKE AN OFFER"]), /the rented parcel without reloading.*MAKE AN OFFER.*after reloading/);
+    await assert.rejects(visit([manage + " NOW"]), /the rented parcel/);
+  });
+  it("still requires the exact rental date and no Buy, Rent or price", async () => {
+    await assert.rejects(visit([manage], notice.replace("31", "30")), /December 30/);
+    for (const id of ["land-buy", "land-rent", "land-price", "land-rent-price"]) {
+      await assert.rejects(visit([manage], notice, id), /still offered/);
+    }
+  });
+});
+
+describe("what the owner sees", () => {
+  it("allows 80 seconds for the bell and keeps a minute for pages", async () => {
+    for (const limit of [60_000, 80_000]) {
+      let now = 0;
+      const run = observe(async () => ({ ok: now >= 72_000, shown: "bell" }),
+        { note() {}, shot: async () => {} }, "notification", true,
+        { now: () => now, pause: async (ms) => { now += ms; } }, limit);
+      if (limit === 60_000) await assert.rejects(run, /60s/);
+      else {
+        await run;
+        assert.equal(now, 102_000);
+      }
+    }
+  });
+  it("reads LAND's daily price and exact days separately from the total for each choice", () => {
+    const terms = [{ days: 1, perDay: "2" }, { days: 7, perDay: "1" }];
+    assert.ok(checkRentPrice(terms, "2", "/ day", "(1 or 7 days)").ok);
+    assert.ok(checkRentPrice(terms.slice(0, 1), "2", "/ day", "(1 day)").ok);
+    assert.ok(!checkRentPrice(terms, "1", "/ day", "(1 or 7 days)").ok);
+    assert.ok(!checkRentPrice(terms, "2", "/ day", "(1 or 17 days)").ok);
+    assert.ok(!checkRentPrice(terms, "2", "", "(1 or 7 days)").ok);
+    assert.ok(rentChoices(terms, ["1 day · 2 MANA", "7 days · 7 MANA"]));
+    assert.ok(!rentChoices(terms, ["1 day · 2 MANA", "7 days · 1 MANA / day"]));
+    assert.ok(!rentChoices(terms, ["1 day · 2 MANA", "7 days · 1 MANA"]));
+  });
+  it("separates the exact approval from the rental and watches the renter before other steps", () => {
+    for (const id of ["29a", "29b", "29g", "30d", "44h"]) {
+      const steps = onPaper(CASES.find((c) => c.id === "UC-" + id)!, true);
+      const at = steps.findIndex((s) => s.name.includes("types the total"));
+      assert.ok(at >= 0, id);
+      assert.ok(!steps[at]!.stops && !steps[at]!.asks);
+      assert.ok(steps[at + 1]!.stops);
+      assert.equal(steps[at + 1]!.asks, undefined);
+      assert.ok(steps[at + 2]!.stops);
+      assert.equal(steps[at + 2]!.asks, undefined);
+      assert.match(steps[at + 3]!.name, /My items.*without reloading/);
+    }
+    const held = onPaper(CASES.find((c) => c.id === "UC-29b")!);
+    const confirm = held.findIndex((s) => s.name.includes("types the total"));
+    assert.ok(confirm > 0);
+    assert.ok(!held[confirm + 1]!.stops && !held[confirm + 1]!.asks);
+    assert.ok(held[confirm + 2]!.stops);
+    const mail = CASES.find((c) => c.id === "UC-29f")!;
+    const steps = onPaper(mail);
+    assert.ok(mail.email && !mail.localOnly && mail.sends && mail.blocked);
+    assert.match(steps.at(-2)!.name, /types the total/);
+    assert.ok(!steps.some((s) => s.stops || s.asks));
+    assert.ok(steps.at(-1)!.blocked);
+    const paid = onPaper(mail, true);
+    const pay = paid.findIndex(s => s.name.includes("Continue on Confirm"));
+    assert.ok(pay > 0 && paid[pay - 1]!.name.includes("types the total"));
+    const asks = paid[pay]!.asks;
+    assert.ok(Array.isArray(asks) && asks.length === 2);
+    assert.match(paid[pay + 1]!.name, /My items.*without reloading/);
+    assert.ok(!paid.some(s => s.blocked || s.actor === "Staged"));
+    assert.equal(outcome({ blocked: mail.blocked, endedAt: "done", steps: [{ ok: true }] } as RunRecord), "blocked");
+  });
+  it("rejects a wrong approval, an early rental and different rental terms", () => {
+    const steps = onPaper(CASES.find((c) => c.id === "UC-29a")!, true);
+    const check = steps.find((s) => s.name.includes("Continue on Confirm"))!.stops!;
+    const total = parseEther("1");
+    const approval = (spender: string, value: bigint) => ({
+      what: "to approve and pay the gas", contract: SEPOLIA.mana, call: { name: "approve", args: [spender, value] },
+    });
+    check(approval(SEPOLIA_RENTALS, total));
+    assert.throws(() => check(approval(SEPOLIA_LAND, total)));
+    assert.throws(() => check(approval(SEPOLIA_RENTALS, total + 1n)));
+    assert.throws(() => check(approval(SEPOLIA_RENTALS, total - 1n)));
+    const pay = rents({ contract: SEPOLIA_LAND, tokenId: "5" }, "lessor", { days: 1, perDay: "1" }, "operator");
+    const rent = (operator: string, days: bigint, price: bigint, tokenId = 5n) => ({
+      what: "to rent and pay the gas", contract: SEPOLIA_RENTALS, call: { name: "acceptListing", args: [
+        { signer: "lessor", contractAddress: SEPOLIA_LAND, tokenId, pricePerDay: [price] }, operator, 0n, days,
+      ] },
+    });
+    pay(rent("operator", 1n, total));
+    assert.throws(() => check(rent("operator", 1n, total)));
+    assert.throws(() => pay(approval(SEPOLIA_RENTALS, total)));
+    assert.throws(() => pay(rent("someone else", 1n, total)));
+    assert.throws(() => pay(rent("operator", 2n, total)));
+    assert.throws(() => pay(rent("operator", 1n, total + 1n)));
+    assert.throws(() => pay(rent("operator", 1n, total, 6n)));
+  });
+  it("tells an email account exactly what one press would send", () => {
+    const day = { days: 1, perDay: "1" };
+    const both = "Type the total to confirm. We’ll approve the MANA and pay the rent.";
+    const rent = "Type the total to confirm. We’ll pay the rent.";
+    const total = parseEther("1");
+    assert.equal(emailRentNotice(both, 0n, day), both);
+    assert.equal(emailRentNotice(rent, total, day), rent);
+    assert.throws(() => emailRentNotice(rent, total - 1n, day));
+    assert.throws(() => emailRentNotice(both, total, day));
+  });
+  it("fails when the previous buttons stay for a minute", async () => {
+    await assert.rejects(sample(() => off), /Transfer.*Resell item/);
+  });
+  it("records the time before the new price appears", async () => {
+    const { notes, shots } = await sample((at) => at < 3 ? off : listed);
+    assert.deepEqual(shots, [3000, 33000]);
+    assert.match(notes, /3s/);
+  });
+  it("records a temporary change and watches through the end", async () => {
+    const { notes, shots } = await sample((at) => at >= 15 && at < 19 ? off : listed);
+    assert.match(notes, /Transfer.*4s/);
+    assert.deepEqual(shots, [0, 30000]);
+  });
+  it("allows a last-second change one minute to clear", async () => {
+    const { shots } = await sample((at) => at >= 29 && at < 70 ? off : listed);
+    assert.deepEqual(shots, [0, 70000]);
+    await assert.rejects(sample((at) => at >= 29 ? off : listed), /Transfer/);
+  });
+  it("checks the reload independently and retains the first failure", async () => {
+    let now = 0;
+    let reloads = 0;
+    const shots: string[] = [];
+    const failed = await watchAndReload({ reload: async () => { reloads++; } },
+      async () => checkOwner(reloads ? listed : off, "1.5"),
+      { note() {}, shot: async (name) => { shots.push(name); } }, "item",
+      { now: () => now, pause: async (ms) => { now += ms; } });
+    assert.equal(reloads, 1);
+    assert.equal(failed.length, 1);
+    assert.match(failed[0]!, /without reloading.*Transfer/);
+    assert.match(shots.at(-1)!, /after reloading/);
+  });
+  it("accepts the exact buyer notice only for a purchase on the matching token without a price or Buy", () => {
+    const notice = "You bought this. It can take a few minutes before you can sell or transfer it.";
+    for (const view of ["land", "token"] as const) {
+      const row = { ...off, view, actions: [], notice };
+      const result = checkOwner(row, "off", false, true);
+      assert.ok(result.ok);
+      assert.ok(result.shown.includes(notice));
+      assert.ok(!checkOwner(row, "off").ok);
+      assert.ok(!checkOwner(row, "sold").ok);
+      for (const changed of [{ price: "1" }, { buy: true }, { ready: false }, { notice: "You bought this." }, { actions: ["Remove from sale"] }])
+        assert.ok(!checkOwner({ ...row, ...changed }, "off", false, true).ok);
+    }
+    assert.ok(checkOwner(off, "off", false, true).ok);
+    assert.ok(!checkOwner({ ...off, buy: true }, "off", false, true).ok);
+  });
+  it("checks prices, actions and a loaded page after selling", () => {
+    assert.equal(checkOwner(off, "off").ok, true);
+    assert.equal(checkOwner({ ...listed, price: "1.50" }, "1.5").ok, true);
+    assert.equal(checkOwner({ ...listed, price: "1.51" }, "1.5").ok, false);
+    assert.equal(checkOwner({ ...listed, actions: [...listed.actions, "Transfer"] }, "1.5").ok, false);
+    assert.equal(checkOwner({ ...off, actions: [], ready: false }, "sold").ok, false);
+    assert.equal(checkOwner({ ...off, actions: [] }, "sold").ok, true);
+    assert.equal(checkOwner({ ...listed, view: "manage", actions: ["Selling", "Edit listing", "Transfer"] }, "1.5").ok, true);
+    const manage = { ...listed, view: "manage" as const, actions: ["TRANSFER", "Selling", "EDIT LISTING"] };
+    assert.ok(checkOwner(manage, "1.5").ok);
+    assert.ok(!checkOwner({ ...manage, actions: [...manage.actions, "LIST FOR SALE"] }, "1.5").ok);
+    assert.ok(checkOwner({ ...manage, price: "", actions: ["SELL", "LIST FOR SALE"] }, "off").ok);
+    assert.equal(checkOwner({ ...listed, view: "land", actions: ["Manage"] }, "1.5").ok, true);
+  });
+  it("rejects a remaining transfer action or Manage link for the sender", () => {
+    assert.equal(checkOwner(off, "sold").ok, false);
+    assert.equal(checkOwner({ ...off, view: "land", actions: ["Manage"] }, "sold").ok, false);
+    assert.equal(checkOwner({ ...off, view: "land", actions: [] }, "sold").ok, true);
+  });
+  it("follows each completed action and keeps going on failure", () => {
+    for (const [id, count] of Object.entries({
+      "01a": 1, "01c": 1, "01f": 1, "02a": 1, "02b": 1, "11a": 1, "25a": 1,
+      "20a": 1, "20d": 1, "20e": 1, "20g": 1, "31a": 1, "33c": 1, "43e": 1, "44e": 2,
+      "05f": 1, "22a": 1, "22b": 2, "22e": 1, "22f": 2, "24a": 1, "24b": 2, "34b": 1,
+      "13a": 1, "13b": 1, "13e": 2, "13f": 1, "14a": 2, "14b": 2, "14c": 1,
+      "15a": 2, "15b": 2, "15c": 1, "16a": 1, "16b": 1, "16d": 3, "16h": 1, "17a": 2, "17b": 2, "17c": 1,
+      "18a": 2, "18b": 2, "18c": 1, "26a": 1, "26b": 2, "26c": 2,
+      "27a": 2, "27b": 2, "28a": 1, "28b": 2, "28c": 2, "30a": 1, "30b": 1, "29a": 1, "29b": 1, "29g": 1, "30d": 2, "44h": 1, "33a": 1, "33e": 3, "43b": 1, "43c": 3, "43d": 2, "44b": 2, "44c": 2, "44d": 2,
+    })) {
+      const row = CASES.find((c) => c.id === "UC-" + id)!;
+      const steps = onPaper(row, !!row.sends).filter((s) => s.name.includes("without reloading"));
+      assert.equal(steps.length, count, id);
+      assert.ok(steps.every((s) => s.onFailure === "goes on"), id);
+    }
+  });
+});
+
+describe("A's NAME after a transfer", () => {
+  it("checks A's My items before B's and before returning the NAME, only for a real transfer", () => {
+    const row = CASES.find(s => s.id === "UC-33c")!;
+    const paid = onPaper(row, true);
+    const sender = paid.findIndex(step => step.actor === "A" && step.name.includes("My items"));
+    assert.equal(paid[sender - 1]?.stops instanceof Function, true);
+    assert.equal(paid[sender]?.onFailure, "goes on");
+    assert.ok(paid.findIndex(step => step.name === "B sees it in My items") > sender);
+    assert.ok(paid.at(-1)?.always);
+    assert.ok(!onPaper(row).some(step => step.actor === "A" && step.name.includes("My items")));
+  });
+
+  for (const test of ["empty", "another NAME", "still there", "loading", "briefly back", "stays back", "returns later", "gone at 9s", "gone at 11s"]) {
+    it("checks the first view and watches the reload — " + test, async () => {
+      const { runInNewContext } = await import("node:vm");
+      const { sentName, watchName } = await import("./watch.mts");
+      const token = { contract: SEPOLIA_NAMES, tokenId: "7" };
+      const path = "/shop/token/" + token.contract + "/7";
+      const shelf = "/shop/my-items?section=names";
+      const origin = "https://shop.example";
+      let url = origin + path + "/transfer", now = 0, reload = -1;
+      const visits: string[] = [], notes: string[] = [];
+      let mutation!: () => void;
+      class Link {
+        origin = origin;
+        pathname: string;
+        constructor(pathname: string) { this.pathname = pathname; }
+        querySelectorAll() { return []; }
+        getClientRects() { return [1]; }
+      }
+      const disappears = test === "gone at 9s" ? 9000 : test === "gone at 11s" ? 11_000 : 0;
+      const show = () => reload < 0 ? test === "still there" : now - reload < disappears ||
+        test === "stays back" || (test === "briefly back" && now - reload < 2000);
+      let flash = false;
+      const page = {
+        url: () => url,
+        getByTestId: (id: string) => {
+          assert.equal(id, "shop-transfer-done");
+          return { getByRole: (_: string, opts: { name: string }) => ({ click: async () => {
+            assert.equal(opts.name, "Go to my items");
+            visits.push("Names");
+            url = origin + shelf;
+            mutation();
+          } }) };
+        },
+        evaluateHandle: async (start: typeof watchName, target: string) => {
+          const state = runInNewContext("(" + start.toString() + ")", {
+            get location() { return new URL(url); },
+            HTMLAnchorElement: Link, performance: { now: () => now },
+            MutationObserver: class { constructor(f: () => void) { mutation = f; } observe() {} disconnect() {} },
+            document: { querySelectorAll(selector: string) {
+              if (selector.includes("shop-asset-tile")) {
+                if (flash || show()) return [new Link(path.toUpperCase())];
+                if (test === "another NAME") return [new Link(path + "0")];
+              }
+              if (selector.includes("owned-empty") && test !== "loading")
+                return [{ innerText: "No NAMEs yet", getClientRects: () => [1] }];
+              return [];
+            } },
+          })(target);
+          return { evaluate: async (fn: (value: unknown) => unknown) => fn(state), dispose: async () => {} };
+        },
+        evaluate: async (fn: () => void, args?: unknown) => {
+          if (args) return { ...off, actions: [] };
+          runInNewContext("(" + fn.toString() + ")()", { history: { go(n: number) {
+            assert.equal(Math.abs(n), 2);
+            visits.push(n < 0 ? "token" : "Names");
+            url = origin + (n < 0 ? path : shelf);
+          } } });
+        },
+        waitForURL: async (u: string | ((url: URL) => boolean)) => assert.ok(typeof u === "string" ? u === url : u(new URL(url))),
+        reload: async () => { reload = now; visits.push("reload Names"); },
+        goto: async (next: string) => { url = next; visits.push("fresh token"); },
+      };
+      const time = { now: () => now, pause: async (ms: number) => { now += ms; } };
+      const run = sentName({ page } as never, () => token, time).run({
+        note: (note: string) => notes.push(note), shot: async () => {},
+        wait: async (label: string, probe: () => Promise<unknown>, limit: number) => {
+          const end = now + limit;
+          while (now < end) {
+            if (await probe()) return;
+            if (disappears && reload >= 0 && now - reload === 7000) {
+              now = reload + disappears;
+              mutation();
+              now = reload + 12_000;
+            } else now += 1000;
+            if (test === "returns later" && reload >= 0 && now - reload === 15_000) {
+              flash = true; mutation(); flash = false; mutation();
+            }
+          }
+          throw new Error("Timed out waiting for " + label);
+        },
+      } as never);
+      if (test === "still there") await assert.rejects(run, /still showed/);
+      else if (test === "loading") await assert.rejects(run, /Timed out/);
+      else if (test === "stays back" || test === "gone at 11s") await assert.rejects(run, /ten seconds/);
+      else if (test === "returns later") await assert.rejects(run, /again/);
+      else {
+        await run;
+        assert.ok(now - reload >= 30_000);
+        if (test === "gone at 9s") assert.ok(notes.some(n => n.includes("disappeared after 9s")));
+        if (test === "briefly back") assert.ok(notes.some(n => n.includes("disappeared after 2s")));
+      }
+      assert.deepEqual(visits, ["Names", "token", "Names", "reload Names", "fresh token"]);
+    });
+  }
+});
+
+describe("returning to My store after Manage", () => {
+  for (const fails of [false, true]) it("changes visibility once each way when Manage " + (fails ? "fails" : "finishes"), async () => {
+    const { runInNewContext } = await import("node:vm");
+    const { visitTab } = await import("./browser.mts");
+    const events: string[] = [], notes: string[] = [];
+    const document = Object.create({ hidden: false, visibilityState: "visible" });
+    document.dispatchEvent = (e: Event) => {
+      assert.equal(e.type, "visibilitychange");
+      assert.ok(e.bubbles);
+      events.push(document.visibilityState + " " + document.hidden);
+    };
+    const store = {
+      evaluateHandle: async (start: () => unknown) => {
+        const handle = runInNewContext("(" + start + ")()", { document, Event });
+        return { evaluate: async (fn: (value: unknown) => unknown) => fn(handle), dispose: async () => {} };
+      },
+      bringToFront: async () => { events.push("front"); },
+    };
+    const tab = { close: async () => { events.push("closed"); } };
+    const work = visitTab(store as never, tab as never, { note: message => notes.push(message) }, async () => {
+      assert.equal(document.hidden, true);
+      events.push("Manage");
+      if (fails) throw new Error("Manage failed");
+    });
+    if (fails) await assert.rejects(work, /Manage failed/);
+    else await work;
+    assert.deepEqual(events, ["hidden true", "Manage", "closed", "front", "visible false"]);
+    assert.ok(!Object.hasOwn(document, "hidden") && !Object.hasOwn(document, "visibilityState"));
+    assert.match(notes.join(" "), /simulat/i);
+  });
+
+  it("judges the original store tab by the sale status and records whether the page read again", async () => {
+    const { EventEmitter } = await import("node:events");
+    const { storeReads } = await import("./creator.mts");
+    const origin = "https://shop.invalid";
+    const contract = "collection";
+    const request = (path = "items", collection = contract, host = origin) => ({
+      method: () => "GET", existingResponse: () => ({ ok: () => true }),
+      url: () => host + "/shop-api/v3/catalog/" + path + "?contractAddress=" + collection + "&first=1000&listingType=primary",
+    });
+    for (const again of [false, true]) for (const offSale of [false, true]) {
+      let now = 0;
+      const page = new EventEmitter();
+      const notes: string[] = [];
+      const s = { note: (message: string) => notes.push(message), shot: async () => {} };
+      const reads = storeReads(page as never, origin, contract, () => now);
+      page.emit("requestfinished", request());
+      now = 1500;
+      page.emit("requestfinished", request("shop"));
+      const previous = request();
+      page.emit("request", previous);
+      now = 10_000;
+      page.emit("requestfinished", request("items", "different"));
+      const at = now = again ? 41_500 : 12_500;
+      reads.returned();
+      page.emit("requestfinished", previous);
+      for (const req of [request("items", "another"), request("items", contract, "https://other.invalid")])
+        page.emit("request", req);
+      if (again) {
+        page.emit("request", request("shop"));
+        page.emit("request", request());
+      }
+      const clock = { now: () => now, pause: async (ms: number) => { now += ms; } };
+      const check = reads.check(s, () => observe(async () =>
+        ({ ok: offSale, shown: offSale ? "Put on sale" : "On sale for 2 Credits" }), s, "Hat off sale", true, clock));
+      const timing = again ? /41[.]5s.*new items read after.*40[.]0s.*new shop read after/ :
+        /12[.]5s.*under 30s.*no new items read.*11[.]0s.*no new shop read/;
+      if (offSale) await check;
+      else await assert.rejects(check, error => {
+        assert.match(String(error), /On sale for 2 Credits/);
+        assert.match(String(error), timing);
+        return true;
+      });
+      assert.equal(now, at + (offSale ? 30_000 : 60_000));
+      assert.match(notes.join(" "), timing);
+      assert.equal(page.listenerCount("request") + page.listenerCount("requestfinished"), 0);
+    }
+  });
+});

@@ -3,6 +3,7 @@
 // shown: every path returns curated copy or the caller's own fallback. Wallet-state failures (wrong
 // network, an unauthorized wallet) are named on every screen, because "try again" is false for them.
 
+import { AttemptError } from "../chain/attempts";
 import { isShopApiError } from "../../api/client";
 import { isWalletUnauthorizedError, isWrongNetworkError } from "../chain/wallet-network";
 import { chainLabel } from "../../model/chain";
@@ -85,9 +86,13 @@ export function reportedText(e: unknown): string | null {
   return [ERROR_COPY.reported, ERROR_COPY.reportedUnknown, ERROR_COPY.unavailable, ERROR_COPY.unavailableUnknown].find((line) => said.includes(line)) ?? null;
 }
 
-/** The buyer bailed out: a wallet rejection (4001), an aborted fetch, or a reject/deny/cancel message. */
+/**
+ * The buyer bailed out: a wallet rejection (4001), an aborted fetch, or a reject/deny/cancel message. Never a relay's failure,
+ * whose words are the relay's own (a listing "cancelled"): a decline there comes as its own type.
+ */
 export function isRejection(e: unknown): boolean {
   const err = (e ?? {}) as ErrLike;
+  if (err.name === "GaslessUnavailableError") return false;
   return err.code === 4001 || err.code === "ACTION_REJECTED" || err.name === "AbortError" || /reject|denied|cancel/i.test(err.message ?? "");
 }
 
@@ -99,16 +104,16 @@ export function isInsufficient(e: unknown): boolean {
 }
 
 export const ERROR_COPY = {
-  rejected: "You cancelled the request in your wallet.",
+  rejected: "The request was cancelled.",
   otherAccount: "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it.",
   walletUnauthorized: "Your wallet did not allow this request. Unlock it, reconnect this site and try again.",
   insufficient: `You don't have enough ${CURRENCY.name} for this purchase.`,
-  noFundsForFee: "Your wallet doesn't have enough for the network fee: POL on Polygon, ETH on Ethereum. Add some and try again.",
+  noFundsForFee: "You don't have enough for the network fee: POL on Polygon, ETH on Ethereum. Add some and try again.",
   soldOrRemoved: "This listing was sold or removed.",
   cantBuyOwn: "You can't buy your own listing.",
   reported: "This item was reported as stolen, so this can't be completed.",
   reportedUnknown: "This Estate's parcels can't be checked right now. Try again in a few minutes.",
-  tooLowToRelay: "An item here is priced too low to pay in MANA with no network fee, so nothing was bought. A web3 wallet that pays the network fee can still buy it.",
+  tooLowToRelay: "An item here is priced too low to pay in MANA with no network fee, so nothing was bought.",
   unavailable: "This item is not available for purchase.",
   unavailableUnknown: "This item can't be checked right now. Try again in a few minutes.",
 } as const;
@@ -119,18 +124,20 @@ export function wrongNetworkText(current: number, required: number): string {
 
 /**
  * Map a thrown error to a safe string. Purchase flows pass `sale: true` to also map funds and
- * availability failures; anything unrecognised returns `fallback`.
+ * availability failures, and an in-app signer's (`inApp`) name no wallet to unlock or to switch, as there is none; anything
+ * unrecognised returns `fallback`.
  */
-export function friendlyError(e: unknown, fallback: string, opts: { sale?: boolean } = {}): string {
+export function friendlyError(e: unknown, fallback: string, opts: { sale?: boolean; inApp?: boolean } = {}): string {
   if ((e as Refused | null)?.refusal?.error === "sale_price_too_low") return ERROR_COPY.tooLowToRelay;
+  if (e instanceof AttemptError) return e.message;
   if (isRejection(e)) return ERROR_COPY.rejected;
   const limit = relayLimitText(e);
   if (limit) return limit;
   const reported = reportedText(e);
   if (reported) return reported;
   if (isWrongNetworkError(e)) return wrongNetworkText(e.current, e.required);
-  if ((e as ErrLike | null)?.name === "WalletAccountChangedError") return ERROR_COPY.otherAccount;
-  if (isWalletUnauthorizedError(e)) return ERROR_COPY.walletUnauthorized;
+  if ((e as ErrLike | null)?.name === "WalletAccountChangedError") return opts.inApp ? fallback : ERROR_COPY.otherAccount;
+  if (isWalletUnauthorizedError(e)) return opts.inApp ? fallback : ERROR_COPY.walletUnauthorized;
   if (opts.sale) {
     const msg = ((e as ErrLike | null)?.message ?? "").toLowerCase();
     // A wallet's or an RPC's words for a transaction whose fee it can't pay: not about the price.

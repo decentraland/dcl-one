@@ -83,11 +83,192 @@ class EngineCacheTests(unittest.TestCase):
     def preview_outputs(self):
         for name in artifact.PREVIEW_REQUIRED:
             part, _, file = name.partition('/')
-            self.write(artifact.PREVIEW_PARTS[part] + '/' + file,
-                       b'\0asm\x01\0\0\0fixture' if name.endswith('.wasm') else 'fixture')
+            header = b'\0asm\x01\0\0\0' if name.endswith('.wasm') else b''
+            self.write(artifact.PREVIEW_PARTS[part] + '/' + file, header + name.encode())
+
+    def symlink(self, link, target):
+        try:
+            link.symlink_to(target, target_is_directory=target.is_dir())
+        except OSError as error:
+            if getattr(error, 'winerror', None) != 1314:
+                raise
+            self.skipTest('Windows requires the symbolic link privilege')
 
     def pack(self, optimized=True):
         return artifact.pack_engine(self.cache, self.root, optimized=optimized, revision=SHA)
+
+    def test_preview_without_compiler_lists_verifies_the_full_producer_tree(self):
+        lock = artifact.PREVIEW + 'Cargo.lock'
+        self.write(lock, '[[package]]\nname = "dcl_avatar_preview"\n')
+        crate = artifact.SOURCE + 'crates/comms/'
+        self.write(crate + 'Cargo.toml', '[package]\nname = "comms"')
+        self.write(crate + 'src/lib.rs', 'original')
+        subprocess.run(['git', 'add', lock, crate], cwd=self.root, check=True)
+        tree = subprocess.check_output(['git', 'write-tree'], cwd=self.root, text=True).strip()
+        full = artifact.input_files(self.root, tree, engine_only=True, preview=True)
+        self.assertIn(crate + 'src/lib.rs', full)
+        info = {'inputs': artifact.digest(json.dumps(full, sort_keys=True).encode()),
+                'revision': SHA, 'optimized': True}
+        self.write(crate + 'src/lib.rs', 'changed')
+        self.assertEqual(artifact.verify_preview_info(info, self.root, producer=tree), info)
+        with self.assertRaisesRegex(ValueError, 'inputs differ'):
+            artifact.verify_preview_info({**info, 'inputs': 'bad'}, self.root, producer=tree)
+        with self.assertRaisesRegex(ValueError, 'inputs differ'):
+            artifact.verify_preview_info(info, self.root)
+
+    def test_preview_keeps_full_tree_for_backend_specific_or_optional_crates(self):
+        lib = artifact.PREVIEW + 'src/lib.rs'
+        crate = artifact.SOURCE + 'crates/optional/'
+        source = crate + 'src/lib.rs'
+        self.write(artifact.PREVIEW + 'Cargo.lock',
+                   '[[package]]\nname = "dcl_avatar_preview"\n[[package]]\nname = "optional"\n')
+        self.write(crate + 'Cargo.toml', '[package]\nname = "optional"')
+        self.write(lib, 'root')
+        self.write(source, 'original')
+        subprocess.run(['git', 'add', artifact.PREVIEW, artifact.SOURCE], cwd=self.root, check=True)
+        full = artifact.input_files(self.root, engine_only=True, preview=True)
+        for gpu in ([lib], sorted([lib, source])):
+            deps = {'pkg': gpu, 'pkg-gl': [lib]}
+            with self.subTest(gpu=gpu):
+                self.assertEqual(artifact.input_files(self.root, engine_only=True, preview=True,
+                                                      dependencies=deps), full)
+        # Check missing inputs even when the lockfile would force a wider key.
+        deps['pkg-gl'] = sorted([lib, 'library/extra/file.txt', 'library/extra/other.txt'])
+        with self.assertRaisesRegex(ValueError, 'library/extra/file.txt.*library/extra/other.txt'):
+            artifact.preview_inputs(self.root, dependencies=deps)
+
+    def test_preview_refuses_empty_and_partially_hashed_directory_watches(self):
+        lib = artifact.PREVIEW + 'src/lib.rs'
+        self.write(lib, 'preview')
+        self.write(artifact.PREVIEW + 'Cargo.lock', '[[package]]\nname = "dcl_avatar_preview"\n')
+        self.write(artifact.PREVIEW + 'README.md', 'excluded from web inputs')
+        self.write('schemas/file.sql', 'outside the web inputs')
+        subprocess.run(['git', 'add', artifact.PREVIEW, 'schemas'], cwd=self.root, check=True)
+        tree = subprocess.check_output(['git', 'write-tree'], cwd=self.root, text=True).strip()
+        for watch, missing in [('schemas/', 'schemas/'), (artifact.PREVIEW, 'README.md')]:
+            deps = {'pkg': sorted([lib, watch]), 'pkg-gl': [lib]}
+            for revision in (None, tree):
+                with self.subTest(watch=watch, revision=revision), self.assertRaisesRegex(ValueError, missing):
+                    artifact.preview_inputs(self.root, revision, deps)
+
+    def test_preview_dep_info_preserves_windows_paths_and_escaped_spaces(self):
+        inputs = r"C:\work\preview\src\lib.rs C:\work\preview\assets\blue\ hat.png"
+        self.assertEqual(artifact.cargo_dep_paths(inputs),
+                         [r"C:\work\preview\src\lib.rs", r"C:\work\preview\assets\blue hat.png"])
+
+    def test_preview_skips_generated_files_in_linked_target_but_rejects_linked_sources(self):
+        preview = self.root / artifact.PREVIEW
+        common = self.write(artifact.PREVIEW + 'src/lib.rs', 'shared')
+        with tempfile.TemporaryDirectory() as outside:
+            self.symlink(preview / 'target', Path(outside))
+            module = preview / 'target/preview.wasm'
+            generated = preview / 'target/generated.rs'
+            generated.write_text('generated')
+            dep_info = module.with_suffix('.d')
+            dep_info.write_text(f'{module}: {common} {generated}\n')
+            self.assertEqual(artifact.preview_dep_info(module, self.root), [artifact.PREVIEW + 'src/lib.rs'])
+
+            for linked, destination in ((common.parent / 'linked.rs', generated),
+                                        (generated.parent / 'linked.rs', common)):
+                self.symlink(linked, destination)
+                dep_info.write_text(f'{module}: {common} {linked}\n')
+                with self.assertRaisesRegex(ValueError, 'Invalid avatar preview dependency'):
+                    artifact.preview_dep_info(module, self.root)
+
+    def test_preview_reads_each_backend_before_the_next_cargo_build(self):
+        preview = self.root / artifact.PREVIEW
+        module = preview / 'target/wasm32-unknown-unknown/release/dcl_avatar_preview.wasm'
+        module.parent.mkdir(parents=True)
+        self.write(artifact.PREVIEW + 'Cargo.toml', '[package.metadata.wasm-pack.profile.release]\nwasm-opt = []')
+        common = self.write(artifact.PREVIEW + 'src/lib.rs', 'shared')
+        self.write(artifact.SOURCE + 'deploy/web/engine/content_cache.js', 'shared')
+        for directory in artifact.PREVIEW_PARTS.values():
+            (self.root / directory).mkdir(parents=True)
+
+        def command(*args, **kwargs):
+            if args[0] == 'cargo':
+                backend = 'gl' if 'webgl2' in args else 'gpu'
+                asset = self.write(artifact.PREVIEW + f'src/{backend} only.rs', 'backend')
+                escaped = str(asset).replace(' ', '\\ ')
+                module.with_suffix('.d').write_text(f'{module}: {common} {escaped} {asset.parent}\n')
+
+        with patch.multiple(build, ROOT=self.root, SOURCE=self.source, PREVIEW=preview, run=command):
+            files = build.compile_preview(True, {})
+        for part, backend in [('pkg', 'gpu'), ('pkg-gl', 'gl')]:
+            self.assertEqual(files[part], [artifact.PREVIEW + path for path in
+                                         ('src/', f'src/{backend} only.rs', 'src/lib.rs')])
+        sibling = self.write(artifact.PREVIEW + 'data.txt', 'included')
+        module.with_suffix('.d').write_text(f'{module}: {common} {common.parent}/../data.txt {sibling}\n')
+        self.assertEqual(artifact.preview_dep_info(module, self.root),
+                         [artifact.PREVIEW + 'data.txt', artifact.PREVIEW + 'src/lib.rs'])
+        with tempfile.TemporaryDirectory(dir=self.root.parent) as outside:
+            escaped = self.root / '..' / Path(outside).name
+            module.with_suffix('.d').write_text(f'{module}: {common} {escaped}\n')
+            with self.assertRaises(ValueError):
+                artifact.preview_dep_info(module, self.root)
+
+    def test_preview_hint_cannot_authorize_a_stale_module(self):
+        crate = artifact.SOURCE + 'crates/avatar/'
+        lib = artifact.PREVIEW + 'src/lib.rs'
+        lock = artifact.PREVIEW + 'Cargo.lock'
+        workspace = artifact.SOURCE + 'Cargo.toml'
+        manifest = ('[package]\nname = "engine"\n[workspace.dependencies]\n'
+                    'renderer = { package = "avatar", path = "crates/avatar" }\n')
+        self.write(workspace, manifest)
+        self.write(lock, '[[package]]\nname = "dcl_avatar_preview"\n[[package]]\nname = "avatar"\n')
+        self.write(crate + 'Cargo.toml', '[package]\nname = "avatar"')
+        watched = crate + 'src/assets/'
+        shared = [lib, crate + 'src/lib.rs', crate + 'build.rs']
+        for path in [*shared, watched + 'shader', crate + 'src/unused.rs', artifact.SOURCE + 'readme.md']:
+            self.write(path, 'original')
+        deps = {}
+        for part in artifact.PREVIEW_PARTS:
+            path = crate + f'src/{part}.rs'
+            self.write(path, 'original')
+            deps[part] = sorted([*shared, path, watched])
+        subprocess.run(['git', 'add', artifact.PREVIEW, artifact.SOURCE], cwd=self.root, check=True)
+        tree = subprocess.check_output(['git', 'write-tree'], cwd=self.root, text=True).strip()
+        self.preview_outputs()
+        cache = self.root / '.cache/avatar-preview'
+        info = artifact.pack_preview(cache, self.root, revision=SHA, dependencies=deps)
+        hint = self.root / 'hint.json'
+        hint.write_text(json.dumps(deps))
+        for path in (crate + 'src/unused.rs', artifact.SOURCE + 'readme.md', artifact.SOURCE + 'Cargo.lock'):
+            self.write(path, 'irrelevant')
+        self.write(workspace, manifest + 'unrelated = "2"\n[patch.crates-io]\nother = {path = "elsewhere"}\n')
+        self.assertEqual(artifact.preview_lookup(self.root, hint), info['inputs'])
+        # A fresh runner has only the restored cache. Reuse both modules without Cargo.
+        for directory in artifact.PREVIEW_PARTS.values():
+            shutil.rmtree(self.root / directory)
+        with patch.object(build, 'ROOT', self.root), patch.object(build, 'compile_preview') as compile_preview:
+            self.assertEqual(build.prepare_preview(False, cache, True, {}), info)
+            compile_preview.assert_not_called()
+        for name in artifact.PREVIEW_REQUIRED:
+            self.assertEqual((self.root / artifact.PREVIEW / 'web' / name).read_bytes(), (cache / name).read_bytes())
+        self.write(workspace, manifest.replace('crates/avatar', 'crates/another'))
+        self.assertNotEqual(artifact.preview_lookup(self.root, hint), info['inputs'])
+        self.write(workspace, manifest)
+        # A source that comes into the graph changes the key even if the lookup hint is stale.
+        expanded = {**deps, 'pkg': sorted([*deps['pkg'], crate + 'src/unused.rs'])}
+        self.assertNotEqual(artifact.preview_inputs(self.root, dependencies=expanded), info['inputs'])
+        with self.assertRaisesRegex(ValueError, 'inputs differ'):
+            artifact.verify_preview_info({**info, 'dependencies': expanded}, self.root)
+        for path in (*shared, watched + 'shader', crate + 'src/pkg.rs', crate + 'src/pkg-gl.rs',
+                     artifact.PROTO + 'decentraland/example.proto'):
+            with self.subTest(path=path):
+                original = (self.root / path).read_bytes()
+                self.write(path, 'changed')
+                with self.assertRaisesRegex(ValueError, 'inputs differ'):
+                    artifact.restore_preview(cache, self.root)
+                self.write(path, original)
+        self.write(watched + 'added', 'new asset')
+        subprocess.run(['git', 'add', watched], cwd=self.root, check=True)
+        self.assertNotEqual(artifact.preview_lookup(self.root, hint), info['inputs'])
+        self.assertEqual(artifact.verify_preview_info(info, self.root, producer=tree), info)
+        hint.write_text(json.dumps({'pkg': deps['pkg']}))
+        self.assertEqual(artifact.preview_lookup(self.root, hint), artifact.preview_inputs(self.root))
+        with self.assertRaises(ValueError):
+            artifact.preview_inputs(self.root, dependencies={k: [] for k in deps})
 
     def test_missing_manifest_refuses_assembled_identity_without_invalidating_engine_cache(self):
         self.pack()
@@ -202,7 +383,7 @@ class EngineCacheTests(unittest.TestCase):
                     (self.cache / 'pkg/extra.js').write_text('unexpected')
                 elif change == 'symlink':
                     wasm.unlink()
-                    wasm.symlink_to(self.root / artifact.SOURCE / 'src/lib.rs')
+                    self.symlink(wasm, self.root / artifact.SOURCE / 'src/lib.rs')
                 else:
                     (self.cache / 'bindings/Example.ts').unlink()
                 with self.assertRaises(ValueError):

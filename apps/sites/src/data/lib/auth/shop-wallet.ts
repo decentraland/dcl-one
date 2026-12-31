@@ -56,6 +56,17 @@ export function web3Usable(identity: Pick<AuthIdentity, "signer">): boolean {
   return !inAppSessionFor(identity.signer) && signInKindFor(identity.signer) === "web3" && hasWallet();
 }
 
+/**
+ * How `identity` signed in, when this site recorded it and nothing here signs as it now: an email account's in-app signer is
+ * gone, or no browser wallet is here (WalletConnect keeps no session, and an extension can be removed). Null while something
+ * signs, and for a sign-in this site never recorded, which is only guessed.
+ */
+export function signerAway(identity: Pick<AuthIdentity, "signer">): SignInKind | null {
+  const recorded = signInKindFor(identity.signer);
+  if (recorded === "web3") return inAppSessionFor(identity.signer) || hasWallet() ? null : "web3";
+  return recorded === "managed" && !managedSignerFor(identity.signer) ? "managed" : null;
+}
+
 /** Whether this browser's in-app (thirdweb) session is `account`'s. */
 export function inAppSessionFor(account: string, session: ThirdwebSession | null = getThirdwebSession()): boolean {
   return session != null && session.address.toLowerCase() === account.toLowerCase();

@@ -9,6 +9,7 @@ import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { CHAIN } from "@shop/model/chain";
 import { reviewAttempt } from "@shop/model/review";
+import { payTheFee } from "@/features/shop/market/components/payFee.testing";
 import { BOOK } from "@shop/payment/fixtures";
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, LEGACY_MARKETPLACE_ABI, deployedOffChainMarketplaces, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken, orderMarketplaces } from "@shop/market/lib/contracts";
 
@@ -100,6 +101,8 @@ let refuses = false;
 let lost = false;
 /** Runs as the marketplace is asked for the account's nonce, right before it signs a cancellation. */
 let onNonce: () => void = () => undefined;
+/** The account's turn in the collection. */
+let approvals = 0n;
 /** The account's turn in an older book, which counts the calls relayed there. */
 let turn = 7n;
 
@@ -115,6 +118,7 @@ beforeEach(() => {
   onRelay = () => undefined;
   onNonce = () => undefined;
   turn = 7n;
+  approvals = 0n;
   approved = true;
   network = "confirms";
   ahead = 0;
@@ -143,7 +147,7 @@ beforeEach(() => {
       ...Object.fromEntries(BOOKS.map((market) => [market, { abi: [...LEGACY_MARKETPLACE_ABI, ...COLLECTION_V2_ABI], answer: (fn: string) => (fn === "getNonce" ? (onNonce(), turn) : held(market)) }])),
       [MARKET]: { abi: signedMarket, answer: (fn) => fn === "cancelledSignatures" ? false : (fn === "getNonce" && onNonce(), 0n) },
       [OLDER.address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
-      [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved : 0n) },
+      [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved : approvals) },
       [manaToken(CHAIN.POLYGON).address]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: () => 0n },
     },
   });
@@ -169,6 +173,12 @@ function emailAccount(wallet: FakeWallet = fakeWallet()) {
   return { wallet, host: { provider: () => provider } };
 }
 
+/** The token's new owner is on the page before the wallet or the relay answers: the queries tell theirs in a timer, before this one. */
+const drawsNewOwner = (client: Mounted["client"]) =>
+  act(async () => {
+    client.setQueriesData<{ owner: string }>({ queryKey: ["token", BOOK.collection, "105312"] }, (token) => token && { ...token, owner: BOOK.reseller });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
 const nfts = (row: ReturnType<typeof nftRow>): FakeRoute => ({ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [row], total: 1 } }) });
 /** The token's route, answering what `row` gives for each read, by its number; null fails it. */
 const nftReads = (row: (read: number) => ReturnType<typeof nftRow> | null) => {
@@ -220,6 +230,44 @@ const signatures = (wallet: FakeWallet) => wallet.signed.map((data) => (data as 
 
 /** What is left of a sale that stopped after the account gave the permission. */
 const STAYS = "The Marketplace's permission for this collection stays on. You can turn it off in the Shop settings.";
+
+describe("when the address of a wallet signs in by email while its wallet pays", () => {
+  it.each([
+    ["authorizes a sale", "sell"],
+    ["takes a listing down", "remove"],
+  ])("should say nothing of a wallet, nor of how it ended, once the wallet that %s gives no answer", async (_what, action) => {
+    approved = false;
+    relayOk = false;
+    const { wallet, host } = emailAccount();
+    // Signed before the wallet's answers are held.
+    const listed = action === "remove" ? [await oldTrade(wallet)] : [];
+    let lose: ((e: Error) => void) | undefined;
+    const answer = wallet.request.bind(wallet);
+    const paying = { ...wallet, request: (args: Parameters<FakeWallet["request"]>[0]) => (args.method === "eth_sendTransaction" ? new Promise((_, reject) => (lose = reject)) : answer(args)) } as FakeWallet;
+    const row = jacket(wallet, action === "remove");
+    const { setHost } = mountShop({ path: `/shop/token/${BOOK.collection}/105312/${action === "sell" ? "sell" : "cancel"}`, who: "web3", wallet: paying, routes: [nfts(row), book(row), ...listed, publish()] });
+    const dialog = () => screen.getByTestId(`shop-${action}`);
+    if (action === "sell") {
+      fireEvent.change(await screen.findByRole("textbox", { name: "Price" }), { target: { value: "3" } });
+      fireEvent.click(within(dialog()).getByRole("button", { name: "Continue" }));
+      fireEvent.click(within(await screen.findByTestId("shop-sell-confirm")).getByRole("button", { name: /^(Sell for .* MANA|Put up for sale)$/ }));
+      fireEvent.click(await within(dialog()).findByRole("button", { name: "Authorize" }));
+    } else {
+      const confirm = await screen.findByTestId("shop-remove-confirm");
+      fireEvent.click(within(confirm).getByRole("button", { name: "Remove listing" }));
+    }
+    await payTheFee();
+    await waitFor(() => expect(lose).toBeDefined());
+    act(() => setHost({ ...host, walletKind: "managed" }));
+    expect(dialog()).toHaveTextContent("Finishing the last request…");
+    expect(dialog()).not.toHaveTextContent(/wallet/i);
+    await act(async () => lose!(new Error("The message port closed before a response was received.")));
+    await waitFor(() => expect(dialog()).not.toHaveTextContent("Finishing the last request…"));
+    expect(dialog()).not.toHaveTextContent(/wallet/i);
+    // An earlier request that may still take the listing down stays said, as it is of any other of this address's.
+    expect(screen.queryByTestId(`shop-${action}-unknown`)).toBeNull();
+  });
+});
 
 describe("when an email account sells its wearable on the web Shop", () => {
   const page = `/shop/token/${BOOK.collection}/105312/sell`;
@@ -310,7 +358,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
       const { wallet, host } = emailAccount();
       // Turned off elsewhere as the listing is refused: the next review reads it as missing.
       const refused: FakeRoute = { method: "POST", path: /^\/v1\/trades$/, reply: () => ((approved = false), { status: 400, body: { ok: false, message: "no" } }) };
-      onRelay = () => void (approved = true);
+      onRelay = () => void ((approved = true), (approvals = 1n));
       mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet, false)), book(), refused] });
       press(await review("3"));
       await dialog().findByRole("alert");
@@ -685,8 +733,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
     const relay = globalThis.fetch;
     globalThis.fetch = (async (url: string, init?: RequestInit) => {
       const answer = await relay(url, init);
-      client.setQueriesData<{ owner: string }>({ queryKey: ["token", BOOK.collection, "105312"] }, (token) => token && { ...token, owner: BOOK.reseller });
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await drawsNewOwner(client);
       return answer;
     }) as typeof fetch;
     press(confirm);
@@ -701,8 +748,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
     const { client } = mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet, false)), book(), publish()] });
     const confirm = await review("3");
     wallet.request = async () => {
-      client.setQueriesData<{ owner: string }>({ queryKey: ["token", BOOK.collection, "105312"] }, (token) => token && { ...token, owner: BOOK.reseller });
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await drawsNewOwner(client);
       throw Object.assign(new Error("refused"), { code: 4100 });
     };
     press(confirm);
@@ -995,11 +1041,11 @@ describe("when an email account sells its wearable on the web Shop", () => {
     expect(within(blocked).getAllByRole("button").map((b) => b.textContent)).toEqual(["Close"]);
   });
 
-  it("should be a web3 wallet's for anything but a Polygon collection's wearable or emote", async () => {
+  it("should not be available for anything but a Polygon collection's wearable or emote", async () => {
     const { wallet, host } = emailAccount();
     const land = nftRow({ tokenId: "105312", name: "Parcel", category: "parcel", owner: wallet.address });
     mountShop({ path: `/shop/token/${BOOK.land}/105312/sell`, who: "web2", wallet, host, routes: [nfts(land), book()] });
-    expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("Listing an item needs a web3 wallet.");
+    expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("Listing an item isn't available from this account.");
   });
 });
 
@@ -1325,6 +1371,40 @@ describe("when an email account takes its listing down on the web Shop", () => {
       const signed = wallet.signed[0] as { domain: object; message: { nonce: unknown } };
       expect(signed.domain).toMatchObject({ ...DOMAINS[market], verifyingContract: market });
       expect(String(signed.message.nonce)).toBe("7");
+    });
+
+    it.each([
+      ["of the same listing", ORDER_ID, "We couldn't confirm your last try to remove this listing. Check My items first. If the item is still for sale, you can try again. If the last try also goes through, it could remove a newer listing of this item too."],
+      ["of another listing of the item", OTHER_ID, "We couldn't confirm an earlier try to remove another listing of this item. It may still go through and remove this one too. Check My items first. If this listing is still for sale, you can try again."],
+    ])("should warn of an earlier removal %s that the address sent from a wallet, name no wallet, and take it down once told to", async (_, id, says) => {
+      const wallet = fakeWallet();
+      relayOk = false;
+      mountShop({ path: page, who: "web3", wallet, routes: onBook(wallet) });
+      await remove();
+      const pays = await screen.findByTestId("shop-gasless-failed");
+      wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+      await payTheFee(pays);
+      await screen.findByTestId("shop-remove-unknown");
+      cleanup();
+      // The same address, signed in by email.
+      relayOk = true;
+      const { host } = emailAccount(wallet);
+      const routes = onBook(wallet);
+      orders[BOOKS[0]!] = { id, seller: wallet.address };
+      const row = jacket(wallet);
+      Object.assign(row.order!, { id, tradeId: null, expiresAt: Number(IN_SECONDS * 1000n) });
+      const listed: FakeRoute[] = id === ORDER_ID ? routes : [nfts(row), { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [{ ...row.order, marketplaceAddress: BOOKS[0] }], total: 1 } }) }];
+      const [asked, signed] = [relayed.length, wallet.signed.length];
+      mountShop({ path: page, who: "web2", wallet, host, routes: listed });
+      if (id === ORDER_ID) fireEvent.click(await within(await screen.findByTestId("shop-remove-blocked")).findByRole("button", { name: "Try again" }));
+      await remove();
+      const warned = await screen.findByTestId("shop-remove-warned");
+      expect(within(warned).getByRole("alert").textContent).toBe(says);
+      expect(screen.getByTestId("shop-remove")).not.toHaveTextContent(/wallet|network fee/i);
+      expect([relayed.length, wallet.signed.length]).toEqual([asked, signed]);
+      fireEvent.click(within(warned).getByRole("button", { name: "Try again" }));
+      expect(await screen.findByTestId("shop-remove-done")).not.toHaveTextContent(/wallet|network fee/i);
+      expect([relayed.length, wallet.signed.length, wallet.sent.length]).toEqual([asked + 1, signed + 1, 0]);
     });
 
     it("should take down one whose book holds its date in milliseconds, as some clients wrote it", async () => {

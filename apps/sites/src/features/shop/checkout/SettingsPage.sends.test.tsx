@@ -1,18 +1,25 @@
 // @vitest-environment jsdom
 // What the settings page sends, and when: a permission turned off once, whichever tab, row or node answers.
 import "../test-setup";
-import { focusManager, onlineManager, useQueryClient } from "@tanstack/react-query";
+import { focusManager, onlineManager, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
+import { encodeFunctionData } from "viem";
+import { inTurn } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
+import { freshReview } from "@dcl/one-ui/apps/shop/checkout/fresh-review";
+import { deployedOffChainMarketplaces, ERC20_ABI, manaToken } from "@shop/market/lib/contracts";
+import { permissionKeys } from "@/data/lib/shop/checkout/permissions";
 import { keepSentPermission, sentPermission } from "@/data/lib/shop/checkout/permissionSends";
 import { relayedApproval } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { createDemo, demoIdentity, DemoShell, type DemoScenario } from "./demo";
+import { readyToPay } from "../market/components/payFee.testing";
 import SettingsPage from "./SettingsPage";
+import { fakeChain } from "../market/testing";
 
 type Demo = ReturnType<typeof createDemo>;
 
@@ -20,12 +27,14 @@ const BIDS = requireContracts(CHAIN.ETHEREUM).bids!.address;
 const RENTALS = requireContracts(CHAIN.ETHEREUM).rentals!.address;
 const MARKET = "0xe38ef22abe871513555cba89adfe45ab4f548ada";
 const STORE = requireContracts(CHAIN.POLYGON).collectionStore!.address;
+const OLDER_MARKET = deployedOffChainMarketplaces(CHAIN.POLYGON).find(({ address }) => address.toLowerCase() !== MARKET)!.address;
 const OFFERS = /Decentraland Offers on Ethereum/;
 const V3 = /Marketplace V3 on Polygon/i;
 const UNKNOWN = "We couldn't tell whether this was turned off. Wait a few minutes, then reload this page to check.";
 const ANOTHER = "Another permission is still being turned off. Wait a few minutes, then try again.";
 const RETRY = "That didn't go through. Try again.";
 const NOTHING = "Nothing is on for your MANA or the items you have.";
+const PAY = /^Pay the fee yourself$/;
 const HASH = `0x${"ab".repeat(32)}`;
 const id = (chain: number, spender: string) => `mana:${chain}:${spender.toLowerCase()}`;
 
@@ -68,6 +77,11 @@ afterEach(() => {
   vi.useRealTimers();
   localStorage.clear();
 });
+
+// What turning one off from the wallet costs is read from the Shop's own node, which the demo isn't.
+let restoreChain: () => void;
+beforeEach(() => void (restoreChain = fakeChain({ fee: {} })));
+afterEach(() => restoreChain());
 
 describe("one at a time", () => {
   it("asks the wallet in one tab: another tab waits for it, and sends nothing once it is off", async () => {
@@ -380,6 +394,42 @@ describe("what the relay sent", () => {
     expect([screen.queryByText(ANOTHER), prompts(demo), demo.relay.posts.length]).toEqual([null, 1, 1]);
   });
 
+  it("goes on when the other permission's row goes while it is checked, for that one is off", async () => {
+    let client!: QueryClient;
+    const Client = () => ((client = useQueryClient()), null);
+    const demo = open({}, (d) => {
+      [MARKET, STORE].forEach((spender) => allow(d, 137, spender));
+      keepSentPermission(BOOK.buyer, id(137, STORE), HASH);
+      const receipt = d.chain.receipt.bind(d.chain);
+      d.chain.receipt = (chain, hash, ...rest) => (hash === HASH ? new Promise(() => {}) : receipt(chain, hash, ...rest));
+    }, <Client />);
+    await press(await button(V3));
+    expect(await screen.findByText("Turning it off…")).toBeInTheDocument();
+    allow(demo, 137, STORE, 0n);
+    await act(async () => void (await client.invalidateQueries({ queryKey: permissionKeys.state(BOOK.buyer, id(137, STORE)) })));
+    expect(await screen.findByText(NOTHING)).toBeInTheDocument();
+    expect(demo.relay.posts.map((post) => relayedApproval(post)?.spender)).toEqual([MARKET]);
+  });
+
+  it("isn't held back by another permission's transaction that the wallet sent itself, which takes no place in the relay's order", async () => {
+    const demo = open({}, (d) => {
+      [MARKET, STORE].forEach((spender) => allow(d, 137, spender));
+      keepSentPermission(BOOK.buyer, id(137, STORE), HASH, true);
+    });
+    await press(await button(V3));
+    await waitFor(() => expect(demo.relay.posts.map((post) => relayedApproval(post)?.spender)).toEqual([MARKET]));
+    expect(screen.queryByText(ANOTHER)).toBeNull();
+  });
+
+  it.each([
+    ["the relay sent it", { confirm: "none" }, undefined],
+  ] as const)("keeps what the relay sent as the relay's (%s)", async (_when, scenario, fromWallet) => {
+    open({ ...scenario, handlers: HOLDS }, approve);
+    await press(await button(V3));
+    await waitFor(() => expect(sentPermission(BOOK.buyer, COLLECTION)).not.toBeNull());
+    expect(sentPermission(BOOK.buyer, COLLECTION)?.fromWallet).toBe(fromWallet);
+  });
+
   it("holds back no other permission on Ethereum, where the wallet orders its own", async () => {
     const demo = open({ walletChainId: 1 }, (d) => {
       [BIDS, RENTALS].forEach((spender) => allow(d, 1, spender));
@@ -389,11 +439,32 @@ describe("what the relay sent", () => {
     await waitFor(() => expect(demo.wallet.sent).toHaveLength(1));
   });
 
-  it("doesn't hold back the wallet's own transaction once the network rejected it", async () => {
+  it("keeps what the wallet sent as its own, once its owner chose to pay the fee", async () => {
+    open({ relay: "refuse", confirm: "none", handlers: HOLDS }, (d) => (approve(d), (d.relay.state.refuseBody = { error: "high_congestion" })));
+    await press(await button(V3));
+    await press(await readyToPay());
+    await waitFor(() => expect(sentPermission(BOOK.buyer, COLLECTION)?.fromWallet).toBe(true));
+  });
+
+  it("never offers to pay for it once the network rejected the relay's", async () => {
     const demo = open({ confirm: "reverted", handlers: HOLDS }, approve);
     await press(await button(V3));
-    await waitFor(() => expect(demo.wallet.sent).toHaveLength(1));
-    expect(sentPermission(BOOK.buyer, COLLECTION)?.hash).toBe(lastSent(demo));
+    expect(await screen.findByText(UNKNOWN)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: PAY })).toBeNull();
+    expect([demo.relay.posts.length, demo.wallet.sent.length]).toEqual([1, 0]);
+  });
+
+  it("never offers to pay for it when the relay's answer was lost, nor once a later press is refused", async () => {
+    const demo = open({ relay: "down", handlers: HOLDS }, approve);
+    await press(await button(V3));
+    expect(await screen.findByText(UNKNOWN)).toBeInTheDocument();
+    demo.relay.state.mode = "refuse";
+    demo.relay.state.refuseBody = { error: "high_congestion" };
+    await press(await button(V3));
+    await waitFor(() => expect(demo.relay.posts).toHaveLength(2));
+    expect(await screen.findByText(UNKNOWN)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: PAY })).toBeNull();
+    expect(demo.wallet.sent).toHaveLength(0);
   });
 
   it("is said to be on its way once signed: the wallet is asked for nothing by then", async () => {
@@ -419,32 +490,95 @@ describe("what the relay sent", () => {
     expect(demo.wallet.sent).toHaveLength(0);
   });
 
-  it("offers to switch the wallet's network when the relay didn't take it and the wallet could send it there", async () => {
-    const demo = open({ relay: "refuse", walletChainId: 1 }, (d) => allow(d, 137, MARKET));
-    await checked();
-    await press(await button(V3));
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Switch your wallet to Polygon to turn this off.");
-    await press(within(alert).getByRole("button", { name: "Switch to Polygon" }));
-    // Done: nothing asks for it any more.
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-    await press(await button(V3));
-    await waitFor(() => expect(demo.wallet.sent).toHaveLength(1));
-  });
-
   it.each([
-    ["the account's fee-free quota is spent", { error: "quota_reached", quota: 30 }, "You've used all 30 fee-free transactions this account gets in 24 hours. Try again later, or switch your wallet to Polygon to turn this off now and pay the network fee."],
-    ["the relay's shared limit is", { error: "relay_budget_spent" }, "The shared fee-free limit for this operation has been reached. Try again later, or switch your wallet to Polygon to turn this off now and pay the network fee."],
-    ["the account gets no fee-free transactions", { error: "quota_reached", quota: 0 }, "Fee-free transactions are currently unavailable for this account. Switch your wallet to Polygon to turn this off now and pay the network fee."],
-  ])("offers it too when %s, for the wallet can pay the fee there", async (_, refusal, said) => {
+    ["network fees are very high", { error: "high_congestion" }, "Network fees on Polygon are very high right now, so we can't cover this one. Nothing was sent."],
+    ["the relay is off", { error: "relay_disabled" }, "Turning this off with no network fee isn't available right now, and nothing was sent."],
+    ["the account's fee-free quota is spent", { error: "quota_reached", quota: 30 }, "You've used all 30 fee-free transactions this account gets in 24 hours. Try again later. Nothing was sent."],
+    ["the relay's shared limit is", { error: "relay_budget_spent" }, "The shared fee-free limit for this operation has been reached. Try again later. Nothing was sent."],
+    ["the account gets no fee-free transactions", { error: "quota_reached", quota: 0 }, "Fee-free transactions are currently unavailable for this account. Nothing was sent."],
+  ])("asks before the wallet pays the fee when %s, and moves it to Polygon first", async (_, refusal, said) => {
     const demo = open({ relay: "refuse", walletChainId: 1 }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = refusal)));
     await press(await button(V3));
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent(said);
-    await press(within(alert).getByRole("button", { name: "Switch to Polygon" }));
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-    await press(await button(V3));
+    expect(alert).toHaveTextContent(`${said} You can wait, or send it now from your wallet and pay the network fee in POL.`);
+    expect(demo.wallet.sent).toHaveLength(0);
+    await press(await readyToPay());
     await waitFor(() => expect(demo.wallet.sent).toHaveLength(1));
+    expect(demo.wallet.requests.map(({ method }) => method)).toContain("wallet_switchEthereumChain");
+    expect(demo.relay.posts).toHaveLength(1);
+  });
+
+  it("says that it can't be completed once the network would reject it, and offers no fee to pay", async () => {
+    restoreChain();
+    restoreChain = fakeChain({ fee: { fails: true } });
+    const demo = open({ relay: "refuse", walletChainId: 1 }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "high_congestion" })));
+    await press(await button(V3));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("That didn't go through. It can't be completed right now. Nothing was sent."), { timeout: 4_500 });
+    expect(screen.queryByRole("button", { name: PAY })).toBeNull();
+    expect(demo.wallet.sent).toHaveLength(0);
+  });
+
+  it("sends nothing when its owner tries again later, or the wallet doesn't move to Polygon", async () => {
+    const demo = open({ relay: "refuse", walletChainId: 1 }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "high_congestion" })));
+    const answer = demo.wallet.request.bind(demo.wallet);
+    demo.wallet.request = async (asked) => {
+      if (asked.method === "wallet_switchEthereumChain") throw Object.assign(new Error("User rejected the request."), { code: 4001 });
+      return answer(asked);
+    };
+    await press(await button(V3));
+    await press(await readyToPay());
+    expect(await screen.findByText(/Your wallet didn't switch to Polygon, so nothing was sent\./)).toBeInTheDocument();
+    await press(await button(/^Try again later$/));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(demo.wallet.sent).toHaveLength(0);
+  });
+
+  it("puts the choice in the button's place, and gives it back with the focus once it closes", async () => {
+    open({ relay: "refuse", walletChainId: 1 }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "high_congestion" })));
+    const turnOff = await button(V3);
+    turnOff.focus();
+    await press(turnOff);
+    const later = await button(/^Try again later$/);
+    expect(screen.queryByRole("button", { name: V3 })).toBeNull();
+    // Never on a button of the choice: a second Enter would pick it.
+    expect(document.activeElement).toBe(later.closest("li"));
+    later.focus();
+    await press(later);
+    expect(await button(V3)).toHaveFocus();
+  });
+
+  it.each([
+    ["a phone", true, ["Pay the fee yourself", "Try again later"]],
+    ["a wider screen", false, ["Try again later", "Pay the fee yourself"]],
+  ])("orders the two buttons on %s as the dialogs do", async (_, phone, order) => {
+    vi.stubGlobal("matchMedia", (media: string) => ({ media, matches: phone && media === "(max-width: 767px)", addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false, onchange: null }));
+    onTestFinished(() => void vi.unstubAllGlobals());
+    open({ relay: "refuse", walletChainId: 1 }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "high_congestion" })));
+    await press(await button(V3));
+    expect(within(await screen.findByRole("alert")).getAllByRole("button").map((b) => b.textContent)).toEqual(order);
+  });
+
+  it("offers no fee to pay when the wallet's signature failed, or the relay is off here", async () => {
+    const demo = open({ walletChainId: 137 }, (d) => allow(d, 137, MARKET));
+    demo.wallet.next = "fail";
+    await press(await button(V3));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: PAY })).toBeNull();
+    expect([demo.wallet.sent.length, demo.relay.posts.length]).toEqual([0, 0]);
+  });
+
+  it("offers it when only the signature's turn had passed", async () => {
+    open({ relay: "refuse", walletChainId: 1 }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "invalid_transaction", reason: "stale_meta_transaction_nonce" })));
+    await press(await button(V3));
+    expect(await button(PAY)).toBeInTheDocument();
+  });
+
+  it("never offers an email account to pay the fee", async () => {
+    const demo = open({ session: "web2", relay: "refuse" }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "high_congestion" })));
+    await press(await button(V3));
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't turn this off right now. Try again later. It's still on.");
+    expect(screen.queryByRole("button", { name: PAY })).toBeNull();
+    expect(demo.wallet.sent).toHaveLength(0);
   });
 
   it("only says to wait when the relay asked for that", async () => {
@@ -530,6 +664,21 @@ describe("without a connection, or the page", () => {
     expect([prompts(demo), demo.relay.posts]).toEqual([0, []]);
   });
 
+  it.each(["web3", "web2"] as const)("asks for nothing by itself when the connection went and came back during its wait (%s)", async (session) => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const demo = open({ session }, (d) => allow(d, 137, MARKET));
+    let release = () => {};
+    const turn = `dcl:shop:permission-off:${BOOK.buyer.toLowerCase()}:${requireContracts(CHAIN.POLYGON).mana.address.toLowerCase()}`;
+    void demo.services.locks!.request(turn, () => new Promise<void>((done) => (release = done)));
+    await press(await button(V3));
+    await later();
+    await act(async () => onlineManager.setOnline(false));
+    await act(async () => onlineManager.setOnline(true));
+    release();
+    expect(await screen.findByRole("alert")).toHaveTextContent(RETRY);
+    expect([prompts(demo), demo.relay.posts]).toEqual([0, []]);
+  });
+
   it.each([
     ["web3", "right after the press"],
     ["web3", "after a wait"],
@@ -567,6 +716,45 @@ describe("without a connection, or the page", () => {
     demo.chain.callAt = async (...args) => (onlineManager.setOnline(false), callAt(...args));
     await press(target);
     expect(await screen.findByRole("alert")).toHaveTextContent(RETRY);
+    expect([prompts(demo), demo.relay.posts]).toEqual([0, []]);
+  });
+
+  it.each(["web3", "web2"] as const)("asks for nothing by itself when the connection it lost while it checked the token's others is back (%s)", async (session) => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const demo = open({ session }, (d) => [MARKET, STORE, OLDER_MARKET].forEach((spender) => allow(d, 137, spender)));
+    const target = await button(V3);
+    await checked();
+    // Another tab turned both off meanwhile.
+    [STORE, OLDER_MARKET].forEach((spender, i) => {
+      const hash = `0x${`${i + 1}f`.repeat(32)}`;
+      keepSentPermission(BOOK.buyer, id(137, spender), hash);
+      demo.chain.receipts.set(hash, "success");
+      allow(demo, 137, spender, 0n);
+    });
+    const receipt = demo.chain.receipt.bind(demo.chain);
+    // The connection goes during the first one's check.
+    demo.chain.receipt = async (...args) => (onlineManager.setOnline(false), receipt(...args));
+    await press(target);
+    await later();
+    demo.chain.receipt = receipt;
+    await act(async () => onlineManager.setOnline(true));
+    await later();
+    expect([prompts(demo), demo.relay.posts]).toEqual([0, []]);
+    expect(await screen.findByRole("alert")).toHaveTextContent(RETRY);
+  });
+
+  it.each([
+    ["web3", RETRY],
+    ["web2", "We couldn't turn this off right now. Try again later. It's still on."],
+  ] as const)("asks for nothing by itself when the connection goes and comes back while the signature is prepared (%s)", async (session, said) => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const demo = open({ session }, (d) => allow(d, 137, MARKET));
+    const target = await button(V3);
+    await checked();
+    const code = demo.chain.code.bind(demo.chain);
+    demo.chain.code = async (...args) => (onlineManager.setOnline(false), onlineManager.setOnline(true), code(...args));
+    await press(target);
+    expect(await screen.findByRole("alert")).toHaveTextContent(said);
     expect([prompts(demo), demo.relay.posts]).toEqual([0, []]);
   });
 
@@ -678,5 +866,106 @@ describe("a row that goes", () => {
     as(BOOK.creator);
     expect(await screen.findByText(NOTHING)).toBeInTheDocument();
     expect(screen.queryByText(/^Turned off/)).toBeNull();
+  });
+});
+
+describe("the same account, signed in by email while its wallet was asked", () => {
+  it.each(["answered", "failed"])("isn't told of that wallet, nor of how it %s", async (end) => {
+    const demo = open({ relay: "refuse" }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "high_congestion" })));
+    await press(await button(V3));
+    const asked = demo.wallet.request.bind(demo.wallet);
+    let settle = () => {};
+    demo.wallet.request = (what) =>
+      what.method === "eth_sendTransaction"
+        ? new Promise((done, fail) => (settle = () => (end === "failed" ? fail(new Error("insufficient funds for gas")) : done(HASH))))
+        : asked(what);
+    await press(await readyToPay());
+    expect(await screen.findByText("Confirm it in your wallet")).toBeInTheDocument();
+    demo.view.rerender(<DemoShell demo={{ ...demo, host: { ...demo.host, walletKind: "managed" } }} path="/shop/settings"><SettingsPage /></DemoShell>);
+    await waitFor(() => expect(screen.queryByText("Confirm it in your wallet")).toBeNull());
+    await act(async () => settle());
+    await later();
+    expect(document.body.textContent).not.toMatch(/your wallet|network fee|POL\b/);
+  });
+});
+
+describe("an earlier request to turn it on that may still go through", () => {
+  const MANA = manaToken(CHAIN.POLYGON).address;
+  const NONCE = `${MANA.toLowerCase()}:${BOOK.buyer.toLowerCase()}`;
+  const COMES_BACK = /^An earlier request to turn this on may still go through\. If you turn it off now, it could come back on/;
+  const OFF = /^It's off now, but an earlier request to turn it on may still go through/;
+  /** Asked for before, here or in another tab, and never answered: by the relay at the owner's first nonce, or by the wallet. */
+  const earlier = (route: "relay" | "wallet" = "relay") =>
+    inTurn(
+      { chainId: CHAIN.POLYGON, from: BOOK.buyer, to: MANA, data: encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [MARKET, 5n] }) },
+      route,
+      { review: freshReview(), reads: { nonce: async () => 0n, over: async () => false } },
+      async (turn) => void turn.open(route === "relay" ? 0n : undefined),
+    );
+
+  it("is said on its row before anything is pressed, and it is still turned off", async () => {
+    await earlier("wallet");
+    const demo = open({}, (d) => allow(d, 137, MARKET));
+    expect(await screen.findByText(COMES_BACK)).toBeInTheDocument();
+    expect(demo.relay.posts).toHaveLength(0);
+    await press(await button(V3));
+    // Off by now, it stays listed: the earlier one can turn it on again.
+    expect(await screen.findByText(OFF)).toBeInTheDocument();
+    expect(demo.relay.posts.map((post) => relayedApproval(post)?.amount)).toEqual([0n]);
+    expect(screen.queryByText(NOTHING)).toBeNull();
+    expect(screen.queryByRole("button", { name: V3 })).toBeNull();
+  });
+
+  it("found only on the press sends nothing, says it, and waits for another press", async () => {
+    const demo = open({}, (d) => allow(d, 137, MARKET));
+    await button(V3);
+    await earlier("wallet");
+    await press(await button(V3));
+    expect(await screen.findByText(COMES_BACK)).toBeInTheDocument();
+    expect([prompts(demo), demo.relay.posts.length]).toEqual([0, 0]);
+    await press(await button(V3));
+    await waitFor(() => expect(demo.relay.posts).toHaveLength(1));
+  });
+
+  it("that lands after it was turned off, even across a reload, shows it on again and signs nothing by itself", async () => {
+    await earlier("wallet");
+    const demo = open({}, (d) => allow(d, 137, MARKET), <FocusRefetches />);
+    await press(await button(V3));
+    expect(await screen.findByText(OFF)).toBeInTheDocument();
+    cleanup();
+    page(demo, <FocusRefetches />);
+    expect(await screen.findByText(OFF)).toBeInTheDocument();
+    const asked = prompts(demo);
+    allow(demo, 137, MARKET, 5n);
+    await backInTheWindow();
+    expect(await button(V3)).toBeInTheDocument();
+    expect([prompts(demo), demo.relay.posts.length]).toEqual([asked, 1]);
+  });
+
+  it("that can no longer run leaves nothing listed once it is off", async () => {
+    await earlier();
+    const demo = open({}, (d) => allow(d, 137, MARKET));
+    await press(await button(V3));
+    // Turning it off spent the nonce the earlier one signed.
+    expect(demo.chain.nonces.get(NONCE)).toBe(1n);
+    expect(await screen.findByText(NOTHING)).toBeInTheDocument();
+  });
+
+  it("offers no fee to pay while it is open", async () => {
+    await earlier("wallet");
+    const demo = open({ relay: "refuse", walletChainId: 1 }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "high_congestion" })));
+    await screen.findByText(COMES_BACK);
+    await press(await button(V3));
+    await waitFor(() => expect(demo.relay.posts.length).toBeGreaterThan(0));
+    await later();
+    expect(screen.queryByRole("button", { name: PAY })).toBeNull();
+    expect(demo.wallet.sent).toHaveLength(0);
+  });
+
+  it("never mentions a wallet to an email account", async () => {
+    await earlier();
+    open({ session: "web2" }, (d) => allow(d, 137, MARKET));
+    await screen.findByText(COMES_BACK);
+    expect(document.body.textContent).not.toMatch(/wallet/i);
   });
 });

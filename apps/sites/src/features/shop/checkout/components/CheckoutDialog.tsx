@@ -24,17 +24,19 @@ import {
   type ButtonHTMLAttributes,
   type KeyboardEvent,
   type ReactNode,
+  type Ref,
   type RefObject,
 } from "react";
 
 import { useBalance, useCreditPacks } from "../../credits/hooks";
+import { PacksFailed } from "../../credits/PacksFailed";
 import { CARD_CLOSED, cardPurchasesOf, cardRefusal } from "@shop/credits/credits";
 import { useCardSwitch } from "../../credits/cardSwitch";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { MAX_OFFER_PACKS, offerablePacks } from "@shop/credits/packs";
 import { createPackCheckout } from "@dcl/one-ui/apps/shop/credits/payments";
-import { Alert, Button, CartItem, CreditsPack, CurrencyTip, DclLogo, ItemLabel, ItemThumb, Modal, ProgressBar, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, ShopManaText, cardRarity, shopCreditsCoinUrl, shopModalIllustrationErrorUrl, Spinner, useMediaQuery } from "@dcl/one-ui";
+import { Alert, Button, CartItem, CreditsPack, CurrencyTip, DclLogo, ItemLabel, ItemThumb, Modal, ProgressBar, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, Skeleton, ShopManaText, cardRarity, shopCreditsCoinUrl, shopModalIllustrationErrorUrl, Spinner, useMediaQuery } from "@dcl/one-ui";
 import { flapGlyph, useCartCreator } from "./itemRow";
 import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
@@ -54,6 +56,7 @@ const TEXT = {
   toPurchaseOne: "to purchase this item.",
   toPurchaseMany: "to purchase these items.",
   packs: "Choose a Credits pack",
+  packsLoading: "Loading Credits packs…",
   cancel: "Cancel",
   buy: "Buy",
   buyCredits: "Buy Credits",
@@ -409,8 +412,8 @@ export function NoFundsBody(props: {
   onCheckout(session: { orderId: string; url?: string }): void;
 }) {
   const { client } = useShopServices();
-  const { packs } = useCreditPacks();
-  const offer = useMemo(() => offerablePacks(packs.slice(0, MAX_OFFER_PACKS), props.shortfall), [packs, props.shortfall]);
+  const { packs, isError: packsFailed, retry: retryPacks } = useCreditPacks();
+  const offer = useMemo(() => offerablePacks((packs ?? []).slice(0, MAX_OFFER_PACKS), props.shortfall), [packs, props.shortfall]);
   const cover = offer.packs.find((p) => p.credits >= props.shortfall) ?? offer.packs[offer.packs.length - 1];
   const [picked, setPicked] = useState<string | null>(null);
   // One radio group per dialog.
@@ -447,6 +450,7 @@ export function NoFundsBody(props: {
   const closed = card === "paused" ? card : null;
   const noPacks = iap || closed != null;
   const cardPending = card === undefined;
+  const unread = packsFailed && !noPacks;
 
   async function buy() {
     // The Buy button's `disabled` is what stops a press; this only guards a call from anywhere else.
@@ -481,22 +485,40 @@ export function NoFundsBody(props: {
   return (
     <DialogBody>
       {/* Figma `shop-purchase-modal` no-funds: the warning, the items, the packs sharing one row and the total. */}
-      <Alert tone="warning" data-testid={`${props.testId}-insufficient`}>
-        {TEXT.insufficient} {TEXT.needToBuy} {`${props.shortfall.toLocaleString("en-US")} Credits`} {props.units > 1 ? TEXT.toPurchaseMany : TEXT.toPurchaseOne}
-        {iap ? (
-          // Credits are sold in the app there: the way forward, since this dialog offers no packs.
-          <> {TEXT.inApp}</>
-        ) : closed ? (
-          <>
-            {" "}
-            <span data-testid={`${props.testId}-card-closed`} data-card={closed}>
-              {CARD_CLOSED[closed]}
-            </span>
-          </>
-        ) : null}
-      </Alert>
+      {unread ? (
+        // One notice at a time: until the packs are read, what the buyer lacks is not what stops them.
+        <PacksFailed />
+      ) : (
+        <Alert tone="warning" data-testid={`${props.testId}-insufficient`}>
+          {TEXT.insufficient} {TEXT.needToBuy} {`${props.shortfall.toLocaleString("en-US")} Credits`} {props.units > 1 ? TEXT.toPurchaseMany : TEXT.toPurchaseOne}
+          {iap ? (
+            // Credits are sold in the app there: the way forward, since this dialog offers no packs.
+            <> {TEXT.inApp}</>
+          ) : closed ? (
+            <>
+              {" "}
+              <span data-testid={`${props.testId}-card-closed`} data-card={closed}>
+                {CARD_CLOSED[closed]}
+              </span>
+            </>
+          ) : null}
+        </Alert>
+      )}
       {props.items}
-      {noPacks ? null : (
+      {noPacks || unread ? null : !packs ? (
+        // As many as the row takes and as tall as the packs and the total, so nothing moves once they are in.
+        <>
+          <div className={styles.packs} role="status" aria-label={TEXT.packsLoading} data-testid="credit-packs-loading">
+            {Array.from({ length: MAX_OFFER_PACKS }, (_, i) => (
+              <Skeleton key={i} className={styles.packWait} />
+            ))}
+          </div>
+          <div className={styles.total} aria-hidden="true">
+            <Skeleton className={styles.totalWait} />
+            <Skeleton className={styles.totalWait} />
+          </div>
+        </>
+      ) : (
         <>
           {/* A press on a pack is the buyer's pick, the one already ticked included (a radio's change event skips it):
               a new shortfall that drops it then leaves nothing ticked, rather than another pack they did not choose. */}
@@ -533,8 +555,12 @@ export function NoFundsBody(props: {
         <DialogButton variant="secondary" onClick={props.onCancel}>
           {TEXT.cancel}
         </DialogButton>
-        {noPacks ? null : (
-          <DialogButton variant="primary" onClick={() => void buy()} disabled={busy || !selected || !!props.checking || cardPending} data-testid={`${props.testId}-topup`}>
+        {noPacks ? null : unread ? (
+          <DialogButton key="retry" variant="primary" onClick={retryPacks} data-testid={`${props.testId}-packs-retry`}>
+            {TEXT.tryAgain}
+          </DialogButton>
+        ) : (
+          <DialogButton key="buy" variant="primary" onClick={() => void buy()} disabled={busy || !selected || !!props.checking || cardPending} data-testid={`${props.testId}-topup`}>
             {TEXT.buyCredits}
           </DialogButton>
         )}
@@ -565,7 +591,7 @@ export function DialogNote({ testId, children }: { testId?: string; children: Re
 const Notice = createContext<ReactNode>(null);
 
 /** The phone layout of the stylesheet's `(max-width: 767px)` rules, which stacked buttons follow. */
-const PHONE = "(max-width: 767px)";
+export const PHONE = "(max-width: 767px)";
 
 /**
  * The screen's buttons (Figma `shop-purchase-modal`'s Buttons), the main one last: side by side at the same width, 12px
@@ -593,7 +619,7 @@ type Variant = "primary" | "secondary";
 const LOOK = { primary: "primary", secondary: "secondaryLight" } as const;
 
 /** A dialog button: the design system's lg Button, larger on a phone. `loading` while it waits for what it needs. */
-export function DialogButton({ variant, children, ...rest }: { variant: Variant; children: Label; loading?: boolean } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "dangerouslySetInnerHTML">) {
+export function DialogButton({ variant, children, ...rest }: { variant: Variant; children: Label; loading?: boolean; ref?: Ref<HTMLButtonElement> } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "dangerouslySetInnerHTML">) {
   return (
     <Button type="button" {...rest} size="lg" viewport="responsive" variant={LOOK[variant]}>
       {children}
@@ -621,13 +647,13 @@ export function LoadingBody() {
 
 /**
  * A purchase sent and not confirmed yet: the logo, what to expect, and the screen's buttons. `checking`: the dialog keeps
- * asking the network, and says so with a spinner in the logo's place.
+ * asking the network, and says so with a spinner in the logo's place. `art`: a picture in the logo's place.
  */
-export function PendingBody({ text, wait, testId, checking = false, children }: { text: ReactNode; wait?: string; testId?: string; checking?: boolean; children: ReactNode }) {
+export function PendingBody({ text, art = <DclLogo size={48} />, wait, testId, checking = false, children }: { text: ReactNode; art?: ReactNode; wait?: string; testId?: string; checking?: boolean; children: ReactNode }) {
   return (
     <DialogBody testId={testId}>
       <div className={styles.outcome}>
-        {checking ? <Spinner variant="light" size={64} label="Checking with the network" /> : <DclLogo size={48} />}
+        {checking ? <Spinner variant="light" size={64} label="Checking with the network" /> : art}
         <p className={styles.outcomeText}>{text}{wait && ` ${wait}`}</p>
       </div>
       {children}
@@ -698,13 +724,15 @@ export function CompleteBody({ testId, lines, children, ctas }: { testId?: strin
  * this one, say).
  */
 /** `closeLabel`: what the button that closes the dialog says, "Cancel" unless the dialog names it otherwise. */
+/** `headline`: empty when it isn't known yet that it failed. */
 export function ErrorBody({ headline = TEXT.errorHeadline, message, closeLabel = TEXT.cancel, onClose, onRetry, link }: { headline?: string; message: ReactNode; closeLabel?: string; onClose(): void; onRetry?: () => void; link?: { href: string; label: string } }) {
   return (
     <DialogBody>
       <div className={styles.outcome} data-testid="buy-error">
         <img className={styles.illustration} src={shopModalIllustrationErrorUrl} alt="" width={60} height={60} />
         <p className={styles.outcomeText} role="alert">
-          <span>{headline}</span> {message ?? (onRetry ? TEXT.errorBody : null)}
+          {headline ? <><span>{headline}</span> </> : null}
+          {message ?? (onRetry ? TEXT.errorBody : null)}
         </p>
         {link ? (
           <Link className={styles.errorLink} to={link.href} data-testid="buy-error-link">

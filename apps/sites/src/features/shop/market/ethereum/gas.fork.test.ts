@@ -11,7 +11,8 @@ import { landNetwork } from "@shop/land/contracts";
 import { ERC20_ABI, LEGACY_MARKETPLACE, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { type OnChainTrade } from "@shop/market/lib/sendIntent";
 import { controllerAbi } from "@shop/names/mana";
-import { BUY_GAS_CEILING, GAS_MARGIN_PCT } from "./purchase";
+import { buyGasLimit, nameGasLimit } from "@shop/market/lib/gasLimits";
+import { GAS_MARGIN_PCT } from "./purchase";
 
 const FORK = process.env.ETH_FORK_RPC_URL;
 const API = "https://marketplace-api.decentraland.org/v1";
@@ -83,17 +84,21 @@ describe.skipIf(!FORK)("the purchase steps' gas ceilings on a mainnet fork", () 
     return chain.estimateGas({ account: BUYER, to, data });
   }
 
-  it("should fit every open venue's purchase under its ceiling", { timeout: 300_000 }, async () => {
+  it("should fit every open venue's purchase under its limit", { timeout: 300_000 }, async () => {
     await test.setBalance({ address: BUYER, value: 10n ** 19n });
     await test.setBalance({ address: MANA_HOLDER, value: 10n ** 19n });
     await send(MANA_HOLDER, MANA, encodeFunctionData({ abi: parseAbi(["function transfer(address,uint256) returns (bool)"]), functionName: "transfer", args: [BUYER, 10n ** 24n] }));
     const measured: Record<string, bigint> = {};
+    /** The limit of each, by the rules a fork of mainnet runs today. */
+    const limits: Record<string, bigint> = { legacy: buyGasLimit("legacy", null, "osaka"), trade: buyGasLimit("trade", null, "osaka"), name: nameGasLimit("osaka") };
+    const estateLimit = async (tokenId: string) => buyGasLimit("legacy", await chain.readContract({ address: net.estate, abi: parseAbi(["function getEstateSize(uint256) view returns (uint256)"]), functionName: "getEstateSize", args: [BigInt(tokenId)] }), "osaka");
 
     const legacy = await openOrders(`marketplaceAddress=${LEGACY}&contractAddress=${net.land}`);
     if (legacy[0]) measured.legacy = await estimate(LEGACY, LEGACY, encodeFunctionData({ abi: LEGACY_ABI, functionName: "executeOrder", args: [net.land, BigInt(legacy[0].tokenId), BigInt(legacy[0].price)] }));
 
     const estate = await openOrders(`marketplaceAddress=${LEGACY}&contractAddress=${net.estate}`);
     if (estate[0]) {
+      limits.estate = await estateLimit(estate[0].tokenId);
       const fingerprint = await chain.readContract({ address: net.estate, abi: ESTATE_ABI, functionName: "getFingerprintV2", args: [BigInt(estate[0].tokenId)] });
       measured.estate = await estimate(LEGACY, LEGACY, encodeFunctionData({ abi: LEGACY_ABI, functionName: "safeExecuteOrder", args: [net.estate, BigInt(estate[0].tokenId), BigInt(estate[0].price), fingerprint] }));
     }
@@ -109,7 +114,7 @@ describe.skipIf(!FORK)("the purchase steps' gas ceilings on a mainnet fork", () 
     measured.name = await estimate(net.nameController, net.nameController, encodeFunctionData({ abi: controllerAbi, functionName: "register", args: [`gasprobe${Date.now() % 1_000_000}`, BUYER] }));
 
     for (const [venue, gas] of Object.entries(measured)) {
-      expect(withMargin(gas), venue).toBeLessThanOrEqual(BUY_GAS_CEILING[venue as keyof typeof BUY_GAS_CEILING]);
+      expect(withMargin(gas), venue).toBeLessThanOrEqual(limits[venue]!);
     }
     expect(Object.keys(measured)).toContain("name");
   });

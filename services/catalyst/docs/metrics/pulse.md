@@ -52,6 +52,8 @@ estimate of the connections the server did not choose to end; it is exact for no
 | `pulse_connections_opened_total` | counter `transport` = `enet`, `webtransport` | A connection admitted to the server. |
 | `pulse_connections_closed_total` | counter `transport` | An admitted connection released. |
 | `pulse_connections` | gauge `transport` | Opened minus closed, set once per base tick. |
+| `pulse_admission_closed` | gauge | 1 when the [replay journal failed](../comms/pulse-replay-state.md#a-write-fails-while-pulse-runs), so Pulse refuses every new player until it restarts; otherwise 0. [Alert](../../../../infra/monitoring/README.md#pulse-admission-alerts) on 1. |
+| `pulse_replay_journal_wait_seconds` | gauge | How long records have waited without the [replay journal](../comms/pulse-replay-state.md#a-write-hangs-while-pulse-runs) finishing a write, sampled once per base tick; 0 when none waits or the journal failed. [Alert](../../../../infra/monitoring/README.md#pulse-admission-alerts) when it keeps growing. |
 
 ## Handshakes and dropped input
 
@@ -237,8 +239,7 @@ the ranges overlap, the most specific listing answers. If a file is missing, unr
 malformed, Pulse logs one warning, resolves every address as `unknown` and starts normally.
 
 The `foundation-apis` image carries pinned copies in `share/dcl-one/geo` and sets
-`PULSE_GEO_DB_DIR` to that folder (`pulseGeoDb` in `infra/containers/images.nix`). Both sources are
-fetched with `pkgs.fetchurl` by hash:
+`PULSE_GEO_DB_DIR` to that folder (`pulseGeoDb` in `infra/containers/images.nix`). Nix checks the hash of each source.
 
 - The npm package at one version. The URL is
   `https://registry.npmjs.org/@ip-location-db/geo-whois-asn-country/-/geo-whois-asn-country-<version>.tgz`.
@@ -246,12 +247,11 @@ fetched with `pkgs.fetchurl` by hash:
   `nix store prefetch-file <url>` prints for the `.tgz`. Upstream has deprecated npm publishing:
   the package's README opens with a notice about data bugs. The data at the pinned version is what
   Pulse ships today, and the source to replace it with is still to be decided.
-- `countryInfo.txt` from one Wayback Machine snapshot, because GeoNames serves only the current
-  file. The URL is
-  `https://web.archive.org/web/<timestamp>id_/https://download.geonames.org/export/dump/countryInfo.txt`
-  (`id_` asks for the file as archived); `https://archive.org/wayback/available?url=download.geonames.org/export/dump/countryInfo.txt`
-  lists a snapshot's timestamp. Update the timestamp in the file name and URL, and set `hash` the same
-  way.
+- `infra/containers/geo/countryInfo.txt` contains the unmodified GeoNames table.
+  Its bytes match the archived 20261118110012 snapshot. To refresh, download
+  `https://download.geonames.org/export/dump/countryInfo.txt` to that path and preserve
+  the original line endings. Review the changed rows and update `countryInfo.sha256`
+  in `infra/containers/images.nix` using `nix hash file infra/containers/geo/countryInfo.txt`.
 
 After an update, check the files against the code with the ignored test
 `PULSE_GEO_DB_DIR=<folder with the three files> cargo test -p catalyst-comms --lib -- --ignored real_data`

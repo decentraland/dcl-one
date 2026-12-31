@@ -3813,7 +3813,7 @@ pub(super) async fn session_order_fixture(state: &SharedState, address: &str) ->
     (order_id, session)
 }
 
-async fn session_order_row(
+pub(super) async fn session_order_row(
     pool: &PgPool,
     session: &str,
 ) -> (String, Option<String>, Option<String>) {
@@ -4481,6 +4481,59 @@ async fn processing_order(app: &Router, state: &SharedState, addr: &str, tag: &s
     .await;
     assert_eq!(out["detail"], "processed");
     session
+}
+
+/// A session charged another amount credits nothing. Once all of that charge went back, its order ends, and nothing credits it.
+#[tokio::test]
+async fn an_order_ends_once_a_charge_that_credited_nothing_went_back() {
+    let Some(pool) = pool().await else { return };
+    let state = webhook_state(&pool);
+    let app = app(state.clone());
+    let w = scratch_wallet();
+    let settled = |session: &str, amount: i64| {
+        let (event, kind) = (unique("evt_gone_back"), "checkout.session.completed");
+        session_event(&event, kind, session, Some("paid"), amount, "usd")
+    };
+    let refund = |pi: &str, cents: i64| {
+        json!({ "id": unique("evt_gone_back"), "type": "charge.refunded", "data": { "object": {
+            "payment_intent": pi, "amount_refunded": cents, "refunded": cents == 400,
+        } } })
+        .to_string()
+    };
+    let (_, session) = session_order_fixture(&state, &w.address).await;
+    deliver(&app, &settled(&session, 400)).await;
+    let (status, _, pi) = session_order_row(&pool, &session).await;
+    let pi = pi.expect("the payment is recorded");
+    assert_eq!(status, "pending");
+
+    deliver(&app, &refund(&pi, 100)).await;
+    assert_eq!(session_order_row(&pool, &session).await.0, "pending");
+
+    let whole = refund(&pi, 400);
+    deliver(&app, &whole).await;
+    let event: Value = serde_json::from_str(&whole).unwrap();
+    let key = format!("stripe:{}:{pi}", event["id"].as_str().unwrap());
+    let told: Value =
+        sqlx::query_scalar("DELETE FROM credits.alerts WHERE dedupe_key = $1 RETURNING payload")
+            .bind(&key)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(told["orderEnded"], true, "{told}");
+    let (status, reason, _) = session_order_row(&pool, &session).await;
+    assert_eq!(status, "failed");
+    assert_eq!(reason.as_deref(), Some("refunded before it was credited"));
+    let path = format!("/credits/users/{}/credit-orders", w.address);
+    let (_, out) = call(&app, &w, "get", &path, &[], None).await;
+    assert_eq!(out["orders"][0]["status"], "failed", "{out}");
+
+    deliver(&app, &settled(&session, 500)).await;
+    assert_eq!(session_order_row(&pool, &session).await.0, "failed");
+    assert_eq!(purchase_grants(&pool, &w.address).await, 0);
+
+    cleanup(&pool, &w.address).await;
+    delete_reversals(&pool, &[pi]).await;
+    delete_events(&pool, "evt_gone_back").await;
 }
 
 /// Only a Checkout order with no payment recorded is one the buyer can go back to.
@@ -6823,6 +6876,17 @@ async fn opid_lane_flagged(
     trial: Option<super::trial::TrialBuyers>,
     flags: Arc<crate::market::features::DappsFlags>,
 ) -> Router {
+    app(Arc::new(opid_state(pool, contract, market, trial, flags)))
+}
+
+/// The state [`opid_lane_flagged`] serves.
+fn opid_state(
+    pool: &PgPool,
+    contract: &str,
+    market: impl Market + 'static,
+    trial: Option<super::trial::TrialBuyers>,
+    flags: Arc<crate::market::features::DappsFlags>,
+) -> State {
     let mut settings = Settings::parse(RawSettings {
         writes_enabled: true,
         mock_card: true,
@@ -6844,18 +6908,15 @@ async fn opid_lane_flagged(
         ..super::usage::Settings::default()
     };
     settings.trial = trial;
-    let state: SharedState = Arc::new(
-        State::with_sources(
-            pool.clone(),
-            Outbound::for_tests(),
-            settings,
-            Arc::new(market),
-            None,
-        )
-        .with_gate(Arc::new(super::settlement::FixedGate(Ok(()))))
-        .with_dapps_flags(flags),
-    );
-    app(state)
+    State::with_sources(
+        pool.clone(),
+        Outbound::for_tests(),
+        settings,
+        Arc::new(market),
+        None,
+    )
+    .with_gate(Arc::new(super::settlement::FixedGate(Ok(()))))
+    .with_dapps_flags(flags)
 }
 
 const OPID_MANAGER: &str = "0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5";
@@ -6894,6 +6955,108 @@ async fn rows_of(pool: &PgPool, addr: &str) -> i64 {
         .fetch_one(pool)
         .await
         .unwrap()
+}
+
+/// Credits are authorized for a stored trade only while its listing stands: once
+/// its seller took it down, or it sold, the request is refused and no credits
+/// are held for it. A trade whose verdict is not published is still the chain's
+/// to check.
+#[tokio::test]
+async fn no_credits_are_held_for_a_trade_that_ended() {
+    let Some((db, _, wallet)) = opid_setup("ended").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let chain = crate::mana::venues::Book::production(|_| None)
+        .chain(crate::types::ChainId::POLYGON)
+        .unwrap()
+        .clone();
+    let venue = chain.latest_marketplace().unwrap().address;
+    // A $2 USD-pegged item order of CREATOR's, on a collection the catalogue serves.
+    sqlx::query("INSERT INTO shop.mirror_state (mirror, network, source_url, last_complete_pass_at) VALUES ('items','matic','fixture',now()), ('collections','matic','fixture',now()) ON CONFLICT (mirror,network) DO UPDATE SET last_complete_pass_at = now()")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO shop.collections (network,contract_address,chain_id,name,creator,owner,urn,is_completed,is_approved,is_editable,created_at,updated_at,reviewed_at,mirrored_at) VALUES ('matic',$1,137,'Coupon fixture',$2,$2,'urn:coupon-credits',true,true,false,0,0,0,now())")
+        .bind(COLLECTION).bind(CREATOR).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO shop.items (network,contract_address,item_id,chain_id,item_type,urn,creator,rarity,total_supply,max_supply,available,price,name,category,search_is_store_minter,search_is_collection_approved,created_at,updated_at,reviewed_at,mirrored_at) VALUES ('matic',$1,0,137,'wearable_v2','urn:coupon-credits:0',$2,'common',0,10,10,0,'Hat','hat',false,true,0,0,0,now())")
+        .bind(COLLECTION).bind(CREATOR).execute(&pool).await.unwrap();
+    let trade = crate::market::listings::test_support::parse(&format!(
+        r#"{{"signer":"{CREATOR}","signature":"0x{sig}","type":"public_item_order","network":"MATIC","chainId":137,
+          "checks":{{"uses":10,"expiration":4102444800000,"effective":0,"salt":"0x{salt}","contractSignatureIndex":0,"signerSignatureIndex":0,"allowedRoot":"0x","externalChecks":[]}},
+          "sent":[{{"assetType":4,"contractAddress":"{COLLECTION}","itemId":"0","extra":"0x"}}],
+          "received":[{{"assetType":2,"contractAddress":"{mana:#x}","amount":"2000000000000000000","extra":"0x","beneficiary":"{CREATOR}"}}]}}"#,
+        sig = "11".repeat(65),
+        salt = uuid::Uuid::new_v4().simple(),
+        mana = chain.mana,
+    ));
+    let trade_id =
+        crate::market::listings::insert_trade(&pool, &trade, "MATIC", &format!("{venue:#x}"))
+            .await
+            .unwrap();
+    let market = DbTrades {
+        fake: FakeMarket::default()
+            .with_item(COLLECTION, "0", "0", false)
+            .with_mana_usd("0.5"),
+        local: super::pricing::LocalMarket {
+            pool: pool.clone(),
+            market: None,
+            price: None,
+            max_staleness_secs: 3600,
+        },
+    };
+    let feed = Arc::new(FakeFeed::default());
+    feed.answer(venue, Ok("0.5"));
+    let lane = app(Arc::new(
+        opid_state(&pool, OPID_MANAGER, market, None, split_on()).with_feed(feed),
+    ));
+    let authorize = |operation: &'static str| {
+        let (lane, wallet, trade_id) = (&lane, &wallet, trade_id.clone());
+        async move {
+            // A later timestamp each time: another request, never a replay.
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            call(
+                lane,
+                wallet,
+                "post",
+                "/credits/credits/authorize/batch",
+                &[],
+                Some(json!({ "operationId": operation, "items": [{ "usdPriceCents": 200, "tradeId": trade_id }] })),
+            )
+            .await
+        }
+    };
+
+    crate::test_db::trade_verdict(&pool, &trade_id, "cancelled").await;
+    let first = "5b9e5c3a-7f1d-4c2b-9a8e-1d2c3b4a5f60";
+    let (status, held) = authorize(first).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "no verdict is published yet: {held}"
+    );
+    assert_eq!(rows_of(&pool, &wallet.address).await, 1);
+
+    crate::market::trade_events::tests::publish_cursors(&pool).await;
+    for ended in ["cancelled", "sold"] {
+        crate::test_db::trade_verdict(&pool, &trade_id, ended).await;
+        let (status, v) = authorize("6b9e5c3a-7f1d-4c2b-9a8e-1d2c3b4a5f60").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{ended}: {v}");
+        assert!(
+            v.to_string()
+                .contains(&format!("trade {trade_id} is no longer open ({ended})")),
+            "{v}"
+        );
+        // The purchase already authorized gets its own credit back.
+        let (status, again) = authorize(first).await;
+        assert_eq!(status, StatusCode::OK, "{ended}: {again}");
+        assert_eq!(again["credit"], held["credit"], "{ended}");
+        assert_eq!(rows_of(&pool, &wallet.address).await, 1, "{ended}");
+    }
+
+    crate::test_db::open_trade_verdict(&pool, &trade_id).await;
+    let (status, v) = authorize("7b9e5c3a-7f1d-4c2b-9a8e-1d2c3b4a5f60").await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(rows_of(&pool, &wallet.address).await, 2);
+    db.drop().await;
 }
 
 /// A purchase that names itself (`operationId`) is authorized once: a retry

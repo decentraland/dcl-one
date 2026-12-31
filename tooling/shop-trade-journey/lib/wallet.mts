@@ -5,12 +5,30 @@
 // It refuses any chain but Amoy and Sepolia, typed data whose domain (chainId or salt) names another
 // chain or none, transactions for a chain other than the current one, and transactions to a contract
 // outside `allowedTo`.
-import { BaseError, createPublicClient, createWalletClient, hexToString, http, HttpRequestError, TimeoutError, zeroAddress, type Chain, type Hex, type Transport } from "viem";
+import { BaseError, encodeAbiParameters, hashTypedData, keccak256, createPublicClient, createWalletClient, hexToString, http, RpcRequestError, zeroAddress, type Chain, type Hex, type Transport } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { polygonAmoy, sepolia } from "viem/chains";
 import { getTransactionError } from "viem/utils";
 import { asSigned, askedToSend, askedToSign, type Asked, type TypedData } from "./asked.mts";
+import { verifiedRelay } from "./relay-access.mts";
 import { feesFor } from "./fees.mts";
+import type { Issued } from "./credits.mts";
+
+/** Record the signed bytes' own hash before the node can lose the response. */
+export async function dispatch(raw: Hex, record: (hash: Hex) => () => void, send: () => Promise<Hex>): Promise<Hex> {
+  const hash = keccak256(raw);
+  const refused = record(hash);
+  try {
+    const reply = await send();
+    if (reply?.toLowerCase() !== hash) throw new Error("The node did not confirm the signed transaction's hash");
+    return hash;
+  } catch (error) {
+    // A timeout, an old nonce or "already known" can all follow acceptance.
+    if (error instanceof BaseError && error.walk(e => e instanceof RpcRequestError && e.code === -32000 &&
+        e.details === "insufficient funds for gas * price + value")) refused();
+    throw error;
+  }
+}
 
 export const TESTNETS: Record<number, Chain> = { [polygonAmoy.id]: polygonAmoy, [sepolia.id]: sepolia };
 
@@ -31,7 +49,7 @@ export class WalletRefusal extends Error {
 
 type Request = { method: string; params?: unknown[] };
 /** What the chain's node answers for the wallet: these only read. */
-const READS = [
+export const READS = [
   "eth_blockNumber", "eth_call", "eth_estimateGas", "eth_feeHistory", "eth_gasPrice", "eth_getBalance", "eth_getBlockByHash", "eth_getBlockByNumber", "eth_getBlockReceipts",
   "eth_getCode", "eth_getLogs", "eth_getStorageAt", "eth_getTransactionByHash", "eth_getTransactionCount", "eth_getTransactionReceipt", "eth_maxPriorityFeePerGas", "eth_syncing", "web3_clientVersion",
 ];
@@ -42,20 +60,22 @@ const QUIET = [
 ];
 /** One of those requests, written down the moment it comes, so that no step can miss it. `declined`: the wallet said no for a
  * reason of its own, and not because the person did. Without a `why`, it is one that `holds`. */
-export type Wanted = { asked: Asked; declined?: true; why?: string; answered: Promise<void> };
+export type Wanted = { intervals?: { start: number; end: number }[]; asked: Asked; declined?: true; why?: string; answered: Promise<void> };
 /** A listing or an offer that a wallet signed: all it takes to cancel it, whatever the Shop kept of it. */
-export type SignedTrade = { what: string; contract: Hex; signature: Hex; message: Record<string, unknown> };
+export type SignedTrade = { usageKey?: Hex; what: string; contract: Hex; signature: Hex; message: Record<string, unknown> };
 
 /** The first line of the message a sign-in signs. It binds nothing on a chain, and only a sign-in may ask for it. */
 const LOGIN = "Decentraland Login";
 /** The most gas that one transaction may have, over twice what the dearest of the Shop's takes. */
 const MOST_GAS = 2_000_000n;
-const cappedGas = (gas: bigint): bigint => {
+export const cappedGas = (gas: bigint): bigint => {
   if (gas > MOST_GAS) throw new WalletRefusal(`refused: a transaction that may take ${gas} gas, over the most that one of the Shop's needs`);
   return gas;
 };
 
 export type TestnetWallet = {
+  observedReceipts?: { hash: string; at: number }[];
+  observeTransfer?: (hash: string, at: number, receipt: unknown) => void;
   address: Hex;
   chainId: () => number;
   /** `stranger`: where the request comes from, when that isn't the Shop's page. It is refused, and written down like any other.
@@ -63,9 +83,19 @@ export type TestnetWallet = {
   request: (req: Request, stranger?: string, sign?: () => Promise<Hex>) => Promise<unknown>;
   /** Sends a transaction of the harness's own, which no page asked for: no step has to expect it, and nothing is pictured. */
   sendOwn: (tx: { to: string; data: Hex }, chainId?: number) => Promise<Hex>;
+  reserveGas?: (chain: number, gas: bigint, price: bigint, cleanup: boolean) => void;
   /** Hashes of the transactions this wallet broadcast, in order. */
   sent: Hex[];
-  /** How many it gave to the chain's node and got no answer for: they may have gone out. */
+  /** Save a known hash immediately. Undo only a definitive refusal before broadcast. */
+  onDispatched?: (hash: Hex, via: "wallet" | "relay" | "unconfirmed") => () => void;
+  /** Attempts at the sender, including any that get no hash back. */
+  submissions: number;
+  trackPublicListing?: boolean;
+  beforePayment?: () => Promise<void>;
+  beforeOffer?: () => Promise<void>;
+  beforeReplacement?: () => Promise<void>;
+  dropNextReply?: boolean;
+  /** Submissions without a traceable hash. Locally signed sends retain their hash in sent. */
   lost: number;
   /** Told what the wallet is asked, before it answers: where a person's wallet opens its window. */
   onAsked?: (what: string) => Promise<void>;
@@ -75,8 +105,12 @@ export type TestnetWallet = {
   bound: Asked[];
   /** The listings and offers among those, which stay open until something closes them. */
   signed: SignedTrade[];
+  /** The discounts that a creator signed, which stay on the same way. */
+  discounts: SignedTrade[];
   /** The rental listings it signed. `index`: the count that the Rentals contract keeps of the LAND, which ends them as it grows. */
-  rentals: { what: string; contract: Hex; tokenId: string; index: string }[];
+  rentals: { what: string; contract: Hex; tokenId: string; index: string; signature?: Hex; message?: Record<string, unknown> }[];
+  /** The credits that the site gave its page in this step, each once its answer is read, or null for one that can't be. */
+  credits: Promise<Issued | null>[];
   /** Whether it declines whatever binds: see `testnetWallet`. */
   holds: boolean;
   /** The person says no to whatever it is asked, or to what this one says: set by a step about that. */
@@ -88,13 +122,19 @@ export type TestnetWallet = {
   signsIn?: boolean;
   /** The account the person switched it to, which it only names: it never signs for it. */
   switchedTo?: Hex;
+  /** It is locked, and nobody unlocks it: it names no account, and signs and sends nothing. */
+  locked?: boolean;
   /** The relay is a stand-in, so a call signed for it reaches nobody: a wallet that `holds` signs those. The signatures,
    * and the data of the calls that the stand-in got: a signature in none of them went somewhere else. */
+  localPurchase?: { containsSignature(params: unknown[]): boolean; beforeSign(raw: TypedData): Promise<void>; signed(signature: Hex): void };
   standIn?: { signed: Hex[]; got: string[] };
   /** What a call on a chain reads through it instead of what the chain holds, or null: staged, for one that `holds`. */
   reads: ((chainId: number, to: string, data: Hex) => Hex | null)[];
   /** Called after wallet_switchEthereumChain, so the page can be told. */
   onChainChanged?: (chainId: number) => void;
+  beforeSwitch?: (chainId: number) => void;
+  beforeDirect?: (to: Hex | undefined, data: Hex | undefined) => void;
+  signedMeta?: (contract: Hex, call: Hex, signature: Hex, nonce: bigint, split: boolean) => void;
 };
 
 function testnet(chainId: number): Chain {
@@ -152,29 +192,46 @@ export function testnetWallet(opts: {
     return c;
   };
   const own = (from: unknown) => {
+    if (wallet.locked) throw new WalletRefusal("refused: to sign or send while it is locked", 4100);
     if (wallet.switchedTo || (typeof from === "string" && from.toLowerCase() !== wallet.address.toLowerCase())) throw new WalletRefusal(`refused: asked to act for ${from}`);
   };
 
   // Like a person's wallet, it names its account only to a site it was connected to.
   let connected = false;
   const rejected = () => new WalletRefusal("User rejected the request.");
+  /** `what` needs the person when the wallet is locked, or on another account that isn't signing in. No step expects it. */
+  const undisturbed = async (what: string) => {
+    const asked = wallet.locked ? "to be unlocked" : wallet.switchedTo && !wallet.signsIn ? what : null;
+    if (!asked) return;
+    wallet.wanted.push({ asked: { what: asked }, declined: true, why: `the wallet was asked ${asked}, which this step does not expect`, answered: Promise.resolve() });
+    await wallet.onAsked?.(asked);
+    throw rejected();
+  };
   const connect = async () => {
+    await undisturbed("to connect its other account");
     if (!connected) await wallet.onAsked?.("to connect to the site");
     if (!connected && wallet.refuses === true) throw rejected();
     connected = true;
   };
   /** Before a signature or a transaction. `binds`: it could cost gas, or leave something open that takes gas to undo.
    * `judged`: the step has to expect it. */
-  const ask = async (one: Wanted, asked: Asked, binds: boolean, judged = binds) => {
+  const ask = async (one: Wanted, asked: Asked, binds: boolean, judged = binds, checkHeld = false) => {
     one.asked = asked;
     // As it is when the request comes: another step can start before the answer.
-    const { allows } = wallet;
+    const { allows, credits } = wallet;
+    const opened = Date.now();
     await wallet.onAsked?.(asked.what);
+    if (wallet.observedReceipts) one.intervals = [{ start: opened, end: Date.now() }];
+    if (asked.call?.name === "useCredits") asked.credits = await Promise.all(credits);
     const no = typeof wallet.refuses === "function" ? wallet.refuses(asked) : wallet.refuses === true;
     // A person who says no was still asked for something, which has to be what the step expects.
-    if (judged && (no || !binds || !wallet.holds)) {
+    if (judged && (checkHeld || no || !binds || !wallet.holds)) {
       try {
         allows?.(asked);
+        if (asked.trade && wallet.beforeReplacement && binds && !wallet.holds && !no) {
+          await wallet.beforeReplacement();
+          if (wallet.allows !== allows) throw new Error("The replacement step has ended");
+        }
       } catch (e) {
         one.why = (e as Error).message;
       }
@@ -195,7 +252,7 @@ export function testnetWallet(opts: {
       throw new WalletRefusal(`refused: a transaction for chain ${Number(tx.chainId)} while the wallet is on ${on}`);
     }
   };
-  const broadcast = async (tx: Tx, on: number): Promise<Hex> => {
+  const broadcast = async (tx: Tx, on: number, cleanup = false, request?: Wanted): Promise<Hex> => {
     if (!account) throw new WalletRefusal("refused: this account's key isn't here, so it sends nothing by itself");
     const { wallet: w, pub } = client(on);
     const fees = await feesFor(on, pub);
@@ -203,13 +260,28 @@ export function testnetWallet(opts: {
     const gas = tx.gas ? BigInt(tx.gas) : cappedGas(await pub.estimateGas({ account, to: tx.to, data: tx.data }));
     // Everything that only reads comes first: one that fails there was never sent.
     const ready = await w.prepareTransactionRequest({ account, chain: testnet(on), to: tx.to, data: tx.data, gas, ...fees });
+    if (!cleanup && wallet.beforePayment) await wallet.beforePayment();
+    wallet.reserveGas?.(on, ready.gas, ready.maxFeePerGas, cleanup);
+    const signing = Date.now();
     const serializedTransaction = await w.signTransaction(ready);
-    const hash = await w.sendRawTransaction({ serializedTransaction }).catch((e: unknown) => {
-      if (e instanceof BaseError && e.walk((x) => x instanceof HttpRequestError || x instanceof TimeoutError)) wallet.lost += 1;
+    request?.intervals?.push({ start: signing, end: Date.now() });
+    wallet.submissions++;
+    const hash = await dispatch(serializedTransaction, id => {
+      const retract = wallet.onDispatched?.(id, "wallet");
+      wallet.sent.push(id);
+      return () => {
+        const index = wallet.sent.lastIndexOf(id);
+        if (index >= 0) wallet.sent.splice(index, 1);
+        retract?.();
+      };
+    }, () => w.sendRawTransaction({ serializedTransaction })).catch((e: unknown) => {
       // With the words for what the node refused, as no funds for the gas.
       throw getTransactionError(e as Error, { ...ready, account } as never);
     });
-    wallet.sent.push(hash);
+    if (wallet.dropNextReply) {
+      wallet.dropNextReply = false;
+      throw new Error("The connection was lost while waiting for the wallet's reply");
+    }
     return hash;
   };
 
@@ -217,11 +289,14 @@ export function testnetWallet(opts: {
     address: account?.address ?? opts.address ?? zeroAddress,
     chainId: () => current,
     sent: [],
+    submissions: 0,
     lost: 0,
     wanted: [],
     bound: [],
     signed: [],
+    discounts: [],
     rentals: [],
+    credits: [],
     reads: [],
     holds: opts.holds ?? false,
     async sendOwn({ to, data }, chainId = polygonAmoy.id) {
@@ -229,11 +304,12 @@ export function testnetWallet(opts: {
       const on = testnet(chainId).id;
       const tx: Tx = { to: to as Hex, data, chainId: `0x${on.toString(16)}` };
       check(tx, on);
-      return broadcast(tx, on);
+      return broadcast(tx, on, true);
     },
     request({ method, params = [] }, stranger, sign) {
       const respond = async (one?: Wanted) => {
         if (stranger) throw new WalletRefusal(`refused: ${stranger} is not the Shop's page`, 4100);
+        if (wallet.localPurchase?.containsSignature(params)) throw new WalletRefusal("The signed call cannot leave the page");
         return handle(method, params, one, sign);
       };
       if (QUIET.includes(method)) return respond();
@@ -253,7 +329,7 @@ export function testnetWallet(opts: {
   async function handle(method: string, params: unknown[], one?: Wanted, sign = (): Promise<Hex> => Promise.reject(new WalletRefusal("refused: this account's key isn't here"))): Promise<unknown> {
     switch (method) {
       case "eth_accounts":
-        return connected ? [wallet.switchedTo ?? wallet.address] : [];
+        return connected && !wallet.locked ? [wallet.switchedTo ?? wallet.address] : [];
       case "eth_requestAccounts":
         await connect();
         return [wallet.switchedTo ?? wallet.address];
@@ -263,6 +339,8 @@ export function testnetWallet(opts: {
         return String(current);
       case "wallet_switchEthereumChain": {
         const [{ chainId }] = params as [{ chainId: string }];
+        await undisturbed("to change its network");
+        wallet.beforeSwitch?.(Number.parseInt(chainId, 16));
         current = testnet(Number.parseInt(chainId, 16)).id;
         wallet.onChainChanged?.(current);
         return null;
@@ -292,17 +370,39 @@ export function testnetWallet(opts: {
       case "eth_signTypedData_v4": {
         const [from, json] = params as [string, string];
         own(from);
-        const data = asSigned(JSON.parse(json) as TypedData);
+        const raw = JSON.parse(json) as TypedData;
+        const data = asSigned(raw);
         const by = { from: wallet.address, chain: domainChain(data.domain) };
         const { EIP712Domain: _domain, ...types } = data.types;
         const toStandIn = data.primaryType === "MetaTransaction" ? wallet.standIn : undefined;
         const asked = askedToSign(data, by);
         // One that sends can still be made to pay for what it signs for a stand-in.
-        await ask(one!, asked, !(toStandIn && wallet.holds), true);
+        const local = data.primaryType === "MetaTransaction" && wallet.holds ? wallet.localPurchase : undefined;
+        await ask(one!, asked, !local && !(toStandIn && wallet.holds), true);
+        if (local) {
+          if (!account || toStandIn || params.length !== 2) throw new WalletRefusal("Unexpected purchase signer");
+          await local.beforeSign(raw);
+        }
+        if (!account && by.chain === sepolia.id && asked.trade?.gives[0]?.kind === "MANA") {
+          if (!wallet.beforeOffer) throw new WalletRefusal("no offer expected");
+          await wallet.beforeOffer();
+        }
+        // Marketplace V3 counts uses by signer and the digest of the signed terms.
+        const usageKey = wallet.trackPublicListing && asked.trade && by.chain === sepolia.id
+          ? keccak256(encodeAbiParameters([{ type: "address" }, { type: "bytes32" }], [
+            wallet.address, hashTypedData({ domain: data.domain, types, primaryType: data.primaryType, message: data.message } as never),
+          ])) : undefined;
+        if (toStandIn && !await verifiedRelay(wallet, toStandIn)) throw new WalletRefusal("The local simulation was not verified");
+        const signing = Date.now();
         const signature = account ? await account.signTypedData({ domain: data.domain, types, primaryType: data.primaryType, message: data.message } as never) : await sign();
+        one?.intervals?.push({ start: signing, end: Date.now() });
+        local?.signed(signature);
+        if (toStandIn || (!wallet.holds && data.primaryType === "MetaTransaction")) wallet.signedMeta?.(asked.contract as Hex, (data.message.functionSignature ?? data.message.functionData) as Hex,
+          signature, BigInt(String(data.message.nonce)), data.message.functionSignature !== undefined);
         toStandIn?.signed.push(signature);
-        if (asked.trade) wallet.signed.push({ what: asked.what, contract: data.domain.verifyingContract as Hex, signature, message: data.message });
-        if (asked.rental) wallet.rentals.push({ what: asked.what, contract: asked.rental.contract as Hex, tokenId: asked.rental.tokenId, index: String((data.message.indexes as unknown[])[2]) });
+        const stays = asked.trade ? wallet.signed : asked.discount ? wallet.discounts : undefined;
+        stays?.push({ ...(usageKey ? { usageKey } : {}), what: asked.what, contract: data.domain.verifyingContract as Hex, signature, message: data.message });
+        if (asked.rental) wallet.rentals.push({ signature, message: data.message, what: asked.what, contract: asked.rental.contract as Hex, tokenId: asked.rental.tokenId, index: String((data.message.indexes as unknown[])[2]) });
         return signature;
       }
       case "eth_sendTransaction": {
@@ -310,12 +410,15 @@ export function testnetWallet(opts: {
         // The data of a call goes by either name: what is judged is what is sent.
         if (input !== undefined && tx.data !== undefined && input.toLowerCase() !== tx.data.toLowerCase()) throw new WalletRefusal("refused: a transaction with two different calls, in data and in input");
         tx.data ??= input;
+        wallet.beforeDirect?.(tx.to, tx.data);
         own(tx.from);
         check(tx);
         // The page can switch the wallet to the other chain before the person answers.
         const chain = current;
-        await ask(one!, askedToSend(tx, { from: wallet.address, chain }), true);
-        return broadcast(tx, chain);
+        const external = !account && chain === sepolia.id;
+        await ask(one!, askedToSend(tx, { from: wallet.address, chain }), true, true, external);
+        if (external && wallet.allows) return sign();
+        return broadcast(tx, chain, false, one);
       }
       default:
         if (!READS.includes(method)) throw new WalletRefusal(`refused: ${method} is not something the Shop should ask for`, 4200);
@@ -324,7 +427,13 @@ export function testnetWallet(opts: {
           const staged = to && data ? wallet.reads.map((reads) => reads(current, to.toLowerCase(), data)).find((r) => r !== null) : undefined;
           if (staged) return staged;
         }
-        return client(current).pub.request({ method, params } as never);
+        const result = await client(current).pub.request({ method, params } as never);
+        if (wallet.observedReceipts && method === "eth_getTransactionReceipt" && result && typeof params[0] === "string") {
+          const at = Date.now();
+          wallet.observedReceipts.push({ hash: params[0], at });
+          wallet.observeTransfer?.(params[0], at, result);
+        }
+        return result;
     }
   }
   return wallet;

@@ -313,6 +313,12 @@ describe('KebabMenu', () => {
     expect(button).not.toHaveFocus()
   })
 
+  it('opens on the side it is given', () => {
+    render(<KebabMenu label="Options" items={() => [{ label: 'A' }]} side="top" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Options' }))
+    expect(screen.getByRole('menu').parentElement).toHaveAttribute('data-side', 'top')
+  })
+
   it('stops the native action of a disabled custom trigger', () => {
     const submit = vi.fn((event: SubmitEvent) => event.preventDefault())
     render(

@@ -16,6 +16,8 @@ import ActivityPage from "./ActivityPage";
 import BuyStatusPage from "./BuyStatusPage";
 import { saveReceipt, type SuccessNavState } from "./receipt";
 import SuccessPage from "./SuccessPage";
+import { resetConfirmedForTests } from "../market/lib/confirmed-sales";
+import { setRpcTransport } from "../market/lib/rpc";
 
 function renderAt(node: React.ReactNode, { openExternal, ...s }: Partial<DemoScenario> & { path: string; pattern?: string; openExternal?: (url: string) => void }) {
   const demo = createDemo({ session: "web3", ...s });
@@ -505,6 +507,8 @@ describe("the activity page", () => {
       ["processing", null, "credited", "Completed"],
       ["credited", null, "reversed", "Reversed"],
       ["credited", null, "partially_reversed", "Partly reversed"],
+      ["unavailable", "Couldn't reopen it right now.", "initiated", "Unfinished"],
+      ["unavailable", null, "processing", "Processing"],
     ])("answered %s, opens no page and says %s of an order now %s", async (status, text, now, pill) => {
       const openExternal = vi.fn();
       let listed = "initiated";
@@ -517,6 +521,7 @@ describe("the activity page", () => {
           userCreditOrders: reads,
           resumePackOrder: () => {
             listed = now;
+            if (status === "unavailable") return { status: 502, body: { error: "stripe" } };
             return { status: 409, body: { ok: false, error: "order is no longer payable", status } };
           },
           sales: () => ({ data: [], total: 0 }),
@@ -928,6 +933,29 @@ describe("the success page (receipt)", () => {
       `https://polygonscan.com/tx/0x${"a".repeat(64)}`,
       `https://polygonscan.com/tx/0x${"b".repeat(64)}`,
     ]);
+  });
+
+  it("says the items are in My Items after a reload once the chain names the buyer, and reads out only that", async () => {
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    onTestFinished(
+      setRpcTransport(async (_chain, method) => {
+        if (method !== "eth_call") throw new Error("down");
+        await answered;
+        return `0x${BOOK.buyer.slice(2).toLowerCase().padStart(64, "0")}`;
+      }),
+    );
+    onTestFinished(() => (resetConfirmedForTests(), sessionStorage.clear()));
+    const item = { name: "Rainbow Hat", image: "", category: "wearable" };
+    resetConfirmedForTests();
+    sessionStorage.setItem("dcl-shop-bought:v1", JSON.stringify([{ kind: "token", contractAddress: BOOK.collection, tokenId: ((3n << 216n) | 1n).toString(), hash: `0x${"a".repeat(64)}`, tradeId: null, item, account: BOOK.buyer.toLowerCase(), chainId: 137, at: Date.now() - 60_000 }]));
+    saveReceipt({ ...RECEIPT, items: [{ name: "Rainbow Hat", quantity: 1, method: "credits", contractAddress: BOOK.collection, itemId: "3", chainId: 137 }] });
+    renderAt(<SuccessPage />, { path: "/shop/success" });
+    const said = await screen.findByRole("status");
+    expect(said).toHaveTextContent(/^Your purchase was successful!$/);
+    expect(said).toHaveAttribute("aria-atomic", "false");
+    await act(async () => answer());
+    await waitFor(() => expect(said).toHaveTextContent("You can find your item in the My Items tab."));
   });
 
   it("shows each item as its card, with its rarity's glow, its category and what it cost", async () => {

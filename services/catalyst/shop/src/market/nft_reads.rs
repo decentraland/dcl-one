@@ -3951,12 +3951,14 @@ pub(super) async fn list_page_at(
     Ok((
         rows.iter()
             .map(|r| {
-                row_to_result(
+                let mut result = row_to_result(
                     r,
                     &parcels,
                     &state.settings.land_image_base_url,
                     state.settings.catalogue(),
-                )
+                );
+                result.nft.image = state.settings.item_image(result.nft.image);
+                result
             })
             .collect(),
         total.min(MAX_WINDOW),
@@ -4951,6 +4953,19 @@ mod tests {
     /// The owner of [`seed_owner_reads`].
     const OWNER_READS_OWNER: &str = "0x00000000000000000000000000000000000000aa";
 
+    // These parity matrices bind many windows to the same SQL. Exercise a
+    // custom plan for the first window of every shape, then let PostgreSQL
+    // reuse a generic plan for the remaining limits and offsets. The setting
+    // ends with the transaction, before any independent plan checks.
+    async fn parity_window_plan(tx: &mut PgConnection, window: usize) {
+        let mode = match window {
+            0 => "SET LOCAL plan_cache_mode = force_custom_plan",
+            1 => "SET LOCAL plan_cache_mode = force_generic_plan",
+            _ => return,
+        };
+        sqlx::query(mode).execute(tx).await.unwrap();
+    }
+
     /// An owner's read that looks each candidate's orders up answers, page
     /// and total, row for row as without the owner gate (`owner_v3` and the
     /// legacy probe's fence), on one snapshot: with the listing legs off and
@@ -5021,7 +5036,10 @@ mod tests {
                                 s.names = true;
                                 s.land = true;
                             }
-                            for (first, skip) in [(2, 0), (3, 2), (50, 0)] {
+                            for (window, (first, skip)) in
+                                [(2, 0), (3, 2), (50, 0)].into_iter().enumerate()
+                            {
+                                parity_window_plan(&mut tx, window).await;
                                 // The route's on-sale statement of a small
                                 // owner's own Polygon tokens, and of the
                                 // listed tokens.
@@ -6238,6 +6256,7 @@ mod tests {
             out.sort();
             out
         };
+        let mut tx = pool.begin().await.unwrap();
         let mut compared = 0;
         let mut on_sale_cases = 0;
         // An owner's read, and the lessor's page over the same owner, which
@@ -6278,7 +6297,7 @@ mod tests {
                     s.names = true;
                     s.land = true;
                 }
-                for (first, skip) in [
+                for (window, (first, skip)) in [
                     (2, 0),
                     (3, 2),
                     (2, 1),
@@ -6289,7 +6308,11 @@ mod tests {
                     (4, 7),
                     (50, 0),
                     (5, 30),
-                ] {
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    parity_window_plan(&mut tx, window).await;
                     let ((page, args), (total, total_args)) =
                         build_nfts_query(&f, s, land, first, skip, now, None);
                     if filters.is_empty() && sort == "newest" && first == 2 && skip == 0 {
@@ -6297,13 +6320,13 @@ mod tests {
                         // collection NFTs and seven LAND/estate rights.
                         let count: i64 =
                             sqlx::query_scalar_with(sqlx::AssertSqlSafe(total), total_args)
-                                .fetch_one(&pool)
+                                .fetch_one(&mut *tx)
                                 .await
                                 .unwrap();
                         assert_eq!(count, 25);
                     }
                     let got = sqlx::query_with(sqlx::AssertSqlSafe(page), args)
-                        .fetch_all(&pool)
+                        .fetch_all(&mut *tx)
                         .await
                         .unwrap();
                     // An owner past LARGE_OWNER_TOKENS: the same page, read
@@ -6323,7 +6346,7 @@ mod tests {
                         );
                         Some(
                             sqlx::query_with(sqlx::AssertSqlSafe(page), args)
-                                .fetch_all(&pool)
+                                .fetch_all(&mut *tx)
                                 .await
                                 .unwrap(),
                         )
@@ -6359,7 +6382,7 @@ mod tests {
                         sort_sql(f.sort_by)
                     ));
                     let want = sqlx::query_with(sqlx::AssertSqlSafe(bld.sql), bld.args)
-                        .fetch_all(&pool)
+                        .fetch_all(&mut *tx)
                         .await
                         .unwrap();
                     assert_eq!(ids(&got), ids(&want), "{q:?} first={first} skip={skip}");
@@ -6374,7 +6397,7 @@ mod tests {
                         )),
                         args,
                     )
-                    .fetch_all(&pool)
+                    .fetch_all(&mut *tx)
                     .await
                     .unwrap();
                     assert_eq!(
@@ -6400,7 +6423,7 @@ mod tests {
                         };
                         let (sql, args) = combined();
                         let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
-                            .fetch_all(&pool)
+                            .fetch_all(&mut *tx)
                             .await
                             .unwrap();
                         let capped: i64 = rows[0].get("on_sale_capped_total");
@@ -6418,7 +6441,7 @@ mod tests {
                             )),
                             args,
                         )
-                        .fetch_all(&pool)
+                        .fetch_all(&mut *tx)
                         .await
                         .unwrap();
                         assert_eq!(
@@ -6428,7 +6451,7 @@ mod tests {
                         );
                         let (total, args) = build_nfts_total(&f, s, land, now, None);
                         let total: i64 = sqlx::query_scalar_with(sqlx::AssertSqlSafe(total), args)
-                            .fetch_one(&pool)
+                            .fetch_one(&mut *tx)
                             .await
                             .unwrap();
                         assert_eq!(capped, total, "{q:?} first={first} skip={skip}");
@@ -6445,6 +6468,7 @@ mod tests {
                 }
             }
         }
+        tx.rollback().await.unwrap();
         assert!(compared > 200, "the cases read rows: {compared}");
         assert!(on_sale_cases >= 150, "on-sale cases: {on_sale_cases}");
         // The listed rows, cheapest first: v3 listings by the tokens' owners
@@ -8893,6 +8917,7 @@ mod tests {
             },
             LastSale::default(),
         ];
+        let mut tx = pool.begin().await.unwrap();
         let (mut walked, mut compared) = (0, 0);
         let (mut bounded_complete, mut bounded_short) = (0, 0);
         for filters in [
@@ -8918,7 +8943,7 @@ mod tests {
             }
             assert_eq!(walks_sold(&f), f.owner.is_none(), "{q:?}");
             for last_sale in admissions {
-                for (first, skip) in [
+                for (window, (first, skip)) in [
                     (3, 0),
                     (5, 2),
                     (1, 9),
@@ -8929,7 +8954,11 @@ mod tests {
                     (8, 50),
                     (24, 0),
                     (200, 0),
-                ] {
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    parity_window_plan(&mut tx, window).await;
                     // Routed to the walk with no limit to its budget: the lane
                     // reads the page wherever it may.
                     let unbounded = Some(SoldBudget::default());
@@ -8948,7 +8977,7 @@ mod tests {
                     );
                     assert!(!whole.contains("DISTINCT ON (d.network"), "{q:?}");
                     let got = sqlx::query_with(sqlx::AssertSqlSafe(page), args)
-                        .fetch_all(&pool)
+                        .fetch_all(&mut *tx)
                         .await
                         .unwrap();
                     let mut bld = Builder::new();
@@ -8980,7 +9009,7 @@ mod tests {
                         sort_sql(f.sort_by)
                     ));
                     let want = sqlx::query_with(sqlx::AssertSqlSafe(bld.sql), bld.args)
-                        .fetch_all(&pool)
+                        .fetch_all(&mut *tx)
                         .await
                         .unwrap();
                     assert_eq!(
@@ -9006,7 +9035,7 @@ mod tests {
                                 Some(SoldBudget::rows(budget)),
                             );
                             let bounded = sqlx::query_with(sqlx::AssertSqlSafe(page), args)
-                                .fetch_all(&pool)
+                                .fetch_all(&mut *tx)
                                 .await
                                 .unwrap();
                             if !bounded.is_empty() {
@@ -9024,6 +9053,7 @@ mod tests {
                 }
             }
         }
+        tx.rollback().await.unwrap();
         assert!(walked > 300, "the lane read the pages: {walked}");
         assert!(compared > 300, "the cases read rows: {compared}");
         assert!(

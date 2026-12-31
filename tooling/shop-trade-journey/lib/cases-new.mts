@@ -1,12 +1,19 @@
 // The catalogue's first area: a new item, bought from its creator.
+import { copyPage } from "./watch.mts";
 import { formatEther, parseEther } from "viem";
 import { passLogin, switchAccount } from "./actor.mts";
 import { fundsOf } from "./funding.mts";
-import { asItem, byEmail, CREATOR, DOLLARS, errorSaid, fromStore, INBOX, manaPermission, MOCK_CARD, mustSay, needsGas, owned, pick, seesFunds, seesPermission, signsInByEmail, STAGED_FUNDS, STAGED_PERMISSION, STRIPE, variants, waits, WHO_PAID } from "./case.mts";
+import { asItem, byEmail, CREATOR, DOLLARS, errorSaid, fromStore, manaPermission, mustSay, needsGas, owned, pick, seesFunds, seesPermission, signsInByEmail, STAGED_FUNDS, STAGED_PERMISSION, variants, waits, WHO_PAID } from "./case.mts";
 import { appears, buyButton, catalogue, followPurchase, itemUrl, payButton, resales, reviewItem, text, type Item, type ItemRow, type Token } from "./shop.mts";
+import { cardsPaused, ITEM_BY_CARD } from "./cases-card.mts";
+import { WITH_BOTH, WITH_CREDITS } from "./cases-credits.mts";
+import { COVER_EMAIL } from "./create.mts";
+import { noReceipts } from "./card.mts";
+import { about, asCreator, finds, listsInStore, notificationHat, OFF_SALE, ON_SALE, storePage, type Made } from "./creator.mts";
+import { nowOnSale } from "./notifications.mts";
 import { noGas } from "./given.mts";
-import { buyOne, CREATOR_NOTICE, lower, PAGE_MS, purchase, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
-import { buysNew, letsSpendMana, payment, STORE, whenRelayIsDown } from "./stops.mts";
+import { EMOTES, buyOne, CREATOR_NOTICE, lower, notified, PAGE_MS, purchase, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
+import { buysNew, letsSpendMana, payment, sellsNew, STORE, whenRelayIsDown } from "./stops.mts";
 import { fakeRelay, OFFERS, realRelay, restage, stage, type Relayed } from "./stage.mts";
 
 /** `relayOnly`: the wallet may not pay when the relay takes nothing, which is what one of the variants is about. */
@@ -30,12 +37,13 @@ const FIRST = (c: Context, relayOnly = false, starts = () => {}, x = c.b): Step[
       },
     },
     bar.step,
+    copyPage(c, x, () => token),
     owned(c, x, () => token),
   ];
 };
 
 /** A buys with the permission already given: one signature, or whatever `run` puts in its way. */
-const AGAIN = (c: Context, item: () => Item, price = c.price): Step[] => {
+const AGAIN = (c: Context, item: () => Item, shelf?: string): Step[] => {
   let token!: Token;
   const bar = topBar(c, c.a);
   return [
@@ -43,7 +51,7 @@ const AGAIN = (c: Context, item: () => Item, price = c.price): Step[] => {
     {
       name: "A buys a new item with MANA, with no permission asked", part: "when",
       actor: "A",
-      stops: (asked) => buysNew(c.a.address, [{ item: item(), price }])(asked),
+      stops: (asked) => buysNew(c.a.address, [{ item: item(), price: c.price }])(asked),
       async run(s) {
         const bought = await buyOne(c, s, "mana", bar.during, c.a, item());
         token = bought.token;
@@ -52,7 +60,8 @@ const AGAIN = (c: Context, item: () => Item, price = c.price): Step[] => {
       },
     },
     bar.step,
-    owned(c, c.a, () => token),
+    copyPage(c, c.a, () => token, item),
+    owned(c, c.a, () => token, shelf),
   ];
 };
 
@@ -88,6 +97,7 @@ const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
             return bought.detail;
           },
         },
+        copyPage(c, c.a, () => token),
         owned(c, c.a, () => token),
       ];
     },
@@ -146,6 +156,7 @@ const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
               return `Paid ${c.price} MANA for one token`;
             },
           } satisfies Step,
+          copyPage(c, c.a, () => token),
           owned(c, c.a, () => token),
         ] : []),
       ];
@@ -153,36 +164,41 @@ const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
   },
   {
     v: "f", title: "A says no in the wallet, and can try again", roles: { a: one }, sends: "alone",
-    steps: (c) => [
-      manaPermission(c, c.a, STORE, "the Collection Store", true),
-      {
-        name: "A presses Buy, and rejects the signature", part: "when",
-        actor: "A",
-        asks: [buysNew(c.a.address, [{ item: c.item, price: c.price }])],
-        async run(s) {
-          await reviewItem(c.a.page, c.sites, c.item, "mana", s);
-          c.a.wallet.refuses = true;
-          await payButton(c.a.page).click({ timeout: PAGE_MS });
-          const words = await errorSaid(c.a, s);
-          await s.shot("what the Shop says");
-          return mustSay(words, /cancel|reject|declin/i);
+    steps(c) {
+      let token!: Token;
+      return [
+        manaPermission(c, c.a, STORE, "the Collection Store", true),
+        {
+          name: "A presses Buy, and rejects the signature", part: "when",
+          actor: "A",
+          asks: [buysNew(c.a.address, [{ item: c.item, price: c.price }])],
+          async run(s) {
+            await reviewItem(c.a.page, c.sites, c.item, "mana", s);
+            c.a.wallet.refuses = true;
+            await payButton(c.a.page).click({ timeout: PAGE_MS });
+            const words = await errorSaid(c.a, s);
+            await s.shot("what the Shop says");
+            return mustSay(words, /cancel|reject|declin/i);
+          },
         },
-      },
-      {
-        name: "A tries again, and the wallet is asked again", part: "then",
-        actor: "A",
-        stops: buysNew(c.a.address, [{ item: c.item, price: c.price }]),
-        async run(s) {
-          await c.a.page.getByTestId("buy-modal").getByRole("button", { name: /try again|retry/i }).click();
-          await appears(c.a.page, s, payButton(c.a.page));
-          await s.shot("the purchase, open again");
-          await purchase(c, s, 1, async () => {
-            await payButton(c.a.page).click();
-            await followPurchase(c.a.page, s);
-          });
+        {
+          name: "A tries again, and the wallet is asked again", part: "then",
+          actor: "A",
+          stops: buysNew(c.a.address, [{ item: c.item, price: c.price }]),
+          async run(s) {
+            await c.a.page.getByTestId("buy-modal").getByRole("button", { name: /try again|retry/i }).click();
+            await appears(c.a.page, s, payButton(c.a.page));
+            await s.shot("the purchase, open again");
+            const bought = await purchase(c, s, 1, async () => {
+              await payButton(c.a.page).click();
+              await followPurchase(c.a.page, s);
+            });
+            token = bought.minted[0]!;
+          },
         },
-      },
-    ],
+        copyPage(c, c.a, () => token),
+      ];
+    },
   },
   {
     v: "g", title: "not enough MANA", roles: { a: one },
@@ -296,7 +312,7 @@ const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
             return `“${row.name}” costs ${c.price} MANA`;
           },
         },
-        ...AGAIN(c, () => item),
+        ...AGAIN(c, () => item, EMOTES),
       ];
     },
   },
@@ -304,26 +320,11 @@ const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
   waits("n", "priced in dollars and paid in MANA", DOLLARS, "The item has a price in dollars", "A buys it with MANA", "A paid that price at the rate of the moment"),
 ]);
 
-const WITH_CREDITS = variants("UC-02", "Buy a new item with Credits", [
-  waits("a", "a wallet account", MOCK_CARD, "A has test Credits", "A buys the item with Credits", "A owns it, and its Credits went down by the price"),
-  byEmail("b", "an email account", `${INBOX}; ${MOCK_CARD}`, ["A signs in with the code from the email", "A buys the item with Credits", "A owns it, and its Credits went down by the price"]),
-  waits("c", "with both Credits and MANA, Credits come ticked", MOCK_CARD, "A has test Credits and MANA", "A opens the purchase", "Credits come ticked, and A can change to MANA"),
-  waits("d", "A leaves after signing, and the Credits are on hold", MOCK_CARD, "A has test Credits", "A signs the purchase and closes the page", "The Credits come back or are spent, never both"),
-  waits("e", "the relay refuses, so the wallet sends it and pays", MOCK_CARD, "A has test Credits", "A buys the item, and the relay refuses to send it", "The wallet is asked to send it and pay the gas"),
-  waits("f", "with a creator's discount", `${CREATOR}; ${MOCK_CARD}`, "The creator has a discount on the item", "A buys it with Credits", "A paid the discounted price"),
-  byEmail("g", "a social account", `a social account the tests can use; ${MOCK_CARD}`, ["A signs in with Google", "A buys the item with Credits", "A owns it, and its Credits went down by the price"]),
-]);
-const SPLIT = `the flag shop-credits-mana-split, and ${MOCK_CARD}`;
-const BOTH = variants("UC-03", "Pay with Credits and MANA together", [
-  waits("a", "a wallet account", SPLIT, "A has fewer Credits than the price, and MANA for the rest", "A ticks both and presses Buy", "A paid with all its Credits and the rest in MANA"),
-  waits("b", "together they don't cover the price", SPLIT, "A's Credits and MANA together are less than the price", "A ticks both", "The Shop says what is missing, and Buy is off"),
-  byEmail("c", "an email account isn't offered it", `${INBOX}; ${SPLIT}`, ["A signs in with the code from the email", "A opens the purchase", "The two can't be ticked together"]),
-]);
-
 const SHORT = variants("UC-04", "Not enough Credits, and no MANA to pay with", [
   {
     v: "a", title: "cards are paused", roles: { a: "a new account, with no Credits and no MANA" }, newcomer: true,
     steps: (c) => [
+      cardsPaused(c),
       {
         name: "A presses Buy now with nothing to pay with", part: "when",
         actor: "A",
@@ -340,7 +341,7 @@ const SHORT = variants("UC-04", "Not enough Credits, and no MANA to pay with", [
         actor: "A",
         async run() {
           const dialog = c.a.page.getByTestId("buy-modal");
-          if (await payButton(c.a.page).or(c.a.page.locator('[data-testid="buy-modal-buy"]:not([disabled])')).count()) throw new Error("the dialog lets A buy");
+          if (await payButton(c.a.page).count()) throw new Error("the dialog lets A buy");
           const said = mustSay(await text(c.a.page, "buy-modal-card-closed"), /by card is paused/);
           await dialog.getByRole("button", { name: "Cancel" }).click();
           await dialog.waitFor({ state: "hidden", timeout: 10_000 });
@@ -349,15 +350,14 @@ const SHORT = variants("UC-04", "Not enough Credits, and no MANA to pay with", [
       },
     ],
   },
-  waits("b", "buys a pack with a test card, and the purchase goes on by itself", STRIPE, "A has no MANA and too few Credits", "A buys a pack of Credits at the card page and comes back", "The purchase finishes by itself"),
-  waits("c", "cancels at the card page", STRIPE, "A has no MANA and too few Credits", "A cancels at the card page", "A is back in the dialog, and nothing was charged"),
-  waits("d", "the price goes up meanwhile", STRIPE, "A has no MANA and too few Credits", "A buys a pack, and the price goes up", "The Credits arrive, and the item waits for a new Buy"),
-  byEmail("e", "an email account buys the pack and the item", `${INBOX}; ${STRIPE}`, ["A signs in with the code from the email", "A buys a pack of Credits at the card page and comes back", "The purchase finishes by itself"]),
+  ...ITEM_BY_CARD,
 ]);
 
 const noBuy = async (x: Person) => {
   if (await buyButton(x.page).isVisible()) throw new Error("the page offers to buy it");
 };
+/** Long enough for the site to have seen an item off sale since someone asked about it. */
+const WATCH_MS = 150_000;
 const NOT_BOUGHT = variants("UC-05", "An item that can't be bought", [
   {
     v: "a", title: "it isn't on sale", roles: { a: "looks at the item" },
@@ -419,7 +419,32 @@ const NOT_BOUGHT = variants("UC-05", "An item that can't be bought", [
       },
     }],
   },
-  waits("c", "the creator's own item", CREATOR, "A created the item", "A opens its page", "The page doesn't offer to buy it"),
+  {
+    v: "c", title: "the creator's own item", roles: { a: "looks at the item that it made" }, ...asCreator(ON_SALE!), sends: undefined,
+    steps: (c) => {
+      let item!: Made;
+      return [
+        finds(c, ON_SALE!, i => item = i),
+        {
+          name: "A opens its page, and can't buy it", part: "then",
+          actor: "A",
+          async run(s) {
+            await c.a.page.goto(itemUrl(c.sites, item));
+            await c.a.page.getByTestId("payment-panel").or(c.a.page.getByTestId("detail-not-for-sale")).first().waitFor({ timeout: PAGE_MS });
+            // What it can be paid with comes after its price.
+            await c.a.page.waitForTimeout(3000);
+            if (!(await buyButton(c.a.page).isVisible())) return "The page offers no way to buy it";
+            await s.shot("the page, which offers to buy it");
+            await buyButton(c.a.page).click();
+            const said = c.a.page.getByRole("dialog").getByText(/your own (listing|item)/i).first();
+            await said.or(payButton(c.a.page)).first().waitFor({ timeout: PAGE_MS });
+            if (await payButton(c.a.page).count()) throw new Error("the page offers to buy it, and Buy can be pressed");
+            return `The page offers to buy it, and then says “${(await said.innerText()).trim()}”`;
+          },
+        },
+      ];
+    },
+  },
   {
     v: "d", title: "its price can't be checked", roles: { a: "looks at the item" },
     note: "Staged: the site's answer about prices fails.",
@@ -473,7 +498,90 @@ const NOT_BOUGHT = variants("UC-05", "An item that can't be bought", [
       },
     }],
   },
-  waits("f", "A is told when it goes on sale", CREATOR, "A asked to be told about the item", "Its creator puts it on sale", "A gets the notification"),
+  needsGas({
+    v: "f", title: "someone asks to be told, and it goes on sale", unfilmed: true, roles: { a: "sells its collection", b: "asks to be told" }, ...asCreator(OFF_SALE!),
+    pending: async (sites, run) => (await asCreator(OFF_SALE!).pending!(sites, run)) ?? (await noReceipts()),
+    steps: (c) => {
+      let item!: Made;
+      let asked = 0;
+      let confirmed: Item | undefined;
+      return [
+        {
+          name: "A owns the unlisted wearable in the dedicated collection", actor: "Chain", part: "given",
+          async run() {
+            item = await notificationHat(c.sites, c.a.address, c.chain);
+            return "Item " + item.itemId;
+          },
+        },
+        {
+          name: "B checks the empty form and asks to be notified", part: "when",
+          actor: "B",
+          async run(s) {
+            const { page } = c.b;
+            // The address is of the tests, and nothing that is pictured or filmed may show it.
+            await page.addInitScript(COVER_EMAIL);
+            await page.goto(itemUrl(c.sites, item));
+            const [form, waiting] = [page.getByTestId("notify"), page.getByTestId("notify-subscribed")];
+            const notice = c.notice;
+            if (!notice) throw new Error("B's test wallet cannot check this notification");
+            const target = { contract: item.contract, itemId: item.itemId };
+            if (await notice.read(target) !== "absent" || await waiting.isVisible())
+              throw new Error("B is already subscribed. The existing request was left untouched");
+            await form.waitFor({ timeout: PAGE_MS });
+            const field = form.getByRole("textbox");
+            if (await field.inputValue() !== "") throw new Error("B's notification form must be empty");
+            await field.fill(notice.email).catch(() => { throw new Error("Could not enter the test inbox"); });
+            await s.shot("the email that B leaves");
+            try {
+              const [reply] = await Promise.all([
+                page.waitForResponse(r => r.url() === c.sites + "/shop-api/v1/notify-requests" &&
+                  r.request().method() === "POST" && r.request().frame() === page.mainFrame(), { timeout: PAGE_MS }),
+                form.getByRole("button", { disabled: false }).click(),
+              ]);
+              const sent = reply.request().postDataJSON();
+              if (reply.request().redirectedFrom() || reply.status() !== 201 || (await reply.json())?.ok !== true ||
+                  sent.contractAddress.toLowerCase() !== target.contract || sent.itemId !== target.itemId ||
+                  sent.chainId !== c.chain.chain.id || sent.email !== notice.email)
+                throw new Error();
+              confirmed = target;
+            } catch {
+              throw new Error("Reconcile B's item notification. The request was not confirmed");
+            }
+            await waiting.waitFor({ timeout: PAGE_MS });
+            asked = Date.now();
+            return `The page says “${await text(page, "notify-subscribed")}”`;
+          },
+        },
+        {
+          name: "A puts it on sale in My store, with one signature", part: "when",
+          actor: "A",
+          stops: about(() => item, (i) => sellsNew(i, 2, i.available)),
+          async run(s) {
+            // The site looks once a minute, and tells of what it saw off sale first.
+            await c.a.page.waitForTimeout(Math.max(0, asked + WATCH_MS - Date.now()));
+            return listsInStore(c, s, { name: item.name, credits: 2 });
+          },
+        },
+        storePage(c, { name: OFF_SALE!, credits: 2 }),
+        { ...notified(c, c.b, "the item is available", () => nowOnSale(item)),
+          name: "B sees the item available in the bell. Email delivery is outside this check" },
+        {
+          name: "B clears the notification request for this item", part: "after", actor: "B", always: true, onFailure: "goes on",
+          async run() {
+            if (!confirmed) return "No confirmed request to clear";
+            const target = confirmed;
+            confirmed = undefined;
+            try {
+              const state = await c.notice!.read(target);
+              if (state === "absent") return "No pending request remained";
+              if (state === "pending" && await c.notice!.clear(target) === 1) return "Cleared B's confirmed request";
+            } catch { /* Leave an uncertain outcome for the operator. */ }
+            throw new Error("Reconcile B's item notification before another run");
+          },
+        },
+      ];
+    },
+  }, `a pass that spends gas, and ${CREATOR}`),
   {
     v: "g", title: "a new item on Ethereum, which the Shop doesn't sell", roles: { a: "looks at the item" },
     steps: (c) => [{
@@ -578,4 +686,4 @@ const CHANGES = variants("UC-06", "Something changes while the purchase is open"
   },
 ]);
 
-export const BUY_NEW: readonly Scenario[] = [...WITH_MANA, ...WITH_CREDITS, ...BOTH, ...SHORT, ...NOT_BOUGHT, ...CHANGES];
+export const BUY_NEW: readonly Scenario[] = [...WITH_MANA, ...WITH_CREDITS, ...WITH_BOTH, ...SHORT, ...NOT_BOUGHT, ...CHANGES];

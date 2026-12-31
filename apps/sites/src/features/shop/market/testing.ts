@@ -2,18 +2,24 @@
 // typed-data signatures recover to its address, as a wallet's would), recording every transaction it is
 // asked to send, and an in-memory JSON-RPC answering the reads and receipts those flows make.
 
-import { decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodeFunctionResult, type Abi, type Hex } from "viem";
+import { resetHeadsForTests } from "@web-core/shop-rpc";
+import { decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodeFunctionResult, toFunctionSelector, type Abi, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { noteSent } from "@shop/market/lib/sent";
 import { createShopClient, type ShopClient } from "@shop/api/shop";
 import type { ChainId } from "@shop/model/chain";
+import { MULTICALL3, MULTICALL_ABI } from "@shop/model/multicall";
 import type { Bid } from "@shop/market/lib/api";
-import { LEGACY_BID, LEGACY_BID_ABI, LEGACY_MARKETPLACE_ABI } from "@shop/market/lib/contracts";
-import { setRpcTransport } from "./lib/rpc";
+import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, LEGACY_BID, LEGACY_BID_ABI, LEGACY_MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
+import { RpcError, setRpcTransport } from "./lib/rpc";
 import { createManaListing, TRADE_ASSET, usdCentsToUsdWei, type TradeCreation, type TradeDeps } from "./lib/trades";
 import type { ReceiptLog } from "./lib/tx";
+
+/** What a collection answers of an item whose stub says nothing of it: 100 copies, none issued. */
+const PLENTY = ["common", 100n, 0n, 0n, `0x${"0".repeat(40)}`, "", ""];
+const GET_NONCE = toFunctionSelector("getNonce(address)");
 
 export const TEST_KEY: Hex = "0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318";
 
@@ -100,12 +106,36 @@ export const STALL = Symbol("stall");
 /** `block`: the one the call is asked as of, or null for the newest. */
 export type ContractStub = { abi: Abi; answer: (functionName: string, args: readonly unknown[], block: number | null) => unknown };
 
+/** A collection whose every token `seller` holds, and lets each of `operators` take. */
+export const heldBy = (seller: string, ...operators: string[]): ContractStub => ({
+  abi: [...ERC721_ABI, ...COLLECTION_V2_ABI],
+  answer: (fn, args) => {
+    const [owner, operator] = args.map((a) => String(a).toLowerCase());
+    if (fn === "ownerOf") return seller;
+    if (fn === "getApproved") return `0x${"0".repeat(40)}`;
+    if (fn === "isApprovedForAll") return owner === seller.toLowerCase() && operators.some((o) => o.toLowerCase() === operator);
+    return 0n;
+  },
+});
+
+/** The marketplace of older orders, with `seller`'s order for each token at `price`, which ends in the year 2096. */
+export const orderedBy = (seller: string, price: bigint, id: Hex = `0x${"01".repeat(32)}`): ContractStub => ({
+  abi: LEGACY_MARKETPLACE_ABI,
+  answer: (_, args) => [id, seller, args[0], price, 4_000_000_000n],
+});
+
+/** MANA of which everyone holds `holds` and lets any contract take `allows`: plenty of both by default. */
+export function manaStub(holds: () => bigint = () => 10n ** 24n, allows: () => bigint = holds): ContractStub {
+  return { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "balanceOf" ? holds() : fn === "allowance" ? allows() : 0n) };
+}
+
 /**
  * The Bid contract holding a legacy `bid` as its row says, or as `held` changes it: at index 3 of the token's `count` bids (4 by
- * default). A count of 3 or less holds it no more.
+ * default). A count of 3 or less holds it no more. Its bidder can pay it.
  */
 export function legacyBidStub(bid: Bid, held: { id?: string; bidder?: string; price?: bigint; expiresAt?: bigint; count?: bigint } = {}): Record<string, ContractStub> {
   return {
+    [manaToken(bid.chainId).address]: manaStub(),
     [LEGACY_BID[bid.chainId]!.address]: {
       abi: LEGACY_BID_ABI,
       answer: (fn, args) => {
@@ -149,14 +179,17 @@ export function fakeChain(opts: {
   calls?: { chainId: ChainId; method: string; params: unknown[] }[];
   /** The token's chain, when `code` is only that chain's. */
   chainId?: ChainId;
-  /** The newest block of the node that answers each time (100 by default), and the block its receipts say they mined in; without it they name none. */
-  head?: () => number;
-  minedIn?: number;
+  /** The newest block of the node that answers each time (100 by default; anything but a number is answered as it is), and the block its receipts say they mined in (0 by default; null: they name none). */
+  head?: () => unknown;
+  minedIn?: number | null;
   /** What each transaction logged, by its hash; without it, nothing. */
   logs?: (hash: string) => ReceiptLog[];
   /** The newest block's time, in seconds; without it nobody answers what time it is. */
   time?: number;
+  /** What a call sent by its own account takes (100,000 gas), at 100 gwei, and the balance that pays for it (1 whole token). `fails`: it would revert. Without it nobody answers them. */
+  fee?: { gas?: bigint; fails?: boolean; balance?: bigint };
 }): () => void {
+  resetHeadsForTests();
   const contracts = Object.fromEntries(Object.entries(opts.contracts ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
   const sender = opts.sender ?? "0x00000000000000000000000000000000000000aa";
   for (const hash of opts.nonces?.keys() ?? []) noteSent(hash, sender);
@@ -164,13 +197,39 @@ export function fakeChain(opts: {
     opts.calls?.push({ chainId, method, params });
     if (method === "eth_call") {
       const [{ to, data }] = params as [{ to: string; data: Hex }];
+      if (to === MULTICALL3) {
+        // One request answers them all: a read nobody answers is one that failed in it.
+        const result = decodeFunctionData({ abi: MULTICALL_ABI, data }).args![1]!.map(({ target, callData }) => {
+          try {
+            const stub = target === MULTICALL3 ? { abi: MULTICALL_ABI, answer: () => (opts.time === undefined ? STALL : BigInt(opts.time)) } : contracts[target.toLowerCase()]!;
+            const { functionName, args } = decodeFunctionData({ abi: stub.abi as Abi, data: callData });
+            return { success: true, returnData: encodeFunctionResult({ abi: stub.abi, functionName, result: stub.answer(functionName, args ?? [], null) } as never) };
+          } catch {
+            return { success: false, returnData: "0x" as Hex };
+          }
+        });
+        return encodeFunctionResult({ abi: MULTICALL_ABI, functionName: "tryAggregate", result });
+      }
       const stub = contracts[to.toLowerCase()];
       if (!stub) throw new Error(`no stub for ${to}`);
+      // The nonce a relayed call signs: 0 at a contract whose stub doesn't say it.
+      if (data.startsWith(GET_NONCE) && !stub.abi.some((item) => item.type === "function" && item.name === "getNonce")) return `0x${"0".repeat(64)}`;
       const decoded = decodeFunctionData({ abi: stub.abi, data });
       const asOf = (params as [unknown, string?])[1];
-      const result = stub.answer(decoded.functionName, decoded.args ?? [], asOf?.startsWith("0x") ? Number(asOf) : null);
+      const answered = stub.answer(decoded.functionName, decoded.args ?? [], asOf?.startsWith("0x") ? Number(asOf) : null);
+      const result = decoded.functionName === "items" && typeof answered !== "object" && answered !== STALL ? PLENTY : answered;
       if (result === STALL) return new Promise(() => {});
       return encodeFunctionResult({ abi: stub.abi, functionName: decoded.functionName, result } as never);
+    }
+    if (opts.fee) {
+      if (method === "eth_feeHistory") return { baseFeePerGas: ["0x0", `0x${(70n * 10n ** 9n).toString(16)}`] };
+      if (method === "eth_maxPriorityFeePerGas") return `0x${(30n * 10n ** 9n).toString(16)}`;
+      if (method === "eth_getBalance") return `0x${(opts.fee.balance ?? 10n ** 18n).toString(16)}`;
+      if (method === "eth_getCode" && !opts.code) return "0x";
+      if (method === "eth_estimateGas") {
+        if (opts.fee.fails) throw new RpcError("execution reverted", 3);
+        return `0x${(opts.fee.gas ?? 100_000n).toString(16)}`;
+      }
     }
     if (method === "eth_getCode" && (opts.code || opts.elsewhere)) {
       const asked = (params[0] as string).toLowerCase();
@@ -184,14 +243,17 @@ export function fakeChain(opts: {
       const [hash] = params as [string];
       if (opts.stalled?.has(hash)) return new Promise(() => {});
       if (opts.pending?.has(hash)) return null;
-      return { status: opts.reverted?.has(hash) ? "0x0" : "0x1", transactionHash: hash, logs: opts.logs?.(hash) ?? [], ...(opts.minedIn === undefined ? {} : { blockNumber: `0x${opts.minedIn.toString(16)}` }) };
+      return { status: opts.reverted?.has(hash) ? "0x0" : "0x1", transactionHash: hash, blockHash: `0x${"b".repeat(64)}`, transactionIndex: "0x0", logs: opts.logs?.(hash) ?? [], ...(opts.minedIn === null ? {} : { blockNumber: `0x${(opts.minedIn ?? 0).toString(16)}` }) };
     }
     if (method === "eth_getTransactionByHash" && opts.nonces) {
       const [hash] = params as [string];
       const nonce = opts.nonces.get(hash);
       return nonce === undefined ? null : { hash, from: sender, nonce: `0x${nonce.toString(16)}` };
     }
-    if (method === "eth_blockNumber") return `0x${(opts.head?.() ?? 100).toString(16)}`;
+    if (method === "eth_blockNumber") {
+      const head = opts.head ? opts.head() : 100;
+      return typeof head === "number" ? `0x${head.toString(16)}` : head;
+    }
     if (method === "eth_getBlockByNumber" && opts.time !== undefined) return { timestamp: `0x${opts.time.toString(16)}` };
     const tag = (params as [string, string])[1];
     if (method === "eth_getTransactionCount" && opts.counts && (tag === "latest" || tag === "pending")) return `0x${opts.counts[tag].toString(16)}`;

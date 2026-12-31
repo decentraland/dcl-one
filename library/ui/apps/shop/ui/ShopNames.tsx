@@ -1,6 +1,6 @@
 // The Shop's NAMEs section: UNIQUE NAME (a NAME to register, typed in the design's hero, then the banner on
 // what a NAME brings) and RESALE NAME (the NAMEs others resell, which the page lists). What the typed NAME
-// is (too long, taken, available…), its price and what CLAIM NAME and MAKE OFFER do come in as props; the
+// is (too long, taken, available…), its price and what CLAIM NAME and MAKE AN OFFER do come in as props; the
 // page checks the NAME and draws the nametag over the avatar from the same value.
 
 import { Chip } from '@hud/design'
@@ -53,7 +53,7 @@ export interface ShopNamesProps {
   /** The NAME's price in whole Credits, once known. */
   price?: number | null
   onClaim: (input: PressedWith) => void
-  /** A taken NAME's offer to its owner, on the Marketplace. Absent while its rollout is off: no MAKE OFFER. */
+  /** A taken NAME's offer to its owner, on the Marketplace. Absent while its rollout is off: no MAKE AN OFFER. */
   onMakeOffer?: () => void
   onRetry: () => void
   /** In the lobby's modal, narrower and shorter than the page: the frames fit the content's width and the column scrolls. */
@@ -185,7 +185,7 @@ function Feedback({
             <br />
             an offer to the owner.{' '}
             <button type="button" className={styles.makeOffer} data-external onClick={onMakeOffer}>
-              MAKE OFFER
+              MAKE AN OFFER
               <MaskIcon src={externalIcon} size={14} />
             </button>
           </span>

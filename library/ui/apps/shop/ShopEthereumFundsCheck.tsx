@@ -6,9 +6,9 @@ import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
 import { CopyFeedback } from '../../components/CopyFeedback/CopyFeedback'
 import { Spinner } from '../../components/Spinner/Spinner'
-import { GeneralCheck, GeneralEthereum, GeneralWarning } from '../../foundations/icons/general'
+import { GeneralCheck, GeneralEthereum, GeneralPolygonMatic, GeneralWarning } from '../../foundations/icons/general'
 import { ShopManaMark } from './ShopManaMark'
-import { shopEthereumChecks, type ShopEthereumCheck, type ShopEthereumFunds } from './shopEthereumFunds'
+import { shopEthereumChecks, type ShopEthereumCheck, type ShopEthereumFunds, type ShopFeeToken, type ShopUsdRate } from './shopEthereumFunds'
 import dialog from './ShopBuyManaDialog.module.css'
 import styles from './ShopEthereumPay.module.css'
 
@@ -25,10 +25,14 @@ export type ShopEthereumFundsCheckProps = {
   onItsWay?: { mana?: boolean; eth?: boolean }
   /** The account's address on Ethereum: where to send what is short, for who has it elsewhere or when nothing here sells it. */
   address?: string
-  /** Read the balances and the fee again. */
-  onRetry(): void
+  /** Read the balances and the fee again. Without it, what couldn't be read offers no Try again: the caller reads again by itself. */
+  onRetry?: () => void
+  /** What the network fee is paid in, for `feeOnly` with `walletFee`; `ethUsd` is that token's rate. */
+  feeToken?: ShopFeeToken
   /** A connected wallet sends it, and picks the most it pays: the ETH row checks and shows the likely fee alone. */
   walletFee?: boolean
+  /** ETH/USD, fresh: the ETH row also shows the likely fee in USD. Without it, or null, the fee shows in ETH alone. */
+  ethUsd?: ShopUsdRate | null
 }
 
 type RowProps = {
@@ -36,7 +40,7 @@ type RowProps = {
   label: string
   check: ShopEthereumCheck | null
   buy?: { label: string; onClick: () => void }
-  onRetry(): void
+  onRetry?: () => void
   /**
    * The row whose button (Try again, Buy MANA, Buy ETH) last took the keyboard focus, one for the dialog: focusing a
    * row's button makes that row the owner. Moving the focus to an element clears it; the button going away, or the
@@ -45,9 +49,21 @@ type RowProps = {
   focusOwner: MutableRefObject<string | null>
 }
 
+/** A check's detail, its line break drawn as one: a space before it keeps the two sentences apart when read out. */
+function DetailLines({ text }: { text: string }) {
+  const [first, second] = text.split('\n')
+  if (second === undefined) return <>{text}</>
+  return (
+    <span>
+      {first} <br />
+      {second}
+    </span>
+  )
+}
+
 function CheckRow({ icon, label, check, buy, onRetry, focusOwner }: RowProps) {
   const text = useRef<HTMLSpanElement>(null)
-  const acts = check !== null && (check.state === 'unknown' || (check.state === 'short' && buy !== undefined))
+  const acts = check !== null && ((check.state === 'unknown' && onRetry !== undefined) || (check.state === 'short' && buy !== undefined))
   useLayoutEffect(() => {
     if (acts || focusOwner.current !== label) return
     focusOwner.current = null
@@ -71,7 +87,7 @@ function CheckRow({ icon, label, check, buy, onRetry, focusOwner }: RowProps) {
         {buy.label}
       </Button>
     )
-  else if (check.state === 'unknown')
+  else if (check.state === 'unknown' && onRetry)
     status = (
       <Button size="sm" variant="secondary" onClick={onRetry}>
         Try again
@@ -88,7 +104,7 @@ function CheckRow({ icon, label, check, buy, onRetry, focusOwner }: RowProps) {
           <span className={styles.checkLabel}>{label}</span>
           <span className={styles.checkDetail} data-state={state}>
             {state === 'short' || state === 'unknown' ? <GeneralWarning size={14} aria-hidden="true" focusable="false" /> : null}
-            {check?.detail ?? 'Checking…'}
+            <DetailLines text={check?.detail ?? 'Checking…'} />
           </span>
         </span>
       </span>
@@ -110,8 +126,8 @@ function CheckRow({ icon, label, check, buy, onRetry, focusOwner }: RowProps) {
 }
 
 /** The rows, and where to send what is short. */
-export function ShopEthereumFundsCheck({ funds, feeOnly = false, onBuyMana, onBuyEth, onItsWay, address, onRetry, walletFee = false }: ShopEthereumFundsCheckProps) {
-  const checks = funds === 'checking' ? null : shopEthereumChecks(funds, { walletFee })
+export function ShopEthereumFundsCheck({ funds, feeOnly = false, onBuyMana, onBuyEth, onItsWay, address, onRetry, walletFee = false, ethUsd = null, feeToken = 'ETH' }: ShopEthereumFundsCheckProps) {
+  const checks = funds === 'checking' ? null : shopEthereumChecks(funds, { walletFee, ethUsd, feeToken })
   const focusOwner = useRef<string | null>(null)
   const names = (mana: boolean, eth: boolean) => [mana ? 'MANA' : null, eth ? 'ETH' : null].filter(Boolean).join(' and ')
   const short = { mana: !feeOnly && checks?.mana.state === 'short', eth: checks?.eth.state === 'short' }
@@ -130,8 +146,8 @@ export function ShopEthereumFundsCheck({ funds, feeOnly = false, onBuyMana, onBu
             focusOwner={focusOwner}
           />}
           <CheckRow
-            icon={<GeneralEthereum size={24} aria-hidden="true" focusable="false" />}
-            label="ETH for the network fee"
+            icon={feeToken === 'POL' ? <GeneralPolygonMatic size={24} aria-hidden="true" focusable="false" /> : <GeneralEthereum size={24} aria-hidden="true" focusable="false" />}
+            label={`${feeToken} for the network fee`}
             check={checks?.eth ?? null}
             buy={onBuyEth ? { label: onItsWay?.eth ? 'View status' : 'Buy ETH', onClick: onBuyEth } : undefined}
             onRetry={onRetry}

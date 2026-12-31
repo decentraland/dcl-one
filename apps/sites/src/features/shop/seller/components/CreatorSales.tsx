@@ -8,12 +8,14 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
 
-import { Button, Chip, EmptyState, FieldError, GeneralVerified, InputWebCreatorTools, Modal, WebSelect } from "@dcl/one-ui";
+import { Alert, Button, Chip, EmptyState, FieldError, GeneralVerified, InputWebCreatorTools, Modal, WebSelect } from "@dcl/one-ui";
+import { answersWarning } from "@shop/checkout/lib/last-try";
 import type { ChainId } from "@shop/model/chain";
 import { CENTS_PER_CREDIT, COUPON_PPM, creditsCeil, discountedCents, usdCents } from "@shop/model/money";
 import { dataUnavailable } from "@shop/market/lib/api";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { formatDate, LoadFailure, Loading, useShopProvider, useSignsInApp, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
+import { retryOf, warningText } from "../../market/components/tryAgain";
 import { useCreatorSales } from "../hooks";
 import {
   createCollectionSale,
@@ -278,9 +280,14 @@ export function SellerDiscountModal({
 function SaleRow({ sale, names }: { sale: CreatorSale; names: Record<string, string> }) {
   const qc = useQueryClient();
   const provider = useShopProvider();
+  // An email account can't end one yet: it isn't shown a button that does nothing.
+  const byEmail = useShopWallet().session.kind === "web2";
   const write = useWrite(false, { flow: "end_sale", chainId: sale.chainId });
   const status = liveSaleStatus(sale);
   const live = status === "active" || status === "scheduled";
+  // An earlier try to end it may still go through: the row says so, and only then may it be pressed again.
+  const exit = write.state.kind === "failed" ? retryOf(write.state.error) : null;
+  const warnedAt = useMemo(() => (exit ? Date.now() : 0), [exit]);
   return (
     <li className="mk-row" data-testid="shop-creator-sale" data-collections={sale.collections.map((c) => c.toLowerCase()).join(",")} data-status={status}>
       <div className="mk-row__main">
@@ -293,25 +300,32 @@ function SaleRow({ sale, names }: { sale: CreatorSale; names: Record<string, str
         </span>
       </div>
       <span className="mk-badge">{status}</span>
-      {live ? (
+      {live && !byEmail ? (
         <Button
           size="sm"
           variant="secondary"
           disabled={!provider || write.busy || write.state.kind === "done"}
           onClick={() =>
+            answersWarning(warnedAt) &&
             void write.run("Confirm in your wallet…", "Ended.", async (_progress, review) => {
               const hash = await endSale({ provider: provider!, review, sale });
               await qc.invalidateQueries({ queryKey: ["creator-sales"] });
               return hash;
-            })
+            }, exit ?? undefined)
           }
         >
-          End now
+          {exit ? "Try again" : "End now"}
         </Button>
       ) : (
         <span />
       )}
-      <WriteStatus state={write.state} />
+      {exit ? (
+        <Alert className="mk-write" tone="warning" role="alert">
+          {warningText(exit, false, "fee")}
+        </Alert>
+      ) : (
+        <WriteStatus state={write.state} />
+      )}
     </li>
   );
 }

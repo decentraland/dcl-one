@@ -2,7 +2,10 @@
 //! scoped trade read so purchase identity never depends on that page.
 use super::*;
 use crate::market::{
-    Source, orders, owned_items, unavailable,
+    Source,
+    catalogue::{self, Access, Purpose},
+    mirrors::Mirror,
+    orders, owned_items, unavailable,
     wire::{InvalidParameterError, is_address},
 };
 use alloy_primitives::U256;
@@ -136,6 +139,7 @@ fn page_sql(
         &mut b,
         state,
         &item.filters(),
+        None,
         rate,
         FeedClock::of(state, now),
     );
@@ -166,9 +170,15 @@ fn page_sql(
                   t.seller, t.mana_wei::numeric, NULL::bigint, t.usd_wei
            FROM ({trades}) t {exclude}
          )
-         SELECT counted.total, page.*, page.token::text AS token_id,
+         SELECT counted.total, counted.sole_seller, counted.single_copy, page.*, page.token::text AS token_id,
                 page.issue::text AS issued_id, page.mana::text AS mana_wei
-         FROM (SELECT count(*) AS total FROM eligible) counted
+         FROM (
+             SELECT count(*) AS total,
+                    CASE WHEN count(seller) = count(*) AND min(seller) = max(seller)
+                         THEN min(seller) END AS sole_seller,
+                    CASE WHEN count(token) = count(*) THEN min(token) = max(token) END AS single_copy
+             FROM eligible
+         ) counted
          LEFT JOIN LATERAL (
              SELECT e.*, true AS page_present FROM eligible e
              WHERE counted.total > {skip}
@@ -176,6 +186,15 @@ fn page_sql(
          ) page ON true ORDER BY {order}"
     ));
     Ok(b)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ListingPage {
+    data: Vec<Listing>,
+    total: i64,
+    sole_seller: Option<String>,
+    single_copy: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -201,10 +220,15 @@ async fn read(
         ));
     }
     let rate = mana_usd_rate(state).await?;
-    let mut read = priced_read(state, Some(item.network)).await?;
-    orders::require_item_book(state, &mut read.tx, item.network, read.now)
-        .await
-        .map_err(readers::index_source_error)?;
+    let mut read = catalogue::begin(
+        state,
+        Purpose::Priced,
+        &[Mirror::Items],
+        Some(item.network.graph()),
+        Access::ReadOnly,
+    )
+    .await?;
+    orders::require_item_book(state, &mut read.tx, item.network, read.now).await?;
     Ok((read, rate))
 }
 
@@ -217,11 +241,12 @@ pub(crate) async fn get_item_listings(
     let page = Page::parse(&p).map_err(|e| ApiError::from(e).into_response())?;
     let (mut read, rate) = read(&state, &item).await?;
     let b = page_sql(&state, &item, &page, rate, read.now).map_err(readers::index_api_error)?;
-    let (rows, total) = counted_page(
-        fetch(&mut read.tx, b)
-            .await
-            .map_err(readers::index_api_error)?,
-    );
+    let rows = fetch(&mut read.tx, b)
+        .await
+        .map_err(readers::index_api_error)?;
+    let sole_seller = rows.first().and_then(|row| row.get("sole_seller"));
+    let single_copy = rows.first().and_then(|row| row.get("single_copy"));
+    let (rows, total) = counted_page(rows);
     let data = rows
         .iter()
         .map(|r| Listing {
@@ -234,7 +259,13 @@ pub(crate) async fn get_item_listings(
             expires_at: r.get("expires_at"),
         })
         .collect();
-    Ok(Json(DataTotal { data, total }).into_response())
+    Ok(Json(ListingPage {
+        data,
+        total,
+        sole_seller,
+        single_copy,
+    })
+    .into_response())
 }
 
 pub(crate) async fn get_token_resale(
@@ -249,22 +280,58 @@ pub(crate) async fn get_token_resale(
     )
     .map_err(|e| ApiError::from(e).into_response())?;
     let (mut read, rate) = read(&state, &item).await?;
+    let b = token_resale_query(&state, &item, token, rate, read.now);
+    let rows = fetch(&mut read.tx, b)
+        .await
+        .map_err(readers::index_api_error)?;
+    Ok(Json(rows.first().map(|r| listing_of(&state, r))).into_response())
+}
+
+fn token_resale_query(
+    state: &SharedState,
+    item: &Item,
+    token: String,
+    rate: ManaUsdRate,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Builder {
     let mut b = Builder::new();
+    let id = b.bind_string(token);
     let trades = queries::item_resales(
         &mut b,
-        &state,
+        state,
         &item.filters(),
+        Some(&id),
         rate,
-        FeedClock::of(&state, read.now),
+        FeedClock::of(state, now),
     );
-    let id = b.bind_string(token);
     b.push(&format!(
         " SELECT t.*, CEIL(t.usd_wei / {USD_WEI_PER_CREDIT}::numeric)::bigint AS price_credits
           FROM ({trades}) t WHERE t.token_id = {id}
           ORDER BY t.usd_wei, t.trade_id LIMIT 1"
     ));
-    let rows = fetch(&mut read.tx, b)
+    b
+}
+
+/// The plan of a token's read on Polygon, with the work it did.
+#[cfg(test)]
+pub(crate) async fn explain_token_resale(
+    state: &SharedState,
+    contract: &str,
+    id: &str,
+    token: &str,
+) -> serde_json::Value {
+    let item = Item {
+        network: Network::Matic,
+        contract: contract.to_owned(),
+        id: id.to_owned(),
+    };
+    let Ok((mut read, rate)) = read(state, &item).await else {
+        panic!("the item's listings are not published")
+    };
+    let b = token_resale_query(state, &item, token.to_owned(), rate, read.now);
+    let sql = format!("EXPLAIN (ANALYZE, FORMAT JSON) {}", b.sql);
+    sqlx::query_scalar_with(sqlx::AssertSqlSafe(sql), b.args)
+        .fetch_one(&mut *read.tx)
         .await
-        .map_err(readers::index_api_error)?;
-    Ok(Json(rows.first().map(map_unified_listing)).into_response())
+        .unwrap()
 }

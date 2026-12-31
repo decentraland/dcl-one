@@ -4,8 +4,11 @@
 import type { ShopServices } from "@dcl/one-ui/apps/shop/checkout-services";
 import type { ChainId } from "@shop/model/chain";
 
-/** `by`: who sent it and at which nonce, once the chain said so. Nodes usually forget a transaction another one replaced. */
-type Sent = { hash: string; at: number; by?: { from: string; nonce: string } };
+/**
+ * `by`: who sent it and at which nonce, once the chain said so. Nodes usually forget a transaction another one replaced.
+ * `fromWallet`: the wallet sent it itself, not the relay.
+ */
+type Sent = { hash: string; at: number; by?: { from: string; nonce: string }; fromWallet?: true };
 /** `block`: where the chain said how it ended; null when it only stopped knowing it. */
 type Ended = { block: bigint | null };
 
@@ -38,17 +41,17 @@ function write(key: string, value: string): void {
 
 export function sentPermission(account: string, id: string): Sent | null {
   try {
-    const { hash, at, by } = JSON.parse(read(SENT + keyOf(account, id)) ?? "null") ?? {};
+    const { hash, at, by, fromWallet } = JSON.parse(read(SENT + keyOf(account, id)) ?? "null") ?? {};
     const known = typeof by?.from === "string" && /^\d+$/.test(by.nonce) ? { by: { from: by.from, nonce: String(by.nonce) } } : {};
-    if (typeof hash === "string" && /^0x[0-9a-f]{64}$/i.test(hash) && typeof at === "number") return { hash, at, ...known };
+    if (typeof hash === "string" && /^0x[0-9a-f]{64}$/i.test(hash) && typeof at === "number") return { hash, at, ...known, ...(fromWallet === true ? { fromWallet } : {}) };
   } catch {
     // Nothing readable there.
   }
   return null;
 }
 
-export function keepSentPermission(account: string, id: string, hash: string): void {
-  store(account, id, { hash, at: Date.now() });
+export function keepSentPermission(account: string, id: string, hash: string, fromWallet = false): void {
+  store(account, id, { hash, at: Date.now(), ...(fromWallet ? { fromWallet } : {}) });
 }
 
 const store = (account: string, id: string, sent: Sent) => write(SENT + keyOf(account, id), JSON.stringify(sent));

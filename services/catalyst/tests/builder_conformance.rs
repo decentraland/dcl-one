@@ -2779,10 +2779,21 @@ async fn replayed(replay: &Replay, path: &str, raw: &Value, prefix: &str) -> Vec
     if repeat > 0 {
         fresh_budget();
     }
+    // Publication starts a background topic. The captures show the collection
+    // before the forum replies, even when the loopback server wins the race.
+    let publishing = fx.request.method == "POST"
+        && fx.request.path.starts_with("/v1/collections/")
+        && fx.request.path.ends_with("/publish");
+    if publishing {
+        replay.forum.hold();
+    }
     for _ in 0..repeat {
         replay_with(&replay.app, prefix, name, &fx, &auth, &every_key).await;
     }
     let (mut notes, body) = replay_with(&replay.app, prefix, name, &fx, &auth, &every_key).await;
+    if publishing {
+        replay.forum.release();
+    }
     if repeat > 0 {
         fresh_budget();
     }

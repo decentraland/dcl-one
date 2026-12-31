@@ -5,6 +5,7 @@
 // sweep, 15 s cadence otherwise) and refetched on focus while held; an ordinary session never polls.
 
 import { useQuery } from "@tanstack/react-query";
+import { useCallback, useSyncExternalStore } from "react";
 
 import { useManaBalanceRead } from "@/data/lib/shop/mana-balance";
 import { manaRateQueryOptions } from "@dcl/one-ui/apps/shop/checkout/lib/mana-rate";
@@ -15,7 +16,9 @@ import type { Session } from "@shop/model/settlement";
 import { useShopServices } from "@dcl/one-ui/apps/shop/checkout/services";
 import { getUsdBalance, type UsdBalance } from "@shop/credits/credits";
 import { creditsBalanceKey, nextBalancePoll } from "@shop/credits/balance-query";
-import { CREDIT_PACKS, fetchCreditPacks, type CreditPack } from "@shop/credits/packs";
+import { heldWithoutSpent, spentCredits, subscribeSpentCredits, type ShownHeldCredits } from "@shop/credits/spentCredits";
+import { pageLocalStorage } from "@web-core/pageStorage";
+import { fetchCreditPacks, type CreditPack } from "@shop/credits/packs";
 
 /** The signed-in account's spendable credits (1 credit = $0.10). */
 export function useBalance(address: string | null | undefined) {
@@ -30,22 +33,45 @@ export function useBalance(address: string | null | undefined) {
   });
 }
 
+/** Hears of a purchase that went through here or in another tab. */
+function subscribeSpent(listener: () => void): () => void {
+  const off = subscribeSpentCredits(listener);
+  window.addEventListener("storage", listener);
+  return () => {
+    off();
+    window.removeEventListener("storage", listener);
+  };
+}
+
+/** The credits shown as on hold: those of purchases not yet known to have gone through. For display only (see `useBalance`). */
+export function useHeldCredits(address: string | null | undefined): ShownHeldCredits | undefined {
+  const { data } = useBalance(address);
+  const spent = useSyncExternalStore(subscribeSpent, useCallback(() => spentCredits(pageLocalStorage(), address), [address]), () => "[]");
+  return address ? heldWithoutSpent(data?.held, spent) : undefined;
+}
+
 /** A dash when the balance failed to load: a misleading 0 reads as "you have no credits". */
 export function balanceLabel(balance: UsdBalance | undefined, isError: boolean): string | number {
   return isError ? "—" : (balance?.credits ?? 0);
 }
 
-/** The pack catalogue; always populated (the bundled fallback) so the no-funds pickers never break. */
-export function useCreditPacks(): { packs: CreditPack[]; isLoading: boolean; isError: boolean } {
+/**
+ * The node's pack catalogue: null until it answers, and when it can't be read or lists no pack (`isError`). The bundled
+ * packs never stand in for it: the node sells its own Credits at its own prices, whatever pack the buyer was shown.
+ */
+export function useCreditPacks(): { packs: CreditPack[] | null; isLoading: boolean; isError: boolean; retry(): void } {
   const { client } = useShopServices();
-  const { data, isLoading, isError } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["shop-credit-packs"],
-    queryFn: ({ signal }) => fetchCreditPacks(client, signal),
+    queryFn: async ({ signal }) => {
+      const packs = await fetchCreditPacks(client, signal);
+      if (!packs.length) throw new Error("The node lists no Credits pack");
+      return packs;
+    },
     staleTime: 5 * 60_000,
     retry: false,
   });
-  const packs = data && data.length > 0 ? data : CREDIT_PACKS;
-  return { packs, isLoading: isLoading && data === undefined, isError };
+  return { packs: data ?? null, isLoading, isError: isError && !data, retry: () => void refetch() };
 }
 
 /** MANA the account holds on one chain (the settlement chain by default), over our RPC. */

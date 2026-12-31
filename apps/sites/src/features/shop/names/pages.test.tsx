@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import "../test-setup";
+import type { ComponentProps } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Hex } from "viem";
@@ -17,7 +19,8 @@ import { resetSentForTests } from "@shop/market/lib/sent";
 import { APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED } from "../market/lib/tx";
 import { CLEARING_FIRST } from "@shop/market/lib/allowance";
 import type { ShopSigner } from "@shop/api/signer";
-import { ShopHarness, type SessionKind } from "../land/testkit-react";
+import { ShopHarness as Harness, type SessionKind } from "../land/testkit-react";
+import { ShopServicesProvider } from "../checkout/services";
 import { marketplaceOn } from "../market/testing-flags";
 import { CHAIN } from "@shop/model/chain";
 import { controllerAbi, NAME_PRICE_WEI, registrarAbi, resetNameApprovalsForTests, useCreditsAbi } from "./names";
@@ -29,6 +32,7 @@ import { takeTopUpReturn } from "../credits/returns";
 import type { EvmAddress } from "@shop/model/address";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import { nameRegistration } from "@shop/payment/fixtures";
+import { encodePurchaseOffer } from "@shop/model/wire";
 import { isIapMode, resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { createFakeChain, createFakeRelay } from "@dcl/one-ui/apps/shop/checkout/fakes";
@@ -37,9 +41,23 @@ import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
 import { NAME_ROUTE_SELECTOR, nameRouteBinding } from "@shop/market/lib/purchaseIntent";
 
+/** The land harness, over the page's query client, fresh for each test. */
+let queries: QueryClient;
+beforeEach(() => void (queries = new QueryClient({ defaultOptions: { queries: { retry: false } } })));
+const ShopHarness = (props: ComponentProps<typeof Harness>) => (
+  <QueryClientProvider client={queries}>
+    <Harness {...props} />
+  </QueryClientProvider>
+);
+
 // The book lists no NAME executor while the registry lists none: here one is paired with the Shop's Polygon CreditsManager,
 // for the routes an in-app wallet signs.
 const NAME_EXECUTOR = "0x000000000000000000000000000000000000e0e0";
+const capability = vi.hoisted(() => ({ on: false }));
+const avatar = vi.hoisted(() => ({ read: vi.fn<(account: string) => Promise<unknown>>() }));
+vi.mock("@/data/lib/catalyst/initial-profile", async (original) => ({ ...(await original<object>()), readProfile: avatar.read }));
+beforeEach(() => void avatar.read.mockReset().mockResolvedValue({ id: "p1", metadata: { avatars: [{ name: "Ada#1234", hasClaimedName: false }] } }));
+vi.mock("../market/ethereum/capability", async (original) => ({ ...(await original<object>()), useEthereumByEmail: () => capability.on }));
 vi.mock("@shop/checkout/chain/contracts", async (original) => {
   const real = await original<typeof import("@shop/checkout/chain/contracts")>();
   const { evmAddress } = await import("@shop/model/address");
@@ -103,6 +121,8 @@ type Setup = {
   relayed?: boolean;
   /** A web2 account's purchase signed and relayed as the dialog does it: the host's provider is the fake wallet. */
   inAppWallet?: boolean;
+  /** What the wallet here answers when it is asked for its accounts. */
+  accounts?: () => Promise<string[]>;
 };
 
 /** Where the page left the URL, and the history state of that entry. */
@@ -131,6 +151,11 @@ function setup(o: Setup) {
     ],
     writes: [controllerAbi, useCreditsAbi],
   });
+  if (o.accounts) {
+    const { accounts } = o;
+    const request = wallet.request.bind(wallet);
+    wallet.request = ((call: Parameters<typeof request>[0]) => (call.method === "eth_accounts" ? accounts() : request(call))) as typeof wallet.request;
+  }
   const reader = (chainId: number) => ({ chainId, call: (to: string, data: Hex) => wallet.request({ method: "eth_call", params: [{ to, data }] }) as Promise<Hex> });
   const dialogReader = (chainId: number) => ({
     chainId,
@@ -197,7 +222,16 @@ describe("the NAMEs page's pills and nametag", () => {
     expect(screen.getByTestId("location")).toHaveTextContent(/^\/shop\/names$/);
   });
 
-  it("an email account sees UNIQUE NAME alone, and a resale link lands on it with the section dropped", async () => {
+  it("offers RESALE NAME to an email account that can pay on Ethereum", async () => {
+    onTestFinished(marketplaceOn());
+    capability.on = true;
+    onTestFinished(() => void (capability.on = false));
+    setup({ session: "web2", path: "/shop/names?section=resale", extra: { "GET /shop-api/v1/nfts": { body: { data: [], total: 0 } } } });
+    expect(await screen.findByTestId("names-filters")).toBeInTheDocument();
+    expect(within(screen.getByRole("tablist", { name: "NAMEs" })).getByRole("tab", { name: "Resale NAME" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("an email account that can't pay on Ethereum sees UNIQUE NAME alone, and a resale link lands on it with the section dropped", async () => {
     onTestFinished(marketplaceOn());
     setup({ session: "web2", path: "/shop/names?section=resale" });
     const pills = screen.getByRole("tablist", { name: "NAMEs" });
@@ -291,7 +325,7 @@ describe("NAME registration search", () => {
       </ShopHarness>,
     );
     type("Nacho");
-    expect(await screen.findByText("We couldn’t check that NAME right now.")).toBeInTheDocument();
+    expect(await screen.findByText("We couldn’t check whether this NAME is available. Try again in a moment.")).toBeInTheDocument();
     expect(screen.queryByText("5/15")).toBeNull();
     // TRY AGAIN sits between the field and CLAIM NAME, which can't be reached while it shows.
     expect(screen.getByTestId("names-claim")).toBeDisabled();
@@ -300,6 +334,56 @@ describe("NAME registration search", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("This NAME is taken. Choose another NAME.")).toBeInTheDocument();
     expect(offerSource.mock.calls.length).toBeGreaterThan(calls);
+  });
+
+  /** The page with no offer source of its own: it asks the node's quote route, which gives the NAME `answer()`. */
+  const askingTheNode = (answer: () => object | Promise<object>) => {
+    onTestFinished(marketplaceOn());
+    const session = { kind: "web3", wallet: BUYER as EvmAddress } as const;
+    const client = stubClient({
+      "POST /shop-api/v1/credit-quotes": { body: { items: [], amounts: ["500"] } },
+      "POST /shop-api/v1/purchase-offers": async () => ({ body: { offers: [await answer()] } }),
+    });
+    render(
+      <ShopHarness session="web3" account={BUYER} path="/shop/names" route="/shop/names">
+        <ShopServicesProvider value={{ client }}>
+          <NamesHub client={client} loadBanned={async () => []} debounceMs={0} />
+        </ShopServicesProvider>
+      </ShopHarness>,
+    );
+    type("Nacho");
+    return { free: encodePurchaseOffer({ ...nameRegistration(session), quotedAt: 1_800_000_000_000 }) };
+  };
+
+  it.each([
+    ["it couldn't handle the request", { error: "Bad Request", message: "the chain has no NAME registrar" }],
+    ["it refuses it for another reason", { error: "payment_rule_refused", message: "the quote is not positive", refusal: { code: "nonPositiveQuote" } }],
+    ["it can't read who has it", { error: "Service Unavailable", message: "the NAME registry cannot answer yet", refusal: { code: "incomplete" } }],
+  ])("never says that a NAME is taken when the server says that %s: TRY AGAIN checks it again", async (_, refusal) => {
+    let answer: object | Promise<object> = { index: 0, ...refusal };
+    const { free } = askingTheNode(() => answer);
+    expect(await screen.findByText("We couldn’t check whether this NAME is available. Try again in a moment.")).toBeInTheDocument();
+    expect(screen.queryByText(/is taken/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Make offer" })).toBeNull();
+    expect(screen.getByTestId("names-claim")).toBeDisabled();
+    let settle!: (offer: object) => void;
+    answer = new Promise<object>((resolve) => (settle = resolve));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    // While it checks again the failure is gone, so nobody reads it as the new answer.
+    expect(await screen.findByText("Checking availability…")).toBeInTheDocument();
+    expect(screen.queryByText(/We couldn’t check/)).toBeNull();
+    expect(screen.getByTestId("names-claim")).toBeDisabled();
+    await act(async () => settle(free));
+    expect(await screen.findByText("Nacho is available!")).toBeInTheDocument();
+    expect(screen.getByTestId("names-claim")).toBeEnabled();
+  });
+
+  it("says that a NAME is taken when the server says that someone has it", async () => {
+    askingTheNode(() => ({ index: 0, error: "payment_rule_refused", message: "the NAME is already registered", refusal: { code: "nameTaken" } }));
+    expect(await screen.findByText("This NAME is taken. Choose another NAME or make an offer to the owner.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Make offer" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.getByTestId("names-claim")).toBeDisabled();
   });
 
   it("shows a banned NAME as an error with no action", async () => {
@@ -318,6 +402,28 @@ describe("NAME registration search", () => {
     await screen.findByText("Nacho is available!");
     fireEvent.click(screen.getByRole("button", { name: "Claim name for 500 Credits" }));
     expect(onSignIn).toHaveBeenCalled();
+  });
+
+  it("brings a visitor who signs in to claim a NAME back to its purchase, ready to confirm", async () => {
+    const onSignIn = vi.fn();
+    const before = setup({ session: "signedOut", host: { onSignIn }, path: "/shop/names?utm_source=news" });
+    type("Nacho");
+    await screen.findByText("Nacho is available!");
+    fireEvent.click(screen.getByRole("button", { name: "Claim name for 500 Credits" }));
+    const { returnTo } = onSignIn.mock.calls[0]![0] as { returnTo: string };
+    expect(returnTo).toBe("/shop/names?utm_source=news&name=Nacho");
+    // Nothing is left behind for a visitor who gives up on signing in.
+    expect(sessionStorage.getItem(RESUME_NAME_KEY)).toBeNull();
+    before.view.unmount();
+
+    const { wallet, client } = setup({ session: "web2", path: returnTo });
+    const dialog = await screen.findByRole("dialog", { name: "Buy NAME" });
+    expect(within(dialog).getByText("Nacho.dcl.eth")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Search for a NAME" })).toHaveValue("Nacho");
+    expect(screen.getByTestId("location")).toHaveTextContent("/shop/names?utm_source=news");
+    // The link opens the purchase and nothing more: whoever made it, nothing is signed, authorized or sent.
+    expect(client.requests.filter((c) => c.method === "POST" && !c.url.includes("credit-quotes"))).toEqual([]);
+    expect(wallet.sent).toHaveLength(0);
   });
 
   it("opens the buy dialog on the NAME a link names, as the in-world Shop's CLAIM NAME sends it", async () => {
@@ -487,6 +593,48 @@ describe("the NAME buy dialog", () => {
     expect(wallet.sent).toHaveLength(0);
   });
 
+  it("one nobody knows how it signed in, with a wallet here that shares no account: signs in again, and nothing is authorized", async () => {
+    const onSignIn = vi.fn();
+    const { wallet, client } = setup({ session: "web3", host: { web3Usable: false, onSignIn }, accounts: async () => [] });
+    const dialog = await open();
+    reenter(dialog, "Nacho");
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Buy" })).toBeEnabled());
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    expect(await within(dialog).findByText("Sign in again to continue.")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
+    expect(onSignIn).toHaveBeenCalledOnce();
+    expect(client.requests.filter((c) => c.method === "POST" && !c.url.includes("credit-quotes"))).toEqual([]);
+    expect(wallet.sent).toHaveLength(0);
+  });
+
+  it.each([
+    ["no account", [], 0],
+    ["that account", [BUYER], 1],
+  ])("one nobody knows how it signed in: nothing is authorized until the wallet here answers, with %s", async (_what, answer, authorized) => {
+    let answers!: (list: string[]) => void;
+    const said = new Promise<string[]>((r) => (answers = r));
+    const { wallet, client } = setup({ session: "web3", chainId: 137, host: { web3Usable: false, onSignIn: vi.fn() }, accounts: () => said });
+    const posts = () => client.requests.filter((c) => c.method === "POST" && !c.url.includes("credit-quotes"));
+    const dialog = await open();
+    await rows(dialog);
+    reenter(dialog, "Nacho");
+    const buy = within(dialog).getByRole("button", { name: "Buy" });
+    fireEvent.submit(buy.closest("form") ?? dialog.querySelector("form")!);
+    await act(async () => new Promise((r) => setTimeout(r, 50)));
+    expect(buy).toBeDisabled();
+    expect(within(dialog).queryByRole("button", { name: /^Switch to/ })).toBeNull();
+    expect(posts()).toEqual([]);
+    await act(async () => answers(answer));
+    await waitFor(() => expect(buy).toBeEnabled());
+    fireEvent.click(buy);
+    if (authorized) await waitFor(() => expect(posts().length).toBeGreaterThan(0));
+    else {
+      expect(await within(dialog).findByText("Sign in again to continue.")).toBeInTheDocument();
+      expect(posts()).toEqual([]);
+      expect(wallet.sent).toHaveLength(0);
+    }
+  });
+
   it("offers a web2 account credits only, straight to the confirmation, with its balance in the header", async () => {
     setup({ session: "web2" });
     const dialog = await open();
@@ -494,6 +642,44 @@ describe("the NAME buy dialog", () => {
     expect(field(dialog)).toBeInTheDocument();
     expect(dialog.textContent).not.toMatch(/MANA/);
     expect(await within(dialog).findByText("My Credits Balance:", { exact: false })).toHaveTextContent(/^My Credits Balance:\s*1,000/);
+  });
+
+  it.each([
+    ["an email account to sign in again", "web2", "Your sign-in can't confirm purchases right now. Sign in again to continue.", "Sign in"],
+    ["an account whose wallet isn't here to connect one", "web3", "This purchase needs a wallet to confirm it. Connect your wallet and try again.", "Connect a wallet"],
+  ] as const)("asks %s when nothing here signs the purchase, in place of trying again", async (_case, session, text, action) => {
+    const goes = { "Sign in": vi.fn(), "Connect a wallet": vi.fn() };
+    const { wallet } = setup({ session, host: { provider: null, onSignIn: goes["Sign in"], onConnectWallet: goes["Connect a wallet"] } });
+    const dialog = await open();
+    reenter(dialog, "Nacho");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    const failed = await screen.findByRole("dialog", { name: "Something went wrong" });
+    expect(failed).toHaveTextContent(text);
+    expect(within(failed).queryByRole("button", { name: "Try again" })).toBeNull();
+    fireEvent.click(within(failed).getByRole("button", { name: action }));
+    expect(goes[action]).toHaveBeenCalledTimes(1);
+    expect(wallet.sent).toHaveLength(0);
+  });
+
+  it("a wallet that moved to another account is told so, sends nothing, and pays once it is back", async () => {
+    const connect = vi.fn();
+    const { wallet } = setup({ session: "web3", balanceCents: 1_000, host: { onConnectWallet: connect } });
+    const dialog = await open();
+    const [, mana] = await rows(dialog);
+    await waitFor(() => expect(mana).toBeChecked());
+    reenter(dialog, "Nacho");
+    act(() => wallet.emit("accountsChanged", [`0x${"cc".repeat(20)}`]));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    const failed = await screen.findByRole("dialog", { name: "Something went wrong" });
+    expect(failed).toHaveTextContent("Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it.");
+    expect(within(failed).queryByRole("button", { name: "Connect a wallet" })).toBeNull();
+    expect(wallet.sent).toHaveLength(0);
+    act(() => wallet.emit("accountsChanged", [BUYER]));
+    fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+    const again = await screen.findByRole("dialog");
+    fireEvent.click(await within(again).findByRole("button", { name: "Buy" }));
+    await waitFor(() => expect(wallet.sent.map((t) => t.fn)).toEqual(["approve", "register"]));
+    expect(connect).not.toHaveBeenCalled();
   });
 
   it("short on Credits while Ethereum MANA can pay: the Credits row is disabled and BUY pays with MANA", async () => {
@@ -1335,9 +1521,9 @@ describe("the NAME buy dialog", () => {
     reenter(dialog, "nacho");
     fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
     const done = await screen.findByRole("dialog", { name: "Purchase complete!" });
-    expect(within(done).getByText("Your purchase was successful! You can find your NAME in the My Items tab.")).toBeInTheDocument();
+    expect(within(done).getByText("Your purchase was successful! Nacho shows in My Items in a few minutes.")).toBeInTheDocument();
     expect(within(done).getByRole("button", { name: "My items" })).toBeInTheDocument();
-    expect(within(done).getByRole("link", { name: "Assign to avatar" })).toHaveAttribute("href", "/shop/my-items?section=names");
+    expect(within(done).getByRole("button", { name: "Assign to avatar" })).toBeInTheDocument();
     expect(within(done).getByRole("link", { name: TX_LINK }).getAttribute("href")).toMatch(/^https:\/\/etherscan\.io\/tx\//);
     expect(within(done).getByRole("link", { name: TX_LINK }).querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
     expect(wallet.sent.map((t) => [t.to, t.fn])).toEqual([
@@ -1346,16 +1532,26 @@ describe("the NAME buy dialog", () => {
     ]);
   });
 
-  it("ASSIGN TO AVATAR opens the account's NAMEs in the page", async () => {
+  it.each<[string, () => void, boolean]>([
+    ["asks before putting the NAME on the buyer's avatar", () => {}, true],
+    ["leaves My items alone for an account without an avatar", () => avatar.read.mockResolvedValue(null), false],
+  ])("a registered NAME %s", async (_what, given, offered) => {
+    given();
     setup({ session: "web3" });
     const dialog = await open();
     fireEvent.click(await within(dialog).findByRole("radio", { name: "Ethereum MANA" }));
     reenter(dialog, "Nacho");
     fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
     const done = await screen.findByRole("dialog", { name: "Purchase complete!" });
-    // Routed in the page (the click's default is prevented), away from the NAMEs page this harness mounts.
-    expect(fireEvent.click(within(done).getByRole("link", { name: "Assign to avatar" }))).toBe(false);
-    await waitFor(() => expect(screen.queryByTestId("location")).toBeNull());
+    await waitFor(() => expect(avatar.read).toHaveBeenCalledWith(BUYER.toLowerCase(), expect.anything()));
+    if (!offered) return waitFor(() => expect(within(done).queryByRole("button", { name: "Assign to avatar" })).toBeNull());
+    await waitFor(() => expect(within(done).getByRole("button", { name: "Assign to avatar" })).not.toHaveAttribute("aria-disabled", "true"));
+    fireEvent.click(within(done).getByRole("button", { name: "Assign to avatar" }));
+    const asked = await screen.findByRole("dialog", { name: "Assign to avatar" });
+    expect(await within(asked).findByText(/will change/)).toHaveTextContent("Your avatar's name will change from Ada#1234 to Nacho. Everyone in Decentraland will see it.");
+    // Cancel is back on the purchase's screen, with its transaction.
+    fireEvent.click(within(asked).getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByRole("dialog", { name: "Purchase complete!" })).toBeInTheDocument();
   });
 
   it("asks a web3 wallet on Polygon to switch to Ethereum before a MANA registration", async () => {
@@ -1369,7 +1565,7 @@ describe("the NAME buy dialog", () => {
   });
 
   const creditRoute = (answer?: Answer) => {
-    const credit = { id: `0x${"ab".repeat(32)}`, amount: "102000000000000000000", availableAmount: "102000000000000000000", expiresAt: 1, signature: "0x5151", contract: "0x000000000000000000000000000000000000c0de" };
+    const credit = { id: `0x${"ab".repeat(32)}`, amount: "102000000000000000000", availableAmount: "102000000000000000000", expiresAt: 1, signature: "0x5151", contract: requireContracts(CHAIN.POLYGON).creditsManager!.address as string };
     // As the node answers: the authorization's credit unsigned, and the route carrying it signed.
     const route = { body: { externalCall: { target: "0x000000000000000000000000000000000000e0e0", selector: "0x11223344", data: "0x", expiresAt: 1, salt: "0x01" }, customExternalCallSignature: "0x", quoteId: "q", estimatedRouteDuration: 1, fromChainId: "137", toChainId: "1", credit } };
     const { signature: _withheld, ...unsigned } = credit;
