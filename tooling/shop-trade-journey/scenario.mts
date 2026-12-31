@@ -82,6 +82,7 @@ type Setup = Pick<Context, "item" | "price" | "topup"> & {
   measure: boolean;
   local: boolean;
   runs: string;
+  reconcile?: string;
 } & Pick<Mode, "gas" | "holds">;
 const placeFor = (scenario: Scenario) => scenario.on ?? AMOY;
 
@@ -341,7 +342,10 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
     measureRun(context, run, o.measure, o.local);
     const evidence = new Evidence(dir, run, (txs) => readFees(chain, txs), maxGas);
     if (email || scenario.unfilmed) for (const x of people) untraced.add(x.page);
-    await evidence.film(people);
+    await evidence.film(people, reason => {
+      o.reconcile = reason;
+      console.error(reason);
+    });
     try {
       // Every window on the Shop before the first step, so its pictures show them all.
       await Promise.all(people.map((x) => openShop(x, origin, !!email)));
@@ -590,6 +594,7 @@ async function main(): Promise<boolean> {
   const blockedMask = masks && asked.find(r => r !== null);
   let stopped = !!blockedMask;
   const turn = async (scenario: Scenario, n: number): Promise<BatchRow> => {
+    if (gas && setup.reconcile) return { of: useCaseOf(scenario, gas), pending: setup.reconcile };
     if (stopped) {
       return asked[n] ?? { of: useCaseOf(scenario, gas), pending: masks ? "the mask batch stopped before this case" : "the batch stopped at the email account check" };
     }

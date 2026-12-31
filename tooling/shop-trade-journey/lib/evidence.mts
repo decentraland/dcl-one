@@ -229,16 +229,24 @@ export class Evidence {
     await this.#readFees(this.run.steps.flatMap((s) => s.tx).filter((t) => t.fee === undefined)).catch(() => {});
   }
 
-  async film(actors: Actor[]): Promise<void> {
+  async film(actors: Actor[], stopBatch?: (reason: string) => void): Promise<void> {
     this.#actors = actors;
     if (this.run.emailGuard) for (const a of actors) untraced.add(a.page);
     this.#agreeToNothing();
     for (const a of actors) {
       this.run.windows.find((w) => w.name === a.name)!.filmedFrom = a.filmedFrom;
       a.wallet.onDispatched = (hash, via) => {
-        const step = this.run.steps.at(-1);
-        if (!step) throw new Error("No step for the transaction");
-        return this.#record(step, hash, via === "wallet" ? `${a.name}'s wallet` : `the relay, for ${a.name}`);
+        try {
+          const step = this.run.steps.at(-1);
+          if (!step) throw new Error("No step for the transaction");
+          return this.#record(step, hash, via === "wallet" ? `${a.name}'s wallet` : `the relay, for ${a.name}`);
+        } catch (error) {
+          if (via === "relay") {
+            this.run.late = "Could not save the relay hash. Reconcile " + hash + " before another paid run.";
+            stopBatch?.(this.run.late);
+          }
+          throw error;
+        }
       };
     }
     // No film strip: the video has it, and it is nearly all of a trace's size.

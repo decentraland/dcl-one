@@ -732,6 +732,7 @@ describe("Evidence", () => {
     }
     const frame = { url: () => origin };
     a.address = "0x" + "01".repeat(20) as typeof HASH;
+    a.relayReply = () => () => {};
     const gate = a.worldGate = await protectWorldBuy(a, origin);
     const to = ("0x" + "02".repeat(20)) as typeof HASH;
     const route = {

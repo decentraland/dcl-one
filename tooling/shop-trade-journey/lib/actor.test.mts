@@ -57,12 +57,66 @@ async function opened(holds: boolean, singlePage = false) {
     const request = { method: () => method, url: () => `${site}${path}`, postDataJSON: () => body, frame: () => frame };
     heard.get("request")!(request);
     return {
+      request,
       answers: (status: number, body?: object) => heard.get("response")!({ request: () => request, status: () => status, json: async () => body ?? JSON.parse("<html>") }),
       fails: () => heard.get("requestfailed")!(request),
     };
   };
-  return { actor, ask, from, relays, toWallet, page, main };
+  return { actor, ask, from, relays, toWallet, page, main, routes };
 }
+
+for (const end of ["page closed", "request failed first", "answered twice", "write failed"]) it("records the checkout relay reply before fulfillment — " + end, async t => {
+  const { mkdtempSync, rmSync, mkdirSync, readFileSync, existsSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { Evidence } = await import("./evidence.mts");
+  const { protectWorldBuy } = await import("./world-settlement.mts");
+  const dir = mkdtempSync(join(tmpdir(), "relay-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { actor, relays, routes, main } = await opened(false);
+  Object.assign(main, { url: () => SITE });
+  Object.assign(actor.context, { tracing: { start: async () => {}, stop: async () => {} }, close: async () => {} });
+  Object.assign(actor.page, { video: () => null, waitForLoadState: async () => {}, screenshot: async () => Buffer.of() });
+  const a = Object.assign(actor, { address: actor.wallet.address, key: KEY });
+  const gate = await protectWorldBuy(a, SITE);
+  const evidence = new Evidence(dir, { scenario: "checkout", uc: "checkout", title: "Checkout", site: SITE, commit: "abc",
+    startedAt: new Date().toISOString(), endedAt: null, planned: [{ name: "pay", part: "when" }],
+    windows: [{ name: "A", role: "buyer", address: "" }], steps: [] }, async () => {}, 1);
+  let stop = "";
+  await evidence.film([a], reason => { stop = reason; });
+  const hash = "0x" + "23".repeat(32);
+  const file = join(dir, "run.json"), temp = file + ".tmp";
+  let before: string | undefined;
+  const pay = evidence.step("pay", "A", async () => {
+    gate.startStore();
+    gate.queue({ to: a.address, data: "0xaa", nonce: 0n, call: "0x" });
+    const call = relays("/transactions-api/v1/transactions", "POST", { transactionData: { from: a.address, params: [a.address, "0xaa"] } });
+    Object.assign(call.request, { redirectedFrom: () => null });
+    if (end === "request failed first") call.fails();
+    if (end === "write failed") mkdirSync(temp);
+    await routes.at(-1)!.handler({
+      request: () => call.request,
+      fetch: async () => ({ ok: () => true, status: () => 200, json: async () => ({ txHash: hash }) }),
+      fulfill: async () => {
+        before = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).steps[0].tx[0]?.hash : undefined;
+        if (end !== "answered twice") throw new Error("closed");
+        call.answers(200, { txHash: hash });
+      },
+      abort: async () => call.fails(),
+    } as never);
+    if (end === "write failed") rmSync(temp, { recursive: true });
+  });
+  if (end === "answered twice") await pay;
+  else await assert.rejects(pay);
+  if (end === "write failed") assert.match(stop, /reconcile/i);
+  else assert.equal(before, hash);
+  await evidence.close(() => {});
+  assert.deepEqual(await allSent(a, 10), [hash]);
+  assert.equal(a.relay.length, 1);
+  const step = JSON.parse(readFileSync(file, "utf8")).steps[0];
+  assert.deepEqual(step.tx, [{ hash, by: "the relay, for A", fee: null }]);
+  assert.equal(step.unresolved, undefined);
+});
 
 describe("who reaches a window's wallet", () => {
   for (const id of ["20o", "20l", "20s"]) it("allows only the second transfer tab during its step for UC-" + id, async () => {

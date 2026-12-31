@@ -140,6 +140,7 @@ export async function protectWorldBuy(a: Person, origin: string) {
           req.redirectedFrom() || a.cut.length) throw new Error();
       const body = req.postDataJSON();
       const kind = gate.take(req.url(), body);
+      const received = kind === "relay" ? a.relayReply!(req) : undefined;
       const response = await route.fetch({ maxRedirects: 0, maxRetries: 0 });
       if (response.status() >= 300 && response.status() < 400) throw new Error();
       if (response.ok() && kind === "hold") {
@@ -148,7 +149,11 @@ export async function protectWorldBuy(a: Person, origin: string) {
         if (!verify) throw new Error();
         await verify();
       }
-      if (response.ok() && kind === "relay") gate.sent((await response.json()).txHash);
+      if (received) {
+        const reply = await response.json().catch(() => null);
+        if (response.ok()) gate.sent(reply?.txHash);
+        received(response.status(), reply);
+      }
       await route.fulfill({ response });
     } catch {
       a.cut.push("a failed or unexpected in-world payment request");
