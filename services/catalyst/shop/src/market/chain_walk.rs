@@ -1267,7 +1267,14 @@ const PUBLISH_LAG: dcl_metrics::HistogramFamily<2> = dcl_metrics::HistogramFamil
     &["indexer", "network"],
     &[0.0, 2.0, 5.0, 12.0, 20.0, 37.0, 64.0, 100.0, 150.0, 214.0],
 );
+const PUBLISHED_REPAIR_FAILURES: dcl_metrics::CounterFamily<2> = dcl_metrics::CounterFamily::new(
+    "catalyst_index_published_repair_failures_total",
+    "Failed repairs that follow a publication, by projection and network.",
+    Some(dcl_metrics::Unit::Count),
+    &["indexer", "network"],
+);
 pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
+    PUBLISHED_REPAIR_FAILURES.descriptor,
     FOLD_HOLDS.descriptor,
     BACKFILL_WITHDRAWALS.descriptor,
     WALKS.descriptor,
@@ -3442,7 +3449,13 @@ pub(crate) async fn close(
                 return Err(e);
             }
             Err(e) => {
-                tracing::warn!(indexer = ix.indexer(), error = %e, "post-publication repair will retry")
+                if let Some(attempt) = e.downcast_ref::<super::sale_history::RepairAttempt>() {
+                    out.requests += attempt.requests;
+                }
+                PUBLISHED_REPAIR_FAILURES
+                    .handle([ix.indexer(), net.db_name()])
+                    .increment(1);
+                tracing::warn!(indexer = ix.indexer(), network = net.db_name(), error = %format!("{e:#}"), "post-publication repair will retry");
             }
         }
     }

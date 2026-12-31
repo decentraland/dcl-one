@@ -835,6 +835,13 @@ mod tests {
         changed_tip_read: Option<usize>,
         forked_block: Option<u64>,
         tip_reads: std::sync::atomic::AtomicUsize,
+        /// The most blocks a log read answers for. A wider one ends after two
+        /// requests, at a quarter of its width.
+        widest: u64,
+        /// The width and the budget of each log read.
+        asked: std::sync::Mutex<Vec<(u64, usize)>>,
+        /// Whether the publication around the repair reads the heads.
+        heads: bool,
     }
 
     fn repair_header(number: u64) -> crate::chain_index::rpc::BlockHeader {
@@ -852,11 +859,22 @@ mod tests {
         }
 
         async fn head(&self) -> Result<Read<u64>, RpcError> {
-            unreachable!("repair uses the published fold")
+            assert!(self.heads, "repair uses the published fold");
+            Ok(Read {
+                value: self.tip,
+                requests: 1,
+            })
         }
 
         async fn finalized(&self) -> Result<Read<BlockHeader>, RpcError> {
-            unreachable!("repair checks the publication's specific header")
+            assert!(
+                self.heads,
+                "repair checks the publication's specific header"
+            );
+            Ok(Read {
+                value: repair_header(self.tip),
+                requests: 1,
+            })
         }
 
         async fn header(&self, number: u64) -> Result<Read<BlockHeader>, RpcError> {
@@ -899,6 +917,14 @@ mod tests {
             assert_eq!(groups[0].addresses, log_group(POLYGON.contract).addresses);
             assert_eq!(groups[0].topics, log_group(POLYGON.contract).topics);
             assert!(budget >= 1);
+            let width = to - from + 1;
+            self.asked.lock().unwrap().push((width, budget));
+            if width > self.widest {
+                return Err(RpcError::Budget {
+                    upper: from + (width / 4).max(1) - 1,
+                    requests: budget.min(2),
+                });
+            }
             Ok(Window {
                 logs: self
                     .logs
@@ -1044,6 +1070,9 @@ mod tests {
             changed_tip_read,
             forked_block: None,
             tip_reads: 0.into(),
+            widest: u64::MAX,
+            asked: Default::default(),
+            heads: false,
         };
         let mut wrong_branch = logs.clone();
         wrong_branch[1].block_hash = Some(repair_header(tip + 1).hash);
@@ -1063,7 +1092,7 @@ mod tests {
                 .after_publish(pool, &source, &owner, 10, 10)
                 .await
                 .unwrap_err();
-            assert!(error.to_string().contains(expected), "{error:#}");
+            assert!(format!("{error:#}").contains(expected), "{error:#}");
             assert_eq!(flags().await.unwrap(), pending);
         }
 
@@ -1088,9 +1117,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            error
-                .to_string()
-                .contains("does not match an indexed event"),
+            format!("{error:#}").contains("does not match an indexed event"),
             "{error:#}"
         );
         assert_eq!(flags().await.unwrap(), pending);
@@ -1119,7 +1146,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            error.to_string().contains("another job took it"),
+            format!("{error:#}").contains("another job took it"),
             "{error:#}"
         );
         assert_eq!(flags().await.unwrap(), [Some(false), None, Some(false)]);
@@ -1144,6 +1171,147 @@ mod tests {
         assert_eq!(tip_reads(), read, "a finished repair reads no chain");
         assert_eq!(get(&state, &path).await, current_provider);
         db.drop().await;
+    }
+
+    /// A walk that published block [`Self::TIP`] with two reviews to classify.
+    struct PendingReviews {
+        db: OwnDb,
+        owner: Owner,
+        settings: crate::market::chain_walk::IndexSettings,
+        logs: Vec<RpcLog>,
+    }
+
+    impl PendingReviews {
+        const TIP: i64 = START + 99;
+
+        async fn create(name: &str) -> Option<Self> {
+            let db = OwnDb::create(name).await?;
+            let blocks = [START, START + 50];
+            let review = |block| RpcLog {
+                block_hash: Some(repair_header(block as u64).hash),
+                ..log(
+                    Registry::ThirdPartyReviewed {
+                        id: ID.into(),
+                        approved: true,
+                        sender: MANAGER,
+                    },
+                    block,
+                    0,
+                )
+            };
+            let settings = crate::market::chain_walk::IndexSettings {
+                window_blocks: 100,
+                ..Default::default()
+            };
+            let owner = crate::market::chain_walk::Holdings::default()
+                .owner(&db.pool, None, &POLYGON, &settings)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO shop.third_party_registry_event(block_number,log_index,block_time,provider_id,state,is_review)
+                 SELECT b,0,b,$1,'{\"root\":null,\"approved\":true}',NULL FROM unnest($2::bigint[]) b",
+            )
+            .bind(ID)
+            .bind(blocks)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "WITH tip AS (
+                     INSERT INTO shop.chain_checkpoint(indexer,network,block_number,block_hash,block_time)
+                     VALUES ($1,'matic',$2,$3,$2)
+                 )
+                 UPDATE shop.chain_cursor SET last_block=$2,last_block_hash=$3,fold_through=$2,folded_block=$2,folded_at=timezone('UTC',now())
+                 WHERE indexer=$1 AND network='matic'",
+            )
+            .bind(POLYGON.indexer())
+            .bind(Self::TIP)
+            .bind(repair_header(Self::TIP as u64).hash)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+            Some(Self {
+                db,
+                owner,
+                settings,
+                logs: blocks.map(review).into(),
+            })
+        }
+
+        fn archive(&self, widest: u64, heads: bool) -> RepairArchive {
+            RepairArchive {
+                logs: self.logs.clone(),
+                tip: Self::TIP as u64,
+                changed_tip_read: None,
+                forked_block: None,
+                tip_reads: 0.into(),
+                widest,
+                asked: Default::default(),
+                heads,
+            }
+        }
+
+        async fn flags(&self) -> Vec<Option<bool>> {
+            sqlx::query_scalar(
+                "SELECT is_review FROM shop.third_party_registry_event ORDER BY block_number",
+            )
+            .fetch_all(&self.db.pool)
+            .await
+            .unwrap()
+        }
+    }
+
+    /// The publication stands, and the failure shows in the metric, in the
+    /// log with its block, and in the requests of the pass.
+    #[tokio::test]
+    async fn a_failed_review_repair_is_counted_with_its_block_and_requests() {
+        use crate::market::chain_walk::{self, Close, PassOutcome};
+        let Some(pending) = PendingReviews::create("registry_repair_failed").await else {
+            return;
+        };
+        let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+        let metrics = recorder.handle();
+        let _local = dcl_metrics::set_default_local_recorder(&recorder);
+        let logged = crate::market::tests::support::Logs::capture();
+        let tip = PendingReviews::TIP;
+        // The log read spends the two requests it may.
+        let source = pending.archive(25, true);
+        for failures in 1..=2 {
+            let mut out = PassOutcome {
+                indexed_to: tip,
+                ..Default::default()
+            };
+            chain_walk::close(
+                &pending.db.pool,
+                &source,
+                &POLYGON,
+                &pending.settings,
+                &pending.owner,
+                Close {
+                    batch: None,
+                    fold_since: Some(tip),
+                    remaining: 5,
+                    safe_head: tip as u64,
+                },
+                &mut out,
+            )
+            .await
+            .unwrap();
+            assert!(out.published, "{out:?}");
+            // The publication's own two head reads, then the repair's three.
+            assert_eq!(out.requests, 2 + 3);
+            assert_eq!(pending.flags().await, [None, None]);
+            let logged = logged.take();
+            let place = format!("starting at block {START} after 3 requests");
+            assert!(logged.contains(&place), "{logged}");
+            let count = format!(
+                "catalyst_index_published_repair_failures_total{{indexer=\"third_party_registry\",network=\"matic\"}} {failures}"
+            );
+            let metrics = metrics.render();
+            assert!(metrics.lines().any(|line| line == count), "{metrics}");
+        }
+        assert_eq!(*source.asked.lock().unwrap(), [(100, 2), (100, 2)]);
+        pending.db.drop().await;
     }
 
     async fn assert_registry_unavailable(state: &SharedState, path: &str, message: &str) {

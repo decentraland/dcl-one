@@ -9,6 +9,7 @@ use sqlx::PgPool;
 
 use super::{Change, LogSource, Owner, ThirdPartyRegistryIndex, decode, log_group, valid_id};
 use crate::market::chain_walk::{ChainIndex, INDEXER_THIRD_PARTY_REGISTRY, log_position};
+use crate::market::sale_history::{RepairAttempt, error_requests};
 
 pub(super) async fn backfill_reviews(
     index: ThirdPartyRegistryIndex,
@@ -40,9 +41,35 @@ pub(super) async fn backfill_reviews(
         return Ok(0);
     };
     let from = u64::try_from(from)?;
+    let mut used = 0;
+    let window = (from, window_blocks, remaining);
+    match classify(index, pool, source, owner, (head, hash), window, &mut used).await {
+        Ok(()) => Ok(used),
+        Err(error) => {
+            let requests = used + error_requests(&error);
+            Err(error.context(RepairAttempt {
+                repair: "registry review",
+                from,
+                requests,
+            }))
+        }
+    }
+}
+
+/// One window from the block `from`, its requests added to `used`.
+async fn classify(
+    index: ThirdPartyRegistryIndex,
+    pool: &PgPool,
+    source: &dyn LogSource,
+    owner: &Owner,
+    (head, hash): (i64, String),
+    (from, window_blocks, remaining): (u64, u64, usize),
+    used: &mut usize,
+) -> anyhow::Result<()> {
     let tip = u64::try_from(head)?;
     let to = tip.min(from.saturating_add(window_blocks.saturating_sub(1)));
     let before = source.header(tip).await?;
+    *used += before.requests;
     ensure!(
         before.value.hash.eq_ignore_ascii_case(&hash),
         "registry review repair anchor changed"
@@ -51,24 +78,24 @@ pub(super) async fn backfill_reviews(
     let batch = source
         .archive_window(from, to, &groups, &mut 1, remaining - 3)
         .await?;
+    *used += batch.requests;
     let mut blocks = Vec::new();
     let mut logs = Vec::new();
     let mut ids = Vec::new();
     let mut reviews = Vec::new();
     let mut times = Vec::new();
     let mut reached = batch.reached;
-    let mut used = before.requests + batch.requests;
     for group in batch
         .logs
         .chunk_by(|a, b| log_position(a).0 == log_position(b).0)
     {
         let number = u64::try_from(log_position(&group[0]).0)?;
-        if used + 1 >= remaining {
+        if *used + 1 >= remaining {
             reached = number - 1;
             break;
         }
         let header = source.header(number).await?;
-        used += header.requests;
+        *used += header.requests;
         for log in group {
             ensure!(
                 log.block_hash
@@ -87,11 +114,11 @@ pub(super) async fn backfill_reviews(
         }
     }
     let after = source.header(tip).await?;
+    *used += after.requests;
     ensure!(
         after.value.same_block(&before.value),
         "registry review repair anchor changed"
     );
-    used += after.requests;
     source.lane_read();
 
     let mut tx = pool.begin().await?;
@@ -138,5 +165,5 @@ pub(super) async fn backfill_reviews(
     );
     owner.check(&mut tx).await?;
     tx.commit().await?;
-    Ok(used)
+    Ok(())
 }
