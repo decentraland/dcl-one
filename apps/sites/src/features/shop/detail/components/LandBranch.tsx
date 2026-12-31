@@ -928,7 +928,7 @@ function SaleRentBox({ result, unlisted, land, reported, account, ownerActions, 
                         <span className="shop-landtoken__price-mana">{manaText(maxPrice)}</span>
                         <ManaName network="ethereum" />
                         <span className="shop-landtoken__per-day">/ day</span>
-                        {rental ? <span className="shop-landtoken__rent-days">({periodDays(rental.periods)})</span> : null}
+                        {rental ? <span className="shop-landtoken__rent-days">{`(${periodDays(rental.periods)})`}</span> : null}
                       </div>
                     </div>
                     <div className="shop-landtoken__sale-buttons">
