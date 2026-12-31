@@ -248,7 +248,9 @@ describe("Store settings: the owner's own store", () => {
       fireEvent.change(await screen.findByLabelText("Description"), { target: { value: "Neon things, since 2021" } });
       storeRead = () => new Response("busy", { status: 503 });
       fireEvent.click(screen.getByRole("button", { name: "Save" }));
-      await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/shop\/items\/creator\//));
+      // The URL can change before the settings form unmounts and drops its cached store.
+      expect(await screen.findByTestId("creator-page")).toBeInTheDocument();
+      expect(router.state.location.pathname).toMatch(/^\/shop\/items\/creator\//);
       expect(deployed).toHaveLength(1);
       await act(() => router.navigate("/shop/store-settings"));
       expect(await screen.findByTestId("shop-error")).toBeInTheDocument();
