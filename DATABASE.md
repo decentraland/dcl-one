@@ -8180,7 +8180,8 @@ operator must hear about (`shop/src/credits/alerts.rs`), one row per
     clawed credits back (with any shortfall already spent), in the webhook's
     transaction;
   - `reversal_unmatched`, keyed the same: a reversal that matched no paid
-    purchase yet, recorded and applied if the purchase is credited later;
+    purchase yet, recorded and applied if the purchase is credited later, or
+    a full refund that ended the order it matched (`orderEnded`);
   - `purchase_settled`, keyed by salt: a credit's first use settled (not a
     replayed debit), in the settlement's transaction, with its lines from
     `authorization_lines` (the primary key's prefix).

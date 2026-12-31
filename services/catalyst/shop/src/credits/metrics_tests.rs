@@ -13,7 +13,8 @@ use super::packs::PackRow;
 use super::receipts;
 use super::receipts_tests::{Recorder, intent_succeeded, receipts_state, sender, session_event};
 use super::tests::{
-    OwnDatabase, app, deliver, scratch_wallet, seed_wallet, session_order_fixture, unique,
+    OwnDatabase, app, deliver, scratch_wallet, seed_wallet, session_order_fixture,
+    session_order_row, unique,
 };
 use super::usage_tests::{auth_status, authorization, one_used_credit_index, salt, usage_settings};
 use super::{RawSettings, Settings, SharedState, State};
@@ -130,7 +131,13 @@ async fn the_webhook_counts_purchases_and_reversals_once_they_commit() {
         &paid_session(&unique("cs_unknown"), &unique("pi_metrics"), 500, "usd"),
     )
     .await;
+    // The charge of `short` goes back before anything credits it: its payment is no failure.
+    let (_, _, returned) = session_order_row(&pool, &short).await;
+    let returned = returned.expect("the payment is recorded");
+    deliver(&app, &json!({ "id": unique("evt_metrics_refund"), "type": "charge.refunded", "data": { "object": { "payment_intent": returned, "amount_refunded": 400, "refunded": true } } }).to_string()).await;
+    deliver(&app, &paid_session(&short, &returned, 500, "usd")).await;
     for o in [
+        "already_refunded",
         "amount_mismatch",
         "currency_mismatch",
         "payment_failed",

@@ -3813,7 +3813,7 @@ pub(super) async fn session_order_fixture(state: &SharedState, address: &str) ->
     (order_id, session)
 }
 
-async fn session_order_row(
+pub(super) async fn session_order_row(
     pool: &PgPool,
     session: &str,
 ) -> (String, Option<String>, Option<String>) {
@@ -4509,7 +4509,17 @@ async fn an_order_ends_once_a_charge_that_credited_nothing_went_back() {
     deliver(&app, &refund(&pi, 100)).await;
     assert_eq!(session_order_row(&pool, &session).await.0, "pending");
 
-    deliver(&app, &refund(&pi, 400)).await;
+    let whole = refund(&pi, 400);
+    deliver(&app, &whole).await;
+    let event: Value = serde_json::from_str(&whole).unwrap();
+    let key = format!("stripe:{}:{pi}", event["id"].as_str().unwrap());
+    let told: Value =
+        sqlx::query_scalar("DELETE FROM credits.alerts WHERE dedupe_key = $1 RETURNING payload")
+            .bind(&key)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(told["orderEnded"], true, "{told}");
     let (status, reason, _) = session_order_row(&pool, &session).await;
     assert_eq!(status, "failed");
     assert_eq!(reason.as_deref(), Some("refunded before it was credited"));
