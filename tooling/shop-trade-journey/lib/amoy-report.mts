@@ -5,6 +5,7 @@ import { checksHeld, type PageStage } from "./amoy-pages.mts";
 import { CASES } from "./cases.mts";
 import { pictured, purchasePictures, safeShopPage, saveRun } from "./evidence.mts";
 import { cardCase, limits, type Action } from "./amoy-limits.mts";
+import type { ReadFailed } from "./amoy-routes.mts";
 import type { RunRecord, StepRecord } from "./report.mts";
 
 const labels: Record<Action, string> = {
@@ -87,9 +88,31 @@ export function amoyReport(dir: string, id: string, origin: string, dry: boolean
     } else if (!step.shots.length && !step.notes.length) step.notes.push("Private or unavailable screen omitted.");
     save();
   }
+  const readFailed: ReadFailed = (name, outcome) => {
+    const status = typeof outcome === "number" ? "HTTP " + outcome : outcome;
+    current.notes.push(new Date().toISOString() + " " + name + " — " + status);
+  };
   async function pageStopped(page: Page, stage: PageStage) {
-    current.notes.push("Stopped while " + stage + ".");
+    let outage: string | undefined;
+    if (stage === "opening the purchase") {
+      const url = new URL(page.url());
+      if (url.origin === origin && /^\/shop\/(?:item|token)\//.test(url.pathname)) {
+        if (await page.getByTestId("payment-outage").isVisible().catch(() => false)) outage = "The Shop didn't load the price";
+        else if (await page.getByTestId("item-error").isVisible().catch(() => false)) outage = "The Shop didn't load the item";
+      }
+    }
+    current.notes.push((outage ?? "Stopped while " + stage) + ".");
     await photo(page, "A");
+    return outage;
+  }
+  function notice(check: { skipped: boolean; note: string }) {
+    if (check.skipped) {
+      const held = steps.get("held");
+      if (!held || run.planned.at(-1)?.name !== held.name || run.steps.includes(held)) throw new Error("email-step-order");
+      run.planned.pop();
+      steps.delete("held");
+    } else begin("held");
+    current.notes.push(check.note);
   }
   function finish(state: string, reason: string) {
     current.ms = Date.now() - current.at;
@@ -108,5 +131,5 @@ export function amoyReport(dir: string, id: string, origin: string, dry: boolean
     run.endedAt = new Date().toISOString();
     save();
   }
-  return { run, steps, begin, photo, pageStopped, finish, save, failedWrite: () => failedWrite };
+  return { run, steps, begin, photo, pageStopped, readFailed, notice, finish, save, failedWrite: () => failedWrite };
 }

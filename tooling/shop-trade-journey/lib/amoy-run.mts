@@ -79,6 +79,7 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
   };
   let possible = false, missing = false;
   let pageProblem: Observation | undefined;
+  let outage: string | undefined;
   let result = "reconcile";
   let policy: AmoyGuard | undefined;
   const setup = id === "UC-11g" || id === "UC-18c";
@@ -143,7 +144,7 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
         await context.addInitScript({ content: `if (location.origin === ${JSON.stringify(origin)}) { ${COVER_ADDRESSES} }` });
         const page = await context.newPage();
         untraced.add(page);
-        close.push(await protectAmoy(page, t, gate, publicPage));
+        close.push(await protectAmoy(page, t, gate, publicPage, history.readFailed));
         return page;
       };
       page = await window(false);
@@ -190,15 +191,14 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
           need(seen, "visitor observation missing");
           // Check the completed purchase before any settlement polling can reload the page.
           const notice = checkNotice && action === "credits"
-            ? await heldNote(page, supported, gate.earlierHold()).catch(() => ({ failed: true, note: "Could not read the Credits notice on both views" }))
+            ? await heldNote(page, supported, gate.earlierHold()).catch(() => ({ skipped: false, failed: true, note: "Could not read the Credits notice on both views" }))
             : undefined;
           if (credits) await credits();
           try { view.visitor = await seen; }
           catch { missing = true; throw new Refused("visitor result missing"); }
           finally { await history.photo(observer, "Visitor"); }
           if (notice) {
-            history.begin("held");
-            history.steps.get("held")!.notes.push(notice.note);
+            history.notice(notice);
             if (notice.failed) pageProblem = "page";
           }
           if (action === "offer") {
@@ -214,13 +214,14 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
       if (dry) {
         try { await rehearsal(acting, gate); }
         catch (error) {
-          await history.pageStopped(page, stage);
+          const reason = await history.pageStopped(page, stage);
+          if (reason) throw new Refused(reason);
           throw error;
         }
       } else {
         try { await acting; }
         catch (error) {
-          await history.pageStopped(page, stage);
+          outage = await history.pageStopped(page, stage);
           if (!gate.active() || report.phase !== "Shop action") throw error;
           pageProblem = missing ? "visitor" : "page";
         }
@@ -256,7 +257,7 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
     if (!possible && policy?.earlierHold() && checksHeld(id))
       history.steps.get("start")!.notes.push("Credits notice not checked because another purchase was pending at the start.");
     const reason = policy?.reason() || (error instanceof Waiting ? "checkout needs a person" :
-      error instanceof Refused && error.message !== "email-amoy-refused" ? error.message : report.phase);
+      error instanceof Refused && error.message !== "email-amoy-refused" ? error.message : outage ?? report.phase);
     try { history.finish(report.result, report.result === reason ? reason : report.result + " — " + reason); }
     catch {
       console.error(id + (possible ? " reconcile. Report write failed." : " blocked. Report write failed."));

@@ -341,18 +341,22 @@ the intended account, deployment and chain state before each start. The fields a
 | `marketIndex`, `signerIndex`, `otherIndex` | Marketplace V3 contract signature index and the two signer indexes as integers. Use zero for an unused other index |
 | `nativeWei`, `manaWei`, `freeCents` | Decimal strings for the two balances and an integer for available Credits in cents. The email account's native nonce must be zero |
 | `store`, `market`, `operator` | Booleans for unlimited Store and V3 MANA allowances and V3 collection permission. False requires zero or off |
+| `storeWei`, `marketWei` | Exact decimal strings from MANA `allowance(account, spender)` for the Store and V3 respectively. Use `"0"` when off. Keep the corresponding flag true after spending from an unlimited grant |
 | `orderHash` | For UC-14c and UC-15c, lowercase keccak256 of the current listing signature. Keep the signature out of this file |
 
 Run UC-01i and UC-07h on Store items at 1 MANA each. UC-11g requires A's free token and an existing
 collection grant. A signs one V3 listing for 1 MANA. The email account authorizes the Store in
 UC-01i and V3 in UC-11g. Only these two may grant unlimited MANA. UC-21f revokes the Store grant.
+An approval must leave the maximum allowance. Each MANA purchase must reduce that spender's
+allowance by the exact price and leave the other allowance unchanged.
 
 UC-07k starts with zero Credits on `+amoy`. UC-02b and UC-07j can use the remainder. UC-04e
 alone uses `+amoy-card` with zero Credits, zero MANA and no permissions. The two card cases each
 allow one 50 Credit pack for USD 5 in hosted test checkout. Each Credits purchase permits one
 reservation, up to 4 Credits for one item or 8 for two. These four web cases also check the hold notice
 on the completed purchase and after a reload when no earlier purchase was pending and the local Git
-history confirms the site includes the Credits update. A page failure is reported separately from settlement.
+history confirms the site includes the Credits update. Otherwise the report omits that check from
+the plan and records why it was skipped. A page failure is reported separately from settlement.
 
 UC-13f grants the collection permission and leaves a 1 MANA listing. UC-14c replaces that
 listing at 1.5 MANA. UC-15c removes it. UC-16h and UC-17c each make and cancel a 1 MANA offer

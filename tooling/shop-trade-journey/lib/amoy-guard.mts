@@ -69,6 +69,13 @@ export function amoyGuard(t: Pins, session: string, chain: Chain, record: Record
   let signed: { intent: Awaited<ReturnType<typeof judge>>; signature: Hex } | undefined;
   const live = () => need(armed && !stopped);
   const current = () => cap.actions[step];
+  async function submittedReply(send: Send, label: string) {
+    try { return await send(); }
+    catch (error) {
+      if (error instanceof Refused) throw error;
+      throw new Refused("no " + label + " reply for " + current());
+    }
+  }
   const checked = async (send: Send) => {
     live();
     const reply = await send();
@@ -132,9 +139,13 @@ export function amoyGuard(t: Pins, session: string, chain: Chain, record: Record
       need(path === routes.trade);
       intent.publication(signature, body);
       await chain.check();
-      const reply = await checked(send);
-      need(reply.status === 201 && reply.body.ok === true);
-      track(tradeId((reply.body.data as Fields).id));
+      const reply = await checked(() => submittedReply(send, "trade publication"));
+      let id: string;
+      try {
+        need(reply.status === 201 && reply.body.ok === true);
+        id = tradeId((reply.body.data as Fields).id);
+      } catch { throw new Refused("unclear trade publication reply for " + action); }
+      track(id);
       t.orderHash = keccak256(signature);
       record(action, { at: Date.now() });
     } else {
@@ -144,11 +155,11 @@ export function amoyGuard(t: Pins, session: string, chain: Chain, record: Record
       same(body, { transactionData: { from: t.account, params: [contracts(t)[asset], input] } });
       await chain.check();
       live();
-      const reply = await send();
+      const reply = await submittedReply(send, "relay");
       const at = Date.now();
-      const candidate = reply.body.txHash;
+      const candidate = reply.body?.txHash;
       const known = typeof candidate === "string" && digest.test(candidate) && BigInt(candidate) !== 0n ? candidate :
-        timeoutHash(reply.status, reply.body.message)?.toLowerCase();
+        timeoutHash(reply.status, reply.body?.message)?.toLowerCase();
       if (known && digest.test(known) && BigInt(known) !== 0n) {
         try { record(action, { at, hash: known as Hex }); }
         catch {

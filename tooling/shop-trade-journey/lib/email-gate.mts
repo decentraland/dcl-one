@@ -300,7 +300,7 @@ async function session(request: Request) {
 }
 
 const mainnetNodes = new Set(["https://rpc.decentraland.org/mainnet", "https://rpc.decentraland.org/polygon", "https://ethereum-rpc.publicnode.com/"]);
-function refusedReadOnly(url: URL, method: string, body: unknown) {
+export function refusedReadOnly(url: URL, method: string, body: unknown) {
   if (method === "GET" || method === "HEAD") {
     return !/(^|\.)(thirdweb\.(com|io)|magic\.link|magic\.auth)$/.test(url.hostname) &&
       !/(sign|send|transaction|wallet|relay|broadcast)/i.test(url.hostname + decodeURIComponent(url.pathname));

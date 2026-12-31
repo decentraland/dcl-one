@@ -1,5 +1,5 @@
-import type { APIResponse, Page, Route } from "playwright-core";
-import { emailHandlers, noRedirect, requestKind, sdkFrame } from "./email-gate.mts";
+import type { APIResponse, Page, Request, Route } from "playwright-core";
+import { emailHandlers, noRedirect, refusedReadOnly, requestKind, sdkFrame } from "./email-gate.mts";
 import { bindTestOrder, chargesNobody } from "./card.mts";
 import { routes, type AmoyGuard } from "./amoy-guard.mts";
 import { Refused, requireAmoy as need } from "./amoy-limits.mts";
@@ -45,13 +45,43 @@ async function sendImage(route: Route, url: URL) {
   return route.fulfill({ status: 200, contentType, body: Buffer.from(await image.arrayBuffer()) });
 }
 
+// Diagnostic labels only. Never copy a path segment, a request body or a browser error into a step.
+const shopReads = [
+  "item-listings", "token-resale", "items", "creators", "related", "suggested", "contracts", "collections",
+  "accounts", "assets", "nfts", "orders", "prices", "profiles", "sales", "store", "stores", "tokens", "trades",
+  "packs", "credit-packs", "pack-orders", "credit-authorizations", "users", "reported-tokens", "campaigns",
+] as const;
+function readName(req: Request, origin: string) {
+  const { origin: site, pathname } = new URL(req.url());
+  if (site !== origin) return;
+  if (pathname === "/shop-api/v1/purchase-offers") return "purchase-offers";
+  if (pathname === "/shop-api/v1/profiles/faces") return "profile faces";
+  if (pathname === "/content/entities/active") return "active entities";
+  if (pathname === "/credits/prices/quote") return "Credits quote";
+  if (pathname === "/rpc/amoy" || pathname === "/rpc/sepolia" || pathname === "/rpc/ethereum" || pathname === "/rpc/polygon") return "chain read";
+  if (req.method() !== "GET" && req.method() !== "HEAD") return;
+  if (/^\/shop-api\/v1\/users\/[^/]+\/credits$/.test(pathname)) return "Credits balance";
+  const api = /^\/shop-api\/v[123]\/(?:catalog\/)?([^/]+)/.exec(pathname);
+  if (api) return shopReads.find(name => name === api[1]) ?? "other Shop read";
+}
+export type ReadFailed = (name: NonNullable<ReturnType<typeof readName>>, outcome: number | "no answer" | "stopped by the guard") => void;
+
 // The pay page belongs to the single test order returned for this run. No redirect is followed by the driver.
-export async function protectAmoy(page: Page, t: Pins, gate: AmoyGuard, visitor = false) {
+export async function protectAmoy(page: Page, t: Pins, gate: AmoyGuard, visitor = false, report?: ReadFailed) {
   const { origin } = t;
   const context = page.context();
   const handlers = emailHandlers();
   let closing = false, entered = false;
   const refuse = () => gate.stop("unexpected window");
+  const reported = new WeakSet<Request>();
+  function failed(req: Request, outcome: Parameters<ReadFailed>[1]) {
+    if (!report || reported.has(req)) return;
+    const name = readName(req, origin);
+    if (!name) return;
+    reported.add(req);
+    report(name, outcome);
+  }
+  context.on("requestfailed", req => failed(req, "no answer"));
   context.on("page", refuse);
   await context.routeWebSocket("**/*", socket => socket.close());
   const handle = async (route: Route) => {
@@ -130,21 +160,32 @@ export async function protectAmoy(page: Page, t: Pins, gate: AmoyGuard, visitor 
     if (nav) need(kind === "page" && method === "GET");
     const extra = url.origin === origin && (method === "GET" && /^\/shop-api\/v1\/(?:packs|credit-packs|pack-orders\/[\w-]+|credit-authorizations\/0x[\da-f]{64})$/.test(url.pathname)
       || method === "POST" && url.href === origin + "/credits/prices/quote");
+    if (!nav && method === "POST" && kind === "deny" && refusedReadOnly(url, method, body)) return abort();
     if (!extra && !["read", "preflight", "page", "public"].includes(kind)) {
-      if (method === "GET" && !nav && !/thirdweb|wallet|transactions|relay|sign/i.test(url.href)) return abort();
+      if (method === "GET" && !nav && !/thirdweb|wallet|transactions|relay|sign/i.test(url.href)) {
+        failed(req, "stopped by the guard");
+        return abort();
+      }
       throw new Error();
     }
     const response = await once(body).catch(() => null);
-    if (!response) return abort();
-    noRedirect(response.status());
-    if (closing) return abort();
+    if (response) {
+      const status = response.status();
+      if (status < 200 || status >= 300) failed(req, status);
+      noRedirect(status);
+    }
+    if (!response || closing) {
+      failed(req, "no answer");
+      return abort();
+    }
     if (!visitor && response.ok() && url.origin === origin && url.pathname.startsWith("/shop-api/v1/pack-orders/"))
       gate.order(url.pathname, await response.json() as Fields);
     if (!visitor && response.ok() && url.origin === origin &&
         url.pathname.toLowerCase() === "/shop-api/v1/users/" + t.account.toLowerCase() + "/credits") gate.balance(await response.json());
-    return route.fulfill({ response }).catch(() => {});
+    return route.fulfill({ response }).catch(() => failed(req, "no answer"));
   };
   await context.route("**/*", route => handlers.track(handle(route).catch(async error => {
+    failed(route.request(), "stopped by the guard");
     const host = new URL(route.request().url()).hostname;
     const safeHost = /^[a-z0-9.-]{1,120}$/.test(host) && !/[a-z\d-]{32}|\d{6}/i.test(host);
     gate.stop(error instanceof Refused && error.message !== "email-amoy-refused" ? error.message :

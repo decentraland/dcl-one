@@ -29,7 +29,7 @@ test("only one explicitly named Amoy email case can claim a paid attempt", () =>
 });
 
 import { TYPES } from "./staged.mts";
-import { decodeFunctionData, hashTypedData, encodeAbiParameters, encodeEventTopics, erc721Abi, encodeFunctionData, keccak256, maxUint256, toHex, zeroAddress, zeroHash, type Hex } from "viem";
+import { decodeFunctionData, hashTypedData, encodeAbiParameters, encodeEventTopics, erc20Abi, erc721Abi, encodeFunctionData, keccak256, maxUint256, toHex, zeroAddress, zeroHash, type Hex } from "viem";
 import { amoyGuard, relayReply, reservation, routes } from "./amoy-guard.mts";
 import { contracts, draft, envelope, exactCall, judge, one, relayData, storeCall } from "./amoy-intent.mts";
 import { monitor, validate, type Pins } from "./amoy-chain.mts";
@@ -52,7 +52,7 @@ function pins(id = "UC-01i"): Pins {
     nonces: { mana: 0, market: 0, collection: 0, store: 0, credits: 0 }, commit: "a".repeat(40),
     orderHash: hash, relay: toHex(14, { size: 20 }), marketIndex: 0, signerIndex: 0, otherIndex: 0,
     code: { mana: code, market: code, collection: code, store: code, credits: code },
-    manaWei: String(5n * one), nativeWei: "0", freeCents: 0, store: false, market: false, operator: false,
+    manaWei: String(5n * one), nativeWei: "0", freeCents: 0, storeWei: "0", marketWei: "0", store: false, market: false, operator: false,
   };
 }
 const request = (typedData: object) => ({ from: account, token: "session", kind: "typedData", chainId: 80002, typedData });
@@ -145,6 +145,7 @@ test("a lost or unclear reply never permits the next signature or a repeated POS
     const { gate, post, events } = await ready();
     let released = false;
     await assert.rejects(gate.post(routes.relay, post, send, () => { released = true; }));
+    assert.match(gate.reason(), /^(no|unclear) relay reply for store$/);
     assert.ok(!released);
     assert.ok(!events.includes("receipt"));
     await assert.rejects(gate.post(routes.relay, post, success));
@@ -278,7 +279,7 @@ test("preflight checks the node, site, nonce, bytecode, funds, gas and permissio
   for (const node of [{ getChainId: () => 137 }, { getTransactionCount: () => 1 }, { getBalance: () => 0n },
     { getGasPrice: () => 70_000_000_001n }, { getCode: () => "0x13" }]) await assert.rejects(check(node));
   for (const change of [{ commit: "wrong" }, { payTo: zeroAddress }]) await assert.rejects(check({}, change));
-  for (const state of [{ nonces: { ...t.nonces, mana: 1 } }, { nativeWei: "1" }, { operator: true }, { store: true }])
+  for (const state of [{ nonces: { ...t.nonces, mana: 1 } }, { nativeWei: "1" }, { operator: true }, { store: true, storeWei: String(maxUint256) }])
     await assert.rejects(check({}, {}, state));
 });
 
@@ -371,6 +372,7 @@ test("an interrupted offer cannot be replaced with a second publication or a new
   await gate.post(routes.sign, request(typed), signed);
   const send = async () => { throw new Error(); };
   await assert.rejects(gate.post(routes.trade, post(signature, times), send));
+  assert.equal(gate.reason(), "no trade publication reply for offer");
   await assert.rejects(gate.post(routes.trade, post(signature, times), success));
   await assert.rejects(gate.post(routes.sign, request(typed), signed));
 });
@@ -863,6 +865,7 @@ test("web Credits check waits for the loaded balance on both views and skips ear
     const skipped = where === "older" || where === "pending";
     assert.equal(reloads, skipped ? 0 : 1);
     assert.equal(seen.failed, where === "first" || where === "reload");
+    assert.equal(seen.skipped, skipped);
     if (skipped) assert.match(seen.note, /not checked/);
   }
   const { gate } = fixture({ ...pins("UC-02b"), freeCents: 100 });
@@ -1086,5 +1089,242 @@ test("both windows load only public item thumbnails without browser headers, coo
     assert.equal(init.redirect, "error");
     assert.equal(init.credentials, "omit");
     assert.equal(init.headers, undefined);
+  }
+});
+
+test("a cancelled anonymous quote does not lose the signed session's MANA quote or disclose its contents", async () => {
+  const { protectAmoy } = await import("./amoy-routes.mts");
+  const { amoyReport } = await import("./amoy-report.mts");
+  const { readFileSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "amoy-"));
+  try {
+    const t = pins();
+    const history = amoyReport(dir, t.id, origin, true);
+    const { gate } = fixture(t);
+    let handle!: (route: unknown) => Promise<void>;
+    let failed!: (req: unknown) => void;
+    const context = {
+      on(event: string, callback: typeof failed) { if (event === "requestfailed") failed = callback; },
+      routeWebSocket() {}, route: (_: string, fn: typeof handle) => { handle = fn; },
+    };
+    const main = { page: () => page };
+    const page = { context: () => context, mainFrame: () => main, url: () => origin + "/shop/item/0" };
+    await protectAmoy(page as never, t, gate, false, history.readFailed);
+    const asset = { chainId: 80002, contract: t.collection, token: { kind: "item", itemId: "0" } };
+    const postData = JSON.stringify({ lines: [{ asset, listing: { acquisition: "store" }, quantity: 1 }] });
+    const amount = String(one), token = AMOY.mana, quotedAt = Date.now();
+    const bytes = Buffer.from(JSON.stringify({ quotedAt, offers: [{
+      asset, kind: "wearable", sale: "primaryMint", bundle: false, quotedAt, available: 2,
+      eligibility: { allowed: ["mana"], reasons: [], default: "mana", guidance: null },
+      quotes: [{ method: "mana", amount }], unavailable: [],
+      settlement: [{ method: "mana", key: { method: "mana", chainId: 80002, contract: STORE, call: { kind: "storeBuy" } } }],
+      mana: { chainId: 80002, venue: STORE, token, amount, nativeGasRequired: false,
+        allowance: { token, spender: STORE, amount }, approval: null, call: { to: STORE, data: storeCall(t) },
+        gas: { estimate: 200000, source: "static", gasPriceWei: null, feeWei: null, detail: null },
+        balances: { wallet: account, mana: t.manaWei, native: "0" }, checks: [], executable: true,
+        freshness: { source: "collections", ready: true, verdict: null }, fingerprint: null },
+    }] }));
+    const path = "/shop-api/v1/purchase-offers";
+    const { signedHeaders } = await import("./signed.mts");
+    const { generatePrivateKey } = await import("viem/accounts");
+    const headers = await signedHeaders(generatePrivateKey(), "POST", "/v1/purchase-offers", quotedAt, { walletKind: "web2" });
+    let forwards = 0;
+    async function read(mode: string, status = 200, target = path) {
+      const req = {
+        method: () => target.startsWith(path) ? "POST" : "GET", frame: () => main, url: () => origin + target,
+        isNavigationRequest: () => false, resourceType: () => "fetch", postData: () => postData,
+        headers: () => mode === "cancel" ? {} : headers,
+      };
+      const response = { status: () => status, ok: () => status === 200, body: async () => bytes };
+      let delivered: unknown;
+      await handle({
+        request: () => req, abort: async () => {},
+        fetch: async (options: unknown) => {
+          forwards++;
+          if (mode === "timeout") throw new Error("private");
+          if (mode === "signed") assert.deepEqual(options, { maxRedirects: 0, maxRetries: 0, timeout: 60000, postData });
+          return response;
+        },
+        fulfill: async (result: unknown) => {
+          if (mode === "cancel") throw new Error("private");
+          delivered = result;
+        },
+      });
+      if (mode === "cancel" || mode === "page failed") failed?.(req);
+      return { delivered, response };
+    }
+    await read("cancel");
+    const { delivered, response } = await read("signed");
+    assert.deepEqual(delivered, { response });
+    assert.equal((delivered as { response: unknown }).response, response);
+    assert.deepEqual(await (delivered as { response: typeof response }).response.body(), bytes);
+    await read("timeout");
+    await read("page failed");
+    await read("unavailable", 503, "/shop-api/v2/contracts/" + account + "/items?private");
+    assert.ok(gate.active());
+    await read("denied", 200, path + "?private");
+    assert.equal(forwards, 5);
+    assert.ok(!gate.active());
+    history.finish("blocked", "refused");
+    const saved = readFileSync(join(dir, "run.json"), "utf8");
+    const notes: string[] = JSON.parse(saved).steps[0].notes;
+    assert.deepEqual(notes.map(note => note.replace(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z /, "")), [
+      "purchase-offers — no answer", "purchase-offers — no answer", "purchase-offers — no answer",
+      "contracts — HTTP 503", "purchase-offers — stopped by the guard",
+    ]);
+    for (const secret of [account, t.collection, headers["x-identity-auth-chain-2"], "private", "x-identity", "storeBuy"])
+      assert.ok(!saved.includes(secret));
+  } finally { rmSync(dir, { recursive: true }); }
+});
+
+test("an item outage explains the stopped purchase without pressing retry or copying page text", async () => {
+  const { amoyReport } = await import("./amoy-report.mts");
+  const dir = mkdtempSync(join(tmpdir(), "amoy-"));
+  try {
+    for (const [visible, expected] of [
+      ["payment-outage", "The Shop didn't load the price"],
+      ["item-error", "The Shop didn't load the item"], ["none", undefined],
+    ]) {
+      const history = amoyReport(dir, "UC-01i", origin, true);
+      const page = { url: () => origin + "/shop/item/0", getByTestId: (id: string) => ({ isVisible: async () => id === visible }) };
+      assert.equal(await history.pageStopped(page as never, "opening the purchase"), expected);
+    }
+  } finally { rmSync(dir, { recursive: true }); }
+});
+
+test("permission pins require the exact decimal allowances for both spenders", () => {
+  for (const field of ["storeWei", "marketWei"]) {
+    for (const value of [undefined, 0, "00", "-1", "1", String(maxUint256 + 1n)])
+      assert.throws(() => validate({ ...pins(), [field]: value }, "UC-01i", origin));
+  }
+  for (const value of ["0", "1", String(one)]) {
+    assert.throws(() => validate({ ...pins("UC-16h"), market: true, marketWei: value }, "UC-16h", origin));
+    assert.throws(() => validate({ ...pins("UC-21f"), store: true, storeWei: value }, "UC-21f", origin));
+  }
+});
+
+for (const resale of [false, true]) {
+  const grant = resale ? "market" : "store";
+  const action = resale ? "resale" : "buy";
+  test(action + " reduces only its own allowance by the exact price and the next case starts from it", async () => {
+    const t = pins(resale ? "UC-11g" : "UC-01i");
+    const spender = contracts(t)[grant];
+    const site = async () => ({ origin, commit: t.commit, payTo: t.relay });
+    let block = 7n, head = block, spent = 0n, allowed = maxUint256, waiting = 0, lag = false;
+    const tx = () => ({ from: t.relay, to: spent ? spender : AMOY.mana, blockNumber: block, blockHash: code });
+    const rpc = {
+      getBlockNumber: async () => head++, chain: { id: 80002 }, getChainId: async () => 80002,
+      getBlock: async () => ({ number: block, hash: code, baseFeePerGas: 1n }), getTransactionCount: async () => 0,
+      getGasPrice: async () => 1n, estimateMaxPriorityFeePerGas: async () => 1n,
+      getBalance: async ({ address }: { address: Hex }) => address === account ? 0n : one,
+      getCode: async ({ address }: { address: Hex }) => address === account ? undefined : "0x12",
+      getTransaction: async () => ({ ...tx(), hash, input: "0x12", chainId: 80002, value: 0n }),
+      waitForTransactionReceipt: async () => {
+        const tokens = spent > one ? [2n, (1n << 216n) + 1n] : [1n];
+        const logs = spent ? [...tokens.map(tokenId => ({ address: t.collection, data: "0x", transactionHash: hash, blockNumber: block,
+          topics: encodeEventTopics({ abi: erc721Abi, eventName: "Transfer",
+            args: { from: resale ? other : zeroAddress, to: account, tokenId } }) })),
+          { address: AMOY.mana, data: toHex(BigInt(tokens.length) * one, { size: 32 }), transactionHash: hash, blockNumber: block,
+            topics: encodeEventTopics({ abi: erc20Abi, eventName: "Transfer", args: { from: account, to: other } }) }] : [];
+        return { ...tx(), logs, status: "success", gasUsed: 2n, effectiveGasPrice: 3n, transactionHash: hash };
+      },
+      readContract: async ({ functionName, address, args, blockNumber }: {
+        functionName: string; address: Hex; args: Hex[]; blockNumber?: bigint;
+      }) => {
+        if (functionName === "ownerOf") return spent && (!resale || BigInt(args[0]) === 1n) ? account : other;
+        if (functionName === "balanceOf") return 5n * one - spent;
+        if (functionName === "isApprovedForAll") return args[0] === other;
+        if (functionName === "allowance") {
+          if (lag) {
+            assert.equal(blockNumber, 7n);
+            lag = false;
+            throw new Error("header not found");
+          }
+          return args[1] === spender ? allowed : 0n;
+        }
+        if (functionName === "getNonce" && address === AMOY.mana) return 1n;
+        if (functionName === "getNonce" && address === spender && spent) return spent > one ? 2n : 1n;
+        return 0n;
+      },
+    } as unknown as ChainClient;
+    const chain = monitor(validate(t, t.id, origin), rpc, 70, site, async () => { waiting++; });
+    await chain.receipt(hash, grant, "mana", "0x12", () => {});
+    head = 6n;
+    lag = true;
+    await chain.check();
+    assert.equal(waiting, 2);
+    block = head = 8n;
+    spent = one;
+    allowed -= spent;
+    const proof = await chain.receipt(hash, action, grant, "0x12", () => {});
+    assert.equal(proof.manaSpentWei, String(one));
+    assert.equal(t[resale ? "marketWei" : "storeWei"], String(allowed));
+    await chain.check(false);
+    const id = resale ? "UC-16h" : "UC-07h";
+    const next = validate({ ...t, id, items: resale ? ["0"] : ["0", "1"] }, id, origin);
+    if (resale) next.token = "2";
+    const follow = monitor(next, rpc, 70, site);
+    await follow.check();
+    for (const wrong of [maxUint256, maxUint256 - one + 1n, maxUint256 - one - 1n, 0n]) {
+      allowed = wrong;
+      await assert.rejects(follow.check(), /permission/);
+    }
+    if (!resale) {
+      block = head = 9n;
+      spent += 2n * one;
+      allowed = maxUint256 - spent;
+      const cart = await follow.receipt(hash, "buy", "store", "0x12", () => {});
+      assert.equal(cart.manaSpentWei, String(2n * one));
+      assert.equal(next.storeWei, String(maxUint256 - 3n * one));
+    }
+  });
+}
+
+test("a skipped Credits notice is a note, never a passed check", async () => {
+  const { amoyReport } = await import("./amoy-report.mts");
+  const { hasHeldFix, heldNote } = await import("./amoy-pages.mts");
+  assert.ok(!hasHeldFix("f".repeat(40)));
+  const dir = mkdtempSync(join(tmpdir(), "amoy-"));
+  try {
+    for (const pending of [false, true]) {
+      const history = amoyReport(dir, "UC-02b", origin, false);
+      history.begin("credits");
+      history.begin("view-credits");
+      const notice = await heldNote({} as never, pending, pending);
+      history.notice(notice);
+      history.finish("passed", "settled");
+      assert.ok(history.run.steps.at(-1)?.notes.includes(notice.note));
+      assert.ok(!history.run.planned.some(s => s.name.includes("on hold")));
+      assert.ok(!history.run.steps.some(s => s.name.includes("on hold")));
+    }
+  } finally { rmSync(dir, { recursive: true }); }
+});
+
+test("only exact background reads of known mainnet nodes are quietly aborted in the paid window", async () => {
+  const { protectAmoy } = await import("./amoy-routes.mts");
+  const read = { id: 1, method: "eth_getBalance", params: [account, "latest"], jsonrpc: "2.0" };
+  const write = { ...read, method: "eth_sendRawTransaction" };
+  const node = "https://rpc.decentraland.org/mainnet";
+  for (const [url, body, quiet] of [
+    [node, read, true], ["https://rpc.decentraland.org/polygon", [read, read], true],
+    ["https://ethereum-rpc.publicnode.com/", read, true], [node + "?x", read, false],
+    ["https://other.invalid/mainnet", read, false], [node, [], false], [node, [read, write], false],
+    [node, write, false], [node, { ...read, extra: true }, false], [node, { ...read, method: "personal_sign" }, false],
+  ] as const) {
+    const { gate } = fixture();
+    let handle!: (route: unknown) => Promise<void>;
+    const context = { on() {}, routeWebSocket() {}, route: (_: string, fn: typeof handle) => { handle = fn; } };
+    const main = { page: () => page };
+    const page = { context: () => context, mainFrame: () => main, url: () => origin + "/shop" };
+    await protectAmoy(page as never, pins(), gate);
+    let forwards = 0, aborts = 0;
+    await handle({
+      request: () => ({ method: () => "POST", frame: () => main, url: () => url, isNavigationRequest: () => false,
+        resourceType: () => "fetch", postData: () => JSON.stringify(body) }),
+      abort: async () => { aborts++; }, fetch: async () => { forwards++; },
+    });
+    assert.equal(aborts, 1);
+    assert.equal(forwards, 0);
+    assert.equal(gate.active(), quiet);
   }
 });

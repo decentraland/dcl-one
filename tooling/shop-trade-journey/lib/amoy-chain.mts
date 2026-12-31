@@ -12,6 +12,7 @@ export type Pins = Terms & {
   origin: string; commit: string; relay: Hex; code: Record<Asset, Hex>;
   manaWei: string; nativeWei: string; freeCents: number;
   store: boolean; market: boolean; operator: boolean;
+  storeWei: string; marketWei: string;
 };
 export const digest = /^0x[\da-f]{64}$/;
 export function validate(t: Pins, id: string, origin: string) {
@@ -23,7 +24,10 @@ export function validate(t: Pins, id: string, origin: string) {
   const uint = (v: unknown) => typeof v === "string" && /^(0|[1-9]\d{0,77})$/.test(v) && BigInt(v) <= maxUint256;
   need([t.marketIndex, t.signerIndex, t.otherIndex, t.freeCents].every(number) &&
     [t.store, t.market, t.operator].every(b => typeof b === "boolean") &&
-    [t.manaWei, t.nativeWei, t.token].every(uint), "balance or permission pins");
+    [t.manaWei, t.nativeWei, t.token, t.storeWei, t.marketWei].every(uint), "balance or permission pins");
+  // An unlimited grant decreases with each spend. The flag describes the grant, the pin fixes every wei.
+  const grant = (on: boolean, wei: string) => on ? BigInt(wei) > maxUint256 / 2n : wei === "0";
+  need(grant(t.store, t.storeWei) && grant(t.market, t.marketWei), "allowance pins");
   need(BigInt(t.manaWei) >= BigInt(limits[id].mana) * one, "MANA balance");
   need(Object.keys(t.nonces).length === 5, "contract nonces");
   for (const asset of Object.keys(contracts(t)) as Asset[]) need(number(t.nonces[asset]) && digest.test(t.code[asset]), "contract pins for " + asset);
@@ -76,9 +80,9 @@ export function monitor(t: Pins, chain: ChainClient, maxGwei = 70, siteAt = chec
   const initial = BigInt(t.manaWei);
   const readsFor = (block: bigint) => caughtUp(block, () => chain.getBlockNumber({ cacheTime: 0 }), pause);
   async function check(start = true, blockNumber?: bigint): Promise<void> {
-    if (!start && blockNumber === undefined && lastReceipt !== undefined) {
+    if (blockNumber === undefined && lastReceipt !== undefined) {
       const { head, verify } = await readsFor(lastReceipt);
-      return verify(() => check(false, head));
+      return verify(() => check(start, head));
     }
     const at = blockNumber === undefined ? {} : { blockNumber };
     const owner = (token: string) => chain.readContract({ ...at, ...nft, functionName: "ownerOf", args: [BigInt(token)] });
@@ -93,7 +97,7 @@ export function monitor(t: Pins, chain: ChainClient, maxGwei = 70, siteAt = chec
     }
     need(chain.chain.id === 80002 && await chain.getChainId() === 80002, "chain");
     if (start) {
-      const [price, funds] = await Promise.all([chain.getGasPrice(), chain.getBalance({ address: relay })]);
+      const [price, funds] = await Promise.all([chain.getGasPrice(), chain.getBalance({ address: relay, ...at })]);
       need(typeof price === "bigint" && price > 0n, "gas price");
       options.gas?.(price);
       if (!options.dry) need(price <= cutoff && await gweiNow(80002, chain) <= Math.min(70, maxGwei), "gas price");
@@ -108,8 +112,8 @@ export function monitor(t: Pins, chain: ChainClient, maxGwei = 70, siteAt = chec
     need(pending === 0 && mined === 0, "account nonce");
     need(native === BigInt(t.nativeWei), "native balance");
     need(mana === BigInt(t.manaWei), "MANA balance");
-    need(store === (t.store ? maxUint256 : 0n), "Store permission");
-    need(market === (t.market ? maxUint256 : 0n), "marketplace permission");
+    need(store === BigInt(t.storeWei), "Store permission");
+    need(market === BigInt(t.marketWei), "marketplace permission");
     need(operator === t.operator, "collection permission");
     need(ci === BigInt(t.marketIndex) && si === BigInt(t.signerIndex), "signature index");
     need(!await chain.getCode({ ...at, address: account }), "account code");
@@ -158,13 +162,16 @@ export function monitor(t: Pins, chain: ChainClient, maxGwei = 70, siteAt = chec
         same(minted.map(m => m.itemId).sort(), [...t.items].sort());
         need(moves.length === minted.length && new Set(minted.map(m => m.tokenId)).size === minted.length);
         mints.push(...minted.map(m => m.tokenId));
-        mana -= BigInt(limits[id].mana) * one;
+        const price = BigInt(limits[id].mana) * one;
+        mana -= price;
+        if (action === "buy") t.storeWei = String(BigInt(t.storeWei) - price);
       } else if (action === "accept" || action === "resale") {
         const buyer = action === "accept" ? other : account;
         const sale = saleIn([r], { contract: collection, tokenId: t.token }, expectedOwner, buyer, c.mana);
         need(moves.length === 1 && sale?.paid === one && sale.received > 0n && sale.received <= one);
         expectedOwner = buyer;
         mana += action === "accept" ? sale.received : -sale.paid;
+        if (action === "resale") t.marketWei = String(BigInt(t.marketWei) - sale.paid);
       } else if (action === "transfer") {
         need(moves.length === 1 && String(moves[0].args.tokenId) === t.token);
         same(moves[0].args.from, account);
@@ -172,8 +179,14 @@ export function monitor(t: Pins, chain: ChainClient, maxGwei = 70, siteAt = chec
         expectedOwner = other;
       } else need(!moves.length);
       t.manaWei = String(mana);
-      if (action === "store" || action === "revoke") t.store = action === "store";
-      if (action === "market") t.market = true;
+      if (action === "store" || action === "revoke") {
+        t.store = action === "store";
+        t.storeWei = t.store ? String(maxUint256) : "0";
+      }
+      if (action === "market") {
+        t.market = true;
+        t.marketWei = String(maxUint256);
+      }
       if (action === "collection") t.operator = true;
       t.nonces[asset]++;
       if (action === "remove" || action === "withdraw") {

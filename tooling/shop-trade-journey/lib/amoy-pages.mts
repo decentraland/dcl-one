@@ -17,14 +17,14 @@ export const checksHeld = (id: string) => ["UC-02b", "UC-04e", "UC-07j", "UC-07k
 const heldFix = "6a00c645b8de3077003bfa000d3ef732bf34b602";
 export function hasHeldFix(commit: string) {
   if (!/^[a-f0-9]{10,40}$/.test(commit)) return false;
-  return commit === heldFix || spawnSync("git", ["merge-base", "--is-ancestor", heldFix, commit], {
+  return spawnSync("git", ["merge-base", "--is-ancestor", heldFix, commit], {
     cwd: import.meta.dirname, stdio: "ignore", timeout: 5000, env: { PATH: process.env.PATH, GIT_NO_LAZY_FETCH: "1" },
   }).status === 0;
 }
 
 export async function heldNote(page: Page, supported: boolean, pending: boolean) {
-  if (pending) return { failed: false, note: "not checked because another purchase was pending at the start" };
-  if (!supported) return { failed: false, note: "not checked because the site version could not be verified to include the Credits update" };
+  if (pending) return { skipped: true, failed: false, note: "Credits notice not checked because another purchase was pending at the start" };
+  if (!supported) return { skipped: true, failed: false, note: "Credits notice not checked. Git could not confirm the update on this site version." };
   const read = async () => {
     await page.getByTestId("navbar-credits").first().waitFor({ state: "attached", timeout: 30_000 });
     return await page.getByTestId("held-credits").count() > 0;
@@ -32,7 +32,7 @@ export async function heldNote(page: Page, supported: boolean, pending: boolean)
   const before = await read();
   await page.reload({ waitUntil: "domcontentloaded" });
   const after = await read();
-  return { failed: before || after, note: "Credits on hold " + (before ? "shown" : "absent") + " after purchase and " +
+  return { skipped: false, failed: before || after, note: "Credits on hold " + (before ? "shown" : "absent") + " after purchase and " +
     (after ? "shown" : "absent") + " after reloading" };
 }
 
