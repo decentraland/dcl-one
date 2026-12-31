@@ -21,13 +21,18 @@ export async function avatars(hud: Frame): Promise<Preview[]> {
 }
 
 export const urnOf = (item: Item) => "urn:decentraland:amoy:collections-v2:" + item.contract.toLowerCase() + ":" + item.itemId;
-export function wearState(reports: Preview[], item: Item) {
+// An owned copy adds its token number to the item's URN: the Backpack selects one, and the Shop's try-on has none.
+const isOf = (item: Item) => {
   const urn = urnOf(item);
+  return (value: string) => value.toLowerCase() === urn || value.toLowerCase().startsWith(urn + ":");
+};
+export function wearState(reports: Preview[], item: Item) {
+  const same = isOf(item);
   const previews = reports.filter(v => v.kind === "preview");
   const waiting: string[] = [];
   for (const [i, avatar] of previews.entries()) {
-    const selected = avatar.selected.wearables.some(w => w.toLowerCase() === urn);
-    const drawn = avatar.rendered?.wearables.some(w => w.urn.toLowerCase() === urn);
+    const selected = avatar.selected.wearables.some(same);
+    const drawn = avatar.rendered?.wearables.some(w => same(w.urn));
     const processed = avatar.rendered?.processed;
     if (processed && selected && drawn) return { worn: true, wearing: i + 1, waiting: [] };
     if (!processed || selected || drawn)
@@ -48,8 +53,7 @@ export function originalLook(hud: Frame, s: StepTools) {
 
 // Before selection the preview still shows A's original look. Include equipped items hidden by another layer.
 export function alreadyWorn(look: Preview[], item: Item) {
-  const urn = urnOf(item);
-  const same = (value: string) => value.toLowerCase() === urn || value.toLowerCase().startsWith(urn + ":");
+  const same = isOf(item);
   return look.some(v => (v.kind === "player" || v.kind === "preview") &&
     (v.selected.wearables.some(same) || v.rendered?.wearables.some(w => same(w.urn))));
 }

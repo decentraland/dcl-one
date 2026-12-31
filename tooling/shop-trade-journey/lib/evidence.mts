@@ -220,7 +220,8 @@ export function recordHash(txs: Tx[], hash: Hex, by: string, save: () => void) {
 export function recordJourney(file: string, actors: Actor[]) {
   const tx: Tx[] = [];
   let failure: string | undefined;
-  const save = () => saveRecord(file, { on: "Amoy", tx });
+  const unconfirmed: Tx[] = [];
+  const save = () => saveRecord(file, { on: "Amoy", tx, ...(unconfirmed.length ? { unconfirmed } : {}) });
   const check = () => {
     if (failure) throw new Error(failure);
   };
@@ -232,8 +233,8 @@ export function recordJourney(file: string, actors: Actor[]) {
         check();
         return recordHash(tx, hash, name, save);
       }
-      // A relay has already submitted the transaction. Retain its hash even when the file is unavailable.
-      return recordHash(tx, hash, "the relay, for " + name, () => {
+      // Retain a possible submission even when the file is unavailable.
+      return recordHash(via === "unconfirmed" ? unconfirmed : tx, hash, "the relay, for " + name, () => {
         try { save(); }
         catch {
           const message = "Could not save the relay hash for " + name + ". Reconcile " + hash + " before another payment.";
@@ -328,10 +329,15 @@ export class Evidence {
         try {
           const step = this.run.steps.at(-1);
           if (!step) throw new Error("No step for the transaction");
+          if (via === "unconfirmed") {
+            step.notes.push("Unconfirmed transaction named by the relay for " + a.name + " (HTTP 504): " + hash);
+            saveRecord(join(this.dir, "run.json"), this.run);
+            return () => {};
+          }
           return this.#record(step, hash, via === "wallet" ? `${a.name}'s wallet` : `the relay, for ${a.name}`);
         } catch (error) {
-          if (via === "relay") {
-            this.run.late = "Could not save the relay hash. Reconcile " + hash + " before another paid run.";
+          if (via !== "wallet") {
+            this.run.late = [this.run.late, "Could not save the relay hash. Reconcile " + hash + " before another paid run."].filter(Boolean).join(" ");
             stopBatch?.(this.run.late);
           }
           throw error;
@@ -626,7 +632,10 @@ export class Evidence {
     }
     // Nothing can ask any more, and what no step was there for is no part of what the scenario says.
     const { news: late } = await this.#settled();
-    if (late.length) this.run.late = late.map(({ a, w }) => `${a.name}'s wallet: ${w.why ?? `it was asked ${w.asked.what}`}`).join("; ");
+    if (late.length) {
+      const requests = late.map(({ a, w }) => `${a.name}'s wallet: ${w.why ?? `it was asked ${w.asked.what}`}`);
+      this.run.late = [this.run.late, ...requests].filter(Boolean).join("; ");
+    }
     if (!this.run.emailGuard) {
       // A relay can answer after the last step took its pictures, including while allSent waits.
       // Count a transaction once even if the relay returned the same hash again.

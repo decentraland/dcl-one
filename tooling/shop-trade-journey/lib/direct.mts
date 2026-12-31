@@ -1,7 +1,7 @@
 // What the tests do on chain by themselves, from a wallet and with no page: the state a use case starts from when it sends
 // for real, and the tidying after it.
 import { decodeFunctionData, encodeFunctionData, erc20Abi, erc721Abi, maxUint256, parseAbi, parseEventLogs, type Hex } from "viem";
-import { allSent } from "./actor.mts";
+import { allSent, timeoutHash } from "./actor.mts";
 import { CALLS, contractName, COUPON_CALLS } from "./asked.mts";
 import { SEPOLIA_RENTALS } from "./contracts.mts";
 import { placeOf, SEPOLIA } from "./places.mts";
@@ -221,8 +221,7 @@ async function callsMade(c: Context, note: (text: string) => void) {
     for (const hash of x.wallet.sent) if (!hashes.has(hash)) hashes.set(hash, false);
     for (const reply of x.relay) {
       const timeout = reply.status === 504;
-      const named = timeout ? reply.message?.match(/\btransaction\s+(0x[\da-f]{64})\b/i)?.[1] : undefined;
-      const hash = reply.hash ?? (named as Hex | undefined);
+      const hash = reply.hash ?? reply.unconfirmed ?? timeoutHash(reply.status, reply.message);
       if (hash) hashes.set(hash, timeout || !!hashes.get(hash));
     }
   }
