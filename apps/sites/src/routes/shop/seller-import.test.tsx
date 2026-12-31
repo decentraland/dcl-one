@@ -25,7 +25,7 @@ import { GaslessCancelFailedError } from "@/features/shop/market/lib/trades";
 import { cancellationMayBeSent, forgetSettled, movingListings, oldListingDown, type OldListing } from "@/features/shop/seller/lib/movingListings";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { StoryShell, testIdentity } from "./market-test-harness";
-import { payTheFee } from "../../features/shop/market/components/payFee.testing";
+import { payTheFee } from "@/features/shop/market/components/payFee.testing";
 
 // The import itself (wallet prompts, the relay) is outside these tests: each one says how an item's import ends.
 vi.mock("@/features/shop/seller/lib/import", async (importOriginal) => {

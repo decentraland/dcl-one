@@ -4,7 +4,7 @@ import { AttemptBusyError, AttemptEndedError } from "@shop/checkout/chain/attemp
 import { cancellationTarget, useRemovalBlock } from "@/features/shop/seller/components/listingCancellation";
 import { withCancellation } from "@/features/shop/market/store/cancellationAttempts";
 import { signedMarket, emptyBooks, earlierPolygon, emptyOrder } from "./listing-test-setup";
-import { payTheFee } from "../../features/shop/market/components/payFee.testing";
+import { payTheFee } from "@/features/shop/market/components/payFee.testing";
 import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";

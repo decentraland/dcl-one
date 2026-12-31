@@ -25,7 +25,7 @@ import { PENDING, STALL, fakeChain, fakeWallet, legacyBidStub, openListings, typ
 import { WalletSignInEndedError } from "@/data/lib/auth/wallet";
 import { patchManageCaches } from "@/features/shop/seller/lib/manage-cache";
 import { mountShop, testIdentity } from "./market-test-harness";
-import { payTheFee } from "../../features/shop/market/components/payFee.testing";
+import { payTheFee } from "@/features/shop/market/components/payFee.testing";
 import { resetUnconfirmedApprovalsForTests } from "@/features/shop/market/lib/mana";
 import { createBidTrade, resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
 import { resetShopQueries } from "@shop/discovery/queryCache";
