@@ -1118,10 +1118,6 @@ struct NetImpairCommand {
     /// both, `on` or `off` (on by default for a case the live tools play)
     #[arg(long, value_parser = clap::builder::BoolishValueParser::new())]
     hosts: Option<bool>,
-    /// A local Pulse server's default Windows timer (15.625 ms) under the observer's hop, `on` or
-    /// `off` (off unless given; only recordings of such a server carry it)
-    #[arg(long, value_parser = clap::builder::BoolishValueParser::new())]
-    server_timer: Option<bool>,
 }
 
 fn net_impair_command(
@@ -1167,7 +1163,6 @@ fn net_changes(command: &NetImpairCommand) -> Changes {
         reorder: command.reorder.or(percent(command.reorder_pct)),
         reorder_ms: command.reorder_ms,
         hosts: command.hosts,
-        server_timer: command.server_timer,
     }
 }
 
@@ -1237,12 +1232,6 @@ fn label(base: &str, changes: &Changes) -> String {
             "hosts",
             changes
                 .hosts
-                .map(|on| if on { "on" } else { "off" }.to_owned()),
-        ),
-        (
-            "server-timer",
-            changes
-                .server_timer
                 .map(|on| if on { "on" } else { "off" }.to_owned()),
         ),
     ];

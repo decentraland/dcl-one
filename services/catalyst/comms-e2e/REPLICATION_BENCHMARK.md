@@ -52,7 +52,7 @@ A tapped key stays down for the case file's `tap_ms`, which come out of the step
 play is recorded whole.
 
 The tool knows every field of the case file and refuses a file with another one. Fields that belong to the
-simulated layers alone (`model_gap`, `hosts`, `late_replies_pct`) it reads past; a case with
+simulated layers alone (`model_gap`, `late_replies_pct`) it reads past; a case with
 `late_replies_pct` above 0 it does not play, since a live client cannot be told to be late.
 
 The observer stands `distance_m` from the sender's start, in the far tier too: there a web client is

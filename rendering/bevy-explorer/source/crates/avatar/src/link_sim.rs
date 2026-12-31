@@ -188,8 +188,7 @@ impl Stall {
 }
 
 /// When an end host lets a send go, under the network: a browser client hands a datagram to its
-/// network stack some milliseconds after the frame that made it, and a server sends a tick's
-/// messages when its timer wakes. Each delay is a seeded draw of its own stream, and the host keeps
+/// network stack some milliseconds after the frame that made it. Each delay is a seeded draw of its own stream, and the host keeps
 /// its sends in order. Measured on the live two-client rig with no impairment, where a relay beside
 /// each client logs every datagram (see the constants).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -200,9 +199,6 @@ pub struct HostPath {
     pub jitter_ms: f64,
     /// Rare longer holds on top, as a network's [`Tail`].
     pub tail: Option<Tail>,
-    /// The host sends only when its timer wakes, this often: each send waits a uniform draw up to
-    /// one period.
-    pub timer_ms: f64,
 }
 
 impl HostPath {
@@ -219,17 +215,6 @@ impl HostPath {
             mean_ms: 6.0,
             max_ms: 40.0,
         }),
-        timer_ms: 0.0,
-    };
-    /// A local Pulse server on the default Windows system timer of 15.625 ms, as the live rig ran
-    /// before it raised the server's timer resolution: its 50 ms ticks come 46.9 or 62.5 ms apart, and 86 % of the messages to the observer reach its relay spread evenly
-    /// over one timer period around the 50 ms grid (11013 in the same sessions; the rest, the
-    /// transport's acknowledgements, fall anywhere). Each send here draws its wait on its own,
-    /// which keeps that spread but not the ticks' pattern of intervals.
-    pub const SERVER_TIMER: HostPath = HostPath {
-        jitter_ms: 0.0,
-        tail: None,
-        timer_ms: 15.625,
     };
 }
 
@@ -541,9 +526,6 @@ impl<T> Link<T> {
             hold += (TRUNCATION_STD + truncated_gaussian(draws)) * host.jitter_ms;
         }
         hold += tail_delay(host.tail, draws);
-        if host.timer_ms > 0.0 {
-            hold += draws.draw() * host.timer_ms;
-        }
         let departure = (made_ms + hold).max(self.host_floor_ms);
         self.host_floor_ms = departure;
         departure
@@ -847,7 +829,7 @@ impl Net {
     /// of the live clients on both ([`LinkSpec::webtransport`]). On the live rig the relay impairs
     /// only the way down to the observer, so with the hosts on the observer's resync requests go up
     /// a clean hop ([`Self::observer_up`]) unless the network sets one; off leaves that hop as it
-    /// is. The server's timer ([`Self::with_server_timer`]) is left as it is.
+    /// is.
     pub fn with_hosts(self, on: bool) -> Net {
         let up = LinkSpec {
             host: on.then_some(HostPath::BROWSER),
@@ -863,22 +845,6 @@ impl Net {
             pulse,
             sender_pulse: (up != pulse).then_some(up),
             observer_up: self.observer_up.or(live_up),
-            ..self
-        }
-    }
-
-    /// The network with the coarse timer of a local Pulse server under the observer's Pulse hop
-    /// ([`HostPath::SERVER_TIMER`]), or without it. Only recordings of a server on the default
-    /// Windows timer carry it; the sender's hop is left as it is.
-    pub fn with_server_timer(self, on: bool) -> Net {
-        let up = self.sender_hop();
-        let pulse = LinkSpec {
-            host: on.then_some(HostPath::SERVER_TIMER),
-            ..self.pulse
-        };
-        Net {
-            pulse,
-            sender_pulse: (up != pulse).then_some(up),
             ..self
         }
     }
@@ -1680,12 +1646,6 @@ mod tests {
         (90.0, 3.50),
         (95.0, 5.41),
     ];
-    /// The server's messages to the observer reaching its relay against the 50 ms tick grid, less
-    /// their median, ms, within one timer period of it (86 % of 11013 bursts; the rest, the
-    /// transport's own acknowledgements, fall anywhere).
-    const LIVE_TICK_DEPARTURE: [(f64, f64); 4] =
-        [(5.0, -7.10), (25.0, -3.85), (75.0, 4.31), (95.0, 7.10)];
-
     /// Sends every `every_ms` for `count` sends through a clean path under `host`, and their
     /// arrivals less their sends and the delay, and the intervals between arrivals less
     /// `every_ms`.
@@ -1735,24 +1695,6 @@ mod tests {
         assert_quantiles("inter-arrival", &intervals, &LIVE_INTER_ARRIVAL, 0.5, 0.15);
     }
 
-    /// the server's timer sends each tick's messages up to one period late, spread evenly over
-    /// it, as the live rig's server does
-    #[test]
-    fn a_servers_timer_spreads_its_ticks_as_the_live_rigs() {
-        let (delays, _) = host_delays(HostPath::SERVER_TIMER, 50.0, 6000);
-        assert!(
-            delays.iter().all(|d| (0.0..15.625).contains(d)),
-            "within one period"
-        );
-        assert_quantiles(
-            "tick departure",
-            &centred(&delays),
-            &LIVE_TICK_DEPARTURE,
-            0.6,
-            0.0,
-        );
-    }
-
     /// a host draws from a stream of its own: the network's draws, and so its losses and
     /// jitter, are those of the same seed without the host
     #[test]
@@ -1771,7 +1713,7 @@ mod tests {
         let hosted = run(
             &mut Link::new(
                 LinkSpec {
-                    host: Some(HostPath::SERVER_TIMER),
+                    host: Some(HostPath::BROWSER),
                     ..spec
                 },
                 5,

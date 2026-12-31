@@ -131,9 +131,6 @@ pub(super) struct Changes {
     /// The live rig's sending browser under the sender's hop and its WebTransport connection under
     /// both, on or off ([`Net::with_hosts`]).
     pub(super) hosts: Option<bool>,
-    /// A local Pulse server's default Windows timer under the observer's hop, on or off
-    /// ([`Net::with_server_timer`]).
-    pub(super) server_timer: Option<bool>,
 }
 
 fn share(name: &str, value: Option<f64>) -> Result<Option<f64>, String> {
@@ -248,9 +245,6 @@ fn changed_net(mut net: Net, changes: &Changes) -> Result<Net, String> {
     if let Some(on) = changes.hosts {
         net = net.with_hosts(on);
     }
-    if let Some(on) = changes.server_timer {
-        net = net.with_server_timer(on);
-    }
     check_non_reordering("observer's", &net.pulse)?;
     check_non_reordering("sender's", &net.sender_hop())?;
     if *changes != Changes::default() {
@@ -325,7 +319,6 @@ fn spec_json(spec: &LinkSpec) -> serde_json::Value {
                 "meanMs": tail.mean_ms,
                 "maxMs": tail.max_ms,
             })),
-            "timerMs": host.timer_ms,
         })),
         "webtransport": spec.webtransport,
     })
@@ -585,13 +578,12 @@ mod tests {
         assert_eq!(net.observer_stall.unwrap().at_ms, 10_000.0);
     }
 
-    /// `--hosts` puts the live rig's sending browser under any conditions' sender's hop, and
-    /// `--server-timer` the old server timer under the observer's, or takes them away
+    /// `--hosts` puts the live rig's sending browser under any conditions' sender's hop, or takes it
+    /// away
     #[test]
     fn hosts_go_on_and_off_by_name() {
         let on = Changes {
             hosts: Some(true),
-            server_timer: Some(true),
             ..Default::default()
         };
         let changed = impairment("n0", &on).unwrap().net;
@@ -601,34 +593,25 @@ mod tests {
                 name: "n0",
                 ..changed
             },
-            net("n0").with_hosts(true).with_server_timer(true)
+            net("n0").with_hosts(true)
         );
-        let browser = Changes {
-            hosts: Some(true),
-            ..Default::default()
-        };
-        let browser = impairment("n0", &browser).unwrap().net;
-        assert_eq!(browser.pulse.host, None);
-        assert_eq!(browser.sender_hop().host, Some(HostPath::BROWSER));
-        assert!(browser.pulse.webtransport && browser.sender_hop().webtransport);
+        assert_eq!(changed.pulse.host, None);
+        assert_eq!(changed.sender_hop().host, Some(HostPath::BROWSER));
+        assert!(changed.pulse.webtransport && changed.sender_hop().webtransport);
         // the rig's own cases played as the live tools play them send their resync requests up
         // the live rig's clean uplink, whatever their downlink
         for name in ["n3", "j30-both"] {
             let rig = impairment(name, &Changes::default()).unwrap().net;
             assert_eq!(rig.observer_up, None, "{name}");
-            let hosts = Changes {
-                hosts: Some(true),
-                ..Default::default()
-            };
-            let live = impairment(name, &hosts).unwrap().net;
+            let live = impairment(name, &on).unwrap().net;
             assert_eq!(live.observer_up, Some(LinkSpec::delay(0.0)), "{name}");
             assert_eq!(live.pulse.loss, rig.pulse.loss, "{name}");
         }
         let reported = impairment_json(&Impairment {
-            label: "n0 --hosts on --server-timer on".into(),
+            label: "n0 --hosts on".into(),
             net: changed,
         });
-        assert_eq!(reported["pulse"]["host"]["timerMs"], 15.625);
+        assert!(reported["pulse"]["host"].is_null());
         assert_eq!(reported["senderPulse"]["host"]["jitterMs"], 1.6);
         let off = Changes {
             hosts: Some(false),

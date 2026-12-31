@@ -7,7 +7,7 @@
 //! and the path to their server, are the file's references, apart from every case. [`net`] gives the
 //! [`Net`] of a case the link model runs, and [`Case::net`] names what the model lacks for another.
 //! Under the network of a case the live tools play, the model also runs the timing of the live rig's
-//! own hosts ([`Case::hosts`], [`Net::with_hosts`]).
+//! own hosts ([`Net::with_hosts`]).
 //!
 //! The file's fields are closed: a field this module does not know fails the parse, so a case
 //! cannot ask a layer for conditions it would silently ignore.
@@ -162,11 +162,6 @@ pub(crate) struct Case {
     /// What the rig and the self replica cannot model of the case; absent when they model it all.
     #[serde(rename = "model_gap")]
     pub _model_gap: Option<String>,
-    /// Whether the models run the live rig's sending browser under the case's network: its send
-    /// path on the sender's uplink and the WebTransport connection on both Pulse hops
-    /// ([`Net::with_hosts`]). Absent, on for a case the live tools play ([`Self::live`]) and off
-    /// for the models' own ([`SCENARIOS`]).
-    pub hosts: Option<bool>,
 }
 
 /// One hop's conditions, each absent for none.
@@ -369,14 +364,11 @@ impl Case {
         self.script != SCENARIOS
     }
 
-    /// Whether the models run the live rig's hosts under the case's network ([`Self::hosts`]).
-    pub(crate) fn hosts(&self) -> bool {
-        self.hosts.unwrap_or(self.live())
-    }
-
     /// The case's conditions as the link model runs them, or what the model lacks to. The live
     /// tools' relay impairs only the way down to the observer, so in a case they play its resync
-    /// requests go up clean ([`Net::observer_up`]).
+    /// requests go up clean ([`Net::observer_up`]), and the model runs their hosts under the case's
+    /// network: the browser's send path on the sender's uplink and the WebTransport connection on
+    /// both hops ([`Net::with_hosts`]).
     pub(crate) fn net(&'static self) -> Result<Net, String> {
         let fail = |what: String| format!("case `{}`: {what}", self.name);
         if self.real_realm {
@@ -411,7 +403,7 @@ impl Case {
             sender_pulse: (up != down).then_some(up),
             observer_up: self.live().then_some(LinkSpec::delay(0.0)),
         }
-        .with_hosts(self.hosts()))
+        .with_hosts(self.live()))
     }
 }
 
@@ -532,21 +524,15 @@ mod tests {
     }
 
     /// the cases the live tools play run the live rig's hosts under their network, the models'
-    /// own cases none, and a case can say otherwise
+    /// own cases none
     #[test]
     fn the_live_cases_run_the_live_hosts() {
         let clean = find("clean").unwrap();
-        assert!(clean.hosts());
+        assert!(clean.live());
         let net = clean.net().unwrap();
         assert_eq!(net.sender_hop().host, Some(link_sim::HostPath::BROWSER));
         assert!(net.sender_hop().webtransport && net.pulse.webtransport);
-        // the server's timer only for recordings of a server on the default Windows timer
         assert_eq!(net.pulse.host, None);
-        let timer = net.with_server_timer(true);
-        assert_eq!(timer.pulse.host, Some(link_sim::HostPath::SERVER_TIMER));
-        assert!(timer.pulse.webtransport);
-        assert_eq!(timer.sender_hop(), net.sender_hop());
-        assert_eq!(timer.with_server_timer(false), net);
         assert_eq!(
             net.with_hosts(false),
             Net {
@@ -555,17 +541,9 @@ mod tests {
             }
         );
         let n1 = find("n1").unwrap();
-        assert!(!n1.hosts());
+        assert!(!n1.live());
         assert_eq!(n1.net().unwrap().pulse.host, None);
         assert!(!n1.net().unwrap().pulse.webtransport);
-        for case in &spec().cases {
-            assert_eq!(
-                case.hosts(),
-                case.hosts.unwrap_or(case.script != SCENARIOS),
-                "{}",
-                case.name
-            );
-        }
     }
 
     /// the live tools' relay impairs only the way down to the observer, so in a case they play
@@ -784,7 +762,7 @@ mod tests {
         let case = find("shuttle").unwrap();
         assert_eq!(case.script, "shuttle");
         // a case the live tools play: clean but for the live rig's hosts
-        assert!(case.hosts());
+        assert!(case.live());
         let net = case.net().unwrap().with_hosts(false);
         assert_eq!(
             (net.pulse, net.sender_hop()),

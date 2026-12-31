@@ -68,7 +68,6 @@
       "script": "scenarios",
       "real_realm": true,
       "model_gap": "the network is the deployment's own",
-      "hosts": false,
       "late_replies_pct": 23
     }
   ]

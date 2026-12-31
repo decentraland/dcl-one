@@ -60,8 +60,8 @@ What a case is for, and what the player does in it, is its `about` in the file.
 The moving platforms of the rig (`platform_ride`, `platform_walk`) have no case: keys move no platform.
 A rig cell whose network or scenario is missing from the file fails.
 
-`hosts` runs the live rig's sending browser and its connection under a case's network in the
-models, as the live tools meet them under every case: a browser client hands each Pulse input to
+Under the network of a case the live tools play, the models also run the live rig's hosts, its
+sending browser and its connection: a browser client hands each Pulse input to
 its network some milliseconds after the frame that made it (a Gaussian of σ 1.6 ms, and 11 % of
 the inputs held a further 6 ms on average), measured from the relays' logs of five clean headed
 sessions (`crates/avatar/src/link_sim.rs`, `HostPath`), and the clients' WebTransport connection
@@ -72,13 +72,8 @@ acknowledged, a hop past the probe timeout (on the live relay a lost full state 
 after it at the median under a 30 ms hop). The observer's client runs on one thread, so a resync
 request it makes on a frame leaves on its next: on the live relay a request leaves 20 to 25 ms
 after the delta that made it at the median, and the server's next tick answers it 43 to 44 ms
-later. It is on for the cases the live tools play and off for
-the models' own (`scenarios`); `/net_impair <case> --hosts on|off` sets it in the self
-replica.
-A local Pulse server on the default Windows timer also sends each tick's messages when that
-timer wakes, up to 15.625 ms late; the live rig's server raises its timer resolution, so the
-models leave this out unless `--server-timer on` (`Net::with_server_timer`) puts it back to
-compare with recordings of such a server.
+later. The models' own cases (`scenarios`) run without them; `/net_impair <case> --hosts on|off`
+sets them in the self replica.
 
 The live tools' relay impairs only the way down to the observer, so in a case they play, and
 under the hosts in any case (`--hosts on`), the models send the observer's resync requests up
