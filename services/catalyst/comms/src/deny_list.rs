@@ -117,8 +117,8 @@ impl DenyList {
                 .filter_map(|w| normalize_eth_address(&w))
                 .collect()),
             None => {
-                tracing::warn!("deny list missing 'users' field, treating as empty");
-                Ok(HashSet::new())
+                tracing::warn!("deny list missing 'users' field, keeping last known list");
+                anyhow::bail!("deny list missing 'users' field")
             }
         }
     }
@@ -269,6 +269,28 @@ mod tests {
         assert!(unset.is_denied(&wallet("aa")).await);
         assert!(!unset.is_denied(&wallet("cc")).await);
         assert!(!unset.is_denied("not-an-address").await);
+        server.abort();
+    }
+
+    /// A document without the list is a failed fetch; an empty list is a list.
+    #[tokio::test]
+    async fn a_document_without_users_keeps_the_last_list() {
+        let wallet = "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd";
+        let served = Arc::new(Mutex::new(serde_json::json!({"users":[{"wallet":wallet}]})));
+        let document = served.clone();
+        let app = axum::Router::new().route(
+            "/deny",
+            axum::routing::get(async move || axum::Json(document.lock().await.clone())),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/deny", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let deny = DenyList::with_ttl(Some(url), http(), Duration::ZERO);
+        assert!(deny.is_denied(wallet).await);
+        *served.lock().await = serde_json::json!({"error":"unavailable"});
+        assert!(deny.is_denied(wallet).await);
+        *served.lock().await = serde_json::json!({"users":[]});
+        assert!(!deny.is_denied(wallet).await);
         server.abort();
     }
 
