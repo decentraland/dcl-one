@@ -193,8 +193,9 @@ fn yaw_degrees(radians: f32) -> f32 {
 }
 
 /// The ghost's playback in a frame: `d` (the delay, s), `tPlay` (the playhead,
-/// server seconds), `tSrc` (the playhead on the recording's clock: when the state it plays reached
-/// the server model, one uplink delay after the player sent it), `tSent` (`t_sent`: when the
+/// server seconds), `tSrc` (the playhead on the recording's clock: where the server model
+/// placed the state it plays, its send time plus the fastest the sender's inputs have come up
+/// their hop), `tSent` (`t_sent`: when the
 /// player sent the state the playhead plays, on the recording's clock, so `t - tSent` is how far
 /// the ghost plays behind the player), `lead` (how far the newest state is ahead of the playhead,
 /// s), `rate`, `hardReset`, `extrapolating`, `correction` (m), `buffered` and `interval` (the
