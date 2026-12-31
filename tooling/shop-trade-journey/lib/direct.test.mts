@@ -1,19 +1,20 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { decodeFunctionData, erc20Abi, maxUint256, verifyTypedData, type Hex } from "viem";
+import { decodeFunctionData, encodeFunctionData, encodeAbiParameters, erc20Abi, maxUint256, verifyTypedData, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { polygonAmoy, sepolia } from "viem/chains";
-import { CALLS } from "./asked.mts";
-import { AMOY_MANA, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MASKS, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
-import { cancelCall, cancelLeftOpen, givenBack, isSet, permissionsNow, permissionsOf, permit, permitMana, permitOnly, putBack } from "./direct.mts";
+import { CALLS, COUPON_CALLS } from "./asked.mts";
+import { AMOY_COUPON_MANAGER, AMOY_DISCOUNTS, AMOY_MANA, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MASKS, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
+import { cancelCall, cancelLeftOpen, endCall, givenBack, isSet, LATE_MS, permissionsNow, permissionsOf, permit, permitMana, permitOnly, putBack } from "./direct.mts";
+import { bidPermission, maskPermission } from "./masks.mts";
 import { SEPOLIA } from "./places.mts";
 import type { Context, Person } from "./scenarios.mts";
 import { TYPES } from "./staged.mts";
 import { MARKETPLACE, STORE } from "./stops.mts";
-import { testnetWallet } from "./wallet.mts";
+import { testnetWallet, type SignedTrade } from "./wallet.mts";
 
 const ITEMS = `0x${"cc".repeat(20)}`;
-const ZEROS = `0x${"0".repeat(64)}`;
+const ZEROS = `0x${"0".repeat(64)}` as Hex;
 const KEY = generatePrivateKey();
 const { address: SIGNER } = privateKeyToAccount(KEY);
 /** A trade as a page asks a wallet to sign it. */
@@ -29,6 +30,14 @@ const asked = (salt: string) => ({
 });
 const signed = (byte: string) => ({ what: `to sign ${byte}`, contract: MARKETPLACE as Hex, signature: `0x${byte.repeat(65)}` as Hex, message: asked(byte).message });
 
+/** A creator's discount, as the Shop asks a wallet to sign it. */
+const discount = () => ({
+  domain: { name: "CouponManager", version: "1.0.0", verifyingContract: AMOY_COUPON_MANAGER, salt: `0x${polygonAmoy.id.toString(16).padStart(64, "0")}` },
+  types: { Coupon: [{ name: "checks", type: "Checks" }, { name: "couponAddress", type: "address" }, { name: "data", type: "bytes" }], Checks: TYPES.Checks, ExternalCheck: TYPES.ExternalCheck },
+  primaryType: "Coupon",
+  message: { checks: asked("ef").message.checks, couponAddress: AMOY_DISCOUNTS, data: encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }, { type: "bytes32" }], [1n, 200_000n, ZEROS]) },
+});
+
 /** A wallet that sends, and a chain that keeps what it sent. */
 const chain = (holds = false) => {
   const on = new Map<string, bigint>();
@@ -36,7 +45,7 @@ const chain = (holds = false) => {
   const fails: string[] = [];
   const calls: { to: string; data: Hex }[] = [];
   const wallet = {
-    address: SIGNER, holds, sent: [] as Hex[], signed: [] as ReturnType<typeof signed>[], rentals: [] as { what: string; contract: Hex; tokenId: string; index: string }[],
+    address: SIGNER, holds, sent: [] as Hex[], signed: [] as ReturnType<typeof signed>[], discounts: [] as SignedTrade[], rentals: [] as { what: string; contract: Hex; tokenId: string; index: string }[],
     sendOwn: async ({ to, data }: { to: string; data: Hex }) => {
       if (fails.some((f) => data.includes(f))) throw new Error("no funds for gas");
       calls.push({ to, data });
@@ -57,7 +66,7 @@ const chain = (holds = false) => {
       if (hash === late) throw new Error("Timed out while waiting for the transaction");
       return { status: "success" };
     },
-    getTransaction: async ({ hash }: { hash: Hex }) => ({ input: calls[Number(BigInt(hash)) - 1]!.data }),
+    getTransaction: async ({ hash }: { hash: Hex }) => ({ to: calls[Number(BigInt(hash)) - 1]!.to, input: calls[Number(BigInt(hash)) - 1]!.data }),
   };
   const late = `0x${"f".repeat(64)}`;
   const x = { name: "A", address: wallet.address, wallet, relay: [] as { hash: string }[] } as unknown as Person;
@@ -159,6 +168,20 @@ describe("permissions", () => {
 });
 
 describe("cancelLeftOpen", () => {
+  it("skips a public V3 listing only when the marketplace confirms someone used it", async () => {
+    for (const uses of [1n, 0n, null]) {
+      const { c, x, calls } = chain();
+      c.chain = { chain: sepolia, readContract: async ({ functionName, address, args }: { functionName: string; address: string; args: Hex[] }) => {
+        assert.deepEqual([functionName, address, args], ["signatureUses", SEPOLIA.marketplace, [ZEROS]]);
+        if (uses === null) throw new Error("unavailable");
+        return uses;
+      }, waitForTransactionReceipt: c.chain.waitForTransactionReceipt } as unknown as Context["chain"];
+      x.wallet.signed.push({ ...signed("ab"), contract: SEPOLIA.marketplace, usageKey: ZEROS });
+      const result = await cancelLeftOpen(c, x);
+      assert.deepEqual(result.left, []);
+      assert.equal(calls.length, uses ? 0 : 1);
+    }
+  });
   it("cancels what nobody took or cancelled in the run, once", async () => {
     const { c, x, calls, wallet } = chain();
     const [closed, open] = [signed("ab"), signed("cd")];
@@ -167,6 +190,20 @@ describe("cancelLeftOpen", () => {
     assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 1, left: [] });
     assert.deepEqual([calls.at(-1), calls.length], [{ to: MARKETPLACE, data: cancelCall(SIGNER, open) }, 2]);
     assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 0, left: [] });
+  });
+  it("ends a discount too, on its own contract and just as it was signed, unless the run did", async () => {
+    const { c, x, calls, wallet } = chain();
+    const creator = testnetWallet({ key: KEY });
+    await creator.request({ method: "eth_signTypedData_v4", params: [SIGNER, JSON.stringify(discount())] });
+    assert.deepEqual([creator.signed.length, creator.discounts.length], [0, 1]);
+    const [made] = creator.discounts;
+    const { args } = decodeFunctionData({ abi: COUPON_CALLS, data: endCall(made!) });
+    const { domain, types, primaryType, message } = discount();
+    assert.ok(await verifyTypedData({ address: SIGNER, domain, types, primaryType, message: { ...message, checks: args[0][0]!.checks, data: args[0][0]!.data }, signature: args[0][0]!.signature } as never));
+    wallet.discounts.push(made!);
+    assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 1, left: [] });
+    assert.deepEqual(calls, [{ to: AMOY_COUPON_MANAGER, data: endCall(made!) }]);
+    assert.deepEqual([await cancelLeftOpen(c, x), calls.length], [{ cancelled: 0, left: [] }, 1]);
   });
   it("goes on past one that can't be cancelled, and names it", async () => {
     const { c, x, fails, wallet } = chain();
@@ -180,6 +217,74 @@ describe("cancelLeftOpen", () => {
     calls.push({ to: MARKETPLACE, data: cancelCall(SIGNER, signed("ab")) });
     x.relay.push({ status: 200, hash: `0x${"1".padStart(64, "0")}` });
     assert.deepEqual([await cancelLeftOpen(c, x), calls.length], [{ cancelled: 0, left: [] }, 1]);
+  });
+  for (const result of ["success", "reverted", "timeout", "unrelated"] as const) {
+    it(`checks the transaction named in a relay 504 before cancelling (${result})`, async (t) => {
+      const { c, x, calls, wallet } = chain();
+      const trade = signed("ab");
+      wallet.signed.push(trade);
+      const hash = `0x${"1".padStart(64, "0")}` as Hex;
+      x.relay.push({ status: 504, hash: null, message: `transaction ${hash} may have been broadcast: its send did not finish` });
+      calls.push({ to: MARKETPLACE, data: cancelCall(SIGNER, result === "unrelated" ? signed("cd") : trade) });
+      const wait = c.chain.waitForTransactionReceipt;
+      const checked: { hash: Hex; timeout?: number; calls: number }[] = [];
+      t.mock.method(c.chain, "waitForTransactionReceipt", async (request: { hash: Hex; timeout?: number }) => {
+        if (request.hash !== hash) return wait(request);
+        checked.push({ ...request, calls: calls.length });
+        if (result === "timeout") throw new Error("receipt timed out");
+        return { status: result === "reverted" ? "reverted" : "success" };
+      });
+      const notes: string[] = [];
+      const cleanup = await cancelLeftOpen(c, x, (text) => notes.push(text));
+      assert.deepEqual(checked, [{ hash, timeout: LATE_MS, calls: 1 }]);
+      const sent = result === "success" ? 0 : 1;
+      assert.deepEqual([cleanup, calls.length], [{ cancelled: sent, left: [] }, 1 + sent]);
+      if (result === "success") assert.match(notes.join(" "), /already.*no second cancellation/i);
+      if (result === "timeout") assert.match(notes.join(" "), /unknown/i);
+    });
+  }
+  for (const mismatch of ["destination", "action", "zero uses", "discount", "relayed cancellation"]) {
+    it("checks the target and action of a successful receipt with the same signature for " + mismatch, async () => {
+      const { c, x, wallet, calls } = chain();
+      const trade = signed("ab");
+      const hash = ("0x" + "1".padStart(64, "0")) as Hex;
+      x.relay.push({ status: 504, hash, message: "timed out" });
+      if (mismatch === "discount") {
+        const creator = testnetWallet({ key: KEY });
+        await creator.request({ method: "eth_signTypedData_v4", params: [SIGNER, JSON.stringify(discount())] });
+        const made = creator.discounts[0]!;
+        wallet.discounts.push(made);
+        calls.push({ to: made.contract, data: ("0x12345678" + made.signature.slice(2)) as Hex });
+      } else {
+        const sale = mismatch === "zero uses";
+        const contract = sale ? SEPOLIA.marketplace : MARKETPLACE;
+        if (sale) Object.assign(c.chain, { chain: sepolia, readContract: async () => 0n });
+        x.wallet.signed.push({ ...trade, contract, ...(sale ? { usageKey: ZEROS } : {}) });
+        const cancel = cancelCall(SIGNER, trade);
+        const { envelope } = await import("./polygon-relay.mts");
+        const data = mismatch === "relayed cancellation" ? envelope(SIGNER, cancel, trade.signature, false) :
+          mismatch === "destination" ? cancel : ("0x12345678" + cancel.slice(10)) as Hex;
+        calls.push({ to: mismatch === "destination" ? ITEMS : contract, data });
+      }
+      const count = mismatch === "relayed cancellation" ? 0 : 1;
+      assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: count, left: [] });
+      assert.equal(calls.length, 1 + count);
+    });
+  }
+  it("skips a consumed single-use trade only when its signed terms match", async () => {
+    for (const change of [false, true]) {
+      const { c, x, calls, wallet } = chain();
+      const offer = signed("ab");
+      wallet.signed.push(offer);
+      const decoded = decodeFunctionData({ abi: CALLS, data: cancelCall(SIGNER, offer) });
+      assert.equal(decoded.functionName, "cancelSignature");
+      const trade = decoded.args[0][0]!;
+      const sent = trade.sent.map(s => ({ ...s, beneficiary: ITEMS as Hex, value: s.value + BigInt(change) }));
+      const data = encodeFunctionData({ abi: CALLS, functionName: "accept", args: [[{ ...trade, sent }]] });
+      calls.push({ to: MARKETPLACE, data });
+      x.relay.push({ status: 200, hash: ("0x" + "1".padStart(64, "0")) as Hex });
+      assert.equal((await cancelLeftOpen(c, x)).cancelled, Number(change));
+    }
   });
   it("takes one whose transaction isn't mined yet as open", async () => {
     const { c, x, late, wallet } = chain();
@@ -196,7 +301,7 @@ const onSepolia = () => {
   const counts = new Map<string, bigint>();
   const calls: { to: string; functionName: string; args: unknown[] }[] = [];
   const wallet = {
-    address: SIGNER, holds: false, sent: [] as Hex[], signed: [], rentals: [] as { what: string; contract: Hex; tokenId: string; index: string }[],
+    address: SIGNER, holds: false, sent: [] as Hex[], signed: [], discounts: [], rentals: [] as { what: string; contract: Hex; tokenId: string; index: string }[],
     sendOwn: async ({ to, data }: { to: string; data: Hex }, chainId: number) => {
       assert.equal(chainId, sepolia.id);
       const { functionName, args } = decodeFunctionData({ abi: to === SEPOLIA_MANA ? erc20Abi : CALLS, data }) as unknown as { functionName: string; args: unknown[] };
@@ -226,6 +331,20 @@ const onSepolia = () => {
 };
 
 describe("a wallet's permissions on Sepolia", () => {
+  it("restores only the mask approval and the unused bid allowance after interruption", async () => {
+    for (const initial of [false, true]) {
+      const { c, x, wallet, moves, mana } = onSepolia();
+      await permit(c, x, maskPermission, initial);
+      const back = await permissionsNow(c, "A", wallet as never, [maskPermission, bidPermission]);
+      await permit(c, x, maskPermission, !initial);
+      await permitMana(c, x, SEPOLIA.marketplace, 1n);
+      await permitMana(c, x, SEPOLIA_RENTALS, 2n);
+      assert.deepEqual((await back()).left, []);
+      assert.equal(moves.has(`${SEPOLIA_MASKS}:${SEPOLIA.marketplace}`), initial);
+      assert.equal(mana.get(SEPOLIA.marketplace), 0n);
+      assert.equal(mana.get(SEPOLIA_RENTALS), 2n);
+    }
+  });
   it("are of each registry apart, and go back one by one", async () => {
     const { c, x, moves, calls, wallet } = onSepolia();
     await permit(c, x, { what: "items", for: SEPOLIA_RENTALS, of: SEPOLIA_LAND }, true);

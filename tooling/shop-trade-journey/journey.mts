@@ -128,7 +128,7 @@ async function becomesOwner(t: { contract: string; tokenId: string }, who: Hex):
 /** The rows of the token's Bids tab that the buyer made. */
 const buyerBids = (page: Page, buyer: Hex) => page.getByTestId("shop-token-bid").filter({ has: page.locator(`a[title="${buyer.toLowerCase()}" i]`) });
 
-/** A cancel the relay carries: the wallet signs, the .zone relayer pays, and nothing is sent from here. */
+/** The wallet signs the cancellation and the upstream relayer pays the gas. */
 function relayed(a: Actor, before: number): void {
   const sent = a.wallet.sent.slice(before);
   if (sent.length) throw new Error(`the Shop fell back to a paid transaction (${sent.join(", ")}) instead of the relay`);
