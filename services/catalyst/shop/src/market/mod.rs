@@ -162,6 +162,8 @@ pub mod wert;
 pub mod wire;
 
 #[cfg(test)]
+mod archive_marker_tests;
+#[cfg(test)]
 mod index_tests;
 #[cfg(test)]
 mod lambdas_tests;
