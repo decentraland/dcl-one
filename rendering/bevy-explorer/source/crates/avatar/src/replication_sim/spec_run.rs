@@ -26,23 +26,14 @@
 //! `spec <case> s<seed> | …`, or why a case is left out as `spec <case> | left out: …`.
 //! `REPLICATION_SIM_SCRIPT` plays that key script in every case instead of the case's own, for the
 //! cases of the rig's scenarios that a live session ran with a key script, as that session ran
-//! them: with the live rig's hosts, LiveKit as the live tools leave it and the observer's uplink
-//! unimpaired ([`Case::net_live`]). `REPLICATION_SIM_REFERENCE=production` runs the cases as the
+//! them: with the live rig's hosts and the observer's uplink unimpaired ([`Case::net_live`]). `REPLICATION_SIM_REFERENCE=production` runs the cases as the
 //! sessions of that reference of the spec ran, over the path to its server; unset, it is `local`,
 //! which has none.
-//!
-//! `REPLICATION_SIM_SCRIPT=s62-genesis` plays `s62` over the ground the live sessions on a
-//! deployed server play it on, from the centre of Genesis parcel -115,-122 ([`GENESIS`]): its
-//! player moves along the path a production session's player took there
-//! ([`Scenario::on_track`]), up and down its terrain at the speeds that gives, where the plain
-//! `s62` moves on flat ground at the movement scene's speeds exactly.
-
-use std::sync::{Arc, LazyLock};
 
 use bevy::math::Vec3;
 use comms::link_sim::{Net, Stall};
 
-use super::source::{Held, Key, Moved, Scenario, Track};
+use super::source::{Held, Key, Moved, Scenario};
 use crate::link_cases::{self, Case, Reference, Step, SCENARIOS};
 
 /// The key that toggles the walk, as the live drivers tap it.
@@ -178,24 +169,6 @@ fn expand(
     Ok(())
 }
 
-/// The source that plays `s62` from the centre of Genesis parcel -115,-122, where the live
-/// sessions on a deployed server play it: the key script's keys and clips, along the path its
-/// player took there in a production session ([`GENESIS_TRACK`]).
-pub(super) const GENESIS: &str = "s62-genesis";
-
-/// The path of the moving player of a production session of `s62` from the centre of Genesis
-/// parcel -115,-122, two headed web clients and no impairment: its own position on each of its
-/// frames, on the key script's timeline, 30 points a second. Over its steady motion its velocity
-/// changes by 0.48 m/s over a tenth of a second at the 90th percentile, where the flat `s62`
-/// changes by none.
-pub(super) static GENESIS_TRACK: LazyLock<Arc<Track>> = LazyLock::new(|| {
-    const TRACK: &str = include_str!(concat!(
-        env!("DCL_ONE_ROOT"),
-        "/rendering/bevy-explorer/source/local-harness/replication/s62-genesis.txt"
-    ));
-    Arc::new(Track::parse(TRACK, 1.0 / 30.0).expect("the Genesis track parses"))
-});
-
 /// The key script `name` of the spec, expanded; an error names what the rig cannot play of it.
 pub(super) fn timeline(name: &str) -> Result<Timeline, String> {
     let steps = link_cases::spec()
@@ -220,10 +193,6 @@ pub(super) fn scenario(
     script: Option<&str>,
     reference: &Reference,
 ) -> Result<(Scenario, Net), String> {
-    let (script, track) = match script {
-        Some(GENESIS) => (Some("s62"), Some(GENESIS_TRACK.clone())),
-        script => (script, None),
-    };
     let script = match script {
         Some(name) => link_cases::spec()
             .scripts
@@ -252,10 +221,7 @@ pub(super) fn scenario(
         }
         timeline.stand(link_cases::spec()._after_hold_ms);
     }
-    let scenario = match track {
-        Some(track) => Scenario::keys(GENESIS, timeline.held).on_track(track),
-        None => Scenario::timed(script, timeline.held, timeline.jumps, timeline.moves),
-    };
+    let scenario = Scenario::timed(script, timeline.held, timeline.jumps, timeline.moves);
     Ok((scenario.at_tier(case._tier), net))
 }
 
@@ -309,8 +275,30 @@ mod tests {
             env!("DCL_ONE_ROOT"),
             "/rendering/bevy-explorer/source/local-harness/replication/reference-local.json"
         ));
-        let file: Value = serde_json::from_str(RECORDED).unwrap();
-        assert_eq!(file["format"], "dcl-replication-reference/1");
+        recorded_in(RECORDED, case, metric)
+    }
+
+    /// What headed web sessions over the path to a deployed server measured, as [`recorded`].
+    fn recorded_on_the_path(case: &str, metric: &str) -> f64 {
+        const RECORDED: &str = include_str!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/rendering/bevy-explorer/source/local-harness/replication/reference-production.json"
+        ));
+        recorded_in(RECORDED, case, metric)
+    }
+
+    /// What headed web sessions on dcl.dev measured, as [`recorded`].
+    fn recorded_on_dcl_dev(case: &str, metric: &str) -> f64 {
+        const RECORDED: &str = include_str!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/rendering/bevy-explorer/source/local-harness/replication/reference-dcldev.json"
+        ));
+        recorded_in(RECORDED, case, metric)
+    }
+
+    fn recorded_in(reference: &str, case: &str, metric: &str) -> f64 {
+        let file: Value = serde_json::from_str(reference).unwrap();
+        assert_eq!(file["format"], "dcl-replication-reference/6");
         let case = &file["cases"][case];
         assert!(case["n"].as_u64().is_some_and(|n| n >= 5), "{case}");
         case["values"][metric].as_f64().unwrap()
@@ -327,7 +315,7 @@ mod tests {
         }
     }
 
-    /// The deployed server's sessions, whose path to the server a play against them adds.
+    /// The sessions over the path to a deployed server, which a play against them adds.
     fn production() -> &'static Reference {
         link_cases::reference("production").unwrap()
     }
@@ -461,8 +449,7 @@ mod tests {
     }
 
     /// A case of the rig's scenarios played on a key script runs as the live session that played
-    /// it: under the live rig's hosts and the path to its reference's server, LiveKit unimpaired
-    /// but for the path, and its observer's resync requests up over the path alone whatever its
+    /// it: under the live rig's hosts and the path to its reference's server, and its observer's resync requests up over the path alone whatever its
     /// downlink. Against the local reference there is no path: `clean` has no delay at all. A case
     /// the live tools play runs the same network with and without the script named.
     #[test]
@@ -474,16 +461,12 @@ mod tests {
             let rig = case.net().unwrap();
             assert_eq!(rig.observer_up, None, "{name}");
             let (_, net) = scenario(case, Some("s62"), production()).unwrap();
+            let path = production().path_ms;
             assert_eq!(net, case.net_live(production()).unwrap(), "{name}");
-            assert_eq!(net.observer_up, Some(LinkSpec::delay(64.0)), "{name}");
-            assert_eq!(
-                (net.livekit.path_ms, net.livekit.one_way_ms),
-                (64.0, 0.0),
-                "{name}"
-            );
+            assert_eq!(net.observer_up, Some(LinkSpec::delay(path)), "{name}");
             assert_eq!(
                 (net.pulse.path_ms, net.pulse.one_way_ms),
-                (64.0, rig.pulse.one_way_ms),
+                (path, rig.pulse.one_way_ms),
                 "{name}"
             );
             assert_eq!(net.sender_hop().host, Some(HostPath::BROWSER), "{name}");
@@ -498,7 +481,7 @@ mod tests {
         for reference in [local(), production()] {
             let (_, net) = scenario(clean, None, reference).unwrap();
             assert_eq!(net, scenario(clean, Some("s62"), reference).unwrap().1);
-            for hop in [net.sender_hop(), net.pulse, net.livekit] {
+            for hop in [net.sender_hop(), net.pulse] {
                 assert_eq!(hop.delay_ms(), reference.path_ms);
             }
         }
@@ -608,7 +591,7 @@ mod tests {
     /// the play it records.
     fn recorded_play(case: &Case, scenario: &Scenario, net: &Net, seed: u64) -> Recording {
         let (played, net) = warmed(case, scenario, net);
-        let mut receiver = CurrentReceiver::of(SOURCE_WALLET, &played);
+        let mut receiver = CurrentReceiver::new(SOURCE_WALLET);
         run(&played, &net, FPS, seed, &mut receiver).from(played.warm_up)
     }
 
@@ -703,19 +686,16 @@ mod tests {
         );
     }
 
-    /// The case of the spec run's fixture (`tooling/tests/test_bevy_rig_dump.py`): the shortest
-    /// key script, with a hold on the sender's uplink.
-    const FIXTURE_CASE: &str = "pause-1.0";
-
     /// A spec run of one case is a recording of the case's network and script: the header names
     /// the case, its script and its hops, and the observer follows the source through the hold.
     #[test]
     fn a_spec_run_records_its_case() {
-        let case = link_cases::find(FIXTURE_CASE).unwrap();
+        let name = "pause-1.0";
+        let case = link_cases::find(name).unwrap();
         let (scenario, net, recording, lines) = spec_run_of(case, 1);
         let header: Value = serde_json::from_str(&lines[0]).unwrap();
-        assert_eq!(header["net"]["name"], FIXTURE_CASE);
-        assert_eq!(header["rig"]["cell"], FIXTURE_CASE);
+        assert_eq!(header["net"]["name"], name);
+        assert_eq!(header["rig"]["cell"], name);
         assert_eq!(header["rig"]["scenario"], "j4p");
         assert_eq!(header["rig"]["fps"], 60.0);
         assert_eq!(header["net"]["pulse"]["oneWayMs"], 40.0);
@@ -900,7 +880,7 @@ mod tests {
                         (first..=seeds)
                             .step_by(workers as usize)
                             .flat_map(|seed| {
-                                let mut receiver = CurrentReceiver::of(SOURCE_WALLET, scenario);
+                                let mut receiver = CurrentReceiver::new(SOURCE_WALLET);
                                 holes(&run(scenario, net, FPS, seed, &mut receiver))
                             })
                             .collect::<Vec<_>>()
@@ -1028,34 +1008,6 @@ mod tests {
             .collect()
     }
 
-    /// The source's own change of velocity over its steady motion, m/s, as the analyzers read
-    /// it: one value a point of the grid.
-    fn own_changes(scenario: &Scenario) -> Vec<f64> {
-        let frames: Vec<Sample> = scenario
-            .frames
-            .iter()
-            .map(|f| Sample {
-                t: f.t,
-                pos: f.pos,
-                yaw: f.yaw,
-                selection: None,
-                clip_speed: 1.0,
-                t_play: None,
-                playback: None,
-                ground: None,
-                grounded: f.grounded,
-                pair: None,
-            })
-            .collect();
-        let va = velocities(&on_grid(&frames, 0.0, frames.len()));
-        steady(&va)
-            .iter()
-            .enumerate()
-            .filter(|(_, steady)| **steady)
-            .map(|(j, _)| change(&va, j).map_or(0.0, |[x, z]| x.hypot(z)))
-            .collect()
-    }
-
     /// A run's window as the analyzers read it (`replication_metrics.py`): from 1 s after both
     /// sides start to 1 s before either ends, `n` points of the grid, the source's and the
     /// observer's velocities on it, and the lag `k`, in grid points, the one shift of the source's
@@ -1104,12 +1056,15 @@ mod tests {
             let [x, z] = behind(&pa, i, lag);
             (pb[i][0] - x).hypot(pb[i][1] - z)
         };
+        let off = |k: usize, lag: f64| -> Vec<f64> {
+            (k.max(lag.ceil() as usize)..n)
+                .filter(|i| moving[i - k])
+                .map(|i| dist(i, lag))
+                .collect()
+        };
         let mut best: Option<(usize, f64)> = None;
         for k in 0..54 {
-            let d: Vec<f64> = (k..n)
-                .filter(|i| moving[i - k])
-                .map(|i| dist(i, k as f64))
-                .collect();
+            let d = off(k, k as f64);
             let mean = d.iter().sum::<f64>() / d.len() as f64;
             if d.len() >= 30 && best.is_none_or(|(_, b)| mean < b) {
                 best = Some((k, mean));
@@ -1128,10 +1083,7 @@ mod tests {
             .filter(|lag| *lag >= 0.0)
             .min_by(|a, b| sum(*a).total_cmp(&sum(*b)))
             .unwrap();
-        let off = (k.max(lag.ceil() as usize)..n)
-            .filter(|i| moving[i - k])
-            .map(|i| dist(i, lag))
-            .collect();
+        let off = off(k, lag);
         Window {
             k,
             lag,
@@ -1151,13 +1103,13 @@ mod tests {
         let clean = link_cases::find("clean").unwrap();
         let measured = |script: &str| {
             let (scenario, net) = scenario(clean, Some(script), local()).unwrap();
-            let mut receiver = CurrentReceiver::of(SOURCE_WALLET, &scenario);
+            let mut receiver = CurrentReceiver::new(SOURCE_WALLET);
             let mut recording = run(&scenario, &net, Frames::at(60.0), 1, &mut receiver);
             recording.observer = recording.source.clone();
             let settled = recording.source[0].t + 1.0 + WARMUP;
             for sample in &mut recording.observer {
                 if sample.t < settled {
-                    sample.pos += bevy::math::Vec3::new(0.3, 0.0, 0.3) / 2f32.sqrt();
+                    sample.pos += Vec3::new(0.3, 0.0, 0.3) / 2f32.sqrt();
                 } else {
                     sample.t += 0.005;
                 }
@@ -1175,19 +1127,17 @@ mod tests {
     }
 
     /// The velocity jumps of a run as the analyzers count them from a recording of the rig
-    /// (`replication_metrics.py`, `jumps04_pm`): over a window from 1 s after both sides start to
-    /// 1 s before either ends, at the one lag that lines the observer up with the moving source
-    /// best, each run of points of the source's steady motion where the observer's change of
-    /// velocity is off the source's own by more than 0.4 m/s. The rig's observer renders every
-    /// frame on time, so the analyzers' hitches leave nothing out. The jumps, and the seconds of
-    /// steady motion they are counted over.
-    fn analyzer_jumps(recording: &Recording) -> (usize, f64) {
-        let Window { k, n, va, vb, .. } = analyzer_window(recording);
-        let steady = steady(&va);
+    /// (`replication_metrics.py`, `jumps04_pm`): over the run's `window`, each run of points of the
+    /// source's steady motion where the observer's change of velocity is off the source's own by more
+    /// than 0.4 m/s. The rig's observer renders every frame on time, so the analyzers' hitches leave
+    /// nothing out. The jumps, and the seconds of steady motion they are counted over.
+    fn analyzer_jumps(window: &Window) -> (usize, f64) {
+        let Window { k, n, va, vb, .. } = window;
+        let steady = steady(va);
         let (mut jumps, mut secs, mut inside) = (0, 0.0, false);
-        for i in VEL.max(k)..n {
+        for i in VEL.max(*k)..*n {
             let j = i - k;
-            let (Some(own), Some(drawn), true) = (change(&va, j), change(&vb, i), steady[j]) else {
+            let (Some(own), Some(drawn), true) = (change(va, j), change(vb, i), steady[j]) else {
                 inside = false;
                 continue;
             };
@@ -1201,100 +1151,73 @@ mod tests {
         (jumps, secs)
     }
 
-    fn p90(mut values: Vec<f64>) -> f64 {
+    fn median(mut values: Vec<f64>) -> f64 {
         values.sort_by(f64::total_cmp);
-        values[values.len() * 9 / 10]
+        (values[(values.len() - 1) / 2] + values[values.len() / 2]) / 2.0
     }
 
-    /// `s62-genesis` plays `s62` along the path a production session's player took from the
-    /// centre of Genesis parcel -115,-122: up and down its terrain its speed changes over its
-    /// steady motion, by 0.4 m/s or more over a tenth of a second at the 90th percentile, where on
-    /// the flat ground of `s62` it changes by none.
-    /// Each moving stretch starts with the script's, and the player stands still between them.
-    #[test]
-    fn the_genesis_source_moves_over_the_parcels_terrain() {
-        let clean = link_cases::find("clean").unwrap();
-        let (genesis, _) = scenario(clean, Some(GENESIS), local()).unwrap();
-        let (flat, _) = scenario(clean, None, local()).unwrap();
-        assert_eq!(genesis.name, GENESIS);
-        assert!((genesis.duration - flat.duration).abs() < 1e-9);
-        assert!((GENESIS_TRACK.length() - flat.duration).abs() < 1e-9);
-        let (rough, smooth) = (own_changes(&genesis), own_changes(&flat));
-        assert!(rough.len() > 900 && smooth.len() > 900);
-        let (rough, smooth) = (p90(rough), p90(smooth));
-        assert!(rough >= 0.4, "{rough} m/s");
-        assert!(smooth < 0.01, "{smooth} m/s");
-        let speed = |s: &Scenario, t: f64| source_speed(s, t).0;
-        for (stand, moving) in [
-            (2.0, 3.5),
-            (8.0, 10.0),
-            (14.0, 16.0),
-            (37.5, 40.0),
-            (50.0, 52.0),
-        ] {
-            assert!(speed(&genesis, stand) < 0.01, "{stand} s");
-            assert!(speed(&genesis, moving) > 1.0, "{moving} s");
-        }
-        // the track's ground is no air to the sender
-        let top = genesis
-            .frames
-            .iter()
-            .max_by(|a, b| a.pos.y.total_cmp(&b.pos.y))
-            .unwrap();
-        assert!(top.terrain > 3.0 && (top.pos.y - top.terrain).abs() < 1e-6);
-    }
-
-    /// Without impairment the rig's observer jumps on steady motion as often as the headed
-    /// sessions' observers: over its [`seeds`] its jumps a minute stand within the agreement's 8
-    /// (or a fifth, whichever is more) of theirs. It takes the player's position at the time its
-    /// client rendered each frame, not on the exact frames.
-    #[test]
-    fn the_rig_on_clean_jumps_as_the_local_sessions_do() {
-        let clean = link_cases::find("clean").unwrap();
-        let (scenario, net) = scenario(clean, None, local()).unwrap();
-        let (mut jumps, mut secs) = (0, 0.0);
-        for seed in 1..=seeds("clean") {
-            let recording = run(
-                &scenario,
-                &net,
-                Frames::at(60.0),
-                seed,
-                &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
-            );
-            let (n, s) = analyzer_jumps(&recording);
-            jumps += n;
-            secs += s;
-        }
-        let rate = jumps as f64 / (secs / 60.0);
-        let live = recorded("clean", "jumps04_pm");
-        assert!(
-            (rate - live).abs() <= (0.2 * live).max(8.0),
-            "{rate:.1} jumps a minute, the local sessions {live}"
-        );
-    }
-
-    /// Without impairment the rig's observer draws the player as far off its path as the headed
-    /// sessions' observers do: over its [`seeds`] the median distance at the one lag (the analyzers'
-    /// `pos_p50_cm`) stands within the agreement's 0.6 cm (or a fifth, whichever is more) of
-    /// theirs. It takes a start midway between two points of the position grid: on a point, the
-    /// player is sent exactly across its way.
-    #[test]
-    fn the_rig_on_clean_draws_the_player_as_far_off_as_the_local_sessions_do() {
-        let clean = link_cases::find("clean").unwrap();
-        let (scenario, net) = scenario(clean, None, local()).unwrap();
-        let mut off: Vec<f64> = (1..=seeds("clean"))
-            .flat_map(|seed| {
-                let mut receiver = CurrentReceiver::of(SOURCE_WALLET, &scenario);
-                analyzer_window(&run(&scenario, &net, Frames::at(60.0), seed, &mut receiver)).off
+    /// The runs of the first `seeds` seeds of the case `name` on `s62`, over the path of `reference`,
+    /// as the analyzers read them.
+    fn windows(name: &str, reference: &Reference, seeds: u64) -> Vec<Window> {
+        let case = link_cases::find(name).unwrap();
+        let (scenario, net) = scenario(case, Some("s62"), reference).unwrap();
+        (1..=seeds)
+            .map(|seed| {
+                let mut receiver = CurrentReceiver::new(SOURCE_WALLET);
+                analyzer_window(&run(&scenario, &net, FPS, seed, &mut receiver))
             })
-            .collect();
-        off.sort_by(f64::total_cmp);
-        let median = 100.0 * off[off.len() / 2];
-        let live = recorded("clean", "pos_p50_cm");
-        assert!(
-            (median - live).abs() <= (0.2 * live).max(0.6),
-            "{median:.1} cm off, the local sessions {live}"
-        );
+            .collect()
+    }
+
+    /// The median lag of `windows`, milliseconds.
+    fn median_lag(windows: &[Window]) -> f64 {
+        median(windows.iter().map(|w| w.lag * GRID * 1000.0).collect())
+    }
+
+    /// Holds `measures` of the case `name`, played on `s62` over the path of `reference` with its
+    /// [`seeds`], to what that reference's headed sessions `recorded`: each stands within the
+    /// agreement's tolerance of theirs, a number of its own or a fifth of theirs, whichever is more.
+    fn hold_to_the_sessions(
+        name: &str,
+        reference: &Reference,
+        recorded: impl Fn(&str, &str) -> f64,
+        measures: &[&str],
+    ) {
+        let windows = windows(name, reference, seeds(name));
+        for &metric in measures {
+            let (rig, tolerance, share) = match metric {
+                "jumps04_pm" => {
+                    let counted: Vec<_> = windows.iter().map(analyzer_jumps).collect();
+                    let jumps: usize = counted.iter().map(|(jumps, _)| jumps).sum();
+                    let secs: f64 = counted.iter().map(|(_, secs)| secs).sum();
+                    (jumps as f64 / (secs / 60.0), 8.0, 0.2)
+                }
+                "pos_p50_cm" => {
+                    let off = windows.iter().flat_map(|w| w.off.iter().copied());
+                    (100.0 * median(off.collect()), 0.6, 0.2)
+                }
+                "lag_ms_med" => (median_lag(&windows), 17.0, 0.0),
+                other => panic!("no measure `{other}`"),
+            };
+            let live = recorded(name, metric);
+            println!("{name} {metric}: {rig:.1}, the headed sessions {live}");
+            assert!(
+                (rig - live).abs() <= (share * live).max(tolerance),
+                "{name} {metric}: {rig:.1}, the headed sessions {live}"
+            );
+        }
+    }
+
+    /// The rig measures as the headed sessions on a local server do, with no path to a server on
+    /// either side. On `clean` its observer jumps on steady motion as often and draws the player as far
+    /// off its path as theirs, and on `clean` and `n3` it lags as theirs. It takes the player's
+    /// position at the time its client rendered each frame, a start midway between two points of the
+    /// position grid, and the sender's own frame clock, which sends about 9.3 states a second, not ten.
+    #[test]
+    fn the_rig_measures_as_the_local_sessions_do() {
+        let clean = ["jumps04_pm", "pos_p50_cm", "lag_ms_med"];
+        hold_to_the_sessions("clean", local(), recorded, &clean);
+        hold_to_the_sessions("n3", local(), recorded, &["lag_ms_med"]);
     }
 
     /// The newest state's server time steps, milliseconds, between the observer's frames from 1 s
@@ -1341,7 +1264,7 @@ mod tests {
                     &net,
                     Frames::at(60.0),
                     seed,
-                    &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
+                    &mut CurrentReceiver::new(SOURCE_WALLET),
                 ))
             })
             .collect();
@@ -1354,56 +1277,49 @@ mod tests {
         );
     }
 
-    /// The median lag of the first `seeds` seeds of `scenario` over `net`, as the analyzers read a
-    /// run's, milliseconds.
-    fn median_lag(scenario: &Scenario, net: &Net, seeds: u64) -> f64 {
-        let mut lags: Vec<f64> = (1..=seeds)
-            .map(|seed| {
-                let recording = run(
-                    scenario,
-                    net,
-                    Frames::at(60.0),
-                    seed,
-                    &mut CurrentReceiver::of(SOURCE_WALLET, scenario),
-                );
-                analyzer_window(&recording).lag * GRID * 1000.0
-            })
-            .collect();
-        lags.sort_by(f64::total_cmp);
-        (lags[(lags.len() - 1) / 2] + lags[lags.len() / 2]) / 2.0
-    }
-
-    /// The rig lags as the headed sessions on a local server do, within the agreement's 17 ms, on
-    /// `clean` and on `n3`, with no path to a server on either side and no shift of its own. It
-    /// takes the sender's own frame clock, which sends about 9.3 states a second, not ten.
-    #[test]
-    fn the_rig_lags_as_the_local_sessions_do() {
-        for name in ["clean", "n3"] {
-            let case = link_cases::find(name).unwrap();
-            let (scenario, net) = scenario(case, Some("s62"), local()).unwrap();
-            let lag = median_lag(&scenario, &net, seeds(name));
-            let live = recorded(name, "lag_ms_med");
-            assert!(
-                (lag - live).abs() <= 17.0,
-                "{name}: {lag:.0} ms, the local sessions {live} ms"
-            );
-        }
-    }
-
-    /// The path to a deployed server, 64 ms each way, reaches the observer's lag: a play of
-    /// `clean` against that reference lags more than 100 ms past one against the local.
+    /// The path to a deployed server reaches the observer's lag: a play of `clean` against that
+    /// reference lags more than 100 ms past one against the local.
     #[test]
     fn the_path_to_a_deployed_server_delays_the_observer() {
-        let clean = link_cases::find("clean").unwrap();
-        let lag = |reference| {
-            let (scenario, net) = scenario(clean, None, reference).unwrap();
-            median_lag(&scenario, &net, 10)
-        };
+        let lag = |reference| median_lag(&windows("clean", reference, 10));
         let (without, on_path) = (lag(local()), lag(production()));
         assert!(
             on_path - without > 100.0,
             "{on_path:.0} ms, {without:.0} ms without the path"
         );
+    }
+
+    /// The path of the reference `production` is the one its sessions ran over: on `clean`, where
+    /// the network adds nothing else, they lag the local sessions by its round trip.
+    #[test]
+    fn the_production_sessions_lag_by_their_path() {
+        let lag = |recorded: fn(&str, &str) -> f64| recorded("clean", "lag_ms_med");
+        let round_trip = lag(recorded_on_the_path) - lag(recorded);
+        let path = production().path_ms;
+        assert!(
+            (round_trip - 2.0 * path).abs() <= 3.0,
+            "{round_trip} ms behind the local sessions, over {path} ms each way"
+        );
+    }
+
+    /// Over the path to a deployed server the rig agrees with the headed sessions over that path
+    /// as it does with the local ones without it: on `clean` its jumps, its median position error
+    /// and its lag stand within the agreement's tolerances of theirs, and on `n3` its lag.
+    #[test]
+    fn the_rig_measures_as_the_production_sessions_do() {
+        let clean = ["jumps04_pm", "pos_p50_cm", "lag_ms_med"];
+        hold_to_the_sessions("clean", production(), recorded_on_the_path, &clean);
+        let lag = ["lag_ms_med"];
+        hold_to_the_sessions("n3", production(), recorded_on_the_path, &lag);
+    }
+
+    /// The rig measures as the headed sessions on the deployed server of dcl.dev do, over the path to
+    /// it: its jumps, median position error and lag on `clean`.
+    #[test]
+    fn the_rig_measures_as_the_sessions_on_dcl_dev_do() {
+        let dcldev = link_cases::reference("dcldev").unwrap();
+        let clean = ["jumps04_pm", "pos_p50_cm", "lag_ms_med"];
+        hold_to_the_sessions("clean", dcldev, recorded_on_dcl_dev, &clean);
     }
 
     fn env_list(name: &str) -> Option<Vec<String>> {
@@ -1436,7 +1352,7 @@ mod tests {
             .filter(|s| !s.is_empty());
         if let Some(script) = &script {
             assert!(
-                script == GENESIS || link_cases::spec().scripts.contains_key(script),
+                link_cases::spec().scripts.contains_key(script),
                 "REPLICATION_SIM_SCRIPT: `{script}` is no key script of cases.json"
             );
         }
@@ -1470,20 +1386,5 @@ mod tests {
                 println!("spec {} s{seed}{gap} | {}", case.name, report(&m));
             }
         }
-    }
-
-    /// Writes the spec run's fixture to `REPLICATION_SIM_DUMP` as `rig-spec-pause-1.0.jsonl`:
-    /// gzipped, the fixture of `tooling/tests/test_bevy_rig_dump.py`.
-    #[test]
-    #[ignore = "writes the analyzers' spec run fixture: run it by name"]
-    fn write_the_spec_run_fixture() {
-        let dir = dump::dir().expect("REPLICATION_SIM_DUMP names the directory to write to");
-        let (_, _, _, lines) = spec_run_of(link_cases::find(FIXTURE_CASE).unwrap(), 1);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join(format!("rig-spec-{FIXTURE_CASE}.jsonl")),
-            lines.join("\n") + "\n",
-        )
-        .unwrap();
     }
 }

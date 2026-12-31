@@ -1,24 +1,25 @@
 //! A seeded model of one network path, for replaying the movement and animation of another player
 //! under chosen network conditions: delay, jitter, rare long delays, loss in bursts, reordering,
-//! duplicates, a bottleneck with a queue, stalls, and the timing the end host itself gives its
-//! sends ([`HostPath`]). It knows nothing of Bevy or of what it carries, and draws from a seeded
-//! generator ([`SeededDraws`]), so the same seed gives the same deliveries on every run and
-//! platform. The replication rig's tests in `avatar` replay scripted players through it, the self
-//! replica there (`avatar::self_replica`) sends this client's own player through it, and the tests
-//! of the native Pulse uplink carry the datagrams of two real ENet hosts over it.
+//! duplicates, a bottleneck with a queue, stalls, and the timing the end host itself gives its sends
+//! ([`HostPath`]). It knows nothing of Bevy or of what it carries, and draws from a seeded generator
+//! ([`SeededDraws`]), so the same seed gives the same deliveries on every run and platform. The
+//! networks the players replay are the cases of the shared spec (`avatar::link_cases`). The
+//! replication rig's tests in `avatar` replay scripted players through it, the self replica there
+//! (`avatar::self_replica`) sends this client's own player through it, and the tests of the native
+//! Pulse uplink carry the datagrams of two real ENet hosts over it.
 //!
 //! A [`Link`] is one direction of one connection, and each send names the delivery of its channel:
-//! Pulse inputs and deltas go unreliable and sequenced, Pulse joins, full states, emotes and
-//! resyncs go reliable and ordered, and LiveKit data goes unreliable. The channels of a link share
-//! its path: one chain of losses, one generator of delays and one stall, so a burst that loses a
-//! delta also holds back the reliable send beside it. The loss chain steps once a transmission, in
-//! time order. A reliable channel loses nothing: a lost send is sent again after a retransmission
-//! timeout that doubles on each retry, and what follows it on that channel waits for it, as ENet's
-//! reliable channel does. A retry is a transmission of its own when its timeout runs out, so it
-//! meets the chain as the transmissions made meanwhile left it, not still inside the burst that
-//! lost the first try. Over WebTransport ([`LinkSpec::webtransport`]) the transport's own probes
-//! after a lost transmission are transmissions too, and step the chain as they go, and a lost
-//! reliable send goes again once they are acknowledged.
+//! Pulse inputs and deltas go unreliable and sequenced, and Pulse joins, full states, emotes and
+//! resyncs go reliable and ordered. The channels of a link share its path: one chain of losses,
+//! one generator of delays and one stall, so a burst that loses a delta also holds back the
+//! reliable send beside it. The loss chain steps once a transmission, in time order. A reliable
+//! channel loses nothing: a lost send is sent again after a retransmission timeout that doubles on
+//! each retry, and what follows it on that channel waits for it, as ENet's reliable channel does.
+//! A retry is a transmission of its own when its timeout runs out, so it meets the chain as the
+//! transmissions made meanwhile left it, not still inside the burst that lost the first try. Over
+//! WebTransport ([`LinkSpec::webtransport`]) the transport's own probes after a lost transmission
+//! are transmissions too, and step the chain as they go, and a lost reliable send goes again once
+//! they are acknowledged.
 //!
 //! For the players it models each channel's delivery rather than running ENet's own wire: a model
 //! is fast enough to replay many runs in a unit test, and it delivers the same in every build. The
@@ -121,7 +122,8 @@ pub struct LinkSpec {
     pub reorder_ms: Option<f64>,
     /// The share of the sends the path does not lose that it carries twice, each copy with a delay
     /// of its own. The transport hands the first copy to arrive over and drops the other, as ENet
-    /// and QUIC do, so a duplicate shows only when it overtakes the original.
+    /// and QUIC do. The dropped copy still takes its time in a bottleneck, and under a jitter that
+    /// keeps the order it can hold back the sends behind it.
     pub duplicate: f64,
     pub bottleneck: Option<Bottleneck>,
     /// The path is blocked for a while: a send on its way that would arrive then arrives as the
@@ -223,8 +225,7 @@ impl Stall {
 }
 
 /// When an end host lets a send go, under the network: a browser client hands a datagram to its
-/// network stack some milliseconds after the frame that made it, and a server sends a tick's
-/// messages when its timer wakes. Each delay is a seeded draw of its own stream, and the host keeps
+/// network stack some milliseconds after the frame that made it. Each delay is a seeded draw of its own stream, and the host keeps
 /// its sends in order. Measured on the live two-client rig with no impairment, where a relay beside
 /// each client logs every datagram (see the constants).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -235,9 +236,6 @@ pub struct HostPath {
     pub jitter_ms: f64,
     /// Rare longer holds on top, as a network's [`Tail`].
     pub tail: Option<Tail>,
-    /// The host sends only when its timer wakes, this often: each send waits a uniform draw up to
-    /// one period.
-    pub timer_ms: f64,
 }
 
 impl HostPath {
@@ -254,17 +252,6 @@ impl HostPath {
             mean_ms: 6.0,
             max_ms: 40.0,
         }),
-        timer_ms: 0.0,
-    };
-    /// A local Pulse server on the default Windows system timer of 15.625 ms, as the live rig ran
-    /// before it raised the server's timer resolution: its 50 ms ticks come 46.9 or 62.5 ms apart, and 86 % of the messages to the observer reach its relay spread evenly
-    /// over one timer period around the 50 ms grid (11013 in the same sessions; the rest, the
-    /// transport's acknowledgements, fall anywhere). Each send here draws its wait on its own,
-    /// which keeps that spread but not the ticks' pattern of intervals.
-    pub const SERVER_TIMER: HostPath = HostPath {
-        jitter_ms: 0.0,
-        tail: None,
-        timer_ms: 15.625,
     };
 }
 
@@ -357,7 +344,8 @@ const PROBES: u64 = 2;
 /// How a channel delivers. A link carries at most one channel of each kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Delivery {
-    /// Each send arrives once or not at all, in whatever order the path leaves them.
+    /// Each send arrives once or not at all, in whatever order the path leaves them: no channel
+    /// of the loopback's, but the path itself, which the tests read by it.
     Unreliable,
     /// As [`Self::Unreliable`], and a send older than one already delivered is dropped.
     UnreliableSequenced,
@@ -631,9 +619,6 @@ impl<T> Link<T> {
             hold += (TRUNCATION_STD + truncated_gaussian(draws)) * host.jitter_ms;
         }
         hold += tail_delay(host.tail, draws);
-        if host.timer_ms > 0.0 {
-            hold += draws.draw() * host.timer_ms;
-        }
         let departure = (made_ms + hold).max(self.host_floor_ms);
         self.host_floor_ms = departure;
         departure
@@ -852,7 +837,16 @@ impl<T> Link<T> {
         let index = self.next_index;
         self.next_index += 1;
         match delivery {
-            Delivery::Unreliable | Delivery::UnreliableSequenced => {
+            Delivery::ReliableOrdered => {
+                self.reliable.push_back(Reliable {
+                    index,
+                    payload,
+                    next_attempt: Some((now_ms, self.spec.retransmit_timeout_ms())),
+                    arrival_ms: f64::NAN,
+                });
+                self.advance(now_ms);
+            }
+            _ => {
                 let bytes = (self.size)(&payload);
                 let arrival = if self.lose(now_ms) {
                     None
@@ -869,15 +863,6 @@ impl<T> Link<T> {
                     delivery,
                     payload,
                 });
-            }
-            Delivery::ReliableOrdered => {
-                self.reliable.push_back(Reliable {
-                    index,
-                    payload,
-                    next_attempt: Some((now_ms, self.spec.retransmit_timeout_ms())),
-                    arrival_ms: f64::NAN,
-                });
-                self.advance(now_ms);
             }
         }
     }
@@ -933,22 +918,21 @@ impl<T> Link<T> {
     }
 }
 
-/// The network between the source player and the observer. Each path is two hops, the source's
-/// connection and the observer's, and `pulse` and `livekit` set each hop of their own path.
+/// The network between the source player and the observer, two hops: the source's connection and
+/// the observer's.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Net {
     pub name: &'static str,
+    /// The observer's hop, down from the server.
     pub pulse: LinkSpec,
-    pub livekit: LinkSpec,
     /// Only the observer's hop stalls, in milliseconds of the run, as [`LinkSpec::stall`] says.
     pub observer_stall: Option<Stall>,
     /// Not the network's but the sender's: a client that renders only this many frames a second,
     /// each frame drawn between the two, sends only on those frames ([`SenderFrames`]). `None`
     /// sends on every frame.
     pub sender_fps: Option<(f64, f64)>,
-    /// The sender's own Pulse hop, up to the server, when it differs from the observer's:
-    /// `pulse` sets the observer's hop then. `None` sets both from `pulse`. The case spec sets it
-    /// for the replication rig's cells and for the self replica's conditions alike.
+    /// The sender's own hop, up to the server, when it differs from the observer's; `None` sets
+    /// both from `pulse`.
     pub sender_pulse: Option<LinkSpec>,
     /// The way up from the observer to the server, which its resync requests take, when the
     /// network impairs only the way down to it, as the live tools' relay does: then neither the
@@ -962,7 +946,6 @@ impl Net {
         Self {
             name,
             pulse: spec,
-            livekit: spec,
             observer_stall: None,
             sender_fps: None,
             sender_pulse: None,
@@ -970,7 +953,7 @@ impl Net {
         }
     }
 
-    /// The sender's Pulse hop, up to the server.
+    /// The sender's hop, up to the server.
     pub fn sender_hop(&self) -> LinkSpec {
         self.sender_pulse.unwrap_or(self.pulse)
     }
@@ -980,8 +963,7 @@ impl Net {
     /// of the live clients on both ([`LinkSpec::webtransport`]). On the live rig the relay impairs
     /// only the way down to the observer, so with the hosts on the observer's resync requests go up
     /// a clean hop ([`Self::observer_up`]) unless the network sets one; off leaves that hop as it
-    /// is. LiveKit's hops and the server's timer ([`Self::with_server_timer`]) are left as they
-    /// are.
+    /// is.
     pub fn with_hosts(self, on: bool) -> Net {
         let up = LinkSpec {
             host: on.then_some(HostPath::BROWSER),
@@ -1000,175 +982,7 @@ impl Net {
             ..self
         }
     }
-
-    /// The network with the coarse timer of a local Pulse server under the observer's Pulse hop
-    /// ([`HostPath::SERVER_TIMER`]), or without it. Only recordings of a server on the default
-    /// Windows timer carry it; the sender's and LiveKit's hops are left as they are.
-    pub fn with_server_timer(self, on: bool) -> Net {
-        let up = self.sender_hop();
-        let pulse = LinkSpec {
-            host: on.then_some(HostPath::SERVER_TIMER),
-            ..self.pulse
-        };
-        Net {
-            pulse,
-            sender_pulse: (up != pulse).then_some(up),
-            ..self
-        }
-    }
-
-    /// No delay, jitter or loss on either path.
-    pub const CLEAN: Net = Net::both("clean", LinkSpec::delay(0.0));
-    /// N0: a clean path, 5 ms each hop.
-    pub const N0: Net = Net::both("N0 clean", LinkSpec::delay(5.0));
-    /// N1: 40 ± 10 ms each hop.
-    pub const N1: Net = Net::both(
-        "N1 40±10 ms",
-        LinkSpec {
-            jitter_ms: 10.0,
-            ..LinkSpec::delay(40.0)
-        },
-    );
-    /// N2, poor Wi-Fi: 80 ± 40 ms each hop, some reordering, 2 % lost in bursts.
-    pub const N2: Net = Net::both(
-        "N2 80±40 ms, reorder, 2% burst loss",
-        LinkSpec {
-            jitter_ms: 40.0,
-            loss: 0.02,
-            burst_len: 3.0,
-            reorder: 0.05,
-            ..LinkSpec::delay(80.0)
-        },
-    );
-    /// N3: 30 ms each hop, 10 % of unreliable sends lost.
-    pub const N3: Net = Net::both(
-        "N3 30 ms, 10% loss",
-        LinkSpec {
-            loss: 0.1,
-            ..LinkSpec::delay(30.0)
-        },
-    );
-    /// N4: N1 with the observer's hop stalled for 500 ms mid-run.
-    pub const N4: Net = Net {
-        observer_stall: Some(Stall::once(2000.0, 2500.0)),
-        ..Net::both(
-            "N4 500 ms stall",
-            LinkSpec {
-                jitter_ms: 10.0,
-                ..LinkSpec::delay(40.0)
-            },
-        )
-    };
-    /// N5: N1 with LiveKit 150 ms slower than Pulse over both hops.
-    pub const N5_LIVEKIT_LATE: Net = Net {
-        name: "N5 LiveKit +150 ms",
-        pulse: LinkSpec {
-            jitter_ms: 10.0,
-            ..LinkSpec::delay(40.0)
-        },
-        livekit: LinkSpec {
-            jitter_ms: 10.0,
-            ..LinkSpec::delay(115.0)
-        },
-        observer_stall: None,
-        sender_fps: None,
-        sender_pulse: None,
-        observer_up: None,
-    };
-    /// N5: N1 with Pulse 150 ms slower than LiveKit over both hops.
-    pub const N5_PULSE_LATE: Net = Net {
-        name: "N5 Pulse +150 ms",
-        pulse: LinkSpec {
-            jitter_ms: 10.0,
-            ..LinkSpec::delay(115.0)
-        },
-        livekit: LinkSpec {
-            jitter_ms: 10.0,
-            ..LinkSpec::delay(40.0)
-        },
-        observer_stall: None,
-        sender_fps: None,
-        sender_pulse: None,
-        observer_up: None,
-    };
-    /// N6: 150 ± 30 ms each hop.
-    pub const N6: Net = Net::both(
-        "N6 150±30 ms",
-        LinkSpec {
-            jitter_ms: 30.0,
-            ..LinkSpec::delay(150.0)
-        },
-    );
-
-    /// N7, bufferbloat: a queue that fills and drains, 250 ± 150 ms each hop (a non-reordering
-    /// jitter of σ 50 ms, cut at 3σ), and one send in ten held a further 200 ms on average, up to
-    /// a second.
-    pub const N7: Net = Net::both("N7 bufferbloat 250±150 ms, delay tail", BUFFERBLOAT);
-    /// N8, congested Wi-Fi: 60 ± 20 ms each hop and a fifth of the unreliable sends lost, in bursts
-    /// of four on average (15 to 25 % over a few seconds).
-    pub const N8: Net = Net::both("N8 congested Wi-Fi, 20% loss in bursts", CONGESTED_WIFI);
-    /// N9, a mobile handover: N1's good link with the observer's hop out for 2 s every 10 s, from
-    /// 2 s in, each a [`LinkSpec::stall`].
-    pub const N9: Net = Net {
-        observer_stall: Some(Stall::every(2000.0, 4000.0, 10_000.0)),
-        ..Net::both(
-            "N9 mobile handover, 2 s out every 10 s",
-            LinkSpec {
-                jitter_ms: 10.0,
-                ..LinkSpec::delay(40.0)
-            },
-        )
-    };
-    /// N10, everything bad at once: N7's queue, N8's losses, N9's outages and a weak sender.
-    pub const N10: Net = Net {
-        name: "N10 bufferbloat, burst loss, handovers, weak sender",
-        observer_stall: Self::N9.observer_stall,
-        sender_fps: WEAK_SENDER_FPS,
-        ..Net::both(
-            "",
-            LinkSpec {
-                loss: CONGESTED_WIFI.loss,
-                burst_len: CONGESTED_WIFI.burst_len,
-                ..BUFFERBLOAT
-            },
-        )
-    };
-    /// A weak sender: N1's network, from a client that renders 10 to 20 frames a second and so
-    /// sends no more often than that.
-    pub const WEAK_SENDER: Net = Net {
-        sender_fps: WEAK_SENDER_FPS,
-        ..Net::both(
-            "weak sender 10-20 fps, N1 network",
-            LinkSpec {
-                jitter_ms: 10.0,
-                ..LinkSpec::delay(40.0)
-            },
-        )
-    };
 }
-
-/// N7's queue on each hop.
-const BUFFERBLOAT: LinkSpec = LinkSpec {
-    jitter_ms: 50.0,
-    jitter_shape: Jitter::NonReordering,
-    tail: Some(Tail {
-        share: 0.1,
-        mean_ms: 200.0,
-        max_ms: 1000.0,
-    }),
-    ..LinkSpec::delay(250.0)
-};
-
-/// N8's hop.
-const CONGESTED_WIFI: LinkSpec = LinkSpec {
-    jitter_ms: 20.0,
-    loss: 0.2,
-    burst_len: 4.0,
-    ..LinkSpec::delay(60.0)
-};
-
-/// The frame rates of a weak sender: 10 to 20 frames a second.
-const WEAK_SENDER_FPS: Option<(f64, f64)> = Some((10.0, 20.0));
 
 /// When a sender gets to send: every frame of its client, or for a weak sender
 /// ([`Net::sender_fps`]) only on the frames it renders, each one a frame time drawn between its
@@ -1957,28 +1771,6 @@ mod tests {
         }
     }
 
-    /// the weak sender's presets hold the network they name: N10 has N7's queue, N8's losses and
-    /// N9's outages, from a weak sender
-    #[test]
-    fn the_worst_network_combines_the_bad_ones() {
-        assert_eq!(Net::N10.pulse.one_way_ms, Net::N7.pulse.one_way_ms);
-        assert_eq!(Net::N10.pulse.tail, Net::N7.pulse.tail);
-        assert_eq!(Net::N10.pulse.loss, Net::N8.pulse.loss);
-        assert_eq!(Net::N10.observer_stall, Net::N9.observer_stall);
-        assert_eq!(Net::N10.sender_fps, Net::WEAK_SENDER.sender_fps);
-        for net in [Net::N7, Net::N8, Net::N9, Net::N10, Net::WEAK_SENDER] {
-            // a non-reordering jitter within a third of its delay
-            for spec in [net.pulse, net.livekit] {
-                assert!(
-                    spec.jitter_shape == Jitter::Uniform
-                        || TRUNCATION_STD * spec.jitter_ms <= spec.one_way_ms,
-                    "{}",
-                    net.name
-                );
-            }
-        }
-    }
-
     /// every frame sends but a weak sender's, which sends on frames 50 to 100 ms apart, the same
     /// ones for the same seed
     #[test]
@@ -1986,7 +1778,7 @@ mod tests {
         let mut every = SenderFrames::new(None, 1);
         assert!((0..100).all(|i| every.frame(f64::from(i) * 16.0)));
         let sent = |seed| {
-            let mut weak = SenderFrames::new(Net::WEAK_SENDER.sender_fps, seed);
+            let mut weak = SenderFrames::new(Some((10.0, 20.0)), seed);
             (0..600)
                 .map(|i| f64::from(i) * 1000.0 / 60.0)
                 .filter(|t| weak.frame(*t))
@@ -2155,12 +1947,6 @@ mod tests {
         (90.0, 3.50),
         (95.0, 5.41),
     ];
-    /// The server's messages to the observer reaching its relay against the 50 ms tick grid, less
-    /// their median, ms, within one timer period of it (86 % of 11013 bursts; the rest, the
-    /// transport's own acknowledgements, fall anywhere).
-    const LIVE_TICK_DEPARTURE: [(f64, f64); 4] =
-        [(5.0, -7.10), (25.0, -3.85), (75.0, 4.31), (95.0, 7.10)];
-
     /// Sends every `every_ms` for `count` sends through a clean path under `host`, and their
     /// arrivals less their sends and the delay, and the intervals between arrivals less
     /// `every_ms`.
@@ -2210,24 +1996,6 @@ mod tests {
         assert_quantiles("inter-arrival", &intervals, &LIVE_INTER_ARRIVAL, 0.5, 0.15);
     }
 
-    /// the server's timer sends each tick's messages up to one period late, spread evenly over
-    /// it, as the live rig's server does
-    #[test]
-    fn a_servers_timer_spreads_its_ticks_as_the_live_rigs() {
-        let (delays, _) = host_delays(HostPath::SERVER_TIMER, 50.0, 6000);
-        assert!(
-            delays.iter().all(|d| (0.0..15.625).contains(d)),
-            "within one period"
-        );
-        assert_quantiles(
-            "tick departure",
-            &centred(&delays),
-            &LIVE_TICK_DEPARTURE,
-            0.6,
-            0.0,
-        );
-    }
-
     /// a host draws from a stream of its own: the network's draws, and so its losses and
     /// jitter, are those of the same seed without the host
     #[test]
@@ -2246,7 +2014,7 @@ mod tests {
         let hosted = run(
             &mut Link::new(
                 LinkSpec {
-                    host: Some(HostPath::SERVER_TIMER),
+                    host: Some(HostPath::BROWSER),
                     ..spec
                 },
                 5,
@@ -2319,8 +2087,11 @@ mod tests {
     /// 60 ms. The probes go first on a hop without delay too, where both are due at once.
     #[test]
     fn a_lost_reliable_send_over_webtransport_waits_for_the_probes() {
-        let n3 = Net::N3.with_hosts(true).pulse;
-        assert!(n3.webtransport);
+        let n3 = LinkSpec {
+            loss: 0.1,
+            webtransport: true,
+            ..LinkSpec::delay(30.0)
+        };
         assert!((50.0..70.0).contains(&n3.probe_timeout_ms()));
         let no_delay = LinkSpec {
             one_way_ms: 0.0,

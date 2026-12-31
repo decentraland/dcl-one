@@ -149,8 +149,6 @@ pub struct Case {
     pub up: LinkProfile,
     /// The observer's Pulse hop, down from the server.
     pub down: LinkProfile,
-    /// Both LiveKit hops; absent, a live run leaves them alone.
-    pub livekit: Option<LinkProfile>,
     /// A sender that renders only between these frame rates.
     pub sender_fps: Option<[f64; 2]>,
     pub hold: Option<Hold>,
@@ -168,8 +166,6 @@ pub struct Case {
     pub real_realm: bool,
     /// What the simulated layers cannot model of the case.
     pub model_gap: Option<Simulated<String>>,
-    /// Whether the simulated layers also model the live clients' own send timing.
-    pub hosts: Option<Simulated<bool>>,
     /// The share of its scene's replies that the simulated sender takes in a frame late, percent.
     /// A live client has no command for it.
     pub late_replies_pct: Option<Simulated<f64>>,
@@ -264,9 +260,6 @@ impl Cases {
     fn check(&self, case: &Case) -> Result<()> {
         case.up.validate().context("up")?;
         case.down.validate().context("down")?;
-        if let Some(livekit) = &case.livekit {
-            livekit.validate().context("livekit")?;
-        }
         let steps = self.scripts.get(&case.script);
         ensure!(
             steps.is_some() || case.script == SCENARIOS,

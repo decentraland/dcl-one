@@ -26,11 +26,13 @@ playhead, at the playhead since.
 --edges sets two runs of the rig side by side, each cell of the first against the same cell of the
 second: typically the shipped edges against a run with others (`RIG_EDGES=<name>`, any name
 `/remote_playback edges` takes). Each column is labelled with the edges its run printed, or with
-its file's name when both printed the same (its path when the names match too). It prints the perception measures (M1 to M13,
-replication_sim/perception.rs) with their bars: first over the cells both runs have (their median,
-a sum for counts, the largest for maxima, the least for minima; a bar that holds up to a network
-level, over the cells at that level or below), then a table for each cell. A value past its bar,
-at a network level the bar holds at, is marked ✗.
+its file's name when both printed the same (its path when the names match too). It prints the
+perception measures (M1 to M13, replication_sim/perception.rs) a comparison reads: every one with a
+bar, how many pairs, stops, jumps and turns they rest on, and some of the rest; a cell's line has them
+all. First over the cells both runs have (their median, a sum for counts, the largest for maxima, the
+least for minima; a bar that holds up to a network level, over the cells whose line prints that
+`level` or a lower one), then a table for each cell. A cell whose level only one run printed is at that
+level in both. A value past its bar, at a network level the bar holds at, is marked ✗.
 """
 import argparse
 from pathlib import Path
@@ -46,7 +48,7 @@ JERKS = re.compile(r"jerks (?P<v>\d+)")
 JERKS_AT_L = re.compile(r"jerks \d+ \((?P<v>\d+) at the latency\)")
 EDGES = re.compile(r" \| edges (?P<v>[\w-]+) \| ")
 PERCEPTION = re.compile(r"perception \[(?P<body>[^\]]*)\]")
-NET_LEVEL = re.compile(r"^N(?P<v>\d+)\b")
+LEVEL = re.compile(r" \| level (?P<v>\d+) \| ")
 # With --test-threads=1, libtest prints `test <name> ... ` and the test's first output on one line.
 LIBTEST = re.compile(r"^test \S+ \.\.\. (?=cell )")
 CELLS = ("glide_n2", "jog_n4")
@@ -82,11 +84,10 @@ def parse(path):
             line = LIBTEST.sub("", line, count=1)
             if not line.startswith("cell "):
                 continue
-            fields = line[5:].split(" | ")
-            name = fields[0].strip()
+            name = line[5:].split(" | ")[0].strip()
             report = line.rsplit(" | ", 1)[-1]
             pos = POS_AT_L.search(report) or POS.search(report)
-            level = NET_LEVEL.match(fields[2]) if len(fields) > 2 else None
+            level = LEVEL.search(line)
             edges = EDGES.search(line)
             out[name] = {"past": number(PAST.search(report)), "pos": number(pos),
                          "peak": number(PEAK.search(report)),
@@ -150,6 +151,7 @@ ROWS = (
     ("m3_pulse_share", "M3 speed power at 10 Hz and harmonics, %", 1, "med", "", None, None),
     ("m4_rms", "M4 perceived Δv (τ 40 ms) RMS, m/s", 3, "med", "comparative", None, None),
     ("m4_max", "M4 perceived Δv (τ 40 ms) max, m/s", 2, "max", "≤ 0.4", _le(0.4), None),
+    ("m5_pairs", "M5 pairs drawn", 0, "sum", "", None, None),
     ("m5_smooth_pairs", "M5 pairs on smooth motion", 0, "sum", "", None, None),
     ("m5_rejected_pct", "M5 pairs on smooth motion not one cubic, %", 1, "med", "< 5", _le(5), None),
     ("m5_line_pct", "M5 pairs on smooth motion drawn straight, %", 1, "med", "", None, None),
@@ -157,11 +159,13 @@ ROWS = (
     ("m5_left_p95", "M5 \\|left\\|/Δs of stepped pairs P95, m/s", 2, "med", "", None, None),
     ("m5_clamped_pct", "M5 pairs on smooth motion drawn as one cubic with a slope clamped, %", 1, "med", "", None, None),
     ("m5_jitter_corr", "M5 correlation of not one cubic with \\|Δs − 100 ms\\|", 2, "med", "", None, None),
+    ("m6_stops", "M6 stops", 0, "sum", "", None, None),
     ("m6_over_cm", "M6 stop overshoot max, cm", 1, "max", "≤ 5", _le(5), None),
     ("m6_return_cm", "M6 stop return max, cm", 1, "max", "≤ 5 (target 2)", _le(5), None),
     ("m6_v_back", "M6 stop v_back max, m/s", 2, "max", "≤ 0.4", _le(0.4), None),
     ("m6_settle_ms", "M6 stop settle max, ms", 0, "max", "", None, None),
-    ("m6_unsettled", "M6 stops never settled within a second", 0, "sum", "", None, None),
+    ("m6_unsettled", "M6 stops never settled within a second", 0, "sum", "0 (N0–N2)", _le(0), 2),
+    ("m7_jumps", "M7 jumps", 0, "sum", "", None, None),
     ("m7_lag_frames", "M7 take-off lag max size, frames", 2, "max", "≤ 1", _le(1), None),
     ("m7_dip_cm", "M7 dip at take-off max, cm", 1, "max", "≤ 1", _le(1), None),
     ("m7_g_min", "M7 g_eff ratio min", 2, "min", "≥ 0.92", _ge(0.92), None),
@@ -171,6 +175,7 @@ ROWS = (
     ("m8_ghost_move", "M8 ghost_move", 0, "sum", "0 (N0–N2)", _le(0), 2),
     ("m8_rest_drift_cm", "M8 rest_drift max, cm", 2, "max", "≤ 0.5 (N0–N2)", _le(0.5), 2),
     ("m9_heading_pct", "M9 heading > 45°, % of moving frames", 2, "med", "0 (N0–N1)", _le(0), 1),
+    ("m9_turns", "M9 facing turns", 0, "sum", "", None, None),
     ("m9_turn_over", "M9 turn_over yaw max, deg", 1, "max", "≤ 5", _le(5), None),
     ("m9_turn_lag_ms", "M9 turn lag max size, ms", 0, "max", "≤ 30", _le(30), None),
     ("m9_e_perp_p95", "M9 E⊥ on path turns P95, cm", 1, "med", "not tightened", None, None),
@@ -197,8 +202,11 @@ def joined(cells, key, agg, scope=None):
 
 
 def edges_pairs(first, second, only=None):
-    """(name, first's cell, second's) for each cell both runs have, `only` those named."""
-    return [(name, first[name], second[name]) for name in sorted(first)
+    """(name, first's cell, second's) for each cell both runs have, `only` those named. A log from before
+    the cells printed their level takes the other's, so a bar holds over the same cells in both."""
+    def at(cell, other):
+        return cell if cell["level"] is not None else {**cell, "level": other["level"]}
+    return [(name, at(first[name], second[name]), at(second[name], first[name])) for name in sorted(first)
             if name in second and (only is None or name in only)]
 
 
@@ -259,6 +267,14 @@ def edges_report(first, second, names=("first", "second"), only=None):
     return "\n".join(lines)
 
 
+def cell_names(text):
+    """The cells `--cells` names, comma-separated; spaces around a name and an empty one count for nothing."""
+    names = {name.strip() for name in text.split(",")} - {""}
+    if not names:
+        raise argparse.ArgumentTypeError("name a cell")
+    return names
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -267,7 +283,7 @@ def main():
     ap.add_argument("--edges", metavar="OTHER",
                     help="the perception measures of each cell beside the same cell of OTHER, "
                          "a run with other edges (RIG_EDGES)")
-    ap.add_argument("--cells", help="with --edges, only these cells, comma-separated")
+    ap.add_argument("--cells", type=cell_names, help="with --edges, only these cells, comma-separated")
     a = ap.parse_args()
     if a.edges and a.before:
         ap.error("--edges sets two runs side by side: leave out --before")
@@ -276,7 +292,7 @@ def main():
     after = parse(a.after)
     if a.edges:
         names = column_names(a.after, a.edges)
-        print(edges_report(after, parse(a.edges), names, set(a.cells.split(",")) if a.cells else None))
+        print(edges_report(after, parse(a.edges), names, a.cells))
         return
     before = parse(a.before) if a.before else None
     names = sorted(set(after) & set(before)) if before else sorted(after)

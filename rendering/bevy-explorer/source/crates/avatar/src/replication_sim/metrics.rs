@@ -145,6 +145,9 @@ pub struct Metrics {
     pub missed_changes: usize,
     /// Clip changes of the observer that match none of the reference's: a clip that flickers.
     pub extra_changes: usize,
+    /// The parts of the source's movement the run never found: a cell counts them, since a recording
+    /// does not say what its movement has.
+    pub parts_lost: usize,
     /// What an observer notices of the path, M1 to M13 ([`perception`](super::perception)).
     pub perception: Perception,
 }
@@ -476,14 +479,19 @@ fn source_speed(source: &[Sample], t: f64) -> f32 {
     (source_pos(source, t + dt) - source_pos(source, t)).length() / dt as f32
 }
 
-/// Signed difference of two angles in radians, as degrees in `(-180, 180]`.
-fn angle_deg(a: f32, b: f32) -> f32 {
-    let d = (a - b).to_degrees().rem_euclid(360.0);
+/// An angle in degrees, moved by whole turns into `(-180, 180]`.
+pub(super) fn wrap_deg(degrees: f64) -> f64 {
+    let d = degrees.rem_euclid(360.0);
     if d > 180.0 {
         d - 360.0
     } else {
         d
     }
+}
+
+/// Signed difference of two angles in radians, as degrees in `(-180, 180]`.
+fn angle_deg(a: f32, b: f32) -> f32 {
+    wrap_deg(f64::from((a - b).to_degrees())) as f32
 }
 
 fn weights_distance(a: &BTreeMap<Clip, f32>, b: &BTreeMap<Clip, f32>) -> f32 {
@@ -748,6 +756,7 @@ pub fn measure_from(recording: &Recording, from: f64) -> Metrics {
         anim_offset_at_latency_ms,
         missed_changes,
         extra_changes,
+        parts_lost: 0,
         perception: perceive(source, &recording.observer, settled, at, &frame_jumps),
     }
 }

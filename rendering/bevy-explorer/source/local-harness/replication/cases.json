@@ -7,9 +7,15 @@
       "position": [20, 40]
     },
     "production": {
-      "about": "A deployed Pulse server, both clients in Genesis City: half the round trip of about 130 ms to it, on every hop under a case",
-      "path_ms": 64,
-      "position": [-115, -122]
+      "about": "The path to a deployed Pulse server: our own on the measuring machine, both clients on the Locomotion Track, with half the 135 ms round trip measured to the deployed one on every hop under a case",
+      "path_ms": 67.5,
+      "realm": "sdk7testscenes.dcl.eth",
+      "position": [20, 40]
+    },
+    "dcldev": {
+      "about": "The deployed Pulse server of dcl.dev over the internet, both clients on a road of Genesis City; the path is half the 132.5 ms round trip measured to it as the first sessions ran",
+      "path_ms": 66.25,
+      "position": [-654, -8]
     }
   },
   "after_hold_ms": 9000,
@@ -321,7 +327,6 @@
       "layers": ["ci", "self-replica", "live"],
       "up": {},
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "s62"
@@ -332,7 +337,6 @@
       "layers": ["ci", "on-request"],
       "up": {},
       "down": {},
-      "livekit": {},
       "tier": "mid",
       "distance_m": 45,
       "script": "s62",
@@ -344,7 +348,6 @@
       "layers": ["ci", "live"],
       "up": {},
       "down": {},
-      "livekit": {},
       "tier": "far",
       "distance_m": 158,
       "script": "s62",
@@ -356,7 +359,6 @@
       "layers": ["ci", "on-request"],
       "up": { "delay_ms": 100, "jitter_ms": 20 },
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "s62"
@@ -367,7 +369,6 @@
       "layers": ["ci", "live"],
       "up": { "delay_ms": 150, "jitter_ms": 30 },
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "s62"
@@ -378,7 +379,6 @@
       "layers": ["ci", "live"],
       "up": { "delay_ms": 100, "jitter_ms": 20, "jitter": "fifo" },
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "s62"
@@ -389,7 +389,6 @@
       "layers": ["ci", "live"],
       "up": { "delay_ms": 150, "jitter_ms": 30, "jitter": "fifo" },
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "s62"
@@ -400,7 +399,6 @@
       "layers": ["ci", "live"],
       "up": { "delay_ms": 30, "jitter_ms": 30 },
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "s62"
@@ -411,7 +409,6 @@
       "layers": ["ci", "live"],
       "up": { "delay_ms": 30, "jitter_ms": 30 },
       "down": {},
-      "livekit": {},
       "tier": "far",
       "distance_m": 158,
       "script": "s62",
@@ -419,7 +416,7 @@
     },
     {
       "name": "j30-both",
-      "about": "30 ± 30 ms on both hops of both paths",
+      "about": "30 ± 30 ms on both hops",
       "layers": ["ci", "live"],
       "up": { "delay_ms": 30, "jitter_ms": 30 },
       "down": { "delay_ms": 30, "jitter_ms": 30 },
@@ -427,7 +424,7 @@
       "script": "scenarios"
     },
     {
-      "name": "j30-nr-both",
+      "name": "j30-fifo-both",
       "about": "j30-both with the sends of every hop kept in order: what its reordering alone does is the difference",
       "layers": ["ci", "on-request"],
       "up": { "delay_ms": 30, "jitter_ms": 30, "jitter": "fifo" },
@@ -441,7 +438,6 @@
       "layers": ["ci", "live"],
       "up": { "delay_ms": 30, "loss_pct": 3 },
       "down": { "delay_ms": 30, "loss_pct": 3 },
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "s62"
@@ -452,7 +448,6 @@
       "layers": ["ci", "on-request"],
       "up": { "delay_ms": 30, "loss_pct": 10 },
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "s62"
@@ -468,7 +463,6 @@
         "jitter": "nr",
         "stall": { "ms": 300, "every_ms": 8000, "spread_ms": 4000 }
       },
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "s62"
@@ -479,7 +473,6 @@
       "layers": ["ci", "live"],
       "up": { "delay_ms": 30 },
       "down": { "delay_ms": 30, "loss_pct": 5, "burst": 3 },
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "s62"
@@ -490,7 +483,6 @@
       "layers": ["ci", "live"],
       "up": { "delay_ms": 100, "jitter_ms": 12, "jitter": "nr", "loss_pct": 4, "burst": 2 },
       "down": { "delay_ms": 100, "jitter_ms": 12, "jitter": "nr", "loss_pct": 4, "burst": 2 },
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "s62"
@@ -501,7 +493,6 @@
       "layers": ["ci", "live"],
       "up": { "delay_ms": 32, "jitter_ms": 7, "jitter": "nr", "loss_pct": 2, "burst": 2 },
       "down": { "delay_ms": 32, "jitter_ms": 7, "jitter": "nr", "loss_pct": 2, "burst": 2 },
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "s62"
@@ -517,7 +508,6 @@
         "jitter": "nr",
         "stall": { "ms": 1500, "every_ms": 15000, "spread_ms": 3000 }
       },
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "s62"
@@ -533,7 +523,6 @@
         "tail": { "pct": 10, "mean_ms": 200, "max_ms": 1000 }
       },
       "down": { "delay_ms": 5 },
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "s62"
@@ -544,7 +533,6 @@
       "layers": ["ci", "on-request"],
       "up": { "delay_ms": 30, "rate_kbps": 12, "queue_ms": 300 },
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "s62"
@@ -555,7 +543,6 @@
       "layers": ["ci", "on-request"],
       "up": { "delay_ms": 30, "reorder_pct": 5, "reorder_ms": 120, "duplicate_pct": 2 },
       "down": { "delay_ms": 30, "reorder_pct": 5, "reorder_ms": 120, "duplicate_pct": 2 },
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "s62"
@@ -566,22 +553,9 @@
       "layers": ["ci", "live"],
       "up": { "delay_ms": 40, "stall": { "ms": 2000, "every_ms": 15000, "spread_ms": 3000 } },
       "down": { "delay_ms": 40 },
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "s62"
-    },
-    {
-      "name": "pause-0.5",
-      "about": "The sender's uplink held 0.5 s, 1 s into a jog, then released",
-      "layers": ["ci"],
-      "up": { "delay_ms": 40 },
-      "down": { "delay_ms": 40 },
-      "livekit": {},
-      "hold": { "hop": "up", "ms": 500 },
-      "tier": "near",
-      "distance_m": 17,
-      "script": "j4p"
     },
     {
       "name": "pause-1.0",
@@ -589,56 +563,7 @@
       "layers": ["ci", "live"],
       "up": { "delay_ms": 40 },
       "down": { "delay_ms": 40 },
-      "livekit": {},
       "hold": { "hop": "up", "ms": 1000 },
-      "tier": "near",
-      "distance_m": 17,
-      "script": "j4p"
-    },
-    {
-      "name": "pause-1.3",
-      "about": "The sender's uplink held 1.3 s, 1 s into a jog, then released",
-      "layers": ["ci"],
-      "up": { "delay_ms": 40 },
-      "down": { "delay_ms": 40 },
-      "livekit": {},
-      "hold": { "hop": "up", "ms": 1300 },
-      "tier": "near",
-      "distance_m": 17,
-      "script": "j4p"
-    },
-    {
-      "name": "pause-1.5",
-      "about": "The sender's uplink held 1.5 s, 1 s into a jog, then released",
-      "layers": ["ci"],
-      "up": { "delay_ms": 40 },
-      "down": { "delay_ms": 40 },
-      "livekit": {},
-      "hold": { "hop": "up", "ms": 1500 },
-      "tier": "near",
-      "distance_m": 17,
-      "script": "j4p"
-    },
-    {
-      "name": "pause-1.7",
-      "about": "The sender's uplink held 1.7 s, 1 s into a jog, then released",
-      "layers": ["ci"],
-      "up": { "delay_ms": 40 },
-      "down": { "delay_ms": 40 },
-      "livekit": {},
-      "hold": { "hop": "up", "ms": 1700 },
-      "tier": "near",
-      "distance_m": 17,
-      "script": "j4p"
-    },
-    {
-      "name": "pause-1.8",
-      "about": "The sender's uplink held 1.8 s, 1 s into a jog, then released",
-      "layers": ["ci"],
-      "up": { "delay_ms": 40 },
-      "down": { "delay_ms": 40 },
-      "livekit": {},
-      "hold": { "hop": "up", "ms": 1800 },
       "tier": "near",
       "distance_m": 17,
       "script": "j4p"
@@ -649,7 +574,6 @@
       "layers": ["ci", "live"],
       "up": { "delay_ms": 40 },
       "down": { "delay_ms": 40 },
-      "livekit": {},
       "hold": { "hop": "up", "ms": 2000 },
       "tier": "near",
       "distance_m": 17,
@@ -661,7 +585,6 @@
       "layers": ["ci", "live"],
       "up": { "delay_ms": 40 },
       "down": { "delay_ms": 40 },
-      "livekit": {},
       "hold": { "hop": "up", "ms": 3000 },
       "tier": "near",
       "distance_m": 17,
@@ -673,7 +596,6 @@
       "layers": ["on-request"],
       "up": {},
       "down": {},
-      "livekit": {},
       "tier": "far",
       "distance_m": 158,
       "script": "aoi-exit",
@@ -685,7 +607,6 @@
       "layers": ["ci", "live"],
       "up": {},
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "shuttle"
@@ -696,7 +617,6 @@
       "layers": ["ci", "live"],
       "up": {},
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "shuttle-6"
@@ -707,7 +627,6 @@
       "layers": ["ci", "self-replica"],
       "up": {},
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "startstop"
@@ -718,7 +637,6 @@
       "layers": ["ci", "self-replica"],
       "up": {},
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "reverse"
@@ -729,7 +647,6 @@
       "layers": ["ci", "self-replica"],
       "up": {},
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "turn90"
@@ -740,7 +657,6 @@
       "layers": ["ci", "self-replica"],
       "up": {},
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "zigzag"
@@ -751,7 +667,6 @@
       "layers": ["ci", "self-replica"],
       "up": {},
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "turn-stop"
@@ -762,7 +677,6 @@
       "layers": ["ci", "self-replica"],
       "up": {},
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "cold-start"
@@ -773,7 +687,6 @@
       "layers": ["ci"],
       "up": {},
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "stand"
@@ -784,7 +697,6 @@
       "layers": ["ci"],
       "up": {},
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "walk"
@@ -795,7 +707,6 @@
       "layers": ["ci"],
       "up": {},
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "start-after-standing"
@@ -806,7 +717,6 @@
       "layers": ["ci"],
       "up": {},
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "jog-from-start"
@@ -817,7 +727,6 @@
       "layers": ["ci"],
       "up": {},
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "walk-from-start"
@@ -828,7 +737,6 @@
       "layers": ["ci", "live"],
       "up": {},
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "jump-standing"
@@ -839,7 +747,6 @@
       "layers": ["ci", "live"],
       "up": {},
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "jump-running"
@@ -850,7 +757,6 @@
       "layers": ["ci", "live"],
       "up": {},
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "double-jump"
@@ -861,7 +767,6 @@
       "layers": ["ci", "live"],
       "up": {},
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "glide"
@@ -872,7 +777,6 @@
       "layers": ["ci"],
       "up": {},
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "turn-into-jump"
@@ -883,7 +787,6 @@
       "layers": ["ci", "live"],
       "up": {},
       "down": {},
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "teleport-run",
@@ -895,7 +798,6 @@
       "layers": ["live"],
       "up": {},
       "down": {},
-      "livekit": {},
       "start": { "at": [456, 4.7, 668], "look_at": [356, 4.7, 668] },
       "tier": "near",
       "distance_m": 17,
@@ -908,7 +810,6 @@
       "layers": ["on-request"],
       "up": {},
       "down": {},
-      "livekit": {},
       "real_realm": true,
       "tier": "near",
       "distance_m": 17,
@@ -961,22 +862,11 @@
       "script": "scenarios"
     },
     {
-      "name": "n5-livekit-late",
-      "about": "N1 with LiveKit 150 ms slower than Pulse over both hops",
-      "layers": ["ci"],
-      "up": { "delay_ms": 40, "jitter_ms": 10 },
-      "down": { "delay_ms": 40, "jitter_ms": 10 },
-      "livekit": { "delay_ms": 115, "jitter_ms": 10 },
-      "tier": "near",
-      "script": "scenarios"
-    },
-    {
-      "name": "n5-pulse-late",
-      "about": "N1 with Pulse 150 ms slower than LiveKit over both hops",
+      "name": "long-path",
+      "about": "A long path, nearly steady: 115 ± 10 ms on each hop",
       "layers": ["ci"],
       "up": { "delay_ms": 115, "jitter_ms": 10 },
       "down": { "delay_ms": 115, "jitter_ms": 10 },
-      "livekit": { "delay_ms": 40, "jitter_ms": 10 },
       "tier": "near",
       "script": "scenarios"
     },

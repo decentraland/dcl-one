@@ -6,7 +6,7 @@
 //!
 //! The rig's two clients write one recording:
 //! - `header`: `format`, `clock` (`rig`: seconds on the rig's virtual clock), `tickMs`, `seed`,
-//!   `tier`, `offsetEast` (0), `overPulse` (the source's clips go in its Pulse inputs), `net`
+//!   `tier`, `offsetEast` (0), `net`
 //!   (`name`; `pulse`, the observer's hop down, and `senderPulse`, the sender's up to the server,
 //!   as the self replica names them, each `oneWayMs`, `pathMs` (the path to the server,
 //!   [`LinkSpec::server_path_ms`]) and `jitterMs`) and `rig` (`cell`, `scenario`, `fps`, `warmUp`).
@@ -135,7 +135,6 @@ pub(super) fn lines(
         "seed": seed,
         "tier": scenario.tier.name(),
         "offsetEast": 0,
-        "overPulse": scenario.clips_over_pulse,
         "net": {
             "name": net.name,
             "pulse": hop(&net.pulse),
@@ -235,6 +234,7 @@ pub(super) fn write(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::link_cases::net;
     use crate::replication_sim::{
         current::CurrentReceiver,
         metrics::measure_from,
@@ -259,12 +259,12 @@ mod tests {
         assert_eq!(dir_of(None), None);
     }
 
-    /// The cell of the analyzers' cross-check (`tooling/tests/test_bevy_rig_dump.py`): a jog
-    /// started and stopped twice under N1 at 60 fps, long enough for a window of the analyzers'.
-    fn cross_check_cell() -> (Scenario, Net, Frames, u64) {
+    /// A jog started and stopped twice under N1 at 60 fps, long enough for a window of the
+    /// analyzers'.
+    fn jog_cell() -> (Scenario, Net, Frames, u64) {
         (
             Scenario::jog_start_stop(false).repeated(2),
-            Net::N1,
+            net("n1"),
             Frames::at(60.0),
             1,
         )
@@ -277,7 +277,7 @@ mod tests {
             net,
             *frames,
             *seed,
-            &mut CurrentReceiver::of(SOURCE_WALLET, scenario),
+            &mut CurrentReceiver::new(SOURCE_WALLET),
         );
         let m = measure_from(&recording, scenario.warm_up);
         let lines = lines("jog_n1_x2", scenario, net, *frames, *seed, &recording, &m);
@@ -289,7 +289,7 @@ mod tests {
     /// rig's own measures of the run.
     #[test]
     fn a_runs_dump_reads_as_a_self_replica_recording() {
-        let cell = cross_check_cell();
+        let cell = jog_cell();
         let (recording, m, lines) = dumped(&cell);
         let parsed: Vec<Value> = lines
             .iter()
@@ -333,7 +333,7 @@ mod tests {
     /// them, so the source's path read from the file is the rig's.
     #[test]
     fn an_observer_frame_between_the_sources_carries_the_source_between_them() {
-        let (scenario, net, _, seed) = cross_check_cell();
+        let (scenario, net, _, seed) = jog_cell();
         let cell = (scenario, net, Frames::at(144.0), seed);
         let (recording, _, lines) = dumped(&cell);
         let parsed: Vec<Value> = lines[1..lines.len() - 1]
@@ -349,16 +349,5 @@ mod tests {
             // of a millimetre in single precision
             assert!((x - want).abs() < 1e-4, "{t}: {x} against {want}");
         }
-    }
-
-    /// Writes the cross-check cell's recording to `REPLICATION_SIM_DUMP` as
-    /// `rig-jog-n1-x2.jsonl`: gzipped, the fixture of `tooling/tests/test_bevy_rig_dump.py`.
-    #[test]
-    #[ignore = "writes the analyzers' cross-check fixture: run it by name"]
-    fn write_the_cross_check_fixture() {
-        let dir = dir().expect("REPLICATION_SIM_DUMP names the directory to write to");
-        let (_, _, lines) = dumped(&cross_check_cell());
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("rig-jog-n1-x2.jsonl"), lines.join("\n") + "\n").unwrap();
     }
 }

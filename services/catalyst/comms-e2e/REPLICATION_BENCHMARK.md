@@ -8,9 +8,8 @@ It starts everything itself: a Pulse server from this checkout on both transport
 a certificate made for the run, and a fault link in front of each client, all on free loopback
 ports. Every arm meets the same server.
 
-It cannot run from `main` yet: it needs the explorer's `/live_record` and the shared case file
-(`local-harness/replication/cases.json`, with `after_hold_ms` and `tap_ms`). Until both are there,
-the headless benchmark in [REPLICATION_SCENARIOS.md](REPLICATION_SCENARIOS.md) is the one that runs.
+It cannot run from `main` yet: it needs the explorer's `/live_record`. Until that is there, the
+headless benchmark in [REPLICATION_SCENARIOS.md](REPLICATION_SCENARIOS.md) is the one that runs.
 
 ## Run
 
@@ -53,7 +52,7 @@ A tapped key stays down for the case file's `tap_ms`, which come out of the step
 play is recorded whole.
 
 The tool knows every field of the case file and refuses a file with another one. Fields that belong to the
-simulated layers alone (`model_gap`, `hosts`, `late_replies_pct`) it reads past; a case with
+simulated layers alone (`model_gap`, `late_replies_pct`) it reads past; a case with
 `late_replies_pct` above 0 it does not play, since a live client cannot be told to be late.
 
 The observer stands `distance_m` from the sender's start, in the far tier too: there a web client is

@@ -24,8 +24,8 @@ use super::{
     current::CurrentReceiver,
     rig::{run, Frames, Recording, SOURCE_WALLET},
     source::{Scenario, START},
-    Net,
 };
+use crate::link_cases::net;
 
 /// The most a frame may move the avatar past what it may move in a frame, metres.
 const FRAME_JUMP_M: f32 = 0.25;
@@ -189,8 +189,9 @@ const RUNS: [(u64, Frames); 3] = [
     (3, Frames::at(144.0)),
 ];
 
-fn hold(name: &str, scenario: Scenario, net: Net, known: &[(Known, f64)]) {
-    assert_in_the_spec(&scenario, &net);
+fn hold(name: &str, scenario: Scenario, case: &str, known: &[(Known, f64)]) {
+    assert_in_the_spec(&scenario);
+    let net = net(case);
     let d = RUNS
         .iter()
         .map(|(seed, frames)| {
@@ -216,7 +217,7 @@ fn hold(name: &str, scenario: Scenario, net: Net, known: &[(Known, f64)]) {
 }
 
 macro_rules! bad_network_cells {
-    ($($name:ident: $scenario:expr, $net:expr => [$($known:ident($worst:expr)),*];)*) => {
+    ($($name:ident: $scenario:expr, $net:literal => [$($known:ident($worst:expr)),*];)*) => {
         $(
             #[test]
             fn $name() {
@@ -237,20 +238,20 @@ macro_rules! bad_network_cells {
 // (`jump_n9`) stays where its run-on ends until states come again, and under N7's delays (`jump_n7`)
 // it comes down later than the source by more than the bound.
 bad_network_cells! {
-    jog_n7: Scenario::jog_start_stop(false), Net::N7 => [];
-    jog_n8: Scenario::jog_start_stop(false), Net::N8 => [];
-    jog_n9: Scenario::jog_start_stop(false), Net::N9 => [];
-    jog_n10: Scenario::jog_start_stop(false), Net::N10 => [];
-    jog_weak_sender: Scenario::jog_start_stop(false), Net::WEAK_SENDER => [];
+    jog_n7: Scenario::jog_start_stop(false), "n7" => [];
+    jog_n8: Scenario::jog_start_stop(false), "n8" => [];
+    jog_n9: Scenario::jog_start_stop(false), "n9" => [];
+    jog_n10: Scenario::jog_start_stop(false), "n10" => [];
+    jog_weak_sender: Scenario::jog_start_stop(false), "weak-sender" => [];
 
-    zigzag_n8: Scenario::zigzag(), Net::N8 => [];
-    zigzag_n10: Scenario::zigzag(), Net::N10 => [];
+    zigzag_n8: Scenario::zigzag(), "n8" => [];
+    zigzag_n10: Scenario::zigzag(), "n10" => [];
 
-    jump_n7: Scenario::jump_running(false), Net::N7 => [Hang(0.62)];
-    jump_n8: Scenario::jump_running(false), Net::N8 => [];
-    jump_n9: Scenario::jump_running(false), Net::N9 => [Hang(2.55)];
-    jump_n10: Scenario::jump_running(false), Net::N10 => [];
-    jump_weak_sender: Scenario::jump_running(false), Net::WEAK_SENDER => [];
+    jump_n7: Scenario::jump_running(false), "n7" => [Hang(0.62)];
+    jump_n8: Scenario::jump_running(false), "n8" => [];
+    jump_n9: Scenario::jump_running(false), "n9" => [Hang(2.55)];
+    jump_n10: Scenario::jump_running(false), "n10" => [];
+    jump_weak_sender: Scenario::jump_running(false), "weak-sender" => [];
 }
 
 mod tests {

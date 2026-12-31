@@ -77,7 +77,7 @@ impl Clip {
         Clip::Other,
     ];
 
-    /// The name the source's scene gives the clip, which rides the animation packet as its content
+    /// The name the source's scene gives the clip, which its Pulse inputs name it by as its content
     /// hash.
     pub fn scene_name(self) -> &'static str {
         match self {
