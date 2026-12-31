@@ -1,7 +1,7 @@
 import type { Page } from "playwright-core";
 import { boughtText, buyingTabs, visitShelf } from "./buying-tab.mts";
 import { formatEther, parseEther } from "viem";
-import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_NAMES } from "./contracts.mts";
+import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MASKS, SEPOLIA_NAMES } from "./contracts.mts";
 import type { Period } from "./stops.mts";
 import type { StepTools } from "./evidence.mts";
 import { lower, PAGE_MS, type Context, type Person, type Step } from "./scenarios.mts";
@@ -11,6 +11,13 @@ type Reading = { ok: boolean; shown: string };
 type Capture = Pick<StepTools, "note" | "shot">;
 const seconds = (ms: number) => `${Math.round(ms / 100) / 10}s`;
 const clock = { now: Date.now, pause: (ms: number) => new Promise<void>((done) => setTimeout(done, ms)) };
+
+/** How long the Shop can take to read that a listing on Ethereum was taken down. The report says how late the page was. */
+export const REMOVAL_MS = 5 * 60_000;
+const ETHEREUM = [SEPOLIA_MASKS, SEPOLIA_NAMES, SEPOLIA_LAND, SEPOLIA_ESTATES];
+/** How a page is watched when a listing on Ethereum was just taken down. */
+export const lateRemoval = (token: Token, expected: string) =>
+  expected === "off" && ETHEREUM.some(contract => lower(token.contract) === contract) ? { settleMs: REMOVAL_MS, reloadEvery: 30_000 } : {};
 
 /** A change during the watch gets the same time to settle as the first view. */
 export async function observe(read: () => Promise<Reading>, s: Capture, label: string, watch: boolean, time = clock, settleMs = PAGE_MS) {
@@ -32,6 +39,7 @@ export async function observe(read: () => Promise<Reading>, s: Capture, label: s
       if (first === undefined) {
         first = now;
         s.note(`${label} settled in ${seconds(now - start)} — ${shown}`);
+        if (now - start > PAGE_MS) s.note(`${label} was late: it took ${seconds(now - start)}`);
         await s.shot(label);
       }
       if (!watch || now - first >= 30_000) {
@@ -51,13 +59,22 @@ export async function observe(read: () => Promise<Reading>, s: Capture, label: s
 }
 
 /** Record both results even if the first view never settles. */
-export async function watchAndReload(page: { reload(options: { waitUntil: "domcontentloaded"; timeout: number }): Promise<unknown> }, read: () => Promise<Reading>, s: Capture, label: string, time = clock, options: { after?: (label: string) => Promise<void>; settleMs?: number } = {}) {
+export async function watchAndReload(page: { reload(options: { waitUntil: "domcontentloaded"; timeout: number }): Promise<unknown> }, read: () => Promise<Reading>, s: Capture, label: string, time = clock, options: { after?: (label: string) => Promise<void>; settleMs?: number; reloadEvery?: number } = {}) {
   const failures: string[] = [];
   for (const reload of [false, true]) {
     const what = label + (reload ? " after reloading" : " without reloading");
     try {
       if (reload) await page.reload({ waitUntil: "domcontentloaded", timeout: PAGE_MS });
-      await observe(read, s, what, !reload, time, options.settleMs);
+      let loaded = time.now();
+      // A page can keep what it read once, so a late one is opened again now and then, as a person would.
+      const again = async () => {
+        const seen = await read();
+        if (!reload || !options.reloadEvery || seen.ok || time.now() - loaded < options.reloadEvery) return seen;
+        await page.reload({ waitUntil: "domcontentloaded", timeout: PAGE_MS });
+        loaded = time.now();
+        return read();
+      };
+      await observe(again, s, what, !reload, time, options.settleMs);
       await options.after?.(what);
     } catch (e) {
       const why = e instanceof Error ? e.message : String(e);
@@ -497,6 +514,7 @@ export const ownerPage = (x: Person, token: () => Token, expected: string, actio
         }
         return state;
       }, s, arriving ? view + " in the buying tab" : view, clock, {
+        ...(action ? {} : lateRemoval(t, expected)),
         after: async label => {
           if (arriving?.measure && label.endsWith("without reloading")) await visitShelf(page, path, land, arriving, s);
         },

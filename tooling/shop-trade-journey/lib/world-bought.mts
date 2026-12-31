@@ -62,12 +62,14 @@ export function noList(seen: Pick<Awaited<ReturnType<typeof listsLate>>, "answer
     "It didn't see the Backpack ask for A's items, so it couldn't keep the purchase off the list");
 }
 
-export type BoughtCard = { isNew: boolean; action: boolean };
+/** `offers`: a plain Equip. `busy`: an Equip that was
+ * pressed and waits. `equipped`: it is on, so the card offers to take it off. */
+export type BoughtCard = { isNew: boolean; offers: boolean; busy: boolean; equipped: boolean };
 
-/** What the item's card says. The card holds its action's text even while no pointer is over it. `busy`: the action is there
- * but still loading, so the item can't be used yet. */
+/** What the item's card says. The card holds its action's text even while no pointer is over it. */
 export function boughtCard(words: string, busy = false): BoughtCard {
-  return { isNew: /NEW/.test(words), action: /EQUIP/.test(words) && !busy };
+  const equipped = /UNEQUIP/.test(words), equip = !equipped && /EQUIP/.test(words);
+  return { isNew: /NEW/.test(words), offers: equip && !busy, busy: equip && busy, equipped };
 }
 
 /** How often the card is looked at. A wait's own pauses grow to seconds, which would be counted as the Shop's. */
@@ -75,13 +77,10 @@ const LOOK_MS = 50;
 
 const seconds = (ms: number) => (ms / 1000).toFixed(1) + " s";
 
-const LISTED = "the item was already listed by the server when it first showed, so this run can't tell whether it shows before that";
-
-/** The first moment at which the card is as it should be, or why it wasn't. `owned`: A had a copy before, so the card was there. */
-export function judge(card: BoughtCard | undefined, owned: boolean, ms: number) {
+/** The first moment at which the card is as it should be, or why it wasn't. */
+export function judge(card: BoughtCard | undefined, ms: number) {
   if (!card) return ms >= SEEN_MS ? "the Backpack didn't show the item within " + seconds(SEEN_MS) : undefined;
   if (!card.isNew) return ms >= SEEN_MS ? "the item wasn't marked NEW within " + seconds(SEEN_MS) : undefined;
-  if (!owned && card.action) return LISTED;
   return "seen" as const;
 }
 
@@ -92,43 +91,62 @@ export function boughtTile(hud: Frame, name: string): Locator {
     .and(hud.locator('button[data-rarity]:not([data-rarity="base"])[aria-pressed]'));
 }
 
-/** Presses Go to backpack and times the bought item's card, first as a purchase and then as an item that can be used.
- * `held`: the test keeps the item off the server's list, so a card that is already listed fails. On a deployed site the
- * server can be that fast, which is no fault of the Shop: the report says so and the run goes on. */
-export async function seesBought(s: Pick<StepTools, "wait" | "note" | "shot">, tile: Locator, press: () => Promise<void>, o: { owned: boolean; held: boolean; guard: () => void; unjudged?: () => string | undefined },
+/** Presses Go to backpack, and Equip as soon as the bought item's card offers it. It times when the card is there, when Equip can
+ * be pressed and when the item is on. A press made before the server lists the item has to wait, busy, and then equip it.
+ * `unlisted`: whether the test is keeping the item off the server's list at this moment, so a press has to wait. On a deployed
+ * site nobody can tell, and either is right. */
+export async function equipsBought(s: Pick<StepTools, "wait" | "note" | "shot">, tile: Locator, press: () => Promise<void>, o: { unlisted: () => boolean; guard: () => void; unjudged?: () => string | undefined },
   now = Date.now, pause = () => new Promise<unknown>(resolve => setTimeout(resolve, LOOK_MS))) {
   await press();
-  const pressed = now();
+  const pressed = now(), after = () => now() - pressed;
   const read = async () => {
     if (!await tile.count()) return;
-    // Both at one moment: the action can stop loading between two reads.
+    // All at one moment: the action can change between two reads.
     const { words, busy } = await tile.first().evaluate(card => ({ words: card.textContent ?? "",
       busy: [...card.querySelectorAll('[aria-busy="true"]')].some(e => /EQUIP/.test(e.textContent ?? "")) }), undefined, { timeout: 1_000 });
     return boughtCard(words, busy);
   };
+  const until = (what: string, ms: number, probe: (card: BoughtCard) => boolean) => s.wait(what, async () => {
+    for (const end = now() + ms; now() < end; await pause()) {
+      o.guard();
+      const card = await read().catch(() => undefined);
+      if (card && probe(card)) return card;
+    }
+    return undefined;
+  }, ms);
   let problem: string | undefined, shown = 0;
   for (;;) {
     o.guard();
-    const card = await read().catch(() => undefined), ms = now() - pressed, verdict = judge(card, o.owned, ms);
-    if (verdict === LISTED && !o.held) s.note(LISTED[0]!.toUpperCase() + LISTED.slice(1));
-    if (verdict === "seen" || verdict === LISTED && !o.held) { shown = ms; break; }
+    const card = await read().catch(() => undefined), ms = after(), verdict = judge(card, ms);
+    if (verdict === "seen") { shown = ms; break; }
     if (verdict) { problem = verdict; break; }
     await pause();
   }
   await s.shot("The Backpack right after the purchase");
   if (!problem) s.note("Marked NEW " + seconds(shown) + " after Go to backpack");
-  await s.wait("the server to list the bought item", async () => {
-    for (const end = now() + INDEXED_MS; now() < end; await pause()) {
-      o.guard();
-      if ((await read().catch(() => undefined))?.action) return true;
-    }
-    return undefined;
-  }, INDEXED_MS).catch((error: unknown) => {
+  const failed = (error: unknown) => {
     const why = o.unjudged?.();
     throw why ? new Error(why) : problem ? new Error(problem + ". It never offered Equip either") : error;
-  });
-  const listed = now() - pressed;
-  s.note("Equip offered " + seconds(listed) + " after Go to backpack");
+  };
+  await until("the bought item to offer Equip", INDEXED_MS, card => card.offers).catch(failed);
+  const offered = after();
+  s.note("Equip offered " + seconds(offered) + " after Go to backpack");
   if (problem) throw new Error(o.unjudged?.() ?? problem);
-  return "NEW after " + seconds(shown) + ", Equip after " + seconds(listed);
+  await tile.first().hover({ timeout: SEEN_MS });
+  const early = o.unlisted();
+  await tile.first().getByText("EQUIP", { exact: true }).click({ timeout: SEEN_MS });
+  if (early) {
+    // Listed in the meantime, it is equipped with no wait to see.
+    const next = await until("the pressed Equip to show that it waits", SEEN_MS, card => card.busy || card.equipped);
+    s.note(next.busy ? "Pressed before the server listed the item, Equip showed that it waits" : "The server listed the item as Equip was pressed, so there was no wait to see");
+    if (next.busy) await s.shot("Equip waits for the server to list the item");
+  }
+  await until("the bought item to be equipped after one press", INDEXED_MS, card => card.equipped).catch((error: unknown) => {
+    const why = o.unjudged?.();
+    throw why ? new Error(why) : error;
+  });
+  const on = after();
+  s.note("Equipped " + seconds(on) + " after Go to backpack");
+  await s.shot("The bought item, equipped");
+  return "NEW after " + seconds(shown) + ", Equip after " + seconds(offered) + ", equipped after " + seconds(on);
 }

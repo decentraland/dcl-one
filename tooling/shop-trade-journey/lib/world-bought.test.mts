@@ -1,69 +1,85 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { boughtCard, judge, listsLate, noList, readsSaid, seesBought, SEEN_MS, withoutItem } from "./world-bought.mts";
+import { boughtCard, equipsBought, judge, listsLate, noList, readsSaid, SEEN_MS, withoutItem } from "./world-bought.mts";
 
-const pending = "NEW", listed = "NEWx1EQUIP";
+const plain = "NEW", listed = "NEWx1EQUIP", equipped = "NEWx1UNEQUIP", none = { offers: false, busy: false, equipped: false };
 
-test("a card just bought is NEW and offers nothing. One the server lists offers Equip", () => {
-  assert.deepEqual(boughtCard(pending), { isNew: true, action: false });
-  assert.deepEqual(boughtCard(listed), { isNew: true, action: true });
-  assert.deepEqual(boughtCard("EQUIP"), { isNew: false, action: true });
-  assert.deepEqual(boughtCard(listed, true), { isNew: true, action: false }, "its Equip is still loading");
+test("a card says whether it is NEW, and what its action is", () => {
+  assert.deepEqual(boughtCard(plain), { ...none, isNew: true });
+  assert.deepEqual(boughtCard(listed), { ...none, isNew: true, offers: true });
+  assert.deepEqual(boughtCard("EQUIP"), { ...none, isNew: false, offers: true });
+  assert.deepEqual(boughtCard(listed, true), { ...none, isNew: true, busy: true });
+  assert.deepEqual(boughtCard(equipped), { ...none, isNew: true, equipped: true });
 });
 
-test("only a card that is NEW before the server lists it counts as shown at once", () => {
-  assert.equal(judge(boughtCard(pending), false, 100), "seen");
-  assert.equal(judge(undefined, false, SEEN_MS - 1), undefined);
-  assert.match(judge(undefined, false, SEEN_MS)!, /didn't show the item/);
-  assert.match(judge(boughtCard("EQUIP"), true, SEEN_MS)!, /wasn't marked NEW/);
-  assert.match(judge(boughtCard(listed), false, 100)!, /can't tell/);
-  assert.equal(judge(boughtCard(listed), true, 100), "seen");
+test("only a card that is NEW in time counts as shown at once", () => {
+  assert.equal(judge(boughtCard(plain), 100), "seen");
+  assert.equal(judge(boughtCard(listed), 100), "seen", "its Equip can be pressed before the item is listed");
+  assert.equal(judge(undefined, SEEN_MS - 1), undefined);
+  assert.match(judge(undefined, SEEN_MS)!, /didn't show the item/);
+  assert.match(judge(boughtCard("EQUIP"), SEEN_MS)!, /wasn't marked NEW/);
 });
 
-/** The Backpack over time: what the item's card says from each moment on. */
-async function backpack(says: [from: number, words: string | undefined][], owned = false, unjudged?: () => string | undefined, held = true) {
-  let clock = 0;
-  const notes: string[] = [];
-  const words = () => says.filter(([from]) => from <= clock).at(-1)?.[1];
-  const tile = { count: async () => { clock += 100; return words() === undefined ? 0 : 1; }, first: () => ({ evaluate: async () => ({ words: words()!.replace("loading ", ""), busy: words()!.startsWith("loading") }) }) };
-  const tools = { note: (text: string) => notes.push(text), shot: async () => {},
-    wait: async (_: string, probe: () => Promise<unknown>) => { for (let i = 0; i < 9; i++) { const got = await probe(); if (got) return got; clock += 5_000; } throw new Error("never listed"); } };
-  const result = await seesBought(tools as never, tile as never, async () => {}, { owned, held, guard() {}, ...(unjudged ? { unjudged } : {}) }, () => clock, async () => {}).then(said => ({ said }), (error: Error) => ({ error: error.message }));
-  return { ...result, notes };
+type State = string | undefined;
+/** The Backpack over time: what the item's card says from each moment on, and `pressed` since Equip was pressed. "loading"
+ * before the words: the action is busy. `listedAt`: until then the test keeps the item off the list. */
+async function backpack(says: [from: number, words: State][], { unjudged, listedAt = 0, pressed = says.filter(([, w]) => w === listed).map(([from]) => [from, equipped]) }:
+  { unjudged?: () => string | undefined; listedAt?: number; pressed?: [from: number, words: State][] } = {}) {
+  let clock = 0, clicks = 0;
+  const notes: string[] = [], shots: string[] = [];
+  const at = (list: [number, State][]) => list.filter(([from]) => from <= clock).at(-1)?.[1];
+  const words = () => clicks ? at(pressed) ?? at(says) : at(says);
+  const card = { evaluate: async () => ({ words: words()!.replace("loading ", ""), busy: words()!.includes("loading") }),
+    hover: async () => {}, getByText: () => ({ click: async () => void clicks++ }) };
+  const tile = { count: async () => { clock += 100; return words() === undefined ? 0 : 1; }, first: () => card };
+  const tools = { note: (text: string) => notes.push(text), shot: async (text: string) => void shots.push(text),
+    wait: async (what: string, probe: () => Promise<unknown>) => { const got = await probe(); if (got) return got; throw new Error("no " + what); } };
+  const result = await equipsBought(tools as never, tile as never, async () => {}, { unlisted: () => clock < listedAt, guard() {}, ...(unjudged ? { unjudged } : {}) }, () => clock, async () => {}).then(said => ({ said, error: "" }), (error: Error) => ({ said: "", error: error.message }));
+  return { ...result, notes, shots, clicks };
 }
 
-test("both moments are timed from the press", async () => {
-  const { said, notes } = await backpack([[0, undefined], [400, pending], [6000, listed]]) as { said: string; notes: string[] };
-  assert.equal(said, "NEW after 0.4 s, Equip after 6.0 s");
-  assert.equal(notes.length, 2);
+test("an Equip that is only offered once the item is listed is pressed then", async () => {
+  const { said, notes, clicks } = await backpack([[0, undefined], [400, plain], [6000, listed]]);
+  assert.equal(said, "NEW after 0.4 s, Equip after 6.0 s, equipped after 6.1 s");
+  assert.equal(notes.length, 3);
+  assert.equal(clicks, 1);
 });
 
-test("an Equip that is still loading isn't one that can be used", async () => {
-  const { said } = await backpack([[0, "loading " + listed], [6000, listed]]) as { said: string };
-  assert.equal(said, "NEW after 0.1 s, Equip after 6.0 s");
+test("an Equip pressed before the item is listed waits, and then equips it with that one press", async () => {
+  const { said, shots, clicks, notes } = await backpack([[0, listed]], { pressed: [[0, "loading " + listed], [9_100, equipped]], listedAt: 5_000 });
+  assert.equal(said, "NEW after 0.1 s, Equip after 0.2 s, equipped after 9.1 s");
+  assert.match(notes[1]!, /^Equip offered/);
+  assert.ok(shots.includes("Equip waits for the server to list the item"));
+  assert.equal(clicks, 1);
 });
 
-test("Equip is looked for all the time, so a wait's own pauses don't count as the Shop's", async () => {
-  const { said } = await backpack([[0, pending], [9_100, listed]]) as { said: string };
-  assert.equal(said, "NEW after 0.1 s, Equip after 9.1 s");
+test("a pressed Equip that shows no wait, or that is lost, fails", async () => {
+  assert.match((await backpack([[0, listed]], { pressed: [], listedAt: 5_000 })).error, /show that it waits/);
+  assert.match((await backpack([[0, listed]], { pressed: [[0, "loading " + listed], [6000, listed]], listedAt: 5_000 })).error, /equipped after one press/);
+  assert.match((await backpack([[0, listed]], { pressed: [[0, "loading " + listed]], listedAt: 5_000 })).error, /equipped after one press/);
 });
 
-test("a server that lists the item at once fails only where the test keeps it off the list", async () => {
-  assert.match((await backpack([[0, listed]]) as { error: string }).error, /can't tell/);
-  const { said, notes } = await backpack([[0, listed]], false, undefined, false) as { said: string; notes: string[] };
-  assert.equal(said, "NEW after 0.1 s, Equip after 0.2 s");
-  assert.match(notes[0]!, /^The item was already listed .*can't tell/);
-  assert.match((await backpack([[0, undefined], [7000, listed]], false, undefined, false) as { error: string }).error, /within 2.0 s/);
+test("an item listed as Equip is pressed has no wait to see", async () => {
+  const { said, notes } = await backpack([[0, listed]], { pressed: [[0, equipped]], listedAt: 5_000 });
+  assert.match(said, /equipped after 0.4 s/);
+  assert.ok(notes.some(n => /no wait to see/.test(n)));
 });
 
-test("a card that only shows once listed fails, and says when that was", async () => {
-  const { error, notes } = await backpack([[0, undefined], [7000, listed]]) as { error: string; notes: string[] };
+test("where the server lists the item at once, one press equips it", async () => {
+  const { said, notes } = await backpack([[0, listed]]);
+  assert.equal(said, "NEW after 0.1 s, Equip after 0.2 s, equipped after 0.3 s");
+  assert.equal(notes.length, 3);
+});
+
+test("a card that only shows once listed fails, says when that was, and nothing is pressed", async () => {
+  const { error, notes, clicks } = await backpack([[0, undefined], [7000, listed]]);
   assert.match(error, /within 2.0 s/);
   assert.deepEqual(notes, ["Equip offered 7.0 s after Go to backpack"]);
+  assert.equal(clicks, 0);
 });
 
 test("a card that never gets Equip fails", async () => {
-  assert.match((await backpack([[0, pending]]) as { error: string }).error, /never listed/);
+  assert.match((await backpack([[0, plain]])).error, /offer Equip/);
 });
 
 const contract = "0x" + "ab".repeat(20), urn = "urn:decentraland:amoy:collections-v2:" + contract + ":1";
@@ -105,7 +121,7 @@ test("a server without the list is the test's failure and not the Shop's", async
   await handle({ request: () => ({ method: () => "GET", url: () => "https://x.test/explorer/0xaa/emotes" }), fetch: async () => ({ ok: () => false, status: () => 404 }), fulfill: async () => {}, abort: async () => {} });
   assert.match(noList(seen)!, /HTTP 404/);
   for (const says of [[[0, undefined]], [[0, undefined], [7000, listed]]] as [number, string | undefined][][])
-    assert.match((await backpack(says, false, () => noList(seen)) as { error: string }).error, /test itself.*HTTP 404/);
+    assert.match((await backpack(says, { unjudged: () => noList(seen) })).error, /test itself.*HTTP 404/);
   assert.equal(noList({ answers: 1, failed: "HTTP 503" }), undefined);
   assert.equal(noList(undefined), undefined);
 });
