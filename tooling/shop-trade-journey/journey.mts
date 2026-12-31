@@ -390,12 +390,11 @@ async function hashesSentDuring(a: Actor, run: () => Promise<void>): Promise<Hex
   const sent = sentFromNow(a);
   a.page.on("response", listener);
   try {
-    await run();
+    await journal.during(run);
   } finally {
     a.page.off("response", listener);
     await Promise.all(pending);
   }
-  await journal.settle();
   return [...new Set([...sent(), ...relayed].map((h) => h.toLowerCase() as Hex))];
 }
 
@@ -633,14 +632,11 @@ async function primary(seller: Actor, buyer: Actor, buyerKey: Hex, s: Funds, b: 
     });
     await step("seller ends the discount", seller, () => endDiscount(seller, item.contract, pct, () => (endRequested = true)));
   } finally {
-    // A run that failed after starting the discount still ends it, so the collection is not left on sale.
-    if (started && !endRequested) {
+    if (started && !endRequested) await journal.cleanupDiscount(async () => {
       console.log("  ending the discount this run started …");
-      await endDiscount(seller, item.contract, pct, () => (endRequested = true)).then(
-        () => console.log("  ended"),
-        (e: Error) => console.log(`  could not end it (${e.message.split("\n")[0]}): end it in My Store`),
-      );
-    }
+      await endDiscount(seller, item.contract, pct, () => (endRequested = true));
+      console.log("  ended");
+    });
   }
 }
 
@@ -682,10 +678,11 @@ async function main(): Promise<void> {
     if (primaryLoop) await primary(seller, buyer, buyerKey, s, b, item);
     else await trade(seller, buyer, s, b, token);
   } finally {
-    try { await journal?.settle(); }
-    finally { await browser.close(); }
-    await journal?.settle();
     const failed = steps.filter((x) => !x.ok);
+    const mode = failed.length ? "report" : "check";
+    try { await journal?.settle(mode); }
+    finally { await browser.close(); }
+    await journal?.settle(mode);
     console.log(`\n${steps.length - failed.length}/${steps.length} steps passed`);
     for (const { by, hash } of journal?.tx ?? []) {
       const step = steps.find(x => x.tx.includes(hash));

@@ -93,6 +93,59 @@ it("requires a fresh relay hash for a console cancellation and saves direct send
   assert.deepEqual(journey.tx.map(t => t.hash), [hash]);
 });
 
+for (const kind of ["lost reply", "late hash", "ordinary error"]) it("checks the buyer before discount cleanup after " + kind, async t => {
+  const { mkdtempSync, rmSync, mkdirSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { recordJourney } = await import("./evidence.mts");
+  const dir = mkdtempSync(join(tmpdir(), "discount-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "transactions.json");
+  const seller = await opened(false), buyer = await opened(false);
+  const logs: string[] = [];
+  t.mock.method(console, "error", (message: string) => logs.push(message));
+  const journal = recordJourney(file, [seller.actor, buyer.actor]);
+  const error = new Error("checkout failed");
+  let reply!: ReturnType<typeof buyer.relays>, cleanup = 0, authorized = 0, sends = 0;
+  let warnedAtExit: boolean | undefined;
+  const end = async () => {
+    cleanup++;
+    await seller.actor.wallet.beforePayment!();
+    authorized++;
+    sends++;
+  };
+  const failed = assert.rejects(async () => {
+    try {
+      await journal.during(async () => {
+        reply = buyer.relays("/transactions-api/v1/transactions");
+        if (kind === "lost reply") reply.fails();
+        if (kind === "ordinary error") reply.answers(400, { not_sent: true });
+        throw error;
+      });
+    } finally {
+      warnedAtExit = logs.some(line => /reconcile/i.test(line));
+      await journal.cleanupDiscount(end);
+    }
+  }, e => e === error);
+  const hash = "0x" + "cd".repeat(32);
+  if (kind === "late hash") {
+    await new Promise(resolve => setImmediate(resolve));
+    const started = warnedAtExit !== undefined || cleanup > 0;
+    mkdirSync(file);
+    reply.answers(200, { txHash: hash });
+    assert.equal(started, false);
+  }
+  await failed;
+  assert.equal(warnedAtExit, kind !== "ordinary error");
+  if (kind === "ordinary error") {
+    assert.deepEqual([cleanup, authorized, sends, logs.length], [1, 1, 1, 0]);
+  } else {
+    assert.deepEqual([cleanup, authorized, sends], [0, 0, 0]);
+    assert.ok(logs.some(line => /reconcile/i.test(line) && (kind !== "late hash" || line.includes(hash))));
+    assert.ok(logs.some(line => /discount may still be live/i.test(line)));
+  }
+});
+
 for (const late of [false, true]) it("stops both console wallets after a failed relay rename" + (late ? " during shutdown" : ""), async t => {
   const { mkdtempSync, rmSync, mkdirSync, readFileSync } = await import("node:fs");
   const { join } = await import("node:path");

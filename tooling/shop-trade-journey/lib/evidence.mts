@@ -243,22 +243,37 @@ export function recordJourney(file: string, actors: Actor[]) {
       });
     };
   }
-  async function settle() {
-    const results = await Promise.all(actors.map(a => submissions(a, 30_000)));
-    if (results.some(r => r.relay.includes(null))) failure ??= "Reconcile the unanswered relay request before another payment.";
+  async function settle(mode: "check" | "report" = "check") {
+    const results = await Promise.all(actors.map(a => submissions(a, failure ? 0 : 30_000)));
+    if (!failure && results.some(r => r.relay.includes(null))) {
+      failure = "Reconcile the unanswered relay request before another payment.";
+      console.error(failure);
+    }
     if (failure) {
       try { save(); } catch { /* The diagnostic already identifies the payment. */ }
-      check();
+      if (mode === "check") check();
     }
+  }
+  async function during<T>(run: () => Promise<T>) {
+    await settle();
+    let value: T;
+    try { value = await run(); }
+    catch (error) {
+      await settle("report");
+      throw error;
+    }
+    await settle();
+    return value;
   }
   return {
     tx,
     settle,
-    async during<T>(run: () => Promise<T>) {
-      await settle();
-      const value = await run();
-      await settle();
-      return value;
+    during,
+    async cleanupDiscount(end: () => Promise<void>) {
+      try { await during(end); }
+      catch (error) {
+        console.error("The discount may still be live. Check My Store. " + plainError(error).split("\n")[0]);
+      }
     },
     expectRelay(a: Actor) {
       const direct = a.wallet.sent.length, before = a.relayed.length;
