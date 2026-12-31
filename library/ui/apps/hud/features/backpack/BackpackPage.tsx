@@ -29,6 +29,7 @@ import { COLOR_LABEL, COLOR_PRESETS, COLOR_TARGET } from '@explorer-core/feature
 import { isCompatible } from '@explorer-core/engine/bodyShape'
 import { FREE_SLOTS } from '@explorer-core/engine/outfitDeletion'
 import { hiddenBy } from '@explorer-core/engine/avatarHides'
+import { isWornItem } from '@explorer-core/engine/wornItem'
 import { previewFocusFor } from '@explorer-core/features/backpack/previewFocus'
 import { isEditableTarget } from '../../lib/bindingLabels'
 import { catalystThumbUrl } from '@explorer-core/lib/identity'
@@ -469,6 +470,8 @@ export function BackpackPage({
     if (!backpack.open || tab !== 'emotes' || hoveredEmote == null) return
     const onKey = (e: KeyboardEvent): void => {
       if (!/^[0-9]$/.test(e.key) || isEditableTarget(e.target)) return
+      // A card a read took away (the emote sent away) is no longer there to put in the wheel, pointer or not.
+      if (!emotes.list.some((x) => x.urn === hoveredEmote)) return
       e.preventDefault()
       // a held key is one press
       if (e.repeat) return
@@ -551,6 +554,10 @@ export function BackpackPage({
   const pageCount = Math.max(1, Math.ceil(backpack.total / PAGE_SIZE))
   const safePage = Math.min(page, pageCount - 1)
   const pageItems = backpack.list
+  // A read that left the page past the end (its last items left the account) goes back to the last page there is.
+  useEffect(() => {
+    if (tab === 'wearables' && !backpack.loading && backpack.total > 0 && pageItems.length === 0 && page > pageCount - 1) setPage(pageCount - 1)
+  }, [tab, backpack.loading, backpack.total, pageItems.length, page, pageCount])
 
   // Emotes share the same search / sort / collectibles filter as wearables (no category — emotes
   // aren't grouped by body part). The wheel slot list on the left is unaffected.
@@ -636,7 +643,7 @@ export function BackpackPage({
   const toggleEquip = (w: Wearable): void => {
     if (w.equipped && REQUIRED_CATEGORIES.has(w.category)) return
     const next = w.equipped
-      ? backpack.equipped.filter((x) => x.urn !== w.urn).map((x) => x.urn)
+      ? backpack.equipped.filter((x) => !isWornItem(x.urn, w.urn)).map((x) => x.urn)
       : equipSetWith(w)
     backpack.equip(next)
     backpack.preview(null)
@@ -658,11 +665,11 @@ export function BackpackPage({
   }
   // An outfit matches the current look when its wearable set equals the equipped set. The equipped
   // set holds bare item urns; an outfit may carry token/deployed urns, so compare with the same
-  // item-urn matcher used for equipping (u === urn or u startsWith `${urn}:`).
+  // item-urn matcher used for equipping.
   const outfitMatchesEquipped = (outfit: Outfit): boolean => {
     const eq = backpack.equipped
     if (eq.length === 0 || outfit.wearables.length !== eq.length) return false
-    return eq.every((w) => outfit.wearables.some((u) => u === w.urn || u.startsWith(`${w.urn}:`)))
+    return eq.every((w) => outfit.wearables.some((u) => isWornItem(u, w.urn)))
   }
 
   const confirmDeleteOutfit = (slot: number): void => {

@@ -2,7 +2,7 @@
 // run belongs to one of them, and pays, reads and checks everything there.
 import type { Chain, Hex } from "viem";
 import { polygonAmoy, sepolia } from "viem/chains";
-import { AMOY_CREDITS_MANAGER, AMOY_MANA, AMOY_TRADE_CONTRACTS, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MARKETPLACES, SEPOLIA_NAME_SALES, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
+import { AMOY_CREDITS_MANAGER, AMOY_MANA, AMOY_TRADE_CONTRACTS, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MARKETPLACES, SEPOLIA_MASKS, SEPOLIA_NAME_SALES, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
 
 export type Place = {
   chain: Chain;
@@ -46,3 +46,8 @@ export const placeOf = (chainId: number | undefined): Place => {
 };
 /** Every contract that a wallet may send a transaction to there, with the run's own `collections`. */
 export const contractsAt = (p: Place, collections: readonly string[] = []): string[] => [p.mana, ...p.spenders, ...p.collections, ...collections];
+/** The contracts that A and B may send transactions to on each testnet, in a run about `item`. Paid mask cases restore their own collection permission.
+ * `more`: those of a creator, for its own wallet. */
+export const allowedTo = (item: string, gas: boolean, more: readonly string[] = [], masks = false): Record<number, string[]> => ({ [AMOY.chain.id]: contractsAt(AMOY, [item, ...more]), [SEPOLIA.chain.id]: contractsAt(SEPOLIA, gas && !masks ? [] : [SEPOLIA_MASKS]) });
+/** Whether each of its tokens is one of a kind, and a copy of no item. */
+export const isUnique = (contract: string): boolean => [...SEPOLIA.collections, SEPOLIA_MASKS].some((c) => c === contract.toLowerCase());

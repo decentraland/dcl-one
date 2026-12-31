@@ -19,7 +19,9 @@ import { AcceptOfferDialog } from "@/features/shop/market/components/AcceptOffer
 import { toMyAsset } from "@shop/market/lib/api";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, deployedOffChainMarketplaces, latestOffChainMarketplace, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
-import { TRADE_ASSET, createManaListing, ensureApproval, resetPendingPermissionsForTests, type Trade } from "@/features/shop/market/lib/trades";
+import { TRADE_ASSET, createManaListing, ensureApproval, onChainTrade, resetPendingPermissionsForTests, type Trade } from "@/features/shop/market/lib/trades";
+import type { OnChainTrade } from "@shop/market/lib/sendIntent";
+import { tradeSignatureKeys } from "@shop/market/lib/signatureKeys";
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
 import { formatDate } from "@/features/shop/market/components/kit";
 import { dateInputMs, dateInputValue } from "@/features/shop/market/pages/tokenActionUi";
@@ -484,6 +486,115 @@ describe("List a token for sale: a resale, MANA only", () => {
     expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: decodeFunctionData({ abi: MARKETPLACE_ABI, data: relayed[0]! }).args![1] as Hex }).functionName).toBe("cancelSignature");
   });
 
+  describe("and the seller's list still has the listing an earlier price change took down", () => {
+    const chainId = CHAIN.ETHEREUM;
+    const market = latestOffChainMarketplace(chainId).address;
+    const hash = `0x${"e".repeat(64)}`;
+    /** On Ethereum: on sale at 1 MANA, then at 3 once a price change is listed. The list goes on naming every listing it had. */
+    const lagging = async ({ firstIs = () => true }: { firstIs?: (sent: number) => boolean } = {}) => {
+      const wallet = fakeWallet({ chainId });
+      const posted: object[] = [];
+      const there = { chainId, network: "ETHEREUM" as const };
+      const listed = (id: string, price: number) => {
+        const row = jacket(wallet, id);
+        return { ...row, nft: { ...row.nft, ...there }, order: { ...row.order!, ...there, id, price: MANA(price), marketplaceAddress: market } };
+      };
+      let keys: Hex[] = [];
+      setChain({ contracts: {
+        ...emptyBooks,
+        // `firstIs`: whether the network has the first listing cancelled, by how many transactions the wallet sent.
+        [market]: { abi: signedMarket, answer: (fn, args) => (fn === "cancelledSignatures" ? keys.includes(args[0] as Hex) && firstIs(wallet.sent.length) : 0n) },
+        [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? true : 0n) },
+        [manaToken(chainId).address]: { abi: ERC20_ABI, answer: () => 0n },
+      } });
+      const first = await createManaListing({ review: reviewAttempt(), provider: wallet, nft: { contractAddress: BOOK.collection, tokenId: "105312", chainId }, priceWei: BigInt(MANA(1)), expiresAtMs: Date.now() + 86_400_000 });
+      wallet.signed.length = 0;
+      keys = tradeSignatureKeys(onChainTrade(first as unknown as Trade, wallet.address) as unknown as OnChainTrade, market, chainId);
+      const rows = [listed("old-1", 1)];
+      const routes: FakeRoute[] = [
+        { method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [rows.at(-1)], total: 1 } }) },
+        { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: rows.map((row) => row.order), total: rows.length } }) },
+        { method: "GET", path: /^\/v1\/trades\/old-\d$/, reply: ({ url }) => {
+          const id = url.pathname.split("/").at(-1)!;
+          return { body: { ok: true, data: { ...(posted[Number(id.slice(4)) - 2] ?? first), id, contract: market } } };
+        } },
+        { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => {
+          posted.push(body as object);
+          const id = `old-${posted.length + 1}`;
+          rows.push(listed(id, posted.length === 1 ? 3 : 5));
+          return { status: 201, body: { ok: true, data: { ...(body as object), id, contract: market } } };
+        } },
+      ];
+      const { key, lock } = cancellationTarget({ owner: wallet.address, chainId, contractAddress: BOOK.collection, tokenId: "105312" }, { kind: "trade", id: "old-1" });
+      return { wallet, posted, routes, rows, listed, key, lock };
+    };
+    /** The first price change, listed at 3 MANA, and then the page opened anew. */
+    const changedOnce = async (firstIs?: (sent: number) => boolean) => {
+      const on = await lagging({ firstIs });
+      mountShop({ path: page("105312"), who: "web3", wallet: on.wallet, routes: on.routes });
+      await sell("3");
+      expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+      expect([on.wallet.sent.length, on.posted.length]).toEqual([1, 1]);
+      on.wallet.signed.length = 0;
+      cleanup();
+      mountShop({ path: page("105312"), who: "web3", wallet: on.wallet, routes: on.routes });
+      await waitFor(() => expect(dialog().getByRole("textbox", { name: "Price" })).toHaveValue("3"));
+      return on;
+    };
+
+    it("should change the price again after a reload", async () => {
+      const { wallet, posted } = await changedOnce();
+      await sell("5");
+      expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+      expect([wallet.sent.length, wallet.signed.length, posted.length]).toEqual([2, 1, 2]);
+    });
+
+    it.each([
+      ["has it on sale again", () => false],
+      ["can't be read", () => { throw new Error("offline"); }],
+    ])("should ask for nothing when the network %s", async (_what, firstIs) => {
+      const { wallet, posted } = await changedOnce(firstIs);
+      await sell("5");
+      expect(await dialog().findByRole("alert")).toHaveTextContent("We couldn't check for other listings, so the price wasn't changed. Your current listing wasn't removed.");
+      expect([wallet.sent.length, wallet.signed.length, posted.length]).toEqual([1, 0, 1]);
+    });
+
+    it("should sign no new price when the network has it on sale again by the time the current one is down", async () => {
+      const { wallet, posted } = await changedOnce((sent) => sent < 2);
+      await sell("5");
+      expect(await dialog().findByRole("alert")).toHaveTextContent("We couldn't check for other listings. The earlier listing was removed.");
+      expect([wallet.sent.length, wallet.signed.length, posted.length]).toEqual([2, 0, 1]);
+    });
+
+    it.each([
+      ["its cancellation was sent and the network hasn't confirmed it", false],
+      ["another one is on sale", true],
+    ])("should ask to remove the extra listings while %s", async (_what, confirmed) => {
+      const { wallet, posted, routes, rows, listed, key, lock } = await lagging();
+      if (confirmed) rows.push(listed("old-7", 2));
+      rows.push(listed("old-9", 3));
+      await withCancellation(key, async ({ submitted }) => {
+        submitted(hash);
+        if (!confirmed) throw new Error("no receipt yet");
+        return hash;
+      }, lock).catch(() => {});
+      mountShop({ path: page("105312"), who: "web3", wallet, routes });
+      const blocked = await screen.findByTestId("shop-sell-blocked");
+      await waitFor(() => expect(blocked).toHaveTextContent("Remove the extra listings before changing the price."));
+      expect(within(blocked).getAllByText("Signed listing")).toHaveLength(2);
+      expect(dialog().queryByRole("textbox", { name: "Price" })).toBeNull();
+      expect([wallet.sent.length, wallet.signed.length, posted.length]).toEqual([0, 0, 0]);
+    });
+
+    it("should say that the listing was removed while the item still names it", async () => {
+      const { wallet, posted, routes, key, lock } = await lagging();
+      await withCancellation(key, async () => hash, lock);
+      mountShop({ path: page("105312"), who: "web3", wallet, routes });
+      expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("The old listing was removed.");
+      expect([wallet.sent.length, wallet.signed.length, posted.length]).toEqual([0, 0, 0]);
+    });
+  });
+
   describe("and the listing on sale is priced in dollars", () => {
     const DOLLARS = 125n * 10n ** 17n;
     const row = (wallet: ReturnType<typeof fakeWallet>) => {
@@ -667,7 +778,7 @@ describe("List a token for sale: a resale, MANA only", () => {
     await waitFor(() => expect(m.client.getQueryData<{ items: { isOnSale: boolean }[] }>(list)?.items[0]?.isOnSale).toBe(false));
     // Another listing of it may be up, or the new one after all: each is read again.
     expect([list, ...others].map((queryKey) => m.client.getQueryState(queryKey)?.isInvalidated)).toEqual([true, true, true, true]);
-    expect(await dialog().findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet. The earlier listing was removed. Check My items for any other listings of Neon Jacket.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("The request was cancelled. The earlier listing was removed. Check My items for any other listings of Neon Jacket.");
     fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
     await sell("3");
     expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
@@ -905,7 +1016,7 @@ describe("List a token for sale: a resale, MANA only", () => {
       await dialog().findByRole("group", { name: "Sign your listing" });
       wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("User rejected the request."), { code: 4001 }));
       await signIt();
-      expect((await dialog().findByRole("alert")).textContent).toBe("We couldn't list it. You cancelled the request in your wallet. Nothing was listed.");
+      expect((await dialog().findByRole("alert")).textContent).toBe("We couldn't list it. The request was cancelled. Nothing was listed.");
       expect(permissionNote()).toBe(STAYS);
       fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
       expect(step()).toBe("Step 2 of 2 · Sign");
@@ -1026,7 +1137,7 @@ describe("List a token for sale: a resale, MANA only", () => {
       // Declined this time: nothing stays authorized.
       wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("User rejected the request."), { code: 4001 }));
       await authorize();
-      expect((await dialog().findByRole("alert")).textContent).toBe("We couldn't list it. You cancelled the request in your wallet. Nothing was listed.");
+      expect((await dialog().findByRole("alert")).textContent).toBe("We couldn't list it. The request was cancelled. Nothing was listed.");
     });
 
     it("isn't asked for it twice while the node that answers is behind the one that confirmed it", async () => {
@@ -1322,7 +1433,7 @@ describe("List a token for sale: a resale, MANA only", () => {
       await dialog().findByRole("group", { name: "Sign your listing" });
       wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("User rejected the request."), { code: 4001 }));
       await signIt();
-      expect((await dialog().findByRole("alert")).textContent).toBe("We couldn't change its price. You cancelled the request in your wallet. Its current listing wasn't taken down.");
+      expect((await dialog().findByRole("alert")).textContent).toBe("We couldn't change its price. The request was cancelled. Its current listing wasn't taken down.");
       expect(permissionNote()).toBe(STAYS);
       expect(relayedCalls()).toEqual(["setApprovalForAll"]);
     });
@@ -1339,7 +1450,7 @@ describe("List a token for sale: a resale, MANA only", () => {
       wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("User rejected the request."), { code: 4001 }));
       fireEvent.click(dialog().getByRole("button", { name: "Sell for 3 MANA" }));
       await authorize();
-      expect((await dialog().findByRole("alert")).textContent).toBe("We couldn't change its price. You cancelled the request in your wallet. Its current listing wasn't taken down.");
+      expect((await dialog().findByRole("alert")).textContent).toBe("We couldn't change its price. The request was cancelled. Its current listing wasn't taken down.");
       expect(wallet.sent).toHaveLength(0);
       fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
       await authorize();
@@ -1703,7 +1814,7 @@ describe("List a token for sale: a resale, MANA only", () => {
     mountShop({ path: page("105313"), who: "web3", wallet, routes: [book(), boots(wallet), publish(posted)] });
     wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("User rejected the request."), { code: 4001 }));
     await sell("5");
-    expect(await dialog().findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet. Nothing was listed.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("The request was cancelled. Nothing was listed.");
     expect(posted).toHaveLength(0);
     fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
     expect(dialog().getByRole("textbox", { name: "Price" })).toHaveValue("5");
@@ -2388,7 +2499,7 @@ describe("Remove from sale", () => {
     mountShop({ path: page("105312"), who: "web3", wallet, routes });
     wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("User rejected the request."), { code: 4001 }));
     await remove();
-    expect(await dialog().findByRole("alert")).toHaveTextContent("The listing wasn't removed. You cancelled the request in your wallet.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("The listing wasn't removed. The request was cancelled.");
     fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
     await remove();
     expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
@@ -2427,7 +2538,7 @@ describe("Remove from sale", () => {
     ["the network hasn't confirmed", "hasn't confirmed it yet", () => void pendingRemoval()],
     ["may have gone out", "We couldn't tell", (wallet) => wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."))],
     ["the network rejected", "The network rejected it.", () => setChain({ reverted: new Set(["0x" + "1".padStart(64, "0")]) })],
-    ["the wallet declined", "You cancelled the request in your wallet.", (wallet) => wallet.failNext("eth_sendTransaction", Object.assign(new Error("User rejected the request."), { code: 4001 }))],
+    ["the wallet declined", "The request was cancelled.", (wallet) => wallet.failNext("eth_sendTransaction", Object.assign(new Error("User rejected the request."), { code: 4001 }))],
   ])("keeps an offer waiting for an on-chain listing whose removal %s", async (_what, said, set) => {
     const wallet = fakeWallet();
     const { row, previous } = overlapping(wallet, 2);

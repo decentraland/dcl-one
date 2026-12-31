@@ -591,7 +591,8 @@ pub async fn renderer_ipc_out(
                                 write_msg(&mut stream, &EngineToScene::GlobalUpdate(presence_context, data)).await?;
                             }
                             Err(tokio::sync::broadcast::error::TryRecvError::Lagged(count)) => {
-                                error!("global crdt state lagged, dropping {count} messages");
+                                warn!("global crdt state lagged, dropping {count} messages");
+                                write_msg(&mut stream, &EngineToScene::GlobalUpdate(presence_context, GlobalCrdtStateUpdate::Missed)).await?;
                             }
                             Err(_) => break,
                         }
@@ -623,7 +624,8 @@ pub async fn renderer_ipc_out(
                         write_msg(&mut stream, &EngineToScene::GlobalUpdate(presence_context, data)).await?;
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(count)) => {
-                        error!("global crdt state lagged, dropping {count} messages");
+                        warn!("global crdt state lagged, dropping {count} messages");
+                        write_msg(&mut stream, &EngineToScene::GlobalUpdate(presence_context, GlobalCrdtStateUpdate::Missed)).await?;
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                         global_receivers.remove(&presence_context);

@@ -152,6 +152,7 @@ pub mod trade_events;
 pub mod trade_listing;
 pub mod trades;
 pub mod trades_count;
+mod transaction_effects;
 pub mod transak;
 pub mod transfer_notices;
 pub mod trending_sales;
@@ -750,6 +751,7 @@ pub struct MarketplaceState {
     /// read under another publication of the nft index is never served.
     pub(crate) by_owner_cache:
         TtlMap<(String, String, bool, owned_items::Publications), Arc<Value>>,
+    effects: transaction_effects::Checks,
     pub(crate) contracts: contracts::Caches,
     /// The readers' memo, one map per freshness budget (`readers::Ttl`).
     pub readers: readers::Caches,
@@ -868,6 +870,7 @@ impl MarketplaceState {
                 2 * pointer.capacity() + json_bytes(profile)
             }),
             profile_flights: Default::default(),
+            effects: Default::default(),
             by_owner_cache: TtlMap::bounded(Duration::from_secs(30), 50_000).max_bytes(
                 BY_OWNER_CACHE_BYTES,
                 |(owner, category, ..), items| {
@@ -1057,21 +1060,19 @@ impl MarketplaceState {
         self.rpc_url_for(net, net.chain_id())
     }
 
-    /// The endpoint the settlement venues of `chain_id` (1, 137, or the
-    /// testnet book's 80002) are read over. Their addresses are mainnet's, so
-    /// off mainnet `ETH_RPC_URL`, which serves `ETH_NETWORK`, does not stand
-    /// in for chain 1. Amoy reads only its own `TRADE_RPC_URLS` entry: no
-    /// other chain's endpoint stands in for it.
+    /// Each testnet venue needs its own explicit `TRADE_RPC_URLS` entry.
+    /// Off mainnet, `ETH_RPC_URL` serves another network and cannot stand
+    /// in for chain 1.
     pub fn venue_rpc_url(&self, chain_id: u64) -> Option<String> {
         let net = match chain_id {
             1 => chain_walk::ChainNet::Ethereum,
             137 => chain_walk::ChainNet::Matic,
-            80002 => {
+            80002 | 11_155_111 => {
                 return self
                     .settings
                     .market
                     .trade_rpc_urls
-                    .for_chain(80002)
+                    .for_chain(i64::try_from(chain_id).ok()?)
                     .map(str::to_string);
             }
             _ => return None,
@@ -1438,6 +1439,7 @@ const OPEN_PATHS: &[&str] = &[
     historical::READ_PATHS[3],
     historical::READ_PATHS[4],
     profiles::faces::PATH,
+    transaction_effects::PATH,
     wert::PATH,
     transak::WIDGET_PATH,
     transak::TOKEN_PATH,
@@ -1453,6 +1455,10 @@ pub fn market_router(state: SharedState) -> Router {
     let request_timeout = state.settings.request_timeout;
     let writes_enabled = state.settings.data_writes_enabled;
     let app = Router::new()
+        .route(
+            transaction_effects::PATH,
+            post(transaction_effects::check).layer(DefaultBodyLimit::max(512)),
+        )
         .route("/v1/contracts", get(collections::get_contracts))
         .route("/v1/collections", get(collections::get_collections))
         .route("/v1/accounts", get(accounts::get_accounts))

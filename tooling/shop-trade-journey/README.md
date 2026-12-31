@@ -22,8 +22,8 @@ Run it in its own worktree, started in the testnet profile:
 FOUNDATION_DEV_PROFILE=testnet foundation-dev up
 ```
 
-The profile mirrors the .zone marketplace API's order book and reads Amoy and Sepolia's subgraphs and
-RPCs. Its relay admits Amoy's Decentraland contracts and forwards gasless transactions to the .zone
+The profile mirrors the upstream marketplace API's order book and reads Amoy and Sepolia's subgraphs and
+RPCs. Its relay admits Amoy's Decentraland contracts and forwards gasless transactions to the upstream
 transactions API, and it builds the Shop to settle on Amoy. The journey does not override the Shop's
 chain, so a stack that is not wired for Amoy fails at its first signature. A stack that already holds data of another profile refuses to switch to it, so the two networks
 never share a database, and a testnet stack refuses `foundation-dev trades-snapshot`. The journey refuses
@@ -58,7 +58,7 @@ A complete run ends where it started, so it can run again.
 What each step costs on Amoy:
 
 - Listing and bidding are signatures.
-- Approvals and cancels are relayed by the .zone transactions API, so they cost no gas. Both cancel steps
+- The upstream transactions API relays approvals and cancels, so the wallet pays no gas. Both cancel steps
   fail if the Shop falls back to a transaction the wallet pays for.
 - Accepting a bid is a transaction the seller pays for in POL.
 - A purchase pays the price in MANA, plus gas if the relay refuses it.
@@ -92,9 +92,12 @@ step. Before running again:
 Creator sales follow decentraland.org's `dapps-shop-creator-sales` rollout flag, and My Store its
 `dapps-shop-my-store` flag. Both are off, so the loop turns them on in both browsers the way a host does
 (`window.__SHOP_FLAGS__`). The preflight reads the item's
-MANA price, checks the buyer can pay it, and refuses a collection that still has a live discount. If a step
-fails after the discount starts, the loop still ends it. The MANA purchase must cost less than the regular
-price, and the credits purchase must leave the buyer's MANA untouched.
+MANA price, checks the buyer can pay it, and refuses a collection that still has a live discount. The MANA
+purchase must cost less than the regular price, and the credits purchase must leave the buyer's MANA untouched.
+
+If a step fails after the discount starts, the loop tries to end it unless it already requested the end.
+An unanswered relay request or a failure to save a relay hash stops both wallets and skips this cleanup.
+Reconcile the payment, then end any remaining discount by hand in My Store.
 
 Each run mints two units, so it runs while the item has supply. The seller needs a little POL, and the
 buyer POL and enough MANA for one unit at the discounted price.
@@ -132,7 +135,7 @@ The profile also runs the CreditsManager usage index on Amoy, from the block tha
 the stack signs only once it has caught up. `GET /credits/usage-index/status` reports both, and the primary
 preflight reads it. Without the key, the preflight says so and the full loop stops before the discount.
 
-Without a relayer key the relay forwards to the .zone transactions API, which doesn't know this manager, and
+Without a relayer key the relay forwards to the upstream transactions API, which doesn't know this manager, and
 admits the published contract list, which doesn't carry it: the relay refuses the manager itself, so a
 credits purchase is a transaction the buyer pays gas for (the Shop falls back to the wallet), and an in-app
 wallet can't buy with credits. With a testnet-only key of the stack's own, funded with Amoy POL, the relay
@@ -158,9 +161,9 @@ evidence a person can review. **It sends nothing unless it is told to:**
 
 ```sh
 E2E_ENV_FILE=<file outside the repo> node scenario.mts --preflight       # site, sign-ins and balances
-E2E_ENV_FILE=<file outside the repo> node scenario.mts all               # every use case, and one page that links their reports
+E2E_ENV_FILE=<file outside the repo> node scenario.mts all               # web cases eligible for a batch, with a report index
 E2E_ENV_FILE=<file outside the repo> node scenario.mts UC-01 UC-05b      # a whole use case, or one variant of it
-E2E_ENV_FILE=<file outside the repo> node scenario.mts --spend-gas all   # the journeys and use cases that send, for real
+E2E_ENV_FILE=<file outside the repo> node scenario.mts --spend-gas all   # journeys and eligible web cases that send, for real
 E2E_ENV_FILE=<file outside the repo> node scenario.mts --plan --flow sell --tier happy   # what those would send, and its cost
 ```
 
@@ -176,8 +179,17 @@ several values with commas between them, and a use case has to match every optio
 | `--network` | `amoy` or `sepolia`. |
 | `--account` | Whose purchase, sale or offer it is: `wallet`, `email`, `social` or `signed-out`. |
 
-They work the same without sending, with `--spend-gas` and with `--plan`, and leave the journeys out. The limits, the
-cleaning and the permissions put back at the end are the same for any selection.
+Filters leave out journeys. Without gas, `all` runs the web cases that can share a batch. With
+`--spend-gas`, it starts with the journeys and includes only eligible web cases that send.
+
+`all`, filters and whole groups such as `UC-20` leave out email accounts and in-world cases.
+For paid runs and their plans they also leave out the mask batches and isolated local purchases
+and relay acceptance. The command lists the IDs it left out and why. Name a case by its full ID
+to request it explicitly. An unsupported combination of named cases still fails. A plan uses the
+same exclusions and lists cases that send nothing separately.
+
+The batch report lists the permission changes made at the end, with their transaction hashes and fees.
+If a submission or its cost remains unknown, the next paid case on that chain waits. Cleanup still runs.
 
 ### What it would send
 
@@ -229,27 +241,43 @@ stopped before sending, or that it wasn't reached.
   hour, and shown only in the run's own windows (`lib/staged.mts`). A staged rental carries no signature that a contract takes.
 - What an earlier transaction would have left on Sepolia, such as a permission, is staged in what the run's windows read from
   the chain, theirs and their wallets' (`seesOnChain` in `lib/stage.mts`). The checks of the harness read the chain itself.
-- The site's answers that a case needs to go wrong are staged too, and so are the relay's (`lib/stage.mts`). The wallet signs
-  the calls that its step expects for a relay that is a stand-in, since the Shop checks who signed, and they go nowhere.
+- A simulated relay can require a real signature, even when a run spends no gas. These cases require the local Shop,
+  both Anvil forks and disposable signing wallets. The runner checks them before setup, when it enables the
+  simulation and before each simulated relay signature. UC-18n forwards one checked acceptance to the local relay
+  and drops its reply.
 - A purchase with Credits ends at the same place as one with MANA. The credit it would spend is staged, with no signature
   that a contract takes, since the site puts a real one on hold for minutes. A wallet with few Credits gets
-  some from the site's mock card first, at no charge. That and the new accounts of some cases are all that a run without
-  gas leaves behind.
-- Those signatures are real, so no trace is kept of a window with a staged listing, offer or relay. The report says so in
+  some from the site's mock card first, at no charge.
+- The use cases that pay by card do it whole, on Stripe's own page, with the cards that Stripe publishes for its test mode
+  (`lib/card.mts`). They charge nobody. A window opens the test page of the one order that the site gave it. A request
+  for any other page to pay on is cut, also in a frame or a new window. A redirect to one can't be cut: it ends the visit at
+  once, and nothing is typed, pressed or pictured there. Stripe's page shows the address of the receipts, so these use cases
+  leave no video or trace, and no picture of it. When Stripe asks for a person, the use case is blocked: nothing here gets
+  around that. The site mails their receipts, so they need `E2E_INBOX_ADDRESS`.
+- A run without gas still leaves some things behind: the new accounts of some cases, the Credits of the mock card, and, for
+  the use cases that pay by card, their orders in Stripe's test mode, the Credits that they bought and their receipts.
+- The signatures of staged listings, offers and relayed calls are real, so no trace is kept of a window with one. The report says so in
   every case that stages something.
 - For the use cases about an account that can't sign, the wallet locks, moves to another account or is taken out of the
   browser, and an account by email loses what its browser keeps to sign with. No step of theirs expects a signature or a transaction.
 - One that waits for something the site or the tests don't have says what, and goes as far as it can. So does one that only
   a payment can show, such as who paid its gas: it is blocked here, and runs with `--spend-gas`.
 
-They leave nothing that another one trips over, so several run at the same time: `--at-once=<n>`, 3 by default and 6 at most.
+They leave nothing that another one trips over, so several run at the same time: `--at-once=<n>`, 3 by default and 6 at most. Those that buy a pack
+of Credits for the email account go one by one. A batch that checks an email account on Sepolia runs one case at a time.
 
 ### Accounts that sign in by email
 
-`--account=email` picks them. The site holds the key of such an account, and signs for it when its page asks, so there is no
+Name an email case by its full ID. The filter `--account=email` alone cannot start one.
+The site holds the key of such an account and signs for it when its page asks, so there is no
 wallet window. The run stands where the wallet would: it reads each request on its way to the site, judges it as it judges a
-wallet's, and lets it go on only then. What a page would have signed by the service behind it, without the site, is cut off
-and fails the run.
+wallet's, and lets it go on only then. For a Sepolia transaction, the run checks the selected enclave account, the exact call,
+nonce, value and gas limits before the signing request leaves the browser. Without gas it stops there.
+It checks the signed bytes and sender before forwarding the one expected broadcast to the configured Sepolia node.
+The run blocks the wallet iframe. Only a direct child navigation to the SDK page with the Shop's public
+client ID as its sole parameter can be blocked without failing the case. An account that needs the iframe
+to sign fails the check. The Shop's profile faces lookup accepts only a batch of 1 to 100 addresses here.
+These checks cover requests from the Shop in the test browser. They assume the site and wallet service are trusted.
 
 The run types the code that is mailed to the account, which it reads from an inbox of the tests' own:
 
@@ -258,10 +286,70 @@ The run types the code that is mailed to the account, which it reads from an inb
 | `E2E_INBOX_ADDRESS` | The inbox's address, with no `+tag`. The account that buys signs in as `+buyer`, which has to reach it too. |
 | `E2E_INBOX_HOST`, `E2E_INBOX_USER`, `E2E_INBOX_PASSWORD` | Its IMAP server, over TLS, and how to sign in to it. It is opened to be read only. |
 
-It reads only mail that comes to that exact address after the code was asked for. No picture, video or report shows the address
-or the code, and no trace is kept of a window that signs in this way. The account signs in once for all the runs of a batch,
-and again in each case that is about signing in, one at a time. It holds nothing, so what it holds is staged, and these cases send
-nothing with `--spend-gas` either: they are left out of it.
+The runner reads only mail for the requested address sent after it asked for the code. A separate window
+handles the email exchange and one login challenge on the configured site. Email cases keep masked Shop
+pictures for all participants. Wearable pictures omit the 3D preview because the runner blocks its
+frame. Login and private pages, traces and videos are excluded.
+Both modes abort unknown background reads and the listed mainnet node reads without forwarding
+them. Unexpected dialog and signer errors use fixed codes. Only dry runs include a refused
+request's method and public route labels in the JSON record. Unknown labels and identifiers are omitted.
+
+In UC-43h and UC-27c without gas, only the page sees a simulated permission for 1 MANA. The runner
+checks the entire offer before refusing the signature.
+
+UC-02h and UC-16i run only without gas. UC-02h stages the Credits and MANA reads and stops at review.
+UC-16i stages the balance and allowance and switches accounts during the final balance read. Both
+`+buyer` and `+other` must reach the same test inbox and sign in to distinct accounts. The case fails
+if the Shop requests an offer signature or the open offers change.
+
+For Sepolia, set `E2E_RPC_MAINNET` and `E2E_RPC_POLYGON` to read-only HTTPS endpoints. At the start
+and before each transaction or offer signature both nodes must confirm their chain IDs and zero balances
+for ETH on Ethereum, POL on Polygon, MANA on both networks and LAND, Estates and NAMEs on Ethereum.
+Other assets are outside this check. Independently, the transaction and offer checks allow only Sepolia.
+After the windows close the runner checks the account's nonce, ETH, MANA and LANDs against all known receipts. Reverts cost gas too. Unconfirmed costs are reported as unknown.
+
+UC-25k runs only without gas. A needs at least 1 MANA and B needs a free LAND with no offers.
+Only A's page sees 0 ETH, no MANA allowance, B's simulated listing for 1 MANA and B's permission to sell.
+The Shop estimates the approval fee. Neither account signs the sale.
+
+With `--spend-gas` an email run accepts only a single case by its exact ID. Set `E2E_MAX_ETH` explicitly
+to at most 0.0016 for UC-43h or UC-27c, or 0.0022 for UC-31c. Set `E2E_MAX_BATCH_ETH` to at least
+the case limit and at most 0.0054. A file named for the case in the user's `.shop-journey-paid`
+directory reserves the entire case once, even if it fails or stops before signing. A retry is refused.
+Before claiming a case, the runner locks the email login in the same directory for the paid run.
+A second run using that login stops before making a claim. A normal exit releases the lock even
+on failure. A crash leaves the `.lock` file in place. Check that the run ended and reconcile the
+account's transactions and any open offer before removing its leftover lock. Keep the case claim.
+The claim precedes the site check. Each transaction reserves its maximum cost before signing.
+Offers require at least 0.00146 ETH of budget, with a ceiling of 4 gwei, 165,000 gas for approval and
+200,000 for cancellation. The offer expires at the end of tomorrow. If fees rise after signing,
+check My offers and cancel any open 1 MANA offer manually when fees permit.
+The case checks the cancellation receipt and the Marketplace's record for that offer.
+
+Only the email account can send. There are no top-ups or permission resets. UC-31c takes a free LAND's
+decimal token ID in `E2E_EMAIL_BOUGHT_LAND`. The parcel stays with B. B signs in to check My items and the bell.
+
+### Timing the Shop
+
+Set `E2E_MEASURE=1` for a paid wallet comparison on either testnet or on local forks. The report always
+shows the step and case durations. `run.json` records `measuring` and an entry in `measurements` for each
+observed operation. Email cases and runs without gas do not open observer tabs.
+
+The watcher starts on the final confirmation press. It reads the acting page and separate read-only tabs
+in the same browser contexts every 400 ms. It never presses a notification. Each result includes the
+observation count, largest gap, first-look bound, method and whether it first appeared after reloading.
+The acting page stops at the end of its step. Observer tabs keep watching through later reads, up to
+three minutes on Amoy or nine on Sepolia. They stop before another operation, a send, cleanup or the
+end of the case. Each unseen observer gets one reload then. The case never waits out the watch period.
+A missing reading stays null and has no effect on the case result. For a change absent on the last
+live check, `notSeenByMs` gives that lower bound from the press, even if a reload shows the change.
+`visibility` records each observer's initial state. Treat a background tab separately. Only the actors'
+videos are kept.
+
+`fromPressMs` and `fromReceiptMs` exclude time in the test wallet's prompt and signature. A negative
+value means the change was visible before the page saw the receipt. The block timestamp is independent.
+Off-chain offers and listings have no settlement receipt. Local automining is marked separately. Compare
+only like networks and block pacing, leaving out unknown pacing and missing readings.
 
 ### Sending
 
@@ -286,17 +374,39 @@ A use case that sends goes on where it stops without `--spend-gas`:
   steps. It declines any other, and the step fails. A payment right after a permission may take two: the relay can refuse the
   signature, and then the wallet pays with a transaction of its own.
 - After it, each listing, offer and rental listing that it made and that nobody took is cancelled, also when a step failed.
+  UC-44e also has B send the Estate back to A, unless something that B sent before may still be on its way.
 - The ones that stay without sending are those that end before a signature, an offer that has to expire, an offer on an
   item of someone else's collection, and a wallet with no ETH.
-- A LAND that was rented out stays with the Rentals contract until its days are over. The use cases that claim it, or that
-  rent it out again, wait for one of A's whose rental is over: run them a day after the ones that rent.
-- The use cases about a LAND take a free one of A's or B's, and say that they wait for one when there is none. Before that
-  they give the Shop five minutes to see what the batch last sent, since it may have freed one. All of them in one batch need
+- UC-30a and UC-30b need a parcel whose rental has ended. Run them a day after renting out A's LAND.
+- UC-30d follows a single parcel from listing through rental and claim. It stays blocked unless the Sepolia RPC
+  is a loopback Anvil node and the operator sets `E2E_ADVANCE_RENTAL_TIME=1` for the run. After the rental checks,
+  the runner prints the end timestamp. The operator has five minutes to mine a local block past that timestamp.
+  The case reads the block time, aligns the claim page with it and records the sale shown by the page and the API.
+  The runner never changes chain time.
+- The use cases about a LAND or an Estate take a free one of A's or B's, and say that they wait for one when there is none. Before that
+  they give the Shop five minutes to see what the batch last sent, since it may have freed one. All those about a LAND in one batch need
   three between A and B: UC-29a and UC-29b each leave one with the Rentals contract for a day, and UC-31a comes after them.
+- UC-33a and UC-43b use A's free NAME or mask. With gas, A signs a public V3 listing at 1 MANA.
+  Anyone can buy it before B. B pays the marketplace in MANA and pays gas in ETH. Run UC-43b alone.
+  UC-33f uses B's free NAME at 9000 MANA. A signs in and returns without buying.
+  Cleanup cancels each listing still open. Without gas these three use unsigned listings in the buyer's window.
+- UC-43f needs a different owner's V3 wearable listing within the email account's MANA balance.
+  It stops before the MANA approval and requires a run without gas.
+- For the masks, use `--plan UC-43c UC-43d UC-43e` or `--plan UC-43d UC-43e` and keep that order for the paid batch.
+  It runs one case at a time,
+  shares a 0.002 ETH gas ceiling including cleanup and takes no treasury funds. UC-43b and UC-43c
+  can each run alone with the same ceiling. Running UC-43d or UC-43e alone with gas requires a local
+  Shop with `E2E_LOCAL_SHOP=1` and a verified loopback Anvil node.
+  A needs two free masks. B needs 1 MANA, no marketplace allowance and no open Ethereum offer. Both need their own gas.
+  Each case restores permissions before the next starts. A failure or an unconfirmed cleanup stops the batch.
 
-Once a batch ends, whatever it ran and even if it stopped early, the permissions of A and B go back to what they were before
-it. It first gives what it sent 30 seconds to be mined. If something may still be on its way then, it says so, and the batch
-fails: check the permissions by hand.
+For cases that use batch cleanup, the runner records permissions on each chain for the wallets that reach setup
+after sign-in. A blocked case adds no wallets. The first snapshot on that chain applies until the batch ends, even
+if the case fails. Cleanup waits up to 30 seconds for outstanding transactions before restoring permissions.
+It saves each restoration hash with its payer and network in the single run's `run.json`, or in `batch.json`
+for a batch or a case that failed before returning a report. Restoration names the configured seller, buyer
+or creator even when that account plays different roles across cases. A failed save prevents that send. Check any
+permission the runner reports as outstanding before another run.
 
 A batch starts no other scenario once it has spent `E2E_MAX_BATCH_POL` on Amoy, or `E2E_MAX_BATCH_ETH` on Sepolia, when the relay's account is nearly empty, while gas costs over the limit (below), or once
 the relay says that a wallet used all its calls of the last 24 hours (`MAX_TRANSACTIONS_PER_DAY` on the site). All the use cases
@@ -326,8 +436,8 @@ wallet of the creator's own. It takes the same settings, and these two:
 
 | Variable | |
 | --- | --- |
-| `E2E_CREATOR_KEY` | A testnet-only wallet that is neither A, nor B, nor the treasury. It needs no POL: the relay pays for its calls, and the wallet refuses to send one itself. |
-| `E2E_INBOX_ADDRESS` | The tests' email address. The site asks who publishes for a contact, and gets it with the tag `+creator`. |
+| `E2E_CREATOR_KEY` | A separate testnet wallet, distinct from the seller, buyer and treasury. It publishes the collections, plays A in creator cases and plays C in the three-wallet cases below. |
+| `E2E_INBOX_ADDRESS` | The tests' email address. The site asks who publishes for a contact, and gets it with the tag `+creator`. The item notification form uses `+notify`. |
 
 ```sh
 E2E_ENV_FILE=<file outside the repo> node collections.mts               # up to the first signature that costs something
@@ -357,6 +467,60 @@ A run with `--spend-gas` starts no collection while the relay holds under 0.6 PO
 `E2E_MAX_POL`, which is 0.5 here by default. That limit never comes between the publication and the request for its review,
 since they are one step.
 
+### The third wallet
+
+A paid collection run stops before the next collection if any submission or fee remains unknown.
+
+`collections.mts` only uses the relay for the creator's calls. The treasury covers any shortfall in the publishing fee
+in test MANA. The creator needs no POL for that command.
+
+In `scenario.mts`, the same wallet can pay gas. Check `--plan` for the treasury transfers, their recipients and gas.
+
+- When the creator plays A, paid cases can use POL on Amoy to clean up. For example, UC-22a restores the collection's
+  sale permission and UC-22f removes the two listings. Where setup funds A and B, A's top-up goes to the creator.
+- In UC-19e, C receives A's token and sends it back during cleanup. C must already hold at least 0.05 POL on Amoy.
+  Setup only funds A and B.
+- In local UC-25p and UC-25q, C visits a LAND just bought by B. C needs at least 1 test MANA on the Sepolia fork
+  and a Marketplace allowance of exactly 1 MANA for UC-25p or zero for UC-25q. The wallet holds any request.
+
+### Local Shop cases
+
+UC-09h needs `E2E_LOCAL_GRANTS_PORT`, the port of a read-only fixture on `127.0.0.1`.
+It accepts only `GET /grants/A` and `GET /grants/B`. Each returns HTTP 200 with a single
+JSON integer, the current count of posted Credits grants for that account in the local ledger.
+Count entries, including repeats, without combining them by order. No other data is returned.
+Seed a pack order for A with status `credited`, its grant and balance already posted.
+B has a different account and no access to A's order. Keep both accounts idle during the case.
+Only A's pending order response is staged. Missing counts or a missing seed block the case.
+
+Set `E2E_LOCAL_SHOP=1` for the isolated Shop with both RPCs pointing to loopback Anvil nodes. Cases marked
+`localOnly` appear as blocked elsewhere. Every paid local case and its plan require the configured
+HTTPS Shop on `127.0.0.1`, both Anvil forks with the expected chain IDs and disposable wallets.
+The runner checks all configured wallets against `E2E_LOCAL_DENY_WALLETS` and verifies the list
+with `E2E_LOCAL_DENY_WALLETS_SHA256` before setup. A missing or invalid list blocks the case.
+The reader, wallets and treasury use the same RPC on each network, set by `E2E_RPC_AMOY` and
+`E2E_RPC_SEPOLIA`. An unset RPC uses that network's public default.
+UC-08h, UC-09h and UC-20g need the isolated Shop. The following checks also run without gas on a testnet site.
+
+- UC-35f looks for a rarity with at least 49 Polygon wearables, starting with epic.
+- UC-07l needs three distinct Store items, UC-07m two. The first needs at least two copies.
+- UC-08f needs stock of at least 16 and 15. UC-08g needs two items at the configured MANA price.
+  These carts look for MANA and Credits in one collection and a common Credits payment group.
+- UC-14d shows the page unsigned listings and a simulated change of owner. No sale is published.
+
+For UC-08g, UC-16c, UC-43a and UC-44a, the local plan and `--spend-gas` use the full case only with
+`E2E_LOCAL_SHOP=1`, the configured HTTPS origin on `127.0.0.1` and both loopback Anvil nodes answering
+with the expected chain IDs. Elsewhere these cases stay out of paid selections. Without gas each stops
+at the wallet.
+
+- UC-08g uses two Store items of the configured collection at 1 and 2 MANA. Give A enough local Credits
+  to review both, with a different account as the beneficiary of both items. Only the initial quote is
+  staged. A pays 3 MANA in one transaction. Check both mints, My items and the MANA and Credits balances.
+- UC-16c needs an off-sale item with unissued copies, a copy held by A and no offers on it or its copies.
+  Set `E2E_ITEM` to that item. B offers to buy any copy.
+- UC-43a needs a free mask of A's. UC-44a needs a free Estate of A's with parcels. B offers to buy
+  the token. In all three offer cases A checks B's offer, then B cancels it.
+
 ### Settings and reports
 
 The scenarios use the settings above for `E2E_SELLER_KEY` (A), `E2E_BUYER_KEY` (B), `E2E_PRICE`, `E2E_TOPUP` and
@@ -366,7 +530,7 @@ for Sepolia. They also use these:
 | Variable | |
 | --- | --- |
 | `E2E_REMOTE_ORIGIN` | The only site the wallets may sign in to, as an https origin. The run stops unless the site itself says it runs on Sepolia (`/about`) and settles on Amoy (`/v1/payments/config`), and never takes decentraland.org. |
-| `E2E_TREASURY_KEY` | A third testnet-only wallet with test POL and MANA on Amoy, and test ETH and MANA on Sepolia. At the start of a scenario that sends it tops up A or B with the token it holds under half its target of, or too little of for that scenario. |
+| `E2E_TREASURY_KEY` | A separate testnet-only wallet with test POL and MANA on Amoy, and test ETH and MANA on Sepolia. At the start of a scenario that sends it tops up A or B with the token it holds under half its target of, or too little of for that scenario. |
 | `E2E_TARGET_POL`, `E2E_TARGET_ETH`, `E2E_TARGET_MANA` | Those targets. The defaults are 0.15, 0.05 and 3. |
 | `E2E_MAX_POL` | The gas a scenario may use, the relay's included. Past it no further step starts, except the cleaning. The default is 0.2. |
 | `E2E_MAX_ETH` | The same for a scenario on Sepolia. The default is 0.01. |
@@ -375,8 +539,24 @@ for Sepolia. They also use these:
 | `E2E_ITEM` | `<collection>:<itemId>`, an Amoy item on sale from its creator for `E2E_PRICE`, cheap and with plenty of stock. The cart takes three items of that collection at that price. |
 | `E2E_RUNS_DIR` | Where runs are written. The default is `state/shop-trade-journey/runs/`. |
 
-Each scenario writes `<date>-<time>-<scenario>/` with `report.html`, `run.json`, the screenshots, and a video and a
-Playwright trace of each window. Running more than one also writes `<date>-<time>-all/index.html`, or `-some` when they were
+Each scenario writes `<date>-<time>-<scenario>/` with `report.html`, `run.json`, screenshots and, for recorded windows, video and a
+Playwright trace. The scenario and collection runners save wallet and treasury hashes in `run.json` before
+broadcast. The relay determines its own hash. The runner records that hash when it receives it. If the runner
+cannot save a relay hash, reconcile the payment before starting another paid run. A saved hash alone does
+not confirm that the transaction was mined.
+
+The console runner `journey.mts` saves wallet and relay hashes in `state/shop-trade-journey/<date>-<time>-journey/transactions.json`.
+A relay timeout can name a transaction whose submission is still uncertain. Look for its hash under
+`unconfirmed` in the console file or in the step notes for a scenario or collection.
+An unanswered relay request stops both console wallets. If saving a relay hash fails, the runner prints
+the hash and also stops both wallets. Reconcile the payment and end any live discount by hand in My Store
+before starting another journey.
+
+The separate administrator command `grant-credits-signer.mts` prints its transaction hash after submission and has
+no recovery file.
+The external helper that prepares local fixtures also submits transactions outside this recording.
+
+Email sign-ins and UC-05f run without video or traces. Running more than one also writes `<date>-<time>-all/index.html`, or `-some` when they were
 named, with every scenario as a use case. A report has, in this order:
 
 - the use case: what must be so first, what A and B do and what must follow, each line with its result;
@@ -406,7 +586,10 @@ what it was asked. The time spent on pictures doesn't count in the step's.
 
 Never run two that send at once with the same wallets.
 
-The first sign-in of a wallet offers to create a profile. The run skips it, since that asks to accept terms.
+The first sign-in of a wallet offers to create a profile. Only UC-32h creates one if missing, accepting the required terms
+for the test account. It saves the profile in the private run folder before buying the NAME. It restores that profile with
+a new version after assignment, including after a failed check. The account keeps its purchase and any profile it created.
+Select UC-32h alone to check registration and assignment with one purchase. Selecting UC-32a as well buys a second NAME.
 
 ## The wallet
 
@@ -422,7 +605,8 @@ there with viem. It names its account only to a page that asked to connect. Only
   meta-transaction domains carry it), or names no chain at all;
 - a transaction for a chain other than the current one, or to a contract outside Amoy's trade contracts
   (MANA, the marketplaces, the bid contract, the collection store) and the token's collection, or on Sepolia outside MANA,
-  the marketplaces, the Rentals contract, the NAME sales and the LAND, Estate and NAME registries; in the
+  the marketplaces, the Rentals contract, the NAME sales, the LAND, Estate and NAME registries and,
+  without `--spend-gas` only, the one collection of wearables that the use cases trade on Sepolia; in the
   primary loop the seller may send only to the CouponManager, and the buyer only to MANA, the
   marketplaces, the collection store and the CreditsManager;
 - a typed-data `chainId` that is not a number, since viem would leave it out of what is signed;

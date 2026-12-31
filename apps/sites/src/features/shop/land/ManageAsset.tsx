@@ -9,6 +9,7 @@ import { Alert, Button } from "@dcl/one-ui";
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import type { ShopClient } from "@shop/api/shop";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
+import { landChainId } from "@/data/lib/shop/land-chain";
 import { sameAddress, shortAddress } from "@shop/model/address";
 import { chainLabel, gasTokenSymbol } from "@shop/model/chain";
 import { fetchNftResult, indexOutage, landData } from "@shop/land/api";
@@ -35,8 +36,9 @@ import { useSendsOnEthereum } from "../detail/lib/useEthereumPay";
 import { REPORTED_LINE, useReportedToken } from "../detail/reportedToken";
 import { useShopAccountKind } from "../market/components/kit";
 import { lookAtReceipt, useTxWatch } from "../market/components/useTxWatch";
-import { useTradesOnEthereum } from "../market/emailTrading";
+import { useTradesAfterSignIn, useTradesOnEthereum } from "../market/emailTrading";
 import { reportShopFailure } from "../market/lib/failureReport";
+import { useEthereumAfterSignIn } from "../market/signerAway";
 import {
   canBeClaimed,
   hasRentalEnded,
@@ -106,13 +108,19 @@ export default function ManageAsset(props: ManageAssetProps) {
   // What an email account does from its own address: `rental` as it was when it opened, which the page's reads don't change.
   const [byEmail, setByEmail] = useState<{ kind: RentalTxKind; rental: RentalListing } | null>(null);
   const [renting, setRenting] = useState(false);
-  const sendsHere = useSendsOnEthereum(asset.data?.nft);
-  const tradesHere = useTradesOnEthereum(asset.data?.nft ?? null);
+  // An email account whose signer isn't here sees what it does with it, and each dialog has it sign in again first.
+  const sendsLater = useEthereumAfterSignIn() && asset.data?.nft.chainId === landChainId();
+  const tradesLater = useTradesAfterSignIn(asset.data?.nft ?? null);
+  const sendsHere = useSendsOnEthereum(asset.data?.nft) || sendsLater;
+  const tradesHere = useTradesOnEthereum(asset.data?.nft ?? null) || tradesLater;
   const accountKind = useShopAccountKind();
   // The node refuses to sell or rent out a reported token; taking a listing down, claiming it back and transferring it stay.
   const reported = useReportedToken(asset.data?.nft ?? null);
   const now = (props.now ?? Date.now)();
-  const canTransact = !!wallet.provider && !!wallet.signer;
+  // Nobody recorded how it signed in, and the wallet here isn't its own: it may be an email account.
+  const signsInAgain = wallet.signInUnknown && wallet.accountMismatch;
+  const canTransact = !!wallet.provider && !!wallet.signer && !signsInAgain;
+  const byEmailAccount = wallet.session.kind === "web2";
   // A dialog goes with its wallet, and doesn't come back by itself: a new one wouldn't know what that one sent.
   useEffect(() => {
     if (!canTransact) setDialog(null);
@@ -289,13 +297,31 @@ export default function ManageAsset(props: ManageAssetProps) {
             </Button>
           }
         >
-          Your {waiting.kind === "claim" ? "claim" : "listing's removal"} was sent, and this page doesn&apos;t show it yet. If you cancelled it in your wallet, reload the page to try again.
+          Your {waiting.kind === "claim" ? "claim" : "listing's removal"} was sent, and this page doesn&apos;t show it yet. If it was cancelled, reload the page to try again.
         </Alert>
       ) : null}
 
-      {tradesHere ? null : sendsHere ? (
+      {tradesHere || (sendsHere && !rental) ? null : sendsHere ? (
         <Alert tone="info" role="note">
-          You can claim your {assetWord.toLowerCase()} back and remove its rental listing from this account. Listing it for rent or for sale needs a web3 wallet.
+          You can claim your {assetWord.toLowerCase()} back and remove its rental listing from this account.
+        </Alert>
+      ) : byEmailAccount ? (
+        <Alert tone="info" role="note">
+          Managing this {assetWord.toLowerCase()} isn&apos;t available from this account right now.
+        </Alert>
+      ) : signsInAgain ? (
+        <Alert
+          tone="warning"
+          role="note"
+          actions={
+            wallet.host?.onSignIn ? (
+              <Button size="sm" onClick={() => wallet.host?.onSignIn?.()}>
+                Sign in
+              </Button>
+            ) : undefined
+          }
+        >
+          Sign in again to continue.
         </Alert>
       ) : !canTransact ? (
         <Alert
@@ -355,7 +381,7 @@ export default function ManageAsset(props: ManageAssetProps) {
                 <Button size="md" variant="secondary" disabled title={`Locked until the rent has finished and the ${assetWord.toLowerCase()} has been claimed back.`}>
                   Transfer
                 </Button>
-              ) : (
+              ) : byEmailAccount && !sendsHere ? null : (
                 <Button size="md" variant="secondary" href={`${tokenHref}/transfer`}>
                   Transfer
                 </Button>
@@ -364,7 +390,7 @@ export default function ManageAsset(props: ManageAssetProps) {
             {d.kind === "estate" || d.kind === "parcel" ? <p className="shop-land-page__sub">{d.description || "No description"}</p> : null}
           </section>
 
-          {reported && !order ? null : (
+          {(reported || (byEmailAccount && !tradesHere)) && !order ? null : (
             <section className="shop-land-box" aria-labelledby="shop-land-sell">
               <div className="shop-land-box__head">
                 <h2 id="shop-land-sell">{order ? "Selling" : "Sell"}</h2>
@@ -372,8 +398,8 @@ export default function ManageAsset(props: ManageAssetProps) {
                   <Button size="sm" variant="secondary" href={`${tokenHref}/cancel`}>
                     Remove listing
                   </Button>
-                ) : locked || (sendsHere && !tradesHere) ? (
-                  <Button size="sm" disabled title={locked ? `Locked until the rent has finished and the ${assetWord.toLowerCase()} has been claimed back.` : "Listing it for sale needs a web3 wallet."}>
+                ) : byEmailAccount && !tradesHere ? null : locked ? (
+                  <Button size="sm" disabled title={`Locked until the rent has finished and the ${assetWord.toLowerCase()} has been claimed back.`}>
                     {order ? "Edit listing" : "List for sale"}
                   </Button>
                 ) : (
@@ -397,7 +423,7 @@ export default function ManageAsset(props: ManageAssetProps) {
             </section>
           )}
 
-          {reported && !rental ? null : (
+          {(reported || (byEmailAccount && !tradesHere)) && !rental ? null : (
             <RentBox
               rental={rental}
               earlier={isRentalOpen(rental) && !sameAddress(rental?.lessor, account)}

@@ -339,6 +339,9 @@
   border: 0;
   border-top: 1px solid var(--dcl-transparencies-white-20);
 }
+.shop-pdp .shop-detail__bought {
+  margin-top: var(--dcl-space-24);
+}
 
 /* Figma pdp-buy-section, types owner-sale and owner-remove: the price when listed, then the lg buttons across the column,
    16px apart. */
@@ -735,7 +738,8 @@
   }
   .shop-pdp .shop-pay,
   .shop-pdp .shop-pdp__nfs,
-  .shop-pdp .shop-detail__manage {
+  .shop-pdp .shop-detail__manage,
+  .shop-pdp .shop-detail__bought {
     order: 4;
   }
   /* The buy section's rule stays on top of it, as on desktop (Figma's pdp-buy-section). */

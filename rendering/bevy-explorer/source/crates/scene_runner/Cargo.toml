@@ -17,6 +17,7 @@ common = { workspace = true }
 dcl_component = { workspace = true }
 dcl_types = { workspace = true }
 ipfs = { workspace = true }
+dcl-imposter-tiles = { workspace = true }
 comms = { workspace = true }
 ui_core = { workspace = true }
 console = { workspace = true }
@@ -51,7 +52,6 @@ itertools = { workspace = true }
 analytics = { workspace = true }
 bevy_dui = { workspace = true }
 rand = { workspace = true }
-crc = { workspace = true }
 system_bridge = { workspace = true }
 multihash-codetable = { workspace = true }
 base64 = { workspace = true }

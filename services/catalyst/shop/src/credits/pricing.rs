@@ -322,11 +322,8 @@ impl Market for LocalMarket {
             .get("effective")
             .and_then(json_as_i64)
             .unwrap_or(0);
-        if expiration != 0 && expiration <= now_ms {
-            return Ok(TradeLookup::Closed("expired".to_string()));
-        }
-        if effective > now_ms {
-            return Ok(TradeLookup::Closed("not yet effective".to_string()));
+        if let Some(why) = crate::market::trades::outside_its_dates(expiration, effective, now_ms) {
+            return Ok(TradeLookup::Closed(why.to_string()));
         }
         let status = crate::market::trade_events::status_of(&self.pool, trade_id)
             .await

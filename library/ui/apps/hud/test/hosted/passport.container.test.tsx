@@ -12,6 +12,7 @@ import type { Profile } from '@explorer-core/engine/protocol'
 import { pending } from '@explorer-core/lib/analytics'
 import passportStyles from '../../features/profile/ProfilePassport.module.css'
 import { openWebShop } from '../../features/shop/whereShopOpens'
+import { setBackpackOpener } from '../../features/backpack/backpackOpener'
 
 // The web Shop opens in a new tab: only that it was asked for is checked. The claim-a-NAME link stays the module's.
 vi.mock('../../features/shop/whereShopOpens', async (original) => ({
@@ -33,6 +34,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [] })))
 })
 afterEach(() => vi.unstubAllGlobals())
+afterEach(() => setBackpackOpener(null))
 
 async function renderWithSession(node: React.ReactNode, mutate?: (s: EngineSession) => void): Promise<EngineSession> {
   const s = fakeSession()
@@ -516,7 +518,7 @@ describe('closing a passport with unsaved edits', () => {
       goToBackpack = onBackpack
       return 'opened' as const
     })
-    const s = await renderWithSession(<PopupHost />, (s) => {
+    await renderWithSession(<PopupHost />, (s) => {
       s.profile = fakeProfileState({ data: me })
       s.shop = { ...s.shop, openItem, buyItem }
     })
@@ -532,10 +534,13 @@ describe('closing a passport with unsaved edits', () => {
     expect(screen.getByLabelText('About me')).toBeTruthy()
     expect(openItem).not.toHaveBeenCalled()
 
+    const opener = vi.fn()
+    setBackpackOpener(opener)
     act(() => goToBackpack?.())
     expect(await screen.findByText('Discard changes?')).toBeTruthy()
     await userEvent.click(screen.getByRole('button', { name: 'Discard' }))
-    expect(s.backpack.show).toHaveBeenCalledTimes(1)
+    // on the tab holding what was bought: a wearable's
+    expect(opener.mock.calls).toEqual([['wearables']])
     expect(screen.queryByLabelText('About me')).toBeNull()
     expect(openItem).not.toHaveBeenCalled()
   })

@@ -157,6 +157,22 @@ describe('wearables domain', () => {
     await fit(1)
   })
 
+  it("matches the grid's items to worn ones spelled in another case", async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().backpack.query({ page: 0, pageSize: 16 }))
+    const { requestId } = h.driver.last('catalogQuery') as { requestId: number }
+    h.driver.emit({ kind: 'catalogPage', catalog: 'wearables', items: [wearable('urn:Hat'), wearable('urn:hair')], total: 2, failed: false, requestId })
+    const worn = (): string[] => h.session().backpack.list.filter((w) => w.equipped).map((w) => w.urn)
+    h.driver.emit({ kind: 'wearables', equipped: [wearable('urn:hat', true)] })
+    expect(worn()).toEqual(['urn:Hat'])
+    h.driver.emit({ kind: 'wearables', equipped: [] })
+    expect(worn()).toEqual([])
+    act(() => h.session().backpack.equip(['urn:hat']))
+    expect(worn()).toEqual(['urn:Hat'])
+    expect(h.session().backpack.equipped.map((w) => w.urn)).toEqual(['urn:Hat'])
+  })
+
   it.each(['EQUIP', 'double-click', 'Unequip Hat'])('%s waits for the full look when the first page arrives early', async (action) => {
     const h = renderSession()
     await enterAsGuest(h)

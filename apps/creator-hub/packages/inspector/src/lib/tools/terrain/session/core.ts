@@ -267,6 +267,9 @@ export function installCore(shared: Shared): void {
 
   shared.waterEntities = new Map<string, { entity: Entity; src: string }>();
 
+  /** Materials each water model has, by its path, which names its content. */
+  shared.waterMaterials = new Map<string, number>();
+
   /** Ripple entities an earlier build left under the water bodies, to remove. */
   shared.rippleEntities = [];
 
@@ -420,6 +423,8 @@ export function installCore(shared: Shared): void {
 
   /** `terrain.json` as this session last read or wrote it; null before the first load. */
   shared.settingsText = null;
+
+  shared.loadFailed = false;
 
   // Stroke state
   shared.stroking = false;

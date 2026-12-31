@@ -30,7 +30,6 @@ function show(
     creditsBalance?: UsdCents | null;
     cardPurchases?: "open" | "paused";
     manaBalance?: ManaWei | null;
-    setupUrl?: string;
     sale?: { was: number; until?: number; offerStock: { claimed: number; total: number } | null; unitsLeft: number | null } | null;
     resale?: { soldOut: boolean; onViewAll(): void } | null;
     onBuyNow?: () => void;
@@ -52,7 +51,6 @@ function show(
         creditsBalance={opts.creditsBalance}
         cardPurchases={opts.cardPurchases}
         manaBalance={opts.manaBalance}
-        setupUrl={opts.setupUrl}
         sale={opts.sale}
         resale={opts.resale}
         onBuyNow={opts.onBuyNow}
@@ -349,35 +347,6 @@ describe("a MANA-only purchase", () => {
     expect(screen.getByTestId("price-network")).toHaveAttribute("data-network", "polygon");
     expect(panel.textContent).not.toMatch(/Credit/);
     expect(panel.textContent).not.toContain("This purchase is paid in MANA");
-    expect(screen.queryByTestId("what-you-need")).toBeNull();
-    expect(screen.queryByRole("link", { name: "Set up a wallet" })).toBeNull();
-  });
-
-  it("web2 NAME resale on Ethereum: the panel as ever, Buy and 'What do I need to buy this?' open what it takes, no cart", () => {
-    const switchAccount = vi.fn();
-    const { onBuy } = show(nameResale(web2()), web2(), { wallet: { onSwitchAccount: switchAccount }, setupUrl: "https://example.org/wallets" });
-    const panel = screen.getByTestId("payment-panel");
-    expect(screen.getByTestId("price-network")).toHaveAttribute("data-network", "ethereum");
-    expect(panel.textContent).not.toMatch(/Credit/);
-    // No guidance box in the panel: it is the dialog's.
-    expect(panel.textContent).not.toContain("This purchase is paid in MANA");
-    expect(screen.getByTestId("cta-add-to-cart")).toBeDisabled();
-    const buy = screen.getByTestId("cta-buy-guide");
-    expect(buy).toHaveAccessibleName("Buy with MANA");
-    fireEvent.click(buy);
-    expect(onBuy).not.toHaveBeenCalled();
-    const guide = screen.getByTestId("buy-guide");
-    expect(guide.textContent).toContain("MANA on Ethereum");
-    expect(guide.textContent).toContain("ETH on Ethereum");
-    expect(within(guide).getByRole("link", { name: "Learn how to set one up" })).toHaveAttribute("href", "https://example.org/wallets");
-    fireEvent.click(within(guide).getByRole("button", { name: "Switch to a web3 wallet" }));
-    expect(switchAccount).toHaveBeenCalledOnce();
-  });
-
-  it("web2 on Ethereum: 'What do I need to buy this?' opens the same guide", () => {
-    show(nameResale(web2()), web2());
-    fireEvent.click(screen.getByTestId("what-you-need"));
-    expect(screen.getByTestId("buy-guide")).toBeInTheDocument();
   });
 
   it("web2 on Ethereum, paying from its own address: Buy opens that purchase, with no word of a wallet and no cart", () => {
@@ -385,8 +354,6 @@ describe("a MANA-only purchase", () => {
     const { onBuy } = show(nameResale(web2()), web2(), { onEthereum: { open, underWay: false } });
     const buy = screen.getByTestId("cta-buy-ethereum");
     expect(buy).toHaveAccessibleName("Buy with MANA");
-    expect(screen.queryByTestId("cta-buy-guide")).toBeNull();
-    expect(screen.queryByTestId("what-you-need")).toBeNull();
     expect(screen.getByTestId("cta-add-to-cart")).toBeDisabled();
     fireEvent.click(buy);
     expect(open).toHaveBeenCalledOnce();
@@ -406,13 +373,33 @@ describe("a MANA-only purchase", () => {
     expect(screen.queryByTestId("cta-buy-ethereum")).toBeNull();
   });
 
-  it("web2 LAND on Ethereum: MANA on Ethereum, what it takes (gas included) in the guide, and no credit wording", () => {
-    show(parcelResale(web2()), web2());
-    const panel = screen.getByTestId("payment-panel");
-    expect(screen.getByTestId("price-network")).toHaveAttribute("data-network", "ethereum");
-    expect(panel.textContent).not.toMatch(/Credit/);
-    fireEvent.click(screen.getByTestId("what-you-need"));
-    expect(screen.getByTestId("buy-guide").textContent).toContain("ETH on Ethereum, to pay the network fee (gas)");
+  it("an email account that can't pay on Ethereum sees the price, nothing to press and no word of a wallet", () => {
+    show(parcelResale(web2()), web2(), { wallet: { onConnectWallet: vi.fn() } });
+    expect(screen.queryByRole("button", { name: /wallet/i })).toBeNull();
+    expect(screen.queryByText(/wallet/i)).toBeNull();
+    expect(screen.getByTestId("item-price")).toHaveTextContent(/\d/);
+    expect(screen.queryAllByRole("button")).toEqual([]);
+    expect(screen.queryByTestId("buy-bar")).toBeNull();
+  });
+
+  it("one nobody knows how it signed in is told to sign in again, and nothing of the wallet here", () => {
+    const signIn = vi.fn();
+    show(wearableResale(web3()), web3(), { wallet: { accountMismatch: true, signInUnknown: true, walletAccount: BOOK.reseller, onSignIn: signIn, onSwitchAccount: vi.fn() } });
+    const notice = screen.getByTestId("account-mismatch");
+    expect(notice).toHaveTextContent("Sign in again to continue.");
+    expect(notice).not.toHaveTextContent(/wallet/i);
+    fireEvent.click(within(notice).getByRole("button", { name: "Sign in" }));
+    expect(signIn).toHaveBeenCalledOnce();
+  });
+
+  it("an email account that signs in again before it buys on Ethereum: the price, why, and Sign in in the place of Buy", () => {
+    const signIn = vi.fn();
+    show(parcelResale(web2()), web2(), { wallet: { signsInFirst: true, onSignIn: signIn, onConnectWallet: vi.fn() } });
+    expect(screen.getByTestId("item-price")).toHaveTextContent(/\d/);
+    expect(screen.getByRole("alert")).toHaveTextContent(/^Sign in again to continue\.$/);
+    expect(screen.queryByText(/wallet/i)).toBeNull();
+    fireEvent.click(screen.getByTestId("cta-sign-in"));
+    expect(signIn).toHaveBeenCalledOnce();
   });
 
   it("a wallet on another account than the session: explicit switch before a MANA purchase", () => {

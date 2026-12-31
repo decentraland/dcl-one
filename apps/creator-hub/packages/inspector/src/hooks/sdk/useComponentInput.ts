@@ -9,6 +9,7 @@ import { getValue, setValue } from '../../lib/logic/get-set-value';
 import type { Component } from '../../lib/sdk/components';
 import { MIXED_VALUE } from '../../components/ui/utils';
 import { getComponentValue, isLastWriteWinComponent, useComponentValue } from './useComponentValue';
+import { useChangedInput } from './useChangedInput';
 import { useSdk } from './useSdk';
 import { useChange } from './useChange';
 
@@ -169,6 +170,8 @@ export const useComponentInput = <ComponentValueType extends object, InputType e
     setIsValid(validate(input));
   }, [input, ...deps]);
 
+  const getChange = useChangedInput(entity, component, componentValue, fromComponentValueToInput);
+
   const getProps = useCallback(
     (
       path: NestedKey<InputType>,
@@ -183,9 +186,10 @@ export const useComponentInput = <ComponentValueType extends object, InputType e
         onChange: handleUpdate(path, getter),
         onFocus: handleFocus(path),
         onBlur: handleBlur,
+        ...getChange(path),
       };
     },
-    [handleUpdate, handleFocus, handleBlur, input],
+    [handleUpdate, handleFocus, handleBlur, input, getChange],
   );
 
   return { getInputProps: getProps, isValid };

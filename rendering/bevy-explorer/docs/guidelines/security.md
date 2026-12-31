@@ -238,6 +238,10 @@ from a trusted proxy that overwrites the client-supplied header.
 
 ## Scene signed fetch
 
+The engine signs only HTTPS and WSS destinations for `signedFetch` and `getHeaders`.
+Preview and loopback also allow HTTP and WS. Signing does not grant permission to send
+a request or change the transport's address checks.
+
 For `signedFetch` and `getHeaders`, scene-runtime Rust hashes the UTF-8 bytes of the
 snapshotted body before queuing the signing request. An empty string produces the SHA-256
 digest of zero bytes. An absent or null body omits the digest. The engine accepts a supplied

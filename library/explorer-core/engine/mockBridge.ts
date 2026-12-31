@@ -1478,7 +1478,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'getEmotes') {
-      reply({ kind: 'emotes', emotes: mockEquippedEmotes() })
+      reply({ kind: 'emotes', emotes: mockEquippedEmotes(), ...(msg.requestId !== undefined ? { requestId: msg.requestId } : {}) })
       return
     }
     if (msg.kind === 'triggerEmote') return // no-op in the mock

@@ -26,6 +26,7 @@ import {
 
 import type { EditorComponents } from '../../components';
 import { CoreComponents, EditorComponentNames } from '../../components';
+import { syncPlatformTween } from '../platform-tween';
 import updateSelectedEntity from '../update-selected-entity';
 import { addChild } from '../add-child';
 import type { EnumEntity } from '../../enum-entity';
@@ -394,6 +395,8 @@ export function addAsset(engine: IEngine) {
           }
         }
       }
+
+      for (const entity of entities.values()) syncPlatformTween(engine, entity);
 
       // Rewrite Trigger `actions[].id` / `conditions[].id` placeholder strings
       // ({self:Component} / {N:Component}) into the numeric IDs allocated above.

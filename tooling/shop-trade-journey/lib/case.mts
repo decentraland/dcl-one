@@ -1,16 +1,15 @@
 // What the catalogue's use cases share: how a variant is written, what the ones that can't run yet wait for, and the
 // checks that many of them make.
-import { parseEther } from "viem";
+import { encodeFunctionData, erc20Abi, parseEther, toHex } from "viem";
 import { signIn } from "./actor.mts";
 import type { StepTools } from "./evidence.mts";
 import { isSet, permit, type Permission } from "./direct.mts";
 import { AMOY } from "./places.mts";
 import { inMyItems, PAGE_MS, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { appears, catalogue, text, type Item, type ItemRow, type Token } from "./shop.mts";
-import { seesAllowance, seesMana } from "./stage.mts";
+import { seesAllowance, seesMana, seesOnChain } from "./stage.mts";
 
 export const INBOX = "its steps for an account that signs in by email";
-export const STRIPE = "Stripe in test mode, with the card flag on";
 export const TRANSAK = "Transak, which the site has no settings for";
 export const SALES = "the site's list of sales, which is turned off there";
 export const CREATOR = "the creator's collections on Amoy, approved by a curator";
@@ -46,7 +45,7 @@ export const asItem = (r: ItemRow): Item => ({ contract: r.contractAddress.toLow
 export const fromStore = (r: ItemRow) => r.priceCurrency === "MANA" && !r.tradeId && r.available > 0;
 
 /** What follows a purchase of one item, whichever way it was paid. */
-export const owned = (c: Context, x: Person, token: () => Token): Step => ({ name: `${x.name} sees it in My items`, part: "then", actor: x.name, run: (s) => inMyItems(c, s, x, [token()]) });
+export const owned = (c: Context, x: Person, token: () => Token, shelf?: string): Step => ({ name: `${x.name} sees it in My items`, part: "then", actor: x.name, run: (s) => inMyItems(c, s, x, [token()], shelf) });
 
 export const errorSaid = async (x: Person, s: StepTools): Promise<string> => {
   await appears(x.page, s, x.page.getByTestId("buy-error"));
@@ -61,6 +60,7 @@ export type Variant = Omit<Scenario, "id" | "uc" | "title"> & { v: string; title
 /** A use case's variants, numbered as in the catalogue. */
 export const variants = (uc: string, title: string, list: Variant[]): Scenario[] => list.map(({ v, ...rest }) => ({ ...rest, id: `${uc}${v}`, uc: `${uc}${v}`, title: `${title}: ${rest.title}` }));
 
+export const NAME_LISTINGS = ["9000", "9500"] as const;
 export const STAGED_FUNDS = "Staged: the MANA of the email account, which holds none. Only this run's window sees it.";
 /** A signs in on the page itself, with the code that comes to its inbox. */
 export const signsInByEmail = (c: Context): Step => ({
@@ -74,7 +74,10 @@ export const seesFunds = (c: Context, x: Person, mana: string, at = AMOY): Step 
   actor: "Staged",
   async run() {
     if (!x.wallet.holds) throw new Error("what an account holds is staged only in a run that sends nothing");
-    await seesMana(x.page, x.address, parseEther(mana), at);
+    const wei = parseEther(mana);
+    if (x.mail || at === AMOY) return seesMana(x.page, x.address, wei, at);
+    const balance = encodeFunctionData({ abi: erc20Abi, functionName: "balanceOf", args: [x.address] }).toLowerCase();
+    await seesOnChain(x, at, (to, data) => (to === at.mana && data.toLowerCase() === balance ? toHex(wei, { size: 32 }) : null));
   },
 });
 

@@ -27,14 +27,16 @@
 //!   alone, so when the wallet cannot cover that part the charge is debited
 //!   and settled without it, the part stays on the row (`unpaid_credits`)
 //!   and the reconciler's full pass retries it ([`settle_unpaid_headroom`]).
-//!   The authorization becomes `consumed`
-//!   whatever it was (`retired`, `released`, `expired`: a cancel or an expiry
-//!   is not proof a signed credit went unused), and its hash is queued for
-//!   revocation. A debit the balance cannot cover rolls back and is retried
-//!   by the reconciler's full pass. A credit used after its hold was released
-//!   or expired, one consumed near its MANA cap, and one its wallet cannot
-//!   cover each queue an alert (`alerts.rs`): the first two in the
-//!   settlement's transaction, the last once that rolled back.
+//!   A first log the index finds after a later one settled as the purchase
+//!   debits what the two cost in the order of the chain, less that purchase.
+//!   The authorization becomes `consumed` whatever it was (`retired`,
+//!   `released`, `expired`: a cancel or an expiry is not proof a signed
+//!   credit went unused), and its hash is queued for revocation. A debit the
+//!   balance cannot cover rolls back and is retried by the next passes over
+//!   its block and the reconciler's full pass. A credit used after its hold
+//!   was released or expired, one consumed near its MANA cap, and one its
+//!   wallet cannot cover each queue an alert (`alerts.rs`): the first two in
+//!   the settlement's transaction, the last once that rolled back.
 //! - **Reporting** (`credits-settlement-report` in expiry dispatch): one
 //!   leased writer publishes the settlement gauges and checks daily for
 //!   stale processing orders, even when no revoker is configured.
@@ -1159,11 +1161,18 @@ impl Credits {
                 kind: DEFERRED.to_string(),
             });
         }
-        let settled: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM credits.usage_settlements WHERE authorization_id = $1",
+        // The credit's first settled use: whether it comes after this log
+        // (the index can find an earlier use late), and what it consumed.
+        let settled: Option<(bool, Option<String>)> = sqlx::query_as(
+            "SELECT (s.block_number, s.log_index) > ($2, $3), u.value_wei::text \
+             FROM credits.usage_settlements s \
+             LEFT JOIN credits.usages u USING (chain_id, block_number, log_index) \
+             WHERE s.authorization_id = $1 ORDER BY s.block_number, s.log_index LIMIT 1",
         )
         .bind(&c.salt)
-        .fetch_one(&mut *tx)
+        .bind(c.block_number)
+        .bind(c.log_index)
+        .fetch_optional(&mut *tx)
         .await?;
         let line_rows = sqlx::query(
             "SELECT position, charged_cents, trade_id, sale_kind, registered_name FROM credits.authorization_lines \
@@ -1189,14 +1198,19 @@ impl Credits {
             tracing::warn!(credit = %c.salt, %address, sender = %c.sender, "credits-settlement: a credit this node signed for one wallet was used by another; debiting the signer's wallet");
         }
         // The headroom a first use consumed is a debit of its own, after the charge.
-        let (paid_as, credits, headroom) = if settled == 0 {
-            let headroom = match first_use_excess_credits(
-                &c.value_wei,
+        let excess = |value: &str| {
+            first_use_excess_credits(
+                value,
                 &amount_wei,
                 purchase_wei.as_deref(),
                 oracle_rate.as_deref(),
                 oracle_decimals,
-            ) {
+            )
+        };
+        let remainder =
+            |value: &str| remainder_credits(value, oracle_rate.as_deref(), oracle_decimals);
+        let (paid_as, credits, headroom) = if settled.is_none() {
+            let headroom = match excess(&c.value_wei) {
                 Some(credits) => credits,
                 None => {
                     tracing::error!(credit = %c.salt, value = %c.value_wei, signed = %amount_wei, purchase = ?purchase_wei, "credits-settlement: a first use consumed more than its purchase's share and it cannot be priced (no oracle rate, or a value out of range); the charge alone is debited");
@@ -1209,7 +1223,17 @@ impl Credits {
                 headroom,
             )
         } else {
-            match remainder_credits(&c.value_wei, oracle_rate.as_deref(), oracle_decimals) {
+            let priced = match &settled {
+                // The later use paid as the purchase. It owes its price as a
+                // remainder, less the headroom it was debited, and this one
+                // its own headroom.
+                Some((true, Some(later))) => excess(&c.value_wei)
+                    .zip(remainder(later))
+                    .zip(excess(later))
+                    .map(|((own, rest), counted)| own + rest - counted),
+                _ => remainder(&c.value_wei),
+            };
+            match priced {
                 Some(credits) => ("remainder", credits, 0),
                 None => {
                     tracing::error!(credit = %c.salt, value = %c.value_wei, "credits-settlement: a remainder was spent on a credit without an oracle rate; nothing to price it with");
@@ -1254,7 +1278,7 @@ impl Credits {
         };
         // A credit's first use pays with the price it held; a remainder, or a
         // use after the hold ended, holds nothing.
-        let was_held = settled == 0 && newly_consumed && !recovered;
+        let was_held = settled.is_none() && newly_consumed && !recovered;
         // Out of the held set before the debit: the wallet's held sum counts
         // `authorized` and `retired` pledges, and this credit's own pledge is
         // the one being paid, not a hold against it. A refused debit rolls
@@ -1272,7 +1296,7 @@ impl Credits {
             Err(ApiError::Database(e)) => return Err(ApiError::Database(e)),
             Err(e) => {
                 tx.rollback().await?;
-                tracing::error!(credit = %c.salt, %address, kind, error = %e, "credit-used debit FAILED: the credit was used on chain but the wallet cannot cover it; retried by the reconciler's full pass");
+                tracing::error!(credit = %c.salt, %address, kind, error = %e, "credit-used debit FAILED: the credit was used on chain but the wallet cannot cover it; retried by the next passes over its block and the reconciler's full pass");
                 // Once per log, however often the fold retries it. A failed
                 // insert is logged and the pass goes on: the next fold retries
                 // the debit and queues the alert then.

@@ -1,24 +1,27 @@
 // The catalogue's purchases with Credits: a new item, alone or with MANA for the rest. The cart takes its own from here.
+import { EMAIL_CANCELLED } from "./email-cancelled.mts";
+import { matchedMint } from "./actor.mts";
+import { copyPage } from "./watch.mts";
 import { formatEther, parseEther } from "viem";
 import { byEmail, CREATOR, mustSay, needsGas, owned, seesFunds, seesPermission, variants, waits } from "./case.mts";
 import { mintsAfter } from "./chain.mts";
 import { AMOY_CREDITS_MANAGER } from "./contracts.mts";
-import { creditsOf, creditsOff, endOf, purchasesOf, settledOrBack } from "./credits.mts";
+import { centsOf, creditsOf, creditsOff, endOf, heldOrSpent, purchasesOf, released, settledOrBack, SPLIT_OFF, splitOff, startsFrom, type Cents } from "./credits.mts";
 import { Waiting, type Stops } from "./evidence.mts";
 import { buyOne, CREATOR_NOTICE, creditsDown, hasCredits, PAGE_MS, purchase, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { appears, buyButton, figure, followPurchase, itemUrl, payButton, priceIn, reviewItem, text, type Token } from "./shop.mts";
-import { fakeCredits, fakeRelay, seesCredits } from "./stage.mts";
+import { fakeCredits, fakeRelay, seesCredits, watchMana } from "./stage.mts";
 import { buysWithCredits, whenRelayIsDown } from "./stops.mts";
 
 export const STAGED_CREDIT = "Staged: the site's answer when the page asks it for the Credits, so none are held.";
-export const STAGED_CREDITS = "Staged: the Credits of the email account, which has none. Only this run's window sees them.";
-/** The page shows it to have this many, in a run that sends nothing. */
-export const holdsCredits = (c: Context, x: Person, credits: number): Step => ({
+export const STAGED_CREDITS = "Staged: how many Credits the email account has, whatever it has. Only this run's window sees them.";
+/** The page shows it to have this many, in a run that sends nothing. `grows`: and what it buys afterwards. */
+export const holdsCredits = (c: Context, x: Person, credits: number, grows = false): Step => ({
   name: `${x.name} has ${credits} Credits`, part: "given",
   actor: "Staged",
   async run() {
     if (!x.wallet.holds) throw new Error("what an account has is staged only in a run that sends nothing");
-    await seesCredits(x, credits);
+    await seesCredits(x, credits, grows);
   },
 });
 /** A run that sends nothing asks the site for no Credits either: its page gets made-up ones. */
@@ -46,6 +49,7 @@ const buys = (c: Context, has: (got: (credits: number) => void) => Step, relayIs
         return bought.detail;
       },
     },
+    copyPage(c, c.a, () => token),
     creditsDown(c, c.a, () => had, () => price),
     owned(c, c.a, () => token),
   ];
@@ -100,22 +104,30 @@ export const WITH_CREDITS = variants("UC-02", "Buy a new item with Credits", [
     steps(c) {
       let [had, price] = [NaN, NaN];
       let salt: string;
-      let since: bigint;
+      let since: bigint, beforePost: number;
+      let before: Cents;
+      const now = () => centsOf(c.a.key, c.a.address, c.sites);
+      const credits = () => creditsOf(c.a.key, c.a.address, c.sites);
       return [
-        hasCredits(c, c.a, (credits) => (had = credits)),
+        hasCredits(c, c.a),
         {
           name: "A signs the purchase, and leaves the page before an answer comes", part: "when",
           actor: "A",
           asks: [pays(c, () => price)(false)],
           async run(s) {
+            ({ before, had } = await s.wait("no Credits of A's to be on hold", () => startsFrom(now, credits), HELD_MS));
             since = await c.chain.getBlockNumber();
             price = priceIn(await reviewItem(c.a.page, c.sites, c.item, "credits", s));
+            beforePost = c.a.relayed.length;
             const sent = c.a.page.waitForRequest((r) => r.method() === "POST" && new URL(r.url()).pathname.endsWith("/transactions"), { timeout: 2 * PAGE_MS });
             await Promise.all([sent, payButton(c.a.page).click({ timeout: PAGE_MS })]);
             // The wallet signed for no other: this is the purchase to follow.
             salt = (await c.a.wallet.credits[0])!.salt;
             await c.a.page.goto(`${c.sites}/shop`);
             await s.shot("the Shop, right after leaving");
+            const after = await now();
+            const ended = !after.held && endOf(await purchasesOf(c.a.key, c.a.address, c.sites), salt)?.every((p) => p.status === "SETTLED");
+            return heldOrSpent(before, after, price, !!ended);
           },
         },
         {
@@ -126,7 +138,13 @@ export const WITH_CREDITS = variants("UC-02", "Buy a new item with Credits", [
             // From the chain: the site names no transaction for a purchase whose Credits it gave back.
             const minted = async () => (await mintsAfter(c.chain, c.item.contract, c.a.address, since)).filter((t) => t.itemId === c.item.itemId);
             const got = end[0]!.status === "SETTLED" ? await s.wait("the item to be A's on the chain too", async () => ((await minted()).length ? minted() : undefined), PAGE_MS) : await minted();
-            return settledOrBack(end, c.item, got, { had, left: await creditsOf(c.a.key, c.a.address, c.sites), price });
+            const how = settledOrBack(end, c.item, got, { had, left: await credits(), price });
+            if (got[0]) {
+              await matchedMint(c.a, beforePost, got[0].hash);
+              s.sent(got[0].hash, "the relay, for A");
+            }
+            await s.wait("nothing of it to be on hold", async () => released(before, await now(), price, end[0]!.status === "SETTLED") || undefined, PAGE_MS);
+            return `${how}. Nothing of it is on hold`;
           },
         },
       ];
@@ -139,10 +157,52 @@ export const WITH_CREDITS = variants("UC-02", "Buy a new item with Credits", [
   },
   waits("f", "with a creator's discount", CREATOR, "The creator has a discount on the item", "A buys it with Credits", "A paid the discounted price"),
   byEmail("g", "a social account", "a social account the tests can use", ["A signs in with Google", "A buys the item with Credits", "A owns it, and its Credits went down by the price"]),
+  {
+    v: "h", title: "a web2 account with no MANA", email: true, roles: { a: "reviews a purchase with an email account" },
+    note: "The browser sees a funded Credits balance. The MANA read returns zero, then an error.",
+    steps(c) {
+      const review = (unread: boolean): Step => ({
+        name: unread ? "With an unreadable MANA balance, A can still use Credits without a wallet prompt"
+          : "With zero MANA, A sees Credits and no wallet prompt",
+        part: unread ? "then" : "when", actor: "A", onFailure: "goes on",
+        async run(s) {
+          const { page } = c.a;
+          let reads = 0;
+          const restore = await watchMana(c.a, 0n, async () => { reads++; return unread ? "error" : "balance"; });
+          try {
+            await page.goto(itemUrl(c.sites, c.item));
+            await appears(page, s, buyButton(page));
+            const main = page.getByRole("main").first();
+            await appears(page, s, main.locator(".shop-price__credits").first());
+            const prompt = /\b(wallet|metamask|walletconnect|coinbase|rabby)\b/i;
+            const check = (words: string) => {
+              const line = words.split("\n").find((line) => prompt.test(line));
+              if (line) throw new Error(`The account sees “${line.trim()}”`);
+            };
+            check(await main.innerText());
+            await buyButton(page).click();
+            const dialog = page.getByRole("dialog");
+            const cost = dialog.getByTestId("buy-modal-asset").locator(".shop-price__credits");
+            await appears(page, s, cost);
+            await appears(page, s, payButton(page));
+            await s.wait("the account's MANA read", async () => reads || undefined, PAGE_MS);
+            const mana = page.getByTestId("pay-with-mana");
+            if (await mana.waitFor({ timeout: 3000 }).then(() => true, () => false)) throw new Error("The purchase offers MANA");
+            check(await dialog.innerText());
+            if (!await payButton(page).isVisible() || !await cost.isVisible()) throw new Error("A cannot buy with Credits");
+            await s.shot(unread ? "Credits after the balance read failed" : "Credits with zero MANA");
+            return `${(await cost.innerText()).trim()} Credits`;
+          } finally { await restore(); }
+        },
+      });
+      return [holdsCredits(c, c.a, 100000), review(false), review(true)];
+    },
+  },
+  EMAIL_CANCELLED,
 ]);
 
 /** A has a part of the price, which only shows what these cases are about when that isn't all of it. */
-const hasOneCredit = (c: Context): Step => ({
+const hasOneCredit = (c: Context, got: (price: number) => void = () => {}): Step => ({
   ...holdsCredits(c, c.a, 1),
   async run(s) {
     await seesCredits(c.a, 1);
@@ -152,13 +212,13 @@ const hasOneCredit = (c: Context): Step => ({
       return price ? { price } : undefined;
     }, PAGE_MS);
     if (price < 2) throw new Waiting("an item that costs two Credits or more");
+    got(price);
     return `The item costs ${price} Credits`;
   },
 });
-const TOGETHER = "the switch that lets Credits and MANA pay for one item, which is off there";
 export const WITH_BOTH: readonly Scenario[] = variants("UC-03", "Pay with Credits and MANA together", [
   {
-    v: "a", title: "a wallet account", roles: { a: one }, missing: CREATOR_NOTICE, staged: `Staged: A's Credits, fewer than it has, its MANA, and its permission to spend it. ${STAGED_CREDIT}`,
+    v: "a", title: "a wallet account", roles: { a: one }, missing: CREATOR_NOTICE, pending: splitOff, staged: `Staged: A's Credits, fewer than it has, its MANA, and its permission to spend it. ${STAGED_CREDIT}`,
     steps(c) {
       let mana!: string;
       let token!: Token;
@@ -172,7 +232,7 @@ export const WITH_BOTH: readonly Scenario[] = variants("UC-03", "Pay with Credit
           actor: "A",
           async run(s) {
             await opensPurchase(c, c.a, s, "pay-with-mana");
-            if ((await c.a.page.getByTestId("pay-with-credits").getAttribute("aria-disabled")) === "true") throw new Waiting(TOGETHER);
+            if ((await c.a.page.getByTestId("pay-with-credits").getAttribute("aria-disabled")) === "true") throw new Error("the switch is on, and Credits can't be ticked");
             await payButton(c.a.page).waitFor({ timeout: PAGE_MS });
             await s.shot("each one's part");
             if ((await ticked(c.a)) !== "credits and mana") throw new Error(`what comes ticked is ${await ticked(c.a)}`);
@@ -198,25 +258,29 @@ export const WITH_BOTH: readonly Scenario[] = variants("UC-03", "Pay with Credit
             return `Paid 1 Credit and ${formatEther(bought.spent)} MANA`;
           },
         },
+        copyPage(c, c.a, () => token),
         owned(c, c.a, () => token),
       ];
     },
   },
   {
-    v: "b", title: "together they don't cover the price", roles: { a: one }, note: "Staged: A's Credits and MANA, fewer than it has.",
-    steps: (c) => [
-      hasOneCredit(c),
-      seesFunds(c, c.a, "0.01"),
-      { name: "A opens the purchase", part: "when", actor: "A", run: (s) => opensPurchase(c, c.a, s, "buy-modal-insufficient") },
-      {
-        name: "The Shop says how many Credits are missing, and doesn't let A buy", part: "then",
-        actor: "A",
-        async run() {
-          if (await payButton(c.a.page).count()) throw new Error("the dialog lets A buy");
-          return mustSay(await text(c.a.page, "buy-modal-insufficient"), /need to buy \d[\d,]* Credits/);
+    v: "b", title: "together they don't cover the price", roles: { a: one }, pending: splitOff, note: "Staged: A's Credits and MANA, fewer than it has.",
+    steps(c) {
+      let price = NaN;
+      return [
+        hasOneCredit(c, (p) => (price = p)),
+        seesFunds(c, c.a, "0.01"),
+        { name: "A opens the purchase", part: "when", actor: "A", run: (s) => opensPurchase(c, c.a, s, "buy-modal-insufficient") },
+        {
+          name: "The Shop says how many Credits are missing, and doesn't let A buy", part: "then",
+          actor: "A",
+          async run() {
+            if (await payButton(c.a.page).count()) throw new Error("the dialog lets A buy");
+            return mustSay(await text(c.a.page, "buy-modal-insufficient"), new RegExp(`need to buy ${(price - 1).toLocaleString("en-US")} Credits`));
+          },
         },
-      },
-    ],
+      ];
+    },
   },
-  byEmail("c", "an email account isn't offered it", TOGETHER, ["A signs in with the code from the email", "A opens the purchase", "The two can't be ticked together"]),
+  byEmail("c", "an email account isn't offered it", SPLIT_OFF, ["A signs in with the code from the email", "A opens the purchase", "The two can't be ticked together"]),
 ]);

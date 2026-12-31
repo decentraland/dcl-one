@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { maxUint256 } from "viem";
-import { polygonAmoy } from "viem/chains";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { polygonAmoy, sepolia } from "viem/chains";
 import { startsWith } from "./case.mts";
+import { SEPOLIA_ESTATES, SEPOLIA_LAND } from "./contracts.mts";
 import type { Context, Person } from "./scenarios.mts";
-import { holds, noGas, offered, onSale } from "./given.mts";
+import { COPIES, holds, noGas, offered, onSale } from "./given.mts";
+import { AMOY, SEPOLIA } from "./places.mts";
 
 const person = (name: string) => ({ name, wallet: { sent: [] as string[] } });
 const context = (gas: boolean) => ({ gas, a: person("A"), b: person("B"), item: {} }) as never;
@@ -31,7 +34,21 @@ describe("what a case starts from", () => {
   };
   it("is staged in a run that sends nothing", () => assert.deepEqual(actors(false), [["Staged", "given"], ["Staged", "given"]]));
   it("is made by its owner in one that sends, after the permission it takes", () => {
-    assert.deepEqual(actors(true), [["Chain", "given"], ["A", "given"], ["Chain", "given"], ["B", "given"]]);
+    assert.deepEqual(actors(true), [["Chain", "given"], ["A", "given"], ["Chain", "given"], ["B", "given"], ["B", "then"]]);
+  });
+});
+
+describe("an offer that only the run's windows see", () => {
+  const key = generatePrivateKey();
+  const windows = () => ["A", "B"].map((name) => ({ name, key, address: privateKeyToAccount(key).address, wallet: { holds: true, reads: [] as unknown[] }, page: { route: async () => {}, unroute: async () => {} } }));
+  it("comes with its maker's permission for the MANA on Sepolia, and with the real one on Amoy", async () => {
+    const reads = async (at: typeof SEPOLIA, of?: string) => {
+      const [a, b] = windows();
+      const c = { gas: false, a, b, chain: { chain: at.chain, readContract: async () => 0n } } as unknown as Context;
+      await offered(c, c.b, c.a, () => ({ contract: SEPOLIA_LAND, tokenId: "1" }), "1", { pages: { ...COPIES, at, ...(of ? { of } : {}) } })[0]!.run({} as never);
+      return [a!.wallet.reads.length, b!.wallet.reads.length];
+    };
+    assert.deepEqual([await reads(SEPOLIA, SEPOLIA_LAND), await reads(AMOY)], [[1, 1], [0, 0]]);
   });
 });
 
@@ -67,5 +84,27 @@ describe("startsWith, in a run that sends nothing", () => {
     assert.deepEqual([await starts(maxUint256, true), await starts(0n, false)], ["The permission is on", "The permission is off"]);
     for (const some of [0n, 5n]) await assert.rejects(starts(some, true), /the permission isn't fully on/);
     for (const some of [maxUint256, 5n]) await assert.rejects(starts(some, false), /the permission isn't fully off/);
+  });
+});
+
+describe("an Estate that A holds, in a run that sends", () => {
+  const [A, B] = [`0x${"a".repeat(40)}`, `0x${"b".repeat(40)}`];
+  /** `has`: each one's Estates, with how many parcels. It gives the one that the use case starts from, and what was sent. */
+  const starts = async (t: TestContext, has: Record<string, [string, number][]>) => {
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      if (url.includes("/bids")) return Response.json({ data: { results: [] } });
+      const owner = new URL(url).searchParams.get("owner")!;
+      return Response.json({ data: (has[owner] ?? []).map(([tokenId, size]) => ({ nft: { tokenId, owner, data: { estate: { size } } }, order: null })) });
+    });
+    const sent: object[] = [];
+    const window = (name: string, address: string) => ({ name, address, wallet: { sent: [], sendOwn: async (tx: object) => void sent.push(tx) } });
+    const c = { gas: true, sites: "https://testnet.example.com", item: { contract: "" }, a: window("A", A), b: window("B", B), chain: { chain: sepolia, readContract: async () => A } } as unknown as Context;
+    let got: { tokenId: string } | undefined;
+    await holds(c, c.a, (token) => (got = token), { contract: SEPOLIA_ESTATES, called: "an Estate" }).run({ note: () => {} } as never);
+    return [got?.tokenId, sent];
+  };
+  it("is its own first one, even with no parcels: nothing is moved before the use case sees that it has none", async (t) => {
+    assert.deepEqual(await starts(t, { [A]: [["1", 0]], [B]: [["2", 3]] }), ["1", []]);
+    assert.deepEqual(await starts(t, { [A]: [["1", 0], ["3", 2]] }), ["1", []]);
   });
 });

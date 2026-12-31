@@ -1,9 +1,12 @@
+import { Color4 } from '@babylonjs/core';
 import type { Node, Scene, UtilityLayerRenderer } from '@babylonjs/core';
 
 /** Editor-only nodes, by name: the parcel grid with its north arrow, the spawn points and the ground grid. */
 const HELPER_NODE_NAMES = ['layout', 'spawn_points', 'BackgroundPlane'];
 const HELPER_MESH_PREFIXES = ['ps-helper-'];
 const SELECTION_HIGHLIGHT_LAYER = 'selection_highlight';
+/** What Babylon calls the sky of its default environment. */
+const SKY = 'BackgroundSkybox';
 
 const scenesWithHiddenHelpers = new WeakSet<Scene>();
 
@@ -71,5 +74,29 @@ export function hideEditorHelpers(scene: Scene, utilityLayers: UtilityLayerRende
     if (restored) return;
     restored = true;
     for (const restore of restores) restore();
+  };
+}
+
+/**
+ * Hides the helpers and the sky, and shows one color ('#rrggbb') behind what is left. Returns a
+ * function that puts all of it back.
+ */
+export function showBackdrop(
+  scene: Scene,
+  utilityLayers: UtilityLayerRenderer[],
+  color: string,
+): () => void {
+  const restoreHelpers = hideEditorHelpers(scene, utilityLayers);
+  const sky = scene.getMeshByName(SKY);
+  const { autoClear, clearColor } = scene;
+  sky?.setEnabled(false);
+  // Off otherwise, as the sky covers what was drawn before.
+  scene.autoClear = true;
+  scene.clearColor = Color4.FromHexString(`${color}ff`);
+  return () => {
+    restoreHelpers();
+    sky?.setEnabled(true);
+    scene.autoClear = autoClear;
+    scene.clearColor = clearColor;
   };
 }

@@ -47,6 +47,7 @@ import { campaignArt, campaignContracts, campaignText } from '@shop/model/campai
 import { tryOnUrn, webNameOfferUrl, webNameUrl, webOutfitUrl, webShopUrl, webTokenUrl } from './itemLinks'
 import { DEFAULT_NAME_RESALE_FILTERS, NAME_RESALES_KEY, resalePageCount, useNameCheck, useNameResales, type NameResale, type NameResaleFilters } from './namesQuery'
 import { ObservedNamePurchases, nameFallbackStatus, purchaseQueries, useBuyCredits, useCreditsBalance, useEthereumManaBalance, useManaBalance, useManaHeld, useShopPurchase } from './purchaseQuery'
+import type { ShopBackpackTab } from './shopProtocol'
 import { categoryGlyph, CreatorName, LandCard, SelectedItemPanel, ShopCard } from './ShopItems'
 import { isSaved, useFavoriteIds, useFavoritePage, useToggleFavorite } from './favoritesQuery'
 import { DEFAULT_LANDS_FILTERS, LANDS_KEY, landPageCount, useLands, type LandsFilters, type ShopLand } from './landsQuery'
@@ -98,7 +99,8 @@ type Rect = { x: number; y: number; width: number; height: number }
 export interface InWorldShopProps {
   shop: ShopState
   profile: ProfileState
-  onNavigate: (page: string) => void
+  /** Opens another page of the menu; the Backpack on the tab a purchase's Go to backpack names. */
+  onNavigate: (page: string, backpackTab?: ShopBackpackTab) => void
   setEngineViewport: (region: EngineViewportRegion, rect: { x: number; y: number; width: number; height: number } | null) => void
   /** The look the avatar wears now (empty until the engine has sent it): try-on swaps one category of it. */
   equipped: Wearable[]
@@ -542,7 +544,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     setNameDraft(name)
     showToast('Preview only: your profile’s name hasn’t changed.')
   }, [])
-  const purchase = useShopPurchase(() => onNavigate('backpack'), {
+  const purchase = useShopPurchase((tab) => onNavigate('backpack', tab), {
     onPreviewName: previewName,
     observed: observedNames,
     // The buyer picked Credits in a mainnet NAME's Choose your payment method: only for the claim that opened it, for its
@@ -1218,6 +1220,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         onAddToCart={pricing === listingKey(shown) ? undefined : addToCart(shown)}
         saved={shownSaved}
         onSave={favouriteIds.data != null ? toggleFavourite(shown, shownSaved) : undefined}
+        resales={marketplaceFlag}
       />
     ) : null
   // The picked NAME on resale, beside its grid as an item's panel: its art, its Ethereum MANA price, and BUY RESALE to
@@ -1531,6 +1534,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                         onOpenOnWeb={() => void openOnWeb(item)}
                         onBuy={(input) => buy(item, input)}
                         emoteTryOn={emoteTryOn}
+                        resales={marketplaceFlag}
                       />
                     )}
                   />
@@ -1631,6 +1635,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                               onOpenOnWeb={() => void openOnWeb(item)}
                               onBuy={(input) => buy(item, input)}
                               emoteTryOn={emoteTryOn}
+                              resales={marketplaceFlag}
                             />
                           ))}
                         </CardGrid>
@@ -1699,6 +1704,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                         onOpenOnWeb={() => void openOnWeb(item)}
                         onBuy={(input) => buy(item, input)}
                         emoteTryOn={emoteTryOn}
+                        resales={marketplaceFlag}
                       />
                     ))}
                   </CardGrid>

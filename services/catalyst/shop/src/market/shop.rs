@@ -27,6 +27,8 @@
 
 #[path = "item_listings.rs"]
 mod item_listings;
+#[cfg(test)]
+pub(crate) use item_listings::explain_token_resale;
 pub(crate) use item_listings::{get_item_listings, get_token_resale};
 #[path = "shop_queries.rs"]
 mod queries;
@@ -709,6 +711,7 @@ pub struct ShopListing {
     pub rarity: String,
     pub category: String,
     pub wearable_category: Option<String>,
+    pub is_smart: bool,
     #[cfg_attr(feature = "ts", ts(type = "\"male\" | \"female\" | \"unisex\" | null"))]
     pub gender: Option<String>,
     pub creator: String,
@@ -808,6 +811,7 @@ pub struct UnifiedListing {
     pub rarity: String,
     pub category: String,
     pub wearable_category: Option<String>,
+    pub is_smart: bool,
     /// `None` is "not an emote", `false` is "plays once"; the key always reaches the wire.
     pub emote_loop: Option<bool>,
     #[cfg_attr(feature = "ts", ts(type = "\"male\" | \"female\" | \"unisex\" | null"))]
@@ -853,6 +857,7 @@ pub struct UnifiedItem {
     pub rarity: String,
     pub category: String,
     pub wearable_category: Option<String>,
+    pub is_smart: bool,
     pub emote_loop: Option<bool>,
     #[cfg_attr(feature = "ts", ts(type = "\"male\" | \"female\" | \"unisex\" | null"))]
     pub gender: Option<String>,
@@ -1045,6 +1050,7 @@ pub async fn shop_listings(
                 rarity: l.rarity,
                 category: l.category,
                 wearable_category: l.wearable_category,
+                is_smart: l.is_smart,
                 gender: l.gender,
                 creator: l.creator,
                 seller: l.seller,
@@ -2770,10 +2776,10 @@ mod tests {
             ManaUsdRate::parse_usd_per_mana("0.5").unwrap(),
             FeedClock::unbounded(),
         );
-        // Two branches of the feed's own, besides the open-trade CTE's parts.
+        // Native trades split out Ethereum NFTs. Legacy primaries and the store add two more arms.
         assert_eq!(
             unified.sql.matches("UNION ALL").count(),
-            2 + trades_parts(&grouped),
+            3 + trades_parts(&grouped),
             "{}",
             unified.sql
         );
@@ -2793,12 +2799,8 @@ mod tests {
             FeedClock::unbounded(),
         );
         assert!(
-            native.sql.matches("UNION ALL").count()
-                == if native.sql.contains("unified_trades AS (") {
-                    trades_parts(&native_filters)
-                } else {
-                    0
-                }
+            native.sql.matches("UNION ALL").count() == 1 + trades_parts(&native_filters)
+                && native.sql.contains("n.wearable_id")
                 && !native.sql.contains("store"),
             "{}",
             native.sql
@@ -2863,6 +2865,7 @@ mod tests {
             rarity: "common".into(),
             category: "wearable".into(),
             wearable_category: None,
+            is_smart: false,
             emote_loop: None,
             gender: None,
             creator: String::new(),
