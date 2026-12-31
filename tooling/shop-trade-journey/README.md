@@ -401,7 +401,8 @@ For cases that use batch cleanup, the runner records permissions on each chain f
 after sign-in. A blocked case adds no wallets. The first snapshot on that chain applies until the batch ends, even
 if the case fails. Cleanup waits up to 30 seconds for outstanding transactions before restoring permissions.
 It saves each restoration hash with its payer and network in the single run's `run.json`, or in `batch.json`
-for a batch or a case that failed before returning a report. A failed save prevents that send. Check any
+for a batch or a case that failed before returning a report. Restoration names the configured seller, buyer
+or creator even when that account plays different roles across cases. A failed save prevents that send. Check any
 permission the runner reports as outstanding before another run.
 
 A batch starts no other scenario once it has spent `E2E_MAX_BATCH_POL` on Amoy, or `E2E_MAX_BATCH_ETH` on Sepolia, when the relay's account is nearly empty, while gas costs over the limit (below), or once
@@ -542,8 +543,12 @@ cannot save a relay hash, reconcile the payment before starting another paid run
 not confirm that the transaction was mined.
 
 The console runner `journey.mts` saves wallet and relay hashes in `state/shop-trade-journey/<date>-<time>-journey/transactions.json`.
+If the console runner cannot save a relay hash, it prints the hash and stops both wallets until the run ends.
+Reconcile the payment before starting a new journey.
+
 The separate administrator command `grant-credits-signer.mts` prints its transaction hash after submission and has
 no recovery file.
+The external helper that prepares local fixtures also submits transactions outside this recording.
 
 Email sign-ins and UC-05f run without video or traces. Running more than one also writes `<date>-<time>-all/index.html`, or `-some` when they were
 named, with every scenario as a use case. A report has, in this order:

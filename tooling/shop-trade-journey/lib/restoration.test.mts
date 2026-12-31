@@ -11,11 +11,18 @@ import type { Restored, RunRecord } from "./report.mts";
 import type { Scenario } from "./scenarios.mts";
 
 for (const kind of ["blocked", "mixed", "failed before starting", "failed after starting", "pending RPC", "write failed",
-  "lost reply", "definite refusal", "batch stopped", "same wallet twice", "isolated purchase"] as const) it("restores only admitted wallets — " + kind, async t => {
+  "lost reply", "definite refusal", "batch stopped", "same wallet twice", "isolated purchase",
+  "creator first", "seller first", "creator first with failed save", "seller first with failed save"] as const) it("restores only admitted wallets — " + kind, async t => {
   const runs = mkdtempSync(join(tmpdir(), "restore-"));
   t.after(() => rmSync(runs, { recursive: true, force: true }));
   const keys = { a: generatePrivateKey(), b: generatePrivateKey(), third: generatePrivateKey() };
   const address = privateKeyToAccount(keys.a).address;
+  const mixedRoles = kind.includes(" first");
+  const failAt = kind.endsWith("failed save") ? (kind.startsWith("creator") ? 1 : 2) : undefined;
+  const accounts = new Map([[address, "seller"], [privateKeyToAccount(keys.b).address, "buyer"],
+    [privateKeyToAccount(keys.third).address, "creator"]]);
+  const snapshots = new Map<string, number>();
+  let refuse: string | undefined;
   const reads: string[] = [], sends: string[] = [], logs: string[] = [], starts: string[] = [];
   t.mock.method(console, "log", (line: string) => logs.push(line));
   const pending: Restored[][] = [];
@@ -30,11 +37,21 @@ for (const kind of ["blocked", "mixed", "failed before starting", "failed after 
       readContract: async ({ functionName, args }: { functionName: string; args: Hex[] }) => {
         reads.push(on.name + (args[0] === address ? " A" : " other"));
         if (functionName !== "allowance") return false;
-        if (first && args[0] === address) { first = false; return 1n; }
+        if (mixedRoles && args[1] === on.spenders[0]) {
+          const owner = on.name + " " + accounts.get(args[0]!);
+          const count = snapshots.get(owner) ?? 0;
+          snapshots.set(owner, count + 1);
+          return count === 0 ? 1n : 0n;
+        }
+        if (!mixedRoles && first && args[0] === address) { first = false; return 1n; }
         return 0n;
       },
       waitForTransactionReceipt: async () => ({ status: "success" }),
       getTransactionReceipt: async ({ hash }: { hash: Hex }) => {
+        if (refuse) {
+          rmSync(refuse, { recursive: true });
+          refuse = undefined;
+        }
         if (kind === "lost reply") throw new Error("not mined");
         return { transactionHash: hash, status: "success", gasUsed: 21000n, effectiveGasPrice: 1000000000n };
       },
@@ -54,6 +71,10 @@ for (const kind of ["blocked", "mixed", "failed before starting", "failed after 
         sends.push(placeOf(parseTransaction(params[0]).chainId).name);
         hash = keccak256(params[0]);
         pending.push(saved());
+        if (sends.length === failAt) {
+          refuse = join(runs, readdirSync(runs).find(dir => existsSync(join(runs, dir, "batch.json")))!, "batch.json.tmp");
+          mkdirSync(refuse);
+        }
         if (kind === "lost reply") throw new Error("Connection closed after submission");
         if (kind === "definite refusal") return Response.json({ jsonrpc: "2.0", id,
           error: { code: -32000, message: "insufficient funds for gas * price + value" } });
@@ -66,7 +87,10 @@ for (const kind of ["blocked", "mixed", "failed before starting", "failed after 
   const allowed: Scenario = { id: "UC-25a", uc: "UC-25a", title: "Admitted", roles: { a: "buyer" },
     sends: "alone", on: SEPOLIA, steps: () => [] };
   if (kind === "isolated purchase") allowed.inWorld = true;
-  const cases = kind === "blocked" ? [denied] : kind === "mixed" ? [denied, allowed]
+  const creator: Scenario = { ...allowed, id: "UC-22a", uc: "UC-22a", on: AMOY, creator: true };
+  const seller: Scenario = { ...allowed, id: "UC-19e", uc: "UC-19e", on: AMOY, roles: { a: "seller", b: "buyer" }, third: "creator" };
+  const cases = mixedRoles ? (kind.startsWith("creator") ? [creator, seller] : [seller, creator])
+    : kind === "blocked" ? [denied] : kind === "mixed" ? [denied, allowed]
     : kind === "batch stopped" || kind === "same wallet twice" ? [allowed, allowed] : [allowed];
   const site = { origin: "https://shop.example", commit: "abc" };
   const setup = { runs, gas: true, keys, site, item: { contract: AMOY.marketplace, itemId: "0" },
@@ -76,7 +100,11 @@ for (const kind of ["blocked", "mixed", "failed before starting", "failed after 
   await runBatch(setup as never, cases, cases.map(s => s.id), 1, async (o, s, _cleans, _spent, _sent, enter) => {
     starts.push(s.id);
     if (kind === "failed before starting") throw new Error("no window");
-    await enter([{ name: "A", key: keys.a, address }]);
+    const participant = (name: string, key: Hex) => ({ name, key, address: privateKeyToAccount(key).address });
+    const people = s.creator ? [participant("A", keys.third)] : s === seller
+      ? [participant("A", keys.a), participant("B", keys.b), participant("C", keys.third)] : [participant("A", keys.a)];
+    await enter(people);
+    assert.deepEqual(people.map(p => p.name), s === seller ? ["A", "B", "C"] : ["A"]);
     if (kind === "failed after starting" || kind === "mixed") throw new Error("case failed");
     if (kind === "batch stopped") o.reconcile = "Reconcile the relay payment";
     mkdirSync(dir, { recursive: true });
@@ -85,6 +113,21 @@ for (const kind of ["blocked", "mixed", "failed before starting", "failed after 
       startedAt: new Date().toISOString(), endedAt: null, planned: [], windows: [], steps: [] };
     return { run, dir, full: null };
   });
+  if (mixedRoles) {
+    assert.deepEqual(starts, cases.map(s => s.id));
+    const order = kind.startsWith("creator") ? ["creator", "seller", "buyer"] : ["seller", "buyer", "creator"];
+    assert.deepEqual(snapshots, new Map(order.map(name => ["Amoy " + name, 2])));
+    const payers = order.slice(0, failAt);
+    assert.deepEqual(sends, payers.map(() => "Amoy"));
+    assert.deepEqual(pending.map(rows => rows.flatMap(row => row.tx.map(tx => tx.by))), payers.map((_, i) => payers.slice(0, i + 1)));
+    assert.deepEqual(saved().flatMap(row => row.tx.map(tx => [tx.by, tx.fee])), payers.map(name => [name, 0.000021]));
+    if (failAt !== undefined) {
+      assert.ok(logs.some(line => line.includes("Could not save " + order[failAt] + "'s permission")));
+      assert.ok(logs.some(line => line.includes("Amoy — " + order[failAt] + "'s permission for")));
+    }
+    assert.ok(!logs.some(line => /0x[0-9a-f]{40}|Request Arguments|\bdata:\s+0x/i.test(line)));
+    return;
+  }
   assert.deepEqual(starts, kind === "blocked" ? [] : kind === "same wallet twice" ? [allowed.id, allowed.id] : [allowed.id]);
   if (kind === "blocked" || kind === "failed before starting" || kind === "isolated purchase") {
     assert.deepEqual(sends, []);
@@ -94,11 +137,11 @@ for (const kind of ["blocked", "mixed", "failed before starting", "failed after 
   assert.deepEqual(sends, kind === "write failed" ? [] : ["Sepolia"]);
   assert.deepEqual([...new Set(reads)], ["Sepolia A"]);
   if (kind === "write failed") {
-    assert.match(logs.join(" "), /Sepolia.*A's permission.*MANA/s);
+    assert.match(logs.join(" "), /Sepolia.*seller's permission.*MANA/s);
     assert.match(logs.join(" "), /could not save/i);
     return;
   }
-  const expected = { hash, by: "A" };
+  const expected = { hash, by: "seller" };
   assert.deepEqual(pending.map(rows => rows.map(row => [row.on, row.tx])), [[["Sepolia", [expected]]]]);
   const final = saved().flatMap(row => row.tx.map(tx => [row.on, tx]));
   assert.deepEqual(final, kind === "definite refusal" ? [] :

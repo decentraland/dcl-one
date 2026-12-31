@@ -219,10 +219,58 @@ export function recordHash(txs: Tx[], hash: Hex, by: string, save: () => void) {
 /** The console journey has no scenario steps or report. */
 export function recordJourney(file: string, actors: Actor[]) {
   const tx: Tx[] = [];
+  let failure: string | undefined;
+  const save = () => saveRecord(file, { on: "Amoy", tx });
+  const check = () => {
+    if (failure) throw new Error(failure);
+  };
   for (const { name, wallet } of actors) {
-    wallet.onDispatched = (hash, via) => recordHash(tx, hash, via === "wallet" ? name : "the relay, for " + name,
-      () => saveRecord(file, { on: "Amoy", tx }));
+    wallet.allows = check;
+    wallet.beforePayment = async () => check();
+    wallet.onDispatched = (hash, via) => {
+      if (via === "wallet") {
+        check();
+        return recordHash(tx, hash, name, save);
+      }
+      // A relay has already submitted the transaction. Retain its hash even when the file is unavailable.
+      return recordHash(tx, hash, "the relay, for " + name, () => {
+        try { save(); }
+        catch {
+          const message = "Could not save the relay hash for " + name + ". Reconcile " + hash + " before another payment.";
+          failure ??= message;
+          console.error(message);
+        }
+      });
+    };
   }
+  async function settle() {
+    const results = await Promise.all(actors.map(a => submissions(a, 30_000)));
+    if (results.some(r => r.relay.includes(null))) failure ??= "Reconcile the unanswered relay request before another payment.";
+    if (failure) {
+      try { save(); } catch { /* The diagnostic already identifies the payment. */ }
+      check();
+    }
+  }
+  return {
+    tx,
+    settle,
+    async during<T>(run: () => Promise<T>) {
+      await settle();
+      const value = await run();
+      await settle();
+      return value;
+    },
+    expectRelay(a: Actor) {
+      const direct = a.wallet.sent.length, before = a.relayed.length;
+      return async () => {
+        await settle();
+        const paid = a.wallet.sent.slice(direct);
+        if (paid.length) throw new Error("The wallet paid for the cancellation (" + paid.join(", ") + ")");
+        const replies = await Promise.all(a.relayed.slice(before));
+        if (replies.length !== 1 || !replies[0] || replies[0] === "none") throw new Error("Expected one relay hash for the cancellation");
+      };
+    },
+  };
 }
 
 export function saveRun(dir: string, run: RunRecord) {

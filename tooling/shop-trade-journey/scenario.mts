@@ -590,7 +590,10 @@ export async function runBatch(setup: Setup, scenarios: Scenario[], names: strin
   const asked = await Promise.all(scenarios.map(waits));
   const sent: Record<Place["name"], Map<Hex, (Hex | null)[]>> = { Amoy: new Map(), Sepolia: new Map() };
   let checkpointFailed = false;
-  const snapshot = async (on: Place, { name, key, address }: Participant) => {
+  const snapshot = async (on: Place, { key, address }: Participant, scenario: Scenario) => {
+    const name = address === here.a ? "seller" : address === here.b ? "buyer" : address === creatorAt ? "creator"
+      : scenario.newcomer ? "new account for " + scenario.id : undefined;
+    if (!name) throw new Error("Unrecognized permission owner");
     const { chain } = setup.at[on.name];
     const wallet = testnetWallet({ key, transport: walletTransport(setup.at), allowedTo: allowedTo(setup.item.contract, true) });
     if (wallet.address !== address) throw new Error("Unexpected permission owner");
@@ -618,7 +621,7 @@ export async function runBatch(setup: Setup, scenarios: Scenario[], names: strin
     const on = placeFor(s);
     const fresh = await Promise.all(people.map(async person => {
       const id = on.name + person.address;
-      return were.has(id) ? undefined : { id, saved: await snapshot(on, person) };
+      return were.has(id) ? undefined : { id, saved: await snapshot(on, person, s) };
     }));
     for (const row of fresh) if (row) were.set(row.id, row.saved);
   };
@@ -689,7 +692,9 @@ export async function runBatch(setup: Setup, scenarios: Scenario[], names: strin
     let next = 0;
     await putBack(wallets.map(w => w.put()), ({ said, left }) => {
       const on = wallets[next++]!.pending.on;
-      console.log([said, ...left].map(line => on + " — " + line).join("\n"));
+      // Even a short RPC error can append the sender and full call on subsequent lines.
+      const summary = (line: string) => line.split(/\r?\n/, 1)[0]!.replace(/0x[0-9a-f]{40,}/gi, "[redacted]");
+      console.log([said, ...left].map(line => on + " — " + summary(line)).join("\n"));
       permissionsLeft ||= left.length > 0;
     });
     const restored = (await Promise.all(wallets.map(w => w.costs()))).filter(row => row !== undefined);
