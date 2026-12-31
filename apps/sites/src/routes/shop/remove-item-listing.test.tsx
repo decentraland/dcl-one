@@ -107,10 +107,10 @@ describe("a creator takes their item off sale", () => {
   });
 
   it.each<[string, (trade: TradeCreation) => object, string]>([
-    ["another item", (t) => ({ sent: [{ ...t.sent[0], itemId: "8" }] }), "This listing isn't the one shown here."],
-    ["another creator's", () => ({ signer: BOOK.reseller }), "This listing isn't the one shown here."],
-    ["one priced in MANA", (t) => ({ received: [{ ...t.received[0], assetType: 1 }] }), "This listing isn't the one shown here."],
-    ["one on an unknown marketplace", () => ({ contract: BOOK.reseller }), "This listing isn't the one shown here."],
+    ["another item", (t) => ({ sent: [{ ...t.sent[0], itemId: "8" }] }), "This listing has changed. Open the item again to see how it is now."],
+    ["another creator's", () => ({ signer: BOOK.reseller }), "This listing has changed. Open the item again to see how it is now."],
+    ["one priced in MANA", (t) => ({ received: [{ ...t.received[0], assetType: 1 }] }), "This listing has changed. Open the item again to see how it is now."],
+    ["one on an unknown marketplace", () => ({ contract: BOOK.reseller }), "This listing has changed. Open the item again to see how it is now."],
     ["one that is over", () => ({ status: "sold" }), "This listing is already gone."],
   ])("signs nothing when the listing read is %s", async (_, over, says) => {
     const { wallet, relayed } = await open("web3", { over });
@@ -121,7 +121,7 @@ describe("a creator takes their item off sale", () => {
 
   it("refuses for an email account a listing whose signature isn't its own", async () => {
     const { wallet } = await open("web2", { over: () => ({ signature: `0x${"ab".repeat(65)}` }) });
-    expect(await screen.findByTestId("remove-item-blocked")).toHaveTextContent("This listing isn't the one shown here.");
+    expect(await screen.findByTestId("remove-item-blocked")).toHaveTextContent("This listing has changed. Open the item again to see how it is now.");
     expect(wallet.signed).toHaveLength(0);
   });
 

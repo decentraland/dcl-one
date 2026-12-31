@@ -151,7 +151,7 @@ export function RemoveItemListing({ item, asset, chainId, onUnsure, onClose, wai
   const status: Partial<Record<Phase["kind"], string>> = {
     working,
     pending: `${network} hasn't confirmed the cancellation yet.`,
-    unknown: "We couldn't tell whether the listing was taken down.",
+    unknown: "We couldn't tell whether it was taken off sale.",
     done: `Listing removed for ${asset.name}.`,
   };
   const row = <TokenAsset token={asset} />;
@@ -160,7 +160,7 @@ export function RemoveItemListing({ item, asset, chainId, onUnsure, onClose, wai
     prepared.kind === "gone"
       ? { text: GONE }
       : prepared.kind === "changed"
-        ? { text: "This listing isn't the one shown here. Open it again to see how it is now." }
+        ? { text: "This listing has changed. Open the item again to see how it is now." }
         : prepared.kind === "unread"
           ? { text: "We couldn't verify your active listings.", action: <DialogButton variant="primary" onClick={() => setAgain((n) => n + 1)}>Try again</DialogButton> }
           : null;
@@ -227,7 +227,7 @@ export function RemoveItemListing({ item, asset, chainId, onUnsure, onClose, wai
         </PendingBody>
       ) : null}
       {phase.kind === "unknown" ? (
-        <PendingBody wait={phase.wait} testId="remove-item-unknown" text={<>We couldn&apos;t tell whether the listing of {asset.name} was taken down. It may still complete, so check before trying again.</>}>
+        <PendingBody wait={phase.wait} testId="remove-item-unknown" text={<>We couldn&apos;t tell whether {asset.name} was taken off sale. It may still happen, so check before you try again.</>}>
           <DialogCtas>{close}</DialogCtas>
         </PendingBody>
       ) : null}
