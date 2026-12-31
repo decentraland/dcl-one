@@ -28,6 +28,7 @@ export type MiscEvents = {
     track_deferred: boolean;
     track_delivered_at: number;
   };
+  "Subscribe Newsletter": Record<string, never>;
   catalyst_schema_drift: {
     issues_count: number;
     kind: string;
