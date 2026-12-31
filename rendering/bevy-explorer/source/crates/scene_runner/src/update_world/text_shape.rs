@@ -150,7 +150,8 @@ use super::{
     fonts::{is_cjk, FamilyKey, SceneFontServer, TextFontFamily},
     glyph_sdf::sdf_from_mask,
     rich_text::{
-        apply_case, no_break, read_tag, replace_character_tags, Case, Markup, SMALL_CAPS_SCALE,
+        apply_case, no_break, read_tag, replace_character_tags, Case, LetterSpacing, Markup,
+        SMALL_CAPS_SCALE,
     },
     AddCrdtInterfaceExt,
 };
@@ -1390,44 +1391,63 @@ struct TextLine<'a> {
     width: f32,
 }
 
+/// A character of a shaped line.
+struct Letter<'a> {
+    blank: bool,
+    /// Its rightmost glyph. A glyph's advance is to its right in a right-to-left line too, so
+    /// widening this one moves none of the character's own marks.
+    glyph: &'a mut ShapeGlyph,
+}
+
 /// Widen the glyphs of a shaped line by the spans' letter spacing. The space goes between two
 /// characters: none after the line's last.
 fn space_letters(line: &mut ShapeLine, spans: &[TextSpanData], font_size: f32) {
     let rtl = line.rtl;
-    let mut glyphs: Vec<(bool, &mut ShapeGlyph)> = line
-        .spans
-        .iter_mut()
-        .flat_map(|span| &mut span.words)
-        .flat_map(|word| {
+    let mut letters = Vec::new();
+    // the space after each letter, in the line's direction
+    let mut spaces = Vec::new();
+    for span in &mut line.spans {
+        let start = letters.len();
+        for word in &mut span.words {
             let blank = word.blank;
-            word.glyphs.iter_mut().map(move |glyph| (blank, glyph))
-        })
-        // a word joiner or a combining mark is no character of its own
-        .filter(|(_, glyph)| glyph.x_advance > 0.0)
-        .collect();
-    let end = glyphs
+            // a letter and its marks are shaped from one place in the text
+            for glyphs in word.glyphs.chunk_by_mut(|a, b| a.start == b.start) {
+                // a word joiner is no character
+                if glyphs.iter().all(|glyph| glyph.x_advance <= 0.0) {
+                    continue;
+                }
+                let rightmost = if rtl { 0 } else { glyphs.len() - 1 };
+                let glyph = &mut glyphs[rightmost];
+                let extras = spans[glyph.metadata].3;
+                spaces.push(extras.map_or(0.0, |extras| extras.letter_spacing));
+                letters.push(Letter { blank, glyph });
+            }
+        }
+        // the letters of a span that runs against the line are in the reverse of the order they
+        // are read: the space before each is its own, and the last read's is after the span
+        if span.level.is_rtl() != rtl && start < spaces.len() {
+            spaces[start..].rotate_left(1);
+        }
+    }
+    let end = letters
         .iter()
-        .rposition(|(blank, _)| !blank)
+        .rposition(|letter| !letter.blank)
         .map_or(0, |last| last + 1);
     for next in 1..end {
         let previous = next - 1;
-        let Some(extras) = spans[glyphs[previous].1.metadata].3 else {
-            continue;
-        };
-        // the glyph that takes the space between the two: a blank, which a line that wraps there
-        // leaves out of its width, else the left one, as a glyph's advance is to its right in a
-        // right-to-left line too
-        let widened = match (glyphs[previous].0, glyphs[next].0) {
+        // the letter that takes the space between the two: a blank, which a line that wraps
+        // there leaves out of its width, else the left one
+        let widened = match (letters[previous].blank, letters[next].blank) {
             (true, _) => previous,
             (false, true) => next,
             (false, false) if rtl => next,
             (false, false) => previous,
         };
-        let glyph = &mut glyphs[widened].1;
+        let glyph = &mut letters[widened].glyph;
         let font_size = glyph
             .metrics_opt
             .map_or(font_size, |metrics| metrics.font_size);
-        glyph.x_advance += extras.letter_spacing / font_size;
+        glyph.x_advance += spaces[previous] / font_size;
     }
 }
 
@@ -2740,25 +2760,39 @@ impl Drawn {
     }
 }
 
+/// Whether a grapheme only marks where a line may break or how its neighbours join.
+fn is_invisible(grapheme: &str) -> bool {
+    grapheme
+        .chars()
+        .all(|c| matches!(c, '\u{ad}' | '\u{200b}'..='\u{200d}' | '\u{2060}'))
+}
+
 /// Take the space off the last character drawn, as `</cspace>` does: the space goes between the
 /// characters inside the tag. The character gets a span of its own.
 fn end_letter_spacing(spans: &mut Vec<TextSpanData>) {
-    let Some(ix) = spans.iter().rposition(|(span, ..)| !span.0.is_empty()) else {
+    for ix in (0..spans.len()).rev() {
+        let (span, font, color, extras) = &mut spans[ix];
+        let Some(spaced) = extras.as_mut().filter(|e| e.letter_spacing != 0.0) else {
+            return;
+        };
+        let last = span
+            .0
+            .grapheme_indices(true)
+            .rfind(|(_, grapheme)| !is_invisible(grapheme))
+            .map(|(start, _)| start);
+        let unspaced = TextExtras {
+            letter_spacing: 0.0,
+            ..*spaced
+        };
+        let Some(last) = last else {
+            *spaced = unspaced;
+            continue;
+        };
+        let last = TextSpan(span.0.split_off(last));
+        let last = (last, font.clone(), *color, Some(unspaced));
+        spans.insert(ix + 1, last);
         return;
-    };
-    let (span, font, color, extras) = &mut spans[ix];
-    let last = span
-        .0
-        .grapheme_indices(true)
-        .next_back()
-        .map_or(0, |(start, _)| start);
-    let last = TextSpan(span.0.split_off(last));
-    let extras = extras.map(|extras| TextExtras {
-        letter_spacing: 0.0,
-        ..extras
-    });
-    let last = (last, font.clone(), *color, extras);
-    spans.insert(ix + 1, last);
+    }
 }
 
 fn build_text_spans(
@@ -2874,8 +2908,14 @@ fn build_text_spans(
                 }
                 Markup::LetterSpacing(spacing) => {
                     let size = sizes.last().copied().unwrap_or(base_size);
-                    letter_spacing =
-                        spacing.resolve(size) / base_size * font_size * FONT_SIZE_SCALE;
+                    letter_spacing = match spacing {
+                        LetterSpacing::Absolute(space) => {
+                            space / base_size * font_size * FONT_SIZE_SCALE
+                        }
+                        LetterSpacing::Scale(scale) => {
+                            scale * span_font_size(font_size, base_size, size)
+                        }
+                    };
                 }
                 Markup::EndLetterSpacing => {
                     if letter_spacing != 0.0 {
@@ -2960,7 +3000,11 @@ fn build_text_spans(
         if pieces.is_empty() {
             pieces.push((String::new(), false));
         }
-        for (piece, small) in pieces {
+        for (mut piece, small) in pieces {
+            // a face draws some pairs that start with an f as one glyph, with no room for a space
+            if letter_spacing != 0.0 {
+                piece = piece.replace('f', "f\u{200c}");
+            }
             let mut piece_font = font.clone();
             if small {
                 piece_font.font_size *= SMALL_CAPS_SCALE;
@@ -3242,6 +3286,27 @@ mod emoji_span_tests {
         assert_eq!(
             letter_spacings("<cspace=0.5em>q<cspace=0.0em>u<cspace=0.25em>ab</cspace>c"),
             spaced(&[("q", 16.0), ("u", 0.0), ("a", 8.0), ("b", 0.0), ("c", 0.0)])
+        );
+        // an invisible character at the end is not the last letter
+        assert_eq!(
+            letter_spacings("<cspace=0.5em>ab<b><zwsp></b><shy></cspace>c"),
+            spaced(&[
+                ("a", 16.0),
+                ("b", 0.0),
+                ("\u{200b}", 0.0),
+                ("\u{ad}", 0.0),
+                ("c", 0.0)
+            ])
+        );
+        // a size too small to draw spaces its letters by the size they draw at
+        assert_eq!(
+            letter_spacings("<size=-20><cspace=0.5em>ab"),
+            spaced(&[("ab", 0.16)])
+        );
+        // the letters a face would draw as one glyph are held apart
+        assert_eq!(
+            letter_spacings("off <cspace=0.5em>off"),
+            spaced(&[("off ", 0.0), ("of\u{200c}f\u{200c}", 16.0)])
         );
         // a value it can't read shows
         let refused = letter_spacings("<cspace=10%>a");

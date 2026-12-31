@@ -2775,6 +2775,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - Where a `TextShape` with `<cspace>` wraps with no blank to break at (after a hyphen, inside
     a word), the space at the break counts in a line's width; TextMeshPro leaves it out. The
     line can break up to that space early, and a centred or right-aligned one is off by as much.
+  - Tab stops don't follow `<cspace>`: a tab is as wide as it is without it, so columns set with
+    tabs line up only where the same number of letters is spaced before them.
 - **Loading screen tips follow `alfa-audience-loading-screen-tips` only.** The flag's `tips`
   variant lists the tips for new players and for players on their third launch or later. The HUD
   asks the engine for the flag and reads the payload as the engine reads one (the enabled `tips`

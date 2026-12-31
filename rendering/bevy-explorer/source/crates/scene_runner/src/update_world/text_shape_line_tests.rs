@@ -9,17 +9,15 @@ struct LayoutHarness {
 
 impl LayoutHarness {
     fn new() -> Self {
+        Self::with_face(include_bytes!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/rendering/bevy-explorer/source/crates/ui_core/src/fonts/NotoSansMono-Regular.ttf"
+        )))
+    }
+
+    fn with_face(face: &[u8]) -> Self {
         let mut fonts = Assets::default();
-        let font = fonts.add(
-            Font::try_from_bytes(
-                include_bytes!(concat!(
-                    env!("DCL_ONE_ROOT"),
-                    "/rendering/bevy-explorer/source/crates/ui_core/src/fonts/NotoSansMono-Regular.ttf"
-                ))
-                .to_vec(),
-            )
-            .unwrap(),
-        );
+        let font = fonts.add(Font::try_from_bytes(face.to_vec()).unwrap());
         Self {
             fonts,
             font,
@@ -433,4 +431,102 @@ fn right_to_left_letters_are_spaced_between_them() {
             "{ix}: {moved}"
         );
     }
+}
+
+/// How far each glyph of a line of `parts`, each with its letter spacing, sits to the right of
+/// where it does unspaced, in the order they are read.
+fn moved(harness: &mut LayoutHarness, parts: &[(&str, f32)]) -> Vec<f32> {
+    let mut lay_out = |spaced: bool| {
+        let spans = parts
+            .iter()
+            .map(|(text, spacing)| {
+                let extras = TextExtras {
+                    letter_spacing: if spaced { *spacing } else { 0.0 },
+                    ..default()
+                };
+                (*text, 20.0, Some(extras))
+            })
+            .collect::<Vec<_>>();
+        let mut glyphs = harness.lay_out(&spans, None, JustifyText::Left).glyphs;
+        // spans are laid out in the order they are read, and so are the letters of one that runs
+        // to the right; the callers' other ones have a letter each
+        glyphs.sort_by_key(|glyph| glyph.span);
+        glyphs
+    };
+    let (plain, spaced) = (lay_out(false), lay_out(true));
+    assert_eq!(plain.len(), spaced.len());
+    let moved = spaced.iter().zip(&plain).map(|(spaced, plain)| {
+        assert_eq!(spaced.key, plain.key);
+        spaced.pen.x - plain.pen.x
+    });
+    moved.collect()
+}
+
+fn assert_moved(moved: &[f32], expected: &[f32]) {
+    assert_eq!(moved.len(), expected.len(), "{moved:?}");
+    for (moved_by, expected_by) in moved.iter().zip(expected) {
+        // a pen is a whole pixel
+        assert!(
+            (moved_by - expected_by).abs() <= 1.0,
+            "{moved:?} is not {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn letters_against_the_line_are_spaced_between_them() {
+    let mut harness = LayoutHarness::new();
+    // the last letter read is the leftmost, and has no space of its own
+    let parts = [
+        ("A", 0.0),
+        ("\u{5d0}", 10.0),
+        ("\u{5d1}", 10.0),
+        ("\u{5d2}", 0.0),
+        ("B", 0.0),
+    ];
+    assert_moved(
+        &moved(&mut harness, &parts),
+        &[0.0, 20.0, 10.0, 0.0, 20.0],
+    );
+    // a line that runs to the left, whose Latin word is at its left edge
+    let parts = [
+        ("\u{5d0}", 0.0),
+        ("\u{5d1}", 0.0),
+        ("A", 10.0),
+        ("B", 10.0),
+        ("C", 0.0),
+    ];
+    assert_moved(
+        &moved(&mut harness, &parts),
+        &[20.0, 20.0, 0.0, 10.0, 20.0],
+    );
+}
+
+#[test]
+fn a_mark_stays_on_its_spaced_letter() {
+    let mut harness = LayoutHarness::with_face(include_bytes!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/rendering/bevy-explorer/source/crates/ui_core/src/fonts/NotoSans-Regular.ttf"
+    )));
+    // no single character is this letter with this mark
+    let parts = [("x\u{302}y", 10.0)];
+    assert_moved(&moved(&mut harness, &parts), &[0.0, 0.0, 10.0]);
+}
+
+#[test]
+fn letters_held_apart_are_spaced_where_they_would_join() {
+    let mut harness = LayoutHarness::with_face(include_bytes!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/rendering/bevy-explorer/source/crates/ui_core/src/fonts/NotoSerif-Bold.ttf"
+    )));
+    let mut width = |text: &str, spacing: f32| {
+        harness
+            .shape_letters(text, spacing, None, JustifyText::Left)
+            .size
+            .x
+    };
+    // the face draws `ffi` as one glyph
+    assert!((width("office", 5.0) - width("office", 0.0) - 15.0).abs() < 0.01);
+    let apart = "of\u{200c}f\u{200c}ice";
+    assert!((width(apart, 5.0) - width(apart, 0.0) - 25.0).abs() < 0.01);
 }

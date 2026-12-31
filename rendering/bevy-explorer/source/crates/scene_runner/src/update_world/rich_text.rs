@@ -87,16 +87,6 @@ pub(crate) enum LetterSpacing {
     Scale(f32),
 }
 
-impl LetterSpacing {
-    /// The space this value adds where the text's size is `size`.
-    pub(crate) fn resolve(self, size: f32) -> f32 {
-        match self {
-            LetterSpacing::Absolute(space) => space,
-            LetterSpacing::Scale(scale) => size * scale,
-        }
-    }
-}
-
 /// The tag at the start of `text`, and its length in bytes (`<` and `>` included). None when
 /// `text` doesn't start with a tag: no `>` before the next `<` or within the length limit, an
 /// unknown name, or a refused value. Such text is drawn as written.
@@ -512,8 +502,6 @@ mod tests {
         ] {
             assert_eq!(parse_tag(tag), None, "{tag}");
         }
-        assert_eq!(LetterSpacing::Absolute(2.0).resolve(10.0), 2.0);
-        assert_eq!(LetterSpacing::Scale(-0.5).resolve(10.0), -5.0);
     }
 
     #[test]
