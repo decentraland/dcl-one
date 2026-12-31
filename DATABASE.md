@@ -10527,7 +10527,9 @@ Hashes deferred past that budget remain unread for the five-minute retry path.
 A pass folds one window at a time. While the inputs reach past the last one,
 it starts another for up to 60 seconds. Each window commits on its own and
 checks the lease first. A replay therefore waits for the scheduler about once
-a minute.
+a minute. A provider error after a finished window ends the pass without a
+failure. The next pass meets the error in its first window and counts it, so
+the retry wait grows only while no window finishes.
 
 A pass with nothing owed reads its inputs and ends, with no provider request
 and no write. The publication must be less than a minute old and cover the

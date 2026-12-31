@@ -1075,6 +1075,41 @@ async fn a_replay_goes_on_to_its_last_window_in_one_scheduled_pass() {
     assert_eq!(requests, [30, 30]);
 }
 
+/// The windows before a provider error are published progress: the pass that
+/// made them succeeds, and the next one, which makes none, fails.
+#[tokio::test]
+async fn a_provider_error_fails_only_a_pass_without_a_finished_window() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let net = ChainNet::Matic;
+    let first = Deployments::mainnet(net).start + 1000;
+    let chain = FakeChain::new(first + 204, vec![], 1000, 100);
+    let url = serve(chain.clone()).await;
+    let st = state_over(db.pool.clone(), &url, index_settings(100, 100), false);
+    let rpc = Rpc::at(&st.http, &url);
+    seed(&db.pool, &chain, first, 200).await;
+    let jobs = crate::jobs::Jobs::new();
+    let ctx = crate::market::market_tests::job_ctx(&jobs).await;
+    // The second window's closing header.
+    chain.missing_headers.lock().push(first + 192);
+    sale_fold::scheduled_pass(&db.pool, &rpc, net, &ctx)
+        .await
+        .unwrap();
+    assert_eq!(published(&db.pool).await, (first as i64 + 96, false));
+    let error = sale_fold::scheduled_pass(&db.pool, &rpc, net, &ctx)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("returned null"), "{error:#}");
+    assert_eq!(published(&db.pool).await, (first as i64 + 96, false));
+    chain.missing_headers.lock().clear();
+    sale_fold::scheduled_pass(&db.pool, &rpc, net, &ctx)
+        .await
+        .unwrap();
+    assert_eq!(published(&db.pool).await, (first as i64 + 200, true));
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn a_replay_ends_with_its_lease() {
     let Some(db) = ScratchDb::create().await else {

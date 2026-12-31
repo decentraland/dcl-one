@@ -974,7 +974,10 @@ pub(super) async fn scheduled_pass(
 }
 
 /// Folds one window, then the next at once while the inputs reach past it and
-/// `budget` has not run out. A window without the lease ends in an error.
+/// `budget` has not run out. A window without the lease ends in an error. A
+/// provider error after a finished window ends the pass without one: the next
+/// pass meets it in its first window, so the retry wait grows only while no
+/// window finishes.
 pub(super) async fn pass_within(
     pool: &PgPool,
     rpc: &Rpc<'_>,
@@ -983,10 +986,25 @@ pub(super) async fn pass_within(
     budget: std::time::Duration,
 ) -> anyhow::Result<()> {
     let started = std::time::Instant::now();
-    while run_pass(pool, rpc, net, ctx, PassLimits::SCHEDULED).await? && started.elapsed() < budget
-    {
+    let mut finished = false;
+    loop {
+        match run_pass(pool, rpc, net, ctx, PassLimits::SCHEDULED).await {
+            Ok(true) if started.elapsed() < budget => finished = true,
+            Ok(_) => return Ok(()),
+            Err(error) if finished && !ctx.is_cancelled() && provider_failed(&error) => {
+                tracing::warn!(network = net.db_name(), error = %format!("{error:#}"), "sales accounting stopped after a finished window; the next pass retries");
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        }
     }
-    Ok(())
+}
+
+fn provider_failed(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.is::<crate::chain_index::rpc::RpcError>()
+            || cause.is::<crate::http::jsonrpc::RpcError>()
+    })
 }
 
 #[derive(Clone, Copy)]
