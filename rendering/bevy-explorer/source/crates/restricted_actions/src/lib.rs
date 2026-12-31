@@ -2740,12 +2740,15 @@ impl SceneSignatures<'_, '_> {
                 return None;
             }
             let live = self.scenes.get(entity).ok().filter(|(scene, wearable)| {
+                // The permission and the signed metadata must name the same scene after a wait.
                 if scene.hash != request.scene {
                     return false;
                 }
                 if !*wearable {
                     return true;
                 }
+                // Permission skips realm rules based on the context captured at load. The
+                // registry tells us whether the wearable is still running now.
                 scene.is_portable
                     && !scene.broken()
                     && self

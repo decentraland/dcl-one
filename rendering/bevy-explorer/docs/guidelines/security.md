@@ -296,7 +296,9 @@ Compatibility for scenes built before `~system/SceneStorage`: on a server, a sce
 `signedFetch` to exactly `https://storage.decentraland.org` or `https://storage.decentraland.zone`
 (default port, no credentials) goes through the same path, with its scheme and host dropped, and
 its response is the `signedFetch` result. A path outside the storage routes is answered 404.
-Clients sign and send every signed fetch as before. `signedFetch` and `getHeaders` are one
+On clients the engine never sends a signed fetch on the scene's behalf. It checks Fetch for
+smart wearables before signing, and the scene's transport sends the request.
+`signedFetch` and `getHeaders` are one
 scene-to-engine call (`RpcCall::SignRequest`), answered with the headers to add or, only to a
 caller that says it can take one, with the response of a request the engine sent. Only the wasm
 runtime's `signedFetch` says so: `getHeaders`, the V8 debugging runtime and the web runtime are

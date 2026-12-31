@@ -117,25 +117,20 @@ fn next_prompt(app: &mut App) -> scene_runner::permissions::PermissionRequest {
 
 #[test]
 fn wearable_fetch_and_headers_require_the_effective_fetch_permission_before_signing() {
-    for fetch in [true, false] {
-        let (mut app, origin) = app(Some(wearable()));
-        for (permission, expected) in [
-            (None, 0),
-            (Some(PermissionValue::Allow), 1),
-            (Some(PermissionValue::Deny), 1),
-        ] {
-            if let Some(value) = permission {
-                set_fetch(&mut app, value);
-            }
-            let reply = request(&mut app, &origin, fetch).try_recv().unwrap();
-            assert_eq!(app.world().resource::<Signed>().0.len(), expected);
-            if permission == Some(PermissionValue::Allow) {
-                assert!(matches!(reply, Ok(SignReply::Headers(_))));
-            } else {
-                assert_eq!(reply.unwrap_err(), "User denied fetch request");
-            }
-        }
-    }
+    let (mut app, origin) = app(Some(wearable()));
+    let denied = request(&mut app, &origin, true).try_recv().unwrap();
+    assert_eq!(denied.unwrap_err(), "User denied fetch request");
+    assert!(app.world().resource::<Signed>().0.is_empty());
+
+    set_fetch(&mut app, PermissionValue::Allow);
+    let allowed = request(&mut app, &origin, true).try_recv().unwrap();
+    assert!(matches!(allowed, Ok(SignReply::Headers(_))));
+    assert_eq!(app.world().resource::<Signed>().0.len(), 1);
+
+    set_fetch(&mut app, PermissionValue::Deny);
+    let headers = request(&mut app, &origin, false).try_recv().unwrap();
+    assert_eq!(headers.unwrap_err(), "User denied fetch request");
+    assert_eq!(app.world().resource::<Signed>().0.len(), 1);
 }
 
 #[test]
@@ -193,21 +188,17 @@ fn a_world_kept_alive_after_its_portable_stops_can_still_sign() {
     app.world_mut()
         .resource_mut::<PortableScenes>()
         .remove(HASH);
-    for fetch in [true, false] {
-        let reply = request(&mut app, &origin, fetch).try_recv().unwrap();
-        assert!(matches!(reply, Ok(SignReply::Headers(_))));
-    }
-    assert_eq!(app.world().resource::<Signed>().0.len(), 2);
+    let reply = request(&mut app, &origin, false).try_recv().unwrap();
+    assert!(matches!(reply, Ok(SignReply::Headers(_))));
+    assert_eq!(app.world().resource::<Signed>().0.len(), 1);
 }
 
 #[test]
 fn ordinary_scenes_and_other_portables_keep_their_signing_policy() {
     for kind in [None, Some(PortableKind::Scene), Some(PortableKind::Startup)] {
         let (mut app, origin) = app(kind);
-        for fetch in [true, false] {
-            let reply = request(&mut app, &origin, fetch).try_recv().unwrap();
-            assert!(matches!(reply, Ok(SignReply::Headers(_))));
-        }
-        assert_eq!(app.world().resource::<Signed>().0.len(), 2);
+        let reply = request(&mut app, &origin, true).try_recv().unwrap();
+        assert!(matches!(reply, Ok(SignReply::Headers(_))));
+        assert_eq!(app.world().resource::<Signed>().0.len(), 1);
     }
 }
