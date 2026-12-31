@@ -7,6 +7,7 @@ web client) and two live sessions through a deployed Pulse server.
 | File | What it does |
 | --- | --- |
 | `cases.json` | The one list of cases every layer runs: each hop's network, the movement script, the tier, the layers it is meant for, and the references they compare with |
+| `link_conformance.json` | What a set of networks does to a stream of packets, which `link_sim` and the end-to-end tool's fault link are both tested against |
 | `reference-local.json` | What headed web sessions on a local server measured of 30 cases, on sdk7testscenes 20,40: every metric of `replication_metrics.py` with its spread over the runs, their number and the builds. The rig's tests hold it to `clean` and `n3` |
 | `reference-production.json` | The same of six cases, on that server with the path to a deployed one on every hop |
 | `reference-dcldev.json` | The same of eight cases, on the deployed server of dcl.dev |

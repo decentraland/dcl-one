@@ -863,6 +863,7 @@ mod tests {
         every_ms: f64,
         wire_bytes: usize,
         profiles: Vec<Steady>,
+        holds: Vec<Held>,
         blocks: Vec<Block>,
         refused: Vec<Hop>,
     }
@@ -881,6 +882,23 @@ mod tests {
     }
 
     #[derive(Deserialize)]
+    struct Held {
+        name: String,
+        profile: Hop,
+        hold: HeldEvery,
+        expected: BTreeMap<String, Expected>,
+    }
+
+    /// A hold of `ms`, first at `at_ms` and again every `every_ms`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct HeldEvery {
+        at_ms: f64,
+        ms: f64,
+        every_ms: f64,
+    }
+
+    #[derive(Deserialize)]
     struct Block {
         name: String,
         profiles: Vec<ProfileFrom>,
@@ -895,7 +913,11 @@ mod tests {
     }
 
     fn conformance() -> Conformance {
-        serde_json::from_str(include_str!("link_conformance.json")).unwrap()
+        serde_json::from_str(include_str!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/rendering/bevy-explorer/source/local-harness/replication/link_conformance.json"
+        )))
+        .unwrap()
     }
 
     /// The hop's conditions with its stall, which counts from `from_ms`.
@@ -951,6 +973,78 @@ mod tests {
                     "duplicated_pct" => 100.0 * link.stats().duplicated as f64 / count,
                     "p50_ms" => quantile(0.5),
                     "p95_ms" => quantile(0.95),
+                    other => panic!("an unknown statistic `{other}`"),
+                };
+                // the file rounds to two decimals
+                if (got - value).abs() > tolerance + 0.005 {
+                    off.push(format!(
+                        "{name}: {what} {got:.2}, not {value} ± {tolerance}"
+                    ));
+                }
+            }
+        }
+        assert!(off.is_empty(), "{off:#?}");
+    }
+
+    /// a hold lets what is on its way arrive when it is due, and the first packet sent once it has
+    /// started waits the rest of it
+    #[test]
+    fn the_link_model_holds_a_stream_as_the_fault_link_does() {
+        let file = conformance();
+        assert!(file.holds.len() >= 2);
+        let payload = file.wire_bytes - link_sim::WIRE_OVERHEAD_BYTES;
+        let sent = |n: usize| n as f64 * file.every_ms;
+        let first_at = |ms: f64| (ms / file.every_ms).ceil() as usize;
+        let count = file.packets as usize;
+        let mut off = Vec::new();
+        for Held {
+            name,
+            profile,
+            hold,
+            expected,
+        } in &file.holds
+        {
+            let stall = link_sim::Stall {
+                every_ms: Some(hold.every_ms),
+                ..link_sim::Stall::hold(hold.at_ms, hold.at_ms + hold.ms)
+            };
+            let mut link = conformance_link(LinkSpec {
+                stall: Some(stall),
+                ..profile.spec().unwrap()
+            });
+            for n in 0..count {
+                link.send(sent(n), link_sim::Delivery::Unreliable, (n, payload));
+            }
+            let arrived = link.deliver(f64::INFINITY);
+            assert_eq!(arrived.len(), count, "{name}");
+            let mut delays = vec![0.0; count];
+            let mut in_hold = 0u32;
+            for (at, (n, _)) in &arrived {
+                delays[*n] = at - sent(*n);
+                let since = at - hold.at_ms;
+                in_hold += u32::from(since >= 0.0 && since % hold.every_ms < hold.ms);
+            }
+            let holds: Vec<f64> = (0u32..)
+                .map(|k| hold.at_ms + f64::from(k) * hold.every_ms)
+                .take_while(|from| *from <= sent(count - 1))
+                .collect();
+            let first_held: f64 = holds.iter().map(|from| delays[first_at(*from)]).sum();
+            let mut before: Vec<f64> = holds
+                .iter()
+                .flat_map(|from| &delays[first_at(from - 200.0)..first_at(*from)])
+                .copied()
+                .collect();
+            before.sort_by(f64::total_cmp);
+            delays.sort_by(f64::total_cmp);
+            assert_eq!(expected.len(), 6, "{name}");
+            for (what, Expected { value, tolerance }) in expected {
+                let got = match what.as_str() {
+                    "before_p50_ms" => before[before.len() / 2],
+                    "before_max_ms" => before[before.len() - 1],
+                    "in_hold" => f64::from(in_hold) / holds.len() as f64,
+                    "first_held_ms" => first_held / holds.len() as f64,
+                    "p50_ms" => delays[count / 2],
+                    "p95_ms" => delays[count * 95 / 100],
                     other => panic!("an unknown statistic `{other}`"),
                 };
                 // the file rounds to two decimals
