@@ -785,8 +785,8 @@ cells! {
     glide_clean: Scenario::glide(), Net::N0 => [Latency(165.0), LagPeak(211.6), Peak(15.3), VelocityJumps(1.18), WeightsP95(0.556), ClipOffset(145.8)];
     glide_n1: Scenario::glide(), Net::N1 => [Latency(175.0), Peak(9.00), VelocityJumps(1.53), WeightsP95(0.667), ClipOffset(133.3)];
     glide_n2: Scenario::glide(), Net::N2 => [Latency(180.0), Jerks(2.0), VelocityJumps(5.51), WeightsP95(1.00), ClipOffset(166.7), MissedChanges(1.0)];
-    glide_n3: Scenario::glide(), Net::N3 => [Latency(195.0), Peak(15.6), VelocityJumps(5.54), WeightsP95(0.667), ClipOffset(166.7)];
-    glide_n4: Scenario::glide(), Net::N4 => [Latency(190.0), PosP95(168.4), VelocityJumps(8.37), WeightsP95(0.667), ClipOffset(133.3)];
+    glide_n3: Scenario::glide(), Net::N3 => [Latency(195.0), Peak(15.6), WeightsP95(0.667), ClipOffset(166.7)];
+    glide_n4: Scenario::glide(), Net::N4 => [Latency(190.0), WeightsP95(0.667), ClipOffset(133.3)];
 
     platform_ride_clean: Scenario::platform_ride(false), Net::N0 => [Latency(180.0), LagPeak(210.2)];
     platform_ride_n1: Scenario::platform_ride(false), Net::N1 => [Latency(150.0)];

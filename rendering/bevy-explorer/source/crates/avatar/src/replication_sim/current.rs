@@ -138,7 +138,7 @@ impl CurrentReceiver {
             );
         add_playback_systems(&mut app);
         // the ground the source stands on, where the Explorer finds its scenes' colliders
-        add_flat_ground(&mut app, START.y);
+        add_flat_ground(&mut app, START);
         app.world_mut()
             .resource_mut::<Time<Virtual>>()
             .set_max_delta(Duration::from_secs(10));
@@ -275,8 +275,6 @@ mod tests {
                 "avatar::foreign_dynamics::foreign_movement",
                 "avatar::foreign_dynamics::remote_playback::remote_playback_command",
                 "avatar::animate::emote_console_command",
-                // moves a run-on through the scenes' colliders; the rig's flat ground stands in
-                "avatar::foreign_dynamics::slide_remote_run_ons",
                 // the clip player and the downloads it waits on, which the crossfade stands in for
                 "avatar::animate::file_emote_downloads",
                 "avatar::animate::play_current_emote",
@@ -291,11 +289,8 @@ mod tests {
         );
         let rig = update_systems(
             &mut CurrentReceiver::new(SOURCE_WALLET).app,
-            &[
-                // the rig's stand-ins: the flat ground and the clip player's end of a clip
-                "avatar::foreign_dynamics::add_flat_ground",
-                "avatar::replication_sim::current::end_landing",
-            ],
+            // the rig's stand-in for the clip player's end of a clip
+            &["avatar::replication_sim::current::end_landing"],
         );
         (production, rig)
     }

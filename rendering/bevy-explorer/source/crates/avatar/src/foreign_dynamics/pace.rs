@@ -583,11 +583,14 @@ mod tests {
         }
     }
 
-    /// In the air the clip plays as sent, and the animation reads the path's own velocity.
+    /// In the air the clip plays as sent, and the animation reads the path's own velocity. The
+    /// sender starts while its states are lost: one that moved before flies on through the loss and
+    /// has nothing to catch up with.
     #[test]
     fn in_the_air_a_catch_up_changes_nothing() {
         let drawn = play(
             Sender {
+                start: Some(LOST + 0.2),
                 clips: Some(SceneClips::Gait),
                 airborne: true,
                 ..Default::default()

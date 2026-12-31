@@ -39,7 +39,7 @@ fn spawn_floor(world: &mut World) {
             None,
         );
     }
-    world.spawn((GlobalGroundCollider, colliders));
+    world.spawn((GlobalGroundCollider::default(), colliders));
 }
 
 fn bone(world: &mut World, name: &str, at: Vec3, parent: Entity) -> Entity {
