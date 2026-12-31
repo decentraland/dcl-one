@@ -3,9 +3,7 @@ use super::{
 };
 use crate::deploy::collect_publishable_files;
 use crate::live_reload::ReloadFrame;
-use crate::scene::{
-    Project, b64_content_hash_in_root, b64_hash_in_root, b64_unhash, hash_path_part, root_tag,
-};
+use crate::scene::{Project, b64_content_hash_in_root, b64_unhash, hash_path_part, root_tag};
 use crate::signed_fetch::{AUTH_CHAIN_HEADER_PREFIX, AUTH_METADATA_HEADER};
 use axum::{
     Json,
@@ -251,8 +249,9 @@ pub(super) async fn get_scene_adapter(
         return no_scene_id();
     };
     let adapter = format!(
-        "ws-room:{}/mini-comms/scene-{scene_id}",
-        preview_ws_origin(&headers)
+        "ws-room:{}/mini-comms/{}",
+        preview_ws_origin(&headers),
+        crate::host::scene_room(&scene_id)
     );
     let signer = signed_fetch_signer(&headers);
     tracing::info!(
@@ -739,7 +738,7 @@ pub(super) fn build_scene_entity(project: &Project, machine: &str) -> Value {
 /// Built from the root the server serves, not the nearest `scene.json` above
 /// it, so it is the exact tag [`project_for_tag`] matches on.
 pub(super) fn scene_id_for(project: &Project, machine: &str) -> String {
-    b64_hash_in_root(&root_tag(&project.root, machine), "")
+    crate::scene::scene_entity_id(&project.root, machine)
 }
 
 /// The project a hash was minted under: a tag is a digest, so this is the only

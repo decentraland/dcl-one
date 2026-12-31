@@ -502,11 +502,19 @@ external server takes the `--livekit-*` flags or `LIVEKIT_URL`, `LIVEKIT_API_KEY
 `--gatekeeper-url http://127.0.0.1:8000/get-scene-adapter`. macOS cargo builds embed no server.
 
 ```
-dcl-scene-cli host [--dir D] [--preview http://127.0.0.1:8000] [--room room-1]
+dcl-scene-cli host [--dir D] [--preview http://127.0.0.1:8000] [--room ROOM]
 ```
 
 With `"authoritativeMultiplayer": true`, `start` also runs the bundle headless as the server (voice
 off); `--no-host` skips it; `host` runs only the server.
+
+The server joins the scene's own room, `scene-<scene id>`, the room `/get-scene-adapter` gives a
+client standing in the scene, and frames its messages as an explorer does. A client meets it once
+it asks this preview for that room. The Bevy Explorer does so by itself when the preview's `/about`
+names the endpoint (`comms.gatekeeperUrl`) and it reached the preview on loopback or over https;
+`--preview-gatekeeper http://127.0.0.1:8000` (`?previewGatekeeper=` on the web) names it by hand. A
+client that asks another gatekeeper, as a Bevy Explorer build without that support does, gets a
+room the server is not in, and `isStateSyncronized()` stays false there.
 
 ### Storage
 

@@ -3,9 +3,11 @@
 //! scene.json's `authoritativeMultiplayer` can flip under a running preview
 //! (the /scene page's switch, a hand edit), so the isolate lives in a slot on
 //! [`AppState`] that follows the flag, not in a local of `start`. The host
-//! joins the built-in ws-room and has no LiveKit transport, so while the scene
-//! has a server the preview keeps comms there: clients on a LiveKit scene room
-//! would never meet it.
+//! joins the scene's room on the built-in ws-room relay
+//! ([`crate::host::scene_room`], the room `/get-scene-adapter` names to the
+//! scene's clients) and has no LiveKit transport, so while the scene has a
+//! server the preview keeps comms on the relay: clients on a LiveKit scene
+//! room would never meet it.
 
 use super::AppState;
 use crate::live_reload::ReloadEvent;
@@ -95,7 +97,7 @@ impl AppState {
         match crate::host::spawn_isolate(
             &first.root,
             &format!("http://127.0.0.1:{}", self.port),
-            "room-1",
+            &crate::host::scene_room(&super::http::scene_id_for(&first, &self.machine)),
             Some(crate::host::TokenSource::Value(&self.token)),
         ) {
             Ok(isolate) => {

@@ -1,8 +1,9 @@
 //! `dcl-scene-cli host` -- run the scene's authoritative-server isolate
 //! (docs/multiplayer-server-design.md, M1): a node process running the built
 //! scene with `isServer() == true`, joined to an ALREADY RUNNING preview's
-//! mini-comms room through the JSON host door. Auto-hosting from `start` when
-//! scene.json carries `authoritativeMultiplayer` is the M4 integration.
+//! mini-comms room of the scene ([`scene_room`]) through the JSON host door.
+//! Auto-hosting from `start` when scene.json carries
+//! `authoritativeMultiplayer` is the M4 integration.
 
 use crate::scene::Project;
 use crate::ux::{TrySteps, UserError};
@@ -16,7 +17,16 @@ const HOST_STORAGE_TEMPLATE: &str = include_str!("templates/host-storage.mjs");
 pub struct HostOptions {
     pub dir: PathBuf,
     pub preview: String,
-    pub room: String,
+    /// The room to join, when it is not the scene's own ([`scene_room`]).
+    pub room: Option<String>,
+}
+
+/// The mini-comms room of a scene: the one the preview's `/get-scene-adapter`
+/// names to a client standing in the scene, so the scene's server sits there
+/// to meet it. An explorer takes and sends a scene's messages on its scene
+/// room alone.
+pub fn scene_room(scene_id: &str) -> String {
+    format!("scene-{scene_id}")
 }
 
 /// A running server isolate. Dropping it closes the stdin lifeline the harness
@@ -133,7 +143,13 @@ pub async fn host(opts: &HostOptions) -> Result<()> {
              clients will not look for a server",
         );
     }
-    let url = door_url(&opts.preview, &opts.room);
+    let room = opts.room.clone().unwrap_or_else(|| {
+        scene_room(&crate::scene::scene_entity_id(
+            &project.root,
+            &crate::scene::machine_id(),
+        ))
+    });
+    let url = door_url(&opts.preview, &room);
     crate::ux::note_arrow(format!("hosting {main} against {url}"));
     crate::ux::note(format!(
         "storage: served by the preview at {} from its .dcl-one/{}",
@@ -158,7 +174,7 @@ pub async fn host(opts: &HostOptions) -> Result<()> {
     let mut isolate = spawn_isolate(
         &project.root,
         &opts.preview,
-        &opts.room,
+        &room,
         token_file.as_deref().map(TokenSource::File),
     )?;
     let status = isolate
@@ -180,6 +196,15 @@ pub async fn host(opts: &HostOptions) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_scenes_room_is_the_one_a_client_is_sent_to() {
+        assert_eq!(scene_room("b64-QUJD"), "scene-b64-QUJD");
+        assert_eq!(
+            door_url("http://127.0.0.1:8000", &scene_room("b64-QUJD")),
+            "ws://127.0.0.1:8000/mini-comms/scene-b64-QUJD/host"
+        );
+    }
 
     #[test]
     fn door_url_swaps_scheme_and_appends_the_host_path() {
