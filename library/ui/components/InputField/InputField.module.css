@@ -358,7 +358,7 @@
     align-items: flex-start;
     gap: var(--dcl-space-4);
     min-width: 0;
-    color: var(--dcl-feedback-error);
+    color: var(--field-error-ink, var(--dcl-feedback-error));
   }
   /* The icon keeps its box and sits in the middle of the message's first line, where a one-line message has it:
      a message that wraps keeps it beside its first line. The offset is half of the line's height less the icon's. */

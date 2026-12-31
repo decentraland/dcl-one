@@ -199,7 +199,7 @@ export const useComponentClipboard = <T>(
     try {
       const lwwComponent = component as LastWriteWinElementSetComponentDefinition<T>;
       for (const entity of entities) {
-        sdk.operations.updateValue(lwwComponent, entity, value as Partial<T>);
+        sdk.operations.pasteValue(lwwComponent, entity, value as Partial<T>);
       }
       await sdk.operations.dispatch();
       await pushNotification('success', `${targetName} values pasted`);
@@ -209,8 +209,11 @@ export const useComponentClipboard = <T>(
     }
   }, [target, component, sdk, pushNotification]);
 
+  // A panel can show without the component. Then only a paste has something to write.
+  const hasValues = enabled && toEntities(target).every(entity => component.has(entity));
+
   const canReset =
-    enabled && isLastWriteWinComponent(component) && isResettable(component.componentName);
+    hasValues && isLastWriteWinComponent(component) && isResettable(component.componentName);
 
   const onResetValues = useCallback(async () => {
     if (!sdk || !component || !target || !isLastWriteWinComponent(component)) return;
@@ -231,5 +234,5 @@ export const useComponentClipboard = <T>(
     }
   }, [target, component, sdk, pushNotification]);
 
-  return { onCopyValues, onPasteValues, onResetValues, enabled, canReset };
+  return { onCopyValues, onPasteValues, onResetValues, enabled, canCopy: hasValues, canReset };
 };

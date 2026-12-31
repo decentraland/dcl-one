@@ -11,10 +11,10 @@ import { operatorProblem, type OperatorProblem } from "./operatorRule";
 const PROBLEM_TEXT: Record<OperatorProblem, string> = {
   invalidAddress: "Enter a valid address.",
   mistyped: "Check this address: one of its characters looks mistyped.",
-  refused: "This address can't be the LAND's operator. Enter a wallet address.",
+  refused: "This address can't be the LAND's operator. Enter another address.",
 };
 
-export const OWN_OPERATOR_HINT = "The operator can deploy scenes to this LAND while you rent it. To use another wallet, untick the box.";
+export const OWN_OPERATOR_HINT = "The operator can deploy scenes to this LAND while you rent it. To use another address, untick the box.";
 export const OTHER_OPERATOR_HINT = "The operator can deploy scenes to this LAND while you rent it. Check the address: they'll have that permission, not you.";
 
 export type RentOperatorProps = {

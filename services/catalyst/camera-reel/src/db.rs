@@ -700,8 +700,9 @@ impl Database {
     /// how many images the owner has left, then records the hashes nothing
     /// else publishes in `withheld_blobs` (`WITHHELD_DELETED`). `None` is "no
     /// such image"; `deleted == false` is an ownership mismatch, with nothing
-    /// removed. The blobs are never unlinked: the store is shared (module
-    /// docs); the withheld record is what keeps them off every route.
+    /// removed. No blob is unlinked here: the store is shared (module docs).
+    /// The withheld record keeps them off every route, and the collector
+    /// removes those nothing names.
     pub async fn delete_image_owned(
         &self,
         id: &str,

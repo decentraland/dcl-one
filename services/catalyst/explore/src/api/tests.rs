@@ -2409,6 +2409,32 @@ async fn realm_about_projects_attached_discovery_without_replacing_content_readi
     realm_discovery_cases(true).await;
 }
 
+/// Every release starts a new sync leader, which reports `Bootstrapping`
+/// until it caught up. Entry stays open over the content already there.
+#[tokio::test]
+async fn realm_entry_stays_open_while_a_node_that_synced_before_catches_up() {
+    let node = node_without_db(Settings::for_tests(Sources::defaults())).await;
+    let app = router(node.state.clone());
+    let sync = &node.state.content.sync;
+    let ask = async || call_json(&app, "GET", "/realm-provider-ea/main/about", None).await;
+
+    sync.set_state(SyncState::Bootstrapping);
+    let (status, doc) = ask().await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "a first sync");
+    assert_eq!(doc["acceptingUsers"], false);
+
+    sync.set_sync_frontier_ms(1_700_000_000_000);
+    let (status, doc) = ask().await;
+    assert_eq!(status, StatusCode::OK, "{doc}");
+    assert_eq!(doc["healthy"], true);
+    assert_eq!(doc["acceptingUsers"], true);
+    assert_eq!(doc["content"]["healthy"], false);
+    assert_eq!(doc["content"]["synchronizationStatus"], "Bootstrapping");
+
+    sync.set_state(SyncState::Failed);
+    assert_eq!(ask().await.0, StatusCode::SERVICE_UNAVAILABLE);
+}
+
 #[tokio::test]
 async fn realm_about_attached_without_core_is_unhealthy() {
     realm_discovery_cases(false).await;

@@ -1,3 +1,23 @@
+/* Keep one sweep running through the hover delay, module load and first frame. */
+.previewLoader {
+  --skeleton-band: var(--dcl-transparencies-white-60);
+  --skeleton-sweep: 100%;
+  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+[data-card-preview="loading"] + .previewLoader {
+  display: block;
+}
+
+.img:has(~ [data-card-preview="ready"]) {
+  opacity: 0;
+  transition: opacity 150ms ease-out;
+}
+
 .img {
   display: block;
   height: 72.5%;

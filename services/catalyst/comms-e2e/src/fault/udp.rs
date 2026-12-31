@@ -15,7 +15,8 @@ use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
-use super::{Direction, Fate, Fault, Faults, Shared, due, ending};
+use super::path::{Path, Sent};
+use super::{Direction, Fate, Fault, Faults, HELD_FOR_GOOD, Shared, due, ending};
 
 const MAX_DATAGRAM: usize = 65_535;
 
@@ -25,6 +26,15 @@ type Sender = Arc<dyn Fn(Vec<u8>) -> BoxFuture<'static, ()> + Send + Sync>;
 /// A packet a `Queue` keeps, the way it goes on, and the generation of the flow it came on: if
 /// that flow has been half-opened or cut when the queue ends, the packet is lost with it.
 pub(crate) struct Queued {
+    packet: Vec<u8>,
+    send: Sender,
+    generation: u64,
+}
+
+/// A packet on a path, the way it goes on, and the generation of the flow it came on: it is lost
+/// with that flow, as a [`Queued`] one is.
+#[derive(Clone)]
+pub(crate) struct Packet {
     packet: Vec<u8>,
     send: Sender,
     generation: u64,
@@ -48,6 +58,13 @@ fn queue_of(faults: &mut Faults, direction: Direction) -> &mut VecDeque<Queued> 
     match direction {
         Direction::Uplink => &mut faults.up_queue,
         _ => &mut faults.down_queue,
+    }
+}
+
+fn path_of(faults: &mut Faults, direction: Direction) -> &mut Path<Packet> {
+    match direction {
+        Direction::Uplink => &mut faults.up_path,
+        _ => &mut faults.down_path,
     }
 }
 
@@ -80,12 +97,12 @@ impl Action {
 }
 
 /// What `fault` does with the next packet of `direction`, drawing from the direction's generator.
-/// A `Queue` is dealt with before this is asked.
+/// A `Queue` and a `Path` are dealt with before this is asked.
 fn decide(shared: &Shared, direction: Direction, fault: Fault) -> Action {
     let now = Instant::now();
     match fault {
         Fault::Pass => Action::Now,
-        Fault::Stall | Fault::Queue { .. } => Action::Lose,
+        Fault::Stall | Fault::Queue { .. } | Fault::Path(_) => Action::Lose,
         Fault::Drop { share } => {
             if shared.chance(direction) < share {
                 Action::Lose
@@ -152,6 +169,62 @@ async fn line(
     }
 }
 
+/// Puts a packet on the path of `direction`: what became of it.
+fn enter_path(shared: &Shared, faults: &mut Faults, direction: Direction, packet: Packet) -> Fate {
+    // read under the lock, so the packets of a direction enter in time order
+    let now_ms = shared.now_ms();
+    let bytes = packet.packet.len();
+    match path_of(faults, direction).send(now_ms, bytes, packet) {
+        Sent::Lost => {
+            shared.dropped.fetch_add(1, Ordering::Relaxed);
+            Fate::Lost
+        }
+        Sent::Arrives(at_ms) => {
+            shared.path_changed(direction).notify_one();
+            if at_ms > now_ms {
+                shared.delayed.fetch_add(1, Ordering::Relaxed);
+                Fate::Delayed
+            } else {
+                Fate::Passed
+            }
+        }
+    }
+}
+
+/// Sends what arrives over the path of `direction`, each packet once it is due.
+async fn path_line(shared: Arc<Shared>, direction: Direction) {
+    loop {
+        let (arrived, next_ms) = {
+            let mut faults = shared.faults.lock();
+            let path = path_of(&mut faults, direction);
+            (path.arrived(shared.now_ms()), path.next_ms())
+        };
+        if !arrived.is_empty() {
+            for (_, arrival) in arrived {
+                if shared.fate(arrival.generation).is_some() {
+                    // its flow was half-opened or cut while it was on its way
+                    shared.dropped.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                (arrival.send)(arrival.packet).await;
+            }
+            continue;
+        }
+        // a wake-up sent since the look above is kept for this wait
+        let changed = shared.path_changed(direction).notified();
+        match next_ms {
+            Some(at_ms) => {
+                let at = Duration::try_from_secs_f64(at_ms / 1000.0).unwrap_or(HELD_FOR_GOOD);
+                tokio::select! {
+                    () = tokio::time::sleep_until(due(shared.started, at).into()) => {}
+                    () = changed => {}
+                }
+            }
+            None => changed.await,
+        }
+    }
+}
+
 fn start_lines(shared: &Arc<Shared>) -> Vec<AbortHandle> {
     let (up, up_packets) = mpsc::unbounded_channel();
     let (down, down_packets) = mpsc::unbounded_channel();
@@ -159,6 +232,8 @@ fn start_lines(shared: &Arc<Shared>) -> Vec<AbortHandle> {
     vec![
         tokio::spawn(line(shared.clone(), Direction::Uplink, up_packets)).abort_handle(),
         tokio::spawn(line(shared.clone(), Direction::Downlink, down_packets)).abort_handle(),
+        tokio::spawn(path_line(shared.clone(), Direction::Uplink)).abort_handle(),
+        tokio::spawn(path_line(shared.clone(), Direction::Downlink)).abort_handle(),
     ]
 }
 
@@ -230,6 +305,15 @@ pub(super) fn release(shared: &Arc<Shared>, faults: &mut Faults, direction: Dire
         }
         count += 1;
         shared.released.fetch_add(1, Ordering::Relaxed);
+        if let Fault::Path(_) = fault {
+            let packet = Packet {
+                packet,
+                send,
+                generation,
+            };
+            enter_path(shared, faults, direction, packet);
+            continue;
+        }
         match decide(shared, direction, fault) {
             Action::Now => join_line(shared, direction, Instant::now(), packet, send),
             Action::Twice => {
@@ -571,6 +655,11 @@ async fn forward<F, Fut>(
     let send: Sender = Arc::new(move |packet| Box::pin(send(packet)));
     let action = {
         let mut faults = shared.faults.lock();
+        if shared.closed.load(Ordering::SeqCst) {
+            // The link is dropped, and what it kept is cleared under this lock: a packet kept now
+            // would hold its sockets for good.
+            return;
+        }
         if let Fault::Queue { limit } = fault_of(&faults, direction) {
             let queue = queue_of(&mut faults, direction);
             let fate = if queue.len() < limit {
@@ -585,6 +674,17 @@ async fn forward<F, Fut>(
                 shared.dropped.fetch_add(1, Ordering::Relaxed);
                 Fate::Lost
             };
+            drop(faults);
+            shared.note(direction, at, bytes, fate);
+            return;
+        }
+        if let Fault::Path(_) = fault_of(&faults, direction) {
+            let packet = Packet {
+                packet,
+                send,
+                generation,
+            };
+            let fate = enter_path(shared, &mut faults, direction, packet);
             drop(faults);
             shared.note(direction, at, bytes, fate);
             return;
@@ -658,5 +758,53 @@ mod tests {
             .map(|seen| (seen.bytes, seen.fate))
             .collect();
         assert_eq!(up, [(4, Fate::Lost)]);
+    }
+
+    #[tokio::test]
+    async fn a_datagram_relayed_as_the_link_goes_is_not_kept() {
+        let ctx = Ctx::new(
+            Arc::new(crate::stack::Stack::pulse_only(
+                "127.0.0.1:9".parse().unwrap(),
+            )),
+            "unit",
+            "udp-dropped-link",
+            0,
+            1,
+            std::env::temp_dir().join("comms-e2e-unit"),
+        );
+        for fault in [
+            Fault::Queue { limit: 10 },
+            Fault::Path(crate::fault::LinkProfile {
+                delay_ms: 60_000.0,
+                ..crate::fault::LinkProfile::default()
+            }),
+        ] {
+            let link = FaultLink::udp(
+                &ctx,
+                "going",
+                "127.0.0.1:0".parse().unwrap(),
+                "127.0.0.1:9".parse().unwrap(),
+            )
+            .await
+            .unwrap();
+            link.set(Direction::Downlink, fault);
+            let shared = link.shared.clone();
+            drop(link);
+            // a pump that passed its checks before the drop goes on with its datagram
+            let socket = Arc::new(());
+            let held = socket.clone();
+            forward(
+                &shared,
+                Direction::Downlink,
+                0,
+                b"late".to_vec(),
+                move |_| {
+                    let _held = held.clone();
+                    async {}
+                },
+            )
+            .await;
+            assert_eq!(Arc::strong_count(&socket), 1, "{fault:?} kept the datagram");
+        }
     }
 }

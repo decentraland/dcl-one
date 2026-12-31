@@ -278,6 +278,9 @@ pub enum SceneResponse {
     Stats(SceneResourceCounters),
     /// Response to [`RendererResponse::Profile`], or why there is none to give.
     Profile(Result<SceneProfile, String>),
+    /// The scene fell so far behind the updates its crdt context sends (players, mostly) that
+    /// some were dropped: it needs what the context holds now.
+    MissedGlobalUpdates,
 }
 
 /// Where a scene's script time went, as the guest it runs in noted it

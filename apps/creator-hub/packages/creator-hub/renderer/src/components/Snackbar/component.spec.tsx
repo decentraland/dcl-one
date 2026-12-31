@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Notification } from '/@/modules/store/snackbar/types';
 
+import { tracked } from '../../../tests/utils/analytics';
 import { Snackbar } from '.';
 
 const dismissed = vi.fn();
@@ -18,7 +19,9 @@ vi.mock('/@/hooks/useSnackbar', () => ({
   }),
 }));
 
-vi.mock('/@/hooks/useEditor', () => ({ useEditor: () => ({ isInstallingProject: false }) }));
+vi.mock('/@/hooks/useEditor', () => ({
+  useEditor: () => ({ project: { id: 'project-id' }, isInstallingProject: false }),
+}));
 
 vi.mock('/@/hooks/useExternalAgentAccess', () => ({ useExternalAgentAccess: vi.fn() }));
 
@@ -308,5 +311,58 @@ describe('Snackbar notice that stays until closed', () => {
 
   it('should close when its close button is clicked', () => {
     expect(closed).toHaveBeenCalledWith('bevy-unsupported-sdk:/scene');
+  });
+});
+
+describe('Snackbar when Escape is pressed in a notice', () => {
+  const smartItems: Notification = {
+    id: 'smartItems:/scene',
+    type: 'outdated-smart-items',
+    count: 2,
+    duration: 0,
+  };
+  const saved: Notification = {
+    id: 'saved',
+    type: 'generic',
+    severity: 'success',
+    message: 'Scene saved',
+    duration: 0,
+  };
+  const pressEscapeIn = (idx: number) =>
+    fireEvent.keyDown(screen.getAllByRole('alert')[idx], { key: 'Escape' });
+
+  beforeEach(() => {
+    dismissed.mockClear();
+    notifications.length = 0;
+  });
+
+  it('should track the dismissal of the update notice it closes', () => {
+    notifications.push(smartItems);
+    render(<Snackbar />);
+
+    pressEscapeIn(0);
+
+    expect(dismissed).toHaveBeenCalledWith('smartItems:/scene', 'escape');
+    expect(tracked('Scene Update Notice')).toEqual([
+      { notice: 'smart_items', action: 'dismiss', project_id: 'project-id' },
+    ]);
+  });
+
+  it('should track nothing for an update notice that stays, as it is not the first', () => {
+    notifications.push(saved, smartItems);
+    render(<Snackbar />);
+
+    pressEscapeIn(1);
+
+    expect(tracked('Scene Update Notice')).toEqual([]);
+  });
+
+  it('should track nothing for a notice that offers no update', () => {
+    notifications.push(saved);
+    render(<Snackbar />);
+
+    pressEscapeIn(0);
+
+    expect(tracked('Scene Update Notice')).toEqual([]);
   });
 });

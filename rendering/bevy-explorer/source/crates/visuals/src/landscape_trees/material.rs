@@ -15,7 +15,7 @@ use bevy::{
         },
     },
 };
-use boimp::{bake::ImposterBakeMaterialExtension, Imposter};
+use boimp::bake::ImposterBakeMaterialExtension;
 
 use super::ASSET_DIR;
 
@@ -253,21 +253,6 @@ impl MaterialExtension for TreeSway {
     }
     fn fragment_shader() -> ShaderRef {
         super::soft_shadows_fragment()
-    }
-}
-
-pub(crate) type TreeImpostor = ExtendedMaterial<ImpostorLight>;
-
-/// boimp's impostor material, lit as the trees' surfaces are and dithered over its visibility
-/// range (`landscape_tree_impostor.wgsl`).
-#[derive(Asset, TypePath, AsBindGroup, Clone, Default)]
-pub(crate) struct ImpostorLight {}
-
-impl MaterialExtension for ImpostorLight {
-    type Base = Imposter;
-
-    fn fragment_shader() -> ShaderRef {
-        super::impostor_fragment()
     }
 }
 
