@@ -3,7 +3,8 @@
 //! network between the two clients ([`Loopback`]: the network paths of [`crate::link_sim`], a
 //! model of the Pulse server's ticks and the Pulse decoder, which the self replica runs too), then
 //! a [`Receiver`] that turns what arrives into the remote avatar's pose and clip, frame by frame
-//! ([`rig`]). [`metrics`] compares the observer's recording with the source's.
+//! ([`rig`]). [`metrics`] compares the observer's recording with the source's, and
+//! [`perception`] measures what an observer notices of the path.
 //!
 //! [`Loopback`]: crate::self_replica::loopback::Loopback
 //!
@@ -31,6 +32,7 @@ mod cells;
 mod current;
 mod gait;
 mod metrics;
+mod perception;
 mod rig;
 mod sender;
 mod silence;
@@ -130,6 +132,39 @@ pub struct RemotePose {
     /// The playback's account of the frame: its playhead (server seconds), its delay and whether
     /// it jumped or ran past what arrived. `None` from a receiver without a playhead.
     pub playback: Option<PlaybackProbe>,
+    /// The two received states the pose is drawn between. `None` past the newest state, across a
+    /// snap, and from a receiver without a path of states.
+    pub pair: Option<DrawnPair>,
+}
+
+/// The pair of received states a frame's pose is drawn between, and how the receive path classes
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DrawnPair {
+    /// The two states' times, seconds: the server's from a receiver, the source's on the rig's
+    /// clock in a [`rig::Sample`].
+    pub from: f64,
+    pub to: f64,
+    /// How the edges the receiver plays draw the pair; `None` for edges the rig does not class.
+    pub drawn: Option<Drawn>,
+    /// The change between the two sent velocities, m/s; not a number when one has none.
+    pub step: f32,
+    /// What a stepped pair's two pieces leave of its travel, spread over it, m/s; zero for the
+    /// others.
+    pub left: f32,
+}
+
+/// How the receive path draws a pair of received states, whichever edges it plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drawn {
+    /// One cubic through both sent velocities.
+    Cubic,
+    /// One cubic with an end slope clamped.
+    Clamped,
+    /// The first sent velocity, then a step to the second.
+    Stepped,
+    /// A straight line.
+    Line,
 }
 
 /// A receive path for one remote player: what arrives in, one rendered frame out. Times are

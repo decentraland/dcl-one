@@ -996,10 +996,17 @@ pub(super) async fn rent_evidence_at(
              ORDER BY block_number DESC, log_index DESC LIMIT 1
          ) r ON true
          LEFT JOIN LATERAL (
-             SELECT block_time + rental_days::bigint * 86400 AS ends_at
-             FROM shop.rental_event WHERE network=$1 AND rentals_address=$2
-               AND contract_address=$3 AND token_id=$4::numeric AND kind='rented'
-             ORDER BY block_number DESC, log_index DESC LIMIT 1
+             -- An extension adds its days to the running period.
+             SELECT p.block_time + 86400 * (
+                 SELECT sum(e.rental_days) FROM shop.rental_event e
+                 WHERE e.network=$1 AND e.rentals_address=$2
+                   AND e.contract_address=$3 AND e.token_id=$4::numeric AND e.kind='rented'
+                   AND (e.block_number,e.log_index) >= (p.block_number,p.log_index)
+             ) AS ends_at
+             FROM shop.rental_event p WHERE p.network=$1 AND p.rentals_address=$2
+               AND p.contract_address=$3 AND p.token_id=$4::numeric AND p.kind='rented'
+               AND p.is_extension IS NOT TRUE
+             ORDER BY p.block_number DESC, p.log_index DESC LIMIT 1
          ) observed ON true",
     )
     .bind(chain.event_network())

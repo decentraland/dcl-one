@@ -28,7 +28,7 @@ pub enum Namespace {
     ReportEvidence,
     /// Asset bundles and their publication manifests under the producer's keys.
     AssetBundles,
-    /// Completed imposter archives per realm, level and tile.
+    /// Completed imposter archives shared across realms by version, tile and scene key.
     Imposters,
     /// Incomplete entity deployment uploads.
     EntityUploads,
@@ -77,7 +77,7 @@ pub enum KeyFormat {
     CatalogPath,
     /// The producer's own versioned keys and manifests.
     ProducerKey,
-    /// `realms/<encoded-realm>/<level>/<x>,<y>.<crc>.zip`.
+    /// `imposters/v<version>/<level>/<x>,<y>.<key>.zip`.
     RealmTile,
     /// One directory per request or job, removed when it ends.
     WorkDir,

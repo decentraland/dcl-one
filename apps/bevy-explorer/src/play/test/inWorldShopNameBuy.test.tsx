@@ -45,7 +45,7 @@ function serve(): void {
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = new URL(String(input instanceof Request ? input.url : input), location.href).pathname
-      if (path.endsWith('/dapps.json')) return Response.json({ flags: {}, variants: {} })
+      if (path === '/internal/feature-flags') return Response.json({ flags: {}, variants: {} })
       if (path.endsWith('/dcl-lists/banned-names')) return Response.json({ data: [] })
       if (path.endsWith('/shop-api/v1/credit-quotes')) return Response.json({ items: [], amounts: ['94'] })
       if (path.includes('/rpc/')) {

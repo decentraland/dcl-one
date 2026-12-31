@@ -123,17 +123,30 @@ const RELAYED_ALLOWANCE_WAIT_MS = 15_000;
 /** How long each may take: the buyer's step stays busy meanwhile, so one that hangs can't hold it. */
 const RELAYED_ALLOWANCE_READ_MS = 4_000;
 
+/** How long the read as of a block has to answer before the one at "latest" starts beside it. */
+const RELAYED_ALLOWANCE_ALONE_MS = 1_000;
+/** How long it has in all, when the one at "latest" says short: a little less than the try, which takes that answer then. */
+const RELAYED_ALLOWANCE_BESIDE_MS = RELAYED_ALLOWANCE_READ_MS - 100;
+
 /**
  * One read of a relayed sale's allowance: as of the last block this page saw a transaction mined in, or later. When no node
- * answers that, it is read at "latest", which may come from a node still before the approval: `behind` says so.
+ * answers that, it is read at "latest", which may come from a node still before the approval: `behind` says so. A read as of
+ * a block is two requests in a row: once it has taken `RELAYED_ALLOWANCE_ALONE_MS`, the one at "latest" starts beside it. The
+ * first of the two to answer is taken, but for one at "latest" that is short: it is only when the other says nothing in
+ * `RELAYED_ALLOWANCE_BESIDE_MS`.
  */
 async function readRelayedAllowance(ctx: RailContext, auth: ShopAuthorization, requiredWei: bigint | undefined): Promise<{ covered: boolean; behind: boolean }> {
   const mined = ctx.reader.callAt && ctx.reader.blockNumber ? minedThrough(auth.chainId) : undefined;
-  if (mined) {
-    const allowance = await directAllowanceOnce(auth, ctx.buyer, ctx.reader, mined);
-    if (allowance !== null) return { covered: allowanceCovers(allowance, requiredWei), behind: false };
-  }
-  return { covered: await getAuthorizationStatus(auth, ctx.buyer, requiredWei, ctx.reader, AbortSignal.timeout(RELAYED_ALLOWANCE_READ_MS)), behind: !!mined };
+  const latest = async () => ({ covered: await getAuthorizationStatus(auth, ctx.buyer, requiredWei, ctx.reader, AbortSignal.timeout(RELAYED_ALLOWANCE_READ_MS)), behind: !!mined });
+  if (!mined) return latest();
+  const began = Date.now();
+  const since = directAllowanceOnce(auth, ctx.buyer, ctx.reader, mined).then((allowance) => (allowance === null ? null : { covered: allowanceCovers(allowance, requiredWei), behind: false }));
+  const soon = await deadline(since, RELAYED_ALLOWANCE_ALONE_MS).catch(() => null);
+  if (soon) return soon;
+  const other = latest();
+  // Counted from the start of the try: a busy page may get here late.
+  const beside = deadline(since, RELAYED_ALLOWANCE_BESIDE_MS - (Date.now() - began)).catch(() => null);
+  return Promise.any([other.then(async (read) => (read.covered ? read : ((await beside) ?? read))), since.then((read) => read ?? other)]);
 }
 
 /**
@@ -226,16 +239,20 @@ export class ApprovalNotGivenError extends Error {
   }
 }
 
-/** `exact`: an allowance short of `requiredWei` is set to exactly `requiredWei` instead of in full. */
-async function ensureManaAllowance(ctx: RailContext, chainId: ChainId, spender: string, requiredWei: bigint | undefined, exact = false): Promise<void> {
+/**
+ * `exact`: an allowance short of `requiredWei` is set to exactly `requiredWei` instead of in full. Resolves to the context
+ * the sale goes on with, whose check says what was granted here.
+ */
+async function ensureManaAllowance(ctx: RailContext, chainId: ChainId, spender: string, requiredWei: bigint | undefined, exact = false): Promise<RailContext> {
   const auth = manaAuthorization(chainId, spender);
   if (ctx.approvedOnly) {
     const covered = await relayedAllowanceCovers(ctx, auth, requiredWei, "covered");
-    if (covered) return;
+    if (covered) return ctx;
     if (covered === null) throw new SaleAllowanceUnreadError();
     throw ctx.approvedOnly === "asked" ? new AllowanceShortError() : new ApprovalNotGivenError();
   }
-  await ensureAuthorization({
+  const { check } = ctx;
+  const granted = await ensureAuthorization({
     auth,
     provider: ctx.provider,
     account: ctx.buyer,
@@ -249,9 +266,11 @@ async function ensureManaAllowance(ctx: RailContext, chainId: ChainId, spender: 
     gasless: ctx.gasless,
     relayOnly: ctx.relayOnly,
     review: ctx.review,
+    check,
     requiredWei,
     exact,
   });
+  return granted && check ? { ...ctx, check: (sent) => check(sent ?? "authorized") } : ctx;
 }
 
 /**
@@ -293,6 +312,7 @@ async function relayOrSend(
         relayerUrl: ctx.relayerUrl,
         fetchImpl: ctx.fetchImpl,
         review: ctx.review,
+        check: ctx.check && (() => ctx.check!()),
         onSigned,
         onSignedCall: opts.onSignedCall,
       });
@@ -313,6 +333,7 @@ async function relayOrSend(
     to: opts.target.address,
     data: opts.data,
     review: ctx.review,
+    check: ctx.check && (() => ctx.check!()),
     onHandoff: () => {
       onSigned();
       opts.onWalletSend?.();
@@ -337,8 +358,8 @@ export async function acceptPayingMana(
     throw new Error(`acceptWithCoupon needs one coupon per trade, got ${opts.coupons.length} for ${opts.trades.length} trades`);
   }
   assertSender({ chainId: market.chainId, walletKind: ctx.walletKind, relayOnly: ctx.relayOnly });
-  const send = (onSigned?: () => void, onConfirmed?: (receipt: TxReceipt) => void) =>
-    relayOrSend(ctx, {
+  const send = (onSigned?: () => void, onConfirmed?: (receipt: TxReceipt) => void, sale = ctx) =>
+    relayOrSend(sale, {
       target: { address: market.address, chainId: market.chainId, name: market.name, version: market.version, metaTx: "functionData" },
       data: encodeMarketplaceCall(opts.trades, ctx.buyer, opts.coupons),
       onSigned,
@@ -349,8 +370,7 @@ export async function acceptPayingMana(
       what: "The MANA purchase",
     });
   if (offRelayChain(first.chainId)) return sendDirect(ctx, first.chainId, market.address, opts.requiredManaWei, send, opts.onSigned);
-  await ensureManaAllowance(ctx, first.chainId, market.address, opts.requiredManaWei);
-  return send(opts.onSigned);
+  return send(opts.onSigned, undefined, await ensureManaAllowance(ctx, first.chainId, market.address, opts.requiredManaWei));
 }
 
 /** CollectionStore mints on one chain, paid in MANA. */
@@ -504,7 +524,7 @@ async function payGapWithManaNow(ctx: RailContext, target: PurchaseTarget, opts:
   // The book's manager, which pulls the gap: a credit signed for any other is refused before this approves.
   const spender = creditsManagerFor(chainId, opts.credits).address;
   assertSender({ chainId, walletKind: ctx.walletKind, relayOnly: ctx.relayOnly });
-  await ensureManaAllowance(ctx, chainId, spender, opts.manaGapWei, true);
+  ctx = await ensureManaAllowance(ctx, chainId, spender, opts.manaGapWei, true);
   // Its approval may have taken a while (signed, relayed, confirmed): a purchase gone meanwhile is neither kept nor signed.
   if (!ctx.review.live()) throw new SaleCancelledError();
   const creditsValue = opts.credits.reduce((acc, c) => acc + BigInt(c.availableAmount), 0n);

@@ -4,6 +4,7 @@ import type { Project } from '/shared/types/projects';
 import type { DeployOptions } from '/shared/types/deploy';
 import type { AppSettings } from '/shared/types/settings';
 import type { OptimizeResult, OptimizeScanResult } from '/shared/types/optimizer';
+import type { Info } from '/@/lib/deploy';
 import type { WorldSettings } from '/@/lib/worlds';
 import type { AddressPermissionPayload, ParcelsPermissionPayload } from '../management/types';
 import { type GetState } from '#store';
@@ -269,6 +270,17 @@ export const analyticsConfig: Record<string, AnalyticsHandler<any>> = {
       project_id: getState().editor.project?.id ?? null,
       ...publishTarget(action.meta.arg),
       error: describeError(rejectionError(action)),
+    }),
+  },
+  [deploymentActions.executeDeployment.fulfilled.type]: {
+    eventName: 'Execute Scene Deployment Succeeded',
+    // Read from the run, not the store: a run the creator published over still went live.
+    getPayload: (
+      action: ActionWithPayload<{ info: Info }, string>,
+      getState: GetState,
+    ): Events['Execute Scene Deployment Succeeded'] => ({
+      project_id: projectIdForPath(getState(), action.meta.arg),
+      is_world: action.payload.info.isWorld,
     }),
   },
   [deploymentActions.executeDeployment.rejected.type]: {

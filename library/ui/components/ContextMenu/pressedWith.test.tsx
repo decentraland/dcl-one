@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pressedWith } from './pressedWith'
+import { pressedWith, releasePointerFocus } from './pressedWith'
 
 const click = (detail: number, sourceCapabilities?: object | null) => {
   const event = new MouseEvent('click', { detail })
@@ -30,5 +30,28 @@ describe('pressedWith', () => {
   it('should tell a counted click as the pointer where the engine has no sourceCapabilities', () => {
     expect(pressedWith(click(1))).toBe('pointer')
     expect(pressedWith({ detail: 1 })).toBe('pointer')
+  })
+})
+
+describe('releasePointerFocus', () => {
+  const focused = () => {
+    const button = document.createElement('button')
+    document.body.append(button)
+    button.focus()
+    return button
+  }
+
+  it('should drop the focus a pointer click gave the control', () => {
+    const button = focused()
+    releasePointerFocus({ ...click(1, { firesTouchEvents: false }), currentTarget: button })
+    expect(document.activeElement).not.toBe(button)
+    button.remove()
+  })
+
+  it('should leave the focus where a keyboard press keeps it', () => {
+    const button = focused()
+    releasePointerFocus({ ...click(0), currentTarget: button })
+    expect(document.activeElement).toBe(button)
+    button.remove()
   })
 })

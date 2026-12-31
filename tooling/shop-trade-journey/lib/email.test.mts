@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { BrowserContext } from "playwright-core";
+import type { BrowserContext, Page } from "playwright-core";
 import { hexToString, type Hex } from "viem";
-import { askedOfWallet, mailFor, signsByEmail } from "./email.mts";
+import { askedOfWallet, inTurn, losesSigner, mailFor, signedBySite, signsByEmail } from "./email.mts";
 import { maskAddresses } from "./report.mts";
 import { testnetWallet, type TestnetWallet } from "./wallet.mts";
 
@@ -77,6 +77,14 @@ describe("a signature of an account by email", () => {
     assert.equal((await asks(typed())).status, 403);
     assert.deepEqual([reached(), wallet.bound, wallet.wanted.length], [0, [], 1]);
   });
+  it("holds the offer for both senders when the email session changes", async () => {
+    const wallet = byEmail();
+    const { asks, reached } = await opened(wallet);
+    for (const from of [ME, OTHER]) assert.equal((await asks({ ...typed(), from })).status, 403);
+    assert.equal(reached(), 0);
+    assert.deepEqual(wallet.bound, []);
+    assert.deepEqual(wallet.sent, []);
+  });
   it("never reaches the site for another account", async () => {
     const wallet = byEmail();
     wallet.signsIn = true;
@@ -88,7 +96,7 @@ describe("a signature of an account by email", () => {
     const { asks, reached, cut } = await opened(byEmail());
     assert.equal((await asks(typed(TRADE, 137))).status, 403);
     assert.equal(reached(), 0);
-    assert.match(cut.join(), /for chain 137/);
+    assert.deepEqual(cut, ["email-request-refused"]);
   });
   it("lets the page have the site's own failure", async () => {
     const wallet = byEmail();
@@ -101,7 +109,7 @@ describe("a signature of an account by email", () => {
     wallet.signsIn = true;
     const { asks, cut } = await opened(wallet, null);
     assert.equal((await asks(message(LOGIN))).status, 403);
-    assert.match(cut.join(), /the site didn't answer \(connect ECONNREFUSED\)$/);
+    assert.deepEqual(cut, ["email-signer-unavailable"]);
   });
   it("is never asked of the service without the site", async () => {
     const { service, cut } = await opened(byEmail());
@@ -109,7 +117,7 @@ describe("a signature of an account by email", () => {
     assert.equal((await service("/api/2024-05-05/login/email")).status, "sent");
     assert.equal((await service("/api/v1/enclave-wallet/sign-transaction", "OPTIONS")).status, "sent");
     assert.equal((await service("/v1/transactions")).status, "cut off");
-    assert.deepEqual(cut, ["/api/v1/enclave-wallet/sign-transaction", "/v1/transactions"]);
+    assert.deepEqual(cut, ["email-service-refused", "email-service-refused"]);
   });
 });
 
@@ -131,10 +139,40 @@ describe("the wallet of an account by email", () => {
   });
 });
 
+describe("an account by email whose browser loses what signs for it", () => {
+  it("keeps the rest of what the browser has, and the site signs nothing for it any more", async (t) => {
+    const kept = new Map([["dcl:auth:thirdweb:v1", JSON.stringify({ token: "a-token" })], ["the session", "still here"]]);
+    const had = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (k: string) => kept.get(k) ?? null, removeItem: (k: string) => kept.delete(k) } });
+    t.after(() => (had ? Object.defineProperty(globalThis, "localStorage", had) : Reflect.deleteProperty(globalThis, "localStorage")));
+    const asked: unknown[] = [];
+    const page = { url: () => "https://shop.example/shop", evaluate: async (f: (x: unknown) => unknown, x: unknown) => f(x), context: () => ({ request: { post: async (...a: unknown[]) => { asked.push(a); return { ok: () => false, status: () => 403, json: async () => ({}) }; } } }) } as unknown as Page;
+    const signs = () => signedBySite(page, `0x${"aa".repeat(20)}`, { domain: {}, types: {}, primaryType: "Trade", message: {} }, 80002);
+    await assert.rejects(signs(), /answered 403/);
+    assert.equal(asked.length, 1);
+    await losesSigner(page);
+    assert.deepEqual([...kept.keys()], ["the session"]);
+    await assert.rejects(signs(), /isn't signed in by email/);
+    assert.equal(asked.length, 1);
+  });
+});
+
 describe("the address that codes are mailed to", () => {
   it("is the inbox's with the account's tag, and no report shows it", () => {
     const { address } = mailFor({ address: "tests@example.com", host: "mail.example.com", user: "u", password: "p" }, "buyer");
     assert.equal(address, "tests+buyer@example.com");
     assert.equal(maskAddresses(`sent to ${address}, please`), "sent to <email>, please");
+  });
+  it("gets one code at a time, also after one that failed, and another address doesn't wait", async () => {
+    const went: string[] = [];
+    let fails!: (e: Error) => void;
+    const first = inTurn("a@example.com", () => new Promise<void>((_, reject) => { went.push("first"); fails = reject; }));
+    const second = inTurn("a@example.com", async () => void went.push("second"));
+    await inTurn("b@example.com", async () => void went.push("another's"));
+    assert.deepEqual(went, ["first", "another's"]);
+    fails(new Error("no code came"));
+    await assert.rejects(first, /no code came/);
+    await second;
+    assert.deepEqual(went, ["first", "another's", "second"]);
   });
 });

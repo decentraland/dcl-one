@@ -3,17 +3,19 @@
 import { encodeFunctionData, erc20Abi, erc721Abi, formatEther, parseEther, type Hex } from "viem";
 import { sentFromNow, type Actor } from "./actor.mts";
 import { issued, manaSpentAt, mintsIn, named, permissionsOn, saleIn, succeeded, type Minted } from "./chain.mts";
-import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_NAMES } from "./contracts.mts";
-import { creditsOf, mockCardProblem, readCreditsProblem } from "./credits.mts";
+import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MASKS, SEPOLIA_NAMES } from "./contracts.mts";
+import { cents, centsDown, creditsOf, creditsOff } from "./credits.mts";
 import { Held, Waiting, type Asks, type OnFailure, type Stops, type StepTools } from "./evidence.mts";
 import type { ChainClient } from "./funding.mts";
-import { inbox, landArrived, linksTo, newNotice, storedAfter, type Expected, type Notice } from "./notifications.mts";
+import { watchAndReload } from "./watch.mts";
+import { bellCount, bellRows, inbox, landArrived, linksTo, newNotice, storedAfter, type Expected, type Notice } from "./notifications.mts";
 import { placeOf, type Place } from "./places.mts";
 import { duration, type Part, type UseCase } from "./report.mts";
 import { readsAfter, watchRpc } from "./rpc.mts";
-import { acceptOffer, appears, buyButton, buyItem, buyTokenWithMana, cancelOffer, fillCart, idleToken, itemsAt, itemUrl, landReadTo, listToken, makeOffer, offersOn, ownerAction, payCartWithMana, priceOf, removeListing, tokenRecord, tokenUrl, turnOffPermissions, type Item, type Method, type Token } from "./shop.mts";
+import { acceptOffer, appears, buyButton, buyItem, buyTokenWithMana, cancelOffer, fillCart, idleToken, itemsAt, itemUrl, landReadTo, listToken, makeOffer, offersOn, ownerAction, payCart, priceIn, priceOf, removeListing, tokenRecord, tokenUrl, turnOffPermissions, type Item, type Method, type Priced, type Token } from "./shop.mts";
 import { signedPost } from "./signed.mts";
 import { barAfter, barVerdict, inBar, watchBar } from "./topbar.mts";
+import { buysWithCredits } from "./stops.mts";
 
 export const CHAIN_MS = 2 * 60_000;
 export const INDEXED_MS = 5 * 60_000;
@@ -28,10 +30,10 @@ const BAR_MS = 30_000;
 const BAR_WATCH_MS = 60_000;
 export const CART_ITEMS = 3;
 
-export type Person = Actor & { key: Hex; address: Hex };
+export type Person = Actor & { worldGate?: Awaited<ReturnType<typeof import("./world-settlement.mts").protectWorldBuy>>; key: Hex; address: Hex };
 /** `gas`: its wallets send, so what a use case starts from is really there. `known`: the notifications A and B already had,
  * and then each one the scenario has accounted for. `chain`: the testnet it runs on. */
-export type Context = { gas: boolean; a: Person; b: Person; known: Set<string>; sites: string; chain: ChainClient; item: Item; price: string; topup: string };
+export type Context = { creatorAddress?: Hex; worldLocal?: boolean; localPurchase?: import("./cancelled-gate.mts").Purchase; readonly purchaseGas?: bigint | undefined; parcels?: import("./email-cases.mts").Parcels; expected?: import("./email-funds.mts").Holdings; walletA?: Hex; profile?: { dir: string; publish(metadata: unknown): Promise<string> }; changeEmail?: () => Promise<void>; grantsPort?: string; gas: boolean; a: Person; b: Person; /** Only in a use case that has a `third`. */ third?: Person; known: Set<string>; sites: string; chain: ChainClient; item: Item; price: string; topup: string };
 export type Step = {
   name: string;
   part: Part;
@@ -54,14 +56,29 @@ export type Scenario = {
   title: string;
   /** What each of them does. One with no role gets no window. */
   roles: { a?: string; b?: string };
+  /** What a third wallet does, in a run that sends. It is the creator's, which pays for what it sends too. */
+  third?: string;
   /** Who starts without having signed in. */
   signedOut?: ("a" | "b")[];
   /** The testnet it runs on; Amoy, unless it says so. */
   on?: Place;
   /** A is an account that signs in by email, with no wallet: its window starts signed in, unless it is `signedOut`. */
   email?: true;
+  secondEmail?: true;
+  claimOnly?: true;
+  /** A is the wallet that made the creator's collections. */
+  creator?: true;
   /** A is an account made for the run, with nothing in it. */
   newcomer?: boolean;
+  /** What no other use case that names it can use at the same time. */
+  shares?: string;
+  /** Its windows leave no video: they go through a page that shows a private address. */
+  unfilmed?: true;
+  /** Start on Sepolia. Only the isolated local acceptance may reach a relay. */
+  polygonFirst?: true;
+  /** A separate run in headless Chrome with the Explorer's GPU settings. */
+  inWorld?: true;
+  worldLocal?: boolean;
   /** What it waits for. Its steps go as far as they can without it. */
   blocked?: string;
   /** What it leaves out or stands in for, on its report. */
@@ -80,8 +97,10 @@ export type Scenario = {
    * before it left on. Without it, either will do.
    */
   permissions?: "none" | "given";
-  /** Why it can't run on this site yet, or null. `run`: whether it sends, and whose wallets it has. */
-  pending?(sites: string, run: { gas: boolean; a: Hex; b: Hex }): Promise<string | null>;
+  /** Uses the isolated Shop and its local copies of the contracts. */
+  localOnly?: true;
+  /** Why it can't run on this site yet, or null. `run`: whether it sends, and whose wallets it has. `third`: the creator's. */
+  pending?(sites: string, run: { gas: boolean; a: Hex; b: Hex; third?: Hex }): Promise<string | null>;
   /** Whether one before it in a batch can free what `pending` waits for. */
   mayBeFreed?: true;
   steps(c: Context): Step[];
@@ -96,13 +115,25 @@ export async function shownAsOwner(c: Context, s: StepTools, token: Token, x: Pe
   const shown = async () => ((await tokenRecord(c.sites, token))?.owner === lower(x.address) ? true : undefined);
   const what = `the Shop to show ${x.name} as the owner`;
   if (!isLand(token)) return void (await s.wait(what, shown, INDEXED_MS));
-  const block = Number(await c.chain.getBlockNumber());
-  let read: number | undefined;
-  await s.wait(`the site to read who owns each LAND up to block ${block}`, async () => (await shown()) ?? ((read = await landReadTo(c.sites)) !== undefined && read >= block ? true : undefined), LAND_MS).catch((e) => {
-    if (e instanceof Held) throw e;
-    throw new Waiting(`After ${duration(LAND_MS)}, the site had read who owns each LAND up to ${read === undefined ? "no block that it says" : `block ${read}`}, and ${x.name} got this one by block ${block}`);
-  });
+  await landsRead(c, s, Number(await c.chain.getBlockNumber()), x, shown);
   await s.wait(what, shown, PAGE_MS);
+}
+/** Waits until the site has read who owns each LAND up to `block`, by when `x` got one, or until `sooner` tells enough. A site
+ * that says it is behind has failed nothing: the run is blocked. One that doesn't answer, or not as it should, has failed. */
+async function landsRead(c: Context, s: Pick<StepTools, "wait">, block: number, x: Person, sooner: () => Promise<true | undefined> = async () => undefined): Promise<void> {
+  let [read, broke]: [number | null | undefined, boolean] = [undefined, false];
+  await s.wait(`the site to read who owns each LAND up to block ${block}`, async () => {
+    // The time can run out while a request is on its way: only one that fails has broken.
+    try {
+      return (await sooner()) ?? ((read = await landReadTo(c.sites)) != null && read >= block ? true : undefined);
+    } catch (e) {
+      broke = true;
+      throw e;
+    }
+  }, LAND_MS).catch((e) => {
+    if (e instanceof Held || broke || read === undefined) throw e;
+    throw new Waiting(`After ${duration(LAND_MS)}, the site had read who owns each LAND up to ${read === null ? "no block that it says" : `block ${read}`}, and ${x.name} got this one by block ${block}`);
+  });
 }
 const mana = (wei: bigint) => `${formatEther(wei)} MANA`;
 
@@ -121,6 +152,12 @@ export async function purchase(c: Context, s: StepTools, count: number, buy: () 
   }, INDEXED_MS);
   const { spent } = await s.wait(`${who.name}'s balance at the purchase's block`, () => manaSpentAt(c.chain, who.address, minted[0]!.block), CHAIN_MS);
   return { minted, spent };
+}
+
+/** Throws unless `minted` is each of `items`, as many times as it is there. */
+export function eachOf(minted: Pick<Minted, "contract" | "itemId">[], items: Item[]): void {
+  const [got, wanted] = [minted, items].map((list) => list.map((i) => `${i.contract.toLowerCase()}:${i.itemId}`).sort().join());
+  if (got !== wanted) throw new Error(`the purchase minted items ${minted.map((t) => t.itemId).join(", ")}, and it was of ${items.map((i) => i.itemId).join(", ")}`);
 }
 
 type Buy = () => Promise<void>;
@@ -155,12 +192,12 @@ export function topBar(c: Context, x: Person): { during(buy: Buy): Promise<void>
   };
 }
 
-export async function buyOne(c: Context, s: StepTools, method: Method, during = (buy: Buy) => buy(), who = c.a, item = c.item): Promise<{ token: Minted; amount: string; detail: string }> {
+export async function buyOne(c: Context, s: StepTools, method: Method, during = (buy: Buy) => buy(), who = c.a, item = c.item, priced?: Priced): Promise<{ token: Minted; amount: string; detail: string }> {
   const price = parseEther(c.price);
   const asked = await priceOf(c.sites, item);
   if (asked !== price) throw new Error(`the item is on sale for ${asked === undefined ? "an unknown price" : mana(asked)}, not for ${c.price} MANA`);
   let amount!: string;
-  const { minted: [token], spent } = await purchase(c, s, 1, () => during(async () => void (amount = await buyItem(who.page, c.sites, item, method, s))), who, item.contract);
+  const { minted: [token], spent } = await purchase(c, s, 1, () => during(async () => void (amount = await buyItem(who.page, c.sites, item, method, s, priced))), who, item.contract);
   if (token!.itemId !== item.itemId) throw new Error(`the purchase minted item ${token!.itemId}, not ${item.itemId}`);
   if (spent !== (method === "credits" ? 0n : price)) throw new Error(`the purchase was made with ${method === "credits" ? "Credits" : `a price of ${c.price} MANA`}, and ${who.name}'s MANA went down by ${formatEther(spent)}`);
   return { token: token!, amount, detail: `Paid ${method === "credits" ? `${amount} Credits` : mana(spent)} for token ${issued(token!)}` };
@@ -211,6 +248,8 @@ export async function checkSale(c: Context, s: StepTools, token: Token, sent: ()
   const sale = await s.wait("the sale's receipt", async () => saleIn(await succeeded(c.chain, sent()), token, from.address, to.address, placeOf(c.chain.chain.id).mana), CHAIN_MS);
   const price = parseEther(c.price);
   if (sale.paid !== price) throw new Error(`${to.name} paid ${mana(sale.paid)}, not ${c.price}`);
+  if (lower(token.contract) === SEPOLIA_MASKS && sale.received !== parseEther("0.975"))
+    throw new Error(`A received ${mana(sale.received)} for the mask instead of 0.975 MANA after the fee`);
   // The Marketplace's fee and the creator's royalty come out of the price.
   if (sale.received <= 0n || sale.received > price) throw new Error(`${from.name} received ${mana(sale.received)} of a price of ${c.price}`);
   return `${to.name} paid ${mana(sale.paid)} and ${from.name} received ${formatEther(sale.received)}`;
@@ -259,12 +298,13 @@ export async function landNotForSale(x: Person): Promise<void> {
   if (await x.page.getByTestId("land-buy").isVisible()) throw new Error(`the LAND's page still offers ${x.name} to buy it`);
 }
 
-/** The shelf of My items for what isn't an item's copy. */
+/** The shelf of My items for what isn't a wearable, which is what it opens on. */
+export const EMOTES = "?section=emotes";
 const shelfOf = (t: Token) => (isLand(t) ? "?section=land" : lower(t.contract) === SEPOLIA_NAMES ? "?section=names" : "");
-export async function inMyItems(c: Context, s: StepTools, x: Person, tokens: Token[]): Promise<void> {
+export async function inMyItems(c: Context, s: StepTools, x: Person, tokens: Token[], shelf = shelfOf(tokens[0]!)): Promise<void> {
   const tiles = tokens.map((t) => x.page.locator(`a[href$="/token/${t.contract}/${t.tokenId}"], a[href*="/token/${t.contract}/${t.tokenId}?"]`).first());
   await s.wait(`${tokens.length === 1 ? "the token" : "every token"} among ${x.name}'s items`, async () => {
-    await x.page.goto(`${c.sites}/shop/my-items${shelfOf(tokens[0]!)}`);
+    await x.page.goto(`${c.sites}/shop/my-items${shelf}`);
     return Promise.all(tiles.map((t) => t.waitFor({ timeout: 20_000 }))).then(() => true as const, () => undefined);
   }, INDEXED_MS);
   await tiles[0]!.scrollIntoViewIfNeeded();
@@ -272,6 +312,14 @@ export async function inMyItems(c: Context, s: StepTools, x: Person, tokens: Tok
 
 const bellOf = (x: Person) => x.page.getByRole("button", { name: /^Notifications(,|$)/ }).first();
 export const panelOf = (x: Person) => x.page.getByRole("dialog", { name: "Notifications" });
+/** The desktop panel keeps focus on the bell and hides Close until it has keyboard focus. */
+export async function dismissBell(x: Person): Promise<void> {
+  const panel = panelOf(x);
+  if (!await panel.isVisible()) return;
+  await x.page.keyboard.press("Escape");
+  await panel.waitFor({ state: "hidden", timeout: 5_000 });
+}
+
 /** Opens the bell, and returns the list the page itself read. */
 export async function opensBell(c: Context, x: Person, s: StepTools): Promise<(Notice & { read: boolean })[]> {
   const listed = x.page.waitForResponse((r) => r.request().method() === "GET" && new URL(r.url()).pathname === "/notifications/notifications" && r.ok(), { timeout: PAGE_MS });
@@ -286,22 +334,70 @@ export async function opensBell(c: Context, x: Person, s: StepTools): Promise<(N
   return notifications;
 }
 
+/** Match the row by its position in the page's reply. Earlier notifications can have the same words. */
+export async function watchBell(x: Person, notice: Notice, s: StepTools, marked = false) {
+  const { page } = x;
+  const panel = panelOf(x);
+  let reloaded = false;
+  const readRow = async () => {
+    const list = bellRows(page);
+    const index = list.findIndex((n) => n.id === notice.id);
+    if (index < 0) return { ok: false, shown: "the notification is missing from the page's list" };
+    const row = panel.getByRole("listitem").nth(index);
+    if (!await row.isVisible()) return { ok: false, shown: "no row in the panel" };
+    const words = (await row.innerText()).replace(/\s+/g, " ");
+    const matches = [notice.metadata.title, notice.metadata.description].every((part) => !part || words.includes(part.replace(/\s+/g, " ")));
+    const unread = await row.getAttribute("data-unread") === "true";
+    const button = await row.getByRole("button", { name: /^Mark as read/ }).isVisible();
+    const stored = list[index]!.read;
+    const ok = matches && unread === !marked && button === unread && (!marked || !reloaded || stored);
+    const shown = [matches ? "the notification" : "different text", unread ? "unread" : "read", button ? "Mark as read" : "no read button", stored ? "stored read" : "stored unread"].join(", ");
+    return { ok, shown };
+  };
+  const open = async () => {
+    if (await panel.isVisible()) return;
+    await bellOf(x).click({ timeout: PAGE_MS });
+    await panel.waitFor({ timeout: PAGE_MS });
+  };
+  await page.bringToFront();
+  const check = async () => {
+    if (await page.evaluate(() => document.hidden)) await page.bringToFront();
+    if (marked) {
+      if (reloaded) await open();
+      return readRow();
+    }
+    const label = await bellOf(x).evaluateAll((buttons) => buttons[0]?.getAttribute("aria-label") ?? "");
+    return bellCount(bellRows(page), notice.id, label);
+  };
+  const failures = await watchAndReload({
+    reload: (options) => {
+      reloaded = true;
+      return page.reload(options);
+    },
+  }, check, s, x.name + "'s bell", undefined, {
+    settleMs: 80_000,
+    async after(label) {
+      if (marked) return;
+      await open();
+      const { ok, shown } = await readRow();
+      await s.shot(label + " opened");
+      if (!ok) throw new Error(label + " — " + shown);
+    },
+  });
+  await dismissBell(x);
+  if (failures.length) throw new Error(failures.join(". "));
+}
+
 /** The notification `x` gets: from the site's API, with how long it took, and then in the bell's panel. */
 export const notified = (c: Context, x: Person, what: string, expected: () => Expected, ms = NOTICE_MS): Step => ({
   name: `${x.name} is notified: ${what}`, part: "then",
   actor: x.name,
   onFailure: "goes on",
   async run(s) {
+    await x.page.bringToFront();
     const notice = await s.wait("the notification", async () => newNotice(await inbox(x.key, c.sites).catch(() => []), c.known, expected()), ms);
     c.known.add(notice.id);
-    const place = (await opensBell(c, x, s)).findIndex((n) => n.id === notice.id);
-    if (place < 0) throw new Error("the page's own list doesn't have the notification");
-    // By its place in that list: an earlier one can read the same.
-    const row = panelOf(x).getByRole("listitem").nth(place);
-    await row.waitFor({ timeout: PAGE_MS });
-    const words = (await row.innerText()).replace(/\s+/g, " ");
-    if (!words.includes(notice.metadata.title ?? "") || !words.includes(notice.metadata.description ?? "")) throw new Error(`the panel shows “${words}” in its place`);
-    await row.scrollIntoViewIfNeeded();
+    await watchBell(x, notice, s);
     const after = storedAfter(notice);
     return `“${notice.metadata.title}: ${notice.metadata.description}”, stored ${after < 1000 ? "at once" : `${duration(after)} after the event`}`;
   },
@@ -312,6 +408,23 @@ export const accepted = (token: () => Token) => (): Expected => ({ type: "bid_ac
 
 /** On Ethereum the site also tells whoever gets a LAND or an Estate, however it came, once it has read that it did. */
 export const landReceived = (c: Context, x: Person, land: () => Token): Step => notified(c, x, "it received the land", () => landArrived(land(), SEPOLIA_ESTATES), LAND_MS);
+
+/** Waits for the notice that `x` got a LAND or an Estate, one that isn't in `known`, and takes it, so that no later step finds it.
+ * Nothing for any other token. */
+export async function hearsOfLand(c: Context, s: Pick<StepTools, "wait">, x: Person, token: Token, known: ReadonlySet<string> = c.known): Promise<void> {
+  if (!isLand(token)) return;
+  const { id } = await s.wait(`${x.name}'s notification that it got ${named(token)}`, async () => newNotice(await inbox(x.key, c.sites).catch(() => []), known, landArrived(token, SEPOLIA_ESTATES)), NOTICE_MS);
+  c.known.add(id);
+}
+
+/** Waits until the site has read that `x` has its LAND or Estate back, after it went to `other`, and has told each of them once
+ * that they got it. The next use case would start from the old owner, or find those notices. `known`: those from before it left. */
+export async function siteCaughtUp(c: Context, s: StepTools, token: Token, x: Person, other: Person, known: ReadonlySet<string>): Promise<void> {
+  // Its owner alone doesn't tell: the site may name `x` for not having read that it left.
+  await landsRead(c, s, Number(await c.chain.getBlockNumber({ cacheTime: 0 })), x);
+  await shownAsOwner(c, s, token, x);
+  for (const p of [other, x]) await hearsOfLand(c, s, p, token, known);
+}
 
 /** After every scenario: neither A nor B was told of anything the scenario didn't expect. */
 export const nothingElse = (c: Context): Step => ({
@@ -452,53 +565,61 @@ const resale = (first: boolean): Scenario => ({
   },
 });
 
+/** `x` has Credits to spend: the site's mock card gives it some, at no charge, when it has few. */
+export const hasCredits = (c: Context, x: Person, got: (credits: number) => void = () => {}): Step => ({
+  name: `${x.name} has test Credits`, part: "given",
+  actor: x.name,
+  async run(s) {
+    const balance = () => creditsOf(x.key, x.address, c.sites);
+    let credits = await balance();
+    if (credits < Number(c.topup) / 2) {
+      await signedPost(x.key, `${c.sites}/credits/topup/mock-card`, { credits: c.topup });
+      s.note(`The mock card gave ${x.name} ${c.topup} Credits`);
+      credits = await balance();
+    }
+    got(credits);
+    await x.page.goto(itemUrl(c.sites, c.item));
+    await x.page.getByTestId("navbar-credits").first().waitFor({ timeout: PAGE_MS });
+    return `${x.name} holds ${credits} Credits`;
+  },
+});
+/** The Credits of `x` went down from what it `had` by exactly the `price`. */
+export const creditsDown = (c: Context, x: Person, had: () => number, price: () => number): Step => ({
+  name: `${x.name}'s Credits went down by the price`, part: "then",
+  actor: x.name,
+  async run(s) {
+    const { left } = await s.wait(`${x.name}'s Credits to go down`, async () => {
+      const left = await creditsOf(x.key, x.address, c.sites).catch(() => had());
+      return left < had() ? { left } : undefined;
+    }, INDEXED_MS);
+    if (centsDown(had(), left) !== cents(price())) throw new Error(`${x.name}'s Credits went from ${had()} to ${left}, and the price was ${price()}`);
+    return `From ${had()} to ${left}`;
+  },
+});
+
 const credits: Scenario = {
   id: "credits-purchase",
   uc: "J-03",
   title: "Item bought from its creator with Credits",
   roles: { a: "buys with Credits", b: "watches" },
   missing: CREATOR_NOTICE,
-  pending: async (sites) => (await readCreditsProblem(sites)) ?? (await mockCardProblem(sites)),
+  pending: creditsOff,
   steps(c) {
-    let before = 0;
+    let had = NaN;
+    let price = NaN;
     let bought!: Awaited<ReturnType<typeof buyOne>>;
-    const balance = () => creditsOf(c.a.key, c.a.address, c.sites);
     return [
-      {
-        name: "A has test Credits", part: "given",
-        actor: "A",
-        async run(s) {
-          before = await balance();
-          if (before < Number(c.topup) / 2) {
-            await signedPost(c.a.key, `${c.sites}/credits/topup/mock-card`, { credits: c.topup });
-            s.note(`The mock card gave A ${c.topup} Credits`);
-            before = await balance();
-          }
-          await c.a.page.goto(itemUrl(c.sites, c.item));
-          return `A holds ${before} Credits`;
-        },
-      },
+      hasCredits(c, c.a, (n) => (had = n)),
       {
         name: "A buys an item from its creator with Credits", part: "when",
         actor: "A",
+        asks: [(asked) => buysWithCredits(c.a.address, [{ item: c.item, price: c.price }], () => price)(asked)],
         async run(s) {
-          bought = await buyOne(c, s, "credits");
+          bought = await buyOne(c, s, "credits", undefined, undefined, undefined, (amount) => (price = priceIn(amount)));
           return bought.detail;
         },
       },
-      {
-        name: "A's Credits went down by the price", part: "then",
-        actor: "A",
-        async run(s) {
-          const price = Number(bought.amount.match(/\d[\d.,]*/)?.[0]?.replace(/,/g, ""));
-          const now = await s.wait("A's Credits to go down", async () => {
-            const left = await balance().catch(() => before);
-            return left < before ? { left } : undefined;
-          }, INDEXED_MS);
-          if (!(Math.abs(before - now.left - price) <= 0.01)) throw new Error(`A's Credits went from ${before} to ${now.left}, and the price was ${price}`);
-          return `From ${before} to ${now.left}`;
-        },
-      },
+      creditsDown(c, c.a, () => had, () => price),
       { name: "A sees it in My items", part: "then", actor: "A", run: (s) => inMyItems(c, s, c.a, [bought.token]) },
     ];
   },
@@ -647,11 +768,11 @@ const cart: Scenario = {
         name: "A pays for all of them at once", part: "when",
         actor: "A",
         async run(s) {
-          const bought = await purchase(c, s, CART_ITEMS, () => paid.during(() => payCartWithMana(c.a.page, s)));
+          const bought = await purchase(c, s, CART_ITEMS, () => paid.during(async () => void (await payCart(c.a.page, "mana", s))));
           minted = bought.minted;
           const total = parseEther(c.price) * BigInt(CART_ITEMS);
           if (new Set(minted.map((t) => t.hash)).size !== 1) throw new Error("the cart was paid in more than one transaction");
-          if (minted.map((t) => t.itemId).sort().join() !== items.map((i) => i.itemId).sort().join()) throw new Error(`the purchase minted items ${minted.map((t) => t.itemId).join(", ")}, not the cart's`);
+          eachOf(minted, items);
           if (bought.spent !== total) throw new Error(`A paid ${mana(bought.spent)}, not ${formatEther(total)}`);
           return `Paid ${mana(bought.spent)} in one transaction`;
         },
@@ -663,7 +784,7 @@ const cart: Scenario = {
 };
 
 /** The steps of a scenario to read, which need no open window. `gas`: the ones of a run that sends. */
-export const onPaper = ({ steps }: Scenario, gas = false): Step[] => steps({ gas, a: { name: "A" }, b: { name: "B" }, price: "1", item: {} } as Context);
+export const onPaper = ({ steps }: Scenario, gas = false): Step[] => steps({ gas, a: { name: "A" }, b: { name: "B" }, third: { name: "C" }, price: "1", item: {} } as Context);
 /** Whether not even its first step can run yet. */
 export const startsBlocked = (scenario: Scenario, gas = false): boolean => onPaper(scenario, gas)[0]?.blocked ?? false;
 /** The use case of a scenario that did not run. */

@@ -25,7 +25,8 @@ node local-harness/web-driver/driver.mjs --url http://localhost:5173/ '/hud_clic
 ```
 
 ```
-node driver.mjs --url <url> [--chrome <path>] [--headed] [--arg <flag>]... [command ...]
+node driver.mjs --url <url> [--chrome <path>] [--headed] [--window-size <w,h>]
+                [--window-position <x,y>] [--start-screen] [--arg <flag>]... [command ...]
 ```
 
 One JSON line per command, `{"command", "ok", "output"}` or `{"command", "ok": false, "error"}`,
@@ -33,7 +34,11 @@ with the credentials of a `/login_identity` or `/hud_login` line (an identity va
 by its shape wherever the line puts it: base64 of its JSON, every one on the line, or the JSON
 itself) replaced by `<redacted>` wherever they appear;
 without commands it reads them from stdin, one per line. Exit code 1 if a command failed, 2 for
-a bad command line. On Git Bash for Windows, pass commands on stdin: it rewrites an argument that
+a bad command line. `--start-screen` runs the page's own commands before the engine has started, so
+`/hud_click` can press the launch gate's and the start page's buttons. A stdin line that is a JSON
+object, `{"id", "command", "timeout"}` (`timeout` in ms, optional), runs beside other such requests
+instead of after them, and its answer carries the `id`: a caller that holds keys while it reads a
+long reply needs that. A plain line is run to its end before the next line is read. On Git Bash for Windows, pass commands on stdin: it rewrites an argument that
 starts with `/`.
 
 From a script:

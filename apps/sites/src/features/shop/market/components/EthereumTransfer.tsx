@@ -153,7 +153,7 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
   useEffect(() => {
     if (!done || !view.done || handledDone.current === view.done) return;
     handledDone.current = view.done;
-    const target = { address: account ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId };
+    const target = { address: account ?? undefined, contractAddress: token.contractAddress, chainId: token.chainId, tokenId: token.tokenId };
     if (view.done.unverified) invalidateManageCaches(qc, target);
     else patchManageCaches(qc, target, { kind: "gone" });
     void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
@@ -325,7 +325,7 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
         ) : null}
         {/* Not for an Estate whose parcels aren't read yet: there is no fee to check until its transfer can be reviewed. */}
         {fundsReady || (isEstate && !fingerprint) ? null : (
-          <ShopEthereumFundsCheck feeOnly funds={view.funds} onBuyEth={funding.onBuyEth} onItsWay={funding.onItsWay} address={account ?? undefined} onRetry={() => void view.refresh()} />
+          <ShopEthereumFundsCheck feeOnly funds={view.funds} onBuyEth={funding.onBuyEth} onItsWay={funding.onItsWay} address={account ?? undefined} onRetry={() => void view.refresh()} ethUsd={view.usd.eth} />
         )}
         {/* Short of ETH, its row says the fee already. */}
         {review && fundsReady ? <FeeRow label={twoSteps ? "Network fee for both" : "Network fee"} value={`about ${formatEth(review.fee.likely, "up")} ETH · up to ${formatEth(review.fee.max, "up")} ETH`} testId="shop-transfer-fee" /> : null}
@@ -354,7 +354,7 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
             Transfer
           </DialogButton>
         </DialogCtas>
-        {review ? <DialogHint>No wallet pop-up: confirming here sends {twoSteps ? "both" : "it"} from your email account.</DialogHint> : null}
+        {review ? <DialogHint>Confirming here sends {twoSteps ? "both" : "it"} from your email account.</DialogHint> : null}
       </DialogBody>
     </DialogShell>
   );

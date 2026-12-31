@@ -92,6 +92,7 @@ const GENERIC_CLASSES = new Set([
   'DropdownContainer',
   'Label',
   'OptionList',
+  'OptionListMenu',
   'MoreOptionsContent',
 ]);
 

@@ -2,10 +2,18 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseEther } from "viem";
 import { capAmoy, MAX_GWEI } from "./fees.mts";
-import { dearNow, modeOf, tooDear, turns, whyStop } from "./mode.mts";
+import { dearNow, lines, modeOf, tooDear, turns, whyStop } from "./mode.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 
 describe("modeOf", () => {
+  it("refuses paid email wearable cases before setup", () => {
+    for (const id of ["UC-43f", "UC-43g", "UC-43i"]) {
+      assert.throws(() => modeOf(["--spend-gas", "UC-33a", id]), /email account needs its own audited guard/);
+      assert.ok(modeOf([id]).holds);
+      assert.ok(modeOf(["--plan", id]).plan);
+    }
+    assert.ok(modeOf(["--spend-gas", "UC-43h"]).gas);
+  });
   it("sends nothing unless it is told to, in so many words", () => {
     for (const args of [["all"], ["UC-01", "UC-05b"], ["--preflight"], ["spend-gas"], []]) {
       const { gas, holds } = modeOf(args);
@@ -109,5 +117,23 @@ describe("turns, in a run that sends", () => {
     assert.deepEqual(await turn({ stops: ["over its limit"] }), ["over its limit", 1]);
     await turn({ sends: 1 });
     assert.deepEqual(await turn({ waits: [LAND, null], stops: [null, "too dear"] }), ["too dear", 2]);
+  });
+});
+
+describe("what use cases share", () => {
+  it("is used by one at a time, in order, also after one that fails", async () => {
+    const inLine = lines();
+    const did: string[] = [];
+    const work = (name: string, ms: number, fails = false) => async () => {
+      did.push(`${name} starts`);
+      await new Promise((done) => setTimeout(done, ms));
+      did.push(`${name} ends`);
+      if (fails) throw new Error(name);
+      return name;
+    };
+    const all = await Promise.allSettled([inLine("Credits", work("first", 20, true)), inLine("Credits", work("second", 1)), inLine(undefined, work("other", 1)), inLine("MANA", work("mana", 1))]);
+    assert.deepEqual(all.map((r) => (r.status === "fulfilled" ? r.value : "failed")), ["failed", "second", "other", "mana"]);
+    assert.ok(did.indexOf("second starts") > did.indexOf("first ends"), did.join(", "));
+    assert.ok(did.indexOf("other ends") < did.indexOf("first ends") && did.indexOf("mana ends") < did.indexOf("first ends"), did.join(", "));
   });
 });

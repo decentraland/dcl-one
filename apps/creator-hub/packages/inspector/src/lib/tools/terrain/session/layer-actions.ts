@@ -103,7 +103,9 @@ export function layerActions(shared: Shared) {
         layers: shared.settings.layers.filter((_, i) => i !== index),
       };
       shared.touchAll();
-      const saved = await shared.saveParcels(removePaintLayer(shared.field, index));
+      const saved = await shared.saveParcels(
+        shared.changeGround(({ field }) => removePaintLayer(field, index)),
+      );
       await shared.commit({
         files: { ...saved.files, [SETTINGS_PATH]: encodeSettings(shared.settings) },
         ecs: saved.ecs,
@@ -231,11 +233,13 @@ export function layerActions(shared: Shared) {
       threshold: number,
     ) {
       if (!shared.field || !shared.settings.layers[index]) return;
-      const changed = paintFromImage(shared.field, index, {
-        image,
-        fit,
-        threshold: Math.min(1, Math.max(0, threshold)),
-      });
+      const changed = shared.changeGround(({ field }) =>
+        paintFromImage(field, index, {
+          image,
+          fit,
+          threshold: Math.min(1, Math.max(0, threshold)),
+        }),
+      );
       if (changed.length === 0) {
         shared.setState({ hint: 'No ground was light enough in the image to paint.' });
         return;

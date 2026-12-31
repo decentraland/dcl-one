@@ -5,16 +5,34 @@ import { encodeFunctionData, erc721Abi, parseAbi, parseEther, toHex, zeroHash, t
 import { sepolia } from "viem/chains";
 import { askedToSend, askedToSign, CALLS, tokenWords, type Asked } from "./asked.mts";
 import { AMOY_MANA, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_RENTALS } from "./contracts.mts";
-import { overRentals, seesItsCount } from "./land.mts";
+import { Waiting, type StepTools } from "./evidence.mts";
+import { TWO_DAYS } from "./case.mts";
+import { canRent, cantRent, sellsAndRents, overRentals, seesItsCount, rentalOf, saleAfterClaim, rentalEndsOnChain } from "./land.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 import type { Context, Person } from "./scenarios.mts";
 import { seesAllowance, seesApproval } from "./stage.mts";
 import { showRental, stagedRental } from "./staged.mts";
-import { accepts, cancels, claimsBack, letsSell, letsSpendMana, rents, rentsOut, signs, stopsMana, stopsRenting, transfers } from "./stops.mts";
+import { accepts, cancels, claimsBack, letsSell, letsSpendMana, rents, rentsOut, signs, stopsMana, stopsRenting, rentalEnds, transfers } from "./stops.mts";
 
 const [ME, OTHER, OPERATOR] = ["1", "2", "3"].map((n) => `0x${n.repeat(40)}` as Hex) as [Hex, Hex, Hex];
 const at = (x: number, y: number) => ({ contract: SEPOLIA_LAND, tokenId: String((BigInt.asUintN(128, BigInt(x)) << 128n) | BigInt.asUintN(128, BigInt(y))) });
 const [LAND, NEXT] = [at(-5, 12), at(-5, 13)];
+it("checks staged rentals in the page and waits for the Shop's API as well after sending", async () => {
+  for (const gas of [false, true]) {
+    const c = { gas, sites: "https://shop.example" } as Context;
+    const x = { name: "B", page: { goto: async () => { throw new Error("opened the page"); } } } as unknown as Person;
+    const days = [{ days: 1, perDay: "1" }];
+    const steps = [sellsAndRents(c, x, () => LAND, "2", days), canRent(c, x, () => LAND, days), cantRent(c, x, () => LAND)];
+    for (const [i, step] of steps.entries()) {
+      const reads: string[] = [];
+      const tools = { wait: async (what: string) => { reads.push(what); } } as unknown as StepTools;
+      await assert.rejects(step.run(tools), /opened the page/);
+      assert.equal(reads.length, gas ? (i === 0 ? 2 : 1) : 0, step.name);
+      if (gas) assert.match(reads.at(-1)!, i === 2 ? /stop offering it for rent/ : /offer it for rent/);
+    }
+  }
+});
+
 const by = { from: ME, chain: sepolia.id };
 const sends = (to: string, data: Hex, chain: number = sepolia.id) => askedToSend({ to, data }, { ...by, chain });
 const call = (functionName: string, args: unknown[]) => encodeFunctionData({ abi: CALLS, functionName, args } as never);
@@ -83,13 +101,13 @@ describe("what a wallet is asked on Sepolia", () => {
     askedToSign({
       domain: { name: "Rentals", chainId: sepolia.id, verifyingContract: contract }, types: {}, primaryType: "Listing",
       message: {
-        signer: ME, contractAddress: LAND.contract, tokenId: LAND.tokenId, expiration: String(Math.floor(Date.now() / 1000) + 30 * 86_400), indexes: ["0", "0", "0"],
+        signer: ME, contractAddress: LAND.contract, tokenId: LAND.tokenId, expiration: String(rentalEnds(Date.now())), indexes: ["0", "0", "0"],
         pricePerDay: [String(parseEther("1")), String(parseEther("1.5"))], maxDays: ["1", "7"], minDays: ["1", "7"], target: `0x${"0".repeat(40)}`, ...over,
       },
     }, by);
   it("is to sign a rental listing of it, with its periods, for anyone", () => {
     const stops = rentsOut(LAND, periods);
-    assert.match(stops(listing()), /to sign a rental listing of the LAND -5,12 for 1 or 1.5 MANA a day, and declines. It would end in 30 days/);
+    assert.match(stops(listing()), /to sign a rental listing of the LAND -5,12 for 1 or 1.5 MANA a day, and declines. It would end in 3[01] days/);
     assert.match(rentsOut(LAND, [...periods].reverse())(listing()), /rental listing/);
     assert.throws(() => stops(listing({ tokenId: NEXT.tokenId })), /about the LAND on the screen/);
     assert.throws(() => stops(listing({ contractAddress: SEPOLIA_ESTATES })), /about the LAND on the screen/);
@@ -97,8 +115,18 @@ describe("what a wallet is asked on Sepolia", () => {
     assert.throws(() => stops(listing({ maxDays: ["1", "30"] })), /7 days at 1.5/);
     assert.throws(() => stops(listing({ minDays: ["1", "1"] })), /7 days at 1.5/);
     assert.throws(() => stops(listing({ target: OTHER })), /for anyone to rent/);
-    assert.throws(() => stops(listing({ expiration: "1" })), /end date in the next two years/);
+    const DAY = 86_400;
+    for (const off of [1, -1, 7 * DAY, -7 * DAY, -29 * DAY, 335 * DAY]) assert.throws(() => stops(listing({ expiration: String(rentalEnds(Date.now()) + off) })), /the end date that the form comes with/, String(off));
+    assert.throws(() => stops(listing({ expiration: "1" })), /the end date that the form comes with/);
+    // A price, a shortest or a longest stay with nothing beside it.
+    const wei = [1, 1.5, 9].map((n) => String(parseEther(String(n))));
+    for (const over of [{ pricePerDay: wei }, { minDays: ["1", "7", "1"] }, { minDays: ["1"] }, { maxDays: ["1", "7", "30"] }]) assert.throws(() => stops(listing(over)), /for 1 days at 1 MANA a day and 7 days/);
     assert.throws(() => stops(listing({}, OTHER)), /on the Rentals contract/);
+  });
+  it("ends a rental at the last second of a day, here", () => {
+    const opened = new Date(2026, 0, 31, 23, 59).getTime();
+    assert.equal(rentalEnds(opened) * 1000, new Date(2026, 2, 2, 23, 59, 59).getTime());
+    assert.equal(rentalEnds(opened + 60_000) - rentalEnds(opened), 86_400);
   });
   it("is to rent it from its owner, for the days, the price and the operator on the screen", () => {
     const rentsIt = ({ signer = OTHER, t = LAND, index = 1n, days = 7n, operator = OPERATOR }: { signer?: Hex; t?: typeof LAND; index?: bigint; days?: bigint; operator?: Hex } = {}) =>
@@ -159,6 +187,12 @@ describe("a permission that only the run's windows see", () => {
     const allowance = (spender: string) => encodeFunctionData({ abi: parseAbi(["function allowance(address, address) view returns (uint256)"]), args: [ME, spender as Hex] });
     assert.deepEqual([wallet(sepolia.id, SEPOLIA_MANA, allowance(SEPOLIA.marketplace)), wallet(sepolia.id, SEPOLIA_MANA, allowance(SEPOLIA_RENTALS))], [HALF, null]);
   });
+  it("shows the owner's window what the bidder allowed, and nothing of its own", async () => {
+    const { x, wallet } = window();
+    await seesAllowance(x, SEPOLIA.marketplace, 500n, SEPOLIA, { address: OTHER } as unknown as Person);
+    const allowance = (owner: Hex) => encodeFunctionData({ abi: parseAbi(["function allowance(address, address) view returns (uint256)"]), args: [owner, SEPOLIA.marketplace as Hex] });
+    assert.deepEqual([wallet(sepolia.id, SEPOLIA_MANA, allowance(OTHER)), wallet(sepolia.id, SEPOLIA_MANA, allowance(ME))], [HALF, null]);
+  });
   it("is refused where the wallet sends for real", () => assert.rejects(seesAllowance(window(false).x, SEPOLIA.marketplace, 1n, SEPOLIA), /only staged in a run that sends nothing/));
 });
 
@@ -205,13 +239,74 @@ describe("a rental that only the run's windows see", () => {
   it("is refused where the wallets send for real", () => assert.rejects(stagedRental({ ...c, a: { ...owner, wallet: { holds: false } } as never }, owner, LAND, []), /sends nothing/));
 });
 
+describe("claiming the LAND that was on sale when rented", () => {
+  it("waits for the end of this parcel's rental on chain", async () => {
+    const end = BigInt(Math.floor(Date.now() / 1000) + 86_400);
+    let shown = 0;
+    const clock = { setFixedTime: (ms: number) => { shown = ms; } };
+    let timestamp = end;
+    const chain = {
+      readContract: async ({ args }: { args: unknown[] }) => {
+        assert.deepEqual(args, [LAND.contract, BigInt(LAND.tokenId)]);
+        return [ME, OTHER, end];
+      },
+      getBlock: async () => ({ timestamp: timestamp++ }),
+    };
+    const c = { a: { address: ME, page: { clock } }, b: { address: OTHER }, chain } as unknown as Context;
+    const s = { wait: async (_: string, probe: () => Promise<unknown>) => {
+      assert.equal(await probe(), undefined);
+      return probe();
+    } } as unknown as StepTools;
+    await rentalEndsOnChain(c, () => LAND).run(s);
+    assert.equal(timestamp, end + 2n);
+    assert.equal(shown, Number(end + 1n) * 1000);
+  });
+
+  it("blocks within the regular index wait if the operator never moves the clock", async () => {
+    const chain = { readContract: async () => [ME, OTHER, 100n] };
+    const c = { a: { address: ME }, b: { address: OTHER }, chain } as unknown as Context;
+    const run = (error?: Error) => rentalEndsOnChain(c, () => LAND).run({
+      wait: async (what: string, _: unknown, ms: number) => {
+        assert.ok(ms <= 5 * 60_000);
+        throw error ?? new Error(`Timed out: ${what}`);
+      },
+    } as unknown as StepTools);
+    await assert.rejects(run(), (e) => e instanceof Waiting && e.message === TWO_DAYS);
+    await assert.rejects(run(new Error("RPC failed")), /RPC failed/);
+  });
+
+  it("reports both prices independently, also when only one surface offers the sale", async (t) => {
+    let offered = false;
+    let price: string | null = null;
+    t.mock.method(globalThis, "fetch", async () => Response.json({ data: [{
+      nft: { owner: ME }, order: price ? { price: String(parseEther(price)), status: "open" } : null,
+    }] }));
+    const locator = (id: string) => ({
+      waitFor: async () => {},
+      first: () => locator(id),
+      or: () => locator(id),
+      isVisible: async () => offered && ["land-price", "land-buy"].includes(id),
+      innerText: async () => "2 MANA",
+    });
+    const page = { goto: async () => {}, locator, getByTestId: locator };
+    const chain = { getBlockNumber: async () => 1n, readContract: async () => ME };
+    const c = { a: { address: ME }, b: { name: "B", page }, sites: "https://shop.example", chain } as unknown as Context;
+    const s = { wait: (_: string, probe: () => Promise<unknown>) => probe() } as unknown as StepTools;
+    const step = saleAfterClaim(c, () => LAND);
+    for (offered of [false, true]) for (price of [null, "1.5"]) {
+      const result = await step.run(s);
+      assert.equal(result, `Page: ${offered ? "2 MANA, Buy shown" : "not listed"}. Shop API: ${price ? "open at 1.5 MANA" : "no order"}.`);
+    }
+  });
+});
+
 describe("overRentals", () => {
-  it("names the LANDs whose days are over, of that owner alone", async (t) => {
+  it("names the LANDs whose days are over, of that owner alone, and no Estate", async (t) => {
     const ago = (days: number) => Date.now() - days * 86_400_000;
     const asked: string[] = [];
     t.mock.method(globalThis, "fetch", async (url: string) => {
       asked.push(url);
-      return Response.json({ data: { results: [{ tokenId: "1", startedAt: ago(1.1), rentedDays: 1 }, { tokenId: "2", startedAt: ago(1.1), rentedDays: 7 }, { tokenId: "3", startedAt: null, rentedDays: null }] } });
+      return Response.json({ data: { results: [{ tokenId: "1", startedAt: ago(1.1), rentedDays: 1 }, { tokenId: "2", startedAt: ago(1.1), rentedDays: 7 }, { tokenId: "3", startedAt: null, rentedDays: null }].map((r) => ({ ...r, contractAddress: SEPOLIA_LAND })).concat({ tokenId: "4", startedAt: ago(1.1), rentedDays: 1, contractAddress: SEPOLIA_ESTATES as never }) } });
     });
     assert.deepEqual(await overRentals("https://shop.example", OTHER), [{ contract: SEPOLIA_LAND, tokenId: "1" }]);
     assert.match(asked[0]!, new RegExp(`rentals-listings\\?lessor=${OTHER}&status=executed`));
@@ -219,5 +314,21 @@ describe("overRentals", () => {
   it("fails when the Shop doesn't say", async (t) => {
     t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 503 }));
     await assert.rejects(overRentals("https://shop.example", OTHER), /doesn't say/);
+  });
+});
+
+describe("rentalOf", () => {
+  it("finds a LAND's rental once it is taken too, which the Shop tells of only when it is asked", async (t) => {
+    let has: string | null = "open";
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      const wanted = new URL(url).searchParams.getAll("rentalStatus");
+      return Response.json({ data: [{ rental: has && (wanted.length ? wanted : ["open"]).includes(has) ? { status: has } : null }] });
+    });
+    const now = () => rentalOf("https://testnet.example.com", { contract: SEPOLIA_LAND, tokenId: "7" });
+    assert.equal((await now())?.status, "open");
+    has = "executed";
+    assert.equal((await now())?.status, "executed");
+    has = null;
+    assert.equal(await now(), null);
   });
 });

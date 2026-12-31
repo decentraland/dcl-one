@@ -3,6 +3,7 @@
 // authorization first when the wallet has not given it yet.
 import type { Locator, Page } from "playwright-core";
 import type { StepTools } from "./evidence.mts";
+import { press } from "./timing.mts";
 import { readsAfter, watchRpc } from "./rpc.mts";
 
 const PAGE_MS = 60_000;
@@ -85,15 +86,27 @@ async function payOnlyWith(page: Page, method: Method): Promise<boolean> {
   return (await chosen.isChecked()) && !(await other.isChecked()) && !(await partOnly.isVisible());
 }
 
+/** Told the price that the screen shows, before the press that pays it. */
+export type Priced = (amount: string) => void;
 /** Buys one unit of an item from its creator, the whole price paid one way, and returns that price as the dialog shows it. */
-export async function buyItem(page: Page, sites: string, item: Item, method: Method, tools: StepTools): Promise<string> {
+export async function buyItem(page: Page, sites: string, item: Item, method: Method, tools: StepTools, priced: Priced = () => {}): Promise<string> {
   const amount = await reviewItem(page, sites, item, method, tools);
+  priced(amount);
   await payButton(page).click({ timeout: PAGE_MS });
   await followPurchase(page, tools);
   return amount;
 }
 
-export const payButton = (page: Page) => page.locator('[data-testid="confirm-payment"]:not([disabled])');
+/** The dialog's own Buy, with a way to pay chosen or with only one there. */
+export const payButton = (page: Page) => page.locator('[data-testid="confirm-payment"]:not([disabled]), [data-testid="buy-modal-buy"]:not([disabled])');
+/** The first number of what the Shop shows. */
+export const figure = (shown: string): number => Number(shown.match(/\d[\d.,]*/)?.[0]?.replace(/,/g, ""));
+/** That number of a price. It throws where there is none, or it is zero: a check against it would check nothing. */
+export function priceIn(shown: string): number {
+  const price = figure(shown);
+  if (!(price > 0 && Number.isFinite(price))) throw new Error(`the Shop shows no price where it says “${shown}”`);
+  return price;
+}
 
 /** Opens an item's purchase from its page, up to the press on Buy, and returns the price as the dialog shows it. */
 export async function reviewItem(page: Page, sites: string, item: Item, method: Method, tools: StepTools): Promise<string> {
@@ -101,12 +114,15 @@ export async function reviewItem(page: Page, sites: string, item: Item, method: 
   await buyButton(page).waitFor({ timeout: PAGE_MS });
   await tools.shot("the item's page");
   await buyButton(page).click();
-  // A wallet with no MANA is offered Credits alone, with no method to choose; the top-up gives this one some.
-  await appears(page, tools, page.getByTestId("pay-with-mana")).catch(() => {
-    throw new Error("the Buy dialog offers no MANA: does the wallet hold any?");
+  // An account with no MANA is offered Credits alone, with no method to choose.
+  const [methods, only] = [page.getByTestId("pay-with-mana"), page.getByTestId("buy-modal-buy")];
+  await appears(page, tools, method === "credits" ? methods.or(only) : methods).catch(() => {
+    throw new Error(`the Buy dialog offers no ${method === "credits" ? "Credits" : "MANA"}: does the wallet hold any?`);
   });
-  if (!(await payOnlyWith(page, method))) throw new Error(`the wallet's ${method === "credits" ? "Credits don't" : "MANA doesn't"} cover the price`);
-  const amount = await text(page, `pay-with-${method}-amount`);
+  // It shows for a moment too before the MANA is read.
+  const alone = (await only.isVisible()) && !(await methods.waitFor({ timeout: 3_000 }).then(() => true, () => false));
+  if (!alone && !(await payOnlyWith(page, method))) throw new Error(`the wallet's ${method === "credits" ? "Credits don't" : "MANA doesn't"} cover the price`);
+  const amount = await text(page, alone ? "item-price" : `pay-with-${method}-amount`);
   await payButton(page).waitFor({ timeout: PAGE_MS });
   await tools.shot("the purchase, before Buy");
   return amount;
@@ -114,6 +130,11 @@ export async function reviewItem(page: Page, sites: string, item: Item, method: 
 
 /** Buys a token from its page at its price in MANA. */
 export async function buyTokenWithMana(page: Page, sites: string, token: Token, price: string, tools: StepTools): Promise<void> {
+  await startTokenPurchase(page, sites, token, price, tools);
+  await followPurchase(page, tools);
+}
+
+export async function startTokenPurchase(page: Page, sites: string, token: Token, price: string, tools: StepTools): Promise<void> {
   await page.goto(tokenUrl(sites, token));
   await buyButton(page).waitFor({ timeout: PAGE_MS });
   const shown = await text(page, "item-price");
@@ -123,8 +144,7 @@ export async function buyTokenWithMana(page: Page, sites: string, token: Token, 
   const buy = page.locator('[data-testid="buy-modal-buy"]:not([disabled])');
   await appears(page, tools, buy);
   await tools.shot("the purchase, before Buy");
-  await buy.click();
-  await followPurchase(page, tools);
+  await press(buy);
 }
 
 /**
@@ -162,7 +182,7 @@ export const ready = (within: Locator, name: string | RegExp) => within.getByRol
  * From the open sale dialog of a token, puts it up at `price` MANA or changes the price it is on sale for: the price, its
  * review, the authorization when asked, and the signature.
  */
-export async function listToken(page: Page, price: string, tools: StepTools): Promise<void> {
+export async function reviewListing(page: Page, price: string, tools: StepTools): Promise<void> {
   const dialog = page.getByTestId("shop-sell");
   await appears(page, tools, dialog.getByLabel("Price"));
   await tools.shot("the form, as it opens");
@@ -173,7 +193,25 @@ export async function listToken(page: Page, price: string, tools: StepTools): Pr
   const review = page.getByTestId("shop-sell-confirm");
   await appears(page, tools, review);
   await tools.shot("the sale, before confirming it");
-  await ready(review, /^(Sell for|Put up for sale)/).click();
+}
+
+/** The seller can learn that the token moved when the Shop checks ownership at confirmation. */
+export async function listingWarning(page: Page, tools: StepTools, sold: boolean): Promise<string> {
+  const warning = endsBadly(page, "shop-sell", "changed", "blocked");
+  await appears(page, tools, warning);
+  const words = (await warning.innerText()).replace(/\s+/g, " ").trim();
+  const dialog = page.getByTestId("shop-sell");
+  if (await dialog.getByTestId("buy-error").isVisible()) {
+    const moved = /^Nothing was listed\. .+ isn't in this account anymore\.$/.test(words);
+    if (!sold || !moved || !await ready(dialog, "Close").filter({ hasText: /^\s*Close\s*$/ }).isVisible() || await ready(dialog, "Try again").isVisible())
+      throw new Error("The Shop stopped the listing with an unexpected error. " + words);
+  }
+  return words;
+}
+
+export async function listToken(page: Page, price: string, tools: StepTools): Promise<void> {
+  await reviewListing(page, price, tools);
+  await press(ready(page.getByTestId("shop-sell-confirm"), /^(Sell for|Put up for sale)/));
   await finishListing(page, tools);
 }
 /** Goes on with a listing that is under way, to its end. */
@@ -186,7 +224,7 @@ export const finishListing = (page: Page, tools: StepTools) =>
   });
 
 /** Opens one of the owner's actions from the token's own page. */
-export async function ownerAction(page: Page, sites: string, token: Token, action: "owner-resell" | "owner-edit-price" | "owner-remove", tools: StepTools): Promise<void> {
+export async function ownerAction(page: Page, sites: string, token: Token, action: "owner-resell" | "owner-edit-price" | "owner-remove" | "owner-transfer", tools: StepTools): Promise<void> {
   await page.goto(tokenUrl(sites, token));
   await page.getByTestId(action).waitFor({ timeout: PAGE_MS });
   await tools.shot("the token's page, as its owner sees it");
@@ -194,12 +232,12 @@ export async function ownerAction(page: Page, sites: string, token: Token, actio
 }
 
 /** Takes a token's listing down, from its open dialog. */
-export async function removeListing(page: Page, tools: StepTools): Promise<void> {
+export async function removeListing(page: Page, tools: StepTools, follow = true): Promise<void> {
   const review = page.getByTestId("shop-remove-confirm");
   await appears(page, tools, ready(review, /^Remove listing$/));
   await tools.shot("the listing, before removing it");
-  await ready(review, /^Remove listing$/).click();
-  await finishRemoving(page, tools);
+  await press(ready(review, /^Remove listing$/));
+  if (follow) await finishRemoving(page, tools);
 }
 export const finishRemoving = (page: Page, tools: StepTools) =>
   finishWith(page, tools, {
@@ -209,22 +247,33 @@ export const finishRemoving = (page: Page, tools: StepTools) =>
   });
 
 /** Offers `price` MANA for a token from its page, with the expiration date the Shop proposes. */
-export async function makeOffer(page: Page, sites: string, token: Token, price: string, tools: StepTools): Promise<void> {
+export async function makeOffer(page: Page, sites: string, token: Token, price: string, tools: StepTools, checkDate?: "tomorrow" | ((date: string) => void)): Promise<void> {
   await page.goto(tokenUrl(sites, token));
   await page.getByTestId("cta-make-offer").waitFor({ timeout: PAGE_MS });
   await tools.shot("the token's page");
   await page.getByTestId("cta-make-offer").click();
-  await sendOffer(page, price, tools);
+  await sendOffer(page, price, tools, checkDate);
 }
 /** The form that makes an offer, from its opening to its end. */
-export async function sendOffer(page: Page, price: string, tools: StepTools): Promise<void> {
+export async function sendOffer(page: Page, price: string, tools: StepTools, checkDate?: "tomorrow" | ((date: string) => void)): Promise<void> {
   const dialog = page.getByRole("dialog");
   await appears(page, tools, dialog.getByLabel("Offer amount"));
   await tools.shot("the form, as it opens");
   await dialog.getByLabel("Offer amount").fill(price);
   await ready(dialog, /^Send offer$/).waitFor({ timeout: PAGE_MS });
+  if (checkDate) {
+    const field = dialog.locator('input[type="date"]:visible');
+    if (checkDate === "tomorrow") {
+      const date = new Date();
+      date.setDate(date.getDate() + 1);
+      const day = date.toLocaleDateString("sv-SE");
+      if (await field.getAttribute("min", { timeout: PAGE_MS }) !== day) throw new Error("Unexpected earliest offer date");
+      await field.fill(day, { timeout: PAGE_MS });
+      if (await field.inputValue() !== day) throw new Error("The offer date did not change");
+    } else checkDate(await field.inputValue({ timeout: PAGE_MS }));
+  }
   await tools.shot("the offer, before sending it");
-  await ready(dialog, /^Send offer$/).click();
+  await press(ready(dialog, /^Send offer$/));
   await finishWith(page, tools, {
     what: "the offer",
     done: page.getByRole("dialog", { name: "Offer sent!" }),
@@ -234,13 +283,13 @@ export async function sendOffer(page: Page, price: string, tools: StepTools): Pr
 }
 
 /** The account's offers, in My items. */
-async function openOffers(page: Page, sites: string, tab: "Received" | "Made"): Promise<void> {
+export async function openOffers(page: Page, sites: string, tab: "Received" | "Made"): Promise<void> {
   await page.goto(`${sites}/shop/my-items?section=bids`);
   await page.getByRole("tab", { name: tab }).click({ timeout: PAGE_MS });
 }
 
 /** Accepts the offer of `price` MANA on a token: found in My items, reviewed on the token's offers, its amount typed again. */
-export async function acceptOffer(page: Page, sites: string, token: Token, price: string, tools: StepTools): Promise<void> {
+export async function acceptOffer(page: Page, sites: string, token: Token, price: string, tools: StepTools, follow = true): Promise<void> {
   await openOffers(page, sites, "Received");
   const review = page.getByTestId("shop-bid-row").locator(`a[href*="/token/${token.contract}/${token.tokenId}/bids"]`);
   await review.first().waitFor({ timeout: PAGE_MS });
@@ -257,7 +306,8 @@ export async function acceptOffer(page: Page, sites: string, token: Token, price
   await amount.fill(price);
   await ready(confirm, /^Accept offer$/).waitFor({ timeout: PAGE_MS });
   await tools.shot("the offer, before accepting it");
-  await ready(confirm, /^Accept offer$/).click();
+  await press(ready(confirm, /^Accept offer$/));
+  if (!follow) return;
   await confirm.waitFor({ state: "hidden", timeout: 30_000 });
   await finishWith(page, tools, {
     what: "accepting the offer",
@@ -267,23 +317,24 @@ export async function acceptOffer(page: Page, sites: string, token: Token, price
   });
 }
 
-/** Cancels the account's own offer on a token, from the ones it made in My items. */
-export async function cancelOffer(page: Page, sites: string, token: Token, tools: StepTools): Promise<void> {
+/** Cancels the account's own offer on an item or token, from the ones it made in My items. */
+export async function cancelOffer(page: Page, sites: string, token: Token | Item, tools: StepTools, follow = true): Promise<void> {
   await openOffers(page, sites, "Made");
-  const row = page.getByTestId("shop-bid-row").filter({ has: page.locator(`a[href$="/token/${token.contract}/${token.tokenId}"]`) });
+  const path = "itemId" in token ? itemUrl("", token) : `/token/${token.contract}/${token.tokenId}`;
+  const row = page.getByTestId("shop-bid-row").filter({ has: page.locator(`a[href$="${path}"]`) });
   await row.first().waitFor({ timeout: PAGE_MS });
   if ((await row.count()) !== 1) throw new Error(`it has ${await row.count()} open offers on the token, not one`);
   await tools.shot("the offer among the ones made");
   await ready(row, /^Cancel bid$/).click();
-  await confirmCancelling(page, tools);
+  await confirmCancelling(page, tools, follow);
 }
 /** The dialog that cancels an offer, from its question to its end. */
-export async function confirmCancelling(page: Page, tools: StepTools): Promise<void> {
+export async function confirmCancelling(page: Page, tools: StepTools, follow = true): Promise<void> {
   const confirm = page.getByTestId("shop-cancel-offer-confirm");
   await appears(page, tools, ready(confirm, /^Cancel offer$/));
   await tools.shot("the offer, before cancelling it");
-  await ready(confirm, /^Cancel offer$/).click();
-  await finishCancelling(page, tools);
+  await press(ready(confirm, /^Cancel offer$/));
+  if (follow) await finishCancelling(page, tools);
 }
 export const finishCancelling = (page: Page, tools: StepTools) =>
   finishWith(page, tools, {
@@ -301,7 +352,7 @@ export async function sendTo(page: Page, address: string, tools: StepTools): Pro
   const go = ready(page.getByTestId("shop-transfer-confirm"), /^Transfer$/);
   await appears(page, tools, go);
   await tools.shot("the transfer, before confirming it");
-  await go.click();
+  await press(go);
 }
 export const finishSending = async (page: Page, tools: StepTools): Promise<void> =>
   void (await tools.wait("the transfer to finish", async () => ((await page.getByTestId("shop-transfer-done").isVisible()) ? true : undefined), 4 * PAGE_MS));
@@ -322,13 +373,16 @@ export async function fillCart(page: Page, sites: string, items: Item[], tools: 
   if ((await lines.count()) !== items.length) throw new Error(`the cart holds ${await lines.count()} lines, not ${items.length}`);
 }
 
-/** Pays the open cart in MANA, whole, and ends on the purchase's own page. */
-export async function payCartWithMana(page: Page, tools: StepTools): Promise<void> {
-  const pay = page.locator('[data-testid="pay-with-mana"]:not([disabled])');
+/** Pays the open cart one way, whole, ends on the purchase's own page, and returns the price on the button. */
+export async function payCart(page: Page, method: Method, tools: StepTools, priced: Priced = () => {}): Promise<string> {
+  const pay = page.locator(`[data-testid="pay-with-${method}"]:not([disabled])`);
   await appears(page, tools, pay);
   await tools.shot("the cart, before paying");
+  const amount = await text(page, `pay-with-${method}`);
+  priced(amount);
   await pay.click();
   await followPurchase(page, tools, "success-done");
+  return amount;
 }
 
 /** What the Shop's API answers on `path`, or undefined while it does not answer. */
@@ -339,8 +393,21 @@ async function answer<T>(url: string): Promise<T | undefined> {
   return undefined;
 }
 export const shopApi = <T,>(sites: string, path: string) => answer<T>(`${sites}/shop-api/v1/${path}`);
-/** The last block whose LAND and Estate owners the site shows, or undefined while it doesn't say. */
-export const landReadTo = async (sites: string) => (await answer<{ cursor?: { foldedBlock?: number | null } | null }>(`${sites}/lambdas/land-authz/status`))?.cursor?.foldedBlock ?? undefined;
+/** A field that the site always gives, null included: an answer without it says nothing, not even that there is none. */
+function fieldOf(x: unknown, name: string): unknown {
+  if (typeof x !== "object" || x === null || !(name in x)) throw new Error(`the site's answer has no “${name}”`);
+  return (x as Record<string, unknown>)[name];
+}
+/** The last block whose LAND and Estate owners the site shows: null when it says that it shows none yet, and undefined while it
+ * doesn't answer. */
+export const landReadTo = async (sites: string): Promise<number | null | undefined> => {
+  const status = await answer<unknown>(`${sites}/lambdas/land-authz/status`);
+  if (status === undefined) return undefined;
+  const cursor = fieldOf(status, "cursor");
+  const read = cursor === null ? null : fieldOf(cursor, "foldedBlock");
+  if (read !== null && !(Number.isSafeInteger(read) && (read as number) >= 0)) throw new Error(`the site says that it has read who owns each LAND up to “${String(read)}”, which is no block`);
+  return read as number | null;
+};
 
 export type TokenRecord = { name: string; owner: string; order: { price: string; status: string } | null };
 type NftRow = { nft?: { name?: string; owner?: string; tokenId?: string }; order?: TokenRecord["order"]; rental?: { status?: string } | null };
@@ -349,12 +416,20 @@ const recordOf = (row: NftRow | undefined): TokenRecord | undefined => (row?.nft
 /** One token: its name, its owner and its open order, or undefined while the Shop does not know it. */
 export const tokenRecord = async (sites: string, t: Token) => recordOf((await shopApi<{ data?: NftRow[] }>(sites, `nfts?contractAddress=${t.contract}&tokenId=${t.tokenId}`))?.data?.[0]);
 
+const heldRows = async (sites: string, contract: string, owner: string): Promise<(NftRow & { nft: { tokenId: string } })[]> => {
+  const rows = (await shopApi<{ data?: NftRow[] }>(sites, `nfts?contractAddress=${contract}&owner=${owner.toLowerCase()}&first=50`))?.data;
+  if (!rows) throw new Error("the Shop doesn't say which tokens a wallet holds");
+  return rows.filter((r): r is NftRow & { nft: { tokenId: string } } => !!r.nft?.tokenId && r.nft.owner?.toLowerCase() === owner.toLowerCase());
+};
+/** Which item of its collection a token is a copy of: the collections write it in the token's number, above its last 216 bits. */
+export const itemOf = (t: Token): string => String(BigInt(t.tokenId) >> 216n);
+/** The tokens of `contract` that `owner` holds, whatever is asked for them: the first 50. */
+export const tokensOf = async (sites: string, contract: string, owner: string): Promise<Token[]> => (await heldRows(sites, contract, owner)).map((r) => ({ contract, tokenId: r.nft.tokenId }));
+
 /** The tokens of `contract` that `owner` holds and has not put up for sale or for rent. It fails when the Shop doesn't say: none is
  * something else. */
 export async function idleTokens(sites: string, contract: string, owner: string): Promise<Token[]> {
-  const rows = (await shopApi<{ data?: NftRow[] }>(sites, `nfts?contractAddress=${contract}&owner=${owner.toLowerCase()}&first=50`))?.data;
-  if (!rows) throw new Error("the Shop doesn't say which tokens a wallet holds");
-  return rows.flatMap((r) => (!r.order && r.rental?.status !== "open" && r.nft?.owner?.toLowerCase() === owner.toLowerCase() && r.nft.tokenId ? [{ contract, tokenId: r.nft.tokenId }] : []));
+  return (await heldRows(sites, contract, owner)).flatMap((r) => (!r.order && r.rental?.status !== "open" ? [{ contract, tokenId: r.nft.tokenId }] : []));
 }
 export const idleToken = async (sites: string, contract: string, owner: string): Promise<Token | undefined> => (await idleTokens(sites, contract, owner))[0];
 
@@ -371,7 +446,7 @@ export async function freeToken(sites: string, contract: string, owner: string):
   return undefined;
 }
 
-export type ItemRow = { contractAddress: string; itemId: string; name: string; category: string; price: string; available: number; priceCurrency: string | null; tradeId?: string | null };
+export type ItemRow = { isOnSale?: boolean; contractAddress: string; itemId: string; name: string; category: string; price: string; available: number; priceCurrency: string | null; tradeId?: string | null };
 /** The catalogue's items that `query` asks for. */
 export const catalogue = async (sites: string, query: string): Promise<ItemRow[]> => (await shopApi<{ data?: ItemRow[] }>(sites, `items?${query}`))?.data ?? [];
 export type ResaleRow = { nft: { name: string; contractAddress: string; tokenId: string; itemId: string; owner: string }; order: { price: string } | null };

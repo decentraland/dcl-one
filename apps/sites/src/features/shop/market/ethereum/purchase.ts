@@ -8,7 +8,7 @@
 import { stringify, type Hex } from "viem";
 
 import type { ShopEthereumFunds, ShopEthereumRefusal, ShopEthereumSendState, ShopEthereumSentStep, ShopEthereumStep } from "@dcl/one-ui";
-import { actionGasCeiling } from "@shop/market/lib/ethereumActions";
+import { estateIn, RECORD_GAS_LIMIT, rentParcelsLimit } from "@shop/market/lib/gasLimits";
 import { confirmIntent, intentProvider, type ConfirmedIntent, type RequestProvider } from "@shop/market/lib/intentProvider";
 import {
   checkEthereumPurchaseIntent,
@@ -21,16 +21,13 @@ import {
   venueManaAmount,
   handsRecord,
   stepCall,
-  TRANSFER_GAS_CEILING,
-  rentGasCeiling,
-  RENT_PARCELS_CEILING,
   type EthereumChainId,
   type EthereumPurchaseIntent,
   type EthereumVenue,
   type SendStep,
 } from "@shop/market/lib/sendIntent";
 import { ERC20_ABI, ERC721_ABI, latestOffChainMarketplace } from "@shop/market/lib/contracts";
-import { balanceAt, callAt, codeAt, estimateGasAt, headAtLeast, headBlock, onceBlockIsThere, pendingNonce, quoteFeeTerms, receiptOf, type FeeTerms, type Sleep } from "./chain";
+import { balanceAt, callAt, codeAt, estimateGasAt, estimateGasOnceAllowed, headAtLeast, headBlock, isRevert, onceBlockIsThere, pendingNonce, quoteFeeTerms, receiptOf, type FeeTerms, type Sleep } from "./chain";
 import { isContractCode } from "@shop/model/address";
 import { landNetwork } from "@shop/land/contracts";
 import { isContractOnOtherChain } from "../purchase/recipient";
@@ -40,27 +37,20 @@ import { droppedRecord, LOST_AFTER_MS, minedRecord, nonceFor, resolveRecords, ri
 import { actionAgain, actionDone, removalOf, type ActionDone } from "./actions";
 import { ethereumWalletNow, holdWallet, type EthereumWallet } from "./capability";
 import { SendRefusedError } from "./sender";
-import { ethereumMana, isRent, isUsdPegged, pairedCause, purchaseKey, recordIsWith, rentFactsOf, rentTerms, rivals, screenStep, spenderLabel, transferredToken, transfersOf, venueOf, venueState, waitsForNobody, whyItFailed, type EthereumPurchase, type RentFacts } from "./venue";
+import { ethereumMana, gasLimitsAt, isRent, isUsdPegged, pairedCause, purchaseKey, recordIsWith, rentFactsOf, rentTerms, readsStand, rivals, saleFloor, screenStep, spenderLabel, transferredToken, transfersOf, venueOf, venueState, waitsForNobody, whyItFailed, type EthereumPurchase, type RentFacts } from "./venue";
 
 /**
- * The gas a purchase step may take before its approve has landed, when it can't be estimated yet. Measured on a fork of
- * Ethereum mainnet against open listings (block 26635278): a legacy order 221,620 (LAND) and 230,766 (an L1
- * collection), an Estate's 273,081, a trade 296,879 (LAND) and 339,013 (an Estate), a NAME registration 300,867
- * (286,430 at most on chain). Each leaves room for the 20% margin an estimate gets once the approve lands; a step past
- * its ceiling then shows the fee as moved, and nothing more is sent until it is confirmed again.
- */
-export const BUY_GAS_CEILING = { legacy: 300_000n, estate: 400_000n, trade: 480_000n, name: 400_000n } as const;
-/**
- * The gas those purchases took on that fork, the most of each kind: what a wallet's purchase likely costs once its approve
- * lands, where the ceiling above is only the most the review lets it take.
+ * The gas a purchase took on a fork of Ethereum mainnet (block 26635278), the most of each kind: what a wallet's likely costs
+ * once its approve lands, where its limit (`gasLimitsAt`) is only the most it may take.
  */
 const BUY_GAS_MEASURED = { legacy: 230_766n, estate: 273_081n, landTrade: 296_879n, estateTrade: 339_013n } as const;
-/**
- * MANA's approve from a zero allowance: 46,448 gas measured on the same fork. It is estimated before signing when it can
- * be; after a reset it can only be once the reset lands, so the review confirms this ceiling for both.
- */
-export const APPROVE_GAS_CEILING = 80_000n;
+/** MANA's approve from a zero allowance, measured on the same fork. */
 const APPROVE_FROM_ZERO_GAS = 46_448n;
+/**
+ * What taking over a used NAME's ENS record takes, a send of its own once the NAME is bought: it can't be estimated before.
+ * Measured on mainnet over 24 NAMEs, and the most its action may take.
+ */
+const RECORD_GAS = { measured: 44_266n, ceiling: RECORD_GAS_LIMIT.amsterdam } as const;
 /** The margin over an estimate a step's gas limit gets. */
 export const GAS_MARGIN_PCT = 120n;
 /** How long a sent step is watched before it reads as unconfirmed (it may still be mined). */
@@ -76,12 +66,8 @@ const LOST_CHECK_MS = 30_000;
 
 const withMargin = (gas: bigint) => (gas * GAS_MARGIN_PCT + 99n) / 100n;
 
-/**
- * A transfer's own step's gas, from its estimate, as the review and a send refused for its gas both take it: with its
- * margin, up to what a transfer may take. Null past that: only a contract that gets the token takes so much, and what it
- * would do with it isn't known.
- */
-const transferGas = (estimate: bigint): bigint | null => (estimate > TRANSFER_GAS_CEILING ? null : minOf(withMargin(estimate), TRANSFER_GAS_CEILING));
+/** Why a step past its gas limit isn't sent. Only a contract that gets a token takes so much of a transfer, and only an Estate's parcels of a rent. */
+const pastItsGas = (venue: EthereumVenue): ShopEthereumRefusal | null => (venue.kind === "transfer" ? "cannot-receive" : venue.kind === "rent" && venue.parcels > 0n ? "too-large" : null);
 
 /** A tip `venue` may not offer (`checkSendIntent`): past it, the lost tries it would take the place of can't be outbid. */
 const pastItsTip = (venue: EthereumVenue, terms: FeeTerms) => terms.maxPriorityFeePerGas > maxPriorityFee(venue);
@@ -96,7 +82,8 @@ const inTwoBlocks = (baseFee: bigint) => (baseFee * 81n + 63n) / 64n;
  * What the review shows and what confirming binds. `allowanceLeft`: what a purchase by a trade leaves of the allowance the
  * account's offers count on, 0n for a price in USD (its allowance is its cap); null when it doesn't touch that one.
  * `transfer`: a transfer's alone. `replaces`: an offer's acceptance that takes the place of another send of the token, which
- * the network lost and which can still be the one that goes through.
+ * the network lost and which can still be the one that goes through. A used NAME's `fee` and `steps` count taking over its ENS
+ * record, which another action sends after it (`takeRecord`), unless the account controls it already.
  */
 export type Review = {
   spender: string;
@@ -149,6 +136,8 @@ type Plan = {
   gas: { approve: bigint | null; buy: bigint };
   terms: FeeTerms;
   review: Review;
+  /** Whether the NAME bought leaves its ENS record to take over. */
+  record: boolean;
   ethBalance: bigint | null;
   clock: EthereumPurchaseIntent["clock"];
 };
@@ -196,6 +185,13 @@ export type PurchaseView = {
   stillGiven: boolean | null;
   /** Whether it is such a transfer, left halfway: so it is said, even when neither of the two above could be read. */
   halfway: boolean;
+  /**
+   * A used NAME bought here: the most ETH wei confirmed, with its purchase, for taking over its ENS record. Null when nothing was
+   * confirmed for it: another purchase, a NAME whose record is the account's already, or one found again after a reload.
+   */
+  recordMax: bigint | null;
+  /** `send` is what the last confirmation made here sent, or is sending: false for any other found in the records, such as another tab's. */
+  sentHere: boolean;
   mustStayOpen: boolean;
   busy: boolean;
 };
@@ -218,7 +214,7 @@ export type PurchaseDeps = {
   signedIn: () => boolean;
 };
 
-export const IDLE: PurchaseView = { funds: "checking", review: null, send: null, done: null, txUrlHash: null, replaceable: false, historyBlocked: false, waitsForAnother: null, wentTo: null, stillOut: [], stillHeld: null, stillGiven: null, halfway: false, mustStayOpen: false, busy: false };
+export const IDLE: PurchaseView = { funds: "checking", review: null, send: null, done: null, txUrlHash: null, replaceable: false, historyBlocked: false, waitsForAnother: null, wentTo: null, stillOut: [], stillHeld: null, stillGiven: null, halfway: false, recordMax: null, sentHere: false, mustStayOpen: false, busy: false };
 
 /** What a read says of the other send it waits for, where the token went and what a try left, before it answers. */
 const UNREAD_LEFT = { waitsForAnother: null, wentTo: null, stillOut: [], stillHeld: null, stillGiven: null, halfway: false } satisfies Partial<PurchaseView>;
@@ -229,12 +225,17 @@ const doneKindOf = (purchase: EthereumPurchase): Done["kind"] | undefined =>
 
 const UNKNOWN_FUNDS: ShopEthereumFunds = { mana: { needed: 0n, balance: null }, eth: null };
 
+/** How many times a review is read before it is left unread, as newer blocks come while it is. */
+const REVIEW_TRIES = 3;
+
 /** One purchase's store: its view, and the actions the screens call. */
 export class EthereumPurchaseStore {
   private view: PurchaseView = IDLE;
   private plan: Plan | null = null;
   private steps: Step[] = [];
   private pendingFee: Plan | null = null;
+  /** What the last confirmation made here sent: an earlier one's terms may be others. */
+  private readonly hashes = new Set<string>();
   private readonly listeners = new Set<() => void>();
   private started = false;
   /** The read that is being made for the review, for whoever asks meanwhile. */
@@ -387,6 +388,7 @@ export class EthereumPurchaseStore {
       if (!mine()) return;
       this.set(UNREAD_LEFT);
       if (await this.fromRecords(mine, Infinity)) {
+        this.lostShown();
         if (mine()) this.set({ busy: false });
         return;
       }
@@ -442,6 +444,16 @@ export class EthereumPurchaseStore {
     return recordsOf(all, this.key).some((r) => r.step === "buy" && out.includes(r.hash) && (r.outcome === "success" || r.outcome === "reverted"));
   }
 
+  /**
+   * Once the records said how a lost step ended: one that reverted was said, and stops being why a later refusal goes to
+   * the records, which leaves that refusal its own reason. One that went through stays, so a purchase read again is still
+   * complete.
+   */
+  private lostShown(): void {
+    const reverted = new Set(recordsOf(this.deps.records.show(this.deps.account), this.key).filter((r) => r.outcome === "reverted").map((r) => r.hash));
+    this.lostOut = this.lostOut.filter((hash) => !reverted.has(hash));
+  }
+
   /** A refusal because another send went first, read again with no answer: it isn't known to wait any more, so it only stopped. */
   private withoutAnotherPending(): Partial<PurchaseView> {
     const send = this.view.send;
@@ -495,9 +507,11 @@ export class EthereumPurchaseStore {
     if (reviewed !== undefined && plan.review !== reviewed) return false;
     // One review, one confirmation.
     this.plan = null;
+    this.hashes.clear();
     this.steps = stepsOf(plan).map((step) => ({ step, state: "waiting" as const }));
     const intent = this.intentFor(plan, plan.approve);
     if (intent) {
+      this.set({ recordMax: recordMaxOf(plan) });
       // Confirmed on the press and held to its wallet: not to the one there once the account's turn comes.
       const confirmed = this.confirmed(intent, wallet);
       await this.inTurn(() => this.send(confirmed, plan, holds));
@@ -540,6 +554,7 @@ export class EthereumPurchaseStore {
     const intent = this.intentFor(next, approve, venue);
     if (intent) {
       this.pendingFee = null;
+      this.set({ recordMax: recordMaxOf(next) });
       const confirmed = this.confirmed(intent, wallet);
       await this.inTurn(() => this.send(confirmed, next, holds));
     } else this.fail("rejected", null);
@@ -599,7 +614,7 @@ export class EthereumPurchaseStore {
   /** The head, no older than the account's last mined step; null when no node answers one. */
   private head(): Promise<bigint | null> {
     const { account, chainId, records, sleep } = this.deps;
-    return headAtLeast(chainId, minedFloor(records.show(account), chainId), sleep);
+    return headAtLeast(chainId, () => saleFloor(this.purchase.kind, chainId, minedFloor(records.show(account), chainId)), sleep);
   }
 
   /** The account's records, with what the chain says of the unresolved ones read again and kept. A failed read keeps them. */
@@ -732,7 +747,7 @@ export class EthereumPurchaseStore {
   }
 
   /** Reads what `purchase` needs: the one object given, as the page may pass a newer one meanwhile. */
-  private async makePlan(purchase: EthereumPurchase): Promise<Planned> {
+  private async makePlan(purchase: EthereumPurchase, tries = REVIEW_TRIES): Promise<Planned> {
     const { chainId, account } = this.deps;
     const another = waitsForNobody(this.key) ? await this.rival() : await this.behindAnother();
     if (another !== null) return { kind: "behind", another: another.hash, earlierTransfer: another.earlierTransfer, funds: UNKNOWN_FUNDS };
@@ -750,7 +765,8 @@ export class EthereumPurchaseStore {
     const mana = ethereumMana(chainId);
     const { now, sleep } = this.deps;
     const device = now();
-    const [manaBalance, ethBalance, allowance, terms, state, code, onPolygon] = await Promise.all([
+    const usedName = asked.kind === "legacy" ? { contract: asked.nft, tokenId: asked.tokenId } : asked.kind === "trade" ? asked.nft : null;
+    const [manaBalance, ethBalance, allowance, terms, state, code, onPolygon, recorded, limits] = await Promise.all([
       onceBlockIsThere(() => callAt(chainId, block, { address: mana, abi: ERC20_ABI, functionName: "balanceOf", args: [account] }), sleep).then((v) => v as bigint).catch(() => null),
       onceBlockIsThere(() => balanceAt(chainId, account, block), sleep).catch(() => null),
       onceBlockIsThere(() => callAt(chainId, block, { address: mana, abi: ERC20_ABI, functionName: "allowance", args: [account, spender] }), sleep).then((v) => v as bigint).catch(() => null),
@@ -758,9 +774,19 @@ export class EthereumPurchaseStore {
       venueState(asked, account, chainId, block, sleep, this.rentFacts()),
       elsewhere !== null ? onceBlockIsThere(() => codeAt(chainId, elsewhere, block), sleep).catch(() => null) : "0x",
       elsewhere !== null ? isContractOnOtherChain(chainId, elsewhere) : false,
+      usedName?.contract === landNetwork(chainId).nameRegistrar.toLowerCase() ? recordIsWith(usedName.contract, usedName.tokenId, account, chainId, block, sleep) : true,
+      gasLimitsAt(asked, chainId, block, sleep).catch(() => null),
     ]);
+    // A sale read before a block seen meanwhile is read again, whole, at a newer one.
+    const older = () => !readsStand(asked.kind, chainId, block);
+    const atNewer = () => (tries > 1 ? this.makePlan(purchase, tries - 1) : unknown(needed));
+    if (state.kind === "live" && older()) return atNewer();
+    // One that can't be read is counted: what is confirmed then covers it.
+    const record = recorded !== true;
     // A NAME's record that its recipient already has takes no step: an earlier try may have handed it over.
-    const venue = handsRecord(asked) && state.kind === "live" && state.given ? { ...asked, record: false } : asked;
+    // An order is bought as this review found it: every step has to find that one still.
+    const venue =
+      handsRecord(asked) && state.kind === "live" && state.given ? { ...asked, record: false } : asked.kind === "legacy" && state.kind === "live" && state.order ? { ...asked, order: state.order } : asked;
     // An offer takes its own MANA, not the open ones': they are promises the account may not cover all at once.
     const manaNeed = { needed: venue.kind === "offer" ? venue.price : needed, balance: manaBalance };
     const noFee = { mana: manaNeed, eth: null };
@@ -769,8 +795,8 @@ export class EthereumPurchaseStore {
     if (state.kind === "ended") return { kind: "ended", cause: pairedCause(state.cause, venue), funds: noFee };
     const unread = { kind: "unknown" as const, funds: noFee };
     // An Estate with more parcels than one transaction can check: refused before anything is paid, its approval included.
-    if (venue.kind === "rent" && venue.parcels > RENT_PARCELS_CEILING) return { kind: "ended", cause: "too-large", funds: noFee };
-    if (state.kind === "unknown" || allowance === null || code === null) return unread;
+    if (venue.kind === "rent" && venue.parcels > rentParcelsLimit(limits?.rules ?? "osaka")) return { kind: "ended", cause: "too-large", funds: noFee };
+    if (state.kind === "unknown" || allowance === null || code === null || limits === null) return unread;
     // A price in USD is held to its cap by the allowance alone, so it has to be exactly that; any other price takes its own
     // amount, whatever is allowed. An allowance already set is reset to zero first: Ethereum's MANA won't change one
     // nonzero amount to another.
@@ -782,42 +808,35 @@ export class EthereumPurchaseStore {
     const approve = covered ? null : { token: mana, spender, amount: needed, reset: allowance > 0n };
     const draft = { kind: "ethereumPurchase" as const, account, chainId, venue, approve, fee: { maxFeePerGas: 1n, maxPriorityFeePerGas: 0n, gas: { approve: null, buy: 1n } }, clock: null };
     let approveEstimate: bigint | null = null;
-    let buyEstimate: bigint;
+    let buyEstimate: bigint | null = null;
     let at: SendStep = "buy";
     try {
       const estimate = (step: SendStep) => ((at = step), onceBlockIsThere(() => estimateGasAt(chainId, { from: account, ...stepCall(draft, step)! }, block), sleep));
       const [first] = stepsOf(draft);
       if (first && first !== "buy") approveEstimate = await estimate(first);
-      // The purchase can't be tried before its approve. A NAME can go before its record: neither needs the other.
-      buyEstimate = approve ? ceilingFor(venue) : await estimate("buy");
+      // Before its approve a purchase is tried as if that had landed, so that none is paid for a purchase that can't go. Null
+      // when that can't be told: its limit stands for it, and holds it once it can be estimated. A NAME can go before its
+      // record: neither needs the other.
+      at = "buy";
+      if (!approve) buyEstimate = await estimate("buy");
+      else if (hasCall(venue) && manaBalance !== null && manaBalance >= needed) buyEstimate = await estimateGasOnceAllowed(chainId, { from: account, ...stepCall(draft, "buy")! }, { mana, spender, amount: needed }, block, sleep);
     } catch (e) {
       // Only the NAME's own transfer asks its recipient anything, not its record's.
       const again = await (at === "buy" ? whyItFailed(e, venue, account, chainId, block, sleep, this.rentFacts()) : venueState(venue, account, chainId, block, sleep, this.rentFacts()));
       if (again.kind === "over") return nothing;
+      // The approve would go and the purchase after it wouldn't, for a reason the chain's reads don't tell.
+      if (again.kind === "live" && approve && at === "buy" && isRevert(e)) return { kind: "ended", cause: null, funds: noFee };
       return again.kind === "ended" ? { kind: "ended", cause: pairedCause(again.cause, venue), funds: noFee } : unread;
     }
-    const gas = stepGas(approveEstimate, buyEstimate, approve);
-    if (venue.kind === "rent") {
-      // A bound on what the intent may carry, not the gas sent: only an estimate above it stops the rent.
-      const cap = rentGasCeiling(venue.parcels);
-      // An Estate whose parcels take more checking than the cap allows: one of its size can't be rented from here.
-      if (!approve && buyEstimate > cap) return { kind: "ended", cause: venue.parcels > 0n ? "too-large" : null, funds: noFee };
-      gas.buy = minOf(gas.buy, cap);
-    }
-    if (venue.kind === "transfer") {
-      const buy = transferGas(buyEstimate);
-      if (buy === null) return { kind: "ended", cause: "cannot-receive", funds: noFee };
-      gas.buy = buy;
-    }
-    if (venue.kind === "action") {
-      // The guard holds it to its own ceiling: past it, it isn't the call that was measured.
-      const ceiling = actionGasCeiling(venue.action);
-      if (buyEstimate > ceiling) return { kind: "ended", cause: null, funds: noFee };
-      gas.buy = minOf(gas.buy, ceiling);
-    }
-    const { likely, max } = stepFees(gas, approveEstimate, buyEstimate, approve, terms);
+    // The estimates may have taken long: from here to the review nothing is waited for.
+    if (older()) return atNewer();
+    // Past a limit, nothing is paid: it isn't the call that was measured, or it is for an Estate too large to send here.
+    if (approveEstimate !== null && approveEstimate > limits.approve) return { kind: "ended", cause: null, funds: noFee };
+    if (buyEstimate !== null && buyEstimate > limits.buy) return { kind: "ended", cause: pastItsGas(venue), funds: noFee };
+    const gas = stepGas(approveEstimate, buyEstimate, approve, limits);
+    const { likely, max } = withRecordFee(stepFees(gas, approveEstimate, buyEstimate ?? limits.buy, approve, terms), record, terms);
     const price = this.priceOf(purchase, venue);
-    const steps: ShopEthereumStep[] = [...(gas.approve !== null ? [screenStep(purchase, "approve")] : []), ...(hasCall(venue) ? [screenStep(purchase, "buy")] : [])];
+    const steps: ShopEthereumStep[] = [...(gas.approve !== null ? [screenStep(purchase, "approve")] : []), ...(hasCall(venue) ? [screenStep(purchase, "buy")] : []), ...(record ? ["take-record" as const] : [])];
     const shared = venue.kind === "trade" && venue.marketplace === latestOffChainMarketplace(chainId).address.toLowerCase();
     const allowanceLeft = !shared ? null : approve || isUsdPegged(venue) ? 0n : allowance - needed;
     const transfer = venue.kind === "transfer" ? { transfer: { to: venue.to, contract: isContractCode(code), onPolygon: code === "0x" ? onPolygon : false, earlier: [...new Set(transfersOf(this.othersLost(), chainId, venue.contract, venue.tokenId.toString()).filter(({ record }) => record.step === "buy").reverse().map((lost) => lost.to))], acceptances: new Set(this.othersLost().filter((r) => transferredToken(r.purchase) === null).map((r) => r.purchase)).size } } : {};
@@ -825,7 +844,7 @@ export class EthereumPurchaseStore {
     const review: Review = { spender: spenderLabel(purchase), price, approve: approve ? approve.amount : null, fee: { likely, max }, steps, allowanceLeft, ...transfer, ...rent, ...(this.replacesAnother() ? { replaces: true as const } : {}) };
     return {
       kind: "plan",
-      plan: { venue, approve, gas, terms, review, ethBalance, clock: state.time === undefined ? null : { chain: state.time, device } },
+      plan: { venue, approve, gas, terms, review, record, ethBalance, clock: state.time === undefined ? null : { chain: state.time, device } },
       funds: { mana: manaNeed, eth: { likelyFee: likely, maxFee: max, balance: ethBalance } },
     };
   }
@@ -853,7 +872,14 @@ export class EthereumPurchaseStore {
       }
       shown.push({ step: screenStep(this.purchase, s.step), state: at(s), ...(s.fee !== undefined ? { fee: s.fee } : {}) });
     }
+    if (this.view.recordMax !== null) shown.push({ step: "take-record", state: "waiting" });
     return shown;
+  }
+
+  /** The steps this store sends itself: the ENS record of a used NAME bought here is taken over by another action. */
+  private sentSteps(): ShopEthereumSentStep[] {
+    const steps = this.screenSteps();
+    return this.view.recordMax === null ? steps : steps.filter(({ step }) => step !== "take-record");
   }
 
   private fail(reason: "rejected" | "reverted" | "dropped", cause: ShopEthereumRefusal | null): void {
@@ -884,7 +910,7 @@ export class EthereumPurchaseStore {
    * NAME it registered is now taken), so its records say how the purchase ended first.
    */
   private async refusedUnlessLanded(mine: () => boolean, cause: ShopEthereumRefusal | null): Promise<void> {
-    if (await this.lostLanded()) return this.leaveToRecords(mine, () => this.refused(cause));
+    if (await this.lostLanded()) return this.leaveToRecords(mine, () => this.refused(cause), () => this.lostShown());
     return this.refused(cause);
   }
 
@@ -931,7 +957,7 @@ export class EthereumPurchaseStore {
     if (!provider) return this.fail("rejected", null);
     const mine = this.take();
     const wallet = intentProvider(provider, intent, () => !this.ended && this.deps.signedIn() && holds());
-    this.set({ busy: true, mustStayOpen: true, review: null, replaceable: false, send: { kind: "sending", steps: this.screenSteps() } });
+    this.set({ busy: true, mustStayOpen: true, review: null, replaceable: false, sentHere: true, send: { kind: "sending", steps: this.screenSteps() } });
     let another = false;
     for (const step of stepsOf(intent)) {
       const current = this.steps.find((s) => s.step === step)!;
@@ -961,6 +987,7 @@ export class EthereumPurchaseStore {
       if (step === "buy") void this.locked((records) => notePrice(records, this.deps.account, hash, plan.review.price));
       current.state = "sent";
       current.hash = hash;
+      this.hashes.add(hash);
       this.set({ busy: false, txUrlHash: hash, send: { kind: "sending", steps: this.screenSteps() } });
       const outcome = await this.watch(hash, mine, true);
       if (outcome.kind === "stale") return;
@@ -977,10 +1004,14 @@ export class EthereumPurchaseStore {
     await this.complete(plan, another);
   }
 
-  /** Nothing more is sent from this run, so its dialog can close: the records say where the purchase stands, else `otherwise`. */
-  private async leaveToRecords(mine: () => boolean, otherwise: () => void | Promise<void>): Promise<void> {
+  /**
+   * Nothing more is sent from this run, so its dialog can close: the records say where the purchase stands, else
+   * `otherwise`. `shown`: what to do once they said it.
+   */
+  private async leaveToRecords(mine: () => boolean, otherwise: () => void | Promise<void>, shown?: () => void): Promise<void> {
     this.set({ mustStayOpen: false });
     if (!(await this.fromRecords(mine))) return otherwise();
+    shown?.();
     if (mine()) this.set({ busy: false });
   }
 
@@ -1003,7 +1034,7 @@ export class EthereumPurchaseStore {
   }
 
   private async complete(plan: Plan, another: boolean): Promise<void> {
-    const done = this.screenSteps().map((s) => ({ ...s, state: "confirmed" as const }));
+    const done = this.sentSteps().map((s) => ({ ...s, state: "confirmed" as const }));
     if (this.purchase.kind === "offer") return this.readAfter(done);
     const kind = doneKindOf(this.purchase);
     if (kind) return this.set({ send: null, done: { kind, steps: done, ...(another ? { another: true as const } : {}) }, mustStayOpen: false, busy: false });
@@ -1054,28 +1085,19 @@ export class EthereumPurchaseStore {
         // The step before it has landed, or this one was refused for its gas: it can be estimated now, and must fit what was confirmed for it.
         const block = await this.head();
         if (block === null) return { kind: "failed", cause: null };
-        const estimate = await onceBlockIsThere(() => estimateGasAt(chainId, { from: account, to, data }, block), this.deps.sleep);
-        if (step === "buy" && intent.venue.kind === "action") {
-          const cap = actionGasCeiling(intent.venue.action);
-          if (estimate > cap) return { kind: "failed", cause: null };
-          gas = minOf(withMargin(estimate), cap);
-        } else if (step === "buy" && intent.venue.kind === "rent") {
-          // A rent's cap is a bound, not the gas it takes: its margin stops at the cap, and only an estimate past it stops the
-          // rent. The authorization already made stays. Under the cap and past the gas confirmed, it is a new fee (below).
-          const cap = rentGasCeiling(intent.venue.parcels);
-          if (estimate > cap) return { kind: "failed", cause: intent.venue.parcels > 0n ? "too-large" : null };
-          gas = minOf(withMargin(estimate), cap);
-        } else {
-          const fits = intent.venue.kind === "transfer" && step === "buy" ? transferGas(estimate) : withMargin(estimate);
-          if (fits === null) return { kind: "failed", cause: "cannot-receive" };
-          gas = fits;
-        }
+        const [estimate, limits] = await Promise.all([onceBlockIsThere(() => estimateGasAt(chainId, { from: account, to, data }, block), this.deps.sleep), gasLimitsAt(intent.venue, chainId, block, this.deps.sleep)]);
+        // Its margin stops at the limit, and only an estimate past it stops the step. What was authorized before stays. Under the
+        // limit and past the gas confirmed, it is a new fee (below).
+        const limit = step === "buy" ? limits.buy : limits.approve;
+        if (estimate > limit) return { kind: "failed", cause: step === "buy" ? pastItsGas(intent.venue) : null };
+        gas = minOf(withMargin(estimate), limit);
         // The sender refuses a NAME's record step for its fee when the NAME's own transfer no longer fits what was confirmed
         // for it: the record doesn't go without it. That transfer is estimated again too, under a transfer's own rule.
         if (again && step !== "buy" && handsRecord(intent.venue)) {
           const name = stepCall(intent, "buy")!;
-          nameGas = transferGas(await onceBlockIsThere(() => estimateGasAt(chainId, { from: account, to: name.to, data: name.data }, block), this.deps.sleep));
-          if (nameGas === null) return { kind: "failed", cause: "cannot-receive" };
+          const own = await onceBlockIsThere(() => estimateGasAt(chainId, { from: account, to: name.to, data: name.data }, block), this.deps.sleep);
+          if (own > limits.buy) return { kind: "failed", cause: "cannot-receive" };
+          nameGas = minOf(withMargin(own), limits.buy);
         }
       } else gas = ceiling;
     } catch (e) {
@@ -1114,13 +1136,13 @@ export class EthereumPurchaseStore {
   private feeMoved(intent: EthereumPurchaseIntent, next: Plan): void {
     const left = this.steps.filter((s) => s.state !== "confirmed");
     const gasOf = (s: Step, gas: Plan["gas"] | EthereumPurchaseIntent["fee"]["gas"]) => (s.step === "buy" ? gas.buy : (gas.approve ?? 0n));
-    const confirmedMax = left.reduce((sum, s) => sum + gasOf(s, intent.fee.gas), 0n) * intent.fee.maxFeePerGas;
-    const max = left.reduce((sum, s) => sum + gasOf(s, next.gas), 0n) * next.terms.maxFeePerGas;
-    const likely = left.reduce((sum, s) => sum + gasOf(s, next.gas), 0n) * (next.terms.baseFeePerGas + next.terms.maxPriorityFeePerGas);
+    const confirmedMax = left.reduce((sum, s) => sum + gasOf(s, intent.fee.gas), 0n) * intent.fee.maxFeePerGas + (this.view.recordMax ?? 0n);
+    const nextGas = left.reduce((sum, s) => sum + gasOf(s, next.gas), 0n);
+    const fee = withRecordFee({ likely: nextGas * (next.terms.baseFeePerGas + next.terms.maxPriorityFeePerGas), max: nextGas * next.terms.maxFeePerGas }, next.record, next.terms);
     this.pendingFee = next;
     const steps = this.screenSteps(false).map((s) => ({ ...s, state: s.state === "confirmed" ? ("confirmed" as const) : ("waiting" as const) }));
     this.set({
-      send: { kind: "fee-moved", steps, confirmedMax, fee: { likely, max }, ethBalance: next.ethBalance ?? 0n, ...(this.replacesAnother(next.terms) ? { replaces: true as const } : {}) },
+      send: { kind: "fee-moved", steps, confirmedMax, fee, ethBalance: next.ethBalance ?? 0n, ...(this.replacesAnother(next.terms) ? { replaces: true as const } : {}) },
       stillOut: this.stillOut(),
       mustStayOpen: false,
       busy: false,
@@ -1230,7 +1252,9 @@ export class EthereumPurchaseStore {
     const replaceable = lost && (await nonceFor(chainId, account, all, this.key, now).then((found) => found.kind === "free", () => false));
     if (!mine()) return true;
 
-    const last = (step: SendStep) => [...shown].reverse().find((r) => r.step === step);
+    // While two tries are out at one nonce, the one followed is the one shown.
+    const current = newest ? shown.filter((r) => r.nonce !== newest.nonce || r === newest) : shown;
+    const last = (step: SendStep) => [...current].reverse().find((r) => r.step === step);
     const reset = last("reset");
     const approve = last("approve");
     const buy = last("buy");
@@ -1242,10 +1266,10 @@ export class EthereumPurchaseStore {
     });
     this.plan = null;
     this.steps = [...(reset ? [stepOf("reset", reset)] : []), ...(reset || approve ? [stepOf("approve", approve)] : []), ...(this.purchase.kind === "offer" ? [] : [stepOf("buy", buy)])];
-    const hash = (buy ?? approve ?? reset)!.hash;
+    const { hash } = newest ?? (buy ?? approve ?? reset)!;
     if (newest) {
       const old = open.every((r) => now - r.sentAt >= UNCONFIRMED_AFTER_MS);
-      this.set({ review: null, txUrlHash: hash, replaceable, send: lost || old ? { kind: "unconfirmed" } : { kind: "sending", steps: this.screenSteps() } });
+      this.set({ review: null, txUrlHash: hash, replaceable, sentHere: this.hashes.has(hash), send: lost || old ? { kind: "unconfirmed" } : { kind: "sending", steps: this.screenSteps() } });
       if (!old) void this.follow(newest.hash, mine, !replaceable);
       return true;
     }
@@ -1256,7 +1280,7 @@ export class EthereumPurchaseStore {
     }
     if (buy?.outcome === "success") {
       const price = buy.price !== undefined ? BigInt(buy.price) : this.askedPrice();
-      this.set({ txUrlHash: hash, replaceable: false, send: { kind: "complete", item: this.purchase.item, ...(price !== undefined ? { price } : {}), steps: this.screenSteps().map((s) => ({ ...s, state: "confirmed" as const })) as never } });
+      this.set({ txUrlHash: hash, replaceable: false, send: { kind: "complete", item: this.purchase.item, ...(price !== undefined ? { price } : {}), steps: this.sentSteps().map((s) => ({ ...s, state: "confirmed" as const })) as never } });
       return true;
     }
     const halfway = await this.halfway();
@@ -1299,13 +1323,15 @@ const maxOf = (a: bigint, b: bigint): bigint => (a > b ? a : b);
 const minOf = (a: bigint, b: bigint): bigint => (a < b ? a : b);
 
 /**
- * Each step's gas limit from its estimate. An approve's with its margin: after a reset, at least the approve's ceiling,
- * since it can only be estimated once the reset lands, and that estimate was the reset's. The purchase's with its margin,
- * or as given (its ceiling) when it can only be tried after its approve.
+ * The gas each step is confirmed for: its estimate with its margin, up to its limit. A step that waits for another one is
+ * confirmed for its limit, so that a small change in its gas isn't asked about once that one was paid: an approve after its
+ * reset, and a purchase after its approve.
  */
-function stepGas(approveEstimate: bigint | null, buyEstimate: bigint, approve: { reset: boolean } | null): { approve: bigint | null; buy: bigint } {
-  const gas = approveEstimate === null ? null : approve?.reset ? maxOf(withMargin(approveEstimate), APPROVE_GAS_CEILING) : withMargin(approveEstimate);
-  return { approve: gas, buy: approve ? buyEstimate : withMargin(buyEstimate) };
+function stepGas(approveEstimate: bigint | null, buyEstimate: bigint | null, approve: { reset: boolean } | null, limits: { approve: bigint; buy: bigint }): { approve: bigint | null; buy: bigint } {
+  return {
+    approve: approveEstimate === null ? null : approve?.reset ? limits.approve : minOf(withMargin(approveEstimate), limits.approve),
+    buy: approve || buyEstimate === null ? limits.buy : minOf(withMargin(buyEstimate), limits.buy),
+  };
 }
 
 /**
@@ -1322,10 +1348,9 @@ function stepFees(gas: { approve: bigint | null; buy: bigint }, approveEstimate:
 /**
  * The network fee of a listing's purchase for `account` on `chainId`, about and at most, and the ETH the account holds
  * there, worked out as an email account's review does (`latestPlan`): for a connected wallet's dialog to tell, before
- * Buy, whether its ETH covers the fee. One difference: when the purchase can only be tried after its approve, its likely
- * fee counts the gas measured for it, not its ceiling. The wallet sets its own most, and is held back on the likely fee,
- * which the ceiling would raise past what the purchase takes. All read at one block. Null when it can't be told: a read failed or wasn't
- * answered, or a step's call won't estimate (the listing may be gone or changed, which the dialog finds out on its own).
+ * Buy, whether its ETH covers the fee. One difference: when the purchase needs its approve first, its likely fee counts the
+ * gas measured for it and the most its limit. The wallet sets its own most, and is held back on the likely fee. All read at
+ * one block. Null when it can't be told: a read failed or wasn't answered, or a step's call won't estimate (the listing may be gone or changed, which the dialog finds out on its own).
  * Null too for an account with code (a Safe, a smart wallet, an EIP-7702 delegated key), or whose code can't be read:
  * whoever sends its transaction may pay the fee, so its own ETH tells nothing. A failed balance read alone leaves
  * `balance` null. Only a legacy order's purchase and a trade's.
@@ -1338,14 +1363,15 @@ export async function readEthereumFee(purchase: Extract<EthereumPurchase, { kind
   const needed = venueManaAmount(venue);
   const spender = venueContract({ venue });
   const mana = ethereumMana(chainId);
-  const [code, balance, allowance, terms] = await Promise.all([
+  const [code, balance, allowance, terms, limits] = await Promise.all([
     onceBlockIsThere(() => codeAt(chainId, account, block), sleep).catch(() => null),
     onceBlockIsThere(() => balanceAt(chainId, account, block), sleep).catch(() => null),
     onceBlockIsThere(() => callAt(chainId, block, { address: mana, abi: ERC20_ABI, functionName: "allowance", args: [account, spender] }), sleep).then((v) => v as bigint).catch(() => null),
     quoteFeeTerms(chainId).catch(() => null),
+    gasLimitsAt(venue, chainId, block, sleep).catch(() => null),
   ]);
   // Any code at all, a delegation included, and not only a contract's: no code is the one case its own ETH pays.
-  if (code !== "0x" || allowance === null || terms === null) return null;
+  if (code !== "0x" || allowance === null || terms === null || limits === null) return null;
   const covered = isUsdPegged(venue) ? allowance === needed : allowance >= needed;
   const approve = covered ? null : { token: mana, spender, amount: needed, reset: allowance > 0n };
   const draft = { kind: "ethereumPurchase" as const, account, chainId, venue, approve, fee: { maxFeePerGas: 1n, maxPriorityFeePerGas: 0n, gas: { approve: null, buy: 1n } }, clock: null };
@@ -1353,10 +1379,8 @@ export async function readEthereumFee(purchase: Extract<EthereumPurchase, { kind
     const estimate = (step: SendStep) => onceBlockIsThere(() => estimateGasAt(chainId, { from: account, ...stepCall(draft, step)! }, block), sleep);
     const [first] = stepsOf(draft);
     const approveEstimate = first && first !== "buy" ? await estimate(first) : null;
-    // The purchase can't be tried before its approve: its ceiling stands for it at most, and what it was measured to take
-    // for about.
-    const buyEstimate = approve ? ceilingFor(venue) : await estimate("buy");
-    const { likely, max } = stepFees(stepGas(approveEstimate, buyEstimate, approve), approveEstimate, approve ? measuredFor(venue, chainId) : buyEstimate, approve, terms);
+    const buyEstimate = approve ? null : await estimate("buy");
+    const { likely, max } = stepFees(stepGas(approveEstimate, buyEstimate, approve, limits), approveEstimate, buyEstimate ?? measuredFor(venue as Extract<EthereumVenue, { kind: "legacy" | "trade" }>, chainId), approve, terms);
     return { likelyFee: likely, maxFee: max, balance };
   } catch {
     return null;
@@ -1379,17 +1403,16 @@ export async function readEthereumHeld(account: string, chainId: EthereumChainId
   return code === "0x" ? balance : "not-its-own";
 }
 
-/** What a legacy order's purchase or a trade was measured to take (`BUY_GAS_MEASURED`); the ceiling for anything else. */
-function measuredFor(venue: EthereumVenue, chainId: EthereumChainId): bigint {
-  if (venue.kind === "legacy") return venue.fingerprint ? BUY_GAS_MEASURED.estate : BUY_GAS_MEASURED.legacy;
-  if (venue.kind === "trade") return venue.nft.contract === landNetwork(chainId).estate.toLowerCase() ? BUY_GAS_MEASURED.estateTrade : BUY_GAS_MEASURED.landTrade;
-  return ceilingFor(venue);
-}
+/** A purchase's fee with what taking over a used NAME's ENS record adds, when it has to be (`record`). */
+const withRecordFee = ({ likely, max }: { likely: bigint; max: bigint }, record: boolean, terms: FeeTerms): { likely: bigint; max: bigint } =>
+  record ? { likely: likely + RECORD_GAS.measured * (terms.baseFeePerGas + terms.maxPriorityFeePerGas), max: max + RECORD_GAS.ceiling * terms.maxFeePerGas } : { likely, max };
 
-function ceilingFor(venue: EthereumVenue): bigint {
-  // None has a call of its own to estimate after an approve.
-  if (venue.kind === "offer" || venue.kind === "cancel" || venue.kind === "transfer" || venue.kind === "action") return 0n;
-  if (venue.kind === "legacy") return venue.fingerprint ? BUY_GAS_CEILING.estate : BUY_GAS_CEILING.legacy;
-  if (venue.kind === "rent") return rentGasCeiling(venue.parcels);
-  return BUY_GAS_CEILING[venue.kind];
+/** The most `plan` lets taking over the NAME's ENS record cost; null when it has nothing to take over. */
+const recordMaxOf = ({ record, terms }: Plan): bigint | null => (record ? RECORD_GAS.ceiling * terms.maxFeePerGas : null);
+
+/** What a purchase of `venue`'s kind was measured to take (`BUY_GAS_MEASURED`). */
+function measuredFor(venue: Extract<EthereumVenue, { kind: "legacy" | "trade" }>, chainId: EthereumChainId): bigint {
+  const estate = estateIn(venue, chainId) !== null;
+  if (venue.kind === "legacy") return estate ? BUY_GAS_MEASURED.estate : BUY_GAS_MEASURED.legacy;
+  return estate ? BUY_GAS_MEASURED.estateTrade : BUY_GAS_MEASURED.landTrade;
 }

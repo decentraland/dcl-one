@@ -736,16 +736,16 @@ describe('ShopEthereumSend for a rent', () => {
   ] as const)("should say in a rent's words why it stopped (%s), and that the rental wasn't sent", (cause, text) => {
     failed(cause, false)
     expect(screen.getByRole('status')).toHaveTextContent(`${text} The rental wasn't sent.`)
-    expect(screen.getByRole('status')).not.toHaveTextContent(/bought|transferred|authorization stays/)
+    expect(screen.getByRole('status')).not.toHaveTextContent(/bought|transferred|approval stays/)
   })
 
   it.each([
     ['sold', 'Someone else rented it first.'],
     ['too-large', 'This Estate has too many parcels to rent with this account.']
-  ] as const)('should say that the MANA authorization stays once it went through (%s), with no footnote saying it again', (cause, text) => {
+  ] as const)('should say that the MANA approval stays once it went through (%s), with no footnote saying it again', (cause, text) => {
     failed(cause, true)
-    expect(screen.getByRole('status')).toHaveTextContent(`${text} The rental wasn't sent, and your MANA authorization stays.`)
-    expect(screen.getByTestId('ethereum-send')).not.toHaveTextContent(/approval stays|new try skips/)
+    expect(screen.getByRole('status')).toHaveTextContent(`${text} The rental wasn't sent, and your MANA approval stays.`)
+    expect(screen.getByTestId('ethereum-send')).not.toHaveTextContent(/another rental at the same price|new try skips/)
   })
 
   const EARLIER = "This is the rental you sent earlier. What you chose now wasn't sent."
@@ -781,6 +781,21 @@ describe('ShopEthereumSend for a rent', () => {
       />
     )
     expect(screen.getByRole('status')).toHaveTextContent('Someone else rented it first. Nothing more was sent.')
-    expect(screen.getByRole('status')).not.toHaveTextContent(/wasn't sent|authorization stays/)
+    expect(screen.getByRole('status')).not.toHaveTextContent(/wasn't sent|approval stays/)
+  })
+
+  it('should still say the MANA approval stays when the rental itself was turned down after it went through', () => {
+    render(
+      <ShopEthereumSend
+        purpose="rent"
+        state={{ kind: 'failed', reason: 'rejected', cause: 'sold', steps: [{ step: 'approve', state: 'confirmed', fee: 10n ** 14n }, { step: 'rent', state: 'failed', fee: 10n ** 14n }] }}
+        onClose={noop}
+      />
+    )
+    expect(screen.getByRole('status')).toHaveTextContent('Someone else rented it first. Nothing more was sent.')
+    expect(screen.getByTestId('ethereum-send')).toHaveTextContent(
+      "On Ethereum the fee is paid even when a step fails. Your MANA approval stays: another rental at the same price or less won't ask for it again."
+    )
+    expect(screen.getByTestId('ethereum-send')).not.toHaveTextContent(/The approval stays|new try skips/)
   })
 })

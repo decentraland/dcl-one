@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 import type * as AnalyticsModule from '../../../lib/logic/analytics';
 import { Event } from '../../../lib/logic/analytics';
+import type { LevelsContextValue } from '../../Levels/context';
+import { LevelsContext } from '../../Levels/context';
 import { setSceneRunIntent, stopScenePreview } from '../../../redux/ui';
 import BevyToolbar from './BevyToolbar';
 
@@ -341,6 +343,19 @@ describe('BevyToolbar viewport menu', () => {
         expect(screen.queryByRole('menu')).toBeNull();
       });
     });
+  });
+
+  it('should leave the free camera as it is while a level is open', () => {
+    editorCamera = createEditorCamera('free');
+    mocks.renderer = { editorCamera };
+    render(
+      <LevelsContext.Provider value={{ tabs: { document: {} } } as unknown as LevelsContextValue}>
+        <BevyToolbar />
+      </LevelsContext.Provider>,
+    );
+    expect(screen.queryByRole('button', { name: 'More options' })).toBeNull();
+    fireEvent.keyDown(document, { key: 'C', code: 'KeyC', keyCode: 67, shiftKey: true });
+    expect(editorCamera.setMode).not.toHaveBeenCalled();
   });
 
   describe('when Shift+C is pressed with the player camera on', () => {

@@ -43,6 +43,8 @@ export function modeOf(args: string[]): Mode {
   const strange = rest.find((a) => a.startsWith("--") && a !== "--preflight");
   if (strange) throw new Error(`there is no ${strange.split("=")[0]}, or it came twice`);
   if (rest.includes("--preflight") && Object.keys(picks).length) throw new Error("--preflight runs no use case: leave the rest out");
+  if (gas && rest.some(id => /^UC-43[fgi]$/.test(id)))
+    throw new Error("Paying from an email account needs its own audited guard for this wearable case");
   return { gas, holds: !gas, atOnce: gas ? 1 : asked, plan, maxGwei, picks, names: rest };
 }
 
@@ -63,6 +65,17 @@ type Turn<T> = {
   /** How many transactions the batch has sent on its testnet. */
   sent: () => number;
 };
+/** Runs what names the same line one after another, in the order it comes, and the rest at once. */
+export function lines(): <T>(line: string | undefined, run: () => Promise<T>) => Promise<T> {
+  const last = new Map<string, Promise<unknown>>();
+  return (line, run) => {
+    if (line === undefined) return run();
+    const mine = (last.get(line) ?? Promise.resolve()).then(run, run);
+    last.set(line, mine);
+    return mine;
+  };
+}
+
 /** Runs each use case of a batch at its turn, or says why it doesn't start. The one before may have just freed what it waits
  * for, and the Shop takes up to `lag` to see that: until then it is asked again. */
 export function turns<T>(lag: number, clock = { now: Date.now, sleep: (ms: number) => new Promise<void>((done) => setTimeout(done, ms)) }): (on: Place["name"], turn: Turn<T>) => Promise<T> {
@@ -94,6 +107,7 @@ export const relayShort = (left: number | null | undefined): string | null =>
 /** Why a batch that spends gas starts no other run there, or null. `relay`: what the relay's account holds, where the site names
  * it and the run needs it. */
 export function whyStop(spent: number, limit: number, relay: bigint | null, coin: Place["coin"] = "POL"): string | null {
+  if (!Number.isFinite(spent)) return "The cost of an earlier submission is unknown. Check the receipts before spending more.";
   if (spent > limit) return `the batch already spent ${coins(spent, { coin })} on gas, over its limit of ${limit}`;
   return relayShort(relay === null ? null : Number(formatEther(relay)));
 }

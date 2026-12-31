@@ -1,6 +1,7 @@
 // The chat's conversation options and the gallery's photo options for the real-browser test
 // (library/ui/test/hud-menus.browser.build.test.ts): the real Chat, idle-open on Nearby with one line, and the real
-// ReelGrid with one photo. `?view=gallery` draws the grid instead of the chat; `?message=` sets the chat's line. Escape stands in for the engine's
+// ReelGrid with one photo. `?view=gallery` draws the grid instead of the chat; `?message=` sets the chat's line and
+// `?members=` the people nearby, by name. Escape stands in for the engine's
 // Cancel action, which peels the cancel layers; every keydown and keyup (`<key> up`) that reaches the window, as the
 // engine page's forwarding would hear it, is recorded in `window.engineKeys`.
 import { createRoot } from 'react-dom/client'
@@ -51,7 +52,7 @@ const chat: ChatState = {
   closeCommunity: none,
   open: true,
   toggle: none,
-  members: [],
+  members: (params.get('members')?.split(',') ?? []).map((name, i) => ({ address: `0x${i + 1}`, name })),
   speaking: new Set(),
   mention: none,
   pendingMention: null,
