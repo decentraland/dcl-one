@@ -351,7 +351,7 @@ async fn expectation(
     }
     let chain = state
         .venues
-        .chain(req.chain_id)
+        .execution_chain(req.chain_id, kind)
         .ok_or_else(|| {
             bad(format!(
                 "chain {} is not one the Shop settles on",

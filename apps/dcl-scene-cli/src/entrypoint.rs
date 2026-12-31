@@ -8,7 +8,7 @@ pub struct Generated {
     pub dir: PathBuf,
     pub entrypoint: PathBuf,
     pub max_composite_entity: u32,
-    /// Whether the generated entrypoint starts scripts of the scene's composites
+    /// Whether the generated entrypoint starts scripts of the scene's composites or levels
     /// (false with `--ignoreComposite` or `--customEntryPoint`).
     pub has_scripts: bool,
     /// Whether the scene is an editor scene (false with `--customEntryPoint`).
@@ -56,11 +56,22 @@ pub fn generate(
         )
     } else {
         write_all_composites_from(project, &dir, &composites)?;
-        let scripts = match &walked_scene {
-            Some(scene) => dcl_scene_authoring::scripts(scene, &project.root.display().to_string()),
+        let mut skipped = Vec::new();
+        let levels = walked_scene.as_ref().and_then(|scene| {
+            let is_supported = || crate::split::can_load_levels(project);
+            dcl_scene_authoring::levels(scene).loadable(is_supported, &mut skipped)
+        });
+        let mut scripts = match &walked_scene {
+            Some(scene) => dcl_scene_authoring::scripts(
+                scene,
+                &project.root.display().to_string(),
+                levels.as_ref(),
+            ),
             None => Scripts::default(),
         };
-        let has_scripts = !scripts.is_empty();
+        scripts.skipped.append(&mut skipped);
+        // Levels start their scripts with the same runtime
+        let has_scripts = !scripts.is_empty() || levels.is_some();
         let editor_scene = project.is_editor_scene();
         for message in &scripts.skipped {
             crate::ux::note_stderr(message);
@@ -221,7 +232,7 @@ pub fn scripts(root: &Path, ignore_composite: bool) -> Scripts {
         return Scripts::default();
     }
     let scene = crate::scene_files::SceneDir::new(root);
-    dcl_scene_authoring::scripts(&scene, &root.display().to_string())
+    dcl_scene_authoring::scripts(&scene, &root.display().to_string(), None)
 }
 
 fn strip_cjs(code: &str) -> String {

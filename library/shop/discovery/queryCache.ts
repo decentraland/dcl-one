@@ -90,6 +90,32 @@ export function prefetchShopQuery<T>(createController: () => RequestController, 
   flight.promise.then((data) => storeShopQuery(id, flight.signal, data), () => failShopQuery(id, flight.signal)).finally(flight.leave);
 }
 
+/** A read a page has on screen, by its key. */
+export type Reread = { key: readonly unknown[] | null; fetcher: (signal: AbortSignal) => Promise<unknown> };
+
+/**
+ * Reads again those of `reads` that hold an answer, and stores what they say together, keeping what is there meanwhile: when
+ * one fails, or an answer was replaced or dropped in the time it took, none is stored. Says whether they were: nobody else is
+ * told, since a page that is would read them once more.
+ */
+export async function rereadShopQueries(createController: () => RequestController, reads: readonly Reread[]): Promise<boolean> {
+  const asked = reads.flatMap(({ key, fetcher }) => {
+    const id = key && keyOf(key);
+    const before = id ? cache.get(id) : undefined;
+    return id && before ? [{ id, before, flight: joinShopQuery(createController, id, fetcher) }] : [];
+  });
+  try {
+    const answers = await Promise.all(asked.map(({ flight }) => flight.promise));
+    if (asked.length === 0 || asked.some(({ id, before, flight }) => flight.signal.aborted || cache.get(id) !== before)) return false;
+    asked.forEach(({ id, flight }, i) => storeShopQuery(id, flight.signal, answers[i]));
+    return true;
+  } catch {
+    return false;
+  } finally {
+    for (const { flight } of asked) flight.leave();
+  }
+}
+
 export function peekShopQuery<T>(key: readonly unknown[], staleMs: number = DEFAULT_STALE_MS): T | undefined {
   const entry = cache.get(keyOf(key));
   return entry && Date.now() - entry.at < staleMs ? (entry.data as T) : undefined;

@@ -252,6 +252,15 @@ describe('code-mode legacy single-file handling', () => {
       );
     });
 
+    it('keeps the type of a parameter by the name it replaces', async () => {
+      const entry = (name: string, from: string) =>
+        `import { ${name} } from '${from}'\n\nexport function main() {\n  ${name}()\n}\nexport const run = (${name}: () => void) => ${name}()\n`;
+
+      expect(await wired(entry('setupUi', './ui'), SCENE_UI_NO_SETUP)).toBe(
+        entry('setupGuis', './ui/index'),
+      );
+    });
+
     it("keeps the other names the entry imports from './ui'", async () => {
       const entry = `import { Hud, setupUi } from './ui'\n\nexport function main() {\n  setupUi()\n}\n`;
 

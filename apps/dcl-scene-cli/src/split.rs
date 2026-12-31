@@ -1,5 +1,6 @@
 use crate::scene::Project;
 use anyhow::{Context, Result};
+use dcl_scene_authoring::{LEVELS_SDK_KEY, LEVELS_SMART_KEY, has_level_modules};
 pub use dcl_scene_authoring::{SMART_REGISTRY_KEYS, compact_loader};
 use std::path::{Path, PathBuf};
 
@@ -29,7 +30,8 @@ const MARKER_FILE: &str = "split";
 /// `network/events` docstring is upstream's own example import for
 /// `registerMessages`/`getRoom`. Each key costs the chunk one lazy getter.
 ///
-/// `@dcl/sdk/cast` is published by an SDK that has it; the pinned archive does not.
+/// `@dcl/sdk/cast` and the two of the levels are published by an SDK that has them; the pinned
+/// archive does not.
 const REGISTRY_KEYS: &[&str] = &[
     "@dcl/sdk",
     "@dcl/sdk/ecs",
@@ -45,6 +47,8 @@ const REGISTRY_KEYS: &[&str] = &[
     "@dcl/sdk/network/binary-message-bus",
     "@dcl/sdk/server",
     "@dcl/sdk/cast",
+    "@dcl/sdk/levels",
+    LEVELS_SDK_KEY,
     "@dcl/sdk/ethereum-provider",
     "@dcl/sdk/platform",
     "@dcl/sdk/text-codec",
@@ -86,11 +90,35 @@ pub fn smart_registry_keys() -> &'static [&'static str] {
     SMART_REGISTRY_KEYS
 }
 
+/// What the smart chunk of these asset packs publishes. The pinned archive's have no levels.
+pub fn published_smart_keys(project: &Project) -> Vec<&'static str> {
+    let mut keys = SMART_REGISTRY_KEYS.to_vec();
+    if asset_packs(project).is_some_and(|packs| packs.join("dist/levels.js").is_file()) {
+        keys.push(LEVELS_SMART_KEY);
+    }
+    keys
+}
+
+/// Whether the SDK and the asset packs of the scene can load levels while it plays.
+pub fn can_load_levels(project: &Project) -> bool {
+    match crate::prebuilt::locate(project) {
+        Some(chunks) => crate::prebuilt::manifest_of(&chunks)
+            .is_some_and(|manifest| has_level_modules(&manifest)),
+        None => {
+            core_registry_keys(project).contains(&LEVELS_SDK_KEY)
+                && published_smart_keys(project).contains(&LEVELS_SMART_KEY)
+        }
+    }
+}
+
+fn asset_packs(project: &Project) -> Option<PathBuf> {
+    project
+        .node_module("@dcl/asset-packs")
+        .or_else(|| project.node_module("@dcl/inspector/node_modules/@dcl/asset-packs"))
+}
+
 pub fn has_asset_packs(project: &Project) -> bool {
-    project.node_module("@dcl/asset-packs").is_some()
-        || project
-            .node_module("@dcl/inspector/node_modules/@dcl/asset-packs")
-            .is_some()
+    asset_packs(project).is_some()
 }
 
 /// react 18 ships `react/jsx-runtime`; a tree without it cannot bundle the key.
@@ -110,7 +138,11 @@ pub fn core_registry_keys(project: &Project) -> Vec<&'static str> {
         .filter(|key| {
             !matches!(
                 *key,
-                "@dcl/sdk/network/events" | "@dcl/sdk/server" | "@dcl/sdk/cast"
+                "@dcl/sdk/network/events"
+                    | "@dcl/sdk/server"
+                    | "@dcl/sdk/cast"
+                    | "@dcl/sdk/levels"
+                    | LEVELS_SDK_KEY
             ) || project.node_module(&format!("{key}.js")).is_some()
                 || project.node_module(&format!("{key}/index.js")).is_some()
         })
@@ -131,13 +163,10 @@ pub fn core_registry_keys(project: &Project) -> Vec<&'static str> {
 /// smaller SDK chunk size.
 pub fn registry_keys(project: &Project, include_script_modules: bool) -> Vec<&'static str> {
     let mut keys = core_registry_keys(project);
-    let packs = project
-        .node_module("@dcl/asset-packs")
-        .or_else(|| project.node_module("@dcl/inspector/node_modules/@dcl/asset-packs"));
-    if let Some(packs) = packs {
+    if let Some(packs) = asset_packs(project) {
         if include_script_modules {
             // An older `@dcl/asset-packs` has fewer of these modules.
-            keys.extend(SMART_REGISTRY_KEYS.iter().copied().filter(|key| {
+            keys.extend(published_smart_keys(project).into_iter().filter(|key| {
                 key.strip_prefix("@dcl/asset-packs").is_some_and(|module| {
                     let module = packs.join(module.trim_start_matches('/'));
                     module.is_dir() || module.with_extension("js").is_file()

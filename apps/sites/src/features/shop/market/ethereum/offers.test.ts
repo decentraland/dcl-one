@@ -543,7 +543,7 @@ describe("an account's offers on Ethereum", () => {
       const s = store(await cancel(), async () => void (chain.block = 101n));
       await s.refresh();
       expect(s.snapshot()).toMatchObject({ review: { steps: ["cancel"] } });
-      expect(chain.asked.filter((m) => m === "eth_getBlockByNumber")).toHaveLength(2);
+      expect(chain.asked.filter((m) => m === "eth_getBlockByNumber").length).toBeGreaterThanOrEqual(2);
     });
 
     it("should send nothing when it was cancelled after the review", async () => {

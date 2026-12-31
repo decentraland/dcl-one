@@ -13,6 +13,8 @@ import { ShopCreditMark } from '@dcl/one-ui'
 import { shopReads as webShopReads } from '../../../sites/src/features/shop/discovery/reads'
 import { hostOr as webHostOr } from '@dcl/one-ui/apps/shop/flags'
 import { primeRemoteFlags as webPrimeRemoteFlags, readRemoteFlags as webReadRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
+import { FLAGS_APP } from '@shop/discovery/lib/rolloutFlags'
+import { readDappsFlags } from '../../../sites/src/data/lib/feature-flags.browser'
 import { landChainId as webLandChainId } from '@dcl/one-ui/apps/shop/land/chain'
 import { rpcReader as webRpcReader } from '@dcl/one-ui/apps/shop/land/evm'
 import { readBannedNames as webReadBannedNames } from '../../../sites/src/features/shop/names/reads'
@@ -66,13 +68,18 @@ function accountClient(address: string): ShopClient {
   return client
 }
 
+/** How long a flags read with no deadline of its own may take: it shares one request with every other reader. */
+const FLAGS_READ_MS = 3_000
+
 /** This page's host, checked against the contract. */
 const shopHost: ShopHostContract = {
   shopClient: webShopClient,
   accountShopClient: accountClient,
   shopReads: webShopReads,
   hostOr: webHostOr,
-  readRemoteFlags: webReadRemoteFlags,
+  // This page is Sites': the Shop's flags are this site's reading of them (/internal/feature-flags), as the web Shop's,
+  // never the feature-flags service, which refuses some of its origins. Another application's file isn't served there.
+  readRemoteFlags: (signal, app) => (app === undefined || app === FLAGS_APP ? readDappsFlags(signal ?? AbortSignal.timeout(FLAGS_READ_MS)) : webReadRemoteFlags(signal, app)),
   primeRemoteFlags: webPrimeRemoteFlags,
   landChainId: webLandChainId,
   rpcReader: (chainId) => webRpcReader(chainId),

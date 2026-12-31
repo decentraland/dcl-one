@@ -1,0 +1,164 @@
+/* Rent LAND (ShopRentDialog) on the web modal with its title bar (Modal layout="titled"), as Rent LAND (DCL-ONE) draws
+   it: the stepper, the heading and its line, the LAND, the details and the field 32px apart (space/32); the heading/2
+   step title 16px over its body/md line; the periods 12px apart; Pay with MANA a box of black at 40%, radius/md and 16px
+   of padding and gaps, with Total and the balance side by side 24px apart, each body/sm label 4px over its price. The
+   outcomes: the 64px illustration 16px over the body/md text, centred. */
+@layer dcl.components {
+  .body {
+    outline: none;
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-32);
+  }
+
+  .intro {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-16);
+  }
+
+  .heading {
+    composes: text68656164696e672f32 from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    color: var(--dcl-text-primary);
+  }
+
+  .lead,
+  .value {
+    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    color: var(--dcl-text-primary);
+  }
+
+  /* An operator's whole address breaks inside its row. */
+  .value {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    text-align: end;
+  }
+
+  /* A shorter LAND card than the cart's own, so a step fits the screen with its actions. */
+  .body .land {
+    min-height: 88px;
+  }
+
+  .body .land > :first-child {
+    width: 86px;
+  }
+
+  .body .thumb {
+    --item-thumb-size: 86px;
+  }
+
+  .periods {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-12);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .form {
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* The design's field: 12px under its label and its mark in the placeholder's colour. */
+  .form label {
+    margin-bottom: var(--dcl-space-4);
+  }
+
+  .mark {
+    color: var(--dcl-neutrals-silver);
+  }
+
+  .pay {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-16);
+    align-items: flex-start;
+    padding: var(--dcl-space-16);
+    border-radius: var(--dcl-radius-md);
+    background: var(--dcl-transparencies-black-40);
+  }
+
+  .pay > :not(.tx) {
+    align-self: stretch;
+  }
+
+  .payTitle {
+    composes: text626f64792f6d642d7374726f6e67 from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    color: var(--dcl-text-primary);
+  }
+
+  .stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--dcl-space-24);
+    margin: 0;
+  }
+
+  .stat {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-4);
+  }
+
+  .statLabel {
+    composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
+    color: var(--dcl-text-secondary-on-brand);
+  }
+
+  .tx {
+    align-self: flex-start;
+  }
+
+  .balance {
+    display: inline-flex;
+    vertical-align: bottom;
+  }
+
+  .outcome {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-16);
+    align-items: center;
+    outline: none;
+  }
+
+  .illustration {
+    display: block;
+    width: 64px;
+    height: 64px;
+  }
+
+  .text {
+    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    color: var(--dcl-text-primary);
+    text-align: center;
+  }
+
+  .link {
+    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
+    color: var(--dcl-text-primary);
+    text-decoration: underline;
+  }
+
+  /* Got it spans the content, as the design draws a single action. */
+  .wide {
+    width: 100%;
+  }
+
+  .srOnly {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}

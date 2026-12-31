@@ -16,7 +16,7 @@ import trashIcon from '../assets/cart/trash.svg'
 import { CreditsIcon } from './CreditsIcon'
 import { ShopItemTile } from './ShopItemTile'
 import styles from './ShopCart.module.css'
-import { Alert, Button, GeneralFavoritesFilled, ScrollThumb, pressedWith, type PressedWith } from '@dcl/one-ui'
+import { Alert, Button, GeneralFavoritesFilled, ScrollThumb, pressedWith, releasePointerFocus, type PressedWith } from '@dcl/one-ui'
 
 export interface ShopCartLine {
   key: string
@@ -82,10 +82,10 @@ function FavouritesNotice({ onRetry, retrying, title }: { onRetry: () => void; r
           size="sm"
           variant="secondary"
           loading={retrying}
-          onClick={(e) => {
-            if (pressedWith(e) === 'pointer') e.currentTarget.blur()
-            onRetry()
-          }}
+          // In the capture phase, so a pointer press drops the focus also while the read is out: Button then stops the
+          // click before its onClick, and an aria-disabled button still takes the focus.
+          onClickCapture={releasePointerFocus}
+          onClick={onRetry}
         >
           Retry
         </Button>
@@ -147,7 +147,7 @@ export function ShopCart({ lines, total, onClose, onQuantity, onRemove, onChecko
                           aria-pressed={line.saved === true}
                           aria-disabled={line.onSave == null || undefined}
                           onClick={(e) => {
-                            if (pressedWith(e) === 'pointer') e.currentTarget.blur()
+                            releasePointerFocus(e)
                             line.onSave?.()
                           }}
                         >

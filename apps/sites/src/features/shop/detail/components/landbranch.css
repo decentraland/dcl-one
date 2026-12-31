@@ -480,11 +480,6 @@
   margin: 0;
 }
 
-.shop-landtoken__period {
-  width: 100%;
-  margin: 18px 0 20px;
-}
-
 .shop-landtoken__inline-mana {
   display: inline-flex;
   align-items: center;
