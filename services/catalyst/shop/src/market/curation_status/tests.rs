@@ -1214,7 +1214,7 @@ async fn a_start_names_the_rebuild_while_only_it_settles_an_event() {
     .await;
     assert_eq!(startup_lines(&pool).await, "", "no event");
     insert_events(
-        &mut *pool.acquire().await.unwrap(),
+        &mut pool.acquire().await.unwrap(),
         ChainNet::Matic,
         &curation_rows(&curation_fixture()),
     )
@@ -2335,6 +2335,8 @@ async fn the_repair_tables_release_refuses_while_an_event_needs_a_rebuild() {
         .unwrap_err();
     assert!(early.to_string().contains("schema migrate"), "{early}");
     sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await.unwrap();
+    // This binary starts beside the old tables, before the step is recorded.
+    crate::db::bootstrap(&pool).await.unwrap();
     let migrated = schema_migrate::migrate(&pool, SCHEMA_SQL, MIGRATIONS_SQL)
         .await
         .unwrap();
@@ -2827,7 +2829,7 @@ async fn requests_of(configure: impl Fn(&CurationChain)) -> Option<(usize, usize
     let pool = crate::db::scratch::isolated_pool(2).await?;
     let fixture = curation_fixture();
     insert_events(
-        &mut *pool.acquire().await.unwrap(),
+        &mut pool.acquire().await.unwrap(),
         ChainNet::Matic,
         &curation_rows(&fixture),
     )
