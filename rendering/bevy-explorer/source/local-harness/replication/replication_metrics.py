@@ -168,7 +168,9 @@ the first, `#0`, only its time undrawn counts: B, connected since the case befor
 `--cell` pools it whole) or, without marks, the recording's file name up to `__`, whose rest but a trailing
 `_s<seed>` must be the same in each recording of the case: a matrix's scenarios (`clean__reverse`, `clean__stops`) are no repeats of one case, and exit 2. `--alias <label>=<case>` names a
 label's case. `--min-fps <fps>` leaves out the runs whose observer drew fewer frames a second, over its start or after
-it, and, writing a reference, those with A undrawn for more than 0.2 % of the window, and lists them. The runs of a case are measured alike, all in two parts or all whole, as the reference's or,
+it, and, writing a reference, those with A undrawn for more than 0.2 % of the window, and lists them; a check
+that leaves out a slow run with A undrawn that long exits 3, or 1 when a metric disagrees. The runs
+of a case are measured alike, all in two parts or all whole, as the reference's or,
 writing one, as most of the case's; the others are left out and listed. The file has a line per case and one per run:
 
   {"format": "dcl-replication-reference/6",
@@ -194,7 +196,8 @@ has a value of it (`share_with`; a repeat without one is left out of the pooled 
 not in the reference or is played otherwise (`<case>__<what>`), no metric of it could be decided (too few runs), a
 steady metric would fail but has too few runs to decide (`n<10: would fail`), one
 reference run holding most of the spread decides position after the start (`spread` in `Rule`), the reference's runs lack a value that the
-layer's have or neither has a lag, an input gave no window or stopped early (its
+layer's have or neither has a lag, `--min-fps` left out a run that also loses A, an input
+gave no window or stopped early (its
 shortest window under 80 % of the reference runs', 40 % on a pause, or fewer repeats `#<n>` of its case than the
 reference's run with the most, `repeats`), the runs' shortest windows fall on both sides of
 SETTLE_WINDOW (position, which leaves out SETTLE s only of a window that long, is not compared), or a case
@@ -205,7 +208,8 @@ and no margin, the cell and its window kept as they are. A case without any lag 
 that have a value of it; with fewer runs even a missing value decides nothing. `--layer headless` takes that layer's own rules.
 `--lag-shift` is the layer's constant lag shift, 0 unless given; `fit` takes the median over the cases compared
 with runs enough to decide, which hides any shift on one case alone; the lag's line gives the `shift` taken off.
-README.md, "Comparing layers", lists what a 0 does not cover.
+README.md, "Comparing layers", lists what a 0 does not cover: among others a jump at A's turn, start or
+stop, and how large one episode is.
 """
 import argparse
 import bisect
@@ -1614,7 +1618,7 @@ def case_runs(windows, aliases=None, min_fps=0.0, lost=(), split=None):
     repeats pooled (see the docstring), of the first of short ones only its time undrawn, its start kept only on a new
     session. `lost` is [(input, segment)] of those without a window, dropped too, as is a run not measured in parts, or
     whole, as its case is: `split` ({case: bool}), or as most of the case's runs are, in parts for a tie. Without a
-    `split`, for a new reference, `min_fps` also leaves out a run that loses the player."""
+    `split`, for a new reference, `min_fps` also leaves out a fast run that loses the player."""
     def case_of(name, segment):
         label = input_name(name).split('__')[0] if segment == 'all' else segment.split('#')[0]
         return (aliases or {}).get(label, label)
@@ -1651,7 +1655,6 @@ def case_runs(windows, aliases=None, min_fps=0.0, lost=(), split=None):
         dropped.setdefault(case, [])
         in_parts = [all(raw['split'] for raw in raws) for raws in inputs.values()]
         parts = (split or {}).get(case, 2 * sum(in_parts) >= len(in_parts))
-        whole = sum(raw['whole_s'] for raws in inputs.values() for raw in raws)
         for name, raws in inputs.items():
             rates = [summarize(r)['b_fps'] for r in (pool(raws), pool([r['start'] for r in raws])) if r]
             fps = min((r for r in rates if r == r), default=math.nan)
@@ -1665,15 +1668,11 @@ def case_runs(windows, aliases=None, min_fps=0.0, lost=(), split=None):
                        f"stopped early: {raw['window_s']:.1f} s, too short to measure its start apart"
                        if raw['window_s'] < START_WINDOW else 'nothing to measure after its start')
                 dropped[case].append({'input': input_name(name), 'why': why})
-            elif min_fps and raw['undrawn_s'] > UNDRAWN * (raw['whole_s'] if split is None else whole):
-                # B's rate counts only the frames that draw A, so a run that loses A may look slow. A layer's run stays
-                # when its loss alone fails the layer's pooled time undrawn; a reference's is left out for any past the
-                # tolerance
-                if split is None:
-                    dropped[case].append({'input': input_name(name), 'why': LOST})
-                else:
-                    runs[case].append((input_name(name), raw))
-            elif min_fps and not fps >= min_fps:
+            elif min_fps and (fps < min_fps or split is None) and raw['undrawn_s'] > UNDRAWN * raw['whole_s']:
+                # B's rate counts only the frames that draw A, so whether B was slow or lost A is unknown: `compare`
+                # exits 3 for it. A run that never draws A has no rate and stays in a layer, to fail its time undrawn
+                dropped[case].append({'input': input_name(name), 'why': LOST})
+            elif fps < min_fps:
                 dropped[case].append({'input': input_name(name), 'b_fps': fps})
             else:
                 runs[case].append((input_name(name), raw))
@@ -1779,8 +1778,9 @@ def could_pass(layer, headed, rule, case, layer_name=None):
 def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=False, runs=None):
     """(rows, exit code) of a layer's {case: cell} against `read_reference`'s: the code is 1 when a metric
     disagrees or more of the layer's repeats or holds lack it, 3 when a case could not be judged, a metric that both sides have
-    runs enough for has too few values of the reference's (or neither side has a lag), an input gave no window or, unless
-    `subset`, a case of the reference has no input, else 0. `dropped` and `runs` are `case_runs`'; a run that
+    runs enough for has too few values of the reference's (or neither side has a lag), an input gave no window, a slow run
+    left out also loses the player or, unless `subset`, a case of the reference has no input, else 0. `dropped`
+    and `runs` are `case_runs`'; a run that
     stopped early beside the reference's (FULL_RUN, or fewer repeats) is named and makes the code 3 too."""
     rows, failed, unjudged = [], False, not cells
     for case, left_out in sorted((dropped or {}).items()):

@@ -1750,7 +1750,7 @@ class StartTest(unittest.TestCase):
                 self.assertAlmostEqual(rows['undrawn_share']['layer'], share, delta=0.01)
                 self.assertNotIn(None, rows)  # no run is left out
 
-    def test_a_player_lost_in_a_case_disagrees_with_slow_observers_left_out(self):
+    def test_a_player_lost_in_a_case_passes_no_check_with_slow_observers_left_out(self):
         def trace(name, until=58):
             """`clean`, then `n1`, 58 s each; B draws A in `n1` for `until` s, and where it loses A, with one frame of
             0.5 s before, so that its rate over the frames that draw A is under 58."""
@@ -1768,34 +1768,58 @@ class StartTest(unittest.TestCase):
             return str(path)
 
         good, ref, fast = [trace(f'drawn-{i}') for i in range(rm.MIN_RUNS)], self.dir / 'n1.json', ('--min-fps', '58')
-        for until in (0, 6, 28):
+        # a run with no rate, or a full one, is judged; the long frame puts the last one under 58
+        for until, fast_code in ((0, 1), (6, 1), (28, 3)):
             lost = trace(f'lost-{until}', until)
             run_cli([*good, lost, *fast, '--write-reference', str(ref), '--sha', 'client=abc'])
             n1 = json.loads(ref.read_text(encoding='utf-8'))['cases']['n1']
             with self.subTest(until=until):
                 self.assertEqual((n1['n'], n1['dropped']),
                                  (rm.MIN_RUNS, [{'input': f'lost-{until}', 'why': 'loses the player'}]))
-            for options in ((), fast):
+            for options, expected in (((), 1), (fast, fast_code)):
                 with self.subTest(until=until, options=options):
                     code, text = run_cli([*good, lost, *options, '--reference', str(ref)])
                     rows = {(r['case'], r['metric']): r for r in map(json.loads, text.splitlines())}
-                    self.assertEqual((code, rows['n1', 'undrawn_share']['ok']), (1, False))
+                    self.assertEqual((code, rows['n1', 'undrawn_share']['ok']), (expected, expected == 3))
                     self.assertTrue(rows['clean', 'undrawn_share']['ok'])
 
-    def test_a_slow_observer_that_loses_the_player_for_a_moment_is_left_out(self):
-        layer = self.runs('one slow')
-        path = layer / 'clean__60fps_s4.jsonl'
-        rows = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
-        kept = [r for r in rows if r['type'] != 'frame' or r['i'] % 2 == 0]
-        for r, after in zip(kept[1:], kept[2:]):
-            after['dt'] = after['t'] - r['t']
-        for r in kept[1:]:
-            if 1040.0 < r['t'] < 1040.2:
-                r['ghost'] = None
-        write_jsonl(path, kept)
-        code, text = run_cli([str(layer), '--reference', str(self.ref), '--min-fps', '58'])
-        self.assertEqual(code, 3)  # four runs decide nothing
-        self.assertIn('dropped: 32', text)
+    def test_a_slow_observer_that_loses_the_player_is_listed_and_passes_no_check(self):
+        def x(t):
+            return 6.0 * abs((t + 4.0) % 8.0 - 4.0)
+
+        def traces(name, runs, repeats=1, secs=58):
+            """A live trace of each (`keep(k)`, seconds without A from 40 s on), `clean` played `repeats` times."""
+            paths = [self.dir / f'{name} {i}' for i in range(len(runs))]
+            for path, (keep, lost) in zip(paths, runs):
+                write_trace(path, [(k, k / FPS, (x(k / FPS), 0.0),
+                                    None if 0 < k / FPS - 40 < lost else self.drawn(k / FPS, x(k / FPS - 0.2)))
+                                   for k in range(repeats * secs * FPS) if keep(k)])
+                meta = json.loads((path / 'meta.json').read_text(encoding='utf-8'))
+                meta['marks'] = [{'name': f'k=clean#{n}{end}', 'w': 1000.0 * (1000.0 + (n + bool(end)) * secs)}
+                                 for n in range(repeats) for end in ('', ':done')]
+                (path / 'meta.json').write_text(json.dumps(meta), encoding='utf-8')
+            return [str(path) for path in paths]
+
+        good = [(lambda k: True, 0)] * rm.MIN_RUNS
+
+        def near(k):  # 57.6 frames a second
+            return k % 10
+
+        def half(k):
+            return k % 2 == 0
+
+        for name, layer, lost, played in (
+                ('each slow run', good + [(half, 1.0)] * 5, 5, {}),
+                ('one near the limit', good + [(near, 1.0)], 1, {}),
+                ('one beside slow runs', good + [(near, 1.0)] + [(half, 0)] * 5, 1, {}),
+                ('one of three repeats', good[1:] + [(half, 0.33)], 1, {'repeats': 3, 'secs': 16}),
+                ('one for a moment', good[1:] + [(half, 0.2)], 1, {})):
+            with self.subTest(name=name):
+                ref = self.dir / f'{name}.json'
+                headed = traces(f'{name}, headed', good, **played)
+                run_cli([*headed, '--write-reference', str(ref), '--sha', 'client=abc'])
+                code, text = run_cli([*traces(name, layer, **played), '--reference', str(ref), '--min-fps', '58'])
+                self.assertEqual((code, text.count('"why": "loses the player"')), (3, lost))
 
     def test_a_case_is_measured_as_most_of_its_runs(self):
         ref = self.dir / 'short.json'
