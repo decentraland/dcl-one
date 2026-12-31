@@ -26,6 +26,10 @@ export type MiscEvents = {
   };
   "Delete Account Request": Record<string, never>;
   "Delete Account Success": Record<string, never>;
+  Login: {
+    providerType?: string;
+    restoreSession: boolean;
+  };
   "Open BUY MANA modal": Record<string, never>;
   "Section Viewed": {
     mobile: boolean;
