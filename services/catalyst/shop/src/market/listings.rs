@@ -1391,7 +1391,7 @@ pub(crate) async fn begin_trade(
             .bind(token_id)
             .bind(item_id)
             .bind(&signer)
-            .bind(hashed_signature(&trade.signature.to_lowercase()))
+            .bind(hashed_signature(&stored_signature(&trade.signature)))
             .bind(now)
             .bind(since)
             .fetch_all(&mut *tx)
@@ -1514,6 +1514,14 @@ pub fn hashed_signature(signature: &str) -> String {
         Ok(bytes) if !bytes.is_empty() => format!("0x{:x}", keccak256(&bytes)),
         _ => format!("0x{:x}", keccak256(signature.as_bytes())),
     }
+}
+
+/// A posted signature as it is stored: lowercase, as the mirror stores
+/// upstream's, and ending in 27 or 28, all the marketplace contract takes
+/// (some wallets end theirs in 0 or 1).
+fn stored_signature(signature: &str) -> String {
+    crate::rentals::calls::canonical_signature(signature)
+        .map_or_else(|_| signature.to_lowercase(), |raw| raw.to_string())
 }
 
 /// The canonical camelCase JSON the `checks` column holds.
@@ -1723,9 +1731,9 @@ pub(crate) fn cancellation_digest(trade: &TradeCreation, contract: &str) -> Opti
 }
 
 /// Head, assets and the typed sub-rows in one statement; a duplicate
-/// signature inserts nothing. The signature is stored lowercase, as the
-/// mirror stores upstream's, so one listing cannot land twice re-cased. A
-/// trade on a V3 marketplace stores its [`cancellation_digest`].
+/// signature inserts nothing. The signature is stored as [`stored_signature`]
+/// writes it, so one listing cannot land twice. A trade on a V3 marketplace
+/// stores its [`cancellation_digest`].
 pub(crate) async fn insert_trade<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     trade: &TradeCreation,
@@ -1764,7 +1772,7 @@ pub(crate) async fn insert_trade<'e>(
             }));
         }
     }
-    let signature = trade.signature.to_lowercase();
+    let signature = stored_signature(&trade.signature);
     let inserted: Option<(String,)> = sqlx::query_as(CREATE_TRADE_SQL)
         .bind(network)
         .bind(
@@ -2757,6 +2765,48 @@ mod tests {
         );
     }
 
+    /// `signature` as some wallets write it, ending in 0 or 1.
+    fn with_parity(signature: &str) -> String {
+        let (body, end) = signature.split_at(130);
+        let parity = match end {
+            "1b" => "00",
+            "1c" => "01",
+            other => panic!("an unexpected end {other}"),
+        };
+        format!("{body}{parity}")
+    }
+
+    /// The marketplace contract takes a signature that ends in 27 or 28. One a
+    /// wallet ends in 0 or 1 is stored that way, and is the same listing.
+    #[tokio::test]
+    async fn a_signature_is_stored_as_the_contract_takes_it() {
+        let Some(db) = crate::market::tests::support::OwnDb::create("parity-bit").await else {
+            return;
+        };
+        let trade = signed_trade();
+        let mut posted = signed_trade();
+        posted.signature = with_parity(&trade.signature);
+        let market = offchain_marketplaces(trade.chain_id)[0].address;
+        let id = insert_trade(&db.pool, &posted, "MATIC", market)
+            .await
+            .unwrap();
+        let (stored, hashed): (String, String) = sqlx::query_as(
+            "SELECT signature, hashed_signature FROM shop.trades WHERE id::text = $1",
+        )
+        .bind(&id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, trade.signature);
+        assert_eq!(hashed, hashed_signature(&trade.signature));
+        posted.signature = trade.signature;
+        assert!(matches!(
+            insert_trade(&db.pool, &posted, "MATIC", market).await,
+            Err(TradeCreationError::Duplicate)
+        ));
+        db.drop().await;
+    }
+
     #[tokio::test]
     async fn a_mined_cancellation_releases_only_that_listing_before_the_fold() {
         use alloy_sol_types::SolValue;
@@ -2824,6 +2874,13 @@ mod tests {
         let old_id = create_trade(&db.pool, Some(&state), &old, &old.signer, *NOW_MS)
             .await
             .unwrap();
+        // The same listing in another spelling is a repeat, not a second one.
+        let signature = std::mem::take(&mut old.signature);
+        old.signature = with_parity(&signature);
+        assert!(matches!(
+            create_trade(&db.pool, Some(&state), &old, &old.signer, *NOW_MS).await,
+            Err(TradeCreationError::Duplicate)
+        ));
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         let mut new = old;
         new.received[0].amount = Some("2000".into());
