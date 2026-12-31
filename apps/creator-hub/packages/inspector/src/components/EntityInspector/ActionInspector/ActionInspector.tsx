@@ -20,6 +20,7 @@ import { useArrayState } from '../../../hooks/useArrayState';
 import { analytics, Event } from '../../../lib/logic/analytics';
 import type { EditorComponentsTypes } from '../../../lib/sdk/components';
 import { getAssetByModel } from '../../../lib/logic/catalog';
+import { areLevelsEnabled } from '../../../lib/sdk/levels';
 
 import { Block } from '../../Block';
 import { Container } from '../../Container';
@@ -51,6 +52,7 @@ import { DelayAction } from './DelayAction';
 import { LoopAction } from './LoopAction';
 import { CloneEntityAction } from './CloneEntityAction';
 import { SpawnEntityAction } from './SpawnEntityAction';
+import { LoadLevelAction } from './LoadLevelAction';
 import { ShowImageAction } from './ShowImageAction';
 import { FollowPlayerAction } from './FollowPlayerAction';
 import TriggerProximityAction from './TriggerProximityAction/TriggerProximityAction';
@@ -101,6 +103,8 @@ const ActionMapOption: Record<string, string> = {
   [ActionType.STOP_LOOP]: 'Stop Loop',
   [ActionType.CLONE_ENTITY]: 'Clone',
   [ActionType.SPAWN_ENTITY]: 'Spawn Entity',
+  [ActionType.LOAD_LEVEL]: 'Load Level',
+  [ActionType.UNLOAD_LEVEL]: 'Unload Level',
   [ActionType.REMOVE_ENTITY]: 'Remove',
   [ActionType.SHOW_IMAGE]: 'Show Image',
   [ActionType.HIDE_IMAGE]: 'Hide Image',
@@ -326,6 +330,8 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
             !isNaN(payload.position?.z)
           );
         }
+        case ActionType.LOAD_LEVEL:
+          return !!getPartialPayload<ActionType.LOAD_LEVEL>(action).level;
         case ActionType.LOG_TO_CONSOLE: {
           const payload = getPartialPayload<ActionType.LOG_TO_CONSOLE>(action);
           return !!payload && typeof payload.message === 'string';
@@ -338,6 +344,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
         case ActionType.MOVE_PLAYER_HERE:
         case ActionType.PLAYER_FACE_ITEM:
         case ActionType.DELETE:
+        case ActionType.UNLOAD_LEVEL:
           return true;
         case ActionType.LIGHTS_MODIFY: {
           const payload = getPartialPayload<ActionType.LIGHTS_MODIFY>(action);
@@ -418,6 +425,8 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
       [ActionType.DECREASE_COUNTER]: () => hasCounter,
       [ActionType.SET_COUNTER]: () => hasCounter,
       [ActionType.CLAIM_AIRDROP]: () => hasRewards,
+      [ActionType.LOAD_LEVEL]: areLevelsEnabled,
+      [ActionType.UNLOAD_LEVEL]: areLevelsEnabled,
     }),
     [hasAnimations, hasStates],
   );
@@ -635,6 +644,16 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
       handleModifyAction(idx, {
         ...actions[idx],
         jsonPayload: getJson<ActionType.SPAWN_ENTITY>(value),
+      });
+    },
+    [actions, handleModifyAction],
+  );
+
+  const handleChangeLoadLevel = useCallback(
+    (value: ActionPayload<ActionType.LOAD_LEVEL>, idx: number) => {
+      handleModifyAction(idx, {
+        ...actions[idx],
+        jsonPayload: getJson<ActionType.LOAD_LEVEL>(value),
       });
     },
     [actions, handleModifyAction],
@@ -1137,6 +1156,13 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
           />
         );
       }
+      case ActionType.LOAD_LEVEL:
+        return (
+          <LoadLevelAction
+            value={getPartialPayload<ActionType.LOAD_LEVEL>(action)}
+            onUpdate={value => handleChangeLoadLevel(value, idx)}
+          />
+        );
       case ActionType.SHOW_IMAGE: {
         return (
           <ShowImageAction
@@ -1307,6 +1333,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
         );
       }
       case ActionType.DELETE:
+      case ActionType.UNLOAD_LEVEL:
         return null;
       case ActionType.CALL_SCRIPT_METHOD: {
         const payload = getPartialPayload<ActionType.CALL_SCRIPT_METHOD>(action);

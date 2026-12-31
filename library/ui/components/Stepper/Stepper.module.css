@@ -21,7 +21,8 @@
     align-items: center;
     gap: var(--dcl-space-8);
     min-width: 0;
-    flex: 1;
+    /* From its own width, so what is left goes to the lines alike and a long label keeps one line where it fits. */
+    flex: 1 1 auto;
     color: var(--dcl-text-secondary);
   }
 
@@ -117,6 +118,22 @@
     }
 
     .summary {
+      display: block;
+    }
+  }
+
+  /* Four labels need more room than two or three: they turn to numbers before they would wrap. */
+  @container (max-width: 499px) {
+    .steps:has(> :nth-child(4) > .label) .label {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    .steps:has(> :nth-child(4) > .label) + .summary {
       display: block;
     }
   }

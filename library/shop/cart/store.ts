@@ -79,6 +79,11 @@ export type CartStore = {
   /** Whether storage holds the checkout exactly as this page does: what a reload would find. */
   checkoutKept(): boolean;
   /**
+   * Whether an earlier try of one of `lineIds` by this account may have been sent, its result unknown (`GroupFailure.maybeSent`).
+   * Known for as long as this page lives, and after a reload while the checkout that holds that failure is still stored.
+   */
+  maybeSent(lineIds: readonly string[]): boolean;
+  /**
    * The id to ask for the group's credit under (cart/creditRequest): the last one, after an answer that never came, or
    * `newId`'s. `forget`: its credit came back, or none is held, so it is not asked under again.
    */
@@ -163,13 +168,19 @@ export function readCheckout(storage: CartStorage | null, account: string | null
   }
 }
 
-export function createCartStore(opts: { storage: () => CartStorage | null; now?: () => number }): CartStore {
+/** `onSpent`: told the credits of a group once its purchase is confirmed. It only takes note: nothing here reads it back. */
+export type CartStoreOptions = { storage: () => CartStorage | null; now?: () => number; onSpent?: (account: string, creditIds: readonly string[]) => void };
+
+export function createCartStore(opts: CartStoreOptions): CartStore {
   const storage = opts.storage;
   const now = opts.now ?? Date.now;
   const listeners = new Set<() => void>();
   let snapshot: CartSnapshot | null = null;
   /** The stored lines as this page last read or wrote them. */
   let known: string | null = null;
+  /** The lines a try of may have been sent, each with its account: the checkout that says so is replaced by the next try. */
+  const unsettled = new Set<string>();
+  const lineOf = (account: string | null, id: string) => `${account ?? ANONYMOUS}:${id}`;
 
   const cartKey = (account: string | null) => CART_KEY_PREFIX + (account ?? ANONYMOUS);
 
@@ -228,6 +239,7 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
 
   function commit(next: CartSnapshot, save = true) {
     const prev = snapshot;
+    for (const g of prev?.checkout?.groups ?? []) if (g.failure?.maybeSent) for (const id of g.lineIds) unsettled.add(lineOf(prev!.account, id));
     snapshot = next;
     if (save) persist(next, prev);
     for (const listener of listeners) listener();
@@ -346,8 +358,22 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
     dispatch(keyId, event) {
       const s = current();
       if (!s.checkout) throw new Error("no checkout in progress");
-      const checkout = applyEvent(s.checkout, keyId, event, now());
+      const group = s.checkout.groups.find((g) => g.keyId === keyId);
+      const lineIds = group?.lineIds ?? [];
+      // How a later try ends says nothing of the one before it, except that it was bought.
+      const kept: GroupEvent = event.type === "failed" && store.maybeSent(lineIds) ? { ...event, failure: { ...event.failure, maybeSent: true } } : event;
+      const checkout = applyEvent(s.checkout, keyId, kept, now());
       commit({ ...s, checkout });
+      if (event.type === "confirmed") {
+        for (const id of lineIds) unsettled.delete(lineOf(s.account, id));
+        if (s.account && group?.creditIds?.length) {
+          try {
+            opts.onSpent?.(s.account, group.creditIds);
+          } catch {
+            // It is confirmed, whatever its caller made of it.
+          }
+        }
+      }
       return checkout;
     },
     replaceCheckout(state) {
@@ -391,6 +417,11 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
       } catch {
         return false;
       }
+    },
+    maybeSent(lineIds) {
+      const { account, checkout } = current();
+      const said = new Set((checkout?.groups ?? []).filter((g) => g.failure?.maybeSent).flatMap((g) => g.lineIds));
+      return lineIds.some((id) => said.has(id) || unsettled.has(lineOf(account, id)));
     },
     creditRequest(group, lines, cents, newId) {
       const { account } = current();

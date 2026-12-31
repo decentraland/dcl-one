@@ -5,7 +5,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { useEffect, useLayoutEffect } from "react";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import PreviewFrame, { ItemPreviewSession, type PreviewFrameOptions } from "./PreviewFrame";
 
@@ -521,6 +521,180 @@ describe("a frame's first moments in the document", () => {
       </>,
     );
     expect(onError).toHaveBeenCalledWith("no start");
+  });
+});
+
+describe("from a catalogue card to the detail", () => {
+  const account = "0x123";
+  const loaded = { type: "load", payload: { renderer: "bevy", canPark: true } };
+  const host = (view: "card" | "gap" | "detail", onLoad = vi.fn(), urn = HAT, shopper: string | null = account) => (
+    <ItemPreviewSession account={shopper}>
+      {view !== "gap" && (
+        <PreviewFrame
+          key={view}
+          card={view === "card"}
+          loadTimeoutMs={10000}
+          ambient={view === "card" && urn === DANCE}
+          detailAccount={shopper}
+          options={{ bevy: true, unityMode: "marketplace", urns: [urn], profile: shopper ?? "default" }}
+          onLoad={onLoad}
+          onError={vi.fn()}
+        />
+      )}
+    </ItemPreviewSession>
+  );
+  const original = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
+  beforeEach(() => {
+    Object.defineProperty(Element.prototype, "moveBefore", { configurable: true, value: Node.prototype.insertBefore });
+  });
+  afterEach(() => {
+    cleanup();
+    if (original) Object.defineProperty(Element.prototype, "moveBefore", original);
+    else Reflect.deleteProperty(Element.prototype, "moveBefore");
+  });
+
+  test.each(["card", "gap", "detail"])("keeps the same scene when the answer arrives in the %s", async (phase) => {
+    const view = render(host("card"));
+    const node = frame();
+    const onLoad = vi.fn();
+    const answer = () => fromPreview(loaded, window.location.origin);
+    if (phase === "card") answer();
+    view.rerender(host("gap"));
+    if (phase === "gap") answer();
+    await act(async () => view.rerender(host("detail", onLoad)));
+    expect(frame()).toBe(node);
+    if (phase === "detail") {
+      expect(onLoad).not.toHaveBeenCalled();
+      answer();
+    }
+    expect(onLoad).toHaveBeenCalledExactlyOnceWith("bevy");
+  });
+
+  test("a card replacement drops the previous mount even while loading", () => {
+    const view = render(host("card"));
+    const old = frame();
+    view.rerender(host("card", vi.fn(), TESTNET_HAT));
+    expect(frame()).not.toBe(old);
+    expect(params().get("urn")).toBe(TESTNET_HAT);
+  });
+
+  test.each([HAT, HOODIE])("the eighth card transfers only to its own detail (%s)", async (urn) => {
+    const view = render(host("card", vi.fn(), HOODIE));
+    const first = frame();
+    for (let i = 0; i < 8; i++) {
+      if (i) view.rerender(host("card", vi.fn(), i % 2 ? HAT : HOODIE));
+      expect(frame()).toBe(first);
+      fromPreview(loaded, window.location.origin);
+      view.rerender(host("gap"));
+    }
+    await act(async () => view.rerender(host("detail", vi.fn(), urn)));
+    expect(frame() === first).toBe(urn === HAT);
+  });
+
+  test("a one-shot emote that ends between hovers replays only on return to the card", async () => {
+    const view = render(host("card", vi.fn(), DANCE));
+    const node = frame();
+    Object.defineProperty(node, "contentWindow", { configurable: true, value: node.contentWindow });
+    const post = vi.spyOn(node.contentWindow!, "postMessage");
+    const ended = { type: "emote_event", payload: { type: "animation_end" } };
+    fromPreview(loaded, window.location.origin);
+    view.rerender(host("gap"));
+    post.mockClear();
+    fromPreview(ended, window.location.origin);
+    expect(post).not.toHaveBeenCalled();
+    await act(async () => view.rerender(host("card", vi.fn(), DANCE)));
+    expect(post.mock.calls.map(([message]) => message.payload.method)).toEqual(["play"]);
+    view.rerender(host("gap"));
+    fromPreview(ended, window.location.origin);
+    post.mockClear();
+    await act(async () => view.rerender(host("detail", vi.fn(), DANCE)));
+    expect(post.mock.calls.map(([message]) => message.payload.method)).toEqual(["enableSound"]);
+  });
+
+  test("opens a fresh frame after the card times out", () => {
+    vi.useFakeTimers();
+    const view = render(host("card"));
+    const expired = frame();
+    act(() => vi.advanceTimersByTime(10000));
+    view.rerender(host("detail"));
+    expect(frame()).not.toBe(expired);
+  });
+
+  test("a silent emote repeats on the card and the same frame restores sound and normal playback in detail", async () => {
+    const view = render(host("card", vi.fn(), DANCE));
+    const node = frame();
+    const origin = window.location.origin;
+    expect(node.hasAttribute("data-preview-card")).toBe(true);
+    // Keep the same Window across the insertBefore used to simulate moveBefore in jsdom.
+    Object.defineProperty(node, "contentWindow", { configurable: true, value: node.contentWindow });
+    const post = vi.spyOn(node.contentWindow!, "postMessage");
+    const ended = { type: "emote_event", payload: { type: "animation_end" } };
+    fromPreview(loaded, origin);
+    fromPreview(ended, origin);
+    expect(post.mock.calls.map(([message]) => message.payload.method)).toEqual(["disableSound", "play"]);
+    view.rerender(host("gap"));
+    expect(node.hasAttribute("data-preview-card")).toBe(true);
+    post.mockClear();
+    await act(async () => view.rerender(host("detail", vi.fn(), DANCE)));
+    expect(frame()).toBe(node);
+    expect(node.hasAttribute("data-preview-card")).toBe(false);
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ payload: expect.objectContaining({ method: "enableSound" }) }), origin);
+    post.mockClear();
+    fromPreview(ended, origin);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  test("a detail for a different product keeps the card silent until the replacement draws", () => {
+    const view = render(host("card", vi.fn(), DANCE));
+    const node = frame();
+    fromPreview(loaded, window.location.origin);
+    view.rerender(host("detail", vi.fn(), HAT));
+    expect(frame()).toBe(node);
+    expect(node.hasAttribute("data-preview-card")).toBe(true);
+    const post = vi.spyOn(node.contentWindow!, "postMessage");
+    fromPreview(loaded, window.location.origin);
+    expect(node.hasAttribute("data-preview-card")).toBe(false);
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ payload: expect.objectContaining({ method: "enableSound" }) }), window.location.origin);
+  });
+
+  test("a foreign message cannot finish a card between mounts", async () => {
+    const view = render(host("card"));
+    view.rerender(host("gap"));
+    fromPreview(loaded, "https://another.invalid");
+    window.dispatchEvent(new MessageEvent("message", { data: loaded, source: window, origin: window.location.origin }));
+    const onLoad = vi.fn();
+    await act(async () => view.rerender(host("detail", onLoad)));
+    expect(onLoad).not.toHaveBeenCalled();
+  });
+
+  test("drops an unfinished card on another product, logout or a missed handoff", () => {
+    vi.useFakeTimers();
+    const view = render(host("card"));
+    const node = frame();
+    view.rerender(host("detail", vi.fn(), HOODIE));
+    expect(frame()).not.toBe(node);
+    view.rerender(host("card"));
+    const next = frame();
+    view.rerender(host("detail", vi.fn(), HAT, null));
+    expect(frame()).not.toBe(next);
+    view.rerender(host("card"));
+    const abandoned = frame();
+    view.rerender(host("gap"));
+    act(() => vi.advanceTimersByTime(501));
+    expect(abandoned.isConnected).toBe(false);
+  });
+
+  test("suspends a finished card after the short handoff and releases it on the catalogue deadline", () => {
+    vi.useFakeTimers();
+    const view = render(host("card"));
+    fromPreview(loaded, window.location.origin);
+    view.rerender(host("gap"));
+    const node = frame();
+    const posted = vi.spyOn(node.contentWindow!, "postMessage");
+    act(() => vi.advanceTimersByTime(501));
+    expect(posted).toHaveBeenCalledWith({ type: "park" }, window.location.origin);
+    act(() => vi.advanceTimersByTime(15000));
+    expect(node.isConnected).toBe(false);
   });
 });
 

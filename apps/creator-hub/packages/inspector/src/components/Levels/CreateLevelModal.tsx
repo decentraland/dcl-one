@@ -5,8 +5,8 @@ import { withSdk } from '../../hoc/withSdk';
 import { findCopy, findCreateProblem, getPartNames } from '../../lib/sdk/levels';
 import { Button } from '../Button';
 import { Modal, ModalTitleBar } from '../Modal';
-import { Alert, TextField } from '../ui';
-import { useLevels } from './context';
+import { Alert, CheckboxField, TextField } from '../ui';
+import { useLevels, useMyLevels } from './context';
 import { countOf } from './labels';
 import { LevelPicture } from './LevelPicture';
 
@@ -14,7 +14,8 @@ import styles from './Dialogs.module.css';
 
 type Props = {
   entities: readonly Entity[];
-  onCreate: (id: string, name: string) => void;
+  /** `isShared`: it is to be saved to My levels too. */
+  onCreate: (id: string, name: string, isShared: boolean) => void;
   onClose: () => void;
 };
 
@@ -29,6 +30,8 @@ export const CreateLevelModal = withSdk<Props>(props => {
     const own = entities.length === 1 && sdk.components.Name.getOrNull(entities[0])?.value;
     return own || 'Level';
   });
+  const myLevels = useMyLevels();
+  const [isShared, setIsShared] = useState(myLevels?.savesNewLevels ?? false);
   const [error, setError] = useState<string | null>(null);
   /** Waiting for the picture, which can take a while, and then writing the file. */
   const [isCreating, setIsCreating] = useState(false);
@@ -78,7 +81,8 @@ export const CreateLevelModal = withSdk<Props>(props => {
         const id = findCopy(sdk.engine, top)?.link.level;
         if (id === undefined) return onClose();
         if (bytes) await tabs?.setPicture(id, bytes);
-        onCreate(id, name.trim());
+        if (myLevels) myLevels.setSavesNewLevels(isShared);
+        onCreate(id, name.trim(), !!myLevels && isShared);
       } catch (error) {
         console.error('Failed to create the level:', error);
         setError(error instanceof Error ? error.message : 'The level was not created');
@@ -86,7 +90,7 @@ export const CreateLevelModal = withSdk<Props>(props => {
         setIsWriting(false);
       }
     },
-    [sdk, session, tabs, canCreate, entities, name, onCreate, onClose],
+    [sdk, session, tabs, myLevels, isShared, canCreate, entities, name, onCreate, onClose],
   );
 
   const parts = draft ? getPartNames(draft) : [];
@@ -130,6 +134,13 @@ export const CreateLevelModal = withSdk<Props>(props => {
         <p className={styles.text}>
           Place it as many times as you want. Change the level and every copy follows.
         </p>
+        {myLevels && (
+          <CheckboxField
+            label={<span>Also save to My levels, for your other scenes</span>}
+            checked={isShared}
+            onChange={event => setIsShared(event.target.checked)}
+          />
+        )}
         {error && <Alert severity="error">{error}</Alert>}
         <div className="ModalActions">
           <Button

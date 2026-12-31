@@ -216,7 +216,7 @@ describe('LeaderboardTab', () => {
     it.each([
       ['Creator Docs', 'https://docs.decentraland.org/creator/'],
       ['References', 'https://github.com/decentraland/sdk7-test-scenes'],
-      ['Get a NAME', 'https://decentraland.org/marketplace/names/claim'],
+      ['Get a NAME', 'https://decentraland.org/shop/items?category=names'],
     ])('should open %s in the browser', async (name, url) => {
       renderTab();
 

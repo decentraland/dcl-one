@@ -266,8 +266,9 @@ headless build skips panics only at runtime.
 
 ## The console
 
-The console (`crates/console`) is the debugging surface in every build: `/help` lists
-commands: `/time`, `/crdt_snapshot`, `/new_entity` and the rest, plus the preview-only
+Every client build offers the console (`crates/console`) for debugging. A scene server
+registers no commands. On a client, `/help` lists `/time`, `/crdt_snapshot`,
+`/new_entity` and the rest, plus the preview-only
 commands registered with `add_preview_console_command`. On web the same surface is reachable
 from the browser console through `window.engine`, which lives in the app frame (`app.html`),
 not the shell page: pick the app frame in the DevTools context selector first.
@@ -308,8 +309,8 @@ frame-time snapshots, the frame-time breakdown and the memory tiers; a `performa
 build adds Render and Profiler, Bevy's per-pass render timings and the scope profiler
 ([profiling](profiling.md)).
 In **LOD**, **Debug imposters** colors the visible 3D proxies by the requested tile, so two
-neighbors sharing a fallback bake are distinguishable. Turning it off restores the original
-shaders. In any build, `/debug_imposters [true|false]` sets the same session toggle and replies
+neighbors sharing a fallback bake are distinguishable. Turning it off puts the original
+materials back. In any build, `/debug_imposters [true|false]` sets the same session toggle and replies
 with `debug imposters: true` or `debug imposters: false`. `/lod_state` reports `debug_imposters`
 along with tile counts, asset counts and VRAM.
 The room, voice, rendering, media and avatar sections appear with the plugins that

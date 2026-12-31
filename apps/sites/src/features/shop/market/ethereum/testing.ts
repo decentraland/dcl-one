@@ -4,8 +4,10 @@
 import { encodeFunctionResult, keccak256, parseAbi, toFunctionSelector, type Abi, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
+import type { GasRules } from "@shop/market/lib/gasLimits";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { resetHeadsForTests } from "@web-core/shop-rpc";
+import type { Pretend } from "./chain";
 import { RpcError, setRpcTransport } from "../lib/rpc";
 import type { ReceiptLog } from "../lib/tx";
 import { TurnTakenError, type Turn } from "./lock";
@@ -30,8 +32,14 @@ export type FakeChain = {
   calls: Map<string, Hex | ((call: ChainCall) => Hex)>;
   /** eth_getCode: no code anywhere unless it says so. `chainId`: Polygon is asked too. */
   code?: (address: string, chainId: number) => string;
-  /** eth_estimateGas: a number, or a function that may throw (a revert). */
-  estimate: (call: ChainCall) => bigint;
+  /** eth_estimateGas: a number, or a function that may throw (a revert). `pretends`: asked with storage given (`Pretend`). */
+  estimate: (call: ChainCall & { pretends: boolean }) => bigint;
+  /** The rules its blocks say they were made by, and Osaka's unless set. */
+  rules?: GasRules;
+  /** What it answers for a block instead: one it can't read, or that doesn't say its rules. */
+  blockAnswer?: () => unknown;
+  /** Whether it reads the storage a call gives instead of its own. A node that doesn't answers as if none was given. */
+  pretends: boolean;
   /** `price`: null when the node leaves it out of the receipt. */
   receipts: Map<string, { status: 0 | 1; gasUsed: bigint; price: bigint | null; block: bigint; logs?: ReceiptLog[] }>;
   /** What eth_sendRawTransaction does with a raw transaction: answer its hash, or throw. */
@@ -59,6 +67,7 @@ export function fakeChain(): FakeChain {
     ethBalance: 10n ** 18n,
     calls: new Map(),
     estimate: () => 50_000n,
+    pretends: true,
     receipts: new Map(),
     broadcast: (raw) => keccak256(raw),
     asked: [],
@@ -79,17 +88,20 @@ export function installChain(chain: FakeChain): () => void {
       case "eth_blockNumber":
         return hex(chain.headAnswers?.length ? chain.headAnswers.shift()! : chain.block);
       case "eth_getBlockByNumber":
+        if (chain.blockAnswer) return chain.blockAnswer();
         // Null past the newest one, as a node that is behind answers.
-        return BigInt(params[0] as string) > chain.block ? null : { number: params[0], timestamp: hex(chain.time) };
+        return BigInt(params[0] as string) > chain.block ? null : { number: params[0], timestamp: hex(chain.time), ...(chain.rules === "amsterdam" ? { blockAccessListHash: `0x${"ab".repeat(32)}` } : {}) };
       case "eth_call": {
         const tag = params[1];
         const call = { ...(params[0] as ChainCall), ...(typeof tag === "string" && tag.startsWith("0x") ? { block: BigInt(tag) } : {}) };
+        // An allowance read with storage given is what was given.
+        if (params[2] && chain.pretends) return Object.values(Object.values(params[2] as Pretend)[0]!.stateDiff)[0];
         const answer = chain.calls.get(`${call.to.toLowerCase()}:${call.data.slice(0, 10)}`);
         if (answer === undefined) throw new RpcError(`no call scripted for ${call.to} ${call.data.slice(0, 10)}`, -32000);
         return typeof answer === "function" ? answer(call) : answer;
       }
       case "eth_estimateGas":
-        return hex(chain.estimate(params[0] as ChainCall));
+        return hex(chain.estimate({ ...(params[0] as ChainCall), pretends: params[2] !== undefined }));
       case "eth_getCode":
         return chain.code?.(params[0] as string, chainId) ?? "0x";
       case "eth_getBalance":

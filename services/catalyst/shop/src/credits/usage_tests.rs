@@ -42,6 +42,9 @@ struct ChainStub {
     limit: u64,
     t_base: i64,
     logs: Vec<Value>,
+    /// The highest block the answering node has: it leaves out later logs
+    /// and gives no error.
+    behind: Option<u64>,
     get_logs: usize,
     /// The `address` and `topics` of the last `eth_getLogs`.
     last_filter: Option<(Value, Value)>,
@@ -87,6 +90,7 @@ async fn chain_rpc(
                     .iter()
                     .filter(|l| addresses.contains(&l["address"])
                         && topics.contains(&l["topics"][0])
+                        && c.behind.is_none_or(|has| parse(&l["blockNumber"]) <= has)
                         && (from..=to).contains(&parse(&l["blockNumber"])))
                     .cloned()
                     .collect::<Vec<_>>()
@@ -445,6 +449,7 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
                 1,
             ),
         ],
+        behind: None,
         get_logs: 0,
         last_filter: None,
     }));
@@ -501,7 +506,7 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
     assert_eq!(
         usages().await,
         6,
-        "every log once: the resumed window re-read nothing, the other manager's log is not ours"
+        "every log once: the blocks read again add nothing, the other manager's log is not ours"
     );
     for (salt, want) in [
         (&s1, "consumed"),
@@ -1333,6 +1338,7 @@ async fn the_usage_pass_folds_and_publishes_only_while_the_switch_lets_it() {
             10u128.pow(19),
             10u128.pow(19),
         )],
+        behind: None,
         get_logs: 0,
         last_filter: None,
     }));
@@ -1451,6 +1457,7 @@ async fn used_credits_index(
                 credit_used_log(&contract, 1_500, log, wallet, pledge, 10u128.pow(19), used)
             })
             .collect(),
+        behind: None,
         get_logs: 0,
         last_filter: None,
     }));
@@ -1510,6 +1517,70 @@ async fn a_used_credit_above_half_the_balance_debits_once_in_one_pass() {
         balance_is(&pool, &wallet.address, "40").await,
         "the second pass debits nothing"
     );
+    assert_eq!(credit_used_spends(&pool, &pledge).await, 1);
+    db.drop().await;
+}
+
+/// A node that has not reached the end of the range leaves a use out of its
+/// answer, and the pass publishes past it. The next pass reads the last blocks
+/// again: the credit is debited once, and the cursor never goes back.
+#[tokio::test]
+async fn a_use_left_out_by_a_node_that_is_behind_is_debited_by_the_next_pass() {
+    let Some(db) = OwnDatabase::create("usage_behind").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let wallet = scratch_wallet();
+    seed_wallet(&pool, &wallet.address, "0", "100").await;
+    let pledge = salt();
+    let later = super::store::now() + chrono::Duration::minutes(10);
+    authorization(&pool, &pledge, &wallet.address, 600, "authorized", later).await;
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let mana = 10u128.pow(19);
+    let (index, chain) = stub_index(
+        &pool,
+        137,
+        &contract,
+        vec![credit_used_log(
+            &contract,
+            1_950,
+            0,
+            &wallet.address,
+            &pledge,
+            mana,
+            mana,
+        )],
+    )
+    .await;
+    chain.lock().unwrap().behind = Some(1_949);
+    let first = index.run_pass(None, true).await.unwrap();
+    assert!(first.published && first.usages_written == 0, "{first:?}");
+    assert_eq!(first.indexed_to, 1_990);
+    assert_eq!(auth_status(&pool, &pledge).await, "authorized");
+
+    {
+        let mut chain = chain.lock().unwrap();
+        chain.behind = None;
+        chain.finalized = 2_000;
+    }
+    let second = index.run_pass(None, true).await.unwrap();
+    assert!(second.published, "{second:?}");
+    assert_eq!(
+        (second.usages_written, second.consumed, second.indexed_to),
+        (1, 1, 2_000)
+    );
+    assert_eq!(auth_status(&pool, &pledge).await, "consumed");
+    assert!(balance_is(&pool, &wallet.address, "40").await);
+
+    // The head has not moved: the blocks are read again and nothing changes.
+    let asked = chain.lock().unwrap().get_logs;
+    let third = index.run_pass(None, true).await.unwrap();
+    assert!(third.published, "{third:?}");
+    assert_eq!(
+        (third.usages_written, third.consumed, third.indexed_to),
+        (0, 0, 2_000)
+    );
+    assert_eq!(chain.lock().unwrap().get_logs, asked + 1);
     assert_eq!(credit_used_spends(&pool, &pledge).await, 1);
     db.drop().await;
 }
@@ -1627,6 +1698,48 @@ async fn a_first_use_into_the_headroom_debits_it_beside_the_purchase() {
         assert!(balance_is(&pool, &wallet.address, &(100 - debit).to_string()).await);
         db.drop().await;
     }
+}
+
+/// The index can find a credit's first use after a later one settled as the
+/// purchase. The two cost what they cost in the order of the chain.
+#[tokio::test]
+async fn a_first_use_found_late_costs_no_more_than_in_order() {
+    let Some(db) = OwnDatabase::create("usage_first_use_late").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let credits = Credits::new(pool.clone());
+    let mut block = 0;
+    // Tenths of a MANA of the first and the later use, and what is left of
+    // 200 credits.
+    for (first, later, left) in [(204, 102, "109"), (102, 204, "78"), (250, 56, "109")] {
+        for late in [false, true] {
+            let wallet = scratch_wallet();
+            let manager = scratch_wallet().address;
+            seed_wallet(&pool, &wallet.address, "0", "200").await;
+            let pledge = pledge_with_headroom(&pool, &wallet.address, Some(BUFFERED_SHARE)).await;
+            let mut uses = [(block + 1, first), (block + 2, later)];
+            block += 2;
+            if late {
+                uses.reverse();
+            }
+            for (at, tenths) in uses {
+                let wei = tenths * 10u128.pow(17);
+                used_at(&pool, &manager, at, &wallet.address, &pledge, wei).await;
+                let diffs = super::settlement::settle(&credits, 137, &manager, -1, 100)
+                    .await
+                    .unwrap();
+                assert!(diffs.iter().all(|d| d.consumed), "{diffs:?}");
+            }
+            let rows = settled_rows(&pool, &pledge).await;
+            assert_eq!(rows.len(), 2, "{rows:?}");
+            assert!(
+                balance_is(&pool, &wallet.address, left).await,
+                "{first} then {later}, late {late}: {rows:?}"
+            );
+        }
+    }
+    db.drop().await;
 }
 
 /// The purchase's hold covers its charge alone. A wallet holding exactly the
@@ -2141,6 +2254,7 @@ async fn stub_index(
         limit: 1_000,
         t_base: chrono::Utc::now().timestamp() - 20_000,
         logs,
+        behind: None,
         get_logs: 0,
         last_filter: None,
     }));

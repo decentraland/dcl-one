@@ -151,17 +151,22 @@ impl Plugin for CommsPlugin {
             BroadcastPositionPlugin,
             UserProfilePlugin,
             PreviewPlugin,
-            automation::CommsAutomationPlugin,
-            nearby_mutes::NearbyMutesPlugin,
-            speaking::SpeakingPlugin,
         ));
 
         #[cfg(feature = "livekit")]
-        app.add_plugins((
-            LivekitPlugin,
-            private_chat::PrivateChatPlugin,
-            voice_chat::VoiceChatPlugin,
-        ));
+        app.add_plugins((LivekitPlugin, voice_chat::VoiceChatPlugin));
+
+        // what a player's own account hears and says, and who speaks, for the name tags: a scene
+        // server has no such account and draws no tags
+        if !common::structs::server_mode() {
+            app.add_plugins((
+                automation::CommsAutomationPlugin,
+                nearby_mutes::NearbyMutesPlugin,
+                speaking::SpeakingPlugin,
+            ));
+            #[cfg(feature = "livekit")]
+            app.add_plugins(private_chat::PrivateChatPlugin);
+        }
         // Pulse movement transport. Inert until a `pulse::plugin::PulseConfig` resource is
         // inserted; the driver (native ENet thread / wasm no-op) is selected at compile time.
         app.add_plugins(pulse::plugin::PulsePlugin);

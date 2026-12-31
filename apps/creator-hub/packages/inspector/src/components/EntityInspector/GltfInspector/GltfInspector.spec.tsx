@@ -14,7 +14,7 @@ vi.mock('../../Levels', () => ({ useLevelTabs: () => ({ document: mocks.document
 vi.mock('../../../hooks/sdk/useSdk', () => ({
   useSdk: () => ({
     engine: sdkEngine,
-    components: { GltfContainer: { get: () => ({ src: 'wall.glb' }) } },
+    components: { GltfContainer: { has: () => true, get: () => ({ src: 'wall.glb' }) } },
   }),
 }));
 vi.mock('../../../hooks/sdk/useHasComponent', () => ({ useHasComponent: () => true }));

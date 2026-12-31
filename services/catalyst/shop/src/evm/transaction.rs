@@ -676,9 +676,8 @@ impl TransactionComponent {
         session_id: &str,
         tx_hash: &str,
         accepted: bool,
-    ) -> Result<(), ApiError> {
-        confirm_reservation_with(&self.pool, session_id, tx_hash, accepted).await?;
-        Ok(())
+    ) -> Result<bool, ApiError> {
+        Ok(confirm_reservation_with(&self.pool, session_id, tx_hash, accepted).await?)
     }
 
     /// Only a first attempt still within its hold proves nothing went out.

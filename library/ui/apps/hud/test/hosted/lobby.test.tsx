@@ -594,6 +594,27 @@ describe('lobby VIEW ALL over a row short of cards', () => {
     expect(headerOf('Jump Back In').style.getPropertyValue('--header-cards')).toBe('')
   })
 
+  it("leaves the landing card's place out of Jump Back In, and shows the next visited one", async () => {
+    const world = (name: string): LobbyPlace => ({ ...place(name), positions: ['0,0'], world: true, world_name: name })
+    const plaza: LobbyPlace = { ...place('plaza'), positions: ['0,0', '0,1'], base_position: '0,0' }
+    const visited = [world('home.dcl.eth'), plaza, place('a'), place('b'), place('c')]
+    const shown = async (home: { realm: string | null; parcel: string }): Promise<string[]> => {
+      vi.mocked(fetchRecents).mockResolvedValueOnce(visited)
+      const session = fakeSession()
+      session.homeScene = () => ({ ...home, pinned: true })
+      const view = render(lobby(session))
+      await screen.findByRole('button', { name: 'Open Place a' })
+      const names = screen.getAllByRole('button', { name: /^Open Place / }).map((b) => b.getAttribute('aria-label')!.replace('Open Place ', ''))
+      view.unmount()
+      return names
+    }
+    expect(await shown({ realm: null, parcel: '0,1' })).toEqual(['home.dcl.eth', 'a', 'b'])
+    expect(await shown({ realm: 'Home.dcl.eth', parcel: '0,0' })).toEqual(['plaza', 'a', 'b'])
+    // with no landing card on the board, the home place is a visited one like any other
+    setPref(PREF.lobbyLayout, JSON.stringify({ Version: 1, Entries: [{ Corner: 'BottomLeft', Widget: 'JumpBackIn7By2', X: 0, Y: 0 }] }))
+    expect(await shown({ realm: null, parcel: '0,1' })).toEqual(['home.dcl.eth', 'plaza', 'a'])
+  })
+
   it('ends the header over the last card when My Communities lists fewer than its row', () => {
     render(lobby(withCommunities([{ id: 'c1', name: 'Painters', description: '', membersCount: 9, role: 'member', ownerName: 'o' }])))
     expect(headerOf('My Communities').style.getPropertyValue('--header-cards')).toBe('1')

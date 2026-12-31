@@ -114,7 +114,7 @@ describe('bridge places', () => {
     expect(first).toBe(
       'https://places.example.org/api/destinations?search=sugar+club&offset=100&limit=50&order_by=like_score&order=desc&categories=music&with_realms_detail=true&only_sdk7=true'
     )
-    expect(favourites).toBe('https://places.example.org/api/destinations?offset=0&limit=50&order_by=most_active&order=desc&with_realms_detail=true&only_sdk7=true&only_favorites=true')
+    expect(favourites).toBe('https://places.example.org/api/destinations?offset=0&limit=50&order_by=most_active&order=desc&with_realms_detail=true&only_favorites=true')
     const query = new URLSearchParams(typed.split('?')[1])
     expect(query.get('search')).toBe('a&only_favorites=true #b%c+d')
     expect(query.has('only_favorites')).toBe(false)

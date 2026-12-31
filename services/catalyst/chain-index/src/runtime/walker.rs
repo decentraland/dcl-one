@@ -54,6 +54,56 @@ pub async fn window_times(
     Ok(times)
 }
 
+/// Evidence supplied for one height. The ordered walker needs just one
+/// accumulator. Readers of unordered logs keep one per height. Callers
+/// decide which timestamps are missing before merging observations.
+#[derive(Default)]
+pub struct BlockEvidence<'a> {
+    height: Option<i64>,
+    hash: Option<&'a str>,
+    timestamp: Option<i64>,
+}
+
+impl<'a> BlockEvidence<'a> {
+    pub fn observe(
+        &mut self,
+        height: i64,
+        hash: Option<&'a str>,
+        timestamp: Option<i64>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.height.is_none_or(|n| n == height),
+            "mixed block heights"
+        );
+        self.height = Some(height);
+        if let Some(hash) = hash {
+            anyhow::ensure!(
+                self.hash
+                    .is_none_or(|value| value.eq_ignore_ascii_case(hash)),
+                "conflicting log hashes at {height}"
+            );
+            self.hash = Some(hash);
+        }
+        if let Some(timestamp) = timestamp {
+            anyhow::ensure!(
+                self.timestamp.is_none_or(|value| value == timestamp),
+                "conflicting log timestamps at {height}"
+            );
+            self.timestamp = Some(timestamp);
+        }
+        Ok(())
+    }
+
+    pub fn matches(&self, header: &BlockHeader) -> bool {
+        self.height
+            .is_some_and(|height| u64::try_from(height) == Ok(header.number))
+            && self
+                .hash
+                .is_none_or(|hash| hash.eq_ignore_ascii_case(&header.hash))
+            && self.timestamp.is_none_or(|time| time == header.timestamp)
+    }
+}
+
 /// Check ordering and block evidence before timestamp resolution combines logs by height.
 pub fn check_coverage(from: u64, to: u64, reached: u64, logs: &[RpcLog]) -> anyhow::Result<()> {
     anyhow::ensure!(
@@ -66,8 +116,7 @@ pub fn check_coverage(from: u64, to: u64, reached: u64, logs: &[RpcLog]) -> anyh
     );
     let range = i64::try_from(from)?..=i64::try_from(reached)?;
     let mut previous = None;
-    let mut known_hash: Option<&str> = None;
-    let mut known_time = None;
+    let mut evidence = BlockEvidence::default();
     for log in logs {
         let position = (
             hex_to_i64(&log.block_number).context("invalid log height")?,
@@ -86,26 +135,14 @@ pub fn check_coverage(from: u64, to: u64, reached: u64, logs: &[RpcLog]) -> anyh
         // Logs at a height are contiguous. A missing field must not erase
         // evidence supplied by an earlier log in the same block.
         if previous.is_some_and(|(height, _)| height != position.0) {
-            known_hash = None;
-            known_time = None;
+            evidence = BlockEvidence::default();
         }
-        if let Some(hash) = log.block_hash.as_deref() {
-            anyhow::ensure!(
-                known_hash.is_none_or(|value| value.eq_ignore_ascii_case(hash)),
-                "conflicting log hashes at {}",
-                position.0
-            );
-            known_hash = Some(hash);
-        }
-        if let Some(time) = log.block_timestamp.as_deref() {
-            let timestamp = hex_to_i64(time).context("invalid log timestamp")?;
-            anyhow::ensure!(
-                known_time.is_none_or(|value| value == timestamp),
-                "conflicting log timestamps at {}",
-                position.0
-            );
-            known_time = Some(timestamp);
-        }
+        let timestamp = log
+            .block_timestamp
+            .as_deref()
+            .map(|s| hex_to_i64(s).context("invalid log timestamp"))
+            .transpose()?;
+        evidence.observe(position.0, log.block_hash.as_deref(), timestamp)?;
         previous = Some(position);
     }
     Ok(())
@@ -147,14 +184,20 @@ pub async fn read_window(
     // header share one lane. The predecessor depends only on the opening
     // checkpoint. Both lanes must finish inside the original bracket.
     let prefix = async {
-        let times = window_times(source, &window.logs, &before)
-            .await
-            .context("block times")?;
         let reached = if window.reached == to {
             None
         } else {
-            Some(source.header(window.reached).await?)
+            let header = source.header(window.reached).await?;
+            anyhow::ensure!(
+                header.value.number == window.reached,
+                "window end header mismatch"
+            );
+            Some(header)
         };
+        let end = reached.as_ref().map_or(&before, |read| &read.value);
+        let times = window_times(source, &window.logs, end)
+            .await
+            .context("block times")?;
         Ok::<_, anyhow::Error>((times, reached))
     };
     let predecessor = async {
@@ -182,10 +225,6 @@ pub async fn read_window(
         "chain changed while fetching window"
     );
     let header = reached.unwrap_or(after.value);
-    anyhow::ensure!(
-        header.number == window.reached,
-        "window end header mismatch"
-    );
     check_end_evidence(&window.logs, &times.value, &header)?;
     Ok(VerifiedWindow {
         window,
@@ -196,7 +235,9 @@ pub async fn read_window(
     })
 }
 
-fn check_end_evidence(
+/// Compare the supplied and resolved times and hashes of a covered,
+/// ordered prefix against its independently witnessed end.
+pub fn check_end_evidence(
     logs: &[RpcLog],
     times: &HashMap<i64, i64>,
     header: &BlockHeader,
@@ -443,7 +484,7 @@ mod tests {
             time_requests: 1,
             fail_times,
             predecessor_ms: Some(predecessor_ms),
-            headers: Mutex::new([at(1, "previous"), at(6, "prefix"), at(9, "tip")].into()),
+            headers: Mutex::new([at(6, "prefix"), at(1, "previous"), at(9, "tip")].into()),
         }
     }
 
@@ -471,13 +512,13 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn failed_times_cancel_the_slow_predecessor_before_prefix_or_close() {
+    async fn failed_times_cancel_the_slow_predecessor_before_close() {
         let source = shortened_source(500, true);
         let start = tokio::time::Instant::now();
         let error = shortened(&source).await.err().unwrap();
         assert!(format!("{error:#}").contains("times unavailable"));
-        assert!((200..210).contains(&start.elapsed().as_millis()));
-        assert_eq!(source.headers.lock().unwrap().len(), 2);
+        assert!((300..310).contains(&start.elapsed().as_millis()));
+        assert_eq!(source.headers.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -568,6 +609,21 @@ mod tests {
         assert_eq!(read.requests, 7);
         assert!(read.diverged);
         assert_eq!(finalized, Some(header(10, "later")));
+    }
+
+    #[test]
+    fn evidence_checks_the_height_and_each_supplied_field() {
+        let mut evidence = BlockEvidence::default();
+        evidence.observe(6, Some("0xaB"), None).unwrap();
+        evidence.observe(6, None, Some(42)).unwrap();
+        assert!(evidence.matches(&header(6, "0xAb")));
+        assert!(!evidence.matches(&header(5, "0xab")));
+        assert!(!evidence.matches(&header(6, "0xcd")));
+        assert!(!evidence.matches(&BlockHeader {
+            timestamp: 43,
+            ..header(6, "0xab")
+        }));
+        assert!(evidence.observe(7, None, None).is_err());
     }
 
     #[test]

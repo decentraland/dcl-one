@@ -3,8 +3,30 @@ import { describe, it } from "node:test";
 import type { Page } from "playwright-core";
 import { encodeFunctionData, erc20Abi, type Hex } from "viem";
 import { AMOY_MANA } from "./contracts.mts";
-import { add, asksToPublish, hasArrived, isInReview, isPublished, onSale, readsAnswers, takesFurther, type Facts } from "./create.mts";
+import { add, addsItem, seedModel, asksToPublish, hasArrived, isInReview, isPublished, onSale, readsAnswers, takesFurther, type Facts } from "./create.mts";
 import { manaAnswer } from "./stage.mts";
+
+it("uploads each seed model with its own category and common rarity", async () => {
+  for (const emote of [false, true]) {
+    const picked: string[] = [];
+    const item = { name: emote ? "Emote not on sale" : "Hat not on sale", emote };
+    const file = seedModel(item);
+    assert.ok(file.pathname.endsWith("/fixtures/files/" + (emote ? "emote.glb" : "hat.glb")));
+    const model = Buffer.from([1, 2]);
+    const locator = (id: string) => ({
+      setInputFiles: async (upload: { buffer: Buffer; name: string }) => {
+        assert.equal(upload.buffer, model);
+        assert.equal(upload.name, item.name + ".glb");
+      },
+      fill: async (name: string) => assert.equal(name, item.name),
+      click: async () => picked.push(id), isVisible: async () => true, waitFor: async () => {},
+      filter() { return this; }, getByText() { return this; },
+    });
+    const page = { getByTestId: locator, getByText: locator, locator } as unknown as Page;
+    await addsItem(page, item, model, { shot: async () => {} });
+    assert.deepEqual(picked.slice(0, 2), ["item-category-option-" + (emote ? "greetings" : "hat"), "item-rarity-option-common"]);
+  }
+});
 
 describe("what the site says of a collection", () => {
   const none = (): Facts => ({ items: new Map() });

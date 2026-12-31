@@ -96,6 +96,34 @@ describe('addComponent', () => {
   });
 });
 
+describe('when Multiplayer is added', () => {
+  let engine: IEngine;
+  let components: ReturnType<typeof createComponents>;
+  let entity: Entity;
+
+  beforeEach(() => {
+    engine = Engine();
+    components = createComponents(engine);
+    entity = engine.addEntity();
+  });
+
+  it('should add a NetworkEntity with a number that no other item has', () => {
+    const other = engine.addEntity();
+    addComponent(engine)(other, components.SyncComponents.componentId);
+    addComponent(engine)(entity, components.SyncComponents.componentId);
+
+    const { entityId } = components.NetworkEntity.get(entity);
+    expect(entityId).not.toBe(components.NetworkEntity.get(other).entityId);
+  });
+
+  it('should keep the NetworkEntity that the item has', () => {
+    components.NetworkEntity.create(entity, { entityId: 9000 as Entity, networkId: 0 });
+    addComponent(engine)(entity, components.SyncComponents.componentId);
+
+    expect(components.NetworkEntity.get(entity).entityId).toBe(9000);
+  });
+});
+
 describe('getInitialValue', () => {
   describe('when an AvatarShape is added to the Player', () => {
     it('should leave every visitor their own look', () => {
