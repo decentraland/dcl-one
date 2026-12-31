@@ -254,8 +254,10 @@ data` where the reference has fewer.
 
 A 0 judges the ghost while the player moves, on the motion the observer drew without a hitch. It does not cover:
 
-- the ghost while the player stands (M8 of the self-replica table's `--perception` reads it), and a speed ripple
-  that repeats every 0.1 s or a whole fraction of it, which cancels in Δv and the jumps (M3 there shows it);
+- the ghost while the player stands, and a speed ripple that repeats every 0.1 s or a whole fraction of it, which
+  cancels in Δv and the jumps (M8 and M3 of the self-replica table's `--perception` read them, from a recording or
+  a live pair, not a live trace);
+- a player missing for 0.1 s or less at a time, however often: it counts as drawn;
 - the observer's frame rate: `hitch_share`, `steady_s` and `b_fps`, printed without `--reference`, say how much
   motion was left out, and `--min-fps` leaves slow observers out;
 - a lag drawn later in fewer than half of the runs, since the lag is judged by their median;

@@ -106,7 +106,8 @@ field that no frame of B records (extrapolation, correction, band, delay) is NaN
   delay_p50_ms   B's delay target for A
   undrawn_share  the share of the window in which B rendered frames without drawing A: its samples lie more than
                  0.1 s apart, and more than 1.5 of its frame times there, or the first comes late or the last
-                 early; of the whole window, its start included. Every other metric leaves that time out
+                 early; of the whole window, its start included. Every other metric leaves that time out. A missing for
+                 0.1 s or less at a time, however often, counts as drawn
   window_s       the window's length, its start included; of a run's several windows (repeats of its case), the shortest
   b_fps, b_hitch_frames   B's frames per second and the share of its frames that are hitches
   b_frames20     the share of B's frames longer than 20 ms: frames the hitch rule keeps still let B's
@@ -167,7 +168,7 @@ the first, `#0`, only its time undrawn counts: B, connected since the case befor
 `--cell` pools it whole) or, without marks, the recording's file name up to `__`, whose rest but a trailing
 `_s<seed>` must be the same in each recording of the case: a matrix's scenarios (`clean__reverse`, `clean__stops`) are no repeats of one case, and exit 2. `--alias <label>=<case>` names a
 label's case. `--min-fps <fps>` leaves out the runs whose observer drew fewer frames a second, over its start or after
-it, and, writing a reference, those that never draw A, and lists them. The runs of a case are measured alike, all in two parts or all whole, as the reference's or,
+it, and, writing a reference, those with A undrawn for more than 0.2 % of the window, and lists them. The runs of a case are measured alike, all in two parts or all whole, as the reference's or,
 writing one, as most of the case's; the others are left out and listed. The file has a line per case and one per run:
 
   {"format": "dcl-replication-reference/6",
@@ -1329,6 +1330,7 @@ def cell(raws, extra=None, names=None):
 MIN_RUNS = 5   # runs on each side before a comparison counts
 LONE = 0.5     # a reference run without which its spread is under this share of itself holds most of it
 EPS = 1e-9
+UNDRAWN = 0.002  # the share of a window A may be undrawn: no headed run leaves the player undrawn
 TOO_LITTLE_LIVE = 'too little live data'  # a start the reference has too few runs on a new session of to judge
 
 
@@ -1442,7 +1444,7 @@ AGREE = (
     Rule('rel_late_s_med', 'tol', 0.10, 0.10, only=PAUSE_CASES),
     Rule('rel_back_cm_med', 'tol', 5.0, 0.50, cases={'pause-3.0': {'frac': 0.80}}, only=PAUSE_CASES),
     Rule('rel_over_cm_med', 'tol', 4.0, 0.50, only=PAUSE_CASES),
-    Rule('undrawn_share', 'tol', 0.002),  # no headed run leaves the player undrawn
+    Rule('undrawn_share', 'tol', UNDRAWN),
     # the start, on a new Pulse session of the sender. Each tolerance covers the 95th percentile of the difference
     # between two pools of five drawn from four to seven headed runs of a case; where one run decides the value,
     # it is only reported. Position P95 follows the spread of the case's own runs, as after the start: bootstrapped as
@@ -1458,7 +1460,7 @@ AGREE = (
     Rule('start_hole300_pm', 'tol', 3.5, 0.80, cases={'bloat-up': {'kind': 'diag'}}),
     Rule('start_corr025_pm', 'tol', 4.0, 0.70),
     Rule('start_tier_pm', 'tol', 5.0, 0.35),
-    Rule('start_undrawn_share', 'tol', 0.002),
+    Rule('start_undrawn_share', 'tol', UNDRAWN),
     Rule('resyncs', 'tol', 2.0, 0.30),
     Rule('disconnect_share', 'exact'),
 )
@@ -1589,7 +1591,7 @@ def opens_in_band(B, t0, t1):
 # its number goes up when a metric's meaning changes: a file with the old values is refused, not compared
 REFERENCE_FORMAT = 'dcl-replication-reference/6'
 NO_WINDOW = 'no window to measure'
-NEVER_DRAWN = 'never draws the player'  # no run to hold a layer to
+LOST = 'loses the player'  # no run to hold a layer to
 SESSION = ('resyncs', 'disconnect_share')  # what no recording carries
 
 
@@ -1612,7 +1614,7 @@ def case_runs(windows, aliases=None, min_fps=0.0, lost=(), split=None):
     repeats pooled (see the docstring), of the first of short ones only its time undrawn, its start kept only on a new
     session. `lost` is [(input, segment)] of those without a window, dropped too, as is a run not measured in parts, or
     whole, as its case is: `split` ({case: bool}), or as most of the case's runs are, in parts for a tie. Without a
-    `split`, for a new reference, `min_fps` also leaves out a run that never draws the player."""
+    `split`, for a new reference, `min_fps` also leaves out a run that loses the player."""
     def case_of(name, segment):
         label = input_name(name).split('__')[0] if segment == 'all' else segment.split('#')[0]
         return (aliases or {}).get(label, label)
@@ -1662,9 +1664,14 @@ def case_runs(windows, aliases=None, min_fps=0.0, lost=(), split=None):
                        f"stopped early: {raw['window_s']:.1f} s, too short to measure its start apart"
                        if raw['window_s'] < START_WINDOW else 'nothing to measure after its start')
                 dropped[case].append({'input': input_name(name), 'why': why})
-            elif min_fps and fps != fps and split is None:
-                dropped[case].append({'input': input_name(name), 'why': NEVER_DRAWN})
-            elif min_fps and fps < min_fps:  # one that never draws the player has no rate: its time undrawn fails it
+            elif min_fps and raw['undrawn_s'] > UNDRAWN * raw['whole_s']:
+                # B's rate counts only the frames that draw A, so it tells nothing here: a layer's run stays, for its
+                # time undrawn to fail it, and a reference's is left out
+                if split is None:
+                    dropped[case].append({'input': input_name(name), 'why': LOST})
+                else:
+                    runs[case].append((input_name(name), raw))
+            elif min_fps and not fps >= min_fps:
                 dropped[case].append({'input': input_name(name), 'b_fps': fps})
             else:
                 runs[case].append((input_name(name), raw))

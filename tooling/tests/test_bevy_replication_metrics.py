@@ -1750,33 +1750,37 @@ class StartTest(unittest.TestCase):
                 self.assertAlmostEqual(rows['undrawn_share']['layer'], share, delta=0.01)
                 self.assertNotIn(None, rows)  # no run is left out
 
-    def test_a_player_never_drawn_in_a_case_disagrees_with_slow_observers_left_out(self):
-        def trace(name, lost=False):
-            """`clean`, then `n1`, 58 s each; where `lost`, B draws A in the first alone."""
+    def test_a_player_lost_in_a_case_disagrees_with_slow_observers_left_out(self):
+        def trace(name, until=58):
+            """`clean`, then `n1`, 58 s each; B draws A in `n1` for `until` s, and where it loses A, with one frame of
+            0.5 s before, so that its rate over the frames that draw A is under 58."""
             def x(t):
                 return 6.0 * (min(max(t, 0.0) % 8.0, 3.0) - min(max(max(t, 0.0) % 8.0 - 4.0, 0.0), 3.0))
 
             path = self.dir / name
             write_trace(path, [(k, k / FPS, (x(k / FPS), 0.0),
-                                None if lost and k >= 58 * FPS else self.drawn(k / FPS, x(k / FPS - 0.2)))
-                               for k in range(116 * FPS)])
+                                None if k >= (58 + until) * FPS else self.drawn(k / FPS, x(k / FPS - 0.2)))
+                               for k in range(116 * FPS) if until == 58 or not 57.4 + until < k / FPS < 57.9 + until])
             meta = json.loads((path / 'meta.json').read_text(encoding='utf-8'))
             meta['marks'] = [{'name': f'k={case}{end}', 'w': 1000.0 * (1000.0 + t)} for case, end, t in (
                 ('clean', '', 0), ('clean', ':done', 58), ('n1', '', 58), ('n1', ':done', 116))]
             (path / 'meta.json').write_text(json.dumps(meta), encoding='utf-8')
             return str(path)
 
-        good, lost, ref = [trace(f'drawn-{i}') for i in range(rm.MIN_RUNS)], trace('lost', lost=True), self.dir / 'n1.json'
-        fast = ('--min-fps', '58')
-        run_cli([*good, lost, *fast, '--write-reference', str(ref), '--sha', 'client=abc'])
-        n1 = json.loads(ref.read_text(encoding='utf-8'))['cases']['n1']
-        self.assertEqual((n1['n'], n1['dropped']), (rm.MIN_RUNS, [{'input': 'lost', 'why': 'never draws the player'}]))
-        for options in ((), fast):
-            with self.subTest(options=options):
-                code, text = run_cli([*good, lost, *options, '--reference', str(ref)])
-                rows = {(r['case'], r['metric']): r for r in map(json.loads, text.splitlines())}
-                self.assertEqual((code, rows['n1', 'undrawn_share']['ok']), (1, False))
-                self.assertTrue(rows['clean', 'undrawn_share']['ok'])
+        good, ref, fast = [trace(f'drawn-{i}') for i in range(rm.MIN_RUNS)], self.dir / 'n1.json', ('--min-fps', '58')
+        for until in (0, 6, 28):
+            lost = trace(f'lost-{until}', until)
+            run_cli([*good, lost, *fast, '--write-reference', str(ref), '--sha', 'client=abc'])
+            n1 = json.loads(ref.read_text(encoding='utf-8'))['cases']['n1']
+            with self.subTest(until=until):
+                self.assertEqual((n1['n'], n1['dropped']),
+                                 (rm.MIN_RUNS, [{'input': f'lost-{until}', 'why': 'loses the player'}]))
+            for options in ((), fast):
+                with self.subTest(until=until, options=options):
+                    code, text = run_cli([*good, lost, *options, '--reference', str(ref)])
+                    rows = {(r['case'], r['metric']): r for r in map(json.loads, text.splitlines())}
+                    self.assertEqual((code, rows['n1', 'undrawn_share']['ok']), (1, False))
+                    self.assertTrue(rows['clean', 'undrawn_share']['ok'])
 
     def test_a_case_is_measured_as_most_of_its_runs(self):
         ref = self.dir / 'short.json'
