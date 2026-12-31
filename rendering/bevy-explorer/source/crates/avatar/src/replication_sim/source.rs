@@ -436,6 +436,21 @@ impl Scenario {
         })
     }
 
+    /// S8: jog north 1.5 s, turn east and jog 1.5 s, stop: a 90° turn of the path while
+    /// jogging.
+    pub fn turn() -> Self {
+        Self::record("S8 90° turn while jogging", 5.0, |t| Input {
+            want: if (1.0..2.5).contains(&t) {
+                NORTH * JOG
+            } else if (2.5..4.0).contains(&t) {
+                Vec3::X * JOG
+            } else {
+                Vec3::ZERO
+            },
+            ..Default::default()
+        })
+    }
+
     /// S7: jog north with the strafe switching left and right every 0.5 s.
     pub fn zigzag() -> Self {
         Self::record("S7 zigzag", 5.0, |t| {

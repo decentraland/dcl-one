@@ -5,6 +5,7 @@ import type {
   TransformType,
 } from '@dcl/ecs';
 import { CoreComponents, EditorComponentNames } from '../components/types';
+import { addNetworkEntity } from '../enum-entity';
 import { syncAdminItems } from './admin-items';
 import { syncAreaWithScale } from './area-size';
 import { syncPlatformTween } from './platform-tween';
@@ -34,6 +35,10 @@ export function updateValue(engine: IEngine) {
       if (position) {
         syncPlatformTween(engine, entity);
       }
+    }
+    if (component.componentName === CoreComponents.SYNC_COMPONENTS) {
+      // An item can lack it, and nothing is synced without it.
+      addNetworkEntity(engine, entity);
     }
     if (component.componentName === EditorComponentNames.AdminTools) {
       syncAdminItems(engine);

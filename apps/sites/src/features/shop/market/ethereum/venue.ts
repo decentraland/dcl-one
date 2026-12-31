@@ -17,7 +17,7 @@ import { ensRegistryAbi, nameRecordOf, registrarAbi } from "@shop/names/name";
 import { actionCall, type EthereumAction, type RentedAsset } from "@shop/market/lib/ethereumActions";
 import { estateIn, type GasRules } from "@shop/market/lib/gasLimits";
 import { gasLimitsOf, OFFERS_CEILING, orderIdOf, rentAmount, type EthereumChainId, type EthereumPurchaseIntent, type EthereumVenue, type OnChainTrade } from "@shop/market/lib/sendIntent";
-import { tradeSignatureKeys } from "../lib/tradeSignatureKeys";
+import { tradeSignatureKeys } from "@shop/market/lib/signatureKeys";
 import { seenThrough } from "@web-core/shop-rpc";
 import { onChainTrade, TRADE_ASSET, type Trade } from "../lib/trades";
 import { actionKey, actionProves, actionState, actionStep, isActionAlone } from "./actions";
