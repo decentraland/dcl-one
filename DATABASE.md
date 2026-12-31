@@ -2263,7 +2263,8 @@ admitted under advisory locks (deployer, world, node budget); the per-world
 count and byte sums read `pending_scenes (world_name, created_at)`. The blob
 collector keeps every file a pending row names, and a leased job reclaims
 expired uploads under the exclusive store lock, unlinking only files a
-batch of that upload wrote (`pending_scene_files.written`), in further holds
+batch of that upload wrote (`pending_scene_files.written`) and no row names,
+whatever their age, in further holds
 for up to a minute a run when one doesn't reach them all; a hold that leaves
 files clears `written` on those it settled, so the next starts from the rest.
 Local content
@@ -2292,7 +2293,8 @@ eviction finds the lock busy, its process leaves that entity's file for 5
 minutes. So neither removes a valid entity
 file of a deployment another process committed, and a sync leader that buffered
 the entity stores it again in its flush. So the unlinks that skip the age
-floor never remove a file a content deployment commits: the history prune
+floor never remove a file a content deployment commits: the Worlds reclaim
+above, the history prune
 and content's partial-upload cleanup, which deletes up to 20 expired
 uploads' `content.pending_deployments` rows and unlinks the files they wrote
 (`pending_deployment_files.written`) that no reference names in one
@@ -7476,7 +7478,9 @@ wake either schedule and coalesce into one permit. A valid hint for a world
 absent from the host's room map skips the local snapshot and wake. Passes are
 spaced by at least 250 ms after completion.
 Each World decision adds two indexed revision reads to
-its existing policy reads. The host keeps existing clients when authority is
+its existing policy reads, the last of which is the World's own row: a World
+that is unknown, on the name deny list or blocked admits nobody and lets go of
+its clients as passes reach them. The host keeps existing clients when authority is
 unknown and removes a denied client only by its exact local connection ID.
 Complete-pass latency grows with connected clients and authority latency; the
 wake interval is not a propagation guarantee. Source snapshots use O(clients)
