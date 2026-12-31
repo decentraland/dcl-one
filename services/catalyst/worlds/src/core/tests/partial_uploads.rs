@@ -854,7 +854,7 @@ async fn an_unavailable_tree_leaves_expired_uploads_pending_without_waiting_for_
 }
 
 #[tokio::test]
-async fn cleanup_without_old_files_keeps_the_lock_and_rechecks_expiry_during_an_outage() {
+async fn cleanup_without_stored_files_keeps_the_lock_and_rechecks_expiry_during_an_outage() {
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
         return;
     };
@@ -869,9 +869,10 @@ async fn cleanup_without_old_files_keeps_the_lock_and_rechecks_expiry_during_an_
     let (world, owner) = owned(&f).await;
     let u = upload(&world, 2);
     expect_batch(&f.app, &u, Batch::of(&owner, true, &[0]), 202).await;
-    // Expire the upload but leave its files young enough to protect.
+    // Expire the upload as one that found its files already stored.
     sqlx::raw_sql(
-        "INSERT INTO worlds.pending_scenes (entity_id, world_name, parcels, entity, deployer, created_at)
+        "UPDATE worlds.pending_scene_files SET written = false;
+         INSERT INTO worlds.pending_scenes (entity_id, world_name, parcels, entity, deployer, created_at)
          SELECT id, 'test', '{}', '{}', 'owner', timezone('UTC', now())
          FROM unnest(ARRAY['empty','renewed']) id;
          UPDATE worlds.pending_scenes SET created_at = created_at - interval '2 hours'",
@@ -1797,7 +1798,7 @@ async fn the_cleanup_unlinks_only_what_the_upload_stored() {
 }
 
 #[tokio::test]
-async fn the_cleanup_leaves_a_young_file_to_the_collector() {
+async fn the_cleanup_removes_a_file_stored_just_before_the_upload_expired() {
     let Some(f) = fixture().await else { return };
     let (world, owner) = owned(&f).await;
     let u = upload(&world, 2);
@@ -1813,7 +1814,7 @@ async fn the_cleanup_leaves_a_young_file_to_the_collector() {
     .unwrap();
     reclaim_until_gone(&f, &[&u.entity_id]).await;
     assert_eq!(pending_count(&f.pool, &u.entity_id).await, 0);
-    assert!(f.storage.exist(&u.files[0].0).await.unwrap());
+    assert!(!f.storage.exist(&u.files[0].0).await.unwrap());
 }
 
 #[tokio::test]
