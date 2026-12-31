@@ -204,7 +204,7 @@ async fn inactive_removed_and_banned_authors_cannot_edit() {
     }
 }
 
-/// A suspended community answers an edit as it answers a new post, and the text stays.
+/// A suspended community answers a member's edit as it answers a new post, and the text stays.
 #[tokio::test]
 async fn a_suspended_communitys_posts_cannot_be_edited() {
     let Some(rig) = Rig::new(Settings::for_tests()).await else {

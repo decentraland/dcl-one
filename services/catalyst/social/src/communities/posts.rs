@@ -408,18 +408,15 @@ pub async fn edit_post(
         .fetch_optional(&mut *tx)
         .await
     ));
-    let member = match member {
-        Some((_, true)) => {
-            return CommError::not_found(format!("Community not found: {uuid}")).into_response();
-        }
-        Some((role, false)) => Some(role),
-        None => {
-            return err_json(
-                StatusCode::UNAUTHORIZED,
-                "Current publishing membership is required to edit a post",
-            );
-        }
+    let Some((role, suspended)) = member else {
+        return err_json(
+            StatusCode::UNAUTHORIZED,
+            "Current publishing membership is required to edit a post",
+        );
     };
+    if suspended {
+        return CommError::not_found(format!("Community not found: {uuid}")).into_response();
+    }
     let banned: bool = try_resp!(map_db(
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM social.community_bans WHERE community_id = $1 AND banned_address = $2 AND active = TRUE)")
             .bind(uuid)
@@ -433,9 +430,7 @@ pub async fn edit_post(
             "Forbidden: banned from this community",
         );
     }
-    if !CommunityStanding::from_rows(banned, member.as_deref())
-        .has(CommunityPermission::CreatePosts)
-    {
+    if !CommunityStanding::from_rows(banned, Some(&role)).has(CommunityPermission::CreatePosts) {
         return err_json(
             StatusCode::UNAUTHORIZED,
             "Current publishing membership is required to edit a post",
