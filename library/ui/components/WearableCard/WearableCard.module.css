@@ -244,8 +244,16 @@
 .unequip:active {
   background: var(--dcl-neutrals-black);
 }
-/* A busy EQUIP (`actionLoading`): its text kept for its size but hidden, the library's Spinner over it with its arc in
-   the text's colour. */
+/* A busy EQUIP (`actionLoading`): shown without hover too, over the cards around it, its text kept for its size but
+   hidden, the library's Spinner over it with its arc in the text's colour. */
+.busy {
+  z-index: 1;
+}
+.busy .action {
+  opacity: 1;
+  transform: scale(1);
+  pointer-events: auto;
+}
 .busyLabel {
   opacity: 0;
 }
