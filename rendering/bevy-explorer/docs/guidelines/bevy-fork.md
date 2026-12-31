@@ -243,10 +243,12 @@ across workers:
   runs on what the file declares. A block-compressed DDS with mip levels also fails when its
   sides aren't multiples of 4 and a level would hold more blocks once the base is rounded up to
   whole blocks, as wgpu needs. The BC KTX2 variant reader (`ipfs::bevy_variants`) refuses such sides
-  too. Without mip levels it loads rounded up, as upstream.
+  too. Without mip levels, or with levels made from the rounded size, it loads rounded up, as
+  upstream.
 - In a DX10 DDS header the array size of a cubemap counts cubes, six layers each; upstream reads it
   as layers. A cubemap whose faces aren't square 2D images fails to load. An uncompressed DDS one
-  texel wide is a 2D texture; upstream makes it a 1D texture with a height, which wgpu refuses.
+  texel wide or high is a 2D texture. Upstream makes it a 1D texture, which wgpu refuses when it has
+  a height and which no material samples.
 - `Image::try_into_dynamic` returns `IntoDynamicImageError::MissingData`, with the image, for one with
   too little data. Upstream panics.
 - Every compressed decode (basis, dds, ktx2) gets the caller's asset usage, which upstream
