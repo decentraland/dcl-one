@@ -10,6 +10,9 @@ import { DialogWarning } from "../../checkout/components/CheckoutDialog";
 import { readEthereumFee, readEthereumHeld } from "../../market/ethereum/purchase";
 import { useEthUsd } from "../../market/ethereum/usd";
 import type { EthereumPurchase } from "../../market/ethereum/venue";
+import { isShort, keptReading, sleep, untold, WALLET_FEE_DEADLINE_MS, WALLET_FEE_RECHECK_MS, walletFeeRecheck } from "../../market/lib/feeReading";
+
+export { keptReading, WALLET_FEE_DEADLINE_MS, WALLET_FEE_RECHECK_MS, walletFeeRecheck };
 
 type Bought = Extract<EthereumPurchase, { kind: "legacy" | "trade" }>;
 
@@ -18,14 +21,6 @@ export type WalletFeePurchase = Bought extends infer P ? (P extends Bought ? Omi
 
 /** The item only names a purchase on an email account's screens: the fee read shows nothing. */
 const NO_ITEM = { name: "", kind: "" };
-
-/** How long a reading stands, and how often the fee and the ETH are read again while the ETH falls short. */
-export const WALLET_FEE_RECHECK_MS = 15_000;
-
-/** How long Buy waits for the fee and the ETH: a node that hasn't answered by then counts as unread, and Buy works as before. */
-export const WALLET_FEE_DEADLINE_MS = 8_000;
-
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
  * What tells one purchase's fee from another's: the trade, or the order with its price (which decides whether an approval
@@ -64,29 +59,6 @@ export type WalletFee = {
   /** Reads them again, dropping the reading meanwhile (once an approval lands, the fee changes). */
   reread(): void;
 };
-
-const isShort = (eth: ShopEthereumFunds["eth"] | undefined): boolean => !!eth && eth.balance !== null && eth.balance < eth.likelyFee;
-
-/** A reading that can't tell the ETH: no fee, or no balance. */
-const untold = (eth: ShopEthereumFunds["eth"]): boolean => eth === null || eth.balance === null;
-
-/** When the fee and the ETH are read again by themselves: while the ETH falls short, so Buy comes back once more arrives. */
-export const walletFeeRecheck = (eth: ShopEthereumFunds["eth"] | undefined): number | false => (isShort(eth) ? WALLET_FEE_RECHECK_MS : false);
-
-/**
- * What a reading stands as, given the one it replaces and, when that one was short, the account's ETH read alone (`held`).
- * A reading again that can't tell the ETH sets what it could read against what the last one knew: the fee it read, or
- * else the last one's, against the ETH read alone, or else the last balance. So a node that didn't answer keeps Buy off,
- * and ETH that arrives lets it go even while the fee can't be told (the listing gone, say), which the purchase then finds
- * out. An account that now has code is told nothing, as on a first reading; and only a first reading that can't tell
- * leaves Buy as it was.
- */
-export function keptReading(read: ShopEthereumFunds["eth"], known: ShopEthereumFunds["eth"] | undefined, held: bigint | null | "not-its-own" = null): ShopEthereumFunds["eth"] {
-  if (!untold(read) || !isShort(known)) return read;
-  if (held === "not-its-own") return null;
-  const fee = read ?? known!;
-  return { likelyFee: fee.likelyFee, maxFee: fee.maxFee, balance: held ?? known!.balance };
-}
 
 /** `account`'s ETH on `chainId` against the fee of `purchase`, read again while it falls short. */
 export function useWalletFee(purchase: WalletFeePurchase | null, account: string | null, chainId: ChainId): WalletFee {

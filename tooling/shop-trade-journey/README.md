@@ -283,11 +283,11 @@ The run types the code that is mailed to the account, which it reads from an inb
 
 | Variable | |
 | --- | --- |
-| `E2E_INBOX_ADDRESS` | The inbox's address, with no `+tag`. The account that buys signs in as `+buyer`, which has to reach it too. |
+| `E2E_INBOX_ADDRESS` | The inbox's address, with no `+tag`. Sepolia uses `+buyer`. Paid Amoy runs use `+amoy` or `+amoy-card`. Each tag must reach the same inbox. |
 | `E2E_INBOX_HOST`, `E2E_INBOX_USER`, `E2E_INBOX_PASSWORD` | Its IMAP server, over TLS, and how to sign in to it. It is opened to be read only. |
 
 The runner reads only mail for the requested address sent after it asked for the code. A separate window
-handles the email exchange and one login challenge on the configured site. Email cases keep masked Shop
+handles the email exchange and one login challenge on the configured site. Except on paid Amoy runs, email cases keep masked Shop
 pictures for all participants. Wearable pictures omit the 3D preview because the runner blocks its
 frame. Login and private pages, traces and videos are excluded.
 Both modes abort unknown background reads and the listed mainnet node reads without forwarding
@@ -311,6 +311,83 @@ After the windows close the runner checks the account's nonce, ETH, MANA and LAN
 UC-25k runs only without gas. A needs at least 1 MANA and B needs a free LAND with no offers.
 Only A's page sees 0 ETH, no MANA allowance, B's simulated listing for 1 MANA and B's permission to sell.
 The Shop estimates the approval fee. Neither account signs the sale.
+
+#### Paid Amoy cases
+
+Use `--plan` with one exact ID to see the sequence, MANA or Credits limit, number of relay calls,
+gas units and cost in POL at 70 gwei. These are forecasts. The relay's gas cannot be capped inside
+a call. A paid start above 70 gwei is refused, as is a lower limit set by the caller when exceeded.
+Rehearsal records the gas price and still requires a positive reading. It has no price ceiling.
+Paid runs need HTTPS endpoints in `E2E_RPC_MAINNET` and `E2E_RPC_POLYGON`. The email account must have
+zero ETH, POL, MANA on both networks and no Ethereum LAND, Estates or NAMEs. An unreadable balance stops the run.
+Only `--spend-gas` with the same single ID authorizes the attempt. The runner starts no other
+case and never funds an account, restores permissions or retries a submission.
+
+Use `node scenario.mts --rehearse UC-01i` with the intended case ID to check the private input,
+preflight, login and first signature request without spending the attempt. The guard checks the
+request and aborts it. For Credits it holds the first reservation or test pack order. UC-11g
+and UC-18c stop after preflight and login because the next step would publish another wallet's
+trade. Rehearsal refuses a pending run and creates neither a claim nor a pending marker.
+
+Set `E2E_AMOY_CASE` to a private JSON file outside the repository. Prepare it independently from
+the intended account, deployment and chain state before each start. The fields are as follows.
+
+| Fields | Values |
+| --- | --- |
+| `id`, `origin`, `commit` | Full case ID, exact HTTPS Shop origin and exact commit reported by the site |
+| `account`, `other`, `relay`, `collection` | Email wallet, counterparty (use A when unused), payment relay and one approved collection |
+| `items`, `token` | One item ID or two distinct IDs in cart order, and the token ID. Use decimal strings and use `"0"` for an unused token |
+| `code`, `nonces` | Two objects keyed by `mana`, `market`, `store`, `credits`, `collection`. Supply the lowercase keccak256 of each contract's deployed bytecode and the numeric result of its `getNonce(account)`, respectively |
+| `marketIndex`, `signerIndex`, `otherIndex` | Marketplace V3 contract signature index and the two signer indexes as integers. Use zero for an unused other index |
+| `nativeWei`, `manaWei`, `freeCents` | Decimal strings for the two balances and an integer for available Credits in cents. The email account's native nonce must be zero |
+| `store`, `market`, `operator` | Booleans for unlimited Store and V3 MANA allowances and V3 collection permission. False requires zero or off |
+| `storeWei`, `marketWei` | Exact decimal strings from MANA `allowance(account, spender)` for the Store and V3 respectively. Use `"0"` when off. Keep the corresponding flag true after spending from an unlimited grant |
+| `orderHash` | For UC-14c and UC-15c, lowercase keccak256 of the current listing signature. Keep the signature out of this file |
+
+Run UC-01i and UC-07h on Store items at 1 MANA each. UC-11g requires A's free token and an existing
+collection grant. A signs one V3 listing for 1 MANA. The email account authorizes the Store in
+UC-01i and V3 in UC-11g. Only these two may grant unlimited MANA. UC-21f revokes the Store grant.
+An approval must leave the maximum allowance. Each MANA purchase must reduce that spender's
+allowance by the exact price and leave the other allowance unchanged.
+
+UC-07k starts with zero Credits on `+amoy`. UC-02b and UC-07j can use the remainder. UC-04e
+alone uses `+amoy-card` with zero Credits, zero MANA and no permissions. The two card cases each
+allow one 50 Credit pack for USD 5 in hosted test checkout. Each Credits purchase permits one
+reservation, up to 4 Credits for one item or 8 for two. These four web cases also check the hold notice
+on the completed purchase and after a reload when no earlier purchase was pending and the local Git
+history confirms the site includes the Credits update. Otherwise the report omits that check from
+the plan and records why it was skipped. A page failure is reported separately from settlement.
+
+UC-13f grants the collection permission and leaves a 1 MANA listing. UC-14c replaces that
+listing at 1.5 MANA. UC-15c removes it. UC-16h and UC-17c each make and cancel a 1 MANA offer
+on A's free token. UC-18c needs the collection permission and B's existing V3 allowance and
+1 MANA for one offer. UC-20e sends a free token to B. Use different tokens for acceptance and transfer.
+
+For a removal or withdrawal the marketplace must confirm the specific signature's cancellation at
+the receipt block and again before completion. A replacement needs that proof before signing.
+Transaction, receipt and canonical block must agree. The read checks share a 30-second deadline
+after the receipt. If saving a known relay hash fails, the private console prints the hash for
+reconciliation. Keep that output private.
+
+The runner claims the case once in `.shop-journey-paid`, even on a blocked start. It locks the
+tagged login and holds `amoy-pending` across accounts. On an uncertain result or crash, reconcile
+receipts, balances, permissions and open trades manually before removing the pending marker and
+leftover account lock. Keep the permanent case claim. A lost publication can leave a trade without
+a known ID. Check the account's listings and offers even if the recorded list is empty.
+
+The step report and `run.json` include masked Shop pictures. Private screens such as sign-in,
+My items, Settings and hosted checkout are excluded. There are no traces or videos. The isolated
+email login permits its usual session challenge. All payment and trade signatures must be for Amoy.
+
+The record includes known open trade IDs, receipt times and first observed results in the acting
+window and on a fresh signed-out page in epoch milliseconds. Settings has no public view.
+The page receives a successful relay answer once its hash is saved. Every later submission waits
+for the receipt and chain checks. Waiting for the node to catch up and repeating state reads
+when that block is unavailable share one 30-second limit. A mismatch stops the case immediately.
+A changed site version prevents the next signature or publication. A missing visitor result after
+payment is confirmed is reported separately from an unknown payment. Both stop the batch.
+
+#### Paid Sepolia cases
 
 With `--spend-gas` an email run accepts only a single case by its exact ID. Set `E2E_MAX_ETH` explicitly
 to at most 0.0016 for UC-43h or UC-27c, or 0.0022 for UC-31c. Set `E2E_MAX_BATCH_ETH` to at least
@@ -478,6 +555,10 @@ In `scenario.mts`, the same wallet can pay gas. Check `--plan` for the treasury 
 
 - When the creator plays A, paid cases can use POL on Amoy to clean up. For example, UC-22a restores the collection's
   sale permission and UC-22f removes the two listings. Where setup funds A and B, A's top-up goes to the creator.
+  UC-22b keeps My Store open and uses Manage to remove the item in Create. The relay normally pays. The creator
+  pays only if the relay refuses or cleanup needs to remove a listing the page never submitted for removal.
+  UC-24b ends the discount directly from the creator's wallet. Both cases stop for reconciliation if the
+  cancellation may have gone through and its result is unknown.
 - In UC-19e, C receives A's token and sends it back during cleanup. C must already hold at least 0.05 POL on Amoy.
   Setup only funds A and B.
 - In local UC-25p and UC-25q, C visits a LAND just bought by B. C needs at least 1 test MANA on the Sepolia fork

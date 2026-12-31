@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { orderCancelledLog } from "../testing";
-import { listingOf, liveOrders, removedOrder, type SellerOrder } from "./ownListing";
+import { listingOf, liveOrders, removedOrder, showsOnSale, type SellerOrder } from "./ownListing";
 
 const signed = { isOnSale: true, listing: { tradeId: "trade-1", orderId: "order-1" } } as unknown as Parameters<typeof listingOf>[0];
 const classic = { isOnSale: true, listing: { tradeId: null, orderId: "order-1" } } as unknown as Parameters<typeof listingOf>[0];
@@ -22,6 +22,23 @@ describe("listingOf", () => {
 
   it("has none for a token that isn't on sale", () => {
     expect(listingOf({ ...signed, isOnSale: false })).toBeNull();
+  });
+});
+
+describe("showsOnSale", () => {
+  it.each<[string, string | null, string]>([
+    ["a signed listing", "trade-1", "trade-1"],
+    ["an on-chain order", null, "order-1"],
+    ["an on-chain order whose trade the server gives as empty", "", "order-1"],
+  ])("has a token on sale until this page saw it come down: %s", (_, tradeId, id) => {
+    const token = { ...signed, listing: { ...signed.listing!, tradeId } };
+    expect(showsOnSale(token, () => false)).toBe(true);
+    expect(showsOnSale(token, (gone) => gone === "another")).toBe(true);
+    expect(showsOnSale(token, (gone) => gone === id)).toBe(false);
+  });
+
+  it("keeps on sale a listing with no id, which can't be told from another", () => {
+    expect(showsOnSale({ ...signed, listing: { ...signed.listing!, tradeId: null, orderId: "" } }, () => true)).toBe(true);
   });
 });
 

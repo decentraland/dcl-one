@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { decodeFunctionData, encodeFunctionData, encodeAbiParameters, erc20Abi, maxUint256, verifyTypedData, type Hex } from "viem";
+import { zeroAddress, decodeFunctionData, encodeFunctionData, encodeAbiParameters, erc20Abi, maxUint256, verifyTypedData, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { polygonAmoy, sepolia } from "viem/chains";
 import { CALLS, COUPON_CALLS } from "./asked.mts";
 import { AMOY_COUPON_MANAGER, AMOY_DISCOUNTS, AMOY_MANA, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MASKS, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
-import { cancelCall, cancelLeftOpen, endCall, givenBack, isSet, LATE_MS, permissionsNow, permissionsOf, permit, permitMana, permitOnly, putBack } from "./direct.mts";
+import { oneStoreCancellation, cancelCall, cancelLeftOpen, endCall, givenBack, isSet, LATE_MS, permissionsNow, permissionsOf, permit, permitMana, permitOnly, putBack } from "./direct.mts";
 import { bidPermission, maskPermission } from "./masks.mts";
 import { SEPOLIA } from "./places.mts";
 import type { Context, Person } from "./scenarios.mts";
@@ -168,6 +168,37 @@ describe("permissions", () => {
 });
 
 describe("cancelLeftOpen", () => {
+  it("recognizes Create's one cancellation with no recipient on the sent asset", async () => {
+    const { c, x, wallet, calls } = chain();
+    const order = signed("ab");
+    wallet.signed.push(order);
+    const data = cancelCall(SIGNER, order);
+    const decoded = decodeFunctionData({ abi: CALLS, data });
+    if (decoded.functionName !== "cancelSignature") throw new Error();
+    const first = decoded.args[0][0]!;
+    const cancel = encodeFunctionData({ abi: CALLS, functionName: "cancelSignature",
+      args: [[{ ...first, sent: first.sent.map(a => ({ ...a, beneficiary: zeroAddress })) }]] });
+    calls.push({ to: MARKETPLACE, data: cancel });
+    x.relay.push({ status: 200, hash: "0x1" });
+    assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 0, left: [] });
+    assert.equal(calls.length, 1);
+  });
+  for (const outcome of ["lost", "pending", "refused", "before confirmation"]) {
+    it("uses one cancellation budget when the page stopped " + outcome, async () => {
+      const { c, x, wallet, calls, late } = chain();
+      Object.assign(wallet, { wanted: [] });
+      wallet.signed.push(signed("ab"));
+      oneStoreCancellation(x);
+      if (outcome === "lost") x.relayed = [Promise.resolve(null)];
+      if (outcome === "pending") wallet.sent.push(late as Hex);
+      if (outcome === "refused") x.relayed = [Promise.resolve("none")];
+      const result = await cancelLeftOpen(c, x);
+      const unknown = outcome === "lost" || outcome === "pending";
+      assert.equal(calls.length, unknown ? 0 : 1);
+      if (unknown) assert.match(result.left.join(" "), /Reconcile/);
+      else assert.deepEqual(result, { cancelled: 1, left: [] });
+    });
+  }
   it("skips a public V3 listing only when the marketplace confirms someone used it", async () => {
     for (const uses of [1n, 0n, null]) {
       const { c, x, calls } = chain();
@@ -201,9 +232,14 @@ describe("cancelLeftOpen", () => {
     const { domain, types, primaryType, message } = discount();
     assert.ok(await verifyTypedData({ address: SIGNER, domain, types, primaryType, message: { ...message, checks: args[0][0]!.checks, data: args[0][0]!.data }, signature: args[0][0]!.signature } as never));
     wallet.discounts.push(made!);
+    Object.assign(wallet, { wanted: [] });
+    oneStoreCancellation(x);
     assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 1, left: [] });
     assert.deepEqual(calls, [{ to: AMOY_COUPON_MANAGER, data: endCall(made!) }]);
     assert.deepEqual([await cancelLeftOpen(c, x), calls.length], [{ cancelled: 0, left: [] }, 1]);
+    c.chain.getTransaction = async () => { throw new Error("unavailable"); };
+    assert.match((await cancelLeftOpen(c, x)).left.join(" "), /Reconcile/);
+    assert.equal(calls.length, 1);
   });
   it("goes on past one that can't be cancelled, and names it", async () => {
     const { c, x, fails, wallet } = chain();
@@ -218,13 +254,21 @@ describe("cancelLeftOpen", () => {
     x.relay.push({ status: 200, hash: `0x${"1".padStart(64, "0")}` });
     assert.deepEqual([await cancelLeftOpen(c, x), calls.length], [{ cancelled: 0, left: [] }, 1]);
   });
+  it("only looks for a timed-out receipt when the relay parser identified a hash", async () => {
+    const { c, x, calls, wallet } = chain();
+    const trade = signed("ab");
+    wallet.signed.push(trade);
+    x.relay.push({ status: 504, hash: null, message: "transaction 0x" + "1".padStart(64, "0") });
+    calls.push({ to: MARKETPLACE, data: cancelCall(SIGNER, trade) });
+    assert.equal((await cancelLeftOpen(c, x)).cancelled, 1);
+  });
   for (const result of ["success", "reverted", "timeout", "unrelated"] as const) {
     it(`checks the transaction named in a relay 504 before cancelling (${result})`, async (t) => {
       const { c, x, calls, wallet } = chain();
       const trade = signed("ab");
       wallet.signed.push(trade);
       const hash = `0x${"1".padStart(64, "0")}` as Hex;
-      x.relay.push({ status: 504, hash: null, message: `transaction ${hash} may have been broadcast: its send did not finish` });
+      x.relay.push({ status: 504, hash: null, unconfirmed: hash });
       calls.push({ to: MARKETPLACE, data: cancelCall(SIGNER, result === "unrelated" ? signed("cd") : trade) });
       const wait = c.chain.waitForTransactionReceipt;
       const checked: { hash: Hex; timeout?: number; calls: number }[] = [];
@@ -248,7 +292,7 @@ describe("cancelLeftOpen", () => {
       const { c, x, wallet, calls } = chain();
       const trade = signed("ab");
       const hash = ("0x" + "1".padStart(64, "0")) as Hex;
-      x.relay.push({ status: 504, hash, message: "timed out" });
+      x.relay.push({ status: 504, hash: null, unconfirmed: hash });
       if (mismatch === "discount") {
         const creator = testnetWallet({ key: KEY });
         await creator.request({ method: "eth_signTypedData_v4", params: [SIGNER, JSON.stringify(discount())] });

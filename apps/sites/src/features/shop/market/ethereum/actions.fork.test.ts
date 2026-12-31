@@ -25,7 +25,7 @@ const M = 10n ** 18n;
 const { land } = landNetwork(1);
 const LAND = parseAbi(["function encodeTokenId(int256,int256) view returns (uint256)", "function ownerOf(uint256) view returns (address)", "function setApprovalForAll(address,bool)", "function transferFrom(address,address,uint256)"]);
 const ITEM = { name: "a parcel", kind: "LAND" };
-const REVIEW = { live: () => true };
+const REVIEW = { live: () => true, seen: undefined };
 
 describe.skipIf(!FORK)("an email account's actions on the deployed contracts, on a fork", () => {
   const test = createTestClient({ chain: mainnet, mode: "anvil", transport: http(FORK) });

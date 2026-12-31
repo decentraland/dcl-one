@@ -26,6 +26,8 @@ export type StepRecord = {
   shots: Shot[];
   /** The run ended here, as it should: the wallet was asked for what would cost gas, and declined. */
   stopped?: boolean;
+  /** The case stopped here because a prerequisite was missing. */
+  blocked?: boolean;
   /** A side check: its failure is shown, and the scenario's result stands without it. */
   aside?: boolean;
 };
@@ -109,7 +111,7 @@ export type Outcome = "passed" | "held" | "blocked" | "failed" | "unfinished";
  * without sending anything. */
 export function outcome(run: RunRecord): Outcome {
   if (run.unsent?.moved || run.late) return "failed";
-  if ((run.stopped ? run.steps.slice(0, -1) : run.steps).some((s) => !s.ok && !s.aside && !s.stopped)) return "failed";
+  if ((run.stopped ? run.steps.slice(0, -1) : run.steps).some((s) => !s.ok && !s.aside && !s.stopped && !(s.blocked && run.blocked))) return "failed";
   if (run.endedAt && run.steps.at(-1)?.stopped) return "held";
   // With no step, it broke before it could tell what it waits for.
   if (run.endedAt && run.blocked && run.steps.length) return "blocked";
@@ -121,7 +123,13 @@ const asidesFailed = (run: RunRecord) => (asides(run).length ? `, and ${asides(r
 
 export const RESULT: Record<Outcome, string> = { passed: "Passed", held: "Stopped before sending", blocked: "Blocked", failed: "Failed", unfinished: "Not finished" };
 export const TONE: Record<Outcome, string> = { passed: "ok", held: "held", blocked: "wait", failed: "bad", unfinished: "wait" };
-const stepResult = (s: StepRecord) => (s.ok ? { said: "Passed", tone: "ok", mark: "✓" } : s.stopped ? { said: "Stopped before sending", tone: "held", mark: "■" } : s.aside ? { said: "Side check failed", tone: "wait", mark: "!" } : { said: "Failed", tone: "bad", mark: "✕" });
+function stepResult(s: StepRecord) {
+  if (s.blocked) return { said: "Blocked", tone: "wait", mark: "!" };
+  if (s.ok) return { said: "Passed", tone: "ok", mark: "✓" };
+  if (s.stopped) return { said: "Stopped before sending", tone: "held", mark: "■" };
+  if (s.aside) return { said: "Side check failed", tone: "wait", mark: "!" };
+  return { said: "Failed", tone: "bad", mark: "✕" };
+}
 export const shown = (text: string) => escape(maskAddresses(text));
 export const file = (path: string) => escape(path.split("/").map(encodeURIComponent).join("/"));
 const txLink = (hash: Hex, { explorer }: Testnet) => `<a href="${explorer}/tx/${hash}" target="_blank" rel="noreferrer">${hash.slice(0, 10)}…${hash.slice(-6)}</a>`;
@@ -173,7 +181,7 @@ function stepHtml(s: StepRecord, index: number, filmed: boolean, at: Place, on: 
   };
   const idle = [...new Set(s.shots.map((x) => x.window))].filter((w) => !acts(s, w)).map(shown);
   const others = idle.length ? `<button data-show="${idle.join(" and ")}${idle.length < 2 ? " too" : ""}">Show ${idle.join(" and ")}${idle.length < 2 ? " too" : ""}</button> ` : "";
-  return `<section class="card${s.ok || s.aside || s.stopped ? "" : " no"}" id="${at.id}${index + 1}" data-step="${heading}" data-result="${said}" data-tone="${tone}">
+  return `<section class="card${s.ok || s.aside || s.stopped || s.blocked ? "" : " no"}" id="${at.id}${index + 1}" data-step="${heading}" data-result="${said}" data-tone="${tone}">
 <div class="head"><h2>${heading}</h2><span class="soft">${shown(s.actor)}</span><b class="${tone}">${said}</b><span class="t">${others}${filmed ? `<button data-at="${s.at}">Play from here</button> ` : ""}Step time ${duration(s.ms)}</span></div>
 ${s.detail ? `<p>${shown(s.detail)}</p>` : ""}${s.error ? `<pre>${shown(s.error)}</pre>` : ""}
 ${lines.length ? `<ul>${lines.map((l) => `<li>${l}</li>`).join("")}</ul>` : ""}
