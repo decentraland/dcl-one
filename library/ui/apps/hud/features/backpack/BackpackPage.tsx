@@ -727,10 +727,14 @@ export function BackpackPage({
       if (listed != null || !awaited.has(emotePress.key)) {
         setEmotePress((press) => (press === emotePress ? null : press))
         const unchanged = emotePress.slot === emoteSlot && emotePress.wheel === wheelOf(emotes.list)
-        if (listed != null && unchanged && listed.slot == null) equipEmote(emotePress.slot, listed.urn)
+        if (listed != null && unchanged && listed.slot == null) {
+          // Played on the avatar only while the emotes are shown: elsewhere nothing would stop it.
+          if (tab === 'emotes') equipEmote(emotePress.slot, listed.urn)
+          else emotes.equip(emotePress.slot, listed.urn)
+        }
       }
     }
-  }, [backpack.open, backpack.list, backpack.equipped, backpack.bodyShape, backpack.equip, backpack.preview, emotes.list, emoteSlot, awaited, wearablePresses, emotePress, equipEmote])
+  }, [backpack.open, backpack.list, backpack.equipped, backpack.bodyShape, backpack.equip, backpack.preview, emotes.list, emotes.equip, emoteSlot, tab, awaited, wearablePresses, emotePress, equipEmote])
 
   // The preview camera follows the selected category; emotes and outfits show the whole avatar.
   useEffect(() => {
@@ -1004,7 +1008,11 @@ export function BackpackPage({
                               equipping={backpack.outfitEquipping === i}
                               inert={outfitWorkSlot != null && outfitWorkSlot !== i}
                               onSave={() => backpack.saveOutfit(i)}
-                              onPreview={() => backpack.previewOutfit(i)}
+                              onPreview={() => {
+                                // A previewed outfit is the look until it is put back: a press landing on it would mix the two.
+                                setWearablePresses(NO_PRESSES)
+                                backpack.previewOutfit(i)
+                              }}
                               onEquip={() => {
                                 // An outfit put on is the player's later choice: it drops every wearable press.
                                 setWearablePresses(NO_PRESSES)

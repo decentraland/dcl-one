@@ -443,6 +443,20 @@ describe("the player's later choice wins over a kept press", () => {
     expect(backpack.equip).not.toHaveBeenCalled()
   })
 
+  it('an outfit previewed drops it: the previewed look is not the one to put the item on', async () => {
+    const grey = { r: 0.5, g: 0.5, b: 0.5, a: 1 }
+    const outfit = { bodyShape: '', eyes: { color: grey }, hair: { color: grey }, skin: { color: grey }, wearables: ['urn:item:1'], forceRender: [] }
+    const { backpack, rerender } = renderBackpack({ list: [wearable(1)], total: 1, equipped: [], justBought: [hatBought], outfits: [{ slot: 0, outfit }] })
+    await press('Top Hat')
+    await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Outfit 1' }))
+    expect(backpack.previewOutfit).toHaveBeenCalledWith(0)
+    await userEvent.click(screen.getByRole('tab', { name: /categories/i }))
+    expect(equipOf(card('Top Hat'))).toBe('ready')
+    rerender({ list: [hatListed(), wearable(1)], total: 2, justBought: [] })
+    expect(backpack.equip).not.toHaveBeenCalled()
+  })
+
   it('a change in another category keeps it, and it goes on with that change', async () => {
     const shirt = wearable(3, { urn: 'urn:shirt', name: 'Shirt', category: 'upper_body', equipped: true })
     const { backpack, rerender } = renderBackpack({ list: [wearable(1)], total: 1, equipped: [], justBought: [hatBought] })
@@ -463,6 +477,16 @@ describe('a press on EQUIP of an emote bought here', () => {
     rerender({ justBought: [] }, { list: [WAVE, bowListed] })
     expect(emotes.equip).toHaveBeenCalledTimes(1)
     expect(emotes.equip).toHaveBeenCalledWith(1, BOW_TOKEN)
+  })
+
+  it('goes into the wheel without playing on the avatar when it lands after the player left the Emotes tab', async () => {
+    const { backpack, emotes, rerender } = renderBackpack({ justBought: [bowBought] }, [WAVE], 'emotes')
+    await press('Bow')
+    vi.mocked(backpack.emote).mockClear()
+    await userEvent.click(screen.getByRole('button', { name: 'Wearables' }))
+    rerender({ justBought: [] }, { list: [WAVE, bowListed] })
+    expect(emotes.equip).toHaveBeenCalledWith(1, BOW_TOKEN)
+    expect(backpack.emote).not.toHaveBeenCalledWith(BOW_TOKEN)
   })
 
   it('is dropped when another slot is selected: it never picks one by itself', async () => {

@@ -144,7 +144,7 @@ export function WearableCard({
           : null
         : text.equip
   // The EQUIP action, busy until the item can be equipped (never an UNEQUIP: an equipped item can be taken off).
-  const busy = actionLoading && action === text.equip
+  const busy = actionLoading && !equipped && action != null
   // An equipped card that the selected ring marks shows that ring alone: the design draws no state with both.
   const ringed = pick ? selected : equipped && !(selectedRing && selected)
   const hostArt = {
