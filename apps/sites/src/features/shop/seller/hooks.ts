@@ -6,16 +6,17 @@
 
 import type { StoreDown } from "@dcl/one-ui/apps/shop/store";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 
 import { type ShopSigner } from "@shop/api/signer";
 import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { CONFIRMED_FOR_MS, FIRST_READ_MS, forgetItemsListed, LAST_READ_MS, useDiscountsEnded, useItemsListed } from "../market/lib/confirmed-sales";
 import { fetchFavoriteStats } from "../market/lib/favoriteStats";
 import { fetchPublishableItems } from "@shop/market/publishableInventory";
 import { builderInventoryReads } from "./lib/builder";
 import { fetchCollectionSaleState, type CollectionSaleState, type PublishableItem } from "@shop/market/collections";
-import { fetchCreatorSales } from "./lib/coupons";
+import { fetchCreatorSales, type CreatorSale } from "./lib/coupons";
 import { fetchImportable } from "./lib/import";
 import { countSales, fetchSalesPage, fetchSalesSummary, fetchSellerSales, weiOf, type SaleRow } from "@shop/market/sales";
 import { fetchManaUsdRates, type RateBook } from "@shop/market/manaUsd";
@@ -41,9 +42,19 @@ export function useStore(address?: string | null) {
 }
 
 export function useCreatorSales(address: string | null | undefined, enabled = true) {
+  const ended = useDiscountsEnded();
+  // One ended here is over for good, whatever an older answer says; any other end is the server's to tell.
+  const select = useCallback(
+    (sales: CreatorSale[]) =>
+      sales.map((sale) =>
+        (sale.status === "active" || sale.status === "scheduled") && ended.some((d) => d.id === sale.id && d.account === sale.signer.toLowerCase()) ? { ...sale, status: "cancelled" as const } : sale,
+      ),
+    [ended],
+  );
   return useQuery({
     queryKey: ["creator-sales", address?.toLowerCase()],
     queryFn: () => fetchCreatorSales(address!),
+    select,
     enabled: !!address && enabled,
     staleTime: 30_000,
     refetchInterval: 60_000,
@@ -53,6 +64,59 @@ export function useCreatorSales(address: string | null | undefined, enabled = tr
 
 export function useImportable(address: string | null | undefined) {
   return useQuery({ queryKey: ["importable", address], queryFn: () => fetchImportable(address!), enabled: !!address, staleTime: 5 * 60_000, retry: false });
+}
+
+type SaleStates = Record<string, CollectionSaleState>;
+const NO_STATES: SaleStates = {};
+/** On sale for Credits. An old listing in MANA that is still read isn't the one made here. */
+const inCredits = (state: CollectionSaleState | undefined): boolean => !!state?.isOnSale && !state.manaWei;
+
+/**
+ * The items' sale state with what `address` put on sale here and the reads don't have yet. Its collections are read again
+ * until they do, more and more apart, and then `readAll` once. For what is shown only: nothing may be done on its word.
+ */
+function useWithListedHere(address: string | null, read: SaleStates | undefined, readAll: () => Promise<unknown>): SaleStates {
+  const listed = useItemsListed();
+  const states = read ?? NO_STATES;
+  const mine = useMemo(() => listed.filter((i) => i.account === address?.toLowerCase()), [listed, address]);
+  const waiting = useMemo(() => mine.filter((i) => !inCredits(states[`${i.contractAddress}-${i.itemId}`])), [mine, states]);
+  const latest = useRef({ waiting, readAll });
+  latest.current = { waiting, readAll };
+  useEffect(() => {
+    forgetItemsListed(mine.filter((i) => !waiting.includes(i)));
+  }, [mine, waiting]);
+  const pending = waiting.map((i) => `${i.contractAddress}-${i.itemId}-${i.at}`).join();
+  useEffect(() => {
+    if (!pending) return;
+    let wait = FIRST_READ_MS;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const later = () => {
+      timer = setTimeout(async () => {
+        const asked = latest.current.waiting;
+        const old = asked.filter((i) => Date.now() - i.at >= CONFIRMED_FOR_MS);
+        if (old.length > 0) return forgetItemsListed(old);
+        const has = async (collection: string) => {
+          const its = await fetchCollectionSaleState(collection, shopClient()).catch(() => NO_STATES);
+          return asked.some((i) => i.contractAddress === collection && inCredits(its[i.itemId]));
+        };
+        const found = await Promise.all([...new Set(asked.map((i) => i.contractAddress))].map(has));
+        if (live && found.includes(true)) await latest.current.readAll();
+        if (!live) return;
+        wait = Math.min(wait * 2, LAST_READ_MS);
+        later();
+      }, wait);
+    };
+    later();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [pending]);
+  return useMemo(() => {
+    if (waiting.length === 0) return states;
+    return { ...states, ...Object.fromEntries(waiting.map((i) => [`${i.contractAddress}-${i.itemId}`, { isOnSale: true, priceCredits: i.priceCredits, tradeId: i.tradeId }])) };
+  }, [states, waiting]);
 }
 
 export type StorePeriod = "7d" | "30d" | "all";
@@ -144,6 +208,7 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
       return { states, unreadable };
     },
   });
+  const shownState = useWithListedHere(address, saleState.data?.states, saleState.refetch);
   const saves = useQuery({
     queryKey: ["store-saves", addresses, (catalogue.data ?? []).length],
     enabled: (catalogue.data ?? []).length > 0,
@@ -165,12 +230,12 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
       mints: mints.data ?? null,
       summary: summary.data ?? null,
       catalogue: catalogue.data,
-      saleState: saleState.data?.states ?? {},
+      saleState: shownState,
       unreadable: saleState.data?.unreadable,
       days,
       now,
     });
-  }, [catalogue.data, sales.data, mints.data, summary.data, saleState.data, days, now]);
+  }, [catalogue.data, sales.data, mints.data, summary.data, saleState.data, shownState, days, now]);
 
   const statusUnread = !!saleState.data?.unreadable.size;
   const collectionsUnread = !!publicCatalogue.data?.failed;
