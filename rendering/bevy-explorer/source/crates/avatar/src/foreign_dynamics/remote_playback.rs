@@ -6,7 +6,7 @@
 //! every remote avatar on the next frame, without starting any of them over. A new delay moves
 //! each playhead to its new goal as any moved goal does, easing to it; a change of
 //! how the path is drawn (its segments, its extrapolation) is a correction under the drawn avatar,
-//! which closes on the springs.
+//! which closes on the springs, or at once with `spring off`.
 
 use std::ops::RangeInclusive;
 
@@ -34,6 +34,7 @@ const EXTRAPOLATION_MS: RangeInclusive<f64> = 20.0..=1000.0;
 const SNAP_M: RangeInclusive<f64> = 1.0..=1000.0;
 const CLOSING_SHARE: RangeInclusive<f64> = 0.1..=3.0;
 const CLOSING_FLOOR: RangeInclusive<f64> = 0.5..=50.0;
+const CATCH_UP: RangeInclusive<f64> = 1.0..=3.0;
 
 /// The settings' keys.
 const KEYS: &[&str] = &[
@@ -55,6 +56,7 @@ const KEYS: &[&str] = &[
     "offscreen-snap",
     "closing-share",
     "closing-floor",
+    "catch-up",
 ];
 
 /// The refusal of a key that is no setting's: it names them all.
@@ -95,6 +97,7 @@ impl RemotePlayback {
             "offscreenSnap": shaping.unseen_snap,
             "closingShare": shaping.closing_share,
             "closingFloor": shaping.closing_floor,
+            "catchUp": shaping.catch_up,
         })
     }
 
@@ -171,6 +174,10 @@ impl RemotePlayback {
             }
             "closing-floor" => {
                 shaping.closing_floor = number(key, value, CLOSING_FLOOR)?;
+                return Ok(());
+            }
+            "catch-up" => {
+                shaping.catch_up = number(key, value, CATCH_UP)?;
                 return Ok(());
             }
             "measured-delay" => &mut delay.measured,
@@ -255,8 +262,10 @@ fn number(key: &str, value: &str, range: RangeInclusive<f64>) -> Result<f64, Str
 /// 1000, 200: how long past the newest state the path runs on), `snap-m` (1 to 1000, 100: a
 /// correction past it snaps in view), `offscreen-snap` (off: a correction past 4 m out of view
 /// closes as one in view), `closing-share` (0.1 to 3, 0.7: a correction closes at most this share
-/// of the sender's speed) and `closing-floor` (0.5 to 50, 5: m/s, for a sender that stands).
-/// Switches take `on` or `off`
+/// of its path's speed), `catch-up` (1 to 3, 1.3: the avatar is drawn no faster across the ground
+/// than this many times its path's speed there, whatever `closing-share` is; at 1 an avatar behind
+/// a moving sender stays behind) and `closing-floor` (0.5 to 50, 5: m/s, both caps on a path that
+/// stands). Switches take `on` or `off`
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/remote_playback")]
 struct RemotePlaybackCommand {
@@ -462,7 +471,7 @@ const INPUTS: &[DebugInput<'static>] = &[
         kind: DebugInputKind::Toggle,
     },
     DebugInput {
-        label: "Correction closing share of the sender's speed",
+        label: "Correction closing share of the path's speed",
         field: "closingShare",
         command: "/remote_playback closing-share {value}",
         kind: DebugInputKind::Number {
@@ -479,6 +488,16 @@ const INPUTS: &[DebugInput<'static>] = &[
             min: *CLOSING_FLOOR.start(),
             max: *CLOSING_FLOOR.end(),
             step: 0.5,
+        },
+    },
+    DebugInput {
+        label: "Catch-up: drawn no faster across the ground than this times the path's speed",
+        field: "catchUp",
+        command: "/remote_playback catch-up {value}",
+        kind: DebugInputKind::Number {
+            min: *CATCH_UP.start(),
+            max: *CATCH_UP.end(),
+            step: 0.05,
         },
     },
 ];
@@ -553,6 +572,7 @@ mod tests {
                 "landing": 2.0, "jumpAheadMs": 700.0, "edges": "two-piece", "spring": true,
                 "extrapolation": true, "extrapolationMs": 200.0, "snapM": 100.0,
                 "offscreenSnap": true, "closingShare": 0.7, "closingFloor": 5.0,
+                "catchUp": 1.3,
             })
         );
     }
@@ -587,6 +607,7 @@ mod tests {
             ("offscreen-snap", "off", "offscreenSnap", json!(false)),
             ("closing-share", "1.2", "closingShare", json!(1.2)),
             ("closing-floor", "3", "closingFloor", json!(3.0)),
+            ("catch-up", "1.7", "catchUp", json!(1.7)),
         ] {
             let reply = console(&mut app, "/remote_playback", &[key, value]).unwrap();
             let reply: Value = serde_json::from_str(&reply).unwrap();
@@ -608,6 +629,7 @@ mod tests {
         );
         assert_eq!(set.pace.landing, 4.0);
         assert_eq!(set.shaping.edge, EdgeMode::Straight);
+        assert_eq!(set.shaping.catch_up, 1.7);
 
         for (args, refusal) in [
             (&["delay-ms", "5000"][..], "between"),
@@ -618,8 +640,9 @@ mod tests {
             (&["rate-change", "fast"], "give a number"),
             (&["spring", "maybe"], "on or off"),
             (&["edges", "round"], "shared, old or linear"),
-            (&["warp", "on"], "closing-floor"),
-            (&["warp"], "closing-floor"),
+            (&["catch-up", "0.5"], "between"),
+            (&["warp", "on"], "catch-up"),
+            (&["warp"], "catch-up"),
             (&["spring"], "give its value"),
         ] {
             let e = console(&mut app, "/remote_playback", args).unwrap_err();
