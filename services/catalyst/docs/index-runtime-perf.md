@@ -22,7 +22,9 @@ python3 tooling/index-runtime-perf.py --check-baseline-ref "$BASELINE"
 ```
 
 The check compares the committed loopback provider, replay setup, SQL
-counter, timing and supervisor benchmark code. The previous writer must
+counter, timing and supervisor benchmark code. It accepts a few edits that
+left the measured work unchanged, each by its exact text, and refuses any
+other difference. The previous writer must
 include both supervisor benchmarks introduced on the runtime branch.
 A release predating them can still run the separate writer handoff check.
 For a performance comparison with an older writer, first port the same

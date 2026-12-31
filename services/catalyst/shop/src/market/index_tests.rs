@@ -177,7 +177,6 @@ struct FakeChain {
     finalized_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// Every request in arrival order, as [`call_tag`] names it.
     calls: Mutex<Vec<String>>,
-    outage: Mutex<Option<Outage>>,
     /// What `eth_chainId` answers (137 unless a test moves it).
     chain_id: std::sync::atomic::AtomicU64,
     /// Refuse every header read by number (a backend that does not answer).
@@ -323,7 +322,6 @@ impl FakeChain {
             heads_waiting: AtomicUsize::new(0),
             finalized_gate: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
-            outage: Mutex::new(None),
             chain_id: std::sync::atomic::AtomicU64::new(137),
             fail_headers: std::sync::atomic::AtomicBool::new(false),
             missing_headers: Mutex::new(Vec::new()),
@@ -394,31 +392,6 @@ fn hex_u64(v: &Value) -> u64 {
 /// The fake chain's block time: two seconds a block from 1,600,000,000.
 fn time_of(block: u64) -> i64 {
     1_600_000_000 + 2 * block as i64
-}
-
-/// From the next walk on, HTTP 503 for `failing` requests whose [`call_tag`]
-/// is `like`, or a `like` with more after it, once `answered` succeeded.
-struct Outage {
-    like: &'static str,
-    answered: usize,
-    failing: usize,
-    walking: bool,
-}
-
-impl Outage {
-    fn meets(&mut self, tag: &str) -> bool {
-        self.walking |= tag == "chain id";
-        let alike = |rest: &str| rest.is_empty() || rest.starts_with(' ');
-        if !self.walking || self.failing == 0 || !tag.strip_prefix(self.like).is_some_and(alike) {
-            return false;
-        }
-        if self.answered > 0 {
-            self.answered -= 1;
-            return false;
-        }
-        self.failing -= 1;
-        true
-    }
 }
 
 /// One request as the request-order test pins it: the method and the
@@ -503,11 +476,7 @@ async fn rpc(
     }
     chain.open.lock().push(tag.clone());
     let _open = Open(&chain, tag.clone());
-    let out = chain.outage.lock().as_mut().is_some_and(|o| o.meets(&tag));
     chain.calls.lock().push(tag);
-    if out {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    }
     let finalized_gate = chain.finalized_gate.lock().clone();
     if let Some(gate) = finalized_gate
         && body["method"] == "eth_getBlockByNumber"
@@ -12965,56 +12934,6 @@ mod supervisor {
         }
     }
 
-    /// The market's counters on this thread, for as long as the guard lives.
-    fn counting() -> (dcl_metrics::LocalRecorderGuard<'static>, Counts) {
-        let recorder: &'static dcl_metrics::PrometheusRecorder = Box::leak(Box::new(
-            dcl_metrics::Registry::new(&[chain_walk::FAMILIES])
-                .unwrap()
-                .builder(dcl_metrics::PrometheusBuilder::new())
-                .unwrap()
-                .build_recorder(),
-        ));
-        (
-            dcl_metrics::set_default_local_recorder(recorder),
-            Counts(recorder.handle()),
-        )
-    }
-
-    struct Counts(dcl_metrics::PrometheusHandle);
-
-    impl Counts {
-        /// The sum of the series of `family` that carry each of `labels`.
-        fn total(&self, family: &str, labels: &[(&str, &str)]) -> usize {
-            self.0
-                .render()
-                .lines()
-                .filter(|l| l.strip_prefix(family).is_some_and(|l| l.starts_with('{')))
-                .filter(|l| {
-                    labels
-                        .iter()
-                        .all(|(k, v)| l.contains(&format!("{k}=\"{v}\"")))
-                })
-                .map(|l| l.rsplit(' ').next().unwrap().parse::<usize>().unwrap())
-                .sum()
-        }
-
-        /// The shared walks `indexer` started in. A walk is over once the
-        /// next one of the same projection starts.
-        fn shared(&self, indexer: &str) -> usize {
-            self.total(
-                "catalyst_index_walks_total",
-                &[("indexer", indexer), ("outcome", "shared")],
-            )
-        }
-
-        fn passes(&self, indexer: &str, result: &str) -> usize {
-            self.total(
-                "catalyst_index_passes_total",
-                &[("indexer", indexer), ("result", result)],
-            )
-        }
-    }
-
     fn projection(job: &str, net: ChainNet, url: &str, make: MakeIndex) -> Projection {
         Projection {
             lease: chain_jobs::lease_name(job, net),
@@ -17283,6 +17202,7 @@ mod supervisor {
     /// together once their closes are let out.
     struct Paired {
         chain: Arc<FakeChain>,
+        outages: Outages,
         jobs: Jobs,
         fold_gate: Arc<tokio::sync::Semaphore>,
         fold_armed: Arc<std::sync::atomic::AtomicBool>,
@@ -17296,7 +17216,8 @@ mod supervisor {
     ) -> Paired {
         let chain = FakeChain::new(1_000, logs, 10_000, 1_000);
         chain.finalized_lag.store(2, Ordering::SeqCst);
-        let url = serve(chain.clone()).await;
+        let outages = Outages::default();
+        let url = serve_through(outages.clone(), chain.clone()).await;
         let settings = IndexSettings {
             window_blocks: 100,
             requests_per_pass: 100,
@@ -17361,6 +17282,7 @@ mod supervisor {
         }
         Paired {
             chain,
+            outages,
             jobs,
             fold_gate,
             fold_armed,
@@ -17384,29 +17306,134 @@ mod supervisor {
         }
     }
 
-    const PAIR: [&str; 2] = [INDEXER_TRADE_EVENTS, chain_walk::INDEXER_MANA];
+    /// The market's counters on this thread, for as long as the guard lives.
+    fn counting() -> (dcl_metrics::LocalRecorderGuard<'static>, Counts) {
+        let recorder: &'static dcl_metrics::PrometheusRecorder = Box::leak(Box::new(
+            dcl_metrics::Registry::new(&[chain_walk::FAMILIES])
+                .unwrap()
+                .builder(dcl_metrics::PrometheusBuilder::new())
+                .unwrap()
+                .build_recorder(),
+        ));
+        (
+            dcl_metrics::set_default_local_recorder(recorder),
+            Counts(recorder.handle()),
+        )
+    }
 
-    /// The pair stands at 998 when the head moves to 1,100 and its next
-    /// shared walk meets an outage: `failing` requests like `like` fail after
-    /// `answered` good ones. Returns the requests from that walk until both
-    /// published at 1,098, failed ones included, and the counts.
-    async fn recovery(
+    struct Counts(dcl_metrics::PrometheusHandle);
+
+    impl Counts {
+        /// The sum of the series of `family` that carry each of `labels`.
+        fn total(&self, family: &str, labels: &[(&str, &str)]) -> usize {
+            self.0
+                .render()
+                .lines()
+                .filter(|l| l.strip_prefix(family).is_some_and(|l| l.starts_with('{')))
+                .filter(|l| {
+                    labels
+                        .iter()
+                        .all(|(k, v)| l.contains(&format!("{k}=\"{v}\"")))
+                })
+                .map(|l| l.rsplit(' ').next().unwrap().parse::<usize>().unwrap())
+                .sum()
+        }
+
+        /// The shared walks `indexer` started in. A walk is over once the
+        /// next one of the same projection starts.
+        fn shared(&self, indexer: &str) -> usize {
+            self.total(
+                "catalyst_index_walks_total",
+                &[("indexer", indexer), ("outcome", "shared")],
+            )
+        }
+
+        fn passes(&self, indexer: &str, result: &str) -> usize {
+            self.total(
+                "catalyst_index_passes_total",
+                &[("indexer", indexer), ("result", result)],
+            )
+        }
+    }
+
+    /// From the next walk on, `failing` requests whose [`call_tag`] is `like`,
+    /// or a `like` with more after it, get HTTP 503 once `answered` succeeded.
+    struct Outage {
         like: &'static str,
         answered: usize,
         failing: usize,
-    ) -> Option<(Vec<String>, Counts)> {
+        walking: bool,
+    }
+
+    impl Outage {
+        fn new(like: &'static str, answered: usize, failing: usize) -> Self {
+            Self {
+                like,
+                answered,
+                failing,
+                walking: false,
+            }
+        }
+
+        fn meets(&mut self, tag: &str) -> bool {
+            self.walking |= tag == "chain id";
+            let alike = |rest: &str| rest.is_empty() || rest.starts_with(' ');
+            if !self.walking || self.failing == 0 || !tag.strip_prefix(self.like).is_some_and(alike)
+            {
+                return false;
+            }
+            if self.answered > 0 {
+                self.answered -= 1;
+                return false;
+            }
+            self.failing -= 1;
+            true
+        }
+    }
+
+    type Outages = Arc<Mutex<Vec<Outage>>>;
+
+    /// [`serve`], with `outages` between the caller and the chain.
+    async fn serve_through(outages: Outages, chain: Arc<FakeChain>) -> String {
+        let app = Router::new()
+            .route("/", post(failing_rpc))
+            .with_state((outages, chain));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}/")
+    }
+
+    async fn failing_rpc(
+        State((outages, chain)): State<(Outages, Arc<FakeChain>)>,
+        headers: axum::http::HeaderMap,
+        body: axum::Json<Value>,
+    ) -> axum::response::Response {
+        if body.is_object() {
+            let tag = call_tag(&body);
+            // Each one sees every request.
+            let met = outages.lock().iter_mut().filter(|o| o.meets(&tag)).count();
+            if met > 0 {
+                chain.calls.lock().push(tag);
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        }
+        rpc(State(chain), headers, body).await
+    }
+
+    const PAIR: [&str; 2] = [INDEXER_TRADE_EVENTS, chain_walk::INDEXER_MANA];
+
+    /// The pair stands at 998 when the head moves to 1,100 and its next
+    /// shared walk meets `outages`. Returns the requests from that walk until
+    /// both published at 1,098, failed ones included, and the counts.
+    async fn recovery(outages: Vec<Outage>) -> Option<(Vec<String>, Counts)> {
         let db = ScratchDb::create().await?;
         let (_recording, counts) = counting();
         let p = paired(&db, vec![], Duration::from_secs(60)).await;
         p.between_turns(|chain| {
             chain.calls.lock().clear();
             *chain.head.lock() = 1_100;
-            *chain.outage.lock() = Some(Outage {
-                like,
-                answered,
-                failing,
-                walking: false,
-            });
+            *p.outages.lock() = outages;
         })
         .await;
         for indexer in PAIR {
@@ -17426,8 +17453,8 @@ mod supervisor {
         }
         assert!(p.jobs.shutdown(Duration::from_secs(5)).await.is_empty());
         let mut calls = std::mem::take(&mut *p.chain.calls.lock());
-        let failed = p.chain.outage.lock().take().unwrap().failing;
-        assert_eq!(failed, 0, "the outage was not met: {calls:?}");
+        let unmet = p.outages.lock().iter().any(|o| o.failing > 0);
+        assert!(!unmet, "an outage was not met: {calls:?}");
         calls.drain(..calls.iter().position(|t| t == "chain id").unwrap());
         let last = PAIR.map(|i| {
             let published = format!("published {i}");
@@ -17435,10 +17462,7 @@ mod supervisor {
         });
         calls.truncate(last[0].max(last[1]));
         calls.retain(|t| !t.starts_with("folded ") && !t.starts_with("published "));
-        println!(
-            "{failing} failed '{like}': {} requests {calls:?}",
-            calls.len()
-        );
+        println!("{} requests {calls:?}", calls.len());
         db.drop().await;
         Some((calls, counts))
     }
@@ -17452,7 +17476,7 @@ mod supervisor {
     /// walk together again after the hold.
     #[tokio::test]
     async fn a_failed_shared_window_is_read_again_by_the_group() {
-        let Some((calls, counts)) = recovery("logs", 0, 1).await else {
+        let Some((calls, counts)) = recovery(vec![Outage::new("logs", 0, 1)]).await else {
             return;
         };
         assert_eq!(walks(&calls), 2, "{calls:?}");
@@ -17466,7 +17490,7 @@ mod supervisor {
     /// The same when the endpoint fails before the walk has opened.
     #[tokio::test]
     async fn a_shared_walk_that_could_not_open_is_opened_again_by_the_group() {
-        let Some((calls, counts)) = recovery("chain id", 0, 2).await else {
+        let Some((calls, counts)) = recovery(vec![Outage::new("chain id", 0, 2)]).await else {
             return;
         };
         // The refused read, its repeat, and the one shared walk.
@@ -17481,7 +17505,7 @@ mod supervisor {
     /// after both folds.
     #[tokio::test]
     async fn an_advancing_group_reads_the_heads_once_after_its_folds() {
-        let Some((calls, _)) = recovery("nothing", 0, 0).await else {
+        let Some((calls, _)) = recovery(vec![]).await else {
             return;
         };
         let count = |tag: &str| calls.iter().filter(|t| *t == tag).count();
@@ -17492,7 +17516,7 @@ mod supervisor {
     /// The same when the endpoint fails their closes: the folds are kept.
     #[tokio::test]
     async fn closes_that_met_a_failed_endpoint_are_retried_by_the_group() {
-        let Some((calls, counts)) = recovery("head", 1, 1).await else {
+        let Some((calls, counts)) = recovery(vec![Outage::new("head", 1, 1)]).await else {
             return;
         };
         assert_eq!(walks(&calls), 2, "{calls:?}");
@@ -17508,7 +17532,7 @@ mod supervisor {
     /// on alone.
     #[tokio::test]
     async fn a_second_failed_shared_window_sends_each_member_on_alone() {
-        let Some((calls, counts)) = recovery("logs", 0, 2).await else {
+        let Some((calls, counts)) = recovery(vec![Outage::new("logs", 0, 2)]).await else {
             return;
         };
         // The first one ready can walk again before the other publishes.

@@ -16,30 +16,7 @@ SUCCESS = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2757 filt
 HEADS = ("idle_passes=50 shared_passes=49 post_fold_requests=134 "
          "independent_requests=200 saved=66")
 
-
-def fixture(kind):
-    rows = []
-    for sample in range(11 if kind == "replay" else 56):
-        for name, (blocks, logs) in MODULE["WORK"].items():
-            row = dict(sample=sample, chain=137, indexer="committee", workload=name,
-                       blocks=blocks, logs=logs, sql_calls=10, sql_wal_bytes=100,
-                       http_requests=6, elapsed_us=999999 if sample == 0 else sample)
-            if kind == "supervisor":
-                row.update(startup_us=50, warmup=sample < 16)
-            else:
-                row.update(events_written=logs)
-            rows.append(row)
-    return rows
-
-
-def output(kind, rows):
-    prefix = "test " + MODULE["TESTS"][kind] + " ... "
-    return prefix + "\n".join([json.dumps(row) for row in rows] + ["ok", SUCCESS])
-
-
-class IndexRuntimePerfTests(unittest.TestCase):
-    def test_preflight_rejects_missing_benchmarks_and_changed_measurement_code(self):
-        index = """fn test_portal() {\n}\nstruct ScratchDb {}
+INDEX = """fn test_portal() {\n}\nstruct ScratchDb {}
 fn state_over() {
     count_requests();
 }
@@ -65,7 +42,7 @@ mod supervisor {
     }
 }
 """
-        replay = """struct Replay {}
+REPLAY = """struct Replay {}
 async fn events() {
 }
 async fn sql_cost() {
@@ -75,6 +52,31 @@ async fn benchmark_committee_replay() {}
 async fn measure_committee() {
 }
 """
+
+
+def fixture(kind):
+    rows = []
+    for sample in range(11 if kind == "replay" else 56):
+        for name, (blocks, logs) in MODULE["WORK"].items():
+            row = dict(sample=sample, chain=137, indexer="committee", workload=name,
+                       blocks=blocks, logs=logs, sql_calls=10, sql_wal_bytes=100,
+                       http_requests=6, elapsed_us=999999 if sample == 0 else sample)
+            if kind == "supervisor":
+                row.update(startup_us=50, warmup=sample < 16)
+            else:
+                row.update(events_written=logs)
+            rows.append(row)
+    return rows
+
+
+def output(kind, rows):
+    prefix = "test " + MODULE["TESTS"][kind] + " ... "
+    return prefix + "\n".join([json.dumps(row) for row in rows] + ["ok", SUCCESS])
+
+
+class IndexRuntimePerfTests(unittest.TestCase):
+    def test_preflight_rejects_missing_benchmarks_and_changed_measurement_code(self):
+        index, replay = INDEX, REPLAY
         shared = index.replace("fn log_at(", "pub(super) fn log_at(")
         with patch("subprocess.check_output", side_effect=[index, replay, shared, replay]):
             MODULE["check_harness"]("baseline")
@@ -100,6 +102,32 @@ async fn measure_committee() {
         with patch("subprocess.check_output", side_effect=[index.split("start_timer")[0], replay]):
             with self.assertRaisesRegex(ValueError, "expected harness"):
                 MODULE["harness"]("baseline")
+
+    def test_known_edits_compare_equal_and_near_misses_do_not(self):
+        near_misses = [
+            ("chain_jobs::POST_FOLD_WAIT", "Duration::from_millis(1)"),
+            ("the production window", "a longer window"),
+            ("with_first_pass_now(true)", "with_first_pass_now(false)"),
+            ("add_permits(2)", "add_permits(1)"),
+            ("openings == 1", "openings == 2"),
+            ("Vec<std::time::Instant>", "Vec<Duration>"),
+            ("Instant::now());", "Instant::now()); pause();")]
+        opening = "    async fn run_idle_heads() {\n"
+
+        def check(before, after):
+            with patch("subprocess.check_output", side_effect=[
+                    INDEX.replace(opening, opening + before), REPLAY,
+                    INDEX.replace(opening, opening + after), REPLAY]):
+                MODULE["check_harness"]("baseline")
+
+        for (before, after), (known, other) in zip(MODULE["KNOWN_EDITS"], near_misses, strict=True):
+            with self.subTest(known=known):
+                check(before, after)
+                check(after, after)
+                self.assertIn(known, after)
+                for changed in (after.replace(known, other), after + "        pause();\n", ""):
+                    with self.assertRaisesRegex(ValueError, "supervisor harness differs"):
+                        check(before, changed)
 
     def test_mismatched_warmup_counts_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "inconsistent warmup"):
