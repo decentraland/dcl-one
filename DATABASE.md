@@ -10118,6 +10118,10 @@ shared locks would hold the walks back for as long as they keep coming. One
 that writes, like the status job, takes its listing and asset rows first and the
 Rentals cursor after them, in the order of the Rentals fold. If a publication
 moved meanwhile, the PATCH decides again, at most three times.
+A fold commits a window's verdicts before it publishes that window. A PATCH in
+between decides from the published events alone, so it writes a rent or nonce
+verdict only when every stored event gives the same one. Otherwise it leaves
+the listing to the fold.
 
 Nodes that do not walk the NFT index read listing assets
 from the configured marketplace subgraph. The subgraph reports transfer time

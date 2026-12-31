@@ -754,6 +754,12 @@ pub(super) async fn fold_listing(
         lock_listings(&mut tx, &[listing]).await?;
         // Again, now that nobody else can move the listing.
         let verdicts = changed_verdicts(&mut tx, chain, venue, 0, bounds).await?;
+        // The fold writes a window's verdicts before it is published. Where
+        // that window changes this one, the listing is the fold's to write.
+        let latest = Some((listing, i64::MAX));
+        if verdicts != changed_verdicts(&mut tx, chain, venue, 0, latest).await? {
+            return Ok(Some(0));
+        }
         let written = apply_verdicts(&mut tx, &verdicts, now.naive_utc()).await?;
         if written == 0 {
             return Ok(Some(0));

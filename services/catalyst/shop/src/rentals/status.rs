@@ -523,7 +523,7 @@ async fn lock_land_publication(
 }
 
 /// The published LAND cursor, not locked.
-async fn land_publication(
+pub(super) async fn land_publication(
     conn: &mut PgConnection,
     land: LandNetwork,
 ) -> Result<Option<crate::land_authz::indexer::Cursor>, sqlx::Error> {
@@ -1423,6 +1423,83 @@ mod tests {
             assert_eq!(state_of(pool, id).await.0, status);
         }
         walks.rollback().await.unwrap();
+        db.drop().await;
+    }
+
+    /// The fold writes a window's verdicts before it is published. A refresh in
+    /// between must not put back what the published events alone say, and still
+    /// corrects a listing that the window does not touch.
+    #[tokio::test]
+    async fn a_refresh_leaves_the_verdicts_of_an_unpublished_window() {
+        let Some(db) = OwnedDatabase::new("rental_unpublished", Schema::Full, 4).await else {
+            return;
+        };
+        let pool = &db.pool;
+        publish_rentals_index(pool).await;
+        let revision = publish_land_index(pool, 5).await;
+        // Published through block 50. (kind, block, listing signature or new nonce)
+        let earlier = ("rented", 40, 200);
+        for (token, events, stored, expected) in [
+            // Rented, or closed by a nonce, in the window.
+            (
+                50,
+                vec![earlier, ("rented", 60, 50)],
+                "executed",
+                "executed",
+            ),
+            (
+                51,
+                vec![earlier, ("asset_index_updated", 60, 1)],
+                "cancelled",
+                "cancelled",
+            ),
+            // Claimed in the window, which is not folded yet.
+            (
+                52,
+                vec![earlier, ("rented", 45, 52), ("claimed", 60, 0)],
+                "open",
+                "open",
+            ),
+            // An event of the window that changes nothing.
+            (
+                53,
+                vec![("rented", 45, 53), ("rented", 60, 201)],
+                "open",
+                "executed",
+            ),
+        ] {
+            let id = listing(pool, LAND_REGISTRY_MAINNET, &token.to_string(), token).await;
+            for (kind, block, n) in events {
+                let signature = (kind == "rented").then(|| format!("0x{}", hex::encode([n; 65])));
+                sqlx::query(
+                    "INSERT INTO shop.rental_event(network,block_number,log_index,block_time,rentals_address,kind,contract_address,token_id,signer,tenant,rental_days,price_per_day,signature,new_index,tx_hash) \
+                     VALUES ('ethereum',$1,$2,1700000000,$3,$4,$5,$2,$6,$7,1,1,$8,$9,'0x01')",
+                )
+                .bind(block)
+                .bind(i32::from(token))
+                .bind(RENTALS)
+                .bind(kind)
+                .bind(LAND_REGISTRY_MAINNET)
+                .bind(LESSOR)
+                .bind(OTHER)
+                .bind(signature)
+                .bind((kind == "asset_index_updated").then_some(i32::from(n)))
+                .execute(pool)
+                .await
+                .unwrap();
+            }
+            sqlx::query("UPDATE signatures.rentals SET status=$2::signatures.rental_status,cancel_reason=CASE WHEN $2='cancelled' THEN 'nonce' END WHERE id=$1")
+                .bind(id)
+                .bind(stored)
+                .execute(pool)
+                .await
+                .unwrap();
+            let outcome = sync_listing(pool, id, Some(&parcel(LESSOR, revision)), Utc::now())
+                .await
+                .unwrap();
+            assert_eq!(outcome, SyncOutcome::Applied, "{token}");
+            assert_eq!(state_of(pool, id).await.0, expected, "{token}");
+        }
         db.drop().await;
     }
 
