@@ -16,7 +16,7 @@ describe("the levels and the flows", () => {
     for (const flow of Object.keys(FLOWS)) assert.ok(picked(`--flow ${flow} --tier happy`).length, flow);
   });
   it("have what sends something in the critical one, except what another one there sends the same way", () => {
-    assert.deepEqual(CASES.filter((s) => s.sends && tierOf(s) === "full").map((s) => s.id), ["UC-01l", "UC-07c", "UC-19f"]);
+    assert.deepEqual(CASES.filter((s) => s.sends && tierOf(s) === "full").map((s) => s.id), ["UC-01l", "UC-07c", "UC-19f", "UC-22b", "UC-22f", "UC-28e", "UC-32h"]);
   });
   it("each have the ones before", () => {
     const [smoke, happy, critical, full] = TIERS.map((t) => picked(`--tier ${t}`));
@@ -29,7 +29,7 @@ describe("a selection", () => {
   it("takes what each option says, and all of them together", () => {
     assert.deepEqual(picked("--flow sell --tier happy --network amoy"), ["UC-13a", "UC-13f", "UC-14a", "UC-14c", "UC-15a", "UC-15c"]);
     assert.deepEqual(picked("--flow=sell --tier=happy --network=amoy --account=email"), ["UC-13f", "UC-14c", "UC-15c"]);
-    assert.deepEqual(picked("--flow transfer,rent --account email"), ["UC-20e", "UC-28d", "UC-28e", "UC-29f", "UC-30c", "UC-31c", "UC-33d", "UC-43i", "UC-44g"]);
+    assert.deepEqual(picked("--flow transfer,rent --account email"), ["UC-20e", "UC-20w", "UC-28d", "UC-28e", "UC-29f", "UC-30c", "UC-31c", "UC-33d", "UC-43i", "UC-44g"]);
     assert.deepEqual(picked("--flow buy --account signed-out"), ["UC-01h", "UC-11d", "UC-25i"]);
   });
   it("leaves the ids and the other options", () => assert.deepEqual(picksIn(["--spend-gas", "--flow", "sell", "UC-01"]), { picks: { flow: ["sell"] }, rest: ["--spend-gas", "UC-01"] }));

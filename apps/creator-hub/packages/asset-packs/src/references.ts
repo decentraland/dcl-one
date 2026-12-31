@@ -86,19 +86,15 @@ function childSchema(schema: JsonSchema | undefined, parent: Json, key: string) 
 }
 
 /**
- * Reads what the methods of the scene's scripts take. An action that calls one holds only plain
- * values, so nothing else tells an entity from a number there.
+ * Reads what the methods of the scripts take. An action that calls one holds only plain values,
+ * so nothing else tells an entity from a number there.
  */
-export function readMethodInputs(engine: IEngine): MethodInputs {
+export function readScriptInputs(getScripts: () => Iterable<Script>): MethodInputs {
   let methods: Map<string, JsonObject> | undefined;
   const read = () => {
     const found = new Map<string, JsonObject>();
-    const Script = engine.getComponentOrNull(
-      ComponentName.SCRIPT,
-    ) as LastWriteWinElementSetComponentDefinition<Script> | null;
-    if (!Script) return found;
-    for (const [, script] of engine.getEntitiesWith(Script)) {
-      for (const { path, layout } of (script as Script).value) {
+    for (const script of getScripts()) {
+      for (const { path, layout } of script.value) {
         const parsed = layout && parse(layout);
         if (!isObject(parsed) || !Array.isArray(parsed.actions)) continue;
         for (const action of parsed.actions) {
@@ -110,6 +106,18 @@ export function readMethodInputs(engine: IEngine): MethodInputs {
     return found;
   };
   return (scriptPath, methodName) => (methods ??= read()).get(`${scriptPath}:${methodName}`);
+}
+
+/** What the methods of the scene's scripts take: see `readScriptInputs`. */
+export function readMethodInputs(engine: IEngine): MethodInputs {
+  return readScriptInputs(() => {
+    const Script = engine.getComponentOrNull(
+      ComponentName.SCRIPT,
+    ) as LastWriteWinElementSetComponentDefinition<Script> | null;
+    return Script
+      ? Array.from(engine.getEntitiesWith(Script), ([, script]) => script as Script)
+      : [];
+  });
 }
 
 /**

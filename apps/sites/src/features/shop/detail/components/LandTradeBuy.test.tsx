@@ -39,6 +39,8 @@ vi.mock("../../market/purchase/executeOrder", async (importOriginal) => ({
 vi.mock("../../market/purchase/sellerPermission", async (original) => ({ ...(await original<typeof import("../../market/purchase/sellerPermission")>()), tradeSellerPermission: vi.fn() }));
 
 /** What the network says of a purchase still confirming: nothing yet, unless a test says so. */
+const readProfile = vi.hoisted(() => vi.fn());
+vi.mock("@/data/lib/catalyst/initial-profile", async (original) => ({ ...(await original<object>()), readProfile }));
 vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtPurchase: vi.fn() }));
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
 /** The network fee and the wallet's ETH on Ethereum: not told unless a test says otherwise, so Buy never waits on them. */
@@ -122,7 +124,11 @@ async function buy(land?: typeof LAND, listed = trade, { saved = false, openedBy
   invalidations = vi.spyOn(pageQueries!, "invalidateQueries");
   // Enabled once the listing and the wallet's network are read.
   expect(screen.getByRole("dialog", { name: "Buy Item — Parcel 1,2" }).tagName).toBe("DIALOG");
-  await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+  // Enabled while it still reads the balance or the seller's permission too, and a press then does nothing.
+  await vi.waitFor(() => {
+    expect(screen.getByTestId("order-buy")).toBeEnabled();
+    expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true");
+  });
   await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
   /** Another account signs in with the dialog open. */
   const signIn = (account: string) => rerender(page({ ...demo, host: { ...demo.host, identity: demoIdentity(account) } }));
@@ -301,6 +307,32 @@ describe("LandTradeBuy", () => {
       await buy(LAND);
       expect(await within(await screen.findByTestId("order-pending")).findByText(SALE_STILL_PENDING + RELOAD_IF_CANCELLED)).toBeInTheDocument();
     });
+  });
+
+  it("asks for nothing more once the listing is gone: neither Buy after its approval, nor the new price", async () => {
+    const loadTrade = async () => trade;
+    vi.mocked(lookAtPurchase).mockResolvedValue("confirmed");
+    vi.mocked(buyTradeWithMana).mockRejectedValueOnce(new TxPendingError(`0x${"a".repeat(64)}`, "The MANA approval"));
+    const demo = buyerDemo();
+    const page = (gone: boolean) => (
+      <DemoShell demo={demo} path="/shop/lands">
+        <LandTradeBuy name="Parcel 1,2" tradeId="trade-1" quoted={(PRICE * 2n) as ManaWei} onClose={() => {}} loadTrade={loadTrade} watchMs={5} gone={gone} />
+      </DemoShell>
+    );
+    const { rerender } = render(page(false));
+    fireEvent.click(within(await screen.findByTestId("order-price-moved")).getByRole("checkbox"));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("order-buy")).toBeEnabled();
+      expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true");
+    });
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    // Drawn, and read out.
+    await vi.waitFor(() => expect(screen.getByTestId("land-trade-buy-status")).toHaveTextContent(APPROVAL_CONFIRMED));
+    rerender(page(true));
+    expect(screen.getByTestId("seller-permission")).toHaveTextContent("This listing is no longer available.");
+    expect(screen.queryAllByText(APPROVAL_CONFIRMED)).toEqual([]);
+    expect(screen.queryByTestId("order-price-moved")).toBeNull();
+    expect(screen.queryByTestId("order-buy")).toBeNull();
   });
 
   it("Buy is offered only once the loaded trade is the one the dialog shows, never on an earlier order's", async () => {
@@ -553,7 +585,7 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
     act(() => step("confirming"));
     await vi.waitFor(() => expect(status).toHaveTextContent("Confirm the purchase in your wallet…"));
     await act(async () => wallet.settle(`0x${"e".repeat(64)}`));
-    await vi.waitFor(() => expect(status).toHaveTextContent("Purchase complete. Parcel 1,2 is on its way to your wallet."));
+    await vi.waitFor(() => expect(status).toHaveTextContent("Purchase complete. Parcel 1,2 is yours. You can find it in My Items."));
     // The same region the whole time: a screen reader keeps reading the one it was given.
     expect(status.isConnected).toBe(true);
   });
@@ -849,6 +881,62 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
     expect(screen.queryByTestId("mana-short")).toBeNull();
   });
 
+  it("keeps My items where it is while the buyer's profile loads, and once there is none", async () => {
+    const NAMES = "0x2a187453064356c898cae034eaed119e1663acb8";
+    const onClose = vi.fn();
+    let read = (_profile: null) => {};
+    readProfile.mockReturnValue(new Promise((resolve) => (read = resolve)));
+    render(
+      <DemoShell demo={buyerDemo()} path="/shop/names">
+        <LandTradeBuy name="Nacho" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={onClose} loadTrade={async () => ({ ...trade, sent: sells({ contractAddress: NAMES, tokenId: "77" }) })} land={{ contractAddress: NAMES, tokenId: "77" }} />
+      </DemoShell>,
+    );
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    const items = await screen.findByRole("button", { name: "My items" });
+    const row = () => within(items.parentElement!).getAllByRole("button");
+    const main = screen.getByRole("button", { name: "Assign to avatar" });
+    expect(row()).toEqual([items, main]);
+    main.focus();
+    fireEvent.click(main);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId("order-complete")).toBeInTheDocument();
+    await act(async () => read(null));
+    expect(await screen.findByRole("button", { name: "Continue shopping" })).toBe(main);
+    expect(main).toHaveFocus();
+    expect(row()).toEqual([items, main]);
+    expect(items).toHaveTextContent("My items");
+    fireEvent.click(main);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("offers a bought NAME to the avatar, and nothing else", async () => {
+    readProfile.mockResolvedValue({ id: "p1", metadata: { avatars: [{ name: "Ada#1234", hasClaimedName: false }] } });
+    const page = (token: string) => (
+      <DemoShell demo={buyerDemo()} path="/shop/names">
+        <LandTradeBuy name="Nacho" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={() => {}} loadTrade={async () => ({ ...trade, sent: sells({ contractAddress: token, tokenId: "77" }) })} land={{ contractAddress: token, tokenId: "77" }} />
+      </DemoShell>
+    );
+    const buys = async (token: string) => {
+      render(page(token));
+      await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+      await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+      await screen.findByTestId("order-complete");
+    };
+    await buys("0x2a187453064356c898cae034eaed119e1663acb8");
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Assign to avatar" })).not.toHaveAttribute("aria-disabled", "true"));
+    expect(readProfile.mock.lastCall?.[0]).toBe(BOOK.buyer.toLowerCase());
+    expect(screen.getByRole("button", { name: "My items" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Assign to avatar" }));
+    expect(await screen.findByText(/will change/)).toHaveTextContent("from Ada#1234 to Nacho.");
+    cleanup();
+    readProfile.mockClear();
+    await buys(LAND.contractAddress);
+    expect(screen.getByRole("button", { name: "Go to my items" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Assign to avatar" })).toBeNull();
+    expect(readProfile).not.toHaveBeenCalled();
+  });
+
   it("My items after a LAND bought on a trade opens the LAND shelf, a parcel's or an Estate's", async () => {
     for (const category of ["parcel", "estate"]) {
       here = "";
@@ -944,13 +1032,13 @@ describe("LandTradeBuy on Ethereum, with the wallet's ETH for the network fee", 
     expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
   });
 
-  it("says, once bought, that it shows in My Items in a few minutes", async () => {
+  it("says, once bought, that it is in My Items", async () => {
     vi.mocked(readEthereumFee).mockResolvedValue(fee(3n * 10n ** 15n));
     openOnEthereum();
     await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
     await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
-    expect(await screen.findByTestId("order-complete")).toHaveTextContent("Your purchase was successful! Parcel 1,2 is on its way to your wallet and shows in My Items in a few minutes.");
-    expect(screen.getByTestId("land-trade-buy-status")).toHaveTextContent("Purchase complete. Parcel 1,2 is on its way to your wallet and shows in My Items in a few minutes.");
+    expect(await screen.findByTestId("order-complete")).toHaveTextContent("Your purchase was successful! Parcel 1,2 is yours. You can find it in My Items.");
+    expect(screen.getByTestId("land-trade-buy-status")).toHaveTextContent("Purchase complete. Parcel 1,2 is yours. You can find it in My Items.");
   });
 
   it.each([

@@ -42,7 +42,7 @@ export function getNextId(engine: IEngine): number {
 }
 
 export function requiresId<T extends { id: string }>(
-  component: ComponentDefinition<unknown>,
+  component: Pick<ComponentDefinition<unknown>, 'componentName'>,
 ): component is ComponentDefinition<T> {
   return COMPONENTS_WITH_ID.includes(component.componentName);
 }

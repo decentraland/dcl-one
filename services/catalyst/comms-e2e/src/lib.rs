@@ -6,6 +6,7 @@
 //! `engine` runs scenarios, repeats races with seeds, and reports.
 
 pub mod archipelago;
+pub mod cases;
 pub mod casts;
 pub mod doctor;
 pub mod engine;
@@ -14,8 +15,12 @@ pub mod fault;
 pub mod gatekeeper;
 pub mod identity;
 pub mod livekit;
+pub mod machine;
 pub mod oracle;
 pub mod profile;
 pub mod pulse;
+pub mod replication;
 pub mod scenarios;
+pub mod site;
 pub mod stack;
+pub mod stand;

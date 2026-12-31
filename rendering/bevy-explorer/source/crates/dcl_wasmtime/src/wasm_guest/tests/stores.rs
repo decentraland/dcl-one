@@ -124,8 +124,8 @@ fn queries_of_several_components() {
 #[test]
 #[ignore = "needs the guest and scene-runtime/scenes/ui-compare built"]
 fn an_entity_by_its_name() {
-    compare(|| of("store-by-name"), 7);
-    let played = played(of("store-by-name"), 7);
+    compare(|| of("store-by-name"), 9);
+    let played = played(of("store-by-name"), 9);
     assert_logged(
         &played,
         &[
@@ -133,6 +133,8 @@ fn an_entity_by_its_name() {
             "t3 two renamed three: \"514\" \"513\"",
             "t4 and put back: \"514\"",
             "t5 on the way: 513:three:512:null 515:two:515:516 514:two:515:516 516:late:515:516",
+            "t6 getter: 516 false",
+            "t7 freeze getter: 516 true",
         ],
     );
 }

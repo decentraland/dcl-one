@@ -145,6 +145,15 @@ export function ShopCatalogueManaAmount({
   )
 }
 
+/** How a card stands, said in the price's place as its Not for sale is. */
+export function ShopCardStatus({ label }: { label: string }) {
+  return (
+    <span className={`${styles.price} ${styles.status} shop-price`} data-kind="not-for-sale" data-testid="card-status">
+      {label}
+    </span>
+  )
+}
+
 /** A card's price. A Credits price shows only the Credits, never the MANA a web3 buyer could pay instead. */
 export function ShopCataloguePrice({
   price,

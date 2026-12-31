@@ -11,7 +11,7 @@ import { pickRenderer, type RendererDecision } from "./pickRenderer";
 
 let link: Promise<number | null> | undefined;
 
-const SESSION_KEY = "shop-preview-link-mbps";
+const SESSION_KEY = "shop-preview-link-mbps-v2";
 /** How long a reading stands for the tab's next page loads: a link changes, but rarely within a few minutes. */
 export const LINK_READING_TTL_MS = 30 * 60_000;
 
@@ -46,19 +46,19 @@ function measuredLink(): Promise<number | null> {
   return link;
 }
 
+/** Reads the device and any fresh speed measurement without starting a download. */
+export function initialPreviewDecision(): RendererDecision {
+  return pickRenderer(storedLink());
+}
+
 /**
  * Calls `decided` with the device's decision: at once when the device alone settles it, after the probe otherwise.
  * Returns the cleanup that drops a decision arriving after the caller is gone.
  */
 export function decidePreviewDevice(decided: (decision: RendererDecision) => void): () => void {
-  const first = pickRenderer();
+  const first = initialPreviewDecision();
   if (first.reason !== "optimistic-default") {
     decided(first);
-    return () => {};
-  }
-  const stored = storedLink();
-  if (stored !== undefined) {
-    decided(pickRenderer(stored));
     return () => {};
   }
   let live = true;

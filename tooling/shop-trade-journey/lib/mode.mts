@@ -43,6 +43,8 @@ export function modeOf(args: string[]): Mode {
   const strange = rest.find((a) => a.startsWith("--") && a !== "--preflight");
   if (strange) throw new Error(`there is no ${strange.split("=")[0]}, or it came twice`);
   if (rest.includes("--preflight") && Object.keys(picks).length) throw new Error("--preflight runs no use case: leave the rest out");
+  if (gas && rest.some(id => /^UC-43[fgi]$/.test(id)))
+    throw new Error("Paying from an email account needs its own audited guard for this wearable case");
   return { gas, holds: !gas, atOnce: gas ? 1 : asked, plan, maxGwei, picks, names: rest };
 }
 
@@ -105,6 +107,7 @@ export const relayShort = (left: number | null | undefined): string | null =>
 /** Why a batch that spends gas starts no other run there, or null. `relay`: what the relay's account holds, where the site names
  * it and the run needs it. */
 export function whyStop(spent: number, limit: number, relay: bigint | null, coin: Place["coin"] = "POL"): string | null {
+  if (!Number.isFinite(spent)) return "The cost of an earlier submission is unknown. Check the receipts before spending more.";
   if (spent > limit) return `the batch already spent ${coins(spent, { coin })} on gas, over its limit of ${limit}`;
   return relayShort(relay === null ? null : Number(formatEther(relay)));
 }

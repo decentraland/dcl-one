@@ -362,10 +362,10 @@ export function loadBundledGltf(
   });
 }
 
-/** Names of the terrain tool's water materials (`water_lake`, `water_swamp`, ...). */
-const TERRAIN_WATER_MATERIAL = /^water_(lake|tropical|swamp)$/;
+/** Names of the terrain tool's water materials (`water_lake`, `ripples_swamp_border`, ...). */
+const TERRAIN_WATER_MATERIAL = /^(water|ripples)_(lake|tropical|swamp)(_border)?$/;
 /** The terrain tool's water models: only these are dimmed, never a creator's own model. */
-const TERRAIN_WATER_FILE = /^assets\/terrain\/chunks\/water-[^/]+\.glb$/i;
+export const TERRAIN_WATER_FILE = /^assets\/terrain\/chunks\/water-[^/]+\.glb$/i;
 /** How much of the sky the terrain tool's water reflects here. */
 export const TERRAIN_WATER_ENVIRONMENT = 0.25;
 

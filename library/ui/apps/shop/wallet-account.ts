@@ -8,13 +8,20 @@ import { subscribeWallet } from "../../../web-core/auth/wallet-events";
 import { READ_TIMEOUT_MS } from "../../../web-core/bounded";
 
 import { pageLocalStorage } from "../../../web-core/pageStorage";
-import { createCartStore as createStoredCart, type CartStorage, type CartSnapshot, type CartStore } from "../../../shop/cart/store";
+import { noteSpentCredits } from "../../../shop/credits/spentCredits";
+import { createCartStore as createStoredCart, type CartSnapshot, type CartStore, type CartStoreOptions } from "../../../shop/cart/store";
 
-export function createCartStore(opts: { storage?: () => CartStorage | null; now?: () => number } = {}): CartStore {
+export function createCartStore(opts: Partial<CartStoreOptions> = {}): CartStore {
   return createStoredCart({ ...opts, storage: opts.storage ?? pageLocalStorage });
 }
 
-export const shopCart = createCartStore();
+/**
+ * A web Shop cart's `onSpent`: its credits are no longer shown as on hold. In the page's own storage, wherever the cart is
+ * kept: the header reads it from any page. Not for the in-world Shop, which tells a purchase went through only later.
+ */
+export const noteSpent = (account: string, creditIds: readonly string[]): void => noteSpentCredits(pageLocalStorage(), account, creditIds);
+
+export const shopCart = createCartStore({ onSpent: noteSpent });
 
 export function useCart<T>(select: (snapshot: CartSnapshot) => T, store: CartStore = shopCart): T {
   return select(useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot));

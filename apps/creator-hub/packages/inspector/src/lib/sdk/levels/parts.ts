@@ -4,6 +4,7 @@ import { ComponentName } from '@dcl/asset-packs';
 
 import type { LevelOverride } from '../components';
 import { CoreComponents, EditorComponentNames } from '../components';
+import { getPlatformConfig, movePlatformTween } from '../operations/platform-tween';
 import type { EntityValues, Tokens } from '../smart-item-updates/composite';
 import { readValues, withoutSuffix } from '../smart-item-updates/composite';
 import type { Json } from '../smart-item-updates/merge';
@@ -53,6 +54,13 @@ export function readPart(
 ): EntityValues {
   const values = readValues(engine, entity, tokens, name => !isValue(name));
   if (part === TOP_PART) values.delete(LEVEL_INSTANCE);
+  const tween = values.get(CoreComponents.TWEEN);
+  const platform = part === TOP_PART && getPlatformConfig(engine, entity);
+  // The place of the top is not a value, and the Tween of a platform has it in its numbers.
+  if (platform && tween) {
+    const start = { x: 0, y: 0, z: 0 };
+    values.set(CoreComponents.TWEEN, movePlatformTween(platform, tween as object, start) as Json);
+  }
   const transform = values.get(CoreComponents.TRANSFORM);
   if (transform) {
     const { position, rotation, scale } = transform as Record<string, Json>;

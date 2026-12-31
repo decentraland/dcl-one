@@ -106,6 +106,7 @@ describe("the Ethereum purchase sender", () => {
     clock = NOW;
     slept = 0;
     scriptCall(chain, net.nameRegistrar, registrarAbi, "available", true);
+    scriptCall(chain, net.estate, parseAbi(["function getEstateSize(uint256) view returns (uint256)"]), "getEstateSize", 2n);
   });
 
   afterEach(() => {
@@ -332,6 +333,7 @@ describe("the Ethereum purchase sender", () => {
     it("should simulate where one that was mined shows, when the node that answers is behind", async () => {
       const { intent, send } = approve();
       records.write(signer.address, [other(intent, { nonce: 3, outcome: "success", block: "101" })]);
+      chain.block = 101n;
       chain.headAnswers = [100n, 101n];
       await send();
       expect(slept).toBe(1);
@@ -451,6 +453,7 @@ describe("the Ethereum purchase sender", () => {
     it("should simulate at a block no older than its last mined step", async () => {
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
       records.write(signer.address, [record(intent, { step: "buy", outcome: "success", block: "101" })]);
+      chain.block = 101n;
       chain.headAnswers = [100n, 100n, 101n];
       await sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE);
       expect(slept).toBe(2);
@@ -902,6 +905,69 @@ describe("the Ethereum purchase sender", () => {
       chain.estimate = () => 60_001n;
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
       await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "fee" });
+    });
+  });
+
+  describe("when a step asks for more gas than it may take", () => {
+    const wearable = `0x${"c3".repeat(20)}`;
+    const order = (nft: string): EthereumVenue => {
+      scriptCall(chain, LEGACY, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, nft, 5n, BigInt(NOW / 1000 + 3600)]);
+      scriptSeller(chain, nft, SELLER);
+      scriptCall(chain, nft, parseAbi(["function verifyFingerprint(uint256,bytes) view returns (bool)"]), "verifyFingerprint", true);
+      return { kind: "legacy", marketplace: LEGACY, nft: nft.toLowerCase(), tokenId: 3n, price: 5n, fingerprint: nft === net.estate ? `0x${"f0".repeat(32)}` : null, order: { id: `0x${"01".repeat(32)}`, seller: SELLER.toLowerCase() } };
+    };
+    /** Its approve, sent with a purchase confirmed for `buy` gas after it. */
+    const approve = (venue: EthereumVenue, buy: bigint, gas = 60_000n) => {
+      const base = intentFor(signer.address, venue, venue.kind === "name" ? NAME_PRICE_WEI : 5n);
+      const intent = { ...base, fee: { ...base.fee, gas: { approve: gas, buy } } };
+      return sender()(signer.address, requestOf(intent, "approve", { gas }), confirmIntent(intent), "approve", LIVE);
+    };
+    const refused = async (sent: Promise<unknown>, reason = "fee") => {
+      await expect(sent).rejects.toMatchObject({ reason });
+      expect([signer.signed, chain.sent]).toEqual([[], []]);
+    };
+
+    // Past any limit the intent itself is refused; an Estate's depends on its parcels, which only the chain tells.
+    it.each([
+      ["a NAME", () => nameVenue, 400_000n, 1_330_000n, "intent"],
+      ["a LAND's order", () => order(net.land), 300_000n, 790_000n, "intent"],
+      ["a wearable's order", () => order(wearable), 300_000n, 790_000n, "intent"],
+      ["an order for an Estate of 2 parcels", () => order(net.estate), 405_600n, 908_100n, "fee"],
+    ] as const)("should sign not even the approve before %s, by the rules it reads itself", async (_, venue, osaka, amsterdam, past) => {
+      await refused(approve(venue(), osaka + 1n));
+      chain.rules = "amsterdam";
+      await refused(approve(venue(), amsterdam + 1n), past);
+      await expect(approve(venue(), amsterdam)).resolves.toMatch(/^0x/);
+    });
+
+    it("should hold the approve to its own limit", async () => {
+      await refused(approve(nameVenue, 400_000n, 80_001n));
+      chain.rules = "amsterdam";
+      await refused(approve(nameVenue, 400_000n, 165_001n), "intent");
+      await expect(approve(nameVenue, 400_000n, 165_000n)).resolves.toMatch(/^0x/);
+    });
+
+    it("should keep to Osaka's limits when a block doesn't say its rules, or can't be read", async () => {
+      chain.rules = "amsterdam";
+      for (const block of [() => ({ number: "0x64" }), () => ({ blockAccessListHash: null }), () => ({ blockAccessListHash: "0x" }), () => null]) {
+        chain.blockAnswer = block;
+        await refused(approve(nameVenue, 400_001n));
+      }
+      chain.blockAnswer = () => {
+        throw new RpcError("no answer", null);
+      };
+      await refused(approve(nameVenue, 400_001n));
+      await expect(approve(nameVenue, 400_000n)).resolves.toMatch(/^0x/);
+    });
+
+    it("should read an Estate's parcels itself, and sign nothing when it can't", async () => {
+      const size = (parcels: bigint) => scriptCall(chain, net.estate, parseAbi(["function getEstateSize(uint256) view returns (uint256)"]), "getEstateSize", parcels);
+      size(100n);
+      await refused(approve(order(net.estate), 680_001n));
+      size(9_559n);
+      await refused(approve(order(net.estate), 6_000_001n));
+      for (const key of [...chain.calls.keys()]) if (key.endsWith(toFunctionSelector("getEstateSize(uint256)"))) chain.calls.delete(key);
+      await refused(approve(order(net.estate), 400_000n), "unreadable");
     });
   });
 

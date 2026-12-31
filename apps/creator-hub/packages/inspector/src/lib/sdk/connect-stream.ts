@@ -18,6 +18,11 @@ export function clearRollbackMark(engine: IEngine): void {
   for (const mark of rollbackMarks.get(engine) ?? []) mark.pending = false;
 }
 
+const loadingEngines = new WeakSet<IEngine>();
+
+/** Whether what the engine reports now is the scene it gets when it connects, not an edit. */
+export const isLoadingScene = (engine: IEngine): boolean => loadingEngines.has(engine);
+
 /** `filter` leaves out the entities that this data layer doesn't hold. Returns what disconnects. */
 export function connectCrdtToEngine(
   engine: IEngine,
@@ -51,6 +56,9 @@ export function connectCrdtToEngine(
   Object.assign(transport, { name: `${engineKey}TransportClient` });
   engine.addTransport(transport);
 
+  // The data layer sends the whole scene first, and after it only what changes.
+  let hasScene = false;
+
   function onMessage(message: Uint8Array) {
     if (outgoingMessagesStream.closed) return;
     if (message.byteLength) {
@@ -59,7 +67,11 @@ export function connectCrdtToEngine(
       );
     }
     transport.onmessage!(message);
+    if (!hasScene) loadingEngines.add(engine);
+    // Applies the message, and reports its changes, before it returns.
     void engine.update(1);
+    loadingEngines.delete(engine);
+    hasScene = true;
   }
 
   consumeAllMessagesInto(dataLayerStream(outgoingMessagesStream), onMessage).catch(e => {

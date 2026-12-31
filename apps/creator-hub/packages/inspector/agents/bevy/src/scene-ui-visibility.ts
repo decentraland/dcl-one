@@ -46,6 +46,12 @@ export function sceneUiVisibleAfter(current: boolean, event: SceneRunEvent): boo
   return current;
 }
 
+/** What a `set-scene-frozen` message does to the scene. */
+export function freezeEvent(msg: { frozen: boolean; stopped?: boolean }): SceneRunEvent {
+  if (!msg.frozen) return 'play';
+  return msg.stopped ? 'stop' : 'pause';
+}
+
 export function showUiArgs(visible: boolean): string[] {
   return ['all', visible ? 'true' : 'false'];
 }

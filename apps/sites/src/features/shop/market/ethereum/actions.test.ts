@@ -3,7 +3,7 @@
 import { decodeFunctionData, encodeFunctionResult, keccak256, parseAbi, parseTransaction, toFunctionSelector, type Abi, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { actionGasCeiling, type EthereumAction } from "@shop/market/lib/ethereumActions";
+import { actionGasLimit, type EthereumAction } from "@shop/market/lib/ethereumActions";
 import { landNetwork } from "@shop/land/contracts";
 import { RENTALS_ABI } from "@shop/land/rentalsAbi";
 import { ensRegistryAbi, registrarAbi } from "@shop/names/name";
@@ -186,7 +186,7 @@ describe("an account's listing taken down on Ethereum", () => {
   });
 
   it("should review nothing that takes more gas than its ceiling, and never ask for more than it", async () => {
-    const ceiling = actionGasCeiling({ name: "unlist" } as never);
+    const ceiling = actionGasLimit({ name: "unlist" } as never, "osaka");
     chain.estimate = () => ceiling + 1n;
     const over = store(removal());
     await over.refresh();
@@ -743,7 +743,7 @@ describe("an account's token sold to an offer on Ethereum", () => {
     ["acceptOffer", acceptance],
   ] as const)("should offer the new fee when %s takes more at the send, and never pass its ceiling", async (name, purchase) => {
     if (name === "allowSales") now.allowed = false;
-    const ceiling = actionGasCeiling({ name } as never);
+    const ceiling = actionGasLimit({ name } as never, "osaka");
     const s = store(purchase());
     await s.refresh();
     chain.estimate = () => ceiling;
@@ -761,7 +761,7 @@ describe("an account's token sold to an offer on Ethereum", () => {
     if (name === "allowSales") now.allowed = false;
     const s = store(purchase());
     await s.refresh();
-    chain.estimate = () => actionGasCeiling({ name } as never) + 1n;
+    chain.estimate = () => actionGasLimit({ name } as never, "osaka") + 1n;
     expect(await s.confirm()).toBe(false);
     expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected" });
     expect(chain.sent).toEqual([]);
@@ -1062,7 +1062,7 @@ describe.each(["withdrawRental", "takeBack"] as const)("an account's LAND in the
   });
 
   it("should offer the new fee when it takes more at the send, and stop its gas at the ceiling", async () => {
-    const ceiling = actionGasCeiling({ name } as never);
+    const ceiling = actionGasLimit({ name } as never, "osaka");
     const s = store();
     await s.refresh();
     chain.estimate = () => ceiling;
@@ -1076,7 +1076,7 @@ describe.each(["withdrawRental", "takeBack"] as const)("an account's LAND in the
   it("should stop when it takes more than its ceiling at the send", async () => {
     const s = store();
     await s.refresh();
-    chain.estimate = () => actionGasCeiling({ name } as never) + 1n;
+    chain.estimate = () => actionGasLimit({ name } as never, "osaka") + 1n;
     expect(await s.confirm()).toBe(false);
     expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected" });
     expect(chain.sent).toEqual([]);

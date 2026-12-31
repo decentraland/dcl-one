@@ -75,7 +75,10 @@
   },
   "warnings": {
     "bundle": {
-      "main_crdt_kept": "main.crdt was not updated because the scene's main composite could not be built. The scene keeps its previous main.crdt until the composite is fixed."
+      "main_crdt_kept": "main.crdt was not updated because the scene's main composite could not be built. The scene keeps its previous main.crdt until the composite is fixed.",
+      "level_failed": "The level {{level}} can't be read, so the scene can't load it while it plays: {{error}}",
+      "level_script_missing": "The level {{level}} uses the script {{script}}, which is missing. The level can load without it.",
+      "levels_unsupported": "The scene has levels, but can't load them while it plays: its {{package}} is too old for that."
     }
   }
 }
