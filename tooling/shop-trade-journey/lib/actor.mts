@@ -10,6 +10,7 @@ import { issued } from "./credits.mts";
 import { givesCode, signsByEmail, type EmailAccount, type Mail } from "./email.mts";
 import { untraced, type StepTools } from "./evidence.mts";
 import { observers } from "./timing-views.mts";
+import { checkedRelay } from "./relay-access.mts";
 import { READS } from "./wallet.mts";
 import { listenToBell } from "./notifications.mts";
 import { maskAddresses } from "./report.mts";
@@ -28,7 +29,7 @@ export function relayFull(actors: Pick<Actor, "name" | "relay">[]): string | nul
 /** `mail`: it signs in by email, with no wallet. `filmedFrom`: when its page opened, which is where its video starts. `cut`: what its page tried to send that a wallet
  * that holds never signed, and that was cut off. `relayed`: what became of each call that its page gave the relay. `losesWallet`: from the
  * next page that it opens, its browser has no wallet, and keeps the rest. */
-export type Actor = { drainPayments?: () => Promise<void>; finishEmail?: (() => Promise<void>) & { closing?(): void }; checkLogin?: () => void; name: string; wallet: TestnetWallet; context: BrowserContext; page: Page; relay: RelayAnswer[]; relayed: Promise<Relayed>[]; cut: string[]; filmedFrom: number; mail?: Mail; losesWallet?: () => Promise<void>; useWallet?: (next: TestnetWallet) => void };
+export type Actor = { inTransferTab?: <T>(use: (tab: Page) => Promise<T>) => Promise<T>; drainPayments?: () => Promise<void>; finishEmail?: (() => Promise<void>) & { closing?(): void }; checkLogin?: () => void; name: string; wallet: TestnetWallet; context: BrowserContext; page: Page; relay: RelayAnswer[]; relayed: Promise<Relayed>[]; cut: string[]; filmedFrom: number; mail?: Mail; losesWallet?: () => Promise<void>; useWallet?: (next: TestnetWallet) => void };
 /** The transaction that the relay sent for a call, "none" when it said that it sent nothing, or null when nobody can tell. */
 type Relayed = Hex | "none" | null;
 
@@ -105,7 +106,7 @@ export const VIEWPORT = { width: 1440, height: 900 };
 /** `mail`: with one, it signs in by email, as `account` once that is known; `signedIn`: its window already is. */
 export async function openActor(
   browser: Browser,
-  opts: { originalPageOnly?: boolean; singlePage?: boolean; privateWindow?: boolean; inWorld?: boolean; emailGuard?: EmailGuard; transport?: Parameters<typeof testnetWallet>[0]["transport"]; name: string; key?: Hex; mail?: Mail; account?: EmailAccount; signedIn?: boolean; chainId?: number; allowedTo: string[] | Record<number, string[]>; sites: string; initScript?: string; videoDir?: string; holds: boolean },
+  opts: { transferCase?: string; originalPageOnly?: boolean; singlePage?: boolean; privateWindow?: boolean; inWorld?: boolean; emailGuard?: EmailGuard; transport?: Parameters<typeof testnetWallet>[0]["transport"]; name: string; key?: Hex; mail?: Mail; account?: EmailAccount; signedIn?: boolean; chainId?: number; allowedTo: string[] | Record<number, string[]>; sites: string; initScript?: string; videoDir?: string; holds: boolean },
 ): Promise<Actor> {
   const { name, sites, account } = opts;
   const { mail } = opts;
@@ -118,6 +119,19 @@ export async function openActor(
   const cut: string[] = [];
   let losesWallet: Actor["losesWallet"];
   let useWallet: Actor["useWallet"];
+  let inTransferTab: Actor["inTransferTab"];
+  let review: Page | undefined, active = false;
+  if (opts.originalPageOnly && !opts.singlePage && !mail && name === "A" && opts.holds &&
+      ["UC-20l", "UC-20o", "UC-20s"].includes(opts.transferCase ?? "")) {
+    inTransferTab = async use => {
+      if (active || !checkedRelay(wallet) || !wallet.holds) throw new Error("The transfer tab needs a verified relay simulation");
+      active = true;
+      try {
+        review ??= await context.newPage();
+        return await use(review);
+      } finally { active = false; }
+    };
+  }
   if (mail) {
     if (!opts.emailGuard) await signsByEmail(context, wallet, cut);
   } else {
@@ -129,7 +143,9 @@ export async function openActor(
     // Only the Shop's own top-level page may reach the wallet: no iframe, no other origin.
     await context.exposeBinding("__e2eWallet", (source, req: { method: string; params?: unknown[] }) => {
       const origin = URL.parse(source.frame.url())?.origin ?? "a page with no address";
-      if ((opts.singlePage || opts.originalPageOnly || (opts.inWorld && !opts.holds)) && (source.page !== page || source.frame !== page.mainFrame() || origin !== new URL(sites).origin)) {
+      const second = active && review && source.page === review && current === wallet && wallet.holds && checkedRelay(wallet);
+      if ((opts.singlePage || opts.originalPageOnly || (opts.inWorld && !opts.holds)) &&
+          ((source.page !== page && !second) || source.frame !== source.page.mainFrame() || origin !== new URL(sites).origin)) {
         cut.push("Only the original Shop page may ask the wallet");
         return { error: { code: 4100, message: "Unexpected wallet source" } };
       }
@@ -199,7 +215,7 @@ export async function openActor(
     };
     response.json().then(add, () => add(null));
   });
-  return { name, wallet, context, page, relay, relayed, cut, finishEmail, checkLogin, filmedFrom, useWallet, ...(mail ? { mail } : {}), ...(losesWallet ? { losesWallet } : {}) };
+  return { name, wallet, context, page, relay, relayed, cut, inTransferTab, finishEmail, checkLogin, filmedFrom, useWallet, ...(mail ? { mail } : {}), ...(losesWallet ? { losesWallet } : {}) };
 }
 
 /** A new page asks the wallet for its accounts again. Keep it locked across visits until the participant returns. */

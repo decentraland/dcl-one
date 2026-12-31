@@ -59,6 +59,83 @@ async function opened(holds: boolean, singlePage = false) {
 }
 
 describe("who reaches a window's wallet", () => {
+  for (const id of ["20o", "20l", "20s"]) it("allows only the second transfer tab during its step for UC-" + id, async () => {
+    const { localOrigin, localWallet } = await import("./relay-fixture.mts");
+    const { AMOY, SEPOLIA } = await import("./places.mts");
+    const { isolateRelay, envelope } = await import("./polygon-relay.mts");
+    const { generatePrivateKey } = await import("viem/accounts");
+    const { encodeFunctionData, erc721Abi } = await import("viem");
+    const frame = () => ({ url: () => localOrigin + "/shop" });
+    const tab = () => {
+      const main = frame();
+      return { mainFrame: () => main, url: () => main.url(), on() {}, async evaluate() {} };
+    };
+    const first = tab(), second = tab(), third = tab();
+    let pages = 0;
+    type Tab = ReturnType<typeof tab>;
+    type Call = (source: { page: Tab; frame: ReturnType<typeof frame> }, req: { method: string; params?: unknown[] }) =>
+      Promise<{ result?: unknown; error?: { code: number } }>;
+    let binding!: Call, post!: (route: unknown) => Promise<void>;
+    const context = {
+      setDefaultNavigationTimeout() {}, addInitScript: async () => {}, newPage: async () => ++pages === 1 ? first : second,
+      exposeBinding: async (name: string, handler: Call) => { if (name === "__e2eWallet") binding = handler; },
+      route: async (_: unknown, handler: typeof post) => { post = handler; },
+    };
+    const actor = await openActor({ newContext: async () => context } as unknown as Browser, {
+      name: "A", key: generatePrivateKey(), allowedTo: [], sites: localOrigin, holds: true, originalPageOnly: true,
+      transferCase: "UC-" + id, chainId: SEPOLIA.chain.id,
+    });
+    const { wallet } = actor;
+    localWallet(wallet);
+    const from = wallet.address;
+    const state = await isolateRelay(Object.assign(actor, { address: from }) as import("./scenarios.mts").Person, localOrigin, id);
+    const read = (page: Tab, source = page.mainFrame()) => binding({ page, frame: source }, { method: "eth_chainId" });
+    const call = encodeFunctionData({ abi: erc721Abi, functionName: "safeTransferFrom", args: [from, AMOY.mana, 1n] });
+    const typed = JSON.stringify({ domain: { name: "Transfer", chainId: AMOY.chain.id, verifyingContract: AMOY.marketplace },
+      types: { MetaTransaction: [{ name: "nonce", type: "uint256" }, { name: "functionSignature", type: "bytes" }] },
+      primaryType: "MetaTransaction", message: { nonce: "8", functionSignature: call } });
+    const submit = async (page: Tab) => {
+      const answer = await binding({ page, frame: page.mainFrame() }, { method: "eth_signTypedData_v4", params: [from, typed] });
+      assert.equal(answer.error, undefined);
+      const data = envelope(from, call, answer.result as import("viem").Hex, true);
+      await post({
+        request: () => ({ frame: page.mainFrame, method: () => "POST", url: () => localOrigin + "/transactions-api/v1/transactions",
+          postDataJSON: () => ({ transactionData: { from, params: [AMOY.marketplace, data] } }) }),
+        abort: async () => {}, fulfill: async () => {},
+      });
+    };
+    const inTab = async (run: () => Promise<void>) => actor.inTransferTab!(async page => {
+      assert.ok(page === (second as unknown));
+      assert.ok((await read(second)).result);
+      await run();
+    });
+    assert.ok((await read(first)).result);
+    if (id !== "20o") await inTab(async () => {});
+    const original = submit(first);
+    if (id !== "20l") await original;
+    else {
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(state.posts, 1);
+    }
+    await inTab(async () => {
+      if (id === "20o") await submit(second);
+      assert.equal(actor.cut.length, 0);
+      assert.equal((await read(third)).error?.code, 4100);
+      assert.equal((await read(second, frame())).error?.code, 4100);
+      second.mainFrame().url = () => SITE;
+      assert.equal((await read(second)).error?.code, 4100);
+    });
+    state.release();
+    await original;
+    second.mainFrame().url = () => localOrigin;
+    assert.equal((await read(second)).error?.code, 4100);
+    assert.equal(actor.cut.length, 4);
+    assert.equal(pages, 2);
+    assert.equal(state.posts, id === "20o" ? 2 : 1);
+    assert.equal(state.finished, state.posts);
+    assert.deepEqual(state.signed.map(r => r.nonce), id === "20o" ? [8n, 8n] : [8n]);
+  });
+
   it("restricts an isolated purchase to the original page, its main frame and the site's own origin", async () => {
     const { toWallet, page, main, from, actor } = await opened(true, true);
     const frame = Object.assign(main, { url: (): string => SITE });

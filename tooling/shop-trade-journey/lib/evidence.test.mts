@@ -569,6 +569,89 @@ describe("Evidence", () => {
     assert.ok(evidence.run.steps[1]!.stopped);
     assert.equal(evidence.run.steps[1]!.detail, "asked to buy");
   });
+  for (const kind of ["lost POL top-up", "lost MANA top-up", "already known", "late receipt", "preparation failed", "definite refusal", "top-up refused", "wrong receipt", "wrong reply hash"] as const) {
+    it("accounts for direct dispatch through a failed step — " + kind, async t => {
+      const { actors } = await filmed("direct", {});
+      const { clientAt, topUp, permissionFees, readFees } = await import("./funding.mts");
+      const { AMOY } = await import("./places.mts");
+      const { generatePrivateKey } = await import("viem/accounts");
+      const { keccak256, parseTransaction, http, toHex, parseEther } = await import("viem");
+      const { turns, whyStop } = await import("./mode.mts");
+      const endpoint = "http://127.0.0.1:8501";
+      const chain = clientAt(AMOY, endpoint);
+      const key = generatePrivateKey();
+      const a = actors[0]!;
+      const treasury = kind.includes("top-up");
+      const none = kind === "preparation failed" || kind === "definite refusal" || kind === "top-up refused";
+      const dispatched: string[] = [];
+      let visible = false, cleaned = false;
+      t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+        const { method, params, id } = JSON.parse(String(init.body));
+        const result = (value: unknown) => Response.json({ jsonrpc: "2.0", id, result: value });
+        const refused = (message: string) => Response.json({ jsonrpc: "2.0", id, error: { code: -32000, message } });
+        switch (method) {
+          case "eth_chainId": return result(toHex(AMOY.chain.id));
+          case "eth_getTransactionCount": return result("0x3");
+          case "eth_getBalance": return result(toHex(parseEther("10")));
+          case "eth_call": return result(toHex(parseEther("10"), { size: 32 }));
+          case "eth_estimateGas": return kind === "preparation failed" ? refused("execution reverted") : result("0x15000");
+          case "eth_getBlockByNumber": return result({ baseFeePerGas: "0x1", number: "0x1" });
+          case "eth_maxPriorityFeePerGas": return result("0x1");
+          case "eth_getTransactionReceipt": return result((visible || kind === "wrong receipt") && params[0] === dispatched[0] ?
+            { transactionHash: kind === "wrong receipt" ? HASH : params[0], gasUsed: "0x5208", effectiveGasPrice: "0x3b9aca00", logs: [], status: "0x1" } : null);
+          case "eth_sendRawTransaction": {
+            const hash = keccak256(params[0]);
+            dispatched.push(hash);
+            const tx = parseTransaction(params[0]);
+            assert.equal(tx.chainId, AMOY.chain.id);
+            if (kind === "top-up refused") return refused("insufficient funds for gas * price + value");
+            if (treasury) {
+              assert.equal(tx.value ?? 0n, kind.includes("POL") ? 1n : 0n);
+              if (kind.includes("MANA")) assert.ok(tx.data?.startsWith("0xa9059cbb"));
+              throw new Error("reply lost");
+            }
+            if (kind === "wrong reply hash") return result(HASH);
+            return refused(kind === "definite refusal" ? "insufficient funds for gas * price + value" : "already known");
+          }
+          default: throw new Error("unexpected method " + method);
+        }
+      });
+      a.wallet = testnetWallet({ key, transport: () => http(endpoint, { retryCount: 0 }) });
+      for (const actor of actors) {
+        actor.relayed = [];
+        Object.assign(actor.context, { close: async () => {}, tracing: { start: async () => {}, stop: async () => {} } });
+        Object.assign(actor.page, { video: () => null });
+      }
+      const run = record(["pay", "cleanup"]);
+      run.windows = actors.map(x => ({ name: x.name, role: "", address: "" }));
+      const evidence = new Evidence(newFolder(join(root, "dispatch")), run, txs => readFees(chain, txs), 1);
+      await evidence.film(actors);
+      await assert.rejects(evidence.step("pay", treasury ? "Treasury" : "A", async s => {
+        if (treasury) await topUp(chain, key, [{ to: AMOY.mana, name: "A", gas: kind.includes("MANA") ? 0n : 1n,
+          mana: kind.includes("MANA") ? 1n : 0n }], hash => s.dispatched(hash, "the treasury"), endpoint);
+        else await a.wallet.sendOwn({ to: AMOY.mana, data: "0x" });
+      }));
+      assert.equal(dispatched.length, kind === "preparation failed" ? 0 : 1);
+      await evidence.cleansUp([{ name: "cleanup", actor: "A", run: async () => { cleaned = true; } }]);
+      assert.ok(cleaned);
+      visible = kind === "late receipt";
+      await evidence.close(r => { r.spend = spendOf(r, []); });
+      assert.equal(outcome(run), "failed");
+      assert.deepEqual(run.steps.flatMap(step => step.tx.map(tx => tx.hash)), none ? [] : dispatched);
+      const total = totalGas(run.spend!);
+      assert.equal(total, none ? 0 : visible ? 0.000021 : Infinity);
+      if (!treasury && !none) {
+        const restored = await permissionFees(chain, "A", a.wallet);
+        assert.equal(restored?.tx[0]?.hash, dispatched[0]);
+        assert.equal(restored?.tx[0]?.fee, visible ? total : null);
+        assert.deepEqual(restored?.unresolved, []);
+      }
+      let started = false;
+      await turns<string>(0)("Amoy", { waits: async () => null, stops: async () => whyStop(total, 1, null),
+        sent: () => 0, run: async () => { started = true; return "next"; } });
+      assert.equal(started, none || visible);
+    });
+  }
   for (const kind of ["lost Credits purchase", "gateway", "ambiguous", "unpriced permission", "definite refusal", "late receipt", "settled mint"] as const) {
     it("starts the next paid case only with a known result after " + kind, async () => {
       const { actors } = await filmed("batch", {});

@@ -55,7 +55,7 @@ describe("topUp", () => {
   it("sends nothing through an RPC of another chain", async () => {
     const sent: Hex[] = [];
     const chain = { chain: sepolia, getChainId: async () => polygonAmoy.id } as unknown as ChainClient;
-    await assert.rejects(topUp(chain, `0x${"1".repeat(64)}`, [], (hash) => sent.push(hash)), /the RPC is on chain 80002, not Sepolia/);
+    await assert.rejects(topUp(chain, `0x${"1".repeat(64)}`, [], (hash) => { sent.push(hash); return () => sent.pop(); }), /the RPC is on chain 80002, not Sepolia/);
     assert.deepEqual(sent, []);
   });
 });
@@ -65,7 +65,7 @@ it("reports each permission restoration once, including a lost reply and a missi
   for (const network of [AMOY, SEPOLIA]) {
     const chain = { chain: network.chain, getTransactionReceipt: async (req: { hash: Hex }) => {
       if (req.hash === late) throw new Error("not mined");
-      return { gasUsed: 75000n, effectiveGasPrice: 3_000_000_000n };
+      return { transactionHash: req.hash, status: "success", gasUsed: 75000n, effectiveGasPrice: 3_000_000_000n };
     } } as unknown as ChainClient;
     assert.equal(await permissionFees(chain, "A", { sent: [], lost: 0 }), undefined);
     assert.deepEqual(await permissionFees(chain, "B", { sent: [hash, hash, late], lost: 1 }), {

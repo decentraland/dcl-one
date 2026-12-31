@@ -393,7 +393,7 @@ function polygonSteps(c: Context, id: Id, seed?: Seed): Step[] {
   let stale!: Locator;
   if (id === "20s" || id === "20l") steps.push({
     name: "A reviews the same transfer in a second tab before the simulated loss", part: "given", actor: "A",
-    async run() { stale = await review(await a.context.newPage()); },
+    async run() { stale = await a.inTransferTab!(review); },
   });
   const transfer = async (s: StepTools, reopen: boolean) => {
     if (reopen) await page.goto(tokenUrl(c.sites, token));
@@ -437,7 +437,7 @@ function polygonSteps(c: Context, id: Id, seed?: Seed): Step[] {
         if (id === "11o" || id === "20l") {
           await s.wait("the simulated relay to receive the signed request", async () => relay.posts === 1 ? true : undefined, PAGE_MS);
           if (buy) await page.reload({ waitUntil: "domcontentloaded" });
-          else {
+          else await a.inTransferTab!(async () => {
             await stale.click({ timeout: PAGE_MS });
             const message = await blockedTransfer(stale.page(), id);
             const original = a.page;
@@ -448,7 +448,7 @@ function polygonSteps(c: Context, id: Id, seed?: Seed): Step[] {
             await stale.page().getByRole("button", { name: "Try again", exact: true }).click();
             await stale.waitFor({ timeout: PAGE_MS });
             checkCounts(c, relay, 1, 0);
-          }
+          });
         }
       } finally { relay.release(); }
       await s.wait("the relay request to end", async () => relay.finished === 1 ? true : undefined, PAGE_MS);
@@ -465,13 +465,13 @@ function polygonSteps(c: Context, id: Id, seed?: Seed): Step[] {
   });
   if (id === "20s") steps.push({
     name: "Confirming the older review asks A to review again without a second send", part: "then", actor: "A",
-    async run() {
+    run: () => a.inTransferTab!(async () => {
       await stale.click({ timeout: PAGE_MS });
       const message = await blockedTransfer(stale.page(), "20s");
       await stale.page().getByRole("button", { name: "Try again", exact: true }).click();
       await stale.waitFor({ timeout: PAGE_MS });
       return message + " " + checkCounts(c, relay, 1);
-    },
+    }),
   });
   if (id === "20p") steps.push({
     name: "The simulated nonce moves from 8 to 9. The press that discovers this explains it and sends nothing",
@@ -543,13 +543,17 @@ function polygonSteps(c: Context, id: Id, seed?: Seed): Step[] {
       return firstWarning;
     },
   });
+  const retry = (run: Step["run"]): Step["run"] => id !== "20o" ? run : s => a.inTransferTab!(async tab => {
+    page = tab;
+    return run(s);
+  });
   if (replies.length > 1) steps.push({
     name: id === "16k" ? "Advance only A’s page clock three minutes. Press Authorize again and Try again once if warned. Compare the signature nonces before the simulated high-fee refusal" :
       id === "20q" ? "A tries again. The simulated relay now reports an unknown result (409)" :
       "A retries " + (id === "20o" ? "in another tab" : id === "20n" ? "after reloading" : id === "20p" ? "after the simulated nonce reaches 9" : "on this page") +
         ". Simulate high fees with explicit confirmation that this try wasn't sent",
     actor: "A", part: "when", asks: [check],
-    async run(s) {
+    run: retry(async s => {
       if (id === "16k") {
         checkCounts(c, relay, 1);
         await page.clock.setFixedTime(new Date(Date.now() + 180_000));
@@ -578,9 +582,8 @@ function polygonSteps(c: Context, id: Id, seed?: Seed): Step[] {
           s.note(permissionRetry(warning, a.wallet.wanted.length - relay.before - 1, relay.signed.map(r => r.nonce)));
         }
       } else {
-        if (id === "20o") page = await a.context.newPage();
-        else if (id === "20n") await page.reload();
-        else if (!advanced) await page.getByTestId("shop-transfer-unknown").getByRole("button", { name: "Close", exact: true }).click();
+        if (id === "20n") await page.reload();
+        else if (id !== "20o" && !advanced) await page.getByTestId("shop-transfer-unknown").getByRole("button", { name: "Close", exact: true }).click();
         await transfer(s, id === "20o" || advanced);
       }
       await s.wait("the second simulated request to finish", async () => relay.finished === 2 ? true : undefined, PAGE_MS);
@@ -595,7 +598,7 @@ function polygonSteps(c: Context, id: Id, seed?: Seed): Step[] {
           throw new Error("After the simulated high-fee refusal A sees “" + await dialog.innerText() + "”");
         return text;
       } else await uncertain(page, id);
-    },
+    }),
   });
   steps.push({
     name: local ? "One acceptance on local Amoy gives B the wearable. No wallet payment after the simulated lost reply" :

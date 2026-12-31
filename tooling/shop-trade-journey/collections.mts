@@ -194,7 +194,7 @@ const funds = (o: Setup, address: Hex, needs: bigint): Next => ({
   name: "The creator can pay the fee", part: "given", actor: "Treasury",
   async run(s) {
     const plan = planTopUps([{ to: address, name: "The creator", funds: await fundsOf(o.amoy, address), needs }], { gas: 0n, mana: 0n });
-    if (plan.length) await topUp(o.amoy, o.keys.treasury, plan, (hash) => s.sent(hash, "the treasury"), o.rpc);
+    if (plan.length) await topUp(o.amoy, o.keys.treasury, plan, (hash) => s.dispatched(hash, "the treasury"), o.rpc);
     return `It holds ${formatEther((await fundsOf(o.amoy, address)).mana)} MANA`;
   },
 });

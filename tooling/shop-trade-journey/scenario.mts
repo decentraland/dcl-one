@@ -139,7 +139,7 @@ function setupSteps(o: Setup, scenario: Scenario, a: Person, b: Person): Step[] 
           if (short) throw new Error(`the treasury is short of ${short} on ${on.name}`);
           return `A holds ${amount(fa, on)}; B holds ${amount(fb, on)}; the treasury covers the rest`;
         }
-        await topUp(chain, o.keys.treasury, plan, (hash) => s.sent(hash, "the treasury"), rpc);
+        await topUp(chain, o.keys.treasury, plan, (hash) => s.dispatched(hash, "the treasury"), rpc);
         await Promise.all([a, b].map((x) => x.page?.reload()));
         const [na, nb] = await funds();
         return `A holds ${amount(na, on)}; B holds ${amount(nb, on)}`;
@@ -227,7 +227,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
       const [name, key, address] = [x.toUpperCase(), keys[x], addresses[x]];
       if (!names.includes(x)) return { name, key, address } as Person;
       const by = x === "a" && email ? { ...email, emailGuard, signedIn: !scenario.signedOut?.includes(x) } : { key };
-      const window = await openActor(browser, { name, ...by, transport: walletTransport(o.at), chainId: scenario.polygonFirst || scenario.id === "UC-22e" ? SEPOLIA.chain.id : on.chain.id, allowedTo: allowedTo(o.item.contract, o.gas, x === "a" ? its : [], !!o.maskGas && x === "a"), sites: origin, ...(scenario.unfilmed || email ? {} : { videoDir: dir }), initScript: COVER_ADDRESSES, singlePage: isolated || scenario.id === "UC-18n", originalPageOnly: store || simulated, privateWindow: isolated || simulated || store || !!email || !!scenario.polygonFirst || !!scenario.inWorld, inWorld: scenario.inWorld, holds: isolated || !!scenario.polygonFirst || o.holds || (!!email && x !== "a") });
+      const window = await openActor(browser, { name, ...by, transport: walletTransport(o.at), chainId: scenario.polygonFirst || scenario.id === "UC-22e" ? SEPOLIA.chain.id : on.chain.id, allowedTo: allowedTo(o.item.contract, o.gas, x === "a" ? its : [], !!o.maskGas && x === "a"), sites: origin, ...(scenario.unfilmed || email ? {} : { videoDir: dir }), initScript: COVER_ADDRESSES, singlePage: isolated || scenario.id === "UC-18n", originalPageOnly: store || simulated, transferCase: simulated ? scenario.id : undefined, privateWindow: isolated || simulated || store || !!email || !!scenario.polygonFirst || !!scenario.inWorld, inWorld: scenario.inWorld, holds: isolated || !!scenario.polygonFirst || o.holds || (!!email && x !== "a") });
       if (scenario.polygonFirst || scenario.id === "UC-22e") {
         window.wallet.beforeSwitch = () => {
           window.cut.push("Network switch before choosing payment");

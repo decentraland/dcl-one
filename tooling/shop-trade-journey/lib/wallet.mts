@@ -5,7 +5,7 @@
 // It refuses any chain but Amoy and Sepolia, typed data whose domain (chainId or salt) names another
 // chain or none, transactions for a chain other than the current one, and transactions to a contract
 // outside `allowedTo`.
-import { BaseError, encodeAbiParameters, hashTypedData, keccak256, createPublicClient, createWalletClient, hexToString, http, HttpRequestError, TimeoutError, zeroAddress, type Chain, type Hex, type Transport } from "viem";
+import { BaseError, encodeAbiParameters, hashTypedData, keccak256, createPublicClient, createWalletClient, hexToString, http, RpcRequestError, zeroAddress, type Chain, type Hex, type Transport } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { polygonAmoy, sepolia } from "viem/chains";
 import { getTransactionError } from "viem/utils";
@@ -13,6 +13,22 @@ import { asSigned, askedToSend, askedToSign, type Asked, type TypedData } from "
 import { checkedRelay } from "./relay-access.mts";
 import { feesFor } from "./fees.mts";
 import type { Issued } from "./credits.mts";
+
+/** Record the signed bytes' own hash before the node can lose the response. */
+export async function dispatch(raw: Hex, record: (hash: Hex) => () => void, send: () => Promise<Hex>): Promise<Hex> {
+  const hash = keccak256(raw);
+  const refused = record(hash);
+  try {
+    const reply = await send();
+    if (reply?.toLowerCase() !== hash) throw new Error("The node did not confirm the signed transaction's hash");
+    return hash;
+  } catch (error) {
+    // A timeout, an old nonce or "already known" can all follow acceptance.
+    if (error instanceof BaseError && error.walk(e => e instanceof RpcRequestError && e.code === -32000 &&
+        e.details === "insufficient funds for gas * price + value")) refused();
+    throw error;
+  }
+}
 
 export const TESTNETS: Record<number, Chain> = { [polygonAmoy.id]: polygonAmoy, [sepolia.id]: sepolia };
 
@@ -76,7 +92,7 @@ export type TestnetWallet = {
   beforePayment?: () => Promise<void>;
   beforeOffer?: () => Promise<void>;
   dropNextReply?: boolean;
-  /** How many it gave to the chain's node and got no answer for: they may have gone out. */
+  /** Submissions without a traceable hash. Locally signed sends retain their hash in sent. */
   lost: number;
   /** Told what the wallet is asked, before it answers: where a person's wallet opens its window. */
   onAsked?: (what: string) => Promise<void>;
@@ -243,12 +259,16 @@ export function testnetWallet(opts: {
     const serializedTransaction = await w.signTransaction(ready);
     request?.intervals?.push({ start: signing, end: Date.now() });
     wallet.submissions++;
-    const hash = await w.sendRawTransaction({ serializedTransaction }).catch((e: unknown) => {
-      if (e instanceof BaseError && e.walk((x) => x instanceof HttpRequestError || x instanceof TimeoutError)) wallet.lost += 1;
+    const hash = await dispatch(serializedTransaction, id => {
+      wallet.sent.push(id);
+      return () => {
+        const index = wallet.sent.lastIndexOf(id);
+        if (index >= 0) wallet.sent.splice(index, 1);
+      };
+    }, () => w.sendRawTransaction({ serializedTransaction })).catch((e: unknown) => {
       // With the words for what the node refused, as no funds for the gas.
       throw getTransactionError(e as Error, { ...ready, account } as never);
     });
-    wallet.sent.push(hash);
     if (wallet.dropNextReply) {
       wallet.dropNextReply = false;
       throw new Error("The connection was lost while waiting for the wallet's reply");

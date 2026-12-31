@@ -185,6 +185,7 @@ export type StepTools = {
    * step waits for, which it pictures itself. */
   screen(awaited?: Locator): Promise<void>;
   note(text: string): void;
+  dispatched(hash: Hex, by: string): () => void;
   sent(hash: Hex, by: string): void;
   /** The Shop asked the wallet for a permission. */
   permission(): void;
@@ -375,6 +376,11 @@ export class Evidence {
           }
         }),
       note: (text) => void record.notes.push(text),
+      dispatched: (hash, by) => {
+        const tx = { hash, by };
+        record.tx.push(tx);
+        return () => { record.tx = record.tx.filter(row => row !== tx); };
+      },
       sent: (hash, by) => void record.tx.push({ hash, by }),
       permission: () => void record.permissions++,
       permissions: () => record.permissions,
