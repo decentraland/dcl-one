@@ -1,6 +1,6 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
-import { LinkIcon, MenuBookOutlinedIcon } from '/@/atoms/icons-material';
+import { LinkIcon } from '/@/atoms/icons-material';
 import { t } from '/@/modules/store/translation/utils';
 import { tutorials } from '/@/modules/tutorials';
 import { openLearnResource } from '/@/lib/openLearnResource';
@@ -8,6 +8,8 @@ import { openLearnResource } from '/@/lib/openLearnResource';
 import { Container } from '../Container';
 import { ContentCard, ContentCardGrid } from '../ContentCard';
 import { DialogButton } from '../DialogButton';
+import { DocumentationIcon } from '../Icons';
+import { LearnTab, LearnTabs } from '../LearnTabs';
 import { Navbar, NavbarItem } from '../Navbar';
 import { Title } from '../Title';
 
@@ -46,33 +48,6 @@ const MORE = [
   { url: 'https://docs.decentraland.org/contributor/', title: 'Open Protocol Docs' },
 ];
 
-type SectionProps = { title: string; onSeeAll?: () => void; children: ReactNode };
-
-function Section({ title, onSeeAll, children }: SectionProps) {
-  return (
-    <section className={styles.section}>
-      <Title
-        level="section"
-        value={title}
-        actions={
-          onSeeAll && (
-            <DialogButton
-              type="button"
-              tone="outline"
-              size="sm"
-              aria-label={`${t('learn.see_all')}: ${title}`}
-              onClick={onSeeAll}
-            >
-              {t('learn.see_all')}
-            </DialogButton>
-          )
-        }
-      />
-      <ContentCardGrid>{children}</ContentCardGrid>
-    </section>
-  );
-}
-
 function linkCards(links: { url: string; title: string }[], icon: ReactNode) {
   return links.map(({ url, title }) => (
     <ContentCard
@@ -87,6 +62,8 @@ function linkCards(links: { url: string; title: string }[], icon: ReactNode) {
 
 export function LearnPage() {
   const navigate = useNavigate();
+  const [tab, setTab] = useState(LearnTab.VIDEOS);
+  const showVideos = tab === LearnTab.VIDEOS;
 
   return (
     <main className="LearnPage">
@@ -94,28 +71,45 @@ export function LearnPage() {
       <Container>
         <div className={styles.content}>
           <Title value={t('learn.header.title')} />
-          <Section
-            title={t('learn.header.videos')}
-            onSeeAll={() => navigate('/learn/videos')}
-          >
-            {tutorials.map(({ id, list, title }) => (
-              <ContentCard
-                key={id}
-                title={title}
-                imageUrl={`https://img.youtube.com/vi/${id}/mqdefault.jpg`}
-                onClick={() =>
-                  openLearnResource('learn', 'video', title, `https://youtu.be/${id}?list=${list}`)
-                }
-              />
-            ))}
-          </Section>
-          <Section
-            title={t('learn.header.docs')}
-            onSeeAll={() => navigate('/learn/docs')}
-          >
-            {linkCards(DOCS, <MenuBookOutlinedIcon />)}
-          </Section>
-          <Section title={t('learn.header.more')}>{linkCards(MORE, <LinkIcon />)}</Section>
+          <div className={styles.bar}>
+            <LearnTabs
+              value={tab}
+              onChange={setTab}
+            />
+            <DialogButton
+              type="button"
+              tone="outline"
+              size="sm"
+              aria-label={`${t('learn.see_all')}: ${t(showVideos ? 'learn.header.videos' : 'learn.header.docs')}`}
+              onClick={() => navigate(showVideos ? '/learn/videos' : '/learn/docs')}
+            >
+              {t('learn.see_all')}
+            </DialogButton>
+          </div>
+          <ContentCardGrid>
+            {showVideos ? (
+              tutorials.map(({ id, list, title }) => (
+                <ContentCard
+                  key={id}
+                  title={title}
+                  imageUrl={`https://img.youtube.com/vi/${id}/mqdefault.jpg`}
+                  onClick={() =>
+                    openLearnResource(
+                      'learn',
+                      'video',
+                      title,
+                      `https://youtu.be/${id}?list=${list}`,
+                    )
+                  }
+                />
+              ))
+            ) : (
+              <>
+                {linkCards(DOCS, <DocumentationIcon />)}
+                {linkCards(MORE, <LinkIcon />)}
+              </>
+            )}
+          </ContentCardGrid>
         </div>
       </Container>
     </main>

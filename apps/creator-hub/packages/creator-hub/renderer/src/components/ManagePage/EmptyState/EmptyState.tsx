@@ -12,7 +12,7 @@ import { InfoTip } from '../InfoTip';
 
 import styles from './EmptyState.module.css';
 
-type EmptyStateIcon = 'wave' | 'world' | 'land' | 'analytics';
+export type EmptyStateIcon = 'account' | 'world' | 'land' | 'analytics';
 
 type EmptyStateAction = {
   label: string;
@@ -24,7 +24,7 @@ type EmptyStateAction = {
 type EmptyStateInfo = { label: string; text: string; readMoreUrl: string };
 
 const EMPTY_STATE_ICONS = {
-  wave: EmptySignedOut,
+  account: EmptySignedOut,
   world: EmptyWorlds,
   land: EmptyLands,
   analytics: EmptyAnalytics,
@@ -42,12 +42,17 @@ type Props = {
   info?: EmptyStateInfo;
   description?: ReactNode;
   action?: EmptyStateAction;
+  /** `page` for a view that stands in for the whole page, such as the signed-out ones. */
+  size?: 'section' | 'page';
 };
 
 /** A page's empty, signed-out and error views (Figma empty-view). */
-export function EmptyState({ icon, title, info, description, action }: Props) {
+export function EmptyState({ icon, title, info, description, action, size = 'section' }: Props) {
   return (
-    <section className={styles.root}>
+    <section
+      className={styles.root}
+      data-size={size}
+    >
       {icon && (
         <img
           className={styles.illustration}
@@ -73,7 +78,7 @@ export function EmptyState({ icon, title, info, description, action }: Props) {
       {action && (
         <DialogButton
           type="button"
-          size="lg"
+          size={size === 'page' ? 'dialog' : 'lg'}
           tone={TONE_BY_VARIANT[action.variant]}
           data-testid={action.testId}
           onClick={action.onClick}

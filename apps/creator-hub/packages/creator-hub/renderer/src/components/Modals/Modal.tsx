@@ -64,6 +64,7 @@ export function Modal({
   'data-testid': testId,
 }: ModalProps) {
   const titleId = useId();
+  const subtitleId = useId();
   const showClose = !!onClose && !hideClose;
   const hasTitleBar = !!onClose || !!onBack;
 
@@ -74,7 +75,7 @@ export function Modal({
       onClose={onClose ? reason => onClose(undefined, closeReasons[reason]) : undefined}
       aria-label={ariaLabel}
       aria-labelledby={ariaLabelledBy ?? (title && !ariaLabel ? titleId : undefined)}
-      aria-describedby={ariaDescribedBy}
+      aria-describedby={ariaDescribedBy ?? (subtitle ? subtitleId : undefined)}
       data-testid={testId}
       className={cx(styles.paper, styles[size])}
       backdropClassName={cx(styles.root, className)}
@@ -119,7 +120,14 @@ export function Modal({
             {title}
           </h2>
         )}
-        {subtitle && <p className={styles.subtitle}>{subtitle}</p>}
+        {subtitle && (
+          <p
+            id={subtitleId}
+            className={styles.subtitle}
+          >
+            {subtitle}
+          </p>
+        )}
         {children}
         {actions && <div className={styles.actions}>{actions}</div>}
       </div>

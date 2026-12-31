@@ -4,6 +4,10 @@
   gap: 20px;
 }
 
+.grid:has(> .card[data-doc]) {
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+}
+
 /* A thumbnail above a 110px text block; the doc cards put a 48px icon in the thumbnail's place. */
 .card {
   position: relative;
@@ -16,8 +20,9 @@
   cursor: pointer;
 }
 
-.card[data-doc]:has(.description) {
-  height: 210px;
+.card[data-doc] {
+  aspect-ratio: 416 / 260;
+  min-height: 210px;
 }
 
 /* Figma's inside stroke: drawn over the content so the thumbnail keeps its full size. */
@@ -102,7 +107,8 @@
   padding: 20px;
 }
 
-.info:has(.description, .meta) {
+.info:has(.description, .meta),
+.card[data-doc] .info {
   height: 110px;
 }
 

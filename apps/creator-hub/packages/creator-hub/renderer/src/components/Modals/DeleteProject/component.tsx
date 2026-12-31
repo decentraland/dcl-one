@@ -1,5 +1,4 @@
 import { useCallback, useState } from 'react';
-import Alert from '/@/atoms/Alert';
 import Checkbox from '/@/atoms/Checkbox';
 
 import { t } from '/@/modules/store/translation/utils';
@@ -22,6 +21,7 @@ export function DeleteProject({ open, project, onClose, onSubmit }: Props) {
     <Modal
       open={open}
       title={t('modal.delete_project.title', { title: project.title })}
+      subtitle={t('modal.delete_project.files_warning')}
       size="tiny"
       className="DeleteProjectModal"
       actions={
@@ -50,15 +50,6 @@ export function DeleteProject({ open, project, onClose, onSubmit }: Props) {
       >
         {t('modal.delete_project.files_checkbox')}
       </Checkbox>
-
-      {shouldDeleteFiles && (
-        <Alert
-          severity="error"
-          className="delete-files-warning"
-        >
-          {t('modal.delete_project.files_warning')}
-        </Alert>
-      )}
     </Modal>
   );
 }

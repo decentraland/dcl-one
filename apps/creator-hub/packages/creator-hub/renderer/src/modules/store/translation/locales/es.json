@@ -456,7 +456,7 @@
     "delete_project": {
       "title": "Estas seguro que quieres eliminar {title} de 'Mis Escenas'?",
       "files_checkbox": "También eliminar los archivos de la escena de mi computadora",
-      "files_warning": "Los archivos de la escena se eliminarán permanentemente de tu computadora, no podrás acceder a esta escena nuevamente."
+      "files_warning": "Eliminar los archivos de la escena de tu computadora es permanente: no podrás volver a acceder a esta escena."
     },
     "rename_folder": {
       "title": "Renombrar Carpeta",
@@ -932,7 +932,7 @@
       "title": "Informar un problema",
       "description": {
         "label": "¿Qué salió mal?",
-        "placeholder": "Describe qué estabas haciendo y qué salió mal.",
+        "placeholder": "Describe qué estabas haciendo y qué salió mal durante el proceso",
         "counter": "{count}/{max}"
       },
       "contact": {
@@ -1097,27 +1097,21 @@
       "title": "Más"
     },
     "cards": {
-      "create": {
-        "title": "Crear",
-        "submit_event": {
-          "title": "Enviar Evento",
-          "description": "Organiza tu propio evento en Decentraland."
-        },
-        "collections": {
-          "title": "Colecciones",
-          "description": "Crea, revisa y publica tus colecciones de Vestimentas y Animaciones."
-        }
+      "create_event": {
+        "title": "Crear Evento",
+        "description": "Organiza tu propio evento en Decentraland."
       },
-      "manage": {
-        "title": "Gestionar",
-        "names": {
-          "title": "Nombres",
-          "description": "Reclama tu nombre único y asígnalo a tu avatar o a tus parcelas."
-        },
-        "land": {
-          "title": "Tierras",
-          "description": "Publica Escenas, crea Estates y gestiona los permisos de tu TIERRA."
-        }
+      "collections": {
+        "title": "Crear Colecciones",
+        "description": "Crea, revisa y publica tus colecciones de Vestimentas y Animaciones."
+      },
+      "names": {
+        "title": "Reclamar Nombres",
+        "description": "Reclama tu nombre único y asígnalo a tu avatar o a tus parcelas."
+      },
+      "land": {
+        "title": "Gestionar Tierras",
+        "description": "Publica Escenas, crea Estates y gestiona los permisos de tu TIERRA."
       }
     }
   },
@@ -1149,8 +1143,7 @@
     "header": {
       "title": "Aprender",
       "videos": "Videos",
-      "docs": "Documentación",
-      "more": "Más"
+      "docs": "Documentación"
     },
     "see_all": "Ver Más",
     "videos": {
@@ -1177,8 +1170,7 @@
       "unpublished": "No publicado"
     },
     "sign_in": {
-      "title": "¡Hola!",
-      "description": "Inicia sesión para empezar a gestionar tus Mundos y LANDs.",
+      "title": "Inicia sesión para empezar a gestionar tus Worlds y LANDs.",
       "action": "Iniciar sesión"
     },
     "empty_list": {
@@ -1812,7 +1804,7 @@
       "genesis_city": "Genesis City ({coords})"
     },
     "sign_in": {
-      "title": "Inicia sesión para ver las analíticas de tus Places"
+      "title": "Inicia sesión para ver las analíticas de tus places"
     },
     "no_data_yet": "Aún no hay datos",
     "no_data_yet_description": "Esta escena no tiene datos en la última exportación. Si se publicó hace poco, vuelve a revisar después de la próxima.",

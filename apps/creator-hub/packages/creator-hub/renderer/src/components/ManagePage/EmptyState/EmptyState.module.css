@@ -61,3 +61,12 @@
   justify-content: center;
   gap: 8px;
 }
+
+.root[data-size="page"] {
+  gap: 20px;
+  width: 100%;
+}
+
+.root[data-size="page"] .title {
+  font-size: 1.875rem;
+}

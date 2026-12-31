@@ -141,11 +141,16 @@ describe('ManagePage', () => {
   afterEach(cleanup);
 
   describe('when signed out', () => {
-    it('should greet and offer to sign in, with no view bar', () => {
+    it('should say why and offer to sign in, with no view bar', () => {
       renderPage({ isSignedIn: false });
 
       expect(screen.getByRole('heading', { level: 1, name: 'Manage' })).toBeTruthy();
-      expect(screen.getByRole('heading', { level: 2, name: 'Hi there!' })).toBeTruthy();
+      expect(
+        screen.getByRole('heading', {
+          level: 2,
+          name: 'Sign in to start managing your Worlds & LANDs.',
+        }),
+      ).toBeTruthy();
       expect(screen.getByRole('button', { name: 'Sign In' })).toBeTruthy();
       expect(screen.queryByRole('tablist')).toBeNull();
     });

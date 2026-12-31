@@ -1,20 +1,22 @@
 import { t } from '/@/modules/store/translation/utils';
 
-import { EmptyState } from '../ManagePage/EmptyState';
+import { EmptyState, type EmptyStateIcon } from '../ManagePage/EmptyState';
 
 type Props = {
+  icon: EmptyStateIcon;
   onClickSignIn: () => void;
   /** Why this page needs an account, in its own words. */
   title: string;
 };
 
-export function SignInCard({ onClickSignIn, title }: Props) {
+export function SignInCard({ icon, onClickSignIn, title }: Props) {
   return (
     <div className="SignInCard">
       <EmptyState
-        icon="wave"
+        icon={icon}
+        size="page"
         title={title}
-        action={{ label: t('manage.sign_in.action'), variant: 'primary', onClick: onClickSignIn }}
+        action={{ label: t('manage.sign_in.action'), variant: 'tertiary', onClick: onClickSignIn }}
       />
     </div>
   );

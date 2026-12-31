@@ -21,8 +21,6 @@ import styles from './ReportIssue.module.css';
 
 type Status = 'editing' | 'sending' | FeedbackDelivery | 'failed';
 
-type CounterState = 'over' | 'shown' | 'hidden';
-
 const NATIVE_TEXTAREA = 'textarea' as ComponentProps<typeof FormTextInput>['inputComponent'];
 
 type Props = {
@@ -41,7 +39,6 @@ export function ReportIssue({ open, source, associatedEventId, onClose }: Props)
   const contactErrorId = useId();
   const logsHintId = useId();
   const [message, setMessage] = useState('');
-  const [descriptionFocused, setDescriptionFocused] = useState(false);
   const [contactValue, setContactValue] = useState('');
   const [contactBlurred, setContactBlurred] = useState(false);
   const [includeLogs, setIncludeLogs] = useState(true);
@@ -51,7 +48,6 @@ export function ReportIssue({ open, source, associatedEventId, onClose }: Props)
   const contactInvalid = !!contact && !isValidContact(contact);
   const showContactError = contactBlurred && contactInvalid;
   const overLimit = message.length > FEEDBACK_MESSAGE_MAX_LENGTH;
-  const counter: CounterState = overLimit ? 'over' : descriptionFocused ? 'shown' : 'hidden';
   const sending = status === 'sending';
   const delivered = status === 'sent' || status === 'queued' || status === 'unknown';
 
@@ -160,21 +156,18 @@ export function ReportIssue({ open, source, associatedEventId, onClose }: Props)
             error={overLimit}
             placeholder={t('modal.report_issue.description.placeholder')}
             onChange={event => setMessage(event.target.value)}
-            onFocus={() => setDescriptionFocused(true)}
-            onBlur={() => setDescriptionFocused(false)}
             inputProps={{ 'aria-invalid': overLimit, 'aria-describedby': counterId }}
           />
           <span
             className={`${contactForm.fieldError} ${styles.errorLine} ${styles.counter}`}
             id={counterId}
-            data-state={counter}
+            data-over={overLimit || undefined}
           >
-            {counter === 'over' && <WarningIcon />}
-            {counter !== 'hidden' &&
-              t('modal.report_issue.description.counter', {
-                count: String(message.length),
-                max: String(FEEDBACK_MESSAGE_MAX_LENGTH),
-              })}
+            {overLimit && <WarningIcon />}
+            {t('modal.report_issue.description.counter', {
+              count: String(message.length),
+              max: String(FEEDBACK_MESSAGE_MAX_LENGTH),
+            })}
           </span>
         </Field>
         <Field>
@@ -220,7 +213,7 @@ export function ReportIssue({ open, source, associatedEventId, onClose }: Props)
           )}
         </Field>
         <div className={styles.logsOption}>
-          <CheckRow>
+          <CheckRow className={styles.logsLabel}>
             <SelectCheckbox
               checked={includeLogs}
               disabled={sending}

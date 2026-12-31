@@ -43,7 +43,7 @@ export function SceneList({ projects, sortBy, onSort }: Props) {
               </DialogButton>
               <DialogButton
                 type="button"
-                tone="primary"
+                tone="secondary"
                 size="md"
                 data-testid="scene-list-templates-button"
                 onClick={() => navigate('/templates')}

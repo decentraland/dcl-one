@@ -64,35 +64,5 @@
 /* Learn tabs ------------------------------------------------------------ */
 
 .HomePage .LearnTabs {
-  display: flex;
-  gap: 8px;
   margin-top: 16px;
-}
-
-.HomePage .LearnTab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 14px;
-  border-radius: 20px;
-  border: 1px solid var(--transparent-gray-light);
-  background: transparent;
-  color: var(--text-on-secondary);
-  font-family: var(--font-family);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-  cursor: pointer;
-}
-
-.HomePage .LearnTab:hover {
-  background-color: var(--transparent-gray-dark);
-  color: var(--text);
-}
-
-.HomePage .LearnTab.active {
-  background-color: var(--card);
-  border-color: transparent;
-  color: var(--text);
 }

@@ -157,6 +157,7 @@ export function AnalyticsDetailPage() {
         {/* Before the loading branch: with nothing in flight, `idle` is not a wait. */}
         {!isSignedIn && !isSigningIn ? (
           <SignInCard
+            icon="analytics"
             onClickSignIn={signIn}
             title={t('analytics.sign_in.title')}
           />

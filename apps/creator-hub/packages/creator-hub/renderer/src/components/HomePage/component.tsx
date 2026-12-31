@@ -4,8 +4,6 @@ import { useDispatch, useSelector } from 'react-redux';
 import { cx } from '/@/lib/cx';
 import {
   ChevronRightIcon,
-  MovieOutlinedIcon,
-  MenuBookOutlinedIcon,
   RocketLaunchOutlinedIcon,
   CodeIcon,
   AccountTreeOutlinedIcon,
@@ -29,11 +27,12 @@ import { UpdateAvailableModal } from '../Modals/UpdateAvailableModal';
 import { CreateProject } from '../Modals/CreateProject';
 import { Navbar, NavbarItem } from '../Navbar';
 import { ContentCard } from '../ContentCard';
+import { LearnTab, LearnTabs } from '../LearnTabs';
 import { templateCodeAction } from '../TemplatesPage/code-action';
 import { Footer } from '../Footer';
 import { Title } from '../Title';
 import { CreatorFundBanner } from './CreatorFundBanner';
-import { DOCS, LearnTab, VIDEOS } from './resources';
+import { DOCS, VIDEOS } from './resources';
 import type { NewProjectPayload, RowProps } from './types';
 
 import './styles.css';
@@ -207,22 +206,10 @@ const LearnRow: React.FC = React.memo(() => {
       onClickTitle={handleSeeAll}
     >
       <div className="LearnTabs">
-        <button
-          className={cx('LearnTab', { active: tab === LearnTab.VIDEOS })}
-          data-testid="learn-tab-videos"
-          onClick={() => setTab(LearnTab.VIDEOS)}
-        >
-          <MovieOutlinedIcon fontSize="small" />
-          {t('home.rows.learn.videos')}
-        </button>
-        <button
-          className={cx('LearnTab', { active: tab === LearnTab.DOCS })}
-          data-testid="learn-tab-docs"
-          onClick={() => setTab(LearnTab.DOCS)}
-        >
-          <MenuBookOutlinedIcon fontSize="small" />
-          {t('home.rows.learn.documentation')}
-        </button>
+        <LearnTabs
+          value={tab}
+          onChange={setTab}
+        />
       </div>
       <div className="HomeCardList">
         {tab === LearnTab.VIDEOS

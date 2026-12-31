@@ -66,13 +66,23 @@ describe('DeleteProject', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('should submit with the files choice and warn when the files go too', () => {
+  it('should describe itself with the warning about deleting files, before the checkbox', () => {
+    renderModal();
+
+    const warning = screen.getByText(t('modal.delete_project.files_warning'));
+    expect(screen.getByRole('dialog').getAttribute('aria-describedby')).toBe(warning.id);
+    expect(
+      warning.compareDocumentPosition(screen.getByRole('checkbox')) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it('should submit with the files choice', () => {
     const { onSubmit } = renderModal();
 
     fireEvent.click(
       screen.getByRole('checkbox', { name: t('modal.delete_project.files_checkbox') }),
     );
-    expect(screen.getByText(t('modal.delete_project.files_warning'))).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: t('modal.confirm') }));
 
     expect(onSubmit).toHaveBeenCalledWith(project, true);

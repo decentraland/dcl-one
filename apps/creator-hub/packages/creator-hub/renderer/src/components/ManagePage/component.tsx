@@ -17,6 +17,7 @@ import { getLandName } from '/@/modules/store/management/utils';
 import { Navbar, NavbarItem } from '../Navbar';
 import { Loader } from '../Loader';
 import { Container } from '../Container';
+import { SignInCard } from '../SignInCard';
 import { TransferLandModal } from '../Modals/TransferLandModal';
 import { ManagedProjectsList } from './ManagedProjectsList';
 import { LandProjectsList } from './LandProjectsList';
@@ -175,11 +176,10 @@ export function ManagePage() {
             {t('manage.header.title')}
           </h1>
           {!isSignedIn && !isSigningIn ? (
-            <EmptyState
-              icon="wave"
+            <SignInCard
+              icon="account"
               title={t('manage.sign_in.title')}
-              description={t('manage.sign_in.description')}
-              action={{ label: t('manage.sign_in.action'), variant: 'primary', onClick: signIn }}
+              onClickSignIn={signIn}
             />
           ) : (
             <>

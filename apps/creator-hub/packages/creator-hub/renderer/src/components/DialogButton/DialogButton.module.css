@@ -19,28 +19,28 @@
   text-transform: uppercase;
 }
 
-.root[data-tone='primary'] {
+.root[data-tone="primary"] {
   background-color: var(--brand);
 }
 
-.root[data-tone='outline'] {
+.root[data-tone="outline"] {
   background-color: transparent;
-  box-shadow: inset 0 0 0 1px var(--palette-whiteTransparent-blurry);
+  box-shadow: inset 0 0 0 1.5px var(--palette-whiteTransparent-blurry);
 }
 
-.root[data-size='lg'] {
+.root[data-size="lg"] {
   height: 46px;
   padding: 0 32px;
   font-size: 1rem;
 }
 
-.root[data-size='md'] {
+.root[data-size="md"] {
   height: 40px;
   padding: 0 16px;
   font-size: 0.875rem;
 }
 
-.root[data-size='sm'] {
+.root[data-size="sm"] {
   gap: 6px;
   height: 32px;
   padding: 0 12px;
@@ -54,7 +54,7 @@
   background-color: var(--palette-whiteTransparent-soft);
 }
 
-.root[data-tone='primary']:hover:not(:disabled) {
+.root[data-tone="primary"]:hover:not(:disabled) {
   background-color: var(--primary-hover);
 }
 
