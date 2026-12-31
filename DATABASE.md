@@ -10113,6 +10113,11 @@ establish a third-party transfer or dissolution from published LAND alone.
 Only a transfer verdict based on venue custody requires the Rentals publication.
 Writes hold shared locks on the observed cursor rows until commit, so a concurrent
 rewind or ordinary cursor update waits for the write transaction.
+A PATCH that changes nothing reads both cursors without a lock: overlapping
+shared locks would hold the walks back for as long as they keep coming. One
+that writes, like the status job, takes its listing and asset rows first and the
+Rentals cursor after them, in the order of the Rentals fold. If a publication
+moved meanwhile, the PATCH decides again, at most three times.
 
 Nodes that do not walk the NFT index read listing assets
 from the configured marketplace subgraph. The subgraph reports transfer time
