@@ -1311,6 +1311,7 @@ export async function watchGroup(deps: CheckoutDeps, progress: GroupProgress): P
       return { status: "pending", txHash: progress.txHash };
     }
     if (direct) await raiseDirectFloorLocked(direct.auth, direct.buyer, block, direct.locks);
+    store.takeMoved();
     const moved = movedOn(store, progress);
     if (moved) return moved;
     dispatchSafe(store, progress.keyId, { type: "confirmed", txHash: progress.txHash });
@@ -1337,6 +1338,7 @@ async function followCredit(deps: CheckoutDeps, progress: GroupProgress): Promis
   if (!restored || restored.method !== "credits" || !creditIds) return waiting;
   try {
     const found = await findCreditRecords(ctx.buyer, creditIds, ctx.client);
+    store.takeMoved();
     const moved = movedOn(store, progress);
     if (moved) return moved;
     const records = creditIds.map((id) => found.get(id.toLowerCase()) ?? []);

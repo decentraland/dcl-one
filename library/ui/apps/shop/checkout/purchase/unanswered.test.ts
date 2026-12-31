@@ -1142,6 +1142,46 @@ describe("a MANA payment whose answer was lost", () => {
         expect(b.tab().store.getSnapshot()).toMatchObject({ lines: [], checkout: null });
       });
 
+      describe("confirmed by its receipt", () => {
+        it("is told by both tabs, though one closed it first: each shows its receipt", async () => {
+          const b = await unconfirmed();
+          const other = b.tab();
+          b.relay.mine(1);
+          expect(await b.checkAgain()).toEqual({ status: "confirmed", txHash: hashOf(1) });
+          b.store.removeLines(b.group().lineIds);
+          b.store.replaceCheckout(null);
+          expect(await other.checkAgain()).toEqual({ status: "confirmed", txHash: hashOf(1) });
+          expect(other.group()).toMatchObject({ status: "confirmed" });
+        });
+
+        it("leaves the other tab's later checkout, which may have been sent too", async () => {
+          const b = await unconfirmed();
+          const stale = b.tab();
+          b.relay.mine(1);
+          await b.checkAgain();
+          const { keyId } = b.store.startCheckout(b.groups).groups[0]!;
+          b.store.dispatch(keyId, { type: "authorize" });
+          b.store.dispatch(keyId, { type: "failed", failure: { kind: "rejected", message: "refused", maybeSent: true } });
+          const later = b.store.getSnapshot().checkout;
+          expect(await stale.checkAgain()).toMatchObject({ status: "skipped" });
+          expect(b.tab().store.getSnapshot().checkout).toEqual(later);
+        });
+
+        it("is kept by a page that couldn't save it, whose storage holds an older copy", async () => {
+          const storage = memoryStorage();
+          const b = await unconfirmed({ storage });
+          const { setItem } = storage;
+          storage.setItem = () => {
+            throw new DOMException("full", "QuotaExceededError");
+          };
+          b.relay.mine(1);
+          expect(await b.checkAgain()).toEqual({ status: "confirmed", txHash: hashOf(1) });
+          storage.setItem = setItem;
+          b.store.takeMoved();
+          expect(b.group()).toMatchObject({ status: "confirmed" });
+        });
+      });
+
       it("ended by the other tab, isn't sent again from this one's copy", async () => {
         const b = await unconfirmed({ mint: true });
         const other = b.tab();
