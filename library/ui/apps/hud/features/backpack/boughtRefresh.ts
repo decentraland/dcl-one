@@ -174,8 +174,9 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread, rer
   rereadRef.current = reread
   const rereadKindRef = useRef(rereadKind)
   rereadKindRef.current = rereadKind
-  // Each kind's slowest step after a read that failed, kept across purchases and returns to the tab while that kind is
-  // still awaited, and forgotten once it isn't.
+  // Each kind's slowest step after a read that failed, kept across a return to the tab or a purchase of the other kind
+  // while that kind is still awaited, and forgotten once it isn't, or when a purchase of that kind starts its own steps
+  // (they count from the purchase).
   const slowestRef = useRef(new Map<BoughtKind, number>())
   const failuresRef = useRef(failures)
   failuresRef.current = failures
@@ -207,6 +208,7 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread, rer
         const before = earlier?.atLeast ?? (showing != null ? (showing.amount ?? 1) : 0)
         const item = purchase.shown?.get(key) ?? earlier?.item
         bought.current.set(key, { at, atLeast: before + quantity, ...(item ? { item } : {}) })
+        for (const kind of kindsOf(item)) slowestRef.current.delete(kind)
       }
       publish()
       setRestarts((n) => n + 1)

@@ -17910,7 +17910,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/boughtRefresh.ts",
-      "sha256": "3ad53825037776faa00e3f717dac5c653a84918bee1207ddf62fcad69111c578"
+      "sha256": "f76c97c2c90a8c107d8d42ea030c451d560f76a9bf986676a0e72965a2634928"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/categoryIcons.tsx",
@@ -19622,7 +19622,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackAfterPurchase.test.tsx",
-      "sha256": "17ddb7fd0f82dd493a65e9af358d133bd0f70a215ceb65d6cda9d5fecf62616e"
+      "sha256": "cd6839c474dd7ec49571dda4365f1eb45c5fc3b8b17dbb5784ee338a3533d52c"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackColors.test.tsx",

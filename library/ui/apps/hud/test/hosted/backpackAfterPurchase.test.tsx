@@ -186,6 +186,49 @@ describe('the Backpack after a purchase in this page', () => {
     expect(reads(h).emotes).toBe(1)
   })
 
+  it('starts a new purchase of the same kind on its own 1 s steps, the slower step after a failure forgotten', async () => {
+    const h = await signedIn()
+    open(h)
+    h.driver.clearSent()
+    const CAP = `0x${'e6'.repeat(20)}`
+    bought('op-1', [{ contract: HAT, itemId: '7' }], { shown: [hatShown] })
+    wait(1_000)
+    page(h, [], true)
+    await settle()
+    // Another wearable bought 1 s after that failure: 1 s from its purchase, not the 3 s step.
+    bought('op-2', [{ contract: CAP, itemId: '1' }], { shown: [{ ...hatShown, contract: CAP, itemId: '1', urn: `urn:decentraland:amoy:collections-v2:${CAP}:1`, name: 'Cap' }] })
+    wait(999)
+    expect(reads(h).pages).toBe(1)
+    wait(1)
+    expect(reads(h).pages).toBe(2)
+    // Still failing: the first failure slows it again.
+    page(h, [], true)
+    await settle()
+    wait(2_999)
+    expect(reads(h).pages).toBe(2)
+    wait(1)
+    expect(reads(h).pages).toBe(3)
+  })
+
+  it("a read of one kind that never answers doesn't hold the other kind's reads", async () => {
+    const h = await signedIn()
+    open(h)
+    h.driver.clearSent()
+    bought('op-1', [{ contract: HAT, itemId: '7' }], { shown: [hatShown] })
+    bought('op-2', [{ contract: BOW, itemId: '0' }], { shown: [bowShown] })
+    wait(1_000)
+    expect(reads(h)).toEqual({ pages: 1, emotes: 1 })
+    // The wearables read never answers; the emotes go on every second.
+    emotes(h, [])
+    await settle()
+    wait(1_000)
+    expect(reads(h)).toEqual({ pages: 1, emotes: 2 })
+    emotes(h, [])
+    await settle()
+    wait(1_000)
+    expect(reads(h)).toEqual({ pages: 1, emotes: 3 })
+  })
+
   it('moves to the next slower step for good after each read that failed', async () => {
     const h = await signedIn()
     open(h)
@@ -460,6 +503,22 @@ describe('the Backpack when the player comes back to this tab', () => {
     answered(h)
     await settle()
     wait(1_000)
+    expect(reads(h)).toEqual({ pages: 2, emotes: 1 })
+  })
+
+  it('a read of the return that never answers holds a purchase read only until its time is out, queueing none', async () => {
+    const h = await signedIn()
+    open(h)
+    h.driver.clearSent()
+    comeBack()
+    bought('op-1', [{ contract: HAT, itemId: '7' }], { shown: [hatShown] })
+    // Every attempt meanwhile reads nothing, and none is kept for later.
+    wait(30_000)
+    expect(reads(h)).toEqual({ pages: 1, emotes: 1 })
+    // Its 30 s over, it failed: the purchase's next attempt (31 s after it) reads.
+    wait(1_000)
+    expect(reads(h)).toEqual({ pages: 2, emotes: 1 })
+    wait(500)
     expect(reads(h)).toEqual({ pages: 2, emotes: 1 })
   })
 
