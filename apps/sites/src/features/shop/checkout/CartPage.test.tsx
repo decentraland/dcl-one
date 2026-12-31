@@ -12,7 +12,7 @@ import { createCartStore } from "@shop/cart/store";
 import { partitionCart } from "@shop/cart/partition";
 import type { CartLine, PurchaseOffer } from "@shop/model/purchase";
 import { rarityCardPalette } from "@shop/discovery/lib/rarity";
-import { bundleOrder, creatorOrder, legacyOrder, storeMint, wearableResale, nameResale, parcelResale, serverOffer, BOOK, web3 } from "@shop/payment/fixtures";
+import { bundleOrder, creatorOrder, legacyOrder, storeMint, wearableResale, nameResale, parcelResale, serverOffer, BOOK, CREATOR_COUPON_ADDRESS, web3 } from "@shop/payment/fixtures";
 import { shortAddress } from "@shop/model/address";
 import { itemAsset } from "@shop/model/asset";
 import { CHAIN } from "@shop/model/chain";
@@ -26,6 +26,8 @@ import { batchAuthorization, createFakeLocks, creatorTrade, mintLog, relayedAppr
 import { inTurn } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
 import { freshReview } from "@dcl/one-ui/apps/shop/checkout/fresh-review";
 import { encodeAuthorizationCall, getManaSpendingAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
+import { getCouponManagerForTrade } from "@dcl/one-ui/apps/shop/checkout/lib/marketplace";
+import type { ListingCoupon } from "@dcl/one-ui/apps/shop/checkout/purchase/encoding";
 import { createDemo, DemoShell, type DemoLine, type DemoScenario } from "./demo";
 import { cartPicturesScript } from "@web-core/cartPictures";
 import { CART_PICTURES, PRIORITY_LINE_COUNT } from "@shop/cart/pictureConfig";
@@ -2916,6 +2918,45 @@ describe("the cart page", () => {
     await clickWhenEnabled(confirmButton);
     expect(within(await screen.findByTestId("cart-checkout", undefined, { timeout: 5000 })).getByTestId("buy-error")).toHaveTextContent(/The transaction failed on-chain/);
     expect(demo.cart.getSnapshot().lines).toHaveLength(1);
+  });
+
+  it("says that only the discount ended, in the failure panel and in the cart", async () => {
+    const ENDED = "This discount has ended, so nothing was bought. Refresh the page to see the current price.";
+    const manager = getCouponManagerForTrade(creatorTrade())!;
+    const coupon = { id: "sale-1", signer: BOOK.creator, couponManager: manager, couponAddress: CREATOR_COUPON_ADDRESS, checks: creatorTrade().checks, discountType: 1, discount: 100_000, root: `0x${"00".repeat(32)}`, signature: `0x${"bb".repeat(65)}`, proof: [] } as unknown as ListingCoupon;
+    const { demo } = renderCart({ session: "web3", lines: [{ offer: (s) => creatorOrder(s, "wearable", 100_000), listing: { tradeId: "trade-creator-1" }, name: "Rainbow Hat" }], resolvers: { coupon: async () => coupon } });
+    demo.chain.signatures.push({ functionName: "cancelledSignatures", contract: manager, result: true });
+    await clickWhenEnabled(confirmButton);
+    const dialog = await screen.findByTestId("cart-checkout", undefined, { timeout: 5000 });
+    expect(await within(dialog).findByTestId("buy-error", undefined, { timeout: 5000 })).toHaveTextContent(ENDED);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByTestId("cart-unfinished")).toHaveTextContent(ENDED);
+    expect(demo.cart.getSnapshot().lines).toHaveLength(1);
+    expect(demo.relay.posts).toHaveLength(0);
+  });
+
+  it("keeps the earlier text for a discount that ended once another item of the cart was bought", async () => {
+    const GONE = "This item is no longer available, so nothing was bought.";
+    const manager = getCouponManagerForTrade(creatorTrade())!;
+    const coupon = { id: "sale-1", signer: BOOK.creator, couponManager: manager, couponAddress: CREATOR_COUPON_ADDRESS, checks: creatorTrade().checks, discountType: 1, discount: 100_000, root: `0x${"00".repeat(32)}`, signature: `0x${"bb".repeat(65)}`, proof: [] } as unknown as ListingCoupon;
+    const { demo } = renderCart({
+      session: "web3",
+      lines: [
+        { offer: (s) => storeMint(s), name: "Rainbow Hat" },
+        { offer: (s) => creatorOrder(s, "wearable", 100_000), listing: { tradeId: "trade-creator-1" }, name: "Order" },
+      ],
+      resolvers: { coupon: async () => coupon },
+    });
+    demo.chain.signatures.push({ functionName: "cancelledSignatures", contract: manager, result: true });
+    await clickWhenEnabled(confirmButton);
+    const dialog = await screen.findByTestId("cart-checkout", undefined, { timeout: 5000 });
+    expect(await within(dialog).findByTestId("buy-error", undefined, { timeout: 5000 })).toHaveTextContent(GONE);
+    expect(demo.cart.getSnapshot().lines.map((l) => l.display.name)).toEqual(["Order"]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    const notice = await screen.findByTestId("cart-unfinished");
+    expect(notice).toHaveTextContent(GONE);
+    expect(notice).toHaveTextContent(/Another payment went through/);
+    expect(notice).not.toHaveTextContent("This discount has ended");
   });
 
   it("the failure panel's Try again runs again only what didn't complete", async () => {

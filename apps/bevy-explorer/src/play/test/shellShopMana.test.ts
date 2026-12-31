@@ -9,7 +9,8 @@ import { decodeFunctionData, encodeFunctionData, keccak256, maxUint256, parseAbi
 import { batchAuthorization, createFakeChain, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet, creatorTrade, NOTHING_LOGGED } from '@dcl/one-ui/apps/shop/checkout/fakes'
 import { CREDITS_MANAGER_ABI, OFFCHAIN_META_TX_ABI } from '@shop/checkout/chain/abi'
 import { claimSplitHold, readSplitHold, readSplitHoldRecord, settleSplitHold, splitHoldKey, splitHoldLine, writeSplitHold } from '@dcl/one-ui/apps/shop/checkout/purchase/splitHold'
-import { ASSET_TYPE, buildStoreUseCreditsArgs, encodeStoreBuy, encodeUseCredits, type UseCreditsArgs } from '@dcl/one-ui/apps/shop/checkout/purchase/encoding'
+import { getCouponManagerForTrade } from '@dcl/one-ui/apps/shop/checkout/lib/marketplace'
+import { ASSET_TYPE, buildStoreUseCreditsArgs, encodeStoreBuy, encodeUseCredits, type ListingCoupon, type UseCreditsArgs } from '@dcl/one-ui/apps/shop/checkout/purchase/encoding'
 import { encodeExecuteMetaTransaction, GaslessUnavailableError, SignatureDeclinedError } from '@dcl/one-ui/apps/shop/checkout/chain/metatx'
 import { TxPendingError } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
 import { authorizeFailure } from '../shell/shop/manaFlow'
@@ -17,12 +18,13 @@ import { WalletRefusal } from '../shell/shop/walletGuard'
 import { manaFingerprint } from '../shell/shop/manaPurchase'
 import { createLedger } from '../shell/shop/ledger'
 import { sharedClaims } from './tabLocks'
+import { subscribeSpentCredits } from '@shop/credits/spentCredits'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import type { UsdCents } from '@shop/model/money'
 import type { UsdBalance } from '@shop/credits/credits'
 import type { PurchaseOffer } from '@shop/model/purchase'
 import type { Session } from '@shop/model/settlement'
-import { BOOK, cheapMint, cheapResale, ITEM, serverOffer, storeMint, storePrice } from '@shop/payment/fixtures'
+import { BOOK, cheapMint, cheapResale, CREATOR_COUPON_ADDRESS, creatorOrder, ITEM, serverOffer, storeMint, storePrice } from '@shop/payment/fixtures'
 import { itemAsset } from '@shop/model/asset'
 import { exactGrantLock, GrantReviewError, getManaSpendingAuthorization } from '@dcl/one-ui/apps/shop/checkout/lib/authorizations'
 import { CHAIN } from '@shop/model/chain'
@@ -231,6 +233,7 @@ function page(
     offer?: (session: Session) => PurchaseOffer
     priceWei?: () => string
     trade?: () => ReturnType<typeof creatorTrade> | null
+    coupon?: ListingCoupon
     storage?: Storage
     services?: Partial<ShellShopServices>
     creditsBalance?: () => Promise<UsdBalance>
@@ -266,7 +269,7 @@ function page(
       fetchItem: async () => LISTING,
       offers: () => async (queries, session) => Object.fromEntries(queries.map((q) => [q.key, (opts.offer ?? storeMint)(session)])),
       balance: opts.creditsBalance ?? (async () => ({ balanceCents: cents as UsdCents, credits: cents / 10, cardPurchases: 'open' as const })),
-      resolvers: () => ({ trade: async () => opts.trade?.() ?? null, store: async () => ({ priceWei: opts.priceWei?.() ?? PRICE, available: 10 }) }),
+      resolvers: () => ({ trade: async () => opts.trade?.() ?? null, store: async () => ({ priceWei: opts.priceWei?.() ?? PRICE, available: 10 }), coupon: async () => opts.coupon }),
       reader: () => w.chain,
       primeFlags: async () => {},
       claim: async () => (opts.foreign ? null : () => {}),
@@ -1309,6 +1312,8 @@ describe('the in-world purchase with MANA', () => {
     })
 
     it('reads a hash it found to be another transaction no more: its next check goes to the node\'s record of its credit', async () => {
+      const spent = vi.fn()
+      onTestFinished(subscribeSpentCredits(spent))
       on()
       const w = world()
       splitShop(w)
@@ -1330,6 +1335,8 @@ describe('the in-world purchase with MANA', () => {
       const foreign = [...w.txs.keys()][0]!
       expect(reads.filter((h) => h === foreign)).toHaveLength(1)
       expect(p.events.some((e) => e.state === 'succeeded' || e.state === 'failed')).toBe(false)
+      // The web Shop goes on showing its Credits as on hold.
+      expect(spent).not.toHaveBeenCalled()
     })
 
     it('finds a sale whose answer was lost by the transaction the node indexed its credit in, and completes it', async () => {
@@ -3021,6 +3028,21 @@ describe('the in-world purchase with MANA', () => {
       const failed = await p.until('failed')
       expect(failed.view).toMatchObject({ message: 'This item is no longer available, so nothing was bought.' })
       expect(w.wallet.requests.some((q) => q.method === 'eth_signTypedData_v4' || q.method === 'eth_sendTransaction')).toBe(false)
+      expect(w.relay.posts).toHaveLength(0)
+    })
+
+    it('says of an item whose discount alone ended what it says of any no longer available', async () => {
+      const w = world()
+      const listing = creatorTrade()
+      const manager = getCouponManagerForTrade(listing)!
+      const coupon = { id: 'sale-1', signer: BOOK.creator, couponManager: manager, couponAddress: CREATOR_COUPON_ADDRESS, checks: listing.checks, discountType: 1, discount: 100_000, root: `0x${'00'.repeat(32)}`, signature: `0x${'bb'.repeat(65)}`, proof: [] } as unknown as ListingCoupon
+      const p = page(w, { offer: (session) => creatorOrder(session, 'wearable', 100_000), trade: () => listing, coupon })
+      await p.open()
+      const review = await p.until('confirm')
+      w.chain.signatures.push({ functionName: 'cancelledSignatures', contract: manager, result: true })
+      review.handlers.onConfirm?.()
+      expect((await p.until('failed')).view).toMatchObject({ message: 'This item is no longer available, so nothing was bought.' })
+      expect(w.shop.log.some((q) => q.name === 'authorizeCreditBatch')).toBe(false)
       expect(w.relay.posts).toHaveLength(0)
     })
 

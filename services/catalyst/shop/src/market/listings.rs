@@ -1563,6 +1563,7 @@ pub async fn create_trade(
     {
         super::trade_events::bid_asset(pool, &settings.land_image_base_url, network, trade)
             .await
+            .map(|asset| asset.map(|a| a.with_item_images(settings.item_image_base_url.as_deref())))
             .unwrap_or_else(|e| {
                 tracing::warn!(error = %e, "bid_received: asset lookup failed; no notification");
                 None

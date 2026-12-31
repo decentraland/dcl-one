@@ -1563,6 +1563,13 @@ pub(crate) fn build_items_query_over(
     (b.sql, b.args)
 }
 
+/// [`row_to_item`] with its picture where this node answers it.
+fn item_of(state: &MarketplaceState, r: &sqlx::postgres::PgRow) -> Item {
+    let mut item = row_to_item(r);
+    item.thumbnail = state.settings.item_image(item.thumbnail);
+    item
+}
+
 fn row_to_item(r: &sqlx::postgres::PgRow) -> Item {
     let item_type: String = r.get("item_type");
     let is_wearable = matches!(
@@ -1890,7 +1897,7 @@ pub async fn list_items(
     f: &ItemFilters,
 ) -> Result<(Vec<Item>, i64), ApiError> {
     let (rows, total) = run_items(state, read, f, None, None).await?;
-    Ok((rows.iter().map(row_to_item).collect(), total))
+    Ok((rows.iter().map(|r| item_of(state, r)).collect(), total))
 }
 
 /// The rate as the exact decimal text a `NUMERIC` bind takes: never through
@@ -2053,7 +2060,7 @@ pub async fn catalog_items_page(
     let data = rows
         .iter()
         .map(|r| CreditCatalogItem {
-            item: row_to_item(r),
+            item: item_of(state, r),
             price_credits: r.try_get::<i64, _>("price_credits").unwrap_or(0),
         })
         .collect();

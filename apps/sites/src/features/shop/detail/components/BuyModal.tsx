@@ -22,7 +22,7 @@ import { useNavigate } from "react-router";
 import { groupSent } from "@shop/cart/machine";
 import { removeSentToken } from "@shop/cart/sentToken";
 import { cartLineId, type CartAddInput, type CartStorage, type CartStore } from "@shop/cart/store";
-import { createCartStore, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { createCartStore, noteSpent, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import {
   CompleteBody,
   DialogAsset,
@@ -45,6 +45,7 @@ import {
 import { authorizationOf, paymentSent, PurchaseStepsBody, stepsTitle, usePurchaseSteps } from "../../checkout/components/PurchaseSteps";
 import { EnsureQueryClient, ShopServicesProvider, useShopServices } from "../../checkout/services";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
+import { stoppedText } from "../../checkout/stoppedText";
 import { useCheckout, type Blocker, type BlockerKind, type PurchasedLine } from "../../checkout/useCheckout";
 import { buyNowNamespace } from "@shop/checkout/persistenceKeys";
 import { useQueryClient } from "@tanstack/react-query";
@@ -167,7 +168,7 @@ function buyNowCart(account: string | null, lineId: string): CartStore {
   const key = storeKey(account, lineId);
   let cart = stores.get(key);
   if (!cart) {
-    cart = createCartStore({ storage: sessionStorageFor(buyNowNamespace(lineId)) });
+    cart = createCartStore({ storage: sessionStorageFor(buyNowNamespace(lineId)), onSpent: noteSpent });
     cart.scopeTo(account);
     stores.set(key, cart);
   }
@@ -584,7 +585,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
 
         {phase === "error" ? (
           <ErrorBody
-            message={run.kind === "error" ? run.message : outage ? TEXT.outage : gone ? (earlierTry() ? GONE_AFTER_TRY : TEXT.gone) : result?.status === "failed" ? result.failure.message : null}
+            message={run.kind === "error" ? run.message : outage ? TEXT.outage : gone ? (earlierTry() ? GONE_AFTER_TRY : TEXT.gone) : result?.status === "failed" ? stoppedText(result.failure) : null}
             link={run.kind === "error" && run.held ? { href: run.held.href, label: `Open ${run.held.name}` } : undefined}
             closeLabel={ended ? TEXT.close : undefined}
             onClose={close}

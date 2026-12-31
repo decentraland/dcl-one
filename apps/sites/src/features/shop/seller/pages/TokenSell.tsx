@@ -10,7 +10,7 @@
 
 import { AttemptBusyError, AttemptEndedError, AttemptStaleError, type Exit } from "@shop/checkout/chain/attempts";
 import { cancellationAttempt, CancellationBusy, endedCancellation } from "../../market/store/cancellationAttempts";
-import { cancellationFailure, cancellationTarget, OtherOrderRemovedError, removeOnce, removeOrderOnce, useRemovalBlock } from "../components/listingCancellation";
+import { cancellationFailure, cancellationTarget, endedNow, OtherOrderRemovedError, removeOnce, removeOrderOnce, sawRemoved, useRemovalBlock } from "../components/listingCancellation";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { Alert, Button, fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopContractLink, ShopManaAction, ShopManaMark, ShopManaText } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -74,7 +74,7 @@ import { RemoveListing } from "../components/RemoveListingModal";
 import { SellPriceWarning, useBelowRecentSales } from "../components/SellPriceWarning";
 import { ActiveListings, UNREADABLE, useSellerListings, useSignedPrice } from "../components/ActiveListings";
 import { SellOnEthereum } from "../components/SellOnEthereum";
-import { BookCheckFailed, otherOrder, recoveryOrder, type RecoveryOrder, fetchOwnListings, fetchOwnTrade, listingOf, liveOrders, orderRef, sameListing, sameToken, sameOrder, type ListingRef } from "../../market/purchase/ownListing";
+import { BookCheckFailed, otherOrder, recoveryOrder, type RecoveryOrder, fetchOwnListings, fetchOwnTrade, listingOf, liveOrders, orderRef, sameListing, sameToken, sameOrder, type ListingRef, type SellerOrder } from "../../market/purchase/ownListing";
 import { type CancelledOrder, cancelledOrderConflict, legacyConflict, listingRefused, postListingWithRetry } from "../lib/import";
 import { ListingNotShownError, matchListing, matchOrder, preparedPrice, type PreparedListing, samePreparedListing } from "../lib/emailResale";
 import { patchManageCaches } from "../lib/manage-cache";
@@ -152,7 +152,7 @@ function sellFailure(thrown: unknown, step: Step, removed: boolean, token: Token
   const held = cancellationFailure(error, true);
   if (held) return { kind: "error", headline: "We couldn't change its price.", retry: false, message: held };
   if (error instanceof OtherListing) return { kind: "error", retry: false, recovery: error.order, message: "We found another active listing for this item, so the price wasn't changed. Your current listing wasn't removed." };
-  if (error instanceof BookCheckFailed) return { kind: "error", headline: "We couldn't change its price.", message: "We couldn't check for other listings, so the price wasn't changed. Your current listing wasn't removed. Try again in a minute." };
+  if (error instanceof BookCheckFailed && stillUp) return { kind: "error", headline: "We couldn't change its price.", message: "We couldn't check for other listings, so the price wasn't changed. Your current listing wasn't removed. Try again in a minute." };
   if (error instanceof OtherOrderRemovedError) return { kind: "error", headline: "We couldn't change its price.", retry: false, over: true, message: <>Another listing of <TokenNameText token={token} /> was removed instead of this one, and nothing was listed. Check My items to see if it&apos;s still for sale.</> };
   if (error instanceof ListingChangedError || error instanceof ListingNotShownError) return { kind: "changed" };
   if (error instanceof TokenMovedError) return { kind: "error", headline: "Nothing was listed.", retry: false, over: true, message: <><TokenNameText token={token} /> isn&apos;t in this account anymore.{removed ? " The earlier listing was removed." : null}</> };
@@ -182,6 +182,7 @@ function sellFailure(thrown: unknown, step: Step, removed: boolean, token: Token
   });
   /** It stopped at `why`, before the listing on sale came down when its price was being changed. */
   const stopped = (why: string, retry = true): Phase => (stillUp ? unchanged(`${why} Its current listing wasn't taken down.`, retry) : failed(why, retry));
+  if (error instanceof BookCheckFailed) return failed("We couldn't check for other listings.");
   // The Estate isn't the one the page shows, or couldn't be read: nothing is signed for it.
   if (error instanceof EstateCheckError) return stopped(error.why);
   if (error instanceof EmailTradingOffError) {
@@ -285,7 +286,9 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const [authorized, setAuthorized] = useState(false);
   const editing = phase.kind === "form" || phase.kind === "review" || phase.kind === "steps" || phase.kind === "pays" || phase.kind === "warned";
   const book = useSellerListings(token);
-  const active = liveOrders(book.data ?? [], dead, removed ? current : null);
+  // The list may keep one this browser saw cancelled before a reload too. How the replaced one's own removal ended is `held`'s to say.
+  const cameDown = (id: string) => dead(id) || (id !== current?.id && sawRemoved(token, id));
+  const active = liveOrders(book.data ?? [], cameDown, removed ? current : null);
   const multiple = active.length > 1;
   // An email account's in-app wallet asks nobody, so the listing it replaces is read and matched to its list before the
   // press: what the account confirms is that one listing.
@@ -427,10 +430,18 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         throw live && !sameAddress(live.owner, account) ? new TokenMovedError() : new ListingChangedError();
       }
     };
+    /** Listings left out only for what this browser kept of their cancellation. The network may have undone it since: it is asked again. */
+    let leftOut: SellerOrder[] = [];
+    const checkLeftOut = async () => {
+      const ends = await Promise.all(leftOut.map((order) => endedNow(token, order).catch(() => false)));
+      if (ends.includes(false)) throw new BookCheckFailed();
+    };
     /** The listing this sale replaces, read again: one gone, or not this seller's listing of this token, sends nothing. */
     const readCurrent = async () => {
       const orders = await fetchOwnListings(shopClient(), account, token);
-      const live = liveOrders(orders, dead, removed ? current : null);
+      const live = liveOrders(orders, cameDown, removed ? current : null);
+      leftOut = liveOrders(orders, dead, removed ? current : null).filter((order) => !live.includes(order));
+      await checkLeftOut();
       if (!replaces) {
         if (live.length) throw new ListingChangedError();
         return null;
@@ -557,6 +568,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       // A read that fails here may follow a paid cancellation: it is tried again before the attempt ends.
       const fingerprint = await estate.fingerprint({ tries: 3 });
       if (!dateOpen()) throw new ListingDatePassedError();
+      await checkLeftOut();
       // The listing as confirmed here: this token, this price to this account, until this date.
       const confirmed = bound({
         kind: "listing",
