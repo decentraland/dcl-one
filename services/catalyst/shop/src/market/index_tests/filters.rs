@@ -43,13 +43,46 @@ fn indexes() -> Vec<Box<dyn ChainIndex>> {
 }
 
 /// An index that asks for a contract or a topic it does not declare would
-/// change its filter without its cursor saying so.
+/// change its filter without its cursor saying so. The contracts found while
+/// walking stand in the declaration as `$collections`: one is known here.
 #[tokio::test]
 async fn every_index_declares_the_contracts_and_topics_it_asks_for() {
     let Some(db) = ScratchDb::create().await else {
         return;
     };
     let late = 1_000_000_000;
+    let found = [
+        ("ethereum", 1),
+        ("ethereum", 11_155_111),
+        ("matic", 137),
+        ("matic", 80_002),
+    ]
+    .map(|(network, chain)| (network, chain, format!("0x{chain:040x}")));
+    for (network, chain, contract) in &found {
+        seed_collection(&db.pool, network, contract, 0, contract, contract).await;
+        sqlx::query("UPDATE shop.collections SET chain_id = $1, testnet_verified = true WHERE contract_address = $2")
+            .bind(chain)
+            .bind(contract)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        if let Some(factories) = collections_index::Factories::for_chain(*chain) {
+            sqlx::query("INSERT INTO shop.collection_hint (network, factory, idx, address, finalized) VALUES ($1, $2, 0, $3, false)")
+                .bind(network)
+                .bind(&CollectionsIndex::on(factories, false).fixed_reads()[0].contract)
+                .bind(contract)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+        }
+    }
+    let named = |contract: &str| {
+        let contract = contract.to_ascii_lowercase();
+        match found.iter().any(|(_, _, known)| known == &contract) {
+            true => "$collections".to_owned(),
+            false => contract,
+        }
+    };
     for index in indexes() {
         let mut asked: Vec<(String, String)> = index
             .groups(&db.pool, late, late, (late, 2_000_000_000))
@@ -60,13 +93,12 @@ async fn every_index_declares_the_contracts_and_topics_it_asks_for() {
                 let topics = g.topics.to_string();
                 g.addresses
                     .into_iter()
-                    .map(move |a| (a.to_ascii_lowercase(), topics.clone()))
+                    .map(move |a| (named(&a), topics.clone()))
             })
             .collect();
         let mut declared: Vec<(String, String)> = index
             .fixed_reads()
             .into_iter()
-            .filter(|read| !read.contract.starts_with('$'))
             .map(|read| (read.contract, read.topics.to_string()))
             .collect();
         asked.sort();
