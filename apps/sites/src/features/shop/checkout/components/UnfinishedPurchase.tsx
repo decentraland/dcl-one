@@ -8,6 +8,7 @@ import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { chainLabel, isPolygon } from "@shop/model/chain";
 import { creditsFloor, formatMana } from "@shop/model/money";
 import type { CartLine, GroupProgress } from "@shop/model/purchase";
+import { stoppedText } from "../stoppedText";
 import { unanswered, UNANSWERED_TEXT } from "../unanswered";
 import type { NotTaken, UnpaidGroup } from "../useCheckout";
 import accessibility from "../../ShopAccessibility.module.css";
@@ -34,6 +35,8 @@ export function paymentState(
       // Once nothing is in flight, the notice adds that it is not paid yet.
       return { text: `The reservation expired before it was used.${othersInFlight ? " Nothing was charged." : ""}`, tone: "error" };
     case "failed":
+      // One stored before this page loaded has no result here: the page was refreshed since, so it isn't asked for again.
+      if (result?.status === "failed" && result.failure.discountEnded) return { text: stoppedText(result.failure), tone: "error" };
       return { text: payment.failure?.message ?? (result?.status === "failed" ? result.failure.message : "Failed"), tone: "error" };
     default:
       // Never sent. While another payment of the checkout is in flight it is held (executor runGroups).

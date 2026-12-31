@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
 
@@ -151,6 +151,24 @@ describe("the notice of a purchase with one payment", () => {
     const results: Props["results"] = { [sent.keyId]: { status: "pending", txHash: null, wait: "Try again in 5 minutes." } };
     render(<UnfinishedPurchase titleId="u" payments={[sent]} unpaid={[]} notTaken={{}} results={results} lines={lines} canSendAgain managed canResume signedIn onCheckAgain={() => {}} onResume={() => {}} onDismiss={() => {}} />);
     expect(screen.getByText("Payment unconfirmed. Check My Items before retrying. Try again in 5 minutes.")).toBeVisible();
+  });
+});
+
+describe("the notice of a purchase whose discount ended", () => {
+  const failure = { kind: "refused" as const, message: "This item is no longer available, so nothing was bought.", final: true as const, gone: true as const, discountEnded: true as const };
+  const ended = payment("failed", { failure });
+  const ENDED = /This discount has ended, so nothing was bought\. Refresh the page to see the current price\./;
+
+  it("says so while the page it ended on is open, and not once it was refreshed", () => {
+    expect(show([ended], { results: { [ended.keyId]: { status: "failed", failure, released: [] } } }).notice).toHaveTextContent(ENDED);
+    cleanup();
+    expect(show([ended]).notice).toHaveTextContent(failure.message);
+  });
+
+  it("says what it said before once an earlier try may have bought it", () => {
+    const { notice } = show([ended], { results: { [ended.keyId]: { status: "failed", failure: { ...failure, maybeSent: true }, released: [] } } });
+    expect(notice).not.toHaveTextContent(ENDED);
+    expect(notice).toHaveTextContent(failure.message);
   });
 });
 

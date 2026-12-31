@@ -85,6 +85,7 @@ import type { MixedPayment } from "@shop/payment/present";
 import { subscribeWallet } from "@web-core/auth/wallet-events";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { AuthorizationAsked } from "../../checkout/components/PurchaseSteps";
+import { stoppedText } from "../../checkout/stoppedText";
 import { manaNetworkOf } from "../../market/components/kit";
 import { findMinted, lookOf } from "../../market/lib/arrivals";
 import { confirmBought } from "../../market/lib/confirmed-sales";
@@ -547,7 +548,7 @@ export function useCombinedBuy({
       }
       await pay(ctx, agreedTerms, target);
     } catch (e) {
-      setPhase({ kind: "error", message: e instanceof SellerStoppedError ? e.message : friendlyError(e, FALLBACK, { sale: true }), final: overFor(e) });
+      setPhase({ kind: "error", message: e instanceof SellerStoppedError ? stoppedText(e) : friendlyError(e, FALLBACK, { sale: true }), final: overFor(e) });
     }
   }
 
@@ -792,7 +793,9 @@ export function useCombinedBuy({
       const message =
         e instanceof SplitNotRecorded
           ? NOT_RECORDED
-          : e instanceof SaleCancelledError || e instanceof SellerStoppedError
+          : e instanceof SellerStoppedError
+            ? stoppedText(e)
+          : e instanceof SaleCancelledError
             ? e.message
             : e instanceof GrantNotRecordedError ||
                 e instanceof ExactGrantUnavailableError ||
@@ -942,7 +945,7 @@ export function useCombinedBuy({
       } catch (e) {
         release?.();
         // There is nothing left to approve for: the purchase ends with that reason.
-        if (e instanceof SellerStoppedError && mounted.current && terms.current === agreedTerms) setPhase({ kind: "error", message: e.message, final: overFor(e) });
+        if (e instanceof SellerStoppedError && mounted.current && terms.current === agreedTerms) setPhase({ kind: "error", message: stoppedText(e), final: overFor(e) });
         throw e instanceof ReviewEndedError && heldBack ? new GrantCancelledError(heldBack) : e;
       }
       if (release) handedGrant.current = heldGrant(release, grantName, agreedTerms);

@@ -17,17 +17,17 @@ export type SignedSale = { marketplace: string; trades: readonly OnChainTrade[];
 const ANSWER_MS = 4_000;
 
 /** A signature of the sale's: the contract that keeps its state, and the keys it may keep it under, with the uses the sale takes of each. */
-type Signed = { book: string; signer: string; checks: OnChainCoupon["checks"]; keys: readonly { key: Hex; takes: bigint }[] };
+type Signed = { of: "listing" | "discount"; book: string; signer: string; checks: OnChainCoupon["checks"]; keys: readonly { key: Hex; takes: bigint }[] };
 
 function signedOf(chainId: ChainId, { marketplace, trades, coupons = [] }: SignedSale): Signed[] {
   const deployed = { contract: marketplace, chainId };
   const manager = getCouponManagerForTrade(deployed);
   const all = [
-    ...trades.map((trade) => ({ book: marketplace, signer: trade.signer, checks: trade.checks, keys: tradeSignatureKeys(trade, marketplace, chainId) })),
+    ...trades.map((trade) => ({ of: "listing" as const, book: marketplace, signer: trade.signer, checks: trade.checks, keys: tradeSignatureKeys(trade, marketplace, chainId) })),
     ...(manager
       ? coupons.map((coupon, i) => {
           const { signer } = trades[i]!;
-          return { book: manager, signer, checks: coupon.checks, keys: couponSignatureKeys(coupon, signer, { address: manager, name: "CouponManager", version: "1.0.0", chainId }) };
+          return { of: "discount" as const, book: manager, signer, checks: coupon.checks, keys: couponSignatureKeys(coupon, signer, { address: manager, name: "CouponManager", version: "1.0.0", chainId }) };
         })
       : []),
   ];
@@ -45,13 +45,19 @@ function signedOf(chainId: ChainId, { marketplace, trades, coupons = [] }: Signe
   }));
 }
 
+/** What the chain proves over: only a discount, every listing of the sale proved to stand, or else the sale. */
+export type SaleEnd = "discount" | "sale";
+
+/** Whether the chain proves that a listing of `sale`, or a coupon of its, is over (`saleEnd`). */
+export const signedSaleEnded = async (chainId: ChainId, sale: SignedSale, reader: Pick<ChainReader, "call">, ms = ANSWER_MS): Promise<boolean> => (await saleEnd(chainId, sale, reader, ms)) !== null;
+
 /**
- * Whether the chain proves that a listing of `sale`, or a coupon of its, is over: cancelled, by itself or with all that its
- * signer or its contract had signed, run out, or with fewer uses left than the sale takes. False while it doesn't say, and
+ * What the chain proves over of `sale`, a listing or a coupon of its: cancelled, by itself or with all that its
+ * signer or its contract had signed, run out, or with fewer uses left than the sale takes. Null while it doesn't say, and
  * then the contract has the last word. One request reads it all, each read on its own: one that proves it does so whatever
  * the others answer. None of it is ever undone on chain, so a node that lags never ends a sale that stands.
  */
-export async function signedSaleEnded(chainId: ChainId, sale: SignedSale, reader: Pick<ChainReader, "call">, ms = ANSWER_MS): Promise<boolean> {
+export async function saleEnd(chainId: ChainId, sale: SignedSale, reader: Pick<ChainReader, "call">, ms = ANSWER_MS): Promise<SaleEnd | null> {
   const over = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -74,19 +80,26 @@ export async function signedSaleEnded(chainId: ChainId, sale: SignedSale, reader
     const answer = reader.call(chainId, MULTICALL3, encodeFunctionData({ abi: MULTICALL_ABI, functionName: "tryAggregate", args: [false, calls] }), over.signal);
     const results: Results = decodeFunctionResult({ abi: MULTICALL_ABI, functionName: "tryAggregate", data: await Promise.race([answer, late]) });
     const now = said(results[time], () => decodeFunctionResult({ abi: MULTICALL_ABI, functionName: "getCurrentBlockTimestamp", data: results[time]!.returnData }));
-    return all.some(({ checks, keys }, i) => {
+    const states = all.map(({ of, checks, keys }, i) => {
       const read = reads[i]!;
+      const cancelled = read.cancelled.map((key) => key<boolean>(results));
+      const uses = read.uses.map((key) => key<bigint>(results));
+      const contractIndex = read.contractIndex<bigint>(results);
+      const signerIndex = read.signerIndex<bigint>(results);
       const past = (index: bigint | null, signed: bigint) => index !== null && index > signed;
-      return (
-        read.cancelled.some((key) => key<boolean>(results) === true) ||
-        read.uses.some((key, k) => (key<bigint>(results) ?? 0n) + keys[k]!.takes > checks.uses) ||
-        past(read.contractIndex(results), checks.contractSignatureIndex) ||
-        past(read.signerIndex(results), checks.signerSignatureIndex) ||
-        (now !== null && checks.expiration <= now)
-      );
+      const over =
+        cancelled.some((answer) => answer === true) ||
+        uses.some((used, k) => (used ?? 0n) + keys[k]!.takes > checks.uses) ||
+        past(contractIndex, checks.contractSignatureIndex) ||
+        past(signerIndex, checks.signerSignatureIndex) ||
+        (now !== null && checks.expiration <= now);
+      // Not over proves that it stands only when every read answered.
+      return { of, over, stands: !over && [now, contractIndex, signerIndex, ...cancelled, ...uses].every((answer) => answer !== null) };
     });
+    if (!states.some(({ over }) => over)) return null;
+    return states.every(({ of, stands }) => of === "discount" || stands) ? "discount" : "sale";
   } catch {
-    return false;
+    return null;
   } finally {
     clearTimeout(timer);
   }

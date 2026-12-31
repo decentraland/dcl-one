@@ -2,11 +2,11 @@ import { SIGNATURES_ABI, couponSignatureKeys, tradeSignatureKeys } from "@shop/m
 import { CHAIN } from "@shop/model/chain";
 import { MULTICALL3, MULTICALL_ABI } from "@shop/model/multicall";
 import { BOOK, CREATOR_COUPON_ADDRESS } from "@shop/payment/fixtures";
-import { decodeFunctionData, encodeFunctionResult, type Hex } from "viem";
+import { decodeFunctionData, decodeFunctionResult, encodeFunctionResult, type Hex } from "viem";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFakeChain, creatorTrade, resaleTrade, type FakeChain } from "../fakes";
 import { getOnChainCoupon, getOnChainTrade, type ListingCoupon, type SignedTrade } from "../purchase/encoding";
-import { signedSaleEnded, type SignedSale } from "./listingEnded";
+import { saleEnd, signedSaleEnded, type SignedSale } from "./listingEnded";
 import { getCouponManagerForTrade } from "./marketplace";
 
 const MARKET = BOOK.marketplace.contract;
@@ -28,6 +28,17 @@ const coupon = (over: Partial<ListingCoupon["checks"]> = {}) =>
   } as unknown as ListingCoupon);
 const saleOf = (trades: SignedTrade[], coupons?: SignedSale["coupons"]): SignedSale => ({ marketplace: MARKET, trades: trades.map((t) => getOnChainTrade(t, BOOK.buyer)), ...(coupons ? { coupons } : {}) });
 const ended = (chain: Pick<FakeChain, "call">, sale: SignedSale, ms?: number) => signedSaleEnded(CHAIN.POLYGON, sale, chain, ms);
+
+/** `chain`, with what its request asks, and its read `failed` answered as one that reverted. */
+function decodeReads(chain: Pick<FakeChain, "call">, failed?: number) {
+  let asked: readonly { target: Hex; callData: Hex }[] = [];
+  const call: FakeChain["call"] = async (chainId, to, data, signal) => {
+    asked = (decodeFunctionData({ abi: MULTICALL_ABI, data }).args as unknown as [boolean, typeof asked])[1];
+    const results = decodeFunctionResult({ abi: MULTICALL_ABI, functionName: "tryAggregate", data: await chain.call(chainId, to, data, signal) }) as readonly { success: boolean; returnData: Hex }[];
+    return encodeFunctionResult({ abi: MULTICALL_ABI, functionName: "tryAggregate", result: results.map((r, i) => (i === failed ? { success: false, returnData: "0x" as Hex } : r)) } as never);
+  };
+  return { chain: { call }, asked: () => asked };
+}
 
 afterEach(() => void vi.useRealTimers());
 
@@ -64,6 +75,26 @@ describe("signedSaleEnded", () => {
         expect(await ended(chain, sale)).toBe(over);
       }
     }
+  });
+
+  it("says that only the discount ended while every read of its listing says it stands, and else that the sale did", async () => {
+    const sale = saleOf([creatorTrade()], [coupon()]);
+    const end = (chain: Pick<FakeChain, "call">) => saleEnd(CHAIN.POLYGON, sale, chain);
+    const cancelled = (...contracts: string[]) => {
+      const chain = createFakeChain();
+      for (const contract of contracts) chain.signatures.push({ functionName: "cancelledSignatures", contract, result: true });
+      return chain;
+    };
+    expect(await end(cancelled())).toBeNull();
+    expect(await end(cancelled(MANAGER))).toBe("discount");
+    expect(await end(cancelled(MARKET))).toBe("sale");
+    expect(await end(cancelled(MANAGER, MARKET))).toBe("sale");
+    // One read of the listing's, or the chain's clock, that failed proves nothing of it.
+    const reads = decodeReads(cancelled(MANAGER));
+    await end(reads.chain);
+    const ofListing = reads.asked().flatMap(({ target }, i) => (target.toLowerCase() === MANAGER.toLowerCase() ? [] : [i]));
+    expect(ofListing.length).toBeGreaterThan(8);
+    for (const i of ofListing) expect(await end(decodeReads(cancelled(MANAGER), i).chain)).toBe("sale");
   });
 
   it("ends one whose seller, or its contract, cancelled all that was signed before", async () => {
