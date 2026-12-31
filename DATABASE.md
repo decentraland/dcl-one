@@ -10335,8 +10335,9 @@ database during the copy window, unmeasured. Per page, one primary-key read
 of the local rows and the import's own (`id = ANY`) decides what is new; a
 photo already here is not fetched again, nor is one imported before and
 deleted here. Writes: per new photo, its blobs in the store, then one
-transaction inserting its `camera_reel.imported_images` row and the `images`
-row; per changed imported photo, one `UPDATE` of `is_public` and `metadata`
+transaction inserting the `images` row and its `camera_reel.imported_images`
+row, which also removes the holds a delete left on its files in
+`withheld_blobs`, as an upload does; per changed imported photo, one `UPDATE` of `is_public` and `metadata`
 guarded by `review_status = 'ok'` and the provenance row. No
 `photo_events` row is written and `ranking_published` is true, so the
 community photo counts and the ranking repair never see an imported photo.

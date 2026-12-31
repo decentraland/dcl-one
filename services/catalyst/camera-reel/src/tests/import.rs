@@ -708,10 +708,49 @@ async fn a_photo_deleted_here_is_not_imported_again() {
         .unwrap();
     let incomplete = import(&source, &s, &bucket_url, false, true).await;
     assert_eq!(incomplete.pruned, Some(1), "{incomplete:#?}");
+    let picture = hash_bytes_v1(&png(40, 30, 3));
+    assert_eq!(s.withheld(&picture).await.as_deref(), Some("deleted"));
     insert(kept).await;
     let complete = import(&source, &s, &bucket_url, false, true).await;
     assert_eq!((complete.imported, complete.pruned), (1, Some(0)));
     assert_eq!(skipped(&complete), gone);
+    assert_eq!(s.withheld(&picture).await, None, "served again");
+
+    // Its owner deletes it while a prune waits for the same row.
+    sqlx::query("DELETE FROM images WHERE id = $1")
+        .bind(kept)
+        .execute(&source.pool)
+        .await
+        .unwrap();
+    let mut owners = s.db().pool().begin().await.unwrap();
+    crate::db::delete_image_on(&mut owners, kept, Some(&owner), now)
+        .await
+        .unwrap()
+        .unwrap();
+    let raced = {
+        let pruning = import(&source, &s, &bucket_url, false, true);
+        tokio::pin!(pruning);
+        let waiting = async {
+            let waits = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')";
+            while !sqlx::query_scalar::<_, bool>(waits)
+                .fetch_one(s.db().pool())
+                .await
+                .unwrap()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            report = &mut pruning => panic!("pruned without waiting: {report:#?}"),
+            () = waiting => {}
+        }
+        owners.commit().await.unwrap();
+        pruning.await
+    };
+    assert_eq!(raced.pruned, Some(0), "{raced:#?}");
+    insert(kept).await;
+    let last = import(&source, &s, &bucket_url, false, false).await;
+    assert_eq!((last.imported, skipped(&last).len()), (0, 4), "{last:#?}");
     source.drop().await;
 }
 

@@ -273,6 +273,34 @@ async fn release(
     .await
 }
 
+/// The holds that deletes left on the files of a photo that is stored again. A rejection's stay.
+async fn release_deleted(
+    conn: &mut sqlx::PgConnection,
+    hashes: &[String],
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, String>(
+        "DELETE FROM camera_reel.withheld_blobs w \
+         WHERE w.hash = ANY($1) AND w.reason = 'deleted' \
+           AND NOT EXISTS (SELECT 1 FROM camera_reel.images i \
+                           WHERE (i.image_hash=w.hash OR i.thumbnail_hash=w.hash) AND i.review_status = 'rejected') \
+         RETURNING w.hash",
+    )
+    .bind(hashes)
+    .fetch_all(conn)
+    .await
+}
+
+/// [`release_deleted`] for a photo the import just wrote on `conn`.
+pub(crate) async fn release_deleted_on(
+    conn: &mut sqlx::PgConnection,
+    image_hash: &str,
+    thumbnail_hash: &str,
+) -> Result<(), sqlx::Error> {
+    let hashes = hashes_of(image_hash, thumbnail_hash);
+    lock_verdict(conn, &hashes).await?;
+    release_deleted(conn, &hashes).await.map(drop)
+}
+
 /// A keyset position: the last row of the previous page in `(created_at
 /// DESC, id DESC)` order. Encoded as `<micros since epoch>.<uuid>`;
 /// `timestamp without time zone` is microsecond-precise, so it round-trips.
@@ -646,13 +674,7 @@ impl Database {
         if !self.publish_ranking_on(conn, image.id).await? {
             return Err(sqlx::Error::RowNotFound);
         }
-        let released = sqlx::query_scalar::<_, String>(
-            "DELETE FROM camera_reel.withheld_blobs w \
-             WHERE w.hash = ANY($1) AND w.reason = 'deleted' \
-               AND NOT EXISTS (SELECT 1 FROM camera_reel.images i \
-                               WHERE (i.image_hash=w.hash OR i.thumbnail_hash=w.hash) AND i.review_status = 'rejected') \
-             RETURNING w.hash",
-        ).bind(&hashes).fetch_all(conn).await?;
+        let released = release_deleted(conn, &hashes).await?;
         Ok(BlobVerdict {
             withheld: Vec::new(),
             released,

@@ -574,22 +574,6 @@ async fn insert(
         .map(|((_, bytes), _)| bytes.len() as u64)
         .sum();
     let [(image_hash, _), (thumbnail_hash, _)] = &blobs;
-    let recorded = sqlx::query(
-        "INSERT INTO camera_reel.imported_images (id) VALUES ($1) ON CONFLICT (id) DO NOTHING",
-    )
-    .bind(row.id)
-    .execute(&mut *tx)
-    .await
-    .map_err(row_failed)?
-    .rows_affected()
-        == 1;
-    if !recorded {
-        tx.rollback().await.map_err(row_failed)?;
-        return Ok(Inserted {
-            fresh: false,
-            stored,
-        });
-    }
     let inserted = sqlx::query(
         "INSERT INTO camera_reel.images \
          (id, user_address, image_hash, thumbnail_hash, is_public, review_status, \
@@ -610,15 +594,26 @@ async fn insert(
     .map_err(row_failed)?
     .rows_affected()
         == 1;
-    if inserted {
+    // A record that is already there is a photo deleted here since the page was read.
+    let fresh = inserted
+        && sqlx::query(
+            "INSERT INTO camera_reel.imported_images (id) VALUES ($1) ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(row.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(row_failed)?
+        .rows_affected()
+            == 1;
+    if fresh {
+        crate::db::release_deleted_on(&mut tx, image_hash, thumbnail_hash)
+            .await
+            .map_err(row_failed)?;
         tx.commit().await.map_err(row_failed)?;
     } else {
         tx.rollback().await.map_err(row_failed)?;
     }
-    Ok(Inserted {
-        fresh: inserted,
-        stored,
-    })
+    Ok(Inserted { fresh, stored })
 }
 
 /// `GET <bucket_url>/<key>` with the key as one path segment (encoded);
@@ -749,7 +744,8 @@ async fn delete_pruned(target: &PgPool, id: Uuid) -> anyhow::Result<bool> {
     let mut tx = target.begin().await?;
     let now = chrono::Utc::now().naive_utc();
     let deleted = crate::db::delete_image_on(&mut tx, id, None, now).await?;
-    if deleted.is_none() {
+    // Its owner's delete may have come first: the record then stays.
+    if !deleted.is_some_and(|photo| photo.deleted) {
         return Ok(false);
     }
     sqlx::query("DELETE FROM camera_reel.imported_images WHERE id = $1")
