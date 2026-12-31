@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { OwnedToken } from "@shop/detail/api";
 import type { ManaWei } from "@shop/model/money";
 import { itemIdFromTokenId } from "@shop/detail/lib/token-id";
+import { forgetSaleChanges } from "@/data/lib/shop/sale-changes";
 import { tokenKey } from "../store/cancelledOffers";
 
 type Change = { owner: string; at: number; wei: ManaWei; tradeId: string };
@@ -342,6 +343,7 @@ export function purchasesChangeHands(account: string | null, before: string | nu
   }
   if (before && before.toLowerCase() !== holder) {
     forgetItemsListed(itemsListed.filter((i) => i.account === before.toLowerCase()));
+    forgetSaleChanges();
     if (readEnded().length > 0) writeEnded(readEnded().filter((d) => d.account !== before.toLowerCase()));
   }
   if (before && before.toLowerCase() !== holder && readSent().length > 0) writeSent(readSent().filter((s) => s.account !== before.toLowerCase()));

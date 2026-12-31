@@ -31,6 +31,7 @@ import { fetchPublicCatalogue, withMissingCollections } from "@shop/market/store
 import { fetchStore } from "./lib/store";
 import { identitySigner } from "@web-core/auth/shopRequest";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
+import { isWaited, saleOf, useSaleChanges } from "@/data/lib/shop/sale-changes";
 
 /** The Shop signer for the signed-in account's own identity; null when signed out or expired. */
 export function useSellerSigner(): ShopSigner | null {
@@ -128,6 +129,36 @@ function useWithListedHere(address: string | null, read: SaleStates | undefined,
   }, [states, waiting]);
 }
 
+/**
+ * Reads again, while the Shop doesn't have yet what `address` did in Create, the collections it was done in, more and more apart
+ * and only with this tab in view, and then `readAll` once. What is shown is still what the Shop answers.
+ */
+function useAgainAfterCreate(address: string | null, collections: string[], read: { states: SaleStates; unreadable: Set<string> } | undefined, readAll: () => Promise<unknown>): void {
+  const changes = useSaleChanges();
+  const waiting = changes.flatMap((change) => {
+    const contract = change.account === address?.toLowerCase() && collections.find((c) => c.toLowerCase() === change.contractAddress);
+    const has = !read || (!read.unreadable.has(change.contractAddress) && saleOf(read.states[`${contract}-${change.itemId}`]) === change.sale);
+    return contract && !has ? [{ ...change, contract }] : [];
+  });
+  useQuery({
+    queryKey: ["store-sale-changes", address, waiting.map((c) => `${c.contract}-${c.itemId}-${c.at}`)],
+    enabled: waiting.length > 0,
+    refetchOnWindowFocus: false,
+    refetchInterval: ({ state }) => waiting.some(isWaited) && Math.min(FIRST_READ_MS * 2 ** Math.max(state.dataUpdateCount - 1, 0), LAST_READ_MS),
+    queryFn: async () => {
+      if (document.hidden || !waiting.some(isWaited)) return false;
+      const contracts = [...new Set(waiting.map((c) => c.contract))];
+      const states = await Promise.all(contracts.map((contract) => fetchCollectionSaleState(contract, shopClient()).catch(() => null)));
+      const found = waiting.some((c) => {
+        const its = states[contracts.indexOf(c.contract)];
+        return !!its && saleOf(its[c.itemId]) === c.sale;
+      });
+      if (found) await readAll();
+      return found;
+    },
+  });
+}
+
 export type StorePeriod = "7d" | "30d" | "all";
 const EMPTY_SAVES = new Map<string, number>();
 const PUBLIC_CATALOGUE_TIMEOUT_MS = 6_000;
@@ -218,6 +249,7 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
     },
   });
   const shownState = useWithListedHere(address, saleState.data?.states, saleState.refetch);
+  useAgainAfterCreate(address, addresses, saleState.data, saleState.refetch);
   const saves = useQuery({
     queryKey: ["store-saves", addresses, (catalogue.data ?? []).length],
     enabled: (catalogue.data ?? []).length > 0,
