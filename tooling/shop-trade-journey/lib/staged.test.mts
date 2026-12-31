@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { verifyTypedData, type Hex } from "viem";
+import { encodeFunctionData, erc20Abi, erc721Abi, parseEther, verifyTypedData, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { polygonAmoy, sepolia } from "viem/chains";
+import { CASES } from "./cases.mts";
 import type { Context, Person } from "./scenarios.mts";
 import { untraced } from "./evidence.mts";
-import { fakeCredits, fakeRelay, realRelay, restage, seesCredits, seesOwner, stage } from "./stage.mts";
-import { AMOY } from "./places.mts";
+import { fakeCredits, fakeRelay, realRelay, restage, seesCredits, seesOwner, stage, stagePrice } from "./stage.mts";
+import { AMOY, SEPOLIA } from "./places.mts";
 import { AMOY_CREDITS_MANAGER, AMOY_MANA, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MARKETPLACES } from "./contracts.mts";
-import { lastOf, showStaged, stagedTrade, TYPES } from "./staged.mts";
+import { lastOf, listsUntil, previewListing, showStaged, stagedTrade, TYPES } from "./staged.mts";
 import { MARKETPLACE } from "./stops.mts";
 
 const key = generatePrivateKey();
@@ -47,7 +48,95 @@ const EMPTY = (url: URL): unknown =>
   : url.pathname.endsWith("/purchase-offers") ? { offers: [{ index: 0, error: "Bad Request" }, { index: 1, mine: false }] }
   : { data: { results: [], total: 0 } };
 
+describe("a listing on the site that ends soon", () => {
+  it("is sent as its owner's, and says when it ends", async (t) => {
+    let sent!: { url: string; headers: Record<string, string>; body: { signer: string; type: string; checks: { expiration: number } } & Record<string, unknown> };
+    t.mock.method(globalThis, "fetch", async (url: string, o: { headers: Record<string, string>; body: string }) => {
+      sent = { url, headers: o.headers, body: JSON.parse(o.body) };
+      return Response.json({ ok: true });
+    });
+    const ends = await listsUntil({ ...c, sites: "https://shop.example" }, x, token, "1", 120);
+    assert.ok(Math.abs(ends - Date.now() - 120_000) < 5000);
+    assert.deepEqual([sent.url, sent.body.signer, sent.body.type, sent.body.checks.expiration], ["https://shop.example/shop-api/v1/trades", x.address.toLowerCase(), "public_nft_order", ends]);
+    assert.deepEqual(JSON.parse(sent.headers["x-identity-metadata"]!), { signer: "dcl:marketplace", intent: "dcl:create-trade" });
+    assert.match(sent.headers["x-identity-auth-chain-2"]!, /post:\/v1\/trades:/);
+    assert.ok(!JSON.stringify(sent).includes(key.slice(2)));
+    // The run's last step cancels what is in here: only one that may outlive it.
+    const signer = { ...x, wallet: { signed: [] as { signature: Hex }[] } } as unknown as Person;
+    await listsUntil({ ...c, sites: "https://shop.example" }, signer, token, "1", 120);
+    assert.equal(signer.wallet.signed.length, 0);
+    await listsUntil({ ...c, sites: "https://shop.example" }, signer, token, "1", 120, { cancels: true });
+    assert.deepEqual(signer.wallet.signed.map((s) => s.signature), [sent.body.signature]);
+  });
+});
+
+describe("the email account with no ETH on the page", () => {
+  const example = CASES.find(s => s.id === "UC-25k")!;
+  it("refuses a paid run before staging or signing", async () => {
+    const paid = { gas: true, a: {}, b: {} } as Context;
+    await assert.rejects(example.steps(paid)[0]!.run({} as never), /only.*without gas/);
+    const sends = { gas: false, a: { wallet: { holds: false } }, b: {} } as Context;
+    await assert.rejects(example.steps(sends)[0]!.run({} as never), /only.*without gas/);
+  });
+  it("shows a simulated sale of a free parcel verified as B's without any usable signature", async t => {
+    const sites = "https://shop.example";
+    const owner = AMOY.mana;
+    const token = (tokenId: string) => ({ tokenId, contractAddress: SEPOLIA_LAND, owner });
+    const data = [{ nft: token("1"), order: { price: "1" } }, { nft: token("2") }, { nft: token("3") }, { nft: token("4") }];
+    const { page, ask } = fakePage(url => url.pathname.endsWith("/nfts") ? { data } : null);
+    let visited = "";
+    Object.assign(page, { goto: async (url: string) => { visited = url; }, locator: () => ({ waitFor: async () => {} }) });
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      const q = new URL(url).searchParams;
+      if (url.includes("/bids?")) return Response.json({ data: { results: q.get("tokenId") === "2" ? [{}] : [] } });
+      assert.equal(q.get("owner"), owner.toLowerCase());
+      return Response.json({ data });
+    });
+    const buyer = { page, address: SEPOLIA_MANA, wallet: { holds: true, reads: [] } };
+    const seller = { address: owner };
+    const chain = {
+      chain: sepolia, getBalance: async () => 1n,
+      readContract: async ({ functionName, args }: { functionName: string; args: unknown[] }) => {
+        if (functionName === "balanceOf") return parseEther("5");
+        if (functionName === "ownerOf") return args[0] === 4n ? owner : buyer.address;
+        if (functionName.endsWith("SignatureIndex")) return 0n;
+        throw new Error("unexpected chain request");
+      },
+    };
+    const context = { chain, sites, gas: false, a: buyer, b: seller } as unknown as Context;
+    const first = example.steps(context)[0]!;
+    assert.match(first.name, /simulated/i);
+    await first.run({} as never);
+    assert.ok(visited.endsWith("/" + SEPOLIA_LAND + "/4"));
+    const balance = (address: string) => ask("/rpc/sepolia", { id: 1, method: "eth_getBalance", params: [address] });
+    assert.equal((await balance(buyer.address)).result, "0x0");
+    assert.equal(await balance(owner), null);
+    const call = (to: Hex, data: Hex) => ask("/rpc/sepolia", { id: 2, method: "eth_call", params: [{ to, data }] });
+    const allowance = (who: Hex) => call(SEPOLIA_MANA, encodeFunctionData({ abi: erc20Abi, functionName: "allowance", args: [who, SEPOLIA.marketplace] }));
+    assert.equal(await allowance(owner), null);
+    assert.equal(BigInt((await allowance(SEPOLIA_MANA)).result), 0n);
+    const approved = await call(SEPOLIA_LAND, encodeFunctionData({ abi: erc721Abi, functionName: "isApprovedForAll", args: [owner, SEPOLIA.marketplace] }));
+    assert.equal(BigInt(approved.result), 1n);
+    const rows = (await ask("/shop-api/v1/nfts")).data;
+    const order = rows[3].order;
+    assert.equal(order.price, String(parseEther("1")));
+    assert.equal(order.owner, owner.toLowerCase());
+    const path = "/shop-api/v1/trades/" + order.tradeId;
+    assert.match((await ask(path)).data.signature, /^0x0{128}1b$/);
+    assert.equal(await ask("https://other.example" + path), null);
+    assert.equal(lastOf(context.b, { contract: SEPOLIA_LAND, tokenId: "4" }), undefined);
+  });
+});
+
 describe("a listing that only the run's windows see", () => {
+  it("reviews a changed listing with no usable signature, only without gas", async () => {
+    const owner = { address: AMOY.mana, wallet: { holds: true } } as Person;
+    const context = { ...c, a: owner, gas: false };
+    const seen = await previewListing(context, token, "2");
+    assert.match(String(seen.trade.signature), /^0x0{128}1b$/);
+    assert.equal(lastOf(owner, token), undefined);
+    await assert.rejects(previewListing({ ...context, gas: true }, token, "2"), /without gas/);
+  });
   it("carries its owner's real signature, for an hour", async () => {
     const s = await stagedTrade(c, "listing", x, token, "1.5");
     const { checks, signature } = s.trade as { signature: Hex; checks: { salt: Hex; expiration: number; effective: number } };
@@ -225,11 +314,15 @@ describe("an answer that is changed on its way to the page", () => {
   });
 });
 
+import { localOrigin, localWallet } from "./relay-fixture.mts";
 describe("a stand-in for the relay", () => {
   const CALL = { transactionData: { from: "0x0a", params: ["0x0b", "0x1234"] } };
   const window = (holds: boolean) => {
     const { page, ask } = fakePage(() => "the site's own relay");
-    return { x: { name: "A", page, wallet: { holds } } as unknown as Person, ask };
+    const address = ("0x" + "01".repeat(20)) as Hex;
+    const x = { name: "A", address, page: Object.assign(page, { url: () => localOrigin }), wallet: { address, holds } } as unknown as Person;
+    localWallet(x.wallet);
+    return { x, ask };
   };
   it("gets what the page sends in the relay's place, counts it, and leaves no trace of the window", async () => {
     const { x, ask } = window(true);
@@ -296,6 +389,18 @@ describe("an item that changes while someone is buying it", () => {
   const site = (url: URL): unknown => url.pathname.endsWith("/unified")
     ? { data: [{ contractAddress: "0xaa", itemId: "1", manaWei: "1000", priceCredits: 3 }, { contractAddress: "0xaa", itemId: "2", manaWei: "1000", priceCredits: 3 }], total: 2 }
     : { offers: [{ asset: { contract: "0xaa", token: { itemId: "1" } }, quotes: [{ method: "credits", quoted: 3 }, { method: "mana", amount: "1000" }] }, { asset: { contract: "0xaa", token: { itemId: "2" } }, quotes: [{ amount: "1000" }] }] };
+  it("removes the old price from both reads before the local Store payment", async () => {
+    const { page, ask } = fakePage(site);
+    const restore = await stagePrice(page, item, { tenths: 5 });
+    const read = async () => [
+      (await ask("/shop-api/v3/catalog/unified")).data[0].manaWei,
+      (await ask("/shop-api/v1/purchase-offers", {})).offers[0].quotes[1].amount,
+      (await ask("/shop-api/v1/purchase-offers", {})).offers[1].quotes[0].amount,
+    ];
+    assert.deepEqual(await read(), ["500", "500", "1000"]);
+    await restore();
+    assert.deepEqual(await read(), ["1000", "1000", "1000"]);
+  });
   it("costs more in both of the places where the page reads its price, and the others cost the same", async () => {
     const { page, ask } = fakePage(site);
     await restage(page, item, { tenths: 12 });

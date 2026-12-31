@@ -1,4 +1,5 @@
 import type { FileSystemInterface } from '../../data-layer/types';
+import { toFileName } from './format';
 import type { Level } from './level';
 import { readLevel, saveLevel } from './level';
 import type { OpenDocument } from './open-document';
@@ -16,7 +17,7 @@ type Draft = { base: string; level: Level };
 /** Keeps the edits of open levels that aren't saved, for when the editor closes on them. */
 export function createDrafts(fs: FileSystemInterface) {
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
-  const getPath = (id: string) => `${EDITOR_DIR}/${id.replace(/[^\w-]/g, '_')}.json`;
+  const getPath = (id: string) => `${EDITOR_DIR}/${toFileName(id)}.json`;
 
   let last: Promise<unknown> = Promise.resolve();
   /** One after the other, so that no write ends after the draft was removed. */

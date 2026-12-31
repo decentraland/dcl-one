@@ -34,6 +34,8 @@ vi.mock("../../market/purchase/executeOrder", () => ({
 vi.mock("../../market/purchase/sellerPermission", async (original) => ({ ...(await original<typeof import("../../market/purchase/sellerPermission")>()), orderSellerPermission: vi.fn() }));
 
 /** What the network says of a purchase still confirming: nothing yet, unless a test says so. */
+const readProfile = vi.hoisted(() => vi.fn());
+vi.mock("@/data/lib/catalyst/initial-profile", async (original) => ({ ...(await original<object>()), readProfile }));
 vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtPurchase: vi.fn() }));
 
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
@@ -113,7 +115,11 @@ async function buy({ saved = false, openedBy, onClose = () => {} }: { saved?: bo
 
   // Enabled once the wallet's network is read.
   expect(screen.getByRole("dialog", { name: "Buy Item — Vintage Jacket" }).tagName).toBe("DIALOG");
-  await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+  // Enabled while it still reads the balance or the seller's permission too, and a press then does nothing.
+  await vi.waitFor(() => {
+    expect(screen.getByTestId("order-buy")).toBeEnabled();
+    expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true");
+  });
   await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
   /** Another account signs in with the dialog open. */
   const signIn = (account: string) => rerender(page({ ...demo, host: { ...demo.host, identity: demoIdentity(account) } }));
@@ -288,6 +294,31 @@ describe("LegacyOrderBuy", () => {
     expect(onPending).toHaveBeenCalledExactlyOnceWith(SALE);
   });
 
+  it("asks for nothing more once the listing is gone: neither Buy after its approval, nor the new price", async () => {
+    vi.mocked(lookAtPurchase).mockResolvedValue("confirmed");
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new TxPendingError(`0x${"a".repeat(64)}`, "The MANA approval"));
+    const demo = buyerDemo();
+    const page = (gone: boolean) => (
+      <DemoShell demo={demo} path={`/shop/token/${BOOK.collection}/42`}>
+        <LegacyOrderBuy name="Vintage Jacket" contractAddress={BOOK.collection} tokenId="42" order={ORDER} quoted={(BigInt(ORDER.price) * 2n) as ManaWei} onClose={() => {}} watchMs={5} gone={gone} />
+      </DemoShell>
+    );
+    const { rerender } = render(page(false));
+    fireEvent.click(within(await screen.findByTestId("order-price-moved")).getByRole("checkbox"));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("order-buy")).toBeEnabled();
+      expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true");
+    });
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    // Drawn, and read out.
+    await vi.waitFor(() => expect(screen.getByTestId("legacy-order-buy-status")).toHaveTextContent(APPROVAL_CONFIRMED));
+    rerender(page(true));
+    expect(screen.getByTestId("seller-permission")).toHaveTextContent("This listing is no longer available.");
+    expect(screen.queryAllByText(APPROVAL_CONFIRMED)).toEqual([]);
+    expect(screen.queryByTestId("order-price-moved")).toBeNull();
+    expect(screen.queryByTestId("order-buy")).toBeNull();
+  });
+
   it("an approval still confirming sent no sale: it says so, offers no second Buy and reads nothing again", async () => {
     // The MANA approval's wait ran out: the sale was never sent, so onSubmitted never ran.
     vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new TxPendingError(`0x${"a".repeat(64)}`, "The MANA approval"));
@@ -450,7 +481,7 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     act(() => step("confirming"));
     await vi.waitFor(() => expect(status).toHaveTextContent("Confirm the purchase in your wallet…"));
     await act(async () => wallet.settle(`0x${"f".repeat(64)}`));
-    await vi.waitFor(() => expect(status).toHaveTextContent("Purchase complete. Vintage Jacket is on its way to your wallet."));
+    await vi.waitFor(() => expect(status).toHaveTextContent("Purchase complete. Vintage Jacket is yours. You can find it in My Items."));
     // The same region the whole time: a screen reader keeps reading the one it was given.
     expect(status.isConnected).toBe(true);
   });
@@ -709,6 +740,62 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     expect(within(dialog).getByText(/^Paid with/).querySelector("[data-network]")).toHaveAttribute("data-network", mark);
   });
 
+  it("keeps My items where it is while the buyer's profile loads, and once there is none", async () => {
+    const NAMES = "0x2a187453064356c898cae034eaed119e1663acb8";
+    const onClose = vi.fn();
+    let read = (_profile: null) => {};
+    readProfile.mockReturnValue(new Promise((resolve) => (read = resolve)));
+    render(
+      <DemoShell demo={buyerDemo()} path="/shop/names">
+        <LegacyOrderBuy name="Nacho" contractAddress={NAMES} tokenId="42" order={{ id: "order-1", marketplaceAddress: `0x${"1".repeat(40)}`, price: "1000000000000000000", chainId: 137 }} quoted={null} onClose={onClose} />
+      </DemoShell>,
+    );
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    const items = await screen.findByRole("button", { name: "My items" });
+    const row = () => within(items.parentElement!).getAllByRole("button");
+    const main = screen.getByRole("button", { name: "Assign to avatar" });
+    expect(row()).toEqual([items, main]);
+    main.focus();
+    fireEvent.click(main);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId("order-complete")).toBeInTheDocument();
+    await act(async () => read(null));
+    expect(await screen.findByRole("button", { name: "Continue shopping" })).toBe(main);
+    expect(main).toHaveFocus();
+    expect(row()).toEqual([items, main]);
+    expect(items).toHaveTextContent("My items");
+    fireEvent.click(main);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("offers a bought NAME to the avatar, and nothing else", async () => {
+    readProfile.mockResolvedValue({ id: "p1", metadata: { avatars: [{ name: "Ada#1234", hasClaimedName: false }] } });
+    const page = (token: string) => (
+      <DemoShell demo={buyerDemo()} path="/shop/names">
+        <LegacyOrderBuy name="Nacho" contractAddress={token} tokenId="42" order={{ id: "order-1", marketplaceAddress: `0x${"1".repeat(40)}`, price: "1000000000000000000", chainId: 137 }} quoted={null} onClose={() => {}} />
+      </DemoShell>
+    );
+    const buys = async (token: string) => {
+      render(page(token));
+      await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+      await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+      await screen.findByTestId("order-complete");
+    };
+    await buys("0x2a187453064356c898cae034eaed119e1663acb8");
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Assign to avatar" })).not.toHaveAttribute("aria-disabled", "true"));
+    expect(readProfile.mock.lastCall?.[0]).toBe(BOOK.buyer.toLowerCase());
+    expect(screen.getByRole("button", { name: "My items" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Assign to avatar" }));
+    expect(await screen.findByText(/will change/)).toHaveTextContent("from Ada#1234 to Nacho.");
+    cleanup();
+    readProfile.mockClear();
+    await buys(BOOK.collection);
+    expect(screen.getByRole("button", { name: "Go to my items" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Assign to avatar" })).toBeNull();
+    expect(readProfile).not.toHaveBeenCalled();
+  });
+
   it("My items after a LAND bought on an order opens the LAND shelf; a wearable's, the wearables", async () => {
     for (const [category, section] of [
       ["parcel", "land"],
@@ -941,13 +1028,13 @@ describe("LegacyOrderBuy on Ethereum, with the wallet's ETH for the network fee"
     expect(executeLegacyOrder).toHaveBeenCalledOnce();
   });
 
-  it("says, once bought, that it shows in My Items in a few minutes", async () => {
+  it("says, once bought, that it is in My Items", async () => {
     vi.mocked(readEthereumFee).mockResolvedValue(fee(10n ** 16n));
     openOnEthereum();
     await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
     await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
-    expect(await screen.findByTestId("order-complete")).toHaveTextContent("Your purchase was successful! Vintage Jacket is on its way to your wallet and shows in My Items in a few minutes.");
-    expect(screen.getByTestId("legacy-order-buy-status")).toHaveTextContent("Purchase complete. Vintage Jacket is on its way to your wallet and shows in My Items in a few minutes.");
+    expect(await screen.findByTestId("order-complete")).toHaveTextContent("Your purchase was successful! Vintage Jacket is yours. You can find it in My Items.");
+    expect(screen.getByTestId("legacy-order-buy-status")).toHaveTextContent("Purchase complete. Vintage Jacket is yours. You can find it in My Items.");
   });
 
   it("reads an Estate's fee only once its parcels are read, with the fingerprint they give", async () => {

@@ -6,7 +6,7 @@ web client) and two live sessions through a deployed Pulse server.
 
 | File | What it does |
 | --- | --- |
-| `rig-table.py` | Sums the rig's `cell` lines into its summary table |
+| `rig-table.py` | Sums the rig's `cell` lines into its summary table, or sets two runs' perception measures side by side |
 | `self-replica.mjs` | Plays scripted movements under `/net_impair` conditions in the web client, recording each with `/self_replica` |
 | `self-replica-table.py` | Turns those recordings, or a live pair's, into the self-replica table, its events and the perception metrics |
 | `replication_metrics.py` | The one set of metric definitions every layer is compared by, read from live traces, live pairs and self-replica recordings alike; writes and checks the reference file |
@@ -31,6 +31,30 @@ the position P95 of `glide_n2` and `jog_n4`. To compare two receivers, run the s
 checkout and pass the earlier output as `--before`: only the cells both have are counted, and
 positions and jerks are taken at each cell's single best shift, so both receivers are measured the
 same way.
+
+Each `cell` line also ends with the cell's perception measures, M1 to M13 (`perception [key=value
+...]`, `crates/avatar/src/replication_sim/perception.rs`): the velocity jumps on smooth motion, in
+each kind of event's window and over the start, the speed's modulation, the pairs of states that
+are not drawn as one cubic, stops, take-offs, backward steps, freezes, turns, the playhead's rate,
+sideways motion, smoothness and the position's error across the ground and in height apart. The
+cells hold the ones with a bar as they hold their other measures. [Sources](#sources) lists where
+each measure and its bar come from.
+
+The cells measure whatever the receive path draws; they do not name an interpolation. To compare
+another way of drawing the pairs, run the same cells with `RIG_EDGES` set to any name
+`/remote_playback edges` takes (`shared`, `two-piece`, `old`, `linear`; unset, the shipped edges)
+and set the two runs side by side:
+
+```sh
+RIG_EDGES=shared cargo test -p avatar --lib replication_sim -- --nocapture --test-threads=1 > rig-shared.txt
+uv run local-harness/replication/rig-table.py rig-after.txt --edges rig-shared.txt [--cells jog_n1,glide_clean]
+```
+
+With other edges the cells print their lines and hold nothing, since each cell's list records the
+shipped edges. M5 classes each pair as the edges played draw it: one cubic, one cubic with a slope
+clamped, two pieces with a step, or a line (`old` is not classed). `RIG_EDGES` reaches the cells
+only; the bad-network, gait and silence tests keep the shipped edges. The table gives each measure
+with its bar over the cells, then cell by cell, with ✗ past a bar.
 
 Each cell's scenario lasts a few seconds, so a cell is mostly the start of a session, and a
 network's rarer events (a burst of loss every 15 s) may not fall in it. For a long session, the
@@ -441,6 +465,29 @@ To compare two builds live, run both arms alike, so that only the change differs
 
 Not adopted, because the reference is a headed observer and samples use the frame's own clock:
 render-free clients as the reference, and the time the console returns a sample as its frame clock.
+
+## Sources
+
+The perception measures (M1 to M13) and the bars the cells hold come from these works. A bar
+taken from a study of one character in view is applied to remote avatars as an assumption.
+
+| Measures | What is taken | Source |
+| --- | --- | --- |
+| M1, M2: velocity change over 0.1 s | 0.13 m/s at d′ 0.25, about 0.4 m/s at d′ 1; horizontal more visible than vertical | Reitsma and Pollard 2003, Perceptual metrics for character animation: sensitivity to errors in ballistic motion, https://doi.org/10.1145/882262.882304 |
+| M3: speed modulation | a sudden change of speed seen at about 12 % (P 0.5) | Hick 1950, The threshold for sudden changes in the velocity of a seen object, https://doi.org/10.1080/17470215008416572 |
+| M3 strict, M10: speed and tempo | speed discrimination near 5 % (Weber fraction) | McKee 1981, A local mechanism for differential velocity detection, https://doi.org/10.1016/0042-6989(81)90095-X |
+| M4: perceived velocity | the eye low-passes velocity with τ about 40 ms | Werkhoven, Snippe and Toet 1992, Visual processing of optic acceleration, https://doi.org/10.1016/0042-6989(92)90095-Z |
+| M5: pairs not drawn as one cubic | a cubic through each state's sent velocity; linear at 10 states a second pulses at every state | Fiedler 2014, Snapshot interpolation, https://gafferongames.com/post/snapshot_interpolation/ |
+| M5: clamped slopes | monotone cubic slopes | Fritsch and Carlson 1980, Monotone piecewise cubic interpolation, https://doi.org/10.1137/0717021 |
+| M6: stops | dead reckoning overshoots the stop point; the error at one physical time | Aggarwal et al. 2004, Accuracy in dead-reckoning based distributed multi-player games, https://doi.org/10.1145/1016540.1016559 |
+| M7: take-off and gravity | g_eff within 0.92 to 1.30 of the source's (d′ 0.25); a lighter gravity more visible than a heavier one | Reitsma and Pollard 2003, above |
+| M8: backward, freeze, ghost move | freezes of 100 to 350 ms disturb; yaw noise up to 4° barely matters | Toothman and Neff 2019, The impact of avatar tracking errors on user experience in VR, https://doi.org/10.1109/VR.2019.8798108 |
+| M8: rest drift | displacement threshold about 1.5′, lower next to a reference | Legge and Campbell 1981, Displacement detection in human vision, https://doi.org/10.1016/0042-6989(81)90114-0 |
+| M9: turns | the point of a turn is misplaced by about 15′, so the corner cut is not tightened | Nieman, Sheth and Shimojo 2010, Perceiving a discontinuity in motion, https://doi.org/10.1167/10.6.9 |
+| M10: playhead rate | slowing goes unnoticed far more than speeding up | Pražák, McDonnell and O'Sullivan 2010, Perceptual evaluation of human animation timewarping, https://doi.org/10.1145/1899950.1899980 |
+| M11: sideways motion | foot sliding is visible | Pražák, Hoyet and O'Sullivan 2011, Perceptual evaluation of footskate cleanup, https://doi.org/10.1145/2019406.2019444 |
+| M12: smoothness | LDLJ and SPARC | Balasubramanian et al. 2015, On the analysis of movement smoothness, https://doi.org/10.1186/s12984-015-0090-9 |
+| M13: position error | an engineering bar, not a perceptual one: the export error of Aggarwal et al. at the playhead, horizontal and vertical apart (Reitsma and Pollard) | Aggarwal et al. 2004, above |
 
 ## Checks
 

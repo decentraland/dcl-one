@@ -15,6 +15,7 @@ import type { ChainId } from "@shop/model/chain";
 import { COLLECTION_DISCOUNT_COUPON, COUPON_MANAGER_ABI, COUPON_MANAGERS, type ContractData } from "@shop/market/lib/contracts";
 import { readContract } from "../../market/lib/rpc";
 import { networkOf, OFFCHAIN_MARKETPLACE_TYPES, randomSalt, signerFor, type TradeChecks } from "../../market/lib/trades";
+import { confirmDiscountEnded } from "../../market/lib/confirmed-sales";
 import { chainSalt, sendCall, signTypedData, waitForReceipt, type WaitOptions } from "../../market/lib/tx";
 import { standardMerkleRoot } from "./merkle";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -279,5 +280,7 @@ export async function endSale(opts: { provider: Eip1193Provider; review: ReviewT
     functionName: "cancelSignature",
     args: [[onChainCoupon]],
   });
-  return waitForReceipt(sale.chainId, hash, "Ending the sale", opts.wait);
+  const ended = await waitForReceipt(sale.chainId, hash, "Ending the sale", opts.wait);
+  confirmDiscountEnded(sale.id, sale.signer);
+  return ended;
 }

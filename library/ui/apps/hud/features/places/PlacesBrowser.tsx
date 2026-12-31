@@ -239,17 +239,22 @@ export function PlacesBrowser({
                   focusOnOpen={filters.openedWith === 'keyboard'}
                   sections={[
                     { label: 'Sort by', options: SORTS, value: sort, onChange: (id) => setSort(id as PlacesSort) },
-                    {
-                      kind: 'toggle',
-                      label: 'View',
-                      options: [
-                        // A 1–2 character search reads the place and world lists, which take no SDK filter: the box
-                        // says so rather than claim a filter the results do not follow.
-                        shortSearch
-                          ? { id: 'compatible', label: 'Compatible Only', checked: false, disabled: true, note: 'Search 3 or more characters to use it', onChange: setCompatibleOnly }
-                          : { id: 'compatible', label: 'Compatible Only', checked: compatibleOnly, onChange: setCompatibleOnly }
-                      ]
-                    }
+                    // Favorites and My Places list everything the player saved or owns, so they offer no SDK filter.
+                    ...(scope === 'all'
+                      ? [
+                          {
+                            kind: 'toggle' as const,
+                            label: 'View',
+                            options: [
+                              // A 1–2 character search reads the place and world lists, which take no SDK filter: the box
+                              // says so rather than claim a filter the results do not follow.
+                              shortSearch
+                                ? { id: 'compatible', label: 'Compatible Only', checked: false, disabled: true, note: 'Search 3 or more characters to use it', onChange: setCompatibleOnly }
+                                : { id: 'compatible', label: 'Compatible Only', checked: compatibleOnly, onChange: setCompatibleOnly }
+                            ]
+                          }
+                        ]
+                      : [])
                   ]}
                 />
               )}

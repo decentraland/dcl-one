@@ -20,14 +20,14 @@ import {
   rarityMedia
 } from '../../../../shop/discovery/lib/rarity'
 import { saleNetwork, weiOf } from '../../../../shop/market/sales'
-import type { StoreCollection, StoreItem, StoreStats } from '../../../../shop/market/storeStats'
+import { listedUnread, usdUnread, type StoreCollection, type StoreItem, type StoreStats } from '../../../../shop/market/storeStats'
 import { nextSort, sortRows, type ColumnSort, type SortDir } from '../../../../shop/market/tableSort'
 import type { StoreCurrency } from '../../../../shop/market/manaUsd'
 import { ShopCollectionMosaic } from '../ShopCollection'
 import { ShopCreditsAmount } from '../ShopCurrencyAmount'
 import { ShopSaleTimer } from '../ShopOfferStatus'
 import { ShopSaleTag } from '../ShopSaleTag'
-import { StoreAmount, StoreMana } from './StoreFigures'
+import { StoreAmount, StoreMana, StoreUnknown } from './StoreFigures'
 import { StoreListFoot, StoreSortHeader } from './StorePanel'
 import { tRich } from './format'
 import styles from './MyStore.module.css'
@@ -118,7 +118,7 @@ function sortCollections(collections: StoreCollection[], by: Sort, currency: Sto
   if (by === 'name') return sorted.sort((a, b) => a.name.localeCompare(b.name))
   if (by === 'earned') return sortRows(sorted, c => (currency === 'usd' ? c.earningsUsd : c.earningsWei), 'desc')
   if (by === 'newest') return sorted.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
-  return sorted.sort((a, b) => b.sold - a.sold || a.name.localeCompare(b.name))
+  return sorted.sort((a, b) => (b.sold ?? 0) - (a.sold ?? 0) || a.name.localeCompare(b.name))
 }
 
 function DiscountCell({ discount }: { discount: StoreCollectionDiscount | null }) {
@@ -210,7 +210,7 @@ function ItemRow({
         </span>
       </span>
       <span className={styles.itemNum}>
-        {item.sold.toLocaleString('en-US')}
+        {item.sold == null ? <StoreUnknown /> : item.sold.toLocaleString('en-US')}
         <small> {t('myStore.sold')}</small>
       </span>
       <span className={styles.saves} data-testid="store-item-saves" title={t('myStore.savesHint', { count: saves })}>
@@ -264,9 +264,12 @@ function CollectionRow({
   onIssue,
   onList,
   writable,
+  earningsUnread,
   Link
 }: {
   collection: StoreCollection
+  /** The earnings can't be told in the page's currency. */
+  earningsUnread: boolean
   discount: StoreCollectionDiscount | null
   savesByKey: ReadonlyMap<string, number>
   open: boolean
@@ -279,7 +282,7 @@ function CollectionRow({
   Link: StoreLinkComponent
 }) {
   const panelId = `store-items-${collection.contractAddress}`
-  const listed = collection.listed + collection.classic
+  const listed = listedUnread(collection.items) ? null : collection.listed + collection.classic
   return (
     <>
       <div className={styles.collRow} data-testid="store-collection" data-exhausted={collection.exhausted || undefined}>
@@ -324,10 +327,10 @@ function CollectionRow({
           {collection.claimed.toLocaleString('en-US')}/{collection.runTotal.toLocaleString('en-US')}
         </span>
         <span className={styles.earned} data-testid="store-collection-earned">
-          <StoreAmount wei={collection.earningsWei} usd={collection.earningsUsd} network={saleNetwork(collection.network)} />
+          <StoreAmount wei={earningsUnread ? null : collection.earningsWei} usd={collection.earningsUsd} network={saleNetwork(collection.network)} />
         </span>
         <span className={styles.sparkCell}>
-          <StoreSparkline series={collection.trend} />
+          {collection.trend ? <StoreSparkline series={collection.trend} /> : <StoreUnknown />}
         </span>
         <a
           className={styles.manage}
@@ -346,12 +349,12 @@ function CollectionRow({
           <div className={styles.collStats} data-testid="store-collection-stats">
             <span>
               <b>
-                <StoreAmount wei={collection.earningsWei} usd={collection.earningsUsd} network={saleNetwork(collection.network)} />
+                <StoreAmount wei={earningsUnread ? null : collection.earningsWei} usd={collection.earningsUsd} network={saleNetwork(collection.network)} />
               </b>
               {t('myStore.collEarned')}
             </span>
             <span>
-              <b>{collection.sold.toLocaleString('en-US')}</b>
+              <b>{collection.sold == null ? <StoreUnknown /> : collection.sold.toLocaleString('en-US')}</b>
               {t('myStore.collSold')}
             </span>
             <span>
@@ -359,7 +362,7 @@ function CollectionRow({
               {t('myStore.collItems', { count: collection.items.length })}
             </span>
             <span>
-              <b>{listed}</b>
+              <b>{listed ?? <StoreUnknown />}</b>
               {t('myStore.collListed')}
             </span>
           </div>
@@ -429,9 +432,16 @@ export function StoreCollectionsPanel({
   onTrack?: Track
   linkComponent?: StoreLinkComponent
 }) {
-  const [sort, setSort] = useState<Sort>(storedSort)
+  const [chosenSort, setSort] = useState<Sort>(storedSort)
   // A header click overrides the dropdown until the dropdown is used again.
-  const [columnSort, setColumnSort] = useState<ColumnSort<CollectionColumn> | null>(null)
+  const [chosenColumn, setColumnSort] = useState<ColumnSort<CollectionColumn> | null>(null)
+  // With no sales read, no order can go by them: the list goes by name until they are.
+  const salesKnown = stats.sold != null
+  const earningsKnown = salesKnown && !(currency === 'usd' && usdUnread(stats))
+  const unsortable = (key: Sort | CollectionColumn) =>
+    key === 'sold' ? !salesKnown : (key === 'earned' || key === 'earnings') && !earningsKnown
+  const sort = unsortable(chosenSort) ? 'name' : chosenSort
+  const columnSort = chosenColumn && unsortable(chosenColumn.key) ? null : chosenColumn
   const [page, setPage] = useState(0)
   // A set, not one id: opening a second collection to compare it with the first should not close the first.
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set())
@@ -472,8 +482,8 @@ export function StoreCollectionsPanel({
               labelHidden
               variant="dark"
               options={[
-                { value: 'sold', label: t('myStore.sortSold') },
-                { value: 'earned', label: t('myStore.sortEarned') },
+                ...(salesKnown ? [{ value: 'sold' as const, label: t('myStore.sortSold') }] : []),
+                ...(earningsKnown ? [{ value: 'earned' as const, label: t('myStore.sortEarned') }] : []),
                 ...(stats.collections.some(c => c.createdAt)
                   ? [{ value: 'newest' as const, label: t('myStore.sortNewest') }]
                   : []),
@@ -508,7 +518,7 @@ export function StoreCollectionsPanel({
             {columns.map((column, index) =>
               column ? (
                 <span key={column[0]}>
-                  <StoreSortHeader
+                  {unsortable(column[0]) ? column[1] : <StoreSortHeader
                     label={column[1]}
                     dir={columnSort?.key === column[0] ? columnSort.dir : undefined}
                     testId={`store-sort-collections-${column[0]}`}
@@ -518,7 +528,7 @@ export function StoreCollectionsPanel({
                       setColumnSort(next)
                       setPage(0)
                     }}
-                  />
+                  />}
                 </span>
               ) : (
                 <span key={`plain-${index}`}>{t('myStore.colDiscounts')}</span>
@@ -530,6 +540,7 @@ export function StoreCollectionsPanel({
             <CollectionRow
               key={collection.contractAddress}
               collection={collection}
+              earningsUnread={!earningsKnown}
               discount={discountFor(collection)}
               savesByKey={savesByKey}
               open={open.has(collection.contractAddress)}
@@ -577,7 +588,7 @@ export function StoreCollectionsPanel({
                 shown: shown.length.toLocaleString('en-US'),
                 total: stats.collections.length.toLocaleString('en-US')
               })}
-              {stats.breakdownPartial
+              {stats.breakdownPartial && stats.fetched != null
                 ? ` · ${t('myStore.soldPartial', { n: stats.fetched.toLocaleString('en-US') })}`
                 : ''}
             </span>

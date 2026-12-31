@@ -41,9 +41,8 @@ describe('entitySyncUtils', () => {
 
   describe('addSyncComponentsToEntities', () => {
     it('should return an empty object for empty entities array', () => {
-      const result = addSyncComponentsToEntities(sdk, []);
+      const result = addSyncComponentsToEntities(engine, []);
       expect(result).toEqual({});
-      expect(dispatchMock).not.toHaveBeenCalled();
     });
 
     it('should add SyncComponents and NetworkEntity to entities with valid components', () => {
@@ -51,7 +50,7 @@ describe('entitySyncUtils', () => {
       sdk.components.Animator.create(entities[1]);
       sdk.components.Animator.create(entities[3]);
       const result = addSyncComponentsToEntities(
-        sdk,
+        engine,
         [entities[0], entities[1], entities[2], entities[3]],
         [sdk.components.Animator.componentId],
       );
@@ -73,8 +72,6 @@ describe('entitySyncUtils', () => {
       expect(sdk.components.NetworkEntity.has(entities[1])).toBe(true);
       expect(sdk.components.SyncComponents.has(entities[3])).toBe(true);
       expect(sdk.components.NetworkEntity.has(entities[3])).toBe(true);
-      // Dispatch should be called once
-      expect(dispatchMock).toHaveBeenCalledTimes(1);
     });
 
     it('should update existing SyncComponents with new component IDs', () => {
@@ -101,7 +98,7 @@ describe('entitySyncUtils', () => {
 
       // Try to add States
       const result = addSyncComponentsToEntities(
-        sdk,
+        engine,
         [entity],
         [sdk.components.States.componentId],
       );
@@ -116,9 +113,6 @@ describe('entitySyncUtils', () => {
       expect(sdk.components.SyncComponents.get(entity).componentIds).toContain(
         sdk.components.States.componentId,
       );
-
-      // Dispatch should be called once
-      expect(dispatchMock).toHaveBeenCalledTimes(1);
     });
 
     it('should not update if component IDs already exist in SyncComponents', () => {
@@ -137,16 +131,13 @@ describe('entitySyncUtils', () => {
 
       // Then try to add Animator again
       const result = addSyncComponentsToEntities(
-        sdk,
+        engine,
         [entity],
         [sdk.components.Animator.componentId],
       );
 
       // Should return false as no changes were made
       expect(result[entity]).toBe(false);
-
-      // Dispatch should not be called
-      expect(dispatchMock).not.toHaveBeenCalled();
     });
 
     it('should detect components implied by Actions', () => {
@@ -178,7 +169,7 @@ describe('entitySyncUtils', () => {
 
       // Try to sync all components on entity 3 which has Actions referencing Animator and States
       const result = addSyncComponentsToEntities(
-        sdk,
+        engine,
         [entity],
         [
           sdk.components.Animator.componentId,
@@ -203,9 +194,6 @@ describe('entitySyncUtils', () => {
       expect(sdk.components.SyncComponents.get(entity).componentIds).not.toContain(
         sdk.components.Tween.componentId,
       );
-
-      // Dispatch should be called once
-      expect(dispatchMock).toHaveBeenCalledTimes(1);
     });
 
     it('should prioritize Tween over Transform when adding both to a new SyncComponent', () => {
@@ -216,7 +204,7 @@ describe('entitySyncUtils', () => {
 
       // Try to sync both components
       const result = addSyncComponentsToEntities(
-        sdk,
+        engine,
         [entity],
         [sdk.components.Transform.componentId, sdk.components.Tween.componentId],
       );
@@ -232,9 +220,6 @@ describe('entitySyncUtils', () => {
       expect(sdk.components.SyncComponents.get(entity).componentIds).not.toContain(
         sdk.components.Transform.componentId,
       );
-
-      // Dispatch should be called once
-      expect(dispatchMock).toHaveBeenCalledTimes(1);
     });
 
     it('should not add Tween to SyncComponents that already contain Transform', () => {
@@ -253,7 +238,11 @@ describe('entitySyncUtils', () => {
       });
 
       // Now try to add Tween
-      const result = addSyncComponentsToEntities(sdk, [entity], [sdk.components.Tween.componentId]);
+      const result = addSyncComponentsToEntities(
+        engine,
+        [entity],
+        [sdk.components.Tween.componentId],
+      );
 
       // Should not add Tween since Transform already exists
       expect(result[entity]).toBe(false);
@@ -263,9 +252,6 @@ describe('entitySyncUtils', () => {
       expect(sdk.components.SyncComponents.get(entity).componentIds).not.toContain(
         sdk.components.Tween.componentId,
       );
-
-      // Dispatch should not be called
-      expect(dispatchMock).not.toHaveBeenCalled();
     });
 
     it('should not add Transform to SyncComponents that already contain Tween', () => {
@@ -285,7 +271,7 @@ describe('entitySyncUtils', () => {
 
       // Now try to add Transform
       const result = addSyncComponentsToEntities(
-        sdk,
+        engine,
         [entity],
         [sdk.components.Transform.componentId],
       );
@@ -298,9 +284,6 @@ describe('entitySyncUtils', () => {
       expect(sdk.components.SyncComponents.get(entity).componentIds).not.toContain(
         sdk.components.Transform.componentId,
       );
-
-      // Dispatch should not be called
-      expect(dispatchMock).not.toHaveBeenCalled();
     });
   });
 

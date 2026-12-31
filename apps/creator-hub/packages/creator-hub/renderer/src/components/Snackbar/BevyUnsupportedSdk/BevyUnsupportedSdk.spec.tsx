@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import en from '/@/modules/store/translation/locales/en.json';
+import { tracked } from '../../../../tests/utils/analytics';
 import { BevyUnsupportedSdk } from '.';
 
 function lookup(locale: object, id: string): unknown {
@@ -20,7 +21,7 @@ const updateSdk = vi.fn();
 
 vi.mock('/@/hooks/useEditor', () => ({
   useEditor: () => ({
-    project: { path: state.projectPath },
+    project: { id: 'project-id', path: state.projectPath },
     isInstallingProject: state.isInstallingProject,
   }),
 }));
@@ -62,7 +63,13 @@ describe('BevyUnsupportedSdk', () => {
     });
 
     it('should update the SDK of the open scene', () => {
-      expect(updateSdk).toHaveBeenCalledWith({ path: '/scenes/old' });
+      expect(updateSdk).toHaveBeenCalledWith({ id: 'project-id', path: '/scenes/old' });
+    });
+
+    it('should track the click', () => {
+      expect(tracked('Scene Update Notice')).toEqual([
+        { notice: 'unsupported_sdk', action: 'update', project_id: 'project-id' },
+      ]);
     });
 
     it('should stay open until the editor removes it', () => {
@@ -100,6 +107,12 @@ describe('BevyUnsupportedSdk', () => {
 
     it('should close the notice', () => {
       expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('should track the dismissal', () => {
+      expect(tracked('Scene Update Notice')).toEqual([
+        { notice: 'unsupported_sdk', action: 'dismiss', project_id: 'project-id' },
+      ]);
     });
   });
 });
