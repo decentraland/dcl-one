@@ -97,7 +97,7 @@ export function amoyReport(dir: string, id: string, origin: string, dry: boolean
     if (stage === "opening the purchase") {
       const url = new URL(page.url());
       if (url.origin === origin && /^\/shop\/(?:item|token)\//.test(url.pathname)) {
-        if (await page.getByTestId("payment-outage").isVisible().catch(() => false)) outage = "The Shop didn't load the price";
+        if (await page.getByTestId("payment-outage").isVisible().catch(() => false)) outage = "The Shop showed a payment or price warning";
         else if (await page.getByTestId("item-error").isVisible().catch(() => false)) outage = "The Shop didn't load the item";
       }
     }

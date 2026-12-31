@@ -46,10 +46,20 @@ async function sendImage(route: Route, url: URL) {
 }
 
 // Diagnostic labels only. Never copy a path segment, a request body or a browser error into a step.
-const shopReads = [
+const shopReadNames = [
+  "creators/search", "orders/open-by-items", "owners/top", "sales/summary", "sales/royalties", "rates/mana-usd",
+  "unified", "shop", "legacy", "trending", "suggest", "importable", "catalog", "owners",
+  "activity", "bids", "categories", "coupons", "favorites", "land", "lists", "rankings", "rentals-listings",
+  "rentals", "rental-listings/prices", "stats", "tags", "trendings", "volume", "wearables", "trades-mirror",
+  "payments/balance", "payments/config", "payments/nonce", "indexes", "cancelled-trades", "mana/transfers",
+  "picks", "outfits/all", "outfits/thumbnails", "outfits", "campaign-images", "campaign-collections", "notify-requests", "names/credit-route", "transak/orders",
   "item-listings", "token-resale", "items", "creators", "related", "suggested", "contracts", "collections",
   "accounts", "assets", "nfts", "orders", "prices", "profiles", "sales", "store", "stores", "tokens", "trades",
   "packs", "credit-packs", "pack-orders", "credit-authorizations", "users", "reported-tokens", "campaigns",
+] as const;
+const userReadNames = [
+  "credit-orders", "purchases", "status", "wearables", "wearables/grouped", "wearables/urn-token",
+  "emotes", "emotes/grouped", "emotes/urn-token", "names", "names/names-only",
 ] as const;
 function readName(req: Request, origin: string) {
   const { origin: site, pathname } = new URL(req.url());
@@ -60,9 +70,14 @@ function readName(req: Request, origin: string) {
   if (pathname === "/credits/prices/quote") return "Credits quote";
   if (pathname === "/rpc/amoy" || pathname === "/rpc/sepolia" || pathname === "/rpc/ethereum" || pathname === "/rpc/polygon") return "chain read";
   if (req.method() !== "GET" && req.method() !== "HEAD") return;
-  if (/^\/shop-api\/v1\/users\/[^/]+\/credits$/.test(pathname)) return "Credits balance";
-  const api = /^\/shop-api\/v[123]\/(?:catalog\/)?([^/]+)/.exec(pathname);
-  if (api) return shopReads.find(name => name === api[1]) ?? "other Shop read";
+  if (pathname === "/internal/creators-speed-probe") return "creators-speed-probe";
+  if (/^\/camera-reel\/api\/wearables\/[^/]+\/images$/.test(pathname)) return "camera-reel";
+  if (pathname.startsWith("/builder-api/v1/items/")) return "builder items";
+  if (/^\/shop-api\/v1\/pack-orders\/[^/]+\/cancel-return$/.test(pathname)) return "pack order cancellation";
+  const user = /^\/shop-api\/v1\/users\/[^/]+\/(.+)$/.exec(pathname);
+  if (user) return user[1] === "credits" ? "Credits balance" : userReadNames.find(name => name === user[1]) ?? "users";
+  const api = /^\/shop-api\/v[123]\/(?:catalog\/)?(.+)$/.exec(pathname);
+  if (api) return shopReadNames.find(name => api[1] === name || api[1].startsWith(name + "/")) ?? "other Shop read";
 }
 export type ReadFailed = (name: NonNullable<ReturnType<typeof readName>>, outcome: number | "no answer" | "stopped by the guard") => void;
 

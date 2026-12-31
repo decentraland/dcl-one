@@ -261,6 +261,8 @@ export function requestKind(url: URL, origin: string, method: string, body: unkn
   if (method === "GET" || method === "HEAD") {
     if (method === "GET" && resource === "image" && thumbnail.test(url.href)) return "public";
     if (!same) return "deny";
+    if (id === "amoy-relay" && method === "GET" &&
+        (url.pathname === "/shop-api/v3/catalog/unified" || url.pathname === "/shop-api/v1/owners")) return "public";
     if (method === "GET" && (shopReads.some(r => r.test(url.pathname)) ||
         (resource === "image" && shopImages.some(r => r.test(url.pathname))))) return "public";
     if (documentPath.test(url.pathname) && method === "GET") return "page";

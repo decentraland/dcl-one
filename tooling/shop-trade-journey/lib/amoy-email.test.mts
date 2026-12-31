@@ -1177,12 +1177,73 @@ test("a cancelled anonymous quote does not lose the signed session's MANA quote 
   } finally { rmSync(dir, { recursive: true }); }
 });
 
-test("an item outage explains the stopped purchase without pressing retry or copying page text", async () => {
+test("only the exact Amoy listing and owner reads reach the Shop", async () => {
+  const { requestKind } = await import("./email-gate.mts");
+  const kind = (url: string, method = "GET", id = "amoy-relay") =>
+    requestKind(new URL(url), origin, method, undefined, id, "fetch");
+  for (const path of ["/shop-api/v3/catalog/unified", "/shop-api/v1/owners"]) {
+    const url = origin + path;
+    assert.equal(kind(url), "public");
+    assert.equal(kind(url + "?first=5&contractAddress=" + pins().collection + "&itemId=0"), "public");
+    for (const other of [url + "/", url + "/top", url + "-other", "https://other.invalid" + path, url + "#fragment"])
+      assert.equal(kind(other), "deny");
+    for (const method of ["HEAD", "POST", "PUT", "DELETE"]) assert.equal(kind(url, method), "deny");
+    for (const id of ["login", "UC-43h"]) assert.equal(kind(url, "GET", id), "deny");
+  }
+});
+
+test("blocked Shop reads have fixed names in the report without the item, address or query", async () => {
+  const { protectAmoy } = await import("./amoy-routes.mts");
+  const { amoyReport } = await import("./amoy-report.mts");
+  const { readFileSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "amoy-"));
+  try {
+    const history = amoyReport(dir, "UC-01i", origin, true);
+    for (const visitor of [false, true]) {
+      const { gate } = fixture();
+      let handle!: (route: unknown) => Promise<void>;
+      const context = { on() {}, routeWebSocket() {}, route: (_: string, fn: typeof handle) => { handle = fn; } };
+      const main = { page: () => page };
+      const page = { context: () => context, mainFrame: () => main, url: () => origin + "/shop/item/0" };
+      await protectAmoy(page as never, pins(), gate, visitor, history.readFailed);
+      const sent: string[] = [], blocked: string[] = [];
+      const allowed = ["/shop-api/v3/catalog/unified", "/shop-api/v1/owners"];
+      const refused = ["/camera-reel/api/wearables/private-item/images", "/internal/creators-speed-probe",
+        "/shop-api/v3/catalog/importable", "/shop-api/v3/catalog/trending", "/shop-api/v1/owners/top", "/shop-api/v1/users/" + account + "/purchases",
+        "/shop-api/v1/private-label"];
+      for (const path of [...allowed, ...refused]) {
+        const req = { method: () => "GET", frame: () => main, url: () => origin + path + "?private-query=" + account,
+          resourceType: () => "fetch", isNavigationRequest: () => false };
+        await handle({
+          request: () => req, abort: async () => { blocked.push(path); },
+          fetch: async () => { sent.push(path); return { status: () => 503, ok: () => false }; },
+          fulfill: async () => {},
+        });
+      }
+      assert.deepEqual(sent, allowed);
+      assert.deepEqual(blocked, refused);
+      assert.ok(gate.active());
+    }
+    history.finish("blocked", "page unavailable");
+    const saved = readFileSync(join(dir, "run.json"), "utf8");
+    const notes: string[] = JSON.parse(saved).steps[0].notes;
+    const expected = ["unified — HTTP 503", "owners — HTTP 503",
+      ...["camera-reel", "creators-speed-probe", "importable", "trending", "owners/top", "purchases", "other Shop read"]
+        .map(name => name + " — stopped by the guard")];
+    assert.deepEqual(notes.map(note => note.slice(note.indexOf(" ") + 1)), [...expected, ...expected]);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    assert.match(html, /importable — stopped by the guard/);
+    for (const secret of [account, "private-item", "private-query", "private-label"])
+      assert.ok(!saved.includes(secret) && !html.includes(secret));
+  } finally { rmSync(dir, { recursive: true }); }
+});
+
+test("an item warning explains the stopped purchase without pressing retry or copying page text", async () => {
   const { amoyReport } = await import("./amoy-report.mts");
   const dir = mkdtempSync(join(tmpdir(), "amoy-"));
   try {
     for (const [visible, expected] of [
-      ["payment-outage", "The Shop didn't load the price"],
+      ["payment-outage", "The Shop showed a payment or price warning"],
       ["item-error", "The Shop didn't load the item"], ["none", undefined],
     ]) {
       const history = amoyReport(dir, "UC-01i", origin, true);
