@@ -244,7 +244,7 @@ function stepsFor(id: WorldBuy, c: Context): Step[] {
       const said = await seesBought(s, tile, async () => {
         await view().getByRole("button", { name: /^Go to backpack$/i }).click(wait);
         listedFrom = Date.now() + UNLISTED_MS;
-      }, { owned: owned > 0, guard, unjudged: () => noList(unlisted) }).finally(() => { if (unlisted) s.note(readsSaid(unlisted.reads, listedFrom - UNLISTED_MS)); });
+      }, { owned: owned > 0, held: local, guard, unjudged: () => noList(unlisted) }).finally(() => { if (unlisted) s.note(readsSaid(unlisted.reads, listedFrom - UNLISTED_MS)); });
       const unjudged = noList(unlisted);
       if (unjudged) throw new Error(unjudged);
       return said;

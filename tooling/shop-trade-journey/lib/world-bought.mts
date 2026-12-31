@@ -70,11 +70,13 @@ const LOOK_MS = 50;
 
 const seconds = (ms: number) => (ms / 1000).toFixed(1) + " s";
 
+const LISTED = "the item was already listed by the server when it first showed, so this run can't tell whether it shows before that";
+
 /** The first moment at which the card is as it should be, or why it wasn't. `owned`: A had a copy before, so the card was there. */
 export function judge(card: BoughtCard | undefined, owned: boolean, ms: number) {
   if (!card) return ms >= SEEN_MS ? "the Backpack didn't show the item within " + seconds(SEEN_MS) : undefined;
   if (!card.isNew) return ms >= SEEN_MS ? "the item wasn't marked NEW within " + seconds(SEEN_MS) : undefined;
-  if (!owned && card.action) return "the item was already listed by the server when it first showed, so this run can't tell whether it shows at once";
+  if (!owned && card.action) return LISTED;
   return "seen" as const;
 }
 
@@ -85,8 +87,10 @@ export function boughtTile(hud: Frame, name: string): Locator {
     .and(hud.locator('button[data-rarity]:not([data-rarity="base"])[aria-pressed]'));
 }
 
-/** Presses Go to backpack and times the bought item's card, first as a purchase and then as an item that can be used. */
-export async function seesBought(s: Pick<StepTools, "wait" | "note" | "shot">, tile: Locator, press: () => Promise<void>, o: { owned: boolean; guard: () => void; unjudged?: () => string | undefined },
+/** Presses Go to backpack and times the bought item's card, first as a purchase and then as an item that can be used.
+ * `held`: the test keeps the item off the server's list, so a card that is already listed fails. On a deployed site the
+ * server can be that fast, which is no fault of the Shop: the report says so and the run goes on. */
+export async function seesBought(s: Pick<StepTools, "wait" | "note" | "shot">, tile: Locator, press: () => Promise<void>, o: { owned: boolean; held: boolean; guard: () => void; unjudged?: () => string | undefined },
   now = Date.now, pause = () => new Promise<unknown>(resolve => setTimeout(resolve, LOOK_MS))) {
   await press();
   const pressed = now();
@@ -95,7 +99,8 @@ export async function seesBought(s: Pick<StepTools, "wait" | "note" | "shot">, t
   for (;;) {
     o.guard();
     const card = await read().catch(() => undefined), ms = now() - pressed, verdict = judge(card, o.owned, ms);
-    if (verdict === "seen") { shown = ms; break; }
+    if (verdict === LISTED && !o.held) s.note(LISTED[0]!.toUpperCase() + LISTED.slice(1));
+    if (verdict === "seen" || verdict === LISTED && !o.held) { shown = ms; break; }
     if (verdict) { problem = verdict; break; }
     await pause();
   }

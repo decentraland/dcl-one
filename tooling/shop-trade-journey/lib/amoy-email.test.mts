@@ -1471,14 +1471,17 @@ test("a submission that starts while the windows close never leaves and doesn't 
   const t = pins();
   const { gate } = fixture(t);
   gate.arm();
-  const { ask } = await guardedPage(t, () => origin + "/shop/item/0", gate);
-  await gate.close();
+  const { ask, close } = await guardedPage(t, () => origin + "/shop/item/0", gate);
   let sent = 0;
-  await ask(origin + routes.sign, async () => { sent++; return { status: () => 200, json: async () => ({ signature }) }; },
-    { method: "POST", body: JSON.stringify(request(await approval(t))) });
-  assert.equal(sent, 0);
-  assert.ok(gate.active());
-  assert.equal(gate.reason(), "");
+  for (const next of [() => gate.close(), close]) {
+    await next();
+    const late = await ask(origin + routes.sign, async () => { sent++; return { status: () => 200, json: async () => ({ signature }) }; },
+      { method: "POST", body: JSON.stringify(request(await approval(t))) });
+    assert.deepEqual(late, { aborted: true, delivered: false });
+    assert.equal(sent, 0);
+    assert.ok(gate.active());
+    assert.equal(gate.reason(), "");
+  }
 });
 
 test("closing waits for the call in flight and refuses the next one", async () => {

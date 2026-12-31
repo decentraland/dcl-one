@@ -146,7 +146,9 @@ export async function protectAmoy(page: Page, t: Pins, gate: AmoyGuard, visitor 
     if (method === "POST") body = JSON.parse(req.postData()!);
     const write = actionPath(origin, url, method);
     if (write) {
-      need(!closing && !visitor && !nav && here.origin === origin && body &&
+      // The gate has answered for all that it let out. A late one never leaves, and the run's result stands.
+      if (closing) return abort();
+      need(!visitor && !nav && here.origin === origin && body &&
         /^application\/json(?:;|$)/i.test(req.headers()["content-type"] ?? ""));
       let response: APIResponse | undefined;
       let delivery: Promise<void> | undefined;
