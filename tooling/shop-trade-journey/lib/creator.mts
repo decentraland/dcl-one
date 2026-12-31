@@ -3,7 +3,8 @@
 import { concatHex, encodeFunctionData, padHex, parseEther, parseAbi, size, toHex, type Hex } from "viem";
 import { CALLS } from "./asked.mts";
 import { checkPost, envelope } from "./polygon-relay.mts";
-import { guarded } from "./browser.mts";
+import type { Request } from "playwright-core";
+import { guarded, visitTab } from "./browser.mts";
 import { observers, closeObserver, readOnly } from "./timing-views.mts";
 import { observe, watchAndReload } from "./watch.mts";
 import { CREATOR } from "./case.mts";
@@ -651,7 +652,60 @@ export async function guardRemoval(c: Context, url?: string, reprice = false) {
   };
 }
 
-async function removeInManage(c: Context, s: StepTools, item: Listed) {
+// My store gets isOnSale from items and the primary price from shop. Watch only the original tab.
+export function storeReads(page: Person["page"], origin: string, contract: string, now = Date.now) {
+  type List = { last?: number; first?: number };
+  const items: List = {}, prices: List = {};
+  let back: number | undefined;
+  function list(request: Request) {
+    if (request.method() !== "GET") return;
+    const url = new URL(request.url());
+    if (url.origin !== origin || url.searchParams.get("contractAddress")?.toLowerCase() !== contract.toLowerCase()) return;
+    if (url.pathname === "/shop-api/v3/catalog/items") return items;
+    if (url.pathname === "/shop-api/v3/catalog/shop" && url.searchParams.get("listingType") === "primary") return prices;
+  }
+  function finished(request: Request) {
+    if (back !== undefined) return;
+    const read = list(request);
+    if (read && request.existingResponse()?.ok()) read.last = now();
+  }
+  function started(request: Request) {
+    if (back === undefined) return;
+    const read = list(request);
+    if (read) read.first ??= now();
+  }
+  page.on("requestfinished", finished);
+  page.on("request", started);
+  function stop() {
+    page.off("requestfinished", finished);
+    page.off("request", started);
+  }
+  const elapsed = (ms: number) => (Math.floor(ms / 100) / 10).toFixed(1) + "s";
+  function detail(name: string, { last, first }: List, at: number) {
+    const age = last === undefined ? "no earlier " + name + " read recorded" :
+      elapsed(at - last) + " since the last " + name + " read" + (at - last < 30_000 ? " (under 30s)" : "");
+    return age + (first === undefined ? ", no new " + name + " read" : ", new " + name + " read after " + elapsed(first - at));
+  }
+  return {
+    returned() { back = now(); },
+    stop,
+    async check(s: Pick<StepTools, "note">, watch: () => Promise<void>) {
+      if (back === undefined) throw new Error("Manage did not return to My store");
+      const at = back;
+      const summary = () => "Return to My store — " + detail("items", items, at) + ". " + detail("shop", prices, at);
+      try {
+        await watch();
+      } catch (error) {
+        throw new Error((error instanceof Error ? error.message : "My store check failed") + ". " + summary());
+      } finally {
+        stop();
+        s.note(summary());
+      }
+    },
+  };
+}
+
+async function removeInManage(c: Context, s: StepTools, item: Listed, returning: () => void) {
   const a = c.a;
   const store = a.page;
   if (!(await storeView(store, item)).ok) throw new Error("My store no longer shows the listing to remove");
@@ -661,25 +715,24 @@ async function removeInManage(c: Context, s: StepTools, item: Listed) {
       url.search || url.hash || await manage.getAttribute("target") !== "_blank") throw new Error("Expected Manage to open this collection in Create");
   const gate = await guardRemoval(c, url.href);
   const [tab] = await Promise.all([a.context.waitForEvent("page", { timeout: PAGE_MS }), manage.click()]);
-  try {
+  await visitTab(store, tab, s, async () => {
     await tab.waitForURL(url.href, { timeout: PAGE_MS });
     a.page = tab;
-    const row = rowOf(tab, item.name);
-    await row.getByTestId("item-sale-status").waitFor({ timeout: PAGE_MS });
-    await row.scrollIntoViewIfNeeded();
-    await s.shot("Manage opened this item’s collection");
-    gate.bind(tab);
-    await removeRow(c, s, row);
-    gate.finish();
-  } finally {
-    a.page = store;
-    await tab.close().catch(() => {});
-    await store.bringToFront();
-  }
+    try {
+      const row = rowOf(tab, item.name);
+      await row.getByTestId("item-sale-status").waitFor({ timeout: PAGE_MS });
+      await row.scrollIntoViewIfNeeded();
+      await s.shot("Manage opened this item’s collection");
+      gate.bind(tab);
+      await removeRow(c, s, row);
+      gate.finish();
+    } finally { a.page = store; }
+  }, returning);
 }
 
 export function storeRemoval(c: Context, item: Listed) {
   let original: import("playwright-core").JSHandle<Document> | undefined;
+  let reads: ReturnType<typeof storeReads> | undefined;
   const unchanged = async () => {
     if (!original || !await original.evaluate(doc => doc === document).catch(() => false))
       throw new Error("The original My store page was reloaded or closed");
@@ -688,14 +741,25 @@ export function storeRemoval(c: Context, item: Listed) {
   const removed: Step = {
     name: "A sees the item off sale in My store without reloading", actor: "A", part: "then", onFailure: "goes on",
     async run(s) {
-      await observe(async () => {
+      if (!reads) throw new Error("The original store list was not tracked");
+      await reads.check(s, () => observe(async () => {
         await unchanged();
         return storeView(c.a.page, { name: item.name, removed: true });
-      }, s, item.name + " off sale", true);
+      }, s, item.name + " off sale", true));
     },
   };
-  return { listed, removed, async remove(s: StepTools) {
-    await unchanged();
-    await removeInManage(c, s, item);
-  } };
+  return {
+    listed, removed,
+    track(contract: string) { if (c.gas) reads = storeReads(c.a.page, c.sites, contract); },
+    async remove(s: StepTools) {
+      if (!reads) throw new Error("The original store list was not tracked");
+      try {
+        await unchanged();
+        await removeInManage(c, s, item, reads.returned);
+      } catch (error) {
+        reads.stop();
+        throw error;
+      }
+    },
+  };
 }

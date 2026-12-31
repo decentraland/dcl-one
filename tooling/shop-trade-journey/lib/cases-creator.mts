@@ -90,7 +90,8 @@ const STORE = [
         const its = () => item;
         const removal = storeRemoval(c, { name: OFF_SALE!, credits: FIRST });
         const asks = cancelsIt(c, its);
-        return [finds(c, OFF_SALE!, (i) => (item = i)), lists(c, its, FIRST), removal.listed, findsInShop(c, its), seesPrice(c, its, FIRST),
+        return [finds(c, OFF_SALE!, i => { item = i; removal.track(i.contract); }),
+          lists(c, its, FIRST), removal.listed, findsInShop(c, its), seesPrice(c, its, FIRST),
           { name: "A opens Manage from the same My store tab and takes the item off sale", part: "when", actor: "A",
             stops: asks[0], asks, run: removal.remove },
           removal.removed];
