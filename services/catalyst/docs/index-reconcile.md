@@ -20,7 +20,7 @@ Supply the following through your scheduler's environment and secret store.
 | --- | --- |
 | `PGHOST`, `PGDATABASE` | A single host or Unix socket directory and a database name. Remote connections use `verify-full` with `PGSSLROOTCERT` or the system trust store. |
 | `PGUSER`, `PGPASSFILE` | A role that can only read, and its libpq password file if needed. `mana` needs `USAGE` on `shop` and `SELECT` on `shop.chain_cursor` and `shop.mana_transfer`. `land` needs `USAGE` on `land_authz` and `SELECT` on `land_authz.index_cursor` and `land_authz.authz_event`. Set `PGPORT` for a custom port. |
-| `INDEX_RECONCILE_RPC_URL` | An independent HTTPS endpoint serving the index's chain with `eth_chainId`, `eth_getBlockByNumber` including the `finalized` tag, and complete `eth_getLogs` coverage for the sample. Plain HTTP is limited to loopback for local tests. Redirects are refused. |
+| `INDEX_RECONCILE_RPC_URL` | An independent HTTPS endpoint serving the index's chain, JSON-RPC batches, `eth_chainId`, `eth_getBlockByNumber` including the `finalized` tag, and complete `eth_getLogs` coverage for the sample. Plain HTTP is limited to loopback for local tests. Redirects are refused. |
 
 Use a provider with a separate data source from the walk and any portal it
 uses. The tool rejects a host shared with a directly supplied
@@ -72,13 +72,13 @@ complete.
 | 0 | `equal` | The complete sample agrees. Inspect `provider_events` and `indexed_events` to distinguish a sample with no events. |
 | 1 | `different` | Investigate the listed block and log positions against another provider before acting. `missing` counts events absent from the index, `extra` counts events only in the index and `mismatch` counts changed values at matching positions. |
 | 2 | Usage error | Fix the command arguments. No report is produced. |
-| 3 | `incomplete` | Coverage is unknown. Check `reason`, [publication health](indexer-release-checks.md#diagnosing-a-stalled-publication) and provider access. Retry the same range, reducing its width on a size limit or a provider timeout. `unrepaired_transfers` ends once the LAND index has reread its older transfers. `unstable_logs` means the provider gave two different answers for the sample. `reference_behind` means the reference has not finalized the height that identifies the index's branch. If it persists, the reference trails the walk's provider: neither a retry nor an earlier `--to` helps, so use one that keeps up. For `land` it can also mean that Ethereum finality has stalled: see [What the LAND check reads](#what-the-land-check-reads). |
+| 3 | `incomplete` | Coverage is unknown. Check `reason`, [publication health](indexer-release-checks.md#diagnosing-a-stalled-publication) and provider access. Retry the same range, reducing its width on a size limit or a provider timeout. `unrepaired_transfers` ends once the LAND index has reread its older transfers. `unstable_logs` means the provider gave two different answers for the sample. `reference_behind` means the reference has not finalized the height that identifies the index's branch, or that the backend that read the logs does not have it. If it persists, the reference trails the walk's provider: neither a retry nor an earlier `--to` helps, so use one that keeps up. For `land` it can also mean that Ethereum finality has stalled: see [What the LAND check reads](#what-the-land-check-reads). |
 | 4 | `refused` | Check configuration, provider separation, both chain IDs and, for `land`, that the index follows the mainnet registries. |
 
 Only a complete comparison reports `checked_blocks` equal to
 `requested_blocks`. A missing report also leaves coverage unknown. Keep
 the report for an investigation. It includes up to ten discrepancy
-positions and the number of RPC attempts. It omits wallet addresses,
+positions and the number of RPC requests. It omits wallet addresses,
 transaction hashes, amounts, connection strings and upstream error text.
 
 ## What the MANA check reads
@@ -91,7 +91,9 @@ divergence or pending rebuild. The transaction ends before the RPC reads.
 
 The reference must have finalized at least the cursor height, including for
 a replay. The tool compares that height's hash and time with the stored
-cursor before and after reading the sample. It requests the Polygon MANA
+cursor before and after reading the sample. The log request also asks for that
+height's header, first in the same batch. The logs count only if the backend
+that read them has the block with the same hash. It requests the Polygon MANA
 `Transfer` filter from the [writer](../shop/src/market/mana_transfers.rs)
 and verifies the returned positions, emitting contract, topics, ABI data,
 `removed: false`, block hashes and header times. For each block and log
@@ -123,9 +125,9 @@ Estate names and descriptions, nor the rights folded from the events.
 
 ## Limits
 
-Each run uses one database connection and at most 70 sequential RPC calls,
+Each run uses one database connection and at most 70 sequential RPC requests,
 including up to 64 headers for distinct blocks with logs and one repeated log
-request when the sample differs. The calls share one provider connection. A call
+request when the sample differs. The requests share one provider connection. A request
 on a connection the provider has closed is sent once more on a new one. It accepts at most
 1,024 events per side and 2 MiB per RPC response. A run has a 45-second
 deadline, a 12-second limit for `psql`, a five-second SQL statement timeout, a
