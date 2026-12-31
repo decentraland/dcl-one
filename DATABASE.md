@@ -9884,23 +9884,29 @@ signature alongside the replacement.
 
 ### Item detail after an Ethereum price change
 
-The item listing page and a token's resale price can see both signatures
-during the confirmation window. A replacement of a single-use Ethereum
-NFT order can record up to four pairs in `shop.trade_replacement` in the
+The item listing page, a token's resale price and the seller's own book of
+a token can see both signatures during the confirmation window. A
+replacement of a single-use Ethereum NFT order can record up to four pairs in `shop.trade_replacement` in the
 listing transaction. Only previous signatures checked at their own venue
 and still present under the second lock qualify. The optional write uses
 a savepoint and a short lock timeout. The previous timeout is restored
 before commit, including for deferred triggers. An error confined to the
 savepoint leaves the listing intact. A failure of the transaction still aborts both.
 
-The item and token queries exclude a previous trade before pricing,
-counting and paging only when the exact signature hash still matches
+The item and token queries, and `/v1/orders` when the request names the
+Ethereum network, an owner, a contract and a token, exclude a previous trade
+before pricing, counting and paging only when the exact signature hash still
+matches
 and the same snapshot independently lists its strictly newer replacement
 for that seller and token. Publication removes a cancelled trade from the
 eligible set. A reversal can leave an older live price hidden for at most
 ten minutes from the first check. Another price change can update the
 replacement without extending that deadline. Ties and missing or inactive
-replacements leave the usual results. No other reader uses this hint.
+replacements leave the usual results. No other reader uses this hint, nor
+does any other `/v1/orders` request. Publishing a listing checks the open
+ones without it. The three reads share one statement builder
+(`shop::queries::leave_out_replaced`), which looks up the hint and its trade
+by primary key for each listing found.
 
 The previous trade's primary key limits storage to one hint per order.
 Deleting that trade removes its hint. Deleting a replacement clears its
