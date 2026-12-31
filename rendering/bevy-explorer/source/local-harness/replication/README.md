@@ -258,6 +258,9 @@ A 0 judges the ghost while the player moves, on the motion the observer drew wit
   cancels in Δv and the jumps (M8 and M3 of the self-replica table's `--perception` read them, from a recording or
   a live pair, not a live trace);
 - a player missing for 0.1 s or less at a time, however often: it counts as drawn;
+- a player missing for longer in a few runs, while the time undrawn stays within 0.2 % of all runs together: about
+  0.5 s in one of five runs of 58 s;
+- height: positions are horizontal;
 - the observer's frame rate: `hitch_share`, `steady_s` and `b_fps`, printed without `--reference`, say how much
   motion was left out, and `--min-fps` leaves slow observers out;
 - a lag drawn later in fewer than half of the runs, since the lag is judged by their median;

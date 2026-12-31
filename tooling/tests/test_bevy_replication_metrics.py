@@ -1782,6 +1782,21 @@ class StartTest(unittest.TestCase):
                     self.assertEqual((code, rows['n1', 'undrawn_share']['ok']), (1, False))
                     self.assertTrue(rows['clean', 'undrawn_share']['ok'])
 
+    def test_a_slow_observer_that_loses_the_player_for_a_moment_is_left_out(self):
+        layer = self.runs('one slow')
+        path = layer / 'clean__60fps_s4.jsonl'
+        rows = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
+        kept = [r for r in rows if r['type'] != 'frame' or r['i'] % 2 == 0]
+        for r, after in zip(kept[1:], kept[2:]):
+            after['dt'] = after['t'] - r['t']
+        for r in kept[1:]:
+            if 1040.0 < r['t'] < 1040.2:
+                r['ghost'] = None
+        write_jsonl(path, kept)
+        code, text = run_cli([str(layer), '--reference', str(self.ref), '--min-fps', '58'])
+        self.assertEqual(code, 3)  # four runs decide nothing
+        self.assertIn('dropped: 32', text)
+
     def test_a_case_is_measured_as_most_of_its_runs(self):
         ref = self.dir / 'short.json'
         run_cli([str(self.runs('most short', secs=(48, 48, 58))), '--write-reference', str(ref), '--sha', 'client=abc'])

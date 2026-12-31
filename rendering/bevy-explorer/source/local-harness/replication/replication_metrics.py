@@ -1651,6 +1651,7 @@ def case_runs(windows, aliases=None, min_fps=0.0, lost=(), split=None):
         dropped.setdefault(case, [])
         in_parts = [all(raw['split'] for raw in raws) for raws in inputs.values()]
         parts = (split or {}).get(case, 2 * sum(in_parts) >= len(in_parts))
+        whole = sum(raw['whole_s'] for raws in inputs.values() for raw in raws)
         for name, raws in inputs.items():
             rates = [summarize(r)['b_fps'] for r in (pool(raws), pool([r['start'] for r in raws])) if r]
             fps = min((r for r in rates if r == r), default=math.nan)
@@ -1664,9 +1665,10 @@ def case_runs(windows, aliases=None, min_fps=0.0, lost=(), split=None):
                        f"stopped early: {raw['window_s']:.1f} s, too short to measure its start apart"
                        if raw['window_s'] < START_WINDOW else 'nothing to measure after its start')
                 dropped[case].append({'input': input_name(name), 'why': why})
-            elif min_fps and raw['undrawn_s'] > UNDRAWN * raw['whole_s']:
-                # B's rate counts only the frames that draw A, so it tells nothing here: a layer's run stays, for its
-                # time undrawn to fail it, and a reference's is left out
+            elif min_fps and raw['undrawn_s'] > UNDRAWN * (raw['whole_s'] if split is None else whole):
+                # B's rate counts only the frames that draw A, so a run that loses A may look slow. A layer's run stays
+                # when its loss alone fails the layer's pooled time undrawn; a reference's is left out for any past the
+                # tolerance
                 if split is None:
                     dropped[case].append({'input': input_name(name), 'why': LOST})
                 else:
