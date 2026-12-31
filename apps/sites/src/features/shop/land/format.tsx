@@ -90,3 +90,10 @@ export function relativeText(ms: number, now: number = Date.now(), { counted = f
 export function epochMs(t: number): number {
   return t < 1e12 ? t * 1000 : t;
 }
+
+/** The days of a listing's periods, such as "7 days", "7 or 30 days" or "7, 30 or 90 days". */
+export function periodDays(periods: readonly { maxDays: number }[]): string {
+  const days = periods.map((p) => String(p.maxDays));
+  const last = days.pop() ?? "";
+  return `${days.length ? `${days.join(", ")} or ${last}` : last} ${!days.length && last === "1" ? "day" : "days"}`;
+}

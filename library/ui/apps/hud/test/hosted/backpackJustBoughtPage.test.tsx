@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { useCallback, useState } from 'react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { BackpackPage } from '../../features/backpack/BackpackPage'
 import type { JustBought } from '../../features/backpack/boughtRefresh'
@@ -288,5 +289,45 @@ describe('the Backpack with something just bought, under another sort', () => {
     renderBackpack({ justBought: [bowBought] }, [WAVE, { urn: 'urn:a:1', name: 'Aardvark', rarity: 'epic' }], 'emotes')
     sortBy('Name A-Z')
     expect(screen.getAllByRole('button', { pressed: false }).map((b) => b.getAttribute('aria-label')).filter((n) => n === 'Bow' || n === 'Aardvark' || n === 'Wave')[0]).toBe('Bow')
+  })
+})
+
+describe('the Backpack with something just bought, when a read is under way or failed', () => {
+  it('shows an emote bought here beside the failed read\'s line and Retry when a search leaves out the base emotes', async () => {
+    const retry = vi.fn()
+    const { rerender } = renderBackpack({ justBought: [bowBought] }, [WAVE], 'emotes')
+    rerender({}, { failed: true, retry })
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'Bow')
+    // The card, marked NEW, not the search's chip.
+    expect(screen.getAllByRole('button', { name: 'Bow' }).filter((b) => within(b).queryByText('NEW') != null)).toHaveLength(1)
+    expect(screen.getByText("Couldn't load your other emotes")).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(retry).toHaveBeenCalled()
+  })
+
+  it('keeps a selected wearable bought here selected across a sort change whose answer lists it', async () => {
+    // A session whose page reads as the real one does: asking for a page starts a read, answered later.
+    let answer: (over: Partial<BackpackState>) => void = () => {}
+    function Session() {
+      const [state, setState] = useState<Partial<BackpackState>>({ list: [], total: 0, justBought: [hatBought], loading: false })
+      answer = (over) => setState((s) => ({ ...s, ...over, loading: false }))
+      const query = useCallback(() => setState((s) => ({ ...s, loading: true })), [])
+      const backpack: BackpackState = { ...fakeSession().backpack, open: true, equip: vi.fn(), preview: vi.fn(), ...state, query }
+      return (
+        <SessionProvider value={fakeSession()}>
+          <BackpackPage backpack={backpack} emotes={{ ...fakeSession().emotes, list: [WAVE] }} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />
+        </SessionProvider>
+      )
+    }
+    render(<Session />)
+    const page1 = Array.from({ length: 4 }, (_, i) => wearable(i + 1))
+    act(() => answer({ list: page1, total: 4 }))
+    await userEvent.click(screen.getByRole('button', { name: 'Top Hat' }))
+    fireEvent.click(screen.getByRole('button', { name: /Filter & Sort/ }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Name A-Z' }))
+    // The server lists the hat in that sort's first page.
+    act(() => answer({ list: [...page1, wearable(99, { urn: `${HAT_URN}:42`, name: 'Top Hat', category: 'hat', rarity: 'rare' })], total: 5 }))
+    expect(screen.getByRole('button', { name: 'Top Hat' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(details()).getByText('Top Hat')).toBeInTheDocument()
   })
 })

@@ -362,10 +362,12 @@ describe("the LAND page", () => {
     expect(screen.getByText(/^Rentals are paid in/)).toBeInTheDocument();
   });
 
-  it("sends its owner to the page that manages it", async () => {
+  it("gives its owner what they can do with it, in place of what a buyer is offered", async () => {
     renderLand({ nft: parcel({ owner: BOOK.buyer }), account: BOOK.buyer });
-    const manage = await screen.findByRole("link", { name: "Manage" });
-    expect(manage).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/manage`);
+    const actions = within(await screen.findByTestId("land-owner-actions"));
+    expect(actions.getByRole("link", { name: "Transfer" })).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/transfer`);
+    expect(actions.getByRole("link", { name: "Sell" })).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/sell`);
+    expect(screen.queryByRole("link", { name: "Manage" })).toBeNull();
     expect(screen.queryByTestId("make-offer")).toBeNull();
   });
 
@@ -588,7 +590,7 @@ describe("the LAND page", () => {
       renderLand({ nft: inEstate, answers: reads(ESTATE_OWNER), account: ESTATE_OWNER });
       expect(await ownerLink()).toHaveAttribute("href", `/shop/accounts/${ESTATE_OWNER}`);
       const box = screen.getByTestId("land-sale-box");
-      expect(within(box).queryByTestId("land-manage")).toBeNull();
+      expect(within(box).queryByTestId("land-owner-actions")).toBeNull();
       expect(within(box).queryByRole("link", { name: /sell|rent|manage|transfer/i })).toBeNull();
       expect(within(box).getByTestId("make-offer")).toHaveAttribute("aria-disabled", "true");
     });
@@ -732,7 +734,7 @@ describe("the LAND page", () => {
     );
     renderLand({ nft: parcel({ owner: RENTALS, rental: { ...listing("executed", EARLIER_OWNER), tenant, startedAt: Date.now() } }), account: EARLIER_OWNER });
     const name = await screen.findByText("Tessa");
-    expect(name.parentElement).toHaveTextContent("This parcel is rented by Tessa until");
+    expect(name.closest("[data-tone]")).toHaveTextContent(/^Rented until .+Tessa rents it for .+ MANA a day/);
     expect(name).toHaveAttribute("title", tenant);
   });
 

@@ -262,7 +262,8 @@ const CONFIRMATION_POINTS: Record<string, { binds: string }> = {
   // Taking one's own listing down: for an email account, the trade read on the press and matched to the listing its list
   // shows, bound to the removal it reviewed (`resaleAuthority.ts`).
   [`${SHOP}/seller/components/RemoveListingModal.tsx`]: { binds: `${SHOP}/seller/components/RemoveListingModal.tsx` },
-  // Taking one's own item off sale, on its page: the trade read and matched to that item as the dialog opened, and no other.
+  // Taking one's own item off sale, or replacing its price, on its page: the trade read and matched to that item as the
+  // dialog opened, and no other.
   [`${SHOP}/seller/components/itemListingRemoval.tsx`]: { binds: `${SHOP}/seller/components/itemListingRemoval.tsx` },
   [`${SHOP}/market/components/OfferDialog.tsx`]: { binds: `${SHOP}/market/components/OfferDialog.tsx` },
   // Cancelling one's own offer: the trade read and matched to the row as the dialog opened, and no other.

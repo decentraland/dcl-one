@@ -67,7 +67,6 @@ const LISTING = {
   thumbnail: 'https://peer.example/thumb.png',
   category: 'wearable',
   wearableCategory: 'upper_body',
-  urn: 'urn:decentraland:matic:collections-v2:x:7',
   available: 10
 } as unknown as CatalogItem
 
@@ -1605,7 +1604,8 @@ describe('a purchase of several items (the cart)', () => {
 
   it('says what it bought, line by line and for display, only once it succeeded', async () => {
     const urnOf = (itemId: string) => `urn:decentraland:matic:collections-v2:${CONTRACT}:${itemId}`
-    const items = { '7': listing('7', 'Golden Armour', { urn: urnOf('7') }), '8': listing('8', 'Silver Boots', { urn: urnOf('8'), wearableCategory: 'feet', isSmart: true }) }
+    // As the feed sells them: no urn of their own.
+    const items = { '7': listing('7', 'Golden Armour'), '8': listing('8', 'Silver Boots', { wearableCategory: 'feet', isSmart: true }) }
     const t = setup({ items, offers: mints })
     // Two of the first line: the second line's display comes after both of its units.
     const op = await t.checkout('8x2', '7')

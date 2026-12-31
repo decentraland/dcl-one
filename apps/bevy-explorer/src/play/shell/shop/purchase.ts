@@ -58,6 +58,7 @@ import type { Exit, Seen } from '@shop/checkout/chain/attempts'
 import { lastTryText } from '@shop/checkout/lib/last-try'
 import { tryingAgain } from '@dcl/one-ui/apps/shop/checkout/useReviewAttempts'
 import { itemAsset } from '@shop/model/asset'
+import { itemUrn } from '@shop/detail/lib/urn'
 import { creditsCeil, creditsFloor, manaForRemainder, subCents, wholeCreditsFloor, type ManaWei, type UsdCents } from '@shop/model/money'
 import type { CartLine, GroupProgress, GroupStatus, PurchaseOffer, PurchaseState } from '@shop/model/purchase'
 import type { Session } from '@shop/model/settlement'
@@ -562,10 +563,31 @@ function cartInput(item: CatalogItem): CartAddInput | null {
 }
 
 /**
+ * What a purchase's dialog shows of one unit of `listing`, as the catalogue sells it: its name, rarity, picture, category and
+ * smart badge, the creator as named, its whole credits and its cart line. Its urn is the item's own, made from its contract,
+ * item ID and chain: the catalogue's rows carry none.
+ */
+export function purchaseDisplay(listing: CatalogItem, { creator, face, credits, key }: { creator: string; face: string | null; credits: number; key: string }): ShellPurchaseItem {
+  const urn = itemUrn(listing) ?? listing.urn
+  return {
+    name: listing.name,
+    creator,
+    ...(face ? { creatorFace: face } : {}),
+    rarity: listing.rarity || 'base',
+    thumbnail: listing.thumbnail || undefined,
+    ...(listing.isSmart ? { smart: true } : {}),
+    category: listing.category === 'emote' ? 'emote' : (listing.wearableCategory ?? listing.category),
+    credits,
+    key,
+    ...(urn ? { urn } : {})
+  }
+}
+
+/**
  * What a bought operation shows of each of its lines (ShopShownItem), from its dialog's displays (one per unit, in the
  * lines' order); a line whose display has no urn or name shows nothing.
  */
-function shownOf(op: Pick<OperationRecord, 'items' | 'displays'>): ShopShownItem[] {
+export function shownOf(op: Pick<OperationRecord, 'items' | 'displays'>): ShopShownItem[] {
   const shown: ShopShownItem[] = []
   let unit = 0
   for (const line of op.items) {
@@ -2040,18 +2062,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       cartLines.map(async (line, i): Promise<ShellPurchaseItem> => {
         const listing = listings[i]!
         const face = listing.creator ? await faces.get(listing.creator) : null
-        return {
-          name: listing.name,
-          creator: (listing.creator ? await creators.get(listing.creator) : null) || shortAddress(listing.creator ?? ''),
-          ...(face ? { creatorFace: face } : {}),
-          rarity: listing.rarity || 'base',
-          thumbnail: listing.thumbnail || undefined,
-          ...(listing.isSmart ? { smart: true } : {}),
-          category: listing.category === 'emote' ? 'emote' : (listing.wearableCategory ?? listing.category),
-          credits: unitCredits.get(line.id) ?? 0,
-          key: line.id,
-          ...(listing.urn ? { urn: listing.urn } : {})
-        }
+        const creator = (listing.creator ? await creators.get(listing.creator) : null) || shortAddress(listing.creator ?? '')
+        return purchaseDisplay(listing, { creator, face: face ?? null, credits: unitCredits.get(line.id) ?? 0, key: line.id })
       })
     )
     const unitsFor = (i: number): ShellPurchaseItem[] => Array.from({ length: cartLines[i].quantity }, () => displays[i])

@@ -10059,6 +10059,7 @@ async fn the_book_and_backed_listings_share_their_read_snapshot() {
         &mut read.tx,
         &state,
         &super::orders::OrderFilters::default(),
+        false,
         read.now,
     )
     .await
@@ -19137,7 +19138,22 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
     crate::test_db::open_trade_verdict(pool, &next.id).await;
     republish_nft(pool).await;
     super::trade_listing::drain_all(pool).await.unwrap();
+    // The seller's own book of that token, which the screens that remove
+    // or replace a listing read: newest first.
+    let own_book = format!("tokenId=48127&owner={WALLET_A}&status=open");
+    let own_ids = async || -> Vec<String> {
+        let rows = orders(&own_book).await;
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|order| order["tradeId"].as_str().unwrap().to_owned())
+            .collect()
+    };
     let check = async |expected: &str, total: i64| {
+        // The page's total also counts the other token's listing.
+        let own = own_ids().await;
+        assert_eq!(own.len() as i64, total - 1, "{own:?}");
+        assert!(own.iter().any(|id| id == expected), "{own:?}");
         let (_, chosen) = get(market_router(state.clone()), &buy).await;
         assert_eq!(chosen["tradeId"], expected, "{chosen}");
         let (_, page) = get(market_router(state.clone()), &list).await;
@@ -19152,8 +19168,70 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
     for legs in [false, true] {
         let _reads = super::trade_listing::test_support::reads_on(legs);
         check(&next.id, 2).await;
-        assert_eq!(orders("tokenId=48127").await.as_array().unwrap().len(), 2);
+        // Any request but the owner's for that token keeps both.
+        for query in [
+            "tokenId=48127".to_owned(),
+            format!("owner={WALLET_A}&itemId=42&sortBy=newest"),
+        ] {
+            let rows = orders(&query).await;
+            let ids: Vec<_> = rows.as_array().unwrap().iter().map(|o| &o["id"]).collect();
+            assert!(ids.contains(&&json!(head.id)), "{query}: {ids:?}");
+            assert!(ids.contains(&&json!(next.id)), "{query}: {ids:?}");
+        }
+        let (_, unnamed) = get(
+            market_router(state.clone()),
+            &format!("/v1/orders?contractAddress={contract}&{own_book}"),
+        )
+        .await;
+        assert_eq!(unnamed["total"], "2", "{unnamed}");
     }
+    // A second price right after the first: both earlier ones leave the
+    // seller's book, and the first replacement is not kept as an orphan.
+    let mut third = next.clone();
+    third.id = uuid::Uuid::new_v4().to_string();
+    third.signature = format!("0x{}", "cd".repeat(65));
+    third.hashed_signature = format!("0x{}", "cd".repeat(32));
+    third.created_at += chrono::Duration::milliseconds(5);
+    assert!(
+        super::trades::insert_trade(pool, &third, &assets, "test")
+            .await
+            .unwrap()
+    );
+    crate::test_db::open_trade_verdict(pool, &third.id).await;
+    super::trade_listing::drain_all(pool).await.unwrap();
+    // Not recorded yet: the first replacement stays beside the second.
+    assert_eq!(own_ids().await, [&*third.id, &*next.id]);
+    sqlx::query(
+        "WITH moved AS (UPDATE shop.trade_replacement SET new_id = $2::uuid)
+         INSERT INTO shop.trade_replacement
+         SELECT id, hashed_signature, $2::uuid, timezone('UTC', now()) + interval '10 minutes', expires_at
+           FROM shop.trades WHERE id = $1::uuid",
+    )
+    .bind(&next.id)
+    .bind(&third.id)
+    .execute(pool)
+    .await
+    .unwrap();
+    for legs in [false, true] {
+        let _reads = super::trade_listing::test_support::reads_on(legs);
+        check(&third.id, 2).await;
+    }
+    sqlx::query("DELETE FROM shop.trade_replacement WHERE old_id = $1::uuid")
+        .bind(&next.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE shop.trade_replacement SET new_id = $1::uuid")
+        .bind(&next.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM shop.trades WHERE id = $1::uuid")
+        .bind(&third.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    super::trade_listing::drain_all(pool).await.unwrap();
     let change = async |field: &str| {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE shop.trades SET {field} WHERE id=$1::uuid"

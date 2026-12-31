@@ -8,6 +8,7 @@ import { track } from "@/core/lib/telemetry/track";
 import type { StoryId } from "@/core/lib/telemetry/story-id";
 import { usePageView } from "@/core/lib/telemetry/page-view";
 
+import { trackBlogNewsletterSubscribed } from "@/features/blog/newsletter";
 import { blogRouting, clickedPostSlug } from "@/features/blog/routing";
 
 import { blogPostPageView } from "./page-view";
@@ -35,7 +36,7 @@ export function BlogPostView(data: BlogPostData) {
   }
 
   return (
-    <SitesLayout active="learn">
+    <SitesLayout active="learn" onNewsletterSubscribed={() => trackBlogNewsletterSubscribed(sid)}>
       <BlogRoutingProvider routing={blogRouting}>
         {data.state === "ok" ? (
           <div onClickCapture={onPostClick}>

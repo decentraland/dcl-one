@@ -7,7 +7,7 @@ import { checkPost, envelope } from "./polygon-relay.mts";
 import type { Request } from "playwright-core";
 import { guarded, visitTab } from "./browser.mts";
 import { observers, closeObserver, readOnly } from "./timing-views.mts";
-import { observe, watchAndReload } from "./watch.mts";
+import { closeResult, observe, watchAndReload } from "./watch.mts";
 import { CREATOR } from "./case.mts";
 import { rowOf, type NewCollection } from "./create.mts";
 import { LATE_MS, oneStoreCancellation, opensSalesTo } from "./direct.mts";
@@ -70,7 +70,7 @@ export const finds = (c: Context, name: string, got: (i: Made) => void, collecti
 const MINTERS = parseAbi(["function globalMinters(address) view returns (bool)", "function name() view returns (string)", "function creator() view returns (address)"]);
 export const sellsIn = (c: Pick<Context, "chain">, collection: string): Promise<boolean> =>
   c.chain.readContract({ address: collection as Hex, abi: MINTERS, functionName: "globalMinters", args: [AMOY.marketplace] });
-export const usesHats = (id: string) => ["UC-05c", "UC-05f", "UC-22b", "UC-22e", "UC-22f", "UC-23a", "UC-23b", "UC-24a", "UC-24b"].includes(id);
+export const usesHats = (id: string) => ["UC-02f", "UC-05c", "UC-05f", "UC-22b", "UC-22c", "UC-22e", "UC-22f", "UC-23a", "UC-23b", "UC-24a", "UC-24b"].includes(id);
 export const PREPARE = "prepare-hats";
 export type HatsState = { enabled: boolean; discount: boolean; own: boolean };
 
@@ -354,6 +354,9 @@ async function storeView(page: Person["page"], change: StoreChange | { name: str
   return { ok: !list && /on sale for/i.test(price) && /credits?/i.test(price) && figure(price) === change.credits, shown: (price || "no price") + (list ? ", Put on sale" : "") };
 }
 
+/** The result that the action before left open, over My store. A discount's step closes its own. */
+export const leftOpen = (change: StoreChange) => "discount" in change ? null : "left" in change ? "shop-issue-done" : "shop-primary-listed";
+
 export function storePage(c: Context, change: StoreChange, keep?: (page: Person["page"]) => Promise<void>): Step {
   const discount = "discount" in change;
   const what = discount ? `the ${PCT}% discount ${change.discount === "active" ? "running" : "ended"}`
@@ -363,8 +366,7 @@ export function storePage(c: Context, change: StoreChange, keep?: (page: Person[
     actor: "A", onFailure: "goes on",
     async run(s) {
       const { page } = c.a;
-      const done = discount ? (change.discount === "active" ? "shop-sale-started" : null)
-        : "left" in change ? "shop-issue-done" : "shop-primary-listed";
+      const done = leftOpen(change);
       if (done) {
         const dialog = page.getByRole("dialog").filter({ has: page.getByTestId(done) });
         await dialog.getByRole("button", { name: done === "shop-primary-listed" ? "Done" : "Close", exact: true }).last().click();
@@ -451,7 +453,11 @@ export async function startsDiscountInStore(c: Context, s: StepTools): Promise<s
   await dialog.getByText(new RegExp(`${PCT}% off, starts now`)).waitFor({ timeout: PAGE_MS });
   await s.shot("the review, before Start");
   await dialog.getByRole("button", { name: "Start", exact: true, disabled: false }).click();
-  return finishes(c.a, s, "shop-sale-started");
+  const said = await finishes(c.a, s, "shop-sale-started");
+  await s.shot("the discount has started");
+  // Left open, it covers the bell.
+  await closeResult(page, "shop-sale-started");
+  return said;
 }
 /** Ends the discount that runs, from its row in My store. */
 export async function endsDiscountInStore(c: Context, s: StepTools): Promise<string> {
@@ -657,10 +663,21 @@ export async function guardRemoval(c: Context, url?: string, reprice = false) {
 }
 
 // My store gets isOnSale from items and the primary price from shop. Watch only the original tab.
-export function storeReads(page: Person["page"], origin: string, contract: string, now = Date.now) {
+export function storeReads(page: Person["page"], origin: string, contract: string, name: string, now = Date.now) {
   type List = { last?: number; first?: number };
+  const elapsed = (ms: number) => (Math.floor(ms / 100) / 10).toFixed(1) + "s";
   const items: List = {}, prices: List = {};
   let back: number | undefined;
+  /** What the server answered to each read that the page made after the return. */
+  const since = new Set<Request>(), answers: Promise<string>[] = [];
+  async function answered(request: Request, at: number) {
+    const response = request.existingResponse();
+    const what = (list(request) === items ? "items" : "shop") + " HTTP " + (response?.status() ?? "?") + " at " + elapsed(at - back!);
+    const rows = (await response?.json().catch(() => undefined) as { data?: { name: string; isOnSale?: boolean }[] } | undefined)?.data;
+    if (!rows) return what + ", unread";
+    const row = rows.find(r => r.name === name);
+    return what + (row && row.isOnSale !== false ? ", on sale" : list(request) === items && !row ? ", no item" : ", off sale");
+  }
   function list(request: Request) {
     if (request.method() !== "GET") return;
     const url = new URL(request.url());
@@ -669,14 +686,19 @@ export function storeReads(page: Person["page"], origin: string, contract: strin
     if (url.pathname === "/shop-api/v3/catalog/shop" && url.searchParams.get("listingType") === "primary") return prices;
   }
   function finished(request: Request) {
-    if (back !== undefined) return;
+    if (back !== undefined) {
+      if (since.has(request)) answers.push(answered(request, now()));
+      return;
+    }
     const read = list(request);
     if (read && request.existingResponse()?.ok()) read.last = now();
   }
   function started(request: Request) {
     if (back === undefined) return;
     const read = list(request);
-    if (read) read.first ??= now();
+    if (!read) return;
+    since.add(request);
+    read.first ??= now();
   }
   page.on("requestfinished", finished);
   page.on("request", started);
@@ -684,7 +706,6 @@ export function storeReads(page: Person["page"], origin: string, contract: strin
     page.off("requestfinished", finished);
     page.off("request", started);
   }
-  const elapsed = (ms: number) => (Math.floor(ms / 100) / 10).toFixed(1) + "s";
   function detail(name: string, { last, first }: List, at: number) {
     const age = last === undefined ? "no earlier " + name + " read recorded" :
       elapsed(at - last) + " since the last " + name + " read" + (at - last < 30_000 ? " (under 30s)" : "");
@@ -693,17 +714,23 @@ export function storeReads(page: Person["page"], origin: string, contract: strin
   return {
     returned() { back = now(); },
     stop,
-    async check(s: Pick<StepTools, "note">, watch: () => Promise<void>) {
+    /** `reload`: looks again after one reload when the page never changes. The step still fails. */
+    async check(s: Pick<StepTools, "note">, watch: () => Promise<void>, reload?: () => Promise<void>) {
       if (back === undefined) throw new Error("Manage did not return to My store");
       const at = back;
       const summary = () => "Return to My store — " + detail("items", items, at) + ". " + detail("shop", prices, at);
       try {
         await watch();
       } catch (error) {
-        throw new Error((error instanceof Error ? error.message : "My store check failed") + ". " + summary());
+        const why = (error instanceof Error ? error.message : "My store check failed") + ". " + summary();
+        const reloaded = await reload?.().then(() => ". After one reload it is off sale",
+          again => ". After one reload: " + (again instanceof Error ? again.message : "not off sale either"));
+        throw new Error(why + (reloaded ?? ""));
       } finally {
         stop();
         s.note(summary());
+        const said = await Promise.all(answers);
+        if (said.length) s.note("What the server answered after the return: " + said.join(". "));
       }
     },
   };
@@ -746,15 +773,19 @@ export function storeRemoval(c: Context, item: Listed) {
     name: "A sees the item off sale in My store without reloading", actor: "A", part: "then", onFailure: "goes on",
     async run(s) {
       if (!reads) throw new Error("The original store list was not tracked");
+      const view = () => storeView(c.a.page, { name: item.name, removed: true });
       await reads.check(s, () => observe(async () => {
         await unchanged();
-        return storeView(c.a.page, { name: item.name, removed: true });
-      }, s, item.name + " off sale", true));
+        return view();
+      }, s, item.name + " off sale", true), async () => {
+        await c.a.page.reload({ waitUntil: "domcontentloaded", timeout: PAGE_MS });
+        await observe(view, s, item.name + " off sale after a reload", false);
+      });
     },
   };
   return {
     listed, removed,
-    track(contract: string) { if (c.gas) reads = storeReads(c.a.page, c.sites, contract); },
+    track(contract: string) { if (c.gas) reads = storeReads(c.a.page, c.sites, contract, item.name); },
     async remove(s: StepTools) {
       if (!reads) throw new Error("The original store list was not tracked");
       try {

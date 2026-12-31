@@ -90,10 +90,12 @@ export const fetchDCLNames = createAsyncThunk(
     });
 
     const dclNamesApi = new DCLNames();
-    const bannedNames = await fetchBannedNames();
+    const bannedNames = new Set((await fetchBannedNames()).map(name => name.toLowerCase()));
 
     let names = await dclNamesApi.fetchNames(address);
-    names = names.filter(domain => !bannedNames.includes(domain)).filter(isValidENSName);
+    names = names
+      .filter(domain => !bannedNames.has(domain.split('.')[0].toLowerCase()))
+      .filter(isValidENSName);
 
     const promisesOfDCLENS: Promise<ENS>[] = names.map(data => {
       return limit(async () => {

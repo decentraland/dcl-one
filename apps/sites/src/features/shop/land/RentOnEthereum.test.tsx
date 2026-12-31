@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Putting a LAND up for rent as an email account, from its manage page to the listing published, over the real in-app
+// Putting a LAND up for rent as an email account, from the LAND's page to the listing published, over the real in-app
 // wallet, signer and check. The permission's own send is tested over a chain in market/ethereum/lessor.fork.test.ts.
 import "../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -41,9 +41,8 @@ import { TEST_KEY } from "../market/testing";
 import { marketplaceOn } from "../market/testing-flags";
 import { REPORTED_LINE } from "../detail/reportedToken";
 import { estateResult, NET, parcelResult, rentalListing, sampleTiles, TENANT } from "./fixtures";
-import ManageAsset from "./ManageAsset";
 import { stubClient, type Answer } from "./testkit";
-import { ShopHarness, testIdentity } from "./testkit-react";
+import { LandPage, ShopHarness, testIdentity } from "./testkit-react";
 import { dateInputValue } from "../market/pages/tokenActionUi";
 
 const key = privateKeyToAccount(TEST_KEY);
@@ -75,14 +74,14 @@ function manage(result = parcelResult({ owner: OWNER }), answers: Record<string,
   const queries = new QueryClient();
   render(
     <QueryClientProvider client={queries}>
-      <ShopHarness session="web2" account={OWNER} host={{ identity: testIdentity(OWNER, YEAR), provider: () => wallet }} path={`/shop/token/${result.nft.contractAddress}/${result.nft.tokenId}/manage`} route="/shop/token/:contractAddress/:tokenId/manage">
-        <ManageAsset client={client} loadTiles={async () => ({ tiles: sampleTiles(), lastModified: null })} />
+      <ShopHarness session="web2" account={OWNER} host={{ identity: testIdentity(OWNER, YEAR), provider: () => wallet }} path={`/shop/token/${result.nft.contractAddress}/${result.nft.tokenId}`} route="/shop/token/:contractAddress/:tokenId">
+        <LandPage client={client} loadTiles={async () => ({ tiles: sampleTiles(), lastModified: null })} />
       </ShopHarness>
     </QueryClientProvider>,
   );
   return queries;
 }
-async function fill(price = "5", button = "List for rent") {
+async function fill(price = "5", button = "Rent") {
   fireEvent.click(await screen.findByRole("button", { name: button }));
   fireEvent.change(await screen.findByLabelText("Price per day in MANA"), { target: { value: price } });
   // Out of order: they are signed from the shortest.
@@ -108,7 +107,7 @@ beforeEach(() => {
   answer = () => ({ status: 201, body: { ok: true, data: rentalListing({ status: "open" }) } });
   primeRemoteFlags(ON);
   restore = marketplaceOn();
-  setShopClient({ market: { reportedToken: async () => (whileAsked(), { ok: true, data: { reported: stolen } }) } } as unknown as ShopClient);
+  setShopClient({ market: { sales: async () => ({ data: [], total: 0 }), reportedToken: async () => (whileAsked(), { ok: true, data: { reported: stolen } }) } } as unknown as ShopClient);
 });
 afterEach(() => {
   report.reported = false;
@@ -149,7 +148,7 @@ describe("when an email account puts its LAND up for rent", () => {
   });
 
   it.each<["removes" | "claims", string]>([
-    ["removes", "List for rent"],
+    ["removes", "Rent"],
     ["claims", "List for rent again"],
   ])("should say no more that it is listed once its owner %s it", async (then, list) => {
     const held = then === "claims" ? { owner: NET.rentals } : { owner: OWNER };
@@ -161,13 +160,13 @@ describe("when an email account puts its LAND up for rent", () => {
     await press();
     fireEvent.click(await screen.findByRole("button", { name: "Done" }));
     expect(await screen.findByText("Parcel 12,-4 is listed for rent.")).toBeInTheDocument();
-    fireEvent.click(await screen.findByRole("button", { name: then === "claims" ? "Claim Parcel" : "Remove listing" }));
+    fireEvent.click(await screen.findByRole("button", { name: then === "claims" ? "Claim Parcel" : "Remove rent listing" }));
     expect(screen.queryByText("Parcel 12,-4 is listed for rent.")).toBeNull();
   });
 
   it("should keep it listed through the whole day chosen, which can't be today", async () => {
     manage();
-    fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Rent" }));
     const date = await screen.findByLabelText("Expiration date");
     const chosen = (date as HTMLInputElement).value;
     fireEvent.change(screen.getByLabelText("Price per day in MANA"), { target: { value: "5" } });
@@ -190,7 +189,7 @@ describe("when an email account puts its LAND up for rent", () => {
   ])("should go back to the form for a later date, with nothing paid or signed, when the day chosen starts while %s", async (_, given, button, drawnAgain) => {
     s.allowed = given;
     manage();
-    fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Rent" }));
     const chosen = ((await screen.findByLabelText("Expiration date")) as HTMLInputElement).value;
     fireEvent.change(screen.getByLabelText("Price per day in MANA"), { target: { value: "5" } });
     fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));
@@ -297,7 +296,7 @@ describe("when an email account puts its LAND up for rent", () => {
   it("should pay for no permission when the chosen day starts while the report is read", async () => {
     s.allowed = false;
     manage();
-    fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Rent" }));
     const chosen = ((await screen.findByLabelText("Expiration date")) as HTMLInputElement).value;
     fireEvent.change(screen.getByLabelText("Price per day in MANA"), { target: { value: "5" } });
     fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));
@@ -313,7 +312,7 @@ describe("when an email account puts its LAND up for rent", () => {
   it("should hold the permission to its date until it is signed", async () => {
     s.allowed = false;
     manage();
-    fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Rent" }));
     const chosen = ((await screen.findByLabelText("Expiration date")) as HTMLInputElement).value;
     fireEvent.change(screen.getByLabelText("Price per day in MANA"), { target: { value: "5" } });
     fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));
@@ -378,7 +377,7 @@ describe("when an email account puts its LAND up for rent", () => {
     await press();
     expect(await screen.findByText(/isn't available right now\. Nothing was listed\./)).toBeInTheDocument();
     act(() => primeRemoteFlags(ON));
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Try again" }));
     fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
     sign.mockImplementationOnce(async (typed) => {
       const at = Date.now() + 40 * 86_400_000;
@@ -406,7 +405,7 @@ describe("when an email account puts its LAND up for rent", () => {
   it("should refuse a total too large to sign before the permission is paid", async () => {
     s.allowed = false;
     manage();
-    fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Rent" }));
     fireEvent.change(await screen.findByLabelText("Price per day in MANA"), { target: { value: "2739726" } });
     fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
@@ -437,14 +436,14 @@ describe("when an email account puts its LAND up for rent", () => {
   it("should say when it can't tell whether the contract is authorized, and look again", async () => {
     s.unread = true;
     manage();
-    fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Rent" }));
     const alert = await screen.findByText("We couldn't check if the Rentals contract is authorized, so it can't be listed yet.");
     expect(alert).toBeInTheDocument();
     // Whether listing is free depends on that: not said until it is known.
     const note = screen.getByText(/^Renters pay for all the days at once/);
     expect(note).toHaveTextContent(/in MANA on Ethereum\. Removing the listing before its date has a network fee\.$/);
     s.unread = false;
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(alert).not.toBeInTheDocument());
     expect(note).toHaveTextContent("on Ethereum. Listing is free. Removing");
     // Read, the form goes on.
@@ -467,20 +466,20 @@ describe("when an email account puts its LAND up for rent", () => {
     expect(review.getByRole("button", { name: "List for rent" })).toBeEnabled();
   });
 
-  it("should not list an Estate with no parcels", async () => {
+  it("should offer nothing for an Estate with no parcels", async () => {
     manage(emptied());
-    fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
-    expect(await screen.findByTestId("shop-rent-out-blocked")).toHaveTextContent("no parcels");
+    expect(await screen.findByText("This Estate has been dissolved.")).toBeInTheDocument();
+    expect(screen.getByTestId("land-owner-actions")).toBeEmptyDOMElement();
   });
 
   it("should offer only its removal while a listing is open, and nothing to list while the switch is off", async () => {
     manage(parcelResult({ owner: OWNER, rental: rentalListing({ status: "open", lessor: OWNER, nonces: ["0", "1", "4"] } as Partial<RentalListing>) }));
-    expect(await screen.findByRole("button", { name: "Remove listing" })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: /List for rent|Edit listing/ })).toBeNull();
-    expect(screen.getByRole("link", { name: "List for sale" })).toHaveAttribute("href", expect.stringMatching(/\/sell$/));
+    expect(await screen.findByRole("button", { name: "Remove rent listing" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /List for rent|^Rent$|Edit / })).toBeNull();
+    expect(screen.getByRole("link", { name: "Sell" })).toHaveAttribute("href", expect.stringMatching(/\/sell$/));
     act(() => primeRemoteFlags({ ...ON, "dapps-shop-email-trading": false }));
-    expect(screen.getByRole("note")).toHaveTextContent(/^You can claim your parcel back and remove its rental listing from this account\.$/);
-    expect(screen.queryByRole("link", { name: "List for sale" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "List for sale" })).toBeNull();
+    expect(screen.queryByRole("note")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Sell" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Sell" })).toBeNull();
   });
 });

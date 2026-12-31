@@ -1,9 +1,11 @@
 // The catalogue's purchases with Credits: a new item, alone or with MANA for the rest. The cart takes its own from here.
 import { EMAIL_CANCELLED } from "./email-cancelled.mts";
 import { matchedMint } from "./actor.mts";
+import { asCreator, FOR_DISCOUNTS } from "./creator.mts";
+import { buysDiscounted } from "./creator-credits.mts";
 import { copyPage } from "./watch.mts";
 import { formatEther, parseEther } from "viem";
-import { byEmail, CREATOR, mustSay, needsGas, owned, seesFunds, seesPermission, variants, waits } from "./case.mts";
+import { byEmail, mustSay, needsGas, owned, seesFunds, seesPermission, variants } from "./case.mts";
 import { mintsAfter } from "./chain.mts";
 import { AMOY_CREDITS_MANAGER } from "./contracts.mts";
 import { centsOf, creditsOf, creditsOff, endOf, heldOrSpent, purchasesOf, released, settledOrBack, SPLIT_OFF, splitOff, startsFrom, type Cents } from "./credits.mts";
@@ -155,7 +157,11 @@ export const WITH_CREDITS = variants("UC-02", "Buy a new item with Credits", [
     note: "Staged: the relay's answer. The site's own relay is never asked.", staged: STAGED_CREDIT,
     steps: (c) => buys(c, (got) => hasCredits(c, c.a, got), true),
   },
-  waits("f", "with a creator's discount", CREATOR, "The creator has a discount on the item", "A buys it with Credits", "A paid the discounted price"),
+  {
+    v: "f", title: "with a creator's discount", roles: { a: "sells the item, with a discount", b: "buys it" }, ...asCreator(FOR_DISCOUNTS!),
+    pending: async (sites, run) => await creditsOff(sites) ?? await asCreator(FOR_DISCOUNTS!).pending!(sites, run),
+    steps: buysDiscounted,
+  },
   byEmail("g", "a social account", "a social account the tests can use", ["A signs in with Google", "A buys the item with Credits", "A owns it, and its Credits went down by the price"]),
   {
     v: "h", title: "a web2 account with no MANA", email: true, roles: { a: "reviews a purchase with an email account" },

@@ -1043,6 +1043,12 @@ function movedOn(store: CartStore, read: GroupProgress): GroupResult | null {
   return { status: "skipped", reason: CHANGED_ELSEWHERE };
 }
 
+/** `movedOn` by what storage holds now: another page may have ended the attempt. Pending when storage can't bear this page's copy out. */
+function movedInStorage(store: CartStore, read: GroupProgress): GroupResult | null {
+  if (!stillKept(store)) store.takeStored();
+  return movedOn(store, read) ?? (store.checkoutKept() ? null : { status: "pending", txHash: read.txHash });
+}
+
 const REPLACED = "This payment can't go through any more: another transaction from your account took its place. Nothing was bought with it and no MANA was spent.";
 const LISTING_ENDED = "The listing ended before this payment went through. Nothing was bought and no MANA was spent.";
 const REVERTED = "The transaction failed on-chain. Nothing was bought.";
@@ -1068,7 +1074,7 @@ async function followUnanswered(deps: CheckoutDeps, progress: GroupProgress, evi
     return { status: "failed", failure, released: [] };
   };
   const ending = await readEnding(p, ctx.buyer, evidence);
-  const moved = movedOn(store, progress);
+  const moved = movedInStorage(store, progress);
   if (moved) return moved;
   if (ending.kind === "bought") {
     dispatchSafe(store, keyId, { type: "confirmed", txHash: ending.txHash });
@@ -1122,7 +1128,7 @@ async function endingOfEither({ ctx, store, manaEvidence }: CheckoutDeps, progre
   }
   const { keyId, txHash } = progress;
   const ending = await readEnding(p, ctx.buyer, manaEvidence);
-  const moved = movedOn(store, progress);
+  const moved = movedInStorage(store, progress);
   if (moved) return moved;
   if (ending.kind === "unknown") return { status: "pending", txHash };
   if (ending.kind === "bought") {
@@ -1333,6 +1339,7 @@ export async function watchGroup(deps: CheckoutDeps, progress: GroupProgress): P
       return { status: "pending", txHash: progress.txHash };
     }
     if (direct) await raiseDirectFloorLocked(direct.auth, direct.buyer, block, direct.locks);
+    store.takeMoved();
     const moved = movedOn(store, progress);
     if (moved) return moved;
     dispatchSafe(store, progress.keyId, { type: "confirmed", txHash: progress.txHash });
@@ -1359,6 +1366,7 @@ async function followCredit(deps: CheckoutDeps, progress: GroupProgress): Promis
   if (!restored || restored.method !== "credits" || !creditIds) return waiting;
   try {
     const found = await findCreditRecords(ctx.buyer, creditIds, ctx.client);
+    store.takeMoved();
     const moved = movedOn(store, progress);
     if (moved) return moved;
     const records = creditIds.map((id) => found.get(id.toLowerCase()) ?? []);

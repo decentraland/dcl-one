@@ -790,6 +790,28 @@ describe('ChatView draft prompt', () => {
 
       expect(onSend).toHaveBeenCalledExactlyOnceWith('add a door', undefined);
     });
+
+    it('should wait for a turn in another scene, keep the message and say why', () => {
+      const onSend = vi.fn();
+      const { update } = renderChat({ onSend, busyElsewhere: true, recording: pending });
+
+      fireEvent.change(composer(), { target: { value: 'add a door' } });
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+
+      expect(onSend).not.toHaveBeenCalled();
+      expect(composer().value).toBe('add a door');
+      expect(screen.getByRole('status').textContent).toContain(en.editor.ai.busy_elsewhere);
+      expect(screen.queryByRole('button', { name: en.editor.ai.stop })).toBeNull();
+      expect(screen.getByRole('button', { name: en.editor.ai.send })).toHaveProperty(
+        'disabled',
+        true,
+      );
+
+      update({ onSend, recording: pending });
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+
+      expect(onSend).toHaveBeenCalledExactlyOnceWith('add a door', undefined);
+    });
   });
 
   describe('when React double-invokes the effect', () => {
@@ -832,6 +854,19 @@ describe('ChatView retry after a failed send', () => {
 
       expect(onSend).toHaveBeenCalledExactlyOnceWith('make it blue');
       expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('');
+    });
+  });
+
+  describe('when a turn is running, here or in another scene', () => {
+    it.each([{ busy: true }, { busyElsewhere: true }])('should not send it (%o)', running => {
+      const onSend = vi.fn();
+      renderChat({ messages: failedTurn, onSend, ...running });
+
+      const retry = screen.getByRole('button', { name: 'Retry' });
+      fireEvent.click(retry);
+
+      expect(retry).toHaveProperty('disabled', true);
+      expect(onSend).not.toHaveBeenCalled();
     });
   });
 

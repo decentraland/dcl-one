@@ -426,20 +426,36 @@ const NOT_BOUGHT = variants("UC-05", "An item that can't be bought", [
       return [
         finds(c, ON_SALE!, i => item = i),
         {
-          name: "A opens its page, and can't buy it", part: "then",
+          name: "A opens its page, which offers to manage the item and not to buy it", part: "then",
           actor: "A",
           async run(s) {
-            await c.a.page.goto(itemUrl(c.sites, item));
-            await c.a.page.getByTestId("payment-panel").or(c.a.page.getByTestId("detail-not-for-sale")).first().waitFor({ timeout: PAGE_MS });
-            // What it can be paid with comes after its price.
-            await c.a.page.waitForTimeout(3000);
-            if (!(await buyButton(c.a.page).isVisible())) return "The page offers no way to buy it";
-            await s.shot("the page, which offers to buy it");
-            await buyButton(c.a.page).click();
-            const said = c.a.page.getByRole("dialog").getByText(/your own (listing|item)/i).first();
-            await said.or(payButton(c.a.page)).first().waitFor({ timeout: PAGE_MS });
-            if (await payButton(c.a.page).count()) throw new Error("the page offers to buy it, and Buy can be pressed");
-            return `The page offers to buy it, and then says “${(await said.innerText()).trim()}”`;
+            const { page } = c.a;
+            await page.goto(itemUrl(c.sites, item));
+            const own = page.getByTestId("own-item-actions");
+            // The page can offer to buy it until it knows whose item it is.
+            await appears(page, s, own);
+            await noBuy(c.a);
+            if (await page.getByTestId("cta-add-to-cart").count()) throw new Error("the page offers to add A's own item to the cart");
+            if (await own.getByTestId("own-item-list").count()) throw new Error("the page says that the item isn't on sale, and it is");
+            const manages = own.getByTestId("own-item-remove").or(own.getByTestId("own-item-manage"));
+            await manages.waitFor({ timeout: PAGE_MS });
+            return `The page offers “${(await manages.innerText()).trim()}”`;
+          },
+        },
+        {
+          name: "A opens Remove from sale and closes it. The item stays on sale", part: "then",
+          actor: "A",
+          async run(s) {
+            const { page } = c.a;
+            const remove = page.getByTestId("own-item-remove");
+            if (!(await remove.count())) return "A listing made elsewhere. The page leads to its collection instead";
+            await remove.click();
+            await page.getByTestId("remove-item-review").waitFor({ timeout: PAGE_MS });
+            await s.shot("the review, before anything is removed");
+            await page.getByTestId("remove-item-review").getByRole("button", { name: "Cancel", exact: true }).click();
+            await page.getByTestId("remove-item").waitFor({ state: "hidden", timeout: PAGE_MS });
+            await remove.waitFor({ timeout: PAGE_MS });
+            return "Nothing was signed or sent";
           },
         },
       ];
