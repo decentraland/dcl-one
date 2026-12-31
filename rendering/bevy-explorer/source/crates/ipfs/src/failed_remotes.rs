@@ -1,8 +1,11 @@
-//! Downloads that failed, by url: a repeat request is answered with the failure instead of
+//! Downloads that failed, by url and by the client that sent them ([`DownloadClient`]): a failure
+//! of one client says nothing of what another reaches. A repeat request is answered with the failure instead of
 //! going out again. A failed download reads as a [`DownloadFailed`], which says whether asking
 //! again may pass ([`may_pass_on_retry`]).
 
 use std::{collections::HashMap, fmt};
+
+use crate::download::DownloadClient;
 
 use bevy::asset::{io::AssetReaderError, AssetLoadError};
 use reqwest::StatusCode;
@@ -81,7 +84,7 @@ struct Failed {
 }
 
 pub(crate) struct FailedRemotes {
-    entries: HashMap<String, Failed>,
+    entries: HashMap<(String, DownloadClient), Failed>,
     limit: usize,
 }
 
@@ -102,8 +105,14 @@ impl FailedRemotes {
     /// Remember that `remote` failed at `now`; `session` is the definitive status that keeps it
     /// for the session. Asking again may pass unless `session` says otherwise.
     #[cfg(test)]
-    pub(crate) fn record(&mut self, remote: String, session: Option<StatusCode>, now: Instant) {
-        self.record_failure(remote, session, session.is_none(), now);
+    pub(crate) fn record(
+        &mut self,
+        remote: String,
+        client: DownloadClient,
+        session: Option<StatusCode>,
+        now: Instant,
+    ) {
+        self.record_failure(remote, client, session, session.is_none(), now);
     }
 
     /// [`Self::record`], saying whether asking again may pass: a definitive status that does not
@@ -111,14 +120,15 @@ impl FailedRemotes {
     pub(crate) fn record_failure(
         &mut self,
         remote: String,
+        client: DownloadClient,
         session: Option<StatusCode>,
         may_pass: bool,
         now: Instant,
     ) {
-        let session =
-            session.or_else(|| self.entries.get(&remote).and_then(|failed| failed.session));
+        let key = (remote, client);
+        let session = session.or_else(|| self.entries.get(&key).and_then(|failed| failed.session));
         let may_pass = may_pass && session.is_none();
-        if !self.entries.contains_key(&remote) && self.entries.len() >= self.limit {
+        if !self.entries.contains_key(&key) && self.entries.len() >= self.limit {
             self.entries
                 .retain(|_, failed| failed.session.is_some() || !expired(failed.at, now));
             if self.entries.len() >= self.limit {
@@ -127,14 +137,14 @@ impl FailedRemotes {
                     .entries
                     .iter()
                     .min_by_key(|(_, failed)| (failed.session.is_some(), failed.at))
-                    .map(|(url, _)| url.clone());
+                    .map(|(key, _)| key.clone());
                 if let Some(oldest) = oldest {
                     self.entries.remove(&oldest);
                 }
             }
         }
         self.entries.insert(
-            remote,
+            key,
             Failed {
                 at: now,
                 session,
@@ -144,17 +154,24 @@ impl FailedRemotes {
     }
 
     /// Whether asking again for `remote`, which failed, may pass; false for a url not held.
-    pub(crate) fn may_pass(&self, remote: &str) -> bool {
+    pub(crate) fn may_pass(&self, remote: &str, client: DownloadClient) -> bool {
         self.entries
-            .get(remote)
+            .get(&(remote.to_owned(), client))
             .is_some_and(|failed| failed.may_pass)
     }
 
     /// Whether `remote` is answered from memory at `now`. A session entry answers only a
     /// `content` read (one keyed by hash); any other read of the url treats it as a short-lived
     /// one and leaves it in place. An expired short-lived entry is dropped.
-    pub(crate) fn repeat(&mut self, remote: &str, now: Instant, content: bool) -> Option<Repeat> {
-        let failed = self.entries.get(remote)?;
+    pub(crate) fn repeat(
+        &mut self,
+        remote: &str,
+        client: DownloadClient,
+        now: Instant,
+        content: bool,
+    ) -> Option<Repeat> {
+        let key = (remote.to_owned(), client);
+        let failed = self.entries.get(&key)?;
         if let Some(status) = failed.session {
             if content {
                 return Some(Repeat::Session(status));
@@ -164,12 +181,12 @@ impl FailedRemotes {
         if !expired(failed.at, now) {
             return Some(Repeat::Recent);
         }
-        self.entries.remove(remote);
+        self.entries.remove(&key);
         None
     }
 
-    pub(crate) fn forget(&mut self, remote: &str) {
-        self.entries.remove(remote);
+    pub(crate) fn forget(&mut self, remote: &str, client: DownloadClient) {
+        self.entries.remove(&(remote.to_owned(), client));
     }
 
     /// Urls answered as missing for the rest of the session.
@@ -190,6 +207,7 @@ mod tests {
     use super::*;
 
     const URL: &str = "https://a/contents/x";
+    const GENERAL: DownloadClient = DownloadClient::General;
 
     fn code(n: u16) -> StatusCode {
         StatusCode::from_u16(n).unwrap()
@@ -211,10 +229,10 @@ mod tests {
     fn a_later_short_lived_failure_keeps_a_session_entry() {
         let t0 = Instant::now();
         let mut failed = FailedRemotes::default();
-        failed.record(URL.into(), Some(StatusCode::NOT_FOUND), t0);
-        failed.record(URL.into(), None, t0 + Duration::from_secs(1));
+        failed.record(URL.into(), GENERAL, Some(StatusCode::NOT_FOUND), t0);
+        failed.record(URL.into(), GENERAL, None, t0 + Duration::from_secs(1));
         assert_eq!(
-            failed.repeat(URL, t0 + Duration::from_secs(3600), true),
+            failed.repeat(URL, GENERAL, t0 + Duration::from_secs(3600), true),
             Some(Repeat::Session(StatusCode::NOT_FOUND))
         );
         assert_eq!(failed.session_len(), 1);
@@ -224,14 +242,14 @@ mod tests {
     fn a_definitive_failure_is_answered_for_the_session() {
         let t0 = Instant::now();
         let mut failed = FailedRemotes::default();
-        failed.record(URL.into(), Some(StatusCode::NOT_FOUND), t0);
+        failed.record(URL.into(), GENERAL, Some(StatusCode::NOT_FOUND), t0);
         let later = t0 + Duration::from_secs(3600);
         assert_eq!(
-            failed.repeat(URL, later, true),
+            failed.repeat(URL, GENERAL, later, true),
             Some(Repeat::Session(StatusCode::NOT_FOUND))
         );
         assert_eq!(
-            failed.repeat(URL, later, true),
+            failed.repeat(URL, GENERAL, later, true),
             Some(Repeat::Session(StatusCode::NOT_FOUND))
         );
         assert_eq!(failed.session_len(), 1);
@@ -241,17 +259,17 @@ mod tests {
     fn a_session_failure_answers_other_reads_only_within_the_retry_window() {
         let t0 = Instant::now();
         let mut failed = FailedRemotes::default();
-        failed.record(URL.into(), Some(StatusCode::NOT_FOUND), t0);
+        failed.record(URL.into(), GENERAL, Some(StatusCode::NOT_FOUND), t0);
         assert_eq!(
-            failed.repeat(URL, t0 + Duration::from_secs(5), false),
+            failed.repeat(URL, GENERAL, t0 + Duration::from_secs(5), false),
             Some(Repeat::Recent)
         );
         assert_eq!(
-            failed.repeat(URL, t0 + Duration::from_secs(11), false),
+            failed.repeat(URL, GENERAL, t0 + Duration::from_secs(11), false),
             None
         );
         assert_eq!(
-            failed.repeat(URL, t0 + Duration::from_secs(11), true),
+            failed.repeat(URL, GENERAL, t0 + Duration::from_secs(11), true),
             Some(Repeat::Session(StatusCode::NOT_FOUND))
         );
         assert_eq!(failed.session_len(), 1);
@@ -262,13 +280,19 @@ mod tests {
         let t0 = Instant::now();
         let url = "https://a/x";
         let mut failed = FailedRemotes::default();
-        failed.record(url.into(), None, t0);
+        failed.record(url.into(), GENERAL, None, t0);
         assert_eq!(
-            failed.repeat(url, t0 + Duration::from_secs(10), true),
+            failed.repeat(url, GENERAL, t0 + Duration::from_secs(10), true),
             Some(Repeat::Recent)
         );
-        assert_eq!(failed.repeat(url, t0 + Duration::from_secs(11), true), None);
-        assert_eq!(failed.repeat(url, t0 + Duration::from_secs(1), true), None);
+        assert_eq!(
+            failed.repeat(url, GENERAL, t0 + Duration::from_secs(11), true),
+            None
+        );
+        assert_eq!(
+            failed.repeat(url, GENERAL, t0 + Duration::from_secs(1), true),
+            None
+        );
         assert_eq!(failed.session_len(), 0);
     }
 
@@ -276,9 +300,9 @@ mod tests {
     fn forget_drops_a_session_failure() {
         let t0 = Instant::now();
         let mut failed = FailedRemotes::default();
-        failed.record(URL.into(), Some(StatusCode::NOT_FOUND), t0);
-        failed.forget(URL);
-        assert_eq!(failed.repeat(URL, t0, true), None);
+        failed.record(URL.into(), GENERAL, Some(StatusCode::NOT_FOUND), t0);
+        failed.forget(URL, GENERAL);
+        assert_eq!(failed.repeat(URL, GENERAL, t0, true), None);
     }
 
     #[test]
@@ -288,26 +312,30 @@ mod tests {
         let nf = Some(StatusCode::NOT_FOUND);
         let session = Some(Repeat::Session(StatusCode::NOT_FOUND));
         let mut failed = FailedRemotes::with_limit(3);
-        failed.record("a".into(), None, t0);
-        failed.record("b".into(), None, t0);
-        failed.record("c".into(), nf, t0);
+        failed.record("a".into(), GENERAL, None, t0);
+        failed.record("b".into(), GENERAL, None, t0);
+        failed.record("c".into(), GENERAL, nf, t0);
 
-        failed.record("d".into(), nf, secs(11));
+        failed.record("d".into(), GENERAL, nf, secs(11));
         assert_eq!(failed.entries.len(), 2);
-        assert_eq!(failed.repeat("c", secs(11), true), session);
-        assert_eq!(failed.repeat("d", secs(11), true), session);
+        assert_eq!(failed.repeat("c", GENERAL, secs(11), true), session);
+        assert_eq!(failed.repeat("d", GENERAL, secs(11), true), session);
 
-        failed.record("e".into(), nf, secs(12));
-        failed.record("f".into(), nf, secs(13));
+        failed.record("e".into(), GENERAL, nf, secs(12));
+        failed.record("f".into(), GENERAL, nf, secs(13));
         assert_eq!(failed.entries.len(), 3);
-        assert_eq!(failed.repeat("c", secs(13), true), None);
+        assert_eq!(failed.repeat("c", GENERAL, secs(13), true), None);
         for url in ["d", "e", "f"] {
-            assert_eq!(failed.repeat(url, secs(13), true), session, "{url}");
+            assert_eq!(
+                failed.repeat(url, GENERAL, secs(13), true),
+                session,
+                "{url}"
+            );
         }
 
-        failed.record("f".into(), nf, secs(14));
+        failed.record("f".into(), GENERAL, nf, secs(14));
         assert_eq!(failed.entries.len(), 3);
-        assert_eq!(failed.repeat("d", secs(14), true), session);
+        assert_eq!(failed.repeat("d", GENERAL, secs(14), true), session);
     }
 
     #[test]
@@ -317,14 +345,14 @@ mod tests {
         let nf = Some(StatusCode::NOT_FOUND);
         let session = Some(Repeat::Session(StatusCode::NOT_FOUND));
         let mut failed = FailedRemotes::with_limit(3);
-        failed.record("a".into(), nf, t0);
-        failed.record("b".into(), nf, secs(1));
-        failed.record("c".into(), None, secs(2));
+        failed.record("a".into(), GENERAL, nf, t0);
+        failed.record("b".into(), GENERAL, nf, secs(1));
+        failed.record("c".into(), GENERAL, None, secs(2));
 
-        failed.record("d".into(), nf, secs(3));
+        failed.record("d".into(), GENERAL, nf, secs(3));
         assert_eq!(failed.entries.len(), 3);
-        assert_eq!(failed.repeat("a", secs(3), true), session);
-        assert_eq!(failed.repeat("b", secs(3), true), session);
-        assert_eq!(failed.repeat("c", secs(3), true), None);
+        assert_eq!(failed.repeat("a", GENERAL, secs(3), true), session);
+        assert_eq!(failed.repeat("b", GENERAL, secs(3), true), session);
+        assert_eq!(failed.repeat("c", GENERAL, secs(3), true), None);
     }
 }

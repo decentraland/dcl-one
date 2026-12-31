@@ -206,10 +206,16 @@ mod request_tests {
             let mut failed = ipfs.failed_remotes.lock_ignore_poison();
             failed.record(
                 "https://a.example/contents/x".into(),
+                crate::download::DownloadClient::General,
                 Some(reqwest::StatusCode::NOT_FOUND),
                 web_time::Instant::now(),
             );
-            failed.record("https://a.example/y".into(), None, web_time::Instant::now());
+            failed.record(
+                "https://a.example/y".into(),
+                crate::download::DownloadClient::General,
+                None,
+                web_time::Instant::now(),
+            );
         }
         ipfs.record_scene_batch(0);
         ipfs.record_scene_batch(2);

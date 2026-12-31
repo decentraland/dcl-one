@@ -20,7 +20,21 @@ impl SharedReader {
     }
 }
 
-pub(super) type InFlightDownloads = Mutex<HashMap<String, Weak<SharedDownload>>>;
+/// The client that sends a download (`IpfsIo::download_client`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum DownloadClient {
+    /// The content client: an entity's files from its content server, and the engine's own urls.
+    General,
+    /// For a url an entity named in place of a file it deploys (`IpfsIo::read`). It reaches
+    /// public addresses only, redirects included; `local_network` opens loopback and LAN
+    /// addresses as well, for preview and for an entity that
+    /// [`IpfsIo::add_local_network_collection`] registered.
+    EntityUrl { local_network: bool },
+}
+
+// by url and by the client that sends it: a read joins only a download made by the client it
+// would use itself
+pub(super) type InFlightDownloads = Mutex<HashMap<(String, DownloadClient), Weak<SharedDownload>>>;
 
 /// How a download is attempted: its headers and body-inactivity timeouts, and how many attempts
 /// it may make.
@@ -86,6 +100,8 @@ fn send_broke(error: &anyhow::Error) -> bool {
 }
 
 impl IpfsIo {
+    /// `client` sends the request: a url an entity named (`IpfsIo::read`) is only an entity url
+    /// client's to fetch ([`Self::download_client`]).
     pub(super) fn share_download(
         self: &Arc<Self>,
         key: CacheKey,
@@ -93,6 +109,7 @@ impl IpfsIo {
         path: PathBuf,
         remote: String,
         scene: Option<String>,
+        client: DownloadClient,
     ) -> (
         SharedReader,
         Option<impl ConditionalSendFuture<Output = ()> + 'static>,
@@ -104,7 +121,20 @@ impl IpfsIo {
         } else {
             FetchPolicy::CONTENT
         };
-        self.share_download_with(key, token, path, remote, scene, policy)
+        self.share_download_with(key, token, path, remote, scene, policy, client)
+    }
+
+    /// The http client of `client`. An entity url client is the scene client
+    /// (`common::scene_http::build_scene_client`), built when first used. A browser resolves and
+    /// dials by itself, so on the web every download goes through the one client.
+    fn download_client(&self, client: DownloadClient) -> &reqwest::Client {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let DownloadClient::EntityUrl { local_network } = client {
+            return self.entity_url_clients[usize::from(local_network)]
+                .get_or_init(|| common::scene_http::build_scene_client(local_network, false));
+        }
+        let _ = client;
+        &self.client
     }
 
     /// [`Self::share_download`] under its own timeouts and attempts. Readers that join an
@@ -117,12 +147,14 @@ impl IpfsIo {
         remote: String,
         scene: Option<String>,
         policy: FetchPolicy,
+        client: DownloadClient,
     ) -> (
         SharedReader,
         Option<impl ConditionalSendFuture<Output = ()> + 'static>,
     ) {
+        let in_flight_key = (remote.clone(), client);
         let mut entries = self.in_flight.lock_ignore_poison();
-        if let Some(download) = entries.get(&remote).and_then(Weak::upgrade) {
+        if let Some(download) = entries.get(&in_flight_key).and_then(Weak::upgrade) {
             if let Some(reader) = download.readers.try_register(scene.clone()) {
                 debug!("[{token:?}]: remote url: `{remote}` joining in-flight download");
                 return (
@@ -148,7 +180,7 @@ impl IpfsIo {
             result,
         });
         let identity = Arc::downgrade(&download);
-        entries.insert(remote.clone(), identity.clone());
+        entries.insert(in_flight_key.clone(), identity.clone());
         drop(entries);
 
         let io = self.clone();
@@ -158,16 +190,16 @@ impl IpfsIo {
                 biased;
                 _ = cancelled => None,
                 result = io.request_metrics.measure(io.clone().download_inner(
-                    token, path, remote.clone(), Some(key), attempts, policy,
+                    token, path, remote.clone(), Some(key), attempts, policy, client,
                 )) => Some(result),
             };
             // Another reader may already have started a new generation for the same URL.
             let mut entries = io.in_flight.lock_ignore_poison();
             if entries
-                .get(&remote)
+                .get(&in_flight_key)
                 .is_some_and(|entry| entry.ptr_eq(&identity))
             {
-                entries.remove(&remote);
+                entries.remove(&in_flight_key);
             }
             drop(entries);
             if let Some(result) = result {
@@ -190,6 +222,7 @@ impl IpfsIo {
         remote: String,
         cache_key: Option<CacheKey>,
         scene: Option<String>,
+        client: DownloadClient,
     ) -> Result<SharedBytes, AssetReaderError> {
         let (_reader, attempts) = DownloadReaders::first(
             &self.request_slots,
@@ -205,6 +238,7 @@ impl IpfsIo {
                 cache_key,
                 attempts,
                 FetchPolicy::CONTENT,
+                client,
             ))
             .await
     }
@@ -455,6 +489,7 @@ impl IpfsIo {
         cache_key: Option<CacheKey>,
         attempts: DownloadAttempts,
         policy: FetchPolicy,
+        sent_by: DownloadClient,
     ) -> Result<SharedBytes, AssetReaderError> {
         let start = web_time::Instant::now();
         let ipfs_io_read_state = IpfsIoReadState {
@@ -469,7 +504,7 @@ impl IpfsIo {
         // a request slot, granted nearest scene first
         let _deferred_in_flight = DeferredDropper::new(&IPFS_IN_FLIGHT);
         let mut no_cache = false;
-        let client = &self.client;
+        let client = self.download_client(sent_by);
         let request = client.get(&remote);
         #[cfg(target_arch = "wasm32")]
         let request = if skips_browser_cache(cache_key.as_ref()) {
@@ -550,6 +585,7 @@ impl IpfsIo {
                 };
                 self.failed_remotes.lock_ignore_poison().record_failure(
                     remote.clone(),
+                    sent_by,
                     session,
                     may_pass,
                     Instant::now(),
@@ -596,6 +632,7 @@ impl IpfsIo {
                     // change
                     self.failed_remotes.lock_ignore_poison().record_failure(
                         remote.clone(),
+                        sent_by,
                         None,
                         false,
                         Instant::now(),
@@ -641,7 +678,9 @@ impl IpfsIo {
 
         debug!("[{token:?}]: completed remote url: `{remote}`");
         self.far_lod_fetched(&remote, Ok(()));
-        self.failed_remotes.lock_ignore_poison().forget(&remote);
+        self.failed_remotes
+            .lock_ignore_poison()
+            .forget(&remote, sent_by);
         ipfs_io_read_state.send_success(data.len());
         Ok(data)
     }
