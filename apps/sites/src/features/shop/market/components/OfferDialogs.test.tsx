@@ -22,6 +22,7 @@ import { CHAIN, type ChainId } from "@shop/model/chain";
 import { formatMana } from "@shop/model/money";
 import { BOOK } from "@shop/payment/fixtures";
 import { LEGACY_BID_ROW, MANA, nftRow, RECEIVED_BIDS } from "../fixtures";
+import { onceLookedAt } from "./lookAgain.testing";
 import { payTheFee, readyToPay } from "./payFee.testing";
 import { resetConfirmedForTests } from "../lib/confirmed-sales";
 import { markListingCancelled } from "../lib/dead-listings";
@@ -1395,8 +1396,7 @@ describe("AcceptOfferDialog", () => {
       expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
       expect([posts, wallet.sent.length, locked()]).toEqual([1, 0, false]);
       listings = () => [];
-      const looking = setInterval(() => fireEvent.focus(window), 20);
-      await screen.findByTestId("shop-accept-confirm").finally(() => clearInterval(looking));
+      await onceLookedAt(() => screen.findByTestId("shop-accept-confirm"));
       await accept();
       expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
       expect(permissionNote()).toBeNull();
@@ -1414,8 +1414,7 @@ describe("AcceptOfferDialog", () => {
       fireEvent.click(screen.getByRole("button", { name: "Accept offer" }));
       await screen.findByTestId("shop-accept-blocked");
       listings = () => [];
-      fireEvent.focus(window);
-      await screen.findByTestId("shop-accept-confirm");
+      await onceLookedAt(() => screen.findByTestId("shop-accept-confirm"));
       wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("User rejected the request."), { code: 4001 }));
       await accept();
       expect((await screen.findByRole("alert")).textContent).toBe("The offer wasn't accepted. The request was cancelled.");

@@ -2521,10 +2521,15 @@ mod tests {
 
     /// The first check waits for a silent endpoint, the next ones do not,
     /// unless their reader has no use for an item that was not checked.
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_silent_endpoint_is_waited_for_once() {
         use axum::routing::post;
-        let silent = post(async || std::future::pending::<()>().await);
+        let arrived = Arc::new(tokio::sync::Notify::new());
+        let arrival = arrived.clone();
+        let silent = post(async move || {
+            arrival.notify_one();
+            std::future::pending::<()>().await
+        });
         let rpc = serve(axum::Router::new().route("/", silent)).await;
         let state = state_with(with_rpcs(&format!("80002={rpc}")));
         let (items, mappings) = linked_to(&[PLAIN_721]);
@@ -2535,8 +2540,20 @@ mod tests {
             (Unchecked::Refused, RPC_TIMEOUT),
         ] {
             let asked = tokio::time::Instant::now();
-            let (owned, unanswered) =
-                confirm_linked_items(&state, OWNER, &items, &mappings, unchecked).await;
+            let mut check = std::pin::pin!(confirm_linked_items(
+                &state, OWNER, &items, &mappings, unchecked
+            ));
+            // The clock stops once the endpoint has the request: a stopped one
+            // can reach the connect timeout before the connection is open.
+            let (owned, unanswered) = tokio::select! {
+                answer = &mut check => answer,
+                () = arrived.notified() => {
+                    tokio::time::pause();
+                    let answer = check.await;
+                    tokio::time::resume();
+                    answer
+                }
+            };
             assert_eq!(owned, [None]);
             assert!(unanswered.is_some());
             assert_eq!(asked.elapsed().as_secs(), waits.as_secs());

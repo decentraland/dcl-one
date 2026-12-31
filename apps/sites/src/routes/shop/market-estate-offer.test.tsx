@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 // A wallet's offer on an Estate, on its page: signed for the parcels on screen, with the fingerprint the registry asks for.
 import "@/features/shop/test-setup";
+// Its page loads this on demand. Loaded first, it is never still loading when the last test ends.
+import "@/features/shop/detail/components/LandBranch";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
