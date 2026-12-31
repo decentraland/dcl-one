@@ -23,7 +23,7 @@ import { PacksFailed } from "./PacksFailed";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { packBonus, recommendedPackId, type CreditPack } from "@shop/credits/packs";
 import { createPackCheckout, pollCreditGrant } from "@dcl/one-ui/apps/shop/credits/payments";
-import { reportBuyCreditsCancelled, reportBuyCreditsCompleted, reportBuyCreditsPending, reportBuyCreditsStarted, reportRedirectedToStripe } from "../market/lib/funnelEvents";
+import { reportBuyCreditsCancelled, reportBuyCreditsCompleted, reportBuyCreditsPending, reportBuyCreditsStarted, reportRedirectedToStripe, sentBeforeLeaving } from "../market/lib/funnelEvents";
 import { clearTopUpHandoffs, takeTopUpReturn } from "./returns";
 import { bundledArtFor, grantedPackArt } from "./packArt";
 import loaderLogo from "./assets/loader-logo.svg?url";
@@ -310,7 +310,9 @@ function CreditsScreen() {
       // only once there is a checkout to open: a start that fails takes nobody's way back.
       clearTopUpHandoffs();
       if (session.url) {
-        void reportRedirectedToStripe(session.orderId, pack);
+        // The report leaves before the page does, and is never waited for long.
+        await sentBeforeLeaving(reportRedirectedToStripe(session.orderId, pack));
+        if (!review.live()) return;
         services.openExternal(session.url);
         return;
       }

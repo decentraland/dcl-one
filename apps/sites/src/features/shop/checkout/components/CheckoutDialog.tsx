@@ -36,7 +36,7 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { MAX_OFFER_PACKS, offerablePacks } from "@shop/credits/packs";
 import { createPackCheckout } from "@dcl/one-ui/apps/shop/credits/payments";
-import { reportBuyCreditsPrompted, reportBuyCreditsStarted, reportRedirectedToStripe } from "../../market/lib/funnelEvents";
+import { reportBuyCreditsPrompted, reportBuyCreditsStarted, reportRedirectedToStripe, sentBeforeLeaving } from "../../market/lib/funnelEvents";
 import { Alert, Button, CartItem, CreditsPack, CurrencyTip, DclLogo, ItemLabel, ItemThumb, Modal, ProgressBar, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, Skeleton, ShopManaText, cardRarity, shopCreditsCoinUrl, shopModalIllustrationErrorUrl, Spinner, useMediaQuery } from "@dcl/one-ui";
 import { flapGlyph, useCartCreator } from "./itemRow";
 import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
@@ -473,13 +473,14 @@ export function NoFundsBody(props: {
     void reportBuyCreditsStarted(pack);
     try {
       const session = await createPackCheckout(selected.id, review, client);
+      // The report leaves before the page does, and is never waited for long.
+      if (session.url && mounted.current && review.live()) await sentBeforeLeaving(reportRedirectedToStripe(session.orderId, pack));
       // The order's answer may come late: a dialog gone, or a review ended meanwhile, leaves for no checkout.
       if (!mounted.current || !review.live()) {
         props.onFailed(leaving);
         if (mounted.current) setBusy(false);
         return;
       }
-      if (session.url) void reportRedirectedToStripe(session.orderId, pack);
       props.onCheckout(session);
     } catch (e) {
       props.onFailed(leaving);

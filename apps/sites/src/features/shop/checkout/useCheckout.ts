@@ -37,7 +37,7 @@ import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { PurchaseIntent } from "@shop/market/lib/purchaseIntent";
 import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { useShopServices } from "./services";
-import { funnelLineOf, paymentTypeOf, reportCheckoutStarted, reportPurchaseCompleted, reportPurchaseOutcome, reportRemovedFromCart, type CheckoutSource, type FunnelLine } from "../market/lib/funnelEvents";
+import { funnelLineOf, reportCheckoutStarted, reportPurchaseCompleted, reportPurchaseOutcome, reportRemovedFromCart, soldLineOf, type CheckoutSource, type SoldLine } from "../market/lib/funnelEvents";
 import { cartOfferFetcher, useOfferSource } from "../detail/offers";
 import { useCreditsManaSplit } from "@dcl/one-ui/apps/shop/flags";
 import { findMinted, lookOf, type Copies } from "../market/lib/arrivals";
@@ -714,8 +714,8 @@ export function useCheckout(
   // What this checkout bought so far, receipted when it ends: a group confirmed in an earlier run of it included.
   const receipted = useRef<PurchasedLine[]>([]);
   const checkoutSource: CheckoutSource = opts.shopCheckout === "buy_now" ? "item_page" : "cart";
-  // What this checkout bought so far as its events name it, and the first transaction that settled it.
-  const bought = useRef<{ lines: Array<{ id: string; line: FunnelLine }>; hash: string | null }>({ lines: [], hash: null });
+  // The transactions already reported as purchases, so one found confirmed again is not sent twice.
+  const reportedSales = useRef(new Set<string>());
   // The payments sent from here: of any other found done, what it bought may have been sold since.
   const sentHere = useRef(new Set<string>());
   const noteSent = useCallback(
@@ -753,6 +753,7 @@ export function useCheckout(
       const confirmedKeys = Object.keys(results).filter((keyId) => results[keyId]?.status === "confirmed");
       if (confirmedKeys.length > 0) readAgain();
       const made = new Map<string, { hash: string; chainId: number; copies: Copies[] }>();
+      const sold = new Map<string, { method: PaymentMethod; lines: SoldLine[] }>();
       const purchased: PurchasedLine[] = confirmedKeys.flatMap((keyId) => {
         const g = ran.get(keyId);
         const own = stored?.groups.find((s) => s.keyId === keyId);
@@ -777,21 +778,26 @@ export function useCheckout(
               made.set(sale, { hash, chainId: line.asset.chainId, copies: [...(made.get(sale)?.copies ?? []), { contractAddress: line.asset.contract, itemId, look: lookOf(line.display) }] });
             }
           }
+          const paid = sold.get(keyId) ?? { method, lines: [] };
+          paid.lines.push(soldLineOf({ ...line, quantity }, quote?.method === method ? quote : null));
+          sold.set(keyId, paid);
           return [{ lineId: id, name: line.display.name, thumbnail: line.display.thumbnail, href: line.display.href, quantity, method, keyId, creator, category, wearableCategory, rarity, urn, contractAddress: line.asset.contract, itemId, credits }];
         });
       });
       if (account) for (const { hash, chainId, copies } of made.values()) void findMinted(services.reader, copies, hash, account, chainId);
       // lines leave the cart as their group confirms; their receipt waits for the checkout's end
       receipted.current = [...receipted.current.filter((p) => !purchased.some((q) => q.lineId === p.lineId)), ...purchased];
-      const soldNow = purchased.flatMap((p) => {
-        const line = resolved.get(p.lineId)?.line ?? inCart.find((l) => l.id === p.lineId);
-        return line ? [{ id: p.lineId, line: funnelLineOf({ ...line, quantity: p.quantity }) }] : [];
-      });
-      const firstHash = confirmedKeys.flatMap((keyId) => {
+      // One purchase event per transaction, with what it bought; `partial` when another payment of the checkout did not go out.
+      const paidOrOnItsWay = (keyId: string, status?: string) => ["confirmed", "submitted", "pending"].includes(results[keyId]?.status ?? status ?? "");
+      const partial = stored ? stored.groups.some((g) => !paidOrOnItsWay(g.keyId, g.status)) : groups.some((g) => !paidOrOnItsWay(g.keyId));
+      for (const [keyId, paid] of sold) {
         const r = results[keyId];
-        return r?.status === "confirmed" && r.txHash ? [r.txHash] : [];
-      })[0];
-      bought.current = { lines: [...bought.current.lines.filter((l) => !soldNow.some((s) => s.id === l.id)), ...soldNow], hash: bought.current.hash ?? firstHash ?? null };
+        const hash = r?.status === "confirmed" ? r.txHash : null;
+        const sale = `${stored?.id ?? ""}|${keyId}|${hash ?? ""}`;
+        if (reportedSales.current.has(sale)) continue;
+        reportedSales.current.add(sale);
+        void reportPurchaseCompleted({ lines: paid.lines, paymentType: paid.method, transactionHash: hash, partial });
+      }
       services.cart.removeLines(purchased.map((p) => p.lineId));
       if (allDone) {
         services.cart.replaceCheckout(null);
@@ -801,9 +807,7 @@ export function useCheckout(
         });
         const receipt = receipted.current;
         receipted.current = [];
-        const sold = bought.current;
-        bought.current = { lines: [], hash: null };
-        if (receipt.length > 0) void reportPurchaseCompleted({ lines: sold.lines.map((l) => l.line), paymentType: paymentTypeOf(receipt.map((p) => p.method)), transactionHash: sold.hash });
+        reportedSales.current.clear();
         opts.onComplete?.(receipt, results, settled);
       }
     },
@@ -965,7 +969,8 @@ export function useCheckout(
         const line = resolved.get(id)?.line ?? allLines.find((l) => l.id === id);
         return line ? [[id, funnelLineOf({ ...line, quantity: resolved.get(id)?.quantity ?? line.quantity })] as const] : [];
       }));
-      void reportCheckoutStarted({ lines: [...started.values()], checkoutSource, balanceCredits: creditsBalance === null ? null : creditsFloor(creditsBalance) });
+      // An item page's buy window reports its checkout when it opens (BuyModal).
+      if (checkoutSource === "cart") void reportCheckoutStarted({ lines: [...started.values()], checkoutSource, balanceCredits: creditsBalance === null ? null : creditsFloor(creditsBalance) });
       setSettling(false);
       // One group at a time, none while another is in flight (runGroups).
       const next = await runGroups(d, runnable, resolved, (group, result) => {
@@ -1069,7 +1074,7 @@ export function useCheckout(
     // what it already bought goes with the record that keeps it from a second purchase
     services.cart.removeLines(state.groups.filter((g) => g.status === "confirmed").flatMap((g) => g.lineIds));
     receipted.current = [];
-    bought.current = { lines: [], hash: null };
+    reportedSales.current.clear();
     services.cart.replaceCheckout(null);
     setResults({});
   }, [services.cart, services.client]);

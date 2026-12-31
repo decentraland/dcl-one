@@ -3,8 +3,9 @@
 import { useCallback, useEffect, useRef } from "react";
 import { useLocation } from "react-router";
 
-import { creditsCeil } from "@shop/model/money";
+import { creditsCeil, manaUsdCentsCeil, type ManaUsdRate, type ManaWei } from "@shop/model/money";
 import { offerQuote, type CartLine } from "@shop/model/purchase";
+import type { Quote } from "@shop/model/settlement";
 
 import { lookupSession } from "@/core/lib/telemetry/page-view";
 import { identify, track, type TrackContext } from "@/core/lib/telemetry/track";
@@ -12,6 +13,7 @@ import { trackedUserDropped } from "@/core/lib/telemetry/tracked-user";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 
 import { shopFailureReason, stoppedOnPurpose } from "./failureReport";
+import { declined } from "./tx";
 
 type Session = () => Promise<{ sid: string; userId?: string } | null>;
 
@@ -119,6 +121,55 @@ export function funnelLineOf(line: FunnelCartLine): FunnelLine {
 /** The lines' value in Credits, each unit counted; a line with no known Credits price counts as nothing. */
 function valueCredits(lines: readonly FunnelLine[]): number {
   return lines.reduce((sum, line) => sum + (line.priceCredits ?? 0) * line.quantity, 0);
+}
+
+/** The sum, or null when any part of it is not known: an unknown amount is never sent as 0. */
+function sumOrNull(values: ReadonlyArray<number | null>): number | null {
+  let sum = 0;
+  for (const value of values) {
+    if (value === null) return null;
+    sum += value;
+  }
+  return sum;
+}
+
+const toCents = (usd: number | null): number | null => (usd === null ? null : Math.round(usd * 100) / 100);
+
+/** Wei as MANA, or null when it is not an amount. */
+export function manaAmount(wei: bigint | string | null | undefined): number | null {
+  try {
+    return wei === null || wei === undefined ? null : Number(BigInt(wei) / 10n ** 12n) / 1e6;
+  } catch {
+    return null;
+  }
+}
+
+/** MANA wei in dollars at `rate`, or null without a rate. */
+export function manaUsd(wei: bigint | string | null | undefined, rate: ManaUsdRate | null | undefined): number | null {
+  try {
+    if (wei === null || wei === undefined || !rate) return null;
+    const cents = manaUsdCentsCeil(BigInt(wei) as ManaWei, rate);
+    return cents === null ? null : cents / 100;
+  } catch {
+    return null;
+  }
+}
+
+/** A unit as its purchase paid for it: its MANA when MANA paid it, and its dollars when they differ from its Credits price. */
+export type SoldLine = FunnelLine & { priceMana?: number | null; priceUsd?: number | null };
+
+/** A cart line at the quote its payment settled; a MANA quote with no dollars takes the Credits price's, when one is known. */
+export function soldLineOf(line: FunnelCartLine, quote: Quote | null | undefined): SoldLine {
+  const base = funnelLineOf(line);
+  if (quote?.method === "credits") return { ...base, priceCredits: creditsCeil(quote.quoted) };
+  if (quote?.method !== "mana") return base;
+  const usd = typeof quote.usdCents === "number" ? quote.usdCents / 100 : base.priceCredits === null ? null : creditsToUsd(base.priceCredits);
+  return { ...base, priceMana: manaAmount(quote.amount), priceUsd: usd };
+}
+
+/** A token bought on its own page with MANA: its price there, and its dollars when the page knows them. */
+export function tokenLine(token: { contract: string; tokenId: string; category: string | null; priceWei: bigint | string | null; usd?: number | null }): SoldLine {
+  return { contract: token.contract.toLowerCase(), itemId: null, tokenId: token.tokenId, tradeId: null, category: token.category, priceCredits: null, quantity: 1, source: null, outfitId: null, priceMana: manaAmount(token.priceWei), priceUsd: token.usd ?? null };
 }
 
 const PAGE_NAMES: Record<string, string> = {
@@ -232,12 +283,14 @@ export function reportRemovedFromCart(line: FunnelLine, cartSize: number, sessio
   return send(session, (ctx, common) => track("Shop Removed From Cart", { ...common, item_id: line.itemId, cart_size: cartSize }, ctx));
 }
 
-/** `balanceCredits`: the buyer's Credits when the cart's checkout starts; an item page's Buy now sends none. */
+/** `balanceCredits`: the buyer's Credits when the cart's checkout starts; an item page's buy window sends none. */
 export type CheckoutStart = { lines: readonly FunnelLine[]; checkoutSource: CheckoutSource; balanceCredits?: number | null };
 
 export function reportCheckoutStarted(start: CheckoutStart, session: Session = lookupSession): Promise<void> {
   const credits = valueCredits(start.lines);
-  const base = { checkout_source: start.checkoutSource, cart_size: start.lines.length, cart_value_credits: credits, cart_value_usd: creditsToUsd(credits) };
+  // An item page's window may open before its price is known: that is sent empty, never as 0.
+  const value = start.checkoutSource === "item_page" && start.lines.some((line) => line.priceCredits === null) ? null : credits;
+  const base = { checkout_source: start.checkoutSource, cart_size: start.lines.length, cart_value_credits: value, cart_value_usd: value === null ? null : creditsToUsd(value) };
   const balance = start.checkoutSource === "cart" ? start.balanceCredits : null;
   return send(session, (ctx, common) => {
     if (typeof balance === "number") track("Shop Started Checkout", { ...common, ...base, has_sufficient_credits: balance >= credits }, ctx);
@@ -245,13 +298,38 @@ export function reportCheckoutStarted(start: CheckoutStart, session: Session = l
   });
 }
 
-/** What a finished checkout bought, each unit as one item, and the first transaction that settled it. */
-export type PurchaseReport = { lines: readonly FunnelLine[]; paymentType: FunnelPaymentType; transactionHash: string | null };
+/** Sends `Shop Started Checkout` once each time a buy window opens with something to buy. */
+export function useBuyWindowOpened(line: FunnelLine | null, open = true): void {
+  const sent = useRef(false);
+  useEffect(() => {
+    if (!open) sent.current = false;
+    if (!open || !line || sent.current) return;
+    sent.current = true;
+    void reportCheckoutStarted({ lines: [line], checkoutSource: "item_page" });
+  }, [line, open]);
+}
+
+/**
+ * What one transaction bought, each unit as one item. `partial`: other payments of the same checkout did not go through.
+ * `valueCredits`, `valueUsd`: what was charged, when it is not the units' sum. `settlement`: a NAME's, registered or pending.
+ */
+export type PurchaseReport = {
+  lines: readonly SoldLine[];
+  paymentType: FunnelPaymentType;
+  transactionHash: string | null;
+  partial?: boolean;
+  purchaseType?: "name";
+  valueCredits?: number | null;
+  valueUsd?: number | null;
+  settlement?: "registered" | "pending";
+};
 
 export function reportPurchaseCompleted(report: PurchaseReport, session: Session = lookupSession): Promise<void> {
   const units = report.lines.flatMap((line) => Array.from({ length: Math.max(1, line.quantity) }, () => line));
-  const credits = units.reduce((sum, unit) => sum + (unit.priceCredits ?? 0), 0);
-  const anyPrimary = units.some((unit) => unit.tokenId === null);
+  const usdOf = (unit: SoldLine) => (unit.priceUsd !== undefined ? unit.priceUsd : unit.priceCredits === null ? null : creditsToUsd(unit.priceCredits));
+  const paidInMana = report.paymentType !== "credits";
+  const isName = report.purchaseType === "name";
+  const anyPrimary = isName || units.some((unit) => unit.tokenId === null);
   const outfitIds = [...new Set(units.flatMap((unit) => (unit.outfitId ? [unit.outfitId] : [])))].sort();
   return send(session, (ctx, common) =>
     track(
@@ -260,21 +338,25 @@ export function reportPurchaseCompleted(report: PurchaseReport, session: Session
         ...common,
         items: units.map((unit): Record<string, unknown> => ({
           item_id: unit.itemId,
-          contract_address: unit.contract,
+          contract_address: isName ? null : unit.contract,
           token_id: unit.tokenId,
-          price_usd: unit.priceCredits === null ? null : creditsToUsd(unit.priceCredits),
+          price_usd: toCents(usdOf(unit)),
+          price_mana: paidInMana ? (unit.priceMana ?? null) : null,
           category: unit.category,
           source: unit.source,
           outfit_id: unit.outfitId,
         })),
-        value_credits: credits,
-        value_usd: creditsToUsd(credits),
-        purchase_type: anyPrimary ? "item" : "nft_resale",
+        value_credits: report.valueCredits !== undefined ? report.valueCredits : sumOrNull(units.map((unit) => unit.priceCredits)),
+        value_usd: toCents(report.valueUsd !== undefined ? report.valueUsd : sumOrNull(units.map(usdOf))),
+        value_mana: paidInMana ? sumOrNull(units.map((unit) => unit.priceMana ?? null)) : null,
+        purchase_type: isName ? "name" : anyPrimary ? "item" : "nft_resale",
         is_primary: anyPrimary,
         outfit_ids: outfitIds.length ? outfitIds : null,
         units_from_outfit: units.filter((unit) => !!unit.outfitId).length,
         payment_type: report.paymentType,
         transaction_hash: report.transactionHash,
+        partial: !!report.partial,
+        settlement: report.settlement ?? null,
       },
       ctx,
     ),
@@ -290,6 +372,31 @@ export function reportPurchaseFailed(stop: PurchaseStop & { errorCode: PurchaseE
 
 export function reportPurchaseCancelled(stop: PurchaseStop, session: Session = lookupSession): Promise<void> {
   return send(session, (ctx, common) => track("Shop Purchase Cancelled", { ...common, step: "submit", error_code: "user_rejected", value_usd: creditsToUsd(stop.valueCredits), cart_size: stop.cartSize, partial: stop.partial }, ctx));
+}
+
+/** A purchase of one token on its own page that ended without buying: cancelled when the buyer declined it, failed otherwise. */
+export function reportPurchaseStopped(error: unknown, session: Session = lookupSession): Promise<void> {
+  if (stoppedOnPurpose(error)) return Promise.resolve();
+  const rest = { step: "submit", value_usd: null, cart_size: 1, partial: false };
+  return send(session, (ctx, common) => {
+    if (declined(error)) track("Shop Purchase Cancelled", { ...common, ...rest, error_code: "user_rejected" }, ctx);
+    else track("Shop Purchase Failed", { ...common, ...rest, error_code: shopFailureReason(error) }, ctx);
+  });
+}
+
+/** A purchase of one token that ended with nothing bought: its transaction failed (`reverted`), was replaced (`dropped`) or was not sent (`refused`). */
+export function reportPurchaseEnded(errorCode: "reverted" | "dropped" | "refused", session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Shop Purchase Failed", { ...common, step: "submit", value_usd: null, cart_size: 1, partial: false, error_code: errorCode }, ctx));
+}
+
+/** The MANA rate the page already holds for `chainId`, if it read one: nothing is fetched for a report. */
+export function heldManaRate(qc: { getQueryData(key: readonly unknown[]): unknown }, chainId: number): ManaUsdRate | null {
+  try {
+    const rate = qc.getQueryData(["shop-mana-rate", chainId]) as ManaUsdRate | undefined;
+    return rate && typeof rate.rate === "bigint" ? rate : null;
+  } catch {
+    return null;
+  }
 }
 
 type Outcome = { status: string; failure?: { kind: string }; topUp?: unknown };
@@ -354,6 +461,20 @@ export function reportBuyCreditsStarted(pack: PackReport, session: Session = loo
 
 export function reportRedirectedToStripe(orderId: string, pack: PackReport, session: Session = lookupSession): Promise<void> {
   return send(session, (ctx, common) => track("Shop Redirected To Stripe", { ...common, order_id: orderId, pack_usd: pack.usd, credits: pack.credits }, ctx));
+}
+
+/** How long leaving the page waits for a report before going on without it. */
+const LEAVE_WAIT_MS = 1_000;
+
+/** Resolves once `report` has left for Segment, or after a moment if it has not: awaited right before the page is left. */
+export function sentBeforeLeaving(report: Promise<void>): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, LEAVE_WAIT_MS);
+    void report.finally(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
 }
 
 /** Read on the return from the payment page, where the pack is no longer known: its price is sent empty. */
@@ -630,6 +751,16 @@ export function reportNameBought(bought: { name: string; rail: "credits" | "mana
   return send(session, (ctx, common) => track("Buy Name Success", { ...common, name: bought.name, payment_method: paymentMethod, crossChain: bought.rail !== "mana", txHash: bought.txHash }, ctx));
 }
 
+/**
+ * A NAME paid for, as a purchase: `credits` the Credits charged and `manaWei` the MANA, each null when its rail was not
+ * used; `usd` what that came to. `settlement`: whether the NAME is registered yet.
+ */
+export function reportNamePurchased(paid: { rail: "credits" | "mana" | "mixed"; credits: number | null; manaWei: bigint | string | null; usd: number | null; txHash: string | null; settlement: "registered" | "pending" }, session: Session = lookupSession): Promise<void> {
+  const line: SoldLine = { contract: "", itemId: null, tokenId: null, tradeId: null, category: "name", priceCredits: paid.credits, quantity: 1, source: null, outfitId: null, priceMana: manaAmount(paid.manaWei), priceUsd: paid.usd };
+  const paymentType = paid.rail === "mixed" ? "credits_and_mana" : paid.rail;
+  return reportPurchaseCompleted({ lines: [line], paymentType, transactionHash: paid.txHash, purchaseType: "name", valueCredits: paid.credits, valueUsd: paid.usd, settlement: paid.settlement }, session);
+}
+
 const reportedCardOrders = new Set<string>();
 
 /** MANA bought by card and delivered, once per order. `network`: where it landed. */
@@ -804,6 +935,32 @@ export function reportFavoriteChanged(id: string, saved: boolean, session: Sessi
     const item: Record<string, unknown> = { id };
     if (saved) track("Pick Item", { ...common, item }, ctx);
     else track("Unpick Item", { ...common, item }, ctx);
+  });
+}
+
+/** A favorite as its events name it. `size`: how many the list holds after the press. `source`: where it was pressed, when known. */
+export type FavoritePress = { itemId: string | null; contract: string; priceCredits: number | null; category: string | null; isPrimary: boolean; size: number; source?: string | null };
+
+/** The heart pressed, signed in or not: `Shop Added To Favorites` or `Shop Removed From Favorites`, whatever the service answers. */
+export function reportFavoritePressed(press: FavoritePress, saved: boolean, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => {
+    if (!saved) track("Shop Removed From Favorites", { ...common, item_id: press.itemId, source: press.source ?? null, favorites_size: press.size }, ctx);
+    else
+      track(
+        "Shop Added To Favorites",
+        {
+          ...common,
+          item_id: press.itemId,
+          contract_address: press.contract.toLowerCase(),
+          price_credits: press.priceCredits,
+          price_usd: press.priceCredits === null ? null : creditsToUsd(press.priceCredits),
+          category: press.category,
+          is_primary: press.isPrimary,
+          source: press.source ?? null,
+          favorites_size: press.size,
+        },
+        ctx,
+      );
   });
 }
 

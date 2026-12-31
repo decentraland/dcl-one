@@ -11,7 +11,7 @@ import { type ShopClient } from "@shop/api/shop";
 import { fetchCatalogByIds, type FavoriteItem } from "@shop/market/lib/catalog";
 import { favoriteKey, fetchFavoriteIds, setFavorite } from "@shop/market/lib/favorites";
 import { shopClient } from "@play/shop/api";
-import { reportFavoriteChanged } from "../lib/funnelEvents";
+import { reportFavoriteChanged, reportFavoritePressed } from "../lib/funnelEvents";
 
 const BASE_KEY = "shop-favorites";
 
@@ -113,8 +113,8 @@ export function createFavoritesStore(getClient: () => ShopClient = shopClient) {
     isFavorite(key: string | null) {
       return !!key && !!state.items[key];
     },
-    /** Saves the item, or removes it when it is saved. Signed in, it answers false when the service refused. */
-    toggle(item: FavoriteItem): Promise<boolean> | undefined {
+    /** Saves the item, or removes it when it is saved. Signed in, it answers false when the service refused. `source`: where it was pressed. */
+    toggle(item: FavoriteItem, source?: string): Promise<boolean> | undefined {
       const key = favoriteKey(item);
       if (!key) return;
       const before = state.items[key];
@@ -123,6 +123,8 @@ export function createFavoritesStore(getClient: () => ShopClient = shopClient) {
       if (was) delete items[key];
       else items[key] = item;
       set({ items, error: null });
+      // On the press, signed in or not: the service's answer is reported apart (`Pick Item`, `Unpick Item`).
+      void reportFavoritePressed({ itemId: item.itemId ?? null, contract: item.contractAddress, priceCredits: item.priceCredits ?? null, category: item.category ?? null, isPrimary: true, size: Object.keys(items).length, source }, !was);
       if (!state.account) {
         saveLocal(items);
         return;
