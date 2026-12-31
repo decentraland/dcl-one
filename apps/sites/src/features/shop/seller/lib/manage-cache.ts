@@ -134,9 +134,13 @@ export function invalidateManageCaches(qc: QueryClient, { address, contractAddre
 export function patchManageCaches(qc: QueryClient, target: ManageTarget, patch: ManagePatch): void {
   const { address, contractAddress, tokenId, category, chainId } = target;
   if (!contractAddress || !tokenId) return;
-  const token = { contractAddress, tokenId };
-  forgetBought({ ...token, chainId }, address);
-  if (patch.kind === "gone" && address) confirmGone(token, address);
+  const token = { contractAddress, tokenId, chainId };
+  forgetBought(token, address);
+  if (patch.kind === "gone" && address) {
+    // Its address can be another chain's too: without one only the lists are written.
+    if (chainId === undefined) forgetConfirmed(token);
+    else confirmGone({ ...token, chainId }, address);
+  }
   else if (patch.kind === "listed" && patch.price.kind === "mana" && patch.tradeId && address) confirmListed(token, address, patch.price.wei, patch.tradeId);
   else forgetConfirmed(token);
   const key = `${contractAddress.toLowerCase()}-${tokenId}`;

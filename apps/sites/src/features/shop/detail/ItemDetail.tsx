@@ -101,7 +101,7 @@ import { shopReads } from "@/data/lib/shop/reads";
 import LandTokenSkeleton from "./components/LandTokenSkeleton";
 import { CREATOR_HUB_HREF, MANAGE_IN_CREATOR_HUB } from "../land/links";
 import { boughtHere, mintedHere, useConfirmed, usePurchases } from "../market/lib/confirmed-sales";
-import { mintedRow, useArrivals } from "../market/lib/arrivals";
+import { mintedRow, useArrivals, useSentAway } from "../market/lib/arrivals";
 import { useReadAgain, useRedraw } from "../market/lib/readAgain";
 import { BoughtTokenNote } from "../market/components/BoughtNotice";
 import { REPORTED_LINE, useReportedToken } from "./reportedToken";
@@ -464,6 +464,8 @@ export default function ItemDetail() {
     primeShopQuery(["token", contractAddress, routeTokenId], row);
     return true;
   });
+  // Sent away here: its owner says whether it still is, after a reload too.
+  useSentAway(isTokenRoute && !landPage && account && sameAddress((ownedQ.data ?? tokenQ.data)?.owner, account) ? account : null, token);
   const justBought = isTokenRoute && !owned && !!token && !token.owner && !!account && !!boughtHere(purchases, token, account);
   // The item's resales are read by contract and item ID: at an address Ethereum and Polygon share, one of the same token
   // ID can be the other network's copy. So the token's own read decides: until it has settled, no resale counts, and then
@@ -899,12 +901,16 @@ export default function ItemDetail() {
   const unavailable = indexUnavailable(identityError) ?? indexUnavailable(listingQ.error);
   // With no row of its own, a token may still be named by its resale, which is read once the Marketplace's access is known.
   const stillResolving = (isTokenRoute ? identityReading || minted?.standing === "unchecked" || (tokenSettledEmpty && marketplaceAccess === "pending") : listingQ.isLoading || metaQ.isLoading) && !current.name;
-  // Bought here a while ago, and nobody could say whether it is still theirs.
-  const unread = !!identityError || (minted?.standing === "unchecked" && minted.late && !identityReading);
+  // Bought here a while ago, and nobody could say whether it is still theirs. Asked again, it is said until somebody can.
+  const [askedAgain, setAskedAgain] = useState<string | null>(null);
+  const unsaid = minted?.standing === "unchecked" && (minted.late || askedAgain === minted.id) ? minted : null;
+  const unread = !!identityError || (!!unsaid && !identityReading);
   const retryIdentity = () => {
     if (!isTokenRoute) return void (listingQ.refetch(), metaQ.refetch());
     identityReads.filter((q) => q.error).forEach((q) => q.refetch());
-    if (minted?.late) lookAgain();
+    if (!unsaid) return;
+    setAskedAgain(unsaid.id);
+    lookAgain();
   };
   const notFound = !validContract || (!current.name && !stillResolving && !unread);
   useSeo({ title: notFound ? t("itemDetail.notAvailableTitle") : current.name || null });

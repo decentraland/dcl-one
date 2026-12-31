@@ -1,19 +1,23 @@
 // The catalogue's areas about what an account owns: buying a resale, selling, offers, transfers and permissions.
+import { transferMessage } from "./polygon-retry.mts";
+import { prepare } from "./timing.mts";
+import { bidderPage, ownerPage } from "./watch.mts";
 import type { Locator } from "playwright-core";
-import { erc20Abi, formatEther, parseEther, type Hex } from "viem";
+import { erc20Abi, erc721Abi, formatEther, parseEther, type Hex } from "viem";
 import { passLogin } from "./actor.mts";
 import type { Asked } from "./asked.mts";
-import { CREATOR, errorSaid, GAS, later, mustSay, needsGas, pick, seesFunds, STAGED_FUNDS, TWO_DAYS, variants, waits, WHO_PAID, type Variant } from "./case.mts";
+import { tryOldPurchase } from "./stale-buy.mts";
+import { CREATOR, errorSaid, GAS, later, mustSay, needsGas, pick, seesFunds, STAGED_FUNDS, variants, waits, WHO_PAID, type Variant } from "./case.mts";
 import { permissionsOn } from "./chain.mts";
-import { moveToken, permitOnly, sendMana } from "./direct.mts";
+import { givenBack, moveToken, permitOnly, sendMana } from "./direct.mts";
 import type { Stops, StepTools } from "./evidence.mts";
 import { fundsOf } from "./funding.mts";
-import { allowsMarketplace, canBuy, cantBuy, holds, noGas, offered, onSale, otherThan, sale, sellPermission } from "./given.mts";
+import { allowsMarketplace, canBuy, cantBuy, holds, noGas, offered, onSale, listedByOwner, otherThan, sale, sellPermission } from "./given.mts";
 import { aboutNow, accepted, CHAIN_MS, givenBy, holdsOffer, INDEXED_MS, listedAt, lower, noOffersLeft, notForSale, notified, offerNotice, ownedAfter, PAGE_MS, topBar, turnOff, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
-import { acceptOffer, appears, buyButton, buyTokenWithMana, cancelOffer, confirmCancelling, finishCancelling, finishListing, finishRemoving, finishSending, itemUrl, listToken, makeOffer, ownerAction, removeListing, sendTo, resales, text, tokenRecord, tokenUrl, type ItemRow, type ResaleRow, type Token } from "./shop.mts";
-import { fakeRelay, seesAllowance, seesApproval, stage } from "./stage.mts";
-import { onlyOf, showStaged, stagedTrade, type Staged } from "./staged.mts";
+import { acceptOffer, appears, buyButton, buyTokenWithMana, cancelOffer, confirmCancelling, finishCancelling, finishListing, finishRemoving, finishSending, itemUrl, listingWarning, listToken, makeOffer, offersOn, ownerAction, removeListing, reviewListing, sendTo, resales, text, tokenRecord, tokenUrl, type ItemRow, type ResaleRow, type Token } from "./shop.mts";
+import { fakeRelay, seesAllowance, seesApproval, seesOwner, stage, watchMana } from "./stage.mts";
+import { listsUntil, onlyOf, previewListing, showStaged, stagedTrade, type Staged } from "./staged.mts";
 import { accepts, cancels, either, inAnyOrder, letsSell, letsSpendMana, MARKETPLACE, payment, signs, stopsMana, STORE, transfers, whenRelayIsDown } from "./stops.mts";
 
 const OLD_LISTINGS = "a listing from before the marketplace of today, and the site has none";
@@ -294,6 +298,7 @@ const DEAD = variants("UC-12", "A token that can't be bought", [
             await buyButton(c.b.page).waitFor({ timeout: PAGE_MS });
             await buyButton(c.b.page).click();
             await appears(c.b.page, s, buy());
+            s.note(await c.b.page.getByTestId("buy-modal").innerText());
           },
         },
         c.gas ? {
@@ -316,24 +321,40 @@ const DEAD = variants("UC-12", "A token that can't be bought", [
           },
         },
         {
-          name: "B presses Buy, and isn't asked to pay for it", part: "then",
+          name: v === "d" ? "B presses Buy and Authorize if offered. The Shop explains that the price changed or the listing ended without asking the wallet" :
+            "B presses Buy and Authorize if offered. The Shop says the listing ended without asking the wallet", part: "then",
           actor: "B",
-          async run(s) {
-            const asked = c.b.wallet.wanted.length;
-            if (await buy().count()) await buy().click();
-            else s.note("The purchase had already found out by itself");
-            const words = await Promise.race([
-              errorSaid(c.b, s),
-              c.b.page.getByTestId("price-changed").first().waitFor({ timeout: PAGE_MS }).then(() => text(c.b.page, "price-changed")),
-            ]);
-            if (c.b.wallet.wanted.length !== asked) throw new Error("the wallet was asked to pay for the old listing");
-            return mustSay(words, /no longer available|isn't (on|for) sale|changed|gone/i);
-          },
+          run: s => tryOldPurchase(c.b, s, v === "d"),
         },
       ];
     },
   })),
-  waits("e", "the listing expired", TWO_DAYS, "A put it on sale until yesterday", "B opens its page", "It can't be bought", { b: "looks at A's token" }),
+  onlyForReal(waits("e", "the listing expired", GAS, "A put it on sale until yesterday", "B opens its page", "It can't be bought", { b: "looks at A's token" }), (c) => {
+    let token!: Token;
+    let ends!: number;
+    return [
+      holds(c, c.a, (t) => (token = t)),
+      sellPermission(c, c.a, true),
+      {
+        name: `A has it on sale for ${c.price} MANA, for two minutes`, part: "given",
+        actor: "Chain",
+        async run(s) {
+          ends = await listsUntil(c, c.a, token, c.price, 120);
+          s.note("The Shop's form lists for a day at least, so A's key signed this listing outside it, and the Shop took it as any other");
+        },
+      },
+      canBuy(c, c.b, () => token, c.price),
+      {
+        name: "Its two minutes are over", part: "when",
+        actor: "Chain",
+        async run() {
+          await new Promise((done) => setTimeout(done, Math.max(0, ends - Date.now()) + 5000));
+          return "Nobody bought it, and nobody took it down";
+        },
+      },
+      cantBuy(c, c.b, () => token),
+    ];
+  }),
   onlyForReal(waits("f", "A transferred it after putting it on sale", GAS, "A put it on sale, and then transferred it", "B opens its page", "It can't be bought", { b: "gets the token" }), (c) => {
     let token!: Token;
     return [
@@ -379,9 +400,11 @@ function firstSale(c: Context, x: Person): Step[] {
       asks: [letsSell(c.item.contract), (asked) => signs("listing", token, c.price)(asked)],
       async run(s) {
         await ownerAction(x.page, c.sites, token, "owner-resell", s);
+        await prepare(c, "sell", x, token, c.price);
         await listToken(x.page, c.price, s);
       },
     },
+    ownerPage(x, () => token, c.price),
     canBuy(c, otherThan(c, x), () => token, c.price),
   ];
 }
@@ -405,6 +428,7 @@ const SELL = variants("UC-13", "Put an item up for sale", [
             await listToken(c.a.page, c.price, s);
           },
         },
+        ownerPage(c.a, () => token, c.price),
         canBuy(c, c.b, () => token, c.price),
       ];
     },
@@ -492,6 +516,7 @@ const SELL = variants("UC-13", "Put an item up for sale", [
             await listToken(c.a.page, c.price, s);
           },
         },
+        ownerPage(c.a, () => token, c.price),
         canBuy(c, c.b, () => token, c.price),
       ];
     },
@@ -533,7 +558,7 @@ function anotherPrice(c: Context): Step[] {
   let token!: Token;
   return [
     holds(c, c.a, (t) => (token = t)),
-    ...onSale(c, c.a, () => token, c.price),
+    ...listedByOwner(c, c.a, () => token, c.price),
     {
       name: "A sets another price, and takes the old listing down first", part: "when",
       actor: "A",
@@ -541,9 +566,11 @@ function anotherPrice(c: Context): Step[] {
       asks: [(asked) => onlyOf(c.a, token, cancels(token))(asked), (asked) => signs("listing", token, NEW_PRICE)(asked)],
       async run(s) {
         await ownerAction(c.a.page, c.sites, token, "owner-edit-price", s);
+        await prepare(c, "change price", c.a, token, NEW_PRICE);
         await listToken(c.a.page, NEW_PRICE, s);
       },
     },
+    ownerPage(c.a, () => token, NEW_PRICE),
     canBuy(c, c.b, () => token, NEW_PRICE),
   ];
 }
@@ -552,16 +579,18 @@ function takesDown(c: Context): Step[] {
   let token!: Token;
   return [
     holds(c, c.a, (t) => (token = t)),
-    ...onSale(c, c.a, () => token, c.price),
+    ...listedByOwner(c, c.a, () => token, c.price),
     {
       name: "A takes it down", part: "when",
       actor: "A",
       stops: (asked) => onlyOf(c.a, token, cancels(token))(asked),
       async run(s) {
         await ownerAction(c.a.page, c.sites, token, "owner-remove", s);
+        await prepare(c, "remove", c.a, token);
         await removeListing(c.a.page, s);
       },
     },
+    ownerPage(c.a, () => token, "off"),
     cantBuy(c, c.b, () => token),
   ];
 }
@@ -576,7 +605,7 @@ const EDIT = [
         let token!: Token;
         return [
           holds(c, c.a, (t) => (token = t)),
-          ...onSale(c, c.a, () => token, c.price),
+          ...listedByOwner(c, c.a, () => token, c.price),
           {
             name: "A sets another price, the relay refuses, and A chooses to pay the fee", part: "when",
             actor: "A",
@@ -589,11 +618,65 @@ const EDIT = [
               await paysTheFee(c.a, s, "shop-sell-pays", /^Pay the fee yourself$/, () => finishListing(c.a.page, s));
             },
           },
+          ownerPage(c.a, () => token, NEW_PRICE),
           canBuy(c, c.b, () => token, NEW_PRICE),
         ];
       },
     },
     { v: "c", title: "an email account", roles: { a: `${sells} with an email account` }, email: true, staged: `${STAGED_OWNER} ${STAGED_LISTING}`, steps: (c) => anotherPrice(c) },
+    {
+      v: "d", title: "the listing changes or sells meanwhile", roles: { a: sells },
+      note: "The browser sees a listing replaced at a different price, then a separate listing sold to B.",
+      steps(c) {
+        let token!: Token;
+        const fixture = (sold: boolean): Step => ({
+          name: sold ? "Sold to B while A reviews the new price, the item cannot be listed again by A"
+            : "Replaced while A reviews the new price, only the replacement listing remains",
+          part: sold ? "then" : "when", actor: "A", onFailure: "goes on",
+          async run(s) {
+            const { page, wallet, cut } = c.a;
+            const requests = wallet.wanted.length;
+            const posted = cut.length;
+            const original = await previewListing(c, token, c.price);
+            const remove = await showStaged(page, original);
+            let close: (() => Promise<void>) | undefined;
+            try {
+              await ownerAction(page, c.sites, token, "owner-edit-price", s);
+              await reviewListing(page, NEW_PRICE, s);
+              if (!original.shown) throw new Error("The review did not use the staged listing");
+              await remove();
+              const other = sold ? null : await previewListing(c, token, "2");
+              if (other) close = await showStaged(page, other);
+              else await seesOwner(c.a, AMOY, token, c.b.address);
+              const confirm = page.getByTestId("shop-sell-confirm").getByRole("button", { name: /^(Sell for|Put up for sale)/ });
+              if (await confirm.isVisible()) await confirm.click({ timeout: PAGE_MS });
+              const words = await listingWarning(page, s, sold);
+              await s.shot(sold ? "the sale to B" : "the replacement listing");
+              if (await confirm.isVisible() || wallet.wanted.length !== requests || cut.length !== posted) throw new Error("A could still submit the old review. " + words);
+              const orders = await page.evaluate(async ({ contract, tokenId }) => {
+                const response = await fetch("/shop-api/v1/orders?" + new URLSearchParams({ contractAddress: contract, tokenId, status: "open" }));
+                if (!response.ok) {
+                  await response.body?.cancel();
+                  throw new Error("Cannot read open listings");
+                }
+                return (await response.json()).data as { tradeId: string }[];
+              }, { contract: token.contract, tokenId: token.tokenId });
+              if (other ? orders.length !== 1 || orders[0]?.tradeId !== other.id : orders.length !== 0) throw new Error(`The Shop shows ${orders.length} open listings after the change. ${words}`);
+              return `${words} — ${orders.length} open listings`;
+            } finally {
+              await remove();
+              await close?.();
+            }
+          },
+        });
+        return [
+          holds(c, c.a, (t) => (token = t)),
+          { name: "A has granted permission to list the item", part: "given", actor: "Staged",
+            run: () => seesApproval(c.a, AMOY, { contract: token.contract, owner: c.a.address, operator: MARKETPLACE }) },
+          fixture(false), fixture(true),
+        ];
+      },
+    },
   ]),
   ...variants("UC-15", "Take it down", [
     {
@@ -606,7 +689,7 @@ const EDIT = [
         let token!: Token;
         return [
           holds(c, c.a, (t) => (token = t)),
-          ...onSale(c, c.a, () => token, c.price),
+          ...listedByOwner(c, c.a, () => token, c.price),
           {
             name: "A takes it down, the relay refuses, and A chooses to pay the fee", part: "when",
             actor: "A",
@@ -619,6 +702,7 @@ const EDIT = [
               await paysTheFee(c.a, s, "shop-gasless-failed", /^Pay the fee yourself$/, () => finishRemoving(c.a.page, s));
             },
           },
+          ownerPage(c.a, () => token, "off"),
           cantBuy(c, c.b, () => token),
         ];
       },
@@ -652,10 +736,12 @@ function firstOffer(c: Context): Step[] {
       asks: [letsSpendMana(MARKETPLACE, c.price), (asked) => signs("offer", token, c.price)(asked)],
       async run(s) {
         from = aboutNow();
+        await prepare(c, "offer", c.a, token, c.price);
         await makeOffer(c.a.page, c.sites, token, c.price, s);
         await holdsOffer(c, s, c.a, token, c.price);
       },
     },
+    bidderPage(c.a, () => token, c.price),
     offerNotice(c, c.b, c.price, () => from),
   ];
 }
@@ -677,10 +763,12 @@ const OFFER = variants("UC-16", "Make an offer", [
           stops: (asked) => signs("offer", token, c.price)(asked),
           async run(s) {
             from = aboutNow();
+            await prepare(c, "offer", c.b, token, c.price);
             await makeOffer(c.b.page, c.sites, token, c.price, s);
             await holdsOffer(c, s, c.b, token, c.price);
           },
         },
+        bidderPage(c.b, () => token, c.price),
         offerNotice(c, c.a, c.price, () => from),
       ];
     },
@@ -753,6 +841,7 @@ const OFFER = variants("UC-16", "Make an offer", [
             await confirmCancelling(c.b.page, s);
           },
         },
+        bidderPage(c.b, () => token, null),
         {
           name: "B makes another offer, of half as much", part: "then",
           actor: "B",
@@ -764,6 +853,7 @@ const OFFER = variants("UC-16", "Make an offer", [
             await holdsOffer(c, s, c.b, token, "0.5");
           },
         },
+        bidderPage(c.b, () => token, "0.5"),
         offerNotice(c, c.a, "0.5", () => from),
       ];
     },
@@ -862,6 +952,77 @@ const OFFER = variants("UC-16", "Make an offer", [
     v: "h", title: "an email account that holds MANA", roles: { a: `${offers} with an email account` }, email: true, staged: STAGED_FUNDS,
     steps: (c) => [seesFunds(c, c.a, "5"), ...firstOffer(c)],
   },
+  {
+    v: "i", title: "the account changes before it confirms", email: true, secondEmail: true,
+    roles: { a: "reviews an offer with an email account" },
+    note: "The balance and permission are staged. A second email sign-in replaces the first during the last balance check.",
+    steps(c) {
+      let token!: Token;
+      let before!: string[];
+      const bids = async () => {
+        const rows = await offersOn(c.sites, token);
+        if (!rows) throw new Error("Cannot check which offers are open");
+        return rows.map(({ id }) => id).sort();
+      };
+      return [
+        holds(c, c.b, (t) => (token = t)),
+        seesFunds(c, c.a, "5"),
+        {
+          name: "A has permission and reviews the offer for B's item", part: "given", actor: "A",
+          async run(s) {
+            before = await bids();
+            await seesAllowance(c.a, MARKETPLACE, parseEther("5"), AMOY);
+            const { page } = c.a;
+            await page.goto(tokenUrl(c.sites, token));
+            await page.getByTestId("cta-make-offer").click({ timeout: PAGE_MS });
+            const dialog = page.getByRole("dialog");
+            await dialog.getByLabel("Offer amount").fill(c.price);
+            await dialog.getByRole("button", { name: /^Send offer$/ }).and(page.locator(":enabled")).waitFor({ timeout: PAGE_MS });
+            await s.shot("the first account's offer");
+          },
+        },
+        {
+          name: "Another account signs in while the Shop checks the amount before signing", part: "when", actor: "A",
+          async run(s) {
+            if (!c.changeEmail) throw new Error("The second sign-in is missing");
+            const { page, wallet, cut } = c.a;
+            const dialog = page.getByRole("dialog");
+            const requests = wallet.wanted.length;
+            const posts = cut.length;
+            let paused = false;
+            let resume!: () => void;
+            const gate = new Promise<void>((resolve) => { resume = resolve; });
+            const restore = await watchMana(c.a, parseEther("5"), async () => {
+              paused = true;
+              await gate;
+              return "balance";
+            });
+            try {
+              await dialog.getByRole("button", { name: /^Send offer$/ }).click();
+              await s.wait("the final balance check", async () => paused || undefined, PAGE_MS);
+              await c.changeEmail();
+            } finally {
+              resume();
+              await restore();
+            }
+            await s.wait("the first review to close or explain why it stopped", async () =>
+              !await dialog.isVisible() || await dialog.getByRole("alert").first().isVisible() || await dialog.getByLabel("Offer amount").isVisible() ? true : undefined, PAGE_MS);
+            await s.shot("the offer after the sign-in changed");
+            if (requests !== wallet.wanted.length || posts !== cut.length) throw new Error("The previous offer reached a signer or was submitted under the changed sign-in");
+            if (await dialog.getByRole("button", { name: /^Sign offer$/ }).isVisible()) throw new Error("The other account can sign the previous offer");
+          },
+        },
+        {
+          name: "Neither account signed or published the offer", part: "then", actor: "A",
+          async run() {
+            if (c.a.wallet.wanted.length || c.a.cut.length) throw new Error("The Shop requested a signature or tried to publish the offer");
+            if ((await bids()).join() !== before.join()) throw new Error("The open offers changed after the account switch");
+            return "No signing requests and no new offer";
+          },
+        },
+      ];
+    },
+  },
 ]);
 
 const noOfferToAccept = (c: Context, token: () => Token, x = c.a): Step => ({
@@ -881,7 +1042,11 @@ function cancelsIt(c: Context, x: Person): Step[] {
   return [
     holds(c, owner, (t) => (token = t)),
     ...offered(c, x, owner, () => token, c.price),
-    { name: `${x.name} cancels it from My items`, part: "when", actor: x.name, stops: (asked) => onlyOf(x, token, cancels(token))(asked), run: (s) => cancelOffer(x.page, c.sites, token, s) },
+    { name: `${x.name} cancels it from My items`, part: "when", actor: x.name, stops: (asked) => onlyOf(x, token, cancels(token))(asked), async run(s) {
+      await prepare(c, "cancel offer", x, token);
+      await cancelOffer(x.page, c.sites, token, s);
+    } },
+    bidderPage(x, () => token, null),
     noOfferToAccept(c, () => token, owner),
   ];
 }
@@ -908,6 +1073,7 @@ const CANCEL = variants("UC-17", "Cancel an offer", [
             await paysTheFee(c.b, s, "shop-cancel-offer-pays", /^Pay the fee yourself$/, () => finishCancelling(c.b.page, s));
           },
         },
+        bidderPage(c.b, () => token, null),
         noOfferToAccept(c, () => token),
       ];
     },
@@ -1153,7 +1319,67 @@ const REFUSED = variants("UC-19", "An offer that can't be accepted", [
       ];
     },
   },
-  waits("e", "A transferred the token, so the offer passes to its new owner", "a third wallet, to get the token from A", "B has an open offer on A's token, and A transferred it", "The new owner opens its offers", "The new owner can accept it, and A can't", { a: "transfers the token" }),
+  {
+    ...onlyForReal(waits("e", "A transferred the token, so the offer passes to its new owner", GAS, "B has an open offer on A's token, and A transferred it", "The new owner opens its offers", "The new owner can accept it, and A can't", { a: "transfers the token", b: "makes the offer" }), (c) => {
+      const owner = c.third!;
+      let token: Token | undefined;
+      const its = () => token!;
+      return [
+        holds(c, c.a, (t) => (token = t)),
+        {
+          name: `${owner.name} can pay to send it back`, part: "given",
+          actor: "Chain",
+          async run() {
+            const { gas } = await fundsOf(c.chain, owner.address);
+            if (gas < parseEther("0.05")) throw new Error(`it holds ${formatEther(gas)} POL, and the token would stay with it`);
+            return `It holds ${formatEther(gas)} POL`;
+          },
+        },
+        ...offered(c, c.b, c.a, its, c.price),
+        {
+          name: `A transfers it to ${owner.name}, outside the Shop`, part: "when",
+          actor: "Chain",
+          async run(s) {
+            await moveToken(c, c.a, its(), owner.address);
+            await s.wait(`the Shop to show that ${owner.name} holds it`, async () => ((await tokenRecord(c.sites, its()))?.owner === lower(owner.address) ? true : undefined), INDEXED_MS);
+          },
+        },
+        {
+          name: `${owner.name} opens its offers, and can accept B's`, part: "then",
+          actor: owner.name,
+          async run(s) {
+            await openReview(c, owner, its(), s);
+            const confirm = owner.page.getByTestId("shop-accept-confirm");
+            await confirm.getByLabel("Enter the offer amount to confirm").fill(c.price);
+            await confirm.getByRole("button", { name: /^Accept offer$/, disabled: false }).waitFor({ timeout: PAGE_MS });
+            // The Shop may still be reading whether B can pay it.
+            await owner.page.waitForTimeout(5000);
+            if (await owner.page.getByTestId("shop-accept-blocked").isVisible()) throw new Error(`the Shop says “${await reviewSays(owner)}”`);
+            return "It goes up to Accept offer, and doesn't press it";
+          },
+        },
+        {
+          name: "A, who no longer owns it, can't accept it", part: "then",
+          actor: "A",
+          async run() {
+            await c.a.page.goto(`${tokenUrl(c.sites, its())}/bids`);
+            await c.a.page.getByRole("heading", { level: 1 }).first().waitFor({ timeout: PAGE_MS });
+            await c.a.page.waitForTimeout(3000);
+            const accept = c.a.page.getByRole("button", { name: /^Accept$/ });
+            if ((await accept.count()) && (await accept.first().isEnabled())) throw new Error("A can press Accept");
+          },
+        },
+        {
+          name: "A has its token back", part: "after", always: true,
+          actor: "Chain",
+          onFailure: "goes on",
+          run: async (s) => (token ? givenBack(c, s, c.a, owner, token) : "It had none to send"),
+        },
+      ];
+    }),
+    third: "gets the token",
+    pending: async (_sites, { gas, third }) => (gas && !third ? "a third wallet: E2E_CREATOR_KEY isn't set" : null),
+  },
   {
     v: "f", title: "a wrong amount in the confirmation", roles: { a: "tries to accept it" }, staged: STAGED_OFFER, sends: "both",
     steps(c) {
@@ -1201,10 +1427,12 @@ function sendsIt(c: Context): Step[] {
       actor: "A",
       stops: (asked) => transfers(token, c.a.address, c.b.address)(asked),
       async run(s) {
+        await prepare(c, "transfer", c.a, token);
         await sends(c, c.a, token, c.b.address, s);
         await finishSending(c.a.page, s);
       },
     },
+    ownerPage(c.a, () => token, "sold", "transfer"),
     ...ownedAfter(c, () => token),
   ];
 }
@@ -1283,6 +1511,7 @@ const TRANSFER = variants("UC-20", "Transfer an item", [
             await paysTheFee(c.a, s, "shop-transfer-pays", /^Pay the fee yourself$/, () => finishSending(c.a.page, s));
           },
         },
+        ownerPage(c.a, () => token, "sold", "transfer"),
         ...ownedAfter(c, () => token),
       ];
     },
@@ -1317,6 +1546,68 @@ const TRANSFER = variants("UC-20", "Transfer an item", [
       ];
     },
   },
+  needsGas({
+    v: "g", title: "the reply is lost after signing", localOnly: true, roles: { a: "sends it to B" }, sends: "both",
+    note: "The relay refusal and the lost reply are staged. The local wallet submits the transfer.",
+    steps(c) {
+      let token!: Token;
+      let start!: bigint;
+      let before = 0;
+      return [
+        holds(c, c.a, (t) => (token = t)),
+        {
+          name: "A signs the transfer and the wallet's reply is lost after submission", part: "when", actor: "A",
+          stops: (asked) => transfers(token, c.a.address, c.b.address, true)(asked),
+          asks: whenRelayIsDown((gas) => (asked) => transfers(token, c.a.address, c.b.address, gas)(asked)),
+          async run(s) {
+            await fakeRelay(c.a, "refuses");
+            await sends(c, c.a, token, c.b.address, s);
+            start = await c.chain.getBlockNumber({ cacheTime: 0 }) + 1n;
+            const wallet = c.a.wallet;
+            before = wallet.submissions;
+            wallet.dropNextReply = true;
+            try {
+              await paysTheFee(c.a, s, "shop-transfer-pays", /^Pay the fee yourself$/, async () => {});
+              if (wallet.dropNextReply) throw new Error("The wallet did not lose its reply");
+            } finally { wallet.dropNextReply = false; }
+          },
+        },
+        {
+          name: "A sees that the result is uncertain and cannot send again from that screen", part: "then", actor: "A", onFailure: "goes on",
+          async run(s) {
+            const dialog = c.a.page.getByTestId("shop-transfer");
+            const unknown = c.a.page.getByTestId("shop-transfer-unknown");
+            const retry = dialog.getByRole("button", { name: /try again|retry|pay the fee|^transfer/i });
+            await appears(c.a.page, s, unknown.or(retry).first());
+            const words = (await dialog.innerText()).trim();
+            if (!(await unknown.isVisible()) || await retry.isVisible()) throw new Error("After the missing reply A sees “" + words + "”");
+            await transferMessage(c.a.page, true);
+            await s.shot("the missing reply");
+            await unknown.getByRole("button", { name: "Close" }).click();
+            return words;
+          },
+        },
+        ownerPage(c.a, () => token, "sold", "lost reply"),
+        ...ownedAfter(c, () => token),
+        {
+          name: "After reopening, A sees no transfer action and there was one submission and one transfer", part: "then", actor: "A",
+          async run() {
+            const events = await c.chain.getContractEvents({
+              address: token.contract as Hex, abi: erc721Abi, eventName: "Transfer", args: { tokenId: BigInt(token.tokenId) },
+              fromBlock: start, toBlock: "latest", strict: true,
+            });
+            const submissions = c.a.wallet.submissions - before;
+            const counts = `${submissions} wallet submissions and ${events.length} transfers of this token`;
+            if (submissions !== 1 || events.length !== 1) throw new Error(counts);
+            const { from, to } = events[0]!.args;
+            if (lower(from) !== lower(c.a.address) || lower(to) !== lower(c.b.address)) throw new Error("The transfer was not from A to B");
+            if (await c.a.page.getByTestId("owner-transfer").isVisible()) throw new Error("A is offered another transfer. " + counts);
+            return counts;
+          },
+        },
+      ];
+    },
+  }, GAS),
 ]);
 
 /** What Settings says when it lists no permission, whether or not it could check them all. */
@@ -1408,6 +1699,21 @@ const SETTINGS = variants("UC-21", "See and turn off permissions", [
             await buy.click();
           }
           return mustSay(await errorSaid(c.a, s), refused);
+        },
+      },
+      { ...sellPermission(c, c.b, true), name: "B lets the marketplace sell them again", part: "when" },
+      {
+        name: "A can buy it again, with no new listing", part: "then",
+        actor: "A",
+        async run(s) {
+          const { page } = c.a;
+          await page.goto(tokenUrl(c.sites, token));
+          await buyButton(page).waitFor({ timeout: PAGE_MS });
+          await buyButton(page).click();
+          await appears(page, s, page.locator('[data-testid="buy-modal-buy"]:not([disabled]):not([aria-disabled="true"])'));
+          if (await page.getByTestId("seller-permission").isVisible()) throw new Error("the dialog still says that it can't be bought");
+          if (c.b.wallet.signed.length !== 1) throw new Error(`B signed ${c.b.wallet.signed.length} listings, not one`);
+          return "The purchase offers Buy";
         },
       },
     ];
