@@ -1,5 +1,5 @@
 import { encodeFunctionData, parseAbi, parseSignature, type Hex } from "viem";
-import { forwarding } from "./actor.mts";
+import { forwarding, RELAY_MS } from "./actor.mts";
 import { armSimulation } from "./relay-access.mts";
 import type { Route } from "playwright-core";
 import { AMOY, SEPOLIA } from "./places.mts";
@@ -132,7 +132,7 @@ export async function isolateRelay(x: Person, origin: string, id: string, sendLo
       const bodyToSend = req.postDataJSON();
       sendLocal(bodyToSend);
       const received = forwarding(x);
-      const response = await route.fetch({ postData: JSON.stringify(bodyToSend), maxRedirects: 0, maxRetries: 0, timeout: 60_000 });
+      const response = await route.fetch({ postData: JSON.stringify(bodyToSend), maxRedirects: 0, maxRetries: 0, timeout: RELAY_MS });
       const body = await response.json();
       received(response.status(), body);
       if (!response.ok() || body.ok !== true || body.deduplicated || !/^0x[\da-f]{64}$/i.test(body.txHash)) throw new Error();

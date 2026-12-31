@@ -19010,6 +19010,29 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
             assert_eq!(data["data"][0]["minPrice"], "2000000000000000000");
         }
     }
+    // The price histogram counts the resale under its own item, not under
+    // item zero, the common one.
+    super::trade_listing::drain_all(pool).await.unwrap();
+    sqlx::query(
+        "UPDATE shop.items SET rarity = 'epic' WHERE contract_address = $1 AND item_id = 42",
+    )
+    .bind(&contract)
+    .execute(pool)
+    .await
+    .unwrap();
+    for (legs, rarity, counted) in [
+        (false, "epic", json!({"2000000000000000000": 1})),
+        (false, "common", json!({})),
+        (true, "epic", json!({"2000000000000000000": 1})),
+        (true, "common", json!({})),
+    ] {
+        let _reads = super::trade_listing::test_support::reads_on(legs);
+        let uri =
+            format!("/v1/prices?category=wearable&contractAddress={contract}&itemRarity={rarity}");
+        let (status, prices) = get(market_router(state.clone()), &uri).await;
+        assert_eq!(status, StatusCode::OK, "{prices}");
+        assert_eq!(prices["data"], counted, "legs {legs}, {rarity}");
+    }
     for group in ["listing", "item"] {
         let base = format!(
             "/v3/catalog/unified?network=ETHEREUM&contractAddress={contract}&groupBy={group}&includeLegacySecondary=true&listingType=secondary"

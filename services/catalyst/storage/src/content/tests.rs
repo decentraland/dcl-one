@@ -825,6 +825,29 @@ async fn a_destroyed_shard_is_reported_to_every_concurrent_reader() {
     let _ = tokio::fs::remove_dir_all(&tmp).await;
 }
 
+/// The first file of a shard, read while it is stored: absent until it is there, never a fault.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shard_made_during_a_read_is_not_taken_for_a_destroyed_one() {
+    let (tmp, storage) = fresh("new-shard").await;
+    let storage = std::sync::Arc::new(storage);
+    for i in 0..300 {
+        let body = Bytes::from(format!("file {i}"));
+        let hash = crate::auth::hash::hash_bytes_v1(&body);
+        let readers: Vec<_> = (0..4)
+            .map(|_| {
+                let (storage, hash) = (storage.clone(), hash.clone());
+                tokio::spawn(async move { while !storage.exist(&hash).await.unwrap() {} })
+            })
+            .collect();
+        storage.store(&hash, body).await.unwrap();
+        for reader in readers {
+            reader.await.unwrap();
+        }
+    }
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
 /// The store is dropped right after it hands the staging create to its detached task: the step
 /// where a guard held by the caller leaked the file the task went on to create.
 #[tokio::test]

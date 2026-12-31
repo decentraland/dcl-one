@@ -462,6 +462,67 @@ async fn replay_capacity_and_storage_are_counted_apart() {
 }
 
 #[tokio::test]
+async fn a_failed_journal_shows_admission_closed_until_the_process_ends() {
+    let (handle, _guard) = recorder();
+    let closed = || reading(&handle.render(), "pulse_admission_closed");
+    let mut transports = enet_transports(4).await;
+    let path = JournalPath::new("admission-closed");
+    let (bytes, _, timestamp) = signed_handshake_request().await;
+    let (mut server, gate) = journaled_server(&path.0, timestamp);
+    server.flush_metrics(&mut transports);
+    assert_eq!(closed(), 0);
+
+    assert!(
+        server
+            .dispatch_or_hold(1, channel::RELIABLE, &bytes, timestamp, 1)
+            .is_none()
+    );
+    gate.send(WriterStep::Fail).unwrap();
+    journal_settled(&mut server).await;
+    for _ in 0..2 {
+        server.flush_metrics(&mut transports);
+        assert_eq!(closed(), 1);
+    }
+}
+
+/// A write that hangs reports no error, so only the time its records wait shows it.
+#[tokio::test]
+async fn a_hung_journal_write_shows_how_long_its_records_wait() {
+    for (step, closed) in [(WriterStep::Write, 0), (WriterStep::Fail, 1)] {
+        let (handle, _guard) = recorder();
+        let readings = || {
+            let rendered = handle.render();
+            (
+                reading(&rendered, "pulse_replay_journal_wait_seconds"),
+                reading(&rendered, "pulse_admission_closed"),
+            )
+        };
+        let mut transports = enet_transports(4).await;
+        let path = JournalPath::new("journal-wait");
+        let (bytes, _, timestamp) = signed_handshake_request().await;
+        let (mut server, gate) = journaled_server(&path.0, timestamp);
+        assert!(
+            server
+                .dispatch_or_hold(1, channel::RELIABLE, &bytes, timestamp, 1)
+                .is_none()
+        );
+
+        tokio::time::pause();
+        for waited in [0, 30, 60] {
+            server.flush_metrics(&mut transports);
+            assert_eq!(readings(), (waited, 0));
+            tokio::time::advance(std::time::Duration::from_secs(30)).await;
+        }
+        // The writer is an OS thread, so waiting for it needs the real clock.
+        tokio::time::resume();
+        gate.send(step).unwrap();
+        journal_settled(&mut server).await;
+        server.flush_metrics(&mut transports);
+        assert_eq!(readings(), (0, closed));
+    }
+}
+
+#[tokio::test]
 async fn unauthenticated_input_counts_ignored_unauthenticated() {
     let (handle, _guard) = recorder();
     let mut transports = enet_transports(4).await;

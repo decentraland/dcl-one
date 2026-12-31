@@ -239,7 +239,7 @@ export function amoyGuard(t: Pins, session: string, chain: Chain, record: Record
         live();
         need(!busy, "overlapping submission");
         busy = owns = true;
-        if (options.dry) judging = new Promise<void>(resolve => { judged = resolve; });
+        judging = new Promise<void>(resolve => { judged = resolve; });
         const action = current();
         if (action && (path === routes.sign || path === routes.reserve || path === routes.pack))
           await options.before?.(action, path);

@@ -38,6 +38,16 @@ export function useSellerSigner(): ShopSigner | null {
   return useMemo(() => identitySigner(host?.identity ?? null), [host?.identity]);
 }
 
+/** The Builder's published items of `address`, sold out ones too: what the put-on-sale and issue dialogs open on. */
+export function useCreations(address: string | null) {
+  const signer = useSellerSigner();
+  return useQuery({
+    queryKey: ["store-catalogue", address],
+    enabled: !!address && !!signer,
+    queryFn: () => fetchPublishableItems(address!, builderInventoryReads({ signer: signer!, includeSoldOut: true })),
+  });
+}
+
 export function useStore(address?: string | null) {
   return useQuery({ queryKey: ["store", address?.toLowerCase()], enabled: !!address, staleTime: 5 * 60_000, queryFn: () => fetchStore(address!) });
 }
@@ -73,7 +83,7 @@ const NO_STATES: SaleStates = {};
 const inCredits = (state: CollectionSaleState | undefined): boolean => !!state?.isOnSale && !state.manaWei;
 
 /** Whether the Shop says the listing is over: taken down, in any tab, or sold out. One it can't tell of isn't. */
-async function listingOver({ tradeId }: { tradeId: string }): Promise<boolean> {
+export async function listingOver({ tradeId }: { tradeId: string }): Promise<boolean> {
   const trade: (Trade & { status?: string }) | null = await fetchTrade(tradeId).catch(() => null);
   return trade?.status === "cancelled" || trade?.status === "sold";
 }
@@ -165,11 +175,7 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
     queryFn: () => fetchSalesSummary({ seller: address!, from: before!.from, to: before!.to }, shopClient()),
   });
   const mints = useQuery({ queryKey: ["store-mints", address, ...period], enabled: !!address, queryFn: () => countSales({ seller: address!, from, to: now, type: "mint" }, shopClient()) });
-  const builderCatalogue = useQuery({
-    queryKey: ["store-catalogue", address],
-    enabled: !!address && !!signer,
-    queryFn: () => fetchPublishableItems(address!, builderInventoryReads({ signer: signer!, includeSoldOut: true })),
-  });
+  const builderCatalogue = useCreations(address);
   // Fail-soft and bounded: the Builder's catalogue is enough to run the page, this only fills the collections it
   // missed, so a slow or failing feed must not hold the page or replace it with an error.
   const publicCatalogue = useQuery({

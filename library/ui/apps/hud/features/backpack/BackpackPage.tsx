@@ -600,15 +600,18 @@ export function BackpackPage({
   const noEmotesRead = emotes.failed && emoteItems.length === 0
 
   // What was bought here and isn't listed yet goes first, where the list shown has no card for it and it meets the filters:
-  // on the wearables' first page, before the server's, and before the emotes, which count it in their pages. The page count
-  // stays the server's, so for those seconds the first page's last server cards wait for the next read, which lists the
-  // purchase first and moves them on; but never a card selected or still waited for (the one just listed and selected, one
-  // already owned that was bought again). Where those and the cards bought don't fit the page, the grid scrolls.
+  // before the emotes, which count it in their pages, and on the wearables' first page under Newest only, where the server
+  // lists the purchase first. Under another sort nothing bought here is drawn among the wearables, whose pages stay the
+  // server's, whole: the item shows once listed, where that sort puts it. Under Newest the page count stays the server's, so
+  // for those seconds the first page's last server cards wait for the next read, which lists the purchase first and moves
+  // them on; but never a card selected or still waited for (the one just listed and selected, one already owned that was
+  // bought again). Where those and the cards bought don't fit the page, the grid scrolls.
   const justBought = backpack.justBought ?? NO_BOUGHT
   const awaited = useMemo(() => new Set(justBought.map((b) => b.key)), [justBought])
   // Read at each render: a card's day as NEW ends at the next read or page that draws it.
   const nowS = Date.now() / 1000
   const wearableRows = useMemo((): Wearable[] => {
+    if (sortKey !== 'newest') return []
     const listed = new Set(pageItems.map((w) => boughtKey(w.urn)))
     const search = searchDebounced.toLowerCase()
     return justBought.flatMap(({ key, count, item }) =>
@@ -616,7 +619,7 @@ export function BackpackPage({
         ? [boughtWearable(item, count)]
         : []
     )
-  }, [justBought, pageItems, searchDebounced, cat, smartOnly])
+  }, [sortKey, justBought, pageItems, searchDebounced, cat, smartOnly])
   // The selected item, by its key: the card bought here and the server's card for it are the same item.
   const selectedKey = selected != null ? (boughtKey(selected.urn) ?? selected.urn) : null
   const gridItems = useMemo((): Wearable[] => {
@@ -641,16 +644,28 @@ export function BackpackPage({
   }, [emotes.loading, emotes.list, emoteItems, justBought, query])
   const emotePageCount = Math.max(1, Math.ceil(emoteGrid.length / PAGE_SIZE))
   const safeEmotePage = Math.min(emotePage, emotePageCount - 1)
+  // The emotes the grid draws on the page shown.
+  const emotePageItems = useMemo(() => emoteGrid.slice(safeEmotePage * PAGE_SIZE, (safeEmotePage + 1) * PAGE_SIZE), [emoteGrid, safeEmotePage])
 
-  // A selected card bought here gives way to the server's card for it once listed, still selected; one dropped unlisted
-  // (its ten minutes over, another account) leaves nothing selected.
+  // A selected card bought here gives way to the server's card for it once listed, still selected; one no longer drawn
+  // unlisted (its ten minutes over, another account, another sort, page or filter) leaves nothing selected. While its list
+  // is being read again, what is drawn says nothing: the selection waits for the answer.
   useEffect(() => {
     if (selected == null || !isBought(selected)) return
     const key = boughtKey(selected.urn)
-    const listed = 'category' in selected ? backpack.list.find((w) => boughtKey(w.urn) === key) : emotes.list.find((e) => boughtKey(e.urn) === key)
-    if (listed != null) setSelected(listed)
-    else if (!awaited.has(key ?? '')) setSelected(null)
-  }, [selected, backpack.list, emotes.list, awaited])
+    const wearable = 'category' in selected
+    const listed = wearable ? backpack.list.find((w) => boughtKey(w.urn) === key) : emotes.list.find((e) => boughtKey(e.urn) === key)
+    if (listed != null) {
+      setSelected(listed)
+      return
+    }
+    if (!awaited.has(key ?? '')) {
+      setSelected(null)
+      return
+    }
+    if (wearable ? backpack.loading : emotes.loading) return
+    if (!(wearable ? gridItems : emotePageItems).some((item) => isBought(item) && item.urn === selected.urn)) setSelected(null)
+  }, [selected, backpack.list, backpack.loading, emotes.list, emotes.loading, awaited, gridItems, emotePageItems])
 
   // The preview camera follows the selected category; emotes and outfits show the whole avatar.
   useEffect(() => {
@@ -1068,7 +1083,7 @@ export function BackpackPage({
                     <EmptyResults kind="emote" search={emotes.list.length > 0} />
                   ) : (
                     <div className={styles.grid}>
-                      {emoteGrid.slice(safeEmotePage * PAGE_SIZE, (safeEmotePage + 1) * PAGE_SIZE).map((e) =>
+                      {emotePageItems.map((e) =>
                         isBought(e) ? (
                           <WearableCard
                             key={`bought:${e.urn}`}

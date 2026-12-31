@@ -10,7 +10,8 @@ import type { NftsResponseBody } from "@catalyst-api/market/NftsResponseBody";
 import { isShopApiError } from "../api/client";
 import { readPages, type PagesOptions } from "../api/pages";
 import { type ShopClient } from "../api/shop";
-import { isHeldByRentals, isRentalCancelled } from "./rentalTerms";
+import { fetchWalletRentals } from "./rentalListings";
+import { DAY_MS, isHeldByRentals, isRentalCancelled, isRentalExecuted, rentalEndDate, type RentalListing } from "./rentalTerms";
 
 export type { NftResult };
 
@@ -207,10 +208,37 @@ export async function fetchNftResult(
   tokenId: string,
   { client, signal }: { client: ShopClient; signal?: AbortSignal },
 ): Promise<NftResult | null> {
-  const body = await client.market.nfts<NftsResponseBody>({ contractAddress: contractAddress.toLowerCase(), tokenId, first: 1, rentalStatus: ["open", "executed", "cancelled", "claimed"] }, { signal });
-  const found = body?.data?.[0] ?? null;
-  const over = found?.rental && (found.rental.status === "claimed" || (isRentalCancelled(found.rental) && !isHeldByRentals(found.nft)));
-  return found && over ? { ...found, rental: null } : found;
+  const read = async (rentalStatus: string[]) => {
+    const body = await client.market.nfts<NftsResponseBody>({ contractAddress: contractAddress.toLowerCase(), tokenId, first: 1, rentalStatus }, { signal });
+    return body?.data?.[0] ?? null;
+  };
+  const result = await read(["open", "executed", "cancelled", "claimed"]);
+  const rental = result?.rental;
+  if (!rental) return result;
+  if (isRentalExecuted(rental)) return { ...result, rental: await wholeRental(rental, { client, signal }) };
+  if (rental.status === "claimed" || (isRentalCancelled(rental) && !isHeldByRentals(result.nft))) return { ...result, rental: null };
+  if (!isRentalCancelled(rental)) return result;
+  // Its lessor listed it again and took that listing down: the rental from before may still run.
+  const before = (await read(["executed"]))?.rental;
+  const started = before && isRentalExecuted(before) ? await wholeRental(before, { client, signal }) : null;
+  const end = started && rentalEndDate(started);
+  return end && end.getTime() > Date.now() ? { ...result, rental: started } : result;
+}
+
+/**
+ * A started rental with the tenant, the start and the days of its whole period. Its tenant can extend it by taking another
+ * listing, whose days follow the end of the running one, and a listing knows only its own. Without that answer, its own stay.
+ */
+async function wholeRental(rental: RentalListing, { client, signal }: { client: ShopClient; signal?: AbortSignal }): Promise<RentalListing> {
+  if (!rental.lessor) return rental;
+  try {
+    const { lessorRentals } = await fetchWalletRentals(rental.lessor, rental.chainId, { client, signal });
+    const whole = lessorRentals.find((r) => r.tokenId === rental.tokenId && r.contractAddress.toLowerCase() === rental.contractAddress.toLowerCase());
+    return whole ? { ...rental, tenant: whole.tenant, startedAt: whole.startedAt * 1000, rentedDays: ((whole.endsAt - whole.startedAt) * 1000) / DAY_MS } : rental;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return rental;
+  }
 }
 
 /** A page of the account's own LAND, parcels and estates together, the newest first. */

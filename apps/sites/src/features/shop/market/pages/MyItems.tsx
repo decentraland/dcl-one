@@ -132,7 +132,7 @@ function filtersOf(asked: typeof FILTERS, section: OwnedSection): OwnedFilters {
   };
 }
 
-function useOwned(address: string, section: OwnedSection, f: OwnedFilters) {
+function useOwned(address: string, section: OwnedSection, f: OwnedFilters, left: Left) {
   return usePagedList(myAssetsKey(address, CATEGORY[section], f.status, f.rarities, f.subCategory, f.search, f.sort, f.network), `${SECTION_LABEL[section]} pages`, async (page) => {
     const sub = f.subCategory ? SUBCAT_MAP[f.subCategory] : undefined;
     const res = await fetchMyAssets(shopClient(), address, {
@@ -148,7 +148,7 @@ function useOwned(address: string, section: OwnedSection, f: OwnedFilters) {
       emoteCategories: section === "emotes" ? sub : undefined,
     });
     return { items: res.assets, total: res.total };
-  }, (page) => page.items.length);
+  }, (page) => page.items.length, (page) => page.items.filter(left).map(tokenKey));
 }
 
 function OwnedGrid({
@@ -280,7 +280,7 @@ function OwnedMain({
 }) {
   const { status, rarities, subCategory, search, sort, network } = filters;
   const [typed, setTyped] = useTypedSearch(search, (next) => onFilters({ search: next }));
-  const owned = useOwned(address, section, filters);
+  const owned = useOwned(address, section, filters, left);
   const [params] = useSearchParams();
   // One whose kind isn't known yet can be any section's.
   const mine = bought.filter(({ row }) => !row || row.nft.category === CATEGORY[section]);
@@ -315,7 +315,7 @@ function OwnedMain({
         sortOptions={[...SORTS]}
         // A failed read has no count: "0 Items" over an outage would read as an empty backpack.
         // What was just bought counts as it is shown; the pages stay the server's.
-        total={owned.query.isError && !owned.query.data ? null : (owned.total ?? 0) + shown.length - (owned.current?.items.filter(left).length ?? 0)}
+        total={owned.query.isError && !owned.query.data ? null : (owned.total ?? 0) + shown.length}
         loading={owned.query.isPending}
         query={search}
         onOpenFilters={() => setFiltersOpen(true)}

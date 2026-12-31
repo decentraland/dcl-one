@@ -1,0 +1,21 @@
+groups:
+  - name: catalyst-pulse
+    interval: 1m
+    rules:
+      # Both stop new players only. Connected players keep playing, so
+      # pulse_connections falls slowly and does not show it.
+      - alert: CatalystPulseAdmissionClosed
+        expr: pulse_admission_closed{job="catalyst-pulse"} == 1
+        labels: {team: operators, severity: critical}
+        annotations:
+          summary: 'Pulse on {{ $labels.instance }} refuses every new player until it restarts'
+          description: 'A write to its replay journal failed. Fix the volume, then restart Pulse; every player reconnects.'
+      # A healthy sync takes milliseconds. Pulse disconnects a waiting player
+      # after 30 s by default, so 10 s for a minute keeps everyone out.
+      - alert: CatalystPulseReplayJournalStalled
+        expr: pulse_replay_journal_wait_seconds{job="catalyst-pulse"} > 10
+        for: 1m
+        labels: {team: operators, severity: critical}
+        annotations:
+          summary: 'New players on {{ $labels.instance }} wait for a replay journal write that does not finish'
+          description: 'Check the volume that holds the replay journal. Admission resumes when the write finishes.'

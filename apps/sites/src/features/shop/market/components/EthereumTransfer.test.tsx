@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import "../../test-setup";
+import { resetConfirmedForTests } from "../lib/confirmed-sales";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -1353,6 +1354,24 @@ describe("an email account's transfer on Ethereum", () => {
       expect(dialog.client.getQueryData<{ items: MyAsset[] }>(itemsKey)!.items).toEqual([asset]);
       expect(dialog.client.getQueryData<{ results: unknown[] }>(landKey)!.results).toEqual([row]);
       expect([ownedKey, itemsKey].map((key) => dialog.client.getQueryState(key)!.isInvalidated)).toEqual([true, true]);
+    });
+
+    it.each([
+      ["went out and isn't confirmed", { send: { kind: "unconfirmed" }, lost: false }, true],
+      ["is going", { send: { kind: "sending", steps: [{ step: "transfer", state: "confirming" }] } }, true],
+      ["went through, by its records alone", { send: null, done: { kind: "transferred", steps: [], unverified: true } }, true],
+      ["failed", { send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed" }] } }, false],
+    ] as const)("should have the token's pages ask who has it when its transfer %s: %#", async (_what, how, asks) => {
+      resetConfirmedForTests();
+      sessionStorage.clear();
+      const dialog = open();
+      await toReview();
+      expect(sessionStorage.getItem("dcl-shop-sent:v1")).toBeNull();
+      show({ review: null, ...how } as never);
+      dialog.rerender();
+      await act(async () => {});
+      const kept = JSON.parse(sessionStorage.getItem("dcl-shop-sent:v1") ?? "[]") as object[];
+      expect(kept).toEqual(asks ? [expect.objectContaining({ tokenId: dialog.tokenId, chainId: 1, account: dialog.wallet.address.toLowerCase() })] : []);
     });
 
     it("should read a transfer shown as done again when the dialog opens: the token may have come back since", async () => {
