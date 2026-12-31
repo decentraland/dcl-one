@@ -407,6 +407,20 @@ describe('the shell purchase', () => {
     expect(t.provider.requests.some((r) => r.method === 'eth_signTypedData_v4')).toBe(false)
   })
 
+  it('says what it bought, for display, only once it succeeded', async () => {
+    const t = setup()
+    await t.buy()
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    await t.until('success')
+    expect(t.events.filter((event) => event.state !== 'succeeded').every((event) => !('shown' in event))).toBe(true)
+    expect(t.events.at(-1)).toMatchObject({
+      state: 'succeeded',
+      shown: [{ contract: CONTRACT, itemId: String(ITEM), urn: 'urn:decentraland:matic:collections-v2:x:7', name: 'Golden Armour', category: 'upper_body', rarity: 'epic' }]
+    })
+    // So does its status, read again (a reloaded HUD).
+    expect(await t.shop.request('shop.status', { operation: t.events.at(-1)!.operation })).toMatchObject({ shown: [expect.objectContaining({ name: 'Golden Armour' })] })
+  })
+
   it('sends the HUD to the Backpack from the success dialog', async () => {
     const t = setup()
     await t.buy()
