@@ -21,7 +21,6 @@ use sha2::{Digest, Sha256};
 
 use crate::cases::{Case, Cases, SCENARIOS, Simulated, Step, any_hold};
 use crate::engine::Transport;
-use crate::fault::LinkProfile;
 use crate::machine;
 use crate::site::Site;
 use crate::stand::Stand;
@@ -166,11 +165,6 @@ impl Played {
         ensure!(
             !case.real_realm,
             "{asked}: it is measured on a deployed realm, and this run has a private server"
-        );
-        ensure!(
-            case.livekit
-                .is_none_or(|profile| profile == LinkProfile::default()),
-            "{asked}: it disturbs LiveKit, which this run does not relay"
         );
         ensure!(
             case.late_replies_pct
@@ -552,11 +546,10 @@ mod tests {
             "j4p": [{"hold":true}]
         },
         "cases": [
-            {"name":"clean","about":"","layers":[],"up":{},"down":{},"livekit":{},"tier":"near","script":"s62"},
+            {"name":"clean","about":"","layers":[],"up":{},"down":{},"tier":"near","script":"s62"},
             {"name":"n3","about":"","layers":[],"up":{},"down":{},"tier":"near","script":"scenarios"},
             {"name":"pause","about":"","layers":[],"up":{},"down":{},"hold":{"hop":"up","ms":500},"tier":"near","script":"j4p"},
             {"name":"weak","about":"","layers":[],"up":{},"down":{},"sender_fps":[10,20],"tier":"near","script":"shuttle-6"},
-            {"name":"voice","about":"","layers":[],"up":{},"down":{},"livekit":{"delay_ms":50},"tier":"near","script":"s62"},
             {"name":"late","about":"","layers":["ci"],"up":{},"down":{},"late_replies_pct":23,"tier":"near","script":"s62"},
             {"name":"on-time","about":"","layers":["ci"],"up":{},"down":{},"late_replies_pct":0,"tier":"near","script":"s62"},
             {"name":"deployed","about":"","layers":[],"up":{},"down":{},"real_realm":true,"tier":"near","script":"s62"}
@@ -580,7 +573,6 @@ mod tests {
         assert_eq!(find("clean").unwrap().tap, Duration::from_millis(120));
         let refused = |asked: &str| find(asked).err().unwrap().to_string();
         assert!(refused("pause/s62").contains("no step"));
-        assert!(refused("voice").contains("LiveKit"));
         assert!(refused("deployed").contains("deployed realm"));
         assert!(refused("late").contains("late_replies_pct"));
         assert!(find("on-time").is_ok());
