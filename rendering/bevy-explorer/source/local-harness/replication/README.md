@@ -9,6 +9,7 @@ web client) and two live sessions through a deployed Pulse server.
 | `cases.json` | The one list of cases every layer runs: each hop's network, the movement script, the tier, the layers it is meant for, and the references they compare with |
 | `reference-local.json` | What headed web sessions on a local server measured of 30 cases, on sdk7testscenes 20,40: every metric of `replication_metrics.py` with its spread over the runs, their number and the builds. The rig's tests hold it to `clean` and `n3` |
 | `reference-production.json` | The same of six cases, on that server with the path to a deployed one on every hop |
+| `reference-dcldev.json` | The same of eight cases, on the deployed server of dcl.dev |
 | `rig-table.py` | Sums the rig's `cell` lines into its summary table, or sets two runs' perception measures side by side |
 | `self-replica.mjs` | Plays scripted movements under `/net_impair` conditions in the web client, recording each with `/self_replica` |
 | `self-replica-table.py` | Turns those recordings into the self-replica table |
@@ -61,14 +62,15 @@ scenarios of the scripts' movements but `s62`, `j4p`, `aoi-exit`, `shuttle`, `sh
 checks only that it maps to the link model or names its `model_gap`.
 
 `references` are the recorded sessions the layers compare with: `local`, our own server on the measuring
-machine, and `production`, the same server behind the path to a deployed one. What the sessions of each
-measured is in `reference-<name>.json`. `path_ms` is the one-way delay of the path those sessions ran over,
-for `production` half of the 135 ms round trip measured to the deployed server before they ran. It belongs
+machine, `production`, the same server behind the path to a deployed one, and `dcldev`, the deployed server
+of dcl.dev itself. What the sessions of each measured is in `reference-<name>.json`. `path_ms` is the one-way
+delay of the path those sessions ran over: half of the 135 ms round trip measured to the deployed server
+before those of `production` ran, and of the 132.5 ms measured as the first of `dcldev` ran. It belongs
 to the recordings: a round trip measured later does not change it, no case has it, and only a comparison
 with that reference adds it. A window of 50 s or longer is measured without its first 25 s, which the
 reference files give apart as `start_*`; the rig's tests measure a run the same way. The files leave out the
-sessions whose sender began the case on a faster path that the server still remembered, and the first of a
-session's repeats of a case whose repeats are all shorter than 30 s (`pause-1.0`), which the observer still
+sessions whose sender began the case on a faster path that the server still remembered (but on `rate-up`,
+whose sender connects over the open uplink before the case narrows it), and the first of a session's repeats of a case whose repeats are all shorter than 30 s (`pause-1.0`), which the observer still
 draws at the delay of the case before.
 
 What a case is for, and what the player does in it, is its `about` in the file.
@@ -76,7 +78,7 @@ What a case is for, and what the player does in it, is its `about` in the file.
 The moving platforms of the rig (`platform_ride`, `platform_walk`) have no case: keys move no platform.
 A rig cell whose network or scenario is missing from the file fails.
 
-A play of a case against the reference `production` adds its `path_ms` to every hop, the observer's
+A play of a case against the reference `production` or `dcldev` adds its `path_ms` to every hop, the observer's
 resync requests included: past the client's own network on the way up, and ahead of it on the way down,
 so it delays the stream but lengthens no hole (`LinkSpec::path_ms` in `crates/avatar/src/link_sim.rs`).
 The spec run takes the reference from `REPLICATION_SIM_REFERENCE`, the self replica from `/net_impair
@@ -201,8 +203,8 @@ path to a deployed server, to compare with the sessions over it. The looped cell
 every play, so they are no stand-in for a case whose stall comes once or at random.
 
 On `s62` the rig is held to the headed sessions of `reference-local.json`, with no path to a server on
-either side, and of `reference-production.json`, over its path: its jumps and median position error on
-`clean`, and its lag on `clean` and `n3` (`cargo test -p avatar --lib -- the_rig_measures_as`).
+either side, and of `reference-production.json` and `reference-dcldev.json`, over their paths: its jumps
+and median position error on `clean`, and its lag on `clean` and, but for dcl.dev, `n3` (`cargo test -p avatar --lib -- the_rig_measures_as`).
 
 ### The self replica
 

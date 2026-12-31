@@ -289,6 +289,15 @@ mod tests {
         recorded_in(RECORDED, case, metric)
     }
 
+    /// What headed web sessions on dcl.dev measured, as [`recorded`].
+    fn recorded_on_dcl_dev(case: &str, metric: &str) -> f64 {
+        const RECORDED: &str = include_str!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/rendering/bevy-explorer/source/local-harness/replication/reference-dcldev.json"
+        ));
+        recorded_in(RECORDED, case, metric)
+    }
+
     fn recorded_in(reference: &str, case: &str, metric: &str) -> f64 {
         let file: Value = serde_json::from_str(reference).unwrap();
         assert_eq!(file["format"], "dcl-replication-reference/6");
@@ -1304,6 +1313,15 @@ mod tests {
         hold_to_the_sessions("clean", production(), recorded_on_the_path, &clean);
         let lag = ["lag_ms_med"];
         hold_to_the_sessions("n3", production(), recorded_on_the_path, &lag);
+    }
+
+    /// The rig measures as the headed sessions on the deployed server of dcl.dev do, over the path to
+    /// it: its jumps, median position error and lag on `clean`.
+    #[test]
+    fn the_rig_measures_as_the_sessions_on_dcl_dev_do() {
+        let dcldev = link_cases::reference("dcldev").unwrap();
+        let clean = ["jumps04_pm", "pos_p50_cm", "lag_ms_med"];
+        hold_to_the_sessions("clean", dcldev, recorded_on_dcl_dev, &clean);
     }
 
     fn env_list(name: &str) -> Option<Vec<String>> {

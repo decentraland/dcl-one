@@ -482,7 +482,7 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   `/self_replica hide-avatar on|off` stops drawing the player's avatar; it changes neither input
   nor movement. `/net_impair [profile] [--delay ms] [--jitter ms] [--jitter-shape
   uniform|fifo|nr] [--tail share] [--tail-mean ms] [--tail-max ms] [--loss share] [--burst sends]
-  [--reorder share] [--reorder-ms ms] [--hosts on|off] [--reference local|production]` sets that
+  [--reorder share] [--reorder-ms ms] [--hosts on|off] [--reference local|production|dcldev]` sets that
   model's conditions, and only those, from the next send on: a case of
   `local-harness/replication/cases.json` by name, which sets the sender's and the observer's hops apart
   (`clean`, the replication rig's `n0` to `n4` and `n6` to `n10`, `u150-up` and so on), a non-reordering

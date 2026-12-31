@@ -712,7 +712,10 @@ mod tests {
             .iter()
             .map(|(name, reference)| (name.as_str(), reference.path_ms))
             .collect();
-        assert_eq!(paths, [("local", 0.0), ("production", 67.5)]);
+        assert_eq!(
+            paths,
+            [("dcldev", 66.25), ("local", 0.0), ("production", 67.5)]
+        );
         let clean = net("clean");
         for hop in [clean.sender_hop(), clean.pulse] {
             assert_eq!(hop.one_way_ms, 0.0);
