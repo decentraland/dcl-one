@@ -1395,7 +1395,8 @@ async fn moderation_budget_recovers_a_saturated_pool_and_a_dropped_locked_query(
     };
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
-            let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation='content.denylist'::regclass AND NOT granted)")
+            let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation='content.denylist'::regclass AND NOT granted \
+                 AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))")
                 .fetch_one(&writer).await.unwrap();
             if waiting { break; }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;

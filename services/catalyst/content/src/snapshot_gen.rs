@@ -2014,7 +2014,8 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
                 let waiting: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'content.deployments'::regclass AND NOT granted AND mode = 'AccessShareLock')",
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'content.deployments'::regclass AND NOT granted AND mode = 'AccessShareLock' \
+                       AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))",
                 ).fetch_one(&pool).await.unwrap();
                 if waiting { break; }
                 tokio::time::sleep(Duration::from_millis(10)).await;

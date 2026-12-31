@@ -1080,7 +1080,8 @@ async fn migration_waits_for_old_writers_before_taking_its_seed_snapshot() {
         .await
     });
     assert!(catalyst::shared::test_wait::until(async || {
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation='social.internal_request_authority'::regclass AND mode='ShareRowExclusiveLock' AND NOT granted)").fetch_one(&db.pool).await.unwrap()
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation='social.internal_request_authority'::regclass AND mode='ShareRowExclusiveLock' AND NOT granted \
+             AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))").fetch_one(&db.pool).await.unwrap()
     }).await);
     assert!(!migration.is_finished());
     old.commit().await.unwrap();
