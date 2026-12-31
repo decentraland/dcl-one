@@ -74,7 +74,7 @@
       { "mark": "stand", "ms": 3000 },
       { "mark": "out", "keys": ["ShiftLeft", "KeyS"], "until_farther_m": 225, "max_ms": 60000 },
       { "mark": "outside", "ms": 10000 },
-      { "mark": "back", "keys": ["ShiftLeft", "KeyW"], "until_closer_m": 12, "max_ms": 60000 },
+      { "mark": "back", "keys": ["ShiftLeft", "KeyW"], "until_closer_m": 17, "max_ms": 60000 },
       { "mark": "stop-back", "ms": 1000 },
       { "mark": "run-out", "keys": ["ShiftLeft", "KeyW"], "ms": 3000 },
       { "mark": "stop1", "ms": 2000 },
@@ -543,7 +543,7 @@
     },
     {
       "name": "sender-stall-2s",
-      "about": "The sender's uplink is out 2 s every 15 ± 3 s, then releases what it held at once",
+      "about": "The sender's uplink is out 2 s every 15 ± 3 s, then releases what it held",
       "layers": ["ci", "live"],
       "up": { "delay_ms": 40, "stall": { "ms": 2000, "every_ms": 15000, "spread_ms": 3000 } },
       "down": { "delay_ms": 40 },
@@ -553,7 +553,7 @@
     },
     {
       "name": "pause-1.0",
-      "about": "The sender's uplink held 1 s, 1 s into a jog, then released at once",
+      "about": "The sender's uplink held 1 s, 1 s into a jog, then released",
       "layers": ["ci", "live"],
       "up": { "delay_ms": 40 },
       "down": { "delay_ms": 40 },
@@ -564,7 +564,7 @@
     },
     {
       "name": "pause-2.0",
-      "about": "The sender's uplink held 2 s, 1 s into a jog, then released at once",
+      "about": "The sender's uplink held 2 s, 1 s into a jog, then released",
       "layers": ["ci", "live"],
       "up": { "delay_ms": 40 },
       "down": { "delay_ms": 40 },
@@ -575,7 +575,7 @@
     },
     {
       "name": "pause-3.0",
-      "about": "The sender's uplink held 3 s, 1 s into a jog, then released at once",
+      "about": "The sender's uplink held 3 s, 1 s into a jog, then released",
       "layers": ["ci", "live"],
       "up": { "delay_ms": 40 },
       "down": { "delay_ms": 40 },

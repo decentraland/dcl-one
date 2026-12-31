@@ -7,6 +7,7 @@ web client) and two live sessions through a deployed Pulse server.
 | File | What it does |
 | --- | --- |
 | `cases.json` | The one list of cases every layer runs: each hop's network, the movement script, the tier, the layers it is meant for, and the references they compare with |
+| `reference-local.json` | What headed web sessions on a local server measured of 30 cases, on sdk7testscenes 20,40: every metric of `replication_metrics.py` with its spread over the runs, their number and the builds. The rig's tests hold it to `clean` and `n3` |
 | `rig-table.py` | Sums the rig's `cell` lines into its summary table, or sets two runs' perception measures side by side |
 | `self-replica.mjs` | Plays scripted movements under `/net_impair` conditions in the web client, recording each with `/self_replica` |
 | `self-replica-table.py` | Turns those recordings into the self-replica table |
@@ -31,27 +32,34 @@ queue; past it the send is dropped), `tail` (`pct`,
 repeat comes up to `spread_ms` either way from a period after the one before, never within 100 ms
 of the stall before, as the live relay places them; the models draw those points from the run's
 seed, so a seed stalls at the same times on every run. `hold` blocks one hop for `ms` from the
-script's `hold` step, and a live run of such a case records on for the file's `after_hold_ms`.
-`sender_fps` is a weak sender's frame rates, `tier` and `distance_m` the
+script's `hold` step. The rig, the self replica's recorder and the live runner record a case with a
+`hold` for the file's `after_hold_ms` past the end of its script, the player standing, so each sees
+the catch-up whole. `sender_fps` is a weak sender's frame rates, `tier` and `distance_m` the
 observer's, and `script` a key script of the file's `scripts` or `scenarios` (the rig's and the
 recorder's own; a live run plays `s62` for it). `model_gap` says what the rig and the self replica
 cannot model of a case; one that still runs is read with that limit, which the recorder writes into
 the recording's `.meta.json`. A field the file does not define fails the parse.
 
-A stall holds what it blocks and releases it at once; an outage that loses it is another fault, and no
-case has one. A script's step presses `keys`, taps one
-for the file's `tap_ms`, waits `ms`, plays steps `during` it, or moves the
-player with `move_to`: to `x` metres east and `z` north of where it stood when the script began, at one
-speed over `ms`, or at once when `ms` is 0. `start` is where a script that needs a place of its own begins
-(world metres, `z` north).
+A stall holds what it blocks and lets it out at its end, one send right behind the other; an outage
+that loses it is another fault, and no case has one. A script's step presses `keys`, taps one (down
+for the file's `tap_ms`, which every layer reads), waits `ms`, plays steps `during` it, or moves the
+player with `move_to`: to `x` metres east and `z` north of where it stood when the script began, at
+one speed over `ms`, or at once when `ms` is 0. `start` is where a script that needs a place of its
+own begins (world metres, `z` north).
+
+A step with `until_farther_m` or `until_closer_m` lasts until the sender is that far from the observer,
+or that close, for at most `max_ms`. The live runner puts the observer 12 m to the side of the sender's
+way, so a sender that runs past it never comes closer than that: `until_closer_m` has to be larger.
 
 `layers` names what a case is meant for: `ci` (the rig), `self-replica`, `live` (every live run) and
 `on-request` (a live run that names it). `ci` is not yet coverage: the rig's cells run the networks `n0` to
 `n4`, `long-path`, `n6` to `n10`, `weak-sender`, `drifting-sender`, `u150-up` and `gap-2s`, and their own
 scenarios of the scripts' movements but `s62`, `j4p`, `aoi-exit`, `shuttle`, `shuttle-6`, `turn-stop`,
-`cold-start`, `turn-into-jump`, `teleport-run` and `ledge`. Of every other `ci` case, CI checks only that it maps to the
-link model or names its `model_gap`. `references` are the recorded sessions the layers compare with:
-`local`, our own server on the measuring machine, and `production`, a deployed one. `path_ms` there is the
+`cold-start`, `turn-into-jump`, `teleport-run` and `ledge`, and the tests of the spec run (below) play
+`clean`, `wifi-spike`, `pause-1.0`, `pause-3.0` and, with `s62`, `n3`. Of every other `ci` case, CI
+checks only that it maps to the link model or names its `model_gap`. `references` are the recorded
+sessions the layers compare with: `local`, our own server on the measuring machine, and `production`,
+a deployed one. `path_ms` there is the
 one-way delay to that server. It belongs to the reference, so no case has it, and only a comparison with
 that reference adds it.
 
@@ -60,25 +68,28 @@ What a case is for, and what the player does in it, is its `about` in the file.
 The moving platforms of the rig (`platform_ride`, `platform_walk`) have no case: keys move no platform.
 A rig cell whose network or scenario is missing from the file fails.
 
-Under the network of a case the live tools play, the models also run the live rig's hosts, its
-sending browser and its connection: a browser client hands each Pulse input to
-its network some milliseconds after the frame that made it (a Gaussian of σ 1.6 ms, and 11 % of
-the inputs held a further 6 ms on average), measured from the relays' logs of five clean headed
-sessions (`crates/avatar/src/link_sim.rs`, `HostPath`), and the clients' WebTransport connection
-probes on both Pulse hops: when no other datagram follows a lost one within the probe timeout (the
-round trip, which is the impaired hop as the way back is clean, and 25 ms), QUIC sends two probes, and a burst of losses spends itself on them as the
-relay's loss chain meets every datagram; a lost reliable message goes again once the probes are
-acknowledged, a hop past the probe timeout (on the live relay a lost full state goes again 91 ms
-after it at the median under a 30 ms hop). The observer's client runs on one thread, so a resync
-request it makes on a frame leaves on its next: on the live relay a request leaves 20 to 25 ms
-after the delta that made it at the median, and the server's next tick answers it 43 to 44 ms
-later. The models' own cases (`scenarios`) run without them; `/net_impair <case> --hosts on|off`
-sets them in the self replica.
+A play of a case against the reference `production` adds its `path_ms` to every hop, the observer's
+resync requests included: past the client's own network on the way up, and ahead of it on the way down,
+so it delays the stream but lengthens no hole (`LinkSpec::path_ms` in `crates/avatar/src/link_sim.rs`).
+The spec run takes the reference from `REPLICATION_SIM_REFERENCE`, the self replica from `/net_impair
+<case> --reference production`; unset, it is `local`, with no path. Live sessions on a local server
+compare with `local`; on a deployed server the path is real and the tools add nothing.
 
-The live tools' relay impairs only the way down to the observer, so in a case they play, and
-under the hosts in any case (`--hosts on`), the models send the observer's resync requests up
-clean and unstalled; the models' own cases without the hosts send them up a hop of the
-downlink's conditions, as the rig's cells do.
+Under a case the live tools play, the models also run what the live rig puts around its network, its
+hosts:
+
+- the sender's browser holds each input some milliseconds past its frame (`HostPath` in `link_sim.rs`);
+- the WebTransport connection probes after a loss, and sends a lost reliable message again once the
+  probes are acknowledged (`LinkSpec::webtransport`);
+- the observer's web client takes a message in, and stamps it, a frame or two after it arrived
+  (`Loopback::deliver` in `crates/avatar/src/self_replica/loopback.rs`);
+- the observer's resync requests go up unstalled and without loss, for the live relay impairs only the
+  way down.
+
+Each names there what it was measured from. The models' own cases (`scenarios`) run without the hosts,
+their resync requests up a hop of the downlink's conditions, as the rig's cells do. `/net_impair <case>
+--hosts on|off` sets the hosts in the self replica, and a case played on a key script by
+`REPLICATION_SIM_SCRIPT` runs them.
 
 The `shuttle` script sprints 40 m back and forth at 10 m/s and `shuttle-6` covers 24 m at 6 m/s, both
 turning every 4 s, so read their Δv split into the straight and after a turn: most of their samples lie
@@ -145,6 +156,46 @@ times over, and hold them to nothing:
 cargo test -p avatar --lib replication_sim::cells::looped -- --ignored --nocapture --test-threads=1 > rig-looped.txt
 ```
 
+To read the rig's runs with the analyzers of the other layers, set `REPLICATION_SIM_DUMP` to a
+directory (a relative one from this workspace, `rendering/bevy-explorer/source`, where these
+commands run): each run of each cell, but the bad network's and the one stamped on
+arrival, is written there as a self-replica recording
+(`<cell>__<fps>fps_s<seed>.jsonl`, `<cell>_looped__…` for a looped cell; format in
+`crates/avatar/src/replication_sim/dump.rs`), with the rig's own measures of the run in its
+footer, and each cell also prints its 60 fps run's report as an `fps60 <cell> | …` line beside the
+worst of its three runs. A scenario of a few seconds is too short for a 5 s window once a second is
+cut at each end, so compare layers on the spec run below. Unset, the cells write and print nothing
+more.
+
+The spec run plays the cases of `cases.json` as the live tools play them: each hop's network, the key
+script step by step as the live drivers press the keys, its length and its tier, at 60 observer frames
+a second. The source moves as the movement scene moves a player under those keys, on a live client's
+frame clock, with the scene's clips (`crates/avatar/src/replication_sim/source.rs`; the cells' own
+scenarios keep turning and slowing at 20 m/s² on exact frames). A case with a hold is played twice over
+on one connection and the second play is written, for live sessions repeat such a case and their
+observer has measured the player's delay before the hold. A case the rig cannot play is printed with
+the reason (`spec <case> | left out: …`), and a case's `model_gap` beside its runs. Each run is written
+as `<case>__60fps_s<seed>.jsonl`:
+
+```sh
+REPLICATION_SIM_DUMP=rig-spec cargo test -p avatar --lib replication_sim::spec_run::tests::spec_run -- --ignored --exact --nocapture > rig-spec.txt
+uv run local-harness/replication/replication_metrics.py rig-spec/u150-up__60fps_s*.jsonl --cell
+```
+
+The second command needs the shared metrics (`replication_metrics.py`,
+https://github.com/decentraland/dcl-one/pull/5196).
+
+`REPLICATION_SIM_CASES=clean,u150-up` runs only those cases; `REPLICATION_SIM_SEEDS` sets how many
+seeds each runs (unset, 20, and 60 for `n3`: over ten, the spread between seeds alone can put a case
+outside the agreement). `REPLICATION_SIM_SCRIPT=s62` plays that script in every case in place of its
+own, as the live sessions played `n3` and `j30-both`. `REPLICATION_SIM_REFERENCE=production` adds the
+path to the deployed server, to compare with its sessions. The looped cells repeat a one-off stall in
+every play, so they are no stand-in for a case whose stall comes once or at random.
+
+On `s62` the rig is held to the headed sessions of `reference-local.json`, with no path to a server on
+either side: its jumps and median position error on `clean`, and its lag on `clean` and `n3`
+(`cargo test -p avatar --lib -- as_the_local_sessions_do`).
+
 ### The self replica
 
 The self replica plays what this client sends other players back through a model of the network
@@ -167,14 +218,17 @@ the sender or the playback. The recorder below opens the page with `?preview`.
 2. Record and tabulate:
 
    ```sh
-   node local-harness/replication/self-replica.mjs --out sr-after
+   node local-harness/replication/self-replica.mjs --out sr-after --pulse 127.0.0.1:7743 --cert <sha-256>
    ```
 
    It opens the page in preview (`?preview`) and signs in a guest (`?guest=1`) on the
    Locomotion Track (world `sdk7testscenes.dcl.eth` on
    `decentraland.zone`, parcel 20,40: open, flat ground) and plays every cell, 4 conditions × 6
-   scenarios. It writes one `<profile>__<scenario>.jsonl`
-   recording and a `.meta.json` per cell, then `table.md`. `--dry-run` prints the cells and each
+   scenarios. `--pulse` and `--cert` name the Pulse server the page connects to and its
+   self-signed certificate's SHA-256 (`pulseServer`, `pulseCertificateHash`), as the live
+   sessions do. The page asks before it takes either from a link; the recorder answers that gate
+   for these two values and stops at any other. It writes one
+   `<profile>__<scenario>.jsonl` recording and a `.meta.json` per cell, then `table.md`. `--dry-run` prints the cells and each
    scenario's timeline without a browser; `--headed` shows the window (keep it in front: a
    hidden page stops drawing). Two builds compare with
    `uv run local-harness/replication/self-replica-table.py sr-after --before sr-before`.
@@ -188,10 +242,13 @@ Conditions (`--profiles`, any `/net_impair` name); the default four:
 
 | Profile | Network on each hop |
 | --- | --- |
-| `clean` | no delay, jitter or loss |
+| `clean` | no delay, jitter or loss, under the live rig's hosts |
 | `n1-nr` | 40 ms, jitter σ 5.8 ms that never reorders |
 | `n2-nr` | 80 ms, jitter σ 23 ms that never reorders, 5 % reordered, 2 % lost in bursts of 3 |
 | `n4-nr` | `n1-nr` with the ghost's downlink stalled for 500 ms, 2.0 s after the conditions are set; the recorder sets them again at the first sustained motion, so the stall lands in motion |
+
+The twins (`-nr`) run without the hosts: `--impair '--hosts on'` puts them under every profile, and
+`--impair '--hosts off'` takes them from `clean`.
 
 `n7` to `n10` (bufferbloat, congested Wi-Fi, mobile handovers, all of them) and `weak-sender` (a
 sender at 10 to 20 frames a second) are the bad networks; the receiver should degrade gracefully

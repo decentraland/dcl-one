@@ -482,16 +482,19 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   `/self_replica hide-avatar on|off` stops drawing the player's avatar; it changes neither input
   nor movement. `/net_impair [profile] [--delay ms] [--jitter ms] [--jitter-shape
   uniform|fifo|nr] [--tail share] [--tail-mean ms] [--tail-max ms] [--loss share] [--burst sends]
-  [--reorder share] [--reorder-ms ms] [--hosts on|off]` sets that model's
-  conditions, and only those, from the next send on: a case of `local-harness/replication/cases.json`
-  by name, which sets the sender's and the observer's hops apart (`clean`, the replication rig's `n0`
-  to `n4` and `n6` to `n10`, `u150-up` and so on), a non-reordering twin (`n1-nr`, `n2-nr`, `n4-nr`,
-  `n6-nr`) or `custom`, with any parameter changed on both hops. `--hosts` puts a browser's send path
-  under the sender's hop and the probes of the clients' WebTransport connection under both, or takes
-  them away, on by default for a case the live tools play; on, the observer's resync requests also go
-  up a clean hop, as the live tools' relay leaves them, on the frame after the one that made them, and
-  a lost reliable message goes again once the probes are acknowledged
-  (`local-harness/replication/README.md`, "The cases").
+  [--reorder share] [--reorder-ms ms] [--hosts on|off] [--reference local|production]` sets that
+  model's conditions, and only those, from the next send on: a case of
+  `local-harness/replication/cases.json` by name, which sets the sender's and the observer's hops apart
+  (`clean`, the replication rig's `n0` to `n4` and `n6` to `n10`, `u150-up` and so on), a non-reordering
+  twin (`n1-nr`, `n2-nr`, `n4-nr`, `n6-nr`) or `custom`, with any parameter changed on both hops.
+  `--hosts` puts a browser's send path under the sender's hop and the probes of the clients'
+  WebTransport connection under both, or takes them away, on by default for a case the live tools play.
+  On, the observer takes each Pulse message in and stamps its receipt a frame or two after it arrived,
+  12 ms past the clock its playback reads on that frame, as the web client does; its resync requests go
+  up a hop the live tools' relay leaves clean, a frame or two after the delta that made them; and a lost
+  reliable message goes again once the probes are acknowledged. `--reference` plays a case as the live
+  tools do, over the path to that reference's server (`production`, 64 ms each way; `local`, none), which
+  nothing else adds (`local-harness/replication/README.md`, "The cases").
   `fifo` is the uniform jitter with the sends kept in order, and `nr` is RFC 8868's
   non-reordering jitter, under which a late send holds back the ones behind
   it; its `--jitter` is a standard deviation of at most a third of `--delay`. The rig's cases

@@ -25,6 +25,11 @@ use super::{
 /// The movement scene's hash, as the Pulse input names it.
 const SCENE_HASH: &str = "movement";
 
+/// How far off the angle it turned to a live client's facing comes out of its quaternion,
+/// radians. A player facing due north so sends a hair under the full turn, not the zero the
+/// encoding leaves out, and every input of a live client carries its `rotation_y`.
+const FACING_ERROR: f32 = 1e-5;
+
 /// What one sent frame puts on the Pulse connection.
 pub struct Sent {
     /// The scene files the Pulse input names that its connection had not registered: they go
@@ -79,7 +84,7 @@ impl Sender {
     pub fn frame(&mut self, frame: &SourceFrame) -> Option<Sent> {
         let dynamics = AvatarDynamicState {
             velocity: frame.vel,
-            ground_height: frame.pos.y - START.y,
+            ground_height: frame.pos.y - START.y - frame.terrain,
             // the take-off time while a jump is in flight; the sender reads only that it is set
             jump_time: if frame.jump_in_flight { frame.t } else { -1.0 },
             move_kind: frame.move_kind,
@@ -92,7 +97,7 @@ impl Sender {
                 scene_hash: SCENE_HASH.to_owned(),
                 content_hash: clip.scene_name().to_owned(),
                 r#loop: true,
-                speed: 1.0,
+                speed: frame.scene_speed,
                 idle,
                 transition_seconds: frame.transition,
                 movement_scene: true,
@@ -101,7 +106,7 @@ impl Sender {
         let player = PlayerFrame {
             time: frame.t,
             translation: frame.pos,
-            rotation: Quat::from_rotation_y(frame.yaw),
+            rotation: Quat::from_rotation_y(frame.yaw + FACING_ERROR),
             dynamics: &dynamics,
             scene_anim: scene_anim.as_ref(),
             local_clip: None,
@@ -154,6 +159,25 @@ mod tests {
         assert!(carried.len() >= 10, "{carried:?}");
         for velocity in carried {
             assert!((velocity - Vec3::X * 2.0).length() < 0.1, "{velocity}");
+        }
+    }
+
+    /// a player facing due north sends its facing, as a live client's inputs all do
+    #[test]
+    fn a_player_facing_north_sends_its_facing() {
+        let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default());
+        let scenario = Scenario::walk();
+        assert!(scenario.frames.iter().all(|frame| frame.yaw == 0.0));
+        let states: Vec<_> = scenario
+            .frames
+            .iter()
+            .filter_map(|frame| sender.frame(frame)?.state)
+            .collect();
+        assert!(states.len() > 10);
+        for state in states {
+            assert_ne!(state.rotation_y, 0, "{state:?}");
+            let facing = state.rotation_y_dequantized();
+            assert!((facing - 360.0).abs() < 0.1, "{facing}");
         }
     }
 

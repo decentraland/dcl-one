@@ -4,16 +4,12 @@
 //! messages are length-prefixed on the QUIC stream; unreliable ones carry a {channelId, seq} datagram
 //! header.
 
+use super::{DATAGRAM_HEADER_SIZE, STREAM_HEADER_SIZE};
+
 /// Datagram channel ids — must match `WebTransportHostedService`/`WebTransportBotTransport` on the
 /// server: 1 = unreliable-sequenced (server stale-drops by sequence), 2 = unreliable-unsequenced.
 pub(super) const CHANNEL_SEQUENCED: u8 = 1;
 pub(super) const CHANNEL_UNSEQUENCED: u8 = 2;
-
-/// Length-prefix header on the reliable stream: a 4-byte big-endian payload length.
-const STREAM_HEADER_SIZE: usize = 4;
-
-/// Datagram header: 1-byte channel id + 4-byte big-endian sequence.
-const DATAGRAM_HEADER_SIZE: usize = 5;
 
 /// Cap on a single reassembled reliable message, matching the server's `WebTransport:MaxMessageBytes`.
 /// A stream frame declaring more than this is treated as unrecoverable framing corruption.

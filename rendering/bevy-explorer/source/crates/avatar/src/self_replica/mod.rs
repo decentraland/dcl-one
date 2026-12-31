@@ -30,7 +30,7 @@ pub(crate) mod server;
 
 mod gizmos;
 mod impair;
-mod record;
+pub(crate) mod record;
 mod sender_clock;
 mod view;
 
@@ -1069,8 +1069,8 @@ fn status(
 #[command(name = "/net_impair")]
 struct NetImpairCommand {
     /// A case of `local-harness/replication/cases.json` (`clean`, `n0` to `n4`, `long-path`,
-    /// `n6` to `n10`, `u150-up` and so on), a non-reordering twin (`n1-nr`, `n2-nr`, `n4-nr`, `n6-nr`), `custom` (clean, with the
-    /// non-reordering jitter) or `current` (the conditions now, the options changing only what they
+    /// `n6` to `n10`, `u150-up` and so on), a non-reordering twin (`n1-nr`, `n2-nr`, `n4-nr`,
+    /// `n6-nr`), `custom` (no impairment and no hosts, with the non-reordering jitter) or `current` (the conditions now, the options changing only what they
     /// name)
     profile: Option<String>,
     /// One-way delay of each hop, milliseconds
@@ -1118,6 +1118,10 @@ struct NetImpairCommand {
     /// both, `on` or `off` (on by default for a case the live tools play)
     #[arg(long, value_parser = clap::builder::BoolishValueParser::new())]
     hosts: Option<bool>,
+    /// Play a case of cases.json as the sessions of this reference ran it, over the path to its
+    /// server: `local` (none) or `production`
+    #[arg(long)]
+    reference: Option<String>,
 }
 
 fn net_impair_command(
@@ -1163,6 +1167,7 @@ fn net_changes(command: &NetImpairCommand) -> Changes {
         reorder: command.reorder.or(percent(command.reorder_pct)),
         reorder_ms: command.reorder_ms,
         hosts: command.hosts,
+        reference: command.reference.clone(),
     }
 }
 
@@ -1234,6 +1239,7 @@ fn label(base: &str, changes: &Changes) -> String {
                 .hosts
                 .map(|on| if on { "on" } else { "off" }.to_owned()),
         ),
+        ("reference", changes.reference.clone()),
     ];
     for (name, value) in given {
         let Some(value) = value else { continue };
@@ -1895,6 +1901,80 @@ mod tests {
             (player_x - ghost_x).abs() < 0.05,
             "the ghost stands at {ghost_x}, the player at {player_x}"
         );
+    }
+
+    /// The player stops as under the movement scene: its locomotion clip plays on, and the clip's
+    /// speed falls a step every 0.1 s for 0.35 s with the scene's movement blend. The delta that
+    /// stops the player is lost on its way to the ghost. Returns how far the ghost stands from the
+    /// player 0.4 s after the stop, the stops lost and the silence probes sent by then.
+    fn lose_a_stop_under_a_falling_clip() -> (f32, u64, u64) {
+        let (mut app, player) = app();
+        app.world_mut().entity_mut(player).insert(SceneDrivenAnim {
+            active: Some(SceneDrivenAnimationRequest {
+                src: "assets/animations/Walk.glb".into(),
+                scene_hash: "bafyscene".into(),
+                content_hash: "bafywalk".into(),
+                r#loop: true,
+                speed: 1.0,
+                movement_scene: true,
+                ..Default::default()
+            }),
+        });
+        start_run(&mut app, "clean", 1.0);
+        app.world_mut()
+            .resource_mut::<SelfReplica>()
+            .run
+            .as_mut()
+            .unwrap()
+            .loopback
+            .lose_stops();
+        walk(&mut app, player, 2.0);
+        app.world_mut()
+            .get_mut::<AvatarDynamicState>(player)
+            .unwrap()
+            .velocity = Vec3::ZERO;
+        let stop = app.world().resource::<Time<Real>>().elapsed_secs_f64();
+        let speeds = [0.8, 0.6, 0.4, 0.2];
+        for _ in 0..(0.4 / FRAME.as_secs_f64()).round() as usize {
+            let since = app.world().resource::<Time<Real>>().elapsed_secs_f64() - stop;
+            let speed = speeds[((since / 0.1) as usize).min(speeds.len() - 1)];
+            let mut anim = app.world_mut().get_mut::<SceneDrivenAnim>(player).unwrap();
+            let clip = anim.active.as_mut().unwrap();
+            if clip.speed != speed {
+                clip.speed = speed;
+            }
+            app.update();
+        }
+
+        let ghost = ghost(&mut app);
+        let world = app.world();
+        let player_x = world.get::<Transform>(player).unwrap().translation.x;
+        let ghost_x = world.get::<Transform>(ghost).unwrap().translation.x - 1.0;
+        let loopback = &world
+            .resource::<SelfReplica>()
+            .run
+            .as_ref()
+            .unwrap()
+            .loopback;
+        (
+            (player_x - ghost_x).abs(),
+            loopback.stops_lost(),
+            loopback.probes_sent(),
+        )
+    }
+
+    /// the clip's speed changes after a stop go in the player's Pulse inputs: the next delta shows the
+    /// lost stop, the ghost asks for the state and stands where the player stopped within 0.4 s,
+    /// without waiting for a silence to probe
+    #[test]
+    fn a_lost_stop_is_found_by_the_next_delta_of_the_clip() {
+        let (off, stops_lost, probes) = lose_a_stop_under_a_falling_clip();
+        assert_eq!(stops_lost, 1);
+        assert!(
+            off < 0.05,
+            "the ghost stands {off} m from the player 0.4 s after the stop"
+        );
+        assert_eq!(probes, 0, "the ghost probed a silence");
     }
 
     /// the ghost is a remote avatar to the playback and nobody to comms and scenes: no entity

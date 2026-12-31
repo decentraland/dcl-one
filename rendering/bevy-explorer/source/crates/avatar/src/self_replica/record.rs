@@ -30,7 +30,7 @@ use crate::remote_timeline::{buffer::Point, legacy_animation::Announced};
 
 use super::{loopback::LoopbackStats, move_kind_name, server::CLOCK_START_MS};
 
-pub(super) const FORMAT: &str = "dcl-self-replica/2";
+pub(crate) const FORMAT: &str = "dcl-self-replica/2";
 
 /// One clip on an avatar's animation player in a frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -86,7 +86,7 @@ pub(super) struct FrameIo {
     pub(super) teleports: u32,
 }
 
-pub(super) fn round(v: f64, places: i32) -> Value {
+pub(crate) fn round(v: f64, places: i32) -> Value {
     if !v.is_finite() {
         return Value::Null;
     }
@@ -188,7 +188,7 @@ pub(super) fn point_json(point: &Point, offset_east: f32) -> Value {
 }
 
 /// A heading in radians, as unwrapped as it comes, in degrees within `[-180, 180)`.
-fn yaw_degrees(radians: f32) -> f32 {
+pub(crate) fn yaw_degrees(radians: f32) -> f32 {
     (radians.to_degrees() + 180.0).rem_euclid(360.0) - 180.0
 }
 
@@ -200,7 +200,7 @@ fn yaw_degrees(radians: f32) -> f32 {
 /// the ghost plays behind the player), `lead` (how far the newest state is ahead of the playhead,
 /// s), `rate`, `hardReset`, `extrapolating`, `correction` (m), `buffered` and `interval` (the
 /// measured delta interval, s).
-pub(super) fn playback_json(probe: &PlaybackProbe, t_sent: Option<f64>) -> Value {
+pub(crate) fn playback_json(probe: &PlaybackProbe, t_sent: Option<f64>) -> Value {
     let server_zero = CLOCK_START_MS / 1000.0;
     json!({
         "d": round(probe.target_delay, 4),
