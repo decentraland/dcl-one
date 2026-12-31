@@ -8,7 +8,8 @@ import { outcome, type RunRecord } from "./report.mts";
 import { SEPOLIA } from "./places.mts";
 import { rents } from "./stops.mts";
 import { emailRentNotice, rentChoices } from "./land.mts";
-import { checkOwner, checkRentPrice, checkRentTerms, justListedForRent, landOffSale, landSalePrice, lateRemoval, observe, optionsCome, REMOVAL_MS, rentalPage, renterPage, watchAndReload, type OwnerView } from "./watch.mts";
+import { confirmedAt } from "./shop.mts";
+import { checkOwner, checkRentPrice, checkRentTerms, justListedForRent, landOffSale, landSalePrice, afterSending, observe, optionsCome, REMOVAL_MS, rentalPage, renterPage, watchAndReload, type OwnerView } from "./watch.mts";
 
 const listed: OwnerView = { view: "token", ready: true, price: "1.5", actions: ["Edit price", "Remove from sale"] };
 const off = { ...listed, price: "", actions: ["Transfer", "Resell item"] };
@@ -520,7 +521,7 @@ describe("a listing taken down on Ethereum", () => {
     const page = { reload: async () => { reloads++; if (down(reloads)) throw new Error("net::ERR_TIMED_OUT"); loadedAt = now; } };
     // The page keeps what it read when it was opened.
     const read = async () => reloads === 0 || loadedAt >= goneAt ? { ok: true, shown: "no sale price" } : { ok: false, shown: "2 MANA" };
-    const failures = await watchAndReload(page, read, { note: n => void notes.push(n), shot: async () => {} }, "token", { now: () => now, pause: async ms => void (now += ms) }, lateRemoval(token, "off"));
+    const failures = await watchAndReload(page, read, { note: n => void notes.push(n), shot: async () => {} }, "token", { now: () => now, pause: async ms => void (now += ms) }, afterSending({} as never, token, true, { now: () => now, pause: async () => {} }).options);
     return { failures, notes, reloads };
   };
   it("is given five minutes, and the report says how long it took", async () => {
@@ -551,8 +552,8 @@ describe("a listing taken down on Ethereum", () => {
     assert.match(failures[0]!, /2 MANA/);
   });
   it("doesn't change any other watch", () => {
-    assert.deepEqual(lateRemoval(token, "1.5"), {});
-    assert.deepEqual(lateRemoval({ contract: "0x" + "a".repeat(40), tokenId: "1" }, "off"), {});
+    assert.deepEqual(afterSending({} as never, token, false).options, {});
+    assert.deepEqual(afterSending({} as never, { contract: "0x" + "a".repeat(40), tokenId: "1" }, true).options, {});
   });
 });
 
@@ -571,7 +572,7 @@ describe("what the owner can do after a purchase on Ethereum", () => {
     const { error, said, reloads } = await run((at) => (at < 205_000 ? bought : options));
     assert.equal(error, "");
     assert.match(said, /^Late: the page took 205s/);
-    assert.equal(reloads, 6);
+    assert.equal(reloads, 7);
   });
   it("isn't late within a minute", async () => {
     assert.match((await run((at) => (at < 20_000 ? bought : options))).said, /^The page showed .* in 20s$/);
@@ -599,5 +600,53 @@ describe("which buying tabs are followed until the owner can use the item", () =
     assert.equal(await followed("UC-25a", SEPOLIA.chain.id), false);
     assert.equal(await followed("UC-01a", 80002), undefined);
     assert.equal(await followed("UC-33a", SEPOLIA.chain.id, false), undefined);
+  });
+});
+
+describe("a page after a transaction on Ethereum", () => {
+  const watch = async (read: (at: number) => { ok: boolean; shown: string; again?: string }, confirmed = 0, opens = confirmed) => {
+    let now = opens;
+    const page = { reload: async () => void (now += 1000) };
+    const time = { now: () => now, pause: async (ms: number) => void (now += ms) };
+    confirmedAt.set(page as never, confirmed);
+    const late = afterSending(page as never, { contract: SEPOLIA_LAND, tokenId: "1" }, true, time);
+    const failures = await watchAndReload(page, async () => read(now), { note: () => {}, shot: async () => {} }, "land", time, late.options);
+    return { failures, said: late.said(), now };
+  };
+  const from = (ms: number) => (at: number) => at >= ms ? { ok: true, shown: "Sell" } : { ok: false, shown: "1 MANA" };
+  it("always says how long it took from the confirmation, and that it was late only after a minute", async () => {
+    assert.deepEqual(await watch(from(20_000), 5_000, 10_000).then(({ failures, said }) => ({ failures, said })), { failures: [], said: "The page showed it 15s after the confirmation" });
+    assert.deepEqual(await watch(from(227_600)).then(({ failures, said }) => ({ failures, said })), { failures: [], said: "Late: the page took 228s to show it" });
+  });
+  it("counts the five minutes from the confirmation, not from when it starts looking", async () => {
+    assert.deepEqual((await watch(from(299_000), 0, 100_000)).failures, []);
+    assert.match((await watch(from(330_000), 0, 100_000)).failures[0] ?? "", /land without reloading after 20\ds/);
+  });
+  it("counts what only a reload brings to light as late too", async () => {
+    let reloaded = false, now = 0;
+    const page = { reload: async () => void (reloaded = true) }, time = { now: () => now, pause: async (ms: number) => void (now += ms) };
+    confirmedAt.set(page as never, 0);
+    const late = afterSending(page as never, { contract: SEPOLIA_LAND, tokenId: "1" }, true, time);
+    const failures = await watchAndReload(page, async () => !reloaded || now >= 200_000 ? { ok: true, shown: "Sell" } : { ok: false, shown: "1 MANA" }, { note: () => {}, shot: async () => {} }, "land", time, late.options);
+    assert.deepEqual(failures, []);
+    assert.equal(late.said(), "Late: the page took 200s to show it");
+  });
+  it("isn't late because the test came to a second page later", async () => {
+    let now = 0;
+    const page = { reload: async () => {} }, time = { now: () => now, pause: async (ms: number) => void (now += ms) };
+    confirmedAt.set(page as never, 0);
+    const late = afterSending(page as never, { contract: SEPOLIA_LAND, tokenId: "1" }, true, time);
+    for (const label of ["My items", "land"]) assert.deepEqual(await watchAndReload(page, async () => ({ ok: true, shown: "" }), { note: () => {}, shot: async () => {} }, label, time, late.options), []);
+    assert.ok(now >= 60_000);
+    assert.equal(late.said(), "The page showed it 0s after the confirmation");
+  });
+  it("fails at once when it offers the same thing again", async () => {
+    const { failures } = await watch((at) => at < 12_000 ? { ok: false, shown: "1 MANA" } : { ok: false, shown: "1 MANA, Rent", again: "Rent" });
+    assert.match(failures[0]!, /offers “Rent” again 12s after the confirmation/);
+  });
+  it("fails after five minutes, and gives the page a minute after the reload", async () => {
+    const { failures, now } = await watch(from(9e9));
+    assert.equal(failures.length, 2);
+    assert.ok(now < 370_000, String(now));
   });
 });

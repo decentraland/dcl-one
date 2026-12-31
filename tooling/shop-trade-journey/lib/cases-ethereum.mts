@@ -494,7 +494,7 @@ const SELL_LAND = variants("UC-26", "Sell a LAND", [
             await listToken(c.a.page, NEW_PRICE, s);
           },
         },
-        ownerPage(c.a, () => land, NEW_PRICE),
+        ownerPage(c.a, () => land, NEW_PRICE, "edit"),
         canBuyLand(c, c.b, () => land, NEW_PRICE),
       ];
     },
@@ -654,7 +654,7 @@ const RENT_OUT = variants("UC-28", "Rent out a LAND", [
           asks: [(asked) => stopsRenting(land)(asked), (asked) => rentsOut(land, ANOTHER!)(asked)],
           run: (s) => changesRental(c, c.a, land, ANOTHER!, s),
         },
-        rentalPage(c.a, () => land, ANOTHER!),
+        rentalPage(c.a, () => land, ANOTHER!, undefined, true),
         canRent(c, c.b, () => land, ANOTHER!),
       ];
     },
@@ -1158,7 +1158,7 @@ const repricesOne = (c: Context, token: () => Token, next = NEW_PRICE): Step[] =
         await listToken(c.a.page, next, s);
       },
     },
-    ownerPage(c.a, token, next),
+    ownerPage(c.a, token, next, "edit"),
     seesPrice(c, c.b, token, next),
     {
       name: "A takes it down", part: "when",

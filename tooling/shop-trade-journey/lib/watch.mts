@@ -5,39 +5,58 @@ import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MASKS, SEPOLIA_NAMES } from "./c
 import type { Period } from "./stops.mts";
 import type { StepTools } from "./evidence.mts";
 import { lower, PAGE_MS, type Context, type Person, type Step } from "./scenarios.mts";
-import { itemUrl, shopApi, tokenRecord, type Item, type Token } from "./shop.mts";
+import { confirmedAt, itemUrl, shopApi, tokenRecord, type Item, type Token } from "./shop.mts";
 
-type Reading = { ok: boolean; shown: string };
+/** `again`: a control that would send, or pay for, the same thing once more. A page that shows it fails at once. */
+type Reading = { ok: boolean; shown: string; again?: string | undefined };
 type Capture = Pick<StepTools, "note" | "shot">;
 const seconds = (ms: number) => `${Math.round(ms / 100) / 10}s`;
 const clock = { now: Date.now, pause: (ms: number) => new Promise<void>((done) => setTimeout(done, ms)) };
 
-/** How long the Shop can take to read that a listing on Ethereum was taken down. The report says how late the page was. */
+/** How long the Shop can take to show what a transaction on Ethereum changed. The report says how late the page was. */
 export const REMOVAL_MS = 5 * 60_000;
+/** What a page takes to load, at most, when what it shows is no longer late. */
+const LOAD_MS = 10_000;
 const ETHEREUM = [SEPOLIA_MASKS, SEPOLIA_NAMES, SEPOLIA_LAND, SEPOLIA_ESTATES];
-/** How a page is watched when a listing on Ethereum was just taken down. */
-export const lateRemoval = (token: Token, expected: string) =>
-  expected === "off" && ETHEREUM.some(contract => lower(token.contract) === contract) ? { settleMs: REMOVAL_MS, reloadEvery: 30_000 } : {};
+type Lateness = { settleMs?: number; reloadEvery?: number; since?: number; settled?: (ms: number, watched: number) => void };
+/** How a page is watched after a transaction on Ethereum changed it: up to five minutes from its confirmation in the window that
+ * sent it. `said` always tells how long the page took. Nothing changes on Polygon, or when nothing was sent (`changed`). */
+export function afterSending(page: Page, token: Token, changed: boolean, time = clock): { options: Lateness; said(): string | undefined } {
+  if (!changed || !ETHEREUM.some((contract) => lower(token.contract) === contract)) return { options: {}, said: () => undefined };
+  let took: number | undefined;
+  return {
+    options: { settleMs: REMOVAL_MS, reloadEvery: 30_000, since: confirmedAt.get(page) ?? time.now(),
+      // A later view that shows it as it loads adds nothing to how late the Shop was: the test only came to it later.
+      settled: (ms, watched) => void (took = took === undefined || watched > LOAD_MS ? Math.max(took ?? 0, ms) : took) },
+    said: () => took === undefined ? undefined : took > PAGE_MS ? `Late: the page took ${seconds(took)} to show it` : `The page showed it ${seconds(took)} after the confirmation`,
+  };
+}
 
 /** After a purchase on Ethereum, the page can say for some minutes that it was bought, and only then give its owner what it can do.
  * Meanwhile it must not sell the same token again. */
 export async function optionsCome(page: { reload(options: { waitUntil: "domcontentloaded"; timeout: number }): Promise<unknown> }, read: () => Promise<{ buy: boolean; options: boolean; shown: string }>, s: Capture, start: number, time = clock): Promise<string> {
-  let loaded = time.now(), last = "the page couldn't be read";
+  let loaded = time.now(), last = "the page couldn't be read", came: number | undefined;
   for (;;) {
     const seen = await read().catch(() => undefined);
     const took = time.now() - start;
     if (seen) last = seen.shown;
     if (seen?.buy) throw new Error(`the page offers to buy the token again ${seconds(took)} after the purchase — ${last}`);
+    if (seen?.options && came !== undefined) return came > PAGE_MS ? `Late: the page took ${seconds(came)} to show what its owner can do` : `The page showed what its owner can do in ${seconds(came)}`;
     if (seen?.options && took <= REMOVAL_MS) {
       s.note(`the owner's options came ${seconds(took)} after the purchase — ${last}`);
       await s.shot("the token's page with what its owner can do");
-      return took > PAGE_MS ? `Late: the page took ${seconds(took)} to show what its owner can do` : `The page showed what its owner can do in ${seconds(took)}`;
+      // They must still be there once the page is opened again.
+      came = took;
+      await page.reload({ waitUntil: "domcontentloaded", timeout: PAGE_MS });
+      loaded = time.now();
+      continue;
     }
-    if (took >= REMOVAL_MS) {
+    if (came !== undefined && time.now() - loaded >= PAGE_MS) throw new Error(`the owner's options were gone after a reload — ${last}`);
+    if (came === undefined && took >= REMOVAL_MS) {
       await s.shot("the token's page after " + seconds(took));
       throw new Error(`the owner's options didn't come in ${seconds(REMOVAL_MS)} — ${last}`);
     }
-    if (time.now() - loaded >= 30_000) {
+    if (came === undefined && time.now() - loaded >= 30_000) {
       await page.reload({ waitUntil: "domcontentloaded", timeout: PAGE_MS }).catch(() => undefined);
       loaded = time.now();
     }
@@ -46,15 +65,22 @@ export async function optionsCome(page: { reload(options: { waitUntil: "domconte
 }
 
 /** A change during the watch gets the same time to settle as the first view. */
-export async function observe(read: () => Promise<Reading>, s: Capture, label: string, watch: boolean, time = clock, settleMs = PAGE_MS) {
+export async function observe(read: () => Promise<Reading>, s: Capture, label: string, watch: boolean, time = clock, settleMs = PAGE_MS, late: Pick<Lateness, "since" | "settled"> = {}) {
   const start = time.now();
   let first: number | undefined;
   let wrong: number | undefined;
   let last = "";
   let since = start;
   for (;;) {
-    const { ok, shown } = await read();
+    const { ok: fine, shown, again } = await read();
     const now = time.now();
+    if (again) {
+      await s.shot(label + " offering it again");
+      throw new Error(`${label} offers “${again}” again ${seconds(now - (late.since ?? start))} after the confirmation — ${shown}`);
+    }
+    // From the confirmation until it first settles, with a minute at least. A later change gets the same minute as always.
+    const until = late.since === undefined ? undefined : first === undefined ? Math.max(late.since + settleMs, start + PAGE_MS) : (wrong ?? now) + PAGE_MS;
+    const ok = fine && (until === undefined || first !== undefined || now <= until);
     if (last !== shown) {
       if (last) s.note(`${label} at ${seconds(since - start)} — ${last} for ${seconds(now - since)}`);
       last = shown;
@@ -65,6 +91,7 @@ export async function observe(read: () => Promise<Reading>, s: Capture, label: s
       if (first === undefined) {
         first = now;
         s.note(`${label} settled in ${seconds(now - start)} — ${shown}`);
+        late.settled?.(now - (late.since ?? start), now - start);
         if (now - start > PAGE_MS) s.note(`${label} was late: it took ${seconds(now - start)}`);
         await s.shot(label);
       }
@@ -75,8 +102,8 @@ export async function observe(read: () => Promise<Reading>, s: Capture, label: s
       }
     } else {
       wrong ??= now;
-      if (now - wrong >= settleMs) {
-        await s.shot(label + " after " + seconds(settleMs));
+      if (until === undefined ? now - wrong >= settleMs : now >= until) {
+        await s.shot(label + " after " + seconds(until === undefined ? settleMs : now - start));
         throw new Error(`${label} after ${seconds(now - start)} — ${shown}`);
       }
     }
@@ -85,7 +112,7 @@ export async function observe(read: () => Promise<Reading>, s: Capture, label: s
 }
 
 /** Record both results even if the first view never settles. */
-export async function watchAndReload(page: { reload(options: { waitUntil: "domcontentloaded"; timeout: number }): Promise<unknown> }, read: () => Promise<Reading>, s: Capture, label: string, time = clock, options: { after?: (label: string) => Promise<void>; settleMs?: number; reloadEvery?: number } = {}) {
+export async function watchAndReload(page: { reload(options: { waitUntil: "domcontentloaded"; timeout: number }): Promise<unknown> }, read: () => Promise<Reading>, s: Capture, label: string, time = clock, options: Lateness & { after?: (label: string) => Promise<void> } = {}) {
   const failures: string[] = [];
   for (const reload of [false, true]) {
     const what = label + (reload ? " after reloading" : " without reloading");
@@ -111,7 +138,7 @@ export async function watchAndReload(page: { reload(options: { waitUntil: "domco
         await load();
         return open ? await read().catch(() => closed) : closed;
       };
-      await observe(again, s, what, !reload, time, options.settleMs);
+      await observe(again, s, what, !reload, time, options.settleMs, options);
       await options.after?.(what);
     } catch (e) {
       const why = e instanceof Error ? e.message : String(e);
@@ -214,6 +241,7 @@ export function bidderPage(x: Person, token: () => Token, price: string | null):
       const { page } = x;
       const t = token();
       const path = pathFor(t);
+      const late = afterSending(page, t, !price);
       const land = [SEPOLIA_LAND, SEPOLIA_ESTATES].some((contract) => lower(t.contract) === contract);
       const row = page.getByTestId("shop-bid-row").filter({ has: page.locator(`a[href="${path}" i]`) });
       const made = page.getByRole("tab", { name: /^Made/ });
@@ -231,13 +259,15 @@ export function bidderPage(x: Person, token: () => Token, price: string | null):
           || await page.getByTestId("shop-bid-row").first().isVisible();
         const count = await row.count();
         const cancel = await row.getByRole("button", { name: /^Cancel bid$/, disabled: false }).first().isVisible();
+        const again = !price && late.options.since !== undefined && cancel ? "Cancel bid" : undefined;
         const cancelled = !!count && await row.getByText(/^Cancelled$/).first().isVisible();
         const amount = (await row.getByRole("cell").nth(2).allInnerTexts()).join("").match(/[\d.,]+/)?.[0]?.replaceAll(",", "");
         return {
           ok: ready && (price ? count === 1 && cancel && amount === price : !cancel && (count === 0 || cancelled)),
+          again,
           shown: ready ? `${count} matching rows, ${amount ?? "no price"}, ${cancel ? "Cancel bid" : cancelled ? "Cancelled" : "no action"}` : "Waiting for bids",
         };
-      }, s, "offers made");
+      }, s, "offers made", clock, late.options);
       if (price && await row.count()) await follow(page, path, s, "the token");
       else {
         s.note("Used Back to return to the token");
@@ -253,14 +283,17 @@ export function bidderPage(x: Person, token: () => Token, price: string | null):
         if (await offers.getAttribute("aria-selected") !== "true") await offers.click();
         const loaded = await all.first().isVisible() || await activity.getByText(/no offers|first one to make an offer/i).first().isVisible();
         const count = await mine.count();
+        const again = !price && late.options.since !== undefined && await mine.getByRole("button", { name: /^Cancel/, disabled: false }).locator("visible=true").count() ? "Cancel" : undefined;
         const cell = land ? mine.locator(".shop-landtoken__stat-value").nth(1) : mine.getByRole("cell").nth(1);
         const amount = (await cell.allInnerTexts()).join("").match(/[\d.,]+/)?.[0]?.replaceAll(",", "");
         return {
           ok: loaded && (price ? count === 1 && amount === price : !count),
+          again,
           shown: loaded ? `${count} offers from ${x.name}, ${amount ?? "no price"}` : "Waiting for the token's offers",
         };
-      }, s, "token offers"));
+      }, s, "token offers", clock, late.options));
       if (failures.length) throw new Error(failures.join(". "));
+      return late.said();
     },
   };
 }
@@ -301,7 +334,7 @@ export function justListedForRent(notices: string[], action: string): Reading {
   return { ok: !!said && /^(edit|remove) rent listing$/i.test(action.trim()), shown: [said.trim() || "no rent price", action.trim()].filter(Boolean).join(", ") };
 }
 
-export function rentalPage(x: Person, token: () => Token, expected: Period[] | "claimed" | null, time = clock): Step {
+export function rentalPage(x: Person, token: () => Token, expected: Period[] | "claimed" | null, time = clock, changed = !expected || expected === "claimed"): Step {
   const title = expected === "claimed" ? "the claimed LAND" : expected ? "the rental at " + expected[0]!.perDay + " MANA a day and its periods" : "the removal of the rental";
   return {
     name: `${x.name} checks ${title} on the LAND page without reloading and after reloading`,
@@ -309,6 +342,7 @@ export function rentalPage(x: Person, token: () => Token, expected: Period[] | "
     async run(s) {
       const { page } = x;
       const path = pathFor(token());
+      const late = afterSending(page, token(), changed, time);
       if (here(page) !== path) await follow(page, path, s, "the LAND page");
       const box = page.getByTestId("land-sale-box");
       let reloaded = false;
@@ -327,8 +361,9 @@ export function rentalPage(x: Person, token: () => Token, expected: Period[] | "
         }
         if (terms || reloaded) return checkRentTerms(expected, terms);
         return justListedForRent(await page.getByTestId("land-branch").getByText(/is listed for rent\.$/).allInnerTexts(), action);
-      }, s, "LAND rental", time);
+      }, s, "LAND rental", time, late.options);
       if (failures.length) throw new Error(failures.join(". "));
+      return late.said();
     },
   };
 }
@@ -341,6 +376,7 @@ export function renterPage(x: Person, token: () => Token, period: Period, end: (
     async run(s) {
       const { page } = x;
       const path = pathFor(token());
+      const late = afterSending(page, token(), true, time);
       const kind = lower(token().contract) === SEPOLIA_ESTATES ? "estate" : "parcel";
       const dates = await page.evaluate((ms) => (["long", "short"] as const).map((month) =>
         new Date(ms).toLocaleDateString("en-US", { month, year: "numeric", day: "numeric" })), await end());
@@ -359,7 +395,9 @@ export function renterPage(x: Person, token: () => Token, period: Period, end: (
         const shown = (await box.locator(".shop-landtoken__upper:visible").allInnerTexts()).join(" ").replace(/\s+/g, " ").trim();
         const actions = (await box.locator("a:visible,button:visible").allInnerTexts()).map((word) => word.trim());
         const offered = await box.locator('[data-testid="land-buy"],[data-testid="land-rent"],[data-testid="land-price"],[data-testid="land-rent-price"]').count();
+        const again = late.options.since === undefined ? undefined : await box.locator('[data-testid="land-rent"]:visible').count() ? "Rent" : await box.locator('[data-testid="land-buy"]:visible').count() ? "Buy" : undefined;
         return {
+          again,
           ok: here(page) === path && shown === `You are renting this ${kind} until ${dates[0]}.` && actions.some(action => lower(action) === "manage in creator hub") && !offered && !await page.getByTestId(LAND_ACTIONS).isVisible(),
           shown: [shown || "no tenant notice", ...actions, ...(offered ? ["still offered"] : [])].join(", "),
         };
@@ -368,7 +406,7 @@ export function renterPage(x: Person, token: () => Token, period: Period, end: (
       const check = async (label: string, read: () => Promise<Reading>, reload = false) => {
         try {
           if (reload) await page.reload({ waitUntil: "domcontentloaded", timeout: PAGE_MS });
-          await observe(read, s, label + (reload ? " after reloading" : " without reloading"), !reload, time);
+          await observe(read, s, label + (reload ? " after reloading" : " without reloading"), !reload, time, late.options.settleMs, late.options);
         } catch (e) {
           const message = e instanceof Error ? e.message : String(e);
           s.note(message);
@@ -389,6 +427,7 @@ export function renterPage(x: Person, token: () => Token, period: Period, end: (
         }
       }
       if (failures.length) throw new Error(failures.join(". "));
+      return late.said();
     },
   };
 }
@@ -535,13 +574,15 @@ export const sentName = (x: Person, token: () => Token, time = clock): Step => (
   },
 });
 
-export const ownerPage = (x: Person, token: () => Token, expected: string, action?: "purchase" | "transfer" | "lost reply"): Step => ({
+export const ownerPage = (x: Person, token: () => Token, expected: string, action?: "purchase" | "transfer" | "lost reply" | "edit"): Step => ({
   name: `${x.name} checks ${action === "transfer" || action === "lost reply" ? "the item after transferring it" : action === "purchase" ? "the item after buying it" : expected === "sold" ? "the item after accepting" : expected === "off" ? "the item off sale" : "the listing for " + expected + " MANA"} without reloading and after reloading`,
   part: "then", actor: x.name, onFailure: "goes on",
   async run(s) {
     const { page } = x;
-    const start = clock.now();
     const t = token();
+    const start = confirmedAt.get(page) ?? clock.now();
+    // A purchase has a watch of its own; a listing alone, which is only signed, sends nothing.
+    const late = afterSending(page, t, action !== "purchase" && (action === "edit" || expected === "off" || expected === "sold"));
     const path = pathFor(t);
     const land = [SEPOLIA_LAND, SEPOLIA_ESTATES].some((contract) => lower(t.contract) === contract);
     const done = action === "purchase" && x.mail ? "ethereum-send" : action === "purchase" ? (await page.getByTestId("order-complete").isVisible() ? "order-complete" : "buy-modal-complete")
@@ -563,16 +604,18 @@ export const ownerPage = (x: Person, token: () => Token, expected: string, actio
       if (!buyer && action === "purchase" && await page.locator('[data-testid="land-buy"]:visible, [data-testid="cta-buy"]:visible, [data-testid="cta-buy-now"]:visible').count()) {
         return { ok: false, shown: state.shown + ", Buy" };
       }
+      // The offer was taken from this window: accepting it again would only cost another fee.
+      if (!action && expected === "sold" && late.options.since !== undefined && await page.getByRole("button", { name: /^Accept$/, disabled: false }).locator("visible=true").count()) return { ...state, again: "Accept" };
       return state;
     }, s, buyer ? view + " in the buying tab" : view, clock, {
-      ...(action ? {} : lateRemoval(t, expected)),
+      ...late.options,
       after: async label => {
         if (!label.endsWith("without reloading") || !(buyer?.measure || buyer?.settles)) return;
         await visitShelf(page, path, land, buyer, s);
         if (buyer.settles && !buyer.first && !buyer.published) throw new Error("My items doesn't show the purchase first, as “Just bought”, in the browser that bought it");
       },
     });
-    let said: string | undefined;
+    let said = late.said();
     if (buyer?.settles) {
       try {
         said = await optionsCome({ reload }, async () => {
