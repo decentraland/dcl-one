@@ -36,6 +36,7 @@ import type { StoreStats } from "@shop/market/storeStats";
 import { setShopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
 import { marketplaceOn } from "@/features/shop/market/testing-flags";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
+import { confirmItemListed, purchasesChangeHands, resetConfirmedForTests } from "@/features/shop/market/lib/confirmed-sales";
 import { failureProperties, reportShopFailure } from "@/features/shop/market/lib/failureReport";
 
 vi.mock("@/features/shop/market/lib/failureReport", async (importOriginal) => ({
@@ -825,6 +826,128 @@ describe("My store", () => {
     expect(result.current.map((m) => [m.id, m.told])).toEqual([["old-8", true], ["old-9", false]]);
   });
 
+  describe("an item just put on sale, while the reads don't have it", () => {
+    const LISTINGS = /^\/v3\/catalog\/shop$/;
+    const ROWS = /^\/v3\/catalog\/items$/;
+    const listing = (itemId: string, priceCredits: number) => ({ listingType: "primary", itemId, contractAddress: BOOK.collection, priceCredits, tradeId: `t${itemId}`, compareAtCredits: null, saleEndsAt: null });
+    const onSale = (itemId: string) => ({ itemId, contractAddress: BOOK.collection, isOnSale: true, price: "1" });
+    let known: [string, number][] = [];
+    let rowsOnly = false;
+    let reads = 0;
+    /** What the Shop says of the listing itself; null while it can't be read. */
+    let status: string | null = null;
+    beforeEach(() => {
+      [known, rowsOnly, reads, status] = [[["7", 25]], false, 0, null];
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => void vi.useRealTimers());
+    });
+    const open = (wallet: ReturnType<typeof fakeWallet>) =>
+      mountShop({
+        path: "/shop/my-store?tab=collections",
+        who: "web3",
+        wallet,
+        routes: storeRoutes([
+          { method: "GET", path: LISTINGS, reply: () => (reads++, { body: { data: known.filter(([id]) => !rowsOnly || id === "7").map(([id, price]) => listing(id, price)), total: known.length } }) },
+          { method: "GET", path: ROWS, reply: () => ({ body: { data: known.map(([id]) => onSale(id)), total: known.length } }) },
+          { method: "GET", path: /^\/v1\/trades\/p-1$/, reply: () => (status === null ? { status: 503, body: { error: "Service Unavailable" } } : { body: { ok: true, data: { id: "p-1", status } } }) },
+          { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => ({ status: 201, body: { ok: true, data: { ...(body as object), id: "p-1", contract: MARKET } } }) },
+        ]),
+      });
+    const row = async (name: string) => {
+      const show = await screen.findByRole("button", { name: /^(Show|Hide) the items in Neon Nights$/ });
+      if (show.getAttribute("aria-label")?.startsWith("Show") ?? show.textContent?.startsWith("Show")) fireEvent.click(show);
+      return (await screen.findAllByTestId("store-item")).find((i) => i.textContent?.includes(name))!;
+    };
+    const listed = (account: string, at = 15) => act(() => confirmItemListed({ account, contractAddress: BOOK.collection, itemId: "8", priceCredits: at, tradeId: "p-1" }));
+    const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+    it("has it on sale at the price just published when the dialog says so, and reads on until the server's has it", async () => {
+      open(fakeWallet());
+      fireEvent.click(within(await row("Cyber Boots")).getByTestId("store-item-list"));
+      fireEvent.change(await screen.findByPlaceholderText("10"), { target: { value: "15" } });
+      fireEvent.click(await within(screen.getByRole("dialog")).findByRole("button", { name: "Put on sale" }));
+      await screen.findByTestId("shop-primary-listed");
+      expect(await row("Cyber Boots")).toHaveTextContent(/On sale for\s*15/);
+      expect(within(await row("Cyber Boots")).queryByTestId("store-item-list")).toBeNull();
+      // Read again and still not there: it stays.
+      await pass(3_500);
+      expect(await row("Cyber Boots")).toHaveTextContent(/On sale for\s*15/);
+      known = [["7", 25], ["8", 14]];
+      await pass(6_500);
+      await waitFor(async () => expect(await row("Cyber Boots")).toHaveTextContent(/On sale for\s*14/));
+      // From there on it is the server's to tell, and nothing more is read.
+      const before = reads;
+      await pass(60_000);
+      expect(reads).toBe(before);
+    });
+
+    it("isn't taken for the old listing in MANA the reads may still tell of", async () => {
+      const wallet = fakeWallet();
+      [known, rowsOnly] = [[["7", 25], ["8", 0]], true];
+      open(wallet);
+      expect(await row("Cyber Boots")).toHaveTextContent(/On sale for\s*0\.00/);
+      listed(wallet.address);
+      expect(await row("Cyber Boots")).toHaveTextContent(/On sale for\s*15/);
+    });
+
+    it("offers no discount on its word alone", async () => {
+      const wallet = fakeWallet();
+      known = [];
+      open(wallet);
+      await row("Cyber Boots");
+      listed(wallet.address);
+      expect(await row("Cyber Boots")).toHaveTextContent(/On sale for\s*15/);
+      expect(screen.queryByRole("button", { name: /discount/i })).toBeNull();
+      known = [["8", 15]];
+      await pass(3_500);
+      expect((await screen.findAllByRole("button", { name: /discount/i })).length).toBeGreaterThan(0);
+    });
+
+    // Collections are managed in a tab of their own, so nothing in this one hears of it.
+    it.each(["cancelled", "sold"])("stops saying so when the listing is %s before the reads ever had it", async (end) => {
+      const wallet = fakeWallet();
+      status = "unknown";
+      open(wallet);
+      await row("Cyber Boots");
+      listed(wallet.address);
+      await pass(3_500);
+      status = "open";
+      await pass(6_500);
+      expect(await row("Cyber Boots")).toHaveTextContent(/On sale for\s*15/);
+      status = end;
+      await pass(12_500);
+      expect(await row("Cyber Boots")).toHaveTextContent("Not listed");
+      expect(within(await row("Cyber Boots")).getByTestId("store-item-list")).toBeInTheDocument();
+      const before = reads;
+      await pass(60_000);
+      expect(reads).toBe(before);
+    });
+
+    it("says what the reads say once ten minutes pass without it", async () => {
+      const wallet = fakeWallet();
+      open(wallet);
+      await row("Cyber Boots");
+      listed(wallet.address);
+      expect(await row("Cyber Boots")).toHaveTextContent(/On sale for\s*15/);
+      await pass(9 * 60_000);
+      expect(await row("Cyber Boots")).toHaveTextContent(/On sale for\s*15/);
+      await pass(2 * 60_000);
+      expect(await row("Cyber Boots")).toHaveTextContent("Not listed");
+    });
+
+    it("is another account's to tell nobody, and forgotten once its creator signs out", async () => {
+      const wallet = fakeWallet();
+      open(wallet);
+      await row("Cyber Boots");
+      listed(BOOK.reseller);
+      expect(await row("Cyber Boots")).toHaveTextContent("Not listed");
+      listed(wallet.address);
+      expect(await row("Cyber Boots")).toHaveTextContent(/On sale for\s*15/);
+      act(() => purchasesChangeHands(null, wallet.address));
+      expect(await row("Cyber Boots")).toHaveTextContent("Not listed");
+    });
+  });
+
   it("the discounts tab says when the creator's discounts cannot be read, and the tab follows the URL", async () => {
     mountShop({
       path: "/shop/my-store?tab=discounts",
@@ -1152,6 +1275,75 @@ describe("My store", () => {
         await new Promise((r) => setTimeout(r, 25));
       });
       expect(wallet.sent).toHaveLength(0);
+    });
+
+    describe("once it ended, while the server still has it running", () => {
+      const KEPT = "dcl-shop-ended-discounts:v1";
+      const open = (wallet: ReturnType<typeof fakeWallet>, status = "active", signer = wallet.address) =>
+        mountShop({ path: "/shop/my-store?tab=discounts", who: "web3", wallet, routes: storeRoutes([{ method: "GET", path: /^\/v1\/coupons$/, reply: () => ({ body: { data: [{ ...runningSale(signer), status }] } }) }]) });
+      const end = async () => {
+        fireEvent.click(await screen.findByTestId("creator-sale-end"));
+        fireEvent.click(screen.getByTestId("creator-sale-end-confirm"));
+        await waitFor(() => expect(screen.getByTestId("creator-sale")).toHaveAttribute("data-status", "cancelled"));
+      };
+      /** What a reload leaves: the browser's storage, and none of the page's memory. */
+      const reload = () => {
+        const kept = sessionStorage.getItem(KEPT);
+        resetConfirmedForTests();
+        if (kept !== null) sessionStorage.setItem(KEPT, kept);
+      };
+
+      it("still says it ended early after a reload, with nothing to end again", async () => {
+        const wallet = fakeWallet();
+        const view = open(wallet);
+        await end();
+        view.unmount();
+        reload();
+        open(wallet);
+        expect(await screen.findByTestId("creator-sale")).toHaveTextContent("Ended early");
+        expect(screen.queryByTestId("creator-sale-end")).toBeNull();
+        expect(wallet.sent).toHaveLength(1);
+        // Only what it takes to say so: no signature.
+        expect(Object.keys(JSON.parse(sessionStorage.getItem(KEPT)!)[0]).sort()).toEqual(["account", "at", "id"]);
+        act(() => purchasesChangeHands(null, wallet.address));
+        expect(sessionStorage.getItem(KEPT)).toBeNull();
+      });
+
+      it("doesn't count it as running in the store's overview", async () => {
+        open(fakeWallet());
+        await screen.findByTestId("creator-sale");
+        expect(screen.getByTestId("store-tab-discounts")).toHaveTextContent("1");
+        await end();
+        expect(screen.getByTestId("store-tab-discounts")).not.toHaveTextContent("1");
+      });
+
+      it("leaves another end of it for the server to tell", async () => {
+        const wallet = fakeWallet();
+        const view = open(wallet);
+        await end();
+        view.unmount();
+        reload();
+        open(wallet, "exhausted");
+        expect(await screen.findByTestId("creator-sale")).toHaveAttribute("data-status", "exhausted");
+      });
+
+      it("forgets it after a day, and what isn't a record", async () => {
+        const wallet = fakeWallet();
+        sessionStorage.setItem(KEPT, JSON.stringify([null, { id: "audit" }, { account: wallet.address.toLowerCase(), id: "audit", at: Date.now() - 25 * 3_600_000 }]));
+        open(wallet);
+        expect(await screen.findByTestId("creator-sale")).toHaveAttribute("data-status", "active");
+      });
+
+      it("keeps nothing of one the chain didn't end", async () => {
+        const wallet = fakeWallet();
+        const request = wallet.request.bind(wallet);
+        wallet.request = (async (args: { method: string }) => (args.method === "eth_sendTransaction" ? Promise.reject(Object.assign(new Error("User rejected the request."), { code: 4001 })) : request(args as never))) as typeof wallet.request;
+        open(wallet);
+        fireEvent.click(await screen.findByTestId("creator-sale-end"));
+        fireEvent.click(screen.getByTestId("creator-sale-end-confirm"));
+        await screen.findByTestId("creator-sale-end-error");
+        expect(sessionStorage.getItem(KEPT)).toBeNull();
+      });
     });
 
     it("sends nothing once the creator has left for another tab", async () => {

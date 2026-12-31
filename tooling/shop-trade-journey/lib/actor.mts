@@ -17,7 +17,7 @@ import { maskAddresses } from "./report.mts";
 import { answer, PAGE_PROVIDER, testnetWallet, type TestnetWallet } from "./wallet.mts";
 
 /** One answer of the Shop's relay: the hash of the call it sent, or none when it refused, and then what it said. */
-export type RelayAnswer = { notSent?: boolean; status: number; hash: Hex | null; message?: string; code?: string };
+export type RelayAnswer = { notSent?: boolean; status: number; hash: Hex | null; unconfirmed?: Hex; message?: string; code?: string };
 /** Why the relay takes no more calls for now, from what it answered, or null. A wallet asked to pay for them all is no failure of the Shop. */
 export function relayFull(actors: Pick<Actor, "name" | "relay">[]): string | null {
   for (const { name, relay } of actors) {
@@ -35,9 +35,25 @@ export type Actor = {
 /** The transaction that the relay sent for a call, "none" when it said that it sent nothing, or null when nobody can tell. */
 type Relayed = Hex | "none" | null;
 
+/** A timeout can identify a transaction without confirming submission. */
+export function timeoutHash(status: number, message: unknown): Hex | undefined {
+  if (status !== 504 || typeof message !== "string") return;
+  return message.match(/\btransaction\s+(0x[\da-f]{64})\b/i)?.[1] as Hex | undefined;
+}
+
+function recordReply(wallet: TestnetWallet, answer: RelayAnswer) {
+  if (answer.hash) wallet.onDispatched?.(answer.hash, "relay");
+  else if (answer.unconfirmed) wallet.onDispatched?.(answer.unconfirmed, "unconfirmed");
+}
+
 function result(status: number, body: unknown): RelayAnswer {
   const { txHash, message, code, not_sent } = (body ?? {}) as Record<string, unknown>;
-  if (typeof txHash === "string" && /^0x[0-9a-fA-F]{64}$/.test(txHash)) return { status, hash: txHash as Hex };
+  const hash = typeof txHash === "string" && /^0x[0-9a-fA-F]{64}$/.test(txHash) ? txHash as Hex : undefined;
+  if (status === 504) {
+    const unconfirmed = hash ?? timeoutHash(status, message);
+    if (unconfirmed) return { status, hash: null, unconfirmed };
+  }
+  if (hash) return { status, hash };
   const notSent = not_sent === true || (status === 429 && code === "rate_limited" && not_sent === undefined);
   return { status, hash: null, ...(notSent ? { notSent } : {}), ...(typeof message === "string" ? { message } : {}), ...(typeof code === "string" ? { code } : {}) };
 }
@@ -50,7 +66,7 @@ export function forwarding(a: Pick<Actor, "relayed" | "wallet">) {
   return (status: number, body: unknown) => {
     const answer = result(status, body);
     a.relayed[index] = Promise.resolve(outcome(answer));
-    if (answer.hash) a.wallet.onDispatched?.(answer.hash, "relay");
+    recordReply(a.wallet, answer);
   };
 }
 
@@ -144,21 +160,28 @@ export async function openActor(
       if (!next.holds) throw new Error("this window only takes a wallet that sends nothing");
       current = next;
     };
-    // Only the Shop's own top-level page may reach the wallet: no iframe, no other origin.
+    // The game can read connected accounts. Only the shell can connect, sign or send.
     await context.exposeBinding("__e2eWallet", (source, req: { method: string; params?: unknown[] }) => {
-      const origin = URL.parse(source.frame.url())?.origin ?? "a page with no address";
+      const url = URL.parse(source.frame.url());
+      const origin = url?.origin ?? "a page with no address";
+      const site = new URL(sites).origin;
+      if (opts.inWorld && !opts.singlePage && !opts.originalPageOnly && req.method === "eth_accounts" &&
+          source.page === page && origin === site && url?.pathname === "/play/app.html" &&
+          source.frame.parentFrame() === page.mainFrame() && URL.parse(page.mainFrame().url())?.origin === site) {
+        return answer(current, req);
+      }
       const second = active && review && source.page === review && current === wallet && wallet.holds && checkedRelay(wallet);
-      if ((opts.singlePage || opts.originalPageOnly || (opts.inWorld && !opts.holds)) &&
-          ((source.page !== page && !second) || source.frame !== source.page.mainFrame() || origin !== new URL(sites).origin)) {
+      if ((opts.singlePage || opts.originalPageOnly || opts.inWorld) &&
+          ((source.page !== page && !second) || source.frame !== source.page.mainFrame() || origin !== site)) {
         cut.push("Only the original Shop page may ask the wallet");
         return { error: { code: 4100, message: "Unexpected wallet source" } };
       }
       if (observers.has(source.page)) {
-        if (origin === new URL(sites).origin && source.frame === source.page.mainFrame() &&
+        if (origin === site && source.frame === source.page.mainFrame() &&
             [...READS, "eth_accounts", "eth_chainId", "net_version"].includes(req.method)) return answer(current, req);
         return { error: { code: 4100, message: "Read-only tab" } };
       }
-      if (origin !== new URL(sites).origin) return answer(current, req, origin);
+      if (origin !== site) return answer(current, req, origin);
       return answer(current, req, source.frame === source.page.mainFrame() ? undefined : `a frame of ${origin}`);
     });
     const provider = await context.addInitScript(PAGE_PROVIDER);
@@ -202,7 +225,7 @@ export async function openActor(
     relay.push(answer);
     relayed[pending.index] = Promise.resolve(outcome(answer));
     pending.tell(outcome(answer));
-    if (answer.hash) wallet.onDispatched?.(answer.hash, "relay");
+    recordReply(wallet, answer);
   };
   const relayReply = (request: PageRequest) => {
     if (!answers.has(request)) relayed.push(new Promise(tell => answers.set(request, { index: relayed.length, tell })));

@@ -22,6 +22,7 @@ import { PayFeeBody, payOffer } from "../../market/components/payFee";
 import { retryOf, TryAgainBody } from "../../market/components/tryAgain";
 import { useRelaysOnly, useShopProvider, useSignsInApp, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
 import { createPrimaryUsdPeggedListing, ensureMinter, isMarketplaceMinter, primaryListingUses, usdCentsToUsdWei } from "../../market/lib/trades";
+import { confirmItemListed } from "../../market/lib/confirmed-sales";
 import { WalletAccountChangedError } from "../../market/lib/tx";
 import type { PublishableItem } from "@shop/market/collections";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
@@ -132,6 +133,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
         });
         progress("Publishing your item…");
         const created = await postListingWithRetry(trade, { review });
+        if (account) confirmItemListed({ account, contractAddress: item.contractAddress, itemId: item.blockchainItemId, priceCredits: value, tradeId: created.id });
         // What an import left unlisted is for sale again.
         if (account) settleMoving(account, (m) => sameAddress(m.contractAddress, item.contractAddress) && m.itemId === item.blockchainItemId);
         await qc.invalidateQueries({ queryKey: ["store-sale-state"] });

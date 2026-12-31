@@ -92,9 +92,12 @@ step. Before running again:
 Creator sales follow decentraland.org's `dapps-shop-creator-sales` rollout flag, and My Store its
 `dapps-shop-my-store` flag. Both are off, so the loop turns them on in both browsers the way a host does
 (`window.__SHOP_FLAGS__`). The preflight reads the item's
-MANA price, checks the buyer can pay it, and refuses a collection that still has a live discount. If a step
-fails after the discount starts, the loop still ends it. The MANA purchase must cost less than the regular
-price, and the credits purchase must leave the buyer's MANA untouched.
+MANA price, checks the buyer can pay it, and refuses a collection that still has a live discount. The MANA
+purchase must cost less than the regular price, and the credits purchase must leave the buyer's MANA untouched.
+
+If a step fails after the discount starts, the loop tries to end it unless it already requested the end.
+An unanswered relay request or a failure to save a relay hash stops both wallets and skips this cleanup.
+Reconcile the payment, then end any remaining discount by hand in My Store.
 
 Each run mints two units, so it runs while the item has supply. The seller needs a little POL, and the
 buyer POL and enough MANA for one unit at the discounted price.
@@ -543,8 +546,11 @@ cannot save a relay hash, reconcile the payment before starting another paid run
 not confirm that the transaction was mined.
 
 The console runner `journey.mts` saves wallet and relay hashes in `state/shop-trade-journey/<date>-<time>-journey/transactions.json`.
-If the console runner cannot save a relay hash, it prints the hash and stops both wallets until the run ends.
-Reconcile the payment before starting a new journey.
+A relay timeout can name a transaction whose submission is still uncertain. Look for its hash under
+`unconfirmed` in the console file or in the step notes for a scenario or collection.
+An unanswered relay request stops both console wallets. If saving a relay hash fails, the runner prints
+the hash and also stops both wallets. Reconcile the payment and end any live discount by hand in My Store
+before starting another journey.
 
 The separate administrator command `grant-credits-signer.mts` prints its transaction hash after submission and has
 no recovery file.
