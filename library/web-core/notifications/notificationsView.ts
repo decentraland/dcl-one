@@ -217,12 +217,13 @@ const profilePath = (address: unknown, tab = ""): string | null =>
   typeof address === "string" && /^0x[0-9a-fA-F]{40}$/.test(address) ? `/profile/${address.toLowerCase()}${tab}` : null;
 
 /**
- * Where a notification leads: its own link; for a streaming one its scene, which `url` names; for a friend request
- * the sender's profile, where it is accepted or rejected; for a referral the referrer's rewards. The `url` of a
- * referral or a World names a page this site doesn't have.
+ * Where a notification leads: its own link; for a streaming one its scene, which `url` names, unless it tells that the
+ * World's scene is gone; for a friend request the sender's profile, where it is accepted or rejected; for a referral the
+ * referrer's rewards. The `url` of a referral or a World names a page this site doesn't have.
  */
 export function notificationLink(n: Notification | null | undefined): string | null {
-  const l = n?.metadata?.link ?? (n?.type?.startsWith("streaming_") ? n.metadata?.url : undefined);
+  const gone = n?.type === "streaming_place_updated" && n.metadata?.isWorld === true;
+  const l = n?.metadata?.link ?? (n?.type?.startsWith("streaming_") && !gone ? n.metadata?.url : undefined);
   if (typeof l === "string" && (/^https?:\/\//.test(l) || /^\/(?!\/)[a-zA-Z0-9/_?#=&.,%-]*$/.test(l))) return l;
   if (n?.type?.startsWith("referral_")) return profilePath(n.metadata?.address, "/referral-rewards");
   if (n?.type !== "social_service_friendship_request") return null;

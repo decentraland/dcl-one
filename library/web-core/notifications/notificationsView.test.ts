@@ -107,6 +107,10 @@ describe("the row view", () => {
     expect(notificationLink(row({ type, metadata: { url: "javascript:alert(1)" } }))).toBeNull();
     expect(notificationLink(row({ type, metadata: { url, link: "/social" } }))).toBe("/social");
     expect(notificationLink(row({ metadata: { url } }))).toBeNull();
+    const updated = (isWorld: boolean) => notificationLink(row({ type: "streaming_place_updated", metadata: { url, isWorld } }));
+    expect(updated(false)).toBe(url);
+    // The World's scene is gone, so its link would lead nowhere.
+    expect(updated(true)).toBeNull();
     const worlds = "https://decentraland.org/builder/worlds?tab=dcl";
     expect(notificationLink(row({ type: "worlds_missing_resources", metadata: { url: worlds } }))).toBeNull();
   });
