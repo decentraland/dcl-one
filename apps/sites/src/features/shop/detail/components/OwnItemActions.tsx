@@ -17,7 +17,7 @@ import { PrimaryListModal } from "../../seller/components/PrimaryListModal";
 import { RemoveItemListing } from "../../seller/components/RemoveItemListing";
 import { listingOver, useCreations } from "../../seller/hooks";
 
-/** `managed`: a sale for Credits, by its listing. `elsewhere`: in MANA, or an old store price. */
+/** `managed`: a sale for Credits, by its listing and the price that one has, before any discount. `elsewhere`: in MANA, or an old store price. */
 export type OwnSale = { kind: "none" } | { kind: "managed"; tradeId: string; credits: number } | { kind: "elsewhere" };
 
 type Props = {

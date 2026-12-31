@@ -1532,7 +1532,7 @@ export default function ItemDetail() {
                     itemId={routeItemId}
                     chainId={current.chainId as ChainId}
                     asset={{ category: current.category, name: current.name, image: current.thumbnail, rarity: current.rarity }}
-                    sale={!ownSale || !isListingForSale(current) || !listing ? { kind: "none" } : current.source === "native" && current.tradeId ? { kind: "managed", tradeId: current.tradeId, credits: current.priceCredits } : { kind: "elsewhere" }}
+                    sale={!ownSale || !isListingForSale(current) || !listing ? { kind: "none" } : current.source === "native" && current.tradeId ? { kind: "managed", tradeId: current.tradeId, credits: current.compareAtCredits ?? current.priceCredits } : { kind: "elsewhere" }}
                     stock={supply}
                     listed={listedHere && readListing?.tradeId !== listedHere.tradeId ? listedHere : undefined}
                     behind={goneHere}

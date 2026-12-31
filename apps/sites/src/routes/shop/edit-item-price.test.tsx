@@ -158,8 +158,10 @@ describe("a creator edits the price of their item", () => {
     const { relayed } = await open("web3");
     const price = await screen.findByLabelText("Price");
     const button = () => screen.getByRole("button", { name: "Update price" });
-    fireEvent.change(price, { target: { value: "16" } });
-    await waitFor(() => expect(button()).toBeEnabled());
+    for (const value of ["16", "12"]) {
+      fireEvent.change(price, { target: { value } });
+      await waitFor(() => expect(button()).toBeEnabled());
+    }
     for (const value of ["15", "2.5", ""]) {
       fireEvent.change(price, { target: { value } });
       expect(button()).toBeDisabled();

@@ -618,6 +618,18 @@ describe("the item route (a collection item, sold by its creator)", () => {
       expect(screen.getByLabelText("Price")).toHaveValue("12");
     });
 
+    it("should edit the listing's own price while a discount runs, not the discounted one", async () => {
+      record(990);
+      const row = { ...PRIMARY_WEARABLE, priceCredits: 80, compareAtCredits: 100, saleEndsAt: Math.floor(Date.now() / 1000) + 86_400 };
+      const wallet = { request: async () => [CREATOR] } as never;
+      itemPage({ overrides: { ...reads(() => row), [`/v1/trades/${row.tradeId}`]: () => new Promise(() => {}) }, host: { ...fixtureHost("web3", CREATOR), provider: () => wallet }, remoteFlags: { "dapps-shop-creator-sales": true } });
+      await waitFor(() => expect(screen.getByTestId("own-item-edit")).toBeEnabled());
+      expect(screen.getByTestId("item-price")).toHaveTextContent("80");
+      fireEvent.click(screen.getByTestId("own-item-edit"));
+      await screen.findByRole("dialog", { name: "Edit price" });
+      expect(screen.getByLabelText("Price")).toHaveValue("100");
+    });
+
     it("should keep an open dialog when its listing is taken down and the reads that would name the item fail", async () => {
       record(990);
       let down = false;
