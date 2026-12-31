@@ -356,13 +356,9 @@ async fn a_title_names_the_creators_claimed_name_and_a_taken_title_gets_the_cont
     .execute(&e.pool)
     .await
     .unwrap();
-    // Denied by the operator, the profile names nobody.
+    // On any of the node's denylists, the profile names nobody.
     let (denied, _) = standard_of(&e.pool, NAMED_KEY, "Denied", true).await;
-    sqlx::query("INSERT INTO content.denylist (id, added_by) VALUES ($1, 'test')")
-        .bind(&entity)
-        .execute(&e.pool)
-        .await
-        .unwrap();
+    e.state.denylist.set_remote("remote", [entity.clone()]);
     let (status, body) = send(
         &e.app,
         Some(NAMED_KEY),
@@ -379,11 +375,7 @@ async fn a_title_names_the_creators_claimed_name_and_a_taken_title_gets_the_cont
         .unwrap()["body"]["title"]
         .clone();
     assert!(!unnamed.as_str().unwrap().contains("Hatter"), "{unnamed}");
-    sqlx::query("DELETE FROM content.denylist WHERE id = $1")
-        .bind(&entity)
-        .execute(&e.pool)
-        .await
-        .unwrap();
+    e.state.denylist.set_remote("remote", []);
     let title = format!(
         "Collection '{}' created by Hatter is ready for review!",
         name.replace("🎩✨", "")

@@ -50,7 +50,6 @@ worlds = "worlds"
 builder = [
   "content.active_pointers",
   "content.content_files",
-  "content.denylist",
   "content.deployments",
   "shop.collections",
   "shop.items",

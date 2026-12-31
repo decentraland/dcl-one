@@ -5538,12 +5538,11 @@ and resolves the topic through the configured forum API. Calls hold no
 database connection.
 
 For a standard collection's creator name, builder reads, never writes,
-`content.active_pointers` (`pointer`, `entity_id`), `content.deployments`
-(`entity_id`, `entity_type`, `entity_metadata`) and `content.denylist`
-(`id`): the active profile's first avatar supplies a nonempty claimed name;
-otherwise, and for a denied profile, the address is shortened. The pointer
-key, the deployment entity index and the denylist key serve this bounded
-lookup.
+`content.active_pointers` (`pointer`, `entity_id`) and `content.deployments`
+(`entity_id`, `entity_type`, `entity_metadata`): the active profile's first
+avatar supplies a nonempty claimed name; otherwise, and for a profile the
+process's denylist projection names, the address is shortened. The pointer
+key and deployment entity index serve this bounded lookup.
 
 ## Builder validation requests workload
 
