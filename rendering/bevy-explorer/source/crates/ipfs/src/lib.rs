@@ -1247,7 +1247,8 @@ pub struct IpfsContext {
 }
 
 /// Resolve the filename as the asset reader sees it. Replacing the last path component
-/// can remove repeated separators and dot segments. The scene id must also survive intact.
+/// can remove repeated separators and dot segments. The scene id must also survive intact:
+/// the content server chose it, and with a separator in it that is another scene and file.
 fn scene_file_path(scene_hash: &str, file: &str) -> Result<(PathBuf, IpfsPath), anyhow::Error> {
     let read_path = PathBuf::from(&IpfsPath::new(IpfsType::new_content_file(
         scene_hash.to_owned(),
