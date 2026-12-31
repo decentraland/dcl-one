@@ -166,6 +166,7 @@ impl Stall {
     }
 
     /// The path blocked from `at_ms` to `end_ms`, and again every `every_ms` from then.
+    #[cfg(test)]
     pub const fn every(at_ms: f64, end_ms: f64, every_ms: f64) -> Self {
         Self {
             every_ms: Some(every_ms),
