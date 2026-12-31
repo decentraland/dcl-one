@@ -350,11 +350,13 @@ async fn ranking_upgrade_retains_nonempty_rows_and_starts_tracking_without_repla
             "/schemas/migrations/0022_social_community_ranking.sql"
         ))
     );
-    let before = chrono::Utc::now().naive_utc();
+    // The database's clock, which stamps the row, can be behind this host's.
+    let clock = "SELECT timezone('UTC', clock_timestamp())";
+    let before: chrono::NaiveDateTime = sqlx::query_scalar(clock).fetch_one(&pool).await.unwrap();
     let done = crate::db::schema_migrate::migrate(&pool, &target, migrations)
         .await
         .unwrap();
-    let after = chrono::Utc::now().naive_utc();
+    let after: chrono::NaiveDateTime = sqlx::query_scalar(clock).fetch_one(&pool).await.unwrap();
     assert_eq!(done.steps, vec!["0022_social_community_ranking"]);
     let cached: i64 = sqlx::query_scalar("SELECT count(*) FROM social.community_compliance_cache")
         .fetch_one(&pool)
