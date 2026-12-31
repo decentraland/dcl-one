@@ -2241,7 +2241,7 @@ describe("a purchase the relay turns down for its fees", () => {
     expect(asks(demo)).toBe(0);
   }, 15_000);
 
-  it("left for later, the dialog goes, its Credits are given back at once and nothing is sent", async () => {
+  it("left for later, the dialog goes, its Credits' release is asked for and nothing is sent", async () => {
     const { demo, closed } = await turnedDown();
     await act(async () => fireEvent.click(within(await choice()).getByRole("button", { name: "Try again later" })));
     await waitFor(() => expect(cancelled(demo)).toBe(1));

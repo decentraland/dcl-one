@@ -1951,7 +1951,7 @@ describe("a purchase the relay turns down on its own chain", () => {
       expect(cancels(h)).toHaveLength(method === "credits" ? 1 : 0);
     });
 
-    it("left for later: nothing is sent, and the Credits held go back at once", async () => {
+    it("left for later: nothing is sent, and the Credits held are asked to be released", async () => {
       const h = await paidWith(method);
       if (method === "mana") cover(h);
       const payFee = vi.fn(async () => null);
