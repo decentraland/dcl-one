@@ -87,17 +87,26 @@ export async function saleEnd(chainId: ChainId, sale: SignedSale, reader: Pick<C
       const contractIndex = read.contractIndex<bigint>(results);
       const signerIndex = read.signerIndex<bigint>(results);
       const past = (index: bigint | null, signed: bigint) => index !== null && index > signed;
-      const over =
+      const ended =
         cancelled.some((answer) => answer === true) ||
         uses.some((used, k) => (used ?? 0n) + keys[k]!.takes > checks.uses) ||
         past(contractIndex, checks.contractSignatureIndex) ||
         past(signerIndex, checks.signerSignatureIndex) ||
-        (now !== null && checks.expiration <= now);
-      // Not over proves that it stands only when every read answered.
-      return { of, over, stands: !over && [now, contractIndex, signerIndex, ...cancelled, ...uses].every((answer) => answer !== null) };
+        (now !== null && checks.expiration < now);
+      // The purchase also stops in its last second, which the contract still takes: that alone doesn't prove it ended.
+      const over = ended || checks.expiration === now;
+      // Not over proves that it stands only when every read answered, from a node that knows of its signature and once it is in effect.
+      const stands =
+        !over &&
+        contractIndex === checks.contractSignatureIndex &&
+        signerIndex === checks.signerSignatureIndex &&
+        now !== null &&
+        checks.effective <= now &&
+        [...cancelled, ...uses].every((answer) => answer !== null);
+      return { of, over, ended, stands };
     });
     if (!states.some(({ over }) => over)) return null;
-    return states.every(({ of, stands }) => of === "discount" || stands) ? "discount" : "sale";
+    return states.some(({ of, ended }) => of === "discount" && ended) && states.every(({ of, stands }) => of === "discount" || stands) ? "discount" : "sale";
   } catch {
     return null;
   } finally {

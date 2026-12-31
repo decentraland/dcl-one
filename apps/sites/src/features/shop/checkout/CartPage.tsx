@@ -33,7 +33,7 @@ import { ShopPaymentCtas as PaymentCtas } from "@dcl/one-ui";
 import type { CartLine } from "@shop/model/purchase";
 import { cartRails } from "@shop/checkout/lib/cart-rails";
 import { EnsureQueryClient, useShopServices } from "./services";
-import { stoppedText } from "./stoppedText";
+import { partlyPaid, stoppedText } from "./stoppedText";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { groupInFlight } from "@shop/cart/machine";
 import { PRIORITY_LINE_COUNT } from "@shop/cart/pictureConfig";
@@ -185,10 +185,10 @@ function CartScreen() {
   useEffect(() => {
     if (wasRunning.current && !co.running) {
       const failed = Object.values(co.results).find((r) => r.status === "failed" && !r.topUp);
-      if (failed?.status === "failed") setFailure({ message: stoppedText(failed.failure) });
+      if (failed?.status === "failed") setFailure({ message: stoppedText(failed.failure, partlyPaid(co.checkout?.groups ?? [], co.results)) });
     }
     wasRunning.current = co.running;
-  }, [co.running, co.results]);
+  }, [co.running, co.results, co.checkout]);
   const host = co.wallet.host;
   const inFlight = !!co.checkout && !!co.summary && !co.summary.complete;
   const lineUnitsOf = (l: (typeof co.lines)[number]) => (l.asset.token.kind === "item" ? l.quantity : 1);

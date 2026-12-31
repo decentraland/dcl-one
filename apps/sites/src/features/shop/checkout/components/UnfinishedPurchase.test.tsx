@@ -172,6 +172,18 @@ describe("the notice of a purchase whose discount ended", () => {
   });
 });
 
+describe("the notice of a purchase whose discount ended after another payment", () => {
+  it.each(["confirmed", "submitted"] as const)("keeps what it said before: %s", (status) => {
+    const failure = { kind: "refused" as const, message: "This item is no longer available, so nothing was bought.", final: true as const, gone: true as const, discountEnded: true as const };
+    const ended = payment("failed", { failure, lineIds: ["line-0"] });
+    const other = payment(status, { txHash: HASH, lineIds: ["line-1"] }, "mana");
+    // The other payment as the checkout stored it, before this page loaded: it has no result here.
+    const { notice } = show([other, ended], { results: { [ended.keyId]: { status: "failed", failure, released: [] } } });
+    expect(notice).toHaveTextContent(failure.message);
+    expect(notice).not.toHaveTextContent("This discount has ended");
+  });
+});
+
 describe("the notice of a purchase with several payments", () => {
   it("names what each one left buys, and says the others won't be charged again", () => {
     const { says, notice } = show([

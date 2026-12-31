@@ -97,6 +97,44 @@ describe("signedSaleEnded", () => {
     for (const i of ofListing) expect(await end(decodeReads(cancelled(MANAGER), i).chain)).toBe("sale");
   });
 
+  describe("a discount that was taken down, with a listing that isn't proved to stand", () => {
+    const end = (chain: Pick<FakeChain, "call">, sale: SignedSale) => saleEnd(CHAIN.POLYGON, sale, chain);
+    const takenDown = () => {
+      const chain = createFakeChain();
+      chain.signatures.push({ functionName: "cancelledSignatures", contract: MANAGER, result: true });
+      return chain;
+    };
+    const signedAt = (functionName: "contractSignatureIndex" | "signerSignatureIndex") => creatorTrade({ checks: checks({ [functionName]: 2 }), signature: `0x${"dd".repeat(65)}` });
+
+    it.each(["contractSignatureIndex", "signerSignatureIndex"] as const)("is the sale's end while the node is behind its %s, which alone stops nothing", async (functionName) => {
+      const behind = signedAt(functionName);
+      for (const trades of [[behind], [creatorTrade(), behind]]) {
+        const coupons = trades.map(() => coupon());
+        expect(await end(takenDown(), saleOf(trades, coupons))).toBe("sale");
+        expect(await end(createFakeChain(), saleOf(trades, coupons))).toBeNull();
+      }
+      const chain = takenDown();
+      chain.signatures.push({ functionName, contract: MARKET, result: 2n });
+      expect(await end(chain, saleOf([behind], [coupon()]))).toBe("discount");
+    });
+
+    it("is the sale's end while the listing isn't in effect yet, which alone stops nothing", async () => {
+      const later = creatorTrade({ checks: checks({ effective: Date.now() + DAY }) });
+      expect(await end(takenDown(), saleOf([later], [coupon()]))).toBe("sale");
+      expect(await end(createFakeChain(), saleOf([later], [coupon()]))).toBeNull();
+    });
+  });
+
+  it("says that a discount ran out only once the contract refuses it, a second after the purchase stops for it", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const expiration = Math.floor(Date.now() / 1000) * 1000 + DAY;
+    const sale = saleOf([creatorTrade({ checks: checks({ expiration: expiration + 9 * DAY }) })], [coupon({ expiration })]);
+    const at = (ms: number) => (vi.setSystemTime(ms), saleEnd(CHAIN.POLYGON, sale, createFakeChain()));
+    expect(await at(expiration - 1000)).toBeNull();
+    expect(await at(expiration)).toBe("sale");
+    expect(await at(expiration + 1000)).toBe("discount");
+  });
+
   it("ends one whose seller, or its contract, cancelled all that was signed before", async () => {
     for (const contract of [MARKET, MANAGER]) {
       for (const functionName of ["contractSignatureIndex", "signerSignatureIndex"]) {

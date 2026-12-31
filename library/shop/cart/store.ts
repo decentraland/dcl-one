@@ -17,7 +17,7 @@ import {
 } from "../model/purchase";
 import { decodePaymentMethod, decodePurchaseOffer, encodePurchaseOffer } from "../model/wire";
 import type { PaymentMethod } from "../model/settlement";
-import { creditRequestId, creditsAsked, forgetCreditRequest } from "./creditRequest";
+import { creditMayBeHeld, creditRequestId, creditsAsked, forgetCreditRequest } from "./creditRequest";
 import { applyEvent, groupUnderWay, inFlightElsewhere, movedElsewhere, newCheckout, startedElsewhere, type GroupEvent } from "./machine";
 import type { CartGroup } from "./partition";
 
@@ -90,6 +90,8 @@ export type CartStore = {
   creditRequest(group: CartGroup, lines: string, cents: number, newId: () => string): { id: string; forget(): void };
   /** What the credits asked for these groups and not yet back charge together: Credits the node holds up to it still pay for a new try. */
   creditsAsked(groups: CartGroup[]): number;
+  /** Whether an earlier request for the Credits of any of these lines may still hold some, its answer never read. */
+  creditMayBeHeld(lineIds: readonly string[]): boolean;
 };
 
 const EMPTY: CartSnapshot = Object.freeze({ account: null, lines: [], checkout: null }) as CartSnapshot;
@@ -419,6 +421,10 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
     creditsAsked(groups) {
       const { account } = current();
       return account ? creditsAsked(storage(), account, groups, now()) : 0;
+    },
+    creditMayBeHeld(lineIds) {
+      const { account } = current();
+      return !!account && creditMayBeHeld(storage(), account, lineIds, now());
     },
   };
   return store;

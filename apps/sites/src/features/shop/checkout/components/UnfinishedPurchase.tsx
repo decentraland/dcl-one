@@ -8,7 +8,7 @@ import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { chainLabel, isPolygon } from "@shop/model/chain";
 import { creditsFloor, formatMana } from "@shop/model/money";
 import type { CartLine, GroupProgress } from "@shop/model/purchase";
-import { stoppedText } from "../stoppedText";
+import { partlyPaid, stoppedText } from "../stoppedText";
 import { unanswered, UNANSWERED_TEXT } from "../unanswered";
 import type { NotTaken, UnpaidGroup } from "../useCheckout";
 import accessibility from "../../ShopAccessibility.module.css";
@@ -20,7 +20,7 @@ import accessibility from "../../ShopAccessibility.module.css";
 export function paymentState(
   payment: GroupProgress,
   result: GroupResult | undefined,
-  { othersInFlight, canSendAgain, managed }: { othersInFlight: boolean; canSendAgain: boolean; managed: boolean },
+  { othersInFlight, canSendAgain, managed, partly }: { othersInFlight: boolean; canSendAgain: boolean; managed: boolean; partly: boolean },
 ): { text: string | null; tone: Extract<AlertTone, "error" | "warning" | "info"> } {
   const wait = groupInFlight(payment) && result?.status === "pending" ? result.wait : undefined;
   const lost = unanswered(payment, canSendAgain);
@@ -36,7 +36,7 @@ export function paymentState(
       return { text: `The reservation expired before it was used.${othersInFlight ? " Nothing was charged." : ""}`, tone: "error" };
     case "failed":
       // One stored before this page loaded has no result here: the page was refreshed since, so it isn't asked for again.
-      if (result?.status === "failed" && result.failure.discountEnded) return { text: stoppedText(result.failure), tone: "error" };
+      if (result?.status === "failed" && result.failure.discountEnded) return { text: stoppedText(result.failure, partly), tone: "error" };
       return { text: payment.failure?.message ?? (result?.status === "failed" ? result.failure.message : "Failed"), tone: "error" };
     default:
       // Never sent. While another payment of the checkout is in flight it is held (executor runGroups).
@@ -115,10 +115,11 @@ export default function UnfinishedPurchase({ titleId, payments, unpaid, notTaken
   onDismiss(): void;
 }) {
   const inFlight = payments.some(groupInFlight);
+  const partly = partlyPaid(payments, results);
   const names = new Map(lines.map((l) => [l.id, lineUnits(l) > 1 ? `${l.display.name} × ${lineUnits(l)}` : l.display.name]));
   const left = payments
     .filter((p) => p.status !== "confirmed")
-    .map((payment) => ({ payment, state: paymentState(payment, results[payment.keyId], { othersInFlight: inFlight, canSendAgain, managed }) }));
+    .map((payment) => ({ payment, state: paymentState(payment, results[payment.keyId], { othersInFlight: inFlight, canSendAgain, managed, partly }) }));
   const [waited, setWaited] = useState(inFlight);
   if (inFlight && !waited) setWaited(true);
   const done = payments.filter((p) => p.status === "confirmed");
