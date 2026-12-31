@@ -1,4 +1,5 @@
-// from: auth@e081cc6:src/hooks/useAnalytics.ts (trackLoginClick, trackLoginSuccess with identifyUser, trackClick),
+// from: auth@e081cc6:src/hooks/useAnalytics.ts (trackLoginClick, trackLoginSuccess with identifyUser, trackClick,
+//       trackTermsOfServiceSuccess, trackAvatarEditSuccess),
 //       src/shared/utils/errorHandler.ts (Login Error: `error`, `context`; what it reports and what it leaves out),
 //       src/components/EmailLoginModal/useEmailOtp.ts (the OTP events), src/modules/analytics/types.ts (the names),
 //       src/shared/auth/httpClient.ts (Request interaction, the outcome events),
@@ -130,6 +131,10 @@ export type AuthTracker = {
   otpResent(): void;
   /** `Deep link auth success`: the app's sign-in request got the session (the identity was posted for it). */
   handoffSucceeded(): void;
+  /** `Terms of service success`: a new account's terms accepted and its profile saved. */
+  termsAccepted(): void;
+  /** `Avatar Edit Success`: a new account's profile saved with this look. */
+  avatarSaved(avatar: { bodyShape: string; wearables: string[] }): void;
 };
 
 const NOTHING: AuthTracker = {
@@ -140,6 +145,8 @@ const NOTHING: AuthTracker = {
   otpFailed() {},
   otpResent() {},
   handoffSucceeded() {},
+  termsAccepted() {},
+  avatarSaved() {},
 };
 
 /** A wallet address, the only account `Login Success` names. */
@@ -165,6 +172,9 @@ export function authTracker(sid: string): AuthTracker {
     },
     otpResent: () => client.track("OTP Resend", {}),
     handoffSucceeded: () => client.track("Deep link auth success", { type: "success" }),
+    termsAccepted: () => client.track("Terms of service success", { is_guest: false }),
+    avatarSaved: ({ bodyShape, wearables }) =>
+      client.track("Avatar Edit Success", { is_guest: false, avatar_shape: { bodyShape, wearables } }),
   };
 }
 

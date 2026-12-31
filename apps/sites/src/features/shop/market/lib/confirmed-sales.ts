@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { OwnedToken } from "@shop/detail/api";
 import type { ManaWei } from "@shop/model/money";
 import { itemIdFromTokenId } from "@shop/detail/lib/token-id";
+import { forgetSaleChanges } from "@/data/lib/shop/sale-changes";
 import { tokenKey } from "../store/cancelledOffers";
 
 type Change = { owner: string; at: number; wei: ManaWei; tradeId: string };
@@ -21,6 +22,9 @@ const changes = new Map<string, Change>();
 const cancelled = new Set<string>();
 const listeners = new Set<() => void>();
 let version = 0;
+
+/** What a listing is known by: a signed one by its trade, an on-chain order by its own id. The server gives an order's trade as null or empty. */
+export const listingId = (tradeId: string | null | undefined, orderId: string | null | undefined): string | undefined => tradeId || orderId || undefined;
 
 /** How a copy made here looks, from the item it is of: the server has nothing of it yet. */
 export type ItemLook = { name: string; image: string; category: "wearable" | "emote"; rarity?: string; urn?: string };
@@ -52,8 +56,11 @@ const arrived = new Set<string>();
 /** Who is signed in; undefined while no page has said. */
 let holder: string | null | undefined;
 
-/** A token this page saw leave `account`. `unchecked`: kept from before a reload, and hides nothing until the chain names another owner. */
-export type SentAway = Token & { account: string; chainId: number; at: number; standing: "unchecked" | "done" };
+/**
+ * A token this page saw leave `account`, or that may have. `unchecked`: one that may have, or kept from before a reload; it hides
+ * nothing until the chain names another owner.
+ */
+export type SentAway = Token & { account: string; chainId: number; at: number; standing: "unchecked" | "done"; /** When it was known to have left: a node can be behind that. */ stood: number };
 /** The public facts it takes to ask again after a reload. */
 const SENT_KEY = "dcl-shop-sent:v1";
 let sentAway: readonly SentAway[] | null = null;
@@ -86,11 +93,19 @@ export function confirmListed(token: Token, owner: string, wei: ManaWei, tradeId
 /** The token left `owner`: a transfer, or a sale to an offer, that this page saw confirmed. */
 export function confirmGone(token: Token & { chainId: number }, owner: string): void {
   changes.delete(keyOf(token));
+  writeLeft(token, owner, "done");
+}
+
+/** `owner`'s transfer went out, or may have: nothing is hidden until the chain names another owner, with its dialog closed too. */
+export const mayLeave = (token: Token & { chainId: number }, owner: string): void => writeLeft(token, owner, "unchecked");
+
+function writeLeft(token: Token & { chainId: number }, owner: string, standing: SentAway["standing"]): void {
   const account = owner.toLowerCase();
   if (holder !== undefined && holder !== account) return notify();
   const { contractAddress, tokenId: its, chainId } = token;
   const others = readSent().filter((s) => s.account === account && !isSent(s, token));
-  writeSent([...others, { account, contractAddress: contractAddress.toLowerCase(), tokenId: its, chainId, at: Date.now(), standing: "done" }]);
+  const now = Date.now();
+  writeSent([...others, { account, contractAddress: contractAddress.toLowerCase(), tokenId: its, chainId, at: now, standing, stood: now }]);
 }
 
 const isSent = (s: SentAway, token: Token & { chainId?: number }) => keyOf(s) === keyOf(token) && (token.chainId === undefined || s.chainId === token.chainId);
@@ -100,15 +115,15 @@ function readSent(): readonly SentAway[] {
   if (typeof window === "undefined") return NONE_SENT;
   const now = Date.now();
   return (sentAway = readKept(SENT_KEY).flatMap((v): SentAway[] =>
-    v && text(v.account) && text(v.contractAddress) && text(v.tokenId) && typeof v.chainId === "number" && typeof v.at === "number" && now - v.at < KEPT_FOR_MS
-      ? [{ account: v.account, contractAddress: v.contractAddress, tokenId: v.tokenId, chainId: v.chainId, at: v.at, standing: "unchecked" }]
+    v && text(v.account) && text(v.contractAddress) && typeof v.tokenId === "string" && /^\d+$/.test(v.tokenId) && typeof v.chainId === "number" && typeof v.at === "number" && now - v.at < KEPT_FOR_MS
+      ? [{ account: v.account, contractAddress: v.contractAddress, tokenId: v.tokenId, chainId: v.chainId, at: v.at, standing: "unchecked", stood: v.at }]
       : [],
   ));
 }
 
 function writeSent(next: readonly SentAway[]): void {
   sentAway = next;
-  keep(SENT_KEY, next.map(({ standing: _standing, ...facts }) => facts));
+  keep(SENT_KEY, next.map(({ standing: _standing, stood: _stood, ...facts }) => facts));
   notify();
 }
 
@@ -120,7 +135,7 @@ export function forgetSent(token: Token & { chainId?: number }): void {
 
 /** The chain names another owner. */
 export function sentStands(sent: SentAway): void {
-  if (readSent().some((s) => s === sent && s.standing !== "done")) writeSent(readSent().map((s) => (s === sent ? { ...s, standing: "done" } : s)));
+  if (readSent().some((s) => s === sent && s.standing !== "done")) writeSent(readSent().map((s) => (s === sent ? { ...s, standing: "done", stood: Date.now() } : s)));
 }
 
 const NONE_SENT: readonly SentAway[] = [];
@@ -134,8 +149,12 @@ export const leftHere = (all: readonly SentAway[], token: Token & { chainId: num
 export function confirmCancelled(id: string): void {
   cancelled.add(id.toLowerCase());
   for (const [key, change] of changes) if (change.tradeId.toLowerCase() === id.toLowerCase()) changes.delete(key);
+  itemsListed = itemsListed.filter((i) => i.tradeId.toLowerCase() !== id.toLowerCase());
   notify();
 }
+
+/** Whether the listing with that id was taken down here. */
+export const useCancelledHere = (id: string | null | undefined): boolean => useSyncExternalStore(subscribe, () => !!id && cancelled.has(id.toLowerCase()), () => false);
 
 const isItem = (a: { contractAddress: string; itemId: string }, b: { contractAddress: string; itemId: string }) =>
   a.itemId === b.itemId && a.contractAddress.toLowerCase() === b.contractAddress.toLowerCase();
@@ -328,6 +347,7 @@ export function purchasesChangeHands(account: string | null, before: string | nu
   }
   if (before && before.toLowerCase() !== holder) {
     forgetItemsListed(itemsListed.filter((i) => i.account === before.toLowerCase()));
+    forgetSaleChanges();
     if (readEnded().length > 0) writeEnded(readEnded().filter((d) => d.account !== before.toLowerCase()));
   }
   if (before && before.toLowerCase() !== holder && readSent().length > 0) writeSent(readSent().filter((s) => s.account !== before.toLowerCase()));
@@ -381,7 +401,7 @@ const offSale = (row: OwnedToken): OwnedToken => ({ ...row, isOnSale: false, ord
 
 /** The token as `row` tells it and what was confirmed since: `row` itself when it already has it. One given away, or bought by `viewer`, names no owner. */
 export function withConfirmed(row: OwnedToken, viewer: string | null): OwnedToken {
-  const listing = row.tradeId || row.legacyOrder?.id;
+  const listing = listingId(row.tradeId, row.legacyOrder?.id);
   const change = changes.get(keyOf(row));
   if (leftHere(readSent(), row, row.owner)) return { ...offSale(row), owner: "" };
   if (change && change.owner === row.owner.toLowerCase() && Date.now() - change.at < CONFIRMED_FOR_MS) {

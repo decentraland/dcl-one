@@ -49,7 +49,7 @@ export type ImportItem = Omit<ImportableListing, "listingType"> & {
 export class ImportRestrictedError extends Error {
   override name = "ImportRestrictedError";
   constructor() {
-    super("Only your own creations can be listed for credits. A token you own is a resale and keeps its MANA listing.");
+    super("Only your own creations can be listed for Credits. A token you own is a resale and keeps its MANA listing.");
   }
 }
 
@@ -328,6 +328,8 @@ export async function importListing(
     onPhase?: (phase: ImportPhase) => void;
     /** What is known of the old listing's cancellation, as it happens. */
     onCancellation?: (step: CancellationStep) => void;
+    /** The step that its creator chose to send from the wallet and pay the fee of. Without it only the relay sends on Polygon. */
+    paid?: "cancellation" | "approval";
     /**
      * An email account's old listing as prepared (`prepareImportRow`): cancelled as it is, never read again, through
      * `provider`, bound to that one cancellation. `opts.provider` is bound to the new listing alone.
@@ -344,7 +346,7 @@ export async function importListing(
   },
 ): Promise<Trade> {
   if (item.listingType !== "primary" || !item.itemId) throw new ImportRestrictedError();
-  if (!Number.isSafeInteger(priceCredits) || priceCredits < 1) throw new RangeError("A price is a whole number of credits, at least 1");
+  if (!Number.isSafeInteger(priceCredits) || priceCredits < 1) throw new RangeError("A price is a whole number of Credits, at least 1");
   const chainId = item.chainId as ChainId;
   // The relay sends only on Polygon: anywhere else the cancellation would be the wallet's to send, and pay for.
   if (opts.relayOnly && !isPolygon(chainId)) throw new Error("Moving a listing in with no fee works only on Polygon.");
@@ -361,12 +363,12 @@ export async function importListing(
       opts.onPhase?.({ step: "cancelling" });
       // Watched outside the cancellation's own binding: what it tells is what the bound signer did.
       const watch = watched(opts.prepared?.provider ?? opts.wallet ?? opts.provider, (step) => opts.onCancellation?.(step));
-      const cancelled = cancelTrade({ provider: watch.provider, review: opts.review, trade: old, mode: opts.relayOnly ? "gasless-only" : "auto", wait: opts.wait, onPosted: watch.onPosted });
+      const cancelled = cancelTrade({ provider: watch.provider, review: opts.review, trade: old, mode: opts.paid === "cancellation" ? "direct" : "gasless-only", wait: opts.wait, onPosted: watch.onPosted });
       opts.onPhase?.({ step: "confirming-cancel" });
       try {
         await cancelled;
       } catch (e) {
-        // A relay-only cancellation wraps what happened to it, which may still say that nothing went out.
+        // A relayed cancellation wraps what happened to it, which may still say that nothing went out.
         watch.ended(e instanceof GaslessCancelFailedError ? e.original : e);
         throw e;
       }
@@ -376,7 +378,7 @@ export async function importListing(
   }
   try {
     opts.onPhase?.({ step: "authorising" });
-    await ensureMinter({ provider: opts.provider, review: opts.review, account: opts.account, contractAddress: item.contractAddress, chainId, wait: opts.wait });
+    await ensureMinter({ provider: opts.provider, review: opts.review, account: opts.account, contractAddress: item.contractAddress, chainId, wait: opts.wait, paid: opts.paid === "approval" });
     opts.onPhase?.({ step: "signing" });
     const now = (opts.now ?? Date.now)();
     const trade = await createPrimaryUsdPeggedListing(

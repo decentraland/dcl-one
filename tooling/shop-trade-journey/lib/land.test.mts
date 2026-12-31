@@ -7,7 +7,7 @@ import { askedToSend, askedToSign, CALLS, tokenWords, type Asked } from "./asked
 import { AMOY_MANA, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_RENTALS } from "./contracts.mts";
 import { Waiting, type StepTools } from "./evidence.mts";
 import { TWO_DAYS } from "./case.mts";
-import { canRent, cantRent, sellsAndRents, overRentals, seesItsCount, rentalOf, saleAfterClaim, rentalEndsOnChain } from "./land.mts";
+import { canRent, cantRent, pressed, sellsAndRents, overRentals, seesItsCount, rentalOf, saleAfterClaim, rentalEndsOnChain } from "./land.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 import type { Context, Person } from "./scenarios.mts";
 import { seesAllowance, seesApproval } from "./stage.mts";
@@ -273,6 +273,17 @@ describe("claiming the LAND that was on sale when rented", () => {
     } as unknown as StepTools);
     await assert.rejects(run(), (e) => e instanceof Waiting && e.message === TWO_DAYS);
     await assert.rejects(run(new Error("RPC failed")), /RPC failed/);
+  });
+
+  it("presses the owner's button by its whole name", async () => {
+    const visit = (names: string[], wanted: string) => {
+      type Asked = { name: string; exact?: boolean };
+      const found = (role: string, { name, exact }: Asked) => (role === "button" ? names : []).filter((n) => (exact ? n === name : n.toLowerCase().includes(name.toLowerCase())));
+      const locator = (hits: string[]): unknown => ({ hits, or: (other: { hits: string[] }) => locator([...hits, ...other.hits]), first: () => hits[0] });
+      return pressed({ getByRole: (role: string, asked: Asked) => locator(found(role, asked)) } as never, wanted) as unknown;
+    };
+    for (const other of ["Remove rent listing", "Edit rent listing", "List for rent again"]) assert.equal(visit([other], "Rent"), undefined);
+    assert.equal(visit(["Edit rent listing", "Rent"], "Rent"), "Rent");
   });
 
   it("reports both prices independently, also when only one surface offers the sale", async (t) => {

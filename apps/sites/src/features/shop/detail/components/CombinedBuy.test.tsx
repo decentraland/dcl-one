@@ -6,7 +6,7 @@ import "../../test-setup";
 // credit. The hook is drawn by a plain harness (Split, below); Buy now's own screens for it are BuyModal.test's.
 
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { decodeFunctionData, type Hex } from "viem";
@@ -18,6 +18,8 @@ import { CREDITS_MANAGER_ABI, OFFCHAIN_META_TX_ABI } from "@shop/checkout/chain/
 
 import { requireContracts } from "@dcl/one-ui/apps/shop/checkout/chain/contracts";
 import { batchAuthorization, type createFakeLocks, creatorTrade, mintLog, relayedApproval, splitSaleTransaction, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { inTurn } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
+import { freshReview } from "@dcl/one-ui/apps/shop/checkout/fresh-review";
 import { encodeExecuteMetaTransaction } from "@dcl/one-ui/apps/shop/checkout/chain/metatx";
 import { encodeAuthorizationCall, exactGrantLock, getManaSpendingAuthorization, metaTxTargetFor } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
 import { webLock } from "@web-core/web-lock";
@@ -2173,6 +2175,72 @@ describe("a split whose outcome is not known", () => {
     expect(await screen.findByTestId("combined-success", {}, { timeout: 5000 })).toBeTruthy();
     expect(demo.relay.posts.map(relayedApproval).filter((a) => a !== null)).toHaveLength(1);
     expect(authorizations(demo)).toBe(1);
+  });
+});
+
+describe("an approval the wallet never answered for", () => {
+  const GAP = 13n * 10n ** 17n;
+  /** One asked of the wallet from another page, with no word of whether it went. */
+  const lost = (amount: bigint) => {
+    const manager = getManaSpendingAuthorization(CHAIN.POLYGON, requireContracts(CHAIN.POLYGON).creditsManager!.address);
+    return inTurn({ chainId: CHAIN.POLYGON, from: BOOK.buyer, to: manager.contractAddress, data: encodeAuthorizationCall(manager, true, amount) }, "wallet", { review: freshReview(), reads: { nonce: async () => 0n, over: async () => false } }, async (turn) => void turn.open());
+  };
+  const asked = (demo: ReturnType<typeof setup>["demo"]) => demo.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction").length;
+  const approve = async () => {
+    await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
+    await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action")));
+    return screen.findByTestId("authorize-step-warned", {}, { timeout: 5000 });
+  };
+  const settle = (ms: number) => act(async () => void (await new Promise((r) => setTimeout(r, ms))));
+
+  it.each([
+    ["this much", GAP, "to allow this MANA."],
+    ["another amount", 7n, "to allow a different amount of MANA."],
+  ])("of %s: says so before it asks for anything, and Try again buys with one approval of the MANA shown", async (_case, amount, said) => {
+    await lost(amount);
+    const { demo } = setup();
+    expect(await approve()).toHaveTextContent(`We couldn't confirm an earlier try ${said} It may still go through and replace the amount you allow now, even after you buy.`);
+    expect([asked(demo), demo.relay.posts.length, demo.shop.log.some((r) => r.name === "authorizeCredit")]).toEqual([0, 0, false]);
+    await settle(600);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
+    expect(await screen.findByTestId("combined-success", {}, { timeout: 5000 })).toBeTruthy();
+    expect(demo.relay.posts.map(relayedApproval).filter((a) => a !== null)).toEqual([expect.objectContaining({ amount: GAP })]);
+    expect(demo.wallet.sent).toHaveLength(0);
+  });
+
+  it("closed on the warning, the next purchase starts with nothing chosen, though it asks for the same MANA", async () => {
+    await lost(GAP);
+    const { demo } = setup();
+    const warned = await approve();
+    await act(async () => fireEvent.click(within(warned).getByRole("button", { name: "Close" })));
+    expect(screen.getByTestId("combined-buy")).toHaveAttribute("data-phase", "error");
+    await settle(600);
+    await approve();
+    expect([asked(demo), demo.relay.posts.length]).toEqual([0, 0]);
+  });
+
+  it("the page moves to another listing with the warning open: Try again sends nothing", async () => {
+    await lost(GAP);
+    const { demo, setChanged } = setup();
+    await approve();
+    await settle(600);
+    const again = screen.getByRole("button", { name: "Try again" });
+    setChanged(true);
+    await act(async () => fireEvent.click(again));
+    await settle(50);
+    expect([asked(demo), demo.relay.posts.length]).toEqual([0, 0]);
+    expect(screen.queryByTestId("combined-success")).toBeNull();
+  });
+
+  it("one that had gone through needs no choice: the press buys", async () => {
+    await lost(GAP);
+    const { demo } = setup();
+    await approve();
+    await settle(600);
+    demo.chain.allowances.set(`${CHAIN.POLYGON}:${demo.wallet.account.toLowerCase()}:${requireContracts(CHAIN.POLYGON).creditsManager!.address.toLowerCase()}`, GAP);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
+    expect(await screen.findByTestId("combined-success", {}, { timeout: 5000 })).toBeTruthy();
+    expect(demo.relay.posts.map(relayedApproval).filter((a) => a !== null)).toEqual([]);
   });
 });
 

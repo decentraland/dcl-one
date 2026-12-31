@@ -14,7 +14,7 @@ export default mergeConfig(
           extends: true,
           test: {
             name: "sites",
-            setupFiles: ["./test/unit/email-account-copy.ts"],
+            setupFiles: ["./test/unit/email-account-copy.ts", "../../library/ui/apps/shop/checkout/attempts-setup.ts"],
             exclude: ["**/node_modules/**", "**/dist/**", "test/e2e/**", "src/**/*.browser.test.ts"],
           },
         },

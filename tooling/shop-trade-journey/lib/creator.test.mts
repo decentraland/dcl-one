@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseEther } from "viem";
+import { encodeFunctionData, parseEther, toHex, type Hex } from "viem";
+import { CALLS } from "./asked.mts";
+import { envelope } from "./polygon-relay.mts";
 import { CASES } from "./cases.mts";
 import { onPaper, type Context } from "./scenarios.mts";
-import { creatorCollections, listingAction, hatsBlocked, hatsSelection, PREPARE_HATS, usesHats, HATS, type Made } from "./creator.mts";
+import { creatorCollections, firstSale, KEPT, leftOpen, listingAction, hatsBlocked, hatsSelection, PREPARE_HATS, usesHats, HATS, type Made } from "./creator.mts";
 import { Waiting } from "./evidence.mts";
 import { AMOY } from "./places.mts";
 
@@ -29,9 +31,9 @@ test("only an explicit single command can prepare the collection", () => {
   assert.equal(onPaper(PREPARE_HATS, true).filter(s => s.asks).length, 2);
 });
 
-test("nine cases require both existing listings without preparing them, also with gas", async t => {
+test("eleven cases require both existing listings without preparing them, also with gas", async t => {
   const cases = CASES.filter(s => usesHats(s.id));
-  assert.deepEqual(cases.map(s => s.id).sort(), ["UC-05c", "UC-05f", "UC-22b", "UC-22e", "UC-22f", "UC-23a", "UC-23b", "UC-24a", "UC-24b"]);
+  assert.deepEqual(cases.map(s => s.id).sort(), ["UC-02f", "UC-05c", "UC-05f", "UC-22b", "UC-22c", "UC-22e", "UC-22f", "UC-23a", "UC-23b", "UC-24a", "UC-24b"]);
   let allowed = true, flag = false, listed = true, owner = AMOY.mana;
   const hat = { name: "Hat not on sale", itemId: "2", category: "wearable", available: 2, isOnSale: false, contractAddress: AMOY.mana };
   const emote = { ...hat, name: "Emote not on sale", category: "emote", itemId: "3" };
@@ -46,7 +48,7 @@ test("nine cases require both existing listings without preparing them, also wit
     readContract: async ({ functionName }: { functionName: string }) => functionName === "name" ? HATS : functionName === "creator" ? owner : allowed,
   } } as unknown as Context;
   const why = (id: string) => hatsBlocked(id, c.sites, c.a.address, c.chain);
-  for (const id of ["UC-23a", "UC-23b"]) assert.match((await why(id))!, /dapps-offchain-public-item-orders/);
+  for (const id of ["UC-22b", "UC-23a", "UC-23b"]) assert.match((await why(id))!, /dapps-offchain-public-item-orders/);
   flag = true;
   for (const gas of [false, true]) for (const scenario of cases) {
     const first = scenario.steps({ ...c, gas })[0]!;
@@ -86,4 +88,46 @@ test("a missing or differently priced discount seed never waits for a price or r
     assert.throws(() => discountListing({ ...live, currency: "MANA" }, gas), Waiting);
   }
   assert.throws(() => discountListing({ ...hat, trade: "existing" }, true), Waiting);
+});
+
+test("a permission named only by the relay's 504 is turned off again, once its transaction is confirmed", async () => {
+  const enable = encodeFunctionData({ abi: CALLS, functionName: "setMinters", args: [[AMOY.marketplace], [true]] });
+  const disable = encodeFunctionData({ abi: CALLS, functionName: "setMinters", args: [[AMOY.marketplace], [false]] });
+  const signature = ("0x" + "23".repeat(64) + "1b") as Hex;
+  const [from, collection] = [toHex(5, { size: 20 }), toHex(6, { size: 20 })];
+  const [hash, own, blockHash] = [71, 72, 73].map(n => toHex(n, { size: 32 })) as [Hex, Hex, Hex];
+  for (const mode of ["confirmed", "other call", "reverted", "no hash", "two replies"]) {
+    let enabled = false;
+    const sends: Hex[] = [];
+    const a = { address: from, relayed: [] as Promise<Hex | null>[], relay: [] as object[], wallet: {
+      sent: [], submissions: 0, sendOwn: async (tx: { data: Hex }) => { sends.push(tx.data); enabled = false; return own; },
+    } as Record<string, unknown> };
+    const input = envelope(from, enable, signature, true);
+    const chain = {
+      chain: AMOY.chain, getChainId: async () => AMOY.chain.id, getBlockNumber: async () => 9n,
+      readContract: async ({ functionName }: { functionName: string }) => functionName === "name" ? KEPT : functionName === "creator" ? from : enabled,
+      waitForTransactionReceipt: async (q: { hash: Hex }) => ({ transactionHash: q.hash, to: collection, blockHash, blockNumber: 8n,
+        status: mode === "reverted" ? "reverted" : "success" }),
+      getTransaction: async () => ({ hash, chainId: AMOY.chain.id, value: 0n, blockHash, blockNumber: 8n, to: collection,
+        input: mode === "other call" ? "0x1234" : input }),
+    };
+    const { check, restore } = firstSale({ a, chain, gas: true } as unknown as Context);
+    await check({ contract: collection } as Made).catch((error: Error) => { throw new Error(mode + ": " + error.message); });
+    (a.wallet.signedMeta as (...args: unknown[]) => void)(collection, enable, signature, 0n, true);
+    enabled = true;
+    a.relayed.push(Promise.resolve(null));
+    a.relay.push({ status: 504, hash: null, ...(mode === "no hash" ? {} : { unconfirmed: hash }) });
+    if (mode === "two replies") a.relay.push({ status: 504, hash: null, unconfirmed: own });
+    const done = restore.run({} as never);
+    if (mode === "confirmed") assert.equal(await done, "The creator's wallet turned it off");
+    else if (mode === "reverted") assert.equal(await done, "The enable reverted");
+    else await assert.rejects(done, /Reconcile the enable/, mode);
+    assert.deepEqual(sends, mode === "confirmed" ? [disable] : [], mode);
+  }
+});
+
+test("My store has a result to close after a sale or issued copies, and none after a discount, whose step closes its own", () => {
+  assert.equal(leftOpen({ name: "Hat", credits: 1 }), "shop-primary-listed");
+  assert.equal(leftOpen({ name: "Hat", left: () => 1 }), "shop-issue-done");
+  for (const discount of ["active", "cancelled"] as const) assert.equal(leftOpen({ discount }), null);
 });

@@ -55,6 +55,7 @@ const KNOWN_ERRORS = new Set([
   "GaslessCancelFailedError",
   "MetaTransactionError",
   "OldListingChangedError",
+  "OldListingStandsError",
   "ReadTimeoutError",
   "RelistFailedError",
   "RentalInputError",
@@ -80,7 +81,7 @@ const KNOWN_CHAINS = new Set([1, 137, 11155111, 80002]);
  * `AllowanceClearedError` (the approval that followed a clearing failed), hold it in the standard `cause` (`causeOf`).
  * This many levels are followed, so a cycle ends.
  */
-const WRAPPERS = new Set(["GaslessCancelFailedError", "RelistFailedError", "StoreSaveError"]);
+const WRAPPERS = new Set(["GaslessCancelFailedError", "OldListingStandsError", "RelistFailedError", "StoreSaveError"]);
 const CAUSE_HOLDERS = new Set(["Error", "AllowanceClearedError"]);
 const MAX_DEPTH = 3;
 

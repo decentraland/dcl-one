@@ -39,6 +39,8 @@ type SitesLayoutProps = {
   hideNav?: boolean;
   footerCopy?: FooterCopy;
   secondaryNavigation?: { title: string; active?: string; items: readonly SitesSectionItem[] };
+  /** Called once the footer's newsletter form has subscribed the visitor. */
+  onNewsletterSubscribed?: () => void;
 };
 
 function SitesCreditsChip({ account }: { account: string }) {
@@ -68,6 +70,7 @@ export default function SitesLayout({
   hideNav = false,
   footerCopy,
   secondaryNavigation,
+  onNewsletterSubscribed,
 }: SitesLayoutProps) {
   const pageId = useId();
   const auth = useChromeAuth();
@@ -79,6 +82,10 @@ export default function SitesLayout({
   const section = profile
     ? { title: "Profile", items: profile.tabs, active: profile.active, onSelect: profile.onTab }
     : secondaryNavigation;
+
+  const subscribe = onNewsletterSubscribed
+    ? (email: string) => subscribeSiteNewsletter(email).then(onNewsletterSubscribed)
+    : subscribeSiteNewsletter;
 
   return (
     <SiteLayout
@@ -102,7 +109,7 @@ export default function SitesLayout({
       <div className={styles.body}>
         <a className={styles.skip} href={`#${pageId}`}>{sitesNavigationLabel(locale, "Skip to content")}</a>
         <div className={styles.page} id={pageId} tabIndex={-1}>{children}</div>
-        <SitesFooter footerCopy={footerCopy ?? sitesFooterCopy[locale]} docsUrl={docsUrl} onSubscribe={subscribeSiteNewsletter} />
+        <SitesFooter footerCopy={footerCopy ?? sitesFooterCopy[locale]} docsUrl={docsUrl} onSubscribe={subscribe} />
       </div>
     </SiteLayout>
   );

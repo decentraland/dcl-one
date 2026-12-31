@@ -57,14 +57,18 @@ export function emailBudget(selected: Scenario[], names: string[], single?: stri
   return limit;
 }
 
-const claims = () => join(userInfo().homedir, ".shop-journey-paid");
+export const claims = () => join(userInfo().homedir, ".shop-journey-paid");
 
 /** Lock the login before reserving any allowance. Only the run that created the lock may release it. */
 export function claimSelection(selected: Scenario[], names: string[], login: string | undefined, single?: string, batch?: string, dir?: string) {
   const limit = emailBudget(selected, names, single, batch);
   if (limit === undefined) return;
   if (!login?.trim()) throw new Error("the inbox also needs E2E_INBOX_ADDRESS");
-  dir ??= claims();
+  return reserveAttempt(selected[0]!.id, login, limit, dir);
+}
+
+export function reserveAttempt(id: string, login: string, limit: bigint, dir = claims()) {
+  if (!/^UC-\d\d[a-z]$/.test(id) || limit <= 0n) throw new Error("email-case-not-payable");
   const account = createHash("sha256").update(login.trim().toLowerCase()).digest("hex");
   const lock = join(dir, account + ".lock");
   try {
@@ -76,7 +80,7 @@ export function claimSelection(selected: Scenario[], names: string[], login: str
   }
   const release = () => unlinkSync(lock);
   try {
-    claimCase(selected[0]!.id, limit, dir);
+    persistAttempt(id, limit, dir);
     return { limit, [Symbol.dispose]: release };
   } catch (error) {
     release();
@@ -87,6 +91,9 @@ export function claimSelection(selected: Scenario[], names: string[], login: str
 // Consume the whole allowance once, across processes, worktrees and report folders. Never release it on error.
 export function claimCase(id: string, limit: bigint, dir = claims()) {
   if (!payableEmail(id) || limit <= 0n || limit > caps.get(id)!) throw new Error("email-case-not-payable");
+  persistAttempt(id, limit, dir);
+}
+function persistAttempt(id: string, limit: bigint, dir: string) {
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const file = openSync(join(dir, id), "wx", 0o600);

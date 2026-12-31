@@ -81,6 +81,36 @@ describe("one cart in two tabs", () => {
     expect(tab(storage).getSnapshot().checkout!.groups).toMatchObject([{ status: "failed" }]);
   });
 
+  it("a checkout the other started since is taken, and one it closed is left to this page", () => {
+    const storage = memoryStorage();
+    const a = tab(storage);
+    add(a);
+    startCheckout(a);
+    const b = tab(storage);
+    const own = b.getSnapshot().checkout;
+    a.replaceCheckout(null);
+    b.takeMoved();
+    expect(b.getSnapshot().checkout).toBe(own);
+    a.dispatch(startCheckout(a), { type: "authorize" });
+    b.takeMoved();
+    expect(b.getSnapshot().checkout).toEqual(a.getSnapshot().checkout);
+    expect(b.getSnapshot().checkout).not.toEqual(own);
+  });
+
+  it("a checkout this page couldn't save isn't taken for another's change", () => {
+    const storage = memoryStorage();
+    const a = tab(storage);
+    add(a);
+    const keyId = startCheckout(a);
+    storage.setItem = () => {
+      throw new DOMException("full", "QuotaExceededError");
+    };
+    a.dispatch(keyId, { type: "authorize" });
+    const mine = a.getSnapshot().checkout;
+    a.takeMoved();
+    expect(a.getSnapshot().checkout).toBe(mine);
+  });
+
   it("a group in flight stays this page's own in the new checkout that keeps it", () => {
     const storage = memoryStorage();
     const a = tab(storage);
