@@ -541,11 +541,7 @@ fn signing_requests_to_the_configured_storage_service_get_no_delegation() {
         .init_resource::<comms::ServerSceneRooms>()
         .init_resource::<common::structs::PreviewMode>()
         .add_systems(Update, crate::handle_sign_request);
-    let scene = app.world_mut().spawn_empty().id();
-    let origin = RpcOrigin::Scene {
-        entity: scene,
-        hash: "scene".into(),
-    };
+    let origin = crate::signed_fetch_permission_tests::add_scene(&mut app, "scene", None);
     let uri = format!("{STORAGE}/values/k");
     let mut waiting = Vec::new();
     for mut request in [get_headers(&uri, None), signed_fetch(&uri, None)] {

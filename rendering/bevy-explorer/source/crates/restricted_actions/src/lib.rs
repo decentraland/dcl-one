@@ -37,7 +37,8 @@ use common::{
     profile::SerializedProfile,
     rpc::{
         EntityDefinitionResponse, PortableLocation, RPCSendableMessage, ReadFileResponse, RpcCall,
-        RpcCallEvent, RpcEventSender, RpcOrigin, RpcResultSender, SpawnResponse,
+        RpcCallEvent, RpcEventSender, RpcOrigin, RpcResultSender, SignReply, SignRequest,
+        SpawnResponse,
     },
     runtime_analytics::LoadingEvent,
     sets::SceneSets,
@@ -2633,7 +2634,7 @@ fn validate_signed_fetch(
     uri: &str,
     body_hash: Option<&str>,
     preview: bool,
-) -> Result<(Uri, Option<String>), String> {
+) -> Result<(url::Url, Option<String>), String> {
     if let Some(hash) = body_hash {
         if hash.len() != 64 || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             return Err("expected a 64-character lowercase hexadecimal body hash".to_owned());
@@ -2651,9 +2652,7 @@ fn validate_signed_fetch(
     }
     // Fetch applies WHATWG path normalization and strips fragments before transmission.
     parsed.set_fragment(None);
-    let uri =
-        Uri::try_from(parsed.as_str()).map_err(|e| format!("invalid signed fetch URL: {e}"))?;
-    Ok((uri, body_hash.map(str::to_owned)))
+    Ok((parsed, body_hash.map(str::to_owned)))
 }
 
 fn signed_fetch_tld(domain: &str) -> &'static str {
@@ -2692,40 +2691,136 @@ fn signed_fetch_is_guest(server: bool, profile: Option<&UserProfile>) -> Result<
 
 /// Who waits for a signature: a scene's signing request or the system scene's.
 enum SignatureReply {
-    Scene(RpcResultSender<Result<common::rpc::SignReply, String>>),
+    Scene(RpcResultSender<Result<SignReply, String>>),
     System(RpcResultSender<Result<Vec<(String, String)>, String>>),
 }
 
 impl SignatureReply {
     fn send(&self, result: Result<Vec<(String, String)>, String>) {
         match self {
-            SignatureReply::Scene(sender) => {
-                sender.send(result.map(common::rpc::SignReply::Headers))
-            }
+            SignatureReply::Scene(sender) => sender.send(result.map(SignReply::Headers)),
             SignatureReply::System(sender) => sender.send(result),
         }
     }
 }
 
-/// A scene's request to sign: its method, URI, body hash and who waits for the headers. One
-/// `scene_storage` sends itself (`scene_storage::diverts`) is not one.
-fn signature_request(
-    call: &RpcCall,
-    server: bool,
-) -> Option<(&String, &String, &Option<String>, SignatureReply)> {
+/// A request that `scene_storage` sends itself is never signed here.
+fn signature_request(call: &RpcCall, server: bool) -> Option<&SignRequest> {
     match call {
-        RpcCall::SignRequest(request) if !scene_storage::diverts(request, server) => Some((
-            &request.method,
-            &request.uri,
-            &request.body_hash,
-            SignatureReply::Scene(request.response.clone()),
-        )),
+        RpcCall::SignRequest(request) if !scene_storage::diverts(request, server) => Some(request),
         _ => None,
     }
 }
 
+struct SceneSignature {
+    scene: Arc<str>,
+    method: String,
+    uri: Uri,
+    hash_payload: Option<String>,
+    response: RpcResultSender<Result<SignReply, String>>,
+}
+
+#[derive(SystemParam)]
+struct SceneSignatures<'w, 's> {
+    events: EventReader<'w, 's, RpcCallEvent>,
+    // Only the headless server holds storage delegations.
+    delegations: Option<Res<'w, wallet::delegation::StorageDelegations>>,
+    preview_mode: Res<'w, PreviewMode>,
+    scenes: Query<'w, 's, &'static RendererSceneContext>,
+    portables: Res<'w, PortableScenes>,
+    permissions: Permission<'w, 's, SceneSignature>,
+}
+
+impl SceneSignatures<'_, '_> {
+    fn for_each_authorized(&mut self, mut sign: impl FnMut(SceneSignature)) {
+        let server = scene_storage::serves(self.delegations.as_deref());
+        // A portable can stop before its scene entity is removed or its prompt is answered.
+        let active = |entity, request: &SceneSignature| {
+            if request.response.is_cancelled() {
+                return false;
+            }
+            let live = self.scenes.get(entity).is_ok_and(|scene| {
+                scene.hash == request.scene
+                    && !scene.broken()
+                    && (!scene.is_portable || self.portables.contains_key(&scene.hash))
+            });
+            if !live {
+                request.response.send(Err("Scene not found".into()));
+            }
+            live
+        };
+        self.permissions
+            .pending
+            .retain(|(request, _, entity, ..)| active(*entity, request));
+        for ev in self.events.read() {
+            let (RpcOrigin::Scene { entity, hash }, Some(request)) =
+                (&ev.origin, signature_request(&ev.call, server))
+            else {
+                continue;
+            };
+            let (url, hash_payload) = match validate_signed_fetch(
+                &request.uri,
+                request.body_hash.as_deref(),
+                self.preview_mode.is_preview,
+            ) {
+                Ok(inputs) => inputs,
+                Err(error) => {
+                    request.response.send(Err(error));
+                    continue;
+                }
+            };
+            let uri = match Uri::try_from(url.as_str()) {
+                Ok(uri) => uri,
+                Err(error) => {
+                    request
+                        .response
+                        .send(Err(format!("invalid signed fetch URL: {error}")));
+                    continue;
+                }
+            };
+            let signature = SceneSignature {
+                scene: hash.clone(),
+                method: request.method.clone(),
+                uri,
+                hash_payload,
+                response: request.response.clone(),
+            };
+            if !active(*entity, &signature) {
+                continue;
+            }
+            if self
+                .portables
+                .get(hash)
+                .is_some_and(PortableSource::is_smart_wearable)
+            {
+                let Some(origin) = common::util::prompt_origin(&url) else {
+                    request.response.send(Err("fetch URL has no origin".into()));
+                    continue;
+                };
+                self.permissions.check(
+                    PermissionType::Fetch,
+                    *entity,
+                    signature,
+                    Some(origin),
+                    true,
+                );
+            } else {
+                sign(signature);
+            }
+        }
+        for request in self.permissions.drain_success(PermissionType::Fetch) {
+            sign(request);
+        }
+        for request in self.permissions.drain_fail(PermissionType::Fetch) {
+            request
+                .response
+                .send(Err("User denied fetch request".into()));
+        }
+    }
+}
+
 fn handle_sign_request(
-    mut events: EventReader<RpcCallEvent>,
+    mut signatures: SceneSignatures,
     mut system_events: EventReader<SystemApi>,
     mut tasks: Local<
         Vec<(
@@ -2734,50 +2829,38 @@ fn handle_sign_request(
         )>,
     >,
     wallet: Res<Wallet>,
-    // present only in the headless server binary, whose signed fetches to the hardcoded storage
-    // hosts `scene_storage` sends; never used to sign here
-    delegations: Option<Res<wallet::delegation::StorageDelegations>>,
     realm: Res<CurrentRealm>,
     scene_realms: Res<comms::global_crdt::SceneRealms>,
     server_rooms: Res<comms::ServerSceneRooms>,
-    preview_mode: Res<PreviewMode>,
     profile: Res<CurrentUserProfile>,
     ipfs: IpfsAssetServer,
 ) {
-    for ev in events.read() {
-        // the requesting scene's hash: the engine builds the signed metadata from it
-        if let (RpcOrigin::Scene { hash: scene, .. }, Some((method, uri, body_hash, response))) = (
-            &ev.origin,
-            signature_request(&ev.call, scene_storage::serves(delegations.as_deref())),
-        ) {
-            let (uri, hash_payload) =
-                match validate_signed_fetch(uri, body_hash.as_deref(), preview_mode.is_preview) {
-                    Ok(inputs) => inputs,
-                    Err(error) => {
-                        response.send(Err(error));
-                        continue;
-                    }
-                };
-
+    signatures.for_each_authorized(
+        |SceneSignature {
+             scene,
+             method,
+             uri,
+             hash_payload,
+             response,
+         }| {
             let is_guest = match signed_fetch_is_guest(server_mode(), profile.profile.as_ref()) {
                 Ok(is_guest) => is_guest,
                 Err(e) => {
                     response.send(Err(e));
-                    continue;
+                    return;
                 }
             };
             let (base_url, realm_name) = realm_base_url_and_name(&realm);
             // an orchestrated engine is told each scene's realm, as for the scene's realm info
-            let realm_name = if server_rooms.0.contains_key(&**scene) {
+            let realm_name = if server_rooms.0.contains_key(&*scene) {
                 scene_realms
-                    .for_scene_hash(scene, realm.config.realm_name.as_deref())
+                    .for_scene_hash(&scene, realm.config.realm_name.as_deref())
                     .unwrap_or_default()
             } else {
                 realm_name
             };
             let hostname = signed_fetch_realm_hostname(&realm.about_url, &realm_name);
 
-            let method = method.clone();
             let tld = signed_fetch_tld(common::base_domain::get()).to_owned();
             let scene = scene.to_string();
             let wallet = wallet.clone();
@@ -2809,9 +2892,9 @@ fn handle_sign_request(
 
                 sign_request(&method, &uri, &wallet, serde_json::to_string(&meta)?).await
             });
-            tasks.push((response, task));
-        }
-    }
+            tasks.push((SignatureReply::Scene(response), task));
+        },
+    );
 
     for ev in system_events.read() {
         if let SystemApi::SignRequest {
@@ -3246,7 +3329,7 @@ mod scene_message_tests {
             .local_scene_parcels = Some(vec!["0,0".to_owned()]);
     }
 
-    fn spawn_scene(app: &mut App, hash: &str, authoritative: bool) -> Entity {
+    pub(super) fn spawn_scene(app: &mut App, hash: &str, authoritative: bool) -> Entity {
         app.world_mut()
             .spawn(RendererSceneContext::new(
                 SceneId::DUMMY,
@@ -3862,7 +3945,7 @@ mod signed_fetch_body_tests {
         .unwrap();
         assert_eq!(uri.path(), "/API/Mixed");
         assert_eq!(uri.query(), Some("Q=Yes"));
-        assert_eq!(uri.authority().unwrap().as_str(), "example.org");
+        assert_eq!(uri.authority(), "example.org");
     }
 
     #[test]
@@ -3916,6 +3999,9 @@ mod signed_fetch_body_tests {
         assert_eq!(signed_fetch_tld("custom.example"), "org");
     }
 }
+
+#[cfg(test)]
+mod signed_fetch_permission_tests;
 
 #[cfg(test)]
 mod player_move_tests {
