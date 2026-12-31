@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use super::super::chain_walk::ChainIndex;
 use super::super::collections_index::tests::{
-    CREATED, Due, OLDER, Settlement, bind_collections_cursor, curation_fixture, curation_rows,
+    CREATED, OLDER, Settlement, bind_collections_cursor, curation_fixture, curation_rows,
     held_clock, settlement_of, tx_rows,
 };
 use super::super::collections_index::*;
@@ -721,15 +721,6 @@ fn curation_logs_of(fixture: &Value) -> Vec<Value> {
 /// The chain behind [`curation_rpc`].
 #[derive(Default)]
 struct CurationChain {
-    /// When its delayed replies are due.
-    due: Due,
-    /// A barrier every request naming block 97,780,435 waits at: the
-    /// reads of two attempts made at once.
-    empty_meet: std::sync::Mutex<Option<Arc<tokio::sync::Barrier>>>,
-    /// Event 97,780,435/8's metadata set to `'unattested'`, once, as
-    /// the next transaction read arrives: a change in the middle of the
-    /// attempt's confirmation.
-    before_tx: std::sync::Mutex<Option<PgPool>>,
     /// The transactions by hash (`from`, `input`).
     txs: Value,
     logs: Vec<Value>,
@@ -760,9 +751,6 @@ struct CurationChain {
     tx_errors: std::sync::Mutex<BTreeSet<u64>>,
     /// Transaction reads asked for, by block and index.
     tx_asked: std::sync::Mutex<Vec<(u64, u64)>>,
-    /// Blocks whose `eth_getLogs` answers no log at all, as a backend
-    /// that lags or has pruned the block does.
-    empty_logs: std::sync::Mutex<BTreeSet<u64>>,
     /// Every request answered 502, as an endpoint that is down.
     down: std::sync::atomic::AtomicBool,
     /// Every array answered 502 (plain requests answered), as an
@@ -770,16 +758,10 @@ struct CurationChain {
     arrays_fail: std::sync::atomic::AtomicBool,
     /// Every answer also carries `"error": null`, as some endpoints do.
     null_error: std::sync::atomic::AtomicBool,
-    /// Milliseconds a refused batch takes, as a plain request does.
-    refusal_delay: std::sync::atomic::AtomicU64,
-    /// Arrival of the first RPC, before any simulated delay.
-    first_request: std::sync::OnceLock<std::time::Instant>,
     /// HTTP requests received, batches and plain alike.
     sends: std::sync::atomic::AtomicUsize,
     /// Requests of a batch answered, the first ones (0: all).
     batch_answers: std::sync::atomic::AtomicUsize,
-    /// The most blocks one HTTP request named.
-    widest: std::sync::atomic::AtomicUsize,
     /// HTTP requests whose body was an array.
     arrays: std::sync::atomic::AtomicUsize,
     /// Arrays answered with one JSON-RPC error, as an endpoint without
@@ -837,9 +819,6 @@ async fn curation_rpc(txs: Value, logs: Vec<Value>) -> (String, Arc<CurationChai
                 if chain.failing.lock().unwrap().contains(&block) {
                     return json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": "unavailable" } });
                 }
-                if chain.empty_logs.lock().unwrap().contains(&block) {
-                    return json!({ "jsonrpc": "2.0", "id": id, "result": [] });
-                }
                 let emitters: Vec<String> = p[0]["address"]
                     .as_array()
                     .unwrap()
@@ -875,22 +854,6 @@ async fn curation_rpc(txs: Value, logs: Vec<Value>) -> (String, Arc<CurationChai
         Json(body): Json<Value>,
     ) -> axum::response::Response {
         use axum::response::IntoResponse;
-        chain.first_request.get_or_init(std::time::Instant::now);
-        if body
-            .to_string()
-            .contains("eth_getTransactionByBlockNumberAndIndex")
-        {
-            let pool = chain.before_tx.lock().unwrap().take();
-            if let Some(pool) = pool {
-                sqlx::query(
-                    "UPDATE shop.collection_event SET metadata = 'unattested' \
-                         WHERE network = 'matic' AND block_number = 97780435 AND log_index = 8",
-                )
-                .execute(&pool)
-                .await
-                .unwrap();
-            }
-        }
         chain.sends.fetch_add(1, Ordering::SeqCst);
         if body.is_array() {
             chain.arrays.fetch_add(1, Ordering::SeqCst);
@@ -904,31 +867,12 @@ async fn curation_rpc(txs: Value, logs: Vec<Value>) -> (String, Arc<CurationChai
             Value::Array(requests) => requests.clone(),
             request => vec![request.clone()],
         };
-        let blocks: BTreeSet<u64> = requests
-            .iter()
-            .filter_map(|r| match r["method"].as_str() {
-                Some("eth_getLogs") => Some(number(&r["params"][0]["fromBlock"])),
-                Some("eth_getTransactionByBlockNumberAndIndex") => Some(number(&r["params"][0])),
-                _ => None,
-            })
-            .collect();
-        if blocks.contains(&97_780_435) {
-            let meet = chain.empty_meet.lock().unwrap().clone();
-            if let Some(meet) = meet {
-                meet.wait().await;
-            }
-        }
-        chain.widest.fetch_max(blocks.len(), Ordering::SeqCst);
         if body.is_array() && chain.batch_error.load(Ordering::SeqCst) {
             return Json(json!({ "jsonrpc": "2.0", "id": null,
                                 "error": { "code": -32600, "message": "batch requests are not supported" } }))
                 .into_response();
         }
         if body.is_array() && chain.batchless.load(Ordering::SeqCst) {
-            chain
-                .due
-                .wait(chain.refusal_delay.load(Ordering::SeqCst))
-                .await;
             return Json(json!([])).into_response();
         }
         let poisoned = requests.iter().any(|r| {
@@ -964,7 +908,10 @@ async fn curation_rpc(txs: Value, logs: Vec<Value>) -> (String, Arc<CurationChai
         if poisoned || stalled {
             return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
-        chain.due.wait(chain.delay_ms.load(Ordering::SeqCst)).await;
+        let delay = chain.delay_ms.load(Ordering::SeqCst);
+        if delay > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        }
         if requests.iter().any(|r| r["method"] == "eth_getLogs") {
             let meanwhile = chain.meanwhile.lock().unwrap().take();
             if let Some((pool, statements)) = meanwhile {
@@ -2870,6 +2817,73 @@ async fn the_status_is_shared_and_bounded() {
     );
     assert_eq!(blocked["rowless"], Value::Null);
     lock.rollback().await.unwrap();
+}
+
+/// The curations the real fixture's five events resolve in one attempt, with
+/// the arrays and the HTTP requests its endpoint, set by `configure`, received:
+/// the logs of four blocks, then their four transactions.
+async fn requests_of(configure: impl Fn(&CurationChain)) -> Option<(usize, usize, usize)> {
+    use std::sync::atomic::Ordering;
+    let pool = crate::db::scratch::isolated_pool(2).await?;
+    let fixture = curation_fixture();
+    insert_events(
+        &mut *pool.acquire().await.unwrap(),
+        ChainNet::Matic,
+        &curation_rows(&fixture),
+    )
+    .await
+    .unwrap();
+    let (url, chain) =
+        curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+    configure(&chain);
+    let http = crate::http::Outbound::for_tests();
+    let resolved = resolve_curators(&pool, &Rpc::at(&http, &url))
+        .await
+        .unwrap();
+    Some((
+        resolved,
+        chain.arrays.load(Ordering::SeqCst),
+        chain.sends.load(Ordering::SeqCst),
+    ))
+}
+
+/// A full batch is one request for the logs and one for the transactions. One
+/// answered in part keeps what it answered and sends only the rest, a plain
+/// request each, and the endpoint still gets arrays.
+#[tokio::test]
+async fn a_partly_answered_batch_resends_only_the_rest() {
+    use std::sync::atomic::Ordering;
+    for (answers, sends) in [(0, 2), (1, 2 + 3 + 3)] {
+        let Some(requests) =
+            requests_of(|chain| chain.batch_answers.store(answers, Ordering::SeqCst)).await
+        else {
+            return;
+        };
+        assert_eq!(requests, (5, 2, sends), "{answers} answered");
+    }
+}
+
+/// An endpoint that answers none of an array, with nothing or with one
+/// JSON-RPC error, and then answers a plain request refuses arrays: only the
+/// logs' array is sent, and every later request goes plain at once.
+#[tokio::test]
+async fn an_endpoint_that_refuses_an_array_gets_plain_requests() {
+    use std::sync::atomic::Ordering;
+    for error in [false, true] {
+        let Some(requests) = requests_of(|chain| {
+            let refusal = if error {
+                &chain.batch_error
+            } else {
+                &chain.batchless
+            };
+            refusal.store(true, Ordering::SeqCst);
+        })
+        .await
+        else {
+            return;
+        };
+        assert_eq!(requests, (5, 1, 1 + 4 + 4), "error {error}");
+    }
 }
 
 /// An endpoint that refused an array and answers a plain request in a
