@@ -19806,7 +19806,8 @@ require separate walks.
 Only an NFT, trade events or sales index can start an early walk. It
 needs a healthy lease, an available RPC endpoint and an idle, shareable
 full-history checkpoint after a completed fold without pause or
-quarantine. The previous publication may have been withheld.
+quarantine, or on the one shared retry after an endpoint hold. The
+previous publication may have been withheld.
 
 Both attempts use the ordinary companion rules. Other indexes, including
 MANA transfers, can join at the same endpoint and checkpoint. A running
