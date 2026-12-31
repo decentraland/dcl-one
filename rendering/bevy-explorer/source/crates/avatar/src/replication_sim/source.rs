@@ -8,7 +8,7 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use common::{movement_clip::ClipMotion, structs::MoveKind};
 
-use super::Clip;
+use super::{walker::Walker, Clip};
 use crate::{
     animate::{fallback_gait, FALLBACK_TRANSITION, VELOCITY_DAMPING_SECS},
     link_cases,
@@ -105,7 +105,7 @@ const TRANS_WALK_STOP: f32 = 0.2;
 /// The jump's slowdown on its way up and the fall's gravity, m/s². While the jump key is held, for
 /// `JUMP_HOLD_TIME` seconds after the press, both take `JUMP_HOLD_SCALE` of it.
 const JUMP_RISE_DECEL: f32 = scene("const JUMP_RISE_DECEL = ") as f32;
-const GRAVITY: f32 = scene("const GRAVITY = Vector3.scale(Vector3.Down(), ") as f32;
+pub(super) const GRAVITY: f32 = scene("const GRAVITY = Vector3.scale(Vector3.Down(), ") as f32;
 const JUMP_HOLD_TIME: f64 = scene("const JUMP_HOLD_TIME = ");
 const JUMP_HOLD_SCALE: f32 = scene("const JUMP_HOLD_SCALE = ") as f32;
 /// The height a jump is launched for, metres, standing and at the full sprint, and an air jump's.
@@ -168,7 +168,8 @@ pub struct SourceFrame {
     /// (`GroundCarry`).
     pub carry: Vec3,
     /// How high the ground under the player stands above the rig's flat ground, metres: zero but
-    /// on a recorded path over a parcel's terrain ([`Scenario::on_track`]).
+    /// on a recorded path over a parcel's terrain ([`Scenario::on_track`]) and on the scenery
+    /// ([`Scenario::on_scenery`]).
     pub terrain: f32,
     /// How far the moving ground under the player has moved since the run began; `None` off one.
     pub ground: Option<Vec3>,
@@ -356,7 +357,7 @@ pub struct Scenario {
     /// What the player does at each moment of one play of the script.
     script: Arc<dyn Fn(f64) -> Input + Send + Sync>,
     /// Where the player stands as the script starts.
-    start: Vec3,
+    start: Start,
     /// How long one play of the script takes, seconds.
     period: f64,
     /// The source's client is on a Pulse server that carries the scene-driven animation: its
@@ -369,6 +370,9 @@ pub struct Scenario {
     pub live_frame_clock: bool,
     /// How often the Pulse server sends the observer the source, which it picks by their distance.
     pub tier: Tier,
+    /// The share of the scene's ticks the source's client answers a frame late, 0 to 1
+    /// ([`Self::with_late_replies`]).
+    pub late_replies: f64,
     /// How long from the start the measures leave out, seconds: a first play that warms the
     /// server and the receiver up.
     pub warm_up: f64,
@@ -378,6 +382,28 @@ pub struct Scenario {
     /// The frames of its client's own clock, each moved by its own length, when it plays on one
     /// ([`Self::on_clock`]); empty on the exact frames.
     pub clocked: Vec<SourceFrame>,
+}
+
+/// Where a script's player starts, and on what.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Start {
+    at: Vec3,
+    /// The way its camera faces, which its forward key moves it, radians as [`SourceFrame::yaw`].
+    yaw: f32,
+    /// On the scenery of the cases of the environment ([`Scenario::on_scenery`]) rather than on
+    /// flat ground.
+    scenery: bool,
+}
+
+impl Start {
+    /// On flat ground, facing north.
+    fn flat(at: Vec3) -> Self {
+        Self {
+            at,
+            yaw: 0.0,
+            scenery: false,
+        }
+    }
 }
 
 /// The path a live client's player took over the ground of the parcel it was recorded on: one
@@ -529,7 +555,7 @@ fn on_path(frames: &[SourceFrame], t: f64) -> SourceFrame {
 /// What the script asks of the body for one frame.
 #[derive(Clone, Copy, Default)]
 struct Input {
-    /// The horizontal velocity the ground accelerates toward.
+    /// The horizontal velocity the ground accelerates toward, with the camera facing north.
     want: Vec3,
     /// The jump key is down.
     jump: bool,
@@ -817,7 +843,7 @@ fn move_towards(current: f32, target: f32, step: f32) -> f32 {
     current + (target - current).clamp(-step, step)
 }
 
-/// The player's speeds along the camera's axes, east and south with the camera facing north, as the
+/// The player's speeds along the camera's axes, its right and its back, as the
 /// movement scene steps them (`movement-scene/src/horizontal.ts`, `step`): a held axis speeds up
 /// toward the gait's speed and keeps its speed when its key flips sign, a released one stops at
 /// once, and the two together are cut to the gait's speed. On the ground a key script's player moves
@@ -877,6 +903,8 @@ struct Body {
     pos: Vec3,
     /// The player's own velocity: the ground's carry is not in it.
     vel: Vec3,
+    /// The way the camera faces: the keys and the axes are along its own.
+    camera: Quat,
     axes: Axes,
     flight: Flight,
     /// How far the moving ground has moved, while there is one.
@@ -887,29 +915,45 @@ struct Body {
     took_off: Option<f64>,
     landed_at: Option<f64>,
     locomotion: Locomotion,
+    /// The player on the scenery; `None` on flat ground.
+    walker: Option<Walker>,
+    /// The speed across the ground the walker had for the clips on its last frame.
+    came_in: f32,
 }
 
 impl Body {
     /// A body standing at `start`.
-    fn at(start: Vec3) -> Self {
+    fn at(start: Start) -> Self {
         Self {
-            pos: start,
+            pos: start.at,
             vel: Vec3::ZERO,
             axes: Axes::default(),
             flight: Flight::default(),
             ground: None,
             damped: Vec3::ZERO,
-            yaw: 0.0,
+            camera: Quat::from_rotation_y(start.yaw),
+            yaw: start.yaw,
             grounded: true,
             took_off: None,
             landed_at: None,
             locomotion: Locomotion::default(),
+            walker: start.scenery.then(|| Walker::new(start.at, 0.0)),
+            came_in: 0.0,
         }
     }
 
     fn step(&mut self, t: f64, dt: f32, input: Input) -> SourceFrame {
-        // vertical: jumps, the air jump and the glider. A sprint raises the jump by its share of the
-        // full sprint's speed.
+        // on the scenery, what the player finds on the frame: the ground, and the share of its
+        // gait's speed the slope leaves it
+        let way = (self.camera * input.want).normalize_or_zero();
+        let stood = self.grounded;
+        let slope = self.walker.as_mut().map(|walker| {
+            let (grounded, share) = walker.sense(self.yaw, way, dt);
+            self.grounded = grounded;
+            share
+        });
+        // vertical on flat ground: jumps, the air jump and the glider. A sprint raises the jump by
+        // its share of the full sprint's speed. On the scenery the walker falls and climbs.
         let grounded = self.grounded;
         let sprint = if input.gait == Gait::Run {
             (self.vel.xz().length() / SCENE_SPRINT).min(1.0)
@@ -917,14 +961,18 @@ impl Body {
             0.0
         };
         let gliding = self.flight.glider == Glider::Gliding;
-        let flown = self.flight.step(
-            t,
-            dt,
-            input.jump,
-            input.scene,
-            (!grounded).then_some(self.pos.y - START.y),
-            JUMP_HEIGHT + (JUMP_HEIGHT_SPRINT - JUMP_HEIGHT) * sprint,
-        );
+        let flown = if slope.is_some() {
+            Flown::default()
+        } else {
+            self.flight.step(
+                t,
+                dt,
+                input.jump,
+                input.scene,
+                (!grounded).then_some(self.pos.y - START.y),
+                JUMP_HEIGHT + (JUMP_HEIGHT_SPRINT - JUMP_HEIGHT) * sprint,
+            )
+        };
         self.vel.y = flown.rise / dt;
         if flown.took_off {
             self.grounded = false;
@@ -935,11 +983,15 @@ impl Body {
         let want = if gliding {
             input.want.normalize_or_zero() * GLIDE_HORIZONTAL_SPEED
         } else {
-            input.want
+            input.want * slope.unwrap_or(1.0)
         };
-        let across = self.vel.xz();
-        // the axes run whoever moves the player, so it goes on at their speed
-        let mut moved = self.axes.step(want.xz(), across, grounded, dt);
+        // the axes are the camera's
+        let across = (self.camera.inverse() * self.vel).xz();
+        // the axes run whoever moves the player, so it goes on at their speed. The scene advances them
+        // over the frame before with what held then, so on the scenery a landing's first frame is
+        // still in the air (`movement-scene/src/horizontal.ts`)
+        let on_ground = grounded && (stood || self.walker.is_none());
+        let mut moved = self.axes.step(want.xz(), across, on_ground, dt);
         if flown.air_launch {
             moved = self.axes.launch(want.xz(), moved);
         }
@@ -949,14 +1001,57 @@ impl Body {
         } else if grounded && !input.keyed {
             moved = across + (want.xz() - across).clamp_length_max(GROUND_ACCEL * dt);
         }
+        let moved = self.camera * Vec3::new(moved.x, 0.0, moved.y);
         self.vel.x = moved.x;
-        self.vel.z = moved.y;
+        self.vel.z = moved.z;
+        let want = self.camera * want;
         // and the avatar turns toward it
         if want.length_squared() > 0.01 {
             let facing = (-want.x).atan2(-want.z);
             let turn = (facing - self.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
                 - std::f32::consts::PI;
             self.yaw += turn.clamp(-TURN_RATE * dt, TURN_RATE * dt);
+        }
+
+        if let Some(walker) = &mut self.walker {
+            let own = self.vel.with_y(0.0);
+            let stepped = walker.advance(own, self.yaw, t, dt);
+            let carry = stepped.carry;
+            if stepped.on_platform {
+                *self.ground.get_or_insert(Vec3::ZERO) += carry * dt;
+            }
+            self.pos = stepped.pos;
+            self.yaw = stepped.yaw;
+            let came_in = std::mem::replace(&mut self.came_in, stepped.asked);
+            let (locomotion, scene_speed, transition) =
+                self.locomotion.step(input.gait, came_in, dt);
+            let (clip, motion, transition, scene_speed) = if stepped.falls {
+                (Clip::Air, ClipMotion::Jump, 0.1, 1.0)
+            } else {
+                (locomotion, ClipMotion::None, transition, scene_speed)
+            };
+            return SourceFrame {
+                t,
+                pos: self.pos,
+                yaw: self.yaw,
+                vel: stepped.vel,
+                carry,
+                terrain: self.pos.y - START.y - stepped.ground_height,
+                ground: self.ground.filter(|_| stepped.on_platform),
+                grounded,
+                motion,
+                move_kind: match clip {
+                    Clip::Idle => MoveKind::Idle,
+                    Clip::Walk => MoveKind::Walk,
+                    Clip::Run => MoveKind::Jog,
+                    _ => MoveKind::Falling,
+                },
+                jump_in_flight: stepped.jump_in_flight,
+                clip,
+                transition,
+                scene_clip: input.scene.then_some((clip, clip == Clip::Idle)),
+                scene_speed,
+            };
         }
 
         let carry = match input.carrier {
@@ -1052,12 +1147,16 @@ impl Scenario {
         duration: f64,
         script: impl Fn(f64) -> Input + Send + Sync + 'static,
     ) -> Self {
-        Self::play(name, START, duration, 1, Arc::new(script))
+        Self::play(name, Start::flat(START), duration, 1, Arc::new(script))
     }
 
     /// This scenario with its script played `times` over, back to back: each play starts with the
     /// body where and as the one before left it. It keeps its server, tier and warm-up.
     pub fn repeated(&self, times: usize) -> Self {
+        assert!(
+            !self.start.scenery || times == 1,
+            "a script on the scenery starts at its own place, at the start of the platforms' loops"
+        );
         self.replayed(times)
     }
 
@@ -1094,7 +1193,7 @@ impl Scenario {
             })
             .collect();
         let clocked = match &self.track {
-            Some(track) => track.lay_at(clocked, self.start, self.period, played.duration),
+            Some(track) => track.lay_at(clocked, self.start.at, self.period, played.duration),
             None => clocked,
         };
         played.frames = (0..played.frames.len())
@@ -1110,6 +1209,7 @@ impl Scenario {
             live_frame_clock: self.live_frame_clock,
             tier: self.tier,
             warm_up: self.warm_up,
+            late_replies: self.late_replies,
             ..Self::play(
                 self.name,
                 self.start,
@@ -1130,10 +1230,42 @@ impl Scenario {
     /// The track's ground under it is no air to the sender ([`SourceFrame::terrain`]).
     pub fn on_track(self, track: Arc<Track>) -> Self {
         Self {
-            frames: track.lay(self.frames, self.start, self.period),
+            frames: track.lay(self.frames, self.start.at, self.period),
             track: Some(track),
             ..self
         }
+    }
+
+    /// This key script played on the scenery of the cases of the environment
+    /// ([`super::scenery`]), from `at` with the camera facing `look_at`: the client's own step
+    /// moves the player over the scenery's colliders ([`Walker`]), its platforms at the start of
+    /// their loops as the script starts. The player walks: a script that jumps or has the engine
+    /// move it has no play there.
+    pub fn on_scenery(self, at: Vec3, look_at: Vec3) -> Self {
+        let way = look_at - at;
+        let start = Start {
+            at,
+            yaw: (-way.x).atan2(-way.z),
+            scenery: true,
+        };
+        let script = self.script;
+        let script = move |t| {
+            let input = script(t);
+            assert!(!input.jump && input.moved.is_none(), "a walk alone");
+            input
+        };
+        Self {
+            clips_over_pulse: self.clips_over_pulse,
+            live_frame_clock: self.live_frame_clock,
+            tier: self.tier,
+            ..Self::play(self.name, start, self.period, 1, Arc::new(script))
+        }
+    }
+
+    /// Whether the player is on the scenery of the cases of the environment
+    /// ([`Self::on_scenery`]), where its observer's client has the colliders too.
+    pub fn has_scenery(&self) -> bool {
+        self.start.scenery
     }
 
     /// This scenario played twice over and measured over the second play only ([`Self::warm_up`]):
@@ -1159,10 +1291,19 @@ impl Scenario {
         Self { tier, ..self }
     }
 
+    /// This scenario on the scenery with `share` of the scene's ticks, 0 to 1, answered a frame late
+    /// ([`super::scene_ticks`]).
+    pub fn with_late_replies(self, share: f64) -> Self {
+        Self {
+            late_replies: share,
+            ..self
+        }
+    }
+
     /// Run `script`, `period` seconds long, from `start`, `times` over on the exact frames.
     fn play(
         name: &'static str,
-        start: Vec3,
+        start: Start,
         period: f64,
         times: usize,
         script: Arc<dyn Fn(f64) -> Input + Send + Sync>,
@@ -1189,6 +1330,7 @@ impl Scenario {
             clips_over_pulse: false,
             live_frame_clock: false,
             tier: Tier::Near,
+            late_replies: 0.0,
             warm_up: 0.0,
             track: None,
             clocked: Vec::new(),
@@ -1231,11 +1373,11 @@ impl Scenario {
     /// Idle clip on its last moving frame, at the velocity it had, and rests with the next send of
     /// the pace. Out of standing the scene still names Idle on that frame, but over the start's own
     /// blend, so a start sends twice, a frame apart; the clips that follow end with that blend. A
-    /// clip the blend comes to while the player moves on at its speed or faster goes with its own
-    /// frame, so a live client's jog follows its walk after 300 ms; the walk and the rest the blend
-    /// falls through once a jogger stands go a frame ahead. The clip of a fall, which the
-    /// scene leaves only as the player lands, and the one-shots it plays off the locomotion stay on
-    /// their frames.
+    /// clip the blend comes to while the player moves on across the ground at its speed or faster
+    /// goes with its own frame, so a live client's jog follows its walk after 300 ms; the walk and
+    /// the rest the blend falls through once a jogger stands go a frame ahead. The clip of a fall,
+    /// which the scene leaves only as the player lands, and the one-shots it plays off the
+    /// locomotion stay on their frames.
     fn clip_ahead(frames: &[SourceFrame], frame: &mut SourceFrame, i: usize) {
         let last = frames.len() - 1;
         let next = &frames[(i + 1).min(last)];
@@ -1248,8 +1390,8 @@ impl Scenario {
         let sets_out = idle(frame) && !idle(next);
         let climbs = !idle(frame)
             && !idle(next)
-            && next.vel.length() >= frame.vel.length()
-            && next.vel.length() > 0.0;
+            && next.vel.xz().length() >= frame.vel.xz().length()
+            && next.vel.xz().length() > 0.0;
         if !sets_out && !climbs {
             frame.clip = next.clip;
             frame.scene_clip = next.scene_clip;
@@ -1374,7 +1516,14 @@ impl Scenario {
         };
         Self {
             live_frame_clock: true,
-            ..Self::play(name, PARCEL_MIDDLE, duration, 1, Arc::new(script)).over_pulse()
+            ..Self::play(
+                name,
+                Start::flat(PARCEL_MIDDLE),
+                duration,
+                1,
+                Arc::new(script),
+            )
+            .over_pulse()
         }
     }
 
