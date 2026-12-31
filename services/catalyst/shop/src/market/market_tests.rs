@@ -4989,7 +4989,7 @@ async fn an_open_nft_order_blocks_only_its_signers_second_order() {
     let check = |trade: listings::TradeCreation| {
         let pool = pool.clone();
         async move {
-            let tx = listings::begin_trade(&pool, None, &trade, "MATIC", None, now).await?;
+            let (tx, _) = listings::begin_trade(&pool, None, &trade, "MATIC", None, now).await?;
             tx.rollback().await.unwrap();
             Ok::<_, listings::TradeCreationError>(())
         }
@@ -19004,6 +19004,79 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
             "v{version}"
         );
     }
+    // The same seller relisted before the confirmed cancellation reached the book.
+    let mut next = head.clone();
+    next.id = uuid::Uuid::new_v4().to_string();
+    next.signature = format!("0x{}", "ab".repeat(65));
+    next.hashed_signature = format!("0x{}", "ab".repeat(32));
+    next.created_at += chrono::Duration::milliseconds(5);
+    detail["received"][0]["amount"] = json!("3000000000000000000");
+    let assets = super::trades::parse_detail_assets(&detail).unwrap();
+    assert!(
+        super::trades::insert_trade(pool, &next, &assets, "test")
+            .await
+            .unwrap()
+    );
+    crate::test_db::open_trade_verdict(pool, &next.id).await;
+    republish_nft(pool).await;
+    super::trade_listing::drain_all(pool).await.unwrap();
+    let check = async |expected: &str, total: i64| {
+        let (_, chosen) = get(market_router(state.clone()), &buy).await;
+        assert_eq!(chosen["tradeId"], expected, "{chosen}");
+        let (_, page) = get(market_router(state.clone()), &list).await;
+        assert_eq!(page["total"], total, "{page}");
+        assert_eq!(page["data"][0]["listingId"], expected);
+    };
+    check(&head.id, 3).await;
+    sqlx::query("INSERT INTO shop.trade_replacement
+                 SELECT id, hashed_signature, $2::uuid, timezone('UTC', now()) + interval '10 minutes', expires_at
+                   FROM shop.trades WHERE id = $1::uuid")
+        .bind(&head.id).bind(&next.id).execute(pool).await.unwrap();
+    for legs in [false, true] {
+        let _reads = super::trade_listing::test_support::reads_on(legs);
+        check(&next.id, 2).await;
+        assert_eq!(orders("tokenId=48127").await.as_array().unwrap().len(), 2);
+    }
+    let change = async |field: &str| {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE shop.trades SET {field} WHERE id=$1::uuid"
+        )))
+        .bind(&next.id)
+        .execute(pool)
+        .await
+        .unwrap();
+        super::trade_listing::drain_all(pool).await.unwrap();
+    };
+    // A marker for a different signature cannot change this book.
+    sqlx::query("UPDATE shop.trade_replacement SET old_signature_hash='mismatch'")
+        .execute(pool)
+        .await
+        .unwrap();
+    check(&head.id, 3).await;
+    sqlx::query("UPDATE shop.trade_replacement SET old_signature_hash=$1")
+        .bind(&head.hashed_signature)
+        .execute(pool)
+        .await
+        .unwrap();
+    change("created_at = (SELECT created_at FROM shop.trade_replacement r JOIN shop.trades t ON t.id = r.old_id)").await;
+    check(&head.id, 3).await;
+    change("created_at = created_at + interval '5 milliseconds', effective_since = expires_at")
+        .await;
+    check(&head.id, 2).await;
+    change("effective_since = created_at - interval '1 minute'").await;
+    check(&next.id, 2).await;
+    sqlx::query("UPDATE shop.trade_replacement SET hide_until = timezone('UTC', now())")
+        .execute(pool)
+        .await
+        .unwrap();
+    check(&head.id, 3).await;
+    sqlx::query("DELETE FROM shop.trades WHERE id=$1::uuid")
+        .bind(&next.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    check(&head.id, 2).await;
+
     sqlx::query("DELETE FROM shop.legacy_order WHERE order_id = 'legacy'")
         .execute(pool)
         .await

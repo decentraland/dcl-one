@@ -1318,7 +1318,13 @@ pub(crate) async fn begin_trade(
     network: &str,
     since: Option<chrono::NaiveDateTime>,
     now: chrono::NaiveDateTime,
-) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, TradeCreationError> {
+) -> Result<
+    (
+        sqlx::Transaction<'static, sqlx::Postgres>,
+        Vec<(uuid::Uuid, String)>,
+    ),
+    TradeCreationError,
+> {
     let (asset, message) = match trade.trade_type.as_str() {
         TRADE_TYPE_BID => (
             &trade.received[0],
@@ -1394,15 +1400,15 @@ pub(crate) async fn begin_trade(
     };
     let (tx, open) = locked().await?;
     if open.is_empty() {
-        return Ok(tx);
+        return Ok((tx, Vec::new()));
     }
     tx.rollback().await?;
     let conflict = || TradeCreationError::DuplicateOpen(message);
     if open.len() > MAX_CANCELLATIONS {
         return Err(conflict());
     }
-    // A mined cancellation can precede its confirmed index event. The
-    // evidence expires with this attempt and never updates the index.
+    // A mined cancellation can precede its confirmed index event. Only
+    // the second locked set can accompany the replacement into the book.
     let deadline = tokio::time::Instant::now() + CANCELLATION_BUDGET;
     tokio::time::timeout_at(
         deadline,
@@ -1418,7 +1424,64 @@ pub(crate) async fn begin_trade(
     if current.len() > MAX_CANCELLATIONS || current.iter().any(|row| !open.contains(row)) {
         return Err(conflict());
     }
-    Ok(tx)
+    let replaced = if network == "ETHEREUM"
+        && trade.trade_type == TRADE_TYPE_PUBLIC_NFT_ORDER
+        && trade.checks.uses == 1
+    {
+        current
+            .into_iter()
+            .map(|o| (o.id, o.hashed_signature))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok((tx, replaced))
+}
+
+/// A later reprice may replace several signatures. Keep each one's
+/// original deadline even after the first replacement disappears.
+async fn remember_replacement(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    old: Vec<(uuid::Uuid, String)>,
+    new_id: &str,
+) -> sqlx::Result<()> {
+    let (ids, hashes): (Vec<_>, Vec<_>) = old.into_iter().unzip();
+    let mut savepoint = sqlx::Connection::begin(&mut **tx).await?;
+    let result = async {
+        sqlx::query("SET LOCAL lock_timeout = '100ms'")
+            .execute(&mut *savepoint)
+            .await?;
+        sqlx::query(
+            "WITH prune AS (
+                 DELETE FROM shop.trade_replacement WHERE old_id IN (
+                     SELECT old_id FROM shop.trade_replacement
+                      WHERE forget_after <= timezone('UTC', now())
+                      ORDER BY forget_after LIMIT 16 FOR UPDATE SKIP LOCKED))
+             INSERT INTO shop.trade_replacement AS r
+                    (old_id, old_signature_hash, new_id, hide_until, forget_after)
+             SELECT t.id, t.hashed_signature, $3::uuid,
+                    timezone('UTC', now()) + interval '10 minutes', t.expires_at
+               FROM unnest($1::uuid[], $2::text[]) AS prior(id, hash)
+               JOIN shop.trades t ON t.id = prior.id AND t.hashed_signature = prior.hash
+              WHERE t.checks->>'uses' = '1' AND t.expires_at > timezone('UTC', now())
+             ON CONFLICT (old_id) DO UPDATE SET new_id = EXCLUDED.new_id
+              WHERE r.old_signature_hash = EXCLUDED.old_signature_hash
+                AND r.hide_until > timezone('UTC', now())",
+        )
+        .bind(ids)
+        .bind(hashes)
+        .bind(new_id)
+        .execute(&mut *savepoint)
+        .await
+    }
+    .await;
+    if result.is_err() {
+        savepoint.rollback().await?;
+        tracing::warn!("could not record the previous listing for item detail");
+        Ok(())
+    } else {
+        savepoint.commit().await
+    }
 }
 
 fn ms_to_utc(ms: i64) -> Result<DateTime<Utc>, TradeCreationError> {
@@ -1572,8 +1635,11 @@ pub async fn create_trade(
     };
     let now = ms_to_utc(now_ms)?.naive_utc();
     let since = super::trades::mirrored_since(settings, now);
-    let mut tx = begin_trade(pool, state, trade, network, since, now).await?;
+    let (mut tx, replaced) = begin_trade(pool, state, trade, network, since, now).await?;
     let trade_id = insert_trade(&mut *tx, trade, network, matched.marketplace.address).await?;
+    if !replaced.is_empty() {
+        remember_replacement(&mut tx, replaced, &trade_id).await?;
+    }
     let mut pending = false;
     if let Some(n) = bid_asset.and_then(|a| {
         super::trade_events::bid_received_notification(
@@ -2681,7 +2747,7 @@ mod tests {
         use alloy_sol_types::SolValue;
         use std::sync::{
             Arc,
-            atomic::{AtomicUsize, Ordering},
+            atomic::{AtomicBool, AtomicUsize, Ordering},
         };
         let Some(db) = crate::market::tests::support::OwnDb::create("relist").await else {
             return;
@@ -2695,8 +2761,11 @@ mod tests {
         let slot = keccak256((seller, digest).abi_encode());
         let calls = Arc::new(AtomicUsize::new(0));
         let seen = calls.clone();
+        let cancel_all = Arc::new(AtomicBool::new(false));
+        let all = cancel_all.clone();
         let app = axum::Router::new().route("/", axum::routing::post(move |Json(req): Json<serde_json::Value>| {
             let seen = seen.clone();
+            let all = all.clone();
             async move {
                 let call = &req["params"][0];
                 let result = if req["method"] == "eth_chainId" {
@@ -2705,7 +2774,7 @@ mod tests {
                     format!("0x{}", hex::encode(seller.abi_encode()))
                 } else if call["to"] == market.address {
                     assert_eq!(req["params"][1], "latest");
-                    let cancelled = call["data"] == format!("0xb74f4404{slot:x}");
+                    let cancelled = call["data"] == format!("0xb74f4404{slot:x}") || all.load(Ordering::SeqCst);
                     match seen.fetch_add(1, Ordering::SeqCst) {
                         0 => "0x01".into(),
                         1 => format!("0x{:064x}", 2),
@@ -2737,7 +2806,7 @@ mod tests {
             }),
         );
         state.test_allow_loopback.store(true, Ordering::Relaxed);
-        create_trade(&db.pool, Some(&state), &old, &old.signer, *NOW_MS)
+        let old_id = create_trade(&db.pool, Some(&state), &old, &old.signer, *NOW_MS)
             .await
             .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -2750,7 +2819,7 @@ mod tests {
                 Err(TradeCreationError::DuplicateOpen(_))
             ));
         }
-        create_trade(&db.pool, Some(&state), &new, &new.signer, *NOW_MS)
+        let new_id = create_trade(&db.pool, Some(&state), &new, &new.signer, *NOW_MS)
             .await
             .expect("mined cancellation before the index publishes");
         assert_eq!(calls.load(Ordering::SeqCst), 5);
@@ -2760,6 +2829,60 @@ mod tests {
             create_trade(&db.pool, Some(&state), &new, &new.signer, *NOW_MS).await,
             Err(TradeCreationError::DuplicateOpen(_))
         ));
+        let witness = async || {
+            sqlx::query_as::<_, (String, String, chrono::NaiveDateTime)>(
+                "SELECT old_id::text, new_id::text, hide_until FROM shop.trade_replacement ORDER BY old_id",
+            )
+            .fetch_all(&db.pool)
+            .await
+            .unwrap()
+        };
+        let first = witness().await;
+        assert_eq!(first.len(), 1);
+        assert_eq!((&first[0].0, &first[0].1), (&old_id, &new_id));
+        // The third price proves both earlier cancellations again.
+        cancel_all.store(true, Ordering::SeqCst);
+        let third = create_trade(&db.pool, Some(&state), &new, &new.signer, *NOW_MS)
+            .await
+            .unwrap();
+        let both = witness().await;
+        assert_eq!(both.len(), 2);
+        assert!(both.contains(&(old_id.clone(), third.clone(), first[0].2)));
+        assert!(both.iter().any(|(id, to, _)| id == &new_id && to == &third));
+
+        // A second use on either side keeps the ordinary book.
+        new.checks.uses = 2;
+        sign(&mut new, &market);
+        let multiple = create_trade(&db.pool, Some(&state), &new, &new.signer, *NOW_MS)
+            .await
+            .unwrap();
+        assert_eq!(witness().await, both);
+        new.checks.uses = 1;
+        new.received[0].amount = Some("750".into());
+        sign(&mut new, &market);
+        create_trade(&db.pool, Some(&state), &new, &new.signer, *NOW_MS)
+            .await
+            .unwrap();
+        let lower = witness().await;
+        assert_eq!(lower.len(), 3);
+        assert!(lower.iter().all(|(id, _, _)| id != &multiple));
+        sqlx::query("DELETE FROM shop.trades WHERE id=$1::uuid")
+            .bind(multiple)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+
+        // A failure confined to the optional write cannot cost the listing.
+        sqlx::query("ALTER TABLE shop.trade_replacement ADD CHECK (false) NOT VALID")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        new.received[0].amount = Some("500".into());
+        sign(&mut new, &market);
+        create_trade(&db.pool, Some(&state), &new, &new.signer, *NOW_MS)
+            .await
+            .unwrap();
+        assert_eq!(witness().await, lower);
         server.abort();
         db.drop().await;
     }
