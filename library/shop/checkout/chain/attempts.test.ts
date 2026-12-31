@@ -2,8 +2,8 @@ import { friendlyError } from "../lib/errors";
 import { encodeFunctionData, parseAbi } from "viem";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { deployedOffChainMarketplaces, COUPON_MANAGER_ABI, COUPON_MANAGERS, LEGACY_BID, MANA_TOKEN, MARKETPLACE_ABI } from "../../market/lib/contracts";
-import { reviewAttempt } from "../../model/review";
+import { deployedOffChainMarketplaces, COUPON_MANAGER_ABI, COUPON_MANAGERS, LEGACY_BID, LEGACY_MARKETPLACE, MANA_TOKEN, MARKETPLACE_ABI } from "../../market/lib/contracts";
+import { reviewAttempt, type ReviewToken } from "../../model/review";
 import { AttemptBusyError, AttemptEndedError, AttemptGrantOpenError, AttemptOpenError, AttemptStaleError, AttemptsUnreadableError, callSubject, type AttemptReads, createAttempts, type Exit, mayRepeat, type Route, subjectOf, type Turn, turnsOff } from "./attempts";
 
 const ABI = parseAbi([
@@ -16,6 +16,7 @@ const ABI = parseAbi([
 ]);
 type Hex = `0x${string}`;
 const [A, B, NFT] = ["a1", "b2", "c3"].map((byte) => `0x${byte.repeat(20)}`) as [Hex, Hex, Hex];
+const BOOK = LEGACY_MARKETPLACE[137]!.address as Hex;
 const HASH = `0x${"d4".repeat(32)}`;
 const approve = (spender: Hex, amount: bigint) => encodeFunctionData({ abi: ABI, functionName: "approve", args: [spender, amount] });
 const issue = (to: Hex, item = 1n) => encodeFunctionData({ abi: ABI, functionName: "issueTokens", args: [[to], [item]] });
@@ -81,8 +82,8 @@ async function settle(nonce: bigint) {
 const form = () => reviewAttempt(seenNow());
 /** One request: what the relay or the wallet makes of it is `answer`. */
 type Answer = "refused" | "lost" | "sent";
-async function press(data: Hex, { route = "relay" as Route, answer = "lost" as Answer, nonce = 4n as bigint | Error, over = false, review = form(), from = A, reviewed = undefined as string | undefined, told = [] as string[] } = {}): Promise<Turn> {
-  return inTurn(call(data, from), route, { review, reads: chain(nonce, over), reviewed, told }, async (turn) => {
+async function press(data: Hex, { route = "relay" as Route, answer = "lost" as Answer, nonce = 4n as bigint | Error, over = false, review = form(), from = A, to = NFT as Hex, reviewed = undefined as string | undefined, told = [] as string[] } = {}): Promise<Turn> {
+  return inTurn({ ...call(data, from), to }, route, { review, reads: chain(nonce, over), reviewed, told }, async (turn) => {
     const record = turn.open(route === "relay" ? (turn.nonce ?? (nonce as bigint)) : undefined);
     if (answer === "sent") record.sent(HASH);
     if (answer === "refused") record.refused();
@@ -266,10 +267,59 @@ describe("a permission taken away", () => {
 describe("an order bought by its token alone", () => {
   const buy = encodeFunctionData({ abi: parseAbi(["function executeOrder(address nft, uint256 assetId, uint256 price)"]), functionName: "executeOrder", args: [NFT, 1n, 5n] });
 
-  it.each<Route>(["relay", "wallet"])("never goes again, by any route, while one by the %s may still run", async (route) => {
-    await press(buy, { route });
-    for (const next of ["relay", "wallet"] as const) await expect(press(buy, { route: next })).rejects.toMatchObject({ name: "AttemptOpenError", exit: undefined });
-    expect(open(buy)).toHaveLength(1);
+  it.each<Route>(["relay", "wallet"])("never goes again, by any route, while one by the %s may still run and nobody says which order it is of", async (route) => {
+    await press(buy, { route, to: BOOK });
+    for (const next of ["relay", "wallet"] as const) await expect(press(buy, { route: next, to: BOOK })).rejects.toMatchObject({ name: "AttemptOpenError", exit: undefined });
+    expect(openAttempts(subjectOf({ ...call(buy), to: BOOK }))).toHaveLength(1);
+  });
+
+  const again = (reviewed: string, more: Parameters<typeof press>[1] = {}) => press(buy, { to: BOOK, reviewed, ...more });
+  const warnedOf = (reviewed: string, more: Parameters<typeof press>[1] = {}) => again(reviewed, more).then(() => undefined, (e: AttemptOpenError) => e.exit);
+  const chose = (exit: Exit | undefined) => ({ review: reviewAttempt(seenNow(), undefined, exit) });
+
+  it("goes again for the same order only once its owner is warned, at the nonce that the relay's signed", async () => {
+    await again("0xaa");
+    const exit = await warnedOf("0xaa");
+    expect(exit).toMatchObject({ other: false, pays: false });
+    expect(await again("0xaa", { ...chose(exit), nonce: 4n })).toMatchObject({ nonce: 4n });
+  });
+
+  it("isn't paid for beside one the relay may still run, though its owner was warned", async () => {
+    await again("0xaa");
+    await expect(again("0xaa", { route: "wallet", ...chose(await warnedOf("0xaa", { route: "wallet" })) })).rejects.toThrow(AttemptOpenError);
+  });
+
+  it("goes by the relay, or paid for, beside one from the wallet, and each time with a warning of its own", async () => {
+    await again("0xaa", { route: "wallet" });
+    const exit = await warnedOf("0xaa");
+    await again("0xaa", { route: "wallet", ...chose(exit) });
+    await expect(again("0xaa", chose(exit))).rejects.toThrow(AttemptOpenError);
+  });
+
+  it("never goes for another order of the token, at its price or another one", async () => {
+    await again("0xaa", { route: "wallet" });
+    expect(await warnedOf("0xbb")).toBeUndefined();
+    const dearer = encodeFunctionData({ abi: parseAbi(["function executeOrder(address nft, uint256 assetId, uint256 price)"]), functionName: "executeOrder", args: [NFT, 1n, 6n] });
+    await expect(press(dearer, { to: BOOK, reviewed: "0xaa" })).rejects.toMatchObject({ name: "AttemptOpenError", exit: undefined });
+  });
+
+  it("never goes on a contract that isn't Polygon's older marketplace", async () => {
+    expect(mayRepeat({ ...call(buy), to: BOOK }, "0xaa")).toBe(true);
+    expect(mayRepeat({ ...call(buy), to: BOOK }, undefined)).toBe(false);
+    expect(mayRepeat(call(buy), "0xaa")).toBe(false);
+    expect(mayRepeat({ ...call(buy), to: BOOK, chainId: 80002 }, "0xaa")).toBe(false);
+  });
+
+  it("lets what serves it go only beside the retry its owner chose, which is still there for the purchase", async () => {
+    await again("0xaa", { route: "wallet" });
+    const of = { ...call(buy), to: BOOK };
+    const serves = (review: ReviewToken) => whileFree(of, chain(4n), review, async () => "sent", "0xaa");
+    const held = await serves(form()).then(() => undefined, (e: AttemptOpenError) => e.exit);
+    expect(held).toBeDefined();
+    const { review } = chose(held);
+    expect(await serves(review)).toBe("sent");
+    await again("0xaa", { review });
+    await expect(serves(review)).rejects.toThrow(AttemptOpenError);
   });
 
   /** A request that only serves the purchase, such as its permission; resolves to how often it went out. */
@@ -493,7 +543,7 @@ describe("trying again after a warning", () => {
     expect(await press(cancel, { reviewed: "0xbb", review: chosen(exit), nonce: 4n })).toMatchObject({ nonce: 4n });
   });
 
-  it("is for no other call: buying an order, copies, a permission taken away, or one it doesn't know", () => {
+  it("is for no other call: an order on a contract it doesn't know, copies, a permission taken away, or one it doesn't know", () => {
     const order = encodeFunctionData({ abi: parseAbi(["function executeOrder(address nft, uint256 assetId, uint256 price)"]), functionName: "executeOrder", args: [NFT, 1n, 5n] });
     const toOffer = encodeFunctionData({ abi: parseAbi(["function safeTransferFrom(address from, address to, uint256 tokenId, bytes data)"]), functionName: "safeTransferFrom", args: [A, B, 1n, "0x12"] });
     expect([order, issue(A), approve(B, 0n), allow(false), toOffer, "0x12345678" as Hex].map((data) => mayRepeat(call(data), "0xaa"))).toEqual(Array(6).fill(false));

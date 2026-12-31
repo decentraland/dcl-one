@@ -15,7 +15,7 @@ import * as confirmedSales from "../../market/lib/confirmed-sales";
 import { MetaTransactionError } from "../../market/lib/metaTx";
 import { fakeChain } from "../../market/testing";
 import { ReportedTokenError } from "../../market/lib/reported";
-import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, EarlierMayRunError, OutcomeUnknownError, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, SellerPermissionOffError, SellerPermissionUnreadError, TxPendingError, TxRevertedError } from "../../market/lib/tx";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, EarlierMayRunError, ListingEndedError, OutcomeUnknownError, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, SellerPermissionOffError, SellerPermissionUnreadError, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { executeLegacyOrder, type OrderPhase } from "../../market/purchase/executeOrder";
 import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import type { ManaWei } from "@shop/model/money";
@@ -579,15 +579,49 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
     expect(asks.mock.calls.filter(([{ method }]) => /^eth_sign|^eth_send/.test(method))).toEqual([]);
   });
 
-  it("never offers to buy again while an earlier purchase may still run", async () => {
-    vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
-      opts.onStep?.("sale");
-      throw new EarlierMayRunError(undefined, false, async () => true, { call: "0x1", open: ["1"], revision: "r" });
+  describe("when an earlier purchase of the same listing may still go through", () => {
+    const exit = (call: string) => ({ call, open: ["1"], revision: "r" });
+    const held = (step: "approval" | "sale", of: ReturnType<typeof exit>) => async (opts: Parameters<typeof executeLegacyOrder>[0]) => {
+      opts.onStep?.(step);
+      throw new EarlierMayRunError(undefined, false, async () => true, of);
+    };
+    const press = (name: string) => act(async () => fireEvent.click(screen.getByRole("button", { name })));
+    const chosen = () => vi.mocked(executeLegacyOrder).mock.calls.map(([opts]) => [opts.paid, opts.review.exit?.call, opts.again?.call]);
+
+    it("warns first, and buys once more only for whoever chooses to", async () => {
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(held("sale", exit("buy")));
+      open();
+      await act(async () => fireEvent.click(await buyButton()));
+      expect(await screen.findByTestId("order-warned")).toHaveTextContent("We couldn't confirm your last try. It may still go through, so wait a few minutes before you try again. If it's pending in your wallet, cancel it there first.");
+      expect(screen.getByRole("dialog", { name: "Check your last try — Vintage Jacket" })).toBeInTheDocument();
+      expect(executeLegacyOrder).toHaveBeenCalledTimes(1);
+      await press("Try again");
+      expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+      expect(chosen()).toEqual([[undefined, undefined, undefined], [undefined, undefined, "buy"]]);
     });
-    open();
-    await act(async () => fireEvent.click(await buyButton()));
-    expect(await screen.findByTestId("order-unknown")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+
+    it("keeps that choice while the approval before it is warned of too", async () => {
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(held("sale", exit("buy"))).mockImplementationOnce(held("approval", exit("allow")));
+      open();
+      await act(async () => fireEvent.click(await buyButton()));
+      await screen.findByTestId("order-warned");
+      await press("Try again");
+      await screen.findByTestId("order-warned");
+      await press("Try again");
+      await screen.findByTestId("order-complete");
+      expect(chosen().at(-1)).toEqual([undefined, "allow", "buy"]);
+    });
+
+    it("sends to My items when the listing is gone, under the warning and after Try again", async () => {
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(held("sale", exit("buy"))).mockRejectedValueOnce(new ListingEndedError());
+      open();
+      await act(async () => fireEvent.click(await buyButton()));
+      await screen.findByTestId("order-warned");
+      await press("Try again");
+      expect(await screen.findByText("This listing is no longer available. Check My items to see if you bought it.")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(executeLegacyOrder).toHaveBeenCalledTimes(2);
+    });
   });
 
   it("checks an earlier purchase again with nothing sent, and goes back to the review once it is over", async () => {
