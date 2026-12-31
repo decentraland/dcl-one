@@ -4,7 +4,7 @@ Date: 2026-12-29T14:06:50+00:00
 
 ---
 diff --git a/crates/bevy_image/src/dds.rs b/crates/bevy_image/src/dds.rs
-index c216ef2844a58172109f6da3c0ffec2a6fed7e45..fddf0898cc293e278f264de4e1c9edada9ae3c52 100644
+index c216ef2844a58172109f6da3c0ffec2a6fed7e45..c29d24d5152cdf390cb14bc621316241a56f7898 100644
 --- a/crates/bevy_image/src/dds.rs
 +++ b/crates/bevy_image/src/dds.rs
 @@ -1,6 +1,6 @@
@@ -58,7 +58,11 @@ index c216ef2844a58172109f6da3c0ffec2a6fed7e45..fddf0898cc293e278f264de4e1c9edad
      let mip_map_level = match dds.get_num_mipmap_levels() {
          0 => {
              #[cfg(debug_assertions)]
-@@ -77,16 +84,19 @@ pub fn dds_buffer_to_image(
+@@ -73,20 +80,22 @@ pub fn dds_buffer_to_image(
+         }
+         t => t,
+     };
+-    image.texture_descriptor.mip_level_count = mip_map_level;
      image.texture_descriptor.format = texture_format;
      image.texture_descriptor.dimension = if dds.get_depth() > 1 {
          TextureDimension::D3
@@ -84,7 +88,7 @@ index c216ef2844a58172109f6da3c0ffec2a6fed7e45..fddf0898cc293e278f264de4e1c9edad
          let dimension = if image.texture_descriptor.size.depth_or_array_layers > 6 {
              TextureViewDimension::CubeArray
          } else {
-@@ -120,6 +130,25 @@ pub fn dds_buffer_to_image(
+@@ -120,6 +129,25 @@ pub fn dds_buffer_to_image(
          Some(dds.data)
      };
  
@@ -110,7 +114,7 @@ index c216ef2844a58172109f6da3c0ffec2a6fed7e45..fddf0898cc293e278f264de4e1c9edad
      Ok(image)
  }
  
-@@ -323,9 +352,15 @@ pub fn dds_format_to_texture_format(
+@@ -323,9 +351,15 @@ pub fn dds_format_to_texture_format(
  
  #[cfg(test)]
  mod test {
@@ -128,7 +132,7 @@ index c216ef2844a58172109f6da3c0ffec2a6fed7e45..fddf0898cc293e278f264de4e1c9edad
  
      use super::dds_buffer_to_image;
  
-@@ -415,4 +450,214 @@ mod test {
+@@ -415,4 +449,214 @@ mod test {
              fake_wgpu_create_texture_with_data(&r.texture_descriptor, r.data.as_ref().unwrap());
          }
      }
@@ -543,7 +547,7 @@ index 1106d131298767e60464a30233118e9aa8979e77..2ab674c5d59574eecf935a8416d1851f
      }
  
 diff --git a/crates/bevy_render/src/texture/gpu_image.rs b/crates/bevy_render/src/texture/gpu_image.rs
-index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..07275bb4ea9f8acff70e38ebbb484b07bdfde3cc 100644
+index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..34a7f97b16574c9e676e54b39d56975e498307f1 100644
 --- a/crates/bevy_render/src/texture/gpu_image.rs
 +++ b/crates/bevy_render/src/texture/gpu_image.rs
 @@ -5,9 +5,12 @@ use crate::{
@@ -570,15 +574,22 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..07275bb4ea9f8acff70e38ebbb484b07
          let had_data = image.data.is_some();
          let texture = if let Some(prev) = previous_gpu_asset
              && prev.texture_descriptor == image.texture_descriptor
-@@ -146,6 +151,50 @@ impl RenderAsset for GpuImage {
+@@ -146,6 +151,57 @@ impl RenderAsset for GpuImage {
      }
  }
  
 +/// Finds what wgpu would panic on or refuse, both of which end a native process, whichever
-+/// loader made the image. Runs once per upload and reads only sizes.
++/// loader made the image. Runs once per upload and reads no pixels.
 +fn check_upload(image: &Image, limits: &Limits, features: Features) -> Result<(), TextureError> {
 +    image.check_upload()?;
 +    let desc = &image.texture_descriptor;
++    // wgpu's own rule, for a texture without data too
++    if !features.contains(desc.format.required_features()) {
++        return Err(TextureError::UnsupportedTextureFormat(format!(
++            "this device has no {:?} textures",
++            desc.format
++        )));
++    }
 +    let max = match desc.dimension {
 +        TextureDimension::D1 => [limits.max_texture_dimension_1d, 1, 1],
 +        TextureDimension::D2 => [
@@ -621,7 +632,7 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..07275bb4ea9f8acff70e38ebbb484b07
  impl GpuImage {
      /// Returns the aspect ratio (width / height) of a 2D image.
      #[inline]
-@@ -168,3 +217,204 @@ impl GpuImage {
+@@ -168,3 +224,228 @@ impl GpuImage {
          )
      }
  }
@@ -643,7 +654,8 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..07275bb4ea9f8acff70e38ebbb484b07
 +    use bevy_tasks::block_on;
 +    use wgpu::TextureDimension::*;
 +
-+    // The device tests run with `cargo test -p bevy_render --lib -- --ignored gpu_image`.
++    // Run all of them on a machine with a GPU:
++    // `cargo test -p bevy_render --lib -- --include-ignored texture::gpu_image::tests::`
 +
 +    /// A render world on a real device with WebGPU's default limits. An error wgpu reports there
 +    /// panics, as it does in the client.
@@ -810,9 +822,32 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..07275bb4ea9f8acff70e38ebbb484b07
 +        let check = |image: &Image, features| check_upload(image, &Limits::default(), features);
 +        let bc = image(Bc1RgbaUnorm, D3, [4, 4, 4], 1, 4 * 8);
 +        assert!(check(&bc, Features::all()).is_ok());
-+        assert!(check(&bc, Features::empty()).is_err());
++        assert!(check(&bc, Features::TEXTURE_COMPRESSION_BC).is_err());
 +        let etc2 = image(Etc2Rgb8Unorm, D3, [4, 4, 4], 1, 4 * 8);
 +        assert!(check(&etc2, Features::all()).is_err());
++    }
++
++    #[test]
++    fn a_format_the_device_lacks_is_refused() {
++        let check = |image: &Image, features| check_upload(image, &Limits::default(), features);
++        for (format, block_bytes, feature) in [
++            (R16Unorm, 2, Features::TEXTURE_FORMAT_16BIT_NORM),
++            (Rg16Snorm, 4, Features::TEXTURE_FORMAT_16BIT_NORM),
++            (Rgba16Unorm, 8, Features::TEXTURE_FORMAT_16BIT_NORM),
++        ] {
++            let mut image = image(format, D2, [4, 4, 1], 1, 16 * block_bytes);
++            assert!(check(&image, feature).is_ok());
++            assert!(check(&image, Features::all() - feature).is_err());
++            // wgpu refuses it without data too
++            image.data = None;
++            assert!(check(&image, Features::all() - feature).is_err());
++        }
++        // what every device has: a colour texture and a depth target
++        let colour = image(Rgba8UnormSrgb, D2, [4, 4, 1], 1, 16 * 4);
++        assert!(check(&colour, Features::empty()).is_ok());
++        let mut depth = image(Depth32Float, D2, [4, 4, 1], 1, 0);
++        depth.data = None;
++        assert!(check(&depth, Features::empty()).is_ok());
 +    }
 +
 +    #[test]

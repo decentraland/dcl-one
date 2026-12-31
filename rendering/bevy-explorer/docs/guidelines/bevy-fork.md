@@ -109,13 +109,13 @@ across workers:
   names its asset id (`PrepareAssetError::InvalidAsset`), whichever loader made it. Stock bevy
   panics on one with less data than its size and mip levels need. An empty side, too many mip
   levels, a compressed size that isn't whole blocks, a size over the device's limits, pixel data
-  for a format that takes none (24 and 32 bit depth), and a compressed volume that the device
-  doesn't take are wgpu errors, which end a native process.
-  `GpuImage` checks each upload once (`Image::check_upload` and the device's limits) and reads
-  only sizes. A scene material that uses a dropped image keeps its loading stand-in; other
-  materials don't draw. After a refused re-upload, `RenderAssets::get` still returns the previous
-  texture.
-  Explorer CI runs the ten upload tests on Linux, on Mesa's software Vulkan driver ("Test texture
+  for a format that takes none (24 and 32 bit depth), and a format or compressed volume that the
+  device doesn't have are wgpu errors, which end a native process.
+  `GpuImage` checks each upload once (`Image::check_upload`, then the device's limits and
+  features) and reads no pixels. A scene material that uses a dropped image keeps its loading
+  stand-in; other materials don't draw. After a refused re-upload, `RenderAssets::get` still
+  returns the previous texture.
+  Explorer CI runs the upload tests on Linux, on Mesa's software Vulkan driver ("Test texture
   uploads in the patched Bevy"). On a machine with a GPU, run `cargo test --manifest-path
   ../bevy/Cargo.toml -p bevy_render --lib -- --include-ignored texture::gpu_image::tests::`;
   `WGPU_BACKEND` picks the backend.
