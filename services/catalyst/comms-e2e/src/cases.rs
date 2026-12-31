@@ -166,8 +166,6 @@ pub struct Case {
     pub real_realm: bool,
     /// What the simulated layers cannot model of the case.
     pub model_gap: Option<Simulated<String>>,
-    /// Whether the simulated layers also model the live clients' own send timing.
-    pub hosts: Option<Simulated<bool>>,
     /// The share of its scene's replies that the simulated sender takes in a frame late, percent.
     /// A live client has no command for it.
     pub late_replies_pct: Option<Simulated<f64>>,

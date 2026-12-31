@@ -49,7 +49,7 @@ use crate::{
         PlaybackProbe,
     },
     link_cases::net,
-    link_sim::LinkSpec,
+    link_sim::{LinkSpec, Stall},
     remote_timeline::curve::EdgeMode,
     self_replica::server::{Tier, CLOCK_START_MS},
 };
@@ -886,9 +886,10 @@ fn print_looped(name: &str, scenario: Scenario, case: &str) {
     assert_in_the_spec(&scenario);
     let net = net(case);
     let net = Net {
-        observer_stall_every_ms: net
-            .observer_stall_every_ms
-            .or(net.observer_stall.map(|_| scenario.duration * 1000.0)),
+        observer_stall: net.observer_stall.map(|stall| Stall {
+            every_ms: stall.every_ms.or(Some(scenario.duration * 1000.0)),
+            ..stall
+        }),
         ..net
     };
     print_cell(name, &scenario.repeated(LOOPS), &net, rig_edges(), &RUNS);

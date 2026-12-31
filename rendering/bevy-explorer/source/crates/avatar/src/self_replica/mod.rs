@@ -1114,6 +1114,10 @@ struct NetImpairCommand {
     /// How long a reordered send is held back, milliseconds
     #[arg(long)]
     reorder_ms: Option<f64>,
+    /// A browser's send path under the sender's hop and the WebTransport connection's probes under
+    /// both, `on` or `off` (on by default for a case the live tools play)
+    #[arg(long, value_parser = clap::builder::BoolishValueParser::new())]
+    hosts: Option<bool>,
 }
 
 fn net_impair_command(
@@ -1158,6 +1162,7 @@ fn net_changes(command: &NetImpairCommand) -> Changes {
         burst: command.burst,
         reorder: command.reorder.or(percent(command.reorder_pct)),
         reorder_ms: command.reorder_ms,
+        hosts: command.hosts,
     }
 }
 
@@ -1223,6 +1228,12 @@ fn label(base: &str, changes: &Changes) -> String {
         ("reorder", number(changes.reorder)),
         ("reorder-ms", number(changes.reorder_ms)),
         ("jitter-shape", changes.jitter_shape.clone()),
+        (
+            "hosts",
+            changes
+                .hosts
+                .map(|on| if on { "on" } else { "off" }.to_owned()),
+        ),
     ];
     for (name, value) in given {
         let Some(value) = value else { continue };

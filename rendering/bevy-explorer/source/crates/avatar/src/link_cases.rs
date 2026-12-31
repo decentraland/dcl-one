@@ -6,6 +6,8 @@
 //! observer's tier and distance, and the layers it is meant for. The sessions a layer compares with,
 //! and the path to their server, are the file's references, apart from every case. [`net`] gives the
 //! [`Net`] of a case the link model runs, and [`Case::net`] names what the model lacks for another.
+//! Under the network of a case the live tools play, the model also runs the timing of the live rig's
+//! own hosts ([`Net::with_hosts`]).
 //!
 //! The file's fields are closed: a field this module does not know fails the parse, so a case
 //! cannot ask a layer for conditions it would silently ignore.
@@ -15,7 +17,7 @@ use std::{collections::BTreeMap, sync::LazyLock};
 use serde::Deserialize;
 
 use crate::{
-    link_sim::{Bottleneck, Jitter, LinkSpec, Net, Tail},
+    link_sim::{self, Bottleneck, Jitter, LinkSpec, Net, Tail},
     self_replica::server::Tier,
 };
 
@@ -26,7 +28,6 @@ const SOURCE: &str = include_str!(concat!(
 
 /// The `script` of a case the replication rig plays with its own scenarios and the self replica
 /// with its recorder's, rather than one of the file's key scripts.
-#[cfg(test)]
 pub(crate) const SCENARIOS: &str = "scenarios";
 
 #[derive(Debug, Deserialize)]
@@ -201,7 +202,8 @@ pub(crate) struct TailSpec {
 
 /// The hop blocked for `ms`, from `at_ms` after the conditions take effect (a random point of
 /// the first period when absent), again every `every_ms` (once when absent), each repeat off by up
-/// to `spread_ms` either way.
+/// to `spread_ms` either way from a period after the one before. The random points are the link
+/// model's seeded draws ([`link_sim::Stall`]), as they are the live relay's own.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Stall {
@@ -242,16 +244,16 @@ pub(crate) fn find(name: &str) -> Option<&'static Case> {
         .find(|case| case.name.eq_ignore_ascii_case(name))
 }
 
-/// The network of the case named `name`. Panics when there is no such case or the link model cannot
-/// run it: the names are the code's own.
+/// The network of the case named `name`, without the live rig's hosts ([`Net::with_hosts`]), as the
+/// rig's cells run it. Panics when there is no such case or the link model cannot run it: the names
+/// are the code's own.
 pub(crate) fn net(name: &str) -> Net {
     find(name)
         .unwrap_or_else(|| panic!("no case `{name}` in cases.json"))
         .net()
         .unwrap_or_else(|error| panic!("{error}"))
+        .with_hosts(false)
 }
-
-type StallWindow = Option<((f64, f64), Option<f64>)>;
 
 impl Hop {
     fn spec(&self) -> Result<LinkSpec, String> {
@@ -299,24 +301,32 @@ impl Hop {
             duplicate: share("duplicate_pct", self.duplicate_pct)?,
             bottleneck,
             stall: None,
-            stall_every_ms: None,
+            host: None,
+            webtransport: false,
         })
     }
 
-    /// The stall as the link model sets it: a window from the start of the run and its period.
-    fn stall(&self) -> Result<StallWindow, String> {
+    /// The stall as the link model sets it, from the start of the run.
+    fn stall(&self) -> Result<Option<link_sim::Stall>, String> {
         let Some(stall) = &self.stall else {
             return Ok(None);
         };
-        if stall.spread_ms != 0.0 {
-            return Err("a stall whose period varies: the link model repeats it exactly".into());
-        }
-        let Some(at) = stall.at_ms else {
-            return Err(
-                "a stall from a random point: the link model starts it at a set time".into(),
-            );
+        let (at_ms, start_spread_ms) = match (stall.at_ms, stall.every_ms) {
+            (Some(at), _) => (at, 0.0),
+            (None, Some(every)) => (0.0, every),
+            (None, None) => return Err("a stall at a random point of no period".into()),
         };
-        Ok(Some(((at, at + stall.ms), stall.every_ms)))
+        if stall.spread_ms < 0.0 {
+            return Err(format!("a stall spread of {} ms", stall.spread_ms));
+        }
+        Ok(Some(link_sim::Stall {
+            at_ms,
+            ms: stall.ms,
+            every_ms: stall.every_ms,
+            start_spread_ms,
+            spread_ms: stall.spread_ms,
+            seed: 0,
+        }))
     }
 }
 
@@ -349,17 +359,23 @@ impl Step {
 }
 
 impl Case {
-    /// The case's conditions as the link model runs them, or what the model lacks to.
+    /// Whether the live tools play the case: it has a key script, not the models' own.
+    pub(crate) fn live(&self) -> bool {
+        self.script != SCENARIOS
+    }
+
+    /// The case's conditions as the link model runs them, or what the model lacks to. The live
+    /// tools' relay impairs only the way down to the observer, so in a case they play its resync
+    /// requests go up clean ([`Net::observer_up`]), and the model runs their hosts under the case's
+    /// network: the browser's send path on the sender's uplink and the WebTransport connection on
+    /// both hops ([`Net::with_hosts`]).
     pub(crate) fn net(&'static self) -> Result<Net, String> {
         let fail = |what: String| format!("case `{}`: {what}", self.name);
         if self.real_realm {
             return Err(fail("a deployed realm's own network and server".into()));
         }
         let mut up = self.up.spec().map_err(fail)?;
-        if let Some(((start, end), every)) = self.up.stall().map_err(fail)? {
-            up.stall = Some((start, end));
-            up.stall_every_ms = every;
-        }
+        up.stall = self.up.stall().map_err(fail)?;
         let down = self.down.spec().map_err(fail)?;
         let mut observer = self.down.stall().map_err(fail)?;
         if let Some(hold) = &self.hold {
@@ -372,21 +388,22 @@ impl Case {
                 Ok(None) => return Err(fail("a hold its script has no step for".into())),
                 Err(_) => return Err(fail("a hold after a step of no set length".into())),
             };
-            let window = Some((at, at + hold.ms));
+            let window = Some(link_sim::Stall::once(at, at + hold.ms));
             match hold.hop {
                 HoldHop::Up if up.stall.is_none() => up.stall = window,
-                HoldHop::Down if observer.is_none() => observer = window.map(|w| (w, None)),
+                HoldHop::Down if observer.is_none() => observer = window,
                 _ => return Err(fail("a hold on a hop that stalls already".into())),
             }
         }
         Ok(Net {
             name: self.name.as_str(),
             pulse: down,
-            observer_stall: observer.map(|(window, _)| window),
-            observer_stall_every_ms: observer.and_then(|(_, every)| every),
+            observer_stall: observer,
             sender_fps: self.sender_fps.map(|[low, high]| (low, high)),
             sender_pulse: (up != down).then_some(up),
-        })
+            observer_up: self.live().then_some(LinkSpec::delay(0.0)),
+        }
+        .with_hosts(self.live()))
     }
 }
 
@@ -438,15 +455,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(
-            refused,
-            [
-                "wifi-spike",
-                "handover-obs",
-                "sender-stall-2s",
-                "real-realm"
-            ]
-        );
+        assert_eq!(refused, ["real-realm"]);
         for (name, steps) in &spec.scripts {
             let length: f64 = steps.iter().map(Step::length).sum();
             assert!(length > 0.0, "script `{name}` waits for nothing");
@@ -467,12 +476,114 @@ mod tests {
             }
         );
         let net = super::net("pause-2.0");
-        assert_eq!(net.sender_hop().stall, Some((3500.0, 5500.0)));
+        assert_eq!(
+            net.sender_hop().stall,
+            Some(link_sim::Stall::once(3500.0, 5500.0))
+        );
         assert_eq!(net.observer_stall, None);
         let net = super::net("dl-burst");
         assert_eq!((net.pulse.loss, net.pulse.burst_len), (0.05, 3.0));
         assert_eq!(net.sender_hop(), LinkSpec::delay(30.0));
+        assert!(find("real-realm").unwrap().net().is_err());
         assert!(find("N9").is_some());
+    }
+
+    /// a stall from a random point of its period, repeated a spread off it, is the link model's
+    /// seeded stall: the observer's for a Wi-Fi spike and a handover, the sender's for its outage
+    #[test]
+    fn a_stall_of_random_times_is_the_link_models_seeded_stall() {
+        let stall = |at_ms, ms, every_ms, start_spread_ms, spread_ms| link_sim::Stall {
+            at_ms,
+            ms,
+            every_ms: Some(every_ms),
+            start_spread_ms,
+            spread_ms,
+            seed: 0,
+        };
+        let wifi = find("wifi-spike").unwrap().net().unwrap();
+        assert_eq!(
+            wifi.observer_stall,
+            Some(stall(0.0, 300.0, 8000.0, 8000.0, 4000.0))
+        );
+        let handover = find("handover-obs").unwrap().net().unwrap();
+        assert_eq!(
+            handover.observer_stall,
+            Some(stall(0.0, 1500.0, 15_000.0, 15_000.0, 3000.0))
+        );
+        let outage = find("sender-stall-2s").unwrap().net().unwrap();
+        assert_eq!(
+            outage.sender_hop().stall,
+            Some(stall(0.0, 2000.0, 15_000.0, 15_000.0, 3000.0))
+        );
+        assert_eq!(outage.observer_stall, None);
+        // the rig's own stalls stay at set times
+        assert_eq!(
+            net("n9").observer_stall,
+            Some(link_sim::Stall::every(2000.0, 4000.0, 10_000.0))
+        );
+    }
+
+    /// the cases the live tools play run the live rig's hosts under their network, the models'
+    /// own cases none
+    #[test]
+    fn the_live_cases_run_the_live_hosts() {
+        let clean = find("clean").unwrap();
+        assert!(clean.live());
+        let net = clean.net().unwrap();
+        assert_eq!(net.sender_hop().host, Some(link_sim::HostPath::BROWSER));
+        assert!(net.sender_hop().webtransport && net.pulse.webtransport);
+        assert_eq!(net.pulse.host, None);
+        assert_eq!(
+            net.with_hosts(false),
+            Net {
+                observer_up: Some(LinkSpec::delay(0.0)),
+                ..Net::both("clean", LinkSpec::delay(0.0))
+            }
+        );
+        let n1 = find("n1").unwrap();
+        assert!(!n1.live());
+        assert_eq!(n1.net().unwrap().pulse.host, None);
+        assert!(!n1.net().unwrap().pulse.webtransport);
+    }
+
+    /// the live tools' relay impairs only the way down to the observer, so in a case they play
+    /// its resync requests go up clean and unstalled, whatever its downlink; the models' own
+    /// cases send them up a hop of the downlink's conditions, as the rig's cells do
+    #[test]
+    fn the_live_cases_leave_the_observers_uplink_clean() {
+        for case in &spec().cases {
+            let Ok(net) = case.net() else {
+                continue;
+            };
+            let up = case.live().then_some(LinkSpec::delay(0.0));
+            assert_eq!(net.observer_up, up, "{}", case.name);
+        }
+        let burst = find("dl-burst").unwrap().net().unwrap();
+        assert_eq!((burst.pulse.loss, burst.pulse.burst_len), (0.05, 3.0));
+        assert_eq!(burst.observer_up, Some(LinkSpec::delay(0.0)));
+        let wifi = find("wifi-spike").unwrap().net().unwrap();
+        assert!(wifi.observer_stall.is_some());
+        assert_eq!(wifi.observer_up, Some(LinkSpec::delay(0.0)));
+        assert_eq!(find("n9").unwrap().net().unwrap().observer_up, None);
+    }
+
+    /// under the live rig's hosts the observer's resync requests go up the live rig's clean
+    /// uplink too, whatever the case's downlink; without the hosts the rig's conditions are left
+    /// as they are
+    #[test]
+    fn the_hosts_leave_the_observers_uplink_clean() {
+        for name in ["n3", "j30-both"] {
+            let net = find(name).unwrap().net().unwrap();
+            assert_eq!(net.observer_up, None, "{name}");
+            assert_eq!(
+                net.with_hosts(true).observer_up,
+                Some(LinkSpec::delay(0.0)),
+                "{name}"
+            );
+        }
+        for net in ["clean", "n3", "n9"].map(net) {
+            assert_eq!(net.with_hosts(false), net, "{}", net.name);
+        }
     }
 
     /// a case the code names and the file does not have fails with its name
@@ -650,7 +761,9 @@ mod tests {
         }
         let case = find("shuttle").unwrap();
         assert_eq!(case.script, "shuttle");
-        let net = case.net().unwrap();
+        // a case the live tools play: clean but for the live rig's hosts
+        assert!(case.live());
+        let net = case.net().unwrap().with_hosts(false);
         assert_eq!(
             (net.pulse, net.sender_hop()),
             (LinkSpec::delay(0.0), LinkSpec::delay(0.0))

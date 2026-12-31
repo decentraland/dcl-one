@@ -58,7 +58,7 @@ test('a run that names no scenario plays the single manoeuvres, and every case i
 test('a case the self replica cannot run is refused before a browser opens', () => {
   const refusal = (...argv) => { try { parseArgs(argv) } catch (e) { return e.message } }
   const refused = PROFILES.filter((p) => refusal('--profiles', p, '--scenarios', 'j4p'))
-  assert.deepEqual(refused, ['wifi-spike', 'handover-obs', 'sender-stall-2s', 'aoi-exit', 'real-realm'])
+  assert.deepEqual(refused, ['aoi-exit', 'real-realm'])
   // a hold is timed by the script's hold step, so a script without one cannot aim it
   assert.match(refusal('--profiles', 'pause-1.0'), /hold step.*j4p/)
   assert.equal(refusal('--profiles', 'n4', '--scenarios', 'j4p'), undefined)

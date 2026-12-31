@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::{
     link_cases::{find, net},
-    link_sim::{Jitter, LinkSpec, Net, Tail, TRUNCATION_STD},
+    link_sim::{HostPath, Jitter, LinkSpec, Net, Stall, Tail, TRUNCATION_STD},
 };
 
 /// Clean, with the non-reordering jitter for its parameters to change.
@@ -110,7 +110,7 @@ impl Default for Impairment {
     fn default() -> Self {
         Self {
             label: "clean".to_owned(),
-            net: net("clean"),
+            net: named("clean").expect("`clean` is a case the model runs"),
         }
     }
 }
@@ -128,6 +128,9 @@ pub(super) struct Changes {
     pub(super) burst: Option<f64>,
     pub(super) reorder: Option<f64>,
     pub(super) reorder_ms: Option<f64>,
+    /// The live rig's sending browser under the sender's hop and its WebTransport connection under
+    /// both, on or off ([`Net::with_hosts`]).
+    pub(super) hosts: Option<bool>,
 }
 
 fn share(name: &str, value: Option<f64>) -> Result<Option<f64>, String> {
@@ -239,6 +242,9 @@ fn changed_net(mut net: Net, changes: &Changes) -> Result<Net, String> {
     if let Some(sender) = net.sender_pulse.as_mut() {
         change(sender);
     }
+    if let Some(on) = changes.hosts {
+        net = net.with_hosts(on);
+    }
     check_non_reordering("observer's", &net.pulse)?;
     check_non_reordering("sender's", &net.sender_hop())?;
     if *changes != Changes::default() {
@@ -264,11 +270,14 @@ fn check_non_reordering(hop: &str, spec: &LinkSpec) -> Result<(), String> {
 /// `net` with its stalls, the observer's and the sender's, moved to start that long after
 /// `now_ms`, when the conditions take effect; a repeating stall repeats from there.
 pub(super) fn from_now(net: &Net, now_ms: f64) -> Net {
-    let shift =
-        |stall: Option<(f64, f64)>| stall.map(|(start, end)| (now_ms + start, now_ms + end));
+    let shift = |stall: Option<Stall>| stall.map(|stall| stall.shifted(now_ms));
     Net {
         observer_stall: shift(net.observer_stall),
         sender_pulse: net.sender_pulse.map(|spec| LinkSpec {
+            stall: shift(spec.stall),
+            ..spec
+        }),
+        observer_up: net.observer_up.map(|spec| LinkSpec {
             stall: shift(spec.stall),
             ..spec
         }),
@@ -303,6 +312,15 @@ fn spec_json(spec: &LinkSpec) -> serde_json::Value {
         "lossPct": percent(spec.loss),
         "tailPct": percent(spec.tail.map_or(0.0, |tail| tail.share)),
         "reorderPct": percent(spec.reorder),
+        "host": spec.host.map(|host: HostPath| json!({
+            "jitterMs": host.jitter_ms,
+            "tail": host.tail.map(|tail| json!({
+                "share": tail.share,
+                "meanMs": tail.mean_ms,
+                "maxMs": tail.max_ms,
+            })),
+        })),
+        "webtransport": spec.webtransport,
     })
 }
 
@@ -324,10 +342,11 @@ fn preset(impairment: &Impairment) -> &str {
 
 /// The conditions as `/net_impair` and the recording report them: `profile` (the profile and the
 /// options that set them), `preset` ([`preset`]), `name` (the conditions', `custom`
-/// once an option changed them). `pulse` is the observer's hop and `senderPulse` the sender's when
-/// the conditions set it apart (else null). `stall` is the observer's stall in milliseconds after
-/// the conditions took effect, `stallEveryMs` how often it comes back and `senderFps` a weak
-/// sender's frame rates.
+/// once an option changed them). `pulse` is the observer's hop, `senderPulse` the sender's when the
+/// conditions set it apart (else null) and `observerUp` the observer's way up for its resync requests
+/// when it is its own (else null). `stall` is the observer's stall in milliseconds after the
+/// conditions took effect, `stallEveryMs` how often it comes back and `senderFps` a weak sender's
+/// frame rates.
 pub(super) fn impairment_json(impairment: &Impairment) -> serde_json::Value {
     let net = &impairment.net;
     json!({
@@ -336,8 +355,11 @@ pub(super) fn impairment_json(impairment: &Impairment) -> serde_json::Value {
         "name": net.name,
         "pulse": spec_json(&net.pulse),
         "senderPulse": net.sender_pulse.as_ref().map(spec_json),
-        "stall": net.observer_stall.map(|(start, end)| [start, end]),
-        "stallEveryMs": net.observer_stall_every_ms,
+        "observerUp": net.observer_up.as_ref().map(spec_json),
+        "stall": net.observer_stall.map(|stall| [stall.at_ms, stall.at_ms + stall.ms]),
+        "stallEveryMs": net.observer_stall.and_then(|stall| stall.every_ms),
+        "stallStartSpreadMs": net.observer_stall.map(|stall| stall.start_spread_ms),
+        "stallSpreadMs": net.observer_stall.map(|stall| stall.spread_ms),
         "senderFps": net.sender_fps.map(|(low, high)| [low, high]),
     })
 }
@@ -353,14 +375,8 @@ mod tests {
         let none = Changes::default();
         assert_eq!(impairment("N1", &none).unwrap().net, net("n1"));
         assert_eq!(Impairment::default(), impairment("clean", &none).unwrap());
-        let bloat = impairment("bloat-up", &none).unwrap().net;
-        assert_eq!(bloat.pulse, LinkSpec::delay(5.0));
-        assert_eq!(bloat.sender_hop().one_way_ms, 250.0);
         let custom = impairment("custom", &none).unwrap().net;
         assert_eq!(custom.pulse.jitter_shape, Jitter::NonReordering);
-        assert!(impairment("wifi-spike", &none)
-            .unwrap_err()
-            .contains("stall"));
         assert!(impairment("n99", &none).unwrap_err().contains("n6-nr"));
     }
 
@@ -374,8 +390,10 @@ mod tests {
         assert_eq!(reported["stallEveryMs"], 10_000.0);
         assert_eq!(reported["senderFps"], json!([10.0, 20.0]));
         let n9 = from_now(&net("n9"), 5000.0);
-        assert_eq!(n9.observer_stall, Some((7000.0, 9000.0)));
-        assert_eq!(n9.observer_stall_every_ms, Some(10_000.0));
+        assert_eq!(
+            n9.observer_stall,
+            Some(Stall::every(7000.0, 9000.0, 10_000.0))
+        );
     }
 
     #[test]
@@ -488,7 +506,8 @@ mod tests {
         let reported = impairment_json(&uplink);
         assert_eq!(reported["senderPulse"]["oneWayMs"], 150.0);
         assert_eq!(reported["pulse"]["oneWayMs"], 0.0);
-        assert!(impairment_json(&Impairment::default())["senderPulse"].is_null());
+        let n0 = impairment("n0", &Changes::default()).unwrap();
+        assert!(impairment_json(&n0)["senderPulse"].is_null());
     }
 
     /// a non-reordering jitter cut below a zero delay is refused
@@ -518,10 +537,92 @@ mod tests {
     #[test]
     fn a_stall_starts_after_the_conditions_take_effect() {
         let n4 = from_now(&net("n4"), 10_000.0);
-        assert_eq!(n4.observer_stall, Some((12_000.0, 12_500.0)));
+        assert_eq!(n4.observer_stall, Some(Stall::once(12_000.0, 12_500.0)));
         assert_eq!(from_now(&net("n1"), 10_000.0), net("n1"));
         // a hold on the sender's hop too
         let pause = from_now(&net("pause-1.0"), 10_000.0);
-        assert_eq!(pause.sender_hop().stall, Some((13_500.0, 14_500.0)));
+        assert_eq!(
+            pause.sender_hop().stall,
+            Some(Stall::once(13_500.0, 14_500.0))
+        );
+    }
+
+    /// a case of the shared spec sets its hops on their own, with the live rig's hosts under those
+    /// the live tools play
+    #[test]
+    fn the_cases_of_the_spec_are_conditions_by_name() {
+        let none = Changes::default();
+        let net = impairment("mobile-4g-both", &none).unwrap().net;
+        assert_eq!(net.name, "mobile-4g-both");
+        assert_eq!((net.pulse.loss, net.pulse.burst_len), (0.04, 2.0));
+        let net = impairment("bloat-up", &none).unwrap().net;
+        assert_eq!(
+            net.pulse,
+            LinkSpec {
+                webtransport: true,
+                ..LinkSpec::delay(5.0)
+            }
+        );
+        assert_eq!(net.sender_hop().one_way_ms, 250.0);
+        assert_eq!(net.sender_hop().host, Some(HostPath::BROWSER));
+        assert_eq!(net.observer_up, Some(LinkSpec::delay(0.0)));
+        // a stall at random times, placed from the run's seed, and reported with its spreads
+        let wifi = impairment("wifi-spike", &none).unwrap();
+        let reported = impairment_json(&wifi);
+        assert_eq!(reported["stall"], json!([0.0, 300.0]));
+        assert_eq!(reported["stallStartSpreadMs"], 8000.0);
+        assert_eq!(reported["stallSpreadMs"], 4000.0);
+        assert_eq!(reported["observerUp"]["oneWayMs"], 0.0);
+        assert_eq!(reported["pulse"]["webtransport"], true);
+        let net = from_now(&wifi.net, 10_000.0);
+        assert_eq!(net.observer_stall.unwrap().at_ms, 10_000.0);
+    }
+
+    /// `--hosts` puts the live rig's sending browser under any conditions' sender's hop, or takes it
+    /// away
+    #[test]
+    fn hosts_go_on_and_off_by_name() {
+        let on = Changes {
+            hosts: Some(true),
+            ..Default::default()
+        };
+        let changed = impairment("n0", &on).unwrap().net;
+        assert_eq!(changed.name, "custom");
+        assert_eq!(
+            Net {
+                name: "n0",
+                ..changed
+            },
+            net("n0").with_hosts(true)
+        );
+        assert_eq!(changed.pulse.host, None);
+        assert_eq!(changed.sender_hop().host, Some(HostPath::BROWSER));
+        assert!(changed.pulse.webtransport && changed.sender_hop().webtransport);
+        // the rig's own cases played as the live tools play them send their resync requests up
+        // the live rig's clean uplink, whatever their downlink
+        for name in ["n3", "j30-both"] {
+            let rig = impairment(name, &Changes::default()).unwrap().net;
+            assert_eq!(rig.observer_up, None, "{name}");
+            let live = impairment(name, &on).unwrap().net;
+            assert_eq!(live.observer_up, Some(LinkSpec::delay(0.0)), "{name}");
+            assert_eq!(live.pulse.loss, rig.pulse.loss, "{name}");
+        }
+        let reported = impairment_json(&Impairment {
+            label: "n0 --hosts on".into(),
+            net: changed,
+        });
+        assert!(reported["pulse"]["host"].is_null());
+        assert_eq!(reported["senderPulse"]["host"]["jitterMs"], 1.6);
+        let off = Changes {
+            hosts: Some(false),
+            ..Default::default()
+        };
+        let case = impairment("u150-up", &off).unwrap().net;
+        assert_eq!(case.pulse.host, None);
+        assert_eq!(case.sender_hop().host, None);
+        assert!(!case.pulse.webtransport && !case.sender_hop().webtransport);
+        assert_eq!(case.sender_hop().one_way_ms, 150.0);
+        // off takes the hosts' timing away, not the live rig's clean uplink
+        assert_eq!(case.observer_up, Some(LinkSpec::delay(0.0)));
     }
 }

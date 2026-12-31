@@ -21,7 +21,7 @@ use dcl_component::proto_components::{kernel::comms::rfc4, pulse};
 use prost::Message as _;
 
 use super::server::{Server, Tier};
-use crate::link_sim::{Delivery, Link, LinkSpec, LinkStats, Net};
+use crate::link_sim::{Delivery, Link, LinkSpec, LinkStats, Net, Stall};
 
 /// What reaches the observer's avatar from the network: a movement state of the source, as the
 /// Pulse decoder hands it on, rebuilt from its deltas. Nothing of the avatar's receive path has
@@ -49,12 +49,46 @@ pub struct LoopbackStats {
     pub resyncs_up: LinkStats,
 }
 
-/// The observer's hop of `net`, with its stall and the stall's repeats.
-fn observer_hop(net: &Net) -> LinkSpec {
-    LinkSpec {
-        stall: net.observer_stall,
-        stall_every_ms: net.observer_stall_every_ms,
+/// The conditions of each link of a loopback ([`hops`]).
+struct Hops {
+    inputs: LinkSpec,
+    down: LinkSpec,
+    resyncs: LinkSpec,
+}
+
+/// The conditions of each link of `net`, their stalls placed by the draws of the run's `seed`:
+/// the links of the observer's connection stall together, with the observer's stall, and the
+/// sender's connection stalls apart from them. Resync requests go up the observer's own uplink
+/// when the network sets one ([`Net::observer_up`]), else a hop of the downlink's conditions that
+/// stalls with it, and leave the observer's client by the host path the sender's inputs leave the
+/// sender's by.
+fn hops(net: &Net, seed: u64) -> Hops {
+    let placed = |stall: Option<Stall>, hop: u64| {
+        stall.map(|stall| Stall {
+            // the hops count from 1: a stall seed of 0 draws a first stall at the very start
+            seed: stall.seed ^ seed.wrapping_mul(4).wrapping_add(hop),
+            ..stall
+        })
+    };
+    let down = LinkSpec {
+        stall: placed(net.observer_stall, 2),
         ..net.pulse
+    };
+    let sender = net.sender_hop();
+    let observer_up = net.observer_up.map_or(down, |up| LinkSpec {
+        stall: placed(up.stall, 2),
+        ..up
+    });
+    Hops {
+        inputs: LinkSpec {
+            stall: placed(sender.stall, 1),
+            ..sender
+        },
+        down,
+        resyncs: LinkSpec {
+            host: sender.host,
+            ..observer_up
+        },
     }
 }
 
@@ -98,6 +132,8 @@ pub struct Loopback {
     down: Link<(pulse::ServerMessage, bool)>,
     /// The observer's resync requests, back up that same connection.
     resyncs: Link<pulse::ResyncRequest>,
+    /// The run's seed, which places the stalls of the conditions ([`hops`]).
+    seed: u64,
     server: Server,
     /// The subject's wallet.
     wallet: Address,
@@ -118,6 +154,19 @@ pub struct Loopback {
     stops_lost: u64,
     /// The probes sent up the observer's hop ([`Self::probe`]).
     probes_sent: u64,
+    /// The observer is the live rig's web client, its Pulse connection WebTransport
+    /// ([`Net::with_hosts`]): the requests it makes on a frame leave on its next
+    /// ([`Self::deliver`]).
+    requests_wait_a_frame: bool,
+    /// The requests made on the observer's last frame, each with the arrival that made it,
+    /// milliseconds, when they wait a frame.
+    held_requests: Vec<(f64, pulse::ResyncRequest)>,
+    /// How long after the arrival that made it each request left, milliseconds.
+    #[cfg(test)]
+    request_lags: Vec<f64>,
+    /// How long each request waited at the server for the tick that answers it, milliseconds.
+    #[cfg(test)]
+    request_waits: Vec<f64>,
 }
 
 impl Loopback {
@@ -127,12 +176,12 @@ impl Loopback {
     /// different ticks.
     pub fn new(net: &Net, tier: Tier, seed: u64, wallet: Address, clock: Instant) -> Self {
         let draws = seed.wrapping_mul(16);
+        let hops = hops(net, seed);
         Self {
-            inputs: Link::new(net.sender_hop(), draws + 1).sized(Input::wire_size),
-            down: Link::new(observer_hop(net), draws + 2)
-                .sized(|(message, _)| message.encoded_len()),
-            resyncs: Link::new(observer_hop(net), draws + 4)
-                .sized(pulse::ResyncRequest::encoded_len),
+            inputs: Link::new(hops.inputs, draws + 1).sized(Input::wire_size),
+            down: Link::new(hops.down, draws + 2).sized(|(message, _)| message.encoded_len()),
+            resyncs: Link::new(hops.resyncs, draws + 4).sized(pulse::ResyncRequest::encoded_len),
+            seed,
             server: Server::new(wallet).at_tier(tier, seed as u32),
             wallet,
             decoder: PulseDecoder::new(PulseParcelGrid::default()),
@@ -144,6 +193,12 @@ impl Loopback {
             #[cfg(test)]
             stops_lost: 0,
             probes_sent: 0,
+            requests_wait_a_frame: net.pulse.webtransport,
+            held_requests: Vec::new(),
+            #[cfg(test)]
+            request_lags: Vec::new(),
+            #[cfg(test)]
+            request_waits: Vec::new(),
         }
     }
 
@@ -193,16 +248,37 @@ impl Loopback {
         };
         self.decoder.probe_sent(request.subject_id, now);
         self.probes_sent += 1;
+        self.request(now_ms, now_ms, request);
+        true
+    }
+
+    /// A request the observer makes on its frame at `now_ms`, from what arrived at `arrival_ms`:
+    /// up its hop at once, or on its next frame when its client is the live rig's web client. That
+    /// client runs on one thread: the frame that reads a delta makes the request, and the send
+    /// goes only once the frame hands the thread back. On the live rig a request leaves 20 to
+    /// 25 ms after the delta that made it at the median, and the next frame here is that late.
+    fn request(&mut self, now_ms: f64, arrival_ms: f64, request: pulse::ResyncRequest) {
+        if self.requests_wait_a_frame {
+            self.held_requests.push((arrival_ms, request));
+        } else {
+            self.send_request(now_ms, arrival_ms, request);
+        }
+    }
+
+    fn send_request(&mut self, now_ms: f64, _arrival_ms: f64, request: pulse::ResyncRequest) {
+        #[cfg(test)]
+        self.request_lags.push(now_ms - _arrival_ms);
         self.resyncs
             .send(now_ms, Delivery::ReliableOrdered, request);
-        true
     }
 
     /// Change the network from the next transmission on; sends on their way keep their arrival.
     pub fn set_net(&mut self, net: &Net) {
-        self.inputs.set_spec(net.sender_hop());
-        self.down.set_spec(observer_hop(net));
-        self.resyncs.set_spec(observer_hop(net));
+        let hops = hops(net, self.seed);
+        self.requests_wait_a_frame = net.pulse.webtransport;
+        self.inputs.set_spec(hops.inputs);
+        self.down.set_spec(hops.down);
+        self.resyncs.set_spec(hops.resyncs);
     }
 
     /// The Pulse input the sender sends at `now_ms`, sampled then.
@@ -265,7 +341,9 @@ impl Loopback {
                 self.published.push_back((server_secs, sent_ms.round()));
             }
         }
-        for (_, request) in self.resyncs.deliver(now_ms) {
+        for (_at, request) in self.resyncs.deliver(now_ms) {
+            #[cfg(test)]
+            self.request_waits.push(now_ms - _at);
             self.server.resync(request);
         }
         #[cfg(test)]
@@ -287,8 +365,12 @@ impl Loopback {
 
     /// Everything that has reached the observer by `now_ms`, in arrival order, each with its
     /// arrival in milliseconds. The Pulse decoder reads each message at its arrival; the resync
-    /// requests it makes go back up at `now_ms`, the observer's frame.
+    /// requests it makes go back up at `now_ms`, the observer's frame, or at its next frame's
+    /// ([`Self::request`]). Call it once a frame.
     pub fn deliver(&mut self, now_ms: f64) -> Vec<(f64, Arrival)> {
+        for (arrival_ms, request) in std::mem::take(&mut self.held_requests) {
+            self.send_request(now_ms, arrival_ms, request);
+        }
         let mut arrivals = Vec::new();
         for (at_ms, (message, reliable)) in self.down.deliver(now_ms) {
             let at = self.instant(at_ms);
@@ -311,10 +393,7 @@ impl Loopback {
                     )),
                     // the observer sends what it handles this frame, in time order with the
                     // retries below
-                    PulseEvent::Resync(request) => {
-                        self.resyncs
-                            .send(now_ms, Delivery::ReliableOrdered, request)
-                    }
+                    PulseEvent::Resync(request) => self.request(now_ms, at_ms, request),
                     // the player leaves only when the server disconnects it for 5 s of inputs past
                     // the budget, which this client's sender never makes
                     _ => {}
@@ -323,8 +402,7 @@ impl Loopback {
         }
         for event in self.decoder.retry_resyncs(self.instant(now_ms)) {
             if let PulseEvent::Resync(request) = event {
-                self.resyncs
-                    .send(now_ms, Delivery::ReliableOrdered, request);
+                self.request(now_ms, now_ms, request);
             }
         }
         arrivals
@@ -397,7 +475,14 @@ mod tests {
     /// Run the loopback for `secs`, sending an input every 100 ms, ticking every 50 ms and
     /// delivering every 10 ms.
     fn run(net: &Net, secs: f64) -> (Loopback, Vec<(f64, Arrival)>) {
-        let mut loopback = Loopback::new(net, Tier::Near, 1, WALLET, Instant::now());
+        run_on(
+            Loopback::new(net, Tier::Near, 1, WALLET, Instant::now()),
+            secs,
+        )
+    }
+
+    /// [`run`] on `loopback`.
+    fn run_on(mut loopback: Loopback, secs: f64) -> (Loopback, Vec<(f64, Arrival)>) {
         let mut arrivals = Vec::new();
         let mut t = 0.0;
         while t <= secs * 1000.0 {
@@ -742,7 +827,8 @@ mod tests {
     #[test]
     fn the_observers_stall_holds_its_resync_requests() {
         let net = net("n4");
-        let (stall_start, stall_end) = net.observer_stall.expect("N4 stalls");
+        let stall = net.observer_stall.expect("N4 stalls");
+        let (stall_start, stall_end) = (stall.at_ms, stall.at_ms + stall.ms);
         let mut loopback = Loopback::new(&net, Tier::Near, 0, WALLET, Instant::now());
         loopback.resyncs.send(
             stall_start + 100.0,
@@ -773,5 +859,184 @@ mod tests {
             assert!(at.iter().any(|t| (end..end + resync).contains(t)), "{at:?}");
         }
         assert!(at.iter().any(|t| (5000.0..11_000.0).contains(t)));
+    }
+
+    /// A stall of random times holds the way down to the observer where the run's seed places it, and
+    /// the sender's connection at times of its own. The live tools' relay
+    /// stalls only the way down, so the observer's resync requests go up unstalled
+    #[test]
+    fn a_connection_stalls_where_the_run_places_it() {
+        let [wifi, outage] = ["wifi-spike", "sender-stall-2s"].map(net);
+        let stalls = |net: &Net, seed| {
+            let mut loopback = Loopback::new(net, Tier::Near, seed, WALLET, Instant::now());
+            [
+                loopback.down.stalls_before(60_000.0),
+                loopback.resyncs.stalls_before(60_000.0),
+                loopback.inputs.stalls_before(60_000.0),
+            ]
+        };
+        let [down, resyncs, inputs] = stalls(&wifi, 3);
+        assert!(down.len() >= 4, "{down:?}");
+        assert!(resyncs.is_empty(), "{resyncs:?}");
+        assert!(inputs.is_empty());
+        assert_eq!(stalls(&wifi, 3)[0], down);
+        assert_ne!(stalls(&wifi, 4)[0], down);
+        let [down, _, inputs] = stalls(&outage, 3);
+        assert!(down.is_empty());
+        assert!(!inputs.is_empty());
+        assert_ne!(inputs, stalls(&wifi, 3)[0]);
+        // a run of seed 0 places its first stall like any other, not at the very start
+        for (net, link) in [(&wifi, 0), (&outage, 2)] {
+            assert!(stalls(net, 0)[link][0].0 > 100.0, "{}", net.name);
+        }
+    }
+
+    /// The self replica's sender stamps each send with its frame's start, the clock the live
+    /// trace stamps the sender's frames with, and the loopback adds no send path of its own:
+    /// without the hosts every state takes the server time it was sent at. The live rig's browser
+    /// send path ([`HostPath::BROWSER`], measured as its arrival less that same frame stamp) is
+    /// then the only spread of the sends, not one counted on top of another. It shows where the
+    /// server stamps the states on their arrival, for a sender without sample times; one with
+    /// them has the server place each state at its sample time, which takes most of it off.
+    #[test]
+    fn the_browsers_send_path_is_the_only_spread_of_the_sends() {
+        use crate::link_sim::HostPath;
+        let late = |net: &Net, sample_times: bool| {
+            let loopback = Loopback::new(net, Tier::Near, 1, WALLET, Instant::now());
+            let loopback = if sample_times {
+                loopback
+            } else {
+                loopback.without_sample_times()
+            };
+            let (loopback, _) = run_on(loopback, 30.0);
+            let mut late: Vec<f64> = loopback
+                .published
+                .iter()
+                .map(|(secs, sent)| secs * 1000.0 - super::super::server::CLOCK_START_MS - sent)
+                .collect();
+            late.sort_by(f64::total_cmp);
+            late
+        };
+        let at = |late: &[f64], p: f64| late[((late.len() - 1) as f64 * p).round() as usize];
+        let bare = late(&net("clean"), false);
+        assert!(bare.len() > 250, "{}", bare.len());
+        // the server's clock counts whole milliseconds
+        assert!(bare.iter().all(|late| late.abs() <= 0.5 + 1e-6), "{bare:?}");
+        let hosts = net("clean").with_hosts(true);
+        assert_eq!(hosts.sender_hop().host, Some(HostPath::BROWSER));
+        let browser = late(&hosts, false);
+        let median = at(&browser, 0.5);
+        assert!(browser[0] >= -0.5, "{browser:?}");
+        assert!(
+            (-4.0..-1.5).contains(&(at(&browser, 0.05) - median)),
+            "{browser:?}"
+        );
+        assert!(
+            (3.0..7.0).contains(&(at(&browser, 0.95) - median)),
+            "{browser:?}"
+        );
+        let placed = late(&hosts, true);
+        assert!(at(&placed, 0.95) - at(&placed, 0.5) < 2.0, "{placed:?}");
+    }
+
+    /// With the hosts on, the observer is the live rig's web client, whose requests leave on the
+    /// frame after the one that read the delta that made them: under N3 a frame or more after
+    /// that delta arrived at the median (the live rig's, 20 to 25 ms). Each reaches the server
+    /// past the tick after the one that sent that delta and waits for the next: 35 to 50 ms at
+    /// the median (the live server's, 43 to 44 ms). Without the hosts a request leaves on the
+    /// frame that read the delta.
+    #[test]
+    fn the_web_clients_requests_leave_on_its_next_frame() {
+        const FRAME: f64 = 1000.0 / 60.0;
+        let median = |values: &mut Vec<f64>| {
+            values.sort_by(f64::total_cmp);
+            values[values.len() / 2]
+        };
+        let requests = |net: &Net| {
+            let mut loopback = Loopback::new(net, Tier::Near, 1, WALLET, Instant::now());
+            // the sender's inputs every 60 ms, within the server's budget
+            let (mut tick, mut send, mut frame): (f64, f64, f64) = (0.0, 10.0, FRAME);
+            while frame < 60_000.0 {
+                let now = tick.min(send).min(frame);
+                if now == send {
+                    loopback.send(now, state((now / 1000.0) as f32 * 2.0));
+                    send += 60.0;
+                } else if now == tick {
+                    loopback.tick(now);
+                    tick += 50.0;
+                } else {
+                    loopback.deliver(now);
+                    frame += FRAME;
+                }
+            }
+            assert!(
+                loopback.request_lags.len() > 40,
+                "{}",
+                loopback.request_lags.len()
+            );
+            (
+                median(&mut loopback.request_lags),
+                median(&mut loopback.request_waits),
+            )
+        };
+        let (lag, wait) = requests(&net("n3").with_hosts(true));
+        assert!(lag >= FRAME, "{lag} ms");
+        assert!((35.0..50.0).contains(&wait), "{wait} ms");
+        let (lag, _) = requests(&net("n3"));
+        assert!(lag < FRAME, "{lag} ms");
+    }
+
+    /// The live tools' relay impairs only the way down to the observer: under a case they play,
+    /// each resync request reaches the server when the observer sends it, past the downlink's
+    /// delay, burst losses and stalls. Under the rig's own conditions it still crosses a hop of
+    /// the downlink's.
+    #[test]
+    fn a_resync_request_crosses_the_observers_uplink_not_its_downlink() {
+        let requests = |loopback: &mut Loopback, at: &[f64]| {
+            for at in at {
+                loopback.resyncs.send(
+                    *at,
+                    Delivery::ReliableOrdered,
+                    pulse::ResyncRequest::default(),
+                );
+            }
+            loopback.resyncs.deliver(f64::INFINITY)
+        };
+        let sent: Vec<f64> = (0..2000).map(|i| i as f64 * 50.0).collect();
+        let mut burst = Loopback::new(&net("dl-burst"), Tier::Near, 1, WALLET, Instant::now());
+        let arrived: Vec<f64> = requests(&mut burst, &sent)
+            .into_iter()
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(arrived, sent);
+        assert_eq!(burst.stats().resyncs_up.retransmits, 0);
+        // a request inside one of the observer's stalls goes up at once
+        let mut wifi = Loopback::new(&net("wifi-spike"), Tier::Near, 3, WALLET, Instant::now());
+        let (start, end) = wifi.down.stalls_before(60_000.0)[0];
+        let inside = (start + end) / 2.0;
+        assert_eq!(requests(&mut wifi, &[inside])[0].0, inside);
+        // the rig's own burst conditions delay and lose them as they do the deltas
+        let mut n2 = Loopback::new(&net("n2"), Tier::Near, 1, WALLET, Instant::now());
+        let arrived = requests(&mut n2, &sent);
+        assert!(arrived.iter().zip(&sent).all(|((at, _), sent)| *at > *sent));
+        assert!(n2.stats().resyncs_up.retransmits > 0);
+        // one of the rig's own cases played under the live rig's hosts, as a live session plays
+        // it: past the downlink's delay and losses too, only the observer's browser between
+        let mut n3 = Loopback::new(&net("n3"), Tier::Near, 1, WALLET, Instant::now());
+        requests(&mut n3, &sent);
+        assert!(n3.stats().resyncs_up.retransmits > 0);
+        let live = net("n3").with_hosts(true);
+        let mut n3 = Loopback::new(&live, Tier::Near, 1, WALLET, Instant::now());
+        let mut late: Vec<f64> = requests(&mut n3, &sent)
+            .iter()
+            .zip(&sent)
+            .map(|((at, _), sent)| at - sent)
+            .collect();
+        late.sort_by(f64::total_cmp);
+        assert_eq!(n3.stats().resyncs_up.retransmits, 0);
+        assert!(
+            late[late.len() / 2] < net("n3").pulse.one_way_ms,
+            "{late:?}"
+        );
     }
 }
