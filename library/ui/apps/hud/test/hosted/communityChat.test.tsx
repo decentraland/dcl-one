@@ -4,7 +4,7 @@ import { renderSession, enterAsGuest, type Harness } from '../harness'
 import { PREF, getPref, setPref } from '@explorer-core/lib/prefs'
 import { pingModeFor, resetPingPrefs, setPingDefault, setPingMode } from '../../features/chat/ping'
 import { setAutoTranslate } from '@explorer-core/features/chat/translation'
-import type { CommunityChannel, CommunityMember } from '@explorer-core/engine/protocol'
+import type { CommunityChannel, CommunityMember, FriendsMessage } from '@explorer-core/engine/protocol'
 
 // DOMAIN: community chat — the user's communities as chat tabs (fed at world entry, kept by
 // presence), lines routed to them by their `community:<id>` channel and read from the engine's
@@ -164,6 +164,21 @@ describe('community chat domain', () => {
     act(() => h.session().chat.select('community:c1'))
     act(() => h.driver.emit({ kind: 'communityOnlineMembers', id: 'c1', members: [member(BOB, 'Bob')] }))
     expect(h.session().chat.communities.find((c) => c.id === 'c1')?.members?.map((m) => m.name)).toEqual(['Bob'])
+  })
+
+  it("doesn't carry an account's blocks to another one that signs in without a sign-out", async () => {
+    const h = renderSession()
+    await enterWithCommunities(h)
+    const members = (): string[] | undefined => h.session().chat.communities.find((c) => c.id === 'c1')?.members?.map((m) => m.name)
+    const empty: FriendsMessage = { kind: 'friends', available: false, friends: [], received: [], sent: [], blocked: [], blockedBy: [] }
+    act(() => h.driver.emit({ ...empty, available: true, blocked: [BOB] }))
+    act(() => h.session().chat.select('community:c1'))
+    act(() => h.driver.emit({ kind: 'communityOnlineMembers', id: 'c1', members: [member(BOB, 'Bob')] }))
+    // a reconnect of the same account
+    act(() => h.driver.emit(empty))
+    expect(members()).toEqual([])
+    act(() => h.driver.emit({ ...empty, sessionEnded: true }))
+    expect(members()).toEqual(['Bob'])
   })
 
   it("doesn't carry an account's friends, requests or blocks past the sign-out", async () => {

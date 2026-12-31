@@ -135,7 +135,7 @@ export function registerFriends(ctx: Ctx): void {
     blockedUsers = []
     blockedBy = []
     blocksRetryWait = 0
-    pushUnavailable()
+    pushUnavailable(true)
   })
   ctx.push((dt) => {
     elapsed += dt
@@ -153,12 +153,12 @@ export function registerFriends(ctx: Ctx): void {
 
   // Presence restarts with the connection: everyone reads offline until connectivity events
   // arrive, so forget the old statuses and restart the grace period when it comes back.
-  function pushUnavailable(): void {
+  function pushUnavailable(sessionEnded = false): void {
     lastStatus.clear()
     availableSince = null
     blocksChanged()
     const me = getPlayer()
-    push(false, [], [], [], [], [], [], me != null && !me.isGuest)
+    push(false, [], [], [], [], [], [], me != null && !me.isGuest, sessionEnded)
   }
 
   async function poll(isCurrent: () => boolean): Promise<void> {
@@ -224,7 +224,8 @@ export function registerFriends(ctx: Ctx): void {
     blocked: string[],
     blockedUsers: BlockedUserData[],
     blockedBy: string[],
-    loading: boolean
+    loading: boolean,
+    sessionEnded = false
   ): void {
     const friends = online.map(toFriend)
     // "X is online" only for real transitions, not for everyone already online when the service starts.
@@ -238,8 +239,8 @@ export function registerFriends(ctx: Ctx): void {
     const recv = received.map(toRequest)
     const snt = sent.map(toRequest)
     const key = `${String(available)}|${String(loading)}|${blockedUsers.map((b) => b.address + b.name + b.profilePictureUrl).join(',')}|${friends.map((f) => `${f.address}${f.status}${f.picture ?? ''}`).join(',')}|${recv.map((r) => r.id).join(',')}|${snt.map((r) => r.id).join(',')}|${blocked.join(',')}|${blockedBy.join(',')}`
-    if (key === lastKey) return
+    if (key === lastKey && !sessionEnded) return
     lastKey = key
-    ctx.send({ kind: 'friends', available, loading, friends, received: recv, sent: snt, blocked, blockedUsers: blockedUsers.map(toBlocked), blockedBy })
+    ctx.send({ kind: 'friends', available, loading, friends, received: recv, sent: snt, blocked, blockedUsers: blockedUsers.map(toBlocked), blockedBy, ...(sessionEnded && { sessionEnded }) })
   }
 }

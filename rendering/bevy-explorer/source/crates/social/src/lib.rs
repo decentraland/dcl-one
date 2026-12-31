@@ -1466,7 +1466,8 @@ pub struct ConnectivityEvent {
     pub status: i32,
 }
 
-/// Someone blocked / unblocked the local user.
+/// Someone blocked / unblocked the local user, or a block in either direction changed while the
+/// client was disconnected. `is_blocked` tells whether they block the local user now.
 #[derive(Event, Clone)]
 pub struct BlockUpdateEvent {
     pub address: String,

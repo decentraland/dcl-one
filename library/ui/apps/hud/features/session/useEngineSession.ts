@@ -2803,7 +2803,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         case 'friends':
           // While social reconnects the lists arrive empty: community members lists keep the last known.
-          if (msg.available) setKnownBlocks({ blocked: msg.blocked, blockedBy: msg.blockedBy ?? [] })
+          if (msg.available || msg.sessionEnded === true) setKnownBlocks({ blocked: msg.blocked, blockedBy: msg.blockedBy ?? [] })
           setFriendsData({
             available: msg.available,
             friends: msg.friends,

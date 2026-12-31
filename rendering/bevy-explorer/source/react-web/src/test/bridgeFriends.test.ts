@@ -141,7 +141,7 @@ describe('bridge friends: a blocked list that cannot be read', () => {
     relays.get('blockUpdates')?.()
     await poll()
     change()
-    expect(lastFriends(sent)).toMatchObject({ available: false, blocked: [], blockedUsers: [], blockedBy: [] })
+    expect(lastFriends(sent)).toMatchObject({ available: false, sessionEnded: true, blocked: [], blockedUsers: [], blockedBy: [] })
 
     // the first read of the new session fails: it shows nothing of the old one
     social.getBlockedUsers.mockRejectedValueOnce(new Error('social down'))
@@ -163,6 +163,21 @@ describe('bridge friends: a blocked list that cannot be read', () => {
     await flush()
     await poll()
     expect(social.getSocialInitialized).toHaveBeenCalledTimes(1)
+  })
+
+  it('tells the page that the session ended also when its last lists were empty ones of a reconnect', async () => {
+    const { sent, poll } = start()
+    social.getBlockedUsers.mockResolvedValue([bob])
+    await poll()
+    social.getSocialInitialized.mockResolvedValue(false)
+    await poll()
+    expect(lastFriends(sent)).toMatchObject({ available: false, blocked: [] })
+    expect(lastFriends(sent)?.sessionEnded).toBeUndefined()
+    signIn('0xother')
+    expect(lastFriends(sent)).toMatchObject({ available: false, sessionEnded: true, blocked: [] })
+    const count = sent.length
+    await poll()
+    expect(sent).toHaveLength(count)
   })
 
   it('says nobody came online when the account changes', async () => {

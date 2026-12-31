@@ -29,6 +29,8 @@ const RECEIVED: &str = "GetPendingFriendshipRequests";
 const SENT: &str = "GetSentFriendshipRequests";
 const BLOCKS: &str = "GetBlockingStatus";
 const SETTINGS: &str = "GetSocialSettings";
+const BLOCK: &str = "BlockUser";
+const END_CALL: &str = "EndPrivateVoiceChat";
 
 /// The updates without which a connection ends.
 const UPDATES: [&str; 3] = [
@@ -75,6 +77,8 @@ struct Service {
     fault: Mutex<Option<Fault>>,
     /// How long each answer takes.
     delay: Mutex<Duration>,
+    /// Each procedure it was asked for.
+    asked: Mutex<Vec<&'static str>>,
     /// Keeps the updates' streams open.
     updates: Mutex<Vec<GeneratorYielder<Vec<u8>>>>,
 }
@@ -152,6 +156,7 @@ fn service() -> MutexGuard<'static, Arc<Service>> {
     *service.answers.lock().unwrap() = all_answers();
     *service.fault.lock().unwrap() = None;
     *service.delay.lock().unwrap() = Duration::ZERO;
+    service.asked.lock().unwrap().clear();
     service
 }
 
@@ -166,8 +171,9 @@ fn start_service() -> Arc<Service> {
     let mut server = RpcServer::create(service.clone());
     server.set_module_registrator_handler(|port| {
         let mut service = ServiceModuleDefinition::<Arc<Service>>::new();
-        for read in [FRIENDS, RECEIVED, SENT, BLOCKS, SETTINGS] {
+        for read in [FRIENDS, RECEIVED, SENT, BLOCKS, SETTINGS, BLOCK, END_CALL] {
             service.add_unary(read, move |_, context| {
+                context.server_context.asked.lock().unwrap().push(read);
                 let answers = context.server_context.answers.lock().unwrap();
                 let answer = answers.get(read).cloned();
                 let delay = *context.server_context.delay.lock().unwrap();
@@ -219,8 +225,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// A handler and the ends of its channels that its connections use.
 struct Client {
     handler: SocialClientHandler,
-    actions: UnboundedReceiver<UpsertFriendshipRequest>,
-    queries: UnboundedReceiver<SocialQuery>,
+    outbound: Outbound,
     updates: UnboundedSender<FriendData>,
 }
 
@@ -228,10 +233,12 @@ impl Client {
     fn new() -> Self {
         let (sender, actions) = mpsc::unbounded_channel();
         let (query_sender, queries) = mpsc::unbounded_channel();
+        let (voice_sender, voice) = mpsc::unbounded_channel();
         let (updates, friendship_receiver) = mpsc::unbounded_channel();
         let handler = SocialClientHandler {
             sender,
             query_sender,
+            voice_sender,
             friendship_receiver,
             is_initialized: false,
             has_snapshot: false,
@@ -251,8 +258,11 @@ impl Client {
         };
         Self {
             handler,
-            actions,
-            queries,
+            outbound: Outbound {
+                actions,
+                queries,
+                voice,
+            },
             updates,
         }
     }
@@ -274,8 +284,7 @@ impl Client {
         let connected_at = OnceLock::new();
         let connection = run_one_connection(
             wallet,
-            &mut self.actions,
-            &mut self.queries,
+            &mut self.outbound,
             &self.updates,
             &connected_at,
             limit,
@@ -415,6 +424,121 @@ fn blocks_that_changed_while_disconnected_are_told_as_updates() {
         told_by_a_connection(&mut client),
         changes.map(|(address, is_blocked)| (address.to_owned(), is_blocked))
     );
+
+    // someone whose block changed in both directions is told once
+    let blocked_here = field(1, REQUESTER.as_bytes());
+    answers.lock().unwrap().insert(BLOCKS, blocked_here);
+    assert_eq!(
+        told_by_a_connection(&mut client),
+        [(REQUESTER.to_owned(), false)]
+    );
+}
+
+#[test]
+fn what_waits_for_a_connection_that_fails_ends_with_an_error_and_never_runs() {
+    let service = service();
+    let runtime = SocialRuntime::new();
+    let mut wallet = wallet::Wallet::default();
+    wallet.finalize_as_guest();
+    let mut client = Client::new();
+    client.connect_once(&runtime, &wallet);
+    assert!(client.handler.is_initialized);
+
+    // The connection is lost, and the handler does not know yet. Then only the blocks fail.
+    let requester = address(REQUESTER);
+    let mut block = client.handler.block_user(REQUESTER.to_owned()).unwrap();
+    let mut request = client.handler.friend_request(requester, None).unwrap();
+    let mut mutual = client
+        .handler
+        .get_mutual_friends(FRIEND.to_owned())
+        .unwrap();
+    let (response, mut call_ended) = tokio::sync::oneshot::channel();
+    let end_call = VoiceQuery::EndPrivate {
+        call_id: "call".to_owned(),
+        response,
+    };
+    client.handler.voice(end_call).unwrap();
+    service.answers.lock().unwrap().remove(BLOCKS);
+    client.connect_once(&runtime, &wallet);
+    use tokio::sync::oneshot::error::TryRecvError::{Closed, Empty};
+    assert_eq!(block.try_recv(), Err(Closed));
+    assert_eq!(request.try_recv(), Err(Closed));
+    assert_eq!(mutual.try_recv().unwrap_err(), Closed);
+    assert_eq!(call_ended.try_recv(), Err(Empty));
+
+    // Once it knows, a change is refused at once and nothing of it is applied.
+    client.updates.send(FriendData::Disconnected).unwrap();
+    client.handler.update();
+    let handler = &mut client.handler;
+    assert!(handler.block_user(REQUESTER.to_owned()).is_err());
+    assert!(handler.unblock_user(BLOCKED.to_owned()).is_err());
+    assert!(handler.upsert_social_settings(DmPrivacy::All).is_err());
+    assert!(handler.friend_request(requester, None).is_err());
+    assert!(handler.cancel_request(requester).is_err());
+    assert!(handler.accept_request(requester).is_err());
+    assert!(handler.reject_request(requester).is_err());
+    assert!(handler.delete_friend(address(FRIEND)).is_err());
+    assert!(handler.sent_requests.contains_key(&requester));
+    assert!(handler.received_requests.contains_key(&requester));
+
+    // The next connection works: only the end of the call was still waiting for it.
+    let subscriptions = UPDATES.map(|updates| (updates, vec![]));
+    service.answers.lock().unwrap().extend(all_answers());
+    service.answers.lock().unwrap().extend(subscriptions);
+    service.answers.lock().unwrap().insert(END_CALL, vec![]);
+    let connected_at = OnceLock::new();
+    let connection = run_one_connection(
+        &wallet,
+        &mut client.outbound,
+        &client.updates,
+        &connected_at,
+        ANSWER_LIMIT,
+    );
+    let answer = async {
+        tokio::select! {
+            ended = connection => panic!("{ended:?}"),
+            answer = &mut call_ended => answer,
+        }
+    };
+    let answer = runtime.block_on(async_std::future::timeout(PATIENCE, answer));
+    assert!(answer.expect("the call is not ended").is_ok());
+    assert!(!service.asked.lock().unwrap().contains(&BLOCK));
+}
+
+#[test]
+fn a_connection_whose_handler_is_gone_still_ends_its_call() {
+    let service = service();
+    let subscriptions = UPDATES.map(|updates| (updates, vec![]));
+    service.answers.lock().unwrap().extend(subscriptions);
+    let runtime = SocialRuntime::new();
+    let mut wallet = wallet::Wallet::default();
+    wallet.finalize_as_guest();
+    let Client {
+        handler,
+        mut outbound,
+        updates,
+    } = Client::new();
+    let connected_at = OnceLock::new();
+    let mut connection = Box::pin(run_one_connection(
+        &wallet,
+        &mut outbound,
+        &updates,
+        &connected_at,
+        ANSWER_LIMIT,
+    ));
+    let second = Duration::from_secs(1);
+    let ended = runtime.block_on(async_std::future::timeout(second, &mut connection));
+    assert!(ended.is_err(), "{ended:?}");
+    assert!(connected_at.get().is_some());
+
+    let (response, _) = tokio::sync::oneshot::channel();
+    let call_id = "call".to_owned();
+    let end_call = VoiceQuery::EndPrivate { call_id, response };
+    handler.voice(end_call).unwrap();
+    drop(handler);
+    let ended = runtime.block_on(async_std::future::timeout(PATIENCE, connection));
+    assert!(ended.expect("the connection does not end").is_ok());
+    assert_eq!(service.asked.lock().unwrap().last(), Some(&END_CALL));
 }
 
 #[test]
@@ -441,8 +565,7 @@ fn a_setup_whose_answers_are_slow_together_but_not_alone_connects() {
     let started = web_time::Instant::now();
     let connection = run_one_connection(
         &wallet,
-        &mut client.actions,
-        &mut client.queries,
+        &mut client.outbound,
         &client.updates,
         &connected_at,
         limit,
@@ -491,8 +614,7 @@ fn a_connected_client_stays_after_the_answer_limit_until_the_socket_closes() {
     let limit = Duration::from_secs(1);
     let mut connection = Box::pin(run_one_connection(
         &wallet,
-        &mut client.actions,
-        &mut client.queries,
+        &mut client.outbound,
         &client.updates,
         &connected_at,
         limit,
@@ -569,7 +691,7 @@ fn a_failed_read_of_the_blocked_users_reaches_the_caller() {
     let (sx, rx) = RpcResultSender::channel();
     world.send_event(SystemApi::GetBlockedUsers(sx));
     world.run_system_once(handle_social_requests).unwrap();
-    let Ok(SocialQuery::GetBlockedUsers { response }) = client.queries.try_recv() else {
+    let Ok(SocialQuery::GetBlockedUsers { response }) = client.outbound.queries.try_recv() else {
         panic!("the service is not asked");
     };
     response.send(Err("not read".to_owned())).unwrap();
