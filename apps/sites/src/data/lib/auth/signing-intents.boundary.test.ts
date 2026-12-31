@@ -263,7 +263,7 @@ const CONFIRMATION_POINTS: Record<string, { binds: string }> = {
   // shows, bound to the removal it reviewed (`resaleAuthority.ts`).
   [`${SHOP}/seller/components/RemoveListingModal.tsx`]: { binds: `${SHOP}/seller/components/RemoveListingModal.tsx` },
   // Taking one's own item off sale, on its page: the trade read and matched to that item as the dialog opened, and no other.
-  [`${SHOP}/seller/components/RemoveItemListing.tsx`]: { binds: `${SHOP}/seller/components/RemoveItemListing.tsx` },
+  [`${SHOP}/seller/components/itemListingRemoval.tsx`]: { binds: `${SHOP}/seller/components/itemListingRemoval.tsx` },
   [`${SHOP}/market/components/OfferDialog.tsx`]: { binds: `${SHOP}/market/components/OfferDialog.tsx` },
   // Cancelling one's own offer: the trade read and matched to the row as the dialog opened, and no other.
   [`${SHOP}/market/components/CancelOfferDialog.tsx`]: { binds: `${SHOP}/market/components/CancelOfferDialog.tsx` },
@@ -315,7 +315,7 @@ const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[]
     definedIn: `${SHOP}/market/lib/trades.ts`,
     users: [
       `${SHOP}/market/purchase/bids.ts`,
-      `${SHOP}/seller/components/RemoveItemListing.tsx`,
+      `${SHOP}/seller/components/itemListingRemoval.tsx`,
       `${SHOP}/seller/components/RemoveListingModal.tsx`,
       `${SHOP}/seller/lib/import.ts`,
       `${SHOP}/seller/pages/TokenSell.tsx`,

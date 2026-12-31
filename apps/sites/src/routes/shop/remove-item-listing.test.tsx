@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -16,6 +16,7 @@ import { latestOffChainMarketplace, MARKETPLACE_ABI } from "@shop/market/lib/con
 import { CHAIN } from "@shop/model/chain";
 import { reviewAttempt } from "@shop/model/review";
 import { BOOK } from "@shop/payment/fixtures";
+import { payTheFee } from "@/features/shop/market/components/payFee.testing";
 import { StoryShell } from "./market-test-harness";
 
 const MARKET = latestOffChainMarketplace(CHAIN.POLYGON).address;
@@ -28,9 +29,9 @@ type Relay = { status?: number; body: unknown } | "drops";
 const SENT: Relay = { body: { ok: true, txHash: HASH } };
 
 /** The dialog over a listing the account signed, `over` it as the Shop answers it. */
-async function open(who: "web3" | "web2", opts: { over?: (trade: TradeCreation) => object; relay?: Relay; reads?: number[]; pending?: boolean } = {}) {
-  const wallet = fakeWallet();
-  const made = await createPrimaryUsdPeggedListing(
+async function open(who: "web3" | "web2", opts: { over?: (trade: TradeCreation) => object; relay?: Relay; reads?: number[]; pending?: boolean; again?: { wallet: ReturnType<typeof fakeWallet>; made: TradeCreation } } = {}) {
+  const wallet = opts.again?.wallet ?? fakeWallet();
+  const made = opts.again?.made ?? await createPrimaryUsdPeggedListing(
     { provider: wallet, review: reviewAttempt(), item: { contractAddress: ITEM.contractAddress, itemId: ITEM.itemId, chainId: CHAIN.POLYGON }, usdCents: 150, expiresAtMs: Date.now() + 86_400_000, uses: 10 },
     { readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 0 }) },
   );
@@ -82,7 +83,7 @@ async function open(who: "web3" | "web2", opts: { over?: (trade: TradeCreation) 
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  return { wallet, relayed, onClose, onUnsure };
+  return { wallet, made, relayed, onClose, onUnsure };
 }
 
 const confirm = async () => {
@@ -138,9 +139,9 @@ describe("a creator takes their item off sale", () => {
   it("asks a browser wallet before it pays the fee, and sends nothing until then", async () => {
     const { wallet } = await open("web3", { relay: REFUSED });
     await confirm();
-    expect(await screen.findByTestId("remove-item-pays")).toHaveTextContent("nothing was sent. You can send it from your wallet and pay the fee on Polygon.");
+    expect(await screen.findByTestId("remove-item-pays")).toHaveTextContent("The cancellation with no network fee isn't available right now, and nothing was sent. You can wait, or send it now from your wallet and pay the network fee.");
     expect(wallet.sent).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "Pay the fee and remove" }));
+    await payTheFee();
     expect(await screen.findByTestId("remove-item-done")).toBeInTheDocument();
     expect(wallet.sent).toHaveLength(1);
   });
@@ -164,5 +165,23 @@ describe("a creator takes their item off sale", () => {
     expect(await screen.findByTestId(screenId)).toBeInTheDocument();
     expect(onUnsure).toHaveBeenCalledOnce();
     expect(gone()).toBe("false");
+  });
+
+  it("warns of an earlier removal that may still go through, and sends another only when asked", async () => {
+    const { wallet, made } = await open("web3", { relay: REFUSED });
+    await confirm();
+    await screen.findByTestId("remove-item-pays");
+    wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+    await payTheFee();
+    expect(await screen.findByTestId("remove-item-unknown")).toHaveTextContent("We couldn't tell whether Neon Jacket was taken off sale. It may still happen, so check before you try again.");
+    cleanup();
+    const { relayed, onUnsure } = await open("web3", { again: { wallet, made } });
+    await confirm();
+    expect(await screen.findByTestId("remove-item-warned")).toHaveTextContent("We couldn't confirm your last try. It may still go through, so wait a few minutes before you try again.");
+    expect(onUnsure).toHaveBeenCalledOnce();
+    expect(relayed).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId("remove-item-done")).toBeInTheDocument();
+    expect(relayed).toHaveBeenCalledOnce();
   });
 });
