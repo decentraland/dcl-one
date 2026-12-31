@@ -650,7 +650,8 @@ export const SENDS: Record<string, (p: Pages) => void> = {
   },
   "UC-22b": (p) => {
     makerLists(p, ["the item"]);
-    makerCancels(p);
+    p.relayed(MAKER, "Removes the listing in Manage", "relayed: cancel", "Only the listing just signed.", "cancel");
+    p.entry.cancels.push("The creator cancels once if the page did not submit the removal.");
   },
   "UC-22e": (p) => {
     p.relayed(MAKER, "Issues two copies to B", "relayed: issue", `Gives B those copies. ${ONCE}`);

@@ -540,6 +540,10 @@ In `scenario.mts`, the same wallet can pay gas. Check `--plan` for the treasury 
 
 - When the creator plays A, paid cases can use POL on Amoy to clean up. For example, UC-22a restores the collection's
   sale permission and UC-22f removes the two listings. Where setup funds A and B, A's top-up goes to the creator.
+  UC-22b keeps My Store open and uses Manage to remove the item in Create. The relay normally pays. The creator
+  pays only if the relay refuses or cleanup needs to remove a listing the page never submitted for removal.
+  UC-24b ends the discount directly from the creator's wallet. Both cases stop for reconciliation if the
+  cancellation may have gone through and its result is unknown.
 - In UC-19e, C receives A's token and sends it back during cleanup. C must already hold at least 0.05 POL on Amoy.
   Setup only funds A and B.
 - In local UC-25p and UC-25q, C visits a LAND just bought by B. C needs at least 1 test MANA on the Sepolia fork

@@ -49,6 +49,8 @@ it("plans only missing My store actions and keeps both listings and the permissi
     assert.match(setup!.stays.join(" "), /E2E Hats.*1 Credit.*10 Credits/);
     const cases = casesOf("UC-22b UC-22e UC-24a UC-24b");
     const calls = planOf(cases, both(), TARGET, { Amoy: NOW, Sepolia: NOW }, state).flatMap(r => r.sends);
+    assert.deepEqual(calls.filter(s => s.gas === "relayed: cancel" || s.gas === "cancel").map(s => [s.paidBy, !!s.spare]),
+      [["the relay", false], ["the creator", true]]);
     assert.equal(calls.filter(s => s.gas === "relayed: open sales" || s.gas === "close sales").length, 0);
     assert.equal(calls.filter(s => s.gas === "cancel").length, 1);
   }
@@ -365,7 +367,7 @@ describe("what a plan says", () => {
   it("announces top-ups that only become necessary at higher gas prices", () => {
     const start = both();
     start.Amoy["the creator"] = wallet({ gas: 0.08 });
-    const { entries, block } = tell(casesOf("UC-22b UC-22f"), start, AMOY, { ...read, gwei: 50 });
+    const { entries, block } = tell(casesOf("UC-05f UC-22f"), start, AMOY, { ...read, gwei: 50 });
     assert.ok(!entries.some(e => e.sends.some(t => t.gives)));
     const at = { Amoy: { maxGas: 5, maxBatchGas: 5 } } as Parameters<typeof forecastText>[1]["at"];
     const text = forecastText({ at: "", site: "", entries, blocks: [block], skipped: [] }, { at });
