@@ -29,7 +29,9 @@ export function relayFull(actors: Pick<Actor, "name" | "relay">[]): string | nul
 /** `mail`: it signs in by email, with no wallet. `filmedFrom`: when its page opened, which is where its video starts. `cut`: what its page tried to send that a wallet
  * that holds never signed, and that was cut off. `relayed`: what became of each call that its page gave the relay. `losesWallet`: from the
  * next page that it opens, its browser has no wallet, and keeps the rest. */
-export type Actor = { inTransferTab?: <T>(use: (tab: Page) => Promise<T>) => Promise<T>; drainPayments?: () => Promise<void>; finishEmail?: (() => Promise<void>) & { closing?(): void }; checkLogin?: () => void; name: string; wallet: TestnetWallet; context: BrowserContext; page: Page; relay: RelayAnswer[]; relayed: Promise<Relayed>[]; cut: string[]; filmedFrom: number; mail?: Mail; losesWallet?: () => Promise<void>; useWallet?: (next: TestnetWallet) => void };
+export type Actor = {
+  relayReply?: (request: PageRequest) => (status: number, body: unknown) => void;
+  inTransferTab?: <T>(use: (tab: Page) => Promise<T>) => Promise<T>; drainPayments?: () => Promise<void>; finishEmail?: (() => Promise<void>) & { closing?(): void }; checkLogin?: () => void; name: string; wallet: TestnetWallet; context: BrowserContext; page: Page; relay: RelayAnswer[]; relayed: Promise<Relayed>[]; cut: string[]; filmedFrom: number; mail?: Mail; losesWallet?: () => Promise<void>; useWallet?: (next: TestnetWallet) => void };
 /** The transaction that the relay sent for a call, "none" when it said that it sent nothing, or null when nobody can tell. */
 type Relayed = Hex | "none" | null;
 
@@ -43,10 +45,12 @@ function result(status: number, body: unknown): RelayAnswer {
 const outcome = (r: RelayAnswer): Relayed => r.hash ?? (r.notSent ? "none" : null);
 
 /** An isolated page forwards one request itself. A lost response leaves that submission unresolved. */
-export function forwarding(a: Pick<Actor, "relayed">) {
+export function forwarding(a: Pick<Actor, "relayed" | "wallet">) {
   const index = a.relayed.push(Promise.resolve(null)) - 1;
   return (status: number, body: unknown) => {
-    a.relayed[index] = Promise.resolve(outcome(result(status, body)));
+    const answer = result(status, body);
+    a.relayed[index] = Promise.resolve(outcome(answer));
+    if (answer.hash) a.wallet.onDispatched?.(answer.hash, "relay");
   };
 }
 
@@ -188,7 +192,22 @@ export async function openActor(
   page.on("pageerror", (e) => console.log(mail || opts.privateWindow ? "email-page-error" : `  [${name}] page error: ${maskAddresses(e.message)}`));
   const relay: RelayAnswer[] = [];
   const relayed: Promise<Relayed>[] = [];
-  const answers = new Map<PageRequest, (r: Relayed) => void>();
+  const answers = new Map<PageRequest, { index: number; tell: (r: Relayed) => void }>();
+  // The intercepted reply and the page event describe the same request. A failed page may already have resolved it as unknown.
+  const receiveRelay = (request: PageRequest, status: number, body: unknown) => {
+    const pending = answers.get(request);
+    if (!pending) return;
+    answers.delete(request);
+    const answer = result(status, body);
+    relay.push(answer);
+    relayed[pending.index] = Promise.resolve(outcome(answer));
+    pending.tell(outcome(answer));
+    if (answer.hash) wallet.onDispatched?.(answer.hash, "relay");
+  };
+  const relayReply = (request: PageRequest) => {
+    if (!answers.has(request)) relayed.push(new Promise(tell => answers.set(request, { index: relayed.length, tell })));
+    return (status: number, body: unknown) => receiveRelay(request, status, body);
+  };
   // Each with the credits of the step that it was asked in: its answer can come once another one has begun.
   const credits = new Map<PageRequest, TestnetWallet["credits"]>();
   page.on("request", (request) => {
@@ -199,23 +218,21 @@ export async function openActor(
     }
     // What a stand-in gets reaches no relay.
     if (opts.singlePage || wallet.standIn || request.method() !== "POST" || !new URL(request.url()).pathname.endsWith("/transactions")) return;
-    relayed.push(new Promise((resolve) => answers.set(request, resolve)));
+    relayReply(request);
   });
   // The relay may have got one that failed on its way back.
-  page.on("requestfailed", (request) => answers.get(request)?.(null));
+  page.on("requestfailed", (request) => answers.get(request)?.tell(null));
   page.on("response", (response) => {
     const request = response.request();
     if (response.status() < 300) credits.get(request)?.push(response.json().then((body) => issued(request.postDataJSON(), body)).catch(() => null));
-    const tell = answers.get(request);
-    if (!tell) return;
+    if (!answers.has(request)) return;
     const add = (body: unknown) => {
-      const answer = result(response.status(), body);
-      relay.push(answer);
-      tell(outcome(answer));
+      try { receiveRelay(request, response.status(), body); }
+      catch { cut.push("Could not save the relay transaction hash"); }
     };
     response.json().then(add, () => add(null));
   });
-  return { name, wallet, context, page, relay, relayed, cut, inTransferTab, finishEmail, checkLogin, filmedFrom, useWallet, ...(mail ? { mail } : {}), ...(losesWallet ? { losesWallet } : {}) };
+  return { name, wallet, context, page, relay, relayed, relayReply, cut, inTransferTab, finishEmail, checkLogin, filmedFrom, useWallet, ...(mail ? { mail } : {}), ...(losesWallet ? { losesWallet } : {}) };
 }
 
 /** A new page asks the wallet for its accounts again. Keep it locked across visits until the participant returns. */

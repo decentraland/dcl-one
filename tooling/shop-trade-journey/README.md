@@ -239,8 +239,9 @@ stopped before sending, or that it wasn't reached.
 - What an earlier transaction would have left on Sepolia, such as a permission, is staged in what the run's windows read from
   the chain, theirs and their wallets' (`seesOnChain` in `lib/stage.mts`). The checks of the harness read the chain itself.
 - A simulated relay can require a real signature, even when a run spends no gas. These cases require the local Shop,
-  both Anvil forks and disposable signing wallets. The runner checks them before setup and again before enabling
-  signatures. UC-18n forwards one checked acceptance to the local relay and drops its reply.
+  both Anvil forks and disposable signing wallets. The runner checks them before setup, when it enables the
+  simulation and before each simulated relay signature. UC-18n forwards one checked acceptance to the local relay
+  and drops its reply.
 - A purchase with Credits ends at the same place as one with MANA. The credit it would spend is staged, with no signature
   that a contract takes, since the site puts a real one on hold for minutes. A wallet with few Credits gets
   some from the site's mock card first, at no charge.
@@ -396,9 +397,13 @@ A use case that sends goes on where it stops without `--spend-gas`:
   A needs two free masks. B needs 1 MANA, no marketplace allowance and no open Ethereum offer. Both need their own gas.
   Each case restores permissions before the next starts. A failure or an unconfirmed cleanup stops the batch.
 
-Once a batch ends, whatever it ran and even if it stopped early, the permissions of A and B go back to what they were before
-it. It first gives what it sent 30 seconds to be mined. If something may still be on its way then, it says so, and the batch
-fails: check the permissions by hand.
+For cases that use batch cleanup, the runner records permissions on each chain for the wallets that reach setup
+after sign-in. A blocked case adds no wallets. The first snapshot on that chain applies until the batch ends, even
+if the case fails. Cleanup waits up to 30 seconds for outstanding transactions before restoring permissions.
+It saves each restoration hash with its payer and network in the single run's `run.json`, or in `batch.json`
+for a batch or a case that failed before returning a report. Restoration names the configured seller, buyer
+or creator even when that account plays different roles across cases. A failed save prevents that send. Check any
+permission the runner reports as outstanding before another run.
 
 A batch starts no other scenario once it has spent `E2E_MAX_BATCH_POL` on Amoy, or `E2E_MAX_BATCH_ETH` on Sepolia, when the relay's account is nearly empty, while gas costs over the limit (below), or once
 the relay says that a wallet used all its calls of the last 24 hours (`MAX_TRANSACTIONS_PER_DAY` on the site). All the use cases
@@ -486,7 +491,10 @@ B has a different account and no access to A's order. Keep both accounts idle du
 Only A's pending order response is staged. Missing counts or a missing seed block the case.
 
 Set `E2E_LOCAL_SHOP=1` for the isolated Shop with both RPCs pointing to loopback Anvil nodes. Cases marked
-`localOnly` appear as blocked elsewhere. The runner checks both client versions before selecting them.
+`localOnly` appear as blocked elsewhere. Every paid local case and its plan require the configured
+HTTPS Shop on `127.0.0.1`, both Anvil forks with the expected chain IDs and disposable wallets.
+The runner checks all configured wallets against `E2E_LOCAL_DENY_WALLETS` and verifies the list
+with `E2E_LOCAL_DENY_WALLETS_SHA256` before setup. A missing or invalid list blocks the case.
 The reader, wallets and treasury use the same RPC on each network, set by `E2E_RPC_AMOY` and
 `E2E_RPC_SEPOLIA`. An unset RPC uses that network's public default.
 UC-08h, UC-09h and UC-20g need the isolated Shop. The following checks also run without gas on a testnet site.
@@ -529,7 +537,20 @@ for Sepolia. They also use these:
 | `E2E_RUNS_DIR` | Where runs are written. The default is `state/shop-trade-journey/runs/`. |
 
 Each scenario writes `<date>-<time>-<scenario>/` with `report.html`, `run.json`, screenshots and, for recorded windows, video and a
-Playwright trace. Email sign-ins and UC-05f run without video or traces. Running more than one also writes `<date>-<time>-all/index.html`, or `-some` when they were
+Playwright trace. The scenario and collection runners save wallet and treasury hashes in `run.json` before
+broadcast. The relay determines its own hash. The runner records that hash when it receives it. If the runner
+cannot save a relay hash, reconcile the payment before starting another paid run. A saved hash alone does
+not confirm that the transaction was mined.
+
+The console runner `journey.mts` saves wallet and relay hashes in `state/shop-trade-journey/<date>-<time>-journey/transactions.json`.
+If the console runner cannot save a relay hash, it prints the hash and stops both wallets until the run ends.
+Reconcile the payment before starting a new journey.
+
+The separate administrator command `grant-credits-signer.mts` prints its transaction hash after submission and has
+no recovery file.
+The external helper that prepares local fixtures also submits transactions outside this recording.
+
+Email sign-ins and UC-05f run without video or traces. Running more than one also writes `<date>-<time>-all/index.html`, or `-some` when they were
 named, with every scenario as a use case. A report has, in this order:
 
 - the use case: what must be so first, what A and B do and what must follow, each line with its result;

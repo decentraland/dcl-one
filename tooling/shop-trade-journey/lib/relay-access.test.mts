@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { generatePrivateKey } from "viem/accounts";
-import { CASES } from "./cases.mts";
+import { CASES, localPaidCases } from "./cases.mts";
 import { armSimulation, simulatesRelay } from "./relay-access.mts";
 import { localOrigin, localWallet } from "./relay-fixture.mts";
 import { onPaper, type Person } from "./scenarios.mts";
@@ -23,6 +23,23 @@ test("every case that can arm a simulated relay is checked before setup", () => 
     Array.from(readFileSync(new URL(file, lib), "utf8").matchAll(/\b(?:fakeRelay|isolateRelay)\(|\.standIn\s*=(?!=)/g), () => file));
   assert.deepEqual(uses.sort(), ["cases-creator", "cases-credits", "cases-new", "cases-new", "cases-new", "cases-polygon",
     "cases-polygon", ...Array(6).fill("cases-trade"), "polygon-fee", "polygon-relay", "polygon-retry", "relay-access", "stage"].map(f => f + ".mts"));
+});
+
+test("every paid local case requires disposable wallets even with both Anvil nodes available", async () => {
+  const wallet = testnetWallet({ key: generatePrivateKey(), holds: true });
+  const denied = localWallet(wallet, wallet.address);
+  const allowed = localWallet(wallet);
+  const cases = await localPaidCases(allowed.nodes, true, localOrigin, localOrigin);
+  const paid = cases.filter(s => s.localOnly && s.sends);
+  for (const id of ["UC-08g", "UC-08h", "UC-16c", "UC-43a", "UC-44a"]) assert.ok(paid.some(s => s.id === id));
+  for (const s of paid) {
+    assert.match((await denied.access.pending(s, true)) ?? "", /disposable/, s.id);
+    assert.equal(await allowed.access.pending(s, true), null, s.id);
+  }
+  const cart = paid.find(s => s.id === "UC-08h")!;
+  assert.equal(await denied.access.pending(cart, false), null);
+  allowed.nodes.Sepolia.rpc = "https://node.example";
+  assert.match((await allowed.access.pending(cart, true))!, /Anvil/);
 });
 
 test("both forks and the actual signing account are checked at selection and again when armed", async () => {

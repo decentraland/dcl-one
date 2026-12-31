@@ -12,6 +12,18 @@ import { mayBuy, checkStore, checkApproval, checkMana, paymentGate } from "./wor
 const buyer = SEPOLIA.mana;
 const card: Card = { name: "Hat", itemId: "4", price: "1", contract: SEPOLIA.marketplace, credits: 3,
   trade: { id: "sale", signer: AMOY.mana, signature: "0xaa", currency: "MANA", beneficiary: AMOY.marketplace } };
+for (const id of ["IW-02", "IW-21"] as const) test(id + " skips a worn copy before spending, including hidden and numbered copies", async () => {
+  const { urnOf } = await import("./world-browse.mts");
+  const { purchaseCandidate } = await import("./world-paid.mts");
+  const urn = urnOf(card);
+  const look = (selected: string[], drawn: string[]) => [{ kind: "preview", selected: { wearables: selected },
+    rendered: { processed: true, wearables: drawn.map(urn => ({ urn })) } }];
+  assert.equal(purchaseCandidate(id, card, look([urn], [urn])), false);
+  assert.equal(purchaseCandidate(id, card, look([urn.toUpperCase() + ":7"], [])), false);
+  assert.equal(purchaseCandidate(id, card, look([], [urn])), false);
+  assert.equal(purchaseCandidate(id, card, look([urn + "1"], [])), true);
+});
+
 const by = { from: buyer, chain: AMOY.chain.id };
 const what = "to act with a signature";
 

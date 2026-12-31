@@ -11,6 +11,11 @@ const SITE = "https://testnet.example.com";
 
 it("keeps an isolated forward without a reply unknown and counts a confirmed result once", async () => {
   const { actor } = await opened(true, true);
+  const recorded: string[] = [];
+  actor.wallet.onDispatched = (hash, via) => {
+    recorded.push(via + " " + hash);
+    return () => {};
+  };
   forwarding(actor);
   forwarding(actor)(504, {});
   forwarding(actor)(500, { not_sent: true });
@@ -19,11 +24,12 @@ it("keeps an isolated forward without a reply unknown and counts a confirmed res
   assert.deepEqual(await allSent(actor, 10), [null, null, null, null]);
   const hash = "0x" + "12".repeat(32);
   reply(200, { txHash: hash });
+  assert.deepEqual(recorded, ["relay " + hash]);
   assert.deepEqual(await allSent(actor, 10), [null, null, null, hash]);
 });
 
 /** A window of a browser that opens nothing, and what became of each request its page made. */
-async function opened(holds: boolean, singlePage = false) {
+async function opened(holds: boolean, singlePage = false, key: typeof KEY = KEY) {
   type Route = { request: () => { method: () => string; url: () => string }; abort: () => void; fallback: () => void };
   const routes: { matches: (url: URL) => boolean; handler: (r: Route) => void }[] = [];
   type Source = { frame: { url: () => string }; page: { mainFrame: () => unknown } };
@@ -35,7 +41,7 @@ async function opened(holds: boolean, singlePage = false) {
     setDefaultNavigationTimeout: () => {}, exposeBinding: async (_: string, to: typeof toWallet) => void (toWallet = to), addInitScript: async () => {}, newPage: async () => page,
     route: async (matches: (url: URL) => boolean, handler: (r: Route) => void) => void routes.push({ matches, handler }),
   };
-  const actor = await openActor({ newContext: async () => context } as unknown as Browser, { name: "A", key: KEY, allowedTo: [], sites: SITE, holds, singlePage });
+  const actor = await openActor({ newContext: async () => context } as unknown as Browser, { name: "A", key, allowedTo: [], sites: SITE, holds, singlePage });
   const ask = (method: string, path: string) => {
     let end = "sent";
     for (const { matches, handler } of routes) if (matches(new URL(path, SITE))) handler({ request: () => ({ method: () => method, url: () => `${SITE}${path}` }), abort: () => void (end = "cut off"), fallback: () => {} });
@@ -51,12 +57,186 @@ async function opened(holds: boolean, singlePage = false) {
     const request = { method: () => method, url: () => `${site}${path}`, postDataJSON: () => body, frame: () => frame };
     heard.get("request")!(request);
     return {
+      request,
       answers: (status: number, body?: object) => heard.get("response")!({ request: () => request, status: () => status, json: async () => body ?? JSON.parse("<html>") }),
       fails: () => heard.get("requestfailed")!(request),
     };
   };
-  return { actor, ask, from, relays, toWallet, page, main };
+  return { actor, ask, from, relays, toWallet, page, main, routes };
 }
+
+it("requires a fresh relay hash for a console cancellation and saves direct sends before dispatch", async t => {
+  const { mkdtempSync, rmSync, mkdirSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { recordJourney } = await import("./evidence.mts");
+  const { dispatch } = await import("./wallet.mts");
+  const dir = mkdtempSync(join(tmpdir(), "console-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "transactions.json");
+  const { actor, relays } = await opened(false);
+  const journey = recordJourney(file, [actor]);
+  const hash = "0x" + "ab".repeat(32);
+  const cancellation = journey.expectRelay(actor);
+  relays().answers(200, { txHash: hash });
+  await cancellation();
+  assert.equal(journey.tx[0]!.hash, hash);
+  await assert.rejects(journey.expectRelay(actor)(), /relay/i);
+  rmSync(file);
+  mkdirSync(file);
+  let sends = 0;
+  await assert.rejects(dispatch("0x01", id => actor.wallet.onDispatched!(id, "wallet"), async () => {
+    sends++;
+    return "0x01";
+  }));
+  assert.equal(sends, 0);
+  assert.deepEqual(journey.tx.map(t => t.hash), [hash]);
+});
+
+for (const kind of ["lost reply", "late hash", "ordinary error"]) it("checks the buyer before discount cleanup after " + kind, async t => {
+  const { mkdtempSync, rmSync, mkdirSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { recordJourney } = await import("./evidence.mts");
+  const dir = mkdtempSync(join(tmpdir(), "discount-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "transactions.json");
+  const seller = await opened(false), buyer = await opened(false);
+  const logs: string[] = [];
+  t.mock.method(console, "error", (message: string) => logs.push(message));
+  const journal = recordJourney(file, [seller.actor, buyer.actor]);
+  const error = new Error("checkout failed");
+  let reply!: ReturnType<typeof buyer.relays>, cleanup = 0, authorized = 0, sends = 0;
+  let warnedAtExit: boolean | undefined;
+  const end = async () => {
+    cleanup++;
+    await seller.actor.wallet.beforePayment!();
+    authorized++;
+    sends++;
+  };
+  const failed = assert.rejects(async () => {
+    try {
+      await journal.during(async () => {
+        reply = buyer.relays("/transactions-api/v1/transactions");
+        if (kind === "lost reply") reply.fails();
+        if (kind === "ordinary error") reply.answers(400, { not_sent: true });
+        throw error;
+      });
+    } finally {
+      warnedAtExit = logs.some(line => /reconcile/i.test(line));
+      await journal.cleanupDiscount(end);
+    }
+  }, e => e === error);
+  const hash = "0x" + "cd".repeat(32);
+  if (kind === "late hash") {
+    await new Promise(resolve => setImmediate(resolve));
+    const started = warnedAtExit !== undefined || cleanup > 0;
+    mkdirSync(file);
+    reply.answers(200, { txHash: hash });
+    assert.equal(started, false);
+  }
+  await failed;
+  assert.equal(warnedAtExit, kind !== "ordinary error");
+  if (kind === "ordinary error") {
+    assert.deepEqual([cleanup, authorized, sends, logs.length], [1, 1, 1, 0]);
+  } else {
+    assert.deepEqual([cleanup, authorized, sends], [0, 0, 0]);
+    assert.ok(logs.some(line => /reconcile/i.test(line) && (kind !== "late hash" || line.includes(hash))));
+    assert.ok(logs.some(line => /discount may still be live/i.test(line)));
+  }
+});
+
+for (const late of [false, true]) it("stops both console wallets after a failed relay rename" + (late ? " during shutdown" : ""), async t => {
+  const { mkdtempSync, rmSync, mkdirSync, readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { recordJourney } = await import("./evidence.mts");
+  const dir = mkdtempSync(join(tmpdir(), "console-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "transactions.json");
+  const { generatePrivateKey } = await import("viem/accounts");
+  const seller = await opened(false), buyer = await opened(false, false, generatePrivateKey());
+  seller.actor.name = "seller";
+  buyer.actor.name = "buyer";
+  const logs: string[] = [];
+  t.mock.method(console, "error", (message: string) => logs.push(message));
+  const journey = recordJourney(file, [seller.actor, buyer.actor]);
+  const hash = "0x" + "9b".repeat(32);
+  const cancel = seller.relays("/transactions-api/v1/transactions");
+  mkdirSync(file);
+  const closing = late && assert.rejects(journey.settle(), /reconcile/i);
+  cancel.answers(200, { ok: true, txHash: hash });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(logs.some(message => message.includes(hash) && /reconcile/i.test(message)));
+  rmSync(file, { recursive: true });
+  if (closing) await closing;
+  const { AMOY } = await import("./places.mts");
+  const typed = JSON.stringify({ domain: { name: "MANA", chainId: AMOY.chain.id, verifyingContract: AMOY.mana },
+    types: { MetaTransaction: [{ name: "nonce", type: "uint256" }] }, primaryType: "MetaTransaction", message: { nonce: "1" } });
+  const ask = (a: typeof buyer.actor) => a.wallet.request({ method: "eth_signTypedData_v4", params: [a.wallet.address, typed] });
+  await assert.rejects(journey.during(() => ask(buyer.actor)), /reconcile/i);
+  assert.equal(buyer.actor.wallet.wanted.length, 0);
+  for (const actor of [buyer.actor, seller.actor]) {
+    await assert.rejects(ask(actor), WalletRefusal);
+    assert.match(actor.wallet.wanted.at(-1)!.why!, /reconcile/i);
+    assert.equal(actor.wallet.bound.length, 0);
+  }
+  await assert.rejects(journey.settle(), /reconcile/i);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).tx, [{ by: "the relay, for seller", hash }]);
+});
+
+for (const end of ["page closed", "request failed first", "answered twice", "write failed"]) it("records the checkout relay reply before fulfillment — " + end, async t => {
+  const { mkdtempSync, rmSync, mkdirSync, readFileSync, existsSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { Evidence } = await import("./evidence.mts");
+  const { protectWorldBuy } = await import("./world-settlement.mts");
+  const dir = mkdtempSync(join(tmpdir(), "relay-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { actor, relays, routes, main } = await opened(false);
+  Object.assign(main, { url: () => SITE });
+  Object.assign(actor.context, { tracing: { start: async () => {}, stop: async () => {} }, close: async () => {} });
+  Object.assign(actor.page, { video: () => null, waitForLoadState: async () => {}, screenshot: async () => Buffer.of() });
+  const a = Object.assign(actor, { address: actor.wallet.address, key: KEY });
+  const gate = await protectWorldBuy(a, SITE);
+  const evidence = new Evidence(dir, { scenario: "checkout", uc: "checkout", title: "Checkout", site: SITE, commit: "abc",
+    startedAt: new Date().toISOString(), endedAt: null, planned: [{ name: "pay", part: "when" }],
+    windows: [{ name: "A", role: "buyer", address: "" }], steps: [] }, async () => {}, 1);
+  let stop = "";
+  await evidence.film([a], reason => { stop = reason; });
+  const hash = "0x" + "23".repeat(32);
+  const file = join(dir, "run.json"), temp = file + ".tmp";
+  let before: string | undefined;
+  const pay = evidence.step("pay", "A", async () => {
+    gate.startStore();
+    gate.queue({ to: a.address, data: "0xaa", nonce: 0n, call: "0x" });
+    const call = relays("/transactions-api/v1/transactions", "POST", { transactionData: { from: a.address, params: [a.address, "0xaa"] } });
+    Object.assign(call.request, { redirectedFrom: () => null });
+    if (end === "request failed first") call.fails();
+    if (end === "write failed") mkdirSync(temp);
+    await routes.at(-1)!.handler({
+      request: () => call.request,
+      fetch: async () => ({ ok: () => true, status: () => 200, json: async () => ({ txHash: hash }) }),
+      fulfill: async () => {
+        before = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).steps[0].tx[0]?.hash : undefined;
+        if (end !== "answered twice") throw new Error("closed");
+        call.answers(200, { txHash: hash });
+      },
+      abort: async () => call.fails(),
+    } as never);
+    if (end === "write failed") rmSync(temp, { recursive: true });
+  });
+  if (end === "answered twice") await pay;
+  else await assert.rejects(pay);
+  if (end === "write failed") assert.match(stop, /reconcile/i);
+  else assert.equal(before, hash);
+  await evidence.close(() => {});
+  assert.deepEqual(await allSent(a, 10), [hash]);
+  assert.equal(a.relay.length, 1);
+  const step = JSON.parse(readFileSync(file, "utf8")).steps[0];
+  assert.deepEqual(step.tx, [{ hash, by: "the relay, for A", fee: null }]);
+  assert.equal(step.unresolved, undefined);
+});
 
 describe("who reaches a window's wallet", () => {
   for (const id of ["20o", "20l", "20s"]) it("allows only the second transfer tab during its step for UC-" + id, async () => {

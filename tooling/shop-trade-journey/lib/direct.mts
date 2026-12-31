@@ -75,7 +75,8 @@ export const permitMana = (c: Chain, x: Sender, spender: string, wei: bigint): P
 export async function permitOnly(c: Chain, x: Sender, wanted: Permission[]): Promise<void> {
   for (const p of all(c)) await permit(c, x, p, wanted.some((w) => w.what === p.what && w.for === p.for && w.of === p.of));
 }
-const named = (p: Permission) => `${contractName(p.for)} ${p.what === "MANA" ? "to spend its MANA" : "to move its items"}`;
+const named = (p: Permission) => contractName(p.for) + (p.what === "MANA" ? " to spend its MANA"
+  : " to move its items" + (p.of ? " in " + contractName(p.of) : ""));
 /** How the permissions of a wallet went back: `left`, the ones that may not be as they were. */
 type Back = { said: string; left: string[] };
 /** Every permission of a wallet as it is now. The function it returns puts them all back, one that fails or not, and says

@@ -1,6 +1,6 @@
 // Records a scenario run: each step's outcome, both windows at its end, its waits and transactions, a video and a
 // Playwright trace of each window. The report is rewritten after every step, so a run that dies leaves one.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Locator, Page } from "playwright-core";
 import type { Hex } from "viem";
@@ -193,8 +193,103 @@ export type StepTools = {
   permissions(): number;
 };
 
+export function saveRecord(file: string, value: unknown) {
+  const next = file + ".tmp";
+  writeFileSync(next, `${maskAddresses(JSON.stringify(value, null, 2))}\n`, { mode: 0o600 });
+  renameSync(next, file);
+}
+
+/** Save synchronously before dispatch. Only a definite refusal may retract the entry. */
+export function recordHash(txs: Tx[], hash: Hex, by: string, save: () => void) {
+  if (txs.some(t => t.hash.toLowerCase() === hash.toLowerCase())) return () => {};
+  const tx = { hash, by };
+  txs.push(tx);
+  try { save(); }
+  catch (error) {
+    txs.pop();
+    throw error;
+  }
+  return () => {
+    const index = txs.indexOf(tx);
+    if (index >= 0) txs.splice(index, 1);
+    save();
+  };
+}
+
+/** The console journey has no scenario steps or report. */
+export function recordJourney(file: string, actors: Actor[]) {
+  const tx: Tx[] = [];
+  let failure: string | undefined;
+  const save = () => saveRecord(file, { on: "Amoy", tx });
+  const check = () => {
+    if (failure) throw new Error(failure);
+  };
+  for (const { name, wallet } of actors) {
+    wallet.allows = check;
+    wallet.beforePayment = async () => check();
+    wallet.onDispatched = (hash, via) => {
+      if (via === "wallet") {
+        check();
+        return recordHash(tx, hash, name, save);
+      }
+      // A relay has already submitted the transaction. Retain its hash even when the file is unavailable.
+      return recordHash(tx, hash, "the relay, for " + name, () => {
+        try { save(); }
+        catch {
+          const message = "Could not save the relay hash for " + name + ". Reconcile " + hash + " before another payment.";
+          failure ??= message;
+          console.error(message);
+        }
+      });
+    };
+  }
+  async function settle(mode: "check" | "report" = "check") {
+    const results = await Promise.all(actors.map(a => submissions(a, failure ? 0 : 30_000)));
+    if (!failure && results.some(r => r.relay.includes(null))) {
+      failure = "Reconcile the unanswered relay request before another payment.";
+      console.error(failure);
+    }
+    if (failure) {
+      try { save(); } catch { /* The diagnostic already identifies the payment. */ }
+      if (mode === "check") check();
+    }
+  }
+  async function during<T>(run: () => Promise<T>) {
+    await settle();
+    let value: T;
+    try { value = await run(); }
+    catch (error) {
+      await settle("report");
+      throw error;
+    }
+    await settle();
+    return value;
+  }
+  return {
+    tx,
+    settle,
+    during,
+    async cleanupDiscount(end: () => Promise<void>) {
+      try { await during(end); }
+      catch (error) {
+        console.error("The discount may still be live. Check My Store. " + plainError(error).split("\n")[0]);
+      }
+    },
+    expectRelay(a: Actor) {
+      const direct = a.wallet.sent.length, before = a.relayed.length;
+      return async () => {
+        await settle();
+        const paid = a.wallet.sent.slice(direct);
+        if (paid.length) throw new Error("The wallet paid for the cancellation (" + paid.join(", ") + ")");
+        const replies = await Promise.all(a.relayed.slice(before));
+        if (replies.length !== 1 || !replies[0] || replies[0] === "none") throw new Error("Expected one relay hash for the cancellation");
+      };
+    },
+  };
+}
+
 export function saveRun(dir: string, run: RunRecord) {
-  writeFileSync(join(dir, "run.json"), `${maskAddresses(JSON.stringify(run, null, 2))}\n`);
+  saveRecord(join(dir, "run.json"), run);
   writeFileSync(join(dir, "report.html"), renderReport(run));
 }
 
@@ -223,11 +318,26 @@ export class Evidence {
     await this.#readFees(this.run.steps.flatMap((s) => s.tx).filter((t) => t.fee === undefined)).catch(() => {});
   }
 
-  async film(actors: Actor[]): Promise<void> {
+  async film(actors: Actor[], stopBatch?: (reason: string) => void): Promise<void> {
     this.#actors = actors;
     if (this.run.emailGuard) for (const a of actors) untraced.add(a.page);
     this.#agreeToNothing();
-    for (const a of actors) this.run.windows.find((w) => w.name === a.name)!.filmedFrom = a.filmedFrom;
+    for (const a of actors) {
+      this.run.windows.find((w) => w.name === a.name)!.filmedFrom = a.filmedFrom;
+      a.wallet.onDispatched = (hash, via) => {
+        try {
+          const step = this.run.steps.at(-1);
+          if (!step) throw new Error("No step for the transaction");
+          return this.#record(step, hash, via === "wallet" ? `${a.name}'s wallet` : `the relay, for ${a.name}`);
+        } catch (error) {
+          if (via === "relay") {
+            this.run.late = "Could not save the relay hash. Reconcile " + hash + " before another paid run.";
+            stopBatch?.(this.run.late);
+          }
+          throw error;
+        }
+      };
+    }
     // No film strip: the video has it, and it is nearly all of a trace's size.
     // A trace is on the disk from its start, so one already known not to be kept is never begun. A page that a step
     // adds to them later has its own dropped at the end.
@@ -236,6 +346,12 @@ export class Evidence {
 
   save(): void {
     saveRun(this.dir, this.run);
+  }
+
+  /** The hash must be recoverable while the caller still waits for the node. */
+  #record(step: StepRecord, hash: Hex, by: string) {
+    if (this.run.steps.some(s => s.tx.some(t => t.hash.toLowerCase() === hash.toLowerCase()))) return () => {};
+    return recordHash(step.tx, hash, by, () => saveRecord(join(this.dir, "run.json"), this.run));
   }
 
   #inTurn<T>(work: () => Promise<T>): Promise<T> {
@@ -376,12 +492,8 @@ export class Evidence {
           }
         }),
       note: (text) => void record.notes.push(text),
-      dispatched: (hash, by) => {
-        const tx = { hash, by };
-        record.tx.push(tx);
-        return () => { record.tx = record.tx.filter(row => row !== tx); };
-      },
-      sent: (hash, by) => void record.tx.push({ hash, by }),
+      dispatched: (hash, by) => this.#record(record, hash, by),
+      sent: (hash, by) => void this.#record(record, hash, by),
       permission: () => void record.permissions++,
       permissions: () => record.permissions,
     };
@@ -457,9 +569,9 @@ export class Evidence {
     if (failure instanceof Waiting && record.aside) this.run.blocked ??= record.error!;
     record.ms = Date.now() - started - capturing;
     for (const { a, sent, relay } of before) {
-      for (const hash of a.wallet.sent.slice(sent)) record.tx.push({ hash, by: `${a.name}'s wallet` });
+      for (const hash of a.wallet.sent.slice(sent)) this.#record(record, hash, `${a.name}'s wallet`);
       for (const r of a.relay.slice(relay)) {
-        if (r.hash) record.tx.push({ hash: r.hash, by: `the relay, for ${a.name}` });
+        if (r.hash) this.#record(record, r.hash, `the relay, for ${a.name}`);
         else if (!r.notSent) record.notes.push(`The relay answered ${r.status} for ${a.name}. Whether it sent the transaction is unknown.`);
         else record.notes.push(`The relay sent nothing for ${a.name} and answered ${r.status}${!this.run.emailGuard && r.message ? `: ${r.message}` : ""}`);
       }

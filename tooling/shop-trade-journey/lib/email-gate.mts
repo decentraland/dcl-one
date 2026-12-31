@@ -168,6 +168,7 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
         if (await limits.pending() !== nonce || expected.step !== wallet.allows) throw new Error("the nonce or the step changed");
         if (!ready() || wallet.holds || wallet.chainId() !== SEPOLIA.chain.id) throw new Error("email-release-refused");
         approved = undefined;
+        wallet.onDispatched?.(expected.hash, "wallet");
         reservations.push({ hash: expected.hash, cost: expected.tx.gas * expected.tx.maxFeePerGas });
         wallet.submissions++;
         nonce++;

@@ -20,9 +20,10 @@ import { generatePrivateKey } from "viem/accounts";
 import { polygonAmoy } from "viem/chains";
 import type { Page, Response } from "playwright-core";
 import { launch, waitForDiscountedPrice } from "./lib/browser.mts";
-import { openActor, signIn, type Actor } from "./lib/actor.mts";
+import { openActor, sentFromNow, signIn, type Actor } from "./lib/actor.mts";
 import { AMOY_CREDITS_MANAGER, AMOY_MANA, AMOY_TRADE_CONTRACTS } from "./lib/contracts.mts";
 import { journeyEnv, parseDiscount, parseItem, parseToken, parseTopup } from "./lib/env.mts";
+import { newFolder, recordJourney, runFolder } from "./lib/evidence.mts";
 import { capAmoy, gweiNow } from "./lib/fees.mts";
 import { maxGweiIn, tooDear } from "./lib/mode.mts";
 import { signedPost } from "./lib/signed.mts";
@@ -74,20 +75,22 @@ const amoy = createPublicClient({ chain: polygonAmoy, transport: http(env.E2E_RP
 
 type Step = { name: string; ok: boolean; ms: number; detail?: string; tx: Hex[] };
 const steps: Step[] = [];
+let journal: ReturnType<typeof recordJourney>;
 
 async function step(name: string, who: Actor, run: () => Promise<string | void>): Promise<void> {
   const started = Date.now();
-  const before = who.wallet.sent.length;
+  const before = journal.tx.length;
+  const hashes = () => journal.tx.slice(before).map(t => t.hash);
   process.stdout.write(`• ${name} … `);
   try {
-    const detail = (await run()) ?? undefined;
-    steps.push({ name, ok: true, ms: Date.now() - started, detail, tx: who.wallet.sent.slice(before) });
+    const detail = (await journal.during(run)) ?? undefined;
+    steps.push({ name, ok: true, ms: Date.now() - started, detail, tx: hashes() });
     console.log(`ok (${((Date.now() - started) / 1000).toFixed(1)}s)${detail ? ` ${detail}` : ""}`);
   } catch (e) {
     mkdirSync(OUT, { recursive: true });
     const shot = `${OUT}${name.replace(/\W+/g, "-")}.png`;
     await who.page.screenshot({ path: shot, fullPage: true }).catch(() => {});
-    steps.push({ name, ok: false, ms: Date.now() - started, detail: (e as Error).message, tx: who.wallet.sent.slice(before) });
+    steps.push({ name, ok: false, ms: Date.now() - started, detail: (e as Error).message, tx: hashes() });
     console.log(`FAILED\n  ${(e as Error).message.split("\n")[0]}\n  screenshot: ${shot}`);
     throw e;
   }
@@ -127,12 +130,6 @@ async function becomesOwner(t: { contract: string; tokenId: string }, who: Hex):
 
 /** The rows of the token's Bids tab that the buyer made. */
 const buyerBids = (page: Page, buyer: Hex) => page.getByTestId("shop-token-bid").filter({ has: page.locator(`a[title="${buyer.toLowerCase()}" i]`) });
-
-/** The wallet signs the cancellation and the upstream relayer pays the gas. */
-function relayed(a: Actor, before: number): void {
-  const sent = a.wallet.sent.slice(before);
-  if (sent.length) throw new Error(`the Shop fell back to a paid transaction (${sent.join(", ")}) instead of the relay`);
-}
 
 type Funds = { pol: bigint; mana: bigint };
 
@@ -191,11 +188,11 @@ async function trade(seller: Actor, buyer: Actor, s: Funds, b: Funds, token: { c
     const order = await tokenOrder();
     if (!order) return "none open";
     if (order.owner?.toLowerCase() !== seller.wallet.address.toLowerCase()) throw new Error(`the open listing is ${order.owner}'s, not the seller's`);
-    const before = seller.wallet.sent.length;
+    const relayed = journal.expectRelay(seller);
     await seller.page.goto(`${tokenPath(token)}/cancel`);
     await seller.page.getByRole("button", { name: "Confirm" }).click();
     await seller.page.getByTestId("shop-remove-done").waitFor({ timeout: RELAYED });
-    relayed(seller, before);
+    await relayed();
     // The cancellation is read from the chain: wait until the token shows no order.
     const until = Date.now() + RELAYED;
     for (;;) {
@@ -211,11 +208,11 @@ async function trade(seller: Actor, buyer: Actor, s: Funds, b: Funds, token: { c
   await step(`seller lists for ${price} MANA`, seller, () => list(seller, token, price, "new"));
   await step(`seller changes the price to ${repriced} MANA`, seller, () => list(seller, token, repriced, "update"));
   await step("seller cancels the listing, relayed", seller, async () => {
-    const before = seller.wallet.sent.length;
+    const relayed = journal.expectRelay(seller);
     await seller.page.goto(`${tokenPath(token)}/cancel`);
     await seller.page.getByRole("button", { name: "Confirm" }).click();
     await seller.page.getByTestId("shop-remove-done").waitFor({ timeout: RELAYED });
-    relayed(seller, before);
+    await relayed();
   });
 
   // The buyer's bid: bid, cancel, bid again; then the seller accepts (a transaction the seller pays for).
@@ -228,11 +225,11 @@ async function trade(seller: Actor, buyer: Actor, s: Funds, b: Funds, token: { c
   };
   await step(`buyer bids ${bid} MANA`, buyer, placeBid);
   await step("buyer cancels the bid, relayed", buyer, async () => {
-    const before = buyer.wallet.sent.length;
+    const relayed = journal.expectRelay(buyer);
     await buyer.page.goto(`${tokenPath(token)}/bids`);
     await buyerBids(buyer.page, buyer.wallet.address).getByRole("button", { name: "Cancel" }).click();
     await buyer.page.getByText("Bid cancelled.").waitFor({ timeout: RELAYED });
-    relayed(buyer, before);
+    await relayed();
   });
   await step(`buyer bids ${bid} MANA again`, buyer, placeBid);
   await step("seller accepts the bid", seller, async () => {
@@ -390,15 +387,15 @@ async function hashesSentDuring(a: Actor, run: () => Promise<void>): Promise<Hex
       ),
     );
   };
-  const before = a.wallet.sent.length;
+  const sent = sentFromNow(a);
   a.page.on("response", listener);
   try {
-    await run();
+    await journal.during(run);
   } finally {
     a.page.off("response", listener);
     await Promise.all(pending);
   }
-  return [...new Set([...a.wallet.sent.slice(before), ...relayed].map((h) => h.toLowerCase() as Hex))];
+  return [...new Set([...sent(), ...relayed].map((h) => h.toLowerCase() as Hex))];
 }
 
 /**
@@ -635,14 +632,11 @@ async function primary(seller: Actor, buyer: Actor, buyerKey: Hex, s: Funds, b: 
     });
     await step("seller ends the discount", seller, () => endDiscount(seller, item.contract, pct, () => (endRequested = true)));
   } finally {
-    // A run that failed after starting the discount still ends it, so the collection is not left on sale.
-    if (started && !endRequested) {
+    if (started && !endRequested) await journal.cleanupDiscount(async () => {
       console.log("  ending the discount this run started …");
-      await endDiscount(seller, item.contract, pct, () => (endRequested = true)).then(
-        () => console.log("  ended"),
-        (e: Error) => console.log(`  could not end it (${e.message.split("\n")[0]}): end it in My Store`),
-      );
-    }
+      await endDiscount(seller, item.contract, pct, () => (endRequested = true));
+      console.log("  ended");
+    });
   }
 }
 
@@ -666,7 +660,9 @@ async function main(): Promise<void> {
   try {
     const seller = await openActor(browser, { name: "seller", key: sellerKey, allowedTo: sellerTo, sites, initScript: flags, holds: false });
     const buyer = await openActor(browser, { name: "buyer", key: buyerKey, allowedTo: buyerTo, sites, initScript: flags, holds: false });
-    console.log(`Stack ${sites}, settling on Amoy`);
+    const file = newFolder(OUT + runFolder("journey", new Date())) + "/transactions.json";
+    journal = recordJourney(file, [seller, buyer]);
+    console.log(`Stack ${sites}, settling on Amoy. Transaction hashes go to ${file}`);
     const s = await balances("seller", seller.wallet.address);
     const b = await balances("buyer ", buyer.wallet.address);
 
@@ -682,10 +678,16 @@ async function main(): Promise<void> {
     if (primaryLoop) await primary(seller, buyer, buyerKey, s, b, item);
     else await trade(seller, buyer, s, b, token);
   } finally {
-    await browser.close();
     const failed = steps.filter((x) => !x.ok);
+    const mode = failed.length ? "report" : "check";
+    try { await journal?.settle(mode); }
+    finally { await browser.close(); }
+    await journal?.settle(mode);
     console.log(`\n${steps.length - failed.length}/${steps.length} steps passed`);
-    for (const x of steps) for (const h of x.tx) console.log(`  ${x.name}: https://amoy.polygonscan.com/tx/${h}`);
+    for (const { by, hash } of journal?.tx ?? []) {
+      const step = steps.find(x => x.tx.includes(hash));
+      console.log(`  ${step?.name ?? "Late transaction"} (${by}): https://amoy.polygonscan.com/tx/${hash}`);
+    }
   }
 }
 

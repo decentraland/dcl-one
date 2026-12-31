@@ -22,7 +22,7 @@ import { emailFunds, reconcileEmail, type Mainnets } from "./lib/email-funds.mts
 import { mailFor, type EmailAccount, type Mail } from "./lib/email.mts";
 import { guarded, launchWithGraphics } from "./lib/browser.mts";
 import { journeyEnv, parseItem, parseTopup } from "./lib/env.mts";
-import { COVER_ADDRESSES, Evidence, saveRun, purchasePictures, newFolder, runFolder, untraced } from "./lib/evidence.mts";
+import { COVER_ADDRESSES, Evidence, recordHash, saveRecord, saveRun, purchasePictures, newFolder, runFolder, untraced } from "./lib/evidence.mts";
 import { TWO_OF_EACH, amountFrom, loopbackAnvil, rpcNodes, walletTransport, type Nodes, fundsOf, planTopUps, permissionFees, readFees, relayBalance, targetFunds, topUp, treasuryShortfall, type ChainClient, type Funds } from "./lib/funding.mts";
 import { duplicatePurchase } from "./lib/listing-states.mts";
 import { cancelledLocal, localSettings, preparePurchase, protectPurchase, type LocalRun } from "./lib/cancelled-gate.mts";
@@ -82,6 +82,7 @@ type Setup = Pick<Context, "item" | "price" | "topup"> & {
   measure: boolean;
   local: boolean;
   runs: string;
+  reconcile?: string;
 } & Pick<Mode, "gas" | "holds">;
 const placeFor = (scenario: Scenario) => scenario.on ?? AMOY;
 
@@ -210,9 +211,12 @@ const tidies = (c: Context, people: Person[]): Step => ({
   },
 });
 
+type Participant = Pick<Person, "name" | "address" | "key">;
+
 /** Runs one scenario in fresh windows and writes its report, whatever happens from its first step on. `cleans`: a journey ends
  * by turning the permissions off. `sent`: gets what each of its windows sent, by account, however it ends, with a null for what may have gone out and nobody knows. */
-async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent: number, sent: Map<Hex, (Hex | null)[]>): Promise<{ run: RunRecord; dir: string; full: string | null }> {
+async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent: number, sent: Map<Hex, (Hex | null)[]>,
+  enter: (people: Participant[]) => Promise<void>): Promise<{ run: RunRecord; dir: string; full: string | null }> {
   const { origin, commit } = o.site;
   const on = placeFor(scenario);
   const { chain, maxGas } = o.at[on.name];
@@ -341,12 +345,20 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
     measureRun(context, run, o.measure, o.local);
     const evidence = new Evidence(dir, run, (txs) => readFees(chain, txs), maxGas);
     if (email || scenario.unfilmed) for (const x of people) untraced.add(x.page);
-    await evidence.film(people);
+    await evidence.film(people, reason => {
+      o.reconcile = reason;
+      console.error(reason);
+    });
+    let entered = false;
     try {
       // Every window on the Shop before the first step, so its pictures show them all.
       await Promise.all(people.map((x) => openShop(x, origin, !!email)));
       for (const step of steps) {
         if (step.blocked) break;
+        if (!entered && step === steps[signIns.length]) {
+          await enter(people);
+          entered = true;
+        }
         if (endsWatch(step)) await finishMeasurements(context);
         try {
           await evidence.step(step.name, step.actor, step.run, step.onFailure, step.stops, step.asks);
@@ -359,7 +371,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
       if (email && run.steps.every(s => s.ok)) run.late = e instanceof EmailFirstPage ? e.message : "email-window-failed";
       else if (run.steps.every((s) => s.ok)) console.error(`  ${maskAddresses(plainError(e))}`);
       await finishMeasurements(context);
-      await evidence.cleansUp(steps.filter((x) => x.always));
+      if (entered) await evidence.cleansUp(steps.filter((x) => x.always));
     } finally {
       await finishMeasurements(context);
       // A window that closes takes the relay's answers with it.
@@ -553,6 +565,13 @@ async function main(): Promise<boolean> {
     if (mana < parseEther(String(required)))
       throw new Error(`A needs ${required} MANA and holds ${formatEther(mana)} MANA. No purchase started.`);
   }
+  return await runBatch(setup, scenarios, names, atOnce);
+}
+
+export async function runBatch(setup: Setup, scenarios: Scenario[], names: string[], atOnce: number, start = runScenario) {
+  const { gas, keys, site: { origin, commit }, maskGas: masks } = setup;
+  const creatorAt = keys.third && privateKeyToAccount(keys.third).address;
+  const here = { a: privateKeyToAccount(keys.a).address, b: privateKeyToAccount(keys.b).address };
   const started = new Date();
   const rows: (BatchRow | undefined)[] = scenarios.map(() => undefined);
   let index = scenarios.length > 1 ? newFolder(join(setup.runs, runFolder(names.includes("all") ? "all" : "some", started))) : null;
@@ -569,17 +588,43 @@ async function main(): Promise<boolean> {
     }
   };
   const asked = await Promise.all(scenarios.map(waits));
-  // What sends gives and takes permissions as it needs them: they all go back at the end, whatever happened, and wherever the
-  // batch stopped.
-  const people = gas && !payment && !masks && !purchase && scenarios.some((s) => s !== PREFLIGHT && s.id !== PREPARE && !s.polygonFirst && !s.inWorld && !newCards(s.id)) ? ([["A", keys.a], ["B", keys.b], ...(keys.third && scenarios.some((s) => s.third || s.creator) ? [["C", keys.third] as const] : [])] as const) : [];
-  const used = [AMOY, SEPOLIA].filter((p) => scenarios.some((s) => placeFor(s) === p));
   const sent: Record<Place["name"], Map<Hex, (Hex | null)[]>> = { Amoy: new Map(), Sepolia: new Map() };
-  const were = await Promise.all(used.flatMap((p) => people.map(async ([name, key]) => {
-    const [{ chain }, wallet] = [setup.at[p.name], testnetWallet({ key, transport: walletTransport(setup.at), allowedTo: allowedTo(setup.item.contract, true) })];
+  let checkpointFailed = false;
+  const snapshot = async (on: Place, { key, address }: Participant, scenario: Scenario) => {
+    const name = address === here.a ? "seller" : address === here.b ? "buyer" : address === creatorAt ? "creator"
+      : scenario.newcomer ? "new account for " + scenario.id : undefined;
+    if (!name) throw new Error("Unrecognized permission owner");
+    const { chain } = setup.at[on.name];
+    const wallet = testnetWallet({ key, transport: walletTransport(setup.at), allowedTo: allowedTo(setup.item.contract, true) });
+    if (wallet.address !== address) throw new Error("Unexpected permission owner");
     const back = await permissionsNow({ chain, item: setup.item }, name, wallet);
-    return { put: () => ({ chain, sent: sent[p.name].get(wallet.address) ?? [], back }),
+    const pending: Restored = { on: on.name, tx: [] };
+    wallet.onDispatched = hash => {
+      if (checkpointFailed) throw new Error("Permission recording stopped");
+      return recordHash(pending.tx, hash, name, () => {
+        try {
+          saveRestored([...were.values()].map(w => w.pending).filter(r => r.tx.length), false);
+        } catch {
+          checkpointFailed = true;
+          console.log(on.name + " — Could not save " + name + "'s permission record. Check the outstanding permissions before retrying.");
+          throw new Error("Permission recording failed");
+        }
+      });
+    };
+    return { pending, put: () => ({ chain, sent: sent[on.name].get(address) ?? [], back }),
       costs: () => permissionFees(chain, name, wallet) };
-  })));
+  };
+  const were = new Map<string, Awaited<ReturnType<typeof snapshot>>>();
+  // Only after admission and sign-in. Keep the first snapshot across cases on this chain, even if a later step fails.
+  const enter = async (s: Scenario, people: Participant[]) => {
+    if (!gas || s === PREFLIGHT || s.id === PREPARE || s.email || masks || setup.purchase || s.polygonFirst || s.inWorld || newCards(s.id)) return;
+    const on = placeFor(s);
+    const fresh = await Promise.all(people.map(async person => {
+      const id = on.name + person.address;
+      return were.has(id) ? undefined : { id, saved: await snapshot(on, person, s) };
+    }));
+    for (const row of fresh) if (row) were.set(row.id, row.saved);
+  };
   const spent = { Amoy: 0, Sepolia: 0 };
   const atItsTurn = turns<BatchRow>(INDEXED_MS);
   const inLine = lines();
@@ -590,6 +635,7 @@ async function main(): Promise<boolean> {
   const blockedMask = masks && asked.find(r => r !== null);
   let stopped = !!blockedMask;
   const turn = async (scenario: Scenario, n: number): Promise<BatchRow> => {
+    if (gas && setup.reconcile) return { of: useCaseOf(scenario, gas), pending: setup.reconcile };
     if (stopped) {
       return asked[n] ?? { of: useCaseOf(scenario, gas), pending: masks ? "the mask batch stopped before this case" : "the batch stopped at the email account check" };
     }
@@ -602,7 +648,8 @@ async function main(): Promise<boolean> {
       return why === null ? null : { of: useCaseOf(scenario, gas), pending: why };
     };
     const cleans = isJourney(scenario) && (!next || next.permissions === "none");
-    const run = () => runScenario(setup, scenario, cleans, spent[on.name], sent[on.name]).then(({ run, dir, full: now }) => ((full ??= now), { run, report: `../${basename(dir)}/report.html` }), (e) => brokeRow(scenario, e));
+    const run = () => start(setup, scenario, cleans, spent[on.name], sent[on.name], people => enter(scenario, people))
+      .then(({ run, dir, full: now }) => ((full ??= now), { run, report: `../${basename(dir)}/report.html` }), e => brokeRow(scenario, e));
     // One that sends may have used up what the next one waits for, or freed it.
     const row = gas ? await atItsTurn(on.name, { waits: () => waits(scenario), stops, mayBeFreed: scenario.mayBeFreed, run, sent: () => [...sent[on.name].values()].flat().length }) : (asked[n] ?? (await inLine(scenario.shares, run)));
     if (masks && (!("run" in row) || outcome(row.run) !== "passed")) stopped = true;
@@ -611,11 +658,25 @@ async function main(): Promise<boolean> {
     else if (gas && "broke" in row) spent[on.name] = Infinity;
     return row;
   };
-  const saveBatch = (restored?: Restored[]) => {
+  const saveBatch = (restored?: Restored[], final = true) => {
     if (!index) return;
     const batch = { site: origin, commit, startedAt: started.toISOString(), rows: rows.filter(r => r !== undefined), restored };
-    writeFileSync(join(index, "index.html"), renderIndex(batch));
-    writeFileSync(join(index, "batch.json"), JSON.stringify(batchRecord(batch), null, 2));
+    saveRecord(join(index, "batch.json"), batchRecord(batch));
+    if (final) writeFileSync(join(index, "index.html"), renderIndex(batch));
+  };
+  const saveRestored = (restored: Restored[], final: boolean) => {
+    const row = rows[0];
+    if (!index && row && "run" in row) {
+      const { run } = row;
+      const dir = join(setup.runs, basename(dirname(row.report)));
+      if (!final) return saveRecord(join(dir, "run.json"), { ...run, restored });
+      run.restored = restored;
+      run.spend = [...(run.spend ?? []), ...spendOf({ steps: restored }, []).map(s => ({ ...s, payer: s.payer + " restoring permissions" }))];
+      saveRun(dir, run);
+    } else {
+      index ??= newFolder(join(setup.runs, runFolder("some", started)));
+      saveBatch(restored, final);
+    }
   };
   const all = eachOf(scenarios, scenarios.some(checksEmail) ? 1 : atOnce, async (scenario, n) => {
     const row = await turn(scenario, n);
@@ -627,22 +688,18 @@ async function main(): Promise<boolean> {
   });
   let permissionsLeft = false;
   await all.finally(async () => {
-    await putBack(were.map(w => w.put()), ({ said, left }) => {
-      console.log([said, ...left].join("\n"));
+    const wallets = [...were.values()];
+    let next = 0;
+    await putBack(wallets.map(w => w.put()), ({ said, left }) => {
+      const on = wallets[next++]!.pending.on;
+      // Even a short RPC error can append the sender and full call on subsequent lines.
+      const summary = (line: string) => line.split(/\r?\n/, 1)[0]!.replace(/0x[0-9a-f]{40,}/gi, "[redacted]");
+      console.log([said, ...left].map(line => on + " — " + summary(line)).join("\n"));
       permissionsLeft ||= left.length > 0;
     });
-    const restored = (await Promise.all(were.map(w => w.costs()))).filter(row => row !== undefined);
+    const restored = (await Promise.all(wallets.map(w => w.costs()))).filter(row => row !== undefined);
     if (!restored.length) return;
-    const row = rows[0];
-    if (!index && row && "run" in row) {
-      const { run } = row;
-      run.restored = restored;
-      run.spend = [...(run.spend ?? []), ...spendOf({ steps: restored }, []).map(s => ({ ...s, payer: s.payer + " restoring permissions" }))];
-      saveRun(join(setup.runs, basename(dirname(row.report))), run);
-    } else {
-      index ??= newFolder(join(setup.runs, runFolder("some", started)));
-      saveBatch(restored);
-    }
+    saveRestored(restored, true);
   });
   if (index) console.log(`\nAll of them: ${join(index, "index.html")}`);
   // One that waits for something is no failure in a batch; asked for alone, it did not do what was asked.

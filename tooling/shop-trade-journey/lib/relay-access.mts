@@ -11,8 +11,19 @@ export function simulatesRelay(s: Scenario, gas: boolean) {
 
 type Check = ReturnType<typeof simulationAccess>;
 const permitted = new WeakMap<TestnetWallet, Check>();
-const armed = new WeakMap<TestnetWallet, TestnetWallet["standIn"]>();
-export const checkedRelay = (wallet: TestnetWallet) => !!wallet.standIn && armed.get(wallet) === wallet.standIn;
+type StandIn = NonNullable<TestnetWallet["standIn"]>;
+const armed = new WeakMap<TestnetWallet, { standIn: StandIn; proof: Check }>();
+
+export function checkedRelay(wallet: TestnetWallet) {
+  const active = armed.get(wallet);
+  return !!active && active.standIn === wallet.standIn && active.proof === permitted.get(wallet);
+}
+
+export async function verifiedRelay(wallet: TestnetWallet, standIn: StandIn) {
+  const active = armed.get(wallet);
+  return active?.standIn === standIn && checkedRelay(wallet) && active.proof.addresses.includes(wallet.address) &&
+    await active.proof.verified() && standIn === wallet.standIn && checkedRelay(wallet);
+}
 const reason = "Simulating this relay requires the local Shop, both Anvil forks and disposable signing wallets";
 
 export function simulationAccess(env: NodeJS.ProcessEnv, origin: string, nodes: Nodes, addresses: readonly string[]) {
@@ -24,6 +35,8 @@ export function simulationAccess(env: NodeJS.ProcessEnv, origin: string, nodes: 
   return {
     origin, addresses, verified,
     async pending(s: Scenario, gas: boolean) {
+      if (gas && s.localOnly && s.sends)
+        return await verified() ? null : "Paid local cases require the configured loopback Shop, both Anvil forks and disposable signing wallets";
       if (!simulatesRelay(s, gas)) return null;
       if (s.id === "UC-01j") return "The local Shop has no email sign-in for this relay simulation";
       return await verified() ? null : reason;
@@ -37,8 +50,8 @@ export async function armSimulation(x: Person, origin?: string) {
   if (!proof || (origin !== undefined && origin !== proof.origin) || !proof.addresses.includes(x.address) ||
       x.address !== x.wallet.address || x.mail || !await proof.verified() || new URL(x.page.url()).origin !== proof.origin)
     throw new Error(reason);
-  const standIn: NonNullable<TestnetWallet["standIn"]> = { signed: [], got: [] };
-  armed.set(x.wallet, standIn);
+  const standIn: StandIn = { signed: [], got: [] };
+  armed.set(x.wallet, { standIn, proof });
   x.wallet.standIn = standIn;
   return standIn;
 }
