@@ -715,9 +715,17 @@ pub(super) async fn fold(
     Ok(written)
 }
 
-/// The fold of one listing (the refresh route) over every indexed event of
+/// How often a refresh decides again when the Rentals publication moved while
+/// it was writing.
+pub(super) const REFRESH_TRIES: usize = 3;
+
+/// The fold of one listing (the refresh route) over every published event of
 /// `venue`, as an incremental fold sees it: only an `open` or `executed`
-/// listing moves. Run only while the index is [`ready`].
+/// listing moves. `None` while the index is not published.
+///
+/// Anybody can ask for a refresh, and overlapping shared locks on the cursor
+/// hold the walk back for as long as they keep coming. So only a refresh that
+/// writes locks it, after the listing, in the fold's order.
 pub(super) async fn fold_listing(
     pool: &PgPool,
     chain: RentalsChain,
@@ -725,26 +733,69 @@ pub(super) async fn fold_listing(
     listing: uuid::Uuid,
     now: DateTime<Utc>,
 ) -> Result<Option<u64>, sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    plan_for_values(&mut tx).await?;
-    let cursor = lock_cursor(&mut tx, chain).await?;
-    let Some(published) = cursor
-        .filter(|cursor| chain_walk::fresh_fold_on(cursor, chain.id(), now).is_some())
-        .and_then(|cursor| cursor.folded_block)
-    else {
+    for _ in 0..REFRESH_TRIES {
+        let mut tx = pool.begin().await?;
+        plan_for_values(&mut tx).await?;
+        let cursor = cursor(&mut tx, chain).await?;
+        let Some(published) = cursor
+            .as_ref()
+            .filter(|cursor| chain_walk::fresh_fold_on(cursor, chain.id(), now).is_some())
+            .and_then(|cursor| cursor.folded_block)
+        else {
+            return Ok(None);
+        };
+        let bounds = Some((listing, published));
+        if changed_verdicts(&mut tx, chain, venue, 0, bounds)
+            .await?
+            .is_empty()
+        {
+            return Ok(Some(0));
+        }
+        lock_listings(&mut tx, &[listing]).await?;
+        // Again, now that nobody else can move the listing.
+        let verdicts = changed_verdicts(&mut tx, chain, venue, 0, bounds).await?;
+        let written = apply_verdicts(&mut tx, &verdicts, now.naive_utc()).await?;
+        if written == 0 {
+            return Ok(Some(0));
+        }
+        // A rewind cannot withdraw the evidence between this check and the commit.
+        if lock_cursor(&mut tx, chain).await? == cursor {
+            tx.commit().await?;
+            return Ok(Some(written));
+        }
         tx.rollback().await?;
-        return Ok(None);
-    };
-    // Keep the publication row locked while deriving and writing the verdict.
-    // A rewind cannot withdraw this evidence between the read and commit.
-    let verdicts = changed_verdicts(&mut tx, chain, venue, 0, Some((listing, published))).await?;
-    let written = apply_verdicts(&mut tx, &verdicts, now.naive_utc()).await?;
-    tx.commit().await?;
-    Ok(Some(written))
+    }
+    Ok(None)
+}
+
+/// Locks the listings' assets and rows, in the order a cancellation writes
+/// them. A transaction that also takes [`lock_cursor`] takes these first, as
+/// the fold does, or the two can deadlock.
+pub(super) async fn lock_listings(
+    conn: &mut PgConnection,
+    listings: &[uuid::Uuid],
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "SELECT 1 FROM signatures.rental_assets a JOIN signatures.rentals r USING (contract_address, token_id) \
+         WHERE r.id = ANY($1) ORDER BY a.contract_address, a.token_id, r.id FOR UPDATE OF a, r",
+    )
+    .bind(listings)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// The Rentals publication row, not locked.
+pub(super) async fn cursor(
+    conn: &mut PgConnection,
+    chain: RentalsChain,
+) -> Result<Option<chain_walk::Cursor>, sqlx::Error> {
+    chain_walk::cursor(conn, chain.indexer(), ChainNet::Ethereum).await
 }
 
 /// Lock and read the Rentals publication row for a decision that writes from
 /// its event log. Keep the lock until the caller commits the dependent write.
+/// Take it only to write, and after the listings ([`lock_listings`]).
 pub(super) async fn lock_cursor(
     conn: &mut PgConnection,
     chain: RentalsChain,
