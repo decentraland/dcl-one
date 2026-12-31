@@ -46,7 +46,7 @@ pub enum EventListData {
     Events(Vec<EventRecord>),
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Deserialize, Default, PartialEq)]
 pub struct EventListQuery {
     pub limit: Option<String>,
     pub offset: Option<String>,
@@ -544,6 +544,16 @@ async fn list_as(
         ));
     }
     let envelope_with_total = !filters.places_ids.is_empty() || filters.community_id.is_some();
+    // The Explorer's sidebar asks this for every player, unsigned, every few minutes.
+    let live_for_anyone = EventListQuery {
+        list: Some("live".into()),
+        ..Default::default()
+    };
+    if anonymous && !access.bearer && !envelope_with_total && *q == live_for_anyone {
+        let read = async || Ok::<_, ApiError>(state.events.query(&filters, false).await?.0);
+        let events = state.live_events.get_or_fetch((), read).await?;
+        return Ok(Json(ApiData::ok(EventListData::Events(events))));
+    }
     let (mut events, total) = state.events.query(&filters, envelope_with_total).await?;
     if q.with_connected_users
         .as_deref()
@@ -915,6 +925,57 @@ mod tests {
             expected.sort();
             assert_eq!(ids, expected);
         }
+    }
+
+    /// Unsigned callers share one read of the live events for a while. A signed
+    /// viewer and any other filter read their own.
+    #[tokio::test]
+    async fn the_unsigned_live_list_is_read_once_for_everyone() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let state = std::sync::Arc::new(crate::ExploreState::new(
+            pool.clone(),
+            crate::Settings::for_tests(),
+            None,
+        ));
+        let start = async || {
+            let id = uuid::Uuid::new_v4().to_string();
+            let now = Utc::now() - chrono::Duration::minutes(1);
+            super::super::mirror::upsert_event(&pool, &serde_json::json!({"id":id,"name":"Live fixture","user":"0x1111111111111111111111111111111111111111","approved":true,"start_at":now.to_rfc3339(),"duration":3600000})).await.unwrap();
+            id
+        };
+        let key = alloy_signer_local::PrivateKeySigner::random();
+        let signed = crate::shared::signed_fetch::test_support::signed_headers_by(
+            &key,
+            "get",
+            "/api/events",
+            "{}",
+            true,
+            &Utc::now().timestamp_millis().to_string(),
+        )
+        .await;
+        let lists = async |headers: &HeaderMap, more: &[(&str, &str)], id: &str| {
+            let pairs: Vec<_> = [("list", "live")]
+                .iter()
+                .chain(more)
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            let q = EventListQuery::from_pairs(&pairs);
+            let Json(body) = list_with(&state, headers, "get", "/api/events", &q, vec![], None)
+                .await
+                .unwrap();
+            serde_json::to_string(&body).unwrap().contains(id)
+        };
+        let unsigned = HeaderMap::new();
+        let first = start().await;
+        assert!(lists(&unsigned, &[], &first).await);
+        let second = start().await;
+        assert!(!lists(&unsigned, &[], &second).await);
+        assert!(lists(&signed, &[], &second).await);
+        assert!(lists(&unsigned, &[("order", "desc")], &second).await);
+        state.live_events.clear();
+        assert!(lists(&unsigned, &[], &second).await);
     }
 
     /// `Event/model.ts:183-190,238-241`: a signed viewer's default list has
