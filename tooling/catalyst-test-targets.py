@@ -128,6 +128,10 @@ def batches(line):
 def local_batches(lines):
     """Start storage while the other workers still have standalone binaries to run."""
     queue = [entry for line in lines for entry in batches(line.rstrip("\n"))]
+    # Keep this reorder on the three-worker CI queue where it was measured.
+    # Reordering on two workers can extend the tail instead.
+    if os.environ.get("CATALYST_TEST_JOBS") != "3":
+        return queue
     # The storage tests take about 40s on Linux. Changing the allocation weight
     # would also move unrelated Cargo targets to different shards. Only reorder
     # the tail after the last slice, leaving the expensive batches untouched.
