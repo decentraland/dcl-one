@@ -2502,10 +2502,18 @@ describe("the token route (one existing copy)", () => {
         return answers["/v1/items"]!(url);
       },
     });
+    const photosOf: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const key = /\/api\/wearables\/([^/]+)\/images/.exec(String(input))?.[1];
+      if (key) photosOf.push(key);
+      return Response.json({ images: [] });
+    });
+    onTestFinished(() => void vi.unstubAllGlobals());
     const named = tokenPage({ tokenId: "42", session: "web2", client: catalogClient("ok", reads(ITEM_ID)) });
     await screen.findByRole("heading", { level: 1 });
     await waitFor(() => expect(itemReads).toContain(ITEM_ID));
     expect(itemReads).not.toContain("0");
+    await waitFor(() => expect(photosOf).toEqual([`${COLLECTION}-${ITEM_ID}`]));
     named.unmount();
 
     invalidateShopQueries();
@@ -2516,6 +2524,7 @@ describe("the token route (one existing copy)", () => {
       await new Promise((r) => setTimeout(r, 50));
     });
     expect(itemReads).toEqual([]);
+    expect(photosOf).toHaveLength(1);
   });
 
   /** Ethereum token 42 at the collection's address, whose NFT row names no catalogue item, and the rail's reads. */
