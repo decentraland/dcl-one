@@ -289,7 +289,7 @@ export async function openOffers(page: Page, sites: string, tab: "Received" | "M
 }
 
 /** Accepts the offer of `price` MANA on a token: found in My items, reviewed on the token's offers, its amount typed again. */
-export async function acceptOffer(page: Page, sites: string, token: Token, price: string, tools: StepTools, follow = true): Promise<void> {
+export async function acceptOffer(page: Page, sites: string, token: Token, price: string, tools: StepTools, follow = true, relayOnly = false): Promise<void> {
   await openOffers(page, sites, "Received");
   const review = page.getByTestId("shop-bid-row").locator(`a[href*="/token/${token.contract}/${token.tokenId}/bids"]`);
   await review.first().waitFor({ timeout: PAGE_MS });
@@ -312,7 +312,8 @@ export async function acceptOffer(page: Page, sites: string, token: Token, price
   await finishWith(page, tools, {
     what: "accepting the offer",
     done: page.getByTestId("shop-accept-done"),
-    failed: endsBadly(page, "shop-accept", "pending", "blocked", "gone", "unknown", "approval-needed"),
+    // The dialog that offers to pay the fee stays until someone answers it.
+    failed: endsBadly(page, "shop-accept", "pending", "blocked", "gone", "unknown", "approval-needed", ...(relayOnly ? ["pays"] : [])),
     next: ready(page.getByTestId("shop-accept"), /^(Authorize|Accept offer)$/),
   });
 }

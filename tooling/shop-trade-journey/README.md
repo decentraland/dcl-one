@@ -557,8 +557,9 @@ In `scenario.mts`, the same wallet can pay gas. Check `--plan` for the treasury 
   sale permission and UC-22f removes the two listings. Where setup funds A and B, A's top-up goes to the creator.
   UC-22b keeps My Store open and uses Manage to remove the item in Create. The relay normally pays. The creator
   pays only if the relay refuses or cleanup needs to remove a listing the page never submitted for removal.
-  UC-24b ends the discount directly from the creator's wallet. Both cases stop for reconciliation if the
-  cancellation may have gone through and its result is unknown.
+  UC-24b ends the discount directly from the creator's wallet. UC-23a and UC-23b take a listing down in the page.
+  These four cases stop for reconciliation if a cancellation may have gone through and its result is unknown. UC-23a
+  doesn't sign the new listing until the chain confirms that the first one was cancelled.
 - In UC-19e, C receives A's token and sends it back during cleanup. C must already hold at least 0.05 POL on Amoy.
   Setup only funds A and B.
 - In local UC-25p and UC-25q, C visits a LAND just bought by B. C needs at least 1 test MANA on the Sepolia fork
@@ -636,6 +637,10 @@ before starting another journey.
 The separate administrator command `grant-credits-signer.mts` prints its transaction hash after submission and has
 no recovery file.
 The external helper that prepares local fixtures also submits transactions outside this recording.
+
+UC-05f starts only if B isn't waiting for its item yet, and clears the request that it makes once the server confirms it.
+If the server doesn't confirm it, the request stays and the next run stops at that check. The Shop has no page to clear it. Send
+one signed `DELETE` for that item from B's wallet, with `clearItemNotice` in `lib/signed.mts`, while nothing else uses B.
 
 Email sign-ins and UC-05f run without video or traces. Running more than one also writes `<date>-<time>-all/index.html`, or `-some` when they were
 named, with every scenario as a use case. A report has, in this order:

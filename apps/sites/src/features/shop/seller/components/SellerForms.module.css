@@ -14,6 +14,17 @@
   line-height: 1.5;
 }
 
+/* A price inside a sentence: the Credits coin beside its figure, in the colour the item page gives it. */
+.price {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--dcl-text-primary);
+  font-weight: 700;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
 .note {
   margin: 0;
   color: var(--dcl-text-secondary);

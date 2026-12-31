@@ -1,7 +1,8 @@
 import type { APIResponse, Page, Request, Route } from "playwright-core";
 import { emailHandlers, noRedirect, refusedReadOnly, requestKind, sdkFrame } from "./email-gate.mts";
+import { RELAY_MS } from "./actor.mts";
 import { bindTestOrder, chargesNobody } from "./card.mts";
-import { routes, type AmoyGuard } from "./amoy-guard.mts";
+import { ClosingWindows, routes, type AmoyGuard } from "./amoy-guard.mts";
 import { Refused, requireAmoy as need } from "./amoy-limits.mts";
 import type { Pins } from "./amoy-chain.mts";
 import type { Fields } from "./amoy-intent.mts";
@@ -107,7 +108,7 @@ export async function protectAmoy(page: Page, t: Pins, gate: AmoyGuard, visitor 
     const here = new URL(page.url());
     const nav = req.isNavigationRequest();
     const abort = () => route.abort().catch(() => {});
-    const once = (body?: unknown) => route.fetch({ maxRedirects: 0, maxRetries: 0, timeout: 60_000,
+    const once = (body?: unknown, timeout = 60_000) => route.fetch({ maxRedirects: 0, maxRetries: 0, timeout,
       ...(body === undefined ? {} : { postData: JSON.stringify(body) }) });
     need(!url.username && !url.password && gate.active() && req.frame().page() === page);
     const order = !visitor && gate.checkout();
@@ -125,9 +126,11 @@ export async function protectAmoy(page: Page, t: Pins, gate: AmoyGuard, visitor 
       const decision = stripeRequest(checkout, url, top && nav && !back, req.postDataBuffer() ?? "");
       if (!back) {
         if (decision === "abort") return abort();
-        const response = await once();
+        // Stripe's page makes background requests of its own. Losing one ends that request alone.
+        const response = await once().catch(() => null);
+        if (!response) return abort();
         noRedirect(response.status());
-        return route.fulfill({ response });
+        return route.fulfill({ response }).catch(() => {});
       }
     }
     if (method === "GET" && url.origin + url.pathname === frame) {
@@ -149,7 +152,7 @@ export async function protectAmoy(page: Page, t: Pins, gate: AmoyGuard, visitor 
       let delivery: Promise<void> | undefined;
       await gate.post(write, body, async () => {
         need(!gate.dry && !closing && new URL(page.url()).origin === origin && context.pages().length === 1);
-        response = await once(body);
+        response = await once(body, write === routes.relay ? RELAY_MS : undefined);
         noRedirect(response.status());
         return { status: response.status(), body: await response.json() as Fields };
       }, () => {
@@ -193,18 +196,27 @@ export async function protectAmoy(page: Page, t: Pins, gate: AmoyGuard, visitor 
       failed(req, "no answer");
       return abort();
     }
-    if (!visitor && response.ok() && url.origin === origin && url.pathname.startsWith("/shop-api/v1/pack-orders/"))
-      gate.order(url.pathname, await response.json() as Fields);
+    const packOrder = url.pathname.startsWith("/shop-api/v1/pack-orders/");
     if (!visitor && response.ok() && url.origin === origin &&
-        url.pathname.toLowerCase() === "/shop-api/v1/users/" + t.account.toLowerCase() + "/credits") gate.balance(await response.json());
+        (packOrder || url.pathname.toLowerCase() === "/shop-api/v1/users/" + t.account.toLowerCase() + "/credits")) {
+      const value = await response.json().catch((error: unknown) => {
+        if (closing) return;
+        throw error;
+      }) as Fields;
+      // The windows closed over a read that was already allowed.
+      if (closing && !value) return abort();
+      if (packOrder) gate.order(url.pathname, value);
+      else gate.balance(value);
+    }
     return route.fulfill({ response }).catch(() => failed(req, "no answer"));
   };
   await context.route("**/*", route => handlers.track(handle(route).catch(async error => {
+    if (error instanceof ClosingWindows) return route.abort().catch(() => {});
     failed(route.request(), "stopped by the guard");
-    const host = new URL(route.request().url()).hostname;
+    const { hostname: host, origin: site } = new URL(route.request().url());
     const safeHost = /^[a-z0-9.-]{1,120}$/.test(host) && !/[a-z\d-]{32}|\d{6}/i.test(host);
     gate.stop(error instanceof Refused && error.message !== "email-amoy-refused" ? error.message :
-      "unknown request to " + (safeHost ? host : "external host"));
+      "unknown request to " + (site === origin ? "Shop" : safeHost ? host : "external host"));
     await route.abort().catch(() => {});
   })));
   return async () => {

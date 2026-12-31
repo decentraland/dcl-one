@@ -5,7 +5,7 @@ import { onlyOf } from "./staged.mts";
 import { putsOnSale } from "./create.mts";
 import {
   about, asCreator, called, requireListing, cantBuyIt, changesPrice, firstSale, EMOTE, endsDiscountInStore, finds, findsInShop, FOR_DISCOUNTS, FULL, HATS, issuesCopies, KEPT, listsInStore, madeBy, NEVER,
-  OFF_SALE, ON_SALE, opensInCreate, PCT, REDUCED, seesPrice, mayPayRemoval, startsDiscountInStore, storePage, storeRemoval, storeRow, takesOffSale, type Made,
+  OFF_SALE, ON_SALE, opensInCreate, PCT, REDUCED, seesPrice, mayPayRemoval, requireRemoval, startsDiscountInStore, storePage, storeRemoval, storeRow, takesOffSale, type Made,
 } from "./creator.mts";
 import { Waiting, type StepTools } from "./evidence.mts";
 import { inbox, recentShopNotice, shopDestination, parcelAt, verifyDestination, type Notice } from "./notifications.mts";
@@ -42,7 +42,10 @@ const inCreate = (c: Context, credits: number, got: (i: Made) => void): Step[] =
   ];
 };
 const [FIRST, SECOND] = [2, 3];
-const cancelsIt = (item: () => Made) => payment((gas) => about(item, (i) => cancels(i, gas)));
+const cancelsIt = (c: Context, item: () => Made) => payment(gas => about(item, i => asked => {
+  if (gas && !mayPayRemoval(c.a)) throw new Error("The relay may already have sent the removal");
+  return onlyOf(c.a, i, cancels(i, gas))(asked);
+}));
 /** A starts a discount on its collection, which the run ends if nothing else does. */
 const discounted = (c: Context, item: () => Made, part: Step["part"]): Step => ({
   name: `A starts a discount of ${PCT}% for a day in My store, and signs`, part,
@@ -86,11 +89,9 @@ const STORE = [
         let item!: Made;
         const its = () => item;
         const removal = storeRemoval(c, { name: OFF_SALE!, credits: FIRST });
-        const asks = payment(gas => about(its, i => asked => {
-          if (gas && !mayPayRemoval(c.a)) throw new Error("The relay may already have sent the removal");
-          return onlyOf(c.a, i, cancels(i, gas))(asked);
-        }));
-        return [finds(c, OFF_SALE!, (i) => (item = i)), lists(c, its, FIRST), removal.listed, findsInShop(c, its), seesPrice(c, its, FIRST),
+        const asks = cancelsIt(c, its);
+        return [finds(c, OFF_SALE!, i => { item = i; removal.track(i.contract); }),
+          lists(c, its, FIRST), removal.listed, findsInShop(c, its), seesPrice(c, its, FIRST),
           { name: "A opens Manage from the same My store tab and takes the item off sale", part: "when", actor: "A",
             stops: asks[0], asks, run: removal.remove },
           removal.removed];
@@ -196,7 +197,10 @@ const STORE = [
             name: "A changes its price in Create: it takes the old listing down, and signs the new one", part: "when",
             actor: "A",
             stops: about(its, (i) => cancels(i)),
-            asks: [...cancelsIt(its), about(its, (i) => sellsNew(i, SECOND, i.available))],
+            asks: [...cancelsIt(c, its), about(its, i => asked => {
+              requireRemoval(c.a);
+              return sellsNew(i, SECOND, i.available)(asked);
+            })],
             run: (s) => changesPrice(c, s, item.name, SECOND),
           },
           seesPrice(c, its, SECOND, { name: "B sees the new price" }),
@@ -214,7 +218,7 @@ const STORE = [
             name: "A removes it from sale in Create, and signs", part: "when",
             actor: "A",
             stops: about(its, (i) => cancels(i)),
-            asks: cancelsIt(its),
+            asks: cancelsIt(c, its),
             run: (s) => takesOffSale(c, s, item.name),
           },
           cantBuyIt(c, its),

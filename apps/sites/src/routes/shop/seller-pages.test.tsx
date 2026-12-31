@@ -24,7 +24,7 @@ import { IssueModal } from "@/features/shop/seller/components/IssueModal";
 import { PrimaryListModal } from "@/features/shop/seller/components/PrimaryListModal";
 import { oldListingDown, useMovingListings } from "@/features/shop/seller/lib/movingListings";
 import ImportListings, { ImportListingsView } from "@/features/shop/seller/components/ImportListings";
-import { MyStoreView, SalesHistory, StoreTiles } from "@/features/shop/seller/pages/MyStore";
+import { CollectionsTable, MyStoreView, SalesHistory, StoreTiles } from "@/features/shop/seller/pages/MyStore";
 import { hashV1 } from "@/data/lib/catalyst/deployment";
 import { MarketSignIn, ShopSignInPanel } from "@/features/shop/seller/pages/SellerSignIn";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
@@ -38,6 +38,7 @@ import { marketplaceOn } from "@/features/shop/market/testing-flags";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { confirmItemListed, purchasesChangeHands, resetConfirmedForTests } from "@/features/shop/market/lib/confirmed-sales";
 import { failureProperties, reportShopFailure } from "@/features/shop/market/lib/failureReport";
+import { saleChanged } from "@/data/lib/shop/sale-changes";
 
 vi.mock("@/features/shop/market/lib/failureReport", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/features/shop/market/lib/failureReport")>()),
@@ -255,7 +256,8 @@ describe("Store settings: the owner's own store", () => {
       fireEvent.change(await screen.findByLabelText("Description"), { target: { value: "Neon things, since 2021" } });
       storeRead = () => new Response("busy", { status: 503 });
       fireEvent.click(screen.getByRole("button", { name: "Save" }));
-      await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/shop\/items\/creator\//));
+      // The page and not the address, which changes before the form leaves the screen.
+      expect(await screen.findByTestId("creator-page")).toBeInTheDocument();
       expect(deployed).toHaveLength(1);
       await act(() => router.navigate("/shop/store-settings"));
       expect(await screen.findByTestId("shop-error")).toBeInTheDocument();
@@ -673,7 +675,8 @@ describe("My store", () => {
       expect(await screen.findAllByTestId("store-sale")).toHaveLength(2);
       expect(screen.getByTestId("store-chart-total")).toHaveTextContent("2");
       expect(skeletons).not.toHaveBeenCalled();
-    });
+      // Each of the two failed reads is tried again after about 2 s.
+    }, 20_000);
 
     it("doesn't call the items up to date when their status or a collection failed too, and Try again reads those as well", async () => {
       const STATUS = /^\/v3\/catalog\/shop$/;
@@ -823,7 +826,7 @@ describe("My store", () => {
     expect(screen.getByText(/\$1\.50/)).toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: "Publish “Cyber Boots”" })).toBeInTheDocument();
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Put on sale" }));
-    expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent("15 credits");
+    expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent("15 Credits");
     expect(screen.getByRole("dialog", { name: "It’s on sale! 🎉" })).toBeInTheDocument();
     expect(posted[0]).toMatchObject({ type: "public_item_order", sent: [{ assetType: 4, itemId: "8" }], received: [{ assetType: 2, amount: "1500000000000000000", beneficiary: wallet.address }] });
     expect((posted[0] as { checks: { uses: number } }).checks.uses).toBe(990);
@@ -834,7 +837,8 @@ describe("My store", () => {
   describe("an item just put on sale, while the reads don't have it", () => {
     const LISTINGS = /^\/v3\/catalog\/shop$/;
     const ROWS = /^\/v3\/catalog\/items$/;
-    const listing = (itemId: string, priceCredits: number) => ({ listingType: "primary", itemId, contractAddress: BOOK.collection, priceCredits, tradeId: `t${itemId}`, compareAtCredits: null, saleEndsAt: null });
+    const listing = (itemId: string, priceCredits: number) => ({ listingType: "primary", itemId, contractAddress: BOOK.collection, priceCredits, tradeId: itemId === "7" ? newId : `t${itemId}`, compareAtCredits: null, saleEndsAt: null });
+    let newId = "t7";
     const onSale = (itemId: string) => ({ itemId, contractAddress: BOOK.collection, isOnSale: true, price: "1" });
     let known: [string, number][] = [];
     let rowsOnly = false;
@@ -842,7 +846,7 @@ describe("My store", () => {
     /** What the Shop says of the listing itself; null while it can't be read. */
     let status: string | null = null;
     beforeEach(() => {
-      [known, rowsOnly, reads, status] = [[["7", 25]], false, 0, null];
+      [known, rowsOnly, reads, status, newId] = [[["7", 25]], false, 0, null, "t7"];
       vi.useFakeTimers({ shouldAdvanceTime: true });
       onTestFinished(() => void vi.useRealTimers());
     });
@@ -950,6 +954,81 @@ describe("My store", () => {
       expect(await row("Cyber Boots")).toHaveTextContent(/On sale for\s*15/);
       act(() => purchasesChangeHands(null, wallet.address));
       expect(await row("Cyber Boots")).toHaveTextContent("Not listed");
+    });
+
+    describe("after a change made in Create, in another tab", () => {
+      let hidden = false;
+      beforeEach(() => {
+        hidden = false;
+        const spy = vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+        onTestFinished(() => spy.mockRestore());
+      });
+      /** Create writes in its own tab: this one hears of it from the browser. */
+      const changed = (account: string, itemId: string, sale: string) => act(() => (saleChanged(account, BOOK.collection, itemId, sale), void window.dispatchEvent(new StorageEvent("storage"))));
+
+      it("keeps an item taken off sale as the Shop has it, and reads on until the Shop has it off", async () => {
+        const wallet = fakeWallet();
+        open(wallet);
+        expect(await row("Neon Jacket")).toHaveTextContent(/On sale for\s*25/);
+        changed(wallet.address, "7", "off");
+        await pass(1_000);
+        expect(await row("Neon Jacket")).toHaveTextContent(/On sale for\s*25/);
+        known = [];
+        await pass(3_500);
+        expect(await row("Neon Jacket")).toHaveTextContent("Not listed");
+        const before = reads;
+        await pass(60_000);
+        expect(reads).toBe(before);
+      });
+
+      it.each([
+        ["put on sale", "8", [["7", 25], ["8", 15]], "Cyber Boots", /On sale for\s*15/],
+        ["given another price", "7", [["7", 30]], "Neon Jacket", /On sale for\s*30/],
+      ] as const)("shows an item %s once the Shop has it", async (_what, itemId, next, name, text) => {
+        const wallet = fakeWallet();
+        open(wallet);
+        await row(name);
+        // The new listing has an id of its own.
+        changed(wallet.address, itemId, itemId === "7" ? "credits:new-7" : "credits:t8");
+        if (itemId === "7") newId = "new-7";
+        known = next.map(([id, price]) => [id, price]);
+        await pass(3_500);
+        expect(await row(name)).toHaveTextContent(text);
+      });
+
+      it("reads a collection once however many of its items changed, not while the tab is hidden, and two minutes at most", async () => {
+        const wallet = fakeWallet();
+        open(wallet);
+        await row("Neon Jacket");
+        const opened = reads;
+        hidden = true;
+        changed(wallet.address, "7", "off");
+        changed(wallet.address, "8", "credits:t8");
+        await pass(1_000);
+        expect(reads).toBe(opened);
+        hidden = false;
+        await pass(3_500);
+        expect(reads).toBe(opened + 1);
+        await pass(2 * 60_000);
+        const after = reads;
+        expect(after - opened).toBeLessThanOrEqual(7);
+        await pass(5 * 60_000);
+        expect(reads).toBe(after);
+        expect(await row("Neon Jacket")).toHaveTextContent(/On sale for\s*25/);
+      });
+
+      it("reads nothing more for another account's change, nor with a storage that can't be read", async () => {
+        const wallet = fakeWallet();
+        open(wallet);
+        await row("Neon Jacket");
+        const opened = reads;
+        changed(BOOK.reseller, "7", "off");
+        await pass(10_000);
+        localStorage.setItem("dcl-shop-sale-changes:v1", "{broken");
+        act(() => void window.dispatchEvent(new StorageEvent("storage")));
+        await pass(10_000);
+        expect(reads).toBe(opened);
+      });
     });
   });
 
@@ -1550,6 +1629,13 @@ async function renderAlone(node: React.ReactNode, who: "web2" | "web3" = "web3")
   return view;
 }
 
+it("names an item's price in Credits in its collection's row", async () => {
+  const item = { key: "k", itemId: "7", name: "Neon Jacket", thumbnail: "", rarity: "epic", left: 1, minted: 1, sold: 1, state: "discounted", priceCredits: 1250, manaWei: null };
+  await renderAlone(<CollectionsTable stats={{ collections: [{ contractAddress: BOOK.collection, collectionId: "c", name: "Neon Nights", items: [item], listed: 1, sold: 1, earningsWei: 0n, claimed: 1, runTotal: 2 }] } as never} catalogue={[]} />);
+  fireEvent.click(screen.getByRole("button", { name: "Neon Nights" }));
+  expect(screen.getByTestId("store-item-state")).toHaveTextContent(/^On sale for 1,250 Credits ·/);
+});
+
 const publishable: PublishableItem = {
   id: "i8",
   collectionId: "col-1",
@@ -1917,7 +2003,7 @@ describe("Discounts, issuance and the listing import", () => {
           onClose={() => {}}
         />,
       );
-      expect(screen.getByTestId("shop-sale-preview")).toHaveTextContent("would still sell for the same price");
+      expect(screen.getByTestId("shop-sale-preview")).toHaveTextContent(/^An item priced \d+ Credits? would still sell for the same price/);
       fireEvent.click(screen.getByRole("button", { name: "50%" }));
       fireEvent.click(screen.getByRole("button", { name: "Review" }));
       fireEvent.click(screen.getByRole("button", { name: "Start" }));
@@ -2520,7 +2606,7 @@ describe("an email account's own store, signed in-app: everything there is gasle
     expect(await screen.findByText("This collection is ready — publishing is instant.")).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText("10"), { target: { value: "15" } });
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Put on sale" }));
-    expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent("15 credits");
+    expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent("15 Credits");
     expect(signed).toEqual(["Trade"]);
     expect(posted[0]).toMatchObject({ signer: wallet.address.toLowerCase(), sent: [{ assetType: 4, itemId: "8" }], received: [{ beneficiary: wallet.address }] });
   });

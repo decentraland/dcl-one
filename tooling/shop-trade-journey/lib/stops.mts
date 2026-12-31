@@ -163,6 +163,14 @@ export const onlyThe = (made: () => { signer: Hex; trade: SignedTrade } | undefi
   if ((asked.call!.args[0] as unknown[]).length !== 1 || !same(asked.contract, trade.contract) || asSigned(asked.call) !== asSigned(callIn(cancelCall(signer, trade)))) throw new Error(`the wallet was asked ${asked.what}, and it isn't about the one that was signed in this run`);
   return said;
 };
+/** The seller's signature for one acceptance, sent by the relay: of the offer made in this run, for no one but the seller. */
+export const relayedOffer = (seller: Hex, made: Parameters<typeof onlyThe>[0], token: Token, price: string): Stops => (asked) => {
+  must(!!asked.relayedAcceptance && same(asked.by?.from, seller), asked, "for the seller to accept through the relay");
+  const said = onlyThe(made, accepts("offer", [{ asset: token, price }], false))(asked);
+  const [offer] = asked.call!.args[0] as [{ checks: { allowedProof: unknown[] } }];
+  must(offer.checks.allowedProof.length === 0, asked, "for the open offer without an allowlist proof");
+  return said;
+};
 export const transfers = (token: Token, from: string, to: string, gas = false, at: Place = AMOY): Stops => (asked) => {
   must(["transferFrom", "safeTransferFrom"].includes(asked.call?.name ?? "") && same(asked.contract, token.contract) && paidBy(asked, gas), asked, `to transfer the token, ${how(gas)}`, at);
   const [sender, receiver, id, data] = asked.call!.args;
