@@ -9057,7 +9057,8 @@ A creator pays a standard collection's publication fee with credits through
 by the reservation the purchase authorizations use (`authorize.rs`
 `reserve_credit_group`): the wallet row locked, then one statement that reads the
 request's key, the wallet's live pledges and their count and inserts only when
-the charge fits the balance and fewer than 10 credits are live, then the line,
+the charge fits the balance less what the wallet owes ("Workload" of the unpaid
+headroom) and fewer than 10 credits are live, then the line,
 in the same transaction. A wallet authorizes a publication a few times in its
 life, so the workload is the purchase authorizations' at a far lower rate and
 uses their indexes: the unique `idempotency_key`, and `(address, status,
@@ -9186,6 +9187,18 @@ debt a pass reads the last 128 blocks (0.2 ms). Behind an old debt it reads
 every log since: 1.05 s and 627,000 buffers for 400,000 logs, half of them
 this node's (PostgreSQL 18, one core). Past that size, retry the owed logs by
 primary key instead.
+
+What a wallet owes is not spendable before its debit (`settlement::owed_cents`):
+the `unpaid_credits` of its purchases, and each indexed use not settled yet of
+the manager the index folds, priced as its settlement will price it, less the
+price a live pledge already holds for it. A new pledge reads it under the
+wallet's row lock, which every debit takes, and the balance route in its
+snapshot. It never counts in the held sum a debit is measured against, or a
+debt would refuse its own payment. The read goes through the wallet's
+authorizations, their logs (`usages_salt_idx`) and those logs' settlements by
+primary key, so it grows with the wallet's purchases: 0.4 ms for 9, 1.7 ms for
+100, 14 ms for 1,000 and 92 ms for 10,000 (PostgreSQL 18, 400,000 logs). A use
+the index has not read yet is not known to be owed.
 
 Readers: the purchase audit, the daily summary and the Shop activity read
 `debited_credits` and count the headroom once it is debited, in the row and the day of the purchase's `settled_at`. A daily

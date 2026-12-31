@@ -121,7 +121,7 @@ pub(crate) async fn user_credits_body(
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await?;
-    let spendable = Credits::spendable_on(&mut *tx, wallet).await?;
+    let spendable = state.credits.spendable_on(&mut tx, wallet).await?;
     let held = Credits::held_on(&mut *tx, wallet).await?;
     let mut response =
         user_credits_response(spendable.spendable_cents(), held, state.card_purchases());

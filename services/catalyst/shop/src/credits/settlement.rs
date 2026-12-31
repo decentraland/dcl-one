@@ -792,6 +792,148 @@ pub fn first_use_excess_credits(
     remainder_credits(&excess.to_string(), oracle_rate, oracle_decimals)
 }
 
+/// What prices the uses of one signed credit.
+struct SignedCredit {
+    usd_cents: i64,
+    amount_wei: String,
+    purchase_wei: Option<String>,
+    oracle_rate: Option<String>,
+    oracle_decimals: Option<i16>,
+}
+
+/// The columns of `credits.authorizations a` a [`SignedCredit`] is read from.
+const SIGNED_CREDIT_COLUMNS: &str = "a.usd_cents, a.amount_wei::text AS amount_wei, a.purchase_wei::text AS purchase_wei, \
+     a.oracle_rate::text AS oracle_rate, a.oracle_decimals";
+
+/// The use a credit's purchase was settled on: whether it comes after the log
+/// being priced (the index can find an earlier use late), and its MANA.
+type SettledFirst = (bool, Option<String>);
+
+impl SignedCredit {
+    fn read(row: &sqlx::postgres::PgRow) -> Self {
+        Self {
+            usd_cents: row.get("usd_cents"),
+            amount_wei: row.get("amount_wei"),
+            purchase_wei: row.get("purchase_wei"),
+            oracle_rate: row.get("oracle_rate"),
+            oracle_decimals: row.get("oracle_decimals"),
+        }
+    }
+
+    /// The purchase's own charge.
+    fn charge(&self) -> i64 {
+        UsdCents::new(self.usd_cents).credits_ceil()
+    }
+
+    /// [`first_use_excess_credits`]: a debit of its own, after the charge.
+    fn excess(&self, value_wei: &str) -> Option<i64> {
+        first_use_excess_credits(
+            value_wei,
+            &self.amount_wei,
+            self.purchase_wei.as_deref(),
+            self.oracle_rate.as_deref(),
+            self.oracle_decimals,
+        )
+    }
+
+    /// What a use costs once the purchase is settled.
+    fn remainder(&self, value_wei: &str, settled: &SettledFirst) -> Option<i64> {
+        let rest = |value: &str| {
+            remainder_credits(value, self.oracle_rate.as_deref(), self.oracle_decimals)
+        };
+        match settled {
+            // The later use paid as the purchase. It owes its price as a
+            // remainder, less the headroom it was debited, and this one its
+            // own headroom.
+            (true, Some(later)) => self
+                .excess(value_wei)
+                .zip(rest(later))
+                .zip(self.excess(later))
+                .map(|((own, rest), counted)| own + rest - counted),
+            _ => rest(value_wei),
+        }
+    }
+}
+
+/// The uses of `$1`'s credits not settled yet, in log order per credit, of the
+/// manager the index of chain `$2` folds, beside the headroom its settled
+/// purchases still owe. A log of another manager is not read: no fold debits it.
+fn owed_sql() -> String {
+    format!(
+        "WITH manager AS (SELECT chain_id, contract FROM credits.usage_index_cursor WHERE chain_id = $2), \
+         headroom AS ( \
+             SELECT COALESCE(ceil(sum(s.unpaid_credits)), 0)::bigint AS credits \
+             FROM manager m \
+             JOIN credits.usage_settlements s ON s.chain_id = m.chain_id AND s.unpaid_credits IS NOT NULL AND s.address = $1 \
+             JOIN credits.usages u ON u.chain_id = s.chain_id AND u.block_number = s.block_number AND u.log_index = s.log_index \
+              AND u.contract = m.contract \
+         ), used AS ( \
+             SELECT a.id, a.status IN {live} AS held, {SIGNED_CREDIT_COLUMNS}, \
+                    u.block_number, u.log_index, u.value_wei::text AS value_wei, f.later, f.first_wei \
+             FROM manager m \
+             JOIN credits.authorizations a ON a.address = $1 \
+             JOIN credits.usages u ON u.salt = a.id AND u.chain_id = m.chain_id AND u.contract = m.contract \
+             LEFT JOIN LATERAL ( \
+                 SELECT (s.block_number, s.log_index) > (u.block_number, u.log_index) AS later, p.value_wei::text AS first_wei \
+                 FROM credits.usage_settlements s \
+                 LEFT JOIN credits.usages p USING (chain_id, block_number, log_index) \
+                 WHERE s.authorization_id = a.id ORDER BY s.block_number, s.log_index LIMIT 1 \
+             ) f ON TRUE \
+             WHERE NOT EXISTS (SELECT 1 FROM credits.usage_settlements s \
+                               WHERE s.chain_id = u.chain_id AND s.block_number = u.block_number AND s.log_index = u.log_index) \
+         ) \
+         SELECT h.credits AS headroom, used.* FROM headroom h LEFT JOIN used ON TRUE \
+         ORDER BY used.id, used.block_number, used.log_index",
+        live = super::authorize::LIVE_STATUSES
+    )
+}
+
+/// The cents of the debits `address` owes for uses the index of `chain` has
+/// read, beyond what its live pledges hold for them: the next passes make
+/// them, so they are not the wallet's to spend. Priced as
+/// [`Credits::settle_usage`] debits them; one it cannot price costs nothing
+/// there either. 0 without an index.
+pub(super) async fn owed_cents(
+    conn: &mut sqlx::PgConnection,
+    chain: Option<i64>,
+    address: &str,
+) -> Result<i64, ApiError> {
+    let Some(chain) = chain else {
+        return Ok(0);
+    };
+    let rows = sqlx::query(sqlx::AssertSqlSafe(owed_sql()))
+        .bind(address)
+        .bind(chain)
+        .fetch_all(conn)
+        .await?;
+    let mut credits: i64 = rows.first().map_or(0, |row| row.get("headroom"));
+    let mut held = 0i64;
+    let mut previous: Option<String> = None;
+    for row in rows {
+        let Some(id) = row.get::<Option<String>, _>("id") else {
+            break;
+        };
+        let credit = SignedCredit::read(&row);
+        let value: String = row.get("value_wei");
+        let settled = row
+            .get::<Option<bool>, _>("later")
+            .map(|later| (later, row.get("first_wei")))
+            // Behind an unsettled use, which will be the purchase.
+            .or_else(|| (previous.as_ref() == Some(&id)).then_some((false, None)));
+        credits += match settled {
+            Some(settled) => credit.remainder(&value, &settled).unwrap_or(0),
+            None => {
+                if row.get::<bool, _>("held") {
+                    held += credit.usd_cents;
+                }
+                credit.charge() + credit.excess(&value).unwrap_or(0)
+            }
+        };
+        previous = Some(id);
+    }
+    Ok((credits * UsdCents::CENTS_PER_CREDIT - held).max(0))
+}
+
 /// The ledger key of the headroom a first use consumed, beside its
 /// purchase's (`tx_ref`, `credit-used:<salt>`).
 fn headroom_key(tx_ref: &str) -> String {
@@ -1106,19 +1248,16 @@ impl Credits {
         .bind(&c.salt)
         .execute(&mut *tx)
         .await?;
-        let row = sqlx::query(
-            "SELECT address, usd_cents, amount_wei::text AS amount_wei, purchase_wei::text AS purchase_wei, oracle_rate::text AS oracle_rate, oracle_decimals, credit_hash, status, trade_id \
-             FROM credits.authorizations WHERE id = $1 FOR UPDATE",
-        )
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT a.address, {SIGNED_CREDIT_COLUMNS}, a.credit_hash, a.status, a.trade_id \
+             FROM credits.authorizations a WHERE a.id = $1 FOR UPDATE"
+        )))
         .bind(&c.salt)
         .fetch_one(&mut *tx)
         .await?;
         let address: String = row.get("address");
-        let usd_cents: i64 = row.get("usd_cents");
-        let amount_wei: String = row.get("amount_wei");
-        let purchase_wei: Option<String> = row.get("purchase_wei");
-        let oracle_rate: Option<String> = row.get("oracle_rate");
-        let oracle_decimals: Option<i16> = row.get("oracle_decimals");
+        let signed = SignedCredit::read(&row);
+        let usd_cents = signed.usd_cents;
         let credit_hash: Option<String> = row.get("credit_hash");
         // Released or expired: its hold no longer counted against the balance.
         let status: String = row.get("status");
@@ -1178,9 +1317,7 @@ impl Credits {
                 kind: DEFERRED.to_string(),
             });
         }
-        // The credit's first settled use: whether it comes after this log
-        // (the index can find an earlier use late), and what it consumed.
-        let settled: Option<(bool, Option<String>)> = sqlx::query_as(
+        let settled: Option<SettledFirst> = sqlx::query_as(
             "SELECT (s.block_number, s.log_index) > ($2, $3), u.value_wei::text \
              FROM credits.usage_settlements s \
              LEFT JOIN credits.usages u USING (chain_id, block_number, log_index) \
@@ -1214,49 +1351,23 @@ impl Credits {
         if c.sender != address {
             tracing::warn!(credit = %c.salt, %address, sender = %c.sender, "credits-settlement: a credit this node signed for one wallet was used by another; debiting the signer's wallet");
         }
-        // The headroom a first use consumed is a debit of its own, after the charge.
-        let excess = |value: &str| {
-            first_use_excess_credits(
-                value,
-                &amount_wei,
-                purchase_wei.as_deref(),
-                oracle_rate.as_deref(),
-                oracle_decimals,
-            )
-        };
-        let remainder =
-            |value: &str| remainder_credits(value, oracle_rate.as_deref(), oracle_decimals);
-        let (paid_as, credits, headroom) = if settled.is_none() {
-            let headroom = match excess(&c.value_wei) {
-                Some(credits) => credits,
-                None => {
-                    tracing::error!(credit = %c.salt, value = %c.value_wei, signed = %amount_wei, purchase = ?purchase_wei, "credits-settlement: a first use consumed more than its purchase's share and it cannot be priced (no oracle rate, or a value out of range); the charge alone is debited");
-                    0
-                }
-            };
-            (
-                "purchase",
-                UsdCents::new(usd_cents).credits_ceil(),
-                headroom,
-            )
-        } else {
-            let priced = match &settled {
-                // The later use paid as the purchase. It owes its price as a
-                // remainder, less the headroom it was debited, and this one
-                // its own headroom.
-                Some((true, Some(later))) => excess(&c.value_wei)
-                    .zip(remainder(later))
-                    .zip(excess(later))
-                    .map(|((own, rest), counted)| own + rest - counted),
-                _ => remainder(&c.value_wei),
-            };
-            match priced {
+        let (paid_as, credits, headroom) = if let Some(settled) = &settled {
+            match signed.remainder(&c.value_wei, settled) {
                 Some(credits) => ("remainder", credits, 0),
                 None => {
                     tracing::error!(credit = %c.salt, value = %c.value_wei, "credits-settlement: a remainder was spent on a credit without an oracle rate; nothing to price it with");
                     ("remainder", 0, 0)
                 }
             }
+        } else {
+            let headroom = match signed.excess(&c.value_wei) {
+                Some(credits) => credits,
+                None => {
+                    tracing::error!(credit = %c.salt, value = %c.value_wei, signed = %signed.amount_wei, purchase = ?signed.purchase_wei, "credits-settlement: a first use consumed more than its purchase's share and it cannot be priced (no oracle rate, or a value out of range); the charge alone is debited");
+                    0
+                }
+            };
+            ("purchase", signed.charge(), headroom)
         };
         let amount = credits.to_string();
         let key = if paid_as == "purchase" {

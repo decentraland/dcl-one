@@ -2134,6 +2134,124 @@ async fn a_used_credit_keeps_its_hold_until_it_is_debited() {
     db.drop().await;
 }
 
+/// What the next pass debits is not spendable meanwhile: a wallet that then
+/// pledges everything it can still pays what it owes. A log of a manager the
+/// index does not fold is no debt.
+#[tokio::test]
+async fn what_a_wallet_owes_is_not_spendable_before_its_debit() {
+    let Some(db) = OwnDatabase::create("usage_owed_spendable").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let credits = Credits::new(pool.clone()).with_usage_index(137);
+    let (manager, former) = (scratch_wallet().address, scratch_wallet().address);
+    sqlx::query("INSERT INTO credits.usage_index_cursor (chain_id, contract, last_block) VALUES (137, $1, 100)")
+        .bind(&manager)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Per case: the wallet's credits, the uses settled with them and those
+    // read since (block, tenths of a MANA), whether the hold ended, and the
+    // cents owed beyond the 60 credits a live purchase holds.
+    type Uses = &'static [(i64, u128)];
+    let cases: [(&str, &str, Uses, Uses, bool, i64); 8] = [
+        (
+            "a purchase its hold covers",
+            "60",
+            &[],
+            &[(1, 204)],
+            false,
+            0,
+        ),
+        ("headroom", "60", &[], &[(2, 300)], false, 290),
+        ("unpaid headroom", "60", &[(3, 300)], &[], false, 290),
+        (
+            "a use after its hold ended",
+            "0",
+            &[],
+            &[(4, 300)],
+            true,
+            890,
+        ),
+        ("a remainder", "60", &[(5, 204)], &[(6, 102)], false, 310),
+        ("both uses", "60", &[], &[(7, 204), (8, 102)], false, 310),
+        (
+            "a first use found late",
+            "60",
+            &[(10, 204)],
+            &[(9, 102)],
+            false,
+            620,
+        ),
+        ("a use of another manager", "60", &[], &[], false, 0),
+    ];
+    for (name, funds, settled, read, ended, owed) in cases {
+        let wallet = scratch_wallet().address;
+        seed_wallet(&pool, &wallet, "0", funds).await;
+        let pledge = pledge_with_headroom(&pool, &wallet, Some(BUFFERED_SHARE)).await;
+        if ended {
+            sqlx::query("UPDATE credits.authorizations SET status = 'released' WHERE id = $1")
+                .bind(&pledge)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let settle = || super::settlement::settle(&credits, 137, &manager, -1, 100);
+        for uses in [settled, read] {
+            settle().await.unwrap();
+            for (block, tenths) in uses {
+                let wei = tenths * 10u128.pow(17);
+                used_at(&pool, &manager, *block, &wallet, &pledge, wei).await;
+            }
+        }
+        if settled.is_empty() && read.is_empty() {
+            used_at(&pool, &former, 11, &wallet, &pledge, 10u128.pow(18)).await;
+        }
+
+        top_up(&pool, &wallet, "200").await;
+        let now = credits.spendable(&wallet).await.unwrap();
+        assert_eq!(now.owed_cents, owed, "{name}: {now:?}");
+        let all = now.balance_cents - now.held_cents - owed;
+        assert_eq!(now.spendable_cents(), all, "{name}: {now:?}");
+        assert!(credits.would_refuse(&wallet, all).await.unwrap().is_none());
+        assert!(
+            credits
+                .would_refuse(&wallet, all + 1)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let reserve = async |cents: i64| {
+            let id = salt();
+            let expiry = super::store::now() + chrono::Duration::minutes(10);
+            let group = super::fixtures::pledge(&id, &wallet, cents, expiry);
+            credits
+                .reserve_credit_group(&group, &id, None, None)
+                .await
+                .unwrap()
+        };
+        assert_eq!(
+            reserve(all + 1).await.unwrap_err(),
+            super::authorize::ReserveRefusal::Insufficient {
+                balance_cents: all,
+                required_cents: all + 1
+            },
+            "{name}"
+        );
+        assert!(reserve(all).await.is_ok(), "{name}");
+
+        let debits = settle().await.unwrap();
+        assert!(debits.iter().all(|d| d.consumed), "{name}: {debits:?}");
+        let after = credits.spendable(&wallet).await.unwrap();
+        assert_eq!(
+            (after.owed_cents, after.balance_cents - after.held_cents),
+            (0, 0),
+            "{name}: {after:?}"
+        );
+    }
+    db.drop().await;
+}
+
 /// Headroom is charged once, in the log that spends it: a first use of 30
 /// MANA pays the purchase's 60 credits and 29 for the 9.6 MANA above its
 /// share, and a second log spending the last 0.6 MANA pays for those alone
