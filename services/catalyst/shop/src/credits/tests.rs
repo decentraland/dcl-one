@@ -4536,6 +4536,54 @@ async fn an_order_ends_once_a_charge_that_credited_nothing_went_back() {
     delete_events(&pool, "evt_gone_back").await;
 }
 
+/// The order of such a charge also ends once its dispute is lost, and not when it is opened or won.
+#[tokio::test]
+async fn an_order_ends_once_the_dispute_of_a_charge_that_credited_nothing_is_lost() {
+    let Some(pool) = pool().await else { return };
+    let state = webhook_state(&pool);
+    let app = app(state.clone());
+    for (closed, expected) in [("won", "pending"), ("lost", "failed")] {
+        let w = scratch_wallet();
+        let (_, session) = session_order_fixture(&state, &w.address).await;
+        let paid = session_event(
+            &unique("evt_dispute_end"),
+            "checkout.session.completed",
+            &session,
+            Some("paid"),
+            400,
+            "usd",
+        );
+        deliver(&app, &paid).await;
+        let pi = session_order_row(&pool, &session).await.2.unwrap();
+        let dispute = unique("dp_dispute_end");
+        for (kind, status) in [
+            ("charge.dispute.created", "needs_response"),
+            ("charge.dispute.closed", closed),
+        ] {
+            assert_eq!(session_order_row(&pool, &session).await.0, "pending");
+            let event = json!({ "id": unique("evt_dispute_end"), "type": kind, "data": { "object": {
+                "id": dispute, "payment_intent": pi, "status": status, "amount": 400, "currency": "usd",
+            } } });
+            let (answer, _) = deliver(&app, &event.to_string()).await;
+            assert_eq!(answer, StatusCode::OK);
+        }
+        assert_eq!(session_order_row(&pool, &session).await.0, expected);
+        assert_eq!(purchase_grants(&pool, &w.address).await, 0);
+
+        cleanup(&pool, &w.address).await;
+        delete_reversals(&pool, std::slice::from_ref(&pi)).await;
+        sqlx::query(
+            "DELETE FROM credits.alerts WHERE dedupe_key LIKE '%' || $1 OR dedupe_key = $2",
+        )
+        .bind(&pi)
+        .bind(&dispute)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    delete_events(&pool, "evt_dispute_end").await;
+}
+
 /// Only a Checkout order with no payment recorded is one the buyer can go back to.
 #[tokio::test]
 async fn the_credit_orders_tell_an_unpaid_checkout_from_a_payment_on_its_way() {
