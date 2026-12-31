@@ -19,6 +19,11 @@ pub(super) fn add_scene(app: &mut App, hash: &str, kind: Option<PortableKind>) -
     app.insert_resource(PrimaryPlayerRes(player));
     let entity = scene_message_tests::spawn_scene(app, hash, false);
     if let Some(kind) = kind {
+        if matches!(kind, PortableKind::SmartWearable { .. }) {
+            app.world_mut()
+                .entity_mut(entity)
+                .insert(SmartWearableScene);
+        }
         app.world_mut()
             .get_mut::<RendererSceneContext>(entity)
             .unwrap()
@@ -180,6 +185,19 @@ fn stopping_a_wearable_cancels_signing_even_if_the_prompt_is_approved() {
         .unwrap()
         .is_err());
     assert!(app.world().resource::<Signed>().0.is_empty());
+}
+
+#[test]
+fn a_world_kept_alive_after_its_portable_stops_can_still_sign() {
+    let (mut app, origin) = app(Some(PortableKind::Scene));
+    app.world_mut()
+        .resource_mut::<PortableScenes>()
+        .remove(HASH);
+    for fetch in [true, false] {
+        let reply = request(&mut app, &origin, fetch).try_recv().unwrap();
+        assert!(matches!(reply, Ok(SignReply::Headers(_))));
+    }
+    assert_eq!(app.world().resource::<Signed>().0.len(), 2);
 }
 
 #[test]

@@ -177,7 +177,7 @@ scene container reaches the network only through its host, which asks `Fetch` an
 per use (`crates/dcl_js/src/request_policy.rs`, `crates/dcl_js/src/socket_policy.rs`), as V8
 does where a native build runs scenes in it (`crates/dcl_deno/src/js/fetch/mod.rs`,
 `crates/dcl_deno/src/js/websocket.rs`). Both default to allowed, so a player is asked only
-after choosing to be. The one place they are not asked is a web page opened with `sceneJs`,
+after choosing to be. The transports do not prompt on a web page opened with `sceneJs`,
 where scene code runs in the worker's own JavaScript engine with the sandbox's `fetch` and the
 browser's `WebSocket`; that switch is put to the user before the page boots. On web, WebSocket
 handshakes use the browser's WebSocket transport.
@@ -241,6 +241,10 @@ from a trusted proxy that overwrites the client-supplied header.
 The engine signs only HTTPS and WSS destinations for `signedFetch` and `getHeaders`.
 Preview and loopback also allow HTTP and WS. Signing does not grant permission to send
 a request or change the transport's address checks.
+
+For a smart wearable the engine checks Fetch before signing either call, including in
+`sceneJs` mode. The engine records the wearable on its scene entity at spawn so it can
+reject requests after the wearable stops, even while the entity still exists.
 
 For `signedFetch` and `getHeaders`, scene-runtime Rust hashes the UTF-8 bytes of the
 snapshotted body before queuing the signing request. An empty string produces the SHA-256

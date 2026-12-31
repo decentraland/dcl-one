@@ -1355,15 +1355,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     which the player never leaves, from the next time it starts.
 - **Smart wearable permissions are asked on use, not at equip.** unity-explorer asks once, when a
   smart wearable is equipped (or at login for one already worn), to allow the permissions its
-  `requiredPermissions` declares, and refuses what it did not declare. Here a smart wearable is a
-  portable like any other: each restricted action goes through the stored rules and the per-use
-  prompt, which shows what is being done (the URL to open, the realm to change to). So
-  `requiredPermissions` is ignored, and nothing is asked before the scene starts. `fetch`
-  and WebSocket go through the same path per use on both platforms, and are allowed unless
-  the player has stored another rule. The exception is a web page opened with `sceneJs`,
-  which runs scenes in the worker's own engine and asks for neither. On web, WebSocket
-  handshakes use the browser's WebSocket transport. The sandbox's Content Security Policy
-  blocks module loads.
+  `requiredPermissions` declares, and refuses what it did not declare. Here the player's stored
+  rules and per-use prompts govern each restricted action. The engine ignores
+  `requiredPermissions` and asks nothing before the scene starts. Fetch and WebSocket default
+  to Allow. For smart wearables the engine checks Fetch before signing `signedFetch` or
+  `getHeaders`, including on a page opened with `sceneJs`. The prompt shows the destination
+  origin. Sending a request has its own permission check, so a one-time approval to sign can
+  be followed by another prompt to send. In `sceneJs` the worker runs scenes in its own engine
+  and the Fetch and WebSocket transports do not prompt. On web, WebSocket handshakes use the
+  browser's WebSocket transport. The sandbox's Content Security Policy blocks module loads.
 - **`portableExperiences: disabled` pauses every listed portable.** unity-explorer unloads smart
   wearables while the player stands in a scene that disables portable experiences and loads them
   again on leaving. Here every portable the player can see (not startup ones, not the HUD's scene)

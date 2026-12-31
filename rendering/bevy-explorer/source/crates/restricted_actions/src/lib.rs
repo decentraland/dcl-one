@@ -72,8 +72,8 @@ use portables::StopPortable;
 use reqwest::StatusCode;
 use scene_runner::{
     initialize_scene::{
-        LiveScenes, PortableKind, PortableScenes, PortableSource, SceneLoading, SuperUserScene,
-        PARCEL_SIZE,
+        LiveScenes, PortableKind, PortableScenes, PortableSource, SceneLoading, SmartWearableScene,
+        SuperUserScene, PARCEL_SIZE,
     },
     permissions::Permission,
     realm_base_url_and_name,
@@ -2726,7 +2726,7 @@ struct SceneSignatures<'w, 's> {
     // Only the headless server holds storage delegations.
     delegations: Option<Res<'w, wallet::delegation::StorageDelegations>>,
     preview_mode: Res<'w, PreviewMode>,
-    scenes: Query<'w, 's, &'static RendererSceneContext>,
+    scenes: Query<'w, 's, (&'static RendererSceneContext, Has<SmartWearableScene>)>,
     portables: Res<'w, PortableScenes>,
     permissions: Permission<'w, 's, SceneSignature>,
 }
@@ -2734,24 +2734,33 @@ struct SceneSignatures<'w, 's> {
 impl SceneSignatures<'_, '_> {
     fn for_each_authorized(&mut self, mut sign: impl FnMut(SceneSignature)) {
         let server = scene_storage::serves(self.delegations.as_deref());
-        // A portable can stop before its scene entity is removed or its prompt is answered.
+        // Only a wearable must still be registered. A world can outlive its portable entry.
         let active = |entity, request: &SceneSignature| {
             if request.response.is_cancelled() {
-                return false;
+                return None;
             }
-            let live = self.scenes.get(entity).is_ok_and(|scene| {
-                scene.hash == request.scene
+            let live = self.scenes.get(entity).ok().filter(|(scene, wearable)| {
+                if scene.hash != request.scene {
+                    return false;
+                }
+                if !*wearable {
+                    return true;
+                }
+                scene.is_portable
                     && !scene.broken()
-                    && (!scene.is_portable || self.portables.contains_key(&scene.hash))
+                    && self
+                        .portables
+                        .get(&scene.hash)
+                        .is_some_and(PortableSource::is_smart_wearable)
             });
-            if !live {
+            if live.is_none() {
                 request.response.send(Err("Scene not found".into()));
             }
             live
         };
         self.permissions
             .pending
-            .retain(|(request, _, entity, ..)| active(*entity, request));
+            .retain(|(request, _, entity, ..)| active(*entity, request).is_some());
         for ev in self.events.read() {
             let (RpcOrigin::Scene { entity, hash }, Some(request)) =
                 (&ev.origin, signature_request(&ev.call, server))
@@ -2785,14 +2794,10 @@ impl SceneSignatures<'_, '_> {
                 hash_payload,
                 response: request.response.clone(),
             };
-            if !active(*entity, &signature) {
+            let Some((_, wearable)) = active(*entity, &signature) else {
                 continue;
-            }
-            if self
-                .portables
-                .get(hash)
-                .is_some_and(PortableSource::is_smart_wearable)
-            {
+            };
+            if wearable {
                 let Some(origin) = common::util::prompt_origin(&url) else {
                     request.response.send(Err("fetch URL has no origin".into()));
                     continue;

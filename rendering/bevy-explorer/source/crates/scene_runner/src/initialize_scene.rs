@@ -795,6 +795,10 @@ pub struct TestingData {
 #[derive(Component)]
 pub struct SuperUserScene;
 
+/// Stays on the entity after its wearable leaves `PortableScenes`, until despawn.
+#[derive(Component)]
+pub struct SmartWearableScene;
+
 pub(crate) fn initialize_scene(
     mut commands: Commands,
     scene_updates: Res<SceneUpdates>,
@@ -2753,7 +2757,10 @@ pub fn process_scene_lifecycle(
             .get(required_scene_hash)
             .map(|source| &source.kind)
         {
-            Some(PortableKind::SmartWearable { location, .. }) => location.clone(),
+            Some(PortableKind::SmartWearable { location, .. }) => {
+                scene.insert(SmartWearableScene);
+                location.clone()
+            }
             _ => match maybe_urn {
                 Some(urn) => SceneIpfsLocation::Urn(urn.to_owned()),
                 None => SceneIpfsLocation::Hash(required_scene_hash.to_owned()),
