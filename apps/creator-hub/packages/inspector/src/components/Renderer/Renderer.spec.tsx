@@ -13,6 +13,9 @@ const mocks = vi.hoisted(() => ({
   dropSpec: { current: undefined as unknown },
   importAsset: vi.fn(),
   pushNotification: vi.fn(),
+  placeLevel: vi.fn(),
+  placeMyLevel: vi.fn(),
+  getEntityAnimations: vi.fn(async () => [] as { name: string }[]),
   operations: {
     addAsset: vi.fn(() => 512),
     setGround: vi.fn(),
@@ -32,12 +35,14 @@ vi.mock('../../hooks/sdk/useRenderer', () => ({ useRenderer: () => undefined }))
 vi.mock('../../hooks/sdk/useSdk', () => {
   const sdk = {
     engine: {},
+    components: { GltfContainer: { has: () => true }, Animator: { has: () => false } },
     enumEntity: {},
     operations: mocks.operations,
     renderer: {
       gizmos: { setEnabled: () => undefined },
       setGridVisible: () => undefined,
       getPointerWorldPoint: async () => ({ x: 8, y: 0, z: 8 }),
+      getEntityAnimations: mocks.getEntityAnimations,
     },
   };
   return { useSdk: () => sdk };
@@ -86,7 +91,8 @@ vi.mock('../Levels', () => ({
   DocumentBar: () => null,
   SelectionBar: () => null,
   ViewportFrame: () => null,
-  useLevels: () => undefined,
+  useLevels: () => ({ actions: { place: mocks.placeLevel } }),
+  useMyLevels: () => ({ place: mocks.placeMyLevel }),
 }));
 vi.mock('./CameraSpeed', () => ({ CameraSpeed: () => null }));
 vi.mock('./Shortcuts', () => ({ Shortcuts: () => null }));
@@ -146,6 +152,15 @@ describe('Renderer item analytics', () => {
     ]);
   });
 
+  it('should place an item whose animations fail to load', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mocks.getEntityAnimations.mockRejectedValueOnce(new Error('no model'));
+    await dropCatalogItem(chair);
+
+    await waitFor(() => expect(warn).toHaveBeenCalled());
+    expect(events()).toEqual([Event.ADD_ITEM]);
+  });
+
   it('should report each placement of the same item', async () => {
     await dropCatalogItem(chair);
     await waitFor(() => expect(events()).toHaveLength(1));
@@ -187,5 +202,31 @@ describe('Renderer item analytics', () => {
 
     await waitFor(() => expect(events()).toContain(Event.SET_GROUND));
     expect(events()).toEqual([Event.ADD_ITEM, Event.SET_GROUND]);
+  });
+});
+
+describe('when a level is dropped into the scene', () => {
+  beforeEach(() => {
+    render(<Renderer />);
+  });
+
+  afterEach(() => {
+    cleanup();
+    mocks.placeLevel.mockClear();
+    mocks.placeMyLevel.mockClear();
+  });
+
+  it('should place a level of the scene', async () => {
+    await dropItem(DropTypesEnum.Level, { value: 'gate', context: { isShared: false } });
+
+    await waitFor(() => expect(mocks.placeLevel).toHaveBeenCalledWith('gate', expect.anything()));
+    expect(mocks.placeMyLevel).not.toHaveBeenCalled();
+  });
+
+  it('should bring a level of My levels', async () => {
+    await dropItem(DropTypesEnum.Level, { value: 'gate', context: { isShared: true } });
+
+    await waitFor(() => expect(mocks.placeMyLevel).toHaveBeenCalledWith('gate', expect.anything()));
+    expect(mocks.placeLevel).not.toHaveBeenCalled();
   });
 });

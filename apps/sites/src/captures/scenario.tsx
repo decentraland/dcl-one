@@ -272,7 +272,7 @@ export function buyWorld(scenario: BuyScenario) {
   window.__SHOP_FLAGS__ = scenario.declared;
   const catalog = loud(catalogTransport("ok", { ...PAGE_READS, ...scenario.catalog }), "The catalogue");
   setShopClient(createShopClient({ base: "http://shop.test", mode: "canonical", transport: catalog, signer: null }));
-  const demo = createDemo({ session: scenario.session, ...scenario.checkout });
+  const demo = createDemo({ session: scenario.session, pageCart: shopCart, ...scenario.checkout });
   // The checkout's node, as createDemo builds it, over a transport that says what it has no answer for.
   const node = createShopClient({
     base: "https://node.test",

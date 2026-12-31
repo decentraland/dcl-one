@@ -11,6 +11,7 @@ import { landCategoryOf, landNetwork } from "../../land/contracts";
 import { RENTALS_ABI } from "../../land/rentalsAbi";
 import { registrarAbi } from "../../names/name";
 import { deployedOffChainMarketplaces, latestOffChainMarketplace, ERC721_ABI, LEGACY_MARKETPLACE_ABI, manaToken, MARKETPLACE_ABI, orderMarketplaces } from "./contracts";
+import { ACCEPT_GAS_LIMIT, CANCEL_GAS_LIMIT, RECORD_GAS_LIMIT, type GasLimit, type GasRules } from "./gasLimits";
 import { ADDRESS, ASSET_TYPE, HEX, isContractSignature, mismatch, WORD, ZERO_ADDRESS } from "./intentParts";
 import { soldCollections } from "./sendable";
 import type { EthereumChainId, OnChainTrade } from "./sendIntent";
@@ -66,7 +67,7 @@ export type EthereumActionEntry<Args> = {
   /** No action sends ETH. */
   value: 0n;
   /** The most gas the call may take. */
-  gasCeiling: bigint;
+  gasLimit: GasLimit;
   /** Throws `IntentMismatchError` for anything its screen couldn't have shown. */
   check: (args: Args, chainId: EthereumChainId, account: string) => void;
   /** The one call it makes. */
@@ -84,8 +85,7 @@ const unlist: EthereumActionEntry<EthereumActionArgs["unlist"]> = {
   contract: ({ marketplace }) => marketplace.toLowerCase(),
   selector: toFunctionSelector(MARKETPLACE_ABI.find((item) => item.type === "function" && item.name === "cancelSignature") as never),
   value: 0n,
-  // One takes 59,207 on a fork of mainnet for a parcel's listing (`actions.fork.test.ts`).
-  gasCeiling: 150_000n,
+  gasLimit: CANCEL_GAS_LIMIT,
   check({ token, trade }, chainId, account) {
     if (!same(trade.signer, account)) mismatch("from");
     if (!HEX.test(trade.signature) || trade.signature.length < 4) mismatch("message");
@@ -103,7 +103,8 @@ const removeOrder: EthereumActionEntry<EthereumActionArgs["removeOrder"]> = {
   contract: ({ marketplace }) => marketplace.toLowerCase(),
   selector: toFunctionSelector("cancelOrder(address,uint256)"),
   value: 0n,
-  gasCeiling: 150_000n,
+  // At most 61,001 as mainnet estimates it, and 99,258 under Amsterdam (`actions.fork.test.ts`).
+  gasLimit: { osaka: 150_000n, amsterdam: 150_000n },
   check({ seller, token, order }, _chainId, account) {
     if (!same(seller, account)) mismatch("from");
     if (!ADDRESS.test(token.contract)) mismatch("contract");
@@ -135,8 +136,8 @@ function rentalsOf(contract: string): string {
 const withdrawRental: EthereumActionEntry<EthereumActionArgs["withdrawRental"]> = {
   ...onRentals,
   selector: selectorOf("bumpAssetIndex"),
-  // It takes 54,425 on a fork of mainnet (`lessor.fork.test.ts`).
-  gasCeiling: 120_000n,
+  // Estimated at 54,792, and at 141,323 under Amsterdam (`lessor.fork.test.ts`).
+  gasLimit: { osaka: 120_000n, amsterdam: 180_000n },
   check(args, chainId, account) {
     checkRented(args, chainId, account);
     if (args.index < 0n || args.expiresAt <= 0n) mismatch("intent");
@@ -148,8 +149,8 @@ const withdrawRental: EthereumActionEntry<EthereumActionArgs["withdrawRental"]> 
 const takeBack: EthereumActionEntry<EthereumActionArgs["takeBack"]> = {
   ...onRentals,
   selector: selectorOf("claim"),
-  // It takes 126,563 for a parcel and 150,574 for an Estate there.
-  gasCeiling: 300_000n,
+  // Estimated there at 189,620 for an Estate, and under Amsterdam at 445,768 for a parcel and 564,003 for an Estate.
+  gasLimit: { osaka: 300_000n, amsterdam: 710_000n },
   check(args, chainId, account) {
     checkRented(args, chainId, account);
     if (args.until === 0n) mismatch("intent");
@@ -165,8 +166,8 @@ const allowSales: EthereumActionEntry<EthereumActionArgs["allowSales"]> = {
   contract: ({ collection }) => collection.toLowerCase(),
   selector: toFunctionSelector("setApprovalForAll(address,bool)"),
   value: 0n,
-  // At most 54,294 over the 43 collections there.
-  gasCeiling: 120_000n,
+  // At most 63,247 over the 43 collections there, and 147,343 under Amsterdam: LAND's.
+  gasLimit: { osaka: 120_000n, amsterdam: 185_000n },
   check({ owner, marketplace }, chainId, account) {
     if (!same(owner, account)) mismatch("from");
     // Only the newest: the older ones are paused, and no offer on them reaches this.
@@ -184,9 +185,8 @@ const acceptOffer: EthereumActionEntry<EthereumActionArgs["acceptOffer"]> = {
   contract: ({ marketplace }) => marketplace.toLowerCase(),
   selector: toFunctionSelector(MARKETPLACE_ABI.find((item) => item.type === "function" && item.name === "accept") as never),
   value: 0n,
-  // On a fork of mainnet it takes 270,281 for a parcel, 255,878 for a wearable and 538,190 for an Estate of 100 parcels, whose
-  // parcels the marketplace checks one by one (`accept.fork.test.ts`): room for the largest ones.
-  gasCeiling: 6_000_000n,
+  // Room for the largest Estates, whose parcels the marketplace checks one by one (`accept.fork.test.ts`).
+  gasLimit: ACCEPT_GAS_LIMIT,
   check({ token, price, trade }, chainId, account) {
     if (!ADDRESS.test(trade.signer) || same(trade.signer, account)) mismatch("from");
     if (!isContractSignature(trade.signature)) mismatch("message");
@@ -213,7 +213,7 @@ const allowRentals: EthereumActionEntry<EthereumActionArgs["allowRentals"]> = {
   contract: ({ collection }) => collection.toLowerCase(),
   selector: allowSales.selector,
   value: 0n,
-  gasCeiling: allowSales.gasCeiling,
+  gasLimit: allowSales.gasLimit,
   check({ owner }, _chainId, account) {
     if (!same(owner, account)) mismatch("from");
   },
@@ -226,9 +226,8 @@ const takeRecord: EthereumActionEntry<EthereumActionArgs["takeRecord"]> = {
   contract: ({ token }) => token.contract.toLowerCase(),
   selector: toFunctionSelector("reclaim(uint256,address)"),
   value: 0n,
-  // At most 44,266 as mainnet estimates it over 24 NAMEs. A purchase confirms this for it, as the call can't be estimated
-  // before the NAME is the account's.
-  gasCeiling: 80_000n,
+  // A purchase confirms this for it, as the call can't be estimated before the NAME is the account's.
+  gasLimit: RECORD_GAS_LIMIT,
   check({ owner, token }, _chainId, account) {
     if (!same(owner, account)) mismatch("from");
     if (token.tokenId < 0n || token.tokenId > MAX_UINT) mismatch("intent");
@@ -249,7 +248,7 @@ function entryOf(action: EthereumAction): EthereumActionEntry<EthereumActionArgs
 export const actionContract = (action: EthereumAction): string => entryOf(action).contract(action.args);
 
 /** The most gas `action` may take. */
-export const actionGasCeiling = (action: EthereumAction): bigint => entryOf(action).gasCeiling;
+export const actionGasLimit = (action: EthereumAction, rules: GasRules): bigint => entryOf(action).gasLimit[rules];
 
 /**
  * The one transaction `action` may send: its contract, its calldata and its value. Throws `IntentMismatchError` for an

@@ -98,10 +98,8 @@ describe("when ending a discount from its row fails", () => {
     vi.mocked(reportShopFailure).mockClear();
   });
 
-  it("should report one end_sale failure with the row's own chain", async () => {
-    const wallet = fakeWallet();
-    const declined = Object.assign(new Error("User rejected the request."), { code: 4001 });
-    const provider = { request: async () => Promise.reject(declined) };
+  /** One running sale of `wallet`'s, its writes going through `provider`. */
+  const mountSale = (wallet: ReturnType<typeof fakeWallet>, provider: unknown) => {
     const sale = {
       id: "row-1",
       signer: wallet.address,
@@ -130,6 +128,34 @@ describe("when ending a discount from its row fails", () => {
         </MemoryRouter>
       </QueryClientProvider>,
     );
+  };
+
+  it("should warn of a try the wallet never answered before the row's own button sends one more", async () => {
+    const wallet = fakeWallet();
+    let asked = 0;
+    const request = wallet.request.bind(wallet);
+    wallet.request = (async (args: { method: string }) => {
+      if (args.method === "eth_sendTransaction" && asked++ === 0) throw Object.assign(new Error("Internal JSON-RPC error."), { code: -32603 });
+      return request(args as never);
+    }) as typeof wallet.request;
+    mountSale(wallet, wallet);
+    fireEvent.click(await screen.findByRole("button", { name: "End now" }));
+    await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
+    fireEvent.click(await screen.findByRole("button", { name: "End now" }));
+    const again = await screen.findByRole("button", { name: "Try again" });
+    expect(screen.getByRole("alert")).toHaveTextContent(/^We couldn't confirm your last try\. .* you may pay the network fee twice\.$/);
+    fireEvent.click(again);
+    expect(asked).toBe(1);
+    await act(async () => void (await new Promise((r) => setTimeout(r, 600))));
+    fireEvent.click(again);
+    await waitFor(() => expect(asked).toBe(2));
+  });
+
+  it("should report one end_sale failure with the row's own chain", async () => {
+    const wallet = fakeWallet();
+    const declined = Object.assign(new Error("User rejected the request."), { code: 4001 });
+    const provider = { request: async () => Promise.reject(declined) };
+    mountSale(wallet, provider);
     fireEvent.click(await screen.findByRole("button", { name: "End now" }));
     await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
     expect(reportShopFailure).toHaveBeenCalledWith({ flow: "end_sale", chainId: CHAIN.POLYGON, error: declined, account: "web3" });

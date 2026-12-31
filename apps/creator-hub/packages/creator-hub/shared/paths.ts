@@ -3,6 +3,8 @@ import path from 'node:path';
 export const SCENES_DIRECTORY = 'Scenes';
 export const SETTINGS_DIRECTORY = 'Settings';
 export const CUSTOM_ASSETS_DIRECTORY = 'Custom Items';
+/** The levels that all scenes of this user share. */
+export const MY_LEVELS_DIRECTORY = 'My Levels';
 export const CONFIG_FILE_NAME = 'config.json';
 export const INSTALLED_VERSION_FILE_NAME = 'installed-version.json';
 

@@ -63,7 +63,8 @@ export type ShopAuthorizeStepsProps = {
   /** The step's failure, under everything else. */
   status?: ReactNode
 } & (
-  | { at: 'authorize'; permission: ShopPermission }
+  /** `plain`: what it covers goes as text, beside a warning that has the screen's one box. */
+  | { at: 'authorize'; permission: ShopPermission; plain?: boolean }
   | {
       at: 'action'
       /** What the step does: "Sign your offer". */
@@ -140,6 +141,19 @@ function reopens(permission: Extract<ShopPermission, { of: 'collection' | 'renta
     : 'Any other listings you still have in this collection can be bought again at their prices.'
 }
 
+/** What the permission covers, in its box or as text alone. */
+function Covers({ plain, title, children }: { plain?: boolean; title?: string; children: ReactNode }) {
+  return plain ? (
+    <p className={styles.lead}>
+      {title}. {children}
+    </p>
+  ) : (
+    <Alert tone="info" title={title}>
+      {children}
+    </Alert>
+  )
+}
+
 export function ShopAuthorizeSteps(props: ShopAuthorizeStepsProps) {
   const { at, action, busy } = props
   const ref = useRef<HTMLDivElement>(null)
@@ -176,18 +190,18 @@ export function ShopAuthorizeSteps(props: ShopAuthorizeStepsProps) {
           It stays authorized even if you don&apos;t {props.unless}. {change}
         </Alert>
       ) : props.permission.of !== 'mana' ? (
-        <Alert tone="info" title={only}>
+        <Covers plain={props.plain} title={only}>
           It covers every {SOLD[props.permission.of === 'rentals' ? props.permission.rents : (props.permission.sells ?? 'collection')].one} in your account,{' '}
           {settings ? <>until you turn it off in {settings}.</> : <>now and later. {kept}</>}{' '}
           {reopens(props.permission)}
-        </Alert>
+        </Covers>
       ) : props.permission.for === 'purchases' ? (
-        <Alert tone="info" title={only}>
+        <Covers plain={props.plain} title={only}>
           This purchase takes <ShopManaText network={props.permission.network} amount={props.permission.total} />. It stays authorized for later purchases too
           {settings ? <>, until you turn it off in {settings}.</> : <>. {kept}</>}
-        </Alert>
+        </Covers>
       ) : (
-        <Alert tone="info" title={only}>
+        <Covers plain={props.plain} title={only}>
           Up to <ShopManaText network={props.permission.network} amount={props.permission.total} />
           {parts ? (
             <>
@@ -198,7 +212,7 @@ export function ShopAuthorizeSteps(props: ShopAuthorizeStepsProps) {
             '.'
           )}{' '}
           {change}
-        </Alert>
+        </Covers>
       )}
       {props.status}
     </div>

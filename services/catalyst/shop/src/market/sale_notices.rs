@@ -42,6 +42,7 @@ use uuid::Uuid;
 use super::MarketplaceState;
 use super::catalogue::{self, ItemWait, Waited};
 use super::chain_walk::{self, ChainNet, INDEXER_NFT, INDEXER_SALES, INDEXER_TRADE_EVENTS};
+use super::collections_fold::item_image_url;
 use super::listings;
 use super::nft_index::BACKFILL_PENDING_SQL;
 use super::nft_reads;
@@ -207,6 +208,7 @@ pub fn notification_id(source: &str, network: &str, key: &str) -> Uuid {
 pub struct Links {
     pub marketplace: String,
     pub land_images: String,
+    pub item_images: Option<String>,
     /// Whether the items mirror runs: a sale waits for its item only then.
     pub items_mirror_enabled: bool,
     /// The chains the trade-events walk reads, `(ethereum, matic)`
@@ -414,6 +416,12 @@ impl Metas {
         if !items.is_empty() {
             metas.items =
                 trade_events::item_metas(conn, network, links.chain(source, net), &items).await?;
+        }
+        let images = links.item_images.as_deref();
+        for map in [&mut metas.nfts, &mut metas.items] {
+            for meta in map.values_mut() {
+                meta.image = item_image_url(images, std::mem::take(&mut meta.image));
+            }
         }
         Ok(metas)
     }
@@ -866,6 +874,7 @@ pub fn spawn(state: &Arc<MarketplaceState>, jobs: &crate::jobs::Jobs) {
     let links = Links {
         marketplace: state.settings.market.marketplace_base_url.clone(),
         land_images: state.settings.land_image_base_url.clone(),
+        item_images: state.settings.item_image_base_url.clone(),
         items_mirror_enabled: state.settings.market.mirrors_enabled,
         trade_chains: (
             state.settings.market.indexes.chain_id(ChainNet::Ethereum),
@@ -944,6 +953,7 @@ mod tests {
         let links = Links {
             marketplace: String::new(),
             land_images: String::new(),
+            item_images: None,
             items_mirror_enabled: true,
             trade_chains: (1, 137),
         };
@@ -1005,6 +1015,7 @@ mod tests {
         let links = Links {
             marketplace: "https://market.example".into(),
             land_images: "https://api.example".into(),
+            item_images: None,
             items_mirror_enabled: true,
             trade_chains: (1, 137),
         };
@@ -1094,6 +1105,7 @@ mod tests {
         let links = Links {
             marketplace: String::new(),
             land_images: String::new(),
+            item_images: None,
             items_mirror_enabled: true,
             trade_chains: (1, 137),
         };
@@ -1294,6 +1306,7 @@ mod tests {
         let links = Links {
             marketplace: "https://market.example".into(),
             land_images: "https://api.example".into(),
+            item_images: None,
             items_mirror_enabled: true,
             trade_chains: (1, 137),
         };
@@ -1376,9 +1389,15 @@ mod tests {
         .await
         .unwrap();
         seed_assets(&pool).await;
+        sqlx::query("UPDATE shop.items SET image = $1 || '/urn:x:0/thumbnail' WHERE image = 'https://img/0'")
+            .bind(super::super::collections_fold::IMAGE_BASE)
+            .execute(&pool)
+            .await
+            .unwrap();
         let links = Links {
             marketplace: "https://market.example".into(),
             land_images: "https://api.example".into(),
+            item_images: Some("https://node.example".into()),
             items_mirror_enabled: true,
             trade_chains: (1, 137),
         };
@@ -1480,7 +1499,7 @@ mod tests {
         assert_eq!(
             listing.1,
             json!({
-                "image": "https://img/0", "seller": CREATOR, "category": "wearable", "rarity": "epic",
+                "image": "https://node.example/lambdas/collections/contents/urn:x:0/thumbnail", "seller": CREATOR, "category": "wearable", "rarity": "epic",
                 "link": format!("https://market.example/contracts/{COLLECTION}/items/0"), "nftName": "Shoes",
                 "title": "Item Sold", "description": "Someone just bought your Shoes", "network": "MATIC",
             })
@@ -1737,6 +1756,7 @@ mod tests {
         let links = Links {
             marketplace: "https://market.example".into(),
             land_images: "https://api.example".into(),
+            item_images: None,
             items_mirror_enabled: true,
             trade_chains: (1, 137),
         };
@@ -1775,6 +1795,7 @@ mod tests {
         let links = Links {
             marketplace: "https://market.example".into(),
             land_images: "https://api.example".into(),
+            item_images: None,
             items_mirror_enabled: true,
             trade_chains: (1, 137),
         };
@@ -1848,6 +1869,7 @@ mod tests {
         let links = Links {
             marketplace: "https://market.example".into(),
             land_images: "https://api.example".into(),
+            item_images: None,
             items_mirror_enabled: true,
             trade_chains: (1, 137),
         };
@@ -1936,6 +1958,7 @@ mod tests {
         let links = Links {
             marketplace: "https://market.example".into(),
             land_images: "https://api.example".into(),
+            item_images: None,
             items_mirror_enabled: true,
             trade_chains: (1, 137),
         };

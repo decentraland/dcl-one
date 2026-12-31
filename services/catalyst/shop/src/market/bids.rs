@@ -216,7 +216,7 @@ pub fn parse_filters(pairs: &[(String, String)]) -> Result<BidFilters, InvalidPa
 const TRADES_BIDS_SQL: &str = "SELECT t.id::text AS id, t.contract AS trade_contract_address, t.signer AS bidder, \
         (EXTRACT(EPOCH FROM t.created_at) * 1000)::bigint AS created_at, (EXTRACT(EPOCH FROM t.expires_at) * 1000)::bigint AS expires_at, \
         upper(t.network) AS network, t.chain_id::bigint AS chain_id, sent_erc20.amount::text AS price, sent.asset_type = 2 AS price_in_usd, recv_erc721.token_id, \
-        COALESCE(recv_item.item_id, div(TOKEN_NUM, SHIFT::numeric)::text) AS item_id, \
+        COALESCE(recv_item.item_id, ITEM_OF_COPY::text) AS item_id, \
         recv.contract_address, COALESCE(recv.extra, '') AS fingerprint, \
         (recv_erc721.token_id IS NOT NULL AND NOT LAND_CONTRACT) AS uses_nft_owner, \
         (recv_erc721.token_id IS NOT NULL AND LAND_CONTRACT) AS uses_land_owner, \
@@ -233,7 +233,7 @@ const TRADES_BIDS_SQL: &str = "SELECT t.id::text AS id, t.contract AS trade_cont
  LEFT JOIN shop.trade_assets_erc721 recv_erc721 ON recv_erc721.asset_id = recv.id \
  LEFT JOIN shop.trade_assets_item recv_item ON recv_item.asset_id = recv.id \
  LEFT JOIN shop.items i ON i.contract_address = recv.contract_address AND i.network = lower(t.network) \
-      AND i.item_id = COALESCE(ITEM_NUM, div(TOKEN_NUM, SHIFT::numeric)) \
+      AND i.item_id = ITEM_NUM \
       AND i.chain_id = t.chain_id AND (t.chain_id IN (1, 137) OR i.testnet_verified) \
  LEFT JOIN shop.nft n ON recv_erc721.token_id IS NOT NULL AND NOT LAND_CONTRACT AND n.network = lower(t.network) AND n.contract_address = recv.contract_address \
       AND n.token_id = TOKEN_NUM \
@@ -273,7 +273,14 @@ fn trades_bids_scope(extra: &str) -> String {
         )
         .replace("COUNTED", &super::trades::counted_sql("t.", "$2"))
         .replace("SERVED_CHAIN", &super::catalog::served_chain_sql("t"))
-        .replace("SHIFT", super::catalog::ITEM_ID_SHIFT)
+        .replace(
+            "ITEM_OF_COPY",
+            &super::catalogue::item_of_copy_sql(
+                "lower(t.network)",
+                "recv.contract_address",
+                "TOKEN_NUM",
+            ),
+        )
         .replace(
             "TOKEN_NUM",
             &super::catalog::uint_or_null("recv_erc721.token_id"),
@@ -336,9 +343,10 @@ pub(super) async fn trades_rows(
         let p = next(&mut binds, v.to_lowercase());
         extra.push_str(&format!(" AND lower(b.token_id) = {p}"));
     }
+    let mut item = None;
     if let Some(v) = &f.item_id {
         let p = next(&mut binds, v.to_lowercase());
-        extra.push_str(&format!(" AND lower(b.item_id) = {p}"));
+        item = Some(format!("lower(b.item_id) = {p}"));
     }
     if let Some(v) = &f.status {
         let p = next(&mut binds, v.clone());
@@ -363,6 +371,7 @@ pub(super) async fn trades_rows(
         let scope = trades_bids_scope(&format!("{extra} AND {ownership_filter}"));
         query(format!("SELECT EXISTS ({scope}) AS affected"), &binds)
     };
+    let asked = item.as_deref().unwrap_or("TRUE");
     let (ethereum, matic) = super::catalog::served_chains();
     if owned_items::walks_here(state) {
         for net in ChainNet::ALL {
@@ -379,8 +388,14 @@ pub(super) async fn trades_rows(
             if checked.is_some_and(|bounds| bounds.nft_rows_published) {
                 continue;
             }
+            // An Ethereum copy without a row has no item yet: it may be of the
+            // one asked. A Polygon token names its item.
+            let unknown = match net {
+                ChainNet::Ethereum => "b.item_id IS NULL AND b.seller = ''",
+                ChainNet::Matic => "FALSE",
+            };
             if !affected(&format!(
-                "lower(b.network) = '{}' AND b.uses_nft_owner",
+                "lower(b.network) = '{}' AND b.uses_nft_owner AND ({asked} OR ({unknown}))",
                 net.db_name()
             ))
             .fetch_one(&mut *conn)
@@ -414,13 +429,16 @@ pub(super) async fn trades_rows(
         && !books
             .iter()
             .any(|book| book.net == ChainNet::Ethereum && book.chain == ethereum)
-        && affected("b.uses_land_owner")
+        && affected(&format!("b.uses_land_owner AND {asked}"))
             .fetch_one(&mut *conn)
             .await
             .map_err(read_error)?
             .get::<bool, _>("affected")
     {
         readers::require_land_on(&mut *conn, state, ethereum).await?;
+    }
+    if let Some(item) = item {
+        extra.push_str(&format!(" AND {item}"));
     }
     if let Some(v) = &f.seller {
         let p = next(&mut binds, v.to_lowercase());

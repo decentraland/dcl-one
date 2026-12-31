@@ -240,6 +240,8 @@ Explorer's wgpu (upstream `v24.0.5` plus the series in `rendering/bevy-explorer/
   cover the server-side contracts. Resolve scene-response isolation proposals
   and their review status through authorized task context; proposals require
   a user verdict before implementation.
+- Scene servers register no console commands, even in preview. A headless synthetic client
+  keeps its automation commands, including `/chat_history` and `/voice_state`.
 - **It is feature-gated.** `--bin headless --no-default-features --features headless,livekit`. Running the wrong bin through a
   pipe exits 0 and tells you nothing.
 - **Missing resources only show at runtime.** The headless plugin set skips `InputManagerPlugin`

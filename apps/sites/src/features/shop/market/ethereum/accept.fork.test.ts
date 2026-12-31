@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { landNetwork } from "@shop/land/contracts";
 import { deployedOffChainMarketplaces, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
-import { actionGasCeiling, type EthereumAction } from "@shop/market/lib/ethereumActions";
+import { actionGasLimit, type EthereumAction } from "@shop/market/lib/ethereumActions";
 import { soldCollections } from "@shop/market/lib/sendable";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import { setShopRpc } from "../lib/rpc";
@@ -72,7 +72,7 @@ describe.skipIf(!FORK)("an email account that sells to an offer, on a fork", () 
       if (gasUsed > most) most = gasUsed;
     }
     console.info(`allow: at most ${most} gas over ${soldCollections(1).length} collections`);
-    expect(most * 2n).toBeLessThan(actionGasCeiling({ name: "allowSales" } as never));
+    expect(most * 2n).toBeLessThan(actionGasLimit({ name: "allowSales" } as never, "osaka"));
   });
 
   // What the permission's screen says of the listings the account still has.
@@ -190,6 +190,6 @@ describe.skipIf(!FORK)("an email account that sells to an offer, on a fork", () 
     expect((await read<string>(contract, "ownerOf", [tokenId])).toLowerCase()).toBe(buyer.address.toLowerCase());
     expect(got).toBeGreaterThan((PRICE * 90n) / 100n);
     expect(got).toBeLessThanOrEqual(PRICE);
-    expect(sold * 3n).toBeLessThan(actionGasCeiling(accept) * 2n);
+    expect(sold * 3n).toBeLessThan(actionGasLimit(accept, "osaka") * 2n);
   });
 });

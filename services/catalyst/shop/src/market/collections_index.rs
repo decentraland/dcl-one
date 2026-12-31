@@ -43,7 +43,7 @@ use sqlx::{PgConnection, PgPool};
 
 use super::casts::{self, RowCount};
 use super::chain_walk::{self, ChainIndex, ChainNet, INDEXER_COLLECTIONS, LogGroup, Owner};
-use super::collections_fold::IMAGE_BASE;
+use super::collections_fold::{IMAGE_BASE, IMAGE_BASE_AMOY};
 use crate::chain_index::curations;
 use crate::chain_index::rpc::{BlockHeader, HEADER_BATCH, Rpc, RpcLog};
 use crate::chain_index::runtime::admission;
@@ -93,7 +93,7 @@ pub const AMOY: Factories = Factories {
     contracts: &[("0x802de0c509add2ee29de24de7225daaff4741c43", 5_763_249)],
     store: super::sales_index::STORE_AMOY,
     urn_protocol: "amoy",
-    image_base: "https://peer.decentraland.zone/lambdas/collections/contents",
+    image_base: IMAGE_BASE_AMOY,
 };
 
 impl Factories {

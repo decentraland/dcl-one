@@ -72,6 +72,7 @@ pub fn notification_id(network: &str, key: &str) -> Uuid {
 pub struct Settings {
     pub marketplace: String,
     pub land_images: String,
+    pub item_images: Option<String>,
     /// Whether the items mirror runs: a bid waits for its asset only then.
     pub items_mirror_enabled: bool,
 }
@@ -363,8 +364,11 @@ async fn pages(pool: &PgPool, settings: &Settings, now: DateTime<Utc>) -> anyhow
             .iter()
             .filter(|r| !r.flagged)
             .filter_map(|r| {
-                let asset = metas.get(&(r.contract_address.clone(), r.token_id.clone()))?;
-                notice(settings, r, asset)
+                let asset = metas
+                    .get(&(r.contract_address.clone(), r.token_id.clone()))?
+                    .clone()
+                    .with_item_images(settings.item_images.as_deref());
+                notice(settings, r, &asset)
             })
             .collect();
         let (added, pending) = queue_shop_notifications(&mut *txn, &batch).await?;
@@ -563,6 +567,7 @@ mod tests {
         Settings {
             marketplace: "https://market.example".into(),
             land_images: "https://api.example".into(),
+            item_images: None,
             items_mirror_enabled,
         }
     }
@@ -775,7 +780,15 @@ mod tests {
         };
         let pool = &db.pool;
         seed_assets(pool).await;
-        let s = settings(false);
+        sqlx::query("UPDATE shop.items SET image = $1 || '/urn:x:0/thumbnail' WHERE image = 'https://img/0'")
+            .bind(super::super::collections_fold::IMAGE_BASE)
+            .execute(pool)
+            .await
+            .unwrap();
+        let s = Settings {
+            item_images: Some("https://node.example".into()),
+            ..settings(false)
+        };
         let one_mana = "1000000000000000000";
         // A cutover seed (`catalyst shop notice-rewind`) just before block 60.
         notice_cursor::seed(pool, PRODUCER, None, 59, i32::MAX)
@@ -819,7 +832,7 @@ mod tests {
         assert_eq!(
             rows[0].1,
             json!({
-                "image": "https://img/0",
+                "image": "https://node.example/lambdas/collections/contents/urn:x:0/thumbnail",
                 "seller": OWNER,
                 "category": "wearable",
                 "rarity": "epic",

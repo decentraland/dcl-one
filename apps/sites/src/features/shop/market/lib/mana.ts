@@ -6,6 +6,7 @@
 // (MANA (PoS) supports native meta-transactions); on Ethereum the wallet sends it and pays gas.
 
 import type { ReviewToken } from "@shop/model/review";
+import { settleAttempt } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
 import { encodeFunctionData } from "viem";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
@@ -135,8 +136,14 @@ export async function ensureManaAllowance(opts: {
   beforeAsk?: () => Promise<void>;
   /** Right before each request, once `beforeAsk` let it through: `clear` when an earlier allowance has to go to zero first, then `approve`. */
   onStep?: (step: "clear" | "approve") => void;
+  /** Each request is asked for inside it, which ends once the relay or the wallet has it. Throwing before it asks sends nothing. */
+  during?: <T>(ask: () => Promise<T>) => Promise<T>;
   /** How long to wait behind an earlier decision on the same key; tests shorten it. */
   queueTimeoutMs?: number;
+  /** Its owner chose to send it from the wallet and pay the fee. Without it, on Polygon only the relay sends it. */
+  paid?: boolean;
+  /** The relay was handed the signed approval, which may land whatever it answers. */
+  onPosted?: () => void;
 }): Promise<string | null> {
   const ms = opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
   const owner = opts.owner?.toLowerCase() ?? (await bounded(walletAccount(opts.provider), ms));
@@ -150,7 +157,7 @@ async function stillOn(provider: Eip1193Provider, owner: string, ms: number): Pr
 }
 
 async function decideApproval(
-  opts: { provider: Eip1193Provider; review: ReviewToken; chainId: ChainId; spender: string; amount: bigint; before?: () => Promise<void>; onShort?: () => void; beforeAsk?: () => Promise<void>; onStep?: (step: "clear" | "approve") => void; wait?: WaitOptions },
+  opts: { provider: Eip1193Provider; review: ReviewToken; chainId: ChainId; spender: string; amount: bigint; before?: () => Promise<void>; onShort?: () => void; beforeAsk?: () => Promise<void>; onStep?: (step: "clear" | "approve") => void; during?: <T>(ask: () => Promise<T>) => Promise<T>; wait?: WaitOptions; paid?: boolean; onPosted?: () => void },
   owner: string,
   key: string,
   release: () => void,
@@ -176,6 +183,7 @@ async function decideApproval(
     }
     // Ended: it no longer holds a second approval back.
     if (unconfirmedApprovals.get(key) === earlier) unconfirmedApprovals.delete(key);
+    await settleAttempt(earlier.hash);
   }
   let allowance: bigint;
   try {
@@ -188,11 +196,12 @@ async function decideApproval(
     return null;
   }
   opts.onShort?.();
+  const during = opts.during ?? ((ask) => ask());
   const mana = manaToken(opts.chainId);
-  if (isPolygon(opts.chainId)) {
+  if (isPolygon(opts.chainId) && !opts.paid) {
     // The nonce it signs is recorded with it: once the owner's nonce is past it, the approval can never run.
     const nonce = await bounded(readNonce(mana, owner), ms);
-    const hash = await sendMetaTransaction({
+    const hash = await during(() => sendMetaTransaction({
       provider: opts.provider,
       contract: mana,
       kind: "collection",
@@ -206,14 +215,18 @@ async function decideApproval(
         opts.onStep?.("approve");
       },
       beforePost: opts.beforeAsk,
-    });
+      fetchImpl: opts.onPosted && (async (...request: Parameters<typeof fetch>) => {
+        opts.onPosted?.();
+        return fetch(...request);
+      }),
+    }));
     return settled(opts, key, { hash, allows: opts.amount, nonce }, release);
   }
-  const approve = async (step: "clear" | "approve", amount: bigint) => {
+  const approve = (step: "clear" | "approve", amount: bigint) => during(async () => {
     await opts.beforeAsk?.();
     opts.onStep?.(step);
     return sendCall(opts.provider, { chainId: opts.chainId, to: mana.address, abi: ERC20_ABI, functionName: "approve", args: [opts.spender, amount], account: owner, readTimeoutMs: ms, review: opts.review });
-  };
+  });
   const clears = clearsFirst(opts.chainId, allowance);
   if (clears) {
     await settled(opts, key, { hash: await approve("clear", 0n), allows: 0n, clears }, release);

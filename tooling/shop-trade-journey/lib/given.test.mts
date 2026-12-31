@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { maxUint256 } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { polygonAmoy, sepolia } from "viem/chains";
 import { startsWith } from "./case.mts";
-import { SEPOLIA_ESTATES } from "./contracts.mts";
+import { SEPOLIA_ESTATES, SEPOLIA_LAND } from "./contracts.mts";
 import type { Context, Person } from "./scenarios.mts";
-import { holds, noGas, offered, onSale } from "./given.mts";
+import { COPIES, holds, noGas, offered, onSale } from "./given.mts";
+import { AMOY, SEPOLIA } from "./places.mts";
 
 const person = (name: string) => ({ name, wallet: { sent: [] as string[] } });
 const context = (gas: boolean) => ({ gas, a: person("A"), b: person("B"), item: {} }) as never;
@@ -32,7 +34,21 @@ describe("what a case starts from", () => {
   };
   it("is staged in a run that sends nothing", () => assert.deepEqual(actors(false), [["Staged", "given"], ["Staged", "given"]]));
   it("is made by its owner in one that sends, after the permission it takes", () => {
-    assert.deepEqual(actors(true), [["Chain", "given"], ["A", "given"], ["Chain", "given"], ["B", "given"]]);
+    assert.deepEqual(actors(true), [["Chain", "given"], ["A", "given"], ["Chain", "given"], ["B", "given"], ["B", "then"]]);
+  });
+});
+
+describe("an offer that only the run's windows see", () => {
+  const key = generatePrivateKey();
+  const windows = () => ["A", "B"].map((name) => ({ name, key, address: privateKeyToAccount(key).address, wallet: { holds: true, reads: [] as unknown[] }, page: { route: async () => {}, unroute: async () => {} } }));
+  it("comes with its maker's permission for the MANA on Sepolia, and with the real one on Amoy", async () => {
+    const reads = async (at: typeof SEPOLIA, of?: string) => {
+      const [a, b] = windows();
+      const c = { gas: false, a, b, chain: { chain: at.chain, readContract: async () => 0n } } as unknown as Context;
+      await offered(c, c.b, c.a, () => ({ contract: SEPOLIA_LAND, tokenId: "1" }), "1", { pages: { ...COPIES, at, ...(of ? { of } : {}) } })[0]!.run({} as never);
+      return [a!.wallet.reads.length, b!.wallet.reads.length];
+    };
+    assert.deepEqual([await reads(SEPOLIA, SEPOLIA_LAND), await reads(AMOY)], [[1, 1], [0, 0]]);
   });
 });
 
