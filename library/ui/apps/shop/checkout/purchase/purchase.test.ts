@@ -1407,42 +1407,6 @@ describe("a credits group whose request is kept until its credit comes back (kee
     expect(h.relay.posts).toHaveLength(1);
   });
 
-  it("doesn't say that only the discount ended while an earlier request may hold Credits, and asks for nothing more", async () => {
-    const manager = getCouponManagerForTrade(creatorTrade())!;
-    const discounted = async (answers: Parameters<typeof kept>[0]) => {
-      const one = await kept(answers);
-      for (const line of one.h.resolved.values()) {
-        if (line.acquisition === "trade") line.coupon = { id: "sale-1", signer: BOOK.creator, couponManager: manager, couponAddress: CREATOR_COUPON_ADDRESS, checks: creatorTrade().checks, discountType: 1, discount: 100_000, root: `0x${"00".repeat(32)}`, signature: `0x${"bb".repeat(65)}`, proof: [] } as unknown as ListingCoupon;
-      }
-      const end = () => one.h.chain.signatures.push({ functionName: "cancelledSignatures", contract: manager, result: true });
-      return { ...one, end };
-    };
-    const stopped = { status: "failed", failure: { kind: "refused", message: "This item is no longer available, so nothing was bought.", gone: true } };
-    const first = await discounted([ok]);
-    first.end();
-    expect(await first.run()).toMatchObject({ ...stopped, failure: { ...stopped.failure, discountEnded: true } });
-
-    vi.useFakeTimers({ toFake: ["Date"] });
-    onTestFinished(() => void vi.useRealTimers());
-    const { h, run, asked, end } = await discounted([lost, lost, ok]);
-    await run();
-    const [id] = asked();
-    end();
-    // Under the same id at first, then past it, while a credit issued under it may still last.
-    for (const minutes of [0, 5]) {
-      vi.setSystemTime(Date.now() + minutes * 60_000);
-      const again = await run();
-      expect(again).toMatchObject(stopped);
-      expect(again).not.toHaveProperty("failure.discountEnded");
-    }
-    expect(asked()).toEqual([id, id]);
-    expect(h.relay.posts).toHaveLength(0);
-    expect(h.shop.log.filter((r) => r.name === "cancelCreditAuthorizations")).toHaveLength(0);
-    expect(h.store.creditMayBeHeld(h.group.lineIds)).toBe(true);
-    vi.setSystemTime(Date.now() + 3 * 60_000);
-    expect(await run()).toMatchObject({ failure: { discountEnded: true } });
-  });
-
   it("keeps the id when the node refuses the next try: the first request may still hold a credit", async () => {
     const busy = () => ({ status: 429, body: { ok: false, error: "Too many requests" } });
     const { run, asked } = await kept([lost, lost, busy, ok]);

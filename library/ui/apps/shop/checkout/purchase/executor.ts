@@ -494,7 +494,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
   // A listing that ended holds no credit: read before one is asked for, and again before each request of the sale.
   let creditHeld: CreditsHeld = false;
   const { trades, coupons } = signedUnits(lines);
-  const standing = listingCheck(ctx, group.key.chainId, trades, coupons, () => triedBefore(deps, group), () => store.creditMayBeHeld(group.lineIds));
+  const standing = listingCheck(ctx, group.key.chainId, trades, coupons, () => triedBefore(deps, group));
   const check = standing && ((sent?: AlreadySent) => standing(sent ?? (split?.authorized ? "authorized" : undefined), creditHeld));
   const saleCtx: RailContext = check ? { ...ctx, check } : ctx;
   try {

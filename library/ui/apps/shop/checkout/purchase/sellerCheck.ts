@@ -93,17 +93,16 @@ export type ListingCheck = (sent?: AlreadySent, creditsHeld?: CreditsHeld) => Pr
 
 /**
  * The check a purchase that Credits pay, in whole or in part, makes before its credit is issued and before each request
- * after; undefined for one of no signed listing. A chain that doesn't answer stops nothing. `asked`: whether an earlier
- * request for its Credits may still hold some, and then it isn't said that only its discount ended.
+ * after; undefined for one of no signed listing. A chain that doesn't answer stops nothing.
  */
-export function listingCheck(ctx: CheckContext, chainId: ChainId, trades: readonly SignedTrade[], coupons: readonly ListingCoupon[] = [], earlier?: EarlierTry, asked?: () => boolean): ListingCheck | undefined {
+export function listingCheck(ctx: CheckContext, chainId: ChainId, trades: readonly SignedTrade[], coupons: readonly ListingCoupon[] = [], earlier?: EarlierTry): ListingCheck | undefined {
   if (trades.length === 0) return undefined;
   let sale: ReturnType<typeof saleOf> | undefined;
   return async (sent, creditsHeld) => {
     // Prepared by the first check, as `sellerCheck` does.
     sale ??= saleOf(ctx, trades, coupons);
     const end = await saleEnd(chainId, sale, ctx.reader);
-    if (end) throw refusedBeforeWallet(new SellerStoppedError("moved", sent, creditsHeld, earlier?.(), asked?.() ? "sale" : end));
+    if (end) throw refusedBeforeWallet(new SellerStoppedError("moved", sent, creditsHeld, earlier?.(), end));
   };
 }
 

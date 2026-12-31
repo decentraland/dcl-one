@@ -428,42 +428,6 @@ describe("buying with Credits and MANA", () => {
     expect(Object.keys(localStorage).filter((key) => key.startsWith("dcl-shop-buynow-split"))).toEqual([]);
   });
 
-  it.each([false, true])("a discount that ends after a try whose Credits answer was lost keeps the text of any sale that ended: %s", async (lostBefore) => {
-    const manager = getCouponManagerForTrade(creatorTrade())!;
-    const coupon = { id: "sale-1", signer: BOOK.creator, couponManager: manager, couponAddress: CREATOR_COUPON_ADDRESS, checks: creatorTrade().checks, discountType: 1, discount: 100_000, root: `0x${"00".repeat(32)}`, signature: `0x${"bb".repeat(65)}`, proof: [] } as unknown as ListingCoupon;
-    const listing = creatorTrade({ received: [{ assetType: ASSET_TYPE.ERC20, contractAddress: BOOK.mana, amount: "101", extra: "0x", beneficiary: BOOK.creator }] });
-    const demo = createDemo({
-      session: "web3",
-      resolvers: { trade: async () => listing, coupon: async () => coupon },
-      handlers: {
-        authorizeCredit: () => {
-          throw new Error("the connection dropped");
-        },
-      },
-    });
-    const spender = requireContracts(CHAIN.POLYGON).creditsManager!.address.toLowerCase();
-    demo.chain.allowances.set(`${CHAIN.POLYGON}:${BOOK.buyer.toLowerCase()}:${spender}`, 61n);
-    const listed = creatorOrder(demo.session, "wearable", 100_000);
-    const offer: PurchaseOffer = { ...listed, quotes: [{ method: "credits", quoted: usdCents(30) }, { method: "mana", amount: 91n as ManaWei }], splittable: true };
-    const mixed = presentPayment(offer, demo.session, { creditsBalance: usdCents(10), report: () => {} }).options.find((o) => o.method === "mana")!.mixed!;
-    render(
-      <DemoShell demo={demo} path="/shop/item/x/7">
-        <Split line={{ asset: offer.asset, listing: { tradeId: "trade-creator-1" }, display: { name: "Rainbow Hat" } }} offer={offer} mixed={mixed} />
-      </DemoShell>,
-    );
-    const requests = () => demo.shop.log.filter((r) => r.name === "authorizeCredit").length;
-    if (lostBefore) {
-      await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
-      await waitFor(() => expect(requests()).toBe(1));
-      await screen.findByRole("alert", {}, { timeout: 5000 });
-    }
-    demo.chain.signatures.push({ functionName: "cancelledSignatures", contract: manager, result: true });
-    await act(async () => fireEvent.click(await screen.findByTestId("combined-confirm")));
-    expect(await screen.findByText(lostBefore ? SALE_ENDED : DISCOUNT_ENDED, {}, { timeout: 5000 })).toBeTruthy();
-    expect(requests()).toBe(lostBefore ? 1 : 0);
-    expect(demo.relay.posts).toEqual([]);
-  });
-
   it("through a wallet that signs only what was confirmed: its sale is held to this item and to the MANA shown, and signs", async () => {
     // The split vector again, signed through a bound entry: the check refuses any useCredits but this item's, with no more
     // MANA from the wallet than the 61 wei shown. A sale that completes here was held to the units and the gap this dialog

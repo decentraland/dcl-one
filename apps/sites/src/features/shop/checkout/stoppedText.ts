@@ -7,7 +7,7 @@ export const DISCOUNT_ENDED = "This discount has ended, so nothing was bought. R
 
 /**
  * What the buyer reads of a purchase that stopped: `message`, unless the check before it proved that only its discount
- * ended. `partly`: something else of the same purchase went out (`partlyPaid`) or may hold Credits, so `message` stays.
+ * ended. `partly`: another payment of the same checkout went out (`partlyPaid`), so `message` stays.
  */
 export const stoppedText = ({ message, discountEnded, maybeSent }: { message: string; discountEnded?: boolean; maybeSent?: true }, partly = false): string => (discountEnded && !maybeSent && !partly ? DISCOUNT_ENDED : message);
 

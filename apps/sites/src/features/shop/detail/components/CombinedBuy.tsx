@@ -77,7 +77,7 @@ import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { UNANSWERED_ELSEWHERE, unansweredElsewhere } from "@dcl/one-ui/apps/shop/checkout/purchase/unanswered";
 import { isMetaTxPending } from "@dcl/one-ui/apps/shop/checkout/purchase/tx-confirm";
 import { useShopServices } from "@dcl/one-ui/apps/shop/checkout/services";
-import { cartLineId, type CartAddInput, type CartStore } from "@shop/cart/store";
+import { cartLineId, type CartAddInput } from "@shop/cart/store";
 import { parseAssetKey } from "@shop/model/asset";
 import { itemRoute, tokenRoute } from "@shop/discovery/lib/routes";
 import { offerSettlementKey, type CartLine, type PurchaseOffer } from "@shop/model/purchase";
@@ -194,11 +194,6 @@ function nothingBought(message: string): string {
 
 /** Whether what stopped it can't change by trying again now: not a listing that only couldn't be read. */
 const overFor = (e: unknown): boolean => e instanceof SellerStoppedError && e.stop !== "unread";
-
-/** The carts a split asked Credits for: its answer may be lost, or its release, so some may still be held. */
-const creditsAskedFor = new WeakSet<CartStore>();
-/** Whether a split of `cart`'s item asked for its Credits on this page. */
-export const splitAskedCredits = (cart: CartStore): boolean => creditsAskedFor.has(cart);
 
 /** The split could not be recorded before leaving, so it was not sent. */
 class SplitNotRecorded extends Error {}
@@ -485,7 +480,7 @@ export function useCombinedBuy({
   }
 
   /** Whether the listing `target` buys still stands, read right before each request; none for a mint from the store. */
-  const standing = (ctx: RailContext, target: PurchaseTarget) => (target.kind === "trade" ? listingCheck(ctx, manaSpenderFor("combined", target).chainId, [target.trade], target.coupon ? [target.coupon] : [], earlierTry, () => splitAskedCredits(services.cart) || services.cart.creditMayBeHeld([cartLineId(line.asset, line.listing)])) : undefined);
+  const standing = (ctx: RailContext, target: PurchaseTarget) => (target.kind === "trade" ? listingCheck(ctx, manaSpenderFor("combined", target).chainId, [target.trade], target.coupon ? [target.coupon] : [], earlierTry) : undefined);
 
   async function start() {
     if (busy) return;
@@ -696,7 +691,6 @@ export function useCombinedBuy({
       // Still the purchase the buyer reviewed and agreed, after the reads and the approval before it: else no credit is asked for.
       if (!ctx.review.live()) throw new SaleCancelledError();
       // The whole price is what the node checks against its quote; the credit it signs is for the Credits part alone.
-      creditsAskedFor.add(services.cart);
       const authorized = await authorizeUsdCredit(
         mixed.priceCents,
         {
