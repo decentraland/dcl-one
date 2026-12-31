@@ -218,6 +218,8 @@ export type ShopEthereumSendProps = {
   onCheckRecord?: () => void
   /** `complete` only: open My Items. Without it the purchase complete offers only Continue shopping. */
   onMyItems?: () => void
+  /** `complete` only: the bought NAME's next step (its avatar's name), in place of Continue shopping. */
+  onAssign?: { label: string; loading?: boolean; onClick(): void }
   /** ETH/USD: the new fee shows about what it is in USD. */
   usd?: ShopEthereumUsd
   onClose(): void
@@ -414,16 +416,16 @@ const FOR_RENT: Partial<Record<ShopEthereumRefusal, string>> = {
 const EARLIER_RENT = "This is the rental you sent earlier. What you chose now wasn't sent."
 const EARLIER_RENT_REPLACEABLE = 'This is the rental you sent earlier. To rent what you chose now, try again.'
 
-/** `charged`: the MANA authorization went through, and stays. */
-const RENT_UNSENT = { charged: "The rental wasn't sent, and your MANA authorization stays.", free: "The rental wasn't sent.", after: 'Nothing more was sent.' } as const
+/** `charged`: the MANA approval went through, and stays. */
+const RENT_UNSENT = { charged: "The rental wasn't sent, and your MANA approval stays.", free: "The rental wasn't sent.", after: 'Nothing more was sent.' } as const
 
-/** A rent's MANA authorization is for its own price: a rental of this LAND or another skips it only at that price or less. */
-const RENT_APPROVAL_STAYS = "The MANA stays authorized: another rental at the same price or less won't ask for it again."
+/** A rent's MANA approval is for its own price: a rental of this LAND or another skips it only at that price or less. */
+const RENT_APPROVAL_STAYS = "Your MANA approval stays: another rental at the same price or less won't ask for it again."
 
 const approvedIn = (state: Extract<ShopEthereumSendState, { kind: 'failed' }>) => state.steps.some((step) => step.step === 'approve' && step.state === 'confirmed')
 
 /**
- * A rent refused in its own words after its MANA authorization went through: that message already says it stays. Not
+ * A rent refused in its own words after its MANA approval went through: that message already says it stays. Not
  * once a step was turned down, which it says instead (nothing more was sent): the footnote says it then.
  */
 const rentSaysApprovalStays = (state: Extract<ShopEthereumSendState, { kind: 'failed' }>, purpose: ShopEthereumPurpose) =>
@@ -916,10 +918,14 @@ function Body({
 }
 
 /** Where a purchase on Ethereum stands once it was confirmed. */
-export function ShopEthereumSend({ state, onClose, returnFocusRef, onTakeRecord, ...body }: ShopEthereumSendProps) {
+export function ShopEthereumSend({ state, onClose, returnFocusRef, onTakeRecord, onAssign, ...body }: ShopEthereumSendProps) {
   const { onMyItems, record, recordStep } = body
   // The purchase complete ends as the others do, its two buttons side by side under the rest, stacked on a phone.
-  const shopping = (
+  const shopping = onAssign ? (
+    <Button key="assign" size="lg" onClick={onAssign.onClick} loading={onAssign.loading}>
+      {onAssign.label}
+    </Button>
+  ) : (
     <Button key="shopping" size="lg" onClick={onClose}>
       Continue shopping
     </Button>

@@ -4,6 +4,24 @@ import { polygonAmoy } from "viem/chains";
 import { AMOY_CREDITS_MANAGER } from "./contracts.mts";
 import { signedGet } from "./signed.mts";
 
+/** The isolated fixture counts positive grants for the named participant. */
+export async function grantsOf(port: string | undefined, who: "A" | "B"): Promise<number | null> {
+  if (!port || !/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535) return null;
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/grants/${who}`, {
+      method: "GET", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return null;
+    }
+    const count: unknown = await response.json();
+    return typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : null;
+  } catch {
+    return null;
+  }
+}
+
 export type CreditsStatus = { authorizeEnabled?: boolean; ready?: boolean; chainId?: number; contract?: string | null };
 
 /** Why the site can't settle Credits, or null when it can. */

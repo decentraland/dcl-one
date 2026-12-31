@@ -1454,10 +1454,13 @@ async fn rpc_cost_follows_the_sending_source_through_retries_failure_and_cancell
     let scrape = handle.render();
     for sample in [
         r#"catalyst_index_rpc_sends_total{indexer="shared",network="matic",phase="group"} 2"#,
+        r#"catalyst_index_rpc_calls_total{indexer="shared",network="matic",phase="group"} 2"#,
         r#"catalyst_index_rpc_refusals_total{indexer="shared",network="matic",phase="group"} 1"#,
         r#"catalyst_index_rpc_sends_total{indexer="sales",network="matic",phase="solo"} 1"#,
+        r#"catalyst_index_rpc_calls_total{indexer="sales",network="matic",phase="solo"} 1"#,
         r#"catalyst_index_rpc_refusals_total{indexer="sales",network="matic",phase="solo"} 1"#,
         r#"catalyst_index_rpc_sends_total{indexer="sales",network="matic",phase="close"} 1"#,
+        r#"catalyst_index_rpc_calls_total{indexer="sales",network="matic",phase="close"} 2"#,
         r#"catalyst_chain_rpc_sends_total{method="eth_getLogs"} 3"#,
         r#"catalyst_chain_rpc_sends_total{method="batch"} 1"#,
     ] {

@@ -128,6 +128,21 @@ describe('the viewport while a level is open', () => {
     expect(created).toEqual([PARKED, gate, tower]);
   });
 
+  it('should be shown again after the engine replaced the scene on its own', async () => {
+    const { bridge, parents, created, sent, stage, update } = openViewport();
+    const gate = stage();
+    await update();
+    await bridge.showStage(gate);
+    parents.clear();
+    created.length = 0;
+    sent.length = 0;
+    bridge.reconcileAfterReplacement();
+    await settle();
+    expect(created).toEqual([PARKED, gate]);
+    expect(parents.get(gate)).toBe(0);
+    expect(sent).toContain(`editor_isolate ${gate}`);
+  });
+
   it('should bring back a part that was deleted before the scene was loaded again', async () => {
     const { context, bridge, created, sent, stage, update } = openViewport();
     const gate = stage();
@@ -234,6 +249,18 @@ describe('the viewport while a level is open', () => {
       await bridge.showStage(gate);
       await bridge.showStage(null);
       bridge.reconcileAfterReload(1);
+      expect(bridge.takeStage()).toBe(true);
+    });
+
+    it('should still ask for it when the engine replaced the scene after one was left', async () => {
+      const { bridge, stage, update } = openViewport();
+      const gate = stage();
+      await update();
+      await bridge.showStage(gate);
+      await bridge.showStage(null);
+      // The edits held since the loss, which can be of that level, are sent before this.
+      bridge.reconcileAfterReplacement();
+      await settle();
       expect(bridge.takeStage()).toBe(true);
     });
 

@@ -190,21 +190,40 @@ Shop uses `network="ethereum"` or `network="matic"`. LAND reports
 unknown registry). The same Ethereum endpoint can appear under two labels.
 To include both on mainnet, use `network=~"ethereum|ethereum-mainnet"`.
 
-`catalyst_index_walks_total{indexer,network,outcome}` counts each walk a
-projection of the index process starts, once per member of a shared walk.
-`shared` had a companion. A solo walk counts its own reason first: `alone`
-owes a walk by itself, such as a backfill or the retry after a failed shared
-walk, and `unplaced` has no recorded position yet. Otherwise it counts the
-peer on its endpoint that came nearest to joining: `not_due` stood at the same
-block, `busy` was still walking or folding, `elsewhere` stood idle at another
-block, `unavailable` lacked its lease, was backing off or owed a solo walk.
-`no_peer` has no other projection on the endpoint. This query gives the share
-of each outcome:
+`catalyst_index_walks_total{indexer,network,outcome}` counts each walk
+dispatched for a Shop projection, once per member of a shared walk. It includes
+a walk its gate then holds: sales waiting for the catalogue count at every try.
+`shared` started with a companion. A solo walk counts its own reason first:
+`alone` owes a walk by itself, such as an NFT backfill or a member falling back
+from a shared walk, and `unplaced` has no recorded position, as on its first
+walk or after a failure. Otherwise it counts the peer on its endpoint that came
+nearest to joining:
+
+| Outcome | Nearest peer |
+| --- | --- |
+| `not_due` | At the same block, waiting for its next pass |
+| `busy` | At the same block, still walking or folding |
+| `elsewhere` | At another block or without a position, idle or walking |
+| `unavailable` | Lacks its lease, is backing off or owes a solo walk |
+| `no_peer` | No other projection uses the endpoint |
+
+A walking peer keeps its old position until its walk settles. `elsewhere`
+therefore includes one about to arrive at this block as well as one far behind,
+and `busy` undercounts the walks a short wait could have shared. This query
+gives the share of each outcome:
 
 ```promql
 sum by (network, outcome) (increase(catalyst_index_walks_total[1d]))
 / on (network) group_left
 sum by (network) (increase(catalyst_index_walks_total[1d]))
+```
+
+`catalyst_index_walk_dispatches_total{network}` counts the same dispatches, but
+a shared walk once. The average number of projections a walk serves is
+
+```promql
+sum by (network) (increase(catalyst_index_walks_total[1d]))
+/ sum by (network) (increase(catalyst_index_walk_dispatches_total[1d]))
 ```
 
 Portal HTTP requests and database work are
@@ -215,12 +234,14 @@ observation. On Polygon this observation includes the finalized height.
 
 With timestamp sharing enabled,
 `catalyst_index_shared_timestamps_total{indexer,network,outcome}` counts
-one decision per batch. A `leader` starts a read, a `shared` follower reuses
-it, and a `bypass` lacks a complete key. A follower sends independently
-after a `timeout` or a `closed` channel. Only the sender records RPC attempts.
+one decision per batch. A `leader` starts a new read, a `shared` follower
+reuses all heights, a `partial` follower reuses some heights and requests
+the rest, and a `bypass` lacks a complete key. A `timeout` or a `closed`
+channel takes precedence over reuse when the follower must retry missing
+heights. Only the sender records RPC attempts.
 Group walks use `indexer="shared"`. Compare totals by network because the
 leader can vary across projections. Divide timeouts by all follower outcomes
-(`shared`, `timeout`, `closed`) to measure the share that exhaust the wait.
+(`shared`, `partial`, `timeout`, `closed`) to measure the share that exhaust the wait.
 
 Import or provision the [index runtime dashboard](services/catalyst/docs/index-runtime-dashboard.json)
 in Grafana. Select a source scoped to one deployment using the dashboard's
@@ -235,6 +256,18 @@ a series first appears before interpreting its rate.
 
 ```promql
 sum by (network, indexer, phase) (increase(catalyst_index_rpc_sends_total[1h]))
+```
+
+**Hourly JSON-RPC calls** count every element in a batch under the same
+phase labels. A batch of 100 headers with two omitted replies and two single
+retries contributes three HTTP attempts and 102 calls. Failed attempts and
+cancellations after handoff count in both metrics. Use the same deployment
+and time window for comparison, after every replica emits both metrics.
+These counts measure attempted work. Provider billing can weight methods
+differently or exclude failed requests.
+
+```promql
+sum by (network, indexer, phase) (increase(catalyst_index_rpc_calls_total[1h]))
 ```
 
 **Classified refusals per 100 attempts** helps locate retry pressure.

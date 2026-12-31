@@ -6,9 +6,11 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "re
 import { ShopEthereumSend, shopEthereumChecks, type ShopEthereumItem, type ShopEthereumSendState, type ShopEthereumSentStep, type ShopEthereumUsd } from "@dcl/one-ui";
 import { useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { TakeRecordByEmail, useTakeRecord } from "../../market/components/TakeRecordDialog";
+import { markFailureSeen } from "../../market/components/useEthereumAction";
 import type { EthereumWallet } from "../../market/ethereum/capability";
 import { useEthereumPurchase, type EthereumPurchaseEnv } from "../../market/ethereum/useEthereumPurchase";
 import { useNameRecord } from "../lib/useNameRecord";
+import { useAssignName } from "../../names/AssignName";
 
 /** The node that answers next may not have the purchase's block yet, and still see the NAME with its seller. */
 const LOOKS = { times: 5, everyMs: 3_000 };
@@ -76,10 +78,19 @@ export function BoughtName({ bought, txUrl, usd, token, account, item, confirmed
     if (failed) check();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per failure
   }, [failed]);
+  // Told on this screen: the NAME's page, asked for it later, reads it again rather than tell it once more.
+  const told = send?.kind === "failed" && !next && !looksAgain ? send : null;
+  useEffect(() => {
+    if (told) markFailureSeen(told);
+  }, [told]);
   useEffect(() => {
     if (done) took();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, as it ends
   }, [done !== null]);
+
+  const shown = done ? "taken" : record;
+  // Where the NAME points comes first: the avatar's name is offered once that is the account's.
+  const assign = useAssignName(shown === "taken" ? { name: item.name, account } : null, onClose);
 
   const going = next || looksAgain || send?.kind === "sending";
   // Once it is sent it goes on without this dialog, as the purchase did.
@@ -96,7 +107,7 @@ export function BoughtName({ bought, txUrl, usd, token, account, item, confirmed
   const stopped = view.waitsForAnother !== null || view.historyBlocked;
   if (!done && (send?.kind === "fee-moved" || send?.kind === "unconfirmed" || (asked && (!failed || stopped))))
     return <TakeRecordByEmail token={token} item={item} account={account} onClose={onClose} env={env} />;
-  const shown = done ? "taken" : record;
+  if (assign.dialog) return assign.dialog;
   const step = done?.steps.at(-1) ?? (failed ? (send.steps.at(-1) ?? { step: "take-record" as const, state: "waiting" as const }) : undefined);
   return (
     <ShopEthereumSend
@@ -108,10 +119,11 @@ export function BoughtName({ bought, txUrl, usd, token, account, item, confirmed
       busy={checking || busy}
       onTakeRecord={() => {
         setAsked(true);
-        if (failed) void view.refresh();
+        if (send?.kind === "failed") void view.refresh();
       }}
       onCheckRecord={check}
       onMyItems={onMyItems}
+      onAssign={assign.action ?? undefined}
       onClose={close}
     />
   );

@@ -29,6 +29,11 @@ describe("signedHeaders", () => {
     assert.match(chain[1]!.payload, new RegExp(`Expiration: ${new Date(now + 5 * 60_000).toISOString()}`));
   });
 
+  it("signs what it says about itself", async () => {
+    const h = await signedHeaders(KEY, "post", "/v1/trades", 1, { signer: "x", intent: "y" });
+    assert.equal(h["x-identity-metadata"], '{"signer":"x","intent":"y"}');
+    assert.equal((JSON.parse(h["x-identity-auth-chain-2"]!) as AuthLink).payload, 'post:/v1/trades:1:{"signer":"x","intent":"y"}');
+  });
   it("never puts the key in a header", async () => {
     const h = await signedHeaders(KEY, "post", "/x");
     assert.ok(!JSON.stringify(h).includes(KEY.slice(2)));

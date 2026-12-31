@@ -4,14 +4,9 @@
 // moves it into what opens.
 
 import { useCallback, useState } from 'react'
-import { pressedWith, type PressedWith } from '@dcl/one-ui'
+import { pressedWith, releasePointerFocus, type PressedWith } from '@dcl/one-ui'
 
-export { pressedWith, type PressedWith } from '@dcl/one-ui'
-
-/** After a pointer click, drops the focus the click gave the control. */
-export function releasePointerFocus(event: React.MouseEvent<HTMLElement>): void {
-  if (pressedWith(event) === 'pointer') event.currentTarget.blur()
-}
+export { pressedWith, releasePointerFocus, type PressedWith } from '@dcl/one-ui'
 
 /** A menu's button, and how it last pressed the menu open. */
 export interface MenuOpener<T = true> {

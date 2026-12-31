@@ -26,7 +26,7 @@ const FRAMES_TO_DRAW = 6;
 const FRAMES_FOR_PICTURE = 14;
 const BOUNDS_TIMEOUT = 300;
 
-const PICTURE_SIZE = 256;
+export const PICTURE_SIZE = 256;
 /** How long the viewport can take to show what a picture is taken of. */
 const PICTURE_TIMEOUT = 3000;
 /** Where a picture is taken from: in front, a bit to the side and above. */
@@ -280,6 +280,10 @@ async function crop(canvas: HTMLCanvasElement | null): Promise<Uint8Array | null
   if (!context) return null;
   context.imageSmoothingQuality = 'high';
   context.drawImage(canvas, x, y, size, size, 0, 0, PICTURE_SIZE, PICTURE_SIZE);
-  const blob = await new Promise<Blob | null>(done => picture.toBlob(done, 'image/jpeg', 0.9));
+  return toJpeg(picture);
+}
+
+export async function toJpeg(canvas: HTMLCanvasElement): Promise<Uint8Array | null> {
+  const blob = await new Promise<Blob | null>(done => canvas.toBlob(done, 'image/jpeg', 0.9));
   return blob && new Uint8Array(await blob.arrayBuffer());
 }

@@ -12,6 +12,7 @@ export type ReceiptLine = {
   urn?: string;
   contractAddress?: string;
   itemId?: string;
+  chainId?: number;
   credits?: number;
   /** Where its MANA was paid. A receipt stored before it was kept has none. */
   manaNetwork?: "ethereum" | "polygon";
