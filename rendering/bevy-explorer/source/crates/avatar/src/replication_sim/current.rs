@@ -1,4 +1,4 @@
-//! The client's own receive path behind [`Receiver`]: the position and animation events
+//! The client's own receive path behind [`Receiver`]: the position events
 //! `global_crdt` makes of what arrives, the snapshot-interpolation playback of `foreign_dynamics`
 //! (ingest, scene animation, playhead, sample, write) and the clip selection of `animate`, in a
 //! Bevy app of their own, one update a frame. Its real clock is the rig's virtual clock, and each
@@ -15,10 +15,9 @@ use common::{
 };
 use comms::{
     global_crdt::{
-        position_event, scene_anim_event, PlayerPositionEvent, PlayerSceneAnimEvent,
-        PulseCarriesSceneAnimation, RemoteAnimState,
+        position_event, PlayerPositionEvent, PlayerSceneAnimEvent, PulseCarriesSceneAnimation,
     },
-    pulse::plugin::SilenceProbe,
+    pulse::{plugin::SilenceProbe, PulseReceipt},
 };
 use scene_runner::initialize_scene::{LiveScenes, PortableScenes, ScenePointers};
 
@@ -38,30 +37,19 @@ use super::Drawn;
 #[derive(Resource)]
 struct Inbox {
     avatar: Entity,
-    sender: Address,
     /// The instant the rig's clock reads zero at: the real clock's first update.
     clock: Instant,
     /// What arrived, each with its arrival on the rig's clock.
     arrivals: Vec<(f64, Arrival)>,
-    anim_state: RemoteAnimState,
 }
 
-/// Raise the events `global_crdt::process_transport_updates` raises for what arrived, stamped
-/// with this frame's time as it stamps them; a Pulse state's receipt is read at its arrival, as
-/// the transport reads it.
-fn deliver(
-    mut inbox: ResMut<Inbox>,
-    time: Res<Time>,
-    mut positions: EventWriter<PlayerPositionEvent>,
-    mut anims: EventWriter<PlayerSceneAnimEvent>,
-) {
-    let now = time.elapsed_secs_f64();
+/// Raise the events `global_crdt::process_transport_updates` raises for what arrived; a Pulse
+/// state's receipt is read at its arrival, as the transport reads it.
+fn deliver(mut inbox: ResMut<Inbox>, mut positions: EventWriter<PlayerPositionEvent>) {
     let Inbox {
         avatar,
-        sender,
         clock,
         arrivals,
-        anim_state,
     } = &mut *inbox;
     for (at, arrival) in arrivals.drain(..) {
         match arrival {
@@ -69,9 +57,12 @@ fn deliver(
                 movement,
                 timestamp,
                 teleport,
-                mut receipt,
+                receipt,
             } => {
-                receipt.received_at = *clock + Duration::from_secs_f64(at);
+                let receipt = PulseReceipt {
+                    received_at: *clock + Duration::from_secs_f64(at),
+                    ..receipt
+                };
                 positions.write(position_event(
                     &movement,
                     *avatar,
@@ -79,11 +70,6 @@ fn deliver(
                     teleport,
                     Some(receipt),
                 ));
-            }
-            Arrival::SceneAnim(anim) => {
-                if let Some(event) = scene_anim_event(anim_state, *avatar, *sender, anim, now) {
-                    anims.write(event);
-                }
             }
             // its observer keeps one tier and its sender the input budget
             Arrival::Left => panic!("the rig's observer lost sight of the source"),
@@ -120,7 +106,8 @@ pub struct CurrentReceiver {
 }
 
 impl CurrentReceiver {
-    /// The receive path for the player of wallet `sender`.
+    /// The receive path for the player of wallet `sender`, on a Pulse server that carries the
+    /// scene-driven animation: it takes the clips its Pulse states bring.
     pub fn new(sender: Address) -> Self {
         let clock = Instant::now();
         let mut app = App::new();
@@ -132,6 +119,7 @@ impl CurrentReceiver {
             .add_event::<PlayerPositionEvent>()
             .add_event::<PlayerSceneAnimEvent>()
             .add_event::<EmoteLifecycleEvent>()
+            .insert_resource(PulseCarriesSceneAnimation(true))
             // the transport's events before the playback, as `process_transport_updates` raises
             // them before `foreign_dynamics`
             .add_systems(PreUpdate, deliver)
@@ -160,10 +148,8 @@ impl CurrentReceiver {
             .id();
         app.insert_resource(Inbox {
             avatar,
-            sender,
             clock,
             arrivals: Vec::new(),
-            anim_state: RemoteAnimState::default(),
         });
         // the first update sets the real clock's zero at `clock`
         app.update();
@@ -173,13 +159,6 @@ impl CurrentReceiver {
             clock,
             placed: false,
         }
-    }
-
-    /// This receive path on a Pulse server that carries the scene-driven animation: it takes the
-    /// clips its Pulse states bring.
-    pub fn with_pulse_clips(mut self) -> Self {
-        self.app.insert_resource(PulseCarriesSceneAnimation(true));
-        self
     }
 
     /// This receive path drawing its pairs with `edges`, as `/remote_playback edges` sets them.
@@ -244,7 +223,7 @@ fn drawn_pair(timeline: &RemoteTimeline, edges: EdgeMode) -> Option<DrawnPair> {
 
 impl Receiver for CurrentReceiver {
     fn receive(&mut self, at: f64, arrival: Arrival) {
-        self.placed |= matches!(arrival, Arrival::Movement { .. });
+        self.placed = true;
         self.app
             .world_mut()
             .resource_mut::<Inbox>()
@@ -296,7 +275,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        link_sim::Net,
+        link_cases::net,
         replication_sim::{
             rig::{run, Frames, SOURCE_WALLET},
             source::Scenario,
@@ -430,11 +409,12 @@ mod tests {
 
     impl Receiver for Tapped {
         fn receive(&mut self, at: f64, mut arrival: Arrival) {
-            if let Arrival::Movement { receipt, .. } = &mut arrival {
-                self.arrived
-                    .push((receipt.kind, receipt.seq, receipt.clock_epoch, at));
-                receipt.received_at += Duration::from_secs(10);
-            }
+            let Arrival::Movement { receipt, .. } = &mut arrival else {
+                panic!("the source left");
+            };
+            self.arrived
+                .push((receipt.kind, receipt.seq, receipt.clock_epoch, at));
+            receipt.received_at += Duration::from_secs(10);
             self.receiver.receive(at, arrival);
         }
 
@@ -464,7 +444,7 @@ mod tests {
         };
         run(
             &Scenario::jog_start_stop(false),
-            &Net::N3,
+            &net("n3"),
             Frames::at(60.0),
             1,
             &mut tapped,

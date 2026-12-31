@@ -31,6 +31,8 @@ on:
       - 'apps/sites/**'
       # the Sites /play web host, which Sites compiles
       - 'apps/bevy-explorer/src/play/**'
+      # the explorer's case file, which comms-e2e reads
+      - 'rendering/bevy-explorer/source/local-harness/replication/cases.json'
       - 'schemas/**'
       - 'Makefile'
       - '.github/workflows/development.yml'

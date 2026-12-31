@@ -1,11 +1,11 @@
 //! The hard cases of remote avatar playback, each described once for every layer that measures
 //! it: the replication rig's cells and the self replica here, and the live two-client tools, which
-//! read the same file (`local-harness/replication/cases.json`). A case names the conditions of
-//! each hop of the Pulse path on its own (the sender's uplink and the observer's downlink), of
-//! LiveKit, a deterministic hold, the sender's frame rate, the movement script, the observer's tier
-//! and distance, and the layers it is meant for. The sessions a layer compares with, and the path to
-//! their server, are the file's references, apart from every case. [`Case::net`] turns a case into
-//! the [`Net`] the link model runs, or names what the model lacks.
+//! read the same file (`local-harness/replication/cases.json`). No layer keeps a network of its own.
+//! A case names the conditions of each hop of the Pulse path on its own (the sender's uplink and the
+//! observer's downlink), a deterministic hold, the sender's frame rate, the movement script, the
+//! observer's tier and distance, and the layers it is meant for. The sessions a layer compares with,
+//! and the path to their server, are the file's references, apart from every case. [`net`] gives the
+//! [`Net`] of a case the link model runs, and [`Case::net`] names what the model lacks for another.
 //!
 //! The file's fields are closed: a field this module does not know fails the parse, so a case
 //! cannot ask a layer for conditions it would silently ignore.
@@ -35,6 +35,13 @@ pub(crate) struct Spec {
     /// The recorded sessions the layers compare their runs with, by name.
     #[serde(rename = "references")]
     pub _references: BTreeMap<String, Reference>,
+    /// How long a play records past the end of its script when its case holds a hop, milliseconds:
+    /// what a held burst sets off in the observer's playback outlasts the script.
+    #[serde(rename = "after_hold_ms")]
+    pub _after_hold_ms: f64,
+    /// How long the live drivers hold a key a step taps, milliseconds.
+    #[serde(rename = "tap_ms")]
+    pub _tap_ms: f64,
     /// Movement scripts by name, as the keys the sender presses.
     pub scripts: BTreeMap<String, Vec<Step>>,
     pub cases: Vec<Case>,
@@ -135,9 +142,6 @@ pub(crate) struct Case {
     pub up: Hop,
     /// The observer's Pulse hop, down from the server.
     pub down: Hop,
-    /// Both LiveKit hops; absent, they take the observer's Pulse hop without its stall, as the
-    /// rig's conditions do. `{}` leaves LiveKit unimpaired, as the live tools do.
-    pub livekit: Option<Hop>,
     /// A sender that renders only between these frame rates and sends only on those frames.
     pub sender_fps: Option<[f64; 2]>,
     pub hold: Option<Hold>,
@@ -236,6 +240,15 @@ pub(crate) fn find(name: &str) -> Option<&'static Case> {
     SPEC.cases
         .iter()
         .find(|case| case.name.eq_ignore_ascii_case(name))
+}
+
+/// The network of the case named `name`. Panics when there is no such case or the link model cannot
+/// run it: the names are the code's own.
+pub(crate) fn net(name: &str) -> Net {
+    find(name)
+        .unwrap_or_else(|| panic!("no case `{name}` in cases.json"))
+        .net()
+        .unwrap_or_else(|error| panic!("{error}"))
 }
 
 type StallWindow = Option<((f64, f64), Option<f64>)>;
@@ -366,19 +379,9 @@ impl Case {
                 _ => return Err(fail("a hold on a hop that stalls already".into())),
             }
         }
-        let livekit = match &self.livekit {
-            Some(hop) if hop.stall.is_some() => {
-                return Err(fail(
-                    "a LiveKit stall: the observer's stall holds LiveKit with Pulse".into(),
-                ))
-            }
-            Some(hop) => hop.spec().map_err(fail)?,
-            None => down,
-        };
         Ok(Net {
             name: self.name.as_str(),
             pulse: down,
-            livekit,
             observer_stall: observer.map(|(window, _)| window),
             observer_stall_every_ms: observer.and_then(|(_, every)| every),
             sender_fps: self.sender_fps.map(|[low, high]| (low, high)),
@@ -394,11 +397,12 @@ mod tests {
     use super::*;
 
     /// every case parses, has a name of its own and a script there is, and runs in the link model
-    /// unless it says what the models lack
+    /// but for the ones listed here, which say what the models lack
     #[test]
     fn every_case_maps_to_the_link_model_or_names_its_gap() {
         let spec = spec();
         let mut names = BTreeSet::new();
+        let mut refused = Vec::new();
         for case in &spec.cases {
             assert!(
                 names.insert(case.name.to_ascii_lowercase()),
@@ -416,7 +420,7 @@ mod tests {
                 Ok(net) => {
                     assert_eq!(net.name, case.name);
                     // the self replica's loopback refuses a non-reordering jitter cut below zero
-                    for hop in [net.pulse, net.sender_hop(), net.livekit] {
+                    for hop in [net.pulse, net.sender_hop()] {
                         assert!(
                             hop.jitter_shape != Jitter::NonReordering
                                 || 3.0 * hop.jitter_ms <= hop.one_way_ms,
@@ -425,12 +429,24 @@ mod tests {
                         );
                     }
                 }
-                Err(error) => assert!(
-                    case._model_gap.is_some(),
-                    "{error}, and the case names no model gap"
-                ),
+                Err(error) => {
+                    assert!(
+                        case._model_gap.is_some(),
+                        "{error}, and the case names no model gap"
+                    );
+                    refused.push(case.name.as_str());
+                }
             }
         }
+        assert_eq!(
+            refused,
+            [
+                "wifi-spike",
+                "handover-obs",
+                "sender-stall-2s",
+                "real-realm"
+            ]
+        );
         for (name, steps) in &spec.scripts {
             let length: f64 = steps.iter().map(Step::length).sum();
             assert!(length > 0.0, "script `{name}` waits for nothing");
@@ -441,9 +457,8 @@ mod tests {
     /// the observer's hop clean, and a hold lands on the script's hold step
     #[test]
     fn a_case_sets_each_hop_on_its_own() {
-        let net = find("u150-up").unwrap().net().unwrap();
+        let net = super::net("u150-up");
         assert_eq!(net.pulse, LinkSpec::delay(0.0));
-        assert_eq!(net.livekit, LinkSpec::delay(0.0));
         assert_eq!(
             net.sender_hop(),
             LinkSpec {
@@ -451,15 +466,39 @@ mod tests {
                 ..LinkSpec::delay(150.0)
             }
         );
-        let net = find("pause-2.0").unwrap().net().unwrap();
+        let net = super::net("pause-2.0");
         assert_eq!(net.sender_hop().stall, Some((3500.0, 5500.0)));
         assert_eq!(net.observer_stall, None);
-        let net = find("dl-burst").unwrap().net().unwrap();
+        let net = super::net("dl-burst");
         assert_eq!((net.pulse.loss, net.pulse.burst_len), (0.05, 3.0));
         assert_eq!(net.sender_hop(), LinkSpec::delay(30.0));
-        assert!(find("wifi-spike").unwrap().net().is_err());
-        assert!(find("real-realm").unwrap().net().is_err());
         assert!(find("N9").is_some());
+    }
+
+    /// a case the code names and the file does not have fails with its name
+    #[test]
+    #[should_panic(expected = "no case `n99` in cases.json")]
+    fn a_missing_case_is_named() {
+        net("n99");
+    }
+
+    /// `n10` is what it says: `n7`'s queue, `n8`'s losses and `n9`'s outages, from a weak sender
+    #[test]
+    fn the_worst_network_combines_the_bad_ones() {
+        let [n7, n8, n9, n10] = ["n7", "n8", "n9", "n10"].map(net);
+        assert_eq!(
+            n10,
+            Net {
+                name: n10.name,
+                pulse: LinkSpec {
+                    loss: n8.pulse.loss,
+                    burst_len: n8.pulse.burst_len,
+                    ..n7.pulse
+                },
+                sender_fps: net("weak-sender").sender_fps,
+                ..n9
+            }
+        );
     }
 
     /// the networks that share their numbers and differ in the order of the sends keep their
@@ -467,8 +506,8 @@ mod tests {
     #[test]
     fn the_fifo_cases_keep_the_order_their_uniform_twins_do_not() {
         use crate::link_sim::{Delivery, Link};
-        let net = |name: &str| find(name).unwrap().net().unwrap();
-        // the sender's inputs, ten a second, and how many arrive before one sent earlier
+        // sends `every_ms` apart, and how many arrive before one sent earlier: 25 ms, closer than
+        // the sender's ten inputs a second, so a uniform jitter reorders many
         let overtaken = |spec: LinkSpec, every_ms: f64| {
             let mut link = Link::new(spec, 7);
             for n in 0..5000u32 {
@@ -491,22 +530,21 @@ mod tests {
             assert!(overtaken(uniform, 25.0) > 50);
             assert_eq!(overtaken(fifo, 25.0), 0);
         }
-        // `j30-nr-both` is `j30-both` in order, on every hop and in all else
+        // `j30-fifo-both` is `j30-both` in order, on every hop and in all else
         let in_order = |spec: LinkSpec| LinkSpec {
             jitter_shape: Jitter::Fifo,
             ..spec
         };
-        let (both, ordered) = (net("j30-both"), net("j30-nr-both"));
+        let (both, ordered) = (net("j30-both"), net("j30-fifo-both"));
         assert_eq!(
             ordered,
             Net {
                 name: ordered.name,
                 pulse: in_order(both.pulse),
-                livekit: in_order(both.livekit),
                 ..both
             }
         );
-        let (case, twin) = (find("j30-both").unwrap(), find("j30-nr-both").unwrap());
+        let (case, twin) = (find("j30-both").unwrap(), find("j30-fifo-both").unwrap());
         assert_eq!(
             (&case.script, case._tier, case._distance_m),
             (&twin.script, twin._tier, twin._distance_m)
@@ -556,8 +594,8 @@ mod tests {
             .map(|(name, reference)| (name.as_str(), reference._path_ms))
             .collect();
         assert_eq!(paths, [("local", 0.0), ("production", 64.0)]);
-        let clean = find("clean").unwrap().net().unwrap();
-        for hop in [clean.sender_hop(), clean.pulse, clean.livekit] {
+        let clean = net("clean");
+        for hop in [clean.sender_hop(), clean.pulse] {
             assert_eq!(hop.one_way_ms, 0.0);
         }
         let with_path = SOURCE.replacen(
