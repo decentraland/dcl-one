@@ -194,6 +194,10 @@
         }
       }
     },
+    "Subscribe Newsletter": {
+      "loose": false,
+      "props": {}
+    },
     "bd_activity_opened": {
       "loose": false,
       "props": {
