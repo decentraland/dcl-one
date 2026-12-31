@@ -153,9 +153,9 @@ export const subjectOf = (call: RefusedCall): string =>
 export type Route = "relay" | "wallet";
 /**
  * One request that may still run. `nonce`: the relay's, which its signature names, or the wallet transaction's own once learnt.
- * `exact`: its bytes, where `call` takes some that differ for the same one. `by` and `block`: the sign-in that asked for it and the newest block by then, to look for a transaction it may have become.
+ * `exact`: its bytes, where `call` takes some that differ for the same one. `data`: a batch of copies whole, which only its owner's form can write again (`openBatch`). `by` and `block`: the sign-in that asked for it and the newest block by then, to look for a transaction it may have become.
  */
-export type Attempt = { id: string; route: Route; call: string; exact?: string; nonce?: string; hash?: string; at: number; by?: string; block?: string };
+export type Attempt = { id: string; route: Route; call: string; exact?: string; data?: string; nonce?: string; hash?: string; at: number; by?: string; block?: string };
 
 const RECORD = "dcl-shop-attempt:v1:";
 const REVISION = "dcl-shop-attempt-revision:v1:";
@@ -229,9 +229,9 @@ function decoded(id: string, text: string | null): Attempt {
   } catch {
     // Unreadable: it may be of a request that went out.
   }
-  const { route, call, exact, nonce, hash, at, by, block } = kept ?? {};
+  const { route, call, exact, data, nonce, hash, at, by, block } = kept ?? {};
   if ((route !== "relay" && route !== "wallet") || typeof call !== "string" || typeof at !== "number" || !isNonce(nonce) || !isHash(hash) || !isNonce(block) || (by !== undefined && typeof by !== "string") || (exact !== undefined && typeof exact !== "string") || (route === "relay" && nonce === undefined)) throw unreadable();
-  return { id, route, call, exact, nonce, hash, at, by, block };
+  return { id, route, call, exact, data: typeof data === "string" ? data : undefined, nonce, hash, at, by, block };
 }
 
 /** Each thing's revision at one moment; null when the storage couldn't be read. */
@@ -349,9 +349,9 @@ export function createAttempts(host: AttemptHost) {
     keysOf(`${RECORD}${subject}:`).map((key) => decoded(key.slice(key.lastIndexOf(":") + 1), stored((storage) => storage.getItem(key))));
 
   /** Whether it can be written, asked before anybody signs: what is written is as long as a record. */
-  const writable = (subject: string) => {
+  const writable = (subject: string, data = "") => {
     const key = `${PROBE}${subject}`;
-    put(key, "0".repeat(512));
+    put(key, "0".repeat(512 + data.length));
     put(key, null);
   };
 
@@ -526,7 +526,8 @@ export function createAttempts(host: AttemptHost) {
       const [nonce] = nonces;
       // It goes at that one's nonce only while the chain is there: unread, or read by a node behind, nothing tells that it is.
       if (nonce !== undefined && (await current()) !== BigInt(nonce)) throw new AttemptOpenError(["relay"], check);
-      writable(subject);
+      const batch = callSubject(call.data) === "issueTokens" ? call.data : undefined;
+      writable(subject, batch);
       // The warning was read for one retry, however this one ends.
       if (warned) advance(subject, seen);
       return send({
@@ -538,7 +539,7 @@ export function createAttempts(host: AttemptHost) {
           return next && route === "relay" ? { ...next, refused: true } : next;
         },
         open(signed) {
-          const attempt: Omit<Attempt, "id"> = { route, call: operation, exact, nonce: signed?.toString(), at: Date.now(), by: signInOf(review) };
+          const attempt: Omit<Attempt, "id"> = { route, call: operation, exact, data: batch, nonce: signed?.toString(), at: Date.now(), by: signInOf(review) };
           const key = host.newId();
           advance(subject, seen);
           put(recordKey(subject, key), JSON.stringify(attempt));
@@ -610,6 +611,17 @@ export function createAttempts(host: AttemptHost) {
       .filter((attempt) => attempt.call !== operationOf(call.data))
       .map(({ id }) => id);
 
+  /** The batch of copies of `call`'s collection that may still run, as it was sent: null with none, or with one kept without it or that can't be read. */
+  function openBatch(call: RefusedCall): `0x${string}` | null {
+    try {
+      const [first, ...others] = openAttempts(subjectOf(call));
+      const data = first?.data as `0x${string}` | undefined;
+      return data && keccak256(data) === first!.exact && others.every(({ exact }) => exact === first!.exact) ? data : null;
+    } catch {
+      return null;
+    }
+  }
+
   /** `AttemptOpenError.check` for `call`, outside any request for it: its caller reads again what it shows. */
   const checkOpen = (call: RefusedCall, reads: AttemptReads): Promise<boolean> => stillOpen(subjectOf(call), reads, undefined);
 
@@ -646,6 +658,6 @@ export function createAttempts(host: AttemptHost) {
     for (const key of [...keysOf(RECORD), ...keysOf(REVISION)]) stored((storage) => storage.removeItem(key));
   }
 
-  return { inTurn, whileFree, settleAttempt, openAttempts, openGrants, checkOpen, revisionNow, revisionsNow, seenNow, resetForTests };
+  return { inTurn, whileFree, settleAttempt, openAttempts, openGrants, openBatch, checkOpen, revisionNow, revisionsNow, seenNow, resetForTests };
 }
 export type Attempts = ReturnType<typeof createAttempts>;

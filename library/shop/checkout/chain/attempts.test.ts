@@ -58,7 +58,7 @@ const locks = {
 };
 let browserLocks: { request: (...args: never[]) => Promise<never> } | typeof locks | null = locks;
 let ids = 0;
-const { inTurn, whileFree, settleAttempt, openAttempts, openGrants, checkOpen, revisionsNow, seenNow, resetForTests } = createAttempts({
+const { inTurn, whileFree, settleAttempt, openAttempts, openGrants, openBatch, checkOpen, revisionsNow, seenNow, resetForTests } = createAttempts({
   storage: () => storage,
   locks: () => browserLocks as never,
   newId: () => String(++ids),
@@ -128,6 +128,41 @@ describe("a request whose answer was lost", () => {
     const again = await press(issue(A));
     expect(again).toMatchObject({ nonce: 4n, earlier: true });
     expect(open(issue(A)).map(({ nonce }) => nonce)).toEqual(["4", "4"]);
+  });
+
+  it("keeps a batch of copies whole while it may still run, for its own account and collection", async () => {
+    await press(issue(A));
+    await press(issue(A));
+    expect(openBatch(call(issue(B)))).toBe(issue(A));
+    expect(openBatch(call(issue(A), B))).toBeNull();
+    expect(openBatch({ ...call(issue(A)), to: BOOK })).toBeNull();
+    await expect(press(issue(A), { nonce: 5n })).rejects.toThrow(AttemptEndedError);
+    expect(openBatch(call(issue(A)))).toBeNull();
+    expect([...kept.values()].join()).not.toContain(issue(A));
+  });
+
+  it("gives no batch when the one kept isn't the one sent, isn't there or can't be read", async () => {
+    await press(issue(A));
+    const [key, text] = [...kept].find(([, value]) => value.includes(issue(A)))!;
+    for (const data of [issue(B), undefined, 7]) {
+      kept.set(key, JSON.stringify({ ...JSON.parse(text), data }));
+      expect(openBatch(call(issue(A)))).toBeNull();
+      expect(open(issue(A))).toHaveLength(1);
+    }
+    kept.set(key, "{");
+    expect(openBatch(call(issue(A)))).toBeNull();
+  });
+
+  it("asks nobody to sign for a batch that the browser has no room to keep", async () => {
+    refuses = (key) => key.includes("probe");
+    await expect(press(issue(A))).rejects.toThrow(AttemptsUnreadableError);
+    expect(open(issue(A))).toHaveLength(0);
+  });
+
+  it("keeps no other call's bytes", async () => {
+    await press(allow(true));
+    expect([...kept.values()].join()).not.toContain(allow(true));
+    expect(openBatch(call(allow(true)))).toBeNull();
   });
 
   it("stays open when the one after it is refused", async () => {

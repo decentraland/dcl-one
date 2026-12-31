@@ -12,13 +12,13 @@ import { useRelaysOnly, useShopProvider, useSignsInApp, useWalletBlock, useWrite
 import type { PublishableItem } from "@shop/market/collections";
 import { isIssueValid, isValidIssueAddress, totalToIssue, type IssueEntry } from "@shop/market/issueBatch";
 import { EarlierMayRunError, failureFor, isTxPending, OutcomeUnknownError } from "../../market/lib/tx";
-import { issueTokens, SupplyError } from "../lib/issue";
+import { issueTokens, SupplyError, unconfirmedBatch } from "../lib/issue";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { t } from "@shop/discovery/intl";
 import styles from "./SellerForms.module.css";
 
-/** An earlier batch of the collection is the one in doubt, and only that same one goes again: at the nonce it signed, so at most one of the two runs. */
-const EARLIER_BATCH = "We couldn't confirm an earlier batch of copies from this collection, so nothing was sent now. You can safely issue that same batch again, with the same addresses and amounts: its copies can't be issued twice.";
+/** An earlier batch of the collection is the one in doubt, and only that same one goes again: at the nonce it signed, so at most one of the two runs while the first is open. */
+const EARLIER_BATCH = "We couldn't confirm an earlier batch of copies from this collection, so nothing was sent now. It may still go through, so check if those copies arrived before you try again. For now, you can only send that same batch, with the same addresses and amounts.";
 
 /** The issue dialog, the Shop's purchase modal: the recipients in its body, Cancel and Issue in its actions. */
 export function IssueModal({
@@ -43,7 +43,10 @@ export function IssueModal({
   const relayOnly = useRelaysOnly();
   const { account } = useShopWallet();
   const formId = useId();
-  const [rows, setRows] = useState<IssueEntry[]>(() => (initialRecipients?.length ? initialRecipients.map((address) => ({ address, amount: 1 })) : [{ address: "", amount: 1 }]));
+  // Read once, as it opens.
+  const openBatch = () => (account ? unconfirmedBatch({ account, contractAddress: item.contractAddress, chainId, itemId: item.blockchainItemId }) : null);
+  const [unconfirmed] = useState(openBatch);
+  const [rows, setRows] = useState<IssueEntry[]>(() => unconfirmed ?? (initialRecipients?.length ? initialRecipients.map((address) => ({ address, amount: 1 })) : [{ address: "", amount: 1 }]));
   const write = useWrite(false, { flow: "issue_copies", chainId });
   const total = totalToIssue(rows);
   // It may still mint: issuing again could mint the copies twice.
@@ -65,6 +68,8 @@ export function IssueModal({
           if (e.left !== undefined) setCounted(e.left);
           void qc.invalidateQueries({ queryKey: ["store-catalogue"] });
         }
+        // Once that batch is over it may have issued its copies: the rows it filled in don't stay for a second one.
+        if (unconfirmed && rows === unconfirmed && !openBatch()) setRows([{ address: "", amount: 1 }]);
         throw e;
       });
       onIssued?.();
