@@ -1,4 +1,5 @@
-// The cancellation of a creator's own item listing, as its dialog runs it: the listing read and matched as the dialog opens, and only that one cancelled.
+// The cancellation of a creator's own item listing, for the dialogs that take it down (`RemoveItemListing.tsx`) or replace it
+// at another price (`PrimaryListModal.tsx`): the listing read and matched as the dialog opens, and only that one cancelled.
 
 import { useEffect, useState, type ReactNode } from "react";
 
@@ -9,6 +10,7 @@ import { friendlyError, relayThrottleText } from "@shop/checkout/lib/errors";
 import { marketplaceForTrade } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
+import { SIGNATURES_ABI, tradeSignatureKeys } from "@shop/market/lib/signatureKeys";
 import { gasTokenSymbol, type ChainId } from "@shop/model/chain";
 import type { ReviewToken } from "@shop/model/review";
 import { payOffer, type PayOffer } from "../../market/components/payFee";
@@ -16,6 +18,8 @@ import { CancelRejectedText, type Block, type DialogAsset } from "../../market/c
 import { retryOf } from "../../market/components/tryAgain";
 import { callRejected, MetaTransactionError } from "../../market/lib/metaTx";
 import { SIGN_IN_CHANGED } from "../../market/lib/paidCall";
+import { endOf, readReceipt, type TxLook } from "../../market/components/useTxWatch";
+import { readContract } from "../../market/lib/rpc";
 import { cancelTrade, onChainTrade, type CancelMode, type Trade } from "../../market/lib/trades";
 import { declined, earlierUntold, failureFor, isTxPending, WalletAccountChangedError, type WaitOptions } from "../../market/lib/tx";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
@@ -97,4 +101,18 @@ export function removalFailure(thrown: unknown, asset: DialogAsset, chainId: Cha
   if (declined(error)) return failed("The request was cancelled.");
   if (noFundsForFee(error)) return failed(`You don't have enough ${gasTokenSymbol(chainId)} for the network fee.`);
   return failed(friendlyError(error, "Try again in a moment.", { inApp }));
+}
+
+/**
+ * One look at whether a cancellation of `trade` with no known end took it down (`useTxWatch`). `dropped`: the marketplace
+ * answers that it is still live. A read that failed is `waiting`: it tells nothing.
+ */
+export async function lookAtRemoval(trade: Trade, account: string, txHash?: string): Promise<TxLook> {
+  const chainId = trade.chainId as ChainId;
+  const sent = txHash ? endOf(await readReceipt(chainId, txHash).catch(() => null)) : "waiting";
+  if (sent !== "waiting") return sent;
+  const keys = tradeSignatureKeys(onChainTrade(trade, account.toLowerCase()) as unknown as OnChainTrade, trade.contract, chainId);
+  const reads = await Promise.allSettled(keys.map((key) => readContract({ chainId, address: trade.contract, abi: SIGNATURES_ABI, functionName: "cancelledSignatures", args: [key] })));
+  if (reads.some((read) => read.status === "fulfilled" && read.value === true)) return "confirmed";
+  return reads.length && reads.every((read) => read.status === "fulfilled" && read.value === false) ? "dropped" : "waiting";
 }

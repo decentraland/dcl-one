@@ -24,7 +24,7 @@ import { IssueModal } from "@/features/shop/seller/components/IssueModal";
 import { PrimaryListModal } from "@/features/shop/seller/components/PrimaryListModal";
 import { oldListingDown, useMovingListings } from "@/features/shop/seller/lib/movingListings";
 import ImportListings, { ImportListingsView } from "@/features/shop/seller/components/ImportListings";
-import { MyStoreView, SalesHistory, StoreTiles } from "@/features/shop/seller/pages/MyStore";
+import { CollectionsTable, MyStoreView, SalesHistory, StoreTiles } from "@/features/shop/seller/pages/MyStore";
 import { hashV1 } from "@/data/lib/catalyst/deployment";
 import { MarketSignIn, ShopSignInPanel } from "@/features/shop/seller/pages/SellerSignIn";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
@@ -825,7 +825,7 @@ describe("My store", () => {
     expect(screen.getByText(/\$1\.50/)).toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: "Publish “Cyber Boots”" })).toBeInTheDocument();
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Put on sale" }));
-    expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent("15 credits");
+    expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent("15 Credits");
     expect(screen.getByRole("dialog", { name: "It’s on sale! 🎉" })).toBeInTheDocument();
     expect(posted[0]).toMatchObject({ type: "public_item_order", sent: [{ assetType: 4, itemId: "8" }], received: [{ assetType: 2, amount: "1500000000000000000", beneficiary: wallet.address }] });
     expect((posted[0] as { checks: { uses: number } }).checks.uses).toBe(990);
@@ -1552,6 +1552,13 @@ async function renderAlone(node: React.ReactNode, who: "web2" | "web3" = "web3")
   return view;
 }
 
+it("names an item's price in Credits in its collection's row", async () => {
+  const item = { key: "k", itemId: "7", name: "Neon Jacket", thumbnail: "", rarity: "epic", left: 1, minted: 1, sold: 1, state: "discounted", priceCredits: 1250, manaWei: null };
+  await renderAlone(<CollectionsTable stats={{ collections: [{ contractAddress: BOOK.collection, collectionId: "c", name: "Neon Nights", items: [item], listed: 1, sold: 1, earningsWei: 0n, claimed: 1, runTotal: 2 }] } as never} catalogue={[]} />);
+  fireEvent.click(screen.getByRole("button", { name: "Neon Nights" }));
+  expect(screen.getByTestId("store-item-state")).toHaveTextContent(/^On sale for 1,250 Credits ·/);
+});
+
 const publishable: PublishableItem = {
   id: "i8",
   collectionId: "col-1",
@@ -1919,7 +1926,7 @@ describe("Discounts, issuance and the listing import", () => {
           onClose={() => {}}
         />,
       );
-      expect(screen.getByTestId("shop-sale-preview")).toHaveTextContent("would still sell for the same price");
+      expect(screen.getByTestId("shop-sale-preview")).toHaveTextContent(/^An item priced \d+ Credits? would still sell for the same price/);
       fireEvent.click(screen.getByRole("button", { name: "50%" }));
       fireEvent.click(screen.getByRole("button", { name: "Review" }));
       fireEvent.click(screen.getByRole("button", { name: "Start" }));
@@ -2522,7 +2529,7 @@ describe("an email account's own store, signed in-app: everything there is gasle
     expect(await screen.findByText("This collection is ready — publishing is instant.")).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText("10"), { target: { value: "15" } });
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Put on sale" }));
-    expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent("15 credits");
+    expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent("15 Credits");
     expect(signed).toEqual(["Trade"]);
     expect(posted[0]).toMatchObject({ signer: wallet.address.toLowerCase(), sent: [{ assetType: 4, itemId: "8" }], received: [{ beneficiary: wallet.address }] });
   });

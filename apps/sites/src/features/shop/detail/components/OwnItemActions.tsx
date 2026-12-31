@@ -4,7 +4,8 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { Button, GeneralExternalLink } from "@dcl/one-ui";
+import { Button, GeneralEdit, GeneralExternalLink } from "@dcl/one-ui";
+import { pdpText } from "@shop/detail/lib/copy";
 import { t } from "@shop/discovery/intl";
 import { sameAddress } from "@shop/model/address";
 import type { ChainId } from "@shop/model/chain";
@@ -17,7 +18,7 @@ import { RemoveItemListing } from "../../seller/components/RemoveItemListing";
 import { listingOver, useCreations } from "../../seller/hooks";
 
 /** `managed`: a sale for Credits, by its listing. `elsewhere`: in MANA, or an old store price. */
-export type OwnSale = { kind: "none" } | { kind: "managed"; tradeId: string } | { kind: "elsewhere" };
+export type OwnSale = { kind: "none" } | { kind: "managed"; tradeId: string; credits: number } | { kind: "elsewhere" };
 
 type Props = {
   account: string;
@@ -64,7 +65,7 @@ function useReadUntil(waiting: string | null, read: () => Promise<unknown>): voi
 
 export default function OwnItemActions({ account, contractAddress, itemId, chainId, asset, sale, stock, listed, behind, onRead }: Props) {
   const creations = useCreations(account);
-  const [dialog, setDialog] = useState<{ kind: "list" | "issue" } | { kind: "remove"; tradeId: string } | null>(null);
+  const [dialog, setDialog] = useState<{ kind: "list" | "issue" } | { kind: "remove"; tradeId: string } | { kind: "edit"; tradeId: string; credits: number } | null>(null);
   // What the page showed as copies were issued, or as a removal ended with no answer: it is read again until it changes.
   const shown = `${sale.kind === "managed" ? sale.tradeId : sale.kind}|${stock}`;
   const [from, setFrom] = useState<string | null>(null);
@@ -84,9 +85,14 @@ export default function OwnItemActions({ account, contractAddress, itemId, chain
           Put up for sale
         </Button>
       ) : sale.kind === "managed" ? (
-        <Button variant="dark" size="lg" className="shop-detail__manage-action" onClick={() => setDialog({ kind: "remove", tradeId: sale.tradeId })} data-testid="own-item-remove">
-          {t("itemDetail.manageCancel")}
-        </Button>
+        <>
+          <Button variant="secondary" size="lg" className="shop-detail__manage-action" startIcon={<GeneralEdit size={24} aria-hidden="true" />} disabled={!mintable} onClick={() => setDialog({ kind: "edit", tradeId: sale.tradeId, credits: sale.credits })} data-testid="own-item-edit">
+            {pdpText("itemDetail.editPrice")}
+          </Button>
+          <Button variant="dark" size="lg" className="shop-detail__manage-action" onClick={() => setDialog({ kind: "remove", tradeId: sale.tradeId })} data-testid="own-item-remove">
+            {t("itemDetail.manageCancel")}
+          </Button>
+        </>
       ) : (
         <Button
           variant="dark"
@@ -108,6 +114,7 @@ export default function OwnItemActions({ account, contractAddress, itemId, chain
       ) : null}
       {creations.isError ? <LoadFailure error={creations.error} what="Your item" onRetry={() => void creations.refetch()} /> : null}
       {dialog?.kind === "list" && record ? <PrimaryListModal item={record} onClose={close} /> : null}
+      {dialog?.kind === "edit" && record ? <PrimaryListModal item={record} edit={dialog} onUnsure={() => setFrom(shown)} onClose={close} /> : null}
       {dialog?.kind === "issue" && record ? <IssueModal item={record} onIssued={() => setFrom(shown)} onClose={close} /> : null}
       {dialog?.kind === "remove" ? <RemoveItemListing item={{ contractAddress, itemId, tradeId: dialog.tradeId }} asset={asset} chainId={chainId} onUnsure={() => setFrom(shown)} onClose={close} /> : null}
     </section>

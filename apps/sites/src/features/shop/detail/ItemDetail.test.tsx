@@ -589,7 +589,7 @@ describe("the item route (a collection item, sold by its creator)", () => {
       record(990);
       itemPage({ offers: { kind: "storeMint" }, host: fixtureHost(session, CREATOR) });
       expect(await screen.findByTestId("own-item-issue")).toHaveTextContent("Issue copies");
-      expect(within(actions()).getAllByRole("button").map((b) => b.textContent)).toEqual(["Remove from sale", "Issue copies"]);
+      expect(within(actions()).getAllByRole("button").map((b) => b.textContent)).toEqual(["Edit price", "Remove from sale", "Issue copies"]);
       expect(screen.getByTestId("item-price")).toHaveTextContent(/\d/);
       expect(screen.getByTestId("detail-stock")).toHaveTextContent("Stock 10/1,000");
       expect(screen.queryByRole("radio")).toBeNull();
@@ -597,6 +597,25 @@ describe("the item route (a collection item, sold by its creator)", () => {
       nothingToBuy();
       fireEvent.click(screen.getByTestId("own-item-remove"));
       expect(await screen.findByTestId("remove-item")).toHaveAccessibleName(/^Remove from sale\?/);
+    });
+
+    it("should edit its price from the one on the page, and only once its record is read", async () => {
+      let up = false;
+      record(990, () => up);
+      const wallet = { request: async () => [CREATOR] } as never;
+      itemPage({ offers: { kind: "storeMint" }, host: { ...fixtureHost("web3", CREATOR), provider: () => wallet } });
+      expect(await screen.findByTestId("own-item-edit")).toBeDisabled();
+      expect(screen.getByTestId("own-item-remove")).toBeEnabled();
+      up = true;
+      fireEvent.click(await within(actions()).findByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(screen.getByTestId("own-item-edit")).toBeEnabled());
+      expect(screen.getByTestId("item-price")).toHaveTextContent("12");
+      // The dialog shows the price while it still reads the listing.
+      setShopClient({ market: { trade: () => new Promise(() => {}) } } as never);
+      onTestFinished(() => setShopClient(null));
+      fireEvent.click(screen.getByTestId("own-item-edit"));
+      expect(await screen.findByRole("dialog", { name: "Edit price" })).toBeInTheDocument();
+      expect(screen.getByLabelText("Price")).toHaveValue("12");
     });
 
     it("should put it up for sale when it isn't, once its record is read", async () => {
