@@ -2143,8 +2143,18 @@ async fn what_a_wallet_owes_is_not_spendable_before_its_debit() {
         return;
     };
     let pool = db.pool.clone();
-    let credits = Credits::new(pool.clone()).with_usage_index(137);
     let (manager, former) = (scratch_wallet().address, scratch_wallet().address);
+    let mut settings = Settings::parse(RawSettings::default()).unwrap();
+    settings.usage = usage_settings("http://127.0.0.1:9", 137, &manager, 1);
+    let state: SharedState = Arc::new(State::with_sources(
+        pool.clone(),
+        Outbound::for_tests(),
+        settings,
+        Arc::new(super::tests::FakeMarket::default()),
+        None,
+    ));
+    let credits = state.credits.clone();
+    let app = app(state);
     sqlx::query("INSERT INTO credits.usage_index_cursor (chain_id, contract, last_block) VALUES (137, $1, 100)")
         .bind(&manager)
         .execute(&pool)
@@ -2154,7 +2164,7 @@ async fn what_a_wallet_owes_is_not_spendable_before_its_debit() {
     // read since (block, tenths of a MANA), whether the hold ended, and the
     // cents owed beyond the 60 credits a live purchase holds.
     type Uses = &'static [(i64, u128)];
-    let cases: [(&str, &str, Uses, Uses, bool, i64); 8] = [
+    let cases: [(&str, &str, Uses, Uses, bool, i64); 9] = [
         (
             "a purchase its hold covers",
             "60",
@@ -2183,10 +2193,19 @@ async fn what_a_wallet_owes_is_not_spendable_before_its_debit() {
             false,
             620,
         ),
+        (
+            "two first uses found late",
+            "60",
+            &[(14, 204)],
+            &[(12, 102), (13, 102)],
+            false,
+            930,
+        ),
         ("a use of another manager", "60", &[], &[], false, 0),
     ];
     for (name, funds, settled, read, ended, owed) in cases {
-        let wallet = scratch_wallet().address;
+        let signer = scratch_wallet();
+        let wallet = signer.address.clone();
         seed_wallet(&pool, &wallet, "0", funds).await;
         let pledge = pledge_with_headroom(&pool, &wallet, Some(BUFFERED_SHARE)).await;
         if ended {
@@ -2213,6 +2232,9 @@ async fn what_a_wallet_owes_is_not_spendable_before_its_debit() {
         assert_eq!(now.owed_cents, owed, "{name}: {now:?}");
         let all = now.balance_cents - now.held_cents - owed;
         assert_eq!(now.spendable_cents(), all, "{name}: {now:?}");
+        let path = format!("/credits/users/{wallet}/credits");
+        let (_, body) = call(&app, &signer, "get", &path, &[], None).await;
+        assert_eq!(body["usd"]["balanceCents"], all, "{name}: {body}");
         assert!(credits.would_refuse(&wallet, all).await.unwrap().is_none());
         assert!(
             credits

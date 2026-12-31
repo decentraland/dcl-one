@@ -915,11 +915,13 @@ pub(super) async fn owed_cents(
         };
         let credit = SignedCredit::read(&row);
         let value: String = row.get("value_wei");
-        let settled = row
-            .get::<Option<bool>, _>("later")
-            .map(|later| (later, row.get("first_wei")))
-            // Behind an unsettled use, which will be the purchase.
-            .or_else(|| (previous.as_ref() == Some(&id)).then_some((false, None)));
+        let settled = if previous.as_ref() == Some(&id) {
+            // Behind an unsettled use, which is settled before it.
+            Some((false, None))
+        } else {
+            row.get::<Option<bool>, _>("later")
+                .map(|later| (later, row.get("first_wei")))
+        };
         credits += match settled {
             Some(settled) => credit.remainder(&value, &settled).unwrap_or(0),
             None => {
