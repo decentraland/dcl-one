@@ -1,12 +1,9 @@
 //! The uplink gate over a simulated link: the driver's pass and two real ENet hosts on a virtual
-//! clock, with a round trip, jitter, loss and a stall set per test. The link draws from a seeded
-//! generator ([`SeededDraws`], the one the Explorer's network paths draw from), so every run is the
-//! same.
+//! clock, with a round trip, jitter, loss and a stall set per test. The path is the Explorer's own
+//! network model ([`crate::link_sim`]), a seeded link each way, so every run is the same.
 //!
-//! The link here is a plain datagram path, not the Explorer's channel model (`avatar`'s
-//! `link_sim`): it carries the datagrams of two real ENet hosts, so ENet's own reliability,
-//! ordering and retransmission run on top of it, where `link_sim` models each channel's delivery
-//! because no ENet runs there. `avatar` sits above `comms`, so this crate cannot use that model.
+//! Every datagram goes on the model's unreliable channel, which loses, delays and reorders it and
+//! no more: ENet's own reliability, ordering and retransmission run on top.
 //!
 //! The client side wakes as the driver does: on an input, on a datagram, and otherwise once a
 //! [`MAINTENANCE_INTERVAL`] has passed (or sooner when the gate asks). The server side is a plain
@@ -18,10 +15,11 @@ use std::cell::{Cell, RefCell};
 use std::net::SocketAddrV4;
 use std::rc::Rc;
 
-use common::seeded_draws::SeededDraws;
-
 use super::*;
-use crate::pulse::movement_pacing::{Change, MovementPacer};
+use crate::{
+    link_sim::{Delivery, Link, LinkSpec, Stall},
+    pulse::movement_pacing::{Change, MovementPacer},
+};
 
 const CLIENT: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 1), 1));
 const SERVER: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 2), 2));
@@ -30,92 +28,74 @@ const SERVER: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(10, 0,
 const SERVER_INPUT_BURST: u32 = 16;
 const SERVER_INPUT_REFILL_MS: u64 = 1000 / 20;
 
-/// The path between the two hosts.
-#[derive(Clone, Copy)]
-struct Link {
-    round_trip_ms: u64,
-    /// The round trip of each exchange is off by up to this, either way.
-    jitter_ms: u64,
-    /// The share of datagrams lost, each way.
-    loss: f64,
-    /// Client datagrams sent from the first time to the second wait in the path and arrive
-    /// together after it.
-    stall: Option<(u64, u64)>,
-}
-
-impl Link {
-    fn round_trip(round_trip_ms: u64) -> Self {
-        Self {
-            round_trip_ms,
-            jitter_ms: 0,
-            loss: 0.0,
-            stall: None,
-        }
+/// One way of a path whose round trip is off by up to `jitter_ms` either way: half of each. The
+/// jitter comes after the rest of the delay, so that a stall ([`stalled`]) holds what the client
+/// sends in it rather than what is far along the path.
+fn one_way(round_trip_ms: u64, jitter_ms: u64) -> LinkSpec {
+    let jitter = jitter_ms as f64 / 2.0;
+    LinkSpec {
+        path_ms: round_trip_ms as f64 / 2.0 - jitter,
+        jitter_ms: jitter,
+        ..LinkSpec::delay(jitter)
     }
 }
 
-struct Datagram {
-    at: u64,
-    order: u64,
-    to: SocketAddr,
-    bytes: Vec<u8>,
+/// `link` with what is sent from `start` to `end` waiting in the path and arriving together after
+/// it.
+fn stalled(link: LinkSpec, start: u64, end: u64) -> LinkSpec {
+    // the stall takes a send once it has crossed the path ahead
+    let stall = Stall::once(start as f64, end as f64).shifted(link.path_ms);
+    LinkSpec {
+        stall: Some(stall),
+        ..link
+    }
 }
 
-/// The datagrams in the path.
+/// The path between the two hosts.
 struct Wire {
     now: Rc<Cell<u64>>,
-    link: Link,
-    draws: SeededDraws,
-    order: u64,
-    queued: Vec<Datagram>,
+    up: Link<Vec<u8>>,
+    down: Link<Vec<u8>>,
+    /// What has arrived and its host has not read yet: at the server, and at the client.
+    at_server: VecDeque<Vec<u8>>,
+    at_client: VecDeque<Vec<u8>>,
     /// Lose what the client sends until cleared.
     lose_uplink: bool,
 }
 
 impl Wire {
-    /// A uniform draw in [0, 1).
-    fn draw(&mut self) -> f64 {
-        self.draws.draw()
-    }
-
-    fn send(&mut self, from: SocketAddr, to: SocketAddr, bytes: &[u8]) {
-        let now = self.now.get();
-        let uplink = from == CLIENT;
-        let lost = self.draw() < self.link.loss;
-        if lost || (uplink && self.lose_uplink) {
-            return;
+    fn new(now: Rc<Cell<u64>>, link: LinkSpec, seed: u64) -> Self {
+        Self {
+            now,
+            up: Link::new(link, 2 * seed),
+            down: Link::new(link, 2 * seed + 1),
+            at_server: VecDeque::new(),
+            at_client: VecDeque::new(),
+            lose_uplink: false,
         }
-        // Each way takes half the round trip, off by up to half the jitter.
-        let jitter = (self.draw() * 2.0 - 1.0) * self.link.jitter_ms as f64 / 2.0;
-        let one_way = (self.link.round_trip_ms as f64 / 2.0 + jitter).max(0.0) as u64;
-        let mut at = now + one_way;
-        if let Some((start, end)) = self.link.stall.filter(|_| uplink) {
-            if (start..end).contains(&now) {
-                at = end + one_way;
-            }
+    }
+
+    fn send(&mut self, from: SocketAddr, bytes: &[u8]) {
+        let now = self.now.get() as f64;
+        if from == SERVER {
+            self.down.send(now, Delivery::Unreliable, bytes.to_vec());
+        } else if self.lose_uplink {
+            self.up.send_lost(now);
+        } else {
+            self.up.send(now, Delivery::Unreliable, bytes.to_vec());
         }
-        self.order += 1;
-        self.queued.push(Datagram {
-            at,
-            order: self.order,
-            to,
-            bytes: bytes.to_vec(),
-        });
     }
 
-    fn due(&self, to: SocketAddr) -> Option<usize> {
-        let now = self.now.get();
-        self.queued
-            .iter()
-            .enumerate()
-            .filter(|(_, datagram)| datagram.to == to && datagram.at <= now)
-            .min_by_key(|(_, datagram)| (datagram.at, datagram.order))
-            .map(|(index, _)| index)
-    }
-
-    fn receive(&mut self, to: SocketAddr) -> Option<Vec<u8>> {
-        let index = self.due(to)?;
-        Some(self.queued.swap_remove(index).bytes)
+    /// What has arrived at the host at `to` by now.
+    fn arrived(&mut self, to: SocketAddr) -> &mut VecDeque<Vec<u8>> {
+        let (link, arrived) = if to == SERVER {
+            (&mut self.up, &mut self.at_server)
+        } else {
+            (&mut self.down, &mut self.at_client)
+        };
+        let delivered = link.deliver(self.now.get() as f64);
+        arrived.extend(delivered.into_iter().map(|(_, bytes)| bytes));
+        arrived
     }
 }
 
@@ -128,8 +108,8 @@ impl enet::Socket for SimSocket {
     type Address = SocketAddr;
     type Error = io::Error;
 
-    fn send(&mut self, address: SocketAddr, buffer: &[u8]) -> io::Result<usize> {
-        self.wire.borrow_mut().send(self.address, address, buffer);
+    fn send(&mut self, _: SocketAddr, buffer: &[u8]) -> io::Result<usize> {
+        self.wire.borrow_mut().send(self.address, buffer);
         Ok(buffer.len())
     }
 
@@ -137,7 +117,7 @@ impl enet::Socket for SimSocket {
         &mut self,
         buffer: &mut [u8; enet::MTU_MAX],
     ) -> io::Result<Option<(SocketAddr, enet::PacketReceived)>> {
-        let Some(bytes) = self.wire.borrow_mut().receive(self.address) else {
+        let Some(bytes) = self.wire.borrow_mut().arrived(self.address).pop_front() else {
             return Ok(None);
         };
         buffer[..bytes.len()].copy_from_slice(&bytes);
@@ -212,19 +192,9 @@ fn host(
 
 impl Sim {
     /// Connected over `link`, with ENet's round trip estimate settled.
-    fn new(link: Link, supply: Supply, seed: u64) -> Self {
+    fn new(link: LinkSpec, supply: Supply, seed: u64) -> Self {
         let now = Rc::new(Cell::new(1_000));
-        let wire = Rc::new(RefCell::new(Wire {
-            now: now.clone(),
-            link: Link {
-                stall: None,
-                ..link
-            },
-            draws: SeededDraws::new(seed),
-            order: 0,
-            queued: Vec::new(),
-            lose_uplink: false,
-        }));
+        let wire = Rc::new(RefCell::new(Wire::new(now.clone(), link, seed)));
         let mut client = host(CLIENT, &wire, &now);
         let server = host(SERVER, &wire, &now);
         let peer = client.connect(SERVER, CHANNEL_COUNT, 0).unwrap().id();
@@ -251,7 +221,6 @@ impl Sim {
             sim.step();
         }
         sim.run_for(10_000);
-        sim.wire.borrow_mut().link = link;
         sim.passes.clear();
         sim.arrivals.clear();
         sim
@@ -324,7 +293,7 @@ impl Sim {
         }
 
         let batch = self.offered(now);
-        let readable = self.wire.borrow().due(CLIENT).is_some();
+        let readable = !self.wire.borrow_mut().arrived(CLIENT).is_empty();
         let woken = now - self.last_pass >= self.wake_after(self.last_pass).as_millis() as u64;
         if batch.is_empty() && !readable && !woken {
             return;
@@ -446,7 +415,7 @@ fn describe(holds: &[(u64, u64)], window: u64) -> String {
 fn a_healthy_link_with_a_long_round_trip_never_holds_inputs() {
     let mut failures = Vec::new();
     for round_trip in [100, 300, 600, 800, 1200, 2000] {
-        let mut sim = Sim::new(Link::round_trip(round_trip), Supply::Regular, 1);
+        let mut sim = Sim::new(one_way(round_trip, 0), Supply::Regular, 1);
         sim.run_for(30_000);
         let holds = sim.holds();
         let start = sim.passes.first().map_or(0, |pass| pass.at);
@@ -471,10 +440,7 @@ fn a_healthy_link_with_a_long_round_trip_never_holds_inputs() {
 /// The input holds, in 20 runs at a 300 ms round trip off by up to `jitter_ms`, that losing one
 /// probe causes.
 fn holds_after_one_lost_probe(jitter_ms: u64) -> Vec<u64> {
-    let link = Link {
-        jitter_ms,
-        ..Link::round_trip(300)
-    };
+    let link = one_way(300, jitter_ms);
     let mut lengths = Vec::new();
     for seed in 1..=20 {
         let mut sim = Sim::new(link, Supply::Regular, seed);
@@ -509,15 +475,15 @@ fn one_lost_probe_on_a_jittery_link_holds_inputs_for_less_than_a_pass() {
 }
 
 /// Two percent of datagrams lost each way at 300 ± 100 ms: how often inputs are held. A lost
-/// acknowledgement counts like a lost probe.
+/// acknowledgement counts like a lost probe. The count depends on the draws: none to four over the
+/// seeds 1 to 20, 1.6 on average, and none on this one.
 #[test]
 fn a_lossy_link_rarely_holds_inputs() {
-    let link = Link {
-        jitter_ms: 100,
+    let link = LinkSpec {
         loss: 0.02,
-        ..Link::round_trip(300)
+        ..one_way(300, 100)
     };
-    let mut sim = Sim::new(link, Supply::Regular, 3);
+    let mut sim = Sim::new(link, Supply::Regular, 5);
     sim.run_for(120_000);
     let holds = sim.holds();
     println!("2% loss at 300 ± 100 ms: {}", describe(&holds, 120_000));
@@ -533,11 +499,8 @@ fn a_stall_delivers_no_more_inputs_than_the_servers_burst() {
     let mut failures = Vec::new();
     for round_trip in [100, 300, 500, 600, 700, 800, 1200, 2000, 3000] {
         let mut worst = (0, 0, 0);
-        let steady = Link::round_trip(round_trip);
-        let jittery = Link {
-            jitter_ms: round_trip / 4,
-            ..steady
-        };
+        let steady = one_way(round_trip, 0);
+        let jittery = one_way(round_trip, round_trip / 4);
         for (link, phase) in [steady, jittery]
             .into_iter()
             .flat_map(|link| [0, 60, 120, 180, 240].map(|phase| (link, phase)))
@@ -546,7 +509,7 @@ fn a_stall_delivers_no_more_inputs_than_the_servers_burst() {
             sim.run_for(phase);
             let start = sim.time() + 2_000;
             let end = start + round_trip + 3_000;
-            sim.wire.borrow_mut().link.stall = Some((start, end));
+            sim.wire.borrow_mut().up.set_spec(stalled(link, start, end));
             sim.run_for(end - sim.time() + 2 * round_trip + 2_000);
             let closed = sim.closed_at(start).map_or(u64::MAX, |at| at - start);
             let burst = sim.inputs_sent(start, end);

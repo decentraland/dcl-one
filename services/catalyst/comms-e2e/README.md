@@ -377,9 +377,11 @@ same fates for the same seed whatever passed before it was set. Conditions count
 the profile is set, and its packets may overtake those sent under the profile before, whatever the
 jitter; `hold` starts a given time after the call.
 
-`tests/fixtures/link_conformance.json` holds the loss, burst, reordering and delays that a set of
-profiles must show, and what a stream shows under repeated holds, computed from these definitions. The relay's model is tested against it on a
-virtual clock. The Explorer's `link_sim.rs` has its own tests and does not read this fixture.
+`link_conformance.json`, beside the shared case file, holds the loss, burst, reordering and delays
+that a set of profiles must show, what a stream shows under repeated holds, when each packet
+arrives around a stall or a change of profile, and the losses a profile may not ask for, computed
+from these definitions. The relay's model is tested against it on a virtual clock, and so is the
+explorer's link model (`rendering/bevy-explorer/source/crates/comms/src/link_sim.rs`).
 
 ## Limits
 

@@ -15,12 +15,10 @@
 
 use std::{collections::BTreeMap, sync::LazyLock};
 
+use comms::link_sim::{self, Bottleneck, Jitter, LinkSpec, Net, Tail};
 use serde::Deserialize;
 
-use crate::{
-    link_sim::{self, Bottleneck, Jitter, LinkSpec, Net, Tail},
-    self_replica::server::Tier,
-};
+use crate::self_replica::server::Tier;
 
 const SOURCE: &str = include_str!(concat!(
     env!("DCL_ONE_ROOT"),
@@ -57,8 +55,8 @@ pub(crate) struct Reference {
     pub _about: String,
     /// The one-way delay of the path to the server, milliseconds. On the way down the path comes
     /// before the observer's own network ([`LinkSpec::path_ms`]): a stall of that network holds a
-    /// send once it has crossed the path and releases it after the hop's own delay, so the path
-    /// lengthens no hole. On the way up it comes after the client's network and adds to the hop's
+    /// send once it has crossed the path, and no longer than the hop's own delay past its end, so
+    /// the path lengthens no hole. On the way up it comes after the client's network and adds to the hop's
     /// delay.
     pub path_ms: f64,
     /// The realm the clients are in; absent, Genesis City.
@@ -216,7 +214,7 @@ pub(crate) struct Stall {
 }
 
 /// A hop blocked once for `ms` from the script's `hold` step, then released: what it held leaves
-/// one behind the other ([`crate::link_sim::STALL_DRAIN_MS`]).
+/// one behind the other ([`link_sim::STALL_DRAIN_MS`]).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Hold {
@@ -299,7 +297,7 @@ impl Hop {
                 ))
             }
         };
-        Ok(LinkSpec {
+        let spec = LinkSpec {
             one_way_ms: self.delay_ms,
             path_ms: 0.0,
             onward_ms: 0.0,
@@ -315,7 +313,16 @@ impl Hop {
             stall: None,
             host: None,
             webtransport: false,
-        })
+        };
+        if spec.loss > spec.most_loss() {
+            return Err(format!(
+                "loss_pct {} is more than a burst of {} can lose, {:.1}",
+                self.loss_pct,
+                spec.burst_len,
+                100.0 * spec.most_loss()
+            ));
+        }
+        Ok(spec)
     }
 
     /// The stall as the link model sets it, from the start of the run.
@@ -338,6 +345,7 @@ impl Hop {
             start_spread_ms,
             spread_ms: stall.spread_ms,
             seed: 0,
+            on_command: false,
         }))
     }
 }
@@ -401,7 +409,7 @@ impl Case {
         }
         // up, the path comes after the client's own network and any stall of it; down, before
         // it, so a stall of the observer's network holds a send only once it has crossed the path
-        // and releases it after the hop's own delay ([`LinkSpec::path_ms`], [`LinkSpec::onward_ms`])
+        // ([`LinkSpec::path_ms`], [`LinkSpec::onward_ms`])
         let up_over_path = |spec: LinkSpec| LinkSpec {
             onward_ms: path,
             ..spec
@@ -424,7 +432,7 @@ impl Case {
                 Ok(None) => return Err(fail("a hold its script has no step for".into())),
                 Err(_) => return Err(fail("a hold after a step of no set length".into())),
             };
-            let window = Some(link_sim::Stall::once(at, at + hold.ms));
+            let window = Some(link_sim::Stall::hold(at, at + hold.ms));
             match hold.hop {
                 HoldHop::Up if up.stall.is_none() => up.stall = window,
                 HoldHop::Down if observer.is_none() => observer = window,
@@ -514,7 +522,7 @@ mod tests {
         let net = super::net("pause-2.0");
         assert_eq!(
             net.sender_hop().stall,
-            Some(link_sim::Stall::once(3500.0, 5500.0))
+            Some(link_sim::Stall::hold(3500.0, 5500.0))
         );
         assert_eq!(net.observer_stall, None);
         let net = super::net("dl-burst");
@@ -522,6 +530,29 @@ mod tests {
         assert_eq!(net.sender_hop(), LinkSpec::delay(30.0));
         assert!(find("real-realm").unwrap().net().is_err());
         assert!(find("N9").is_some());
+    }
+
+    /// a case's hold starts on command, as the live relay's does: a send that reached the held hop
+    /// before it arrives on time, even inside it, and one sent in it sets out as it ends
+    #[test]
+    fn a_hold_leaves_what_is_on_its_way_on_time() {
+        let hop = net("pause-1.0").sender_hop();
+        let hold = hop.stall.unwrap();
+        let mut link = link_sim::Link::new(hop, 1);
+        let (before, inside) = (hold.at_ms - 10.0, hold.at_ms + 10.0);
+        link.send(before, link_sim::Delivery::Unreliable, 0);
+        link.send(inside, link_sim::Delivery::Unreliable, 1);
+        let delivered = link.deliver(f64::INFINITY);
+        assert_eq!(delivered.len(), 2, "{delivered:?}");
+        assert!(
+            (delivered[0].0 - before - 40.0).abs() < 1e-6,
+            "{delivered:?}"
+        );
+        let released = hold.at_ms + hold.ms + 40.0;
+        assert!(
+            (0.0..1.2).contains(&(delivered[1].0 - released)),
+            "{delivered:?}"
+        );
     }
 
     /// a stall from a random point of its period, repeated a spread off it, is the link model's
@@ -535,6 +566,7 @@ mod tests {
             start_spread_ms,
             spread_ms,
             seed: 0,
+            on_command: false,
         };
         let wifi = find("wifi-spike").unwrap().net().unwrap();
         assert_eq!(
@@ -624,7 +656,7 @@ mod tests {
     /// difference: `fifo` holds the order, `uniform` does not
     #[test]
     fn the_fifo_cases_keep_the_order_their_uniform_twins_do_not() {
-        use crate::link_sim::{Delivery, Link};
+        use comms::link_sim::{Delivery, Link};
         // sends `every_ms` apart, and how many arrive before one sent earlier: 25 ms, closer than
         // the sender's ten inputs a second, so a uniform jitter reorders many
         let overtaken = |spec: LinkSpec, every_ms: f64| {
@@ -820,5 +852,262 @@ mod tests {
             }
         }
         assert_eq!(waits, 1, "`aoi-exit` comes back to the observer");
+    }
+
+    /// What a link does with a steady stream, and around a hold, a stall and a change of profile,
+    /// computed from what the profiles' fields mean. The end-to-end tool's fault link, a relay of
+    /// real packets, is held to the same file, which says how each number is counted.
+    #[derive(Deserialize)]
+    struct Conformance {
+        packets: u32,
+        every_ms: f64,
+        wire_bytes: usize,
+        profiles: Vec<Steady>,
+        holds: Vec<Held>,
+        blocks: Vec<Block>,
+        refused: Vec<Hop>,
+    }
+
+    #[derive(Deserialize)]
+    struct Steady {
+        name: String,
+        profile: Hop,
+        expected: BTreeMap<String, Expected>,
+    }
+
+    #[derive(Deserialize)]
+    struct Expected {
+        value: f64,
+        tolerance: f64,
+    }
+
+    #[derive(Deserialize)]
+    struct Held {
+        name: String,
+        profile: Hop,
+        hold: HeldEvery,
+        expected: BTreeMap<String, Expected>,
+    }
+
+    /// A hold of `ms`, first at `at_ms` and again every `every_ms`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct HeldEvery {
+        at_ms: f64,
+        ms: f64,
+        every_ms: f64,
+    }
+
+    #[derive(Deserialize)]
+    struct Block {
+        name: String,
+        profiles: Vec<ProfileFrom>,
+        sent_ms: Vec<f64>,
+        arrive_ms: Vec<f64>,
+    }
+
+    #[derive(Deserialize)]
+    struct ProfileFrom {
+        from_ms: f64,
+        profile: Hop,
+    }
+
+    fn conformance() -> Conformance {
+        serde_json::from_str(include_str!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/rendering/bevy-explorer/source/local-harness/replication/link_conformance.json"
+        )))
+        .unwrap()
+    }
+
+    /// The hop's conditions with its stall, which counts from `from_ms`.
+    fn hop_from(hop: &Hop, from_ms: f64) -> LinkSpec {
+        LinkSpec {
+            stall: hop.stall().unwrap().map(|stall| stall.shifted(from_ms)),
+            ..hop.spec().unwrap()
+        }
+    }
+
+    /// A link that carries packets by their number and payload size.
+    fn conformance_link(spec: LinkSpec) -> link_sim::Link<(usize, usize)> {
+        link_sim::Link::new(spec, 1).sized(|(_, bytes)| *bytes)
+    }
+
+    #[test]
+    fn the_link_model_impairs_a_stream_as_the_fault_link_does() {
+        let file = conformance();
+        let payload = file.wire_bytes - link_sim::WIRE_OVERHEAD_BYTES;
+        let mut off = Vec::new();
+        for Steady {
+            name,
+            profile,
+            expected,
+        } in &file.profiles
+        {
+            let mut link = conformance_link(hop_from(profile, 0.0));
+            for n in 0..file.packets {
+                let sent = f64::from(n) * file.every_ms;
+                link.send(sent, link_sim::Delivery::Unreliable, (n as usize, payload));
+            }
+            let arrived = link.deliver(f64::INFINITY);
+            let count = arrived.len() as f64;
+            let mut lost = vec![true; file.packets as usize];
+            let (mut newest, mut overtaken) = (0, 0u32);
+            let mut delays = Vec::with_capacity(arrived.len());
+            for (at, (n, _)) in &arrived {
+                lost[*n] = false;
+                overtaken += u32::from(*n < newest);
+                newest = newest.max(*n);
+                delays.push(at - *n as f64 * file.every_ms);
+            }
+            delays.sort_by(f64::total_cmp);
+            let quantile = |share: f64| delays[(share * count) as usize];
+            let losses = lost.iter().filter(|lost| **lost).count() as f64;
+            let runs = lost.chunk_by(|a, b| a == b).filter(|run| run[0]).count();
+            assert_eq!(expected.len(), 6, "{name}");
+            for (what, Expected { value, tolerance }) in expected {
+                let got = match what.as_str() {
+                    "loss_pct" => 100.0 * losses / f64::from(file.packets),
+                    "mean_burst" => losses / runs.max(1) as f64,
+                    "reordered_pct" => 100.0 * f64::from(overtaken) / count,
+                    "duplicated_pct" => 100.0 * link.stats().duplicated as f64 / count,
+                    "p50_ms" => quantile(0.5),
+                    "p95_ms" => quantile(0.95),
+                    other => panic!("an unknown statistic `{other}`"),
+                };
+                // the file rounds to two decimals
+                if (got - value).abs() > tolerance + 0.005 {
+                    off.push(format!(
+                        "{name}: {what} {got:.2}, not {value} ± {tolerance}"
+                    ));
+                }
+            }
+        }
+        assert!(off.is_empty(), "{off:#?}");
+    }
+
+    /// a hold lets what is on its way arrive when it is due, and the first packet sent once it has
+    /// started waits the rest of it
+    #[test]
+    fn the_link_model_holds_a_stream_as_the_fault_link_does() {
+        let file = conformance();
+        assert!(file.holds.len() >= 2);
+        let payload = file.wire_bytes - link_sim::WIRE_OVERHEAD_BYTES;
+        let sent = |n: usize| n as f64 * file.every_ms;
+        let first_at = |ms: f64| (ms / file.every_ms).ceil() as usize;
+        let count = file.packets as usize;
+        let mut off = Vec::new();
+        for Held {
+            name,
+            profile,
+            hold,
+            expected,
+        } in &file.holds
+        {
+            let stall = link_sim::Stall {
+                every_ms: Some(hold.every_ms),
+                ..link_sim::Stall::hold(hold.at_ms, hold.at_ms + hold.ms)
+            };
+            let mut link = conformance_link(LinkSpec {
+                stall: Some(stall),
+                ..profile.spec().unwrap()
+            });
+            for n in 0..count {
+                link.send(sent(n), link_sim::Delivery::Unreliable, (n, payload));
+            }
+            let arrived = link.deliver(f64::INFINITY);
+            assert_eq!(arrived.len(), count, "{name}");
+            let mut delays = vec![0.0; count];
+            let mut in_hold = 0u32;
+            for (at, (n, _)) in &arrived {
+                delays[*n] = at - sent(*n);
+                let since = at - hold.at_ms;
+                in_hold += u32::from(since >= 0.0 && since % hold.every_ms < hold.ms);
+            }
+            let holds: Vec<f64> = (0u32..)
+                .map(|k| hold.at_ms + f64::from(k) * hold.every_ms)
+                .take_while(|from| *from <= sent(count - 1))
+                .collect();
+            let first_held: f64 = holds.iter().map(|from| delays[first_at(*from)]).sum();
+            let mut before: Vec<f64> = holds
+                .iter()
+                .flat_map(|from| &delays[first_at(from - 200.0)..first_at(*from)])
+                .copied()
+                .collect();
+            before.sort_by(f64::total_cmp);
+            delays.sort_by(f64::total_cmp);
+            assert_eq!(expected.len(), 6, "{name}");
+            for (what, Expected { value, tolerance }) in expected {
+                let got = match what.as_str() {
+                    "before_p50_ms" => before[before.len() / 2],
+                    "before_max_ms" => before[before.len() - 1],
+                    "in_hold" => f64::from(in_hold) / holds.len() as f64,
+                    "first_held_ms" => first_held / holds.len() as f64,
+                    "p50_ms" => delays[count / 2],
+                    "p95_ms" => delays[count * 95 / 100],
+                    other => panic!("an unknown statistic `{other}`"),
+                };
+                // the file rounds to two decimals
+                if (got - value).abs() > tolerance + 0.005 {
+                    off.push(format!(
+                        "{name}: {what} {got:.2}, not {value} ± {tolerance}"
+                    ));
+                }
+            }
+        }
+        assert!(off.is_empty(), "{off:#?}");
+    }
+
+    #[test]
+    fn the_link_model_blocks_and_changes_profile_as_the_fault_link_does() {
+        let file = conformance();
+        let payload = file.wire_bytes - link_sim::WIRE_OVERHEAD_BYTES;
+        let mut off = Vec::new();
+        for block in &file.blocks {
+            for jitter_shape in [Jitter::Uniform, Jitter::Fifo, Jitter::NonReordering] {
+                let spec = |from: &ProfileFrom| LinkSpec {
+                    jitter_shape,
+                    ..hop_from(&from.profile, from.from_ms)
+                };
+                let (first, mut later) = block.profiles.split_first().unwrap();
+                let mut link = conformance_link(spec(first));
+                for (n, sent) in block.sent_ms.iter().enumerate() {
+                    while let Some((next, rest)) = later
+                        .split_first()
+                        .filter(|(next, _)| next.from_ms <= *sent)
+                    {
+                        link.set_spec(spec(next));
+                        later = rest;
+                    }
+                    link.send(*sent, link_sim::Delivery::Unreliable, (n, payload));
+                }
+                assert!(later.is_empty(), "{}", block.name);
+                let mut arrived = link.deliver(f64::INFINITY);
+                arrived.sort_by_key(|(_, (n, _))| *n);
+                let arrive: Vec<f64> = arrived.iter().map(|(at, _)| *at).collect();
+                // the file has a block let its packets out at once, a stall one behind the other
+                let drained = 1.0 + link_sim::STALL_DRAIN_MS * block.sent_ms.len() as f64;
+                let as_the_file = arrive.len() == block.arrive_ms.len()
+                    && arrive
+                        .iter()
+                        .zip(&block.arrive_ms)
+                        .all(|(at, expected)| (-1e-6..drained).contains(&(at - expected)));
+                if !as_the_file {
+                    off.push(format!(
+                        "{}, {jitter_shape:?}: {arrive:?}, not {:?}",
+                        block.name, block.arrive_ms
+                    ));
+                }
+            }
+        }
+        assert!(off.is_empty(), "{off:#?}");
+    }
+
+    #[test]
+    fn a_loss_its_bursts_cannot_reach_is_refused() {
+        for hop in conformance().refused {
+            let error = hop.spec().unwrap_err();
+            assert!(error.contains("burst"), "{error}");
+        }
     }
 }

@@ -7,6 +7,7 @@ web client) and two live sessions through a deployed Pulse server.
 | File | What it does |
 | --- | --- |
 | `cases.json` | The one list of cases every layer runs: each hop's network, the movement script, the tier, the layers it is meant for, and the references they compare with |
+| `link_conformance.json` | What a set of networks does to a stream of packets, which `link_sim` and the end-to-end tool's fault link are both tested against |
 | `reference-local.json` | What headed web sessions on a local server measured of 30 cases, on sdk7testscenes 20,40: every metric of `replication_metrics.py` with its spread over the runs, their number and the builds. The rig's tests hold it to `clean` and `n3` |
 | `reference-production.json` | The same of six cases, on that server with the path to a deployed one on every hop |
 | `reference-dcldev.json` | The same of eight cases, on the deployed server of dcl.dev |
@@ -31,8 +32,8 @@ over the first copy), `rate_kbps` with `queue_ms` (a bottleneck and the longest 
 queue; past it the send is dropped), `tail` (`pct`,
 `mean_ms`, `max_ms`) and `stall` (`ms`, `at_ms` from when the conditions take effect, `every_ms`,
 `spread_ms`). A stall without `at_ms` starts at a random point of its first period, and each
-repeat comes up to `spread_ms` either way from a period after the one before, never within 100 ms
-of the stall before, as the live relay places them; the models draw those points from the run's
+repeat comes up to `spread_ms` either way from a period after the one before, and with a `spread_ms`
+never within 100 ms of the stall before, as the live relay places them; the models draw those points from the run's
 seed, so a seed stalls at the same times on every run. `hold` blocks one hop for `ms` from the
 script's `hold` step. The rig, the self replica's recorder and the live runner record a case with a
 `hold` for the file's `after_hold_ms` past the end of its script, the player standing, so each sees
@@ -42,9 +43,11 @@ recorder's own; a live run plays `s62` for it). `model_gap` says what the rig an
 cannot model of a case; one that still runs is read with that limit, which the recorder writes into
 the recording's `.meta.json`. A field the file does not define fails the parse.
 
-A stall holds what it blocks and lets it out at its end, one send right behind the other; an outage
-that loses it is another fault, and no case has one. A script's step presses `keys`, taps one (down
-for the file's `tap_ms`, which every layer reads), waits `ms`, plays steps `during` it, or moves the
+A stall loses nothing: a packet on its way that would arrive meanwhile arrives as the stall ends, and one
+sent meanwhile sets out then and takes its delay, as on the live relay. It lets them out one right behind
+the other. A `hold` starts on command, as the live relay starts one: a packet that reached the relay
+before it arrives when it is due, even inside it. An outage that loses packets is another fault, and no case has one. A script's step presses
+`keys`, taps one (down for the file's `tap_ms`, which every layer reads), waits `ms`, plays steps `during` it, or moves the
 player with `move_to`: to `x` metres east and `z` north of where it stood when the script began, at
 one speed over `ms`, or at once when `ms` is 0. `start` is where a script that needs a place of its
 own begins (world metres, `z` north).
@@ -84,7 +87,7 @@ A rig cell whose network or scenario is missing from the file fails.
 
 A play of a case against the reference `production` or `dcldev` adds its `path_ms` to every hop, the observer's
 resync requests included: past the client's own network on the way up, and ahead of it on the way down,
-so it delays the stream but lengthens no hole (`LinkSpec::path_ms` in `crates/avatar/src/link_sim.rs`).
+so it delays the stream but lengthens no hole (`LinkSpec::path_ms` in `crates/comms/src/link_sim.rs`).
 The spec run takes the reference from `REPLICATION_SIM_REFERENCE`, the self replica from `/net_impair
 <case> --reference production`; unset, it is `local`, with no path. Live sessions on a local server
 with no path compare with `local`; on a deployed server the path is real and the tools add nothing.

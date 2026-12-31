@@ -597,6 +597,23 @@ mod tests {
         wire_bytes: usize,
         profiles: Vec<Expected>,
         holds: Vec<HeldExpected>,
+        blocks: Vec<Block>,
+        refused: Vec<LinkProfile>,
+    }
+
+    /// Packets sent at `sent_ms` under `profiles`, and when each arrives.
+    #[derive(Deserialize)]
+    struct Block {
+        name: String,
+        profiles: Vec<ProfileFrom>,
+        sent_ms: Vec<f64>,
+        arrive_ms: Vec<f64>,
+    }
+
+    #[derive(Deserialize)]
+    struct ProfileFrom {
+        from_ms: f64,
+        profile: LinkProfile,
     }
 
     #[derive(Deserialize)]
@@ -621,8 +638,8 @@ mod tests {
 
     fn conformance() -> Conformance {
         serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/link_conformance.json"
+            env!("DCL_ONE_ROOT"),
+            "/rendering/bevy-explorer/source/local-harness/replication/link_conformance.json"
         )))
         .unwrap()
     }
@@ -806,6 +823,57 @@ mod tests {
             keeps(name, expected, &measured, &mut wrong);
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn every_block_and_change_of_profile_delivers_as_the_shared_file_says() {
+        let file = conformance();
+        assert!(file.blocks.len() >= 9);
+        let mut wrong = Vec::new();
+        for block in &file.blocks {
+            for jitter in [Jitter::Uniform, Jitter::Fifo, Jitter::Nr] {
+                let mut path = Path::new(7);
+                let mut later = block.profiles.iter().peekable();
+                let mut arrived = Vec::new();
+                for (index, sent_ms) in block.sent_ms.iter().enumerate() {
+                    while let Some(next) = later.next_if(|next| next.from_ms <= *sent_ms) {
+                        let profile = LinkProfile {
+                            jitter,
+                            ..next.profile
+                        };
+                        profile.validate().unwrap();
+                        path.begin(next.from_ms, profile);
+                    }
+                    arrived.extend(path.arrived(*sent_ms));
+                    assert_ne!(path.send(*sent_ms, BYTES, index), Sent::Lost);
+                }
+                assert!(later.next().is_none(), "{}", block.name);
+                arrived.extend(path.arrived(f64::INFINITY));
+                arrived.sort_by_key(|(_, index)| *index);
+                let as_the_file = arrived.len() == block.arrive_ms.len()
+                    && arrived
+                        .iter()
+                        .zip(&block.arrive_ms)
+                        .all(|((at_ms, _), expected)| (at_ms - expected).abs() < 1e-6);
+                if !as_the_file {
+                    wrong.push(format!(
+                        "{}, {jitter:?}: {arrived:?}, not {:?}",
+                        block.name, block.arrive_ms
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_loss_its_bursts_cannot_reach_is_refused() {
+        let refused = conformance().refused;
+        assert!(!refused.is_empty());
+        for profile in refused {
+            let error = profile.validate().unwrap_err().to_string();
+            assert!(error.contains("burst"), "{error}");
+        }
     }
 
     #[test]

@@ -2,12 +2,10 @@
 //! ([`crate::link_cases`]), non-reordering twins of some, and any of their parameters changed.
 
 use bevy::prelude::*;
+use comms::link_sim::{HostPath, Jitter, LinkSpec, Net, Stall, Tail, TRUNCATION_STD};
 use serde_json::json;
 
-use crate::{
-    link_cases::{find, net},
-    link_sim::{HostPath, Jitter, LinkSpec, Net, Stall, Tail, TRUNCATION_STD},
-};
+use crate::link_cases::{find, net};
 
 /// Clean, with the non-reordering jitter for its parameters to change.
 const CUSTOM: Net = Net::both(
@@ -272,8 +270,18 @@ fn changed_net(mut net: Net, changes: &Changes) -> Result<Net, String> {
     if let Some(on) = changes.hosts {
         net = net.with_hosts(on);
     }
-    check_non_reordering("observer's", &net.pulse)?;
-    check_non_reordering("sender's", &net.sender_hop())?;
+    for (path, spec) in [("observer's", &net.pulse), ("sender's", &net.sender_hop())] {
+        check_non_reordering(path, spec)?;
+        if spec.loss > spec.most_loss() {
+            return Err(format!(
+                "the {path} hop loses at most a share of {:.3} in runs of --burst {}: give less \
+                 than --loss {}",
+                spec.most_loss(),
+                spec.burst_len,
+                spec.loss
+            ));
+        }
+    }
     // a reference is part of the case it plays, not a change to it
     let changed = Changes {
         reference: None,
@@ -479,6 +487,13 @@ mod tests {
             ..Default::default()
         })
         .contains("--burst"));
+        // one send in ten passes, but runs of 2 pass at least one in three
+        assert!(refused(Changes {
+            loss: Some(0.9),
+            burst: Some(2.0),
+            ..Default::default()
+        })
+        .contains("--burst"));
         assert!(refused(Changes {
             jitter_shape: Some("gauss".into()),
             ..Default::default()
@@ -576,7 +591,7 @@ mod tests {
         let pause = from_now(&net("pause-1.0"), 10_000.0);
         assert_eq!(
             pause.sender_hop().stall,
-            Some(Stall::once(13_500.0, 14_500.0))
+            Some(Stall::hold(13_500.0, 14_500.0))
         );
     }
 

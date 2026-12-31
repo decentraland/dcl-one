@@ -30,6 +30,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use comms::link_sim::LinkSpec;
 use serde_json::{json, Value};
 
 use super::{
@@ -38,10 +39,7 @@ use super::{
     source::{Scenario, SOURCE_FRAME},
     Net,
 };
-use crate::{
-    link_sim::LinkSpec,
-    self_replica::record::{playback_json, round, yaw_degrees, FORMAT},
-};
+use crate::self_replica::record::{playback_json, round, yaw_degrees, FORMAT};
 
 /// The directory a cell's runs are written to, from `REPLICATION_SIM_DUMP`; `None` when unset.
 pub(super) fn dir() -> Option<PathBuf> {

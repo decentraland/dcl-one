@@ -33,6 +33,7 @@ MACOS = ('tooling/dev*', 'tooling/catalyst-test*', 'tooling/tests/test_catalyst_
 # source whose compiled code is the same on both platforms. Main pushes still run them on macOS.
 LINUX_ONLY = ('apps/sites/**', 'apps/bevy-explorer/src/play/**', 'apps/creator-hub/packages/zip-extract/**',
               'rendering/bevy-explorer/source/local-harness/replication/cases.json',
+              'rendering/bevy-explorer/source/local-harness/replication/link_conformance.json',
               'tooling/*.py', 'tooling/tests/**', 'tooling/migration/**', 'services/catalyst/**', 'library/**', 'schemas/**',
               '.github/workflows/closed-pr-cache.yml', '.github/workflows/creator-hub-ci.yml',
               '.github/workflows/bevy-explorer-benchmark-dispatch.yml')
