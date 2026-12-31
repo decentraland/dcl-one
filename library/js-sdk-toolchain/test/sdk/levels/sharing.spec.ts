@@ -32,6 +32,26 @@ describe.each([
     for (const player of world.players) expect([player.userId, player.look()]).toEqual([player.userId, expected.sort()])
   }
 
+  describe('and a part has the last number that the Creator Hub gives one', () => {
+    // `LIMIT` in the inspector's `part-numbers.ts` is the one after it, and goes down with this one.
+    const LAST_PART = 511 * 2 ** 15 - 1
+
+    it('should have that part once, where it was moved to, also for who joins later', async () => {
+      const Gate = toFile({ 512: at(0), [LAST_PART]: { ...at(2, 512), ...sync(TRANSFORM) } })
+      const world = makeWorld({ Gate, Lamp })
+      const main = (player: Player) => void player.loader.slot('gate', { initial: 'Lamp' })
+      const a = await world.join('A', main)
+      await world.tick(LONG)
+      a.loader.slot('gate').load('Gate')
+      await world.tick(10)
+      a.Transform.getMutable(partAt(a, 2)).position.x = 7
+      await world.tick(10)
+      await world.join('B', main)
+      await world.tick(LONG)
+      seeAll(world, '0', '7')
+    })
+  })
+
   describe('and one hangs from something that each of them has another number for', () => {
     it('should have a level that an item of a level loads stand at that item for everyone', async () => {
       const world = makeWorld({ Room, Lamp })

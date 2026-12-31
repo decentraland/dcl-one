@@ -64,8 +64,8 @@ function searchQuery(msg: SearchPlacesRequest): string {
   if (msg.search !== '') params.push(`search=${queryValue(msg.search)}`)
   params.push(`offset=${msg.offset}`, `limit=${msg.limit}`, `order_by=${msg.orderBy}`, 'order=desc')
   if (!msg.favorites && msg.category !== '') params.push(`categories=${encodeURIComponent(msg.category)}`)
-  params.push('with_realms_detail=true', 'only_sdk7=true')
-  if (msg.favorites) params.push('only_favorites=true')
+  // The favourites are everything the user saved, whatever SDK built it.
+  params.push('with_realms_detail=true', msg.favorites ? 'only_favorites=true' : 'only_sdk7=true')
   return params.join('&')
 }
 

@@ -13,9 +13,11 @@ import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { type ShopClient } from "@shop/api/shop";
 import type { ChainId } from "@shop/model/chain";
 import { COLLECTION_DISCOUNT_COUPON, COUPON_MANAGER_ABI, COUPON_MANAGERS, type ContractData } from "@shop/market/lib/contracts";
+import { couponSignatureKeys, SIGNATURES_ABI } from "@shop/market/lib/signatureKeys";
 import { readContract } from "../../market/lib/rpc";
 import { networkOf, OFFCHAIN_MARKETPLACE_TYPES, randomSalt, signerFor, type TradeChecks } from "../../market/lib/trades";
-import { chainSalt, sendCall, signTypedData, waitForReceipt, type WaitOptions } from "../../market/lib/tx";
+import { confirmDiscountEnded } from "../../market/lib/confirmed-sales";
+import { bounded, chainSalt, EarlierMayRunError, READ_TIMEOUT_MS, sendCall, signTypedData, waitForReceipt, type WaitOptions } from "../../market/lib/tx";
 import { standardMerkleRoot } from "./merkle";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 
@@ -257,9 +259,9 @@ export function liveSaleStatus(sale: Pick<CreatorSale, "status" | "checks">, now
 /**
  * Upstream `endSale`: `CouponManager.cancelSignature([coupon])` from the creator's wallet, on the manager the
  * sale was SIGNED against (cancelling on another one changes nothing where the coupon redeems). The wallet
- * must already be on the sale's chain.
+ * must already be on the sale's chain. Null when an earlier try whose answer was lost had ended it already.
  */
-export async function endSale(opts: { provider: Eip1193Provider; review: ReviewToken; sale: CreatorSale; wait?: WaitOptions }): Promise<string> {
+export async function endSale(opts: { provider: Eip1193Provider; review: ReviewToken; sale: CreatorSale; wait?: WaitOptions }): Promise<string | null> {
   const { sale } = opts;
   const contracts = findCouponContracts(sale.chainId, sale.couponManager);
   if (!contracts) throw new Error(`The sale's coupon manager ${sale.couponManager} is not one this build knows on chain ${sale.chainId}`);
@@ -271,13 +273,32 @@ export async function endSale(opts: { provider: Eip1193Provider; review: ReviewT
     data: values.data as Hex,
     callerData: "0x" as Hex,
   };
-  const hash = await sendCall(opts.provider, { review: opts.review,
-    account: sale.signer,
-    chainId: sale.chainId,
-    to: contracts.couponManager.address,
-    abi: COUPON_MANAGER_ABI,
-    functionName: "cancelSignature",
-    args: [[onChainCoupon]],
-  });
-  return waitForReceipt(sale.chainId, hash, "Ending the sale", opts.wait);
+  /** Only what the chain proves: a read that fails is a no. */
+  const already = async () => {
+    const keys = couponSignatureKeys(onChainCoupon, sale.signer, { ...contracts.couponManager, chainId: sale.chainId });
+    const reads = keys.map((key) => bounded(readContract({ chainId: sale.chainId, address: contracts.couponManager.address, abi: SIGNATURES_ABI, functionName: "cancelledSignatures", args: [key] }), READ_TIMEOUT_MS).catch(() => false));
+    return (await Promise.all(reads)).includes(true);
+  };
+  const earlier = () => {
+    confirmDiscountEnded(sale.id, sale.signer);
+    return null;
+  };
+  if (opts.review.exit && (await already())) return earlier();
+  let hash: string;
+  try {
+    hash = await sendCall(opts.provider, { review: opts.review,
+      account: sale.signer,
+      chainId: sale.chainId,
+      to: contracts.couponManager.address,
+      abi: COUPON_MANAGER_ABI,
+      functionName: "cancelSignature",
+      args: [[onChainCoupon]],
+    });
+  } catch (e) {
+    if (e instanceof EarlierMayRunError && (await already())) return earlier();
+    throw e;
+  }
+  const ended = await waitForReceipt(sale.chainId, hash, "Ending the sale", opts.wait);
+  confirmDiscountEnded(sale.id, sale.signer);
+  return ended;
 }

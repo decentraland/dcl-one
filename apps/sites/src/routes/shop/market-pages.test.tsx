@@ -25,6 +25,7 @@ import { PENDING, STALL, fakeChain, fakeWallet, legacyBidStub, openListings, typ
 import { WalletSignInEndedError } from "@/data/lib/auth/wallet";
 import { patchManageCaches } from "@/features/shop/seller/lib/manage-cache";
 import { mountShop, testIdentity } from "./market-test-harness";
+import { payTheFee } from "@/features/shop/market/components/payFee.testing";
 import { resetUnconfirmedApprovalsForTests } from "@/features/shop/market/lib/mana";
 import { createBidTrade, resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
 import { resetShopQueries } from "@shop/discovery/queryCache";
@@ -2341,6 +2342,22 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         m.untouched();
       });
 
+      it("says that an email account's authorization may still go through when the relay's answer was lost, and nothing of a wallet", async () => {
+        const m = mount({ balance: 1000n * 10n ** 18n, bids: others(100) });
+        act(() => m.setHost({ walletKind: "managed" }));
+        const before = globalThis.fetch;
+        globalThis.fetch = (async (url: string, init?: RequestInit) => {
+          if (String(url).endsWith("/transactions")) throw new TypeError("Failed to fetch");
+          return before(url, init);
+        }) as typeof fetch;
+        await type("80");
+        await waitFor(() => expect(send()).toBeEnabled());
+        fireEvent.click(send());
+        expect(await screen.findByText("We couldn't confirm whether the transaction went through. It may still complete, so check before trying again.")).toBeInTheDocument();
+        expect(screen.getByRole("dialog")).not.toHaveTextContent(/wallet|Failed to fetch/i);
+        expect([m.wallet.signed.length, m.wallet.sent.length, m.posted.length]).toEqual([1, 0, 0]);
+      });
+
       it("says the approval stays when the offer after it is declined", async () => {
         vi.mocked(reportShopFailure).mockClear();
         const m = mount({ balance: 1000n * 10n ** 18n, bids: others(100) });
@@ -2407,6 +2424,114 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         expect(screen.queryByRole("dialog", { name: "Complete your offer" })).toBeNull();
         expect(screen.getByText("Choose a date after today.")).toBeInTheDocument();
         m.untouched();
+      });
+
+      describe("when the relay doesn't cover the authorization", () => {
+        const answers = (body: object, status = 503) => {
+          const before = globalThis.fetch;
+          let posts = 0;
+          globalThis.fetch = (async (url: string, init?: RequestInit) => {
+            if (!String(url).endsWith("/transactions")) return before(url, init);
+            posts++;
+            return new Response(JSON.stringify({ ok: false, ...body }), { status });
+          }) as typeof fetch;
+          return () => posts;
+        };
+
+        it("asks before its owner pays for it, approves exactly what was shown, and then signs the offer", async () => {
+          let sent = (): number => 0;
+          const m = await start({ allowance: () => (sent() ? 180n * WHOLE : 0n) });
+          sent = () => m.wallet.sent.length;
+          const posts = answers({ code: "high_congestion", not_sent: true });
+          press("Authorize");
+          const pays = await screen.findByTestId("shop-offer-pays");
+          expect(pays).toHaveTextContent("Network fees on Polygon are very high right now, so we can't cover this one. Nothing was sent. You can wait, or send it now from your wallet and pay the network fee.");
+          expect(pays).toHaveTextContent("This only authorizes your MANA. You sign the offer in the next step.");
+          expect(screen.getByTestId("shop-offer-pays-fee")).toHaveTextContent("POL for the network fee");
+          expect([posts(), m.wallet.sent.length]).toEqual([1, 0]);
+          await payTheFee(pays);
+          fireEvent.click(await screen.findByRole("button", { name: "Sign offer" }));
+          expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+          expect(decodeFunctionData({ abi: ERC20_ABI, data: m.wallet.sent[0]!.data as Hex })).toMatchObject({ functionName: "approve", args: [expect.stringMatching(new RegExp(MARKET, "i")), 180n * WHOLE] });
+          expect([posts(), m.wallet.sent.length, m.posted.length]).toEqual([1, 1, 1]);
+        });
+
+        it("approves again over a try that may still go through only once its owner is warned and chooses to", async () => {
+          const m = await start();
+          const posts = answers({ code: "high_congestion", not_sent: true });
+          press("Authorize");
+          const pays = await screen.findByTestId("shop-offer-pays");
+          m.wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+          await payTheFee(pays);
+          expect(await screen.findByText(/^We couldn't confirm whether the transaction went through\./)).toBeInTheDocument();
+          fireEvent.click(await screen.findByRole("button", { name: "Authorize" }));
+          const warned = await screen.findByTestId("shop-offer-warned");
+          expect(warned).toHaveTextContent("We couldn't confirm your last try. It may still go through, so wait a few minutes before you try again.");
+          expect([posts(), m.wallet.sent.length]).toEqual([1, 0]);
+          fireEvent.click(within(warned).getByRole("button", { name: "Try again" }));
+          expect(await screen.findByTestId("shop-offer-pays")).toHaveTextContent("you may pay the network fee twice.");
+          expect([posts(), m.wallet.sent.length]).toEqual([2, 0]);
+        });
+
+        it("says that it may still go through when the relay's answer was lost, and asks again only at the same nonce, where one of the two can run", async () => {
+          const m = await start();
+          const before = globalThis.fetch;
+          let posts = 0;
+          globalThis.fetch = (async (url: string, init?: RequestInit) => {
+            if (!String(url).endsWith("/transactions")) return before(url, init);
+            posts++;
+            throw new TypeError("Failed to fetch");
+          }) as typeof fetch;
+          press("Authorize");
+          expect(await screen.findByText("We couldn't confirm whether the transaction went through. It may still complete, so check before trying again.")).toBeInTheDocument();
+          expect(screen.queryByTestId("shop-offer-pays")).toBeNull();
+          expect([posts, m.wallet.signed.length]).toEqual([1, 1]);
+          globalThis.fetch = before;
+          press("Authorize");
+          expect(await screen.findByRole("button", { name: "Sign offer" })).toBeInTheDocument();
+          const nonces = m.wallet.signed.map((data) => (data as { message: { nonce: unknown } }).message.nonce);
+          expect(nonces[1]).toEqual(nonces[0]);
+          expect([m.wallet.signed.length, m.wallet.sent.length, m.posted.length]).toEqual([2, 0, 0]);
+        });
+
+        it("goes back to the form, with nothing sent, when the other open offers changed after it was turned down", async () => {
+          let open = [100];
+          const m = await start({ bids: { method: "GET", path: /^\/v1\/bids$/, reply: (request) => others(...open).reply(request) } });
+          answers({ code: "high_congestion", not_sent: true });
+          press("Authorize");
+          const pays = await screen.findByTestId("shop-offer-pays");
+          open = [100, 50];
+          await act(() => m.client.refetchQueries({ queryKey: ["offer-allowance"] }));
+          await payTheFee(pays);
+          expect(await screen.findByRole("form", { name: /^Offer on/ })).toBeInTheDocument();
+          expect(screen.queryByTestId("shop-offer-pays")).toBeNull();
+          expect(m.wallet.sent).toHaveLength(0);
+        });
+
+        it.each([
+          ["the relay doesn't say that it sent nothing", { code: "high_congestion" }, 503],
+          ["it only asks to wait", { code: "rate_limited", not_sent: true }, 429],
+        ])("never offers it when %s", async (_, body, status) => {
+          const m = await start();
+          answers(body, status);
+          press("Authorize");
+          expect(await within(complete()).findByRole("alert")).toBeInTheDocument();
+          expect(screen.queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
+          expect(m.wallet.sent).toHaveLength(0);
+        });
+
+        it.each([
+          ["to try again later when it says that it would fail", { code: "invalid_transaction", message: "execution reverted", not_sent: true }, /^This can't be done right now, and nothing was sent\. Try again later\.$/],
+          ["that it can't tell when it doesn't say that it sent nothing", { code: "invalid_transaction", message: "execution reverted" }, /^We couldn't confirm whether the transaction went through\./],
+        ])("tells an email account %s", async (_, body, says) => {
+          const m = await start();
+          act(() => m.setHost({ walletKind: "managed" }));
+          answers(body, 400);
+          press("Authorize");
+          expect((await within(complete()).findByRole("alert")).textContent).toMatch(says);
+          expect(screen.queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
+          expect(m.wallet.sent).toHaveLength(0);
+        });
       });
 
       it("goes straight to the signature when they are authorized already", async () => {
@@ -2990,7 +3115,9 @@ describe("Accept a bid", () => {
     fireEvent.change(within(confirm).getByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: price.replace(/,/g, "") } });
     fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
     expect(await screen.findByTestId("shop-accept-done")).toHaveTextContent(`You sold Neon Jacket for ${price} MANA. Any fees and royalties came out of that amount before it reached your wallet.`);
-    expect(wallet.sent[0]!.data.slice(0, 10)).toBe("0xb88d4fde");
+    // The relay sent it: the wallet only signed.
+    const accepted = decodeFunctionData({ abi: COLLECTION_V2_ABI, data: relayed[0]! }).args![1] as Hex;
+    expect([accepted.slice(0, 10), wallet.sent.length]).toEqual(["0xb88d4fde", 0]);
     // The list still has the offers until it learns of the sale: no other can be accepted.
     expect(within(row).queryByRole("button", { name: "Accept" })).toBeNull();
   });
@@ -3006,7 +3133,14 @@ describe("Accept a bid", () => {
     const open = (path = `/shop/token/${BOOK.collection}/105312/bids`) =>
       mountShop({ path, who: "web3", wallet, routes: [nfts([token]), openListings(), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }] });
     open();
-    if (ended === "shop-accept-unknown") wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+    if (ended === "shop-accept-unknown") {
+      const before = globalThis.fetch;
+      globalThis.fetch = (async (url: string, init?: RequestInit) => {
+        const answer = await before(url, init);
+        if (String(url).endsWith("/transactions")) throw new TypeError("Failed to fetch");
+        return answer;
+      }) as typeof fetch;
+    }
     // The network's answer is waited for minutes: the clock moves past that wait at once.
     else vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
     const row = (await screen.findByTestId("shop-token-bid")).closest("tr")!;
@@ -3022,14 +3156,14 @@ describe("Accept a bid", () => {
     // The list still has the offer until it learns how the acceptance ended: it can't be accepted again meanwhile.
     expect(within(screen.getByTestId("shop-token-bid").closest("tr")!).queryByRole("button", { name: "Accept" })).toBeNull();
     // Nor once the offers are opened again, by hand or from a link to this one.
-    const sends = wallet.sent.length;
+    expect([relayed.length, wallet.sent.length]).toEqual([1, 0]);
     for (const path of [`/shop/token/${BOOK.collection}/105312/bids`, `/shop/token/${BOOK.collection}/105312/bids?bid=${legacy.id}`]) {
       cleanup();
       open(path);
       expect(within((await screen.findByTestId("shop-token-bid")).closest("tr")!).queryByRole("button", { name: "Accept" })).toBeNull();
       expect(screen.queryByTestId("shop-accept")).toBeNull();
     }
-    expect(wallet.sent).toHaveLength(sends);
+    expect([relayed.length, wallet.sent.length]).toEqual([1, 0]);
   });
 
   it("an acceptance the network is still taking can't be sent again from the page once it is left and opened again", async () => {
@@ -3046,9 +3180,9 @@ describe("Accept a bid", () => {
     const price = formatMana(bidPrice(legacy)!, { group: true });
     fireEvent.change(within(confirm).getByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: price.replace(/,/g, "") } });
     fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
-    // The wallet sent it, and the network's answer is still awaited when the page is left.
+    // The relay sent it, and the network's answer is still awaited when the page is left.
     await act(() => vi.advanceTimersByTimeAsync(2_000));
-    expect(wallet.sent).toHaveLength(1);
+    expect(relayed).toHaveLength(1);
     for (const path of [`/shop/token/${BOOK.collection}/105312/bids`, `/shop/token/${BOOK.collection}/105312/bids?bid=${legacy.id}`]) {
       cleanup();
       open(path);
@@ -3058,7 +3192,7 @@ describe("Accept a bid", () => {
     // Still not once that first one stops waiting.
     await act(() => vi.advanceTimersByTimeAsync(200_000));
     expect(within(screen.getByTestId("shop-token-bid").closest("tr")!).queryByRole("button", { name: "Accept" })).toBeNull();
-    expect(wallet.sent).toHaveLength(1);
+    expect([relayed.length, wallet.sent.length]).toEqual([1, 0]);
   });
 
   it("an acceptance the owner declined can be confirmed again, once the page is opened again too", async () => {
@@ -3068,7 +3202,7 @@ describe("Accept a bid", () => {
     const legacy = { ...LEGACY_BID_ROW, seller: wallet.address };
     const open = () => mountShop({ path: `/shop/token/${BOOK.collection}/105312/bids`, who: "web3", wallet, routes: [nfts([token]), openListings(), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }] });
     open();
-    wallet.failNext("eth_sendTransaction", Object.assign(new Error("User rejected the request."), { code: 4001 }));
+    wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("User rejected the request."), { code: 4001 }));
     fireEvent.click(within((await screen.findByTestId("shop-token-bid")).closest("tr")!).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
     const price = formatMana(bidPrice(legacy)!, { group: true });
@@ -3202,7 +3336,7 @@ describe("Accept a bid", () => {
     fireEvent.change(typed, { target: { value: "14.000000000000000001" } });
     fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
     expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
-    expect(wallet.sent).toHaveLength(1);
+    expect([relayed.length, wallet.sent.length]).toEqual([1, 0]);
   });
 
   it("sorts the bids, and says when there are none, with a way to offer for anyone but the owner", async () => {

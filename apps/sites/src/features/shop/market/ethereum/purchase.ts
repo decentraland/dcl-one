@@ -1387,21 +1387,7 @@ export async function readEthereumFee(purchase: Extract<EthereumPurchase, { kind
   }
 }
 
-/**
- * The ETH `account` pays its own fees with on `chainId`, read alone: for a wallet's reading whose fee couldn't be told
- * again, to set against the fee the last one told. Null while it can't be read; "not-its-own" once the account has code,
- * whose own ETH `readEthereumFee` doesn't count either.
- */
-export async function readEthereumHeld(account: string, chainId: EthereumChainId, sleep: Sleep): Promise<bigint | null | "not-its-own"> {
-  const block = await headBlock(chainId).catch(() => null);
-  if (block === null) return null;
-  const [code, balance] = await Promise.all([
-    onceBlockIsThere(() => codeAt(chainId, account, block), sleep).catch(() => null),
-    onceBlockIsThere(() => balanceAt(chainId, account, block), sleep).catch(() => null),
-  ]);
-  if (code === null) return null;
-  return code === "0x" ? balance : "not-its-own";
-}
+export { readHeld as readEthereumHeld } from "./chain";
 
 /** A purchase's fee with what taking over a used NAME's ENS record adds, when it has to be (`record`). */
 const withRecordFee = ({ likely, max }: { likely: bigint; max: bigint }, record: boolean, terms: FeeTerms): { likely: bigint; max: bigint } =>

@@ -126,7 +126,7 @@ function orderDeps(session: Session, chainId: number, review?: ReviewToken) {
       )(trade)
     },
     // A prepared order's replacement is stored only while its review lasts, checked again around every signed request.
-    createTrade: (trade: TradeCreation) => createTrade(session.address, trade, review ? { live } : undefined)
+    createTrade: (trade: TradeCreation) => createTrade(session.address, trade, review ? { live, seen: undefined } : undefined)
   }
 }
 
@@ -177,7 +177,7 @@ export function usePreparedOrder(
       else setState({ kind: 'unread' })
     }
     // Ends with this read: on close, on a new read, or once anything it was read for changes.
-    const review: ReviewToken = { live: () => current && held() }
+    const review: ReviewToken = { live: () => current && held(), seen: undefined }
     prepareOrderCancel(ref, listing, session.address, chainId, { fetchTrade }).then(
       order => settle({ kind: 'ready', order, review }),
       error =>

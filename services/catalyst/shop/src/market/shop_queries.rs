@@ -1145,12 +1145,28 @@ pub(super) fn item_resales(
     };
     let rows = BranchRows::Resale(net, state.settings.catalogue().chain_id(net));
     let inner = unified_inner(b, f, rate, &now_p, &[rows]);
-    format!(
+    let visible = format!(
         "SELECT DISTINCT ON (u.trade_id) u.*
          FROM ({inner}) u
          WHERE u.trade_id IS NOT NULL AND u.token_id IS NOT NULL
            AND u.usd_wei > 0 AND u.usd_wei <= {MAX_USD_WEI}::numeric
          ORDER BY u.trade_id, u.usd_wei, u.token_id::numeric, u.source"
+    );
+    if net != ChainNet::Ethereum {
+        return visible;
+    }
+    // Both rows must independently qualify in this read. Never suppress
+    // the only remaining trade, or let a stale hint choose another token.
+    format!(
+        "WITH visible AS MATERIALIZED ({visible})
+         SELECT v.* FROM visible v
+         WHERE NOT EXISTS (
+             SELECT 1 FROM shop.trade_replacement r
+             JOIN shop.trades t ON t.id = r.old_id AND t.hashed_signature = r.old_signature_hash
+             JOIN visible n ON n.trade_id = r.new_id::text
+             WHERE r.old_id = v.trade_id::uuid AND r.hide_until > {now_p}
+               AND (n.signer, n.contract_address, n.token_id) = (v.signer, v.contract_address, v.token_id)
+               AND n.created_at > v.created_at)"
     )
 }
 

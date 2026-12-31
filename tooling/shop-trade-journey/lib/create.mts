@@ -4,7 +4,7 @@ import { waitUntil } from "../../../library/async/index.ts";
 import type { StepTools } from "./evidence.mts";
 
 /** An item to make. `credits`: what to sell it for, or not at all. */
-export type NewItem = { name: string; credits?: number };
+export type NewItem = { name: string; credits?: number; emote?: boolean };
 export type NewCollection = { name: string; items: NewItem[] };
 /** A collection as its page says it is. */
 export type Found = { id: string; status: string };
@@ -15,10 +15,10 @@ const DRAWN_MS = 3 * 60_000;
 /** The site reads a publication, or a new seller, from the chain some blocks later. */
 const INDEXED_MS = 15 * 60_000;
 
-/** For a page's init script: the contact email is written here, and no picture or video shows it. */
+/** For a page's init script: the contact email is written in these, and no picture or video shows it. */
 export const COVER_EMAIL = `addEventListener("DOMContentLoaded", () => {
   const style = document.createElement("style");
-  style.textContent = '[data-testid="publish-email-input"]{color:transparent!important;background:#8a8494!important}';
+  style.textContent = '[data-testid="publish-email-input"],[data-testid="notify"] input{color:transparent!important;background:#8a8494!important}';
   document.head.append(style);
 });`;
 
@@ -67,12 +67,16 @@ async function picks(page: Page, select: string, value: string): Promise<void> {
 
 /** How many there can be of a common item. */
 export const COMMON_SUPPLY = 100_000;
-/** Adds an item with this model to the draft on the page, as a common hat. */
+export function seedModel(item: NewItem) {
+  return new URL("../../creators-e2e/fixtures/files/" + (item.emote ? "emote.glb" : "hat.glb"), import.meta.url);
+}
+
+/** Create detects the kind from the model and offers the matching categories. */
 export async function addsItem(page: Page, item: NewItem, model: Buffer, see: Pick<StepTools, "shot">): Promise<void> {
   await page.getByTestId("add-items-input").setInputFiles({ name: `${item.name}.glb`, mimeType: "model/gltf-binary", buffer: model });
   await page.getByTestId("draft-form").waitFor({ timeout: DRAWN_MS });
   await page.getByTestId("item-name").fill(item.name);
-  await picks(page, "item-category", "hat");
+  await picks(page, "item-category", item.emote ? "greetings" : "hat");
   await picks(page, "item-rarity", "common");
   const finish = page.locator('[data-testid="add-items-finish"]:enabled:not([aria-disabled="true"])');
   await finish.waitFor({ timeout: DRAWN_MS });

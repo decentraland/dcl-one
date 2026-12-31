@@ -114,6 +114,21 @@ CREATE INDEX idx_trades_created_at ON shop.trades (created_at DESC);
 -- from every trade's received asset.
 CREATE INDEX idx_trades_type_expires ON shop.trades (type, expires_at);
 
+-- A signed replacement can arrive before publication of the previous
+-- signature's cancellation. Only the two item detail reads consult this.
+-- running build: shop.trade_replacement.trade_replacement_old_id_fkey deleting the old trade deletes its hint, and writers never change a trade ID
+-- running build: shop.trade_replacement.trade_replacement_new_id_fkey deleting the replacement clears its nullable reference, and writers never change a trade ID
+CREATE TABLE shop.trade_replacement (
+    old_id uuid PRIMARY KEY REFERENCES shop.trades(id) ON DELETE CASCADE,
+    old_signature_hash text NOT NULL,
+    new_id uuid REFERENCES shop.trades(id) ON DELETE SET NULL,
+    hide_until timestamp without time zone NOT NULL,
+    forget_after timestamp without time zone NOT NULL,
+    CHECK (old_id <> new_id)
+);
+CREATE INDEX trade_replacement_new_idx ON shop.trade_replacement (new_id);
+CREATE INDEX trade_replacement_expiry_idx ON shop.trade_replacement (forget_after);
+
 CREATE TABLE shop.trade_assets (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     trade_id uuid NOT NULL REFERENCES shop.trades(id) ON DELETE CASCADE,
