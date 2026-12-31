@@ -159,6 +159,34 @@ describe("the item page's SSR data", () => {
     expect(metaKeys(unnamed)).toEqual([]);
     expect(unnamed.data.seo).toMatchObject({ title: "Green Cap", description: "Green Cap from Sea Things in the Decentraland Shop." });
   });
+
+  it("a token page on Ethereum keeps the token's read and its item's to one read's budget between them", async () => {
+    const deadlines: AbortController[] = [];
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+      const controller = new AbortController();
+      deadlines.push(controller);
+      return controller.signal;
+    });
+    onTestFinished(() => timeout.mockRestore());
+    const itemAsked = deferred();
+    const token = { nft: { id: `${C}-1712`, contractAddress: C, tokenId: "1712", itemId: "2", name: "Green Cap", image: "", category: "wearable", network: "ETHEREUM", chainId: 1, owner: "0x2", data: {} }, order: null };
+    // Only the token's read answers: its item's starts without waiting for the collection's.
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/shop-api/v1/nfts") return Response.json({ data: [token], total: 1 });
+      if (url.searchParams.get("itemId") === "2") itemAsked.resolve();
+      return new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason as Error)));
+    }) as typeof fetch;
+    const client = createShopClient({ base: "http://node.test", mode: "canonical", signer: null, transport: fetchTransport(fetchImpl) });
+    const load = loadShopPage("tokenDetail", { request: request(`/shop/token/${C}/1712`), params: { contractAddress: C, tokenId: "1712" }, client, now, env: {} });
+    await itemAsked.promise;
+    // The item's own deadline, the last one made, is still running.
+    for (const deadline of deadlines.slice(0, -1)) deadline.abort(new DOMException("Request deadline exceeded", "TimeoutError"));
+    const { data, status } = await load;
+    expect(status).toBe(200);
+    expect(data.queries.map(([key]) => key[0])).toEqual(["token"]);
+    expect(data.seo).toMatchObject({ title: "Green Cap" });
+  });
 });
 
 describe("the page's flags, read by the server", () => {

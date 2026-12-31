@@ -255,22 +255,31 @@ async function itemPage(ctx: ReadCtx, client: ShopClient, params: ShopLoadInput[
     const answer = await settle(publicRead(itemCtx, JSON.stringify(key), read, SHOP_SSR_STALE_MS, missIsFinal));
     return answer.ok ? { ok: true as const, key, ...answer.value } : answer;
   };
+  const budget = deadline(request);
+  // The owner changes with every transfer: read for this document only.
+  const readOwned = token ? settle(fetchTokenById(contract, tokenId!, { ...opts, signal: budget })) : Promise.resolve(null);
   const readMeta = (id: string) => shared(["item-meta", contract, id], (signal) => fetchItemMeta(contract, id, { ...opts, signal }), false);
-  const [listing, metaById, collection, owned] = await Promise.all([
+  const metaById = itemId ? readMeta(itemId) : Promise.resolve(null);
+  // Only a Polygon token's ID carries its item. An Ethereum token's row names it, so that one is read after the row, and
+  // both keep to one read's budget between them.
+  const readNamedMeta = async () => {
+    const owned = await readOwned;
+    const row = owned?.ok ? owned.value : null;
+    const named = row && !isPolygon(row.chainId) ? row.itemId : itemId;
+    if (!named) return null;
+    if (named === itemId) return metaById;
+    const read = await settleWithin(readMeta(named), budget);
+    return read.ok ? read.value : read;
+  };
+  const [listing, meta, collection, owned] = await Promise.all([
     // The creator's primary sale only: the page's first render reads it while the Marketplace (resales, for a web3
     // session with the rollout on) is still pending, so a resale is never server-rendered as the item's price.
     token ? Promise.resolve(null) : shared(itemListingKey(contract, itemId!, "primary"), (signal) => fetchPrimaryListingForItem(contract, itemId!, { ...opts, signal })),
-    itemId ? readMeta(itemId) : Promise.resolve(null),
+    readNamedMeta(),
     // Shared with the collection page under the same key, so with the same rule for a null.
     shared(["collection-meta", contract], (signal) => fetchCollection(contract, { ...opts, signal }), false),
-    // The owner changes with every transfer: read for this document only.
-    token ? settle(fetchTokenById(contract, tokenId!, { ...opts, signal: deadline(request) })) : Promise.resolve(null),
+    readOwned,
   ]);
-
-  // Only a Polygon token's ID carries its item. An Ethereum token's row names it, so that one is read after the row.
-  const row = owned?.ok ? owned.value : null;
-  const namedItemId = row && !isPolygon(row.chainId) ? row.itemId : itemId;
-  const meta = namedItemId === itemId ? metaById : namedItemId ? await readMeta(namedItemId) : null;
 
   const queries: PrimedQuery[] = [];
   for (const read of [listing, meta, collection]) if (read?.ok) queries.push([read.key, read.value, read.at]);
