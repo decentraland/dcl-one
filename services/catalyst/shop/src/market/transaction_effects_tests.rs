@@ -151,10 +151,11 @@ fn body() -> String {
 
 #[tokio::test]
 async fn requires_exact_signed_payload_before_rpc() {
-    let app = Router::new().nest(
-        "/shop-api",
-        market::market_router(market::tests::support::state_without_db()),
-    );
+    let state = market::tests::support::state_without_db();
+    let app = Router::new().nest("/shop-api", market::market_router(state.clone()));
+    let limits = &state.effects;
+    let chain = limits.chains.of("ethereum".into());
+    let _full = chain.try_acquire_many(16).unwrap();
     let path = format!("/shop-api{PATH}");
     let payload = body();
     for headers in [
@@ -168,6 +169,21 @@ async fn requires_exact_signed_payload_before_rpc() {
             StatusCode::UNAUTHORIZED
         );
     }
+    assert!(limits.accounts.is_empty());
+    let valid = signed(&payload, &path, "dcl:marketplace").await;
+    let full = limits.signatures.try_acquire_many(32).unwrap();
+    assert_eq!(
+        call(&app, body(), valid.clone()).await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert!(limits.accounts.is_empty());
+    drop(full);
+    assert_eq!(
+        call(&app, body(), valid).await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert!(!limits.accounts.is_empty());
+    assert_eq!(limits.flights.reads_started(), 0);
     for body in [
         payload.replace(&hash('c'), "0x1"),
         payload.replace("\"chainId\":1", "\"chainId\":999"),
@@ -288,7 +304,7 @@ async fn receipt_precedes_publication_and_replacement_withdraws_it() {
 fn bursts_and_new_hashes_have_separate_wallet_limits() {
     let checks = Checks::default();
     let signer = address();
-    for _ in 0..4 {
+    for _ in 0..8 {
         assert!(checks.admit(&signer, &query()));
     }
     assert!(!checks.admit(&signer, &query()));
@@ -306,6 +322,54 @@ fn bursts_and_new_hashes_have_separate_wallet_limits() {
     assert!(recent.admit("another", &query(), now + Duration::from_secs(59)));
     assert!(recent.admit(&signer, &query(), now + Duration::from_secs(60)));
     assert_eq!(recent.expiry.len(), 2);
+}
+
+#[test]
+fn full_history_keeps_admitting_other_wallets_without_refreshing_retries() {
+    let mut recent = Recent::default();
+    let now = std::time::Instant::now();
+    let later = now + Duration::from_secs(1);
+    let first = query();
+    let polygon = Query {
+        chain_id: 137,
+        ..query()
+    };
+    assert!(recent.admit("first", &first, now));
+    assert!(recent.admit("first", &polygon, now));
+    for n in 2..8 {
+        assert!(recent.admit(
+            "first",
+            &Query {
+                chain_id: 1,
+                tx_hash: format!("0x{n:064x}")
+            },
+            now
+        ));
+    }
+    for n in 8..16384 {
+        assert!(recent.admit(&n.to_string(), &first, now));
+    }
+    assert!(recent.admit("first", &first, later));
+    assert!(!recent.admit(
+        "first",
+        &Query {
+            tx_hash: hash('f'),
+            ..query()
+        },
+        later
+    ));
+    assert_eq!(recent.expiry.len(), 16384);
+    assert_eq!(recent.expiry.front().unwrap().0, now);
+    assert_eq!(recent.by_wallet["first"].len(), 8);
+    assert!(recent.admit("new", &first, later));
+    assert_eq!(recent.expiry.len(), 16384);
+    assert_eq!(recent.by_wallet["first"].len(), 7);
+    assert_eq!(recent.by_wallet["first"][0], (137, hash('c')));
+    assert!(recent.admit("first", &first, later));
+    assert!(recent.admit("new", &first, now + Duration::from_secs(60)));
+    assert_eq!(recent.by_wallet.len(), 2);
+    assert_eq!(recent.expiry.len(), 2);
+    assert_eq!(recent.by_wallet["first"], [(1, hash('c'))]);
 }
 
 #[tokio::test]
@@ -591,12 +655,14 @@ async fn slow_rpc_leaves_only_the_remaining_time_for_a_blocked_read() {
         {
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
+        assert_slots(&state.effects, 1, 0, 0, 1);
     };
     let ((status, result), observed) = tokio::join!(
         call(&app, body(), headers),
         timeout(Duration::from_secs(3), blocked)
     );
     observed.expect("the request must have reached the locked table");
+    assert_slots(&state.effects, 0, 0, 0, 0);
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(result.get("status").is_none());
     tokio::time::sleep(Duration::from_millis(400)).await;
@@ -875,10 +941,16 @@ async fn polygon_cart_checks_movements_and_execution_markers_separately() {
     let execution = cart["logs"][0].clone();
     *served.lock() = cart;
     let read = || call(&app, polygon_body(), headers.clone());
-    let (status, result) = read().await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(result["status"], "included");
-    assert_eq!(result["published"], false);
+    let busy = state.effects.publications.try_acquire_many(16).unwrap();
+    assert_eq!(read().await.0, StatusCode::TOO_MANY_REQUESTS);
+    drop(busy);
+    let (a, b, c, d) = tokio::join!(read(), read(), read(), read());
+    for (status, result) in [a, b, c, d] {
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(result["status"], "included");
+        assert_eq!(result["published"], false);
+    }
+    assert_eq!(state.effects.attempts.lock().expiry.len(), 1);
     for (n, marker) in [(33, false), (33, true), (321, false)] {
         let mut logs = Vec::new();
         for i in 0..n {
@@ -915,4 +987,178 @@ fn payment_token_is_never_an_nft_even_for_a_recipient() {
             assert!(events(&q, &r, BLOCK).unwrap().is_empty());
         }
     }
+}
+
+#[test]
+fn four_tabs_can_follow_one_cart_for_the_first_minute() {
+    let checks = Checks::default();
+    let start = std::time::Instant::now();
+    for (second, debt) in [(0, 4.), (3, 5.), (9, 4.), (21, 4.), (51, 4.)] {
+        let now = start + Duration::from_secs(second);
+        for _ in 0..4 {
+            let _slot = checks.source(None).unwrap();
+            checks.accounts.take_at("user", 1, now).unwrap();
+            assert!(checks.attempts.lock().admit("user", &query(), now));
+        }
+        assert!((checks.accounts.spent_at("user", now) - debt).abs() < 0.001);
+    }
+    assert_eq!(checks.attempts.lock().expiry.len(), 1);
+}
+
+#[test]
+fn source_spends_both_ipv6_prefixes_and_groups_mapped_ipv4() {
+    let checks = Checks::default();
+    for subnet in 0..4 {
+        for host in 1..=120 {
+            assert!(
+                checks
+                    .source(Some(&format!("2001:db8:1:{subnet}::{host}")))
+                    .is_ok()
+            );
+        }
+        assert!(
+            checks
+                .source(Some(&format!("2001:db8:1:{subnet}::ffee")))
+                .is_err()
+        );
+    }
+    assert!(checks.source(Some("2001:db8:1:5::1")).is_err());
+    let held = (1..=8)
+        .map(|subnet| {
+            checks
+                .source(Some(&format!("2001:db8:2:{subnet}::1")))
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert!(checks.source(Some("2001:db8:2:9::1")).is_err());
+    drop(held);
+    assert!(checks.source(Some("2001:db8:2:9::1")).is_ok());
+    for _ in 0..120 {
+        assert!(checks.source(Some("::ffff:192.0.2.1")).is_ok());
+    }
+    assert!(checks.source(Some("192.0.2.1")).is_err());
+    assert!(checks.source(Some("192.0.2.2")).is_ok());
+}
+
+#[tokio::test]
+async fn missing_and_ambiguous_proxy_clients_share_one_bucket() {
+    let state = market::tests::support::state_without_db_settings(
+        market::Settings::for_tests().with_market(market::MarketSettings {
+            trusted_proxy_cidrs: vec!["10.0.0.0/8".parse().unwrap()],
+            ..Default::default()
+        }),
+    );
+    let app = Router::new().nest("/shop-api", market::market_router(state.clone()));
+    for _ in 0..30 {
+        assert_eq!(
+            call(&app, body(), HeaderMap::new()).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let proxy = app.layer(axum::Extension(ConnectInfo(
+        "10.0.0.1:8080".parse::<std::net::SocketAddr>().unwrap(),
+    )));
+    let mut headers = HeaderMap::new();
+    headers.append("x-real-ip", "8.8.8.8".parse().unwrap());
+    assert_eq!(
+        call(&proxy, body(), headers.clone()).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    headers.append("x-real-ip", "8.8.4.4".parse().unwrap());
+    assert_eq!(
+        call(&proxy, body(), headers).await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert!(state.effects.accounts.is_empty());
+}
+
+fn assert_slots(
+    checks: &Checks,
+    wallet: usize,
+    signature: usize,
+    chain: usize,
+    publication: usize,
+) {
+    assert_eq!(
+        checks
+            .active_sources
+            .of("unattributed".into())
+            .available_permits(),
+        8 - wallet - signature
+    );
+    assert_eq!(checks.signatures.available_permits(), 32 - signature);
+    assert_eq!(checks.wallets.of(address()).available_permits(), 4 - wallet);
+    assert_eq!(
+        checks.chains.of("ethereum".into()).available_permits(),
+        16 - chain
+    );
+    assert_eq!(checks.publications.available_permits(), 16 - publication);
+}
+
+struct StalledVerifier(tokio::sync::Notify);
+#[async_trait::async_trait]
+impl crate::auth::eip1654::Eip1654Validator for StalledVerifier {
+    fn fresh_validator(&self) -> Option<&dyn crate::auth::eip1654::Eip1654Validator> {
+        Some(self)
+    }
+    async fn validate_signature(
+        &self,
+        _: &str,
+        _: &[u8],
+        _: &[u8],
+    ) -> Result<bool, crate::auth::AuthError> {
+        self.0.notify_one();
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn stalled_contract_signature_holds_only_source_and_verifier() {
+    let mut state = market::tests::support::state_without_db();
+    let verifier = Arc::new(StalledVerifier(tokio::sync::Notify::new()));
+    Arc::get_mut(&mut state).unwrap().eip1654 = Some(verifier.clone());
+    let app = Router::new().nest("/shop-api", market::market_router(state.clone()));
+    let mut headers = signed(&body(), &format!("/shop-api{PATH}"), "dcl:marketplace").await;
+    let key = "x-identity-auth-chain-1";
+    let mut link: Value = serde_json::from_slice(headers[key].as_bytes()).unwrap();
+    link["type"] = json!("ECDSA_EIP_1654_SIGNED_ENTITY");
+    headers.insert(key, link.to_string().parse().unwrap());
+    let ((status, _), ()) = tokio::join!(call(&app, body(), headers), async {
+        timeout(Duration::from_secs(2), verifier.0.notified())
+            .await
+            .unwrap();
+        assert_slots(&state.effects, 0, 1, 0, 0);
+    });
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_slots(&state.effects, 0, 0, 0, 0);
+    assert!(state.effects.accounts.is_empty());
+}
+
+#[tokio::test]
+async fn followers_keep_chain_slots_after_cancellation_until_rpc_timeout() {
+    let pool = market::tests::support::state_without_db().pool.clone();
+    let (state, app, _served, server, headers) = fixture(pool, Duration::from_secs(5), 1).await;
+    let read = || call(&app, body(), headers.clone());
+    let limits = &state.effects;
+    let mut leader = Box::pin(read());
+    tokio::select! {
+        _=&mut leader=>panic!("reader finished early"),
+        ()=limits.flights.until(|f| f.in_flight()==1)=>{}
+    }
+    let mut followers = Box::pin(async { tokio::join!(read(), read(), read()) });
+    tokio::select! {
+        _=&mut followers=>panic!("followers finished early"),
+        ()=limits.flights.until(|f|f.joins()==3)=>{}
+    }
+    assert_slots(limits, 4, 0, 4, 0);
+    assert_eq!(read().await.0, StatusCode::TOO_MANY_REQUESTS);
+    drop(leader);
+    assert_slots(limits, 3, 0, 3, 0);
+    let (a, b, c) = followers.await;
+    for (status, _) in [a, b, c] {
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+    assert_eq!(limits.flights.reads_started(), 4);
+    assert_slots(limits, 0, 0, 0, 0);
+    server.abort();
 }

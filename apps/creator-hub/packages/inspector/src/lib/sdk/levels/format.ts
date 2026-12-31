@@ -5,7 +5,7 @@ import { withAssetDir } from '../../data-layer/host/fs-utils';
 /** Every level has a folder of its own here, with this file in it. */
 export const LEVELS_DIR = withAssetDir('levels');
 /** Never a name that ends in `.composite`: a scene build loads all of those. */
-const FILE_NAME = 'level.json';
+export const FILE_NAME = 'level.json';
 const FORMAT = 1;
 /** Entities below this one are the scene's root, the player and others that scenes share. */
 export const FIRST_PART = 512;
@@ -15,8 +15,6 @@ export type LevelFile = {
   format: number;
   id: string;
   name: string;
-  /** The number the next new part gets. A deleted part's number is not used again. */
-  nextPart: number;
   composite: CompositeJson;
 };
 
@@ -26,6 +24,8 @@ export type CompositeJson = {
 };
 
 export class LevelFormatError extends Error {}
+/** There is nothing wrong with the file, but this version of the editor can't read it. */
+export class NewerFormatError extends LevelFormatError {}
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -41,14 +41,13 @@ export function parseLevelFile(text: string): LevelFile {
     throw new LevelFormatError('The file is not a level');
   }
   if (file.format > FORMAT) {
-    throw new LevelFormatError('The level was made with a newer Creator Hub');
+    throw new NewerFormatError('The level was made with a newer Creator Hub');
   }
-  const { format, id, name, nextPart, composite } = file;
+  const { format, id, name, composite } = file;
   const isValid =
     typeof id === 'string' &&
     id !== '' &&
     typeof name === 'string' &&
-    typeof nextPart === 'number' &&
     isObject(composite) &&
     Array.isArray(composite.components) &&
     composite.components.every(
@@ -56,12 +55,12 @@ export function parseLevelFile(text: string): LevelFile {
         isObject(component) && typeof component.name === 'string' && isObject(component.data),
     );
   if (!isValid) throw new LevelFormatError('The level is missing some of its contents');
-  return { format, id, name, nextPart, composite: composite as CompositeJson };
+  return { format, id, name, composite: composite as CompositeJson };
 }
 
 export function writeLevelFile(file: Omit<LevelFile, 'format'>): string {
-  const { id, name, nextPart, composite } = file;
-  return `${JSON.stringify({ format: FORMAT, id, name, nextPart, composite }, null, 2)}\n`;
+  const { id, name, composite } = file;
+  return `${JSON.stringify({ format: FORMAT, id, name, composite }, null, 2)}\n`;
 }
 
 /** The same text for the same contents, whatever the order of the keys and of the components. */
@@ -76,7 +75,7 @@ function canonical(value: unknown): string {
 }
 
 /** A 53-bit hash (cyrb53): two versions of one level must differ, nothing depends on more. */
-function hash(text: string): string {
+export function hash(text: string): string {
   let a = 0xdeadbeef;
   let b = 0x41c6ce57;
   for (let i = 0; i < text.length; i++) {
@@ -87,6 +86,12 @@ function hash(text: string): string {
   a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
   b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
   return (4294967296 * (2097151 & b) + (a >>> 0)).toString(16).padStart(14, '0');
+}
+
+/** A name for a file of the level. Ids can have characters that not every system takes in one. */
+export function toFileName(id: string): string {
+  const name = id.replace(/[^\w-]/g, '_');
+  return name === id ? id : `${name}-${hash(id)}`;
 }
 
 /**
@@ -110,14 +115,17 @@ export const isLevelPath = (path: string) =>
 /** Folders that builds, or the ignore list of a published scene, leave out. */
 const LEFT_OUT = ['bin', 'dist', 'export', 'thumbnails', 'dclcontext', 'dockerfile', 'sdk-skills'];
 
+/** A name for a folder, which every system can have. */
+export const toSlug = (name: string) =>
+  name
+    .normalize('NFKD')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'level';
+
 /** A path for a new level, in a folder that none of `taken` is in. */
 export function getNewLevelPath(name: string, taken: readonly string[]): string {
-  const slug =
-    name
-      .normalize('NFKD')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'level';
+  const slug = toSlug(name);
   const used = new Set(taken.map(path => path.toLowerCase()));
   for (const folder of LEFT_OUT) used.add(`${LEVELS_DIR}/${folder}/${FILE_NAME}`);
   for (let count = 1; ; count++) {

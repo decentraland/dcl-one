@@ -61,7 +61,7 @@ describe('createBuildReloadBridge', () => {
   /** How many edits the scene has that the built one lacks. */
   let pending: number;
   /** Whether the built scene has them. */
-  let isBuilt: () => Promise<boolean>;
+  let isBuilt: (isSceneSave: boolean) => Promise<boolean>;
 
   const noteEdit = () => bridge.noteEdit(1 as Entity, {} as ComponentDefinition<unknown>);
   const emit = (event: SceneBuildEvent) => listener?.(event);
@@ -97,8 +97,8 @@ describe('createBuildReloadBridge', () => {
         get size() {
           return pending;
         },
-        takeBuilt: async () => {
-          if (!(await isBuilt())) return false;
+        takeBuilt: async isSceneSave => {
+          if (!(await isBuilt(isSceneSave))) return false;
           pending = 0;
           return true;
         },
@@ -291,6 +291,19 @@ describe('createBuildReloadBridge', () => {
       cycle(COMPOSITE);
       await vi.advanceTimersByTimeAsync(QUIET_MS);
       expect(reload).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('when the built scene is asked for an edit', () => {
+    it.each([
+      ['a save of the scene', [CODE, COMPOSITE], true],
+      ['a source file', [CODE], false],
+      ['a build queued behind the last bundle', [], false],
+    ])('should tell that %s started the build', async (_when, files, isSceneSave) => {
+      isBuilt = vi.fn(async () => true);
+      noteEdit();
+      cycle(...files);
+      expect(isBuilt).toHaveBeenCalledWith(isSceneSave);
     });
   });
 

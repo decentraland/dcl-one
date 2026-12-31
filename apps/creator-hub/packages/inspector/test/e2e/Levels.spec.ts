@@ -269,10 +269,54 @@ test.describe('Levels', () => {
     await expect.poll(() => countNamed('Plain_2')).toBe(1);
   });
 
+  test('keep a level for all scenes, change it here, and get that version back', async () => {
+    await expect(page.locator(`.tab[data-test-id="${AssetsTab.CustomAssets}"]`)).toHaveCount(0);
+    await Levels.chooseOnCard('Fence', 'save-to-my-levels');
+    await expect(Levels.getMine('Fence')).toContainText('In this scene');
+
+    await Levels.chooseOnCard('Fence', 'open');
+    await expect(page.getByRole('tab', { name: 'Fence', selected: true })).toBeVisible();
+    const parts = page.locator('.Hierarchy .Tree:visible');
+    await parts.and(page.locator('[data-test-label="Gate_2"]')).click({ button: 'right' });
+    await page.locator('.contexify_item[itemid="rename"]').click();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('Portal');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('ControlOrMeta+s');
+    await page.keyboard.press('ControlOrMeta+w');
+    await expect(Levels.getMine('Fence')).toContainText('Changed here');
+
+    await Levels.chooseOnCard('Fence', 'get-from-my-levels');
+    await page.getByRole('dialog').getByRole('button', { name: 'Use it' }).click();
+    await expect(Levels.getMine('Fence')).toContainText('In this scene');
+    await expect.poll(() => countNamed('Portal')).toBe(0);
+  });
+
+  test('place a level of My levels in a scene that lacks it, and delete it there', async () => {
+    await Levels.chooseOnCard('Fence', 'delete');
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
+    await expect(Levels.getMine('Fence')).toContainText('1 part');
+    const before = await countNamed('Fence');
+
+    await Levels.getMine('Fence').press('Enter');
+    await expect.poll(() => countNamed('Fence')).toBe(before + 1);
+    await expect(Levels.getMine('Fence')).toContainText('In this scene');
+
+    await undo();
+    await expect.poll(() => countNamed('Fence')).toBe(before);
+    await expect(Levels.getMine('Fence')).toContainText('1 part');
+
+    await Levels.getMine('Fence').click({ button: 'right' });
+    await page.locator('.contexify_item[itemid="delete"]:visible').click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
+    await expect(Levels.getMine('Fence')).toHaveCount(0);
+  });
+
   test('show none of it with the switch off', async () => {
     await page.goto(navUrl, { timeout: 90_000 });
     await App.waitUntilReady();
 
     await expect(page.locator(`.tab[data-test-id="${AssetsTab.Levels}"]`)).toHaveCount(0);
+    await expect(page.locator(`.tab[data-test-id="${AssetsTab.CustomAssets}"]`)).toHaveCount(1);
   });
 });

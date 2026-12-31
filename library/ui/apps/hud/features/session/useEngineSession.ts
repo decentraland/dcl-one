@@ -86,6 +86,7 @@ import { eventAnalytics } from '../events/eventFormat'
 import { useEventsData, type EventsData } from '../events/useEventsData'
 import { communityEvents as communityEventsOf } from '../events/eventsStore'
 import { donatePlaceOf, donateSceneKey } from '@explorer-core/features/donate/place'
+import { useBoughtRefresh } from '../backpack/boughtRefresh'
 import type { DonatePlace } from '@explorer-core/hostContract'
 import type {
   AvatarColorTarget,
@@ -1076,6 +1077,9 @@ export interface SessionHost {
   /** Opens the same confirmation for an item a HUD surface sells (the passport's BUY). Absent where the host cannot
    *  buy there. */
   openItemPurchase?: OpenItemPurchase
+  /** The host's page is never hidden, so it can't tell that the player came back to it (the desktop HUD): an open
+   *  Backpack reads again on its own (../backpack/boughtRefresh). */
+  pageAlwaysVisible?: boolean
 }
 
 export interface PortablesState {
@@ -1346,6 +1350,8 @@ const EMAIL_SUCCESS_MS = 600
 export const VERIFY_TIMED_OUT = 'verifying timed out'
 const AUTH_PROFILE_WAIT_MS = 30_000
 export const BRIDGE_CALL_TIMEOUT_MS = 30_000
+/** Whether two answers of the bridge say the same: a read that brings nothing new changes nothing on screen. */
+const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
 /** A slower world access check is `failed`: Jump in shows and the world decides on arrival. */
 export const WORLD_ACCESS_TIMEOUT_MS = 8_000
 export const SIGNING_IN_PICK = 'Still signing in. Try again in a moment.'
@@ -2111,6 +2117,21 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const lookTimer = useFallbackTimer(BRIDGE_CALL_TIMEOUT_MS)
   const catalogReqId = useRef(0)
   const lastCatalogQuery = useRef<CatalogQuery | null>(null)
+  // A page asked for and not answered yet (queryCatalog), and the request of a quiet read again (refreshCatalog).
+  const catalogAsked = useRef(false)
+  const quietCatalogReqId = useRef(0)
+  // The Backpack's quiet read again (rereadBackpack), one at a time: whether one is running, its page's and its emotes'
+  // requests until each is answered (0 once it is, or when it asked none), whether a part failed, when it started, and how
+  // many reads in a row failed, each read counted once.
+  const quietRead = useRef({ running: false, page: 0, emotes: 0, failed: false, at: 0, failures: 0 })
+  const quietEmotesReqId = useRef(0)
+  // A quiet read whose parts are all answered counts once: failed if any part failed.
+  const settleQuietRead = (): void => {
+    const read = quietRead.current
+    if (!read.running || read.page !== 0 || read.emotes !== 0) return
+    read.running = false
+    read.failures = read.failed ? read.failures + 1 : 0
+  }
   // Equip and unequip send the entire look. Keep both the grid and category slots waiting
   // for the equipped set on open and after Revert, even when the catalog page arrived first.
   const [lookRequest, setLookRequest] = useState<'loading' | 'failed' | null>(null)
@@ -2919,7 +2940,15 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         }
         case 'emotes':
-          setEmotes(msg.emotes)
+          // Only this quiet read's own answer ends its emotes part; one from the list read before (`stale`) is a failure.
+          if (msg.requestId !== undefined && msg.requestId === quietRead.current.emotes) {
+            quietRead.current.emotes = 0
+            if (msg.failed === true || msg.stale === true) quietRead.current.failed = true
+            settleQuietRead()
+          }
+          // The same list again changes nothing on screen. A list read is the session's: the wheel won't ask again.
+          setEmotes((shown) => (sameJson(shown, msg.emotes) ? shown : msg.emotes))
+          if (!msg.failed) fetchedRef.current.add('getEmotes')
           setListRead('getEmotes', msg.failed ? 'failed' : null)
           break
         case 'skyTime': {
@@ -2992,9 +3021,17 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         case 'catalogPage':
           // Only the newest request's page wins — drop stale responses (fast page/filter changes).
-          if (msg.catalog === 'wearables' && msg.requestId === catalogReqId.current) {
+          if (msg.catalog === 'wearables' && msg.requestId === quietRead.current.page) {
+            quietRead.current.page = 0
+            if (msg.failed) quietRead.current.failed = true
+            settleQuietRead()
+          }
+          // A quiet read again that failed keeps the page shown, and one that brings nothing new changes nothing on screen.
+          if (msg.catalog === 'wearables' && msg.requestId === catalogReqId.current && !(msg.failed && msg.requestId === quietCatalogReqId.current)) {
+            catalogAsked.current = false
             catalogTimer.clear()
-            setCatalogItems(msg.items)
+            const quiet = msg.requestId === quietCatalogReqId.current
+            setCatalogItems((shown) => (quiet && sameJson(shown, msg.items) ? shown : msg.items))
             setCatalogTotal(msg.total)
             setCatalogFailed(msg.failed)
             setCatalogLoading(false)
@@ -4087,8 +4124,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     []
   )
   // Cache catalog-style fetches: only request once per session. Equip/join/setSetting
-  // re-emit fresh data through the relay, so we never need to re-pull on reopen. Avoids
-  // hammering the catalyst every time a menu is reopened.
+  // re-emit fresh data through the relay, so the rest needn't be pulled again on reopen. Avoids
+  // hammering the catalyst every time a menu is reopened. The Backpack's emotes are the exception: each
+  // opening reads them again (loadBackpack).
   const ensure = useCallback(
     (kind: 'getSettings' | 'getProfile' | 'getEmotes' | 'getWearables' | 'getOutfits' | 'getCommunities') => {
       if (fetchedRef.current.has(kind)) return
@@ -4348,10 +4386,17 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const retryOutfits = useCallback(() => ensure('getOutfits'), [ensure])
   const loadBackpack = useCallback(() => {
     ensure('getWearables')
-    ensure('getEmotes') // Backpack's Emotes tab reuses the emotes list.
+    // The Backpack's Emotes tab reuses the emotes list, read fresh at every opening so that an emote bought, received or
+    // sent away since shows, also after signing out and in again as the same account: quietly once read (the list shown
+    // staying until the new one comes), else with its loading state, as after a failed read.
+    if (!fetchedRef.current.has('getEmotes')) {
+      fetchedRef.current.add('getEmotes')
+      setListRead('getEmotes', 'loading')
+    }
+    driverRef.current?.send({ kind: 'getEmotes', fresh: true })
     ensure('getOutfits') // Backpack's Outfits tab.
     driverRef.current?.send({ kind: 'getOwnedNames' })
-  }, [ensure])
+  }, [ensure, setListRead])
   const toggleBackpack = useCallback(() => {
     if (playerReadyRef.current) exclusive(setBackpackOpen, loadBackpack)
   }, [exclusive, loadBackpack])
@@ -5321,15 +5366,61 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const queryCatalog = useCallback((q: CatalogQuery) => {
     catalogReqId.current += 1
     lastCatalogQuery.current = q
+    catalogAsked.current = true
     setCatalogLoading(true)
     // A bridge reload can lose both replies. Neither wait should hide Retry indefinitely.
     catalogTimer.start(() => {
       catalogReqId.current += 1
+      catalogAsked.current = false
       setCatalogLoading(false)
       setCatalogFailed(true)
     })
     driverRef.current?.send({ kind: 'catalogQuery', catalog: 'wearables', requestId: catalogReqId.current, ...q })
   }, [catalogTimer])
+  // The page shown, asked again with no loading state: it stays until the answer comes, and stays if that fails. Not
+  // while a page is being asked for, which brings the newest one anyway.
+  // Returns the request it sent, or 0.
+  const refreshCatalog = useCallback((): number => {
+    const q = lastCatalogQuery.current
+    if (q == null || catalogAsked.current) return 0
+    catalogReqId.current += 1
+    quietCatalogReqId.current = catalogReqId.current
+    driverRef.current?.send({ kind: 'catalogQuery', catalog: 'wearables', requestId: catalogReqId.current, ...q })
+    return catalogReqId.current
+  }, [])
+  // The open Backpack read again quietly (../backpack/boughtRefresh): after a purchase in this page, on coming back to
+  // the tab, and on the desktop HUD every 30 s. One at a time: false, reading nothing, while the last is unanswered, until
+  // the time a bridge call has, after which it counts as failed.
+  // A quiet read unanswered for the time a bridge call has is over, as a failure: an answer that comes later ends nothing.
+  const expireQuietRead = useCallback((now: number): void => {
+    const read = quietRead.current
+    if (read.running && now - read.at >= BRIDGE_CALL_TIMEOUT_MS) quietRead.current = { ...read, running: false, page: 0, emotes: 0, failures: read.failures + 1 }
+  }, [])
+  const rereadBackpack = useCallback((): boolean => {
+    const now = Date.now()
+    expireQuietRead(now)
+    const read = quietRead.current
+    if (read.running) return false
+    quietEmotesReqId.current += 1
+    quietRead.current = { running: true, page: refreshCatalog(), emotes: quietEmotesReqId.current, failed: false, at: now, failures: read.failures }
+    driverRef.current?.send({ kind: 'getEmotes', fresh: true, requestId: quietEmotesReqId.current })
+    return true
+  }, [refreshCatalog, expireQuietRead])
+  // Counted with a read that ran out of time, so the next wait already includes it.
+  const quietReadFailures = useCallback((): number => {
+    expireQuietRead(Date.now())
+    return quietRead.current.failures
+  }, [expireQuietRead])
+  useBoughtRefresh({
+    account: chatAccount,
+    open: backpackOpen,
+    wearables: catalogItems,
+    emotes,
+    reread: rereadBackpack,
+    failures: quietReadFailures,
+    // The desktop HUD's window can't tell the page that the player came back (/play's tab can).
+    poll: host.pageAlwaysVisible === true
+  })
   const retryCatalog = useCallback(() => {
     if (lookRequest === 'failed') {
       ensure('getWearables')
@@ -5886,6 +5977,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     catalogTimer.clear()
     catalogReqId.current += 1
     lastCatalogQuery.current = null
+    catalogAsked.current = false
+    quietRead.current = { running: false, page: 0, emotes: 0, failed: false, at: 0, failures: 0 }
     setCatalogLoading(false)
     setCatalogFailed(false)
     setCatalogItems([])

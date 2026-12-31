@@ -18,6 +18,8 @@
 
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { creditOrigin } from "@shop/credits/credits";
+import { noteSpentCredits } from "@shop/credits/spentCredits";
+import { pageLocalStorage } from "@web-core/pageStorage";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import type { Hex } from "viem";
 
@@ -467,6 +469,7 @@ export async function registerNameWithUsdCredits(input: RegisterWithCreditsInput
     if (across.status === "pending") return { status: "pending", originTxHash };
     if (across.status === "filled" && across.actionsSucceeded === null) return { status: "pending", originTxHash };
     if (across.status !== "filled" || across.actionsSucceeded !== true) throw new NameNotRegisteredError();
+    noteSpentCredits(pageLocalStorage(), buyer, [salt]);
     return { status: "registered", originTxHash, destinationTxHash: across.destinationTxHash };
   } catch (e) {
     if (salt && origin === "unsent") await client.authorizations.cancel({ salts: [salt] }).catch(() => {});
