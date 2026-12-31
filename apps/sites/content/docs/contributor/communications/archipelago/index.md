@@ -93,7 +93,7 @@ Clients can send this message periodically to report their position to the conne
 | `position`     | `Position` | The client's 3D position in the world map                   |
 | `desired_room` | `string?`  | Realm hint for the position update |
 
-Assignments arrive asynchronously. An individual `Heartbeat` has no corresponding acknowledgement.
+Assignments arrive asynchronously. An individual `Heartbeat` has no corresponding acknowledgement, unless its `ClientPacket` has a `request_sequence` other than 0. After the welcome, Catalyst answers any such packet, even one without a message, with an `Ack` in a `ServerPacket` that repeats the number. A browser client, which can't send WebSocket pings, can use this to check that the connection still works.
 
 Catalyst interprets `desired_room` as a realm hint. Gatekeeper still applies room access policy.
 

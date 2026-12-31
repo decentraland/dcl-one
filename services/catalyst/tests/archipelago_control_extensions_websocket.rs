@@ -1641,6 +1641,47 @@ async fn configured_authority_failure_keeps_authenticated_signaling_available() 
 }
 
 #[tokio::test]
+async fn a_packet_with_a_request_sequence_is_acknowledged_with_it() {
+    let Some(fixture) = Fixture::new().await else {
+        return;
+    };
+    let server = Server::start(&fixture).await;
+    let wallet = PrivateKeySigner::random();
+    let mut socket = server.connect().await;
+    admit_legacy(&mut socket, &wallet).await;
+    let heartbeat = pb::client_packet::Message::Heartbeat(pb::Heartbeat {
+        position: Some(common::Position::default()),
+        ..Default::default()
+    });
+    for (request_sequence, message) in [(7, None), (u64::MAX, Some(heartbeat.clone()))] {
+        let request = pb::ClientPacket {
+            request_sequence,
+            message,
+        };
+        send(&mut socket, &request.encode_to_vec()).await;
+        let reply = loop {
+            let reply = receive(&mut socket).await;
+            if !matches!(
+                reply.message,
+                Some(pb::server_packet::Message::IslandChanged(_))
+            ) {
+                break reply;
+            }
+        };
+        assert_eq!(reply.request_sequence, request_sequence);
+        assert_eq!(
+            reply.message,
+            Some(pb::server_packet::Message::Ack(pb::Ack::default()))
+        );
+    }
+    // Without one nothing answers, as before.
+    send(&mut socket, &packet(0, heartbeat)).await;
+    legacy_barrier(&mut socket, 1).await;
+    drop((socket, server));
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn common_endpoint_keeps_legacy_bytes_heartbeats_and_invalid_input_bounds() {
     let Some(fixture) = Fixture::new().await else {
         return;

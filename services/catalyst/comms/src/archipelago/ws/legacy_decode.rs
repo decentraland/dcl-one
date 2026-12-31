@@ -29,6 +29,20 @@ impl Reader<'_> {
         self.take(5)?;
         Ok(value)
     }
+    /// Reads as many bytes as [`Self::skip_scalar`] skips.
+    fn uint64(&mut self) -> Result<u64, ()> {
+        let (mut value, mut shift) = (0, 0);
+        loop {
+            let byte = self.take(1)?[0];
+            if shift < u64::BITS {
+                value |= u64::from(byte & 127) << shift;
+                shift += 7;
+            }
+            if byte < 128 {
+                return Ok(value);
+            }
+        }
+    }
     fn end(&mut self) -> Result<usize, ()> {
         let length = self.uint32()? as usize;
         self.pos.checked_add(length).ok_or(())
@@ -148,6 +162,10 @@ pub(super) fn decode(bytes: &[u8]) -> Result<ClientPacket, ()> {
                 let end = reader.end()?;
                 Some(client_packet::Message::Heartbeat(reader.heartbeat(end)?))
             }
+            120 => {
+                packet.request_sequence = reader.uint64()?;
+                continue;
+            }
             _ if tag == 0 || tag & 7 == 4 => break,
             _ => {
                 reader.skip(tag & 7)?;
@@ -189,6 +207,28 @@ mod tests {
             };
             assert_eq!(actual, row["expected"], "bytes={bytes:?}");
         }
+    }
+
+    #[test]
+    fn a_request_sequence_is_read_beside_any_message() {
+        for sequence in [0, 1, 127, 128, u64::MAX] {
+            for message in [
+                None,
+                Some(client_packet::Message::Heartbeat(Heartbeat::default())),
+            ] {
+                let packet = ClientPacket {
+                    request_sequence: sequence,
+                    message,
+                };
+                let bytes = prost::Message::encode_to_vec(&packet);
+                assert_eq!(decode(&bytes), Ok(packet));
+            }
+        }
+        // An endless one is as long as it was when it was skipped.
+        let long = [&[120][..], &[0xff; 20], &[0]].concat();
+        assert_eq!(decode(&long).unwrap().request_sequence, u64::MAX);
+        assert!(decode(&[120]).is_err());
+        assert!(decode(&[120, 0x80]).is_err());
     }
 
     #[test]

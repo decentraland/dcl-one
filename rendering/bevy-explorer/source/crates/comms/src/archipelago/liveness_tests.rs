@@ -8,6 +8,10 @@ use std::{
 
 use tungstenite::{
     handshake::server::{Request, Response},
+    protocol::frame::{
+        coding::{Data, OpCode},
+        Frame, FrameSocket,
+    },
     WebSocket,
 };
 
@@ -17,9 +21,9 @@ use dcl_component::proto_components::kernel::comms::v3::{IslandChangedMessage, W
 const FAST: Liveness = Liveness {
     handshake: Duration::from_secs(2),
     ping_interval: Duration::from_millis(100),
-    silence: Duration::from_secs(1),
+    answer: Duration::from_secs(1),
 };
-/// Several times `FAST.silence`.
+/// Several times `FAST.answer`.
 const A_WHILE: Duration = Duration::from_secs(3);
 /// For what must happen: far more than it takes.
 const PLENTY: Duration = Duration::from_secs(20);
@@ -84,6 +88,15 @@ fn wallet() -> Wallet {
 /// Runs the client, sending its position all along: why it ended, if it did within `limit`, and
 /// the island it was given.
 fn connect(address: String, limit: Duration) -> (Option<anyhow::Error>, Option<StartIsland>) {
+    connect_beside(address, limit, std::future::pending())
+}
+
+/// `connect`, with `beside` on the client's thread: the client stands still while it blocks.
+fn connect_beside(
+    address: String,
+    limit: Duration,
+    beside: impl Future<Output = ()>,
+) -> (Option<anyhow::Error>, Option<StartIsland>) {
     let (positions, receiver) = tokio::sync::mpsc::channel(1);
     std::thread::spawn(move || {
         let position = rfc4::Packet {
@@ -108,6 +121,13 @@ fn connect(address: String, limit: Duration) -> (Option<anyhow::Error>, Option<S
         ConnectionHealth::default(),
         FAST,
     );
+    let client = async {
+        pin_mut!(client, beside);
+        match futures_util::future::select(client, beside).await {
+            futures_util::future::Either::Left((ended, _)) => ended,
+            futures_util::future::Either::Right((_, client)) => client.await,
+        }
+    };
     let ended = bevy::tasks::block_on(platform::http::within(limit, client));
     (ended.map(|(_, error)| error), assigned.try_recv().ok())
 }
@@ -147,6 +167,84 @@ fn a_server_that_only_answers_pings_is_kept() {
     });
     assert!(connect(address, A_WHILE).0.is_none());
     assert!(pings.try_iter().count() > 3);
+}
+
+/// Acknowledges the client's next request, as the connector does, if there is one before it leaves.
+/// It sends no pong, which is all a page knows.
+fn acknowledge(socket: &mut FrameSocket<TcpStream>) -> Option<()> {
+    loop {
+        let frame = socket.read(None).ok()??;
+        if frame.header().opcode != OpCode::Data(Data::Binary) {
+            continue;
+        }
+        let mask = frame.header().mask.unwrap();
+        let sent = frame.payload().iter().zip(mask.iter().cycle());
+        let sent: Vec<u8> = sent.map(|(byte, mask)| byte ^ mask).collect();
+        let sent = ClientPacket::decode(sent.as_slice()).unwrap();
+        if sent.request_sequence == 0 {
+            continue;
+        }
+        assert!(sent.message.is_none());
+        let reply = ServerPacket {
+            request_sequence: sent.request_sequence,
+            message: Some(server_packet::Message::Ack(Default::default())),
+        };
+        let reply = Frame::message(reply.encode_to_vec(), OpCode::Data(Data::Binary), true);
+        return socket.send(reply).ok();
+    }
+}
+
+#[test]
+fn a_server_that_vanishes_is_given_up_where_no_pong_is_seen() {
+    let address = server(|stream| {
+        let _socket = admit(stream.try_clone().unwrap());
+        let mut frames = FrameSocket::new(stream);
+        for _ in 0..2 {
+            acknowledge(&mut frames).unwrap();
+        }
+        std::thread::sleep(PLENTY * 2);
+    });
+    assert_gave_up(connect(address, PLENTY).0);
+}
+
+#[test]
+fn a_server_that_only_acknowledges_is_kept() {
+    let (sender, answered) = mpsc::channel();
+    let address = server(move |stream| {
+        let _socket = admit(stream.try_clone().unwrap());
+        let mut frames = FrameSocket::new(stream);
+        while acknowledge(&mut frames).is_some() {
+            sender.send(()).unwrap();
+        }
+    });
+    assert!(connect(address, A_WHILE).0.is_none());
+    assert!(answered.try_iter().count() > 3);
+}
+
+#[test]
+fn a_ping_the_client_slept_through_gets_its_time_again() {
+    const SLEEP: Duration = Duration::from_secs(3);
+    let (pinged, asleep) = tokio::sync::oneshot::channel();
+    let address = server(move |stream| {
+        let mut socket = admit(stream);
+        let mut pings = 0;
+        let mut pinged = Some(pinged);
+        while let Ok(frame) = socket.read() {
+            pings += u32::from(frame.is_ping());
+            if pings == 2 {
+                if let Some(pinged) = pinged.take() {
+                    pinged.send(()).unwrap();
+                    std::thread::sleep(SLEEP + FAST.answer / 2);
+                }
+            }
+            let _ = socket.flush();
+        }
+    });
+    let ended = connect_beside(address, SLEEP + A_WHILE, async {
+        asleep.await.unwrap();
+        std::thread::sleep(SLEEP);
+    });
+    assert!(ended.0.is_none(), "{:?}", ended.0);
 }
 
 #[test]
