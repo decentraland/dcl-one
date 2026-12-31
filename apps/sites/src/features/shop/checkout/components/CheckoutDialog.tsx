@@ -370,10 +370,10 @@ export function DialogAsset({
   );
 }
 
-/** Several items, in a list that scrolls before the packs and buttons below it leave the screen. */
+/** Several items, one under the other; the dialog's body scrolls them. */
 export function DialogAssetList({ children }: { children: ReactNode }) {
   return (
-    <div className={styles.scroll} data-testid="dialog-lines">
+    <div className={styles.list} data-testid="dialog-lines">
       {children}
     </div>
   );

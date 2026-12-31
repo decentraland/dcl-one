@@ -369,6 +369,8 @@ export function manaGuardedProvider(provider: Eip1193Provider, source: ManaPurch
           const checked = checkMetaTransaction(args[0], text, intent)
           const signed = JSON.stringify(checked.typed)
           await session()
+          // The last word, with nothing awaited between it and the wallet.
+          stillCurrent()
           if (checked.sale) handOff({ rail: 'relay', nonce: checked.nonce, data: checked.call })
           else approving()
           return provider.request({ method, params: [intent.buyer, signed] })

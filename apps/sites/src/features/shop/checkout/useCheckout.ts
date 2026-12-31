@@ -31,6 +31,8 @@ import { reviewCart, type CartReview, type ResolvedLine } from "@dcl/one-ui/apps
 import { releaseAuthorizing, resumeCheckout, runGroups, watchGroup, type ApprovalRequest, type CheckoutDeps, type GroupResult } from "@dcl/one-ui/apps/shop/checkout/purchase/executor";
 import { SellerStoppedError } from "@dcl/one-ui/apps/shop/checkout/purchase/sellerCheck";
 import type { RailContext } from "@dcl/one-ui/apps/shop/checkout/purchase/rail";
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
+import { useFeeChoice, type FeeChoice } from "./feeChoice";
 import { purchaseIntent } from "@dcl/one-ui/apps/shop/checkout/purchase/intent";
 import { unansweredElsewhere } from "@dcl/one-ui/apps/shop/checkout/purchase/unanswered";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
@@ -147,7 +149,8 @@ function sentLines(state: PurchaseState | null): Set<string> {
 
 export type PendingApproval = {
   request: ApprovalRequest;
-  grant(exit?: Exit): Promise<void>;
+  /** `paying`: the wallet that pays for the one the relay turned down, once its owner chose to. */
+  grant(exit?: Exit, paying?: Eip1193Provider): Promise<void>;
   resolve(granted: boolean): void;
 };
 
@@ -193,6 +196,8 @@ export type CheckoutView = {
   settlementIssues: Pick<CartReview, "unavailable" | "own" | "stale" | "unsupported" | "noPrice"> | null;
   topUp: { shortCents: UsdCents } | null;
   approval: PendingApproval | null;
+  /** What the relay didn't carry of the run under way, for the buyer to pay its fee or leave it for later. */
+  fee: FeeChoice | null;
   running: boolean;
   reviewChanges: LineChange[];
   quoteOutage: PaymentMethod[];
@@ -625,6 +630,7 @@ export function useCheckout(
     [resumeGroups, resumableGroups, resumeCreditsCovered, manaReading],
   );
 
+  const { choice: fee, ask: askFee } = useFeeChoice();
   // A confirmation's run signs its purchases only as the buyer confirmed them (`intent`, from what the review showed).
   const railContext = useCallback((review: ReviewToken, intent?: PurchaseIntent): RailContext | null => {
     if (!account || !provider) return null;
@@ -640,8 +646,9 @@ export function useCheckout(
       locks: services.locks,
       wait: services.wait,
       review,
+      ...(session.kind === "web3" ? { payFee: askFee } : {}),
     };
-  }, [account, provider, services, walletKind]);
+  }, [account, provider, services, walletKind, session.kind, askFee]);
 
   // A run waits on its approval step, holding the account's payment lock: the page gone, nobody is left to answer it.
   const unanswered = useRef<((granted: boolean) => void) | null>(null);
@@ -669,7 +676,7 @@ export function useCheckout(
         unanswered.current = resolve;
         setApproval({
           request,
-          grant: async (exit) => {
+          grant: async (exit, paying) => {
             const auth = request.auth as ShopAuthorization;
             // The run's token: signed or handed over after the purchase stopped being the caller's, it is neither recorded nor sent.
             const from = { provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, review: ctx.review, check: request.check };
@@ -677,7 +684,7 @@ export function useCheckout(
             if (request.direct) return grantDirect({ ...from, auth, cap: request.requiredWei, wait: ctx.wait }).catch(ended);
             // An earlier try may have landed since the purchase asked: then nothing more is asked of the wallet. Unread, it is.
             const landed = await getAuthorizationStatus(auth, ctx.buyer, request.requiredWei, ctx.reader).catch(() => false);
-            if (!landed) await setAuthorization({ ...from, review: tryingAgain(ctx.review, exit), auth, active: true, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl }).catch(ended);
+            if (!landed) await setAuthorization({ ...from, ...(paying ? { provider: paying, gasless: false } : {}), review: tryingAgain(ctx.review, exit), auth, active: true, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl }).catch(ended);
             await request.inEffect?.();
           },
           resolve,
@@ -1183,6 +1190,7 @@ export function useCheckout(
     settlementIssues,
     topUp: topUp ?? (partition?.creditsShort ? { shortCents: partition.creditsShort } : null),
     approval,
+    fee,
     running,
     blockers,
     blocks,

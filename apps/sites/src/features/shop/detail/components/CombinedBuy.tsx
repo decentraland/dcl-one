@@ -89,6 +89,8 @@ import type { MixedPayment } from "@shop/payment/present";
 import { subscribeWallet } from "@web-core/auth/wallet-events";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { AuthorizationAsked } from "../../checkout/components/PurchaseSteps";
+import { useFeeChoice, type FeeChoice } from "../../checkout/feeChoice";
+import { CreditExpiredError, FeeDeclinedError } from "@dcl/one-ui/apps/shop/checkout/purchase/payFee";
 import { stoppedText } from "../../checkout/stoppedText";
 import { manaNetworkOf } from "../../market/components/kit";
 import { findMinted, lookOf } from "../../market/lib/arrivals";
@@ -205,6 +207,8 @@ class SplitNotRecorded extends Error {}
 /** What paying with Credits and MANA is doing, and what the screen drawing it can do next. */
 type CombinedBuyRun = {
   phase: CombinedPhase;
+  /** The relay didn't carry the sale: its buyer pays the fee or leaves it for later. */
+  fee: FeeChoice | null;
   busy: boolean;
   /** The split the buyer confirmed with `start`, which the purchase pays: what an approval asks for, not a re-poll. */
   agreed: MixedPayment | null;
@@ -432,6 +436,7 @@ export function useCombinedBuy({
   const blocked = !provider || !wallet.account ? noWallet : wallet.accountMismatch ? otherWallet : wallet.walletUnread ? CHECKING_ACCOUNT : null;
 
   /** The rail context of the confirmation `review`: the press's own signs only what it confirmed. */
+  const { choice: fee, ask: askFee } = useFeeChoice();
   function context(review: ReviewToken): RailContext | null {
     if (!provider || !wallet.account) return null;
     const intent = review === confirmed.current ? confirmedPurchase.current : null;
@@ -447,6 +452,7 @@ export function useCombinedBuy({
       gasless: services.gasless,
       wait: services.wait,
       locks: services.locks,
+      payFee: askFee,
     };
   }
 
@@ -804,7 +810,7 @@ export function useCombinedBuy({
           ? NOT_RECORDED
           : e instanceof SellerStoppedError
             ? stoppedText(e)
-          : e instanceof SaleCancelledError
+          : e instanceof SaleCancelledError || e instanceof FeeDeclinedError || e instanceof CreditExpiredError
             ? e.message
             : e instanceof GrantNotRecordedError ||
                 e instanceof ExactGrantUnavailableError ||
@@ -897,6 +903,7 @@ export function useCombinedBuy({
 
   return {
     phase,
+    fee,
     busy,
     agreed,
     blocked,

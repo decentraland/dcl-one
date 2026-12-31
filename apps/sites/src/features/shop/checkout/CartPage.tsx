@@ -18,12 +18,13 @@ import FittingRoom from "../detail/components/FittingRoom";
 import { clearTopUpHandoffs } from "../credits/returns";
 import { saveReceipt, type SuccessNavState } from "../history/receipt";
 import { shortAddress } from "@shop/model/address";
-import { creditsCeil, creditsFloor, ZERO_CENTS, type ManaWei } from "@shop/model/money";
+import type { ChainId } from "@shop/model/chain";
+import { chargeForQuote, creditsCeil, creditsFloor, mulMana, ZERO_CENTS, type ManaWei } from "@shop/model/money";
 import { manaNetworkOf } from "../market/components/kit";
 import { manaChainOf } from "@shop/payment/rule";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
-import CartCheckoutModal, { paymentUnderWay, type CartCheckoutPhase, type CheckoutLine } from "./components/CartCheckoutModal";
+import CartCheckoutModal, { paymentUnderWay, type CartCheckoutPhase, type CheckoutLine, type FeeLine } from "./components/CartCheckoutModal";
 import { authorizationOf, paymentSent, usePurchaseSteps } from "./components/PurchaseSteps";
 import CartLineRow from "./components/CartLineRow";
 import { LeaveHoldReleased } from "./components/CheckoutDialog";
@@ -184,7 +185,7 @@ function CartScreen() {
   const wasRunning = useRef(false);
   useEffect(() => {
     if (wasRunning.current && !co.running) {
-      const failed = Object.values(co.results).find((r) => r.status === "failed" && !r.topUp);
+      const failed = Object.values(co.results).find((r) => r.status === "failed" && !r.topUp && !r.later);
       if (failed?.status === "failed") setFailure({ message: stoppedText(failed.failure, partlyPaid(co.checkout?.groups ?? [], co.results)) });
     }
     wasRunning.current = co.running;
@@ -322,7 +323,16 @@ function CartScreen() {
   // The cart's checkout dialog (upstream's CartCheckoutModal): the progress while the purchase runs (with the steps of a
   // payment whose MANA has to be authorized), the failure once it stops, the packs when the Credits fall short.
   const sent = !!co.checkout?.groups.some((g) => g.status === "submitted" || g.status === "pending");
-  const dialogPhase: CartCheckoutPhase | null = steps
+  const feeLines: FeeLine[] = (co.fee?.lines ?? []).map(({ line, quote, quantity }) => ({
+    id: line.id,
+    display: line.display,
+    quantity,
+    priceCredits: quote.method === "credits" ? creditsFloor(chargeForQuote(quote.quoted) ?? quote.quoted) : 0,
+    ...(quote.method === "mana" ? { priceMana: { network: manaNetworkOf(co.fee!.offer.call.chainId as ChainId), wei: mulMana(quote.amount, quantity) ?? quote.amount } } : {}),
+  }));
+  const dialogPhase: CartCheckoutPhase | null = co.fee
+    ? { kind: "fee", choice: co.fee, lines: feeLines, mana: co.railManaBalance as ManaWei | null }
+    : steps
     ? {
         kind: "steps",
         steps,

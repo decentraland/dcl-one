@@ -42,6 +42,7 @@ import {
   useLeaveHold,
   type DialogBalance,
 } from "../../checkout/components/CheckoutDialog";
+import { FeeChoiceBody } from "../../checkout/feeChoice";
 import { authorizationOf, paymentSent, PurchaseStepsBody, stepsTitle, usePurchaseSteps } from "../../checkout/components/PurchaseSteps";
 import { EnsureQueryClient, ShopServicesProvider, useShopServices } from "../../checkout/services";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
@@ -299,6 +300,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // checkout has just priced.
   const combined = useCombinedBuy({ line, offer: cartLine ? (co.offers[cartLine.id] ?? null) : null, mixed, changed, earlierTry });
   const run = combined.phase;
+  const fee = combined.fee ?? co.fee;
   // A split sent earlier and not known to be confirmed (CombinedBuy's record): shown as still confirming, never a second.
   const splitSent = run.kind === "pending" || combined.remembered;
 
@@ -461,7 +463,8 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
     if (!changed) return;
     if (run.kind === "approve") combined.declined();
     co.approval?.resolve(false);
-  }, [changed, run.kind, combined, co.approval]);
+    fee?.later();
+  }, [changed, run.kind, combined, co.approval, fee]);
 
   const selected = cartLine?.method ?? view?.primary ?? "credits";
   // Why Buy waits (HELD). Not while a new price is what Buy waits for: pressing it agrees to that price. A price that rose
@@ -514,7 +517,14 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // MANA the purchase's contract may not take yet: Authorize, then Buy. The page moving to another listing ends the first.
   const name = display.name || TEXT.itemFallback;
   const asked = changed ? null : (splitAuthorization(combined, name) ?? (co.approval && authorizationOf(co.approval, co.partition?.groups ?? [], () => name)));
-  const steps = usePurchaseSteps(asked, () => busy, co.session.kind === "web2");
+  const underWay = usePurchaseSteps(asked, () => busy, co.session.kind === "web2");
+  const steps = fee ? null : underWay;
+
+  const payingMana = manaOnly || (run.kind !== "working" && selected === "mana");
+  const leaveFee = () => {
+    fee?.later();
+    onClose();
+  };
 
   // What stopped it can't be tried again now: only closing is offered.
   const ended = run.kind === "error" ? !!run.final : !outage && !gone && result?.status === "failed" && !!result.failure.final;
@@ -525,10 +535,10 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // What is read out as the purchase moves, through the shell's status region (kept from the first render): the
   // purchase on its way, still confirming, then done. Failures, notices and a moved price announce where they are drawn.
   // The steps read out their own.
-  const status = steps ? "" : phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? saidDone : phase === "ready" && seller.reading ? CHECKING_SELLER : "";
+  const status = steps || fee ? "" : phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? saidDone : phase === "ready" && seller.reading ? CHECKING_SELLER : "";
   const spendable = co.balanceError ? null : creditsFloor(co.creditsBalance ?? ZERO_CENTS);
   const balance: DialogBalance =
-    steps || manaOnly
+    steps || manaOnly || (fee && payingMana)
       ? { mana: co.railManaBalance === null ? null : manaWei(co.railManaBalance), network: steps ? manaNetworkOf(steps.asked.auth.chainId) : manaNetwork }
       : { credits: spendable };
   return (
@@ -539,13 +549,13 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
       titled={!!steps}
       balance={balance}
       testId="buy-modal"
-      busy={steps ? steps.busy : busy}
-      onClose={steps ? steps.asked.onCancel : close}
-      closeOnBackdrop={!steps}
-      closeOnEscape={!steps}
-      tall={!steps && (phase === "processing" || phase === "loading")}
+      busy={fee ? false : steps ? steps.busy : busy}
+      onClose={fee ? leaveFee : steps ? steps.asked.onCancel : close}
+      closeOnBackdrop={!steps && !fee}
+      closeOnEscape={!steps && !fee}
+      tall={!steps && !fee && (phase === "processing" || phase === "loading")}
       wide={phase === "nofunds"}
-      phase={steps?.at ?? phase}
+      phase={fee ? "fee" : (steps?.at ?? phase)}
       method={methodMode}
       status={status}
     >
@@ -702,7 +712,11 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
           </DialogBody>
         ) : null}
 
-        {steps ? (
+        {fee ? (
+          <FeeChoiceBody choice={fee} onLater={onClose}>
+            <DialogAsset display={display} priceCredits={priceCredits} priceMana={payingMana ? { network: manaNetwork, wei: priceManaWei } : undefined} testId="buy-modal-asset" />
+          </FeeChoiceBody>
+        ) : steps ? (
           <PurchaseStepsBody steps={steps} sent={(run.kind === "working" && !!run.sent) || !!co.checkout?.groups.some(paymentSent)} managed={co.session.kind === "web2"} />
         ) : phase === "processing" ? (
           <ProcessingBody text={processingText} />

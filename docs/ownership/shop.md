@@ -63,6 +63,9 @@ One of the [area contracts](../../AGENTS.md#ownership). A change that affects a 
   relay takes no sale under `MIN_SALE_VALUE_IN_WEI`, a dollar price weighed as the MANA it settles for: below it only a
   web3 wallet that pays its own gas is offered MANA alone (`Authoritative::with_relay_minimum`; a client reads it from
   the offer's `mana.nativeGasRequired`), so not in the in-world Shop. Credits and MANA together stay a web3 wallet's.
+  A purchase on Polygon always goes through the relay first. A web3 wallet sends it instead only in the web Shop, after
+  the relay said that it sent nothing and the buyer chose to pay the network fee
+  (`library/ui/apps/shop/checkout/purchase/payFee.ts`); the in-world Shop never asks a wallet to pay it.
 - LAND and every secondary sale are MANA-only, and priced in MANA: `POST /v1/trades` refuses a resale or bid priced
   in dollars (USD-pegged MANA), which only a creator's item order may be. A web2 account may pay such a line too
   where it settles on Polygon through the relay (a wearable or emote resale's trade, a bundle), as above. Where it
