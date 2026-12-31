@@ -1467,6 +1467,36 @@ test("closing waits for the relay's answer, also after the page gave up", async 
   assert.ok(drained);
 });
 
+test("a submission that starts while the windows close never leaves and doesn't change the result", async () => {
+  const t = pins();
+  const { gate } = fixture(t);
+  gate.arm();
+  const { ask } = await guardedPage(t, () => origin + "/shop/item/0", gate);
+  await gate.close();
+  let sent = 0;
+  await ask(origin + routes.sign, async () => { sent++; return { status: () => 200, json: async () => ({ signature }) }; },
+    { method: "POST", body: JSON.stringify(request(await approval(t))) });
+  assert.equal(sent, 0);
+  assert.ok(gate.active());
+  assert.equal(gate.reason(), "");
+});
+
+test("closing waits for the call in flight and refuses the next one", async () => {
+  const { gate } = fixture();
+  gate.arm();
+  await gate.post(routes.sign, request(await approval(pins())), signed);
+  let answer!: (value: Awaited<ReturnType<typeof success>>) => void;
+  const input = relayData(account, await exactCall(pins(), "store", "0x"), signature, false);
+  const posting = gate.post(routes.relay, { transactionData: { from: account, params: [AMOY.mana, input] } },
+    () => new Promise(resolve => { answer = resolve; }));
+  await new Promise(resolve => setImmediate(resolve));
+  const closed = gate.close();
+  answer(await success());
+  await Promise.all([posting, closed]);
+  await assert.rejects(gate.post(routes.sign, request(await approval(pins())), signed));
+  assert.ok(gate.active());
+});
+
 test("a lost background request of Stripe's page ends alone, and a redirect still ends the run", async () => {
   const t = { ...pins("UC-04e"), manaWei: "0" };
   const { gate } = fixture(t);
@@ -1502,6 +1532,15 @@ test("a balance read cut by closing the windows leaves the settled purchase alon
     await closing;
     assert.equal(gate.active(), closes);
   }
+});
+
+test("an empty Credits balance stops the run while its windows are open", async () => {
+  const t = pins();
+  const { gate } = fixture(t);
+  gate.arm();
+  const { ask } = await guardedPage(t, () => origin + "/shop/item/0", gate);
+  assert.ok((await ask(origin + "/shop-api/v1/users/" + account + "/credits", async () => ({ status: () => 200, ok: () => true, json: async () => null }))).aborted);
+  assert.equal(gate.active(), false);
 });
 
 test("an item picture from the site itself passes in both email guards", async () => {

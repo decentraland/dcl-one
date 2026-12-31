@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
+import { RELAY_MS } from "./actor.mts";
 import { checksHeld, type PageStage } from "./amoy-pages.mts";
 import { CASES } from "./cases.mts";
 import { pictured, purchasePictures, safeShopPage, saveRun } from "./evidence.mts";
@@ -48,7 +49,7 @@ export function amoyReport(dir: string, id: string, origin: string, dry: boolean
   const final = actions.at(-1)!;
   const run: RunRecord = {
     uc, title, scenario: id, on: "Amoy", site: "Shop", commit: "", startedAt: new Date().toISOString(), endedAt: null,
-    note: dry ? "Rehearsal. No payment or trade is sent." : "Private screens are omitted.",
+    note: dry ? "Rehearsal. No payment or trade is sent." : "Private screens are omitted. A relay call gets up to " + RELAY_MS / 1000 + " seconds, which assumes the relay's default limits.",
     windows: [{ name: "A", role: "Email account", address: "" }, { name: "Visitor", role: "Signed out", address: "" }],
     planned: [], steps: [],
   };

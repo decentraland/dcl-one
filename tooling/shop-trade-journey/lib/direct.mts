@@ -254,7 +254,8 @@ type Reprice = { chain: Context["chain"]; envelope: () => Hex | undefined };
 
 async function minedRemoval(x: Person, original: SignedTrade, { chain, envelope }: Reprice) {
   const reply = x.relay[0];
-  const relayed = reply?.hash;
+  // A 504 can name the cancellation. It is only a candidate for the checks below.
+  const relayed = reply?.hash ?? reply?.unconfirmed;
   const hash = relayed ?? (reply?.notSent ? x.wallet.sent[0] : undefined);
   const market = AMOY.marketplace.toLowerCase();
   const input = envelope();
@@ -262,7 +263,8 @@ async function minedRemoval(x: Person, original: SignedTrade, { chain, envelope 
       x.wallet.submissions !== (relayed ? 0 : 1) || x.wallet.sent.length !== x.wallet.submissions ||
       original.contract.toLowerCase() !== market || chain.chain.id !== AMOY.chain.id || await chain.getChainId() !== AMOY.chain.id)
     return false;
-  const receipt = await chain.waitForTransactionReceipt({ hash, timeout: LATE_MS });
+  // The relay can answer before the call is in a block. A longer read costs nothing.
+  const receipt = await chain.waitForTransactionReceipt({ hash, timeout: MINED_MS });
   if (receipt.status !== "success" || receipt.transactionHash !== hash || receipt.to?.toLowerCase() !== market ||
       !/^0x[\da-f]{64}$/i.test(receipt.blockHash) || typeof receipt.blockNumber !== "bigint") return false;
   const tx = await chain.getTransaction({ hash });

@@ -132,8 +132,12 @@ export async function isolateRelay(x: Person, origin: string, id: string, sendLo
       const bodyToSend = req.postDataJSON();
       sendLocal(bodyToSend);
       const received = forwarding(x);
-      const response = await route.fetch({ postData: JSON.stringify(bodyToSend), maxRedirects: 0, maxRetries: 0, timeout: RELAY_MS });
-      const body = await response.json();
+      const lost = (error: unknown) => {
+        received(0, undefined);
+        throw error;
+      };
+      const response = await route.fetch({ postData: JSON.stringify(bodyToSend), maxRedirects: 0, maxRetries: 0, timeout: RELAY_MS }).catch(lost);
+      const body = await response.json().catch(lost);
       received(response.status(), body);
       if (!response.ok() || body.ok !== true || body.deduplicated || !/^0x[\da-f]{64}$/i.test(body.txHash)) throw new Error();
       state.hash = body.txHash;

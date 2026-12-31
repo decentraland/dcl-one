@@ -583,13 +583,13 @@ export const SENDS: Record<string, (p: Pages) => void> = {
   "UC-17b": offeredBy("B", (p) => p.cancels("B", { what: "its offer", relay: false })),
   "UC-18a": offeredBy("B", (p) => {
     p.given("A", "items", true);
-    p.send("use case", "A", "Accepts B's offer of 1 MANA", "take a listing or an offer");
+    p.relayed("A", "Accepts B's offer of 1 MANA", "relayed: buy a token", `Only B's offer for this token. ${ONCE}`);
     p.sold("A");
   }),
   "UC-18b": offeredBy("A", (p) => {
     p.given("B", "items", false);
     p.allows("B", "items");
-    p.send("use case", "B", "Accepts A's offer of 1 MANA", "take a listing or an offer");
+    p.relayed("B", "Accepts A's offer of 1 MANA", "relayed: buy a token", `Only A's offer for this token. ${ONCE}`);
     p.sold("B");
   }),
   "UC-19a": offeredBy("B", listedBy("A", undefined, "2")),

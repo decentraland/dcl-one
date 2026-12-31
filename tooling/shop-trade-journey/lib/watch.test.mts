@@ -397,7 +397,7 @@ describe("returning to My store after Manage", () => {
       const page = new EventEmitter();
       const notes: string[] = [];
       const s = { note: (message: string) => notes.push(message), shot: async () => {} };
-      const reads = storeReads(page as never, origin, contract, () => now);
+      const reads = storeReads(page as never, origin, contract, "Hat", () => now);
       page.emit("requestfinished", request());
       now = 1500;
       page.emit("requestfinished", request("shop"));
@@ -429,5 +429,34 @@ describe("returning to My store after Manage", () => {
       assert.match(notes.join(" "), timing);
       assert.equal(page.listenerCount("request") + page.listenerCount("requestfinished"), 0);
     }
+  });
+
+  it("says what the server answered after the return, and what one reload shows", async () => {
+    const { EventEmitter } = await import("node:events");
+    const { storeReads } = await import("./creator.mts");
+    let now = 0;
+    const page = new EventEmitter(), notes: string[] = [];
+    const reads = storeReads(page as never, "https://shop.invalid", "collection", "Hat", () => now);
+    const answers = (path: string, data: object[], at: number) => {
+      const request = { method: () => "GET", url: () => "https://shop.invalid/shop-api/v3/catalog/" + path + "?contractAddress=collection&listingType=primary",
+        existingResponse: () => ({ ok: () => true, status: () => 200, json: async () => ({ data }) }) };
+      page.emit("request", request);
+      now = at;
+      page.emit("requestfinished", request);
+    };
+    answers("items", [{ name: "Hat", isOnSale: true }], 0);
+    now = 1000;
+    reads.returned();
+    const failure = reads.check({ note: message => void notes.push(message) }, async () => {
+      answers("items", [{ name: "Other", isOnSale: false }, { name: "Hat", isOnSale: true }], 1300);
+      answers("shop", [{ name: "Hat" }], 1400);
+      throw new Error("still on sale");
+    }, async () => {
+      answers("items", [{ name: "Hat", isOnSale: false }], 62_000);
+      answers("shop", [{ name: "Other" }], 62_100);
+    });
+    await assert.rejects(failure, /still on sale\..*After one reload it is off sale/);
+    assert.match(notes.at(-1)!, /items HTTP 200 at 0[.]3s, on sale[.] shop HTTP 200 at 0[.]4s, on sale[.] items HTTP 200 at 61[.]0s, off sale[.] shop HTTP 200 at 61[.]1s, off sale$/);
+    assert.equal(notes.join(" ").includes("0.0s, on sale"), false);
   });
 });
