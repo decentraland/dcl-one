@@ -157,7 +157,8 @@ pub fn union(filters: &[&Filter]) -> Vec<LogGroup> {
 /// their sizes allow: what is left of each group after its full requests goes
 /// into one group with the topics of them all, smallest first, while it fits
 /// one request. A read of any topic stays apart, since it would widen every
-/// address beside it.
+/// address beside it. The packed group is read first: it is the one most
+/// likely to narrow the window, which cuts the answers read before it.
 ///
 /// The packed read also returns logs no member asked for, when a contract
 /// emits a topic another one is read for. A busy contract beside a common
@@ -198,10 +199,13 @@ pub fn pack(groups: Vec<LogGroup>, chunk: usize) -> Vec<LogGroup> {
             read.push(group);
         }
     }
-    read.push(LogGroup {
-        addresses,
-        topics: json!([topics]),
-    });
+    read.insert(
+        0,
+        LogGroup {
+            addresses,
+            topics: json!([topics]),
+        },
+    );
     read
 }
 
@@ -424,6 +428,74 @@ mod tests {
             let open = packed.iter().filter(|g| g.topics == json!([]));
             assert_eq!(open.map(|g| g.addresses.len()).sum::<usize>(), 1);
         }
+    }
+
+    /// When the packed request narrows the window, the full requests after it
+    /// ask for the narrower range, so none of their answers is cut and read
+    /// again.
+    #[tokio::test]
+    async fn a_packed_request_narrows_the_window_before_the_full_ones() {
+        use axum::{Json, Router, routing::post};
+        use std::sync::{Arc, Mutex, atomic::AtomicUsize};
+
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let answer = {
+            let asked = asked.clone();
+            move |call: &Value| {
+                let filter = &call["params"][0];
+                if call["method"] == "eth_getBlockByNumber" {
+                    let hash = format!("0x{:064x}", 1);
+                    return json!({ "id": call["id"], "result": { "number": filter, "hash": hash, "timestamp": "0x1" } });
+                }
+                let (topics, to) = (
+                    filter["topics"][0].as_array().unwrap().len(),
+                    filter["toBlock"].as_str().unwrap().to_string(),
+                );
+                asked.lock().unwrap().push((topics, to.clone()));
+                if topics > 1 && to == "0x10" {
+                    let error = json!({ "code": -32005, "message": "too many results" });
+                    return json!({ "id": call["id"], "error": error });
+                }
+                json!({ "id": call["id"], "result": [] })
+            }
+        };
+        let app = Router::new().route(
+            "/",
+            post(move |Json(body): Json<Value>| async move {
+                Json(match body.as_array() {
+                    Some(calls) => calls.iter().map(&answer).collect(),
+                    None => answer(&body),
+                })
+            }),
+        );
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", socket.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+
+        let filter = filter_of(&[
+            group(&["0xa1", "0xa2", "0xa3", "0xa4"], json!([["0xt1"]])),
+            group(&["0xb1"], json!([["0xt2"]])),
+            group(&["0xb2"], json!([["0xt3"]])),
+        ])
+        .unwrap();
+        let (http, mut chunk) = (crate::http::Outbound::for_tests(), 2);
+        let window = crate::logs::fetch_window(
+            &crate::rpc::Rpc::at(&http, &url),
+            1,
+            16,
+            &pack(union(&[&filter]), chunk),
+            &mut chunk,
+            &AtomicUsize::new(0),
+            usize::MAX,
+        )
+        .await
+        .unwrap();
+        assert_eq!((window.reached, window.requests), (8, 4));
+        let expected = [(2, "0x10"), (2, "0x8"), (1, "0x8"), (1, "0x8")];
+        assert_eq!(
+            *asked.lock().unwrap(),
+            expected.map(|(topics, to)| (topics, to.to_string()))
+        );
     }
 
     #[test]

@@ -234,8 +234,9 @@ checks whether the projections can share this window.
    for each member and `routing::union` for the group. The router combines
    allowed first topics per contract and groups addresses by the resulting
    topic set. `routing::pack` then puts the groups too small to fill a
-   request into one, with the topics of them all. That request can return
-   logs nobody asked for, which `routing::route` drops. One window can still
+   request into one, with the topics of them all. That request goes first,
+   because it is the most likely to narrow the window. It can return logs
+   nobody asked for, which `routing::route` drops. One window can still
    require several `eth_getLogs` calls.
 2. Shop passes the combined filters and common checkpoint to
    `walker::read_window`. The reader checks the returned prefix and the
