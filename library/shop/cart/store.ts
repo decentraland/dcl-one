@@ -168,7 +168,10 @@ export function readCheckout(storage: CartStorage | null, account: string | null
   }
 }
 
-export function createCartStore(opts: { storage: () => CartStorage | null; now?: () => number }): CartStore {
+/** `onSpent`: told the credits of a group once its purchase is confirmed. It only takes note: nothing here reads it back. */
+export type CartStoreOptions = { storage: () => CartStorage | null; now?: () => number; onSpent?: (account: string, creditIds: readonly string[]) => void };
+
+export function createCartStore(opts: CartStoreOptions): CartStore {
   const storage = opts.storage;
   const now = opts.now ?? Date.now;
   const listeners = new Set<() => void>();
@@ -355,12 +358,16 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
     dispatch(keyId, event) {
       const s = current();
       if (!s.checkout) throw new Error("no checkout in progress");
-      const lineIds = s.checkout.groups.find((g) => g.keyId === keyId)?.lineIds ?? [];
+      const group = s.checkout.groups.find((g) => g.keyId === keyId);
+      const lineIds = group?.lineIds ?? [];
       // How a later try ends says nothing of the one before it, except that it was bought.
       const kept: GroupEvent = event.type === "failed" && store.maybeSent(lineIds) ? { ...event, failure: { ...event.failure, maybeSent: true } } : event;
       const checkout = applyEvent(s.checkout, keyId, kept, now());
       commit({ ...s, checkout });
-      if (event.type === "confirmed") for (const id of lineIds) unsettled.delete(lineOf(s.account, id));
+      if (event.type === "confirmed") {
+        for (const id of lineIds) unsettled.delete(lineOf(s.account, id));
+        if (s.account && group?.creditIds?.length) opts.onSpent?.(s.account, group.creditIds);
+      }
       return checkout;
     },
     replaceCheckout(state) {

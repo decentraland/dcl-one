@@ -11,6 +11,7 @@ import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { decodeFunctionData, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { spentCredits, subscribeSpentCredits } from "@shop/credits/spentCredits";
 import { setSplitPaymentForTests } from "@shop/payment/present";
 
 import { CREDITS_MANAGER_ABI, OFFCHAIN_META_TX_ABI } from "@shop/checkout/chain/abi";
@@ -303,6 +304,8 @@ describe("buying with Credits and MANA", () => {
     await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action")));
     expect(await screen.findByTestId("combined-success", {}, { timeout: 5000 })).toBeTruthy();
     expect(pageQueries!.getQueryState(balance)?.isInvalidated).toBe(true);
+    // And its Credits are no longer shown as on hold.
+    expect(JSON.parse(spentCredits(localStorage, BOOK.buyer))).toHaveLength(1);
   });
 
   it("a credit below the node's share (which would leave more MANA than shown) is refused, nothing is relayed, and it is released", async () => {
@@ -517,6 +520,8 @@ describe("buying with Credits and MANA", () => {
   });
 
   it("a split left confirming is recorded for this account and item, so a dialog opened again offers no second one", async () => {
+    const spent = vi.fn();
+    onTestFinished(subscribeSpentCredits(spent));
     const { line, unmount, again } = setup(undefined, "none");
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
     await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action")));
@@ -528,6 +533,7 @@ describe("buying with Credits and MANA", () => {
     expect(await screen.findByTestId("combined-sent")).toBeTruthy();
     expect(screen.queryByTestId("combined-confirm")).toBeNull();
     expect(screen.getByTestId("combined-check-again")).toBeEnabled();
+    expect(spent).not.toHaveBeenCalled();
   });
 });
 

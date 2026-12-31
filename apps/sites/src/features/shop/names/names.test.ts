@@ -2,6 +2,7 @@
 import "../test-setup";
 import { toFunctionSelector, type Abi, type AbiFunction } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { spentCredits, subscribeSpentCredits } from "@shop/credits/spentCredits";
 
 import { isIapMode, resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
 import { reviewAttempt } from "@shop/model/review";
@@ -236,6 +237,7 @@ describe("CLAIM_NAME_WITH_CREDITS: register with credits", () => {
     expect(wallet.sent[0]).toMatchObject({ to: CREDIT.contract, fn: "useCredits" });
     await vi.waitFor(() => expect(client.requests.some((r) => r.url.endsWith("/credit-authorizations/submitted"))).toBe(true), { timeout: 10_000 });
     expect(client.requests.some((r) => r.url.endsWith("/credit-authorizations/cancel"))).toBe(false);
+    expect(spentCredits(localStorage, BUYER)).toBe(JSON.stringify([CREDIT.id.toLowerCase()]));
   });
 
   it("releases the reservation when the wallet refuses before anything was sent", async () => {
@@ -260,9 +262,14 @@ describe("CLAIM_NAME_WITH_CREDITS: register with credits", () => {
   ])("keeps the reservation and reports pending once the origin transaction confirmed and the bridge %s", async (_, across) => {
     const wallet = fakeWallet({ account: BUYER, chainId: CHAIN.POLYGON, writes: [useCreditsAbi] });
     const client = creditsServer();
+    const spent = vi.fn();
+    const off = subscribeSpentCredits(spent);
     const out = await registerNameWithUsdCredits({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, creditsCents: usdCents(5000), quotedCents: usdCents(5000), provider: wallet, client, acrossPoll: fill(across), wait: pollCountedWait(20) });
     expect(out.status).toBe("pending");
     expect(client.requests.some((r) => r.url.endsWith("/credit-authorizations/cancel"))).toBe(false);
+    off();
+    // Not decided yet: its Credits stay shown as on hold.
+    expect(spent).not.toHaveBeenCalled();
   });
 
   it("never releases a consumed credit when the bridge refunded: NameNotRegisteredError", async () => {

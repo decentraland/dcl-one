@@ -8,10 +8,16 @@ import { subscribeWallet } from "../../../web-core/auth/wallet-events";
 import { READ_TIMEOUT_MS } from "../../../web-core/bounded";
 
 import { pageLocalStorage } from "../../../web-core/pageStorage";
+import { noteSpentCredits } from "../../../shop/credits/spentCredits";
 import { createCartStore as createStoredCart, type CartStorage, type CartSnapshot, type CartStore } from "../../../shop/cart/store";
 
 export function createCartStore(opts: { storage?: () => CartStorage | null; now?: () => number } = {}): CartStore {
-  return createStoredCart({ ...opts, storage: opts.storage ?? pageLocalStorage });
+  return createStoredCart({
+    ...opts,
+    storage: opts.storage ?? pageLocalStorage,
+    // Always the page's own storage: a purchase may keep its cart elsewhere, and the header reads this from any page.
+    onSpent: (account, ids) => noteSpentCredits(pageLocalStorage(), account, ids),
+  });
 }
 
 export const shopCart = createCartStore();
