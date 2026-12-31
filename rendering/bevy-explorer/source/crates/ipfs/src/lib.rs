@@ -1247,6 +1247,14 @@ pub struct IpfsContext {
 }
 
 impl IpfsContext {
+    /// Unlisted assets need the same permission to use a cached response as to fetch it.
+    fn allows_url_fallback(&self, file_path: &str) -> bool {
+        !self.require_content_map
+            && !server_mode()
+            && ipfs_path::is_http_url(file_path)
+            && url::Url::parse(file_path).is_ok_and(|url| url.has_host())
+    }
+
     /// The prefix an entity's content hashes are fetched under (`{prefix}{hash}`): the
     /// `baseUrl` its urn carried, else the realm's contents endpoint.
     fn contents_base_url(&self, hash: &str) -> Option<String> {
@@ -2008,12 +2016,15 @@ impl IpfsIo {
 
     // note - blocking. use from a blockable thread
     pub fn content_url(&self, file_path: &str, content_hash: &str) -> Option<String> {
-        let ipfs_path = IpfsPath::new(IpfsType::new_content_file(
-            content_hash.to_owned(),
-            file_path.to_owned(),
-        ));
-        let res = ipfs_path.to_url(&self.context.blocking_read()).ok();
-        res
+        let file = IpfsType::new_content_file(content_hash.to_owned(), file_path.to_owned());
+        let context = self.context.blocking_read();
+        if !file.hash_names_content(&context) {
+            // Direct streams need no realm base URL. Keep their spelling for the player.
+            return context
+                .allows_url_fallback(file_path)
+                .then(|| file_path.to_owned());
+        }
+        IpfsPath::new(file).to_url(&context).ok()
     }
 
     /// Poll the scene's content server until each of `file_paths` (resolved via the scene
@@ -4192,6 +4203,47 @@ mod tests {
             file.to_owned(),
         ))
         .to_url(context)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn media_uses_mapped_content_or_a_web_url_even_before_realm_setup() {
+        use bevy::asset::io::memory::MemoryAssetReader;
+
+        let io = super::IpfsIo::new(
+            false,
+            Box::new(MemoryAssetReader::default()),
+            None,
+            Default::default(),
+            1,
+            #[cfg(feature = "ipfs_debug")]
+            tokio::sync::mpsc::unbounded_channel().0,
+        );
+        let stream = "https://cdn.example/video.mp4";
+        assert_eq!(io.content_url(stream, "item").as_deref(), Some(stream));
+        assert_eq!(io.content_url("file:///preview/image.png", "item"), None);
+        io.add_collection(
+            "item".into(),
+            ContentMap::new_single("image.png".into(), "bafyimage".into()),
+            None,
+            None,
+        );
+        assert_eq!(io.content_url(stream, "item").as_deref(), Some(stream));
+        assert_eq!(io.content_url("image.png", "item"), None);
+
+        let path = std::env::temp_dir().join("preview").join("image.png");
+        *io.context.blocking_write() = local_item(&[("image.png", &path)]);
+        let mapped = url::Url::from_file_path(&path).unwrap();
+        assert_eq!(
+            io.content_url("image.png", "item").as_deref(),
+            Some(mapped.as_str())
+        );
+        assert_eq!(io.content_url(mapped.as_str(), "item"), None);
+        assert_eq!(io.content_url("missing.mp4", "item"), None);
+        assert_eq!(io.content_url(stream, "item").as_deref(), Some(stream));
+        io.require_scene_content_map();
+        assert_eq!(io.content_url(stream, "item"), None);
+        assert_eq!(io.content_url(stream, "unregistered"), None);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

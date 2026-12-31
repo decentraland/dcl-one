@@ -88,30 +88,20 @@ pub fn ffmpeg_worker(
         Ok(Some(local_path.to_string_lossy().to_string()))
     };
 
-    // source might be a content map file or a url
-    let mut from_content_map = false;
-    if let Some(content_url) = ipfas.content_url(&path, &hash) {
-        // check if it changed as content_url will return Some(path) when not found and path is url-compliant.
-        // if it is a raw url we don't want to download initially as some servers reject http get requests on videos.
-        if content_url != path {
-            // for content paths we download
-            debug!(
-                "content map file {} -> {}, downloading ...",
-                path, content_url
-            );
-            let Some(downloaded) = download(&content_url)? else {
-                return Ok(());
-            };
-            path = downloaded;
-            from_content_map = true;
-        }
+    let Some(content_url) = ipfas.content_url(&path, &hash) else {
+        anyhow::bail!("av source must be an entity content file or an http(s) url");
     };
-
-    // Anything we didn't just download into our own cache is still the scene's raw string, and
-    // ffmpeg will take far more than an http url: a bare local path, or one of its own protocols
-    // (`concat:`, `subfile:`, `rtsp:`, `tcp:`, ...). Restrict it to http(s) before handing it over.
-    // A literal prefix test rather than a url parse, so ffmpeg can't read the scheme differently.
-    if !from_content_map {
+    if content_url != path {
+        debug!(
+            "content map file {} -> {}, downloading ...",
+            path, content_url
+        );
+        let Some(downloaded) = download(&content_url)? else {
+            return Ok(());
+        };
+        path = downloaded;
+    } else {
+        // FFmpeg interprets the original string itself. Require a literal web scheme.
         let lower = path.to_ascii_lowercase();
         if !(lower.starts_with("http://") || lower.starts_with("https://")) {
             anyhow::bail!(

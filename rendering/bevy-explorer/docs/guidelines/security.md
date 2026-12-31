@@ -205,10 +205,11 @@ server it reads only the files the calling scene's own content map names
 ([`IpfsIo::scene_file`](../../source/crates/ipfs/src/lib.rs)). It refuses a name that parses as a
 URL, a name the map lacks, and a file whose asset path reads back under another scene, which a
 separator in a served scene id can cause. A refusal reaches the scene as a rejected promise.
-On desktop and on the web, asset loads may still fetch a URL named in place of a missing content
-file, for example a remote LOD mesh; the authoritative server and offline captures refuse it. The
-files a map names are downloaded from the scene's content server by the general content client,
-which follows redirects and does not apply the Fetch address checks.
+Desktop and web clients resolve scene assets against the content map first. On a miss, only an
+HTTP or HTTPS URL with a host can supply an asset or its cache key. This includes remote LOD
+meshes, textures, skyboxes and media streams. The authoritative server and offline captures
+require a map entry. The general content client follows redirects and does not apply the Fetch
+address checks.
 
 Scene connections may reach `198.18.0.0/15`, because fake-IP proxies (Clash, sing-box, Surge)
 resolve every hostname into it. On a machine running one, the proxy resolves and dials the real

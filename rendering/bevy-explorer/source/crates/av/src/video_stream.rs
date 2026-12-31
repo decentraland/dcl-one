@@ -77,14 +77,12 @@ pub fn av_sinks<T: AVPlayer>(
     };
     #[cfg(feature = "html")]
     let retry = {
-        let url = ipfs
-            .content_url(&source, &hash)
-            .unwrap_or_else(|| source.clone());
+        let url = ipfs.content_url(&source, &hash);
         media::spawn_av(
             command_receiver,
             video_sender,
             state_sender,
-            Some(url),
+            url,
             T::HAS_VIDEO,
             spatial,
             image.as_ref(),

@@ -179,13 +179,9 @@ impl IpfsType {
                     .and_then(|collection| collection.hash(file_path))
                     .map(|hash| format!("{base_url}{hash}"))
                     .or_else(|| {
-                        // A server or an offline capture must never fetch a scene-supplied
-                        // URL on a miss. Ordinary clients use this for remote LOD meshes.
-                        if context.require_content_map || common::structs::server_mode() {
-                            None
-                        } else {
-                            is_url(file_path).then_some(file_path.to_owned())
-                        }
+                        context
+                            .allows_url_fallback(file_path)
+                            .then(|| file_path.clone())
                     })
                     .ok_or_else(|| match collection {
                         None => anyhow::anyhow!("required collection hash not found: {scene_hash}"),
@@ -205,7 +201,7 @@ impl IpfsType {
 
     // true when `hash` is the content's own id, taken from data a server gave us. The other
     // hashes are digests of the url, made here.
-    fn hash_names_content(&self, context: &IpfsContext) -> bool {
+    pub(super) fn hash_names_content(&self, context: &IpfsContext) -> bool {
         match self {
             IpfsType::ContentFile {
                 content_hash: scene_hash,
@@ -234,7 +230,8 @@ impl IpfsType {
                 .or_else(|| {
                     // not in the content map, or no content map registered: only a url can still
                     // be fetched (see `url_target`)
-                    (!context.require_content_map && is_url(file_path))
+                    context
+                        .allows_url_fallback(file_path)
                         .then(|| Cow::Owned(digest_name(file_path)))
                 }),
             IpfsType::UrlCached { hash, .. } => Some(Cow::Borrowed(hash)),
@@ -875,14 +872,15 @@ pub(crate) fn content_file_path(file_path: &str) -> Cow<'_, str> {
 /// Deliberately not `Url::parse`, and deliberately only http(s): those are the only schemes the
 /// fetcher can use, and the wider syntax admits shapes that are better treated as paths.
 pub(crate) fn is_http_url(file_path: &str) -> bool {
-    let Some((scheme, _)) = file_path.split_once("://") else {
+    let Some((scheme, rest)) = file_path.split_once("://") else {
         return false;
     };
-    scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    // A URL parser can skip extra slashes and treat the first path segment as the host.
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        && !rest.starts_with(['/', '\\'])
 }
 
-/// True when a content-map miss can fall through to fetching `file_path` as a url. `url_target`
-/// and `hash` must agree, so a path with no url to fetch gets no hash either.
+/// Recognizes every URL, including schemes that cannot be fetched as scene assets.
 pub(crate) fn is_url(file_path: &str) -> bool {
     url::Url::try_from(file_path).is_ok()
 }
@@ -1436,6 +1434,45 @@ mod tests {
         assert_eq!(hash("otherhash", "models/emotes/foo.glb"), None);
         // a url under a scene with no registered content map (a far LOD's mesh) still resolves
         assert!(hash("otherhash", "https://example.com/foo.glb").is_some());
+    }
+
+    #[test]
+    fn only_web_urls_can_supply_unlisted_scene_media_or_its_cache_key() {
+        let mut context = IpfsContext::default();
+        context.entities.insert(
+            "scene".into(),
+            IpfsEntity {
+                collection: ContentMap::default(),
+                metadata: None,
+            },
+        );
+        for scene in ["scene", "unregistered"] {
+            let file = |src: &str| IpfsType::new_content_file(scene.into(), src.into());
+            let base = "https://content.example/contents/";
+            for src in [
+                "file:///preview/image.png",
+                "file://files.example/share/image.png",
+                r"\\files.example\share\image.png",
+                "smb://files.example/share/image.png",
+                "ftp://cdn.example/image.png",
+                "data:image/png;base64,AA==",
+                "https://",
+                "https:///image.png",
+                "https://cdn.example:bad/image.png",
+            ] {
+                let item = file(src);
+                assert!(item.url_target(&context, base).is_err(), "{src}");
+                assert!(item.hash(&context).is_none(), "{src}");
+            }
+            for src in [
+                "http://cdn.example/Movie.mp4",
+                "HTTPS://cdn.example/Image.png",
+            ] {
+                let item = file(src);
+                assert_eq!(item.url_target(&context, base).unwrap(), src);
+                assert!(item.hash(&context).is_some());
+            }
+        }
     }
 
     #[test]

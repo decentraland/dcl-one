@@ -133,6 +133,10 @@ browser's own local-network protection. A request carries no cookies and no refe
 client follows redirects; a scene server fails a request that is redirected. None of this
 applies to a page opened with `sceneJs`, which runs scenes outside the scene container.
 
+For scene media, use a deployed file name or an absolute HTTP or HTTPS URL with a host.
+Local previews can map names to files under registered roots. An offline capture requires
+mapped files. The native content client, FFmpeg and the browser each handle their own redirects.
+
 Use HTTPS for remote deployments. Plain HTTP sends signed headers and any request
 credentials in cleartext.
 
