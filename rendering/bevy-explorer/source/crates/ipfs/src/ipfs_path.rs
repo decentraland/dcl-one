@@ -288,17 +288,11 @@ impl From<&IpfsType> for PathBuf {
                 content_hash: scene_hash,
                 file_path,
             } => {
-                // add leading `.` to the file_path's filename when converting to path format
-                let mut file_path = PathBuf::from(file_path);
-                let file_name = format!(
-                    ".{}",
-                    file_path
-                        .file_name()
-                        .and_then(OsStr::to_str)
-                        .unwrap_or_default()
-                );
-                file_path.pop();
-                file_path.push(file_name);
+                // Mark the final component without letting PathBuf::pop collapse the
+                // double slash in a URL whose host is its last component.
+                let mut file_path = file_path.clone();
+                let start = file_path.rfind(['/', '\\']).map_or(0, |i| i + 1);
+                file_path.insert(start, '.');
 
                 PathBuf::from("$content_file")
                     .join(scene_hash)
@@ -1442,6 +1436,30 @@ mod tests {
         assert_eq!(hash("otherhash", "models/emotes/foo.glb"), None);
         // a url under a scene with no registered content map (a far LOD's mesh) still resolves
         assert!(hash("otherhash", "https://example.com/foo.glb").is_some());
+    }
+
+    #[test]
+    fn asset_paths_preserve_web_urls_without_a_filename() {
+        let context = IpfsContext::default();
+        for source in [
+            "https://cdn.example?id=7",
+            "https://cdn.example/",
+            "https://cdn.example",
+            "https://cdn.example/folder/",
+        ] {
+            let asset = IpfsPath::new(IpfsType::new_content_file("scene".into(), source.into()))
+                .with_keyvalue(IpfsKey::BaseUrl, "https://peer/contents/".into());
+            let path = PathBuf::from(&asset);
+            let decoded = IpfsPath::new_from_path(&path).unwrap().unwrap();
+            assert_eq!(
+                decoded.to_url(&context).unwrap(),
+                url::Url::parse(source).unwrap().as_str()
+            );
+            assert_eq!(
+                decoded.cache_key(&context).unwrap().name(),
+                asset.cache_key(&context).unwrap().name()
+            );
+        }
     }
 
     #[test]

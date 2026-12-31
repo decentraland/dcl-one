@@ -212,7 +212,10 @@ pub fn noop_sinks<T: AVPlayer>(source: String, image: Option<Handle<Image>>) -> 
     let state = if source.is_empty() {
         VideoState::VsLoading
     } else {
-        warn!("media source did not resolve to a content file or an HTTP(S) URL");
+        warn!(
+            "media source {:?} did not resolve to a content file or an HTTP(S) URL",
+            crate::debug_panel::source_label(&source)
+        );
         VideoState::VsError
     };
     let (video_sender, video_receiver) = tokio::sync::mpsc::channel(10);

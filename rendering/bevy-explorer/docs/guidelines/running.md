@@ -134,8 +134,9 @@ client follows redirects; a scene server fails a request that is redirected. Non
 applies to a page opened with `sceneJs`, which runs scenes outside the scene container.
 
 For scene media, use a deployed file name or an absolute HTTP or HTTPS URL with a host.
-Local previews can map names to files under registered roots. An offline capture requires
-mapped files. On the web, an empty source clears the player silently. A nonempty source
+The native player downloads deployed media over HTTP(S). Local preview mappings to files
+under registered roots work for assets such as textures. An offline capture requires mapped
+files. On the web, an empty source clears the player silently. A nonempty source
 that cannot be resolved reports `VsError` immediately and clears the video to black.
 The native content client, FFmpeg and the browser each handle their own redirects.
 

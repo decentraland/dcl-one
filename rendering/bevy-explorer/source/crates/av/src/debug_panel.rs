@@ -195,7 +195,7 @@ fn load_state_name(load: Option<LoadState>) -> &'static str {
 
 // Stream paths and queries can contain credentials. A remote origin or a local content key
 // identifies the source without exposing playback credentials in the panel or console logs.
-fn source_label(source: &str) -> String {
+pub(crate) fn source_label(source: &str) -> String {
     let source = source.trim();
     if livestream_manager::is_livekit_video(source) {
         return String::from("livekit-video stream");

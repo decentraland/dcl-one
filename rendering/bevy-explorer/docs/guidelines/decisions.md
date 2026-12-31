@@ -1537,8 +1537,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   restarts when the scene changes the source, and a source that gave up stays failed until the
   source changes. It differs in five ways:
   - *States between reopens.* unity-explorer reports `VsError` after every failed attempt; here a
-    scheduled reopen reports `VsLoading`, so `VsError` means the source gave up or is failed and
-    paused.
+    scheduled reopen reports `VsLoading`. A source that gave up or failed while paused reports
+    `VsError`. A nonempty source that cannot be resolved reports `VsError` immediately, clears
+    the screen to black and waits for a different source without scheduling a reopen.
   - *Failures during playback.* unity-explorer reopens only a source that failed to open; here an
     element error at any time starts the schedule, and a live stream that ends (its feed dropped)
     counts as a failure rather than a normal end, so a stream whose feed drops reconnects without a
