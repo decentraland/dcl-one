@@ -46,9 +46,18 @@ def lean():
              'AND a.seller IS NULL AND a.contract_address=$6',
              '(l.block_number,l.bought_log,l.ordinal,l.contract_address,l.issue_log)=($2,$3,$4,$6,$7)',
              'ensure!(updated.rows_affected() == 1,')
-    sequence(rust(RUNTIME / 'walker.rs'), 'check_coverage(from, to, window.reached, &window.logs)?',
-             'before.same_block(&after.value)', 'header.number == window.reached',
-             'check_end_evidence(&window.logs, &times.value, &header)?', 'Ok(VerifiedWindow',
+    sequence(rust(RUNTIME / 'walker.rs'), 'self.height.is_none_or(|n| n == height)',
+             'self.hash .is_none_or(|value| value.eq_ignore_ascii_case(hash))',
+             'self.timestamp.is_none_or(|value| value == timestamp)', 'pub fn matches(',
+             'u64::try_from(height) == Ok(header.number)', 'hash.eq_ignore_ascii_case(&header.hash)',
+             'self.timestamp.is_none_or(|time| time == header.timestamp)', 'pub fn check_coverage(',
+             '!= position.0) { evidence = BlockEvidence::default(); }',
+             'evidence.observe(position.0, log.block_hash.as_deref(), timestamp)?;')
+    sequence(rust(RUNTIME / 'walker.rs'), 'before.number == to',
+             'check_coverage(from, to, window.reached, &window.logs)?',
+             'let reached = if window.reached == to { None } else {',
+             'header.value.number == window.reached', 'before.same_block(&after.value)',
+             'let header = reached.unwrap_or(after.value);', 'check_end_evidence(&window.logs, &times.value, &header)?', 'Ok(VerifiedWindow',
              'hash.eq_ignore_ascii_case(&header.hash)', 'hex_to_i64(timestamp) == Some(header.timestamp)',
              '*time == header.timestamp')
     sequence(rust(SERVICE / 'jobs/src/lib.rs'), "impl Drop for LockChange",
@@ -99,7 +108,11 @@ def generation(fold):
 def scheduling():
     sequence(rust(RUNTIME / 'schedule.rs'), 'pub fn lose_lease(', 'self.forget_checkpoint();',
              'self.next = Next::Shareable;', 'self.acquisition.take()', 'pub fn can_join(',
-             'self.phase == Phase::Idle && (self.due <= now || self.invitable) && self.shared_checkpoint() == Some(at) && self.acquisition.as_ref().is_some_and(healthy)',
+             'self.apart(at, now, healthy).is_none()', 'pub fn apart(',
+             'if self.must_walk_alone() || !self.acquisition.as_ref().is_some_and(healthy) { Some(Apart::Unavailable) }',
+             'else if self.checkpoint.as_ref() != Some(at) { Some(Apart::Elsewhere) }',
+             'else if self.phase != Phase::Idle { Some(Apart::Busy) }',
+             'else if self.due > now && !self.invitable { Some(Apart::NotDue) } else { None }',
              'Next::SpendingRemainder) { Next::Fallback(budget) => budget,',
              'if alone || matches!(self.next, Next::SpendingRemainder) { Next::Solo',
              'self.next = Next::Fallback(budget);')
@@ -135,9 +148,19 @@ def verified_reads():
              'conflicting log hashes', 'let hash = self.hashes.get(&n)?;',
              '(n, hash.to_ascii_lowercase())', 'Some(Arc::new((url.to_owned(), blocks)))',
              'headers.len() != heights.len()', 'h.number != *n', '!h.hash.eq_ignore_ascii_case(hash)',
-             'pins.checked(heights, request.await?)', 'pins.key(url, heights)', 'active.get(&key)',
-             'sender.subscribe()', 'active.insert(key.clone()', 'return Ok((headers, 0));',
-             'let (headers, sends) = request.await?;', '.get(&leader.key)', 'sender.send(headers.clone())')
+             'drop(self);', 'sender.send(Arc::new(headers.clone()))',
+             'for (peer, sender) in active.iter()', 'if peer.0 != *url { continue; }',
+             'if peer.1.binary_search(block).is_ok() { heights.push(block.0); return false; } true',
+             'sender.subscribe()', 'active.insert(key.clone(), sender.clone());',
+             'let Some(key) = pins.key(url, heights) else {',
+             'return pins.checked(heights, request(heights.to_vec()).await?);', 'self.claim(key)',
+             'let claimed: Vec<_> = leader.key.1.iter().map(|(n, _)| *n).collect();',
+             'let reply = pins.checked(&claimed, request(claimed.clone()).await?)?; leader.publish(&reply.0);',
+             'for n in matched { headers.insert(n, batch[&n].clone()); }',
+             'tokio::join!(biased; own, peers);', 'headers.extend(shared);',
+             '.filter(|n| !headers.contains_key(n))',
+             'pins.checked(&missing, request(missing.clone()).await?)?', 'headers.extend(fresh);',
+             'pins.checked(heights, (headers, sends))')
 
 
 def adaptive():

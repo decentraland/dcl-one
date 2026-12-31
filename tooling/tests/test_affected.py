@@ -62,6 +62,73 @@ class AffectedTests(unittest.TestCase):
         self.assertNotIn("other.test.ts", plan)
         self.assertFalse((self.root / ".agent-work").exists())
 
+    def test_host_aliases_select_direct_consumers_for_their_runner(self):
+        self.write(f"{PLAY}/test/exit.test.ts", 'import "../host"')
+        self.write(f"{PLAY}/test/favorites.test.ts", 'vi.mock("@shop-host")')
+        self.write("library/ui/apps/hud/test/site.test.tsx", 'import { siteUrl } from "@hud-host"')
+        self.write("library/explorer-core/test/map.test.ts", 'vi.mock("@hud-host")')
+        self.write("apps/sites/src/cart.test.ts", 'import "@shop-host"')
+        self.write("library/ui/gallery/test/config.test.ts", 'expect("@hud-host")')
+        self.commit()
+        self.write(f"{PLAY}/host.ts")
+        self.write(f"{PLAY}/shopHost.ts")
+        plan = self.invoke(PLAN="1")
+        for test in ("exit.test.ts", "site.test.tsx", "map.test.ts"):
+            self.assertIn(f"{test} <- {PLAY}/host.ts", plan)
+        for test in ("favorites.test.ts", "cart.test.ts"):
+            self.assertIn(f"{test} <- {PLAY}/shopHost.ts", plan)
+        self.assertNotIn("config.test.ts", plan)
+        self.assertNotIn("Needs a separate check", plan)
+
+    def test_ui_component_project_and_config_named_tests(self):
+        included = ["library/ui/test/button.test.tsx", "library/ui/gallery/test/page.test.ts",
+                    "library/ui/figma/review/test/example.dom.test.tsx", "apps/sites/vite.config.test.ts"]
+        excluded = ["library/ui/test/button.build.test.ts", "library/ui/test/consumer/button.test.tsx",
+                    "library/ui/gallery/test/hud/canvas.test.tsx", "apps/sites/vite.config.ts"]
+        for path in included + excluded:
+            self.write(path)
+        plan, pending = self.invoke(PLAN="1").split("Needs a separate check")
+        self.assertIn("library/ui  components", plan)
+        for path in included:
+            self.assertIn(f"{path} <- {path}", plan)
+        for path in excluded:
+            self.assertIn(path, pending)
+            self.assertNotIn(f"{path} <-", plan)
+
+    def test_cli_markdown_remains_pending(self):
+        path = "apps/dcl-scene-cli/skills/create-scene/SKILL.md"
+        self.write(path)
+        self.write("docs/page.md")
+        output = self.invoke(2)
+        self.assertIn(path, output)
+        self.assertNotIn("docs/page.md", output)
+
+    def test_livekit_feature_and_missing_services(self):
+        self.write("services/catalyst/message-router/Cargo.toml")
+        self.commit()
+        self.write("services/catalyst/message-router/tests/livekit_e2e.rs")
+        self.assertIn("--features livekit --test livekit_e2e", self.invoke(PLAN="1"))
+        for key in ("MESSAGE_ROUTER_LIVEKIT_SERVER_BIN", "CATALYST_TEST_DATABASE_URL"):
+            env = dict(MESSAGE_ROUTER_LIVEKIT_SERVER_BIN="server", CATALYST_TEST_DATABASE_URL="database")
+            env[key] = ""
+            output = self.invoke(2, **env)
+            self.assertIn(key, output)
+            self.assertIn("pending", output)
+
+    def test_python_requires_a_real_pass_in_each_file(self):
+        self.write("tooling/tests/test_ok.py",
+                   "import unittest\nclass Case(unittest.TestCase):\n    def test_ok(self): pass\n")
+        path = "tooling/tests/test_optional.py"
+        self.write(path, "import unittest\nclass Case(unittest.TestCase):\n"
+                         "    @unittest.skip('service missing')\n    def test_optional(self): pass\n")
+        self.assertIn(path, self.invoke(2).split("Needs a separate check")[1])
+        self.write(path, "")
+        self.assertIn("unittest: pending", self.invoke(2))
+        self.write(path, "raise RuntimeError('broken')")
+        self.assertIn("unittest: failed", self.invoke(1))
+        log = (self.root / ".agent-work/test-affected.jsonl").read_text().splitlines()
+        self.assertEqual([json.loads(r)["result"] for r in log], ["pending", "pending", "failed"])
+
     def test_scoped_ui_alias_and_unmapped_project(self):
         self.write("apps/sites/src/component.test.ts", 'import "@dcl/one-ui/components/Cart"')
         self.write("apps/sites/src/index.test.ts", 'import "@dcl/one-ui"')
@@ -295,7 +362,7 @@ class RunnerTests(unittest.TestCase):
                     self.assertIn("a.rs (no matching Rust tests for a::)", pending)
                 call.assert_not_called()
 
-    def test_vitest_must_run_every_selected_file(self):
+    def test_vitest_distinguishes_skipped_and_missing_files(self):
         run = runpy.run_path(str(SELECTOR))["run_web"]
         with tempfile.TemporaryDirectory() as tmp:
             runner = Path(tmp, "node_modules/vitest/vitest.mjs")
@@ -311,5 +378,8 @@ class RunnerTests(unittest.TestCase):
                 ]}))
 
             with mock.patch.object(subprocess, "run", side_effect=incomplete):
-                with self.assertRaisesRegex(ValueError, "b.test.ts"):
-                    run(tmp, "sites", ["a.test.ts", "b.test.ts"])
+                pending = set()
+                run(tmp, "sites", ["a.test.ts", "b.test.ts"], pending)
+                self.assertEqual(pending, {"b.test.ts (all Vitest cases skipped)"})
+                with self.assertRaisesRegex(ValueError, "a.test.ts"):
+                    run(tmp, "sites", ["a.test.ts", "b.test.ts", "c.test.ts"], set())

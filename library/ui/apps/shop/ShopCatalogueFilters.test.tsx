@@ -248,6 +248,14 @@ describe('ShopCatalogueFilters price slider', () => {
     expect(screen.queryByRole('spinbutton', { name: /Credits/ })).toBeNull()
   })
 
+  it("should draw each network's logo beside its name, none for all, and keep the names", () => {
+    render(cloneElement(filters('', '', noop, noop), { network: 'ethereum', onNetwork: noop }))
+    const logo = (name: string) => screen.getByRole('radio', { name }).closest('label')?.querySelector('svg')
+    expect(logo('All Networks')).toBeNull()
+    for (const name of ['Ethereum', 'Polygon']) expect(logo(name)).toHaveAttribute('aria-hidden', 'true')
+    expect(logo('Ethereum')?.innerHTML).not.toBe(logo('Polygon')?.innerHTML)
+  })
+
   describe('when a handle is pulled past a typed bound that falls between two steps', () => {
     it.each([
       ['the minimum, up to a typed maximum', '', '11100', 'Minimum price slider', '180', '11100'],

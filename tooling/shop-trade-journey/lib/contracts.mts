@@ -4,6 +4,15 @@
 // this in step with dev.py.
 export const AMOY_CREDITS_MANAGER = "0xb65fd692d15c30c3adcacdd5ccf80e1facecfc7c" as const;
 
+// Read-only balances from library/shop/land/contracts.ts and library/shop/checkout/chain/contracts.ts.
+export const ETHEREUM_ASSETS = [
+  "0x0f5d2fb29fb7d3cfee444a200298f468908cc942", // MANA
+  "0xf87e31492faf9a91b02ee0deaad50d51d56d5d4d", // LAND
+  "0x959e104e1a4db6317fa58f8295f586e1a978c297", // Estates
+  "0x2a187453064356c898cae034eaed119e1663acb8", // NAMEs
+] as const;
+export const POLYGON_MANA = "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4";
+
 export const AMOY_MANA = "0x7ad72b9f944ea9793cf4055d88f81138cc2c63a0" as const;
 // The Decentraland contracts on Amoy a trade sends transactions to (contracts.decentraland.org's
 // addresses.json under `amoy`), plus the token's own collection.
@@ -18,6 +27,9 @@ export const AMOY_TRADE_CONTRACTS = [
   "0x4b66eab79cc03a96fb6275cfcdf23c0db431606d", // BidV2
   "0xe36abc9ec616c83caaa386541380829106149d68", // CollectionStore
 ];
+/** Where creators sign their discounts, and end them; and what a discount of theirs names. */
+export const AMOY_COUPON_MANAGER = "0x6c956587d9fe70032781edcdc626310648575382" as const;
+export const AMOY_DISCOUNTS = "0x4ee8f6b87f4917a3bbc7c8bb3a06db8555f83db9" as const;
 /** Publishes creators' collections, and takes the fee in MANA. */
 export const AMOY_COLLECTION_MANAGER = "0x5309ae874fc4eb21adcd63f8b6c3f766cc3b1849" as const;
 /** What a publication names: they decide the collection's address, and who can approve it. */

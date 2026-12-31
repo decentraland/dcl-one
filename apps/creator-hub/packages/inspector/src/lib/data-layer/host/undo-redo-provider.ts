@@ -1,13 +1,8 @@
-import type {
-  CompositeDefinition,
-  Entity,
-  IEngine,
-  LastWriteWinElementSetComponentDefinition,
-} from '@dcl/ecs';
+import type { Entity, IEngine, LastWriteWinElementSetComponentDefinition } from '@dcl/ecs';
 import { CrdtMessageType } from '@dcl/ecs';
 import type { FileSystemInterface } from '../types';
 import upsertAsset from './upsert-asset';
-import { findPrevValue, isEqual } from './utils/component';
+import { isEqual } from './utils/component';
 import { DEFAULT_UNDO_MAX_SIZE, UndoRedoArray } from './utils/undo-redo-array';
 import { isFileInAssetDir, withAssetDir } from './fs-utils';
 import {
@@ -65,7 +60,6 @@ export interface UndoRedoOptions {
   maxEntries?: number;
   maxSize?: number;
   enableValidation?: boolean;
-  enableStateVerification?: boolean;
   persistToStorage?: boolean;
   storageKey?: string;
   maxStorageSize?: number; // max size in bytes for localStorage
@@ -121,27 +115,19 @@ export class UndoRedoProvider implements StateProvider {
   private readonly pendingCrdtOperations = new Map<string, CrdtOperation[]>();
   private readonly fs: FileSystemInterface;
   private readonly engine: IEngine;
-  private readonly getComposite: () => CompositeDefinition | null;
   private readonly options: Required<UndoRedoOptions>;
   private isExecutingUndoRedo = false;
   private deferredFileOperations: FileOperation[] | null = null;
   private deferredTimeout: NodeJS.Timeout | null = null;
 
-  constructor(
-    fs: FileSystemInterface,
-    engine: IEngine,
-    getComposite: () => CompositeDefinition | null,
-    options: UndoRedoOptions = {},
-  ) {
+  constructor(fs: FileSystemInterface, engine: IEngine, options: UndoRedoOptions = {}) {
     this.fs = fs;
     this.engine = engine;
-    this.getComposite = getComposite;
 
     this.options = {
       maxEntries: options.maxEntries ?? 1024,
       maxSize: options.maxSize ?? DEFAULT_UNDO_MAX_SIZE,
       enableValidation: options.enableValidation ?? true,
-      enableStateVerification: options.enableStateVerification ?? false, // off by default for performance
       persistToStorage: options.persistToStorage ?? false,
       storageKey: options.storageKey ?? 'inspector-undo-redo-history',
       maxStorageSize: options.maxStorageSize ?? 1024 * 1024 * 10, // 10MB limit for localStorage
@@ -160,10 +146,9 @@ export class UndoRedoProvider implements StateProvider {
   static async create(
     fs: FileSystemInterface,
     engine: IEngine,
-    getComposite: () => CompositeDefinition | null,
     options: UndoRedoOptions = {},
   ): Promise<UndoRedoProvider> {
-    return new UndoRedoProvider(fs, engine, getComposite, options);
+    return new UndoRedoProvider(fs, engine, options);
   }
 
   private loadFromStorage(): void {
@@ -437,17 +422,12 @@ export class UndoRedoProvider implements StateProvider {
     operation: Operation,
     transaction: Transaction,
   ): Promise<void> {
-    const composite = this.getComposite();
-    if (!composite) return;
-
     // Skip capturing undo operation if component is in ignore list
     if (this.options.ignoredComponents.includes(operation.componentName)) {
       return;
     }
 
-    const prevValue = findPrevValue(composite, operation.componentName, operation.entity);
-
-    if (!this.options.shouldCapture(operation, prevValue)) {
+    if (!this.options.shouldCapture(operation, operation.previousValue)) {
       return;
     }
 
@@ -455,7 +435,7 @@ export class UndoRedoProvider implements StateProvider {
       entity: operation.entity,
       operation: operation.operation,
       componentName: operation.componentName,
-      prevValue,
+      prevValue: operation.previousValue,
       newValue: operation.componentValue,
     };
 
@@ -516,22 +496,6 @@ export class UndoRedoProvider implements StateProvider {
     }
 
     this.pendingCrdtOperations.delete(transaction.id);
-  }
-
-  async undo(): Promise<{ type: string }> {
-    if (this.options.enableStateVerification) {
-      return this.undoWithVerification();
-    }
-
-    return this._undo();
-  }
-
-  async redo(): Promise<{ type: string }> {
-    if (this.options.enableStateVerification) {
-      return this.redoWithVerification();
-    }
-
-    return this._redo();
   }
 
   private async validateCrdtOperation(operation: CrdtOperation): Promise<boolean> {
@@ -834,32 +798,11 @@ export class UndoRedoProvider implements StateProvider {
     };
   }
 
-  private async verifyStateIntegrity(): Promise<boolean> {
-    try {
-      const composite = this.getComposite();
-      if (!composite) {
-        ErrorHandler.handleError('No composite available for state verification', {
-          operation: 'state_verify',
-        });
-        return false;
-      }
-      return true;
-    } catch (error) {
-      ErrorHandler.handleError(
-        'State verification failed with error',
-        { operation: 'state_verify' },
-        error as Error,
-      );
-      return false;
-    }
-  }
-
   getDebugInfo(): {
     undoCount: number;
     redoCount: number;
     pendingOperations: number;
     memoryUsage: { undo: number; redo: number };
-    stateIntegrity: boolean;
   } {
     return {
       undoCount: this.undoList.values().length,
@@ -869,11 +812,10 @@ export class UndoRedoProvider implements StateProvider {
         undo: this.undoList.memorySize,
         redo: this.redoList.memorySize,
       },
-      stateIntegrity: false,
     };
   }
 
-  async _undo(): Promise<{ type: string }> {
+  async undo(): Promise<{ type: string }> {
     const msg = this.undoList.pop();
     if (!msg) return { type: '' };
 
@@ -890,7 +832,7 @@ export class UndoRedoProvider implements StateProvider {
     return { type: msg.$case };
   }
 
-  async _redo(): Promise<{ type: string }> {
+  async redo(): Promise<{ type: string }> {
     const msg = this.redoList.pop();
     if (!msg) return { type: '' };
 
@@ -905,32 +847,6 @@ export class UndoRedoProvider implements StateProvider {
     }
 
     return { type: msg.$case };
-  }
-
-  async undoWithVerification(): Promise<{ type: string; verified: boolean }> {
-    const stateOk = await this.verifyStateIntegrity();
-    if (!stateOk) {
-      ErrorHandler.handleError('Undo operation aborted due to state integrity issues', {
-        operation: 'undo_verification_failed',
-      });
-      return { type: '', verified: false };
-    }
-
-    const result = await this._undo();
-    return { ...result, verified: true };
-  }
-
-  async redoWithVerification(): Promise<{ type: string; verified: boolean }> {
-    const stateOk = await this.verifyStateIntegrity();
-    if (!stateOk) {
-      ErrorHandler.handleError('Redo operation aborted due to state integrity issues', {
-        operation: 'redo_verification_failed',
-      });
-      return { type: '', verified: false };
-    }
-
-    const result = await this._redo();
-    return { ...result, verified: true };
   }
 
   /**

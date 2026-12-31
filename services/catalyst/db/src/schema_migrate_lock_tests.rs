@@ -2315,4 +2315,10 @@ const MAIN_STEP_LOCKS: &str = r#"
 0149 explore.place_content_ratings ACCESS EXCLUSIVE
 0150 credits.usage_index_cursor ACCESS EXCLUSIVE
 0151 index explore.event_window_expiry_idx
+0152 ops.imposter_bakes ACCESS EXCLUSIVE
+0152 ops.imposter_bakes ACCESS EXCLUSIVE
+0152 ops.imposter_bakes constraint imposter_bakes_pkey
+0152 ops.imposter_bakes ACCESS EXCLUSIVE
+0152 ops.imposter_bakes constraint imposter_bakes_realm_check
+0152 ops.imposter_bakes ACCESS EXCLUSIVE
 "#;

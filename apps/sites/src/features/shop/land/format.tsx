@@ -4,6 +4,7 @@
 
 import { ShopManaMark as ManaMark, useCurrencyName, useCurrencyTipsOn } from "@dcl/one-ui";
 import accessibility from "../ShopAccessibility.module.css";
+import { sameAddress, shortAddress } from "@shop/model/address";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import "./land.css";
 
@@ -45,6 +46,11 @@ export function ManaName({ network = "ethereum" }: { network?: "ethereum" | "pol
   return <span className={accessibility.visuallyHidden}> {useCurrencyName({ network })}</span>;
 }
 
+/** Who will operate a rented LAND: the account itself by its short address, anyone else by the whole one, to be checked. */
+export function operatorText(operator: string, account: string | null | undefined): string {
+  return sameAddress(operator, account) ? `You · ${shortAddress(operator)}` : operator;
+}
+
 const DATE = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "long", day: "numeric" });
 const SHORT = new Intl.DateTimeFormat("en-US", { month: "short", day: "2-digit" });
 
@@ -54,6 +60,13 @@ export function dateText(ms: number): string {
 
 export function shortDateText(ms: number): string {
   return SHORT.format(new Date(ms));
+}
+
+const MEDIUM = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "short", day: "numeric" });
+
+/** Such as "Dec 31, 2026". */
+export function mediumDateText(ms: number): string {
+  return MEDIUM.format(new Date(ms));
 }
 
 const RELATIVE = new Intl.RelativeTimeFormat("en-US", { numeric: "auto" });

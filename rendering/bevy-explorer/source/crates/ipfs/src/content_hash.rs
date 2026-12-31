@@ -30,41 +30,53 @@ pub(crate) enum Check {
     Unknown,
 }
 
-fn cid_v1_codec(hash: &str) -> Option<u8> {
-    match (hash.len(), hash.get(..7)) {
-        (59, Some("bafkrei")) => Some(RAW),
-        (59, Some("bafybei")) => Some(DAG_PB),
-        _ => None,
-    }
+/// The content hashes this module computes, told apart by their form.
+#[derive(Clone, Copy, Debug)]
+enum ContentHashKind {
+    /// `Qm…`
+    V0,
+    /// `bafkrei…`
+    Raw,
+    /// `bafybei…`
+    File,
 }
 
-fn is_cid_v0(hash: &str) -> bool {
-    hash.len() == 46 && hash.starts_with("Qm")
+impl ContentHashKind {
+    /// The kind `hash` has the form of: base58 of a sha-256 multihash, or base32 of a sha-256
+    /// CIDv1 behind its `b` prefix.
+    fn of(hash: &str) -> Option<Self> {
+        match (hash.len(), hash.get(..7)) {
+            (46, _) if hash.starts_with("Qm") => Some(Self::V0),
+            (59, Some("bafkrei")) => Some(Self::Raw),
+            (59, Some("bafybei")) => Some(Self::File),
+            _ => None,
+        }
+    }
+
+    /// The hash of this kind that names `bytes`.
+    fn hash_of(self, bytes: &[u8]) -> String {
+        match self {
+            Self::V0 => {
+                let mut multihash = vec![0x12, 0x20];
+                multihash.extend(sha256(bytes));
+                base58(&multihash)
+            }
+            Self::Raw => format!("b{}", base32(&cid(RAW, bytes))),
+            Self::File => format!("b{}", base32(&file_cid(bytes))),
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn is_content_hash_filename(hash: &str) -> bool {
-    (is_cid_v0(hash) || cid_v1_codec(hash).is_some())
-        && hash.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    ContentHashKind::of(hash).is_some() && hash.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 pub(crate) fn check_content_hash(hash: &str, bytes: &[u8]) -> Check {
-    // base58 of a sha-256 multihash, and base32 of a sha-256 CIDv1 behind its `b` prefix
-    let computed = if is_cid_v0(hash) {
-        let mut multihash = vec![0x12, 0x20];
-        multihash.extend(sha256(bytes));
-        base58(&multihash)
-    } else {
-        match cid_v1_codec(hash) {
-            Some(RAW) => format!("b{}", base32(&cid(RAW, bytes))),
-            Some(DAG_PB) => format!("b{}", base32(&file_cid(bytes))),
-            _ => return Check::Unknown,
-        }
-    };
-    if hash == computed {
-        Check::Matches
-    } else {
-        Check::Differs
+    match ContentHashKind::of(hash) {
+        None => Check::Unknown,
+        Some(kind) if kind.hash_of(bytes) == hash => Check::Matches,
+        Some(_) => Check::Differs,
     }
 }
 

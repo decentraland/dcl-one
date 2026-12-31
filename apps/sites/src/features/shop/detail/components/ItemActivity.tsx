@@ -113,14 +113,19 @@ function ListingsPanel({ contractAddress, listings, network, viewer }: Pick<Item
   );
 }
 
+/** One page of who holds an item's copies: its key, and how it is read. */
+export function ownersPage(contractAddress: string, itemId: string, sort: ShopOwnerSort = "issueNumber", page = 0) {
+  return {
+    key: ["activity-owners", contractAddress.toLowerCase(), itemId, sort, page],
+    read: (signal: AbortSignal) => fetchOwners(shopClient(), { contractAddress, itemId, first: ACTIVITY_PAGE, skip: page * ACTIVITY_PAGE, sortBy: "issuedId", orderDirection: sort === "issueNumber" ? "asc" : "desc" }, signal),
+  };
+}
+
 function OwnersPanel({ contractAddress, itemId }: { contractAddress: string; itemId: string }) {
   const [sort, setSort] = useState<ShopOwnerSort>("issueNumber");
   const [page, setPage] = useState(0);
-  const q = useShopQuery(
-    ["activity-owners", contractAddress.toLowerCase(), itemId, sort, page],
-    (signal) => fetchOwners(shopClient(), { contractAddress, itemId, first: ACTIVITY_PAGE, skip: page * ACTIVITY_PAGE, sortBy: "issuedId", orderDirection: sort === "issueNumber" ? "asc" : "desc" }, signal),
-    { staleMs: 60_000, keepPrevious: true },
-  );
+  const asked = ownersPage(contractAddress, itemId, sort, page);
+  const q = useShopQuery(asked.key, asked.read, { staleMs: 60_000, keepPrevious: true });
   const rows = q.data?.data ?? [];
   const profiles = useProfiles(rows.map((o) => o.ownerId));
   return (

@@ -86,7 +86,7 @@ export function intentClass(intent: SigningIntent): IntentClass {
   }
 }
 
-const TRADE_TYPES = {
+export const TRADE_TYPES = {
   Trade: [
     { name: "checks", type: "Checks" },
     { name: "sent", type: "AssetWithoutBeneficiary[]" },

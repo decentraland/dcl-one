@@ -1,6 +1,7 @@
 import type { IEngine } from '../../packages/@dcl/ecs/dist'
 import { Engine } from '../../packages/@dcl/ecs/dist'
 import * as components from '../../packages/@dcl/ecs/dist/components'
+import { createScopes } from '../../packages/@dcl/sdk/src/levels/scope'
 
 type PlayersModule = typeof import('../../packages/@dcl/sdk/src/players')
 
@@ -115,6 +116,30 @@ describe('players helper', () => {
       await engine.update(1)
 
       expect(onLeave).toHaveBeenCalledWith(LOCAL_ADDRESS)
+    })
+
+    it('should forget the handlers of a level that is gone', async () => {
+      const players = playersModule.definePlayerHelper(engine)
+      const removers = [jest.spyOn(players, 'removeOnEnterScene'), jest.spyOn(players, 'removeOnLeaveScene')]
+      const scopes = createScopes({ engine, timers: [], listeners: [players] })
+      const [ofLevel, ofScene] = [jest.fn(), jest.fn()]
+      const level = scopes.createScope()
+      level.run(() => {
+        players.onEnterScene(ofLevel)
+        players.onLeaveScene(ofLevel)
+      })
+      players.onEnterScene(ofScene)
+      players.onLeaveScene(ofScene)
+      await flushPromises()
+      level.end()
+      for (const remover of removers) expect(remover).toHaveBeenCalledTimes(1)
+      addPlayer(engine.PlayerEntity, LOCAL_ADDRESS, 8, 8)
+      await engine.update(1)
+      moveLocalPlayer(8, -1)
+      await engine.update(1)
+
+      expect(ofLevel).not.toHaveBeenCalled()
+      expect(ofScene).toHaveBeenCalledTimes(2)
     })
 
     it('should fire the events once per helper and request the scene information once', async () => {

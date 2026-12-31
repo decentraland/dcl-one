@@ -756,19 +756,25 @@ fn with_scoped_trades(
     reads: &UnifiedCatalogFilters,
     scope: ReadScope,
 ) -> String {
-    with_keyed_trades(b, clock, contracts, None, listing_type, reads, scope).0
+    with_keyed_trades(b, clock, contracts, None, None, listing_type, reads, scope).0
 }
 
 /// [`with_trades`], with its item orders and listing legs restricted to the
 /// canonical keys among `keys` when given (`catalog::ItemKeysSql`). Answers
 /// the instant's parameter and those keys, bound once for the caller's own
 /// key predicates; `None` when no key is canonical, and then the trades keep
-/// the contract scope alone.
+/// the contract scope alone. `token` is the bound token ID of a read that
+/// answers one token.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the clock and each independent restriction of the trades"
+)]
 fn with_keyed_trades(
     b: &mut Builder,
     clock: FeedClock,
     contracts: Option<Vec<String>>,
     keys: Option<&[ItemKey]>,
+    token: Option<&str>,
     listing_type: Option<ShopListingType>,
     reads: &UnifiedCatalogFilters,
     scope: ReadScope,
@@ -807,6 +813,7 @@ fn with_keyed_trades(
         contracts: contracts_p.as_deref(),
         items: bound.as_ref().map(BoundItemKeys::sql),
         creators: creators_p.as_deref(),
+        token,
         inline_single_source: reads.source.is_some(),
         materialized: matches!(scope, ReadScope::NarrowOnce)
             && (contracts_p.is_none() || listing_type.is_some()),
@@ -1113,17 +1120,21 @@ fn resale_join(net: ChainNet, chain: i64) -> (String, String) {
 
 /// The unique trades of an item's secondary feed. Resolve a repeated trade
 /// before excluding or selecting one token so both routes agree on its copy.
+/// With `token`, a bound token ID, only the trades that sell it.
 pub(super) fn item_resales(
     b: &mut Builder,
     state: &MarketplaceState,
     f: &UnifiedCatalogFilters,
+    token: Option<&str>,
     rate: ManaUsdRate,
     clock: FeedClock,
 ) -> String {
-    let now_p = with_scoped_trades(
+    let (now_p, _) = with_keyed_trades(
         b,
         clock,
         named_contracts(f),
+        None,
+        token,
         f.base.listing_type,
         f,
         ReadScope::Narrow,
@@ -1134,12 +1145,28 @@ pub(super) fn item_resales(
     };
     let rows = BranchRows::Resale(net, state.settings.catalogue().chain_id(net));
     let inner = unified_inner(b, f, rate, &now_p, &[rows]);
-    format!(
+    let visible = format!(
         "SELECT DISTINCT ON (u.trade_id) u.*
          FROM ({inner}) u
          WHERE u.trade_id IS NOT NULL AND u.token_id IS NOT NULL
            AND u.usd_wei > 0 AND u.usd_wei <= {MAX_USD_WEI}::numeric
          ORDER BY u.trade_id, u.usd_wei, u.token_id::numeric, u.source"
+    );
+    if net != ChainNet::Ethereum {
+        return visible;
+    }
+    // Both rows must independently qualify in this read. Never suppress
+    // the only remaining trade, or let a stale hint choose another token.
+    format!(
+        "WITH visible AS MATERIALIZED ({visible})
+         SELECT v.* FROM visible v
+         WHERE NOT EXISTS (
+             SELECT 1 FROM shop.trade_replacement r
+             JOIN shop.trades t ON t.id = r.old_id AND t.hashed_signature = r.old_signature_hash
+             JOIN visible n ON n.trade_id = r.new_id::text
+             WHERE r.old_id = v.trade_id::uuid AND r.hide_until > {now_p}
+               AND (n.signer, n.contract_address, n.token_id) = (v.signer, v.contract_address, v.token_id)
+               AND n.created_at > v.created_at)"
     )
 }
 
@@ -1356,6 +1383,7 @@ pub fn build_items_by_keys_sql(
         clock,
         Some(id_contracts(&ids)),
         Some(keys),
+        None,
         f.base.listing_type,
         f,
         ReadScope::Narrow,

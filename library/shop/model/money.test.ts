@@ -12,6 +12,7 @@ import {
   discountedCents,
   discountedMana,
   formatMana,
+  formatManaCardPrice,
   formatManaPrice,
   formatManaShort,
   formatUsd,
@@ -255,5 +256,19 @@ describe("bounds and formatting", () => {
     expect(formatManaPrice(manaWei(6_799_999_999_999_999_999n))).toBe("6.8");
     expect(formatManaPrice(manaWei(1n)), "a dust amount is never shown as zero").toBe("0.01");
     expect(formatManaPrice(manaWei(0n))).toBe("0");
+  });
+
+  it("a card's MANA price shows two decimals at most, rounded up, and an amount under 0.01 by its first two digits", () => {
+    expect(formatManaCardPrice(manaWei(1_123_456_789_123_456_789n))).toBe("1.13");
+    expect(formatManaCardPrice(manaWei(1_239n * 10n ** 15n))).toBe("1.24");
+    expect(formatManaCardPrice(manaFromWhole(1250))).toBe("1,250");
+    expect(formatManaCardPrice(manaWei(25n * 10n ** 17n))).toBe("2.5");
+    expect(formatManaCardPrice(manaWei(10n ** 16n))).toBe("0.01");
+    expect(formatManaCardPrice(manaWei(10n ** 15n))).toBe("0.001");
+    expect(formatManaCardPrice(manaWei(1_234_500_000_000_000n))).toBe("0.0013");
+    expect(formatManaCardPrice(manaWei(9_999_999_999_999_999n))).toBe("0.01");
+    expect(formatManaCardPrice(manaWei(15n))).toBe("0.000000000000000015");
+    expect(formatManaCardPrice(manaWei(1n)), "a copy resold for one wei is not shown as 0.01").toBe("0.000000000000000001");
+    expect(formatManaCardPrice(manaWei(0n))).toBe("0");
   });
 });

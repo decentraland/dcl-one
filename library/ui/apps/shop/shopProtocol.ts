@@ -12,11 +12,12 @@
 import { ADDRESS, CART_STAMP, MAX_PURCHASE_UNITS, sameItem, UINT, unitsOf, type ShopLine } from '@shop/cart/lines'
 import { NAME_MAX_LENGTH, NAME_MIN_LENGTH } from '@shop/names/name'
 import { ShellError } from '@explorer-core/lib/shellReply'
+import { SHOP_EVENT, SHOP_PROTOCOL, type ShopShownItem } from '@explorer-core/features/shop/shopEvent'
 
 // The line rules are the Shop core's (@shop/cart/lines); this protocol names them as it always has.
 export { ADDRESS, MAX_PURCHASE_UNITS, sameItem, UINT, unitsOf, type ShopLine }
 
-export const SHOP_PROTOCOL = 1
+export { SHOP_EVENT, SHOP_PROTOCOL, type ShopShownItem }
 export const SHOP_NAME_JOURNAL_DAMAGED = 'shop.nameJournalDamaged'
 
 /** The methods the shell answers (`shellRequest`). */
@@ -53,9 +54,6 @@ export const LEGACY_SHOP_BUSY_MESSAGE = 'a purchase is already open'
 
 /** That answer, as the shell throws it. */
 export const shopBusy = (): ShellError => new ShellError(SHOP_BUSY, LEGACY_SHOP_BUSY_MESSAGE)
-
-/** The message the shell posts as an operation moves on. */
-export const SHOP_EVENT = 'bevy-shell:shop'
 
 /** The web Shop's own wallet kinds: a browser wallet, or an in-app (managed) one (its host checks they match). */
 export type ShopWalletKind = 'web3' | 'managed'
@@ -228,6 +226,9 @@ export interface ShopCartReceipt {
   auto: boolean
 }
 
+/** A tab of the Backpack a purchase's Go to backpack opens on. */
+export type ShopBackpackTab = 'wearables' | 'emotes'
+
 /** Items bought with Credits. */
 export interface ShopItemOperation extends ShopOperationBase {
   /** What it buys: at least one. A request's items that settle in separate transactions are separate operations. */
@@ -238,6 +239,9 @@ export interface ShopItemOperation extends ShopOperationBase {
   cartReceipt?: ShopCartReceipt
   /** The buyer left its success dialog for the Backpack. */
   next?: 'backpack'
+  /** With `next: 'backpack'`: the Backpack tab it opens on, the one holding the first item its success dialog shows. A
+   *  shell that says none opens it on Wearables. */
+  backpackTab?: ShopBackpackTab
   /** With `next: 'backpack'`, on a checkout of several operations: all of them, in order, this one (its last) included.
    *  The dialog says Go to backpack for the whole checkout on its last part, so whoever follows another of its parts (the
    *  passport's BUY, answered with the part holding its item) knows the step is that purchase's too. */
@@ -245,6 +249,9 @@ export interface ShopItemOperation extends ShopOperationBase {
   /** Ended (cancelled or failed) because the buyer started it again from its dialog (TRY AGAIN, a changed price): the
    *  operation that carries it on, which the dialog shows next. */
   restartedAs?: string
+  /** Once it succeeded: what its lines are, for display (ShopShownItem), each line once at most; none where the shell
+   *  doesn't hold it. Never read as proof of the purchase. */
+  shown?: ShopShownItem[]
   name?: undefined
   mode?: undefined
 }
@@ -414,14 +421,15 @@ function checkoutParts(parts: unknown, operation: string, next: unknown): parts 
  * A shell event (or one of shop.status's operations, given the event's `type`) the HUD can trust the shape
  * of; the source and origin are checked by onShellMessage. Exactly one of two variants, or null:
  * - items: at least one line, no `name` or `mode`, `cart` only as true, `next: 'backpack'` only once
- *   it succeeded, `parts` only beside it (two or more distinct operation ids, this one last), and `restartedAs`
+ *   it succeeded, `parts` and `backpackTab` (Wearables or Emotes) only beside it (`parts`: two or more distinct
+ *   operation ids, this one last), and `restartedAs`
  *   (another operation's id) only once it was cancelled or failed;
  * - a NAME: a valid NAME, `items: []`, no `cart`, an explicit mode, no transaction for a simulation, and
  *   `next` only once it succeeded: `assignName` for a live NAME, `previewName` for a simulated one.
  */
 export function parseOperationEvent(message: Record<string, unknown>): ShopOperation | null {
   if (message.type !== SHOP_EVENT || message.v !== SHOP_PROTOCOL) return null
-  const { operation, buyer, state, items, name, mode, cart, next, txHash, cartReceipt, restartedAs, parts } = message
+  const { operation, buyer, state, items, name, mode, cart, next, txHash, cartReceipt, restartedAs, parts, backpackTab } = message
   if (typeof operation !== 'string' || typeof state !== 'string' || !(OPERATION_STATES as readonly string[]).includes(state)) return null
   if (buyer !== null && (typeof buyer !== 'string' || !ADDRESS.test(buyer))) return null
   if (txHash !== undefined && txHash !== null && typeof txHash !== 'string') return null
@@ -447,6 +455,7 @@ export function parseOperationEvent(message: Record<string, unknown>): ShopOpera
     if (next !== undefined && !(next === 'backpack' && succeeded)) return null
     if (restartedAs !== undefined && (typeof restartedAs !== 'string' || !OPERATION_ID.test(restartedAs) || restartedAs === operation || (state !== 'cancelled' && state !== 'failed'))) return null
     if (parts !== undefined && !checkoutParts(parts, operation, next)) return null
+    if (backpackTab !== undefined && (next !== 'backpack' || (backpackTab !== 'wearables' && backpackTab !== 'emotes'))) return null
     // A mixed checkout's part leaves the cart by its receipt alone, never as a cart purchase too.
     const receipt = cartReceipt === undefined ? undefined : cart === undefined ? parseCartReceipt(cartReceipt, { ...base, items: lines }) : null
     if (receipt === null) return null
@@ -456,11 +465,12 @@ export function parseOperationEvent(message: Record<string, unknown>): ShopOpera
       ...(cart ? { cart: true as const } : {}),
       ...(receipt ? { cartReceipt: receipt } : {}),
       ...(next ? { next: 'backpack' as const } : {}),
+      ...(backpackTab !== undefined ? { backpackTab: backpackTab as ShopBackpackTab } : {}),
       ...(parts !== undefined ? { parts: [...(parts as string[])] } : {}),
       ...(restartedAs !== undefined ? { restartedAs: restartedAs as string } : {})
     }
   }
-  if (typeof name !== 'string' || !NAME.test(name) || !Array.isArray(items) || items.length !== 0 || cart !== undefined || cartReceipt !== undefined || restartedAs !== undefined || parts !== undefined || !isNamesMode(mode)) return null
+  if (typeof name !== 'string' || !NAME.test(name) || !Array.isArray(items) || items.length !== 0 || cart !== undefined || cartReceipt !== undefined || restartedAs !== undefined || parts !== undefined || backpackTab !== undefined || !isNamesMode(mode)) return null
   if (mode === 'simulation' && typeof txHash === 'string') return null
   if (next !== undefined && !(succeeded && ((mode === 'live' && next === 'assignName') || (mode === 'simulation' && next === 'previewName'))) &&
       !(mode === 'live' && state === 'cancelled' && next === 'credits')) return null
