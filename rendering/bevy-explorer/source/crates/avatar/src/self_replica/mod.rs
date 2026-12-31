@@ -1069,8 +1069,8 @@ fn status(
 #[command(name = "/net_impair")]
 struct NetImpairCommand {
     /// A case of `local-harness/replication/cases.json` (`clean`, `n0` to `n4`, `long-path`,
-    /// `n6` to `n10`, `u150-up` and so on), a non-reordering twin (`n1-nr`, `n2-nr`, `n4-nr`, `n6-nr`), `custom` (clean, with the
-    /// non-reordering jitter) or `current` (the conditions now, the options changing only what they
+    /// `n6` to `n10`, `u150-up` and so on), a non-reordering twin (`n1-nr`, `n2-nr`, `n4-nr`,
+    /// `n6-nr`), `custom` (no impairment and no hosts, with the non-reordering jitter) or `current` (the conditions now, the options changing only what they
     /// name)
     profile: Option<String>,
     /// One-way delay of each hop, milliseconds

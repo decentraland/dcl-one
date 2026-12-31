@@ -58,8 +58,8 @@ scenarios of the scripts' movements but `s62`, `j4p`, `aoi-exit`, `shuttle`, `sh
 `cold-start`, `turn-into-jump`, `teleport-run` and `ledge`, and the tests of the spec run (below) play
 `clean`, `wifi-spike`, `pause-1.0`, `pause-3.0` and, with `s62`, `n3`. Of every other `ci` case, CI
 checks only that it maps to the link model or names its `model_gap`. `references` are the recorded
-sessions the layers compare with:
-`local`, our own server on the measuring machine, and `production`, a deployed one. `path_ms` there is the
+sessions the layers compare with: `local`, our own server on the measuring machine, and `production`,
+a deployed one. `path_ms` there is the
 one-way delay to that server. It belongs to the reference, so no case has it, and only a comparison with
 that reference adds it.
 
@@ -242,10 +242,13 @@ Conditions (`--profiles`, any `/net_impair` name); the default four:
 
 | Profile | Network on each hop |
 | --- | --- |
-| `clean` | no delay, jitter or loss |
+| `clean` | no delay, jitter or loss, under the live rig's hosts |
 | `n1-nr` | 40 ms, jitter σ 5.8 ms that never reorders |
 | `n2-nr` | 80 ms, jitter σ 23 ms that never reorders, 5 % reordered, 2 % lost in bursts of 3 |
 | `n4-nr` | `n1-nr` with the ghost's downlink stalled for 500 ms, 2.0 s after the conditions are set; the recorder sets them again at the first sustained motion, so the stall lands in motion |
+
+The twins (`-nr`) run without the hosts: `--impair '--hosts on'` puts them under every profile, and
+`--impair '--hosts off'` takes them from `clean`.
 
 `n7` to `n10` (bufferbloat, congested Wi-Fi, mobile handovers, all of them) and `weak-sender` (a
 sender at 10 to 20 frames a second) are the bad networks; the receiver should degrade gracefully
