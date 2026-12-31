@@ -70,7 +70,7 @@ export const finds = (c: Context, name: string, got: (i: Made) => void, collecti
 const MINTERS = parseAbi(["function globalMinters(address) view returns (bool)", "function name() view returns (string)", "function creator() view returns (address)"]);
 export const sellsIn = (c: Pick<Context, "chain">, collection: string): Promise<boolean> =>
   c.chain.readContract({ address: collection as Hex, abi: MINTERS, functionName: "globalMinters", args: [AMOY.marketplace] });
-export const usesHats = (id: string) => ["UC-05c", "UC-05f", "UC-22b", "UC-22e", "UC-22f", "UC-23a", "UC-23b", "UC-24a", "UC-24b"].includes(id);
+export const usesHats = (id: string) => ["UC-05c", "UC-05f", "UC-22b", "UC-22c", "UC-22e", "UC-22f", "UC-23a", "UC-23b", "UC-24a", "UC-24b"].includes(id);
 export const PREPARE = "prepare-hats";
 export type HatsState = { enabled: boolean; discount: boolean; own: boolean };
 
