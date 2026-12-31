@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use bevy::math::Vec3;
 
 use super::{
-    metrics::{along, climb, quantile, source_ground, source_pos, take_offs, MOVING},
+    metrics::{along, climb, quantile, source_ground, source_pos, take_offs, wrap_deg, MOVING},
     rig::Sample,
     Drawn, DrawnPair,
 };
@@ -334,16 +334,6 @@ fn horizontal(v: Vec3) -> f32 {
 /// (`-z`), counter-clockwise.
 fn course_deg(v: Vec3) -> f64 {
     f64::from((-v.x).atan2(-v.z).to_degrees())
-}
-
-/// An angle in degrees as `(-180, 180]`'s nearest.
-fn wrap_deg(degrees: f64) -> f64 {
-    let d = (degrees + 180.0).rem_euclid(360.0) - 180.0;
-    if d <= -180.0 {
-        d + 360.0
-    } else {
-        d
-    }
 }
 
 /// Angles in degrees, each moved by whole turns to within half a turn of the one before.
@@ -1486,7 +1476,9 @@ fn jumps_of(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Fr
             }
         }
         // g_eff: a parabola through each side's height over the arc, short of its ends, both at
-        // the avatar's frames' playheads, so the frame rate weighs both fits the same
+        // the avatar's frames, so the frame rate weighs both fits the same. The source's is over
+        // the playheads, the avatar's over the observer's clock, on which it is seen: an arc played
+        // at a rate r falls under r² of the source's gravity
         let air_jump = next.filter(|next| source[*next].t - t_to <= AIR_JUMP_WITHIN);
         // an air jump that holds the height before its launch ends the arc where it starts to: under
         // gravity no two steps in a row are level
@@ -1508,7 +1500,7 @@ fn jumps_of(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Fr
                 .filter(|(f, _)| (lo..=hi).contains(&f.tau))
                 .map(|(f, o)| {
                     let own = (f.tau, f64::from(track.at(f.tau).y));
-                    (own, (f.tau, f64::from(o.pos.y)))
+                    (own, (f.t, f64::from(o.pos.y)))
                 })
                 .unzip();
             if seen.len() >= 6 {
@@ -2291,6 +2283,32 @@ mod tests {
         assert_eq!(p.get("m7_jumps"), 1.0, "{p:?}");
         assert!(within(p.get("m7_g_min"), 0.99, 1.01), "{p:?}");
         assert!(within(p.get("m7_g_max"), 0.99, 1.01), "{p:?}");
+    }
+
+    /// M7: a jump the playhead plays at a rate of 0.85 is seen to fall under 0.85² of the source's
+    /// gravity, at any frame rate, though each frame shows the source exactly at its playhead
+    #[test]
+    fn a_jump_played_slower_falls_slower() {
+        for fps in [30.0, 60.0, 144.0] {
+            let source = frames(60.0, 0.0, 3.0, |t| sample(t, jump(t), 0.0));
+            let observer = frames(fps, 0.2, 3.0, |t| {
+                let played = 0.85 * t;
+                Sample {
+                    t_play: Some(played),
+                    ..sample(t, source_pos(&source, played), 0.0)
+                }
+            });
+            let p = measure(&Recording {
+                source,
+                observer,
+                path_delay: 0.0,
+            })
+            .perception;
+            assert_eq!(p.get("m7_jumps"), 1.0, "{fps} fps: {p:?}");
+            for key in ["m7_g_min", "m7_g_max"] {
+                assert!(within(p.get(key), 0.71, 0.735), "{fps} fps: {p:?}");
+            }
+        }
     }
 
     /// A jump from standing at 1 s, 4 m/s up under 10 m/s², and an air jump `late` past 1.25 s

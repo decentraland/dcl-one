@@ -314,11 +314,7 @@ fn play(
     sample_times: bool,
 ) -> (Recording, Probes) {
     let mut tick_t = first_tick(seed);
-    let mut sender = Sender::new(
-        SOURCE_WALLET,
-        PulseParcelGrid::default(),
-        scenario.clips_over_pulse,
-    );
+    let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default());
     // a weak sender's client runs its sender only on the frames it renders
     let mut sender_frames = SenderFrames::new(net.sender_fps, seed);
     // on live clients' frame clocks both sides' frames stray around refreshes that slide against
@@ -363,7 +359,9 @@ fn play(
                     for registration in sent.registrations {
                         loopback.register(now_ms, registration);
                     }
-                    loopback.send(now_ms, sent.state, sent.anim);
+                    if let Some(state) = sent.state {
+                        loopback.send(now_ms, state);
+                    }
                 }
             }
             // the path itself, which the frames above all stand on, is recorded at the exact frames,
@@ -443,6 +441,7 @@ fn play(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{link_cases::net, replication_sim::current::CurrentReceiver};
 
     /// The three runs of a cell, seeds 1, 2 and 3, meet the server's ticks at phases at least a
     /// fifth of a tick apart.
@@ -490,10 +489,10 @@ mod tests {
         }
         let recording = run(
             &scenario,
-            &Net::CLEAN,
+            &net("clean"),
             Frames::at(60.0),
             1,
-            &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
+            &mut CurrentReceiver::new(SOURCE_WALLET),
         );
         let mut sent: Vec<f64> = recording
             .observer
@@ -615,13 +614,10 @@ mod tests {
             .map(|seed| {
                 run(
                     &one_leg(false),
-                    &Net::CLEAN,
+                    &net("clean"),
                     Frames::at(60.0),
                     seed,
-                    &mut crate::replication_sim::current::CurrentReceiver::of(
-                        SOURCE_WALLET,
-                        &one_leg(false),
-                    ),
+                    &mut CurrentReceiver::new(SOURCE_WALLET),
                 )
                 .source
                 .last()
@@ -654,10 +650,10 @@ mod tests {
             .map(|seed| {
                 let recording = run(
                     &leg,
-                    &Net::CLEAN,
+                    &net("clean"),
                     Frames::at(60.0),
                     seed,
-                    &mut crate::replication_sim::current::CurrentReceiver::of(SOURCE_WALLET, &leg),
+                    &mut CurrentReceiver::new(SOURCE_WALLET),
                 );
                 // farther along the leg, which goes north (-z), is positive
                 -(recording.source.last().unwrap().pos.z - start - exact)
@@ -676,7 +672,7 @@ mod tests {
     #[test]
     fn a_clip_is_sent_a_frame_ahead_of_its_velocity() {
         let scenario = one_leg(true);
-        let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default(), true);
+        let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default());
         let sent: Vec<(usize, f32, f32)> = (0..scenario.frames.len())
             .filter_map(|i| {
                 let state = sender
@@ -709,7 +705,7 @@ mod tests {
         let mut after: Vec<f64> = (1..=20)
             .map(|seed| {
                 let scenario = on_live_clock(&one_leg(false), seed);
-                let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default(), true);
+                let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default());
                 let registered: Vec<f64> = scenario
                     .clocked
                     .iter()
@@ -734,7 +730,7 @@ mod tests {
         let (mut walk, mut rest): (Vec<f64>, Vec<f64>) = (1..=20)
             .map(|seed| {
                 let scenario = on_live_clock(&one_leg(false), seed);
-                let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default(), true);
+                let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default());
                 let sent: Vec<f64> = scenario
                     .clocked
                     .iter()
@@ -869,10 +865,10 @@ mod tests {
                 .t;
             let (recording, probes) = run_losing_stops(
                 &scenario,
-                &Net::CLEAN,
+                &net("clean"),
                 Frames::at(60.0),
                 seed,
-                &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
+                &mut CurrentReceiver::new(SOURCE_WALLET),
             );
             assert_eq!(probes.stops_lost, 1, "seed {seed}");
             // the client's frames meet the keys at other moments, so each run rests at a point of
@@ -900,7 +896,7 @@ mod tests {
         use crate::self_replica::server::Server;
         use dcl_component::proto_components::pulse;
 
-        let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default(), false);
+        let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default());
         let mut server = Server::new(SOURCE_WALLET);
         let frames_a_tick = (TICK / SOURCE_FRAME).round() as usize;
         let (mut inputs, mut messages) = (0, Vec::new());

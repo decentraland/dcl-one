@@ -102,8 +102,6 @@ async function commandsOf(t, profile, scenario) {
     if (line.startsWith('/self_replica drain')) return lines.splice(0).join('\n')
     if (line === '/movement_state') return '{"actual":[0,0,0]}'
     if (line === '/world_state') return '{"position":[0,0,0]}'
-    if (line === '/pulse_state') return '{"sceneAnimation":true}'
-    if (line.startsWith('/self_replica start')) return '{"overPulse":true}'
     if (line.startsWith('/move_player_to')) {
       // the reply comes 50 ms after the move ends
       await new Promise((done) => setTimeout(done, Number(line.split(' ')[4] ?? 0) * 1000 + 50))

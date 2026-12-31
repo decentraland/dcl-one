@@ -1,62 +1,63 @@
-//! The network conditions of the self replica's loopback: the replication rig's conditions by
-//! name, their non-reordering twins, and any of their parameters changed.
+//! The network conditions of the self replica's loopback: the cases of the shared spec by name
+//! ([`crate::link_cases`]), non-reordering twins of some, and any of their parameters changed.
 
 use bevy::prelude::*;
 use serde_json::json;
 
-use crate::link_sim::{HostPath, Jitter, LinkSpec, Net, Stall, Tail, TRUNCATION_STD};
+use crate::{
+    link_cases::{find, net},
+    link_sim::{HostPath, Jitter, LinkSpec, Net, Stall, Tail, TRUNCATION_STD},
+};
 
-/// The conditions by name: `clean`, the replication rig's N0 to N6, its very bad networks N7 to
-/// N10 and its weak sender (`weak-sender`), and `custom`, which starts clean with the
-/// non-reordering jitter for its parameters to change. The rig's jitter is uniform,
-/// and its independent draws reorder sends, which the sequenced Pulse channel then drops as stale:
-/// a loss the conditions do not name. [`NON_REORDERING`] gives each rig condition with jitter a
-/// twin without it.
-static PROFILES: [(&str, Net); 15] = [
-    ("clean", Net::CLEAN),
-    ("n0", Net::N0),
-    ("n1", Net::N1),
-    ("n2", Net::N2),
-    ("n3", Net::N3),
-    ("n4", Net::N4),
-    ("n5-livekit-late", Net::N5_LIVEKIT_LATE),
-    ("n5-pulse-late", Net::N5_PULSE_LATE),
-    ("n6", Net::N6),
-    ("n7", Net::N7),
-    ("n8", Net::N8),
-    ("n9", Net::N9),
-    ("n10", Net::N10),
-    ("weak-sender", Net::WEAK_SENDER),
-    (
-        "custom",
-        Net::both(
-            "custom",
-            LinkSpec {
-                jitter_shape: Jitter::NonReordering,
-                ..LinkSpec::delay(0.0)
-            },
-        ),
-    ),
+/// Clean, with the non-reordering jitter for its parameters to change.
+const CUSTOM: Net = Net::both(
+    "custom",
+    LinkSpec {
+        jitter_shape: Jitter::NonReordering,
+        ..LinkSpec::delay(0.0)
+    },
+);
+
+/// The cases of the rig with a uniform jitter, each with the name of its twin with RFC 8868's
+/// non-reordering jitter of the same spread (a uniform draw within ±J has a standard deviation of
+/// J/√3). The uniform jitter's independent draws reorder sends, which the sequenced Pulse channel
+/// then drops as stale: a loss the conditions do not name. In a twin no send overtakes another but
+/// the reorder share a case names itself (`n2`'s).
+const NON_REORDERING: [(&str, &str); 4] = [
+    ("n1", "n1-nr"),
+    ("n2", "n2-nr"),
+    ("n4", "n4-nr"),
+    ("n6", "n6-nr"),
 ];
 
-/// The rig's conditions with jitter, each as its twin `<name>-nr` names it: RFC 8868's
-/// non-reordering jitter of the same spread (a uniform draw within ±J has a standard deviation of
-/// J/√3), so no send overtakes another but the reorder share a condition names itself (N2's).
-const NON_REORDERING: [(&str, &str, &str); 6] = [
-    ("n1", "n1-nr", "N1 40 ms, NR σ 5.8 ms"),
+/// The value of the debug panel's select of conditions when no preset names them: `/net_impair
+/// current`, which the select names Custom and which keeps the conditions as they are.
+pub(super) const CURRENT: &str = "current";
+
+/// The options of the debug panel's select of conditions: what each shows and the conditions it
+/// sets.
+pub(super) const PRESETS: &[(&str, &str)] = &[
+    ("Custom: the numbers below", CURRENT),
+    ("Clean", "clean"),
+    ("N0: 5 ms", "n0"),
+    ("N1: 40 ± 10 ms", "n1"),
+    ("N1, non-reordering", "n1-nr"),
+    ("N2: poor Wi-Fi", "n2"),
+    ("N2, non-reordering", "n2-nr"),
+    ("N3: 10% loss", "n3"),
+    ("N4: 500 ms stall", "n4"),
+    ("N4, non-reordering", "n4-nr"),
+    ("Long path: 115 ± 10 ms", "long-path"),
+    ("N6: 150 ± 30 ms", "n6"),
+    ("N6, non-reordering", "n6-nr"),
+    ("N7: bufferbloat, 250 ± 150 ms with a delay tail", "n7"),
+    ("N8: congested Wi-Fi, 20% loss in bursts", "n8"),
+    ("N9: mobile handover, 2 s out every 10 s", "n9"),
+    ("N10: N7, N8 and N9 at once, from a weak sender", "n10"),
     (
-        "n2",
-        "n2-nr",
-        "N2 80 ms, NR σ 23 ms, reorder, 2% burst loss",
+        "Weak sender: 10-20 sends a second, N1 network",
+        "weak-sender",
     ),
-    ("n4", "n4-nr", "N4 500 ms stall, NR"),
-    (
-        "n5-livekit-late",
-        "n5-livekit-late-nr",
-        "N5 LiveKit +150 ms, NR",
-    ),
-    ("n5-pulse-late", "n5-pulse-late-nr", "N5 Pulse +150 ms, NR"),
-    ("n6", "n6-nr", "N6 150 ms, NR σ 17 ms"),
 ];
 
 /// `spec` with its uniform jitter turned into a non-reordering one of the same spread.
@@ -68,24 +69,28 @@ fn non_reordering(spec: LinkSpec) -> LinkSpec {
     }
 }
 
-/// Every profile by name: [`PROFILES`], then the twins of [`NON_REORDERING`].
-pub(super) fn profiles() -> impl Iterator<Item = (&'static str, Net)> {
-    PROFILES
-        .into_iter()
-        .chain(NON_REORDERING.map(|(base, profile, name)| {
-            let (_, net) = PROFILES
-                .into_iter()
-                .find(|(known, _)| *known == base)
-                .expect("a rig profile");
-            let twin = Net {
-                name,
-                pulse: non_reordering(net.pulse),
-                sender_pulse: net.sender_pulse.map(non_reordering),
-                livekit: non_reordering(net.livekit),
-                ..net
-            };
-            (profile, twin)
-        }))
+/// The conditions named `name`: a case of the shared spec, a twin of [`NON_REORDERING`] or
+/// `custom`.
+fn named(name: &str) -> Result<Net, String> {
+    if name == CUSTOM.name {
+        return Ok(CUSTOM);
+    }
+    let twin_of = NON_REORDERING.into_iter().find(|(_, twin)| *twin == name);
+    if let Some((base, twin)) = twin_of {
+        let net = net(base);
+        return Ok(Net {
+            name: twin,
+            pulse: non_reordering(net.pulse),
+            sender_pulse: net.sender_pulse.map(non_reordering),
+            ..net
+        });
+    }
+    find(name)
+        .ok_or_else(|| {
+            let twins = NON_REORDERING.map(|(_, twin)| twin).join(", ");
+            format!("profile `{name}`: use a case of cases.json, {twins}, custom or current")
+        })?
+        .net()
 }
 
 /// The tail's mean and maximum when only its share is given, milliseconds: a mean well past the
@@ -105,12 +110,12 @@ impl Default for Impairment {
     fn default() -> Self {
         Self {
             label: "clean".to_owned(),
-            net: Net::CLEAN,
+            net: named("clean").expect("`clean` is a case the model runs"),
         }
     }
 }
 
-/// The parameters `/net_impair` changes, each on both paths unless `path` names one.
+/// The parameters `/net_impair` changes, each on both hops.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(super) struct Changes {
     pub(super) delay_ms: Option<f64>,
@@ -123,13 +128,9 @@ pub(super) struct Changes {
     pub(super) burst: Option<f64>,
     pub(super) reorder: Option<f64>,
     pub(super) reorder_ms: Option<f64>,
-    pub(super) path: Option<String>,
-    /// The live rig's sending browser under the sender's Pulse hop and its WebTransport
-    /// connection under both, on or off ([`Net::with_hosts`]), whatever `path` names.
+    /// The live rig's sending browser under the sender's hop and its WebTransport connection under
+    /// both, on or off ([`Net::with_hosts`]).
     pub(super) hosts: Option<bool>,
-    /// A local Pulse server's default Windows timer under the observer's Pulse hop, on or off
-    /// ([`Net::with_server_timer`]), whatever `path` names.
-    pub(super) server_timer: Option<bool>,
     /// The reference of the case spec whose sessions a case plays as, over the path to its server
     /// (`local`, which has none, when absent).
     pub(super) reference: Option<String>,
@@ -165,44 +166,32 @@ pub(super) fn jitter_shape(name: &str) -> Result<Jitter, String> {
     }
 }
 
-/// The conditions `profile` names with `changes` made to them, checked: a profile, or else a case
-/// of the shared case spec (`crate::link_cases`). With the hosts on, a case of the spec, the
-/// rig's own among them, plays as the live tools play it ([`crate::link_cases::Case::net_live`]),
-/// with LiveKit as they leave it; with a reference it does too, over the path to its server.
+/// The conditions `profile` names ([`named`]) with `changes` made to them, checked. With the hosts
+/// on, a case of the shared spec, the rig's own among them, plays as the live tools play it
+/// ([`crate::link_cases::Case::net_live`]); with a reference it does too, over the path to its server.
 pub(super) fn impairment(profile: &str, changes: &Changes) -> Result<Impairment, String> {
-    let name = profile.to_ascii_lowercase();
+    let label = profile.to_ascii_lowercase();
     let live = changes.hosts == Some(true) || changes.reference.is_some();
     let reference = changes.reference.as_deref().unwrap_or("local");
     let reference = crate::link_cases::reference(&reference.to_ascii_lowercase())?;
-    let net = match (
-        crate::link_cases::find(&name),
-        profiles().find(|(known, _)| *known == name),
-    ) {
-        (Some(case), _) if live => case.net_live(reference)?,
-        (None, _) if changes.reference.is_some() => {
+    let net = match find(&label) {
+        Some(case) if live => case.net_live(reference)?,
+        None if changes.reference.is_some() => {
             return Err(format!(
                 "profile `{profile}` with --reference: use a case of cases.json"
             ))
         }
-        (_, Some((_, net))) => net,
-        (Some(case), None) => case.net()?,
-        (None, None) => {
-            let names: Vec<&str> = profiles().map(|(name, _)| name).collect();
-            return Err(format!(
-                "profile `{profile}`: use one of {}, a case of cases.json, or current",
-                names.join(", ")
-            ));
-        }
+        _ => named(&label)?,
     };
     Ok(Impairment {
-        label: name,
+        label,
         net: changed_net(net, changes)?,
     })
 }
 
 /// The `current` conditions with `changes` made to them, checked: what the debug panel's numbers
 /// set one at a time. The label keeps what set them, each option given once, at its last value.
-/// The hosts and the reference choose how a case plays, LiveKit and the ways up with it, so they
+/// The hosts and the reference choose how a case plays, the ways up with it, so they
 /// go with its name.
 pub(super) fn changed(current: &Impairment, changes: &Changes) -> Result<Impairment, String> {
     if changes.hosts.is_some() || changes.reference.is_some() {
@@ -241,15 +230,6 @@ fn changed_net(mut net: Net, changes: &Changes) -> Result<Net, String> {
     };
     let reorder = share("reorder", changes.reorder)?;
     let reorder_ms = millis("reorder-ms", changes.reorder_ms)?;
-    let (pulse, livekit) = match changes.path.as_deref().map(str::to_ascii_lowercase) {
-        None => (true, true),
-        Some(path) => match path.as_str() {
-            "both" => (true, true),
-            "pulse" => (true, false),
-            "livekit" => (false, true),
-            other => return Err(format!("path `{other}`: use both, pulse or livekit")),
-        },
-    };
     let change = |spec: &mut LinkSpec| {
         if let Some(v) = delay_ms {
             spec.one_way_ms = v;
@@ -285,28 +265,15 @@ fn changed_net(mut net: Net, changes: &Changes) -> Result<Net, String> {
             spec.reorder_ms = Some(v);
         }
     };
-    if pulse {
-        change(&mut net.pulse);
-        if let Some(sender) = net.sender_pulse.as_mut() {
-            change(sender);
-        }
-    }
-    if livekit {
-        change(&mut net.livekit);
+    change(&mut net.pulse);
+    if let Some(sender) = net.sender_pulse.as_mut() {
+        change(sender);
     }
     if let Some(on) = changes.hosts {
         net = net.with_hosts(on);
     }
-    if let Some(on) = changes.server_timer {
-        net = net.with_server_timer(on);
-    }
-    for (path, spec) in [
-        ("pulse", &net.pulse),
-        ("sender's pulse", &net.sender_hop()),
-        ("livekit", &net.livekit),
-    ] {
-        check_non_reordering(path, spec)?;
-    }
+    check_non_reordering("observer's", &net.pulse)?;
+    check_non_reordering("sender's", &net.sender_hop())?;
     // a reference is part of the case it plays, not a change to it
     let changed = Changes {
         reference: None,
@@ -320,11 +287,11 @@ fn changed_net(mut net: Net, changes: &Changes) -> Result<Net, String> {
 
 /// Refuse a non-reordering jitter whose cut reaches below a zero delay: the link would then hold
 /// the short draws at zero and lengthen the mean delay past the one asked for.
-fn check_non_reordering(path: &str, spec: &LinkSpec) -> Result<(), String> {
+fn check_non_reordering(hop: &str, spec: &LinkSpec) -> Result<(), String> {
     let reach = TRUNCATION_STD * spec.jitter_ms;
     if spec.jitter_shape == Jitter::NonReordering && reach > spec.one_way_ms {
         return Err(format!(
-            "the {path} path's nr jitter of {} ms reaches {reach} ms either way, past its delay of \
+            "the {hop} hop's nr jitter of {} ms reaches {reach} ms either way, past its delay of \
              {} ms: give a jitter of at most a third of the delay",
             spec.jitter_ms, spec.one_way_ms
         ));
@@ -385,7 +352,6 @@ fn spec_json(spec: &LinkSpec) -> serde_json::Value {
                 "meanMs": tail.mean_ms,
                 "maxMs": tail.max_ms,
             })),
-            "timerMs": host.timer_ms,
         })),
         "webtransport": spec.webtransport,
     })
@@ -396,16 +362,11 @@ fn percent(share: f64) -> f64 {
     (share * 1e6).round() / 1e4
 }
 
-/// The value of the debug panel's select of conditions when no profile names them: `/net_impair
-/// current`, which the select names Custom and which keeps the conditions as they are.
-pub(super) const CURRENT: &str = "current";
-
-/// What the debug panel's select of conditions shows for `impairment`: the profile that set them
-/// while nothing changed them since, else [`CURRENT`]. The `custom` profile, set from the
-/// console, shows as Custom too.
+/// What the debug panel's select of conditions shows for `impairment`: the preset that set them
+/// while nothing changed them since, else [`CURRENT`].
 fn preset(impairment: &Impairment) -> &str {
     let label = impairment.label.as_str();
-    if label != "custom" && profiles().any(|(name, _)| name == label) {
+    if PRESETS.iter().any(|(_, value)| *value == label) {
         label
     } else {
         CURRENT
@@ -413,11 +374,12 @@ fn preset(impairment: &Impairment) -> &str {
 }
 
 /// The conditions as `/net_impair` and the recording report them: `profile` (the profile and the
-/// options that set them), `preset` ([`preset`]), `name` (what the conditions are). `pulse` is the
-/// observer's Pulse hop, `senderPulse` the sender's when the conditions set it apart (else null)
-/// and `observerUp` the observer's way up for its resync requests when it is its own (else null).
-/// `stall` is the observer's stall in milliseconds after the conditions took effect,
-/// `stallEveryMs` how often it comes back and `senderFps` a weak sender's frame rates.
+/// options that set them), `preset` ([`preset`]), `name` (the conditions', `custom`
+/// once an option changed them). `pulse` is the observer's hop, `senderPulse` the sender's when the
+/// conditions set it apart (else null) and `observerUp` the observer's way up for its resync requests
+/// when it is its own (else null). `stall` is the observer's stall in milliseconds after the
+/// conditions took effect, `stallEveryMs` how often it comes back and `senderFps` a weak sender's
+/// frame rates.
 pub(super) fn impairment_json(impairment: &Impairment) -> serde_json::Value {
     let net = &impairment.net;
     json!({
@@ -427,7 +389,6 @@ pub(super) fn impairment_json(impairment: &Impairment) -> serde_json::Value {
         "pulse": spec_json(&net.pulse),
         "senderPulse": net.sender_pulse.as_ref().map(spec_json),
         "observerUp": net.observer_up.as_ref().map(spec_json),
-        "livekit": spec_json(&net.livekit),
         "stall": net.observer_stall.map(|stall| [stall.at_ms, stall.at_ms + stall.ms]),
         "stallEveryMs": net.observer_stall.and_then(|stall| stall.every_ms),
         "stallStartSpreadMs": net.observer_stall.map(|stall| stall.start_spread_ms),
@@ -440,49 +401,28 @@ pub(super) fn impairment_json(impairment: &Impairment) -> serde_json::Value {
 mod tests {
     use super::*;
 
+    /// a profile is a case of the shared spec, a twin or `custom`, in any letter case; a case the
+    /// link model cannot run says why, and an unknown name what there is
     #[test]
-    fn profiles_are_the_rigs_conditions_by_name() {
+    fn profiles_are_the_cases_of_the_spec_by_name() {
         let none = Changes::default();
-        assert_eq!(impairment("N1", &none).unwrap().net, Net::N1);
-        assert_eq!(impairment("clean", &none).unwrap().net, Net::CLEAN);
-        assert_eq!(
-            impairment("n5-pulse-late", &none).unwrap().net,
-            Net::N5_PULSE_LATE
-        );
-        assert_eq!(Impairment::default().net, Net::CLEAN);
+        assert_eq!(impairment("N1", &none).unwrap().net, net("n1"));
+        assert_eq!(Impairment::default(), impairment("clean", &none).unwrap());
         let custom = impairment("custom", &none).unwrap().net;
         assert_eq!(custom.pulse.jitter_shape, Jitter::NonReordering);
-        // the rig's own conditions are left as they are
-        assert_eq!(
-            impairment("n2", &none).unwrap().net.pulse.jitter_shape,
-            Jitter::Uniform
-        );
-        assert!(impairment("n99", &none)
-            .unwrap_err()
-            .contains("n5-livekit-late"));
+        assert!(impairment("n99", &none).unwrap_err().contains("n6-nr"));
     }
 
-    /// the very bad networks and the weak sender are named as the rig names them, and report
-    /// their repeating stall and the sender's frame rates
+    /// a repeating stall and a weak sender's frame rates are reported, and the outage repeats from
+    /// when the conditions take effect
     #[test]
-    fn the_very_bad_networks_are_named() {
-        let none = Changes::default();
-        for (name, net) in [
-            ("n7", Net::N7),
-            ("n8", Net::N8),
-            ("n9", Net::N9),
-            ("N10", Net::N10),
-            ("weak-sender", Net::WEAK_SENDER),
-        ] {
-            assert_eq!(impairment(name, &none).unwrap().net, net, "{name}");
-        }
-        let n10 = impairment("n10", &none).unwrap();
+    fn the_worst_network_reports_its_outages_and_its_sender() {
+        let n10 = impairment("n10", &Changes::default()).unwrap();
         let reported = impairment_json(&n10);
+        assert_eq!(reported["name"], "n10");
         assert_eq!(reported["stallEveryMs"], 10_000.0);
         assert_eq!(reported["senderFps"], json!([10.0, 20.0]));
-        assert!(reported["name"].as_str().unwrap().contains("N10"));
-        // a handover's outage repeats from when the conditions take effect
-        let n9 = from_now(&Net::N9, 5000.0);
+        let n9 = from_now(&net("n9"), 5000.0);
         assert_eq!(
             n9.observer_stall,
             Some(Stall::every(7000.0, 9000.0, 10_000.0))
@@ -490,38 +430,30 @@ mod tests {
     }
 
     #[test]
-    fn changes_apply_to_the_paths_named_and_rename_the_conditions() {
+    fn changes_apply_to_what_they_name_and_rename_the_conditions() {
         let changes = Changes {
             delay_ms: Some(60.0),
             jitter_shape: Some("nr".into()),
             tail: Some(0.02),
-            path: Some("livekit".into()),
             ..Default::default()
         };
-        let net = impairment("n1", &changes).unwrap().net;
-        assert_eq!(net.name, "custom");
-        assert_eq!(net.pulse, Net::N1.pulse);
-        assert_eq!(net.livekit.one_way_ms, 60.0);
-        assert_eq!(net.livekit.jitter_ms, 10.0);
-        assert_eq!(net.livekit.jitter_shape, Jitter::NonReordering);
+        let changed = impairment("n1", &changes).unwrap().net;
         assert_eq!(
-            net.livekit.tail,
-            Some(Tail {
-                share: 0.02,
-                mean_ms: TAIL_MEAN_MS,
-                max_ms: TAIL_MAX_MS
-            })
+            changed,
+            Net::both(
+                "custom",
+                LinkSpec {
+                    jitter_ms: 10.0,
+                    jitter_shape: Jitter::NonReordering,
+                    tail: Some(Tail {
+                        share: 0.02,
+                        mean_ms: TAIL_MEAN_MS,
+                        max_ms: TAIL_MAX_MS
+                    }),
+                    ..LinkSpec::delay(60.0)
+                }
+            )
         );
-        let both = impairment(
-            "custom",
-            &Changes {
-                loss: Some(0.1),
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .net;
-        assert_eq!((both.pulse.loss, both.livekit.loss), (0.1, 0.1));
     }
 
     #[test]
@@ -552,145 +484,110 @@ mod tests {
             ..Default::default()
         })
         .contains("uniform, fifo or nr"));
-        assert!(refused(Changes {
-            path: Some("websocket".into()),
-            ..Default::default()
-        })
-        .contains("both, pulse or livekit"));
         assert_eq!(jitter_shape("NR"), Ok(Jitter::NonReordering));
         assert_eq!(jitter_shape("uniform"), Ok(Jitter::Uniform));
         assert_eq!(jitter_shape("fifo"), Ok(Jitter::Fifo));
     }
 
-    /// each rig condition with jitter has a twin of the same delays, loss, stall and reorder
-    /// share whose jitter keeps the order at the same spread, within the delay it is cut at
+    /// each twin has its case's delays, loss, stall and reorder share, and a jitter that keeps the
+    /// order at the same spread, within the delay it is cut at
     #[test]
-    fn the_rigs_jittery_conditions_have_non_reordering_twins() {
-        let none = Changes::default();
-        for (base, profile, _) in NON_REORDERING {
-            let base = impairment(base, &none).unwrap().net;
-            let twin = impairment(profile, &none).unwrap().net;
-            for (base, twin) in [(base.pulse, twin.pulse), (base.livekit, twin.livekit)] {
-                assert!(base.jitter_ms > 0.0 && base.jitter_shape == Jitter::Uniform);
-                assert_eq!(twin.jitter_shape, Jitter::NonReordering, "{profile}");
-                // the same standard deviation as the uniform draw's
-                let uniform_deviation = base.jitter_ms / 3f64.sqrt();
-                assert!(
-                    (twin.jitter_ms - uniform_deviation).abs() < 1e-9,
-                    "{profile}"
-                );
-                assert_eq!(
-                    LinkSpec {
-                        jitter_ms: base.jitter_ms,
+    fn the_non_reordering_twins_differ_from_their_cases_in_the_jitter_alone() {
+        for (base, name) in NON_REORDERING {
+            let base = net(base);
+            let twin = impairment(name, &Changes::default()).unwrap().net;
+            assert!(base.pulse.jitter_ms > 0.0 && base.pulse.jitter_shape == Jitter::Uniform);
+            assert_eq!(twin.pulse.jitter_shape, Jitter::NonReordering, "{name}");
+            // the same standard deviation as the uniform draw's
+            let uniform_deviation = base.pulse.jitter_ms / 3f64.sqrt();
+            assert!(
+                (twin.pulse.jitter_ms - uniform_deviation).abs() < 1e-9,
+                "{name}"
+            );
+            assert!(
+                TRUNCATION_STD * twin.pulse.jitter_ms <= twin.pulse.one_way_ms,
+                "{name}"
+            );
+            assert_eq!(
+                Net {
+                    name: base.name,
+                    pulse: LinkSpec {
+                        jitter_ms: base.pulse.jitter_ms,
                         jitter_shape: Jitter::Uniform,
-                        ..twin
+                        ..twin.pulse
                     },
-                    base,
-                    "{profile}"
-                );
-                assert!(
-                    TRUNCATION_STD * twin.jitter_ms <= twin.one_way_ms,
-                    "{profile}"
-                );
-            }
-            assert_eq!(twin.observer_stall, base.observer_stall);
+                    ..twin
+                },
+                base,
+                "{name}"
+            );
         }
-        assert!(profiles().any(|(name, _)| name == "n2-nr"));
     }
 
-    /// the sender's own Pulse hop takes the Pulse path's edits and none of LiveKit's, and the
-    /// report shows it apart from the observer's
+    /// a change applies to the sender's own hop too, and the report shows it apart from the
+    /// observer's
     #[test]
-    fn the_senders_own_hop_takes_the_pulse_edits_and_is_reported() {
-        let uplink = Impairment {
-            label: "uplink".to_owned(),
-            net: Net {
-                sender_pulse: Some(LinkSpec::delay(150.0)),
-                ..Net::N0
-            },
-        };
-        let lose = |path: &str| Changes {
+    fn the_senders_own_hop_takes_the_changes_and_is_reported() {
+        let uplink = impairment("u150-up", &Changes::default()).unwrap();
+        let lose = Changes {
             loss: Some(0.1),
-            path: Some(path.to_owned()),
             ..Changes::default()
         };
-        let pulse = changed(&uplink, &lose("pulse")).unwrap().net;
-        assert_eq!(
-            pulse.sender_hop(),
-            LinkSpec {
-                loss: 0.1,
-                ..LinkSpec::delay(150.0)
-            }
-        );
-        let livekit = changed(&uplink, &lose("livekit")).unwrap().net;
-        assert_eq!(livekit.sender_hop(), LinkSpec::delay(150.0));
+        let lossy = changed(&uplink, &lose).unwrap().net;
+        assert_eq!((lossy.sender_hop().loss, lossy.pulse.loss), (0.1, 0.1));
+        assert_eq!(lossy.sender_hop().one_way_ms, 150.0);
         let reported = impairment_json(&uplink);
         assert_eq!(reported["senderPulse"]["oneWayMs"], 150.0);
-        assert_eq!(reported["pulse"]["oneWayMs"], 5.0);
-        assert!(impairment_json(&Impairment::default())["senderPulse"].is_null());
+        assert_eq!(reported["pulse"]["oneWayMs"], 0.0);
+        let n0 = impairment("n0", &Changes::default()).unwrap();
+        assert!(impairment_json(&n0)["senderPulse"].is_null());
     }
 
-    /// a non-reordering jitter cut below a zero delay is refused, on the path it is asked of
+    /// a non-reordering jitter cut below a zero delay is refused
     #[test]
     fn a_non_reordering_jitter_past_a_third_of_the_delay_is_refused() {
-        let nr = |delay_ms, jitter_ms, path: Option<&str>| {
+        let jittery = |delay_ms, jitter_ms, shape: Option<&str>| {
             impairment(
                 "custom",
                 &Changes {
                     delay_ms: Some(delay_ms),
                     jitter_ms: Some(jitter_ms),
-                    path: path.map(str::to_owned),
+                    jitter_shape: shape.map(str::to_owned),
                     ..Default::default()
                 },
             )
         };
-        assert!(nr(60.0, 20.0, None).is_ok());
-        let refused = nr(50.0, 20.0, None).unwrap_err();
+        assert!(jittery(60.0, 20.0, None).is_ok());
+        let refused = jittery(50.0, 20.0, None).unwrap_err();
         assert!(
-            refused.contains("pulse path") && refused.contains("a third"),
+            refused.contains("observer's hop") && refused.contains("a third"),
             "{refused}"
         );
-        assert!(nr(50.0, 20.0, Some("livekit"))
-            .unwrap_err()
-            .contains("livekit path"));
         // a uniform jitter can reach past it: the rig's conditions do
-        assert!(impairment(
-            "custom",
-            &Changes {
-                delay_ms: Some(10.0),
-                jitter_ms: Some(20.0),
-                jitter_shape: Some("uniform".into()),
-                ..Default::default()
-            }
-        )
-        .is_ok());
+        assert!(jittery(10.0, 20.0, Some("uniform")).is_ok());
     }
 
     #[test]
     fn a_stall_starts_after_the_conditions_take_effect() {
-        let net = from_now(&Net::N4, 10_000.0);
-        assert_eq!(net.observer_stall, Some(Stall::once(12_000.0, 12_500.0)));
-        assert_eq!(from_now(&Net::N1, 10_000.0), Net::N1);
+        let n4 = from_now(&net("n4"), 10_000.0);
+        assert_eq!(n4.observer_stall, Some(Stall::once(12_000.0, 12_500.0)));
+        assert_eq!(from_now(&net("n1"), 10_000.0), net("n1"));
         // a hold on the sender's hop too
-        let none = Changes::default();
-        let pause = impairment("pause-1.0", &none).unwrap().net;
-        let net = from_now(&pause, 10_000.0);
+        let pause = from_now(&net("pause-1.0"), 10_000.0);
         assert_eq!(
-            net.sender_hop().stall,
+            pause.sender_hop().stall,
             Some(Stall::once(13_500.0, 14_500.0))
         );
     }
 
-    /// a name no profile has is a case of the shared spec, its hops set on their own; a case the
-    /// link model cannot run says why
+    /// a case of the shared spec sets its hops on their own, with the live rig's hosts under those
+    /// the live tools play
     #[test]
     fn the_cases_of_the_spec_are_conditions_by_name() {
         let none = Changes::default();
         let net = impairment("mobile-4g-both", &none).unwrap().net;
         assert_eq!(net.name, "mobile-4g-both");
         assert_eq!((net.pulse.loss, net.pulse.burst_len), (0.04, 2.0));
-        // the live tools leave LiveKit unimpaired
-        assert_eq!(net.livekit, LinkSpec::delay(0.0));
         let net = impairment("bloat-up", &none).unwrap().net;
         assert_eq!(
             net.pulse,
@@ -734,7 +631,6 @@ mod tests {
                 impairment(name, &Changes::default()).unwrap().net,
             ] {
                 assert_eq!(net.pulse.path_ms, 0.0, "{name}");
-                assert_eq!(net.livekit.path_ms, 0.0, "{name}");
             }
         }
         // a delay changes the client's networks, not the path past them
@@ -777,47 +673,32 @@ mod tests {
         assert!(error.contains("a case of cases.json"), "{error}");
     }
 
-    /// `--hosts` puts the live rig's sending browser under any conditions' sender's hop, and
-    /// `--server-timer` the old server timer under the observer's, or takes them away
+    /// `--hosts` puts the live rig's sending browser under any conditions' sender's hop, or takes it
+    /// away
     #[test]
     fn hosts_go_on_and_off_by_name() {
         let on = Changes {
             hosts: Some(true),
-            server_timer: Some(true),
             ..Default::default()
         };
-        let net = impairment("clean", &on).unwrap().net;
-        assert_eq!(net.name, "custom");
-        // the case `clean` with the hosts on plays as the live tools play it
-        let live = Net {
-            observer_up: Some(LinkSpec::delay(0.0)),
-            ..Net::CLEAN
-        };
+        let changed = impairment("n0", &on).unwrap().net;
+        assert_eq!(changed.name, "custom");
         assert_eq!(
             Net {
-                name: Net::CLEAN.name,
-                ..net
+                name: "n0",
+                ..changed
             },
-            live.with_hosts(true).with_server_timer(true)
+            net("n0").with_hosts(true)
         );
-        let browser = Changes {
-            hosts: Some(true),
-            ..Default::default()
-        };
-        let browser = impairment("clean", &browser).unwrap().net;
-        assert_eq!(browser.pulse.host, None);
-        assert_eq!(browser.sender_hop().host, Some(HostPath::BROWSER));
-        assert!(browser.pulse.webtransport && browser.sender_hop().webtransport);
+        assert_eq!(changed.pulse.host, None);
+        assert_eq!(changed.sender_hop().host, Some(HostPath::BROWSER));
+        assert!(changed.pulse.webtransport && changed.sender_hop().webtransport);
         // the rig's own cases played as the live tools play them send their resync requests up the
-        // live rig's uplink, whatever their downlink, and leave LiveKit as the live tools leave it
+        // live rig's uplink, whatever their downlink
         for name in ["n3", "j30-both"] {
             let rig = impairment(name, &Changes::default()).unwrap().net;
             assert_eq!(rig.observer_up, None, "{name}");
-            let hosts = Changes {
-                hosts: Some(true),
-                ..Default::default()
-            };
-            let live = impairment(name, &hosts).unwrap().net;
+            let live = impairment(name, &on).unwrap().net;
             let case = crate::link_cases::find(name)
                 .unwrap()
                 .net_live(crate::link_cases::reference("local").unwrap())
@@ -831,21 +712,18 @@ mod tests {
                 "{name}"
             );
             assert_eq!(live.observer_up, Some(LinkSpec::delay(0.0)), "{name}");
-            assert_eq!(live.livekit.delay_ms(), 0.0, "{name}");
             assert_eq!(live.pulse.loss, rig.pulse.loss, "{name}");
         }
         let reported = impairment_json(&Impairment {
-            label: "clean --hosts true".into(),
-            net,
+            label: "n0 --hosts on".into(),
+            net: changed,
         });
-        assert_eq!(reported["pulse"]["host"]["timerMs"], 15.625);
+        assert!(reported["pulse"]["host"].is_null());
         assert_eq!(reported["senderPulse"]["host"]["jitterMs"], 1.6);
         let off = Changes {
             hosts: Some(false),
             ..Default::default()
         };
-        let live = impairment("clean", &Changes::default()).unwrap().net;
-        assert_eq!(live.pulse.host, None);
         let case = impairment("u150-up", &off).unwrap().net;
         assert_eq!(case.pulse.host, None);
         assert_eq!(case.sender_hop().host, None);

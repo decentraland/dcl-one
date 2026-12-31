@@ -8,7 +8,7 @@
 //! No case plays a scene animation, a scene file's registration, a pointing target, an emote or a
 //! second subject, so a change to what the server sends of those does not fail here. The observer
 //! stands at 16, 48, 128 and 272 m, so a tier's radius that moves between two of these does not
-//! fail either, and no input is late enough to start the sender's clock afresh.
+//! fail either.
 //!
 //! The subject's first input stands for its handshake's initial state, and a refused subject is
 //! cleaned up as its disconnection cleans it up; what that cleanup sends the observer is listed
@@ -296,6 +296,27 @@ fn overflow() -> Vec<Step> {
     in_order(steps)
 }
 
+/// An uplink that turns more than two seconds slower than the fastest it has been: the first input
+/// that late starts the sender's clock afresh, so it and the ones after it go out at their arrival,
+/// not at most the window before it.
+fn slower_route() -> Vec<Step> {
+    let mut steps = vec![Step::Observer {
+        parcel: (0, 1),
+        local: (8.0, 8.0),
+    }];
+    steps.extend(run_east(0, 10));
+    steps.extend((10..20u16).map(|step| {
+        let sent = u32::from(step) * 100;
+        Step::Input {
+            now: START + sent + 2_100,
+            state: running(1.0 + 0.6 * f32::from(step), 6.0),
+            sample_ms: sampled(sent),
+        }
+    }));
+    steps.extend(ticks(25, 4_200));
+    in_order(steps)
+}
+
 fn hex_message(message: &ServerMessage, mode: PacketMode) -> Value {
     json!({
         "reliable": mode == PacketMode::Reliable,
@@ -424,6 +445,7 @@ fn fixture() -> Value {
         ("burst", burst()),
         ("history", history()),
         ("overflow", overflow()),
+        ("slower route", slower_route()),
     ]
     .into_iter()
     .map(|(name, steps)| {
@@ -445,14 +467,39 @@ fn fixture() -> Value {
     })
 }
 
+/// `fixture` as the file keeps it: a line per step, so a change to what the server sends shows as
+/// the steps it changes.
+fn written(mut fixture: Value) -> String {
+    let cases: Vec<String> = fixture["cases"]
+        .take()
+        .as_array()
+        .expect("cases")
+        .iter()
+        .map(|case| {
+            let steps = case["steps"].as_array().expect("steps");
+            let steps: Vec<String> = steps.iter().map(Value::to_string).collect();
+            format!(
+                "{{\"name\":{},\"first_tick\":{},\"steps\":[\n{}\n]}}",
+                case["name"],
+                case["first_tick"],
+                steps.join(",\n")
+            )
+        })
+        .collect();
+    let about = fixture.as_object_mut().expect("an object");
+    about.remove("cases");
+    let about = fixture.to_string();
+    let about = about.trim_end_matches('}');
+    format!("{about},\n\"cases\":[\n{}\n]}}\n", cases.join(",\n"))
+}
+
 /// the server sends the observer what `model_conformance.json` says it does, which the
 /// explorer's model of the server is held to
 #[test]
 fn the_server_sends_what_the_model_is_held_to() {
     let played = fixture();
     if std::env::var_os("PULSE_MODEL_CONFORMANCE_WRITE").is_some() {
-        let text = serde_json::to_string_pretty(&played).expect("json") + "\n";
-        std::fs::write(FIXTURE, text).expect("the fixture is written");
+        std::fs::write(FIXTURE, written(played.clone())).expect("the fixture is written");
     }
     let kept: Value = serde_json::from_str(
         &std::fs::read_to_string(FIXTURE).expect("the fixture is kept beside this test"),
@@ -485,8 +532,9 @@ fn the_server_sends_what_the_model_is_held_to() {
 
 /// the cases reach what they are for: a delta dropped for a repeat, a resync and a teleport
 /// answered, every tier, the full state on a nearer tier, a sweep, inputs past the budget dropped
-/// with the sender kept, a velocity sent at the far tier, a late input sent at its sample time, a
-/// teleport the history has lost and a sender disconnected for its overflow
+/// with the sender kept, a velocity sent at the far tier, a late input sent at its sample time, the
+/// sender's clock started afresh, a teleport the history has lost and a sender disconnected for its
+/// overflow
 #[test]
 fn the_cases_reach_what_they_are_for() {
     let kinds = |steps: &[Step]| -> Vec<String> {
@@ -580,6 +628,15 @@ fn the_cases_reach_what_they_are_for() {
         times.contains(&(START + 1_200)) && !times.contains(&(START + 1_241)),
         "{times:?}"
     );
+
+    // past the reset each input goes out at its arrival, the first included
+    let times: Vec<u32> = deltas(&self::slower_route())
+        .iter()
+        .map(|delta| delta.1)
+        .filter(|time| *time > START + 1_000)
+        .collect();
+    let arrivals: Vec<u32> = (0..10).map(|step| START + 3_100 + step * 100).collect();
+    assert_eq!(times, arrivals);
 
     // the tick after the burst moves the observer on by the 16 inputs the budget held, not the
     // 20 that came, and the inputs after it are still sent
