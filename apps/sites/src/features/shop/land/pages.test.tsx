@@ -1070,6 +1070,24 @@ describe("the page of a LAND, for its owner", () => {
     expect(signIn).toHaveBeenCalledOnce();
   });
 
+  it.each(["hasn't said its account", "is on the same account"])("asks one nobody knows how it signed in to sign in again while the wallet here %s, with nothing of a wallet", async (state) => {
+    const wallet = fakeWallet({ account: OWNER, chainId: 1 });
+    const silent = {
+      ...wallet,
+      request: ((asked: { method: string }) => (asked.method === "eth_accounts" ? new Promise(() => {}) : wallet.request(asked as never))) as typeof wallet.request,
+    };
+    render(
+      <ShopHarness session="web3" account={OWNER} provider={state === "is on the same account" ? wallet : silent} host={{ web3Usable: false, onSignIn: () => {} }} path={`/shop/token/${NET.land}/${parcelResult().nft.tokenId}`} route={route}>
+        <LandPage client={stubClient({ "GET /shop-api/v1/nfts": nfts([parcelResult()]) })} loadTiles={tiles} timing={timing} />
+      </ShopHarness>,
+    );
+    expect(await screen.findByRole("note")).toHaveTextContent(/^Sign in again to continue\.Sign in$/);
+    await act(async () => void (await new Promise((done) => setTimeout(done, 50))));
+    expect(screen.getByRole("note")).toHaveTextContent(/^Sign in again to continue\.Sign in$/);
+    expect(document.body).not.toHaveTextContent(/wallet/i);
+    expect(screen.queryByTestId("land-owner-actions")).toBeNull();
+  });
+
   it("lists the LAND for rent: approval check, form, confirmation, signed post", async () => {
     const wallet = fakeWallet({
       account: OWNER,

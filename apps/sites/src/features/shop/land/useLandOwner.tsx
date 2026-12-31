@@ -117,8 +117,8 @@ export function useLandOwner({ result, account, reported, outdated, reload, clie
   const tradesHere = useTradesOnEthereum(nft) || tradesLater;
   const accountKind = useShopAccountKind();
   const now = clock();
-  // Nobody recorded how it signed in, and the wallet here isn't its own: it may be an email account.
-  const signsInAgain = wallet.signInUnknown && wallet.accountMismatch;
+  // Nobody recorded how it signed in: it may be an email account, whatever the wallet here says.
+  const signsInAgain = wallet.signInUnknown;
   const canTransact = !!wallet.provider && !!wallet.signer && !signsInAgain;
   const byEmailAccount = wallet.session.kind === "web2";
   const wrongNetwork = canTransact && !wallet.onChain(nft.chainId);
