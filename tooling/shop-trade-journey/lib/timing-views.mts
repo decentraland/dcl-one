@@ -7,7 +7,7 @@ import type { Notice } from "./notifications.mts";
 import type { Person } from "./scenarios.mts";
 import type { Token } from "./shop.mts";
 import { READS } from "./wallet.mts";
-import { LAND_ACTIONS, landSalePrice, landTerms } from "./watch.mts";
+import { LAND_ACTIONS, landOffSale, landSalePrice, landTerms } from "./watch.mts";
 
 export const observers = new WeakSet<Page>();
 export async function closeObserver(page: Page) {
@@ -120,8 +120,9 @@ export async function views(action: Action, origin: string, tabs: Set<Page>, sto
       const owns = await page.getByTestId(land ? LAND_ACTIONS : "owner-resell").isVisible();
       if (moving) return owns;
       if (land) {
-        const now = landSalePrice(await landTerms(page)).replaceAll(",", "");
-        return op === "remove" ? owns && !now : !!price && now === price;
+        const terms = await landTerms(page);
+        if (op === "remove") return landOffSale(terms, await page.getByTestId(LAND_ACTIONS).locator("a, button").allInnerTexts());
+        return !!price && landSalePrice(terms).replaceAll(",", "") === price;
       }
       if (op === "remove") return owns && !await page.getByTestId("owner-price").isVisible();
       const shown = page.locator('[data-testid="owner-price"]');

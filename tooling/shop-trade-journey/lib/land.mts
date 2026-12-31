@@ -60,7 +60,8 @@ async function onSaleAt(x: Person, price: string): Promise<void> {
   if (shown.match(/\d[\d.,]*/)?.[0] !== price) throw new Error(`the page shows a price of “${shown}”, not ${price} MANA`);
 }
 
-const pressed = (within: Locator, name: string | RegExp) => within.getByRole("button", { name, disabled: false }).or(within.getByRole("link", { name })).first();
+/** By its whole name: “Rent” is also part of “Remove rent listing”. */
+export const pressed = (within: Locator, name: string) => within.getByRole("button", { name, exact: true, disabled: false }).or(within.getByRole("link", { name, exact: true })).first();
 /** What its owner can do with a LAND, on its page. */
 export const ownerActions = (x: Person): Locator => x.page.getByTestId(LAND_ACTIONS);
 /** Opens that page, and presses `button` there. */

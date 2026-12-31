@@ -74,6 +74,8 @@ const LISTING = "[data-land]";
 export const LAND_ACTIONS = "land-owner-actions";
 /** Those terms, in words, while the LAND is on sale or for rent; "" when it is neither. */
 export const landTerms = async (page: Page) => (await page.locator(`${LISTING}:visible`).allInnerTexts()).join(" ").replace(/\s+/g, " ").trim();
+/** Off sale: without its price, which another notice can hide for a while, and with “Sell” back among what its owner can do. */
+export const landOffSale = (terms: string, actions: string[]) => !landSalePrice(terms) && actions.some((action) => lower(action.trim()) === "sell");
 export const landSalePrice = (terms: string) => /buy it for (\d[\d.,]*) MANA/i.exec(terms)?.[1] ?? "";
 
 export type OwnerView = { view: "land" | "token"; ready: boolean; price: string; actions: string[]; notice?: string; buy?: boolean };
@@ -245,7 +247,7 @@ export function justListedForRent(notices: string[], action: string): Reading {
   return { ok: !!said && /^(edit|remove) rent listing$/i.test(action.trim()), shown: [said.trim() || "no rent price", action.trim()].filter(Boolean).join(", ") };
 }
 
-export function rentalPage(x: Person, token: () => Token, expected: Period[] | "claimed" | null): Step {
+export function rentalPage(x: Person, token: () => Token, expected: Period[] | "claimed" | null, time = clock): Step {
   const title = expected === "claimed" ? "the claimed LAND" : expected ? "the rental at " + expected[0]!.perDay + " MANA a day and its periods" : "the removal of the rental";
   return {
     name: `${x.name} checks ${title} on the LAND page without reloading and after reloading`,
@@ -260,16 +262,18 @@ export function rentalPage(x: Person, token: () => Token, expected: Period[] | "
       const failures = await watchAndReload({ reload }, async () => {
         if (here(page) !== path || !await page.getByTestId(LAND_ACTIONS).isVisible()) return { ok: false, shown: "what its owner can do is missing" };
         const terms = await landTerms(page);
+        const button = page.getByTestId("land-rent-out");
+        const action = await button.isVisible() ? (await button.innerText()).trim() : "";
         const offered = /rent it for/i.test(terms) || await box.getByTestId("land-rent").isVisible();
         if (!expected || expected === "claimed") {
           const ended = await page.getByTestId("land-branch").getByText(/the rental is over|rented until|still in the Rentals contract/i).first().isVisible();
-          const settled = await page.getByTestId("land-rent-out").isVisible();
-          return { ok: settled && !offered && !ended, shown: offered ? "Rent is available" : ended ? "The rental is still shown" : settled ? "Rent, no rental" : "Waiting for the LAND" };
+          // Another notice can stand in for the terms while the listing is still open: only “Rent” says that it's gone.
+          const settled = lower(action) === "rent";
+          return { ok: settled && !offered && !ended, shown: offered ? "Rent is available" : ended ? "The rental is still shown" : settled ? "Rent, no rental" : action || "Waiting for the LAND" };
         }
         if (terms || reloaded) return checkRentTerms(expected, terms);
-        const button = page.getByTestId("land-rent-out");
-        return justListedForRent(await page.getByTestId("land-branch").getByText(/is listed for rent\.$/).allInnerTexts(), await button.isVisible() ? await button.innerText() : "");
-      }, s, "LAND rental");
+        return justListedForRent(await page.getByTestId("land-branch").getByText(/is listed for rent\.$/).allInnerTexts(), action);
+      }, s, "LAND rental", time);
       if (failures.length) throw new Error(failures.join(". "));
     },
   };
