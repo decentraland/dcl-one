@@ -17690,6 +17690,44 @@ mod recovery {
         db.drop().await;
     }
 
+    /// A recovery that keeps a point keeps the filter its history was read
+    /// with. One that keeps none reads it all again, with the current one.
+    #[tokio::test]
+    async fn a_recovery_names_the_filter_only_when_it_reads_everything_again() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let (chain, url) = chain_of(1_000, vec![], 10_000).await;
+        let st = state_over(db.pool.clone(), &url, index_settings(100, 100), false);
+        assert!(publish(&st, &url, &MANA).await.published);
+        let current = Some(chain_walk::filter_id(&MANA));
+        let another = Some("another".to_owned());
+        // The last cursor starts after the index does.
+        for (stored, start, fork, to, expected) in [
+            (&another, 0_i64, 550, 499, &another),
+            (&None, 0, 450, 399, &None),
+            (&another, 0, 50, -1, &current),
+            (&another, 10, 40, 9, &another),
+        ] {
+            sqlx::query("UPDATE shop.chain_cursor SET filter = $1, start_block = $2")
+                .bind(stored)
+                .bind(start)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            chain.fork(fork, 0xee - u8::try_from(fork / 50).unwrap(), vec![]);
+            let rewound = pass(&st, &url, &MANA).await;
+            assert_eq!(rewound.reorg_rewound_to, Some(to), "{rewound:?}");
+            let named: Option<String> = sqlx::query_scalar("SELECT filter FROM shop.chain_cursor")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+            assert_eq!(&named, expected, "rewound to {to}");
+            assert!(publish(&st, &url, &MANA).await.published);
+        }
+        db.drop().await;
+    }
+
     /// Each projection keeps its newest 64 points, and an operator's rebuild
     /// drops them all with the history.
     #[tokio::test]

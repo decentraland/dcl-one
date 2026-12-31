@@ -2924,6 +2924,16 @@ pub(crate) async fn recover(
     )
     .await
     .context("rewinding the cursor from the checkpoint it was read at")?;
+    // With no point kept the whole history is read again. The name also
+    // covers where the index starts, so a cursor that starts later keeps its own.
+    if found.is_none() && cur.start_block <= casts::to_i64(ix.start_block())? {
+        sqlx::query("UPDATE shop.chain_cursor SET filter = $3 WHERE indexer = $1 AND network = $2")
+            .bind(name)
+            .bind(net.db_name())
+            .bind(filter_id(ix))
+            .execute(&mut *tx)
+            .await?;
+    }
     owner.check(&mut tx).await?;
     tx.commit().await?;
     tracing::warn!(
