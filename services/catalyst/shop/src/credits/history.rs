@@ -352,7 +352,7 @@ impl Credits {
             "SELECT a.id, a.usd_cents, a.expires_at, a.status, \
                     (SELECT contract_address FROM credits.authorization_lines l WHERE l.authorization_id = a.id ORDER BY position LIMIT 1) AS contract_address, \
                     (SELECT item_id FROM credits.authorization_lines l WHERE l.authorization_id = a.id ORDER BY position LIMIT 1) AS item_id, \
-                    (SELECT folded_block_time FROM credits.usage_index_cursor c WHERE c.chain_id = a.chain_id) AS folded_time \
+                    EXISTS (SELECT 1 FROM credits.usages u WHERE u.salt = a.id) AS used \
              FROM credits.authorizations a WHERE a.address = $1 AND a.status IN ('authorized', 'retired') ORDER BY a.created_at DESC",
         )
         .bind(address)
@@ -363,26 +363,26 @@ impl Credits {
         }
         let mut cents = 0i64;
         let mut purchases = Vec::new();
-        let mut latest: Option<i64> = None;
         for r in rows {
             let usd_cents: i64 = r.get("usd_cents");
             let expires_at: NaiveDateTime = r.get("expires_at");
-            let releases = releases_at_seconds(expires_at);
             cents += usd_cents;
-            latest = Some(latest.map_or(releases, |l: i64| l.max(releases)));
             purchases.push(HeldPurchaseOut {
                 salt: r.get("id"),
                 credits: UsdCents::new(usd_cents).credits_ceil(),
-                releases_at_seconds: Some(releases),
+                // A used credit is debited, not released.
+                releases_at_seconds: (!r.get::<bool, _>("used"))
+                    .then(|| releases_at_seconds(expires_at)),
                 contract_address: r.get("contract_address"),
                 item_id: r.get("item_id"),
                 status: intent_status(&r.get::<String, _>("status")),
             });
         }
+        let releases: Option<Vec<i64>> = purchases.iter().map(|p| p.releases_at_seconds).collect();
         Ok(Some(HeldOut {
             cents,
             credits: UsdCents::new(cents).credits_ceil(),
-            releases_at_seconds: latest,
+            releases_at_seconds: releases.and_then(|all| all.into_iter().max()),
             purchases,
         }))
     }

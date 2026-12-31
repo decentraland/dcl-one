@@ -321,7 +321,8 @@ pub(crate) async fn record_reversal(
 /// The expiry sweep and the alerts it detects, as the CTEs of one
 /// statement: `expired` flips the past-expiry pledges (`authorized` to
 /// `expired`, `retired` to `released`) whose expiry the CreditUsed index of
-/// chain `chain` read past (`usage::expiry_bound_sql`) and returns them;
+/// chain `chain` read past (`usage::expiry_bound_sql`), except a used one not
+/// debited yet, which holds its price until it is, and returns them;
 /// `submitted_unconsumed` and `repeated_expiry` queue their alerts from those
 /// rows. `now` is the clock's bind. Both the maintenance tick and
 /// [`Credits::expire_stale_authorizations`] run it, so a sweep never expires a
@@ -349,6 +350,7 @@ pub(crate) fn expiry_ctes(now: &str, chain: &str) -> String {
              SET status = CASE WHEN status = 'retired' OR signature_withheld THEN 'released' ELSE 'expired' END \
              WHERE status IN ('authorized', 'retired') \
                AND expires_at <= CASE WHEN signature_withheld THEN {now} ELSE {bound} END \
+               AND NOT EXISTS (SELECT 1 FROM credits.usages u WHERE u.salt = authorizations.id) \
              RETURNING id, status, address, usd_cents, amount_wei, submitted_tx_hash, contract_address, item_id, created_at, signature_withheld \
          ), submitted_unconsumed AS ( \
              INSERT INTO credits.alerts (kind, dedupe_key, payload, created_at, next_attempt_at) \
@@ -357,7 +359,6 @@ pub(crate) fn expiry_ctes(now: &str, chain: &str) -> String {
                                        'capWei', e.amount_wei::text, 'txHash', e.submitted_tx_hash), {now}, {now} \
              FROM expired e \
              WHERE {chain}::bigint IS NOT NULL AND e.submitted_tx_hash IS NOT NULL AND NOT e.signature_withheld \
-               AND NOT EXISTS (SELECT 1 FROM credits.usages u WHERE u.salt = e.id) \
                AND NOT EXISTS (SELECT 1 FROM credits.authorizations s \
                                WHERE s.submitted_tx_hash = e.submitted_tx_hash AND s.address = e.address AND s.id <> e.id \
                                  AND (s.status = 'consumed' OR EXISTS (SELECT 1 FROM credits.usages su WHERE su.salt = s.id))) \

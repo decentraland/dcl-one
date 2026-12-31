@@ -27,9 +27,8 @@
 //!   node behind the endpoint that has not reached the end of a range can
 //!   answer with the logs it has and no error.
 //! - the fold, deterministic over the log (`settlement::settle`): every
-//!   CreditUsed log in `(folded_block - REREAD_BLOCKS, target]` not settled
-//!   yet whose salt is a credit this node signed becomes one ledger effect,
-//!   keyed by the log
+//!   CreditUsed log up to `target` not settled yet whose salt is a credit
+//!   this node signed becomes one ledger effect, keyed by the log
 //!   (`credits.usage_settlements`): the first log of a salt debits the
 //!   group's charged cents (and, as a second spend, what it consumed above
 //!   the purchase's share of the credit, priced as a remainder; kept on the
@@ -39,8 +38,10 @@
 //!   expiry is not proof a signed credit went unused), a later log debits
 //!   the remainder it spent at the credit's oracle rate. A replay finds the
 //!   settlement row and moves nothing; a debit the balance cannot cover
-//!   rolls back and is reported; the passes whose fold still covers its block
-//!   and the reconciler's full pass retry it.
+//!   rolls back and is reported, and every later pass and the reconciler's
+//!   full pass retry it. The fold starts at the first log still owed or at
+//!   `folded_block - REREAD_BLOCKS`, whichever is lower, and at the start of
+//!   the log in a process's first pass, which does not know what is owed.
 //! - the publish: `folded_block = last_block = target` with the target's
 //!   chain time, only when the finalized head moved at most
 //!   [`HEAD_LAG_BLOCKS`] during the pass and no stop block holds the index
@@ -54,7 +55,7 @@
 //! past the credit's expiry; a node without the index reads nothing, so it
 //! expires no pledge).
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::time::Duration;
 
 use alloy_primitives::U256;
@@ -805,7 +806,8 @@ pub async fn fold(
     super::settlement::settle(credits, chain_id, contract, since, through).await
 }
 
-/// [`fold`] under the index job's lease (`settlement::settle_fenced`).
+/// [`fold`] under the index job's lease (`settlement::settle_fenced`), with
+/// the headroom still unpaid.
 async fn fold_fenced(
     credits: &Credits,
     chain_id: i64,
@@ -813,8 +815,8 @@ async fn fold_fenced(
     since: i64,
     through: i64,
     fence: Option<&crate::jobs::Fence>,
-) -> Result<Vec<CreditUsageDiff>, ApiError> {
-    super::settlement::settle_fenced(credits, chain_id, contract, since, through, fence).await
+) -> Result<super::settlement::Settled, ApiError> {
+    super::settlement::settle_fenced(credits, chain_id, contract, since, through, true, fence).await
 }
 
 /// What one pass did; the job trace and the tests read it.
@@ -830,8 +832,7 @@ pub struct PassOutcome {
     pub consumed: usize,
     pub failed: usize,
     /// Logs left for later behind an earlier, unsettled use of their credit
-    /// (`settlement::DEFERRED`): settled by a pass that covers both, the
-    /// operator's reconcile when this one's window has moved past them.
+    /// (`settlement::DEFERRED`): the pass that settles that one settles them.
     pub deferred: usize,
     pub published: bool,
 }
@@ -845,6 +846,12 @@ pub struct UsageIndex {
     pub credits: Credits,
     span: AtomicU64,
     ceiling: AtomicU64,
+    /// Every log at or below this block is settled: the next fold starts here,
+    /// or lower when it reads the last blocks again. `-1` until a fold of this
+    /// process has read the whole log. Another process that takes the lease
+    /// meanwhile leaves nothing below it: it folds from the same
+    /// `folded_block`, less [`REREAD_BLOCKS`], or lower.
+    settled_through: AtomicI64,
     replay_requested: AtomicBool,
     chain_checked: AtomicBool,
     /// The NAME executor the registry pairs with this index's manager
@@ -876,6 +883,7 @@ impl UsageIndex {
             credits,
             span: AtomicU64::new(INITIAL_SPAN),
             ceiling: AtomicU64::new(MAX_SPAN),
+            settled_through: AtomicI64::new(-1),
             replay_requested: AtomicBool::new(false),
             chain_checked: AtomicBool::new(false),
             name_executors,
@@ -1221,12 +1229,14 @@ impl UsageIndex {
             return Ok(outcome);
         }
         let target_col = block_column(target)?;
-        // `-1`, the full pass, only before a first fold.
+        // `-1`, the full pass, before a first fold and in a process's first.
         let since = row
             .folded_block
-            .map_or(-1, |folded| (folded - REREAD_BLOCKS).max(0))
-            .min(target_col);
-        let diffs = fold_fenced(
+            .map_or(-1, |folded| {
+                (folded - REREAD_BLOCKS).min(self.settled_through.load(Ordering::Relaxed))
+            })
+            .clamp(-1, target_col);
+        let settled = fold_fenced(
             &self.credits,
             settings.chain_id,
             contract,
@@ -1236,20 +1246,23 @@ impl UsageIndex {
         )
         .await
         .map_err(|e| anyhow::anyhow!("folding the usages: {e}"))?;
+        // The last blocks can still gain a log: they are read again.
+        let settled_through = settled
+            .unsettled_from
+            .map_or(i64::MAX, |block| block - 1)
+            .min(target_col - REREAD_BLOCKS);
+        self.settled_through
+            .store(settled_through, Ordering::Relaxed);
+        let diffs = settled.diffs;
         outcome.consumed = diffs.iter().filter(|d| d.consumed && !d.replayed).count();
         outcome.failed = diffs
             .iter()
             .filter(|d| !d.consumed && d.kind != super::settlement::DEFERRED)
             .count();
-        let deferred: Vec<&str> = diffs
+        outcome.deferred = diffs
             .iter()
             .filter(|d| d.kind == super::settlement::DEFERRED)
-            .map(|d| d.credit_id.as_str())
-            .collect();
-        outcome.deferred = deferred.len();
-        if !deferred.is_empty() {
-            tracing::warn!(count = deferred.len(), credit_ids = ?deferred, "credits-usage: logs left behind an earlier, unsettled use of their credit; a pass covering both (the reconcile) settles them");
-        }
+            .count();
         if settings.stop_block.is_some_and(|s| s < final_block.number) {
             if let Some(ctx) = ctx {
                 ctx.progress(format!("indexed to {target}: CREDITS_USAGE_STOP_BLOCK holds the index short, not published"));
