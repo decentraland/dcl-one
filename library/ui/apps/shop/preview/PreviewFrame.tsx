@@ -194,7 +194,7 @@ const HANDOFF_MS = 500;
 const CATALOG_MS = 15_000;
 const MAX_SCENES_PER_FRAME = 8;
 
-type CardLoad = { live: Live; drawn: boolean; canPark: boolean };
+type CardLoad = { ended?: boolean; live: Live; drawn: boolean; canPark: boolean };
 
 type Parked = {
   card?: CardLoad;
@@ -242,6 +242,7 @@ function SessionHost({ children, account }: { children: ReactNode; account: stri
       // A card can finish between its removal and the detail committing its slot.
       if (!parked.card) return;
       const { live } = parked.card;
+      if (event.data?.type === "emote_event" && event.data.payload?.type === "animation_end") parked.card.ended = true;
       if (event.data?.type === "ready") live.ready = true;
       if (event.data?.type === "started") live.engineUp = true;
       if (event.data?.type === "load") {
@@ -418,7 +419,7 @@ export default function PreviewFrame({ card = false, detailAccount, options, rep
           if (frame.current === node && live.current.delivered === latest.current) callbacks.current.onLoad("bevy");
         });
       }
-    } else if (available && (!previous.card || previous.card.drawn) && !needsMount(previous.mount, previous.held, mount.options)) {
+    } else if (available && previous.scenes < MAX_SCENES_PER_FRAME && (!previous.card || previous.card.drawn) && !needsMount(previous.mount, previous.held, mount.options)) {
       node = previous.node;
       target.moveBefore(node, null);
       scenes = previous.scenes + 1;
@@ -439,13 +440,14 @@ export default function PreviewFrame({ card = false, detailAccount, options, rep
       target.append(node);
     }
     frame.current = node;
+    if (continuing?.ended && callbacks.current.ambient) control("play");
     return () => {
       frame.current = null;
       const host = stash.host.current;
       // Bound retained engine assets even on a long run through the carousel.
-      const transfer = card && (drawn.current || live.current.awaiting !== null);
+      const transfer = card && live.current.n === mount.n && (drawn.current || live.current.awaiting !== null);
       const finished = drawn.current && live.current.awaiting === null;
-      if (document.hidden || !host?.isConnected || !node.isConnected || (!transfer && !finished) || scenes >= MAX_SCENES_PER_FRAME) {
+      if (document.hidden || !host?.isConnected || !node.isConnected || (!transfer && (!finished || scenes >= MAX_SCENES_PER_FRAME))) {
         node.remove();
         return;
       }
@@ -470,7 +472,7 @@ export default function PreviewFrame({ card = false, detailAccount, options, rep
         // Allow a short same-scene handoff without waking or replaying the
         // outfit. After that, only a finished, pausable engine may stay.
         const remaining = parked.deadline + CATALOG_MS - HANDOFF_MS - performance.now();
-        if (stash.catalog && parked.card?.drawn && parked.card.canPark && remaining > 0) {
+        if (stash.catalog && scenes < MAX_SCENES_PER_FRAME && parked.card?.drawn && parked.card.canPark && remaining > 0) {
           parked.card = undefined;
           node.contentWindow?.postMessage({ type: "park" }, origin);
           parked.deadline += CATALOG_MS - HANDOFF_MS;

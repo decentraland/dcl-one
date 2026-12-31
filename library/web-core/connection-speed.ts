@@ -16,8 +16,8 @@ const MIN_PROBE_BYTES = 30_000;
 /**
  * Downlink in Mbps, timed over the second half of the body only: the first half absorbs the round trip,
  * the time to first byte and most of TCP slow start, which otherwise read a fast high-latency link as slow.
- * `0` when the probe timed out (that slow is slow); `null` when it could not run (offline flap, ad blocker,
- * a bad deploy), which stays optimistic because none of those says anything about the link.
+ * `0` when the probe timed out (that slow is slow); `null` when the probe could not run or its timed tail was too small
+ * to measure. Either case leaves the link speed unknown.
  */
 export async function measureDownlinkMbps(): Promise<number | null> {
   try {

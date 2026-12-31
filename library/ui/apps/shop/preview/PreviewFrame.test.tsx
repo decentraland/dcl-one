@@ -570,6 +570,47 @@ describe("from a catalogue card to the detail", () => {
     expect(onLoad).toHaveBeenCalledExactlyOnceWith("bevy");
   });
 
+  test("a card replacement drops the previous mount even while loading", () => {
+    const view = render(host("card"));
+    const old = frame();
+    view.rerender(host("card", vi.fn(), TESTNET_HAT));
+    expect(frame()).not.toBe(old);
+    expect(params().get("urn")).toBe(TESTNET_HAT);
+  });
+
+  test.each([HAT, HOODIE])("the eighth card transfers only to its own detail (%s)", async (urn) => {
+    const view = render(host("card", vi.fn(), HOODIE));
+    const first = frame();
+    for (let i = 0; i < 8; i++) {
+      if (i) view.rerender(host("card", vi.fn(), i % 2 ? HAT : HOODIE));
+      expect(frame()).toBe(first);
+      fromPreview(loaded, window.location.origin);
+      view.rerender(host("gap"));
+    }
+    await act(async () => view.rerender(host("detail", vi.fn(), urn)));
+    expect(frame() === first).toBe(urn === HAT);
+  });
+
+  test("a one-shot emote that ends between hovers replays only on return to the card", async () => {
+    const view = render(host("card", vi.fn(), DANCE));
+    const node = frame();
+    Object.defineProperty(node, "contentWindow", { configurable: true, value: node.contentWindow });
+    const post = vi.spyOn(node.contentWindow!, "postMessage");
+    const ended = { type: "emote_event", payload: { type: "animation_end" } };
+    fromPreview(loaded, window.location.origin);
+    view.rerender(host("gap"));
+    post.mockClear();
+    fromPreview(ended, window.location.origin);
+    expect(post).not.toHaveBeenCalled();
+    await act(async () => view.rerender(host("card", vi.fn(), DANCE)));
+    expect(post.mock.calls.map(([message]) => message.payload.method)).toEqual(["play"]);
+    view.rerender(host("gap"));
+    fromPreview(ended, window.location.origin);
+    post.mockClear();
+    await act(async () => view.rerender(host("detail", vi.fn(), DANCE)));
+    expect(post.mock.calls.map(([message]) => message.payload.method)).toEqual(["enableSound"]);
+  });
+
   test("opens a fresh frame after the card times out", () => {
     vi.useFakeTimers();
     const view = render(host("card"));

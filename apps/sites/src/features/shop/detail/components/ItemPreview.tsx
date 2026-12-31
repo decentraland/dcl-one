@@ -151,6 +151,8 @@ function WebPreviewHost({ item, avatarShape = null, renderer, card = false, pend
   if (card) {
     if (!canPreview) return null;
     if (device?.full == null || (wanted && account && profile.isLoading)) return pending;
+    // Keep the thumbnail on a signed-in card if the profile is unavailable.
+    // A hover should not silently substitute a guest for a missing profile.
     if (!wanted || (account && !ownBody)) return null;
   }
   return (

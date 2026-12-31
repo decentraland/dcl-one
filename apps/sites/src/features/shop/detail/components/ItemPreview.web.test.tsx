@@ -115,6 +115,18 @@ describe("catalogue preview", () => {
     expect(frame()!.src).toBe(src);
   });
 
+  test("a signed-in card keeps the thumbnail if the shopper has no profile", async () => {
+    env.account = ACCOUNT;
+    render(<CardPreview item={item()} pending="pending" />);
+    expect(screen.getByText("pending")).toBeTruthy();
+    await act(async () => {
+      await vi.waitFor(() => expect(env.profile).not.toBeNull());
+      env.profile!(null);
+    });
+    expect(screen.queryByText("pending")).toBeNull();
+    expect(frame()).toBeNull();
+  });
+
   test("a lite device keeps the thumbnail without a preview", () => {
     env.device = "lite";
     render(<CardPreview item={item()} pending="pending" />);
