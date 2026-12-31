@@ -8,6 +8,7 @@ import {
   MAX_ENTITY_NAME_LENGTH,
   requireEntity,
   requireEntityName,
+  requireRoomForChildren,
   resolveComponent,
 } from './entity-args';
 
@@ -84,7 +85,9 @@ function planEntry(engine: IEngine, entry: unknown, index: number): PlannedEntry
 
 function planParent(engine: IEngine, parent: unknown, index: number): PlannedEntry['parent'] {
   if (parent === undefined) return { existing: engine.RootEntity };
-  if (typeof parent === 'number') return { existing: requireEntity(engine, parent) };
+  if (typeof parent === 'number') {
+    return { existing: requireRoomForChildren(engine, requireEntity(engine, parent)) };
+  }
   if (isPlainObject(parent) && Number.isInteger(parent.entry)) {
     const entry = parent.entry as number;
     if (index === 0) {

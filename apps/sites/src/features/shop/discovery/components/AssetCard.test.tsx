@@ -55,6 +55,59 @@ function card(it: CatalogItem, session: SessionKind = "signedOut", props: Partia
   );
 }
 
+vi.mock("../../detail/components/ItemPreview", () => ({ CardPreview: () => <span data-testid="hovered-item" /> }));
+
+describe("3D previews on catalogue cards", () => {
+  beforeEach(() => {
+    vi.stubGlobal("WebGLRenderingContext", function WebGLRenderingContext() {});
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: !query.includes("max-width") }));
+  });
+
+  function pointAtCard() {
+    const node = screen.getByTestId("card");
+    const matches = node.matches.bind(node);
+    vi.spyOn(node, "matches").mockImplementation((query) => query === ":hover" || matches(query));
+    return node;
+  }
+
+  it.each([PRIMARY_WEARABLE, STORE_EMOTE])("previews a $category only on sustained mouse hover until leave", async (row) => {
+    card(toCatalogItem(catalogRow(row)));
+    const node = pointAtCard();
+    fireEvent.pointerOver(node, { pointerType: "mouse" });
+    expect(screen.getByTestId("card-skeleton").getAttribute("aria-hidden")).toBe("true");
+    fireEvent.pointerOut(node, { pointerType: "mouse" });
+    expect(screen.queryByTestId("card-skeleton")).toBeNull();
+    fireEvent.pointerOver(node, { pointerType: "touch" });
+    expect(screen.queryByTestId("card-skeleton")).toBeNull();
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 220)));
+    expect(screen.queryByTestId("hovered-item")).toBeNull();
+    fireEvent.pointerOver(node, { pointerType: "mouse" });
+    expect(screen.queryByTestId("hovered-item")).toBeNull();
+    const loader = screen.getByTestId("card-skeleton");
+    expect(loader.previousElementSibling?.getAttribute("data-card-preview")).toBe("loading");
+    await screen.findByTestId("hovered-item");
+    expect(screen.getByTestId("card-skeleton")).toBe(loader);
+    fireEvent.pointerOut(node, { pointerType: "mouse" });
+    expect(screen.queryByTestId("hovered-item")).toBeNull();
+  });
+
+  it("skips the loader and preview on devices without WebGL", () => {
+    vi.stubGlobal("WebGLRenderingContext", undefined);
+    card(item());
+    fireEvent.pointerOver(pointAtCard(), { pointerType: "mouse" });
+    expect(screen.queryByTestId("card-skeleton")).toBeNull();
+  });
+
+  it("does not start a card preview when the pointer or motion preference rules it out", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    card(item());
+    fireEvent.pointerOver(pointAtCard(), { pointerType: "mouse" });
+    expect(screen.queryByTestId("card-skeleton")).toBeNull();
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 220)));
+    expect(screen.queryByTestId("hovered-item")).toBeNull();
+  });
+});
+
 /** Lets the batched profile read land inside act. */
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 120)));
 

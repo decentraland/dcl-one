@@ -13,8 +13,8 @@ import { manaNetworkOf } from "../../market/components/kit";
 import type { OrderPhase } from "../../market/purchase/executeOrder";
 import accessibility from "../../ShopAccessibility.module.css";
 
-/** What is bought, as it was when Buy was pressed: the listing on the page may change meanwhile. `spender`: the marketplace that takes the MANA. */
-type Buying = { name: string; price: ManaWei; chainId: ChainId; spender: string };
+/** What is bought, as it was when Buy was pressed: the listing on the page may change meanwhile. `spender`: the marketplace that takes the MANA. `paysToAuthorize`: its buyer chose to pay the network fee of the authorization on Polygon. */
+type Buying = { name: string; price: ManaWei; chainId: ChainId; spender: string; paysToAuthorize?: boolean };
 
 /** `asked`: the first request for the permission, once there was one. From then on the dialog shows the steps. */
 export type PurchaseUnderWay = { kind: "working"; buying: Buying; step: OrderPhase; asked?: "clearing" | "approving" };
@@ -57,7 +57,7 @@ export const purchaseStatus = ({ step, asked, buying }: PurchaseUnderWay): strin
 
 /** The dialog's content while the purchase is under way. */
 export function ManaPurchaseSteps({ purchase: { step, asked, buying } }: { purchase: PurchaseUnderWay }) {
-  const { name, price, chainId, spender } = buying;
+  const { name, price, chainId, spender, paysToAuthorize = false } = buying;
   const text = says(step, buying);
   if (!asked) return <ProcessingBody text={text} />;
   const chain = chainLabel(chainId);
@@ -79,7 +79,7 @@ export function ManaPurchaseSteps({ purchase: { step, asked, buying } }: { purch
             total: formatMana(price, { group: true }),
             contract: { name: "Decentraland Marketplace", href: explorerAddressUrl(chainId, spender) ?? undefined },
             chain,
-            networkFee: !isPolygon(chainId),
+            networkFee: !isPolygon(chainId) || paysToAuthorize,
           }}
         />
       ) : (

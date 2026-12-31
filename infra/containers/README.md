@@ -689,6 +689,13 @@ docker load --input .cache/images/apis && docker load --input .cache/images/site
 python3 tooling/image-smoke.py
 ```
 
+After publishing a main push, the optional DEV notification dispatches `release-dev.yml`
+on the receiver's main branch with `action=published`. Configure the receiver first,
+restrict the `dev-release-dispatch` environment to main and provide its
+`DEV_RELEASE_DISPATCH_TOKEN` with Actions write on the receiver only. Set the repository
+variable `DEV_RELEASE_REPOSITORY` last. A failed dispatch warns and leaves the scheduled
+release check in place. Remove the variable to stop sending notifications.
+
 ## Build and transfer reuse
 
 - PRs build and smoke-test AMD64 only unless they change an
@@ -710,8 +717,8 @@ python3 tooling/image-smoke.py
   package's dependency restore, import and toolchain build: nothing is left to compile.
   Container revision labels are still rebuilt for each commit. `cast-bot` has no
   dependency cache: when the APIs entry misses, it compiles whole beside `catalyst`.
-- In Bevy CI the compile job (`apis-sites-compile.yml`) runs beside the web build, and
-  the image build starts after both. The compile job looks for the three compiled closures
+- Main pushes compile in `apis-sites-main.yml` independently of the web queue.
+  PRs compile in Bevy CI and start image builds after compilation and the selected web job. The compile job looks for the three compiled closures
   under their exact keys without a download. When one is missing and this run can save it
   (the first attempt of a main push or of a PR), the job compiles the packages and saves
   the five cache groups, with the keys, the export checks and the save gate of the image
@@ -729,8 +736,9 @@ python3 tooling/image-smoke.py
   The APIs, Sites app and UI gallery runtime caches require an exact identity for every event.
 - A Sites cache miss rebuilds the pnpm dependency sets; the Node toolchain
   substitutes from cache.nixos.org on both architectures.
-  Fully cold ARM64 main/tag dependency builds have not been timed. They retain the
-  100-minute job limit; a timeout saves no replacement cache, so another run may
+  Fully cold ARM64 main/tag dependency builds have not been timed. Tag and manual builds retain the
+  100-minute job limit; main builds get 175 minutes, which include the wait of up to 75 minutes
+  for the web build. A timeout saves no replacement cache, so another run may
   also start cold and publication remains blocked until a successful build.
 - Cache quota and idle eviction apply; dependency keys remain stable across
   source-only changes. Runtime caches exclude Cargo target trees. Hosted image
@@ -1176,8 +1184,7 @@ The APIs image carries the data behind the `region` label of Pulse's
 hash: the two address-range files of the npm package `@ip-location-db/geo-whois-asn-country`
 at one version (NRO statistics under CC BY 4.0, attribution to nro.net; the package metadata
 says CC0-1.0, but its `NRO_LICENSE` governs the data), and GeoNames' `countryInfo.txt` (CC BY
-4.0, attribution to GeoNames) from one Wayback Machine snapshot, with GeoNames' current file as a
-fallback URL held to the same hash. The folder also holds
+4.0, attribution to GeoNames) from the checked-in snapshot in `infra/containers/geo/`. The folder also holds
 `NRO_LICENSE` and a `NOTICE` naming both attributions, which Pulse ignores. [Pulse metrics](../../services/catalyst/docs/metrics/pulse.md#peer-region-data) names the licences and
 how to move the pins.
 
@@ -1213,6 +1220,20 @@ stored metadata. Explicit custom icon URLs and navigation links stay intact.
 - `SENDGRID_ACCOUNT_API_KEY` overrides the shared key for Account confirmation only. To send just those confirmations, set this key, `SENDGRID_FROM_EMAIL`, `SENDGRID_VALIDATE_EMAIL_TEMPLATE_ID` and the local account page URL in `ACCOUNT_BASE_URL`. Leave `SENDGRID_API_KEY` unset to keep Credits, receipts, referrals and other notification mail disabled.
 - confirm-email runs Turnstile only while `TURNSTILE_SECRET_KEY` is set and the `dapps-turnstile-verification` flag is on (`FF_URL` or a local flag override); the node warns at start when the secret is set and the flag is off.
 - set-email and confirm-email refuse the domains of `DISPOSABLE_EMAIL_DOMAINS_URL` and the `dapps-credits-blacklisted-domains` flag variant. Only `NODE_POSTURE=mirror` sets the URL; under island, journey or no posture it is empty and no disposable domain is refused unless the URL is set. A download with fewer than `DISPOSABLE_EMAIL_DOMAINS_MIN` (1000) domains keeps the previous list; lower it for a shorter list of your own.
+
+### Shop item pictures
+
+The catalogue stores each item's picture as an address on Decentraland's catalyst
+(`peer.decentraland.org`, or `peer.decentraland.zone` for Amoy). An item published
+only through this node has no picture there. Set `SHOP_ITEM_IMAGE_BASE_URL` to the
+catalyst that holds the items, without a path (`https://node.example.org`), and the
+Shop's routes, new notices and availability emails name
+`<base>/lambdas/collections/contents/<urn>/thumbnail` instead.
+
+Set it only once that catalyst serves the pictures of the items on sale: the Shop
+does not check, and a catalyst without an item's content answers 404. It is empty by
+default, which keeps the stored addresses. Stored rows, notices already saved and
+pictures on any other host do not change.
 
 ### Pulse assignment upgrade
 

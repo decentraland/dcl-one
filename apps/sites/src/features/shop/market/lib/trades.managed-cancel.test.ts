@@ -3,6 +3,7 @@
 // intent, guardStep, cancelTrade, the meta-transaction and the relay), with its real signers: the thirdweb session's proxy
 // and Magic's client. Only the chain, the relay, the proxy and Magic's frame are stand-ins.
 
+import { freshReview } from "@dcl/one-ui/apps/shop/checkout/fresh-review";
 import "../../test-setup";
 import { decodeFunctionData, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -154,7 +155,7 @@ function cancel(
       await managedTypedDataCheck()(typed);
     }),
   );
-  const attempt = opts.review ?? reviewAttempt();
+  const attempt = opts.review ?? freshReview();
   const review = opts.signerAlone ? attempt : liveWhile(attempt, signedInAs(ACCOUNT));
   const confirmed = opts.intent ?? confirmIntent(intentFor(trade));
   return guardStep(intentProvider(provider, confirmed, () => review.live()), (to) => cancelTrade({ ...to, review, trade, mode: "gasless-only", wait: noWait }));
@@ -196,7 +197,7 @@ describe.each([
   it("cancels nothing on a plain request, nor any trade but the confirmed one", async () => {
     signIn();
     const provider = askedOf(managedShopProvider(ACCOUNT, undefined, managedTypedDataCheck()));
-    await expect(guardStep(provider, (to) => cancelTrade({ ...to, review: reviewAttempt(), trade: offer(), mode: "gasless-only", wait: noWait }))).rejects.toMatchObject({ code: 4100 });
+    await expect(guardStep(provider, (to) => cancelTrade({ ...to, review: freshReview(), trade: offer(), mode: "gasless-only", wait: noWait }))).rejects.toMatchObject({ code: 4100 });
     // The same terms under another signature or salt are another trade.
     const confirmed = () => confirmIntent(intentFor(offer()));
     await expect(cancel(offer({ signature: `0x${"cd".repeat(65)}` }), { intent: confirmed() })).rejects.toBeInstanceOf(IntentRefusedError);
@@ -210,7 +211,7 @@ describe.each([
 
   it("signs nothing once the review ended while the cancellation was checked", async () => {
     signIn();
-    const review = reviewAttempt();
+    const review = freshReview();
     await expect(cancel(offer(), { review, during: () => review.revoke() })).rejects.toBeInstanceOf(ReviewEndedError);
     expect([asked().length, relayed.length]).toEqual([0, 0]);
   });

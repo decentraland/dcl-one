@@ -128,6 +128,8 @@ export type BevyToolSurface = RendererToolSurface & {
    * pointer goes to the scene, as the gizmo does; they come back when editing resumes.
    */
   setSuspended(suspended: boolean): void;
+  /** Takes the tool's lines and handles away for a picture. What stands for a model stays. */
+  setMarksVisible(visible: boolean): void;
   /** Listen to a rebooted engine's window. */
   retarget(engineWindow: Pick<Window, 'addEventListener' | 'removeEventListener'>): void;
   disconnect(): void;
@@ -283,8 +285,11 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
         sendMesh(id, next);
       });
   };
+  let areMarksVisible = true;
+  const isShown = (mesh: ToolPreviewMesh) => areMarksVisible || mesh.shading !== 'unlit';
   const putAll = () => {
-    if (liveMesh === 'yes') for (const [id, mesh] of meshes) sendMesh(id, mesh);
+    if (liveMesh !== 'yes') return;
+    for (const [id, mesh] of meshes) if (isShown(mesh)) sendMesh(id, mesh);
   };
   void probe().then(putAll);
 
@@ -532,8 +537,10 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   const onKey = (event: Event) => {
     noteHeld(event);
     const key = event as KeyboardEvent;
-    if (key.type === 'keydown' && key.key === 'Escape') setCameraHeld(false);
-    if (keyListeners.size > 0) dispatchToolKey(keyListeners, event as KeyboardEvent);
+    const endsHold = cameraHeld && key.type === 'keydown' && key.key === 'Escape';
+    if (endsHold) setCameraHeld(false);
+    // An Escape that ended a hold counts as used, so the same press doesn't close the tool too.
+    if (keyListeners.size > 0) dispatchToolKey([...keyListeners, () => endsHold], key);
   };
 
   // After a click on a panel the host window still has the keyboard while the creator points at
@@ -645,7 +652,7 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     setPreviewMesh(id, mesh) {
       if (mesh) meshes.set(id, mesh);
       else if (!meshes.delete(id)) return;
-      if (liveMesh === 'yes') sendMesh(id, mesh);
+      if (liveMesh === 'yes') sendMesh(id, mesh && isShown(mesh) ? mesh : null);
     },
     get instancing() {
       return liveInstances === 'yes';
@@ -684,6 +691,13 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
       postPointerMode();
       for (const [id, lines] of overlays) {
         post({ kind: 'set-tool-overlay', id, lines: suspended ? [] : lines });
+      }
+    },
+    setMarksVisible(visible) {
+      areMarksVisible = visible;
+      if (liveMesh !== 'yes') return;
+      for (const [id, mesh] of meshes) {
+        if (mesh.shading === 'unlit') sendMesh(id, visible ? mesh : null);
       }
     },
     resend() {

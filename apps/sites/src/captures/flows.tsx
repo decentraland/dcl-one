@@ -357,7 +357,7 @@ export const FLOWS: BuyFlow[] = [
       { id: "review", title: "Buy opens the order's review", act: BUY_NOW, shows: ["Buy Item", "Nacho Hat", "Paid with MANA from your wallet on Ethereum"], within: DIALOG },
       { id: "approving", title: "Buy asks the wallet to approve the MANA", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["Complete your purchase", "Authorize MANA", "The purchase comes next."], within: DIALOG, release: "wallet" },
       { id: "confirming", title: "Then to send the purchase", shows: ["Buy Nacho Hat", "Now confirm the purchase in your wallet: Nacho Hat for 12 MANA.", "Waiting for your wallet…"], within: DIALOG, release: "wallet" },
-      { id: "complete", title: "The purchase completes", shows: ["Purchase complete!", "Your purchase was successful! Nacho Hat is on its way to your wallet and shows in My Items in a few minutes."], within: DIALOG },
+      { id: "complete", title: "The purchase completes", shows: ["Purchase complete!", "Your purchase was successful! Nacho Hat is yours. You can find it in My Items."], within: DIALOG },
     ],
   },
   {
@@ -365,7 +365,7 @@ export const FLOWS: BuyFlow[] = [
     title: "A wallet on Polygon is asked to switch to Ethereum",
     answers: READS,
     effects: { ...NOTHING, wallet: [{ switch: 1 }] },
-    scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.POLYGON } }),
+    scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, order: ETHEREUM_ORDER_BOOK, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.POLYGON } }),
     steps: [
       TOKEN_OPEN,
       { id: "review", title: "Buy says the wallet is on another network", act: BUY_NOW, shows: ["Your wallet is on Polygon. This purchase runs on Ethereum."], within: DIALOG },

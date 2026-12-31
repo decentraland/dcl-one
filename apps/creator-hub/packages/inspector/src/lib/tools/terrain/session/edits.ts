@@ -144,6 +144,8 @@ export function installEdits(shared: Shared): void {
 
   shared.waitingEdits = [];
 
+  shared.groundChanges = 0;
+
   /** The saved ground each parcel file was made from, to tell which edits it holds. */
   const savedAs = new WeakMap<Uint8Array, { snapshot: SaveSnapshot; parcel: Coords }>();
 
@@ -208,6 +210,7 @@ export function installEdits(shared: Shared): void {
     const live: Ground = { field: shared.field!, copies: shared.scatterCopies };
     const result = change(live);
     shared.field = live.field;
+    shared.groundChanges++;
     const held = shared.heldEdit;
     if (held) {
       change(held.before);

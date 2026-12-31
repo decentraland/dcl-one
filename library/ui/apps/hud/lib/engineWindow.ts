@@ -51,17 +51,24 @@ const subscribe = (listener: () => void): (() => void) => {
 
 export const useEngineWindow = (): EngineWindow | null => useSyncExternalStore(subscribe, () => current, () => null)
 
-/** The window as a clip-path for a layer whose box starts at `origin` on screen and is drawn at `scale`. */
+/** The window as a clip-path for a layer that covers the screen, whose box starts at `origin` on it and is
+ *  drawn at `scale`. The outer edge is the layer's own box: with one far past it, Chrome does not cut a
+ *  layer that has a backdrop-filter. */
 export function windowClip(window: EngineWindow, origin: { x: number; y: number } = { x: 0, y: 0 }, scale = 1): string {
   const s = scale > 0 ? scale : 1
   const at = (v: number | undefined): number => (v ?? 0) / s
   const { rect, round } = window
-  const hole = holeClip(
+  return holeClip(
     { x: (rect.x - origin.x) / s, y: (rect.y - origin.y) / s, width: rect.width / s, height: rect.height / s },
     { topLeft: at(round.topLeft), topRight: at(round.topRight), bottomRight: at(round.bottomRight), bottomLeft: at(round.bottomLeft) }
   ).clipPath as string
-  // holeClip's outer box is the layer's own; these layers have no box of their own (a wrapper of fixed
-  // children), so the outer box is spelled out, far past any screen.
-  return hole.replace('0 0, 100% 0, 100% 100%, 0 100%, 0 0,', `${-FAR}px ${-FAR}px, ${FAR}px ${-FAR}px, ${FAR}px ${FAR}px, ${-FAR}px ${FAR}px, ${-FAR}px ${-FAR}px,`).replace(/, 0 0\)$/, `, ${-FAR}px ${-FAR}px)`)
 }
+
 const FAR = 100000
+/** The window as a clip-path for a wrapper with no box of its own (its children are fixed), which starts at
+ *  `origin` on screen: the outer edge is spelled out, far past any screen. */
+export function boxlessWindowClip(window: EngineWindow, origin: { x: number; y: number }): string {
+  return windowClip(window, origin)
+    .replace('0 0, 100% 0, 100% 100%, 0 100%, 0 0,', `${-FAR}px ${-FAR}px, ${FAR}px ${-FAR}px, ${FAR}px ${FAR}px, ${-FAR}px ${FAR}px, ${-FAR}px ${-FAR}px,`)
+    .replace(/, 0 0\)$/, `, ${-FAR}px ${-FAR}px)`)
+}

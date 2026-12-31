@@ -442,6 +442,9 @@ pub struct Net {
     /// each frame drawn between the two, sends only on those frames ([`SenderFrames`]). `None`
     /// sends on every frame.
     pub sender_fps: Option<(f64, f64)>,
+    /// The sender's own Pulse hop, up to the server, when it differs from the observer's:
+    /// `pulse` sets the observer's hop then. `None` sets both from `pulse`.
+    pub sender_pulse: Option<LinkSpec>,
 }
 
 impl Net {
@@ -453,7 +456,13 @@ impl Net {
             observer_stall: None,
             observer_stall_every_ms: None,
             sender_fps: None,
+            sender_pulse: None,
         }
+    }
+
+    /// The sender's Pulse hop, up to the server.
+    pub fn sender_hop(&self) -> LinkSpec {
+        self.sender_pulse.unwrap_or(self.pulse)
     }
 
     /// Whether the conditions are clean enough for the stricter thresholds.
@@ -461,6 +470,7 @@ impl Net {
     pub fn clean(&self) -> bool {
         let quiet = |spec: &LinkSpec| spec.jitter_ms <= 10.0 && spec.loss == 0.0;
         quiet(&self.pulse)
+            && quiet(&self.sender_hop())
             && quiet(&self.livekit)
             && self.observer_stall.is_none()
             && self.sender_fps.is_none()
@@ -469,7 +479,7 @@ impl Net {
     /// The mean time the Pulse path takes over both hops, seconds.
     #[cfg(test)]
     pub fn pulse_delay(&self) -> f64 {
-        2.0 * self.pulse.one_way_ms / 1000.0
+        (self.sender_hop().one_way_ms + self.pulse.one_way_ms) / 1000.0
     }
 
     /// No delay, jitter or loss on either path.
@@ -528,6 +538,7 @@ impl Net {
         observer_stall: None,
         observer_stall_every_ms: None,
         sender_fps: None,
+        sender_pulse: None,
     };
     /// N5: N1 with Pulse 150 ms slower than LiveKit over both hops.
     pub const N5_PULSE_LATE: Net = Net {
@@ -543,6 +554,7 @@ impl Net {
         observer_stall: None,
         observer_stall_every_ms: None,
         sender_fps: None,
+        sender_pulse: None,
     };
     /// N6: 150 ± 30 ms each hop.
     pub const N6: Net = Net::both(

@@ -3,9 +3,10 @@
 import { decodeFunctionData, encodeFunctionResult, keccak256, parseAbi, parseTransaction, toFunctionSelector, type Abi, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { actionGasCeiling, type EthereumAction } from "@shop/market/lib/ethereumActions";
+import { actionGasLimit, type EthereumAction } from "@shop/market/lib/ethereumActions";
 import { landNetwork } from "@shop/land/contracts";
 import { RENTALS_ABI } from "@shop/land/rentalsAbi";
+import { ensRegistryAbi, registrarAbi } from "@shop/names/name";
 import { deployedOffChainMarketplaces, latestOffChainMarketplace, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { registerBoundSender } from "@shop/market/lib/intentProvider";
 import { EthereumPurchaseStore } from "./purchase";
@@ -39,7 +40,7 @@ const STATE = parseAbi([
 const ITEM = { name: "Parcel", kind: "LAND" };
 const never = async () => Promise.reject(new Error("not read"));
 /** The reads a rental's action never makes. */
-const NEVER = { signed: never, allowed: never, offer: never, order: never };
+const NEVER = { signed: never, allowed: never, offer: never, order: never, record: never };
 
 describe("an account's listing taken down on Ethereum", () => {
   let chain: FakeChain;
@@ -185,7 +186,7 @@ describe("an account's listing taken down on Ethereum", () => {
   });
 
   it("should review nothing that takes more gas than its ceiling, and never ask for more than it", async () => {
-    const ceiling = actionGasCeiling({ name: "unlist" } as never);
+    const ceiling = actionGasLimit({ name: "unlist" } as never, "osaka");
     chain.estimate = () => ceiling + 1n;
     const over = store(removal());
     await over.refresh();
@@ -742,7 +743,7 @@ describe("an account's token sold to an offer on Ethereum", () => {
     ["acceptOffer", acceptance],
   ] as const)("should offer the new fee when %s takes more at the send, and never pass its ceiling", async (name, purchase) => {
     if (name === "allowSales") now.allowed = false;
-    const ceiling = actionGasCeiling({ name } as never);
+    const ceiling = actionGasLimit({ name } as never, "osaka");
     const s = store(purchase());
     await s.refresh();
     chain.estimate = () => ceiling;
@@ -760,7 +761,7 @@ describe("an account's token sold to an offer on Ethereum", () => {
     if (name === "allowSales") now.allowed = false;
     const s = store(purchase());
     await s.refresh();
-    chain.estimate = () => actionGasCeiling({ name } as never) + 1n;
+    chain.estimate = () => actionGasLimit({ name } as never, "osaka") + 1n;
     expect(await s.confirm()).toBe(false);
     expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected" });
     expect(chain.sent).toEqual([]);
@@ -1061,7 +1062,7 @@ describe.each(["withdrawRental", "takeBack"] as const)("an account's LAND in the
   });
 
   it("should offer the new fee when it takes more at the send, and stop its gas at the ceiling", async () => {
-    const ceiling = actionGasCeiling({ name } as never);
+    const ceiling = actionGasLimit({ name } as never, "osaka");
     const s = store();
     await s.refresh();
     chain.estimate = () => ceiling;
@@ -1075,7 +1076,7 @@ describe.each(["withdrawRental", "takeBack"] as const)("an account's LAND in the
   it("should stop when it takes more than its ceiling at the send", async () => {
     const s = store();
     await s.refresh();
-    chain.estimate = () => actionGasCeiling({ name } as never) + 1n;
+    chain.estimate = () => actionGasLimit({ name } as never, "osaka") + 1n;
     expect(await s.confirm()).toBe(false);
     expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected" });
     expect(chain.sent).toEqual([]);
@@ -1104,4 +1105,143 @@ it("should take a LAND back only once the block is past the end of its rental", 
   // The contract still counts its last second as rented.
   expect(await actionState(action, at(50n))).toEqual({ kind: "unknown" });
   expect(await actionState(action, at(51n))).toEqual({ kind: "live" });
+});
+
+describe("an account's NAME, whose ENS record it takes over", () => {
+  const REGISTRAR = net.nameRegistrar.toLowerCase();
+  const ENS = `0x${"e5".repeat(20)}`;
+  const NAME_ITEM = { name: "nacho.dcl.eth", kind: "NAME" };
+  let chain: FakeChain;
+  let restore: () => void;
+  let account: Hex;
+  let now: { owner: string; controller: string };
+  let status: 0 | 1;
+  let mined: unknown[];
+  let store: (owner?: string) => EthereumPurchaseStore;
+
+  beforeEach(() => {
+    chain = fakeChain();
+    restore = installChain(chain);
+    const signer = testSigner();
+    account = signer.address as Hex;
+    const records = memoryRecords();
+    now = { owner: account, controller: SELLER };
+    status = 1;
+    mined = [];
+    let clock = NOW;
+    const answer = (to: string, abi: Abi, functionName: string, result: () => unknown) =>
+      chain.calls.set(`${to}:${toFunctionSelector((abi as readonly { name: string }[]).find((f) => f.name === functionName) as never)}`, () => encodeFunctionResult({ abi, functionName, result: result() } as never));
+    answer(MANA, TOKEN, "balanceOf", () => 0n);
+    answer(MANA, TOKEN, "allowance", () => 0n);
+    answer(REGISTRAR, parseAbi(["function ownerOf(uint256) view returns (address)"]), "ownerOf", () => now.owner);
+    answer(REGISTRAR, registrarAbi, "registry", () => ENS);
+    answer(REGISTRAR, registrarAbi, "domainNameHash", () => `0x${"d0".repeat(32)}`);
+    answer(ENS, ensRegistryAbi, "owner", () => now.controller);
+    chain.estimate = () => 44_266n;
+    chain.broadcast = (raw) => {
+      const tx = parseTransaction(raw);
+      const hash = keccak256(raw);
+      const call = decodeFunctionData({ abi: registrarAbi, data: tx.data! });
+      mined.push([tx.to!.toLowerCase(), call.functionName, ...(call.args ?? []).map((arg) => (typeof arg === "string" ? arg.toLowerCase() : arg)), tx.value ?? 0n]);
+      if (status === 1) now = { ...now, controller: account };
+      chain.receipts.set(hash, { status, gasUsed: 40_000n, price: 1n, block: chain.block });
+      chain.minedNonce += 1n;
+      chain.pendingNonce += 1;
+      return hash;
+    };
+    store = (owner = account) => {
+      const provider = { request: async () => Promise.reject(new Error("plain request")) };
+      const lock = queueLock();
+      const send = createEthereumSender({ buildChainId: () => TEST_CHAIN, now: () => clock, sleep: async () => {}, lock, records, signer: async () => signer, held: () => true });
+      registerBoundSender(provider, (tx, intent, at, live) => send(account, tx, intent, at, live), () => TEST_CHAIN);
+      const purchase: EthereumPurchase = { kind: "action", chainId: TEST_CHAIN, action: { name: "takeRecord", args: { owner, token: { contract: net.nameRegistrar, tokenId: 9n } } }, item: NAME_ITEM };
+      return new EthereumPurchaseStore(purchase, { chainId: TEST_CHAIN, account, provider: () => provider, records, lock, turn: pageTurn(), signedIn: () => true, now: () => clock, sleep: async (ms) => void (clock += ms) });
+    };
+  });
+  afterEach(() => restore());
+
+  it("should ask the registrar for it, for the account itself, and end", async () => {
+    const s = store();
+    await s.refresh();
+    expect(s.snapshot().review).toMatchObject({ price: 0n, approve: null, steps: ["take-record"] });
+    expect(await s.confirm()).toBe(true);
+    expect(mined).toEqual([[REGISTRAR, "reclaim", 9n, account.toLowerCase(), 0n]]);
+    expect(s.snapshot()).toMatchObject({ send: null, done: { kind: "record-taken", steps: [{ step: "take-record", state: "confirmed", fee: 40_000n }] } });
+  });
+
+  it("should take it whatever the NAME's marketplace may take, which it never asks", async () => {
+    let asked = 0;
+    const allows = parseAbi(["function isApprovedForAll(address,address) view returns (bool)", "function getApproved(uint256) view returns (address)"]);
+    const none = (functionName: "isApprovedForAll" | "getApproved", result: unknown) =>
+      chain.calls.set(`${REGISTRAR}:${toFunctionSelector(allows.find((f) => f.name === functionName)!)}`, () => {
+        asked += 1;
+        return encodeFunctionResult({ abi: allows, functionName, result } as never);
+      });
+    none("isApprovedForAll", false);
+    none("getApproved", `0x${"0".repeat(40)}`);
+    const s = store();
+    await s.refresh();
+    expect(await s.confirm()).toBe(true);
+    expect(mined).toEqual([[REGISTRAR, "reclaim", 9n, account.toLowerCase(), 0n]]);
+    expect(asked).toBe(0);
+  });
+
+  it("should send nothing when it is the account's already", async () => {
+    now.controller = account;
+    const s = store();
+    expect(await s.refresh()).toBe(true);
+    expect(s.snapshot()).toMatchObject({ review: null, done: { kind: "record-taken", steps: [] } });
+    expect(chain.sent).toEqual([]);
+  });
+
+  it("should send nothing once the NAME isn't the account's", async () => {
+    const s = store();
+    await s.refresh();
+    now.owner = SELLER;
+    expect(await s.confirm()).toBe(false);
+    expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause: "moved" });
+    expect(chain.sent).toEqual([]);
+  });
+
+  it("should tell what a refusal of the network cost, and review it again", async () => {
+    status = 0;
+    const s = store();
+    await s.refresh();
+    expect(await s.confirm()).toBe(false);
+    expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "reverted", steps: [{ step: "take-record", state: "failed", fee: 40_000n }] });
+    status = 1;
+    await s.refresh();
+    expect(await s.confirm()).toBe(true);
+  });
+
+  it("should take it again when somebody else got it since", async () => {
+    const s = store();
+    await s.refresh();
+    await s.confirm();
+    now.controller = SELLER;
+    const again = store();
+    expect(await again.refresh()).toBe(false);
+    expect(await again.confirm()).toBe(true);
+    expect(mined).toHaveLength(2);
+  });
+
+  it("should say nothing of an earlier end while it reads again, on the same store", async () => {
+    const s = store();
+    await s.refresh();
+    await s.confirm();
+    expect(s.snapshot().done).not.toBeNull();
+    // Given away with its record, and bought back without it.
+    now.controller = SELLER;
+    const reading = s.refresh();
+    expect(s.snapshot()).toMatchObject({ done: null, send: null, review: null, busy: true });
+    expect(await reading).toBe(false);
+    expect(s.snapshot()).toMatchObject({ done: null, review: { steps: ["take-record"] } });
+    expect(await s.confirm()).toBe(true);
+    expect(mined).toHaveLength(2);
+  });
+
+  it("should never take it for another account", () => {
+    const purchase = { kind: "action", chainId: TEST_CHAIN, action: { name: "takeRecord", args: { owner: SELLER, token: { contract: net.nameRegistrar, tokenId: 9n } } }, item: NAME_ITEM } as EthereumPurchase;
+    expect(venueOf(purchase, account, TEST_CHAIN)).toBeNull();
+  });
 });

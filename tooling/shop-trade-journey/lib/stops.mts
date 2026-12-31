@@ -1,12 +1,14 @@
 // What a wallet should be asked for at the point where a run that sends nothing ends. Each checks the request against what
 // the screen promised, and throws when it is another one, or for another price, token or contract.
-import { parseEther } from "viem";
+import { encodeAbiParameters, keccak256, parseEther, type Hex } from "viem";
 import { assets, callIn, contractName, onlyAt, tokenWords, type Asked, type Asset } from "./asked.mts";
-import { AMOY_COLLECTION_FACTORY, AMOY_COLLECTION_MANAGER, AMOY_CREDITS_MANAGER, AMOY_FORWARDER, SEPOLIA_RENTALS } from "./contracts.mts";
+import { AMOY_COLLECTION_FACTORY, AMOY_COLLECTION_MANAGER, AMOY_COUPON_MANAGER, AMOY_CREDITS_MANAGER, AMOY_DISCOUNTS, AMOY_FORWARDER, SEPOLIA_MASKS, SEPOLIA_NAMES, SEPOLIA_NAME_SALES, SEPOLIA_RENTALS } from "./contracts.mts";
 import { CREDIT as CENTS, cents } from "./credits.mts";
 import type { Maybe, Stops } from "./evidence.mts";
+import { cancelCall, endCall } from "./direct.mts";
 import { AMOY, placeOf, SEPOLIA, type Place } from "./places.mts";
 import type { Item, Token } from "./shop.mts";
+import type { SignedTrade } from "./wallet.mts";
 
 export const MARKETPLACE = AMOY.marketplace;
 export const STORE = "0xe36abc9ec616c83caaa386541380829106149d68";
@@ -100,8 +102,19 @@ export const accepts = (kind: "listing" | "offer", trades: Taken[], gas: boolean
 const DAY = 86_400;
 /** Anyone may take it, from now on: the clock that wrote it can be a little ahead of this one. */
 const openToAll = (asked: Asked, at: Place = AMOY) => must(!asked.trade!.reserved && asked.trade!.starts <= Date.now() / 1000 + 60, asked, "for anyone to take, from now on", at);
+type OfferDate = { date: string; readAt: number };
+
+/** The form picks a local calendar day. Keep that day even if approval crosses midnight. */
+export function maskEnd(days: 1 | 7 | 30, shown?: OfferDate): number {
+  const end = new Date((shown?.readAt ?? Date.now()) + (days === 1 ? 0 : days * DAY * 1000));
+  if (days === 1) end.setDate(end.getDate() + 1);
+  const day = [end.getFullYear(), end.getMonth() + 1, end.getDate()].map(n => String(n).padStart(2, "0")).join("-");
+  if (shown && shown.date !== day) throw new Error(`The offer shows an expiration date of ${shown.date || "none"}. Expected ${day}.`);
+  return end.setHours(23, 59, 59, 0) / 1000;
+}
+
 /** A new signed listing or offer, which names no other token or price and expires. */
-export const signs = (kind: "listing" | "offer", asset: Item | Token, price: string, at: Place = AMOY): Stops => (asked) => {
+export const signs = (kind: "listing" | "offer", asset: Item | Token, price: string, at: Place = AMOY, offer?: "email" | OfferDate): Stops => (asked) => {
   const { trade } = asked;
   must(!!trade && same(asked.contract, at.marketplace), asked, `to sign a ${kind} on Marketplace V3`, at);
   const [items, mana] = kind === "listing" ? [trade!.gives, trade!.gets] : [trade!.gets, trade!.gives];
@@ -111,6 +124,10 @@ export const signs = (kind: "listing" | "offer", asset: Item | Token, price: str
   // One that can be taken again stays open after its first sale, where nothing here would cancel it.
   must(trade!.uses === 1 && !trade!.conditions, asked, "to be taken once, and on no other condition", at);
   openToAll(asked, at);
+  if (same(asset.contract, SEPOLIA_MASKS) || offer === "email") {
+    const end = kind === "offer" && offer === "email" ? maskEnd(1) : maskEnd(30, typeof offer === "object" ? offer : undefined);
+    must(trade!.expires === end, asked, `through the last second of the expiration date (expected ${end}, received ${trade!.expires})`, at);
+  }
   const days = (trade!.expires - Date.now() / 1000) / DAY;
   must(days > 0 && days < 731, asked, "with an end date in the next two years", at);
   return `${ends(asked)}. It would end in ${Math.round(days)} days`;
@@ -123,16 +140,33 @@ const letsMove = (collection: string, on: boolean, operator: string, at: Place):
   return ends(asked);
 };
 
-export const cancels = (token: Token, gas = false, at: Place = AMOY): Stops => (asked) => {
+export const cancels = (token: Item | Token, gas = false, at: Place = AMOY): Stops => (asked) => {
   must(called(asked, "cancelSignature", at.marketplace) && paidBy(asked, gas), asked, `to cancel a signed trade, ${how(gas)}`, at);
   const found = tradesIn(asked);
   must(found.length === 1 && [...found[0]!.sent, ...found[0]!.received].some((a) => isAsset(a, token)), asked, "about the token on the screen", at);
   return ends(asked);
 };
 
+/** A trade as a call names it, with nothing that its maker didn't sign: who takes it says who gets it. */
+const asSigned = (call: Asked["call"]) => {
+  const [trade] = call!.args[0] as [{ checks: { allowedProof: unknown }; sent: { beneficiary: unknown }[] }];
+  const plain = { ...trade, checks: { ...trade.checks, allowedProof: null }, sent: trade.sent.map((a) => ({ ...a, beneficiary: null })) };
+  return JSON.stringify(plain, (_, v: unknown) => (typeof v === "bigint" ? String(v) : typeof v === "string" ? v.toLowerCase() : v));
+};
+/** What `stops` takes, and only about the trade that `made` names, just as its maker signed it: another one of the same token at the
+ * same price can pay somebody else, or give it to them. */
+export const onlyThe = (made: () => { signer: Hex; trade: SignedTrade } | undefined, stops: Stops): Stops => (asked) => {
+  const said = stops(asked);
+  const wanted = made();
+  if (!wanted) throw new Error("this run has signed no such trade");
+  const { signer, trade } = wanted;
+  if ((asked.call!.args[0] as unknown[]).length !== 1 || !same(asked.contract, trade.contract) || asSigned(asked.call) !== asSigned(callIn(cancelCall(signer, trade)))) throw new Error(`the wallet was asked ${asked.what}, and it isn't about the one that was signed in this run`);
+  return said;
+};
 export const transfers = (token: Token, from: string, to: string, gas = false, at: Place = AMOY): Stops => (asked) => {
   must(["transferFrom", "safeTransferFrom"].includes(asked.call?.name ?? "") && same(asked.contract, token.contract) && paidBy(asked, gas), asked, `to transfer the token, ${how(gas)}`, at);
-  const [sender, receiver, id] = asked.call!.args;
+  const [sender, receiver, id, data] = asked.call!.args;
+  if (same(token.contract, SEPOLIA_MASKS) || same(token.contract, SEPOLIA_NAMES)) must(data === undefined || data === "0x", asked, "without extra transfer data", at);
   must(same(sender, from) && same(receiver, to) && String(id) === token.tokenId, asked, "from its owner to the address on the screen", at);
   return ends(asked);
 };
@@ -224,6 +258,40 @@ export const sellsNew = (item: Item, credits: number, supply: number): Stops => 
   return `${ends(asked)}. It would end on ${new Date(trade!.expires * 1000).toISOString().slice(0, 10)}`;
 };
 
+/** Issues `count` new copies of an item to `to`. The relay pays for it. */
+export const issues = (item: Item, to: string, count: number): Stops => (asked) => {
+  must(called(asked, "issueTokens", item.contract) && paidBy(asked, false), asked, "to issue copies of the collection's items, with a signature");
+  const [people, ids] = asked.call!.args as [string[], bigint[]];
+  must(people.length === count && ids.length === count, asked, `for ${count} in all`);
+  must(people.every((p) => same(p, to)) && ids.every((id) => String(id) === item.itemId), asked, "for the account and the item on the screen, and no other");
+  return ends(asked);
+};
+
+/** What a discount on this collection alone is signed over: the root of a tree with one leaf, which is the leaf. */
+export const rootOf = (collection: string): Hex => keccak256(keccak256(encodeAbiParameters([{ type: "address" }], [collection as Hex])));
+/** The Shop signs a discount of a part of the price, and one with no limit for this many. */
+const [A_PART, NO_LIMIT] = [1n, 1_000_000];
+/** A discount of `pct`% on the items of `collection` and no other, for `days` from now. */
+export const startsDiscount = (collection: string, pct: number, days: number): Stops => (asked) => {
+  const { discount } = asked;
+  must(!!discount && same(asked.contract, AMOY_COUPON_MANAGER) && same(discount.names, AMOY_DISCOUNTS), asked, "to sign a discount");
+  must(discount!.kind === A_PART && discount!.off === BigInt(pct * 10_000), asked, `for ${pct}% off`);
+  must(same(discount!.root, rootOf(collection)), asked, "on the collection on the screen, and no other");
+  must(discount!.uses === NO_LIMIT && !discount!.conditions && !discount!.reserved, asked, "for anyone, with no limit of copies and on no other condition");
+  const now = Date.now() / 1000;
+  must(discount!.starts <= now + 60 && Math.abs(discount!.expires - now - days * DAY) < 15 * 60, asked, `from now on, for ${days === 1 ? "a day" : `${days} days`}`);
+  return ends(asked);
+};
+/** Ends the discount that `made` names, just as its creator signed it. The wallet pays for it. */
+export const endsDiscount = (made: () => SignedTrade | undefined): Stops => (asked) => {
+  must(called(asked, "endDiscounts", AMOY_COUPON_MANAGER) && paidBy(asked, true), asked, "to end a discount, and to pay the gas");
+  const wanted = made();
+  if (!wanted) throw new Error("this run has signed no discount");
+  const plain = (call: Asked["call"]) => JSON.stringify(call!.args, (_, v: unknown) => (typeof v === "bigint" ? String(v) : typeof v === "string" ? v.toLowerCase() : v));
+  must(plain(asked.call) === plain(callIn(endCall(wanted))), asked, "about the one that it signed, and no other");
+  return ends(asked);
+};
+
 // The rest are Sepolia's, where the wallet pays for everything.
 export type Period = { days: number; perDay: string };
 /** The end of a rental listing whose date nobody changed: the last second of the day, here, that is 30 days after its form opened. */
@@ -252,6 +320,12 @@ export const rents = (land: Token, lessor: string, { days, perDay }: Period, ope
   must(same(listing.signer, lessor) && same(listing.contractAddress, land.contract) && String(listing.tokenId) === land.tokenId, asked, "for the LAND on the screen, from its owner", SEPOLIA);
   must(length === BigInt(days) && listing.pricePerDay[Number(index)] === parseEther(perDay), asked, `for ${days} days at ${perDay} MANA a day`, SEPOLIA);
   must(same(who, operator), asked, "with the operator on the screen", SEPOLIA);
+  return ends(asked);
+};
+/** Registers a new NAME, as `owner`'s. */
+export const registers = (name: string, owner: string): Stops => (asked) => {
+  must(called(asked, "register", SEPOLIA_NAME_SALES) && paidBy(asked, true), asked, "to register a NAME, and to pay the gas", SEPOLIA);
+  must(asked.call!.args[0] === name && same(asked.call!.args[1], owner), asked, `for “${name}”, as the wallet's own`, SEPOLIA);
   return ends(asked);
 };
 const onRentals = (name: "bumpAssetIndex" | "claim", wanted: string) => (land: Token): Stops => (asked) => {

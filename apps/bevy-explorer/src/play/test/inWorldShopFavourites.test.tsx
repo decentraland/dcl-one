@@ -106,7 +106,7 @@ function serve(routes: Routes): ReturnType<typeof vi.fn> {
   const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = urlOf(input)
     const path = url.pathname
-    if (path.endsWith('/dapps.json') && routes.flags != null) return Response.json({ flags: routes.flags })
+    if (path === '/internal/feature-flags' && routes.flags != null) return Response.json({ flags: routes.flags })
     if (path.endsWith('/v3/catalog/unified')) {
       const data = routes.listings ?? [listingRow()]
       return Response.json({ data, total: data.length })

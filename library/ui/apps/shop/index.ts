@@ -128,6 +128,7 @@ export { ShopOutfitStudioList } from './ShopOutfitStudioList'
 export { ShopOutfitItemPicker } from './ShopOutfitItemPicker'
 export { ShopOutfitDetail } from './ShopOutfitDetail'
 export {
+  ShopCardStatus,
   ShopCataloguePrice,
   ShopCatalogueCreditsAmount,
   ShopCatalogueManaAmount
@@ -195,6 +196,7 @@ export {
   type ShopEthereumDoneStep,
   type ShopEthereumFeeMovedStep,
   type ShopEthereumRefusal,
+  type ShopEthereumNameRecord,
   type ShopEthereumPurpose,
   type ShopEthereumSendProps,
   type ShopEthereumSendState,
@@ -208,6 +210,7 @@ export {
   type ShopEthereumCheckState,
   type ShopEthereumCheckRows,
   type ShopEthereumFunds,
+  type ShopFeeToken,
   type ShopEthereumUsd,
   type ShopUsdRate
 } from './shopEthereumFunds'
@@ -229,4 +232,12 @@ export {
   type ShopSendOfferSendStep,
   type ShopSendOfferStep
 } from './ShopSendOffer'
+export {
+  ShopRentDialog,
+  type ShopRentDetails,
+  type ShopRentDialogProps,
+  type ShopRentItem,
+  type ShopRentPeriod,
+  type ShopRentStep
+} from './ShopRentDialog'
 export { ShopActiveListings, type ShopActiveListingsProps } from './ShopActiveListings'

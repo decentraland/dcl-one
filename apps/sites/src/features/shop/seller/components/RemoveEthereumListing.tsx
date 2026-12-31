@@ -36,7 +36,7 @@ import { ActiveListings, useSellerListings } from "./ActiveListings";
 
 /**
  * Whether the signed-in email account takes `token`'s listing down from its own address: any token on Ethereum, a NAME too.
- * It can't buy a used one (`useSendsOnEthereum`), but it may hold one that is on sale, and taking that down moves nothing.
+ * It can't list a NAME for sale (`useSendsOnEthereum`), but it may hold one that is on sale, and taking that down moves nothing.
  */
 export function useRemovesOnEthereum(token: { chainId: number }): boolean {
   const byEmail = useEthereumByEmail();
@@ -101,7 +101,7 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
   useEffect(() => {
     if (!removedId) return;
     if (!another) markListingCancelled(qc, removedId);
-    if (only && !another) patchManageCaches(qc, { address: account ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId, category: token.category }, { kind: "removed" });
+    if (only && !another) patchManageCaches(qc, { address: account ?? undefined, contractAddress: token.contractAddress, chainId: token.chainId, tokenId: token.tokenId, category: token.category }, { kind: "removed" });
     for (const queryKey of [["token", token.contractAddress, token.tokenId], ["my-assets", account], ["owned-token", token.contractAddress, token.tokenId], ["secondary-sale-state"]]) void qc.invalidateQueries({ queryKey });
     void qc.invalidateQueries({ predicate: isMyLand });
     // Once, as it ends: `only` is what the list said then.

@@ -187,6 +187,13 @@
     }
   }
 
+  /* A used NAME bought says one thing more, its ENS record: closer together on a phone, so that its buttons are on screen. */
+  @media (max-width: 599.95px) {
+    .fits {
+      gap: var(--dcl-space-16);
+    }
+  }
+
   /* A link to the transaction on the block explorer, with the external-link icon after it. */
   .link {
     composes: text626f64792f6d642d7374726f6e67 from '../../foundations/typography/text-styles.module.css';

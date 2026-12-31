@@ -245,7 +245,7 @@ function Elsewhere() {
   return <p data-capture-elsewhere>{location.pathname}</p>;
 }
 
-/** What the chain answers of a token on sale: its order, and that its seller still holds it. `sold`: neither any more. Null for any other read. */
+/** What the chain answers of a token on sale: its order, and that its seller still holds it and lets the marketplace take it. `sold`: neither any more. Null for any other read. */
 function listedAs({ seller, price }: { seller: string; price: bigint }, data: Hex, sold: boolean): Hex | null {
   const abi = [...TOKEN_ABI, ...LEGACY_MARKETPLACE_ABI];
   let call: ReturnType<typeof decodeFunctionData<typeof abi>>;
@@ -255,6 +255,7 @@ function listedAs({ seller, price }: { seller: string; price: bigint }, data: He
     return null;
   }
   if (call.functionName === "ownerOf") return encodeFunctionResult({ abi, functionName: "ownerOf", result: (sold ? BOOK.creator : seller) as Hex });
+  if (call.functionName === "isApprovedForAll") return encodeFunctionResult({ abi, functionName: "isApprovedForAll", result: true });
   if (call.functionName !== "orderByAssetId") return null;
   if (sold) return encodeFunctionResult({ abi, functionName: "orderByAssetId", result: [`0x${"00".repeat(32)}`, `0x${"00".repeat(20)}`, `0x${"00".repeat(20)}`, 0n, 0n] });
   const tomorrow = BigInt(Math.floor(Date.now() / 1000) + 86_400);
@@ -271,7 +272,7 @@ export function buyWorld(scenario: BuyScenario) {
   window.__SHOP_FLAGS__ = scenario.declared;
   const catalog = loud(catalogTransport("ok", { ...PAGE_READS, ...scenario.catalog }), "The catalogue");
   setShopClient(createShopClient({ base: "http://shop.test", mode: "canonical", transport: catalog, signer: null }));
-  const demo = createDemo({ session: scenario.session, ...scenario.checkout });
+  const demo = createDemo({ session: scenario.session, pageCart: shopCart, ...scenario.checkout });
   // The checkout's node, as createDemo builds it, over a transport that says what it has no answer for.
   const node = createShopClient({
     base: "https://node.test",

@@ -27,6 +27,8 @@
 
 #[path = "item_listings.rs"]
 mod item_listings;
+#[cfg(test)]
+pub(crate) use item_listings::explain_token_resale;
 pub(crate) use item_listings::{get_item_listings, get_token_resale};
 #[path = "shop_queries.rs"]
 mod queries;
@@ -1013,6 +1015,20 @@ async fn fetch(conn: &mut sqlx::PgConnection, b: Builder) -> Result<Vec<PgRow>, 
         .await?)
 }
 
+/// A listing row with its picture where this node answers it.
+pub(super) fn listing_of(state: &MarketplaceState, r: &PgRow) -> UnifiedListing {
+    let mut listing = map_unified_listing(r);
+    listing.thumbnail = state.settings.item_image(listing.thumbnail);
+    listing
+}
+
+/// [`listing_of`] for a grouped item row.
+fn item_of(state: &MarketplaceState, r: &PgRow) -> UnifiedItem {
+    let mut item = map_unified_item(r);
+    item.thumbnail = state.settings.item_image(item.thumbnail);
+    item
+}
+
 // The count side always returns one row, even when OFFSET exhausts the
 // page. Discard its NULL page before mapping the non-null listing fields.
 fn counted_page(mut rows: Vec<PgRow>) -> (Vec<PgRow>, i64) {
@@ -1036,7 +1052,7 @@ pub async fn shop_listings(
     let data = rows
         .iter()
         .map(|r| {
-            let l = map_unified_listing(r);
+            let l = listing_of(state, r);
             ShopListing {
                 trade_id: l.trade_id.unwrap_or_default(),
                 listing_type: l.listing_type,
@@ -1088,7 +1104,9 @@ pub async fn legacy_listings(
                 contract_address: opt::<String>(r, "contract_address").unwrap_or_default(),
                 item_id: opt(r, "item_id"),
                 name: opt::<String>(r, "name").unwrap_or_default(),
-                thumbnail: opt::<String>(r, "image").unwrap_or_default(),
+                thumbnail: state
+                    .settings
+                    .item_image(opt::<String>(r, "image").unwrap_or_default()),
                 rarity: opt::<String>(r, "rarity")
                     .as_deref()
                     .unwrap_or("common")
@@ -1131,7 +1149,9 @@ pub async fn importable_listings(
                 item_id: opt(r, "item_id"),
                 token_id: opt(r, "token_id"),
                 name: opt::<String>(r, "name").unwrap_or_default(),
-                thumbnail: opt::<String>(r, "image").unwrap_or_default(),
+                thumbnail: state
+                    .settings
+                    .item_image(opt::<String>(r, "image").unwrap_or_default()),
                 rarity: opt::<String>(r, "rarity")
                     .as_deref()
                     .unwrap_or("common")
@@ -1160,7 +1180,7 @@ pub async fn unified_listings(
         )
         .await?,
     );
-    Ok((rows.iter().map(map_unified_listing).collect(), total))
+    Ok((rows.iter().map(|r| listing_of(state, r)).collect(), total))
 }
 
 pub async fn unified_items(
@@ -1176,7 +1196,7 @@ pub async fn unified_items(
     };
     let (rows, total) = counted_page(fetch(&mut read.tx, sql).await?);
     item_offer::count_read(path);
-    Ok((rows.iter().map(map_unified_item).collect(), total))
+    Ok((rows.iter().map(|r| item_of(state, r)).collect(), total))
 }
 
 /// The grouped read on the stored item offers
@@ -1233,7 +1253,7 @@ pub async fn items_by_keys(
         build_items_by_keys_sql(keys, f, rate, FeedClock::of(state, read.now)),
     )
     .await?;
-    Ok(rows.iter().map(map_unified_item).collect())
+    Ok(rows.iter().map(|r| item_of(state, r)).collect())
 }
 
 /// The related rail's anchor: the item at `contract_address` and `item_id`
@@ -1307,7 +1327,7 @@ pub async fn related_items(
         ),
     )
     .await?;
-    Ok(rows.iter().map(map_unified_item).collect())
+    Ok(rows.iter().map(|r| item_of(state, r)).collect())
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -2774,10 +2794,10 @@ mod tests {
             ManaUsdRate::parse_usd_per_mana("0.5").unwrap(),
             FeedClock::unbounded(),
         );
-        // Two branches of the feed's own, besides the open-trade CTE's parts.
+        // Native trades split out Ethereum NFTs. Legacy primaries and the store add two more arms.
         assert_eq!(
             unified.sql.matches("UNION ALL").count(),
-            2 + trades_parts(&grouped),
+            3 + trades_parts(&grouped),
             "{}",
             unified.sql
         );
@@ -2797,12 +2817,8 @@ mod tests {
             FeedClock::unbounded(),
         );
         assert!(
-            native.sql.matches("UNION ALL").count()
-                == if native.sql.contains("unified_trades AS (") {
-                    trades_parts(&native_filters)
-                } else {
-                    0
-                }
+            native.sql.matches("UNION ALL").count() == 1 + trades_parts(&native_filters)
+                && native.sql.contains("n.wearable_id")
                 && !native.sql.contains("store"),
             "{}",
             native.sql

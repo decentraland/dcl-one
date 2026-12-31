@@ -10,11 +10,14 @@ import { decodeFunctionData, decodeFunctionResult, encodeFunctionData, pad, toHe
 
 import type { ChainId } from "../../model/chain";
 import { assertReviewLive, ReviewEndedError, type ReviewToken } from "../../model/review";
+import type { RefusedCall } from "../lib/relay-refusal";
 import { NATIVE_META_TX_ABI, OFFCHAIN_META_TX_ABI } from "./abi";
 import type { MetaTxStyle } from "./contracts";
+import { type AttemptReader, readerAttempts } from "./attempt-reads";
+import { AttemptOpenError, type Attempts, isShared, type Turn } from "./attempts";
 import { accountCodeKind, askingFor, wasRefusedBeforeWallet, type WalletRequests } from "./wallet-network";
 
-type MetaTxReader = {
+type MetaTxReader = AttemptReader<ChainId> & {
   call(chainId: ChainId, target: string, data: Hex): Promise<Hex>;
   code(chainId: ChainId, address: string): Promise<Hex>;
 };
@@ -101,6 +104,12 @@ export class GaslessUnavailableError extends Error {
   ) {
     super(message);
   }
+  /** The call the relay was asked to run, when it turned it down. */
+  call?: RefusedCall;
+  /** An earlier call for the same thing may still run, so paying for this one could do it twice. */
+  earlierOpen?: boolean;
+  /** The relay's detail of the refusal, such as `stale_meta_transaction_nonce`. */
+  detail?: string;
 }
 
 /** The buyer dismissed the signature prompt: a cancellation, never a reason to try another rail. */
@@ -214,6 +223,10 @@ export type RelayOptions = NonceChoice & {
    * and again once it has signed, before anything goes to the relay. Ended at either point, nothing is signed for or sent.
    */
   review: ReviewToken;
+  /** Awaited before the wallet is asked to sign and again once it has: a throw stops it there, with nothing sent. */
+  check?: () => Promise<void>;
+  /** The permissions given earlier that its owner knows may still land after this takes it away (`Attempts.inTurn`). */
+  told?: readonly string[];
   /** Fired once the buyer signed (the prompt is gone), before the relay is called. */
   onSigned?: () => void;
   /**
@@ -239,7 +252,10 @@ export class NonceMovedError extends Error {
   }
 }
 
-export function createMetaTransactionRelay(configuredRelayer: () => string, transport: RelayTransport) {
+/** A call no other acts on the same thing as: its caller keeps its own record of it. */
+const ALONE: Turn = { nonce: undefined, earlier: false, open: () => ({ sent() {}, learnt() {}, refused() {} }) };
+
+export function createMetaTransactionRelay(configuredRelayer: () => string, transport: RelayTransport, { inTurn, revisionNow }: Pick<Attempts, "inTurn" | "revisionNow">) {
   async function relayMetaTransaction(opts: RelayOptions): Promise<Relayed> {
     const { provider, reader, target, from, functionData } = opts;
     const base = (opts.relayerUrl ?? configuredRelayer()).replace(/\/$/, "");
@@ -254,33 +270,51 @@ export function createMetaTransactionRelay(configuredRelayer: () => string, tran
     const code = await reader.code(target.chainId, from).catch(() => null);
     if (accountCodeKind(code) === "contract") throw new GaslessUnavailableError("Contract accounts are not supported", "contract-account");
 
-    const read = await readMetaTxNonce(reader, target, from);
-    if (exactNonce !== undefined && read !== exactNonce) throw new NonceMovedError(exactNonce, read);
-    const nonce = exactNonce ?? (minNonce !== undefined && minNonce > read ? minNonce : read);
-    const typed = metaTxTypedData(target, from, nonce, functionData);
+    const call: RefusedCall = { chainId: target.chainId, from, to: target.address, data: functionData, signIn: opts.review.signIn };
+    const reads = readerAttempts(reader, target.chainId, from, () => readMetaTxNonce(reader, target, from));
+    const send = async (turn: Turn): Promise<Relayed> => {
+      const read = await readMetaTxNonce(reader, target, from);
+      if (exactNonce !== undefined && read !== exactNonce) throw new NonceMovedError(exactNonce, read);
+      const nonce = turn.nonce ?? exactNonce ?? (minNonce !== undefined && minNonce > read ? minNonce : read);
+      // An earlier call may still run at a nonce this one can't be signed at: both could.
+      if ((exactNonce !== undefined && nonce !== exactNonce) || (minNonce !== undefined && nonce < minNonce)) throw new AttemptOpenError(["relay"]);
+      const typed = metaTxTypedData(target, from, nonce, functionData);
 
-    assertReviewLive(opts.review);
-    checkCooldown(base);
-    let signature: Hex;
-    try {
-      signature = (await provider.request(askingFor({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed)] }, { review: opts.review }))) as Hex;
-    } catch (e) {
-      // The review ended while the wallet signed (its signer checks it too): that, not a signing failure.
-      if (e instanceof ReviewEndedError) throw e;
-      // The page refused it for a reason of its own, which another way of sending it doesn't lift.
-      if (wasRefusedBeforeWallet(e)) throw e;
-      if (declined(e)) throw new SignatureDeclinedError((e as Error)?.message ?? "Signature declined");
-      throw new GaslessUnavailableError((e as Error)?.message ?? "The wallet could not sign", "signing-failed");
-    }
-    signature = normalizeSignature(signature);
-    // The wallet's wait: the review may have ended while it asked.
-    assertReviewLive(opts.review);
-    opts.onSigned?.();
+      await opts.check?.();
+      assertReviewLive(opts.review);
+      checkCooldown(base);
+      let signature: Hex;
+      try {
+        signature = (await provider.request(askingFor({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed)] }, { review: opts.review }))) as Hex;
+      } catch (e) {
+        // The review ended while the wallet signed (its signer checks it too): that, not a signing failure.
+        if (e instanceof ReviewEndedError) throw e;
+        // The page refused it for a reason of its own, which another way of sending it doesn't lift.
+        if (wasRefusedBeforeWallet(e)) throw e;
+        if (declined(e)) throw new SignatureDeclinedError((e as Error)?.message ?? "Signature declined");
+        throw new GaslessUnavailableError((e as Error)?.message ?? "The wallet could not sign", "signing-failed");
+      }
+      signature = normalizeSignature(signature);
+      await opts.check?.();
+      // The wallet's wait: the review may have ended while it asked.
+      assertReviewLive(opts.review);
+      opts.onSigned?.();
 
-    const data = encodeExecuteMetaTransaction(target.metaTx, from, functionData, signature);
-    opts.onSignedCall?.({ to: target.address, data, nonce });
-    const txHash = await relaySignedMetaTransaction({ from, to: target.address, data, relayerUrl: base, fetchImpl: opts.fetchImpl, review: opts.review });
-    return { txHash, nonce };
+      const data = encodeExecuteMetaTransaction(target.metaTx, from, functionData, signature);
+      opts.onSignedCall?.({ to: target.address, data, nonce });
+      const record = turn.open(nonce);
+      const txHash = await relaySignedMetaTransaction({ from, to: target.address, data, relayerUrl: base, fetchImpl: opts.fetchImpl, review: opts.review }).catch((e: unknown) => {
+        if (provedNotSent(e) || e instanceof ReviewEndedError) record.refused();
+        if (e instanceof GaslessUnavailableError) {
+          e.call = isShared(functionData) ? { ...call, revision: revisionNow(call) } : call;
+          e.earlierOpen = turn.earlier;
+        }
+        throw e;
+      });
+      record.sent(txHash);
+      return { txHash, nonce };
+    };
+    return isShared(functionData) ? inTurn(call, "relay", { review: opts.review, reads, told: opts.told }, send) : send(ALONE);
   }
 
   /**
@@ -295,7 +329,7 @@ export function createMetaTransactionRelay(configuredRelayer: () => string, tran
     const base = (opts.relayerUrl ?? configuredRelayer()).replace(/\/$/, "");
     checkCooldown(base);
     const fetchImpl = opts.fetchImpl ?? transport;
-    type RelayerBody = { ok?: boolean; txHash?: string; message?: string; code?: unknown; error?: unknown; not_sent?: unknown };
+    type RelayerBody = { ok?: boolean; txHash?: string; message?: string; code?: unknown; error?: unknown; reason?: unknown; not_sent?: unknown };
     let body: RelayerBody | null = null;
     let response: RelayResponse;
     try {
@@ -313,7 +347,9 @@ export function createMetaTransactionRelay(configuredRelayer: () => string, tran
     if (!body) throw new GaslessUnavailableError(`relayer answered ${status} with no body`, "relayer-unreachable");
     if (body.ok !== false && body.txHash) return body.txHash as Hex;
     const reason = refusedBeforeBroadcast(body) ? "relayer-rejected" : "relayer-unreachable";
-    throw new GaslessUnavailableError(body.message ?? `relayer ${status}`, reason, readRelayRefusal(base, response, body));
+    const refused = new GaslessUnavailableError(body.message ?? `relayer ${status}`, reason, readRelayRefusal(base, response, body));
+    if (typeof body.reason === "string") refused.detail = body.reason;
+    throw refused;
   }
 
   return { relayMetaTransaction, relaySignedMetaTransaction };

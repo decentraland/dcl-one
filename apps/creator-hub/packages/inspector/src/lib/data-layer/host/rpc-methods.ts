@@ -4,6 +4,7 @@ import type { DataLayerRpcServer, FileSystemInterface } from '../types';
 import { readPreferencesFromFile, serializeInspectorPreferences } from '../../logic/preferences/io';
 import type { AssetData } from '../../logic/catalog';
 import type { InspectorPreferences } from '../../logic/preferences/types';
+import { isLevelPath } from '../../sdk/levels/format';
 import { EditorComponentNames } from '../../sdk/components/types';
 import {
   getRelativeResourcePath,
@@ -26,6 +27,7 @@ import { StateManager, OperationType } from './state-manager';
 import type { Operation } from './state-manager';
 import { SceneProvider } from './scene-provider';
 import { CompositeProvider, ENTITY_NAMES_PATH } from './composite-provider';
+import type { DocumentProvider } from './document-provider';
 import { UndoRedoProvider } from './undo-redo-provider';
 import { createStream } from './stream';
 
@@ -98,11 +100,21 @@ async function isListed(fs: FileSystemInterface, filePath: string): Promise<bool
   }
 }
 
+/**
+ * Whether the undo in an open level can take the file back. One that it added, such as a model,
+ * can be in the saved level and its copies by then, which that undo doesn't change.
+ */
+const isOwnFile = ({ path, prevValue }: FileOperation) => prevValue !== null || isLevelPath(path);
+
+/** `document`: the engine holds something else than the scene, which this keeps. */
 export async function initRpcMethods(
   fs: FileSystemInterface,
   engine: IEngine,
   addEngineListener: (fn: OnChangeFunction) => void,
-): Promise<DataLayerRpcServer & { engine: IEngine }> {
+  document?: DocumentProvider,
+): Promise<
+  DataLayerRpcServer & { engine: IEngine; settle(): Promise<void>; clearHistory(): void }
+> {
   const currentCompositeResourcePath = getCurrentCompositePath();
   let inspectorPreferences = await readPreferencesFromFile(fs, INSPECTOR_PREFERENCES_PATH);
   const getInspectorPreferences = () => inspectorPreferences;
@@ -110,7 +122,6 @@ export async function initRpcMethods(
     inspectorPreferences = value;
     fs.writeFile(INSPECTOR_PREFERENCES_PATH, serializeInspectorPreferences(value));
   };
-  const getComposite = () => stateManager.getComposite();
 
   const stateManager = new StateManager({
     fs,
@@ -119,18 +130,19 @@ export async function initRpcMethods(
     compositePath: currentCompositeResourcePath,
   });
 
-  addEngineListener(stateManager.createOnChangeHandler()); // register state manager to engine changes
+  const sceneProvider = document ? null : await SceneProvider.create(fs);
+  const compositeProvider =
+    document ??
+    (await CompositeProvider.create(
+      fs,
+      engine,
+      getInspectorPreferences,
+      currentCompositeResourcePath,
+    ));
+  addEngineListener(stateManager.createOnChangeHandler());
 
-  const sceneProvider = await SceneProvider.create(fs);
-  const compositeProvider = await CompositeProvider.create(
-    fs,
-    engine,
-    getInspectorPreferences,
-    currentCompositeResourcePath,
-  );
-  const undoRedoProvider = await UndoRedoProvider.create(fs, engine, getComposite, {
+  const undoRedoProvider = await UndoRedoProvider.create(fs, engine, {
     enableValidation: true,
-    enableStateVerification: true,
     persistToStorage: false, // disabled for now
     ignoredComponents: getIgnoredUndoRedoComponents(),
     shouldCapture: sceneUpdateShouldCapture,
@@ -138,19 +150,22 @@ export async function initRpcMethods(
 
   // order here matters!!!!: undo-redo, scene, composite
   stateManager.registerProvider(undoRedoProvider);
-  stateManager.registerProvider(sceneProvider);
+  if (sceneProvider) stateManager.registerProvider(sceneProvider);
   stateManager.registerProvider(compositeProvider);
 
-  await installBin(fs);
+  if (!document) await installBin(fs);
 
   return {
     engine,
+    /** Resolves once the edits so far are in the history. */
+    settle: () => stateManager.executeTransaction('external', async () => {}),
+    clearHistory: () => undoRedoProvider.clearHistory(),
     async redo() {
       const transaction = await stateManager.executeTransaction('redo', async () => {
         return undoRedoProvider.redo();
       });
       await compositeProvider.saveComposite(true);
-      await sceneProvider.syncFromEngine(engine);
+      await sceneProvider?.syncFromEngine(engine);
       return transaction;
     },
 
@@ -159,7 +174,7 @@ export async function initRpcMethods(
         return undoRedoProvider.undo();
       });
       await compositeProvider.saveComposite(true);
-      await sceneProvider.syncFromEngine(engine);
+      await sceneProvider?.syncFromEngine(engine);
       return transaction;
     },
 
@@ -259,7 +274,7 @@ export async function initRpcMethods(
       return { basePath, assets: assets.map($ => ({ path: $ })) };
     },
 
-    async importAsset({ assetPackageName, basePath, content }) {
+    async importAsset({ assetPackageName, basePath, content, editFollows }) {
       return stateManager.executeTransaction('external', async () => {
         const baseFolder = basePath.length ? basePath + '/' : '';
         const undoAcc: FileOperation[] = [];
@@ -293,7 +308,7 @@ export async function initRpcMethods(
           }
           throw error;
         } finally {
-          undoRedoProvider.addUndoFile(undoAcc);
+          undoRedoProvider.addUndoFile(document ? undoAcc.filter(isOwnFile) : undoAcc, editFollows);
         }
         return {};
       });
@@ -337,7 +352,7 @@ export async function initRpcMethods(
             success.push(filePath);
           }
         } finally {
-          if (undoAcc.length > 0) undoRedoProvider.addUndoFile(undoAcc);
+          if (undoAcc.length > 0) undoRedoProvider.addUndoFile(undoAcc, req.editFollows);
         }
         return { success, failed };
       });
@@ -352,8 +367,8 @@ export async function initRpcMethods(
       await compositeProvider.saveComposite(true);
       // Picks up Scene-component edits the engine holds but no transaction has merged yet,
       // then guarantees they reached scene.json.
-      await sceneProvider.syncFromEngine(engine);
-      await sceneProvider.flush();
+      await sceneProvider?.syncFromEngine(engine);
+      await sceneProvider?.flush();
       return {};
     },
 

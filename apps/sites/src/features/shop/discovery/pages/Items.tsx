@@ -20,7 +20,7 @@ import { useListingsFreshness, useSeo } from "../catalogue-document";
 import { pageParams, useScrollTopOnChange, useUrlFilters } from "../navigation";
 import { t } from "@shop/discovery/intl";
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
-import { useEthereumResaleAccess } from "../lib/ethereumResales";
+import { useEthereumResaleAccess, useNameResaleAccess } from "../lib/ethereumResales";
 import { dealsRequestedIn, defaultSortFor, emoteFilterBindings, ITEMS_PAGE_SIZE, itemsFilterDefaults, itemsGrid, itemsQuery, networkFor, networkRequestedIn } from "../lib/itemsGrid";
 import { itemsPageIndex, itemsPageRequest, type ItemsFilterState } from "@shop/discovery/lib/itemsGrid";
 import { peekShopQuery } from "@shop/discovery/queryCache";
@@ -59,8 +59,7 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   const marketplace = useMarketplace("mana");
   // The grid's resale results follow the `mana` audience: wait for it before fetching them on a cold navigation.
   const marketplaceAccess = useMarketplaceAccess("mana");
-  // NAME resales settle on Ethereum, which only a web3 wallet can pay gas on; signed out, they are there to see.
-  const nameResaleAccess = useMarketplaceAccess("ethereumResales");
+  const nameResaleAccess = useNameResaleAccess();
   // While it is unknown, Ethereum is read as for who sees its resales, once that is known.
   const ethereumResaleAccess = useEthereumResaleAccess();
   const ethereumResales = ethereumResaleAccess !== "off";

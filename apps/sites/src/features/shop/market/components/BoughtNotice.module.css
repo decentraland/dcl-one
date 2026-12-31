@@ -1,0 +1,6 @@
+/* What My items says over its cards: clear of them, and of each other. */
+.notices {
+  display: grid;
+  gap: var(--dcl-space-8);
+  margin-bottom: var(--dcl-space-16);
+}

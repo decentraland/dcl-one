@@ -1,4 +1,4 @@
-"""Find completed Web and backend coverage for the exact merge just marked ready for review."""
+"""Find completed Web, backend and Clippy coverage for the exact merge just marked ready for review."""
 from collections import Counter
 import json
 import os
@@ -56,6 +56,17 @@ def rust_covered(jobs):
     return True
 
 
+def clippy_covered(jobs):
+    """Both lint modes must have actually run in one successful Clippy job."""
+    matches = [job for job in jobs if job['name'] == 'Rust clippy']
+    if len(matches) != 1 or matches[0]['conclusion'] != 'success':
+        return False
+    required = ['Rustfmt over the workspace', 'Clippy over every workspace target',
+                'Clippy with the TypeScript export types', 'No unused dependencies']
+    return all([step['conclusion'] for step in matches[0]['steps'] if step['name'] == name] == ['success']
+               for name in required)
+
+
 def draft_run():
     env = os.environ
     head = env['PR_HEAD_SHA']
@@ -87,7 +98,8 @@ def draft_run():
         return
     if (any(j['name'] == 'CI gate' and j['conclusion'] == 'success' for j in jobs)
             and covered(jobs, env['WEB_UNITS'])):
-        return prior, env.get('RUST_PLAN') == 'true' and rust_covered(jobs)
+        rust = env.get('RUST_PLAN') == 'true' and rust_covered(jobs)
+        return prior, rust, rust and clippy_covered(jobs)
 
 
 if __name__ == '__main__':
@@ -96,12 +108,16 @@ if __name__ == '__main__':
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
         proof = None
     if proof:
-        prior, rust = proof
+        prior, rust, clippy = proof
         with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
             print(f'run={prior}', file=output)
             if rust:
                 print(f'rust={prior}', file=output)
+            if clippy:
+                print(f'clippy={prior}', file=output)
         suites = 'Web and backend' if rust else 'Web'
+        if clippy:
+            suites = 'Web, backend and Clippy'
         print(f'{suites} coverage verified in draft run {prior}.')
     else:
         print('No matching draft coverage verified. Running Web.')

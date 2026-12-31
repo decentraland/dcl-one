@@ -42,6 +42,11 @@ export type WalletView = {
   onSwitchAccount?(): void;
 };
 
+/** What the creator has left to sell, and out of how many; no `max` when that isn't known. */
+export type Stock = { supply: number; max: number | null };
+
+export const stockText = ({ supply, max }: Stock) => [supply, max].flatMap((n) => (n === null ? [] : n.toLocaleString("en-US"))).join("/");
+
 export type PaymentPanelProps = {
   offer: PurchaseOffer | null;
   status: OffersStatus;
@@ -56,7 +61,7 @@ export type PaymentPanelProps = {
   atStockCap?: boolean;
   /** False while the page has no line to add: what it sells isn't known yet, or its read failed. */
   canAdd?: boolean;
-  stock?: { supply: number; max: number } | null;
+  stock?: Stock | null;
   /**
    * A creator's running sale on the Credits price (Figma pdp-buy-section, type=offer): the price before it, struck next
    * to the current one with the time left as a tag, then the coupon's scale when it limits the offer, or the few units
@@ -203,12 +208,13 @@ export default function PaymentPanel(props: PaymentPanelProps) {
   const needsWallet = session.kind === "web2" && current.method === "mana" && current.state.kind === "walletRequired";
   const onEthereum = needsWallet ? (props.onEthereum ?? null) : null;
   const signsInFirst = !!wallet.signsInFirst && current.method === "mana";
-  const priceOnly = (needsWallet && !onEthereum) || (signsInFirst && !wallet.onSignIn);
+  const priceOnly = signsInFirst ? !wallet.onSignIn : needsWallet && !onEthereum;
   // Signed out, a price in MANA only (a resale) asks to sign in first: what the account can pay with isn't known until then.
   const signInForMana = session.kind === "signedOut" && current.method === "mana" && current.state.kind === "walletRequired" && !!wallet.onSignIn;
   const cartDisabled = props.atStockCap || props.canAdd === false || needsWallet;
   const addTo = props.onAddToCart;
   const addToCart = addTo ? () => addTo(current.method === primary ? null : current.method) : null;
+  const waits = ready && !!props.buyWaits && !inDialog;
   // The page's buy action, in the panel and in the phone's pinned bar (`bar`), which takes its own test ids.
   const primaryCta = (bar: boolean) => {
     const className = bar ? "shop-pay__barbuy" : "shop-pay__buy";
@@ -251,7 +257,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
         </Button>
       );
     return (
-      <Button variant="primary" size="lg" className={className} onClick={() => offer && props.onBuy(current.method, offer)} disabled={!ready} loading={ready && props.buyWaits} data-testid={id("buy")}>
+      <Button variant="primary" size="lg" className={className} onClick={() => offer && props.onBuy(current.method, offer)} disabled={!ready} loading={waits} data-testid={id("buy")}>
         {buyLabel}
       </Button>
     );
@@ -306,7 +312,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
             <div className="shop-pay__stockcol" data-testid="detail-stock">
               <span className="shop-pay__caption">{t("itemDetail.stock")}</span>{" "}
               <span className="shop-pay__stock">
-                {stock.supply.toLocaleString("en-US")}/{stock.max.toLocaleString("en-US")}
+                {stockText(stock)}
               </span>
             </div>
           ) : null}
@@ -377,7 +383,13 @@ export default function PaymentPanel(props: PaymentPanelProps) {
                 ) : undefined
               }
             >
-              {wallet.signInUnknown ? t("itemDetail.signInAgain") : t("itemDetail.accountMismatch", { wallet: shortAddress(wallet.walletAccount ?? ""), account: shortAddress(wallet.account ?? "") })}
+              {signsInFirst || wallet.signInUnknown ? t("itemDetail.signInAgain") : t("itemDetail.accountMismatch", { wallet: shortAddress(wallet.walletAccount ?? ""), account: shortAddress(wallet.account ?? "") })}
+            </Alert>
+          ) : null}
+
+          {waits ? (
+            <Alert tone="info" role="status" data-testid="buy-waits">
+              {pdpText("itemDetail.buyWaits")}
             </Alert>
           ) : null}
         </>
