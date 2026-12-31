@@ -2543,6 +2543,9 @@ export interface Wearable {
   isSmart?: boolean
   /** Categories it hides when worn on the current body shape. */
   hides?: string[]
+  /** When the oldest and the newest owned copy were transferred to the player, in seconds. Base items have neither. */
+  firstAcquiredAt?: number
+  lastAcquiredAt?: number
   /** How many copies the player owns, from the owned catalog. Base items have none. */
   amount?: number
   /** The issue number of the player's lowest-numbered copy of a Polygon collectible, which counts up to its

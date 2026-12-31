@@ -12,12 +12,12 @@
 import { ADDRESS, CART_STAMP, MAX_PURCHASE_UNITS, sameItem, UINT, unitsOf, type ShopLine } from '@shop/cart/lines'
 import { NAME_MAX_LENGTH, NAME_MIN_LENGTH } from '@shop/names/name'
 import { ShellError } from '@explorer-core/lib/shellReply'
-import { SHOP_EVENT, SHOP_PROTOCOL } from '@explorer-core/features/shop/shopEvent'
+import { SHOP_EVENT, SHOP_PROTOCOL, type ShopShownItem } from '@explorer-core/features/shop/shopEvent'
 
 // The line rules are the Shop core's (@shop/cart/lines); this protocol names them as it always has.
 export { ADDRESS, MAX_PURCHASE_UNITS, sameItem, UINT, unitsOf, type ShopLine }
 
-export { SHOP_EVENT, SHOP_PROTOCOL }
+export { SHOP_EVENT, SHOP_PROTOCOL, type ShopShownItem }
 export const SHOP_NAME_JOURNAL_DAMAGED = 'shop.nameJournalDamaged'
 
 /** The methods the shell answers (`shellRequest`). */
@@ -249,6 +249,9 @@ export interface ShopItemOperation extends ShopOperationBase {
   /** Ended (cancelled or failed) because the buyer started it again from its dialog (TRY AGAIN, a changed price): the
    *  operation that carries it on, which the dialog shows next. */
   restartedAs?: string
+  /** Once it succeeded: what its lines are, for display (ShopShownItem), each line once at most; none where the shell
+   *  doesn't hold it. Never read as proof of the purchase. */
+  shown?: ShopShownItem[]
   name?: undefined
   mode?: undefined
 }
