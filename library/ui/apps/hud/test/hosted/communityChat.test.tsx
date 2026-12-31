@@ -166,6 +166,17 @@ describe('community chat domain', () => {
     expect(h.session().chat.communities.find((c) => c.id === 'c1')?.members?.map((m) => m.name)).toEqual(['Bob'])
   })
 
+  it("doesn't carry an account's friends, requests or blocks past the sign-out", async () => {
+    const h = renderSession()
+    await enterWithCommunities(h)
+    const bob = { address: BOB, name: 'Bob', status: 'online' as const }
+    const request = { address: MOJITO, name: 'Mojito', id: 'r1', createdAt: 1 }
+    act(() => h.driver.emit({ kind: 'friends', available: true, friends: [bob], received: [request], sent: [request], blocked: [BOB], blockedUsers: [bob], blockedBy: [MOJITO] }))
+    expect(h.session().friends).toMatchObject({ available: true, list: [{ address: BOB }], blocked: [BOB], blockedBy: [MOJITO] })
+    act(() => h.session().logout())
+    expect(h.session().friends).toMatchObject({ available: false, list: [], received: [], sent: [], blocked: [], blockedUsers: [], blockedBy: [] })
+  })
+
   it('a line on a community that is not open is dropped', async () => {
     const h = renderSession()
     await enterWithCommunities(h, [FOUNDATION])

@@ -125,43 +125,48 @@ export function registerFriends(ctx: Ctx): void {
     blockedByStale = true
     blocksRetryAt = 0
   }
-  identity.onChange(() => {
+  let session = 0
+  identity.onSessionEnd(() => {
+    session++
+    // The next session polls at once: a read of this one may never answer.
+    busy = false
+    acc = 1
     blocked = []
     blockedUsers = []
     blockedBy = []
     blocksRetryWait = 0
-    blocksChanged()
+    pushUnavailable()
   })
   ctx.push((dt) => {
     elapsed += dt
     acc += dt
     if (acc < 1 || busy) return
+    // What a poll reads is dropped once its session has ended.
+    const isCurrent = identity.session(() => getPlayer()?.userId ?? null)
+    const started = session
     acc = 0
     busy = true
-    void poll().finally(() => {
-      busy = false
+    void poll(isCurrent).finally(() => {
+      if (started === session) busy = false
     })
   })
 
-  async function poll(): Promise<void> {
+  // Presence restarts with the connection: everyone reads offline until connectivity events
+  // arrive, so forget the old statuses and restart the grace period when it comes back.
+  function pushUnavailable(): void {
+    lastStatus.clear()
+    availableSince = null
+    blocksChanged()
+    const me = getPlayer()
+    push(false, [], [], [], [], [], [], me != null && !me.isGuest)
+  }
+
+  async function poll(isCurrent: () => boolean): Promise<void> {
     try {
-      // After a sign-out or another sign-in, what this poll read is dropped and the blocks are read again.
-      const isCurrent = identity.session(() => getPlayer()?.userId ?? null)
-      const accountChanged = (): boolean => {
-        if (isCurrent()) return false
-        blocksChanged()
-        return true
-      }
       const initialized = await social.getSocialInitialized()
-      if (accountChanged()) return
+      if (!isCurrent()) return
       if (!initialized) {
-        // Presence restarts with the connection: everyone reads offline until connectivity events
-        // arrive, so forget the old statuses and restart the grace period when it comes back.
-        lastStatus.clear()
-        availableSince = null
-        blocksChanged()
-        const me = getPlayer()
-        push(false, [], [], [], [], [], [], me != null && !me.isGuest)
+        pushUnavailable()
         return
       }
       const [online, received, sent] = await Promise.all([
@@ -169,7 +174,7 @@ export function registerFriends(ctx: Ctx): void {
         social.getReceivedFriendRequests(),
         social.getSentFriendRequests()
       ])
-      if (accountChanged()) return
+      if (!isCurrent()) return
       const readBlocks = elapsed >= blocksRetryAt
       const seenChanges = blocksChanges
       let blocksFailed = false
@@ -179,11 +184,11 @@ export function registerFriends(ctx: Ctx): void {
         blockedStale = false
         try {
           const users = await social.getBlockedUsers()
-          if (accountChanged()) return
+          if (!isCurrent()) return
           blockedUsers = users
           blocked = users.map((b) => b.address)
         } catch {
-          if (accountChanged()) return
+          if (!isCurrent()) return
           blockedStale = blocksFailed = true
         }
       }
@@ -192,10 +197,10 @@ export function registerFriends(ctx: Ctx): void {
         blockedByStale = false
         try {
           const status = await social.getBlockingStatus?.()
-          if (accountChanged()) return
+          if (!isCurrent()) return
           blockedBy = (status?.blockedByUsers ?? []).map((a) => a.toLowerCase())
         } catch (e) {
-          if (accountChanged()) return
+          if (!isCurrent()) return
           console.error('[friends] blocking status failed', e)
           blockedByStale = blocksFailed = true
         }

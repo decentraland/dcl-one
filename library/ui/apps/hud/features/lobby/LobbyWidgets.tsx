@@ -9,7 +9,7 @@ import goIcon from '../../assets/lobby/jump-in-rounded.png'
 import locationIcon from '../../assets/lobby/location-icn.png'
 import warningIcon from '../../assets/map/panel/warning.png'
 import { MaskIcon, Skeleton as SharedSkeleton, Spinner } from '@dcl/one-ui'
-import { nameOrAddress, userColor } from '@explorer-core/lib/identity'
+import { hasName, nameOrAddress, userColor } from '@explorer-core/lib/identity'
 import { isDestination } from '@explorer-core/features/lobby/goto'
 import type { EventData } from '@explorer-core/engine/protocol'
 import { eventAttendees, startsInText } from '@explorer-core/features/lobby/lobbyEvents'
@@ -201,7 +201,7 @@ function OnlineFriend({ ctx, friend }: { ctx: LobbyWidgetContext; friend: Friend
   return (
     <FriendCard
       name={name}
-      walletTag={f.claimed || f.name.trim() === '' ? null : `#${f.address.slice(-4)}`}
+      walletTag={f.claimed || !hasName(f.name) ? null : `#${f.address.slice(-4)}`}
       verified={f.claimed === true}
       color={userColor(f.address, name, f.claimed, f.nameColor)}
       picture={f.picture ?? null}

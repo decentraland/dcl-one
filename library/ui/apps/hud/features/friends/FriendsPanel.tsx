@@ -6,7 +6,7 @@
 import { Button, FriendEntry, GeneralChat, MaskIcon, Spinner, Tooltip } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Avatar, BlockedUser, ControlButton, Kebab, Tabs, VerifiedBadge, hasOpenPopup, type TabItem } from '../../design'
-import { shortAddr, splitName, userColor } from '@explorer-core/lib/identity'
+import { hasName, shortAddr, splitName, userColor } from '@explorer-core/lib/identity'
 import type { BlockedUser as Blocked, Friend, FriendRequest } from '@explorer-core/engine/protocol'
 import type { FriendLocation } from '@explorer-core/features/friends/friendLocation'
 import type { FriendsState } from '../session/useEngineSession'
@@ -35,7 +35,7 @@ type Tab = 'friends' | 'requests' | 'blocked'
 type MenuAt = (address: string, el: HTMLElement, context?: MenuContext) => void
 
 function label(name: string, address: string): string {
-  return name.trim() ? name : shortAddr(address)
+  return hasName(name) ? name : shortAddr(address)
 }
 
 

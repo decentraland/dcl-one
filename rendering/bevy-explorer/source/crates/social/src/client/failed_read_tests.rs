@@ -73,6 +73,8 @@ enum Fault {
 struct Service {
     answers: Mutex<Answers>,
     fault: Mutex<Option<Fault>>,
+    /// How long each answer takes.
+    delay: Mutex<Duration>,
     /// Keeps the updates' streams open.
     updates: Mutex<Vec<GeneratorYielder<Vec<u8>>>>,
 }
@@ -149,6 +151,7 @@ fn service() -> MutexGuard<'static, Arc<Service>> {
     let service = SERVICE.lock().unwrap_or_else(PoisonError::into_inner);
     *service.answers.lock().unwrap() = all_answers();
     *service.fault.lock().unwrap() = None;
+    *service.delay.lock().unwrap() = Duration::ZERO;
     service
 }
 
@@ -167,7 +170,11 @@ fn start_service() -> Arc<Service> {
             service.add_unary(read, move |_, context| {
                 let answers = context.server_context.answers.lock().unwrap();
                 let answer = answers.get(read).cloned();
-                Box::pin(async move { answer.ok_or_else(not_read) })
+                let delay = *context.server_context.delay.lock().unwrap();
+                Box::pin(async move {
+                    async_std::task::sleep(delay).await;
+                    answer.ok_or_else(not_read)
+                })
             });
         }
         for updates in UPDATES {
@@ -253,7 +260,7 @@ impl Client {
     /// Runs a connection and applies what it brought. Without the updates' streams every
     /// connection ends by itself.
     fn connect_once(&mut self, runtime: &SocialRuntime, wallet: &wallet::Wallet) {
-        self.connect(runtime, wallet, CONNECT_LIMIT);
+        self.connect(runtime, wallet, ANSWER_LIMIT);
         self.handler.update();
     }
 
@@ -292,10 +299,21 @@ fn a_failed_read_at_connect_does_not_clear_the_blocks_or_the_requests() {
     wallet.finalize_as_guest();
     let mut client = Client::new();
 
-    // No blocks yet: they stay unknown, they are not an empty list.
+    // No blocks yet: they stay unknown, they are not an empty list. The rest of what was read
+    // counts: only friends may message a player who chose so.
+    let only_friends = field(1, &field(1, &[1 << 3, 1]));
+    answers.lock().unwrap().insert(SETTINGS, only_friends);
     answers.lock().unwrap().remove(BLOCKS);
     client.connect_once(&runtime, &wallet);
     assert!(!client.handler.has_snapshot);
+    assert!(!client.handler.is_initialized);
+    assert_eq!(client.handler.dm_privacy, DmPrivacy::OnlyFriends);
+    assert!(client.handler.friends.contains_key(&address(FRIEND)));
+
+    // The privacy cannot be read either: the known one stays.
+    answers.lock().unwrap().remove(SETTINGS);
+    client.connect_once(&runtime, &wallet);
+    assert_eq!(client.handler.dm_privacy, DmPrivacy::OnlyFriends);
 
     *answers.lock().unwrap() = all_answers();
     client.connect_once(&runtime, &wallet);
@@ -357,11 +375,83 @@ fn a_failed_read_at_connect_does_not_clear_the_blocks_or_the_requests() {
 
     // The next handler of the account starts with them.
     client.connect_once(&runtime, &wallet);
+    client.handler.dm_privacy = DmPrivacy::OnlyFriends;
     let mut next = Client::new();
     next.handler.carry(client.handler.into_carried());
     assert!(next.handler.has_snapshot);
     assert!(next.handler.sent_requests.contains_key(&requester));
     assert!(next.handler.blocked.contains(&address(BLOCKED)));
+    assert_eq!(next.handler.dm_privacy, DmPrivacy::OnlyFriends);
+}
+
+#[test]
+fn blocks_that_changed_while_disconnected_are_told_as_updates() {
+    let service = service();
+    let answers = &service.answers;
+    let runtime = SocialRuntime::new();
+    let mut wallet = wallet::Wallet::default();
+    wallet.finalize_as_guest();
+    let mut client = Client::new();
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let tell = told.clone();
+    client.handler.block_update_callback = Box::new(move |address, is_blocked| {
+        tell.lock().unwrap().push((address.to_owned(), is_blocked));
+    });
+    let told_by_a_connection = |client: &mut Client| {
+        client.connect_once(&runtime, &wallet);
+        let mut told = std::mem::take(&mut *told.lock().unwrap());
+        told.sort();
+        told
+    };
+
+    // the first blocks are no change, and neither are the same ones again
+    assert_eq!(told_by_a_connection(&mut client), []);
+    assert_eq!(told_by_a_connection(&mut client), []);
+
+    let blocked_by_another = field(2, REQUESTER.as_bytes());
+    answers.lock().unwrap().insert(BLOCKS, blocked_by_another);
+    let changes = [(BLOCKED, false), (BLOCKED_BY, false), (REQUESTER, true)];
+    assert_eq!(
+        told_by_a_connection(&mut client),
+        changes.map(|(address, is_blocked)| (address.to_owned(), is_blocked))
+    );
+}
+
+#[test]
+fn a_setup_whose_answers_are_slow_together_but_not_alone_connects() {
+    let service = service();
+    let subscriptions = UPDATES.map(|updates| (updates, vec![]));
+    service.answers.lock().unwrap().extend(subscriptions);
+    // three pages of friends
+    let total = field(2, &[1 << 3, 0xfa, 0x01]);
+    service
+        .answers
+        .lock()
+        .unwrap()
+        .get_mut(FRIENDS)
+        .unwrap()
+        .extend(total);
+    *service.delay.lock().unwrap() = Duration::from_millis(200);
+    let runtime = SocialRuntime::new();
+    let mut wallet = wallet::Wallet::default();
+    wallet.finalize_as_guest();
+    let mut client = Client::new();
+    let connected_at = OnceLock::new();
+    let limit = Duration::from_secs(1);
+    let started = web_time::Instant::now();
+    let connection = run_one_connection(
+        &wallet,
+        &mut client.actions,
+        &mut client.queries,
+        &client.updates,
+        &connected_at,
+        limit,
+    );
+
+    let ended = runtime.block_on(async_std::future::timeout(3 * limit, connection));
+    assert!(ended.is_err(), "{ended:?}");
+    let took = connected_at.get().unwrap().duration_since(started);
+    assert!(took > limit, "{took:?}");
 }
 
 #[test]
@@ -373,7 +463,7 @@ fn a_connection_that_is_cut_while_connecting_ends_and_the_next_one_works() {
 
     // The third message asks for the friends.
     for (fault, limit) in [
-        (Fault::Close(3), CONNECT_LIMIT),
+        (Fault::Close(3), ANSWER_LIMIT),
         (Fault::AnswerNoMore(3), Duration::from_millis(500)),
     ] {
         let mut client = Client::new();
@@ -389,7 +479,7 @@ fn a_connection_that_is_cut_while_connecting_ends_and_the_next_one_works() {
 }
 
 #[test]
-fn a_connected_client_stays_after_the_connect_limit_until_the_socket_closes() {
+fn a_connected_client_stays_after_the_answer_limit_until_the_socket_closes() {
     let service = service();
     let subscriptions = UPDATES.map(|updates| (updates, vec![]));
     service.answers.lock().unwrap().extend(subscriptions);
@@ -497,6 +587,10 @@ fn reconnect_waits_stray_a_fifth_from_the_backoff_and_vary() {
     assert!(waits.iter().all(|wait| bounds.contains(wait)), "{waits:?}");
     assert!(waits.iter().any(|wait| *wait < Duration::from_secs(27)));
     assert!(waits.iter().any(|wait| *wait > Duration::from_secs(33)));
+
+    // the HUD, which polls once a second, sees that the connection was lost
+    let polled = Duration::from_millis(1100);
+    assert!((0..1000).all(|_| reconnect_delay(INITIAL_BACKOFF) > polled));
 }
 
 #[test]

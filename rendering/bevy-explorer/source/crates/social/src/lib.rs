@@ -523,7 +523,7 @@ fn init_social_client(
         // Drop the old handler (and its event channels) before opening a new
         // connection so the old async task observes its channels closed and tears
         // down its WS, rather than overlapping with the new one.
-        // the same account keeps its blocks and requests across the rebuild
+        // the same account keeps its blocks, requests and DM privacy across the rebuild
         let carried = social
             .0
             .take()

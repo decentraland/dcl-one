@@ -115,14 +115,66 @@ describe('bridge friends: a blocked list that cannot be read', () => {
       expect(social[read]).toHaveBeenCalledTimes(1)
       signIn('0xother')
       answer()
-      await poll()
-      expect(sent).toEqual([])
+      await flush()
+      expect(sent.filter((m) => m.kind === 'friends' && m.available)).toEqual([])
       social.getBlockedUsers.mockReset()
+      social.getBlockedUsers.mockResolvedValue([])
       await poll()
       expect(lastFriends(sent)).toMatchObject({ available: true, blocked: [] })
       expect(social.getBlockedUsers).toHaveBeenCalledTimes(1)
     }
   )
+
+  it.each([
+    ['another account signs in', () => signIn('0xother')],
+    ['the account signs out and in again', () => identity.logout()]
+  ])('clears the page when %s, and polls without waiting for a read of before', async (_name, change) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { sent, poll } = start()
+    social.getBlockedUsers.mockResolvedValueOnce([bob])
+    social.getBlockingStatus.mockResolvedValueOnce({ blockedUsers: ['0x1'], blockedByUsers: ['0x2'] })
+    await poll()
+    expect(lastFriends(sent)).toMatchObject({ available: true, blocked: ['0x1'], blockedBy: ['0x2'] })
+
+    let answerOld = (): void => {}
+    social.getBlockedUsers.mockImplementationOnce(() => new Promise((resolve) => (answerOld = () => resolve([bob]))))
+    relays.get('blockUpdates')?.()
+    await poll()
+    change()
+    expect(lastFriends(sent)).toMatchObject({ available: false, blocked: [], blockedUsers: [], blockedBy: [] })
+
+    // the first read of the new session fails: it shows nothing of the old one
+    social.getBlockedUsers.mockRejectedValueOnce(new Error('social down'))
+    social.getBlockingStatus.mockRejectedValueOnce(new Error('social down'))
+    await poll()
+    expect(lastFriends(sent)).toMatchObject({ available: true, blocked: [], blockedUsers: [], blockedBy: [] })
+
+    // the old read answers while the new session has one out: it changes nothing, and starts no second poll
+    let answerNew = (): void => {}
+    social.getBlockedUsers.mockImplementationOnce(() => new Promise((resolve) => (answerNew = () => resolve([]))))
+    await poll()
+    social.getSocialInitialized.mockClear()
+    answerOld()
+    await flush()
+    await poll()
+    expect(social.getSocialInitialized).not.toHaveBeenCalled()
+    expect(lastFriends(sent)?.blocked).toEqual([])
+    answerNew()
+    await flush()
+    await poll()
+    expect(social.getSocialInitialized).toHaveBeenCalledTimes(1)
+  })
+
+  it('says nobody came online when the account changes', async () => {
+    const friend = (status: string): unknown => ({ address: '0xf', name: 'F', profilePictureUrl: '', status, hasClaimedName: false })
+    const { sent, poll } = start()
+    social.getOnlineFriends.mockResolvedValue([friend('offline')] as never)
+    for (let i = 0; i < 8; i++) await poll()
+    signIn('0xother')
+    social.getOnlineFriends.mockResolvedValue([friend('online')] as never)
+    await poll()
+    expect(sent.filter((m) => m.kind === 'friendOnline')).toEqual([])
+  })
 
   it('reads the lists again for the same account after a sign-out during the read', async () => {
     const { sent, poll } = start()
