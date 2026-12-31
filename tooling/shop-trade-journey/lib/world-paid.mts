@@ -3,14 +3,14 @@ import { erc20Abi, formatEther, maxUint256, parseEther, parseEventLogs, type Hex
 import { sentFromNow } from "./actor.mts";
 import { mintsIn, succeeded } from "./chain.mts";
 import { centsOf, CREDIT, endOf, heldOrSpent, purchasesOf, released, settledOrBack, type Cents } from "./credits.mts";
-import { Waiting } from "./evidence.mts";
+import { Waiting, type StepTools } from "./evidence.mts";
 import { AMOY } from "./places.mts";
 import { CHAIN_MS, INDEXED_MS, PAGE_MS, type Context, type Scenario, type Step } from "./scenarios.mts";
 import { lobby } from "./cases-world.mts";
 import { copies, searchBackpack } from "./world-balance.mts";
-import { avatars, isWorn, urnOf, type Preview } from "./world-browse.mts";
+import { avatars, isWorn, search, urnOf, type Preview } from "./world-browse.mts";
 import { choiceHeading, openQuote, paymentRow, pickOnly, worldDialog } from "./world-choice.mts";
-import type { Card } from "./world-guard.mts";
+import type { Card, Row } from "./world-guard.mts";
 import { worldLimits, type WorldBuy } from "./world-limits.mts";
 import { catalogueOf, openSection, reviewCredits, selectItem } from "./world-purchase.mts";
 import { checkApproval, checkCredits, checkMana, eligible, mayBuy, venue } from "./world-settlement.mts";
@@ -38,6 +38,62 @@ export function checkedReceipt(receipts: TransactionReceipt[], card: Card, buyer
   return minted;
 }
 
+export async function oneMoreCopy(s: Pick<StepTools, "wait" | "note">, before: number, read: () => Promise<number>) {
+  const expected = before + 1;
+  let last: number | undefined;
+  await s.wait("A's copies to go from " + before + " to " + expected, async () => {
+    const after = await read();
+    if (after !== last) s.note("A had " + before + " before Buy. The Shop now reports " + after + ".");
+    last = after;
+    if (after === before) return;
+    if (after !== expected) throw new Error("Expected one more copy. A had " + before + " before Buy and now has " + after);
+    return true;
+  }, INDEXED_MS);
+  return "A had " + before + " before Buy and now owns " + expected + ".";
+}
+
+/** A search defaults to all items. Explicitly choosing On sale keeps the Shop on the listing feed. */
+export async function searchSales(hud: Frame, sites: string, name: string, first: boolean) {
+  const shop = hud.getByRole("dialog", { name: /^Shop$/i });
+  if (first) {
+    const filters = shop.getByRole("button", { name: "Filters", exact: true });
+    await filters.click(wait);
+    const status = shop.getByRole("radiogroup", { name: "Status" });
+    await status.getByRole("radio", { name: "On sale", exact: true }).click(wait);
+    await status.getByRole("radio", { name: "On sale", exact: true, checked: true }).waitFor(wait);
+    await filters.click(wait);
+  }
+  const [response] = await Promise.all([
+    hud.page().waitForResponse(r => {
+      const url = new URL(r.url());
+      const q = url.searchParams;
+      return url.origin === sites && url.pathname === "/shop-api/v3/catalog/unified" &&
+        q.get("search")?.toLowerCase() === name.toLowerCase() && q.get("category") === "wearable" &&
+        q.get("onSale") === "true" && q.get("groupBy") === "item" && Number(q.get("skip")) === 0;
+    }, wait),
+    search(hud, name),
+  ]);
+  if (!response.ok()) throw new Error("On-sale search for " + name + " returned HTTP " + response.status());
+  const { data }: { data: Row[] } = await response.json();
+  if (!Array.isArray(data)) throw new Error("No listing rows for " + name);
+  await shop.locator('div[aria-busy="false"] > article[data-rarity]').first()
+    .or(shop.getByText("No matches found", { exact: true })).first().waitFor(wait);
+  return data;
+}
+
+export async function findPaidItem(id: WorldBuy, select: () => ReturnType<typeof selectItem>, search: (name: string) => Promise<void>) {
+  try { return await select(); }
+  catch (error) {
+    if (!(error instanceof Waiting) || id !== "IW-02") throw error;
+    for (const name of ["Hat", "Boxing Gloves", "Toga"]) {
+      await search(name);
+      try { return await select(); }
+      catch (e) { if (!(e instanceof Waiting)) throw e; }
+    }
+    throw error;
+  }
+}
+
 function stepsFor(id: WorldBuy, c: Context): Step[] {
   const { a, sites, gas, chain } = c;
   const local = c.worldLocal === true;
@@ -50,6 +106,7 @@ function stepsFor(id: WorldBuy, c: Context): Step[] {
   const permission = (card: Card) => chain.readContract({ address: AMOY.mana, abi: erc20Abi, functionName: "allowance", args: [a.address, venue(card)] });
   let card!: Card, panel!: Locator, label!: string, hud!: Frame, before!: Cents, coins!: bigint;
   const gate = a.worldGate!;
+  let owned!: number;
   let approval = false, authorized = false, confirming = false;
   let changed = false, purchaseHash!: Hex;
   const guard = () => {
@@ -57,7 +114,7 @@ function stepsFor(id: WorldBuy, c: Context): Step[] {
     if (a.cut.length) throw new Error(a.cut.join(", "));
   };
   const start: Step[] = [{
-    name: "A opens the Shop and finds an unowned " + kind + " for at most " + price(id) + ". No top-up", actor: "A", part: "given",
+    name: "A finds " + (wearable ? "a wearable" : "an emote") + " for at most " + price(id) + ", preferring one A does not own. No top-up", actor: "A", part: "given",
     async run(s) {
       if (gas === a.wallet.holds || chain.chain.id !== AMOY.chain.id) throw new Error("Unexpected wallet or network");
       if (gas && !gate) throw new Error("Missing payment guard");
@@ -69,20 +126,29 @@ function stepsFor(id: WorldBuy, c: Context): Step[] {
       await openSection(hud, kind);
       let blocked: Waiting | undefined;
       try {
-        const chosen = await selectItem(hud, sites, rows, kind, () => true, async candidate => {
-          if (!eligible(id, candidate) || await copies(sites, a.address, candidate)) return false;
+        let results: Row[] | undefined;
+        const select = () => selectItem(hud, sites, async () => results ?? rows(), kind, () => true, async candidate => {
+          if (!eligible(id, candidate)) return false;
           try {
-            approval = mayBuy(id, candidate, coins, mana ? await permission(candidate) : 0n, before.free, local);
+            mayBuy(id, candidate, coins, mana ? await permission(candidate) : 0n, before.free, local);
           } catch (e) {
             if (!(e instanceof Waiting)) throw e;
             blocked = e;
             return false;
           }
-          return true;
+          return await copies(sites, a.address, candidate) === 0 ? true : "fallback";
+        });
+        const chosen = await findPaidItem(id, select, async name => {
+          s.note("No eligible wearable on the loaded page. A searches On sale for " + name);
+          results = await searchSales(hud, sites, name, results === undefined);
+          s.note("The Shop returned " + results.length + " on-sale results for " + name + ", including " +
+            results.filter(r => r.acquisition === "store").length + " from the Store");
         });
         ({ card, panel, price: label } = chosen);
+        approval = mayBuy(id, card, coins, mana ? await permission(card) : 0n, before.free, local);
+        s.note(card.trade ? "Selected a Marketplace V3 item" : "Selected a Store item");
       } catch (e) {
-        if (e instanceof Waiting) throw blocked ?? new Waiting("No unowned " + kind + " within " + price(id) + " on the visible Shop page");
+        if (e instanceof Waiting) throw blocked ?? new Waiting("No " + kind + " within " + price(id) + " on the checked Shop pages");
         throw e;
       }
       return card.name + ". A has " + formatEther(coins) + " MANA and " + before.free / CREDIT + " Credits";
@@ -123,6 +189,9 @@ function stepsFor(id: WorldBuy, c: Context): Step[] {
       const sent = sentFromNow(a);
       const first = a.relayed.length;
       approval = mayBuy(id, card, await funds(), mana ? await permission(card) : 0n, (await balance()).free, local);
+      owned = await copies(sites, a.address, card);
+      s.note("Before Buy, A owns " + owned + " copies of " + card.name);
+      guard();
       gate.start(id, card, approval);
       if (!mana) gate.verifyHold(async () => {
         s.note(gate.expiry()!);
@@ -179,18 +248,18 @@ function stepsFor(id: WorldBuy, c: Context): Step[] {
         return (wearable ? isWorn(reports, card) : playing(reports, card)) || undefined;
       }, PAGE_MS);
       await s.shot("The purchased item in the preview");
-      await s.wait("one owned copy in the Shop", async () => await copies(sites, a.address, card) === 1 || undefined, INDEXED_MS);
+      const count = await oneMoreCopy(s, owned, () => copies(sites, a.address, card));
       guard();
       if (mana) {
         const now = await balance();
         if (before.free !== now.free || before.held !== now.held) throw new Error("A's Credits changed during the MANA purchase");
-        return "A owns one copy. Credits unchanged";
+        return count + " Credits unchanged";
       }
       const hold = gate.hold()!;
       const lines = await s.wait("settlement of this Credits hold", async () => endOf(await purchasesOf(a.key, a.address, sites), hold.salt), INDEXED_MS);
       const after = await balance();
       if (!released(before, after, card.credits, true)) throw new Error("The node did not settle the displayed Credits amount once");
-      return settledOrBack(lines, card, [{ hash: purchaseHash }], { had: before.free / CREDIT, left: after.free / CREDIT, price: card.credits });
+      return count + " " + settledOrBack(lines, card, [{ hash: purchaseHash }], { had: before.free / CREDIT, left: after.free / CREDIT, price: card.credits });
     },
   }];
 }

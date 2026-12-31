@@ -38,12 +38,14 @@ export async function openSection(hud: Frame, kind: Kind) {
   await visibleItems(shop(hud), true);
 }
 
-export async function selectItem(hud: Frame, sites: string, rows: () => Promise<Row[]>, kind: Kind, usable: (price: number) => boolean, accept: (card: Card) => boolean | Promise<boolean> = () => true) {
+type Choice = boolean | "fallback";
+export async function selectItem(hud: Frame, sites: string, rows: () => Promise<Row[]>, kind: Kind, usable: (price: number) => boolean, accept: (card: Card) => Choice | Promise<Choice> = () => true) {
   const cards = shop(hud).locator("article[data-rarity]:visible").filter({ has: hud.getByTitle(credits) });
   const empty = shop(hud).getByText(/^(Nothing on sale right now|No matches found)$/i);
   await cards.first().or(empty).first().waitFor(wait);
   if (await empty.isVisible()) throw new Waiting("No " + kind + " is on sale in the Shop");
   const listings = await rows();
+  let selected: { select: Locator; card: Card; price: string } | undefined;
   for (const tile of await cards.all()) {
     const select = tile.locator("button[aria-describedby][aria-pressed]");
     const name = (await select.textContent(wait))?.trim();
@@ -55,7 +57,20 @@ export async function selectItem(hud: Frame, sites: string, rows: () => Promise<
     const matches = pictured(listings.filter(r => r.category === kind && r.name === name && r.priceCredits === cost), image);
     if (matches.length !== 1) continue;
     const card = await cardFor(sites, matches[0]!);
-    if (!card || !await accept(card)) continue;
+    if (!card) continue;
+    const choice = await accept(card);
+    if (!choice) continue;
+    if (choice === "fallback") {
+      selected ??= { select, card, price };
+      continue;
+    }
+    selected = { select, card, price };
+    break;
+  }
+  if (selected) {
+    const { select, card, price } = selected;
+    const { name } = card;
+    if ((await select.textContent(wait))?.trim() !== name) throw new Error("The card changed before selection");
     await select.click(wait);
     const panel = shop(hud).locator("aside").filter({ has: hud.getByTitle(name, { exact: true }) });
     await panel.getByTitle(price, { exact: true }).first().waitFor(wait);

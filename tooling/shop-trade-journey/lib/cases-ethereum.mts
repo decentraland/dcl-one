@@ -4,7 +4,7 @@ import { emailWearable, freeLands, emailLessor, emailRent, emailRentalListing, e
 import { prepare } from "./timing.mts";
 import { LAGGING_LAND, cancelledWearable } from "./stale-buy.mts";
 import { avatarName } from "./profile.mts";
-import { bidderPage, ownerPage, rentalPage, renterPage } from "./watch.mts";
+import { bidderPage, ownerPage, rentalPage, renterPage, sentName } from "./watch.mts";
 import { encodeFunctionData, erc20Abi, erc721Abi, formatEther, keccak256, parseEther, toBytes, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { passLogin, switchNetwork } from "./actor.mts";
@@ -1192,6 +1192,7 @@ function sellsOne(c: Context, { pages, holds: has }: Good): Step[] {
 }
 function sendsOne(c: Context, { holds: has, pages }: Good): Step[] {
   let token!: Token;
+  const name = c.gas && pages.of === SEPOLIA_NAMES;
   return [
     has(c, c.a, (t) => (token = t)),
     {
@@ -1200,14 +1201,22 @@ function sendsOne(c: Context, { holds: has, pages }: Good): Step[] {
       stops: (asked) => transfers(token, c.a.address, c.b.address, true, SEPOLIA)(asked),
       async run(s) {
         await prepare(c, "transfer", c.a, token);
-        await ownerAction(c.a.page, c.sites, token, "owner-transfer", s);
+        if (name) {
+          const { page } = c.a;
+          await inMyItems(c, s, c.a, [token]);
+          await s.shot("The NAME in A's My items before transferring it");
+          await page.locator(`a[href="/shop/token/${token.contract}/${token.tokenId}" i]:visible`).first().click({ timeout: PAGE_MS });
+          await page.getByTestId("owner-transfer").waitFor({ timeout: PAGE_MS });
+          await s.shot("the token's page, as its owner sees it");
+          await page.getByTestId("owner-transfer").click();
+        } else await ownerAction(c.a.page, c.sites, token, "owner-transfer", s);
         await sendTo(c.a.page, c.b.address, s);
         await finishSending(c.a.page, s);
       },
     },
-    ownerPage(c.a, () => token, "sold", "transfer"),
+    name ? sentName(c.a, () => token) : ownerPage(c.a, () => token, "sold", "transfer"),
     ...ownedAfter(c, () => token, { from: c.a, to: c.b }),
-    ...(c.gas && pages.of === SEPOLIA_NAMES ? [{
+    ...(name ? [{
       name: "B returns the same NAME to A. The chain and the Shop show A as its owner",
       part: "after" as const, actor: "Chain", always: true as const,
       async run(s: StepTools) {

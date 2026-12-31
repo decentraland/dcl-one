@@ -343,6 +343,114 @@ export const copyPage = (c: Context, x: Person, token: () => Token, item: () => 
   },
 });
 
+/** Start before the click so even a brief return between screenshots is recorded. */
+export function watchName(path: string) {
+  let seen = false;
+  let gone = false;
+  let returned = false;
+  let loading = true;
+  const read = () => {
+    loading = true;
+    if (location.pathname !== "/shop/my-items" || location.search !== "?section=names") return;
+    const visible = (s: string) => [...document.querySelectorAll<HTMLElement>(s)].filter(el => el.getClientRects().length);
+    const cards = visible('[data-testid="my-items-browse"] [data-testid="shop-asset-tile"]');
+    const present = cards.some(el => [el, ...el.querySelectorAll("a[href]")].some(link =>
+      link instanceof HTMLAnchorElement && link.origin === location.origin && link.pathname.toLowerCase() === path));
+    if (present) {
+      seen = true;
+      if (gone) returned = true;
+    } else {
+      if (visible('[aria-busy="true"], [role="progressbar"]').length ||
+          (!cards.length && !visible('[data-testid="owned-empty"]').some(el => el.innerText.includes("No NAMEs yet")))) return;
+      gone = true;
+    }
+    loading = false;
+  };
+  const observer = new MutationObserver(read);
+  observer.observe(document, { childList: true, subtree: true, attributes: true });
+  read();
+  return { sample() { read(); return { seen, gone, returned, loading }; }, stop() { observer.disconnect(); } };
+}
+
+async function nameShelf(page: Page, path: string, s: StepTools, reload: boolean, time: typeof clock) {
+  const label = "A's My items " + (reload ? "after reloading" : "from the transfer dialog");
+  const watch = await page.evaluateHandle(watchName, path);
+  try {
+    if (!reload) await page.getByTestId("shop-transfer-done").getByRole("button", { name: "Go to my items" }).click({ timeout: PAGE_MS });
+    let missing: number | undefined;
+    let stale: number | undefined;
+    await s.wait(label + " to show the NAME is gone", async () => {
+      const { seen, gone, returned, loading } = await watch.evaluate(w => w.sample());
+      if (returned || (seen && !reload)) {
+        const why = label + (returned ? " showed the NAME again after it disappeared" : " still showed the transferred NAME");
+        await s.shot(why, false);
+        throw new Error(why);
+      }
+      if (seen && stale === undefined) {
+        stale = time.now();
+        s.note(label + " showed the transferred NAME");
+        if (!gone) await s.shot(label + " shows the NAME", false);
+      }
+      if (!gone && stale !== undefined && time.now() - stale >= 10_000)
+        throw new Error(label + " still shows the NAME after ten seconds");
+      if (loading || !gone) return;
+      if (missing === undefined) {
+        missing = time.now();
+        if (stale !== undefined) s.note("The NAME disappeared after " + seconds(missing - stale));
+        await s.shot(label + " without the NAME", false);
+        if ((await watch.evaluate(w => w.sample())).returned) throw new Error(label + " showed the NAME again");
+      }
+      if (reload && time.now() - missing < 30_000) return;
+      if (reload) s.note("The NAME stayed gone for 30 seconds after reloading");
+      return true;
+    }, PAGE_MS + (reload ? 30_000 : 0));
+  } finally {
+    await watch.evaluate(w => w.stop()).catch(() => {});
+    await watch.dispose();
+  }
+}
+
+/** My items → token → transfer → My items. Skip the transfer route in both directions. */
+export const sentName = (x: Person, token: () => Token, time = clock): Step => ({
+  name: "A checks that the NAME is gone from My items and the token has no owner actions without reloading and after reloading",
+  part: "then", actor: x.name, onFailure: "goes on",
+  async run(s) {
+    const { page } = x;
+    const path = pathFor(token());
+    const options = { timeout: PAGE_MS, waitUntil: "domcontentloaded" } as const;
+    const failures: string[] = [];
+    const check = async (probe: () => Promise<void>) => {
+      try { await probe(); }
+      catch (error) {
+        const why = error instanceof Error ? error.message : String(error);
+        s.note(why);
+        failures.push(why);
+      }
+    };
+    const origin = new URL(page.url()).origin;
+    const shelf = origin + "/shop/my-items?section=names";
+    await check(() => nameShelf(page, path, s, false, time));
+    if (page.url() !== shelf) throw new Error([...failures, "Go to my items did not open Names"].join(". "));
+    const read = async () => checkOwner(await ownerView(page, token(), "token"), "sold");
+    await check(async () => {
+      await page.evaluate(() => history.go(-2));
+      await page.waitForURL(u => u.origin === origin && lower(u.pathname) === path, options);
+      await observe(read, s, "token without reloading", true, time);
+    });
+    await check(async () => {
+      await page.evaluate(() => history.go(2));
+      await page.waitForURL(shelf, options);
+      await page.reload({ ...options, waitUntil: "commit" });
+      await nameShelf(page, path, s, true, time);
+    });
+    await check(async () => {
+      await page.goto(origin + path, options);
+      await observe(read, s, "token after reloading", false, time);
+    });
+    if (failures.length) throw new Error(failures.join(". "));
+  },
+});
+
 export const ownerPage = (x: Person, token: () => Token, expected: string, action?: "purchase" | "transfer" | "lost reply"): Step => ({
   name: `${x.name} checks ${action === "transfer" || action === "lost reply" ? "the item after transferring it" : action === "purchase" ? "the item after buying it" : expected === "sold" ? "the item after accepting" : expected === "off" ? "the item off sale" : "the listing for " + expected + " MANA"} without reloading and after reloading`,
   part: "then", actor: x.name, onFailure: "goes on",

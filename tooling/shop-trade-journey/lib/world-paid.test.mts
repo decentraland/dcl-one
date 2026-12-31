@@ -141,3 +141,141 @@ test("the payment gate only admits one matching reservation and one checked rela
   assert.throws(() => gate.take(relay, post));
   assert.throws(() => gate.queue({ to: AMOY.marketplace, data: "0xaa", nonce: 1n, call: "0x" }));
 });
+
+test("one new copy is required even if A already owned two and the index lags", async () => {
+  const { oneMoreCopy } = await import("./world-paid.mts");
+  const check = (before: number, ...counts: number[]) => oneMoreCopy({
+    note() {},
+    async wait<T>(label: string, probe: () => Promise<T | undefined>) {
+      while (counts.length) {
+        const value = await probe();
+        if (value !== undefined) return value;
+      }
+      throw new Error(label);
+    },
+  }, before, async () => counts.shift()!);
+  assert.match(await check(0, 1), /0 before Buy.*1/);
+  assert.match(await check(2, 2, 3), /2 before Buy.*3/);
+  await assert.rejects(check(2, 2, 2), /from 2 to 3/);
+  await assert.rejects(check(2, 4), /had 2.*has 4/);
+  await assert.rejects(check(2, 1), /had 2.*has 1/);
+});
+
+test("selects an unowned card first, uses a known copy as fallback and stops on an unreadable count", async t => {
+  const { copies } = await import("./world-balance.mts");
+  const { selectItem } = await import("./world-purchase.mts");
+  const { findPaidItem } = await import("./world-paid.mts");
+  const sites = "https://shop.example";
+  const selected: string[] = [], searches: string[] = [];
+  let totals: (number | undefined)[] = [2, 0];
+  const rows = ["Hat", "Gloves"].map((name, i) => ({ name, category: "wearable", contractAddress: card.contract,
+    itemId: String(i), priceCredits: 3, manaWei: parseEther("1").toString(), available: 2, listingType: "primary",
+    acquisition: "store", chainId: AMOY.chain.id }));
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const n = new URL(url).searchParams.get("itemId");
+    return Response.json({ total: totals[Number(n)] });
+  });
+  const control = {
+    first: () => control, last: () => control, or: () => control, filter: () => control, waitFor: async () => {},
+    getByTitle: () => control, getByRole: () => control, getByText: () => control, locator: () => control,
+    isVisible: async () => false, getAttribute: async () => "3 Credits",
+    all: async () => rows.map(row => ({ locator: () => ({ textContent: async () => row.name, click: async () => selected.push(row.name) }),
+      getByTitle: () => control, evaluate: async () => "" })),
+  };
+  const choose = () => selectItem(control as never, sites, async () => rows, "wearable", () => true,
+    async item => await copies(sites, buyer, item) ? "fallback" : true);
+  const search = async (term: string) => { searches.push(term); };
+  assert.equal((await findPaidItem("IW-02", choose, search)).card.name, "Gloves");
+  totals = [2, 1];
+  assert.equal((await choose()).card.name, "Hat");
+  totals = [2, undefined];
+  await assert.rejects(findPaidItem("IW-02", choose, search), /number of copies/);
+  assert.deepEqual(selected, ["Gloves", "Hat"]);
+  assert.deepEqual(searches, []);
+  const { Waiting } = await import("./evidence.mts");
+  totals = [0, 1];
+  const missing = async () => {
+    if (searches.length < 2) throw new Waiting("No eligible item");
+    return choose();
+  };
+  await assert.rejects(findPaidItem("IW-03", missing, search), Waiting);
+  assert.equal((await findPaidItem("IW-02", missing, search)).card.name, "Hat");
+  assert.deepEqual(searches, ["Hat", "Boxing Gloves"]);
+});
+
+test("the same one-Credit emote on the older marketplace is still refused", async t => {
+  const { cardFor } = await import("./world-guard.mts");
+  const { AMOY_TRADE_CONTRACTS } = await import("./contracts.mts");
+  const row = { category: "emote", contractAddress: card.contract, itemId: card.itemId, name: "Wave", priceCredits: 1,
+    available: 2, listingType: "primary", acquisition: "trade", chainId: AMOY.chain.id, tradeId: "sale" };
+  let contract: string = AMOY_TRADE_CONTRACTS[2]!;
+  t.mock.method(globalThis, "fetch", async () => Response.json({ data: {
+    id: row.tradeId, contract, signer: buyer, signature: "0xaa", chainId: row.chainId,
+    sent: [{ assetType: 4, contractAddress: row.contractAddress, itemId: row.itemId }],
+    received: [{ assetType: 1, contractAddress: AMOY.mana, amount: parseEther("1").toString(), beneficiary: buyer }],
+  } }));
+  assert.equal(await cardFor("https://shop.example", row), undefined);
+  contract = AMOY.marketplace;
+  assert.equal((await cardFor("https://shop.example", row))?.trade?.id, row.tradeId);
+});
+
+for (const first of ["response", "heading"]) test("a settled old wearable grid cannot finish a search before its " +
+  (first === "response" ? "heading" : "listing response"), async () => {
+  const { searchSales } = await import("./world-paid.mts");
+  const sites = "https://shop.example";
+  const input = "Boxing Gloves";
+  const row = { name: input, acquisition: "store", priceCredits: 3 };
+  const path = sites + "/shop-api/v3/catalog/unified?groupBy=item&category=wearable&onSale=true&skip=0&search=boxing+gloves";
+  let heading!: () => void, response!: () => void;
+  let gridReads = 0, selected = false, filters = false;
+  const grid = {
+    first: () => grid, or: () => grid,
+    async waitFor() { gridReads++; },
+  };
+  const shop = {
+    getByRole(role: string, options: { name: string; checked?: boolean }) {
+      if (role === "button") return { click: async () => { filters = !filters; } };
+      if (role === "radiogroup") return shop;
+      assert.equal(role, "radio");
+      assert.equal(options.name, "On sale");
+      assert.ok(filters);
+      return { click: async () => { selected = true; }, waitFor: async () => assert.equal(options.checked, selected) };
+    },
+    getByPlaceholder: () => ({
+      fill: async (name: string) => { assert.ok(selected && !filters && response); assert.equal(name, input); },
+      press: async () => {},
+    }),
+    getByText: (match: RegExp | string) => typeof match === "string" ? grid : {
+      filter: ({ hasText }: { hasText: string }) => ({
+        waitFor: () => new Promise<void>(resolve => {
+          assert.ok(!match.test("Results for ‘boxing gloves’"));
+          assert.ok(match.test("Results for ‘boxing gloves’ (1)"));
+          assert.equal(hasText, input);
+          heading = resolve;
+        }),
+      }),
+    },
+    // The old grid is already visible and reports aria-busy=false throughout the debounce.
+    locator: () => grid,
+  };
+  const hud = {
+    getByRole: () => shop,
+    page: () => ({ waitForResponse: (matches: (r: { url(): string }) => boolean) => new Promise(resolve => {
+      for (const other of [path.replace("unified", "items"), path.replace("boxing+gloves", "hat"),
+        path.replace(sites, "https://other.example"), path.replace("wearable", "emote"), path.replace("skip=0", "skip=48"),
+        path.replace("onSale=true", "onSale=false"), path.replace("groupBy=item", "groupBy=collection")])
+        assert.equal(matches({ url: () => other }), false);
+      assert.ok(matches({ url: () => path }));
+      response = () => resolve({ ok: () => true, json: async () => ({ data: [row] }) });
+    }) }),
+  };
+  const pending = searchSales(hud as never, sites, input, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(gridReads, 0);
+  (first === "response" ? response : heading)();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(gridReads, 0);
+  (first === "response" ? heading : response)();
+  assert.deepEqual(await pending, [row]);
+  assert.equal(gridReads, 1);
+});

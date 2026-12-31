@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { CASES } from "./cases.mts";
 import { onPaper } from "./scenarios.mts";
 import { parseEther } from "viem";
-import { SEPOLIA_LAND, SEPOLIA_RENTALS } from "./contracts.mts";
+import { SEPOLIA_LAND, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
 import { outcome, type RunRecord } from "./report.mts";
 import { SEPOLIA } from "./places.mts";
 import { rents } from "./stops.mts";
@@ -196,4 +196,106 @@ describe("what the owner sees", () => {
       assert.ok(steps.every((s) => s.onFailure === "goes on"), id);
     }
   });
+});
+
+describe("A's NAME after a transfer", () => {
+  it("checks A's My items before B's and before returning the NAME, only for a real transfer", () => {
+    const row = CASES.find(s => s.id === "UC-33c")!;
+    const paid = onPaper(row, true);
+    const sender = paid.findIndex(step => step.actor === "A" && step.name.includes("My items"));
+    assert.equal(paid[sender - 1]?.stops instanceof Function, true);
+    assert.equal(paid[sender]?.onFailure, "goes on");
+    assert.ok(paid.findIndex(step => step.name === "B sees it in My items") > sender);
+    assert.ok(paid.at(-1)?.always);
+    assert.ok(!onPaper(row).some(step => step.actor === "A" && step.name.includes("My items")));
+  });
+
+  for (const test of ["empty", "another NAME", "still there", "loading", "briefly back", "stays back", "returns later"]) {
+    it("checks the first view and watches the reload — " + test, async () => {
+      const { runInNewContext } = await import("node:vm");
+      const { sentName, watchName } = await import("./watch.mts");
+      const token = { contract: SEPOLIA_NAMES, tokenId: "7" };
+      const path = "/shop/token/" + token.contract + "/7";
+      const shelf = "/shop/my-items?section=names";
+      const origin = "https://shop.example";
+      let url = origin + path + "/transfer", now = 0, reload = -1;
+      const visits: string[] = [], notes: string[] = [];
+      let mutation!: () => void;
+      class Link {
+        origin = origin;
+        pathname: string;
+        constructor(pathname: string) { this.pathname = pathname; }
+        querySelectorAll() { return []; }
+        getClientRects() { return [1]; }
+      }
+      const show = () => reload < 0 ? test === "still there" :
+        test === "stays back" || (test === "briefly back" && now - reload < 2000);
+      let flash = false;
+      const page = {
+        url: () => url,
+        getByTestId: (id: string) => {
+          assert.equal(id, "shop-transfer-done");
+          return { getByRole: (_: string, opts: { name: string }) => ({ click: async () => {
+            assert.equal(opts.name, "Go to my items");
+            visits.push("Names");
+            url = origin + shelf;
+            mutation();
+          } }) };
+        },
+        evaluateHandle: async (start: typeof watchName, target: string) => {
+          const state = runInNewContext("(" + start.toString() + ")", {
+            get location() { return new URL(url); },
+            HTMLAnchorElement: Link,
+            MutationObserver: class { constructor(f: () => void) { mutation = f; } observe() {} disconnect() {} },
+            document: { querySelectorAll(selector: string) {
+              if (selector.includes("shop-asset-tile")) {
+                if (flash || show()) return [new Link(path.toUpperCase())];
+                if (test === "another NAME") return [new Link(path + "0")];
+              }
+              if (selector.includes("owned-empty") && test !== "loading")
+                return [{ innerText: "No NAMEs yet", getClientRects: () => [1] }];
+              return [];
+            } },
+          })(target);
+          return { evaluate: async (fn: (value: unknown) => unknown) => fn(state), dispose: async () => {} };
+        },
+        evaluate: async (fn: () => void, args?: unknown) => {
+          if (args) return { ...off, actions: [] };
+          runInNewContext("(" + fn.toString() + ")()", { history: { go(n: number) {
+            assert.equal(Math.abs(n), 2);
+            visits.push(n < 0 ? "token" : "Names");
+            url = origin + (n < 0 ? path : shelf);
+          } } });
+        },
+        waitForURL: async (u: string | ((url: URL) => boolean)) => assert.ok(typeof u === "string" ? u === url : u(new URL(url))),
+        reload: async () => { reload = now; visits.push("reload Names"); },
+        goto: async (next: string) => { url = next; visits.push("fresh token"); },
+      };
+      const time = { now: () => now, pause: async (ms: number) => { now += ms; } };
+      const run = sentName({ page } as never, () => token, time).run({
+        note: (note: string) => notes.push(note), shot: async () => {},
+        wait: async (label: string, probe: () => Promise<unknown>, limit: number) => {
+          const end = now + limit;
+          while (now < end) {
+            if (await probe()) return;
+            now += 1000;
+            if (test === "returns later" && reload >= 0 && now - reload === 15_000) {
+              flash = true; mutation(); flash = false; mutation();
+            }
+          }
+          throw new Error("Timed out waiting for " + label);
+        },
+      } as never);
+      if (test === "still there") await assert.rejects(run, /still showed/);
+      else if (test === "loading") await assert.rejects(run, /Timed out/);
+      else if (test === "stays back") await assert.rejects(run, /ten seconds/);
+      else if (test === "returns later") await assert.rejects(run, /again/);
+      else {
+        await run;
+        assert.ok(now - reload >= 30_000);
+        if (test === "briefly back") assert.ok(notes.some(n => n.includes("disappeared after 2s")));
+      }
+      assert.deepEqual(visits, ["Names", "token", "Names", "reload Names", "fresh token"]);
+    });
+  }
 });

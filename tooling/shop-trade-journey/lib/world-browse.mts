@@ -122,7 +122,7 @@ async function show(hud: Frame, label: string) {
   return label;
 }
 
-async function search(hud: Frame, name: string) {
+export async function search(hud: Frame, name: string) {
   const shop = hud.getByRole("dialog", { name: /^Shop$/i });
   const input = shop.getByPlaceholder("Search", { exact: true });
   await input.fill(name, wait);
