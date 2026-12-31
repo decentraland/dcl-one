@@ -19,6 +19,32 @@ const ETHEREUM = [SEPOLIA_MASKS, SEPOLIA_NAMES, SEPOLIA_LAND, SEPOLIA_ESTATES];
 export const lateRemoval = (token: Token, expected: string) =>
   expected === "off" && ETHEREUM.some(contract => lower(token.contract) === contract) ? { settleMs: REMOVAL_MS, reloadEvery: 30_000 } : {};
 
+/** After a purchase on Ethereum, the page can say for some minutes that it was bought, and only then give its owner what it can do.
+ * Meanwhile it must not sell the same token again. */
+export async function optionsCome(page: { reload(options: { waitUntil: "domcontentloaded"; timeout: number }): Promise<unknown> }, read: () => Promise<{ buy: boolean; options: boolean; shown: string }>, s: Capture, start: number, time = clock): Promise<string> {
+  let loaded = time.now(), last = "the page couldn't be read";
+  for (;;) {
+    const seen = await read().catch(() => undefined);
+    const took = time.now() - start;
+    if (seen) last = seen.shown;
+    if (seen?.buy) throw new Error(`the page offers to buy the token again ${seconds(took)} after the purchase — ${last}`);
+    if (seen?.options && took <= REMOVAL_MS) {
+      s.note(`the owner's options came ${seconds(took)} after the purchase — ${last}`);
+      await s.shot("the token's page with what its owner can do");
+      return took > PAGE_MS ? `Late: the page took ${seconds(took)} to show what its owner can do` : `The page showed what its owner can do in ${seconds(took)}`;
+    }
+    if (took >= REMOVAL_MS) {
+      await s.shot("the token's page after " + seconds(took));
+      throw new Error(`the owner's options didn't come in ${seconds(REMOVAL_MS)} — ${last}`);
+    }
+    if (time.now() - loaded >= 30_000) {
+      await page.reload({ waitUntil: "domcontentloaded", timeout: PAGE_MS }).catch(() => undefined);
+      loaded = time.now();
+    }
+    await time.pause(1000);
+  }
+}
+
 /** A change during the watch gets the same time to settle as the first view. */
 export async function observe(read: () => Promise<Reading>, s: Capture, label: string, watch: boolean, time = clock, settleMs = PAGE_MS) {
   const start = time.now();
@@ -514,6 +540,7 @@ export const ownerPage = (x: Person, token: () => Token, expected: string, actio
   part: "then", actor: x.name, onFailure: "goes on",
   async run(s) {
     const { page } = x;
+    const start = clock.now();
     const t = token();
     const path = pathFor(t);
     const land = [SEPOLIA_LAND, SEPOLIA_ESTATES].some((contract) => lower(t.contract) === contract);
@@ -540,9 +567,24 @@ export const ownerPage = (x: Person, token: () => Token, expected: string, actio
     }, s, buyer ? view + " in the buying tab" : view, clock, {
       ...(action ? {} : lateRemoval(t, expected)),
       after: async label => {
-        if (buyer?.measure && label.endsWith("without reloading")) await visitShelf(page, path, land, buyer, s);
+        if (!label.endsWith("without reloading") || !(buyer?.measure || buyer?.settles)) return;
+        await visitShelf(page, path, land, buyer, s);
+        if (buyer.settles && !buyer.first && !buyer.published) throw new Error("My items doesn't show the purchase first, as “Just bought”, in the browser that bought it");
       },
     });
+    let said: string | undefined;
+    if (buyer?.settles) {
+      try {
+        said = await optionsCome({ reload }, async () => {
+          const seen = await ownerView(page, t, view, true);
+          const { ok, shown } = checkOwner(seen, expected, !!x.mail, true);
+          return { buy: !!seen.buy, options: ok && !seen.notice, shown };
+        }, s, start);
+      } catch (e) {
+        failures.push(e instanceof Error ? e.message : String(e));
+      }
+    }
     if (failures.length) throw new Error(failures.join(". "));
+    return said;
   },
 });

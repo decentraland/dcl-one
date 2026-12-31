@@ -8,7 +8,7 @@ import { outcome, type RunRecord } from "./report.mts";
 import { SEPOLIA } from "./places.mts";
 import { rents } from "./stops.mts";
 import { emailRentNotice, rentChoices } from "./land.mts";
-import { checkOwner, checkRentPrice, checkRentTerms, justListedForRent, landOffSale, landSalePrice, lateRemoval, observe, REMOVAL_MS, rentalPage, renterPage, watchAndReload, type OwnerView } from "./watch.mts";
+import { checkOwner, checkRentPrice, checkRentTerms, justListedForRent, landOffSale, landSalePrice, lateRemoval, observe, optionsCome, REMOVAL_MS, rentalPage, renterPage, watchAndReload, type OwnerView } from "./watch.mts";
 
 const listed: OwnerView = { view: "token", ready: true, price: "1.5", actions: ["Edit price", "Remove from sale"] };
 const off = { ...listed, price: "", actions: ["Transfer", "Resell item"] };
@@ -553,5 +553,51 @@ describe("a listing taken down on Ethereum", () => {
   it("doesn't change any other watch", () => {
     assert.deepEqual(lateRemoval(token, "1.5"), {});
     assert.deepEqual(lateRemoval({ contract: "0x" + "a".repeat(40), tokenId: "1" }, "off"), {});
+  });
+});
+
+describe("what the owner can do after a purchase on Ethereum", () => {
+  const run = async (states: (at: number) => { buy: boolean; options: boolean; shown: string }) => {
+    let at = 0, reloads = 0;
+    const notes: string[] = [];
+    const time = { now: () => at, pause: async (ms: number) => { at += ms; } };
+    const page = { reload: async () => { reloads++; } };
+    let said = "";
+    const error = await optionsCome(page, async () => states(at), { note: (n: string) => { notes.push(n); }, shot: async () => undefined } as never, 0, time as never).then((s) => { said = s; return ""; }, (e: Error) => e.message);
+    return { error, said, notes, reloads };
+  };
+  const bought = { buy: false, options: false, shown: "You bought this" }, options = { buy: false, options: true, shown: "Transfer, Resell item" };
+  it("waits through the message, opens the page again now and then, and says how late it was", async () => {
+    const { error, said, reloads } = await run((at) => (at < 205_000 ? bought : options));
+    assert.equal(error, "");
+    assert.match(said, /^Late: the page took 205s/);
+    assert.equal(reloads, 6);
+  });
+  it("isn't late within a minute", async () => {
+    assert.match((await run((at) => (at < 20_000 ? bought : options))).said, /^The page showed .* in 20s$/);
+  });
+  it("fails when they don't come in 5 minutes", async () => {
+    assert.match((await run(() => bought)).error, /didn't come in 300s — You bought this/);
+  });
+  it("fails at once when the page would sell the same token again", async () => {
+    const { error } = await run((at) => (at < 10_000 ? bought : { ...bought, buy: true, shown: "Buy" }));
+    assert.match(error, /offers to buy the token again 10s after/);
+  });
+});
+
+describe("which buying tabs are followed until the owner can use the item", () => {
+  const followed = async (id: string, chain: number, gas = true) => {
+    const { measureRun } = await import("./timing.mts"), { buyingTabs } = await import("./buying-tab.mts");
+    const page = {};
+    measureRun({ gas, chain: { chain: { id: chain } }, a: {}, b: { page } } as never, { scenario: id } as never, false, false);
+    return buyingTabs.get(page as never)?.settles;
+  };
+  it("follows every purchase with gas on Ethereum", async () => {
+    for (const id of ["UC-25c", "UC-29h", "UC-33a", "UC-43b"]) assert.equal(await followed(id, SEPOLIA.chain.id), true, id);
+  });
+  it("leaves alone the timed purchases, Polygon and the runs that send nothing", async () => {
+    assert.equal(await followed("UC-25a", SEPOLIA.chain.id), false);
+    assert.equal(await followed("UC-01a", 80002), undefined);
+    assert.equal(await followed("UC-33a", SEPOLIA.chain.id, false), undefined);
   });
 });

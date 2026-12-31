@@ -13,6 +13,8 @@ export function cardState(cards: { matches: boolean; bought: boolean }[]) {
 
 type Visit = {
   measure: boolean;
+  /** My items must show the purchase, and the token's page must get to what its owner can do. */
+  settles?: boolean;
   onToken?: boolean;
   opened?: number;
   first?: number;
