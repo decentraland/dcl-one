@@ -30,7 +30,7 @@ test('Jump triggers and held state follow the scene action stream', async (t) =>
       totalRuntimeF64: totalRuntime, sceneHidden: false })
     AvatarMovementInfo.createOrReplace(player, { stepTime: seconds, previousStepTime,
       requestedVelocity: requested, actualVelocity: actual, externalVelocity: zero,
-      activeAvatarLocomotionSettings: undefined, activeInputModifier: undefined, controlled: true })
+      activeAvatarLocomotionSettings: undefined, activeInputModifier: undefined, controlled: true, hidden: false })
     // The test world has a flat floor at y = 0.
     for (const [entity, ray, transform] of engine.getEntitiesWith(Raycast, Transform)) {
       if (ray.direction?.$case !== 'globalDirection' || ray.direction.globalDirection.y !== -1) continue
