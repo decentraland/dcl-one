@@ -73,7 +73,8 @@ mod tests {
                     VIDEO.len()
                 );
                 stream.write_all(head.as_bytes()).unwrap();
-                stream.write_all(VIDEO).unwrap();
+                // a client that refuses the status may hang up before the body
+                let _ = stream.write_all(VIDEO);
             }
         });
         address

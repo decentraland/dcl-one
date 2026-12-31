@@ -12,6 +12,7 @@ pub use dcl_imposter_tiles::{
 };
 use dcl_imposter_tiles::{Spec, SpecImposter};
 use ipfs::{ipfs_path::IpfsPath, IpfsIo};
+use platform::JoinRelativeExt;
 use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 
@@ -396,12 +397,13 @@ async fn unpack<T: AsRef<[u8]>>(
     for i in indices {
         let (path, data) = {
             let mut file = zip.by_index(i)?;
-            let name = file
+            let path = file
                 .enclosed_name()
+                .and_then(|name| root.join_relative(name))
                 .ok_or(anyhow::anyhow!("bad filename in zip?"))?;
             let mut data = Vec::default();
             file.read_to_end(&mut data)?;
-            (root.join(name), data)
+            (path, data)
         };
         #[cfg(not(target_arch = "wasm32"))]
         ipfs::publish_cache_file(&path, &data).await?;
