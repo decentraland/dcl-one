@@ -1660,6 +1660,10 @@
       "path": "library/shop/land",
       "entries": [
         {
+          "name": "api.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "api.ts",
           "kind": "regular"
         },

@@ -10,6 +10,7 @@ import type { NftsResponseBody } from "@catalyst-api/market/NftsResponseBody";
 import { isShopApiError } from "../api/client";
 import { readPages, type PagesOptions } from "../api/pages";
 import { type ShopClient } from "../api/shop";
+import { isHeldByRentals, isRentalCancelled } from "./rentalTerms";
 
 export type { NftResult };
 
@@ -196,16 +197,20 @@ export async function fetchLandNfts(
 }
 
 /**
- * One LAND, estate or NAME token with its open order and rental (upstream `fetchOne`). The rental is the newest one open or
- * taken: the node answers only an open one unless it is asked, and an ended one is how its lessor claims the LAND back.
+ * One LAND, estate or NAME token with its open order and rental (upstream `fetchOne`). The rental is the newest one: the
+ * node answers only an open one unless it is asked. An ended one is how its lessor claims the LAND back, and so is one
+ * listed again after it and taken down or expired, but only while the Rentals contract holds the LAND. One already claimed
+ * is asked for so that no older one stands in for it, and is never answered.
  */
 export async function fetchNftResult(
   contractAddress: string,
   tokenId: string,
   { client, signal }: { client: ShopClient; signal?: AbortSignal },
 ): Promise<NftResult | null> {
-  const body = await client.market.nfts<NftsResponseBody>({ contractAddress: contractAddress.toLowerCase(), tokenId, first: 1, rentalStatus: ["open", "executed"] }, { signal });
-  return body?.data?.[0] ?? null;
+  const body = await client.market.nfts<NftsResponseBody>({ contractAddress: contractAddress.toLowerCase(), tokenId, first: 1, rentalStatus: ["open", "executed", "cancelled", "claimed"] }, { signal });
+  const found = body?.data?.[0] ?? null;
+  const over = found?.rental && (found.rental.status === "claimed" || (isRentalCancelled(found.rental) && !isHeldByRentals(found.nft)));
+  return found && over ? { ...found, rental: null } : found;
 }
 
 /** A page of the account's own LAND, parcels and estates together, the newest first. */

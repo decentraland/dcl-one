@@ -28,7 +28,7 @@ public assets and APIs only it used (`/api/creator-hub/*`, `/api/screens/v1/crea
   `dcl-scene-cli start` prints, goes to `/download/creator-hub`.
 - **Builder links.** `/builder/scenes`, `/builder/worlds`, `/builder/pool`, `/builder/create-scene`
   and the scene editor go to `/create`; `/builder/land` and `/builder/names` go to the account's
-  assets (`/profile/me/assets`), and `/builder/land/:id` to that LAND's Shop manage page.
+  assets (`/profile/me/assets`), and `/builder/land/:id` to that LAND's page in the Shop.
 - **Site links.** Links that sent people to build or publish a scene, or to manage a World, go to
   `/download/creator-hub`: the navigation's Publish LAND, the profile's Manage World, the Shop's
   LAND, rental and NAME pages and, outside the mobile app, the NAME purchase's "Use it for your
