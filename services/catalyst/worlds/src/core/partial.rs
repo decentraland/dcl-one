@@ -1721,7 +1721,8 @@ async fn run_cleanup(
 
 /// Whether the store holds a file at `key`, not withheld. One stat through the store's handle.
 /// Its age says nothing: a writer that names a stored file checks it again under the shared side
-/// of the store lock, held to its commit, so it finds an unlinked one gone.
+/// of the store lock, held to its commit, so it finds an unlinked one gone. The exception is
+/// `tooling/migration`'s two picture copies, which take no lock (its README, "Pictures and `serve`").
 async fn stored(
     state: &CoreState,
     key: &str,

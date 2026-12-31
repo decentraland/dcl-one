@@ -174,6 +174,10 @@ backing trees. See the guide's
   value to disable the fallback. Run the copy before switching API traffic,
   then `blobs events --verify` (`services/catalyst/docs/events.md`, "Cutover by import";
   `sources/events/MAPPING.md`).
+- **Pictures and `serve`.** The two copies above take no store lock. When `serve` removes an
+  expired partial upload that held the same bytes between a copy and its row, the row names a
+  missing file. `blobs events` copies such a poster again; a community needs its
+  `social.community_thumbnails` row deleted first.
 - **Badge schema.** The badges steps need the badge catalog schema
   (publication columns, `criteria_steps`, the progress document,
   `social.presence_badges`) and stop without it.
