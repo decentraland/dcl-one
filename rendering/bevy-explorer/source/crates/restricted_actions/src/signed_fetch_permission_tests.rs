@@ -183,6 +183,29 @@ fn stopping_a_wearable_cancels_signing_even_if_the_prompt_is_approved() {
 }
 
 #[test]
+fn a_portable_registered_as_a_wearable_after_spawn_follows_the_wearable_rule() {
+    let (mut app, origin) = app(Some(PortableKind::Scene));
+    let mut portables = app.world_mut().resource_mut::<PortableScenes>();
+    let mut source = portables.remove(HASH).unwrap();
+    source.kind = wearable();
+    portables.insert(HASH.into(), source);
+
+    let denied = request(&mut app, &origin, false).try_recv().unwrap();
+    assert_eq!(denied.unwrap_err(), "User denied fetch request");
+
+    set_fetch(&mut app, PermissionValue::Ask);
+    let mut answer = request(&mut app, &origin, true);
+    let prompt = next_prompt(&mut app);
+    app.world_mut()
+        .resource_mut::<PortableScenes>()
+        .remove(HASH);
+    prompt.sender.send(true);
+    app.update();
+    assert!(answer.try_recv().unwrap().is_err());
+    assert!(app.world().resource::<Signed>().0.is_empty());
+}
+
+#[test]
 fn a_world_kept_alive_after_its_portable_stops_can_still_sign() {
     let (mut app, origin) = app(Some(PortableKind::Scene));
     app.world_mut()

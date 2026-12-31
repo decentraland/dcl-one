@@ -2734,36 +2734,35 @@ struct SceneSignatures<'w, 's> {
 impl SceneSignatures<'_, '_> {
     fn for_each_authorized(&mut self, mut sign: impl FnMut(SceneSignature)) {
         let server = scene_storage::serves(self.delegations.as_deref());
-        // Only a wearable must still be registered. A world can outlive its portable entry.
-        let active = |entity, request: &SceneSignature| {
+        let active = |entity, request: &SceneSignature, pending: bool| {
             if request.response.is_cancelled() {
                 return None;
             }
-            let live = self.scenes.get(entity).ok().filter(|(scene, wearable)| {
+            let wearable = self
+                .portables
+                .get(&request.scene)
+                .is_some_and(PortableSource::is_smart_wearable);
+            let live = self.scenes.get(entity).is_ok_and(|(scene, marked)| {
                 // The permission and the signed metadata must name the same scene after a wait.
                 if scene.hash != request.scene {
                     return false;
                 }
-                if !*wearable {
-                    return true;
+                if !wearable {
+                    // An ordinary world can outlive a portable entry. A scene loaded as a
+                    // wearable or waiting on a wearable prompt must still be registered.
+                    return !marked && !pending;
                 }
-                // Permission skips realm rules based on the context captured at load. The
-                // registry tells us whether the wearable is still running now.
-                scene.is_portable
-                    && !scene.broken()
-                    && self
-                        .portables
-                        .get(&scene.hash)
-                        .is_some_and(PortableSource::is_smart_wearable)
+                // Permission skips realm rules based on the context captured at load.
+                scene.is_portable && !scene.broken()
             });
-            if live.is_none() {
+            if !live {
                 request.response.send(Err("Scene not found".into()));
             }
-            live
+            live.then_some(wearable)
         };
         self.permissions
             .pending
-            .retain(|(request, _, entity, ..)| active(*entity, request).is_some());
+            .retain(|(request, _, entity, ..)| active(*entity, request, true).is_some());
         for ev in self.events.read() {
             let (RpcOrigin::Scene { entity, hash }, Some(request)) =
                 (&ev.origin, signature_request(&ev.call, server))
@@ -2797,7 +2796,7 @@ impl SceneSignatures<'_, '_> {
                 hash_payload,
                 response: request.response.clone(),
             };
-            let Some((_, wearable)) = active(*entity, &signature) else {
+            let Some(wearable) = active(*entity, &signature, false) else {
                 continue;
             };
             if wearable {
