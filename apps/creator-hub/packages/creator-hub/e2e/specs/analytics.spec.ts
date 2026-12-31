@@ -84,6 +84,6 @@ test.describe('analytics (signed out)', { tag: '@offline' }, () => {
       .locator(`${SIGN_IN_CARD} button`)
       .evaluate(el => getComputedStyle(el).height);
 
-    expect(height).toBe('46px');
+    expect(height).toBe('48px');
   });
 });

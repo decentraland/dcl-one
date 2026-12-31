@@ -84,7 +84,7 @@ Read `.ai/skills/figma/SKILL.md` before pulling a frame. It covers the Figma MCP
 | Button tones | Buttons | primary Ruby; secondary White 10, hover White 20; outline an inset 1px White 40; disabled the whole button at 40% | same |
 | Editor button | Buttons | 26px, 6px radius, 10 / 600 uppercase; the outlined one has a White 40 line and no fill | inspector `AddButton` |
 | Page and section title | Section Title Bar `20448:15585` | 24 / 600 on a 40px row (32px for a section), 32px between blocks | Creator Hub `Title` (`level`, `actions`) |
-| Empty view | Layouts `22195:1573` | 80px icon, title 24 / 600, text 16 / 150%, 24px gaps, one 46px button; outlined for Sign in, which also has its own icon | Creator Hub `ManagePage/EmptyState` (`size`: `section`, `page`), `SignInCard` |
+| Empty view | Layouts `22195:1573` | 80px icon, title 24 / 600, text 16 / 150%, 24px gaps, one 46px button; the page-size one, for Sign in: title 30, 20px gaps, one outlined 48px button | Creator Hub `ManagePage/EmptyState` (`size`: `section`, `page`), `SignInCard` |
 | Learn and More cards | Cards `20910:7505` | White 5 fill, White 10 line, 16px radius, title 20 / 600, text 14 Silver on two lines | Creator Hub `ContentCard` |
 | Modal | Modals `21457:14856` | 600px wide, Shadow fill with two glows, White 10 line, 24px radius, padding 48 / 64, title 22 / 600 | Creator Hub `Modals/Modal`, inspector `Modal--glow` |
 | Editor title bar | Title Bar `22373:27214` | 50px on Black, title 18 / 600, 32px buttons with 16px icons and 13 / 700 labels | Creator Hub `EditorPage` |
