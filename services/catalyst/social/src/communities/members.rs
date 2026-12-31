@@ -608,6 +608,15 @@ pub async fn add_member(
         Err(r) => return r,
     };
     let uuid = try_resp!(parse_community_id(&id));
+    finish_in_task(store_join(state, id, uuid, signer)).await
+}
+
+async fn store_join(
+    state: SharedState,
+    id: String,
+    uuid: CommunityId,
+    signer: Address,
+) -> Response {
     let mut guard = try_resp!(map_db(acquire_membership(&state.pool, uuid).await));
     let mut tx = try_resp!(map_db(guard.begin().await));
     try_resp!(map_db(
