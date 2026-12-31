@@ -167,7 +167,7 @@ the first, `#0`, only its time undrawn counts: B, connected since the case befor
 `--cell` pools it whole) or, without marks, the recording's file name up to `__`, whose rest but a trailing
 `_s<seed>` must be the same in each recording of the case: a matrix's scenarios (`clean__reverse`, `clean__stops`) are no repeats of one case, and exit 2. `--alias <label>=<case>` names a
 label's case. `--min-fps <fps>` leaves out the runs whose observer drew fewer frames a second, over its start or after
-it, and lists them. The runs of a case are measured alike, all in two parts or all whole, as the reference's or,
+it, and, writing a reference, those that never draw A, and lists them. The runs of a case are measured alike, all in two parts or all whole, as the reference's or,
 writing one, as most of the case's; the others are left out and listed. The file has a line per case and one per run:
 
   {"format": "dcl-replication-reference/6",
@@ -1589,6 +1589,7 @@ def opens_in_band(B, t0, t1):
 # its number goes up when a metric's meaning changes: a file with the old values is refused, not compared
 REFERENCE_FORMAT = 'dcl-replication-reference/6'
 NO_WINDOW = 'no window to measure'
+NEVER_DRAWN = 'never draws the player'  # no run to hold a layer to
 SESSION = ('resyncs', 'disconnect_share')  # what no recording carries
 
 
@@ -1610,7 +1611,8 @@ def case_runs(windows, aliases=None, min_fps=0.0, lost=(), split=None):
     """({case: [(run name, raw)]}, {case: [dropped]}) of [(input, segment, raw)]: one run per input and case, its
     repeats pooled (see the docstring), of the first of short ones only its time undrawn, its start kept only on a new
     session. `lost` is [(input, segment)] of those without a window, dropped too, as is a run not measured in parts, or
-    whole, as its case is: `split` ({case: bool}), or as most of the case's runs are, in parts for a tie."""
+    whole, as its case is: `split` ({case: bool}), or as most of the case's runs are, in parts for a tie. Without a
+    `split`, for a new reference, `min_fps` also leaves out a run that never draws the player."""
     def case_of(name, segment):
         label = input_name(name).split('__')[0] if segment == 'all' else segment.split('#')[0]
         return (aliases or {}).get(label, label)
@@ -1660,7 +1662,9 @@ def case_runs(windows, aliases=None, min_fps=0.0, lost=(), split=None):
                        f"stopped early: {raw['window_s']:.1f} s, too short to measure its start apart"
                        if raw['window_s'] < START_WINDOW else 'nothing to measure after its start')
                 dropped[case].append({'input': input_name(name), 'why': why})
-            elif min_fps and not fps >= min_fps:
+            elif min_fps and fps != fps and split is None:
+                dropped[case].append({'input': input_name(name), 'why': NEVER_DRAWN})
+            elif min_fps and fps < min_fps:  # one that never draws the player has no rate: its time undrawn fails it
                 dropped[case].append({'input': input_name(name), 'b_fps': fps})
             else:
                 runs[case].append((input_name(name), raw))
@@ -1933,7 +1937,7 @@ def main():
     code = 0
     if a.write_reference or a.reference:
         reference = read_reference(a.reference) if a.reference else {}
-        split = {case: bool(c.get('split')) for case, c in reference.items()}
+        split = {case: bool(c.get('split')) for case, c in reference.items()} if a.reference else None
         runs, dropped = case_runs(windows, aliases, a.min_fps, lost, split)
         if a.write_reference:
             for case, left_out in sorted(dropped.items()):
