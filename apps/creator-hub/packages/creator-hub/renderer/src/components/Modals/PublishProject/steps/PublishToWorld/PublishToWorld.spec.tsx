@@ -13,6 +13,7 @@ import { setCurrentLocale } from '/@/modules/store/translation/utils';
 import type * as WorldsModule from '/@/lib/worlds';
 import type { Project } from '/shared/types/projects';
 
+import { tracked } from '../../../../../../tests/utils/analytics';
 import { createTestStore } from '../../../../../../tests/utils/testStore';
 import { PublishToWorld } from '.';
 
@@ -249,6 +250,38 @@ describe('PublishToWorld', () => {
     });
   });
 
+  describe('when the account has no names', () => {
+    beforeEach(async () => {
+      const store = createTestStore();
+      store.dispatch({ type: 'ens/fetchENSList/pending', meta: { requestId: 'r' } });
+      store.dispatch({
+        type: 'ens/fetchENSList/fulfilled',
+        payload: [],
+        meta: { requestId: 'r' },
+      });
+      await renderStep(OWNER, { store });
+    });
+
+    it('should track the click that opens the page to buy one', () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: en.modal.publish_project.worlds.empty_names.action }),
+      );
+
+      expect(misc.openExternal).toHaveBeenCalledWith(
+        'https://decentraland.org/shop/items?category=names',
+      );
+      expect(tracked('Publish Buy Name Clicked')).toEqual([
+        { project_id: 'project-1', source: 'no_names', provider: 'dcl' },
+      ]);
+    });
+
+    it('should not track Learn more as a click to buy', () => {
+      fireEvent.click(screen.getByRole('button', { name: en.option_box.learn_more }));
+
+      expect(tracked('Publish Buy Name Clicked')).toEqual([]);
+    });
+  });
+
   describe('when the list of names is open', () => {
     beforeEach(async () => {
       await renderStep();
@@ -275,6 +308,12 @@ describe('PublishToWorld', () => {
         expect(misc.openExternal).toHaveBeenCalledWith(
           'https://decentraland.org/shop/items?category=names',
         );
+      });
+
+      it('should track the click with the project and where it was', () => {
+        expect(tracked('Publish Buy Name Clicked')).toEqual([
+          { project_id: 'project-1', source: 'name_list', provider: 'dcl' },
+        ]);
       });
 
       it('should close the list and keep the selected name', () => {

@@ -1,9 +1,8 @@
-import React, { useEffect } from 'react';
+import React from 'react';
 import type { Entity } from '@dcl/ecs';
 import { withSdk, type WithSdkProps } from '../../../../hoc/withSdk';
 import { useEntitiesWith } from '../../../../hooks/sdk/useEntitiesWith';
 import type { Component, EditorComponentsTypes } from '../../../../lib/sdk/components';
-import { addSyncComponentsToEntities } from '../../../../lib/sdk/operations/entitySyncUtils';
 
 import { TextField, Dropdown, EntityField } from '../../../ui';
 import { AddButton } from '../../AddButton';
@@ -21,34 +20,11 @@ type SmartItems = NonNullable<
 >;
 
 const SmartItemControl: React.FC<WithSdkProps & Props> = ({ sdk, entity }) => {
-  const {
-    AdminTools,
-    Actions,
-    Animator,
-    Transform,
-    Tween,
-    VisibilityComponent,
-    VideoPlayer,
-    AudioSource,
-    AudioStream,
-  } = sdk.components;
+  const { AdminTools, Actions } = sdk.components;
   const [adminComponent, updateControl] = useAdminTools(entity, AdminTools);
   const entitiesWithAction: Entity[] = useEntitiesWith(components => components.Actions);
 
   const smartItems = adminComponent?.smartItemsControl.smartItems ?? [];
-  const pickedEntities = smartItems.map(smartItem => smartItem.entity as Entity);
-
-  useEffect(() => {
-    addSyncComponentsToEntities(sdk, pickedEntities, [
-      AudioSource.componentId,
-      AudioStream.componentId,
-      Animator.componentId,
-      Transform.componentId,
-      Tween.componentId,
-      VideoPlayer.componentId,
-      VisibilityComponent.componentId,
-    ]);
-  }, [pickedEntities.join(), entitiesWithAction]);
 
   if (!adminComponent) return null;
 

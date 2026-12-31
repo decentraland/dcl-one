@@ -35,6 +35,9 @@ export interface PurchaseDisplay {
   credits: number
   /** The item's identity (its cart line), shared by its units. */
   key?: string
+  /** The item's urn, for what the operation says it bought (ShopShownItem). */
+  urn?: string
+  smart?: boolean
 }
 
 export interface OperationRecord {
@@ -189,7 +192,9 @@ function isDisplay(v: unknown): boolean {
     typeof v.credits === 'number' &&
     (v.thumbnail === undefined || typeof v.thumbnail === 'string') &&
     (v.category === undefined || typeof v.category === 'string') &&
-    (v.key === undefined || typeof v.key === 'string')
+    (v.key === undefined || typeof v.key === 'string') &&
+    (v.urn === undefined || typeof v.urn === 'string') &&
+    (v.smart === undefined || typeof v.smart === 'boolean')
   )
 }
 

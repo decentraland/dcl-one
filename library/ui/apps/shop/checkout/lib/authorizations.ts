@@ -1,5 +1,7 @@
 // from: shop@94584a5c:app/src/lib/authorizations.ts; marketplace@f3956826:webapp/src/components/SettingsPage/SettingsPage.tsx
 //       (the MANA/NFT approvals a buyer and seller hold). Marketplace UI: Apache-2.0, Copyright 2020 Metaverse Holdings Ltd.
+import { readerAttempts } from "@shop/checkout/chain/attempt-reads";
+import { AttemptEndedError, AttemptError, AttemptOpenError, AttemptStaleError } from "@shop/checkout/chain/attempts";
 import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import { decodeFunctionResult, encodeFunctionData, maxUint256, type Hex } from "viem";
 
@@ -11,9 +13,10 @@ import { gaslessEnabled, rpcUrl } from "../chain/config";
 import { assertSender, relayRuns } from "../chain/sender";
 import { COLLECTION_V2_DOMAIN, requireContracts } from "../chain/contracts";
 import { decodeExecuteMetaTransaction, GaslessUnavailableError, isSignatureDeclined, NonceMovedError, provedNotSent, readMetaTxNonce, relayMetaTransaction, relaySignedMetaTransaction, type MetaTxTarget } from "../chain/metatx";
+import { checkOpen, inTurn, openGrants } from "../chain/attempts";
 import { shopChainReader, waitForReceipt, type ChainReader } from "../chain/rpc";
 import { sendAndConfirm, TxPendingError, TxRevertedError, wasRefusedBeforeWallet } from "../chain/wallet";
-import { readChainId as activeChainId } from "@shop/checkout/chain/wallet-network";
+import { readChainId as activeChainId, refusedBeforeWallet } from "@shop/checkout/chain/wallet-network";
 import { pageLocalStorage } from "../../../../../web-core/pageStorage";
 import { createPendingGrantStore, PENDING_GRANT_HOLD_MS, type PendingGrant } from "@shop/checkout/pendingGrant";
 export { PENDING_GRANT_HOLD_MS } from "@shop/checkout/pendingGrant";
@@ -181,6 +184,19 @@ export class AuthorizationPendingError extends Error {
   }
 }
 
+/** Nothing was sent: what was confirmed is old by now. Only a purchase reviewed again may ask for it, never this one again. */
+export class GrantReviewError extends AuthorizationPendingError {
+  /** `earlierEnded`: an earlier request for it turned out to be over; otherwise what was confirmed changed. */
+  constructor(
+    message: string,
+    readonly earlierEnded = false,
+  ) {
+    super();
+    this.name = "GrantReviewError";
+    this.message = message;
+  }
+}
+
 export function isAuthorizationPending(e: unknown): e is AuthorizationPendingError {
   return e instanceof AuthorizationPendingError;
 }
@@ -302,11 +318,12 @@ export async function underGrantLock<T>(opts: AuthorizationContext & { auth: Sho
  * the relay's own refusal). A successful receipt for the hash the relay answered retires no record on its own: the record
  * goes once the target's nonce has passed the one it signed, and the allowance then says whether the grant is in place.
  */
-async function grantExactly(opts: AuthorizationContext & { auth: ShopAuthorization; amount: bigint }): Promise<void> {
+async function grantExactly(opts: AuthorizationContext & { auth: ShopAuthorization; amount: bigint }): Promise<boolean> {
   return underGrantLock(opts, () => grantExactlyHeld(opts));
 }
 
-async function grantExactlyHeld(opts: AuthorizationContext & { auth: ShopAuthorization; amount: bigint }): Promise<void> {
+/** Whether it granted: false when the allowance covered `amount` already. */
+async function grantExactlyHeld(opts: AuthorizationContext & { auth: ShopAuthorization; amount: bigint }): Promise<boolean> {
   const { auth, amount, provider, account } = opts;
   const reader = opts.reader ?? readProvider();
   const target = metaTxTargetFor(auth);
@@ -323,15 +340,17 @@ async function grantExactlyHeld(opts: AuthorizationContext & { auth: ShopAuthori
       // for another gap, and a lost approve never keeps this account waiting.
       if (BigInt(pending.amount) === amount) {
         // A cancelled purchase sends nothing, not even again: the recorded approve stays as it is, to reconcile later.
+        await opts.check?.();
         if (!opts.review.live()) throw new GrantCancelledError();
-        return resendPendingGrant(opts, pending, reader);
+        await resendPendingGrant(opts, pending, reader);
+        return true;
       }
       supersede = pending;
     } else {
       clearPendingGrant(auth, account, pending);
     }
   }
-  if (!supersede && (await getAuthorizationStatus(auth, account, amount, reader))) return;
+  if (!supersede && (await getAuthorizationStatus(auth, account, amount, reader))) return false;
   if (!relayRuns(auth.chainId, opts.gasless ?? gaslessEnabled()) || !target) throw new ExactGrantUnavailableError();
   const attempt = newAttemptId();
   const functionData = encodeAuthorizationCall(auth, true, amount);
@@ -346,6 +365,7 @@ async function grantExactlyHeld(opts: AuthorizationContext & { auth: ShopAuthori
       relayerUrl: opts.relayerUrl,
       fetchImpl: opts.fetchImpl,
       review: opts.review,
+      check: opts.check && (() => opts.check!()),
       // A replacement is signed only at the replaced one's own nonce, read as exactly that before the wallet is asked.
       ...(supersede ? { exactNonce: BigInt(supersede.nonce) } : {}),
       onSignedCall: ({ to, data, nonce }) => {
@@ -362,6 +382,7 @@ async function grantExactlyHeld(opts: AuthorizationContext & { auth: ShopAuthori
     if (!receipt) throw new TxPendingError(txHash, "The authorization");
     if (receipt.status === "reverted") throw new TxRevertedError(receipt, "The authorization");
     await confirmGrant(opts, sent.grant!, amount, reader, target);
+    return true;
   } catch (e) {
     throw await settleFailedGrant(opts, e, sent.grant, supersede, reader, target);
   }
@@ -424,7 +445,23 @@ async function confirmGrant(opts: AuthorizationContext & { auth: ShopAuthorizati
 async function resendPendingGrant(opts: AuthorizationContext & { auth: ShopAuthorization }, grant: PendingGrant, reader: ChainReader): Promise<void> {
   const { auth, account } = opts;
   try {
-    const txHash = await relaySignedMetaTransaction({ from: account, to: grant.to, data: grant.data, relayerUrl: opts.relayerUrl, fetchImpl: opts.fetchImpl, review: opts.review });
+    const target = metaTxTargetFor(auth);
+    const signed = target && decodeExecuteMetaTransaction(target.metaTx, grant.data);
+    if (!signed) throw new AuthorizationPendingError();
+    const call = { chainId: auth.chainId, from: account, to: grant.to, data: signed.functionData };
+    const reads = readerAttempts(reader, auth.chainId, account, () => readMetaTxNonce(reader, target, account));
+    const txHash = await inTurn(call, "relay", { review: opts.review, reads }, async (turn) => {
+      const nonce = BigInt(grant.nonce);
+      if (turn.nonce !== undefined && turn.nonce !== nonce) throw new AuthorizationPendingError();
+      const record = turn.open(nonce);
+      const hash = await relaySignedMetaTransaction({ from: account, to: grant.to, data: grant.data, relayerUrl: opts.relayerUrl, fetchImpl: opts.fetchImpl, review: opts.review }).catch((e: unknown) => {
+        // This one never went. The first may still run, and keeps its own record.
+        if (provedNotSent(e) || e instanceof ReviewEndedError) record.refused();
+        throw e;
+      });
+      record.sent(hash);
+      return hash;
+    });
     const receipt = await waitForReceipt(reader, auth.chainId, txHash);
     if (!receipt) throw new TxPendingError(txHash, "The authorization");
     if (receipt.status === "reverted") throw new TxRevertedError(receipt, "The authorization");
@@ -432,7 +469,10 @@ async function resendPendingGrant(opts: AuthorizationContext & { auth: ShopAutho
   } catch (e) {
     // Refused, reverted (its nonce may be spent already) or lost: still reconciled by its nonce on the next try. Settled
     // by `confirmGrant` (still confirming, or past its nonce and not in place): as it said.
-    throw e instanceof TxPendingError || e instanceof GrantNotInEffectError || e instanceof GrantUncheckedError ? e : new AuthorizationPendingError();
+    // Held back beside another that may still run, it wasn't sent: its owner may choose to send it all the same. Nor was it
+    // where what was confirmed is old by now: that has to be reviewed again.
+    const said = [TxPendingError, GrantNotInEffectError, GrantUncheckedError, AttemptOpenError, AttemptStaleError, AttemptEndedError].some((kind) => e instanceof kind);
+    throw said ? e : new AuthorizationPendingError();
   }
 }
 
@@ -441,16 +481,16 @@ async function resendPendingGrant(opts: AuthorizationContext & { auth: ShopAutho
  * Sets `auth` on or off. A grant whose review ended before it was signed or sent (`ReviewToken`) throws
  * `GrantCancelledError`: nothing of it was recorded or sent.
  */
-export async function setAuthorization(opts: AuthorizationContext & { auth: ShopAuthorization; active: boolean; amount?: bigint }): Promise<void> {
+export async function setAuthorization(opts: AuthorizationContext & { auth: ShopAuthorization; active: boolean; amount?: bigint; told?: readonly string[] }): Promise<void> {
   return asGrantCancelled(() => setAuthorizationNow(opts));
 }
 
-async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuthorization; active: boolean; amount?: bigint }): Promise<void> {
+async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuthorization; active: boolean; amount?: bigint; told?: readonly string[] }): Promise<void> {
   const { auth, active, provider, account } = opts;
   if (opts.amount !== undefined && (auth.kind !== AuthorizationKind.Allowance || opts.amount <= 0n || !active)) {
     throw new Error("An exact amount is granted only as a positive MANA allowance");
   }
-  if (opts.amount !== undefined) return grantExactly({ ...opts, amount: opts.amount });
+  if (opts.amount !== undefined) return void (await grantExactly({ ...opts, amount: opts.amount }));
   const reader = opts.reader ?? readProvider();
   const functionData = encodeAuthorizationCall(auth, active, opts.amount);
   const target = metaTxTargetFor(auth);
@@ -461,7 +501,10 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
   const relayed = target !== null && relayRuns(auth.chainId, opts.gasless ?? gaslessEnabled()) ? target : null;
   // Relay only, and no relay to run it: nothing is signed, and the wallet never sends it instead.
   if (opts.relayOnly && relayed === null) throw new GaslessUnavailableError("Fee-free approvals are off, so nothing was sent.", "disabled");
-  if (relayed !== null) {
+  /** The relay's refusal of a retry chosen where no fee was named: the wallet is never asked to pay for that one. */
+  let unpaid: Error | null = null;
+  // Held back on its way to the wallet, and tried again: its owner was told that it costs the fee, and the relay had turned it down.
+  if (relayed !== null && !(opts.review.exit?.pays && !opts.relayOnly)) {
     try {
       const { txHash } = await relayMetaTransaction({
         provider,
@@ -474,6 +517,7 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
         // Read before the wallet is asked and again once it has signed, before the relay: a purchase gone meanwhile sends
         // no approval for it.
         review: opts.review,
+        told: opts.told,
         check: opts.check && (() => opts.check!()),
       });
       opts.onRelayed?.(txHash);
@@ -482,31 +526,30 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
       if (receipt.status === "reverted") throw new TxRevertedError(receipt, "The authorization");
       return;
     } catch (e) {
-      if (isSignatureDeclined(e) || e instanceof TxPendingError || e instanceof ReviewEndedError || wasRefusedBeforeWallet(e)) throw e;
+      // A stop of the Shop's own, over an earlier request or one it can't read about, ends the press on every route.
+      if (e instanceof AttemptError || isSignatureDeclined(e) || e instanceof TxPendingError || e instanceof ReviewEndedError || wasRefusedBeforeWallet(e)) throw e;
       // Relay only: refused, lost or reverted, it is never sent from the wallet instead.
       if (opts.relayOnly || (e instanceof GaslessUnavailableError && e.refusal.error === "rate_limited")) throw e;
-      // Unlike a purchase, this falls back to the wallet even when the relay may have sent the
-      // call (`relayer-unreachable`): the same change applied twice leaves it applied once, so the
-      // cost is a second prompt and its gas, and a web3 buyer can still approve or revoke while the
-      // relay is down. The risk taken: the relayed call may still land later, after the wallet sent
-      // the opposite change meanwhile (the wallet's own transaction does not consume the
-      // meta-transaction nonce). A late relayed grant turns back on an authorization revoked since,
-      // and a late relayed revoke turns off one granted again since. Accepted, not handled.
+      // Refused for certain, a wallet that pays its own gas sends it. One the relay may have sent keeps its record, and
+      // beside it the wallet sends nothing (`AttemptOpenError`): the next press asks the relay again, at that one's nonce.
       const fallback = canPayGasItself(opts.walletKind) && (await onChain(provider, auth.chainId));
       if (!fallback) throw e;
       opts.onRelayFailed?.(e);
+      if (opts.review.exit) unpaid = e as Error;
     }
   }
   await sendAndConfirm({
-    provider,
+    // Beside no earlier request any more, there is nothing to warn of: the relay's refusal stands, and nothing is paid.
+    provider: unpaid ? { request: async (asked) => (asked.method === "eth_sendTransaction" ? Promise.reject(refusedBeforeWallet(unpaid!)) : provider.request(asked)) } : provider,
     reader,
     chainId: auth.chainId,
     from: account,
     to: auth.contractAddress,
     data: functionData,
     what: "The authorization",
-    // Read right before the wallet is asked to send it: a purchase gone by now isn't approved for.
-    review: opts.review,
+    // Read right before the wallet is asked to send it: a purchase gone by now isn't approved for. A retry chosen where no
+    // fee was named is not a choice to pay one: beside an earlier request, only a warning that names it lets it be paid.
+    review: opts.review.exit?.pays ? opts.review : { ...opts.review, exit: undefined },
     check: opts.check && (() => opts.check!()),
   });
 }
@@ -514,13 +557,13 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
 /**
  * Grants `auth` unless it already covers `requiredWei`. With `exact`, an allowance short of `requiredWei` is set to exactly
  * `requiredWei`, never more (the spender that pulls a credits + MANA gap), and only once no recorded exact grant can still
- * run (`grantExactly`); otherwise it is granted in full.
+ * run (`grantExactly`); otherwise it is granted in full. Resolves to whether it granted, false when it was covered already.
  */
-export async function ensureAuthorization(opts: AuthorizationContext & { auth: ShopAuthorization; requiredWei?: bigint; exact?: boolean }): Promise<void> {
+export async function ensureAuthorization(opts: AuthorizationContext & { auth: ShopAuthorization; requiredWei?: bigint; exact?: boolean }): Promise<boolean> {
   return asGrantCancelled(() => ensureAuthorizationNow(opts));
 }
 
-async function ensureAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuthorization; requiredWei?: bigint; exact?: boolean }): Promise<void> {
+async function ensureAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuthorization; requiredWei?: bigint; exact?: boolean }): Promise<boolean> {
   if (opts.exact && (opts.requiredWei === undefined || opts.requiredWei <= 0n)) {
     throw new Error("An exact allowance needs a positive amount");
   }
@@ -528,8 +571,9 @@ async function ensureAuthorizationNow(opts: AuthorizationContext & { auth: ShopA
   // Exact: a recorded grant is reconciled before the allowance is read (one another grant covers does not retire it).
   if (exact) return grantExactly({ ...rest, amount: requiredWei! });
   const authorized = await getAuthorizationStatus(opts.auth, opts.account, requiredWei, opts.reader ?? readProvider());
-  if (authorized) return;
+  if (authorized) return false;
   await setAuthorizationNow({ ...rest, active: true });
+  return true;
 }
 
 /** A review that ended inside a grant (read by the relay or the wallet's send) is the grant's cancellation, as its callers say it. */
@@ -537,8 +581,24 @@ export async function asGrantCancelled<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (e) {
+    if (e instanceof AttemptEndedError || e instanceof AttemptStaleError) throw new GrantReviewError(e.message, e instanceof AttemptEndedError);
     throw e instanceof ReviewEndedError && !(e instanceof GrantCancelledError) ? new GrantCancelledError() : e;
   }
+}
+
+const turningOff = (auth: ShopAuthorization, account: string) => ({ chainId: auth.chainId, from: account, to: auth.contractAddress, data: encodeAuthorizationCall(auth, false) });
+
+/**
+ * The requests to turn `auth` on that may still land, whatever the chain says of it now: turned off, one can turn it on
+ * again. Throws where that can't be told.
+ */
+export const openGrantsOf = (auth: ShopAuthorization, account: string): string[] => openGrants(turningOff(auth, account));
+
+/** Reads whether those of `openGrantsOf` are over, and lets go the ones that are. It sends nothing. */
+export async function settleOpenGrants(auth: ShopAuthorization, account: string, reader: ChainReader = readProvider()): Promise<void> {
+  const target = metaTxTargetFor(auth);
+  if (!target) return;
+  await checkOpen(turningOff(auth, account), readerAttempts(reader, auth.chainId, account, () => readMetaTxNonce(reader, target, account)));
 }
 
 export function needsApprovalStep(walletKind: WalletKind | null | undefined, isAuthorized: boolean): boolean {

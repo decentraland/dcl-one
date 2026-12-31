@@ -1,8 +1,8 @@
 import { ShopHeldCredits, ShopCreditsAmount, ShopGlyph } from "@dcl/one-ui";
-import type { HeldCredits as Held } from "@shop/credits/credits";
+import type { ShownHeldCredits } from "@shop/credits/spentCredits";
 
 
-export default function HeldCredits({ held, now }: { held: Held | undefined; now?: number }) {
+export default function HeldCredits({ held, now }: { held: ShownHeldCredits | undefined; now?: number }) {
   if (!held || held.credits <= 0) return null;
   return (
     <ShopHeldCredits credits={held.credits} purchaseCount={held.purchases.length} releasesAtSeconds={held.releasesAtSeconds ?? null} now={now}>
