@@ -7,7 +7,7 @@ import { checkPost, envelope } from "./polygon-relay.mts";
 import type { Request } from "playwright-core";
 import { guarded, visitTab } from "./browser.mts";
 import { observers, closeObserver, readOnly } from "./timing-views.mts";
-import { observe, watchAndReload } from "./watch.mts";
+import { closeResult, observe, watchAndReload } from "./watch.mts";
 import { CREATOR } from "./case.mts";
 import { rowOf, type NewCollection } from "./create.mts";
 import { LATE_MS, oneStoreCancellation, opensSalesTo } from "./direct.mts";
@@ -451,7 +451,11 @@ export async function startsDiscountInStore(c: Context, s: StepTools): Promise<s
   await dialog.getByText(new RegExp(`${PCT}% off, starts now`)).waitFor({ timeout: PAGE_MS });
   await s.shot("the review, before Start");
   await dialog.getByRole("button", { name: "Start", exact: true, disabled: false }).click();
-  return finishes(c.a, s, "shop-sale-started");
+  const said = await finishes(c.a, s, "shop-sale-started");
+  await s.shot("the discount has started");
+  // Left open, it covers the bell.
+  await closeResult(page, "shop-sale-started");
+  return said;
 }
 /** Ends the discount that runs, from its row in My store. */
 export async function endsDiscountInStore(c: Context, s: StepTools): Promise<string> {
