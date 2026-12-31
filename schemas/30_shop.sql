@@ -116,6 +116,8 @@ CREATE INDEX idx_trades_type_expires ON shop.trades (type, expires_at);
 
 -- A signed replacement can arrive before publication of the previous
 -- signature's cancellation. Only the two item detail reads consult this.
+-- running build: shop.trade_replacement.trade_replacement_old_id_fkey deleting the old trade deletes its hint, and writers never change a trade ID
+-- running build: shop.trade_replacement.trade_replacement_new_id_fkey deleting the replacement clears its nullable reference, and writers never change a trade ID
 CREATE TABLE shop.trade_replacement (
     old_id uuid PRIMARY KEY REFERENCES shop.trades(id) ON DELETE CASCADE,
     old_signature_hash text NOT NULL,
