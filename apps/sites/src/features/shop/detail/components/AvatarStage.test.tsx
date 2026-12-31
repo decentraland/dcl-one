@@ -10,6 +10,9 @@ import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import AvatarStage, { BevyStage } from "./AvatarStage";
 import type { PreviewFrameOptions } from "@dcl/one-ui/apps/shop/preview";
 
+const fallback = vi.hoisted(() => vi.fn());
+vi.mock("../../market/lib/funnelEvents", async (original) => ({ ...(await original<object>()), usePreviewFallbackReport: () => fallback }));
+
 const PREVIEW = "https://wearable-preview.decentraland.org";
 const HOODIE = "urn:decentraland:matic:collections-v2:0x0768847951fddd4e73e670800da26d953a77059b:0";
 const HAT = "urn:decentraland:matic:collections-v2:0x0768847951fddd4e73e670800da26d953a77059b:1";
@@ -96,7 +99,9 @@ describe("the renderer", () => {
   test("without WebGL nothing mounts and the unavailable state shows", () => {
     env.device = "lite";
     env.reason = "no-webgl";
+    fallback.mockClear();
     stage(OUTFIT, { unavailable: <span data-testid="unavailable" /> });
+    expect(fallback.mock.calls).toEqual([["no-webgl"]]);
     expect(frame()).toBeNull();
     expect(screen.queryByTestId("unavailable")).not.toBeNull();
   });
@@ -104,8 +109,11 @@ describe("the renderer", () => {
 
 describe("when Bevy fails", () => {
   test("a full device with the Unity flag on draws with Unity, covered until it draws", () => {
+    fallback.mockClear();
     stage();
+    expect(fallback).not.toHaveBeenCalled();
     bevyFails();
+    expect(fallback.mock.calls).toEqual([["bevy-failed"]]);
     mountsUnity();
     expect(params().get("mode")).toBe("builder");
     expect(cover()).not.toBeNull();

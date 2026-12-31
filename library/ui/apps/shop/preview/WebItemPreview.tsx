@@ -8,6 +8,7 @@ import {
 import type { CatalogItem } from '../../../../shop/discovery/lib/catalogItem'
 import {
   frameRenderer,
+  type FrameRenderer,
   rendererOptions,
   type PreviewDeviceState
 } from '../../../../shop/detail/lib/frameRenderer'
@@ -33,6 +34,8 @@ type WebItemPreviewProps = {
   ownBody?: string | null
   profileLoading: boolean
   unityFlag: boolean | null
+  /** Told when a renderer failed and the preview moved on from it. */
+  onRendererFailed?: (renderer: FrameRenderer) => void
 }
 // The web preview, as decentraland.org's Shop draws it (shop@3a322cf9 ItemPreview): the shopper's own avatar when it
 // can wear the item, otherwise a default one of a shape the item fits; the item alone in the item view; an emote on the
@@ -53,7 +56,8 @@ export function WebItemPreview({
   account,
   ownBody,
   profileLoading,
-  unityFlag
+  unityFlag,
+  onRendererFailed
 }: WebItemPreviewProps) {
   const [view, setView] = useState<'avatar' | 'item'>('avatar')
   // What the preview reported, each for the frame and scene it reported it on: a new frame or scene starts loading.
@@ -149,7 +153,10 @@ export function WebItemPreview({
           loadTimeoutMs={UNITY_LOAD_TIMEOUT_MS}
           onLoad={() => setDrawn({ scene, by: 'bevy' })}
           onReplaced={() => setDrawn(null)}
-          onError={() => setBevyFailed(true)}
+          onError={() => {
+            setBevyFailed(true)
+            onRendererFailed?.('bevy')
+          }}
         />
       </span>
     )
@@ -189,8 +196,13 @@ export function WebItemPreview({
             if (itemAlone) {
               setView('avatar')
               setGeneration((n) => n + 1)
-            } else if (drawing === 'bevy') setBevyFailed(true)
-            else setUnityFailed(true)
+            } else if (drawing === 'bevy') {
+              setBevyFailed(true)
+              onRendererFailed?.('bevy')
+            } else {
+              setUnityFailed(true)
+              onRendererFailed?.('unity')
+            }
           }}
         />
       ) : null}

@@ -57,6 +57,8 @@ export type AvatarStageProps = {
    * pointer can still turn it where the host lets it.
    */
   decorative?: boolean
+  /** Told when a renderer failed and the stage moved on from it. */
+  onRendererFailed?: (renderer: FrameRenderer) => void
 }
 
 export function AvatarStage({
@@ -69,7 +71,8 @@ export function AvatarStage({
   hiddenUntilDrawn = false,
   drawDeadlineMs = UNITY_LOAD_TIMEOUT_MS,
   onDrawnChange,
-  decorative = false
+  decorative = false,
+  onRendererFailed
 }: AvatarStageProps) {
   // A renderer that fails to start or stays silent sends the stage to the next one for the rest of its life.
   const [bevyFailed, setBevyFailed] = useState(false)
@@ -131,10 +134,15 @@ export function AvatarStage({
           onError={(_message, detail) => {
             if (drawing === 'bevy') {
               if (detail?.contentError) answer({ failed: true })
-              else if (detail?.fatal) setBevyFailed(true)
-              else if (detail?.drawn) setErroredOptions(optionsKey)
-              else setBevyFailed(true)
-            } else setUnityFailed(true)
+              else if (detail?.drawn && !detail.fatal) setErroredOptions(optionsKey)
+              else {
+                setBevyFailed(true)
+                onRendererFailed?.('bevy')
+              }
+            } else {
+              setUnityFailed(true)
+              onRendererFailed?.('unity')
+            }
           }}
         />
       ) : null}

@@ -1,4 +1,14 @@
 export type MiscEvents = {
+  "Buy Name Success": {
+    app_env: "dev" | "prod";
+    crossChain: boolean;
+    is_signed_in: boolean;
+    name: string;
+    network: "amoy" | "polygon";
+    payment_method: string;
+    session_id: string;
+    txHash: null | string;
+  };
   Click: {
     card?: string;
     click_id?: string;
@@ -20,6 +30,17 @@ export type MiscEvents = {
     utm_org?: string;
     utm_source?: string;
     utm_term?: string;
+  };
+  "Purchase Complete": {
+    amount: null | number;
+    app_env: "dev" | "prod";
+    gateway: string;
+    id: string;
+    is_signed_in: boolean;
+    network: "ETHEREUM" | "MATIC";
+    session_id: string;
+    status: "complete";
+    txHash: null | string;
   };
   "Section Viewed": {
     mobile: boolean;
@@ -202,6 +223,14 @@ export type MiscEvents = {
     outfit_id: string;
     session_id: string;
   };
+  "Shop Preview Renderer Fallback": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    preview_id: null;
+    reason: "bevy-failed" | "no-webgl" | "unity-failed";
+    session_id: string;
+  };
   "Shop Purchase Cancelled": {
     app_env: "dev" | "prod";
     cart_size: number;
@@ -273,6 +302,20 @@ export type MiscEvents = {
     network: "amoy" | "polygon";
     query: string;
     result_count: number;
+    session_id: string;
+  };
+  "Shop Signed In": {
+    app_env: "dev" | "prod";
+    is_new_user: boolean;
+    is_signed_in: boolean;
+    method: "magic" | "wallet";
+    network: "amoy" | "polygon";
+    session_id: string;
+  };
+  "Shop Signed Out": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
     session_id: string;
   };
   "Shop Started Buy Credits": {

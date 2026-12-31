@@ -75,6 +75,7 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { CreditsAmount, ManaAmount } from "../discovery/components/PriceTag";
 import styles from "@dcl/one-ui/apps/shop/ShopNameBuyModal.module.css";
 import "./names.css";
+import { reportNameBought } from "../market/lib/funnelEvents";
 
 type Rail = "credits" | "mana" | "mixed";
 /** Confirm; Buy Credits (`packs`), its order being created (`ordering`) and, back from the checkout, Credits added
@@ -902,6 +903,12 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   useEffect(() => {
     if (phase === "success" && buyer) confirmBought({ kind: "name", name }, buyer, ethChain);
   }, [phase, buyer, name, ethChain]);
+  const told = useRef(false);
+  useEffect(() => {
+    if (phase !== "success" || !paidWith || told.current) return;
+    told.current = true;
+    void reportNameBought({ name, rail: paidWith, txHash });
+  }, [phase, paidWith, name, txHash]);
   const assign = useAssignName(phase === "success" ? { name, account: buyer } : null, onClose);
   const myItems = (
     <Button size="lg" viewport="responsive" variant={phase === "success" && !assign.action ? undefined : "secondary"} onClick={() => navigate("/shop/my-items")}>

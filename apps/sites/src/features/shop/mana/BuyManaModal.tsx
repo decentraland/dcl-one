@@ -25,6 +25,7 @@ import { shopChainEnvironment } from "@web-core/shop-chain-env";
 import { sitesShopClient } from "@/data/lib/auth/shop-client";
 import { invalidateAfterManaDelivered } from "@/data/lib/shop/transak";
 
+import { reportManaCardPurchase } from "../market/lib/funnelEvents";
 import { followOutcome, followTransakOrder, manaLandedOn, mergeRead, type TransakFollowHint, type TransakOrderRead } from "./followTransakOrder";
 import {
   PENDING_KEEP_MS,
@@ -219,6 +220,7 @@ export default function BuyManaModal({
     (now: Extract<Phase, { kind: "status" }>, order: TransakOrderStatus, outcome: ShopBuyManaOutcome) => {
       const read = mergeRead(now.read, order);
       if (outcome !== "pending" && now.order) clearPendingManaOrder(account, now.order.id, currency);
+      if (outcome === "completed" && currency === "MANA" && now.order) void reportManaCardPurchase({ id: now.order.id, amount: read.cryptoAmount ?? null, network: manaLandedOn(read, now.network, now.order.network), txHash: read.transactionHash ?? null });
       if (outcome === "completed" && queryClient && currency === "MANA") {
         invalidateAfterManaDelivered(queryClient, account, manaLandedOn(read, now.network, now.order?.network));
       }

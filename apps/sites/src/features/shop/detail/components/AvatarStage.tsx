@@ -4,13 +4,19 @@ import { REMOTE_FLAG, useRemoteFlagState } from "@dcl/one-ui/apps/shop/remote-fl
 import type { PreviewDeviceState } from "@shop/detail/lib/frameRenderer";
 import { keepsSnapshot } from "../lib/keepsSnapshot";
 import { usePreviewDeviceState } from "../lib/previewDevice";
+import { usePreviewFallbackReport } from "../../market/lib/funnelEvents";
 
 export default function AvatarStage(props: Omit<AvatarStageProps, "device" | "unityFlag">) {
   // Read on the client only: the device decides whether anything can draw. Only the Unity fallback reads its flag, and
   // only on a full device.
   const device = usePreviewDeviceState();
   const unityFlag = useRemoteFlagState(REMOTE_FLAG.unityWearablePreview, device?.full === true);
-  return <Stage {...props} device={device} unityFlag={unityFlag} />;
+  const fallback = usePreviewFallbackReport();
+  const noWebgl = device?.webgl === false;
+  useEffect(() => {
+    if (noWebgl) fallback("no-webgl");
+  }, [noWebgl, fallback]);
+  return <Stage {...props} device={device} unityFlag={unityFlag} onRendererFailed={(renderer) => fallback(renderer === "bevy" ? "bevy-failed" : "unity-failed")} />;
 }
 
 /**

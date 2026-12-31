@@ -41,9 +41,17 @@ function stubSessionFetch(): Array<Record<string, any>> {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+/** A storage that lasts one test. */
+function storage() {
+  const kept = new Map<string, string>();
+  return { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key) };
+}
+
 beforeEach(() => {
   fetchMock.mockClear();
   vi.stubGlobal("fetch", fetchMock);
+  vi.stubGlobal("sessionStorage", storage());
+  vi.stubGlobal("localStorage", storage());
 });
 afterEach(() => {
   restoreTrackedUser();
@@ -117,12 +125,19 @@ describe("when the web Shop reports a step of a purchase", () => {
     ["Shop Outfit Published", () => events.reportOutfitPublished("outfit-1", 4, session), { outfit_id: "outfit-1", item_count: 4 }],
     ["Shop Tried On Outfit", () => events.reportTriedOn({ cartSize: 3, wearables: 2, emotes: 1, valueCredits: 130 }, session), { cart_size: 3, wearables: 2, emotes: 1, cart_value_credits: 130 }],
     ["Shop Network Switch Requested", () => events.reportNetworkSwitchRequested(1, 137, session), { from_chain_id: 1, to_chain_id: 137 }],
+    ["Shop Signed In", () => (events.markShopSignIn(), events.reportSignedIn("magic", session)), { method: "magic", is_new_user: true }],
+    ["Shop Signed Out", () => new Promise<void>((resolve) => events.reportSignedOutThen(resolve, session)), {}],
+    ["Buy Name Success", () => events.reportNameBought({ name: "nacho", rail: "mana", txHash: "0xhash" }, session), { name: "nacho", payment_method: "crypto", crossChain: false, txHash: "0xhash" }],
+    ["Buy Name Success", () => events.reportNameBought({ name: "nacho", rail: "mixed", txHash: null }, session), { payment_method: "credits_and_mana", crossChain: true, txHash: null }],
+    ["Purchase Complete", () => events.reportManaCardPurchase({ id: "order-1", amount: 250, network: "ethereum", txHash: "0xhash" }, session), { id: "order-1", amount: 250, network: "ETHEREUM", status: "complete", gateway: "transak", txHash: "0xhash" }],
+    ["Shop Preview Renderer Fallback", () => events.reportPreviewFallback("bevy-failed", session), { reason: "bevy-failed", preview_id: null }],
   ])("should send %s once with its properties, as the contract lists them", async (event, report, properties) => {
     stubBrowser();
     await report();
     const bodies = sent();
     expect(bodies).toHaveLength(1);
     expect(bodies[0]).toMatchObject({ type: "track", event, properties: { ...COMMON, ...properties } });
+    expect(JSON.stringify(bodies[0]!.properties)).not.toContain(WALLET);
     expect(validateEventAgainst(generatedContract as unknown as TelemetryContract, event, bodies[0]!.properties)).toEqual([]);
   });
 
@@ -157,6 +172,47 @@ describe("when the web Shop reports a step of a purchase", () => {
       expect(JSON.stringify(body.properties)).not.toContain(WALLET);
       expect(Object.keys(body.properties).filter((key) => /wallet|creator|address$/.test(key) && key !== "contract_address")).toEqual([]);
     }
+  });
+
+  it("should send Shop Signed In only for a sign-in that was marked, once, and call a returning account not new", async () => {
+    stubBrowser();
+    await events.reportSignedIn("wallet", session);
+    expect(fetchMock).not.toHaveBeenCalled();
+    events.markShopSignIn();
+    await events.reportSignedIn("wallet", async () => ({ sid: "sid-example" }));
+    expect(fetchMock).not.toHaveBeenCalled();
+    localStorage.setItem(`shop:seen:${WALLET}`, "1");
+    await events.reportSignedIn("wallet", session);
+    await events.reportSignedIn("wallet", session);
+    expect(sent().map((body) => [body.event, body.properties.is_new_user])).toEqual([["Shop Signed In", false]]);
+  });
+
+  it("should identify the account to the Shop's source once per account, with no wallet in a trait", async () => {
+    stubBrowser();
+    events.resetShopIdentityForTests();
+    await events.reportShopIdentity("magic", async () => ({ sid: "sid-example" }));
+    await events.reportShopIdentity("magic", session);
+    await events.reportShopIdentity("magic", session);
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]).toMatchObject({ type: "identify", writeKey: "shop-key-example", anonymousId: "sid-example", userId: WALLET, traits: { sign_in_method: "magic" } });
+    expect(JSON.stringify(sent()[0]!.traits)).not.toContain(WALLET);
+  });
+
+  it("should send Purchase Complete once for an order, however many times it is read as delivered", async () => {
+    stubBrowser();
+    const order = { id: "order-twice", amount: 100, network: "polygon" as const, txHash: null };
+    await events.reportManaCardPurchase(order, session);
+    await events.reportManaCardPurchase(order, session);
+    expect(sent().map((body) => [body.event, body.properties.network])).toEqual([["Purchase Complete", "MATIC"]]);
+  });
+
+  it("should sign out even when the report cannot be sent", async () => {
+    stubBrowser("/account");
+    const signOut = vi.fn();
+    events.reportSignedOutThen(signOut, session);
+    await settle();
+    expect(signOut).toHaveBeenCalledOnce();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("should send anonymously, as signed out, while a sign-out is in progress", async () => {

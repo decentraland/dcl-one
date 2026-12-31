@@ -1,13 +1,13 @@
 // The web Shop's events, sent to the Shop's Segment source with the names and properties the web Shop has always sent.
 // The visitor's wallet goes only as `userId`, and no other wallet goes in a property. Reporting never throws and never changes what the buyer sees.
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { useLocation } from "react-router";
 
 import { creditsCeil } from "@shop/model/money";
 import { offerQuote, type CartLine } from "@shop/model/purchase";
 
 import { lookupSession } from "@/core/lib/telemetry/page-view";
-import { track, type TrackContext } from "@/core/lib/telemetry/track";
+import { identify, track, type TrackContext } from "@/core/lib/telemetry/track";
 import { trackedUserDropped } from "@/core/lib/telemetry/tracked-user";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 
@@ -503,4 +503,120 @@ export function reportTriedOn(room: { cartSize: number; wearables: number; emote
 /** Sent when the switch is asked for, whatever the wallet answers. */
 export function reportNetworkSwitchRequested(fromChainId: number, toChainId: number, session: Session = lookupSession): Promise<void> {
   return send(session, (ctx, common) => track("Shop Network Switch Requested", { ...common, from_chain_id: fromChainId, to_chain_id: toChainId }, ctx));
+}
+
+/** How the account signed in, as the web Shop has always named it: through Magic, or any other way. */
+export type SignInMethod = "magic" | "wallet";
+
+const SIGNING_IN = "shop:signing_in";
+
+/** Marks that the visitor left the Shop to sign in, so the return can be told from a session that was already there. */
+export function markShopSignIn(): void {
+  try {
+    if (onWebShop()) sessionStorage.setItem(SIGNING_IN, "1");
+  } catch {
+    // No storage: the sign-in is not reported.
+  }
+}
+
+function signInMarked(): boolean {
+  try {
+    return sessionStorage.getItem(SIGNING_IN) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** Whether this browser sees `account` sign in to the Shop for the first time; it is remembered from then on. */
+function firstSignInHere(account: string): boolean {
+  const key = `shop:seen:${account.toLowerCase()}`;
+  try {
+    if (localStorage.getItem(key)) return false;
+    localStorage.setItem(key, "1");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Sends `Shop Signed In` for a marked sign-in, once the session names the account; the mark goes with it. */
+export function reportSignedIn(method: SignInMethod, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => {
+    if (!ctx.userId || !signInMarked()) return;
+    sessionStorage.removeItem(SIGNING_IN);
+    track("Shop Signed In", { ...common, method, is_new_user: firstSignInHere(ctx.userId) }, ctx);
+  });
+}
+
+let identified: string | undefined;
+
+/** The Shop source's identify call for the signed-in account, once per page load and account. */
+export function reportShopIdentity(method: SignInMethod, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx) => {
+    if (!ctx.userId || identified === ctx.userId) return;
+    identified = ctx.userId;
+    identify(ctx.userId, { sign_in_method: method }, ctx);
+  });
+}
+
+/** Forgets which account was identified (tests). */
+export function resetShopIdentityForTests(): void {
+  identified = undefined;
+}
+
+/** Identifies the account the Shop is signed in as, and reports the sign-in it came back from. `method`: null while signed out. */
+export function useShopSignInReports(method: SignInMethod | null): void {
+  useEffect(() => {
+    if (!method) return;
+    void reportShopIdentity(method).then(() => reportSignedIn(method));
+  }, [method]);
+}
+
+/** How long a sign-out waits for its report before going on without it. */
+const SIGN_OUT_WAIT_MS = 1_000;
+
+/** Sends `Shop Signed Out` while the account is still known, then runs `signOut`, which never waits long for it. */
+export function reportSignedOutThen(signOut: () => void, session: Session = lookupSession): void {
+  let gone = false;
+  const go = () => {
+    if (gone) return;
+    gone = true;
+    signOut();
+  };
+  setTimeout(go, SIGN_OUT_WAIT_MS);
+  void send(session, (ctx, common) => track("Shop Signed Out", { ...common }, ctx)).finally(go);
+}
+
+/** A NAME bought: how it was paid, whether the payment was made on another network than the NAME's, and its transaction. */
+export function reportNameBought(bought: { name: string; rail: "credits" | "mana" | "mixed"; txHash: string | null }, session: Session = lookupSession): Promise<void> {
+  const paymentMethod = bought.rail === "mana" ? "crypto" : bought.rail === "credits" ? "credits" : "credits_and_mana";
+  return send(session, (ctx, common) => track("Buy Name Success", { ...common, name: bought.name, payment_method: paymentMethod, crossChain: bought.rail !== "mana", txHash: bought.txHash }, ctx));
+}
+
+const reportedCardOrders = new Set<string>();
+
+/** MANA bought by card and delivered, once per order. `network`: where it landed. */
+export function reportManaCardPurchase(order: { id: string; amount: number | null; network: "ethereum" | "polygon"; txHash: string | null }, session: Session = lookupSession): Promise<void> {
+  if (reportedCardOrders.has(order.id)) return Promise.resolve();
+  reportedCardOrders.add(order.id);
+  return send(session, (ctx, common) =>
+    track("Purchase Complete", { ...common, id: order.id, amount: order.amount, network: order.network === "polygon" ? "MATIC" : "ETHEREUM", status: "complete", gateway: "transak", txHash: order.txHash }, ctx),
+  );
+}
+
+/** Why a 3D preview stopped drawing with its first renderer: the device has no WebGL, or a renderer failed. */
+export type PreviewFallbackReason = "no-webgl" | "bevy-failed" | "unity-failed";
+
+export function reportPreviewFallback(reason: PreviewFallbackReason, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Shop Preview Renderer Fallback", { ...common, reason, preview_id: null }, ctx));
+}
+
+/** A preview's fallback report: each reason once for as long as the preview is mounted. */
+export function usePreviewFallbackReport(): (reason: PreviewFallbackReason) => void {
+  const told = useRef(new Set<PreviewFallbackReason>());
+  return useCallback((reason) => {
+    if (told.current.has(reason)) return;
+    told.current.add(reason);
+    void reportPreviewFallback(reason);
+  }, []);
 }

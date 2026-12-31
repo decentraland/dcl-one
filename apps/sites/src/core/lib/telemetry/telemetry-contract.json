@@ -11,6 +11,51 @@
     }
   },
   "events": {
+    "Buy Name Success": {
+      "loose": false,
+      "props": {
+        "app_env": {
+          "kind": "enum-string",
+          "values": [
+            "dev",
+            "prod"
+          ],
+          "optional": false
+        },
+        "crossChain": {
+          "kind": "boolean",
+          "optional": false
+        },
+        "is_signed_in": {
+          "kind": "boolean",
+          "optional": false
+        },
+        "name": {
+          "kind": "string",
+          "optional": false
+        },
+        "network": {
+          "kind": "enum-string",
+          "values": [
+            "amoy",
+            "polygon"
+          ],
+          "optional": false
+        },
+        "payment_method": {
+          "kind": "string",
+          "optional": false
+        },
+        "session_id": {
+          "kind": "string",
+          "optional": false
+        },
+        "txHash": {
+          "kind": "unknown",
+          "optional": false
+        }
+      }
+    },
     "Click": {
       "loose": false,
       "props": {
@@ -136,6 +181,58 @@
         "utm_term": {
           "kind": "string",
           "optional": true
+        }
+      }
+    },
+    "Purchase Complete": {
+      "loose": false,
+      "props": {
+        "amount": {
+          "kind": "unknown",
+          "optional": false
+        },
+        "app_env": {
+          "kind": "enum-string",
+          "values": [
+            "dev",
+            "prod"
+          ],
+          "optional": false
+        },
+        "gateway": {
+          "kind": "string",
+          "optional": false
+        },
+        "id": {
+          "kind": "string",
+          "optional": false
+        },
+        "is_signed_in": {
+          "kind": "boolean",
+          "optional": false
+        },
+        "network": {
+          "kind": "enum-string",
+          "values": [
+            "ETHEREUM",
+            "MATIC"
+          ],
+          "optional": false
+        },
+        "session_id": {
+          "kind": "string",
+          "optional": false
+        },
+        "status": {
+          "kind": "enum-string",
+          "values": [
+            "complete"
+          ],
+          "optional": false
+        },
+        "txHash": {
+          "kind": "unknown",
+          "optional": false
         }
       }
     },
@@ -983,6 +1080,48 @@
         }
       }
     },
+    "Shop Preview Renderer Fallback": {
+      "loose": false,
+      "props": {
+        "app_env": {
+          "kind": "enum-string",
+          "values": [
+            "dev",
+            "prod"
+          ],
+          "optional": false
+        },
+        "is_signed_in": {
+          "kind": "boolean",
+          "optional": false
+        },
+        "network": {
+          "kind": "enum-string",
+          "values": [
+            "amoy",
+            "polygon"
+          ],
+          "optional": false
+        },
+        "preview_id": {
+          "kind": "unknown",
+          "optional": false
+        },
+        "reason": {
+          "kind": "enum-string",
+          "values": [
+            "bevy-failed",
+            "no-webgl",
+            "unity-failed"
+          ],
+          "optional": false
+        },
+        "session_id": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
     "Shop Purchase Cancelled": {
       "loose": false,
       "props": {
@@ -1323,6 +1462,76 @@
         },
         "result_count": {
           "kind": "number",
+          "optional": false
+        },
+        "session_id": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
+    "Shop Signed In": {
+      "loose": false,
+      "props": {
+        "app_env": {
+          "kind": "enum-string",
+          "values": [
+            "dev",
+            "prod"
+          ],
+          "optional": false
+        },
+        "is_new_user": {
+          "kind": "boolean",
+          "optional": false
+        },
+        "is_signed_in": {
+          "kind": "boolean",
+          "optional": false
+        },
+        "method": {
+          "kind": "enum-string",
+          "values": [
+            "magic",
+            "wallet"
+          ],
+          "optional": false
+        },
+        "network": {
+          "kind": "enum-string",
+          "values": [
+            "amoy",
+            "polygon"
+          ],
+          "optional": false
+        },
+        "session_id": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
+    "Shop Signed Out": {
+      "loose": false,
+      "props": {
+        "app_env": {
+          "kind": "enum-string",
+          "values": [
+            "dev",
+            "prod"
+          ],
+          "optional": false
+        },
+        "is_signed_in": {
+          "kind": "boolean",
+          "optional": false
+        },
+        "network": {
+          "kind": "enum-string",
+          "values": [
+            "amoy",
+            "polygon"
+          ],
           "optional": false
         },
         "session_id": {
