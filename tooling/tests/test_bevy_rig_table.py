@@ -104,6 +104,28 @@ class RigTableTest(unittest.TestCase):
         self.assertTrue(all(line.replace('\\|', '').count('|') == 5 for line in cell if line.startswith('| M5')),
                         cell)
 
+    def test_shows_how_many_events_a_measure_rests_on(self):
+        counts = 'perception [m5_pairs=40 m6_stops=1 m6_unsettled=1 m7_jumps=2 m9_turns=3]'
+        run = self.parse(SHIPPED_OUTPUT.replace('perception [m1_smooth_p99=0.21', counts[:-1] + ' m1_smooth_p99=0.21')
+                         .replace('perception [m1_smooth_p99=0.30', counts[:-1] + ' m1_smooth_p99=0.30'))
+        lines = rig_table.edges_report(run, run).splitlines()
+        over = lines[:lines.index('jog_clean')]
+        for row in ('| M5 pairs drawn |  | 80 | 80 |', '| M6 stops |  | 2 | 2 |', '| M7 jumps |  | 4 | 4 |',
+                    '| M9 facing turns |  | 6 | 6 |',
+                    # held up to N2, as the cells hold it: the N3 cell's is not in the sum
+                    '| M6 stops never settled within a second | 0 (N0–N2) | 1 ✗ | 1 ✗ |',
+                    ):
+            self.assertIn(row, over)
+
+    def test_takes_a_level_one_run_lacks_from_the_other(self):
+        old = self.parse(SHIPPED_OUTPUT.replace(' | level 0 |', ' |').replace(' | level 3 |', ' |'))
+        self.assertIsNone(old['jog_n3']['level'])
+        for runs in ((old, self.parse(SHARED_OUTPUT)), (self.parse(SHARED_OUTPUT), old)):
+            lines = rig_table.edges_report(*runs).splitlines()
+            backward = {'| M8 backward | 0 (N0–N2) | 1 ✗ | 0 |', '| M8 backward | 0 (N0–N2) | 0 | 1 ✗ |'}
+            self.assertTrue(backward & set(lines[:lines.index('jog_clean')]), lines)
+            self.assertFalse(any('✗' in line for line in lines[lines.index('jog_n3'):] if 'M8' in line), lines)
+
     def test_labels_two_runs_of_the_same_edges_by_their_files(self):
         shipped = self.parse(SHIPPED_OUTPUT)
         lines = rig_table.edges_report(shipped, shipped, ('main', 'head')).splitlines()
@@ -140,6 +162,15 @@ class RigTableTest(unittest.TestCase):
         self.assertIn('1 cells (jog_n3)', done.stdout)
         self.assertIn('| Metric | Bar | two-piece | shared |', done.stdout)
         self.assertNotIn('jog_clean', done.stdout)
+
+    def test_takes_a_list_of_cells_with_spaces_and_a_trailing_comma(self):
+        for named, count in (('jog_n3, jog_clean', 2), ('jog_n3,', 1), (' jog_n3 ', 1)):
+            done = self.run_script(SHIPPED_OUTPUT, '--cells', named, other=SHARED_OUTPUT)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn(f'{count} cells (', done.stdout)
+        done = self.run_script(SHIPPED_OUTPUT, '--cells', ' ,', other=SHARED_OUTPUT)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('name a cell', done.stderr)
 
     def test_refuses_cells_the_two_runs_do_not_share(self):
         done = self.run_script(SHIPPED_OUTPUT, '--cells', 'jog_clean,jog_n4', other=SHARED_OUTPUT)
