@@ -5,7 +5,7 @@ import { sentFromNow } from "./actor.mts";
 import { manaPermission, needsGas, type Variant } from "./case.mts";
 import { SEPOLIA_LAND, SEPOLIA_MASKS, SEPOLIA_RENTALS } from "./contracts.mts";
 import { Waiting, type StepTools, type Stops } from "./evidence.mts";
-import { RENTALS, approvesRental, continueRental, emailRentNotice, isRentedOut, paysRental, picksPeriod, rentalResult, rentedAfter, rentedUntil, reviewsRental, canBuyLand, cantBuyLand, canRent, cantRent, fillsRental, forRentAt, holderOf, manages, offersOnLand, ON_LAND, opensLand } from "./land.mts";
+import { RENTALS, approvesRental, continueRental, emailRentNotice, isRentedOut, paysRental, picksPeriod, rentalResult, rentedAfter, rentedUntil, reviewsRental, canBuyLand, cantBuyLand, canRent, cantRent, fillsRental, forRentAt, holderOf, manages, offersOnLand, ON_LAND, opensLand, ownerActions } from "./land.mts";
 import { SEPOLIA } from "./places.mts";
 import { allowsMarketplace, onSale, sale } from "./given.mts";
 import { finishEmailPurchase } from "./purchase-fee.mts";
@@ -375,7 +375,7 @@ export function emailListing(change: boolean): Variant {
           {
             name: `A lists it at ${price} MANA`, part: "when", actor: "A", stops: either(allow, list), asks: [{ maybe: allow }, list],
             async run(s) {
-              await manages(c, c.a, land, "Sell", "List for sale", s);
+              await manages(c, c.a, land, "Sell", s);
               const { page } = c.a;
               const form = page.getByTestId("shop-sell");
               await form.getByLabel("Price").fill(price, { timeout: PAGE_MS });
@@ -422,7 +422,7 @@ function listForRent(c: Context, token: () => Token, periods: Period[]): Step {
     stops: either(allow, list), asks: [{ maybe: allow }, list],
     async run(s) {
       const { page } = c.a;
-      await manages(c, c.a, token(), "Rent", "List for rent", s);
+      await manages(c, c.a, token(), "Rent", s);
       await fillsRental(c.a, periods, "Continue", s);
       const review = page.getByTestId("shop-rent-out-confirm");
       await finishWith(page, s, { what: "the rental approval", done: review, next: ready(page.getByTestId("shop-allow-confirm"), "Authorize"), failed: failedSend(c) });
@@ -443,7 +443,7 @@ function removeRental(c: Context, token: () => Token, taken = () => false): Step
     async run(s) {
       if (!c.a.wallet.rentals.length || taken()) return "There is no open listing";
       const { page } = c.a;
-      await manages(c, c.a, token(), "Renting", "Remove listing", s);
+      await manages(c, c.a, token(), "Remove rent listing", s);
       const dialog = page.getByTestId("shop-remove-rental");
       const before = c.a.wallet.sent.length;
       await ready(dialog, "Remove listing").click({ timeout: PAGE_MS });
@@ -470,14 +470,14 @@ export function emailRentalListing(checkEdit: boolean): Variant {
         rentalPage(c.a, token, terms),
         canRent(c, c.b, token, terms),
         ...(checkEdit ? [{
-          name: "A sees Remove listing and no Edit listing in Renting", actor: "A", part: "then",
+          name: "A sees Remove rent listing and no Edit rent listing", actor: "A", part: "then",
           async run(s) {
             const { page } = c.a;
-            await page.goto(tokenUrl(c.sites, land) + "/manage");
-            const box = page.getByRole("region", { name: "Renting" });
-            await appears(page, s, ready(box, "Remove listing"));
+            await opensLand(c, c.a, land);
+            const box = ownerActions(c.a);
+            await appears(page, s, ready(box, "Remove rent listing"));
             await s.shot("what A can do with the rental");
-            if (await box.getByText("Edit listing", { exact: true }).first().isVisible()) throw new Error("Renting offers Edit listing to an email account");
+            if (await box.getByText("Edit rent listing", { exact: true }).first().isVisible()) throw new Error("the page offers Edit rent listing to an email account");
           },
         } satisfies Step] : []),
         removeRental(c, token),
@@ -509,8 +509,7 @@ export const emailTransfer: Variant = {
         },
         async run(s) {
           const { page } = c.a;
-          await page.goto(tokenUrl(c.sites, land) + "/manage");
-          await page.getByRole("link", { name: "Transfer", exact: true }).click({ timeout: PAGE_MS });
+          await manages(c, c.a, land, "Transfer", s);
           await sendTo(page, c.b.address, s);
           await finishSending(page, s);
           gaveLand(c, land);
@@ -756,7 +755,7 @@ function emailClaim(c: Context): Step[] {
       name: "A claims the selected LAND back", part: "when", actor: "A", stops: claimsBack(land),
       async run(s) {
         const { page } = c.a;
-        await manages(c, c.a, land, /^Rent/, "Claim Parcel", s);
+        await manages(c, c.a, land, "Claim Parcel", s);
         const confirm = ready(page.getByTestId("shop-claim"), "Claim back");
         await appears(page, s, confirm);
         await check();

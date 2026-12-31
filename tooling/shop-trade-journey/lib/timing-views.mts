@@ -7,6 +7,7 @@ import type { Notice } from "./notifications.mts";
 import type { Person } from "./scenarios.mts";
 import type { Token } from "./shop.mts";
 import { READS } from "./wallet.mts";
+import { LAND_ACTIONS, landSalePrice, landTerms } from "./watch.mts";
 
 export const observers = new WeakSet<Page>();
 export async function closeObserver(page: Page) {
@@ -116,11 +117,14 @@ export async function views(action: Action, origin: string, tabs: Set<Page>, sto
         return op === "offer" ? seen : offered ? !seen : undefined;
       }
       if (op === "rent") return page.getByText(/^You are renting this (parcel|estate) until /i).first().isVisible();
-      const owns = await page.getByTestId(land ? "land-manage" : "owner-resell").isVisible();
+      const owns = await page.getByTestId(land ? LAND_ACTIONS : "owner-resell").isVisible();
       if (moving) return owns;
-      if (op === "remove") return owns && await page.getByTestId(land ? "land-not-for-sale" : "owner-resell").isVisible() &&
-        !await page.getByTestId(land ? "land-price" : "owner-price").isVisible();
-      const shown = page.locator(land ? '[data-testid="land-price"] .shop-landtoken__price-mana' : '[data-testid="owner-price"]');
+      if (land) {
+        const now = landSalePrice(await landTerms(page)).replaceAll(",", "");
+        return op === "remove" ? owns && !now : !!price && now === price;
+      }
+      if (op === "remove") return owns && !await page.getByTestId("owner-price").isVisible();
+      const shown = page.locator('[data-testid="owner-price"]');
       return !!price && await shown.first().isVisible() && (await shown.allInnerTexts()).some(t => t.match(/[\d,.]+/)?.[0]?.replaceAll(",", "") === price);
     };
   }, bidder ? async p => { await p.getByTestId(land ? "land-activity" : "item-activity").getByRole("tab", { name: /^Offers/ }).click(opts); } : undefined);

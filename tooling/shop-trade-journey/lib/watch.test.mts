@@ -8,7 +8,7 @@ import { outcome, type RunRecord } from "./report.mts";
 import { SEPOLIA } from "./places.mts";
 import { rents } from "./stops.mts";
 import { emailRentNotice, rentChoices } from "./land.mts";
-import { checkOwner, checkRentPrice, observe, renterPage, watchAndReload, type OwnerView } from "./watch.mts";
+import { checkOwner, checkRentPrice, checkRentTerms, landSalePrice, observe, renterPage, watchAndReload, type OwnerView } from "./watch.mts";
 
 const listed: OwnerView = { view: "token", ready: true, price: "1.5", actions: ["Edit price", "Remove from sale"] };
 const off = { ...listed, price: "", actions: ["Transfer", "Resell item"] };
@@ -93,6 +93,17 @@ describe("what the owner sees", () => {
     assert.ok(rentChoices(terms, ["1 day · 2 MANA", "7 days · 7 MANA"]));
     assert.ok(!rentChoices(terms, ["1 day · 2 MANA", "7 days · 1 MANA / day"]));
     assert.ok(!rentChoices(terms, ["1 day · 2 MANA", "7 days · 1 MANA"]));
+  });
+  it("reads the owner's sale price and rental terms from the LAND's notice, each apart from the other", () => {
+    const terms = [{ days: 1, perDay: "2" }, { days: 7, perDay: "1" }];
+    const rent = "Anyone can rent it for 2 MANA a day until Mar 31, 2027. It can be rented for 1 or 7 days.";
+    const both = "Listed for sale and for rent Anyone can buy it for 4,000 MANA until Mar 31, 2027, or rent it for 2 MANA a day until Mar 31, 2027. It can be rented for 1 or 7 days.";
+    assert.deepEqual([landSalePrice(both), landSalePrice(rent), landSalePrice("")], ["4,000", "", ""]);
+    for (const shown of [rent, both]) assert.ok(checkRentTerms(terms, shown).ok);
+    assert.ok(checkRentTerms(terms.slice(0, 1), "Anyone can rent it for 2 MANA a day until Mar 31, 2027. It can be rented for 1 day.").ok);
+    assert.ok(!checkRentTerms(terms, rent.replace("2 MANA", "1 MANA")).ok);
+    assert.ok(!checkRentTerms(terms, rent.replace("1 or 7", "1 or 30")).ok);
+    assert.equal(checkRentTerms(terms, "").shown, "no rent price");
   });
   it("separates the exact approval from the rental and watches the renter before other steps", () => {
     for (const id of ["29a", "29b", "29g", "30d", "44h"]) {
@@ -214,16 +225,20 @@ describe("what the owner sees", () => {
     assert.equal(checkOwner({ ...listed, actions: [...listed.actions, "Transfer"] }, "1.5").ok, false);
     assert.equal(checkOwner({ ...off, actions: [], ready: false }, "sold").ok, false);
     assert.equal(checkOwner({ ...off, actions: [] }, "sold").ok, true);
-    assert.equal(checkOwner({ ...listed, view: "manage", actions: ["Selling", "Edit listing", "Transfer"] }, "1.5").ok, true);
-    const manage = { ...listed, view: "manage" as const, actions: ["TRANSFER", "Selling", "EDIT LISTING"] };
-    assert.ok(checkOwner(manage, "1.5").ok);
-    assert.ok(!checkOwner({ ...manage, actions: [...manage.actions, "LIST FOR SALE"] }, "1.5").ok);
-    assert.ok(checkOwner({ ...manage, price: "", actions: ["SELL", "LIST FOR SALE"] }, "off").ok);
-    assert.equal(checkOwner({ ...listed, view: "land", actions: ["Manage"] }, "1.5").ok, true);
+    const land = { ...listed, view: "land" as const, actions: ["TRANSFER", "EDIT SALE LISTING", "RENT"] };
+    assert.ok(checkOwner(land, "1.5").ok);
+    assert.ok(!checkOwner({ ...land, price: "2" }, "1.5").ok);
+    assert.ok(!checkOwner({ ...land, actions: ["TRANSFER", "SELL", "RENT"] }, "1.5").ok);
+    assert.ok(checkOwner({ ...land, price: "", actions: ["TRANSFER", "SELL", "RENT"] }, "off").ok);
+    assert.ok(!checkOwner({ ...land, price: "" }, "off").ok);
+    const mail = { ...land, actions: ["REMOVE SALE LISTING", "RENT"] };
+    assert.ok(checkOwner(mail, "1.5", true).ok);
+    assert.ok(!checkOwner(mail, "1.5").ok);
+    assert.ok(!checkOwner(land, "1.5", true).ok);
   });
-  it("rejects a remaining transfer action or Manage link for the sender", () => {
+  it("rejects a remaining owner action for the sender", () => {
     assert.equal(checkOwner(off, "sold").ok, false);
-    assert.equal(checkOwner({ ...off, view: "land", actions: ["Manage"] }, "sold").ok, false);
+    assert.equal(checkOwner({ ...off, view: "land", actions: ["Transfer"] }, "sold").ok, false);
     assert.equal(checkOwner({ ...off, view: "land", actions: [] }, "sold").ok, true);
   });
   it("follows each completed action and keeps going on failure", () => {
