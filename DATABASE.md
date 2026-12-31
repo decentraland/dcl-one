@@ -10105,11 +10105,13 @@ Rentals outage an existing open listing still returns 409. A listing by a lessor
 custody requires a published Rentals cursor and a rent at or after the LAND
 transfer into custody. Create refuses with 400 a listing whose signature the
 Rentals log already used or whose nonces it already raised: no fold would
-close it until another event touched its asset or lessor. After the insert it
-takes the shared cursor lock once, checks that the Rentals publication which
-named the lessor still stands (503 if not) and reads the one-listing verdict
-over every stored event, published or not, so the fold of any later window sees
-the row.
+close it until another event touched its asset or lessor, the contract nonce
+moved again, or the index was rebuilt. It inserts the listing, then checks that
+the LAND and Rentals publications it read still stand (503 if not) and reads
+the one-listing verdict over every stored event, published or not. It does so
+first without a lock, so that overlapping refusals do not hold the walks back,
+and again under shared locks on the LAND and then the Rentals cursor before it
+commits, so the fold of any later window sees the row.
 PATCH rechecks a current custody observation when a
 later Rentals publication names the lessor, even if its first refresh already
 saved the transfer time. The status job reads the Rentals publication and

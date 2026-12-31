@@ -498,15 +498,19 @@ async fn lock_land_publication(
     conn: &mut PgConnection,
     land: LandNetwork,
 ) -> Result<Option<crate::land_authz::indexer::Cursor>, sqlx::Error> {
+    sqlx::query("SELECT network FROM land_authz.index_cursor WHERE network=$1 FOR SHARE")
+        .bind(land.network)
+        .execute(&mut *conn)
+        .await?;
+    land_publication(conn, land).await
+}
+
+/// The published LAND cursor, not locked.
+pub(super) async fn land_publication(
+    conn: &mut PgConnection,
+    land: LandNetwork,
+) -> Result<Option<crate::land_authz::indexer::Cursor>, sqlx::Error> {
     use crate::land_authz::indexer::{cursor_observed, observation_ready};
-    let locked =
-        sqlx::query("SELECT network FROM land_authz.index_cursor WHERE network=$1 FOR SHARE")
-            .bind(land.network)
-            .fetch_optional(&mut *conn)
-            .await?;
-    if locked.is_none() {
-        return Ok(None);
-    }
     Ok(cursor_observed(&mut *conn, land.network)
         .await?
         .filter(|observation| {
