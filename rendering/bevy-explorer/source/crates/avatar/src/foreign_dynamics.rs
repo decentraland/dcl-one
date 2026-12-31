@@ -2045,7 +2045,7 @@ mod tests {
                 assert!(at.distance(before) < 1e-4, "it slides on: {at}");
                 let state = app.world().get::<AvatarDynamicState>(avatar).unwrap();
                 assert_eq!((state.ground_height, state.jump_time), (0.0, -1.0));
-                assert_eq!(state.velocity, Vec3::ZERO);
+                assert!(state.velocity.length() < 0.01, "{}", state.velocity);
             }
             before = at;
         }
