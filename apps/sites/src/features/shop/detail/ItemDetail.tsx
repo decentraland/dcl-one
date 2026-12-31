@@ -521,6 +521,13 @@ export default function ItemDetail() {
   const meta = metaQ.data ?? null;
   const shownMeta = meta && (!shownRow || meta.chainId === shownRow.chainId) ? meta : null;
 
+  // With one of the creator's dialogs open, its actions stay for that account and item whatever the reads say, and so does the
+  // name the page needs to show them: gone midway, the dialog would leave its write half done.
+  const ownKey = !isTokenRoute && account && routeItemId ? `${account}|${contractAddress}|${routeItemId}`.toLowerCase() : null;
+  const named = useRef({ name: "", thumbnail: "" });
+  const [managing, setManaging] = useState<{ key: string | null; name: string; thumbnail: string } | null>(null);
+  const onManaging = useCallback((open: boolean) => setManaging(open ? { key: ownKey, ...named.current } : null), [ownKey]);
+  const held = ownKey && managing?.key === ownKey ? managing : null;
   const current: CatalogItem = useMemo(() => {
     let item: CatalogItem = { ...(!shownRow || (passedItem && passedItem.chainId === shownRow.chainId) ? seed : stubSeed) };
     if (listing) item = { ...item, ...listing, tokenId: undefined, itemId: routeItemId ?? listing.itemId };
@@ -591,8 +598,10 @@ export default function ItemDetail() {
       };
     }
     if (!item.creator && collectionQ.data?.creator) item = { ...item, creator: collectionQ.data.creator };
+    if (!item.name && held) item = { ...item, name: held.name, thumbnail: item.thumbnail || held.thumbnail };
     return item;
-  }, [seed, stubSeed, passedItem, shownRow, listing, token, tokenResale, shownMeta, collectionQ.data, routeItemId, routeTokenId, isTokenRoute]);
+  }, [held, seed, stubSeed, passedItem, shownRow, listing, token, tokenResale, shownMeta, collectionQ.data, routeItemId, routeTokenId, isTokenRoute]);
+  named.current = { name: current.name, thumbnail: current.thumbnail };
 
   // What a purchase here buys: the shown listing's or token's own asset (lib/purchaseIdentity). The offer, the cart line,
   // the cart's re-check and the purchase it settles all use it; rows that disagree refuse the sale.
@@ -616,11 +625,7 @@ export default function ItemDetail() {
   // The creator's own item: what they do with it takes the place of buying it. Another person's resale of it is still theirs to buy.
   const ownItem = !isTokenRoute && !!account && !!routeItemId && sameAddress(current.creator, account) && isPolygon(current.chainId);
   const ownSale = ownItem && !isResale(current);
-  // With one of their dialogs open, its actions stay for that account and item whatever the reads say: gone midway, the dialog would leave its write half done.
-  const ownKey = !isTokenRoute && account && routeItemId ? `${account}|${contractAddress}|${routeItemId}`.toLowerCase() : null;
-  const [managing, setManaging] = useState<string | null>(null);
-  const onManaging = useCallback((open: boolean) => setManaging(open ? ownKey : null), [ownKey]);
-  const showsOwnActions = (!!ownKey && managing === ownKey) || (ownItem && !wallet.resolving && !awaitingIdentity && purchase.kind !== "conflict");
+  const showsOwnActions = !!held || (ownItem && !wallet.resolving && !awaitingIdentity && purchase.kind !== "conflict");
 
   const legacyOrder = isTokenRoute && !tokenResale?.tradeId ? (token?.legacyOrder ?? null) : null;
   const listingRef: CartListingRef = useMemo(

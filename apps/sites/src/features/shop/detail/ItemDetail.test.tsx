@@ -630,7 +630,7 @@ describe("the item route (a collection item, sold by its creator)", () => {
       expect(screen.getByLabelText("Price")).toHaveValue("100");
     });
 
-    it("should keep an open dialog when its listing is taken down and the reads that would name the item fail", async () => {
+    it.each([["answers", false], ["never answered", true]])("should keep an open dialog when its listing is taken down and the reads that would name the item fail: its record %s", async (_, unnamed) => {
       record(990);
       let down = false;
       const row = { ...PRIMARY_WEARABLE };
@@ -639,7 +639,8 @@ describe("the item route (a collection item, sold by its creator)", () => {
         return row;
       });
       const wallet = { request: async () => [CREATOR] } as never;
-      itemPage({ overrides: { ...reads(listings), [`/v1/trades/${row.tradeId}`]: () => new Promise(() => {}) }, host: { ...fixtureHost("web3", CREATOR), provider: () => wallet } });
+      const itemRecord = unnamed ? { "/v1/items": () => { throw new Error("items down"); } } : {};
+      itemPage({ overrides: { ...reads(listings), ...itemRecord, [`/v1/trades/${row.tradeId}`]: () => new Promise(() => {}) }, host: { ...fixtureHost("web3", CREATOR), provider: () => wallet } });
       await screen.findByTestId("own-item-edit");
       await waitFor(() => expect(screen.getByTestId("own-item-edit")).toBeEnabled());
       fireEvent.click(screen.getByTestId("own-item-edit"));

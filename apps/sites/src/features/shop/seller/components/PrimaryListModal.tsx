@@ -7,7 +7,7 @@
 
 import type { Exit } from "@shop/checkout/chain/attempts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useLinkClickHandler } from "react-router";
 
 import { Alert, Button, CartItem, GeneralVerified, InputWebCreatorTools, ItemThumb, Modal, cardRarity, shopCreditsCoinUrl } from "@dcl/one-ui";
@@ -18,7 +18,7 @@ import { sameAddress } from "@shop/model/address";
 import type { ChainId } from "@shop/model/chain";
 import { CENTS_PER_CREDIT, formatUsd, usdCents } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
-import { ProcessingBody } from "../../checkout/components/CheckoutDialog";
+import { ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { PayFeeBody, payOffer, type PayOffer } from "../../market/components/payFee";
 import { retryOf, TryAgainBody } from "../../market/components/tryAgain";
 import { useTxWatch } from "../../market/components/useTxWatch";
@@ -29,7 +29,8 @@ import { WalletAccountChangedError, type WaitOptions } from "../../market/lib/tx
 import type { PublishableItem } from "@shop/market/collections";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { postListingWithRetry } from "../lib/import";
+import { legacyConflict, listingRefused, postListingWithRetry } from "../lib/import";
+import { findItemListing } from "../lib/itemListing";
 import { settleMoving } from "../lib/movingListings";
 import { markListingCancelled } from "../../market/lib/dead-listings";
 import { liveWhile, type ReviewToken } from "@shop/model/review";
@@ -71,9 +72,15 @@ function EditStep({ text, count }: { text: string; count: string }) {
 }
 
 /** The old listing's cancellation didn't end well, and nothing was listed: the dialog says how it stands. */
-class OldListingStandsError extends Error {
+export class OldListingStandsError extends Error {
   override name = "OldListingStandsError";
+  constructor(readonly original?: unknown) {
+    super();
+  }
 }
+
+/** How long a listing whose answer was lost may take to show in the Shop's reads. Past it, one that doesn't wasn't published. */
+const LISTING_MAY_SHOW_MS = 60_000;
 
 /** How the old listing's cancellation stands. `sent`: it may have gone out, at `at`, so no other goes from here until a read tells whether it did. */
 type Stands = { kind: "pays"; offer: PayOffer } | { kind: "warned"; exit: Exit } | { kind: "sent"; text: ReactNode; at: number; txHash?: string } | { kind: "stands"; text: ReactNode };
@@ -97,10 +104,16 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), edit, on
   const [down, setDown] = useState(false);
   const [stands, setStands] = useState<Stands | null>(null);
   const [again, setAgain] = useState(0);
+  // The new listing was handed to the Shop and its answer never came: it may be on sale. `found`: the price a read has it at.
+  const [lost, setLost] = useState<{ at: number } | null>(null);
+  const [found, setFound] = useState<number | null>(null);
+  const seen = useRef<{ tradeId: string; credits: number } | null>(null);
   const prepared = usePreparedRemoval(edit && !down ? { contractAddress: item.contractAddress, itemId: item.blockchainItemId, tradeId: edit.tradeId } : null, account, inApp, again);
   const replaces = !!edit && !down;
   const itemAsset = { category: item.category, name: item.name, image: item.thumbnail };
   const write = useWrite(false, { flow: "put_on_sale", chainId });
+  // Left between its two steps, an edit leaves the item off sale.
+  useLeaveHold(!!edit && write.busy);
   const value = Number(credits);
   const valid = /^\d+$/.test(credits.trim()) && Number.isSafeInteger(value) && value >= 1;
   const itemHref = shopPath("itemDetail", { contractAddress: item.contractAddress, itemId: item.blockchainItemId });
@@ -123,7 +136,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), edit, on
 
   const unready = replaces && !write.busy ? unreadyBlock(prepared, <Button onClick={() => setAgain((n) => n + 1)}>Try again</Button>) : null;
   const offSale =
-    edit && down && !write.busy && !(write.state.kind === "failed" && mayStillComplete(write.state.error)) ? (
+    edit && down && !lost && !write.busy && !(write.state.kind === "failed" && mayStillComplete(write.state.error)) ? (
       <Alert tone="warning" role="alert" data-testid="edit-price-down">
         Your current listing was taken down, but the new price couldn&apos;t be published yet. Try again to put your item back on sale.
         {write.state.kind === "failed" ? [nextStepText(write.state.error, relayOnly)].filter(Boolean).map((next) => ` ${next}`) : null}
@@ -143,10 +156,33 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), edit, on
     async () => (unsure && account ? lookAtRemoval(unsure.trade, account, now() - unsure.at, unsure.txHash) : "waiting"),
     (end) => {
       setStands(null);
-      if (end === "confirmed" && unsure) cameDown(unsure.trade.id);
+      if (end === "confirmed" && unsure) return cameDown(unsure.trade.id);
+      setStands({ kind: "stands", text: "We couldn't take your current listing down, so the price didn't change. Try again." });
     },
     wait?.pollMs,
   );
+  // One listed after its answer was lost ends the edit at the price it has. The Shop refuses a second one of the item meanwhile.
+  useTxWatch(
+    lost && edit ? `published:${lost.at}` : null,
+    async () => {
+      const listing = await findItemListing(item, edit!.tradeId);
+      seen.current = listing;
+      return listing ? "confirmed" : now() - lost!.at >= LISTING_MAY_SHOW_MS ? "dropped" : "waiting";
+    },
+    () => {
+      setLost(null);
+      if (!seen.current) return;
+      setFound(seen.current.credits);
+      if (account) confirmItemListed({ account, contractAddress: item.contractAddress, itemId: item.blockchainItemId, priceCredits: seen.current.credits, tradeId: seen.current.tradeId });
+    },
+    wait?.pollMs,
+  );
+  // The page reads its item again until it has the new listing, with this dialog closed too.
+  const tellUnsure = useRef(onUnsure);
+  tellUnsure.current = onUnsure;
+  useEffect(() => {
+    if (lost) tellUnsure.current?.();
+  }, [lost]);
 
   /** Takes the old listing down, or keeps how it stands for the dialog and throws. */
   async function takeDown(from: Eip1193Provider, paid: boolean, review: ReviewToken, onAnswered: () => void) {
@@ -160,13 +196,13 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), edit, on
       // An earlier try may have landed and made this one fail: the item is off sale then, with nothing left to take down.
       if (!sent && (await isDown(trade, account))) {
         cameDown(trade.id);
-        throw new OldListingStandsError();
+        throw new OldListingStandsError(error);
       }
       if (failure.kind === "pays" || failure.kind === "warned") setStands(failure);
       else if (failure.kind === "error") setStands({ kind: "stands", text: failure.message });
       else setStands({ kind: "sent", at: now(), txHash: failure.kind === "pending" ? failure.txHash : undefined, text: "We couldn't confirm that your current listing was taken down, so the new price wasn't published. Check before trying again." });
       if (sent || failure.kind === "warned" || (failure.kind === "error" && failure.untold)) onUnsure?.();
-      throw new OldListingStandsError();
+      throw new OldListingStandsError(error);
     }
     cameDown(trade.id);
   }
@@ -186,6 +222,8 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), edit, on
     // What this press showed: "ready" promised no approval, so one found missing now is not asked for on it.
     const shownReady = enabled === true;
     let approvalNotShown = false;
+    let sent = false;
+    let unanswered = false;
     void (async () => {
       const done = await write.run(replaces ? (inApp ? REMOVING : CONFIRM_REMOVAL) : edit ? REPRICING : "Enabling sales for this collection…", "On sale.", async (progress, attempt) => {
         const review = replaces ? liveWhile(attempt, signedIn) : attempt;
@@ -247,7 +285,11 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), edit, on
           throw e;
         });
         progress(edit ? REPRICING : "Publishing your item…");
-        const created = await postListingWithRetry(trade, { review });
+        const created = await postListingWithRetry(trade, { review, onPhase: () => void (sent = true) }).catch((e: unknown) => {
+          unanswered = !!edit && sent && !listingRefused(e) && !legacyConflict(e);
+          if (unanswered) setLost({ at: now() });
+          throw e;
+        });
         if (account) confirmItemListed({ account, contractAddress: item.contractAddress, itemId: item.blockchainItemId, priceCredits: value, tradeId: created.id });
         // What an import left unlisted is for sale again.
         if (account) settleMoving(account, (m) => sameAddress(m.contractAddress, item.contractAddress) && m.itemId === item.blockchainItemId);
@@ -256,15 +298,21 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), edit, on
         return created.id;
       }, exit);
       // Not a failure to show: the dialog changed to the approval it needs.
-      if (!done && (approvalNotShown || standing)) write.reset();
+      if (!done && (approvalNotShown || standing || unanswered)) write.reset();
     })();
   }
 
+  const lostNotice = lost ? (
+    <Alert tone="warning" role="alert" data-testid="edit-price-unanswered">
+      Your current listing was taken down, but we couldn&apos;t tell whether the new price was published. We&apos;re checking if your item is on sale.
+    </Alert>
+  ) : null;
   // A wallet that changes mid-write keeps the dialog open on the write's progress: closing it would end the write.
   if (block || !provider)
     return (
       <Modal layout="purchase" title={title} subtitle={subtitle} dismissible={!write.busy} closeButton={!write.busy} closeOnBackdrop={false} onClose={onClose}>
         {block}
+        {lostNotice ?? offSale}
         {write.busy ? <WriteStatus state={write.state} /> : null}
       </Modal>
     );
@@ -274,7 +322,16 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), edit, on
         <EditStep text={write.state.label} count={down ? "2/2" : "1/2"} />
       </Modal>
     );
-  if (write.state.kind === "done")
+  if (lost)
+    return (
+      <Modal layout="purchase" title={title} subtitle={subtitle} closeOnBackdrop={false} onClose={onClose} actions={[<Button key="close" size="lg" viewport="responsive" variant="secondary" onClick={onClose}>Close</Button>]}>
+        <div className={styles.body}>
+          {asset}
+          {lostNotice}
+        </div>
+      </Modal>
+    );
+  if (write.state.kind === "done" || found !== null)
     return (
       <Modal
         layout="purchase"
@@ -305,7 +362,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), edit, on
           <b>{item.name}</b> · Listed for{" "}
           <span className={styles.price}>
             <img src={shopCreditsCoinUrl} alt="" width={16} height={16} />
-            {t("assetCard.credits", { count: value })}
+            {t("assetCard.credits", { count: found ?? value })}
           </span>{" "}
           · {available} available.
         </p>
@@ -411,7 +468,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), edit, on
       <form
         id={formId}
         className={styles.body}
-        aria-label={`Put ${item.name} on sale`}
+        aria-label={edit ? `Edit the price of ${item.name}` : `Put ${item.name} on sale`}
         onSubmit={(e) => {
           e.preventDefault();
           if (canPublish) publish();

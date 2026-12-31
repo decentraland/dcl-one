@@ -44,13 +44,15 @@ const RECORD: PublishableItem = {
   minters: [],
 };
 
+const ROW = { source: "native", acquisition: "trade", listingType: "primary", tradeId: ITEM.tradeId, contractAddress: ITEM.contractAddress, itemId: ITEM.itemId, name: "Neon Jacket", network: "MATIC", chainId: 137, category: "wearable", rarity: "epic", creator: BOOK.collection, thumbnail: "", priceCredits: 15, available: 10 };
+
 const Gone = () => <output data-testid="gone">{String(useCancelledHere(ITEM.tradeId))}</output>;
 
 type Relay = { status?: number; body: unknown } | "drops" | "hangs";
 const SENT: Relay = { body: { ok: true, txHash: HASH } };
 
 /** The dialog over a listing the account signed at 15 Credits, `over` it as the Shop answers it. `refusesListings`: how many times the Shop turns the new one down. */
-async function open(who: "web3" | "web2", opts: { over?: (trade: TradeCreation) => object; relay?: Relay; reads?: number[]; pending?: boolean; minter?: boolean; refusesListings?: number; listingHangs?: boolean; signer?: false; signedOut?: boolean; cancelled?: () => boolean; now?: () => number; again?: { wallet: ReturnType<typeof fakeWallet>; made: TradeCreation } } = {}) {
+async function open(who: "web3" | "web2", opts: { over?: (trade: TradeCreation) => object; relay?: Relay; reads?: number[]; pending?: boolean; minter?: boolean; refusesListings?: number; listingHangs?: boolean; losesAnswer?: "listed" | "nothing"; live?: () => object[]; signer?: false; signedOut?: boolean; cancelled?: () => boolean; now?: () => number; again?: { wallet: ReturnType<typeof fakeWallet>; made: TradeCreation } } = {}) {
   const wallet = opts.again?.wallet ?? fakeWallet();
   const made = opts.again?.made ?? await createPrimaryUsdPeggedListing(
     { provider: wallet, review: reviewAttempt(), item: { contractAddress: ITEM.contractAddress, itemId: ITEM.itemId, chainId: CHAIN.POLYGON }, usdCents: 150, expiresAtMs: Date.now() + 86_400_000, uses: 10 },
@@ -71,11 +73,16 @@ async function open(who: "web3" | "web2", opts: { over?: (trade: TradeCreation) 
           return status === 200 ? { body: { ok: true, data: answer } } : { status, body: { error: "down" } };
         },
       },
+      { method: "GET", path: /^\/v3\/catalog\/unified$/, reply: () => ({ body: { data: opts.live?.() ?? [], total: 1 } }) },
       {
         method: "POST",
         path: /^\/v1\/trades$/,
         reply: (request) => {
           if (opts.listingHangs) return new Promise<never>(() => {});
+          if (opts.losesAnswer) {
+            if (opts.losesAnswer === "listed") published.push(request.body as (typeof published)[number]);
+            throw new TypeError("Failed to fetch");
+          }
           if (refusals-- > 0) return { status: 400, body: { ok: false, message: "not now" } };
           published.push(request.body as (typeof published)[number]);
           return { status: 201, body: { ok: true, data: { ...(request.body as object), id: "trade-8", contract: MARKET } } };
@@ -303,6 +310,52 @@ describe("a creator edits the price of their item", () => {
     fireEvent.click(again);
     expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent(LISTED);
     expect([relayed.mock.calls.length, published.length]).toEqual([removals, 1]);
+  });
+
+  it.each(["web3", "web2"] as const)("waits to know whether the new price is out when the Shop's answer is lost, and ends on the one that is: %s", async (who) => {
+    let rows: object[] = [ROW];
+    const { published, onUnsure } = await open(who, { losesAnswer: "listed", live: () => rows });
+    await update();
+    expect(await screen.findByTestId("edit-price-unanswered")).toHaveTextContent("we couldn't tell whether the new price was published");
+    expect(screen.queryByRole("button", { name: /sale|price/i })).toBeNull();
+    expect(screen.queryByTestId("edit-price-down")).toBeNull();
+    expect(onUnsure).toHaveBeenCalled();
+    // The Shop can still answer with the listing that was taken down.
+    await act(() => new Promise((done) => setTimeout(done, 100)));
+    expect(screen.getByTestId("edit-price-unanswered")).toBeInTheDocument();
+    rows = [{ ...ROW, tradeId: "trade-8", priceCredits: 25 }];
+    expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent(LISTED);
+    expect(published).toHaveLength(1);
+  });
+
+  it("offers to publish again once an answer was lost and the Shop still has no new listing", async () => {
+    let late = 0;
+    const opts: Parameters<typeof open>[1] = { losesAnswer: "nothing", live: () => [], now: () => Date.now() + late };
+    const { published, relayed } = await open("web3", opts);
+    await update();
+    await screen.findByTestId("edit-price-unanswered");
+    late = 61_000;
+    expect(await screen.findByTestId("edit-price-down")).toBeInTheDocument();
+    opts!.losesAnswer = undefined;
+    fireEvent.click(screen.getByRole("button", { name: "Put on sale" }));
+    expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent(LISTED);
+    expect([relayed.mock.calls.length, published.length]).toEqual([1, 1]);
+  });
+
+  it("says that a removal the network rejected left the price as it was", async () => {
+    const { published } = await open("web3", { pending: true, cancelled: unread });
+    await update();
+    await screen.findByText(UNSURE);
+    onTestFinished(fakeChain({ contracts: {}, reverted: new Set([HASH]) }));
+    expect(await screen.findByText("We couldn't take your current listing down, so the price didn't change. Try again.")).toBeInTheDocument();
+    expect([published.length, gone()]).toEqual([0, "false"]);
+  });
+
+  it("enables sales for the collection between the two steps when they aren't", async () => {
+    const { published, relayed } = await open("web3", { minter: false });
+    await update();
+    expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent(LISTED);
+    expect([relayed.mock.calls.length, published.length]).toEqual([2, 1]);
   });
 
   it("tells an email account whose signer isn't here to sign in, and never of a wallet", async () => {
