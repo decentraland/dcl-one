@@ -124,9 +124,7 @@ describe("when the web Shop reports a step of a purchase", () => {
     ["Shop Outfit Added To Cart", () => events.reportOutfitAddedToCart({ outfitId: "outfit-1", added: 2, skippedInCart: 1, skippedOwn: 0, skippedUnavailable: 1, totalCredits: 80 }, session), { outfit_id: "outfit-1", items_added: 2, items_skipped_unavailable: 1, items_skipped_in_cart: 1, items_skipped_own: 0, total_credits: 80 }],
     ["Shop Outfit Published", () => events.reportOutfitPublished("outfit-1", 4, session), { outfit_id: "outfit-1", item_count: 4 }],
     ["Shop Tried On Outfit", () => events.reportTriedOn({ cartSize: 3, wearables: 2, emotes: 1, valueCredits: 130 }, session), { cart_size: 3, wearables: 2, emotes: 1, cart_value_credits: 130 }],
-    ["Shop Network Switch Requested", () => events.reportNetworkSwitchRequested(1, 137, session), { from_chain_id: 1, to_chain_id: 137 }],
     ["Shop Signed In", () => (events.markShopSignIn(), events.reportSignedIn("magic", session)), { method: "magic", is_new_user: true }],
-    ["Shop Signed Out", () => new Promise<void>((resolve) => events.reportSignedOutThen(resolve, session)), {}],
     ["Buy Name Success", () => events.reportNameBought({ name: "nacho", rail: "mana", txHash: "0xhash" }, session), { name: "nacho", payment_method: "crypto", crossChain: false, txHash: "0xhash" }],
     ["Buy Name Success", () => events.reportNameBought({ name: "nacho", rail: "mixed", txHash: null }, session), { payment_method: "credits_and_mana", crossChain: true, txHash: null }],
     ["Purchase Complete", () => events.reportManaCardPurchase({ id: "order-1", amount: 250, network: "ethereum", txHash: "0xhash" }, session), { id: "order-1", amount: 250, network: "ETHEREUM", status: "complete", gateway: "transak", txHash: "0xhash" }],
@@ -250,6 +248,133 @@ describe("when the web Shop reports a step of a purchase", () => {
   });
 });
 
+describe("when the web Shop reports what the old Marketplace reported", () => {
+  const list = { id: "list-1", name: "Hats", description: null, isPrivate: true, userAddress: WALLET };
+  const bid = { id: "bid-1", tokenId: "99", price: "5000000000000000000", bidder: WALLET, seller: WALLET };
+  const rental = { nftId: "parcel-1", assetType: "parcel" as const, rentalId: "rental-1", pricePerDay: "1000", operation: "create" as const, periods: "7,30", expiresAt: 1_800_000_000_000 };
+
+  it.each([
+    ["Publish Wearable", () => events.reportResalePublished({ category: "wearable", tokenId: "99", priceWei: 2_500_000_000_000_000_000n }, session), { category: "wearable", tokenId: "99", price: 2.5 }],
+    ["Publish Emote", () => events.reportResalePublished({ category: "emote", tokenId: "99", priceWei: "1000000000000000000" }, session), { category: "emote", price: 1 }],
+    ["Publish Ens", () => events.reportResalePublished({ category: "ens", tokenId: "99", priceWei: 10n ** 18n }, session), { category: "ens" }],
+    ["Publish Estate", () => events.reportResalePublished({ category: "estate", tokenId: "99", priceWei: 10n ** 18n }, session), { category: "estate" }],
+    ["Publish Parcel", () => events.reportResalePublished({ category: "parcel", tokenId: "99", priceWei: 10n ** 18n }, session), { category: "parcel" }],
+    ["Cancel Sale Wearable", () => events.reportSaleCancelled({ category: "wearable", tokenId: "99", priceWei: "1000" }, session), { category: "wearable", tokenId: "99", price: "1000" }],
+    ["Cancel Sale Emote", () => events.reportSaleCancelled({ category: "emote", tokenId: "99", priceWei: null }, session), { category: "emote", price: null }],
+    ["Cancel Sale Ens", () => events.reportSaleCancelled({ category: "ens", tokenId: "99", priceWei: "1000" }, session), { category: "ens" }],
+    ["Cancel Sale Estate", () => events.reportSaleCancelled({ category: "estate", tokenId: "99", priceWei: "1000" }, session), { category: "estate" }],
+    ["Cancel Sale Parcel", () => events.reportSaleCancelled({ category: "parcel", tokenId: "99", priceWei: "1000" }, session), { category: "parcel" }],
+    ["Bid Wearable", () => events.reportBidPlaced({ category: "wearable", itemId: "7", priceWei: 3n * 10n ** 18n }, session), { category: "wearable", itemId: "7", price: 3 }],
+    ["Bid Emote", () => events.reportBidPlaced({ category: "emote", tokenId: "99", itemId: null, priceWei: 10n ** 18n }, session), { category: "emote", tokenId: "99" }],
+    ["Bid Ens", () => events.reportBidPlaced({ category: "ens", tokenId: "99", priceWei: 10n ** 18n }, session), { category: "ens" }],
+    ["Bid Estate", () => events.reportBidPlaced({ category: "estate", tokenId: "99", priceWei: 10n ** 18n }, session), { category: "estate" }],
+    ["Bid Parcel", () => events.reportBidPlaced({ category: "parcel", tokenId: "99", priceWei: 10n ** 18n }, session), { category: "parcel" }],
+    ["Accept bid", () => events.reportBidAccepted(bid, session), { tokenId: "99", bidId: "bid-1" }],
+    ["Cancel bid", () => events.reportBidCancelled({ id: "bid-2", itemId: "7" }, session), { itemId: "7", bidId: "bid-2" }],
+    ["Archive Bid", () => events.reportBidArchived(bid, session), { tokenId: "99", bidId: "bid-1", price: "5000000000000000000" }],
+    ["Transfer NFT Wearable", () => events.reportNftTransferred({ category: "wearable", tokenId: "99" }, session), { category: "wearable", tokenId: "99" }],
+    ["Transfer NFT Emote", () => events.reportNftTransferred({ category: "emote", tokenId: "99" }, session), { category: "emote" }],
+    ["Transfer NFT Ens", () => events.reportNftTransferred({ category: "ens", tokenId: "99" }, session), { category: "ens" }],
+    ["Init Preview", () => events.reportPreviewInit(session), { mode: "avatar" }],
+    ["Load more", () => events.reportLoadMore(2, session), { page: 2 }],
+    ["Asset click", () => events.reportAssetClicked({ id: "item-7", section: "trending" }, session), { id: "item-7", section: "trending" }],
+    ["Min Price Changed", () => events.reportPriceBoundChanged("min", "10", session), { value: "10" }],
+    ["Max Price Changed", () => events.reportPriceBoundChanged("max", "", session), { value: "" }],
+    ["Min Estate Size Changed", () => events.reportEstateSizeBoundChanged("min", "2", session), { value: "2" }],
+    ["Max Estate Size Changed", () => events.reportEstateSizeBoundChanged("max", "9", session), { value: "9" }],
+    ["Search Result", () => events.reportSearchResult({ searchTerm: "hat", items: ["item-7"], collections: [CONTRACT] }, session), { searchTerm: "hat", items: ["item-7"], collections: [CONTRACT.toLowerCase()] }],
+    ["Search Result Clicked", () => events.reportSearchResultClicked({ searchTerm: "hat", position: 1, itemId: "item-7" }, session), { searchTerm: "hat", item_id: "item-7", item_position: 1 }],
+    ["Search Result Clicked", () => events.reportSearchResultClicked({ searchTerm: "hat", position: 0, collection: CONTRACT }, session), { collection_id: CONTRACT.toLowerCase(), item_position: 0 }],
+    ["Search Result Clicked", () => events.reportSearchResultClicked({ searchTerm: "hat", position: 2 }, session), { searchTerm: "hat", item_position: 2 }],
+    ["Search all results", () => events.reportSearchAll("hat", session), { searchTerm: "hat" }],
+    ["Catalog Search", () => events.reportCatalogSearch("hat", ["item-7", "item-8"], session), { search: "hat", results: [{ item_id: "item-7" }, { item_id: "item-8" }] }],
+    ["Explore all trending wearables", () => events.reportTrendingExplored(session), {}],
+    ["Pick Item", () => events.reportFavoriteChanged("0xabc-7", true, session), { item: { id: "0xabc-7" } }],
+    ["Unpick Item", () => events.reportFavoriteChanged("0xabc-7", false, session), { item: { id: "0xabc-7" } }],
+    ["Create List", () => events.reportListSaved("create", list, session), { list: { id: "list-1", name: "Hats", description: null, isPrivate: true } }],
+    ["Update List", () => events.reportListSaved("update", list, session), { list: { id: "list-1", name: "Hats" } }],
+    ["Unified Dropdown Menu Display", () => events.reportAccountMenuOpened(session), { track_uuid: expect.stringMatching(/\S+/) }],
+    ["Unified Dropdown Menu Balance Click", () => events.reportBalanceClicked("polygon", session), { network: "MATIC" }],
+    ["Unified Dropdown Menu Sign In", () => events.reportTopBarSignIn(session), {}],
+    ["Open BUY MANA modal", () => events.reportBuyManaOpened(session), {}],
+    ["Purchase Started", () => events.reportManaCardPurchaseStarted({ id: "order-started", network: "ethereum" }, session), { id: "order-started", network: "ETHEREUM", status: "pending", gateway: "transak" }],
+    ["Click checkout name", () => events.reportNameCheckoutClicked("nacho", true, session), { name: "nacho", payment_method: "crypto", use_credits: true }],
+    ["Set Avatar Name", () => events.reportAvatarNameSet("nacho", session), { alias: "nacho" }],
+    ["Transaction Failed", () => events.reportTransactionFailed(session), {}],
+    ["Unauthorize", () => events.reportUnauthorized({ type: "allowance", contractAddress: CONTRACT, authorizedAddress: CONTRACT, chainId: 137 }, session), { authorization: { type: "allowance", contractAddress: CONTRACT.toLowerCase(), authorizedAddress: CONTRACT.toLowerCase(), chainId: 137 } }],
+    ["Upsert Land Rental", () => events.reportRentalUpserted(rental, session), { nftId: "parcel-1", assetType: "parcel", rentalId: "rental-1", pricePerDay: "1000", operation: "create", periods: "7,30", experiesAt: 1_800_000_000_000 }],
+    ["Claim Land Rental", () => events.reportRentalClaimed({ nftId: "parcel-1", rentalId: "rental-1" }, session), { nftId: "parcel-1", rentalId: "rental-1" }],
+  ])("should send %s once under that name, with its properties and no wallet", async (event, report, properties) => {
+    stubBrowser();
+    await report();
+    const bodies = sent();
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toMatchObject({ type: "track", event, userId: WALLET, properties });
+    expect(JSON.stringify(bodies[0]!.properties)).not.toContain(WALLET);
+    expect(validateEventAgainst(generatedContract as unknown as TelemetryContract, event, bodies[0]!.properties)).toEqual([]);
+  });
+
+  it.each([
+    ["a network switch", () => events.reportNetworkSwitchRequested(1, 137, session), ["Shop Network Switch Requested", "Change Network"], { from_chain_id: 1, to_chain_id: 137 }],
+    ["a sign-out", () => new Promise<void>((resolve) => events.reportSignedOutThen(resolve, session)), ["Shop Signed Out", "Unified Dropdown Menu Sign Out"], {}],
+    ["Buy pressed with MANA on a token", () => events.reportPayWithManaClicked({ contract: CONTRACT, itemId: null, tokenId: "99", category: "wearable" }, session), ["Click on buy with crypto", "Click on Buy NFT With Crypto"], {}],
+  ])("should send the Shop's event and the old one for %s", async (_case, report, names, properties) => {
+    stubBrowser();
+    await report();
+    const bodies = sent();
+    expect(bodies.map((body) => body.event)).toEqual(names);
+    for (const body of bodies) {
+      expect(body.properties).toMatchObject({ ...COMMON, ...properties });
+      expect(validateEventAgainst(generatedContract as unknown as TelemetryContract, body.event, body.properties)).toEqual([]);
+    }
+  });
+
+  it("should say whether MANA pays a mint or a resale", async () => {
+    stubBrowser();
+    await events.reportPayWithManaClicked({ contract: CONTRACT, itemId: "7", tokenId: null, category: "emote" }, session);
+    await events.reportPayWithManaClicked({ contract: CONTRACT, itemId: null, tokenId: "99", category: "wearable" }, session);
+    const clicks = sent().filter((body) => body.event === "Click on buy with crypto").map((body) => body.properties);
+    expect(clicks).toMatchObject([
+      { transaction_type: "mint", contract_address: CONTRACT.toLowerCase(), token_id: "7", category: "emote" },
+      { transaction_type: "secondary", contract_address: CONTRACT.toLowerCase(), token_id: "99", category: "wearable" },
+    ]);
+  });
+
+  it("should send Connect Wallet once per account, naming Magic and no address", async () => {
+    stubBrowser();
+    events.resetShopIdentityForTests();
+    await events.reportWalletConnected("magic", async () => ({ sid: "sid-example" }));
+    await events.reportWalletConnected("magic", session);
+    await events.reportWalletConnected("wallet", session);
+    expect(sent().map((body) => [body.event, body.properties.providerType])).toEqual([["Connect Wallet", "magic"]]);
+    expect(JSON.stringify(sent()[0]!.properties)).not.toContain(WALLET);
+    expect(validateEventAgainst(generatedContract as unknown as TelemetryContract, "Connect Wallet", sent()[0]!.properties)).toEqual([]);
+  });
+
+  it("should send Purchase Started once for an order", async () => {
+    stubBrowser();
+    await events.reportManaCardPurchaseStarted({ id: "order-once", network: "polygon" }, session);
+    await events.reportManaCardPurchaseStarted({ id: "order-once", network: "polygon" }, session);
+    expect(sent().map((body) => [body.event, body.properties.network])).toEqual([["Purchase Started", "MATIC"]]);
+  });
+
+  it("should send nothing for a category the old Marketplace had no name for", async () => {
+    stubBrowser();
+    await events.reportResalePublished({ category: "other", tokenId: "1", priceWei: 1n }, session);
+    await events.reportNftTransferred({ category: "parcel", tokenId: "1" }, session);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("should send nothing outside the website's Shop", async () => {
+    stubBrowser("/account");
+    await events.reportAccountMenuOpened(session);
+    await events.reportBalanceClicked("ethereum", session);
+    await events.reportTopBarSignIn(session);
+    await events.reportNetworkSwitchRequested(1, 137, session);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("when a run of payments ends", () => {
   const group = (keyId: string, units = 1) => ({ keyId, units, lineIds: [keyId] });
   const lines = new Map([
@@ -269,7 +394,8 @@ describe("when a run of payments ends", () => {
     events.reportPurchaseOutcome([group("a", 2), group("b")], results, lines);
     await settle();
     await settle();
-    expect(calls).toHaveLength(1);
+    const reverted = Object.values(results).some((r) => (r as { failure?: { kind: string } }).failure?.kind === "reverted");
+    expect(calls.map((c) => c.event)).toEqual(reverted ? [event, "Transaction Failed"] : [event]);
     expect(calls[0]).toMatchObject({ type: "track", event, properties });
     expect(validateEventAgainst(generatedContract as unknown as TelemetryContract, event, calls[0]!.properties)).toEqual([]);
   });

@@ -26,13 +26,16 @@ type Common = { session_id: string; is_signed_in: boolean; network: "amoy" | "po
 
 let pageLoadId: string | undefined;
 
-function sessionId(): string {
-  if (pageLoadId) return pageLoadId;
+function freshId(): string {
   try {
-    pageLoadId = crypto.randomUUID();
+    return crypto.randomUUID();
   } catch {
-    pageLoadId = `s-${Date.now()}-${Math.round(Math.random() * 1e9)}`;
+    return `s-${Date.now()}-${Math.round(Math.random() * 1e9)}`;
   }
+}
+
+function sessionId(): string {
+  pageLoadId ??= freshId();
   return pageLoadId;
 }
 
@@ -312,6 +315,7 @@ export function reportPurchaseOutcome(groups: readonly RunGroup[], results: Reco
     const hard = failed.find((f) => f.kind !== "rejected");
     if (hard) void reportPurchaseFailed({ ...stop, errorCode: hard.kind === "refused" || hard.kind === "reverted" ? hard.kind : "unknown" });
     else void reportPurchaseCancelled(stop);
+    if (failed.some((f) => f.kind === "reverted")) void reportTransactionFailed();
   } catch {
     // Dropped.
   }
@@ -458,20 +462,32 @@ export function reportFilterApplied(filters: ListFilters, resultCount: number, s
   );
 }
 
-/** Sends `Shop Searched` once per search and `Shop Applied Filter` once per change of filters, each once the list has settled. */
-export function useListReports(list: { query: string; settled: boolean; resultCount: number; filters: ListFilters }): void {
-  const { query, settled, resultCount, filters } = list;
+/**
+ * Sends `Shop Searched` and `Catalog Search` once per search, and `Shop Applied Filter` once per change of filters, each once the list
+ * has settled. `itemIds`: the results shown. `priceMin`, `priceMax`: the range as typed, whose changes send the price events.
+ */
+export function useListReports(list: { query: string; settled: boolean; resultCount: number; filters: ListFilters; itemIds?: readonly string[]; priceMin?: string; priceMax?: string }): void {
+  const { query, settled, resultCount, filters, priceMin = "", priceMax = "" } = list;
   const searched = useRef<string | null>(null);
   const applied = useRef<string | null>(null);
+  const bounds = useRef<{ min: string; max: string } | null>(null);
+  const shown = useRef(list.itemIds);
+  shown.current = list.itemIds;
   const signature = JSON.stringify(filters);
   useEffect(() => {
     if (!settled) return;
-    if (query && searched.current !== query) void reportSearched(query, resultCount);
+    if (query && searched.current !== query) {
+      void reportSearched(query, resultCount);
+      void reportCatalogSearch(query, shown.current ?? []);
+    }
     searched.current = query;
     // The filters the list opened with are not a change.
     if (applied.current !== null && applied.current !== signature) void reportFilterApplied(JSON.parse(signature) as ListFilters, resultCount);
     applied.current = signature;
-  }, [query, settled, resultCount, signature]);
+    if (bounds.current && bounds.current.min !== priceMin) void reportPriceBoundChanged("min", priceMin);
+    if (bounds.current && bounds.current.max !== priceMax) void reportPriceBoundChanged("max", priceMax);
+    bounds.current = { min: priceMin, max: priceMax };
+  }, [query, settled, resultCount, signature, priceMin, priceMax]);
 }
 
 export function reportOutfitViewed(outfitId: string, itemCount: number, session: Session = lookupSession): Promise<void> {
@@ -502,7 +518,10 @@ export function reportTriedOn(room: { cartSize: number; wearables: number; emote
 
 /** Sent when the switch is asked for, whatever the wallet answers. */
 export function reportNetworkSwitchRequested(fromChainId: number, toChainId: number, session: Session = lookupSession): Promise<void> {
-  return send(session, (ctx, common) => track("Shop Network Switch Requested", { ...common, from_chain_id: fromChainId, to_chain_id: toChainId }, ctx));
+  return send(session, (ctx, common) => {
+    track("Shop Network Switch Requested", { ...common, from_chain_id: fromChainId, to_chain_id: toChainId }, ctx);
+    track("Change Network", { ...common, from_chain_id: fromChainId, to_chain_id: toChainId }, ctx);
+  });
 }
 
 /** How the account signed in, as the web Shop has always named it: through Magic, or any other way. */
@@ -559,16 +578,31 @@ export function reportShopIdentity(method: SignInMethod, session: Session = look
   });
 }
 
+let connected: string | undefined;
+
+/** `Connect Wallet` for the signed-in account, once per page load and account. Its address and network are not sent. */
+export function reportWalletConnected(method: SignInMethod, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => {
+    if (!ctx.userId || connected === ctx.userId) return;
+    connected = ctx.userId;
+    if (method === "magic") track("Connect Wallet", { ...common, providerType: "magic" }, ctx);
+    else track("Connect Wallet", { ...common }, ctx);
+  });
+}
+
 /** Forgets which account was identified (tests). */
 export function resetShopIdentityForTests(): void {
   identified = undefined;
+  connected = undefined;
 }
 
 /** Identifies the account the Shop is signed in as, and reports the sign-in it came back from. `method`: null while signed out. */
 export function useShopSignInReports(method: SignInMethod | null): void {
   useEffect(() => {
     if (!method) return;
-    void reportShopIdentity(method).then(() => reportSignedIn(method));
+    void reportShopIdentity(method)
+      .then(() => reportWalletConnected(method))
+      .then(() => reportSignedIn(method));
   }, [method]);
 }
 
@@ -584,7 +618,10 @@ export function reportSignedOutThen(signOut: () => void, session: Session = look
     signOut();
   };
   setTimeout(go, SIGN_OUT_WAIT_MS);
-  void send(session, (ctx, common) => track("Shop Signed Out", { ...common }, ctx)).finally(go);
+  void send(session, (ctx, common) => {
+    track("Shop Signed Out", { ...common }, ctx);
+    track("Unified Dropdown Menu Sign Out", { ...common }, ctx);
+  }).finally(go);
 }
 
 /** A NAME bought: how it was paid, whether the payment was made on another network than the NAME's, and its transaction. */
@@ -619,4 +656,232 @@ export function usePreviewFallbackReport(): (reason: PreviewFallbackReason) => v
     told.current.add(reason);
     void reportPreviewFallback(reason);
   }, []);
+}
+
+// The old Marketplace's events, under the names and properties it sent them with. A wallet that was one of them is left out.
+
+/** The id an offer or a listing is on: a token's, or an item's. */
+type AssetRef = { tokenId?: string | null; itemId?: string | null };
+
+function assetRef(on: AssetRef): { tokenId: string } | { itemId: string } | Record<string, never> {
+  return on.tokenId ? { tokenId: on.tokenId } : on.itemId ? { itemId: on.itemId } : {};
+}
+
+/** Wei as whole MANA, as the old events sent a price typed in a form. */
+export function manaNumber(wei: bigint | string): number {
+  try {
+    return Number(BigInt(wei) / 10n ** 12n) / 1e6;
+  } catch {
+    return 0;
+  }
+}
+
+/** A token put up for resale; a category the old Marketplace had no name for sends nothing. */
+export function reportResalePublished(listing: { category: string; tokenId: string; priceWei: bigint | string }, session: Session = lookupSession): Promise<void> {
+  const props = { category: listing.category, tokenId: listing.tokenId, price: manaNumber(listing.priceWei) };
+  return send(session, (ctx, common) => {
+    if (listing.category === "wearable") track("Publish Wearable", { ...common, ...props }, ctx);
+    else if (listing.category === "emote") track("Publish Emote", { ...common, ...props }, ctx);
+    else if (listing.category === "ens") track("Publish Ens", { ...common, ...props }, ctx);
+    else if (listing.category === "estate") track("Publish Estate", { ...common, ...props }, ctx);
+    else if (listing.category === "parcel") track("Publish Parcel", { ...common, ...props }, ctx);
+  });
+}
+
+/** A resale listing taken down. `priceWei`: what it asked, when the page knows it. */
+export function reportSaleCancelled(listing: { category: string; tokenId: string; priceWei: string | null }, session: Session = lookupSession): Promise<void> {
+  const props = { category: listing.category, tokenId: listing.tokenId, price: listing.priceWei };
+  return send(session, (ctx, common) => {
+    if (listing.category === "wearable") track("Cancel Sale Wearable", { ...common, ...props }, ctx);
+    else if (listing.category === "emote") track("Cancel Sale Emote", { ...common, ...props }, ctx);
+    else if (listing.category === "ens") track("Cancel Sale Ens", { ...common, ...props }, ctx);
+    else if (listing.category === "estate") track("Cancel Sale Estate", { ...common, ...props }, ctx);
+    else if (listing.category === "parcel") track("Cancel Sale Parcel", { ...common, ...props }, ctx);
+  });
+}
+
+/** An offer published. The bidder is not sent. */
+export function reportBidPlaced(bid: AssetRef & { category: string; priceWei: bigint | string }, session: Session = lookupSession): Promise<void> {
+  const props = { category: bid.category, ...assetRef(bid), price: manaNumber(bid.priceWei) };
+  return send(session, (ctx, common) => {
+    if (bid.category === "wearable") track("Bid Wearable", { ...common, ...props }, ctx);
+    else if (bid.category === "emote") track("Bid Emote", { ...common, ...props }, ctx);
+    else if (bid.category === "ens") track("Bid Ens", { ...common, ...props }, ctx);
+    else if (bid.category === "estate") track("Bid Estate", { ...common, ...props }, ctx);
+    else if (bid.category === "parcel") track("Bid Parcel", { ...common, ...props }, ctx);
+  });
+}
+
+/** An offer as the old events named it. Its bidder and seller are not sent. */
+type BidRef = AssetRef & { id: string };
+
+export function reportBidAccepted(bid: BidRef, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Accept bid", { ...common, ...assetRef(bid), bidId: bid.id }, ctx));
+}
+
+export function reportBidCancelled(bid: BidRef, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Cancel bid", { ...common, ...assetRef(bid), bidId: bid.id }, ctx));
+}
+
+/** `price`: the offer's amount in wei, as the bid holds it. */
+export function reportBidArchived(bid: BidRef & { price: string }, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Archive Bid", { ...common, ...assetRef(bid), bidId: bid.id, price: bid.price }, ctx));
+}
+
+/** A wearable, emote or NAME sent to another account. The recipient is not sent. */
+export function reportNftTransferred(token: { category: string; tokenId: string }, session: Session = lookupSession): Promise<void> {
+  const props = { category: token.category, tokenId: token.tokenId };
+  return send(session, (ctx, common) => {
+    if (token.category === "wearable") track("Transfer NFT Wearable", { ...common, ...props }, ctx);
+    else if (token.category === "emote") track("Transfer NFT Emote", { ...common, ...props }, ctx);
+    else if (token.category === "ens") track("Transfer NFT Ens", { ...common, ...props }, ctx);
+  });
+}
+
+/** A wearable's 3D preview started, on the avatar as every preview opens. */
+export function reportPreviewInit(session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Init Preview", { ...common, mode: "avatar" }, ctx));
+}
+
+/** `page`: the page of results asked for, the first being 1. */
+export function reportLoadMore(page: number, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Load more", { ...common, page }, ctx));
+}
+
+/** A card of one of the home's rows clicked. `section`: the row. */
+export function reportAssetClicked(card: { id: string; section: string }, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Asset click", { ...common, id: card.id, section: card.section }, ctx));
+}
+
+export function reportPriceBoundChanged(bound: "min" | "max", value: string, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => {
+    if (bound === "min") track("Min Price Changed", { ...common, value }, ctx);
+    else track("Max Price Changed", { ...common, value }, ctx);
+  });
+}
+
+export function reportEstateSizeBoundChanged(bound: "min" | "max", value: string, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => {
+    if (bound === "min") track("Min Estate Size Changed", { ...common, value }, ctx);
+    else track("Max Estate Size Changed", { ...common, value }, ctx);
+  });
+}
+
+/** The search box's suggestions arrived. The creators found are wallets, and are not sent. */
+export function reportSearchResult(found: { searchTerm: string; items: readonly string[]; collections: readonly string[] }, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Search Result", { ...common, searchTerm: found.searchTerm, items: [...found.items], collections: found.collections.map((c) => c.toLowerCase()) }, ctx));
+}
+
+/** A suggestion picked: an item, a collection, or a creator, whose wallet is not sent. */
+export type SearchResultClick = { searchTerm: string; position: number; itemId?: string; collection?: string };
+
+export function reportSearchResultClicked(click: SearchResultClick, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => {
+    const row = { ...common, searchTerm: click.searchTerm, item_position: click.position };
+    if (click.itemId) track("Search Result Clicked", { ...row, item_id: click.itemId }, ctx);
+    else if (click.collection) track("Search Result Clicked", { ...row, collection_id: click.collection.toLowerCase() }, ctx);
+    else track("Search Result Clicked", row, ctx);
+  });
+}
+
+export function reportSearchAll(searchTerm: string, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Search all results", { ...common, searchTerm }, ctx));
+}
+
+/** A catalogue search answered: the term and the items of the page of results shown. */
+export function reportCatalogSearch(search: string, itemIds: readonly string[], session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Catalog Search", { ...common, search, results: itemIds.map((id): Record<string, unknown> => ({ item_id: id })) }, ctx));
+}
+
+/** "View all" of the home's trending row. */
+export function reportTrendingExplored(session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Explore all trending wearables", { ...common }, ctx));
+}
+
+/** An item saved to the account's favorites, or taken out of them. `id`: the item's key, its contract and its number. */
+export function reportFavoriteChanged(id: string, saved: boolean, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => {
+    const item: Record<string, unknown> = { id };
+    if (saved) track("Pick Item", { ...common, item }, ctx);
+    else track("Unpick Item", { ...common, item }, ctx);
+  });
+}
+
+/** A list of saved items created or edited. Its owner is not sent. */
+export function reportListSaved(change: "create" | "update", saved: { id: string; name: string; description?: string | null; isPrivate?: boolean }, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => {
+    const list: Record<string, unknown> = { id: saved.id, name: saved.name, description: saved.description ?? null, isPrivate: saved.isPrivate ?? null };
+    if (change === "create") track("Create List", { ...common, list }, ctx);
+    else track("Update List", { ...common, list }, ctx);
+  });
+}
+
+/** The top bar's account menu opened; `track_uuid` is one id per opening. */
+export function reportAccountMenuOpened(session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Unified Dropdown Menu Display", { ...common, track_uuid: freshId() }, ctx));
+}
+
+/** A MANA balance of the top bar clicked. `network`: the one that balance is on. */
+export function reportBalanceClicked(network: "ethereum" | "polygon", session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Unified Dropdown Menu Balance Click", { ...common, network: network === "polygon" ? "MATIC" : "ETHEREUM" }, ctx));
+}
+
+export function reportTopBarSignIn(session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Unified Dropdown Menu Sign In", { ...common }, ctx));
+}
+
+/** Buy pressed with MANA chosen, on an item (a mint) or on a token (a resale). */
+export function reportPayWithManaClicked(asset: { contract: string; itemId: string | null; tokenId: string | null; category: string | null }, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => {
+    track("Click on buy with crypto", { ...common, transaction_type: asset.itemId ? "mint" : "secondary", contract_address: asset.contract.toLowerCase(), token_id: asset.itemId ?? asset.tokenId, category: asset.category }, ctx);
+    track("Click on Buy NFT With Crypto", { ...common }, ctx);
+  });
+}
+
+export function reportBuyManaOpened(session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Open BUY MANA modal", { ...common }, ctx));
+}
+
+const startedCardOrders = new Set<string>();
+
+/** A card purchase of MANA named its order, once per order. `network`: the one it was opened on. */
+export function reportManaCardPurchaseStarted(order: { id: string; network: "ethereum" | "polygon" }, session: Session = lookupSession): Promise<void> {
+  if (startedCardOrders.has(order.id)) return Promise.resolve();
+  startedCardOrders.add(order.id);
+  return send(session, (ctx, common) => track("Purchase Started", { ...common, id: order.id, network: order.network === "polygon" ? "MATIC" : "ETHEREUM", status: "pending", gateway: "transak" }, ctx));
+}
+
+/** The NAME's purchase confirmed in its dialog. `useCredits`: Credits pay all or part of it. */
+export function reportNameCheckoutClicked(name: string, useCredits: boolean, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Click checkout name", { ...common, name, payment_method: "crypto", use_credits: useCredits }, ctx));
+}
+
+export function reportAvatarNameSet(alias: string, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Set Avatar Name", { ...common, alias }, ctx));
+}
+
+/** A transaction the Shop sent was reverted. */
+export function reportTransactionFailed(session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Transaction Failed", { ...common }, ctx));
+}
+
+/** A permission turned off. `type`: over MANA (`allowance`) or over items (`approval`). The account is not sent. */
+export function reportUnauthorized(permission: { type: "allowance" | "approval"; contractAddress: string; authorizedAddress: string; chainId: number }, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => {
+    const authorization: Record<string, unknown> = { type: permission.type, contractAddress: permission.contractAddress.toLowerCase(), authorizedAddress: permission.authorizedAddress.toLowerCase(), chainId: permission.chainId };
+    track("Unauthorize", { ...common, authorization }, ctx);
+  });
+}
+
+/** A rental listing published or edited. `periods`: each period's days, joined by commas. `expiresAt`: epoch ms. */
+export type RentalUpsert = { nftId: string; assetType: "parcel" | "estate"; rentalId: string; pricePerDay: string; operation: "create" | "edit"; periods: string; expiresAt: number };
+
+export function reportRentalUpserted(rental: RentalUpsert, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) =>
+    track("Upsert Land Rental", { ...common, nftId: rental.nftId, assetType: rental.assetType, rentalId: rental.rentalId, pricePerDay: rental.pricePerDay, operation: rental.operation, periods: rental.periods, experiesAt: rental.expiresAt }, ctx),
+  );
+}
+
+export function reportRentalClaimed(rental: { nftId: string; rentalId: string }, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Claim Land Rental", { ...common, nftId: rental.nftId, rentalId: rental.rentalId }, ctx));
 }

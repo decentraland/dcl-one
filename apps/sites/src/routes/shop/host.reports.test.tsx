@@ -60,7 +60,7 @@ describe("when a visitor signs in from the web Shop", () => {
       { wrapper },
     );
 
-  it("should identify the account and send Shop Signed In once each on the return, and nothing more afterwards", async () => {
+  it("should identify the account and send Connect Wallet and Shop Signed In once each on the return, and nothing more afterwards", async () => {
     const calls = collect(() => auth.identity?.signer ?? null);
     const first = open();
     act(() => first.result.current.onSignIn?.());
@@ -71,35 +71,36 @@ describe("when a visitor signs in from the web Shop", () => {
     signedInAs();
     recordSignIn(ACCOUNT, "web3");
     const back = open();
-    await waitFor(() => expect(calls.map((c) => c.event ?? c.type)).toEqual(["identify", "Shop Signed In"]));
+    await waitFor(() => expect(calls.map((c) => c.event ?? c.type)).toEqual(["identify", "Connect Wallet", "Shop Signed In"]));
     expect(calls[0]).toMatchObject({ type: "identify", writeKey: "shop-key-example", userId: ACCOUNT, traits: { sign_in_method: "wallet" } });
-    expect(calls[1]).toMatchObject({ type: "track", writeKey: "shop-key-example", userId: ACCOUNT, properties: { method: "wallet", is_new_user: true, is_signed_in: true } });
-    expect(JSON.stringify([calls[0]!.traits, calls[1]!.properties])).not.toContain(ACCOUNT);
+    expect(calls[1]).toMatchObject({ type: "track", writeKey: "shop-key-example", userId: ACCOUNT, properties: { is_signed_in: true } });
+    expect(calls[2]).toMatchObject({ type: "track", writeKey: "shop-key-example", userId: ACCOUNT, properties: { method: "wallet", is_new_user: true, is_signed_in: true } });
+    expect(JSON.stringify([calls[0]!.traits, calls[1]!.properties, calls[2]!.properties])).not.toContain(ACCOUNT);
     back.rerender();
     back.unmount();
     open();
     await settle();
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
   });
 
-  it("should identify an account that was already signed in, and send no Shop Signed In", async () => {
+  it("should identify an account that was already signed in and send Connect Wallet, and no Shop Signed In", async () => {
     const calls = collect(() => ACCOUNT);
     signedInAs();
     open();
-    await waitFor(() => expect(calls).toHaveLength(1));
+    await waitFor(() => expect(calls).toHaveLength(2));
     await settle();
-    expect(calls.map((c) => c.event ?? c.type)).toEqual(["identify"]);
+    expect(calls.map((c) => c.event ?? c.type)).toEqual(["identify", "Connect Wallet"]);
   });
 });
 
 describe("when the account logs out from the web Shop's top bar", () => {
-  it("should send Shop Signed Out once, with the account, and then sign out", async () => {
+  it("should send Shop Signed Out and the old Marketplace's sign-out once each, with the account, and then sign out", async () => {
     const calls = collect(() => ACCOUNT);
     render(<ShopTopBar />, { wrapper });
     fireEvent.click(screen.getByRole("button", { name: "Logout" }));
     expect(auth.signOut).not.toHaveBeenCalled();
     await waitFor(() => expect(auth.signOut).toHaveBeenCalledOnce());
-    expect(calls).toHaveLength(1);
+    expect(calls.map((c) => c.event)).toEqual(["Shop Signed Out", "Unified Dropdown Menu Sign Out"]);
     expect(calls[0]).toMatchObject({ type: "track", event: "Shop Signed Out", writeKey: "shop-key-example", userId: ACCOUNT, properties: { is_signed_in: true } });
   });
 });

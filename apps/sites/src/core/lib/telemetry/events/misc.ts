@@ -1,4 +1,67 @@
 export type MiscEvents = {
+  "Accept bid": {
+    app_env: "dev" | "prod";
+    bidId: string;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    session_id: string;
+  };
+  "Archive Bid": {
+    app_env: "dev" | "prod";
+    bidId: string;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    price: string;
+    session_id: string;
+  };
+  "Asset click": {
+    app_env: "dev" | "prod";
+    id: string;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    section: string;
+    session_id: string;
+  };
+  "Bid Emote": {
+    app_env: "dev" | "prod";
+    category: string;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    price: number;
+    session_id: string;
+  };
+  "Bid Ens": {
+    app_env: "dev" | "prod";
+    category: string;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    price: number;
+    session_id: string;
+  };
+  "Bid Estate": {
+    app_env: "dev" | "prod";
+    category: string;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    price: number;
+    session_id: string;
+  };
+  "Bid Parcel": {
+    app_env: "dev" | "prod";
+    category: string;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    price: number;
+    session_id: string;
+  };
+  "Bid Wearable": {
+    app_env: "dev" | "prod";
+    category: string;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    price: number;
+    session_id: string;
+  };
   "Buy Name Success": {
     app_env: "dev" | "prod";
     crossChain: boolean;
@@ -8,6 +71,82 @@ export type MiscEvents = {
     payment_method: string;
     session_id: string;
     txHash: null | string;
+  };
+  "Cancel Sale Emote": {
+    app_env: "dev" | "prod";
+    category: string;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    price: null | string;
+    session_id: string;
+    tokenId: string;
+  };
+  "Cancel Sale Ens": {
+    app_env: "dev" | "prod";
+    category: string;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    price: null | string;
+    session_id: string;
+    tokenId: string;
+  };
+  "Cancel Sale Estate": {
+    app_env: "dev" | "prod";
+    category: string;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    price: null | string;
+    session_id: string;
+    tokenId: string;
+  };
+  "Cancel Sale Parcel": {
+    app_env: "dev" | "prod";
+    category: string;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    price: null | string;
+    session_id: string;
+    tokenId: string;
+  };
+  "Cancel Sale Wearable": {
+    app_env: "dev" | "prod";
+    category: string;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    price: null | string;
+    session_id: string;
+    tokenId: string;
+  };
+  "Cancel bid": {
+    app_env: "dev" | "prod";
+    bidId: string;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    session_id: string;
+  };
+  "Catalog Search": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    results: Record<string, unknown>[];
+    search: string;
+    session_id: string;
+  };
+  "Change Network": {
+    app_env: "dev" | "prod";
+    from_chain_id: number;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    session_id: string;
+    to_chain_id: number;
+  };
+  "Claim Land Rental": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    nftId: string;
+    rentalId: string;
+    session_id: string;
   };
   Click: {
     card?: string;
@@ -31,6 +170,151 @@ export type MiscEvents = {
     utm_source?: string;
     utm_term?: string;
   };
+  "Click checkout name": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    name: string;
+    network: "amoy" | "polygon";
+    payment_method: string;
+    session_id: string;
+    use_credits: boolean;
+  };
+  "Click on Buy NFT With Crypto": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    session_id: string;
+  };
+  "Click on buy with crypto": {
+    app_env: "dev" | "prod";
+    category: null | string;
+    contract_address: string;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    session_id: string;
+    token_id: null | string;
+    transaction_type: string;
+  };
+  "Connect Wallet": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    providerType?: string;
+    session_id: string;
+  };
+  "Create List": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    list: Record<string, unknown>;
+    network: "amoy" | "polygon";
+    session_id: string;
+  };
+  "Explore all trending wearables": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    session_id: string;
+  };
+  "Init Preview": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    mode: "avatar";
+    network: "amoy" | "polygon";
+    session_id: string;
+  };
+  "Load more": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    page: number;
+    session_id: string;
+  };
+  "Max Estate Size Changed": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    session_id: string;
+    value: string;
+  };
+  "Max Price Changed": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    session_id: string;
+    value: string;
+  };
+  "Min Estate Size Changed": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    session_id: string;
+    value: string;
+  };
+  "Min Price Changed": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    session_id: string;
+    value: string;
+  };
+  "Open BUY MANA modal": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    session_id: string;
+  };
+  "Pick Item": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    item: Record<string, unknown>;
+    network: "amoy" | "polygon";
+    session_id: string;
+  };
+  "Publish Emote": {
+    app_env: "dev" | "prod";
+    category: string;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    price: number;
+    session_id: string;
+    tokenId: string;
+  };
+  "Publish Ens": {
+    app_env: "dev" | "prod";
+    category: string;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    price: number;
+    session_id: string;
+    tokenId: string;
+  };
+  "Publish Estate": {
+    app_env: "dev" | "prod";
+    category: string;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    price: number;
+    session_id: string;
+    tokenId: string;
+  };
+  "Publish Parcel": {
+    app_env: "dev" | "prod";
+    category: string;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    price: number;
+    session_id: string;
+    tokenId: string;
+  };
+  "Publish Wearable": {
+    app_env: "dev" | "prod";
+    category: string;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    price: number;
+    session_id: string;
+    tokenId: string;
+  };
   "Purchase Complete": {
     amount: null | number;
     app_env: "dev" | "prod";
@@ -42,12 +326,54 @@ export type MiscEvents = {
     status: "complete";
     txHash: null | string;
   };
+  "Purchase Started": {
+    app_env: "dev" | "prod";
+    gateway: string;
+    id: string;
+    is_signed_in: boolean;
+    network: "ETHEREUM" | "MATIC";
+    session_id: string;
+    status: "pending";
+  };
+  "Search Result": {
+    app_env: "dev" | "prod";
+    collections: string[];
+    is_signed_in: boolean;
+    items: string[];
+    network: "amoy" | "polygon";
+    searchTerm: string;
+    session_id: string;
+  };
+  "Search Result Clicked": {
+    app_env: "dev" | "prod";
+    collection_id?: string;
+    is_signed_in: boolean;
+    item_id?: string;
+    item_position: number;
+    network: "amoy" | "polygon";
+    searchTerm: string;
+    session_id: string;
+  };
+  "Search all results": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    searchTerm: string;
+    session_id: string;
+  };
   "Section Viewed": {
     mobile: boolean;
     section_viewed: "Creators Blog" | "Creators Connect" | "Creators Create" | "Creators Faqs" | "Creators Learn" | "Creators Live Scenes" | "Creators Why";
     track_called_at: number;
     track_deferred: boolean;
     track_delivered_at: number;
+  };
+  "Set Avatar Name": {
+    alias: string;
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    session_id: string;
   };
   "Shop Abandoned Sale": {
     app_env: "dev" | "prod";
@@ -387,6 +713,95 @@ export type MiscEvents = {
     is_signed_in: boolean;
     network: "amoy" | "polygon";
     page: string;
+    session_id: string;
+  };
+  "Transaction Failed": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    session_id: string;
+  };
+  "Transfer NFT Emote": {
+    app_env: "dev" | "prod";
+    category: string;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    session_id: string;
+    tokenId: string;
+  };
+  "Transfer NFT Ens": {
+    app_env: "dev" | "prod";
+    category: string;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    session_id: string;
+    tokenId: string;
+  };
+  "Transfer NFT Wearable": {
+    app_env: "dev" | "prod";
+    category: string;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    session_id: string;
+    tokenId: string;
+  };
+  Unauthorize: {
+    app_env: "dev" | "prod";
+    authorization: Record<string, unknown>;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    session_id: string;
+  };
+  "Unified Dropdown Menu Balance Click": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    network: "ETHEREUM" | "MATIC";
+    session_id: string;
+  };
+  "Unified Dropdown Menu Display": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    session_id: string;
+    track_uuid: string;
+  };
+  "Unified Dropdown Menu Sign In": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    session_id: string;
+  };
+  "Unified Dropdown Menu Sign Out": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    session_id: string;
+  };
+  "Unpick Item": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    item: Record<string, unknown>;
+    network: "amoy" | "polygon";
+    session_id: string;
+  };
+  "Update List": {
+    app_env: "dev" | "prod";
+    is_signed_in: boolean;
+    list: Record<string, unknown>;
+    network: "amoy" | "polygon";
+    session_id: string;
+  };
+  "Upsert Land Rental": {
+    app_env: "dev" | "prod";
+    assetType: "estate" | "parcel";
+    experiesAt: number;
+    is_signed_in: boolean;
+    network: "amoy" | "polygon";
+    nftId: string;
+    operation: "create" | "edit";
+    periods: string;
+    pricePerDay: string;
+    rentalId: string;
     session_id: string;
   };
   catalyst_schema_drift: {

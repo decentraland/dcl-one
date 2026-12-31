@@ -8,6 +8,7 @@
 import { lookupSession } from "@/core/lib/telemetry/page-view";
 import { track } from "@/core/lib/telemetry/track";
 
+import { reportTransactionFailed } from "./funnelEvents";
 import { declined } from "./tx";
 
 /** The Shop action that failed: the screen's own name for what the user was doing. */
@@ -218,6 +219,7 @@ export async function reportShopFailure(failure: ShopFailure, session: Session =
     const props = failureProperties(failure);
     const found = await session();
     if (found) track("mk_action_failed", props, { sid: found.sid, source: "shop", minimalContext: true });
+    if (found && props.reason === "tx_reverted") void reportTransactionFailed(session);
   } catch {
     // A report that can't be made is dropped: the page has already told the user.
   }

@@ -33,20 +33,41 @@ afterEach(() => {
 });
 
 describe("when an item list is searched", () => {
-  it("should send Shop Searched once per search, once its results settled, with what was typed", async () => {
+  it("should send Shop Searched and Catalog Search once per search, once its results settled, with what was typed and shown", async () => {
     const events = collectEvents();
-    const { rerender } = renderHook((list: List) => useListReports(list), { initialProps: { query: "hat", settled: false, resultCount: 0, filters: FILTERS } });
+    const { rerender } = renderHook((list: List) => useListReports(list), { initialProps: { query: "hat", settled: false, resultCount: 0, filters: FILTERS } as List });
     await settle();
     expect(events).toEqual([]);
-    rerender({ query: "hat", settled: true, resultCount: 12, filters: FILTERS });
-    rerender({ query: "hat", settled: true, resultCount: 12, filters: { ...FILTERS } });
-    await waitFor(() => expect(events).toHaveLength(1));
+    rerender({ query: "hat", settled: true, resultCount: 12, filters: FILTERS, itemIds: ["item-7", "item-8"] });
+    rerender({ query: "hat", settled: true, resultCount: 12, filters: { ...FILTERS }, itemIds: ["item-7", "item-8"] });
+    await waitFor(() => expect(events).toHaveLength(2));
     rerender({ query: "cap", settled: true, resultCount: 3, filters: FILTERS });
+    await waitFor(() => expect(events).toHaveLength(4));
+    await settle();
+    expect(events.map((e) => [e.event, e.properties.query ?? e.properties.search, e.properties.result_count ?? e.properties.results])).toEqual([
+      ["Shop Searched", "hat", 12],
+      ["Catalog Search", "hat", [{ item_id: "item-7" }, { item_id: "item-8" }]],
+      ["Shop Searched", "cap", 3],
+      ["Catalog Search", "cap", []],
+    ]);
+  });
+});
+
+describe("when an item list's price range changes", () => {
+  it("should send the bound that changed once the list settled, and nothing for the range the list opened with", async () => {
+    const events = collectEvents();
+    const { rerender } = renderHook((list: List) => useListReports(list), { initialProps: { query: "", settled: true, resultCount: 40, filters: FILTERS, priceMin: "5", priceMax: "" } });
+    await settle();
+    expect(events).toEqual([]);
+    rerender({ query: "", settled: false, resultCount: 40, filters: FILTERS, priceMin: "5", priceMax: "90" });
+    rerender({ query: "", settled: true, resultCount: 9, filters: FILTERS, priceMin: "5", priceMax: "90" });
+    await waitFor(() => expect(events).toHaveLength(1));
+    rerender({ query: "", settled: true, resultCount: 9, filters: FILTERS, priceMin: "", priceMax: "90" });
     await waitFor(() => expect(events).toHaveLength(2));
     await settle();
-    expect(events.map((e) => [e.event, e.properties.query, e.properties.result_count])).toEqual([
-      ["Shop Searched", "hat", 12],
-      ["Shop Searched", "cap", 3],
+    expect(events.map((e) => [e.event, e.properties.value])).toEqual([
+      ["Max Price Changed", "90"],
+      ["Min Price Changed", ""],
     ]);
   });
 });
