@@ -607,7 +607,8 @@ impl TransactionComponent {
                 });
             }
         }
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        // The prefix keeps it apart from the locks other parts take on a wallet's address.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('relay-quota:' || $1))")
             .bind(user_address)
             .execute(&mut *tx)
             .await?;
