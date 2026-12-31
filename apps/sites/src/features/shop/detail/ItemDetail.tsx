@@ -23,6 +23,7 @@ import type { CartAddInput } from "@shop/cart/store";
 import type { PaymentMethod } from "@shop/model/settlement";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { shopPath } from "@shop/route-pages";
+import { isOwnListing } from "@shop/checkout/lib/ownership";
 import FavoriteButton from "../market/components/FavoriteButton";
 import { tokenKey, useAcceptingOffer } from "../market/store/cancelledOffers";
 import { fetchCatalogItems, fetchCollection, fetchCollectionItems, fetchRelatedItems, type UnifiedListing } from "@shop/discovery/api";
@@ -604,6 +605,9 @@ export default function ItemDetail() {
   const unidentified = purchase.kind === "pending" && !identityReading && !identityFailed;
   // Meanwhile the panel shows those reads' state whatever the sale flag says (a direct link has no card to say it).
   const awaitingIdentity = purchase.kind === "pending" && (identityReading || identityFailed) && (!isTokenRoute || marketplace);
+
+  // The creator's own sale: the page says so and offers no way to buy it. Another person's resale of the item is still theirs to buy.
+  const ownSale = !!asset && isOwnListing({ asset, creator: current.creator }, account);
 
   const legacyOrder = isTokenRoute && !tokenResale?.tradeId ? (token?.legacyOrder ?? null) : null;
   const listingRef: CartListingRef = useMemo(
@@ -1391,8 +1395,10 @@ export default function ItemDetail() {
                 ) : (
                 <>
                 <PaymentPanel
-                  offer={offer}
-                  status={purchase.kind === "pending" ? (identityFailed ? "failed" : "loading") : offers.status}
+                  // Until the session is known, nor is it whether this is the visitor's own item.
+                  offer={wallet.resolving ? null : offer}
+                  status={wallet.resolving ? "loading" : purchase.kind === "pending" ? (identityFailed ? "failed" : "loading") : offers.status}
+                  own={ownSale}
                   listing={listingPrice}
                   session={session}
                   wallet={{

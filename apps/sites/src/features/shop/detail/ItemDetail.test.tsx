@@ -569,6 +569,58 @@ describe("the item route (a collection item, sold by its creator)", () => {
     return dialog;
   }
 
+  describe("opened by the item's creator", () => {
+    const OWN = "This is your own item, so you can't buy it.";
+    const BUYS = ["cta-buy-now", "cta-buy", "cta-add-to-cart", "cta-top-up", "cta-connect", "cta-sign-in", "buy-bar"];
+    const nothingToBuy = () => BUYS.forEach((id) => expect(screen.queryByTestId(id), id).toBeNull());
+
+    it.each(["web2", "web3"] as const)("should show its price and stock and say that it is theirs, with nothing to buy: %s", async (session) => {
+      itemPage({ offers: { kind: "storeMint" }, host: fixtureHost(session, CREATOR) });
+      expect(await screen.findByTestId("own-item")).toHaveTextContent(OWN);
+      expect(screen.getByTestId("item-price")).toHaveTextContent(/\d/);
+      expect(screen.getByTestId("detail-stock")).toHaveTextContent("Stock 10/1,000");
+      expect(screen.queryByRole("radio")).toBeNull();
+      nothingToBuy();
+    });
+
+    it("should say the same while the price can't be checked, with no warning over it", async () => {
+      itemPage({ host: fixtureHost("web3", CREATOR) });
+      expect(await screen.findByTestId("own-item")).toHaveTextContent(OWN);
+      expect(screen.queryByTestId("payment-outage")).toBeNull();
+      nothingToBuy();
+    });
+
+    it("should still sell them another person's resale of it", async () => {
+      onTestFinished(marketplaceOn());
+      const row = { ...RESALE_WEARABLE, itemId: ITEM_ID };
+      itemPage({ offers: { kind: "resale" }, overrides: { "/v3/catalog/unified": () => ({ data: [row], total: 1 }) }, host: fixtureHost("web3", CREATOR) });
+      expect(await screen.findByTestId("cta-buy")).toHaveTextContent("Buy with MANA");
+      expect(screen.queryByTestId("own-item")).toBeNull();
+    });
+
+    it("should offer nothing to buy while the session is still being read, then what fits who it is", async () => {
+      const page = (host: ReturnType<typeof fixtureHost>) => (
+        <ShopHarness path="/shop/item/:contractAddress/:itemId" entry={`/shop/item/${COLLECTION}/${ITEM_ID}`} offers={fixtureOfferSource({ kind: "storeMint" })}>
+          <ShopWalletProvider host={host}>
+            <ItemDetailRoute />
+          </ShopWalletProvider>
+        </ShopHarness>
+      );
+      const view = render(page({ ...fixtureHost("signedOut"), resolving: true }));
+      expect(await screen.findByTestId("payment-loading")).toBeInTheDocument();
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      nothingToBuy();
+      view.rerender(page(fixtureHost("web3", CREATOR)));
+      expect(await screen.findByTestId("own-item")).toHaveTextContent(OWN);
+      nothingToBuy();
+      view.rerender(page(fixtureHost("web3")));
+      expect(await screen.findByTestId("cta-buy-now")).toBeInTheDocument();
+      expect(screen.queryByTestId("own-item")).toBeNull();
+    });
+  });
+
   it("Buy now's dialog shows the MANA balance the page read, without reading it again", async () => {
     const chain = createFakeChain();
     chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n);
