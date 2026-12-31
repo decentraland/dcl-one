@@ -135,7 +135,9 @@ applies to a page opened with `sceneJs`, which runs scenes outside the scene con
 
 For scene media, use a deployed file name or an absolute HTTP or HTTPS URL with a host.
 Local previews can map names to files under registered roots. An offline capture requires
-mapped files. The native content client, FFmpeg and the browser each handle their own redirects.
+mapped files. On the web, an empty source clears the player silently. A nonempty source
+that cannot be resolved reports `VsError` immediately and clears the video to black.
+The native content client, FFmpeg and the browser each handle their own redirects.
 
 Use HTTPS for remote deployments. Plain HTTP sends signed headers and any request
 credentials in cleartext.

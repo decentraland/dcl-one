@@ -1247,14 +1247,6 @@ pub struct IpfsContext {
 }
 
 impl IpfsContext {
-    /// Unlisted assets need the same permission to use a cached response as to fetch it.
-    fn allows_url_fallback(&self, file_path: &str) -> bool {
-        !self.require_content_map
-            && !server_mode()
-            && ipfs_path::is_http_url(file_path)
-            && url::Url::parse(file_path).is_ok_and(|url| url.has_host())
-    }
-
     /// The prefix an entity's content hashes are fetched under (`{prefix}{hash}`): the
     /// `baseUrl` its urn carried, else the realm's contents endpoint.
     fn contents_base_url(&self, hash: &str) -> Option<String> {
@@ -1322,6 +1314,13 @@ fn readiness_retry_delay(
         Duration::from_millis(150)
     };
     (delay < remaining).then_some(delay)
+}
+
+/// A mapped file can be downloaded, while a direct stream should be opened as a URL.
+#[derive(Debug, PartialEq)]
+pub enum ContentSource {
+    Mapped(String),
+    Direct(url::Url),
 }
 
 pub struct IpfsIo {
@@ -2014,17 +2013,27 @@ impl IpfsIo {
             .collect()
     }
 
-    // note - blocking. use from a blockable thread
-    pub fn content_url(&self, file_path: &str, content_hash: &str) -> Option<String> {
+    /// Resolves a scene file or stream. Call from a thread that can block.
+    pub fn content_source(&self, file_path: &str, content_hash: &str) -> Option<ContentSource> {
         let file = IpfsType::new_content_file(content_hash.to_owned(), file_path.to_owned());
         let context = self.context.blocking_read();
-        if !file.hash_names_content(&context) {
-            // Direct streams need no realm base URL. Keep their spelling for the player.
-            return context
-                .allows_url_fallback(file_path)
-                .then(|| file_path.to_owned());
+        if let Some(url) = file.unlisted_url(&context) {
+            // A direct stream needs no realm base URL.
+            return Some(ContentSource::Direct(url));
         }
-        IpfsPath::new(file).to_url(&context).ok()
+        IpfsPath::new(file)
+            .to_url(&context)
+            .ok()
+            .map(ContentSource::Mapped)
+    }
+
+    /// Returns the resolved URL from a thread that can block.
+    pub fn content_url(&self, file_path: &str, content_hash: &str) -> Option<String> {
+        self.content_source(file_path, content_hash)
+            .map(|source| match source {
+                ContentSource::Direct(url) => url.into(),
+                ContentSource::Mapped(url) => url,
+            })
     }
 
     /// Poll the scene's content server until each of `file_paths` (resolved via the scene
@@ -4208,6 +4217,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn media_uses_mapped_content_or_a_web_url_even_before_realm_setup() {
+        use super::ContentSource;
         use bevy::asset::io::memory::MemoryAssetReader;
 
         let io = super::IpfsIo::new(
@@ -4220,6 +4230,17 @@ mod tests {
             tokio::sync::mpsc::unbounded_channel().0,
         );
         let stream = "https://cdn.example/video.mp4";
+        for spelling in [
+            "HTTPS://cdn.example/video.mp4",
+            "https://cdn.example/video.mp4 ",
+            "/https://cdn.example/video.mp4",
+        ] {
+            assert_eq!(
+                io.content_source(spelling, "item"),
+                Some(ContentSource::Direct(url::Url::parse(stream).unwrap()))
+            );
+            assert_eq!(io.content_url(spelling, "item").as_deref(), Some(stream));
+        }
         assert_eq!(io.content_url(stream, "item").as_deref(), Some(stream));
         assert_eq!(io.content_url("file:///preview/image.png", "item"), None);
         io.add_collection(
@@ -4244,6 +4265,13 @@ mod tests {
         io.require_scene_content_map();
         assert_eq!(io.content_url(stream, "item"), None);
         assert_eq!(io.content_url(stream, "unregistered"), None);
+
+        // A URL used as a deployed filename still resolves through the content map.
+        *io.context.blocking_write() = local_item(&[(stream, &path)]);
+        assert_eq!(
+            io.content_source(stream, "item"),
+            Some(ContentSource::Mapped(mapped.to_string()))
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]

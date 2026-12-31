@@ -11,7 +11,7 @@ use bevy::log::debug;
 use common::structs::AudioDecoderError;
 use dcl_component::proto_components::sdk::components::VideoState;
 use ffmpeg_next::format::input_with_interrupt;
-use ipfs::IpfsIo;
+use ipfs::{ContentSource, IpfsIo};
 use kira::sound::streaming::StreamingSoundData;
 use tokio::sync::mpsc::WeakUnboundedSender;
 
@@ -62,7 +62,7 @@ pub fn ffmpeg_worker(
     audio: tokio::sync::mpsc::Sender<StreamingSoundData<AudioDecoderError>>,
     state_sender: tokio::sync::watch::Sender<VideoState>,
     audio_handle: tokio::sync::oneshot::Receiver<AudioHandle>,
-    mut path: String,
+    path: String,
     hash: String,
 ) -> Result<(), anyhow::Error> {
     state_sender.send_replace(VideoState::VsLoading);
@@ -88,27 +88,17 @@ pub fn ffmpeg_worker(
         Ok(Some(local_path.to_string_lossy().to_string()))
     };
 
-    let Some(content_url) = ipfas.content_url(&path, &hash) else {
-        anyhow::bail!("av source must be an entity content file or an http(s) url");
-    };
-    if content_url != path {
-        debug!(
-            "content map file {} -> {}, downloading ...",
-            path, content_url
-        );
-        let Some(downloaded) = download(&content_url)? else {
-            return Ok(());
-        };
-        path = downloaded;
-    } else {
-        // FFmpeg interprets the original string itself. Require a literal web scheme.
-        let lower = path.to_ascii_lowercase();
-        if !(lower.starts_with("http://") || lower.starts_with("https://")) {
-            anyhow::bail!(
-                "av source must be an entity content file or an http(s) url, got `{path}`"
-            );
+    let path = match ipfas.content_source(&path, &hash) {
+        Some(ContentSource::Mapped(url)) => {
+            debug!("content map file {path} -> {url}, downloading ...");
+            let Some(downloaded) = download(&url)? else {
+                return Ok(());
+            };
+            downloaded
         }
-    }
+        Some(ContentSource::Direct(url)) => url.into(),
+        None => anyhow::bail!("av source must be an entity content file or an http(s) url"),
+    };
 
     let Some(mut input_context) = open(&path, &disposed)? else {
         return Ok(());

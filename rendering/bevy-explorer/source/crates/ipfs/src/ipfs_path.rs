@@ -136,7 +136,7 @@ impl IpfsType {
     /// whatever case the caller spelled it in: a scene's `GltfContainer` may name
     /// `models/Tree.glb` while the near LOD finds `models/tree.glb` in the content map, and two
     /// paths would download and parse the file twice. The lookup is case-insensitive either way.
-    /// A url keeps its case: a content-map miss fetches it as written.
+    /// A URL keeps its case because its path and query can be case-sensitive.
     pub fn new_content_file(content_hash: String, file_path: String) -> Self {
         let file_path = content_file_path(&file_path);
         let file_path = if is_url(&file_path) {
@@ -161,6 +161,22 @@ impl IpfsType {
         }
     }
 
+    /// Only an unlisted web URL can bypass the content map. Use the same normalized file
+    /// name and permissions for the downloader, the cache key and the media players.
+    pub(super) fn unlisted_url(&self, context: &IpfsContext) -> Option<url::Url> {
+        let Self::ContentFile { file_path, .. } = self else {
+            return None;
+        };
+        if context.require_content_map
+            || common::structs::server_mode()
+            || !is_http_url(file_path)
+            || self.hash_names_content(context)
+        {
+            return None;
+        }
+        url::Url::parse(file_path).ok()
+    }
+
     fn url_target(&self, context: &IpfsContext, base_url: &str) -> Result<String, anyhow::Error> {
         match self {
             IpfsType::ContentFile {
@@ -178,11 +194,7 @@ impl IpfsType {
                 collection
                     .and_then(|collection| collection.hash(file_path))
                     .map(|hash| format!("{base_url}{hash}"))
-                    .or_else(|| {
-                        context
-                            .allows_url_fallback(file_path)
-                            .then(|| file_path.clone())
-                    })
+                    .or_else(|| self.unlisted_url(context).map(String::from))
                     .ok_or_else(|| match collection {
                         None => anyhow::anyhow!("required collection hash not found: {scene_hash}"),
                         Some(_) => anyhow::anyhow!(
@@ -201,7 +213,7 @@ impl IpfsType {
 
     // true when `hash` is the content's own id, taken from data a server gave us. The other
     // hashes are digests of the url, made here.
-    pub(super) fn hash_names_content(&self, context: &IpfsContext) -> bool {
+    fn hash_names_content(&self, context: &IpfsContext) -> bool {
         match self {
             IpfsType::ContentFile {
                 content_hash: scene_hash,
@@ -230,9 +242,8 @@ impl IpfsType {
                 .or_else(|| {
                     // not in the content map, or no content map registered: only a url can still
                     // be fetched (see `url_target`)
-                    context
-                        .allows_url_fallback(file_path)
-                        .then(|| Cow::Owned(digest_name(file_path)))
+                    self.unlisted_url(context)
+                        .map(|_| Cow::Owned(digest_name(file_path)))
                 }),
             IpfsType::UrlCached { hash, .. } => Some(Cow::Borrowed(hash)),
             IpfsType::Entity { hash, .. } => Some(Cow::Borrowed(hash)),
@@ -866,11 +877,8 @@ pub(crate) fn content_file_path(file_path: &str) -> Cow<'_, str> {
     }
 }
 
-/// True when `file_path` is an http(s) url. A content-map miss hands the file path to the fetcher
-/// verbatim, so a url must survive byte-for-byte rather than be rewritten as a path.
-///
-/// Deliberately not `Url::parse`, and deliberately only http(s): those are the only schemes the
-/// fetcher can use, and the wider syntax admits shapes that are better treated as paths.
+/// Preserve a literal HTTP(S) prefix during path normalization. `unlisted_url` parses the
+/// result before it can be fetched. A parser alone would also accept path-like spellings.
 pub(crate) fn is_http_url(file_path: &str) -> bool {
     let Some((scheme, rest)) = file_path.split_once("://") else {
         return false;
@@ -1456,6 +1464,9 @@ mod tests {
                 "smb://files.example/share/image.png",
                 "ftp://cdn.example/image.png",
                 "data:image/png;base64,AA==",
+                "blob:https://cdn.example/movie",
+                " https://cdn.example/image.png",
+                "https:/cdn.example/image.png",
                 "https://",
                 "https:///image.png",
                 "https://cdn.example:bad/image.png",
@@ -1467,9 +1478,11 @@ mod tests {
             for src in [
                 "http://cdn.example/Movie.mp4",
                 "HTTPS://cdn.example/Image.png",
+                "/https://cdn.example/Image.png",
             ] {
                 let item = file(src);
-                assert_eq!(item.url_target(&context, base).unwrap(), src);
+                let expected = url::Url::parse(src.trim_start_matches('/')).unwrap();
+                assert_eq!(item.url_target(&context, base).unwrap(), expected.as_str());
                 assert!(item.hash(&context).is_some());
             }
         }
