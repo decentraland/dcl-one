@@ -10854,7 +10854,8 @@ default, and social writes are), each a reader of tables other areas own, with o
   `social.referral_progress` rows, read in the job's own transaction
   (creators, the collection half of open for
   business, referral), for the wallets whose stored steps are behind. A
-  creator's steps are the size of their item set, never below the stored
+  wallet whose badge an administrator revoked is left out until the badge is
+  granted again (its newest `social.badge_admin_audit` row). A creator's steps are the size of their item set, never below the stored
   count, so an imported item id in another format is not counted twice. A pass
   walks those wallets in address order and records the last one recounted
   (`badge_cursors.resume_after`), so a wallet the evaluator cannot move (an
