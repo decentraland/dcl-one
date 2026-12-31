@@ -255,7 +255,7 @@ describe('auth', () => {
     beforeEach(() => {
       setThirdwebSession({ token: 'token-for-the-test-1111', address })
       // The review as an email account's dialog holds it: its own account's sign-in, as it was when it was read.
-      review = { live: heldSignIn({ address, kind: 'managed' }) }
+      review = { live: heldSignIn({ address, kind: 'managed' }), seen: undefined }
       fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<unknown>>()
       vi.stubGlobal('fetch', fetchMock)
     })

@@ -10,6 +10,27 @@ use clap::Args;
 
 use crate::config::{DEFAULT_MANA_PRICE_MAX_STALENESS_SECS, DEFAULT_WERT_SIGN_REQUESTS_PER_MINUTE};
 
+/// `SHOP_ITEM_IMAGE_BASE_URL`: an absolute http(s) URL without its trailing
+/// slashes; blank is unset.
+fn item_image_base(raw: &str) -> Result<String, String> {
+    let base = raw.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Ok(String::new());
+    }
+    let absolute = url::Url::parse(base).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.username().is_empty()
+            && url.password().is_none()
+    });
+    if absolute {
+        Ok(base.to_string())
+    } else {
+        Err("must be an absolute http(s) URL without credentials, query or fragment".into())
+    }
+}
+
 /// The marketplace's upstreams: the subgraph readers, the trades mirror and the profile CDN.
 #[derive(Args, Clone)]
 pub struct MarketUpstreamsConfig {
@@ -862,6 +883,13 @@ pub struct ShopConfig {
     )]
     pub shop_base_url: String,
 
+    /// The catalyst whose `/lambdas/collections/contents` serves the pictures of
+    /// the items this node lists, without that path (`https://node.example.org`).
+    /// The operator sets it once that catalyst holds the items' content; empty
+    /// keeps the address each item was indexed with.
+    #[arg(long, env = "SHOP_ITEM_IMAGE_BASE_URL", default_value = "", value_parser = item_image_base)]
+    pub shop_item_image_base_url: String,
+
     /// Credits' feature service; empty uses explicit node overrides only.
     #[arg(long, env = "CREDITS_FEATURE_FLAGS_URL", default_value = "")]
     pub credits_feature_flags_url: String,
@@ -1202,6 +1230,36 @@ mod tests {
             ),
             (30, 50)
         );
+    }
+
+    #[test]
+    fn the_item_image_base_is_an_absolute_http_url_or_unset() {
+        let base = |value: &str| {
+            let arg = format!("--shop-item-image-base-url={value}");
+            parse(&["x", "--database-url", "postgres:///catalyst", &arg])
+                .map(|c| c.shop.shop_item_image_base_url)
+        };
+        let unset = parse(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
+        assert_eq!(unset.shop.shop_item_image_base_url, "");
+        assert_eq!(base(" ").unwrap(), "");
+        assert_eq!(
+            base("https://node.example.org//").unwrap(),
+            "https://node.example.org"
+        );
+        assert_eq!(
+            base("http://localhost:5210/gateway/").unwrap(),
+            "http://localhost:5210/gateway"
+        );
+        for refused in [
+            "node.example.org",
+            "/lambdas",
+            "ftp://node.example.org",
+            "https://node.example.org?a=b",
+            "https://node.example.org#a",
+            "https://user@node.example.org",
+        ] {
+            assert!(base(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]

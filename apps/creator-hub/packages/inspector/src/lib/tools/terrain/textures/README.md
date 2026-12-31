@@ -11,7 +11,7 @@ The terrain tool's starter paint layers. Each is the colour map of a Poly Haven 
 
 `rock.jpg` is calmed for the tool: its large dark patches are evened out and its contrast is lowered, so its repeat shows less on big slopes. The result keeps the same CC0 1.0 terms.
 
-`water-normal.png` is the water's tangent-space normal map: a tiling pattern of sine waves the tool's authors generated for it, released under the same CC0 1.0 terms.
+`water-waves.png` is the water's tangent-space normal map: `PoolBake_normal.png` from Decentraland's Fishing Islands scene (https://github.com/decentraland-scenes/fishing-islands), made by Decentraland's content team and used here with their permission.
 
 `snow.jpg` is the Snow cover layer's starter texture, and `grass-card.png` the cut-out picture of blades every grass tuft shows. The tool's authors drew both in code for it and release them under the same CC0 1.0 terms.
 

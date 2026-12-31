@@ -43,6 +43,15 @@ describe('when a permission is still missing', () => {
     expect(screen.getByRole('status')).toHaveTextContent("It stays authorized for later purchases too. You can't turn it off from the Shop yet.")
   })
 
+  it('should say what it covers without a box beside a warning, which has the only one', () => {
+    const { rerender } = render(<ShopAuthorizeSteps {...authorize(mana, { plain: true })} />)
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.getByRole('group', { name: 'Authorize MANA' })).toHaveTextContent('Only what this purchase needs. Up to 3,500 MANA. You can change it anytime in Settings.')
+    rerender(<ShopAuthorizeSteps {...authorize({ ...mana, for: 'purchases' }, { plain: true })} />)
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.getByRole('group', { name: 'Authorize MANA' })).toHaveTextContent('It stays authorized for later purchases too, until you turn it off in Settings.')
+  })
+
   it('should count the contracts of a purchase that needs more than one', () => {
     const { rerender } = render(<ShopAuthorizeSteps {...authorize({ ...mana, for: 'purchases', count: { number: 2, total: 2 } })} />)
     expect(screen.getByRole('group', { name: 'Authorize MANA (2 of 2)' })).toBeTruthy()
