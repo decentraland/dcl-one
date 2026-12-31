@@ -5,7 +5,7 @@ import { emailWearable, freeLands, emailLessor, emailRent, emailRentalListing, e
 import { prepare } from "./timing.mts";
 import { LAGGING_LAND, cancelledWearable } from "./stale-buy.mts";
 import { avatarName } from "./profile.mts";
-import { bidderPage, ownerPage, rentalPage, renterPage, sentName } from "./watch.mts";
+import { LAND_ACTIONS, bidderPage, ownerPage, rentalPage, renterPage, sentName } from "./watch.mts";
 import { encodeFunctionData, erc20Abi, erc721Abi, formatEther, keccak256, parseEther, toBytes, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { passLogin, switchNetwork } from "./actor.mts";
@@ -305,7 +305,7 @@ const BUY_LAND = variants("UC-25", "Buy a LAND or an Estate", [
           const own = await idleToken(c.sites, SEPOLIA_LAND, c.b.address);
           if (!own) throw new Error("B holds none");
           await opensLand(c, c.b, own);
-          await c.b.page.getByTestId("land-manage").waitFor({ timeout: PAGE_MS });
+          await c.b.page.getByTestId(LAND_ACTIONS).waitFor({ timeout: PAGE_MS });
           if (await c.b.page.getByTestId("land-buy").or(offerButton(c.b)).first().isVisible()) throw new Error("B can buy it, or make an offer on it");
           return `It is ${named(own)}`;
         },
@@ -484,7 +484,7 @@ const SELL_LAND = variants("UC-26", "Sell a LAND", [
           stops: (asked) => onlyOf(c.a, land, cancels(land, true, SEPOLIA))(asked),
           asks: [(asked) => onlyOf(c.a, land, cancels(land, true, SEPOLIA))(asked), (asked) => signs("listing", land, NEW_PRICE, SEPOLIA)(asked)],
           async run(s) {
-            await manages(c, c.a, land, "Selling", "Edit listing", s);
+            await manages(c, c.a, land, "Edit sale listing", s);
             await prepare(c, "change price", c.a, land, NEW_PRICE);
             await listToken(c.a.page, NEW_PRICE, s);
           },
@@ -933,11 +933,7 @@ const AFTER_RENT = variants("UC-30", "Claim it back, or rent it again", [
 ]);
 
 const opensTransfer = async (c: Context, x: Person, land: Token, s: StepTools): Promise<void> => {
-  await x.page.goto(`${tokenUrl(c.sites, land)}/manage`);
-  const go = x.page.getByRole("link", { name: "Transfer", exact: true });
-  await go.waitFor({ timeout: PAGE_MS });
-  await s.shot("the page where its owner manages it");
-  await go.click();
+  await manages(c, x, land, "Transfer", s);
 };
 const MANAGE = variants("UC-31", "Manage and transfer a LAND", [
   {

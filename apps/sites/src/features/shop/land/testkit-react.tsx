@@ -1,13 +1,17 @@
 // React wrappers for the LAND and NAME tests and stories: a router at `path` (with the Shop route the
 // page expects) and the Shop's wallet context for a signed-out, web2 or web3 session.
 
-import type { ReactNode } from "react";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { useContext, useState, type ComponentProps, type ReactNode } from "react";
+import { MemoryRouter, Route, Routes, useParams } from "react-router";
+import { QueryClient, QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
 
 import type { AuthIdentity } from "@web-core/auth/identity";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { createCartStore, ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
+import { invalidateShopQueries } from "@shop/discovery/queryCache";
+
+import LandBranch from "../detail/components/LandBranch";
 
 export type SessionKind = "signedOut" | "web2" | "web3";
 
@@ -59,4 +63,19 @@ export function ShopHarness({ children, session, account = "0x000000000000000000
 function splitPath(path: string): { pathname: string; search: string } {
   const at = path.indexOf("?");
   return at < 0 ? { pathname: path, search: "" } : { pathname: path.slice(0, at), search: path.slice(at) };
+}
+
+/** The page of the LAND in the address, as the account in the harness sees it. Nothing read by an earlier one is kept, unless it is under a query client of its own. */
+export function LandPage(props: Pick<ComponentProps<typeof LandBranch>, "client" | "loadTiles" | "now" | "timing">) {
+  const { contractAddress = "", tokenId = "" } = useParams();
+  const around = useContext(QueryClientContext);
+  const [queries] = useState(() => {
+    invalidateShopQueries();
+    return around ?? new QueryClient();
+  });
+  return (
+    <QueryClientProvider client={queries}>
+      <LandBranch contractAddress={contractAddress} tokenId={tokenId} {...props} />
+    </QueryClientProvider>
+  );
 }

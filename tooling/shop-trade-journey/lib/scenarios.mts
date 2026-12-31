@@ -281,7 +281,7 @@ export const ownedAfter = (c: Context, token: () => Token, { from, to } = sides(
       await shownAsOwner(c, s, token(), to);
       await Promise.all([c.a, c.b].map((x) => x.page.goto(tokenUrl(c.sites, token()))));
       const land = isLand(token());
-      await Promise.all([to.page.getByTestId(land ? "land-manage" : "owner-resell").waitFor({ timeout: PAGE_MS }), land ? landNotForSale(from) : notForSale(from)]);
+      await Promise.all([to.page.getByTestId(land ? "land-owner-actions" : "owner-resell").waitFor({ timeout: PAGE_MS }), land ? landNotForSale(from) : notForSale(from)]);
     },
   },
   {

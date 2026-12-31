@@ -11,7 +11,7 @@ import { isShopApiError } from "../api/client";
 import { readPages, type PagesOptions } from "../api/pages";
 import { type ShopClient } from "../api/shop";
 import { fetchWalletRentals } from "./rentalListings";
-import { DAY_MS, isRentalExecuted, type RentalListing } from "./rentalTerms";
+import { DAY_MS, isHeldByRentals, isRentalCancelled, isRentalExecuted, rentalEndDate, type RentalListing } from "./rentalTerms";
 
 export type { NftResult };
 
@@ -198,18 +198,31 @@ export async function fetchLandNfts(
 }
 
 /**
- * One LAND, estate or NAME token with its open order and rental (upstream `fetchOne`). The rental is the newest one open or
- * taken: the node answers only an open one unless it is asked, and an ended one is how its lessor claims the LAND back.
+ * One LAND, estate or NAME token with its open order and rental (upstream `fetchOne`). The rental is the newest one: the
+ * node answers only an open one unless it is asked. An ended one is how its lessor claims the LAND back, and so is one
+ * listed again after it and taken down or expired, but only while the Rentals contract holds the LAND. One already claimed
+ * is asked for so that no older one stands in for it, and is never answered.
  */
 export async function fetchNftResult(
   contractAddress: string,
   tokenId: string,
   { client, signal }: { client: ShopClient; signal?: AbortSignal },
 ): Promise<NftResult | null> {
-  const body = await client.market.nfts<NftsResponseBody>({ contractAddress: contractAddress.toLowerCase(), tokenId, first: 1, rentalStatus: ["open", "executed"] }, { signal });
-  const result = body?.data?.[0];
-  if (!result?.rental || !isRentalExecuted(result.rental)) return result ?? null;
-  return { ...result, rental: await wholeRental(result.rental, { client, signal }) };
+  const read = async (rentalStatus: string[]) => {
+    const body = await client.market.nfts<NftsResponseBody>({ contractAddress: contractAddress.toLowerCase(), tokenId, first: 1, rentalStatus }, { signal });
+    return body?.data?.[0] ?? null;
+  };
+  const result = await read(["open", "executed", "cancelled", "claimed"]);
+  const rental = result?.rental;
+  if (!rental) return result;
+  if (isRentalExecuted(rental)) return { ...result, rental: await wholeRental(rental, { client, signal }) };
+  if (rental.status === "claimed" || (isRentalCancelled(rental) && !isHeldByRentals(result.nft))) return { ...result, rental: null };
+  if (!isRentalCancelled(rental)) return result;
+  // Its lessor listed it again and took that listing down: the rental from before may still run.
+  const before = (await read(["executed"]))?.rental;
+  const started = before && isRentalExecuted(before) ? await wholeRental(before, { client, signal }) : null;
+  const end = started && rentalEndDate(started);
+  return end && end.getTime() > Date.now() ? { ...result, rental: started } : result;
 }
 
 /**

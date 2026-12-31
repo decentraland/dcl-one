@@ -85,21 +85,30 @@ export async function watchAndReload(page: { reload(options: { waitUntil: "domco
   return failures;
 }
 
-export type OwnerView = { view: "land" | "manage" | "token"; ready: boolean; price: string; actions: string[]; notice?: string; buy?: boolean };
+/** The notice of a LAND's page that tells its owner at what price it is on sale, and for rent. */
+const LISTING = "[data-land]";
+/** What its owner can do with a LAND, on its page: nobody else has it. */
+export const LAND_ACTIONS = "land-owner-actions";
+/** Those terms, in words, while the LAND is on sale or for rent; "" when it is neither. */
+export const landTerms = async (page: Page) => (await page.locator(`${LISTING}:visible`).allInnerTexts()).join(" ").replace(/\s+/g, " ").trim();
+/** Off sale: without its price, which another notice can hide for a while, and with “Sell” back among what its owner can do. */
+export const landOffSale = (terms: string, actions: string[]) => !landSalePrice(terms) && actions.some((action) => lower(action.trim()) === "sell");
+export const landSalePrice = (terms: string) => /buy it for (\d[\d.,]*) MANA/i.exec(terms)?.[1] ?? "";
+
+export type OwnerView = { view: "land" | "token"; ready: boolean; price: string; actions: string[]; notice?: string; buy?: boolean };
 export function checkOwner({ view, ready, price, actions, notice, buy }: OwnerView, expected: string, email = false, purchase = false): Reading {
   const shown = [ready ? "" : "waiting for the item", notice, price ? `${price} MANA` : "no sale price", ...actions, buy ? "Buy" : ""].filter(Boolean).join(", ");
-  if (notice || buy) return { shown, ok: purchase && ready && expected === "off" && view !== "manage" &&
+  if (notice || buy) return { shown, ok: purchase && ready && expected === "off" &&
     notice === boughtText && !price && !buy && !actions.length };
-  const has = (word: string) => actions.some(action => view === "manage" ? lower(action) === lower(word) : action === word);
+  const has = (word: string) => actions.some(action => view === "land" ? lower(action) === lower(word) : action === word);
   const none = (...words: string[]) => !words.some(has);
   const amount = price.replaceAll(",", "");
   const exact = expected !== "off" && expected !== "sold" && /^\d+(?:\.\d+)?$/.test(amount) && parseEther(amount) === parseEther(expected);
   let ok: boolean;
   if (expected === "sold") ok = !actions.length && !price;
-  else if (view === "land") ok = has("Manage") && (expected === "off" ? !price : exact);
-  else if (view === "manage") ok = expected === "off"
-    ? !price && has("Sell") && has("List for sale") && !has("Selling")
-    : exact && has("Selling") && has(email ? "Remove listing" : "Edit listing") && !has("List for sale");
+  else if (view === "land") ok = expected === "off"
+    ? !price && has("Sell") && none("Edit sale listing", "Remove sale listing")
+    : exact && has(email ? "Remove sale listing" : "Edit sale listing") && none("Sell", email ? "Edit sale listing" : "Remove sale listing");
   else ok = expected === "off"
     ? !price && has("Transfer") && (has("Resell item") || has("Put on sale")) && none("Edit price", "Remove from sale")
     : exact && has("Edit price") && has("Remove from sale") && none("Transfer", "Resell item", "Put on sale");
@@ -111,7 +120,7 @@ const here = (page: Page) => lower(new URL(page.url()).pathname.replace(/\/$/, "
 
 /** Read all visible buttons and the amount in one frame. */
 async function ownerView(page: Page, token: Token, view: OwnerView["view"], purchase = false): Promise<OwnerView> {
-  return page.evaluate(({ view, name, path, purchase }) => {
+  return page.evaluate(({ view, name, path, purchase, listing }) => {
     const visible = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)]
       .filter((el) => el.getClientRects().length && getComputedStyle(el).visibility !== "hidden");
     const has = (selector: string) => visible(selector).length > 0;
@@ -119,18 +128,11 @@ async function ownerView(page: Page, token: Token, view: OwnerView["view"], purc
     const add = (id: string, text: string) => { if (has(`[data-testid="${id}"]`)) actions.push(text); };
     let ready: boolean;
     let amount: string;
-    if (view === "manage") {
-      const box = 'section[aria-labelledby="shop-land-sell"]';
-      const buttons = visible(`${box} h2, ${box} a, ${box} button, section[aria-labelledby="shop-land-title"] a`);
-      actions.push(...buttons.map((el) => el.innerText.trim()));
-      amount = box + " .shop-land-mana__value";
-      ready = has("#shop-land-sell");
-    } else if (view === "land") {
-      add("land-manage", "Manage");
-      add("land-remove", "Remove listing");
-      add("land-transfer", "Transfer");
+    if (view === "land") {
+      const box = '[data-testid="land-owner-actions"]';
+      actions.push(...visible(`${box} a, ${box} button`).map((el) => el.innerText.trim()));
       amount = '[data-testid="land-price"] .shop-landtoken__price-mana';
-      ready = has('[data-testid="land-not-for-sale"], [data-testid="land-price"]');
+      ready = has(`${box}, [data-testid="land-not-for-sale"], [data-testid="land-price"]`);
     } else {
       add("owner-edit-price", "Edit price");
       add("owner-remove", "Remove from sale");
@@ -144,9 +146,11 @@ async function ownerView(page: Page, token: Token, view: OwnerView["view"], purc
     if (purchase && view === "token") amount += ', [data-testid="item-price"]:not([data-variant="none"])';
     if (purchase && view === "land") amount = '[data-testid="land-price"]';
     const marks = visible(amount);
-    const price = marks.map((el) => el.innerText.trim().match(/\d[\d.,]*/)?.[0] ?? "unreadable").join(" and ");
+    // Its owner reads a LAND's price in the notice that says it is on sale.
+    const told = view === "land" ? visible(listing).flatMap((el) => /buy it for (\d[\d.,]*) MANA/i.exec(el.innerText)?.[1] ?? []) : [];
+    const price = [...marks.map((el) => el.innerText.trim().match(/\d[\d.,]*/)?.[0] ?? "unreadable"), ...told].join(" and ");
     return { ready: (ready || !!notice) && location.pathname.toLowerCase().replace(/\/$/, "") === path, actions, price, view, notice, buy };
-  }, { view, purchase, name: lower(token.contract) === SEPOLIA_NAMES, path: pathFor(token) + (view === "manage" ? "/manage" : "") });
+  }, { view, purchase, name: lower(token.contract) === SEPOLIA_NAMES, path: pathFor(token), listing: LISTING });
 }
 
 export async function closeResult(page: Page, id: string) {
@@ -247,7 +251,20 @@ export async function rentPrice(page: Page, terms: Period[]): Promise<Reading> {
   return checkRentPrice(terms, await part("price-mana"), await part("per-day"), await part("rent-days"));
 }
 
-export function rentalPage(x: Person, token: () => Token, expected: Period[] | "claimed" | null): Step {
+/** The same for its owner, who reads it in the notice of the LAND's page: “rent it for 2 MANA a day until …. It can be rented for 1 or 7 days.” */
+export function checkRentTerms(terms: Period[], shown: string): Reading {
+  const amount = /rent it for (\d[\d.,]*) MANA a day/i.exec(shown)?.[1] ?? "";
+  const days = /It can be rented for ([^.]+)\./i.exec(shown)?.[1] ?? "";
+  return checkRentPrice(terms, amount, "/ day", `(${days})`);
+}
+
+/** Until it is reloaded, the page of a LAND just listed says that it is, in place of its terms, and what can be done with the listing. */
+export function justListedForRent(notices: string[], action: string): Reading {
+  const said = notices.find((text) => /\bis listed for rent\.$/i.test(text.trim())) ?? "";
+  return { ok: !!said && /^(edit|remove) rent listing$/i.test(action.trim()), shown: [said.trim() || "no rent price", action.trim()].filter(Boolean).join(", ") };
+}
+
+export function rentalPage(x: Person, token: () => Token, expected: Period[] | "claimed" | null, time = clock): Step {
   const title = expected === "claimed" ? "the claimed LAND" : expected ? "the rental at " + expected[0]!.perDay + " MANA a day and its periods" : "the removal of the rental";
   return {
     name: `${x.name} checks ${title} on the LAND page without reloading and after reloading`,
@@ -257,17 +274,23 @@ export function rentalPage(x: Person, token: () => Token, expected: Period[] | "
       const path = pathFor(token());
       if (here(page) !== path) await follow(page, path, s, "the LAND page");
       const box = page.getByTestId("land-sale-box");
-      const rent = box.getByRole("tab", { name: "Rent", exact: true });
-      const failures = await watchAndReload(page, async () => {
-        if (here(page) !== path || !await page.getByTestId("land-manage").isVisible()) return { ok: false, shown: "Manage is missing" };
-        const offered = await rent.isVisible() || await box.getByTestId("land-rent-price").isVisible() || await box.getByTestId("land-rent").isVisible();
+      let reloaded = false;
+      const reload = (options: { waitUntil: "domcontentloaded"; timeout: number }) => { reloaded = true; return page.reload(options); };
+      const failures = await watchAndReload({ reload }, async () => {
+        if (here(page) !== path || !await page.getByTestId(LAND_ACTIONS).isVisible()) return { ok: false, shown: "what its owner can do is missing" };
+        const terms = await landTerms(page);
+        const button = page.getByTestId("land-rent-out");
+        const action = await button.isVisible() ? (await button.innerText()).trim() : "";
+        const offered = /rent it for/i.test(terms) || await box.getByTestId("land-rent").isVisible();
         if (!expected || expected === "claimed") {
-          const ended = await box.getByText(/rent .* ended|rented until/i).first().isVisible();
-          const settled = await page.getByTestId("land-not-for-sale").or(page.getByTestId("land-price")).first().isVisible();
-          return { ok: settled && !offered && !ended, shown: offered ? "Rent is available" : ended ? "The rental is still shown" : settled ? "Manage, no rental" : "Waiting for the LAND" };
+          const ended = await page.getByTestId("land-branch").getByText(/the rental is over|rented until|still in the Rentals contract/i).first().isVisible();
+          // Another notice can stand in for the terms while the listing is still open: only “Rent” says that it's gone.
+          const settled = lower(action) === "rent";
+          return { ok: settled && !offered && !ended, shown: offered ? "Rent is available" : ended ? "The rental is still shown" : settled ? "Rent, no rental" : action || "Waiting for the LAND" };
         }
-        return rentPrice(page, expected);
-      }, s, "LAND rental");
+        if (terms || reloaded) return checkRentTerms(expected, terms);
+        return justListedForRent(await page.getByTestId("land-branch").getByText(/is listed for rent\.$/).allInnerTexts(), action);
+      }, s, "LAND rental", time);
       if (failures.length) throw new Error(failures.join(". "));
     },
   };
@@ -300,7 +323,7 @@ export function renterPage(x: Person, token: () => Token, period: Period, end: (
         const actions = (await box.locator("a:visible,button:visible").allInnerTexts()).map((word) => word.trim());
         const offered = await box.locator('[data-testid="land-buy"],[data-testid="land-rent"],[data-testid="land-price"],[data-testid="land-rent-price"]').count();
         return {
-          ok: here(page) === path && shown === `You are renting this ${kind} until ${dates[0]}.` && actions.some(action => lower(action) === "manage in creator hub") && !offered && !await page.getByTestId("land-manage").isVisible(),
+          ok: here(page) === path && shown === `You are renting this ${kind} until ${dates[0]}.` && actions.some(action => lower(action) === "manage in creator hub") && !offered && !await page.getByTestId(LAND_ACTIONS).isVisible(),
           shown: [shown || "no tenant notice", ...actions, ...(offered ? ["still offered"] : [])].join(", "),
         };
       };
@@ -489,37 +512,26 @@ export const ownerPage = (x: Person, token: () => Token, expected: string, actio
     const buyer = action === "purchase" ? buyingTabs.get(page) : undefined;
     if (action !== "lost reply") await closeResult(page, done);
     if (buyer) buyer.onToken = true;
-    const manage = land && expected !== "sold" && here(page) === path + "/manage";
-    if (!manage && here(page) !== path) await follow(page, path, s, "the item");
-    const views: OwnerView["view"][] = !land ? ["token"] : expected === "sold" ? ["land"] : manage ? ["manage", "land"] : ["land", "manage"];
-    const failures: string[] = [];
-    let pending = false;
-    for (const view of views) {
-      if (view === "manage" && pending) break;
-      const target = path + (view === "manage" ? "/manage" : "");
-      if (here(page) !== target) await follow(page, target, s, view === "manage" ? "Manage" : "the LAND page");
-      const arriving = buyer && view !== "manage" ? buyer : undefined;
-      const original = page.url();
-      const reload = async (options: { waitUntil: "domcontentloaded"; timeout: number }) => {
-        if (arriving) arriving.onToken = false;
-        if (arriving && here(page) !== target) return page.goto(original, options);
-        return page.reload(options);
-      };
-      failures.push(...await watchAndReload({ reload }, async () => {
-        const owner = await ownerView(page, t, view, !!arriving);
-        const state = checkOwner(owner, expected, !!x.mail, !!arriving);
-        pending = state.ok && !!owner.notice;
-        if (!arriving && action === "purchase" && await page.locator('[data-testid="land-buy"]:visible, [data-testid="cta-buy"]:visible, [data-testid="cta-buy-now"]:visible').count()) {
-          return { ok: false, shown: state.shown + ", Buy" };
-        }
-        return state;
-      }, s, arriving ? view + " in the buying tab" : view, clock, {
-        ...(action ? {} : lateRemoval(t, expected)),
-        after: async label => {
-          if (arriving?.measure && label.endsWith("without reloading")) await visitShelf(page, path, land, arriving, s);
-        },
-      }));
-    }
+    if (here(page) !== path) await follow(page, path, s, "the item");
+    const view: OwnerView["view"] = land ? "land" : "token";
+    const original = page.url();
+    const reload = async (options: { waitUntil: "domcontentloaded"; timeout: number }) => {
+      if (buyer) buyer.onToken = false;
+      if (buyer && here(page) !== path) return page.goto(original, options);
+      return page.reload(options);
+    };
+    const failures = await watchAndReload({ reload }, async () => {
+      const state = checkOwner(await ownerView(page, t, view, !!buyer), expected, !!x.mail, !!buyer);
+      if (!buyer && action === "purchase" && await page.locator('[data-testid="land-buy"]:visible, [data-testid="cta-buy"]:visible, [data-testid="cta-buy-now"]:visible').count()) {
+        return { ok: false, shown: state.shown + ", Buy" };
+      }
+      return state;
+    }, s, buyer ? view + " in the buying tab" : view, clock, {
+      ...(action ? {} : lateRemoval(t, expected)),
+      after: async label => {
+        if (buyer?.measure && label.endsWith("without reloading")) await visitShelf(page, path, land, buyer, s);
+      },
+    });
     if (failures.length) throw new Error(failures.join(". "));
   },
 });

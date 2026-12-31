@@ -23,6 +23,7 @@ import { isShopApiError } from "@shop/api/client";
 import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { friendlyError, relayLimitText, relayThrottleText, reportedText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
+import { landCategoryOf } from "@shop/land/contracts";
 import { isMyLand } from "@shop/land/my-land";
 import { fetchToken } from "@shop/market/lib/api";
 import { latestOffChainMarketplace, marketplaceForTrade } from "@shop/market/lib/contracts";
@@ -343,6 +344,13 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   // Held, the review says nothing of it. Missing or unread, it says what selling lets the Marketplace do.
   const notice = managed && (needed || approval.isError || approval.data !== true);
   const manage = () => navigate(shopPath("tokenCancel", { contractAddress: token.contractAddress, tokenId: token.tokenId }));
+  // A LAND's page has no button of its own to take it off sale, as an item's has: this one does, like the rental listing's.
+  const removes =
+    replaces && landCategoryOf(token.contractAddress) ? (
+      <DialogButton variant="secondary" onClick={manage}>
+        Remove listing
+      </DialogButton>
+    ) : null;
   const unread = unpriced || (replacesPrepared && prepared.kind === "unread");
   const bookBlock: Block | null = book.isError || unread ? {
     text: "We couldn't verify your active listings.",
@@ -364,7 +372,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       setPhase({ kind: "error", headline: "We couldn't change its price.", retry: true, message: <CancelRejectedText token={token} /> });
     }
   }
-  const block: Block | null = signer ?? held ?? bookBlock ?? priceBlock ?? (estate.empty ? { text: estate.empty } : null);
+  const block: Block | null = signer ?? held ?? bookBlock ?? (priceBlock && removes ? { ...priceBlock, action: removes } : priceBlock) ?? (estate.empty ? { text: estate.empty } : null);
   /** The sale stopped, or can't go on as it is: every such screen says what stays authorized. */
   const halted = changed || (editing ? block !== null : phase.kind === "pending" || phase.kind === "unknown" || phase.kind === "error");
   const network = manaNetworkOf(chainId);
@@ -779,9 +787,11 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
             </div>
             <Alert tone="info" role="note">Buyers pay a resale in <ShopManaText network={network} />, and it goes to your {relaysOnly ? "account" : "wallet"}.</Alert>
             <DialogCtas>
-              <DialogButton variant="secondary" onClick={onClose}>
-                Cancel
-              </DialogButton>
+              {removes ?? (
+                <DialogButton variant="secondary" onClick={onClose}>
+                  Cancel
+                </DialogButton>
+              )}
               <DialogButton variant="primary" type="submit" disabled={!ready}>
                 Continue
               </DialogButton>
