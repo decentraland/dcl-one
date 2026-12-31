@@ -50,7 +50,7 @@ type Relay = { status?: number; body: unknown } | "drops" | "hangs";
 const SENT: Relay = { body: { ok: true, txHash: HASH } };
 
 /** The dialog over a listing the account signed at 15 Credits, `over` it as the Shop answers it. `refusesListings`: how many times the Shop turns the new one down. */
-async function open(who: "web3" | "web2", opts: { over?: (trade: TradeCreation) => object; relay?: Relay; reads?: number[]; pending?: boolean; minter?: boolean; refusesListings?: number; listingHangs?: boolean; signer?: false; signedOut?: boolean; cancelled?: () => boolean; again?: { wallet: ReturnType<typeof fakeWallet>; made: TradeCreation } } = {}) {
+async function open(who: "web3" | "web2", opts: { over?: (trade: TradeCreation) => object; relay?: Relay; reads?: number[]; pending?: boolean; minter?: boolean; refusesListings?: number; listingHangs?: boolean; signer?: false; signedOut?: boolean; cancelled?: () => boolean; now?: () => number; again?: { wallet: ReturnType<typeof fakeWallet>; made: TradeCreation } } = {}) {
   const wallet = opts.again?.wallet ?? fakeWallet();
   const made = opts.again?.made ?? await createPrimaryUsdPeggedListing(
     { provider: wallet, review: reviewAttempt(), item: { contractAddress: ITEM.contractAddress, itemId: ITEM.itemId, chainId: CHAIN.POLYGON }, usdCents: 150, expiresAtMs: Date.now() + 86_400_000, uses: 10 },
@@ -111,7 +111,7 @@ async function open(who: "web3" | "web2", opts: { over?: (trade: TradeCreation) 
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter>
         <StoryShell who={who} wallet={wallet} host={{ provider: () => (opts.signer === false ? null : provider) as never }}>
-          <PrimaryListModal item={RECORD} edit={{ tradeId: ITEM.tradeId, credits: 15 }} chainId={CHAIN.POLYGON} onUnsure={onUnsure} onClose={onClose} wait={{ ...noWait, pollMs: 20 }} />
+          <PrimaryListModal item={RECORD} edit={{ tradeId: ITEM.tradeId, credits: 15 }} chainId={CHAIN.POLYGON} onUnsure={onUnsure} onClose={onClose} now={opts.now} wait={{ ...noWait, pollMs: 20 }} />
           <Gone />
         </StoryShell>
       </MemoryRouter>
@@ -261,13 +261,19 @@ describe("a creator edits the price of their item", () => {
   it.each<[string, { relay?: Relay; pending?: boolean }]>([
     ["with no answer", { relay: "drops" }],
     ["not confirmed", { pending: true }],
-  ])("lets another try go once a read shows the old listing still live: %s", async (_, opts) => {
+  ])("lets another try go while the old listing is still live, once the earlier one had its time: %s", async (_, opts) => {
     let answer: () => boolean = unread;
-    const { published } = await open("web3", { ...opts, cancelled: () => answer() });
+    let late = 0;
+    const { published } = await open("web3", { ...opts, cancelled: () => answer(), now: () => Date.now() + late });
     await update();
     await screen.findByText(UNSURE);
     expect(screen.getByRole("button", { name: "Update price" })).toBeDisabled();
     answer = () => false;
+    late = 3 * 60_000;
+    await act(() => new Promise((done) => setTimeout(done, 150)));
+    expect(screen.getByText(UNSURE)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Update price" })).toBeDisabled();
+    late = 5 * 60_000;
     await waitFor(() => expect(screen.getByRole("button", { name: "Update price" })).toBeEnabled());
     expect(screen.queryByText(UNSURE)).toBeNull();
     expect([published.length, gone()]).toEqual([0, "false"]);
@@ -275,6 +281,28 @@ describe("a creator edits the price of their item", () => {
     fireEvent.click(screen.getByRole("button", { name: "Update price" }));
     expect(await screen.findByText(AGAIN)).toBeInTheDocument();
     expect([published.length, gone()]).toEqual([0, "false"]);
+  });
+
+  it.each(["web3", "web2"] as const)("offers to put the item back on sale when an earlier removal lands and makes the next one fail: %s", async (who) => {
+    let live = true;
+    let late = 0;
+    const opts: Parameters<typeof open>[1] = { relay: "drops", cancelled: () => !live, now: () => Date.now() + late };
+    const { published, relayed } = await open(who, opts);
+    await update();
+    await screen.findByText(UNSURE);
+    late = 5 * 60_000;
+    await waitFor(() => expect(screen.getByRole("button", { name: "Update price" })).toBeEnabled());
+    live = false;
+    opts!.relay = { status: 400, body: { ok: false, message: "reverted", error: "invalid_transaction", code: "invalid_transaction", not_sent: true } };
+    fireEvent.click(screen.getByRole("button", { name: "Update price" }));
+    expect(await screen.findByTestId("edit-price-down")).toBeInTheDocument();
+    expect([published.length, gone()]).toEqual([0, "true"]);
+    const removals = relayed.mock.calls.length;
+    const again = screen.getByRole("button", { name: "Put on sale" });
+    await waitFor(() => expect(again).toBeEnabled());
+    fireEvent.click(again);
+    expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent(LISTED);
+    expect([relayed.mock.calls.length, published.length]).toEqual([removals, 1]);
   });
 
   it("tells an email account whose signer isn't here to sign in, and never of a wallet", async () => {

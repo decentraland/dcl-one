@@ -33,7 +33,7 @@ import { postListingWithRetry } from "../lib/import";
 import { settleMoving } from "../lib/movingListings";
 import { markListingCancelled } from "../../market/lib/dead-listings";
 import { liveWhile, type ReviewToken } from "@shop/model/review";
-import { cancelItemListing, lookAtRemoval, removalFailure, unreadyBlock, usePreparedRemoval } from "./itemListingRemoval";
+import { cancelItemListing, isDown, lookAtRemoval, removalFailure, unreadyBlock, usePreparedRemoval } from "./itemListingRemoval";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { t } from "@shop/discovery/intl";
 import styles from "./SellerForms.module.css";
@@ -75,8 +75,8 @@ class OldListingStandsError extends Error {
   override name = "OldListingStandsError";
 }
 
-/** How the old listing's cancellation stands. `sent`: it may have gone out, so no other goes from here until a read tells whether it did. */
-type Stands = { kind: "pays"; offer: PayOffer } | { kind: "warned"; exit: Exit } | { kind: "sent"; text: ReactNode; txHash?: string } | { kind: "stands"; text: ReactNode };
+/** How the old listing's cancellation stands. `sent`: it may have gone out, at `at`, so no other goes from here until a read tells whether it did. */
+type Stands = { kind: "pays"; offer: PayOffer } | { kind: "warned"; exit: Exit } | { kind: "sent"; text: ReactNode; at: number; txHash?: string } | { kind: "stands"; text: ReactNode };
 
 /**
  * The put-on-sale dialog, the Shop's purchase modal: the price in its body, Cancel and Put on sale in its actions. `edit`: the item's
@@ -130,35 +130,45 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), edit, on
       </Alert>
     ) : null;
 
+  /** The old listing is gone: from here on the dialog only publishes. */
+  function cameDown(tradeId: string) {
+    setDown(true);
+    markListingCancelled(qc, tradeId);
+  }
+
   // Nobody stays stuck on a cancellation with no answer: down, the item can go back on sale; still live, it can be tried again.
-  const unsure = stands?.kind === "sent" && prepared.kind === "ready" ? { trade: prepared.trade, txHash: stands.txHash } : null;
+  const unsure = stands?.kind === "sent" && prepared.kind === "ready" ? { trade: prepared.trade, at: stands.at, txHash: stands.txHash } : null;
   useTxWatch(
     unsure && `${unsure.trade.id}:${unsure.txHash ?? ""}`,
-    async () => (unsure && account ? lookAtRemoval(unsure.trade, account, unsure.txHash) : "waiting"),
+    async () => (unsure && account ? lookAtRemoval(unsure.trade, account, now() - unsure.at, unsure.txHash) : "waiting"),
     (end) => {
       setStands(null);
-      if (end !== "confirmed" || !unsure) return;
-      setDown(true);
-      markListingCancelled(qc, unsure.trade.id);
+      if (end === "confirmed" && unsure) cameDown(unsure.trade.id);
     },
     wait?.pollMs,
   );
 
   /** Takes the old listing down, or keeps how it stands for the dialog and throws. */
   async function takeDown(from: Eip1193Provider, paid: boolean, review: ReviewToken, onAnswered: () => void) {
-    if (prepared.kind !== "ready" || !account) return;
+    if (prepared.kind !== "ready" || !account) throw new OldListingStandsError();
+    const { trade } = prepared;
     try {
-      await cancelItemListing({ provider: from, account, inApp, trade: prepared.trade, review, mode: paid ? "direct" : "gasless-only", wait, onAnswered });
+      await cancelItemListing({ provider: from, account, inApp, trade, review, mode: paid ? "direct" : "gasless-only", wait, onAnswered });
     } catch (error) {
       const failure = removalFailure(error, itemAsset, chainId, inApp);
+      const sent = failure.kind === "pending" || failure.kind === "unknown";
+      // An earlier try may have landed and made this one fail: the item is off sale then, with nothing left to take down.
+      if (!sent && (await isDown(trade, account))) {
+        cameDown(trade.id);
+        throw new OldListingStandsError();
+      }
       if (failure.kind === "pays" || failure.kind === "warned") setStands(failure);
       else if (failure.kind === "error") setStands({ kind: "stands", text: failure.message });
-      else setStands({ kind: "sent", txHash: failure.kind === "pending" ? failure.txHash : undefined, text: "We couldn't confirm that your current listing was taken down, so the new price wasn't published. Check before trying again." });
-      if (failure.kind === "pending" || failure.kind === "unknown" || failure.kind === "warned" || (failure.kind === "error" && failure.untold)) onUnsure?.();
+      else setStands({ kind: "sent", at: now(), txHash: failure.kind === "pending" ? failure.txHash : undefined, text: "We couldn't confirm that your current listing was taken down, so the new price wasn't published. Check before trying again." });
+      if (sent || failure.kind === "warned" || (failure.kind === "error" && failure.untold)) onUnsure?.();
       throw new OldListingStandsError();
     }
-    setDown(true);
-    markListingCancelled(qc, prepared.trade.id);
+    cameDown(trade.id);
   }
 
   /**

@@ -21,7 +21,7 @@ import { SIGN_IN_CHANGED } from "../../market/lib/paidCall";
 import { endOf, readReceipt, type TxLook } from "../../market/components/useTxWatch";
 import { readContract } from "../../market/lib/rpc";
 import { cancelTrade, onChainTrade, type CancelMode, type Trade } from "../../market/lib/trades";
-import { declined, earlierUntold, failureFor, isTxPending, WalletAccountChangedError, type WaitOptions } from "../../market/lib/tx";
+import { bounded, declined, earlierUntold, failureFor, isTxPending, READ_TIMEOUT_MS, WalletAccountChangedError, type WaitOptions } from "../../market/lib/tx";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
 import { ItemListingChangedError, ItemListingGoneError, prepareItemRemoval, type ListedItem } from "../lib/itemListing";
 
@@ -103,16 +103,29 @@ export function removalFailure(thrown: unknown, asset: DialogAsset, chainId: Cha
   return failed(friendlyError(error, "Try again in a moment.", { inApp }));
 }
 
-/**
- * One look at whether a cancellation of `trade` with no known end took it down (`useTxWatch`). `dropped`: the marketplace
- * answers that it is still live. A read that failed is `waiting`: it tells nothing.
- */
-export async function lookAtRemoval(trade: Trade, account: string, txHash?: string): Promise<TxLook> {
+/** How long a cancellation with no known end may still be sent and run: more than the relay takes to give one up. */
+const REMOVAL_MAY_RUN_MS = 4 * 60_000;
+
+/** Whether the marketplace says that `trade` was cancelled. Null when that can't be read. */
+async function cancelledOnChain(trade: Trade, account: string): Promise<boolean | null> {
   const chainId = trade.chainId as ChainId;
-  const sent = txHash ? endOf(await readReceipt(chainId, txHash).catch(() => null)) : "waiting";
-  if (sent !== "waiting") return sent;
   const keys = tradeSignatureKeys(onChainTrade(trade, account.toLowerCase()) as unknown as OnChainTrade, trade.contract, chainId);
-  const reads = await Promise.allSettled(keys.map((key) => readContract({ chainId, address: trade.contract, abi: SIGNATURES_ABI, functionName: "cancelledSignatures", args: [key] })));
-  if (reads.some((read) => read.status === "fulfilled" && read.value === true)) return "confirmed";
-  return reads.length && reads.every((read) => read.status === "fulfilled" && read.value === false) ? "dropped" : "waiting";
+  const reads = await Promise.allSettled(keys.map((key) => bounded(readContract({ chainId, address: trade.contract, abi: SIGNATURES_ABI, functionName: "cancelledSignatures", args: [key] }), READ_TIMEOUT_MS)));
+  if (reads.some((read) => read.status === "fulfilled" && read.value === true)) return true;
+  return reads.length && reads.every((read) => read.status === "fulfilled" && read.value === false) ? false : null;
+}
+
+/** Whether `trade` is down whatever the last try to cancel it said: an earlier one may have landed first. */
+export const isDown = async (trade: Trade, account: string): Promise<boolean> => (await cancelledOnChain(trade, account)) === true;
+
+/**
+ * One look at whether a cancellation of `trade`, with no known end after `forMs`, took it down (`useTxWatch`). `dropped`: it is
+ * still live, and the relay no longer sends it. One in the network by then may yet land: the next try finds it with `isDown`.
+ */
+export async function lookAtRemoval(trade: Trade, account: string, forMs: number, txHash?: string): Promise<TxLook> {
+  const cancelled = await cancelledOnChain(trade, account);
+  if (cancelled) return "confirmed";
+  const end = txHash ? endOf(await readReceipt(trade.chainId as ChainId, txHash).catch(() => null)) : "waiting";
+  if (end !== "waiting") return end;
+  return cancelled === false && forMs >= REMOVAL_MAY_RUN_MS ? "dropped" : "waiting";
 }
