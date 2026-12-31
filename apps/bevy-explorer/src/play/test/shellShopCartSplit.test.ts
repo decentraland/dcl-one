@@ -19,6 +19,7 @@ import type { ShellCommerceAnalytics } from '@explorer-core/features/shop/commer
 import { parseOperationEvent, SHOP_EVENT, SHOP_PROTOCOL, type ShopItemOperation, type ShopOperationEvent, type ShopWalletKind } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { cartStampFor, touchCart } from './cartRecordFixture'
 import { sharedClaims } from './tabLocks'
+import { heldThroughout, WALLET_CHANGES } from './walletChanges'
 import { createShellShop, RECEIPT_AUTO_MS, type ShellPurchaseHandlers, type ShellPurchaseView, type ShellShopServices } from '../shell/shop/purchase'
 import type { ManaEvidence } from '@dcl/one-ui/apps/shop/checkout/chain/manaEvidence'
 
@@ -463,6 +464,19 @@ describe('a cart paid with Credits and MANA together', () => {
       expect(w.relay.posts).toHaveLength(0)
       expect(authorizations(w)).toHaveLength(0)
     })
+
+    it.each(WALLET_CHANGES)('%s at any moment from AUTHORIZE until the split part is sent ends the checkout: nothing more is asked, reserved or sent', async (_, change) => {
+      const cancelled = await heldThroughout(async () => {
+        localStorage.clear()
+        const w = world()
+        w.chain.allowances.delete(`137:${BUYER}:${MANAGER}`)
+        const p = page(w)
+        await p.open([BOTH_A, BOTH_B])
+        ;(await p.until('method')).handlers.onPay?.('split')
+        return { w, p }
+      }, MANAGER, change)
+      expect(cancelled).toBeGreaterThan(8)
+    }, 60_000)
 
     it('reads the terms anew when the node refuses the split part after its approval went, and sends no sale', async () => {
       // No allowance yet for the gap: Authorize MANA goes first; then the node refuses the Credits part (402).
