@@ -2412,6 +2412,8 @@ impl PulseServer {
         for transport in Transport::ALL {
             lifecycle::connections(transport, self.open_connections[transport.index()]);
         }
+        lifecycle::admission_closed(self.replay_policy.journal_progress().failed);
+        lifecycle::journal_wait(self.replay_policy.journal_wait());
         self.hardening.flush(transports.wt_metrics());
         let enet = transports.take_enet_traffic();
         self.traffic.flush(enet, transports.wt_metrics());

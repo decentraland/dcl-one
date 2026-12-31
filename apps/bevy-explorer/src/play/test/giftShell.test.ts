@@ -1,6 +1,7 @@
 // The web shell's side of Gift (shell/gift/gifting): who may gift, what is checked before signing, and what a send's
 // outcome means. Reads, the relay and the chain are fakes here; the guard is the real one, so a send that reaches the
 // fake wallet is one the guard let through.
+import '@dcl/one-ui/apps/shop/checkout/attempts-setup'
 import { reviewAttempt } from '@shop/model/review'
 import { describe, expect, it, vi } from 'vitest'
 import type { Eip1193Provider } from '@web-core/auth/eip1193'
@@ -216,6 +217,23 @@ describe('a gift', () => {
     await t.settled()
     expect(nonces).toEqual([7n, 7n])
     expect(t.told()).toEqual(['started', 'failed', 'started', 'failed'])
+  })
+
+  it('holds a gift to the requests known when the token was read, and TRY AGAIN to the ones by then', async () => {
+    const known: (string | null | undefined)[] = []
+    const t = setup({
+      sendGasless: async (_p, _c, _d, _n, review) => {
+        known.push(review.seen?.of('token'))
+        // Another tab's, once this one read the token.
+        localStorage.setItem('dcl-shop-attempt-revision:v1:token', 'other')
+        throw new Error('nothing went')
+      }
+    })
+    await t.gift.request('gift.open', OPEN)
+    await t.settled()
+    t.handlers().onRetry()
+    await t.settled()
+    expect(known).toEqual([null, 'other'])
   })
 
   it('a declined signature fails it, and the links open the activity and support pages', async () => {

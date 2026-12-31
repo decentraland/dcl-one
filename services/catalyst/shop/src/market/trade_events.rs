@@ -1242,6 +1242,15 @@ pub(crate) struct AssetMeta {
 }
 
 impl AssetMeta {
+    /// Its item picture on the configured catalyst
+    /// ([`super::collections_fold::item_image_url`]).
+    pub(crate) fn with_item_images(self, base: Option<&str>) -> Self {
+        let image = super::collections_fold::item_image_url(base, self.image);
+        Self { image, ..self }
+    }
+}
+
+impl AssetMeta {
     fn is_land(&self) -> bool {
         matches!(self.category.as_str(), "parcel" | "estate")
     }
@@ -1666,7 +1675,8 @@ async fn accepted_event(
             crate::db::read_scope::observe(&e);
             super::wire::ApiError::internal(e.to_string()).into_response()
         })?;
-        metas.extend(meta);
+        let images = state.settings.item_image_base_url.as_deref();
+        metas.extend(meta.map(|m| m.with_item_images(images)));
     }
     let base = state.settings.market.marketplace_base_url.as_str();
     let event = match (trade.trade_type.as_str(), metas.as_slice()) {

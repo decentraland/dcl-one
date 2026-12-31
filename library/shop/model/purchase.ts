@@ -122,6 +122,8 @@ export type GroupFailure = {
   final?: true;
   /** What it was buying is no longer available. */
   gone?: true;
+  /** With `gone`: only its discount ended, and nothing of the purchase was sent, held or tried before. */
+  discountEnded?: true;
   /** With `gone`: a credit was issued for it first, and it comes back on its own. */
   creditsHeld?: true;
   /** This try, or an earlier one of the same items, was handed to the wallet, which never said whether it sent it. */

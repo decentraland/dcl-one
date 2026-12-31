@@ -8,10 +8,10 @@ import { triggerEmote } from '~system/RestrictedActions'
 import { catalystBase, getJson } from '../http'
 import { resolveDefsByUrn, thumbnailUrl } from './collections'
 import { resolveShopUrls } from './marketplace'
-import { itemUrn, ownedCopies, tokenUrnOf } from './urns'
+import { acquired, itemUrn, ownedCopies, tokenUrnOf } from './urns'
 import type { Ctx } from '../bridge'
 import type { Emote } from '@explorer-core/engine/protocol'
-import { readAllPages, type Page } from '@explorer-core/engine/paging'
+import { readPages, type Page } from '@explorer-core/engine/paging'
 import { currentLook, editLook } from './avatarDraft'
 import { identity } from '../identity'
 import { BASE_EMOTE_PREFIX, BASE_EMOTES, lookSlots } from './emoteSlots'
@@ -46,20 +46,16 @@ type CatalogElement = {
 const OWNED_PAGE_SIZE = 200
 const OWNED_MAX_PAGES = 25
 
-// Every page, not just the first 200: collectors own more. A failure rejects (see getOwned).
-async function fetchOwned(base: string, address: string): Promise<CatalogElement[]> {
-  return await readAllPages<CatalogElement>(
+// Every page, not just the first 200: collectors own more. A failure rejects (see getOwned). `complete`: the whole
+// listing, so what it lacks the account doesn't hold.
+async function fetchOwned(base: string, address: string): Promise<{ rows: CatalogElement[]; complete: boolean }> {
+  return await readPages<CatalogElement>(
     async (pageNum) =>
       (await getJson<Page<CatalogElement>>(
         `${base}/explorer/${address}/emotes?pageNum=${pageNum}&pageSize=${OWNED_PAGE_SIZE}&includeEntities=true`
       )) ?? {},
-    { pageSize: OWNED_PAGE_SIZE, maxPages: OWNED_MAX_PAGES }
+    { pageSize: OWNED_PAGE_SIZE, maxPages: OWNED_MAX_PAGES, key: (el) => itemKey(el.urn) }
   )
-}
-
-function acquired(el: CatalogElement): { firstAcquiredAt?: number; lastAcquiredAt?: number } {
-  const times = (el.individualData ?? []).map((copy) => Number(copy.transferredAt)).filter((t) => t > 0)
-  return times.length === 0 ? {} : { firstAcquiredAt: Math.min(...times), lastAcquiredAt: Math.max(...times) }
 }
 
 function thumbUrl(base: string, el: CatalogElement): string {
@@ -78,9 +74,25 @@ const tokenUrnByItem = new Map<string, string>()
 // Equipped SLOTS are NOT cached; they're recomputed from the Backpack's look on every getEmotes, so
 // assignments stay current.
 let ownedCache: { address: string; elements: CatalogElement[] } | null = null
+// What one sign-in has seen leave: `sentAway`, the collection emotes (item urns, lowercase) listed by one whole listing and
+// missing from a later one, and `lastWhole`, the last whole listing's items, kept apart from the list shown so a read that
+// stops short in between doesn't lose it. Only `sentAway` leaves the wheel's draft (getEmotes). Absence alone proves
+// nothing: the listing never holds a base emote, and leaves out an owned emote whose entity this node lacks. Each sign-in
+// starts empty (another account, a sign-out, the same address again, even before the scene tells the hub), so an earlier
+// one's evidence never clears this player's draft.
+type History = { live: () => boolean; address: string; lastWhole: Set<string> | null; sentAway: Set<string> }
+let history: History | null = null
+function historyOf(address: string): History {
+  if (history == null || history.address !== address || !history.live()) {
+    history = { live: identity.session(() => getPlayer()?.userId ?? null), address, lastWhole: null, sentAway: new Set() }
+  }
+  return history
+}
+const itemKey = (urn: string): string => itemUrn(fullEmoteUrn(urn)).toLowerCase()
 identity.onChange(() => {
   ownedCache = null
   tokenUrnByItem.clear()
+  history = null
 })
 /** The player a request is for, as the identity hub guards a pending reply: false once that account is gone (another
  *  player, a sign-out, the same address signing in again). */
@@ -91,24 +103,33 @@ let reads = 0
 let newestAnswered = 0
 // A read whose account is gone (`current`) caches nothing and keeps no token. `stale`: a fresh read that failed, which
 // answers the list read before.
-async function getOwned(base: string, address: string, current: () => boolean, fresh = false): Promise<{ elements: CatalogElement[]; stale: boolean }> {
-  const cached = (): CatalogElement[] | null => (ownedCache?.address === address ? ownedCache.elements : null)
+type Owned = { elements: CatalogElement[]; stale: boolean }
+async function getOwned(base: string, address: string, current: () => boolean, fresh = false): Promise<Owned> {
+  const cached = (): Owned | null => (ownedCache?.address === address ? { elements: ownedCache.elements, stale: false } : null)
   const before = cached()
-  if (before != null && !fresh) return { elements: before, stale: false }
+  if (before != null && !fresh) return before
   const read = ++reads
   let elements: CatalogElement[]
+  let complete: boolean
   try {
-    elements = await fetchOwned(base, address)
+    ;({ rows: elements, complete } = await fetchOwned(base, address))
   } catch (e) {
     // the list as it stands now: another read may have filled it meanwhile
     const stands = current() ? cached() : null
     if (stands == null) throw e
     console.error('[emotes] read again failed, the list read before stands', e)
-    return { elements: stands, stale: true }
+    return { ...stands, stale: true }
   }
   if (!current()) return { elements, stale: false }
-  if (read < newestAnswered) return { elements: cached() ?? elements, stale: false }
+  if (read < newestAnswered) return cached() ?? { elements, stale: false }
   newestAnswered = read
+  const listed = new Set(elements.map((el) => itemKey(el.urn)))
+  const seen = historyOf(address)
+  if (complete) {
+    for (const key of seen.lastWhole ?? []) if (!listed.has(key)) seen.sentAway.add(key)
+    seen.lastWhole = listed
+  }
+  for (const key of listed) seen.sentAway.delete(key)
   ownedCache = { address, elements }
   tokenUrnByItem.clear()
   for (const el of elements) {
@@ -208,6 +229,17 @@ export function registerEmotes(ctx: Ctx): void {
     }) : null
     if (!current()) return
     const owned = read?.elements ?? null
+    // An emote the account was seen holding and has sent away since (sentAway) leaves the draft, so closing the Backpack
+    // never deploys it. Nothing else does: a base emote, or an owned one this node doesn't list, stays.
+    const sentAway = player != null ? historyOf(player.userId).sentAway : null
+    if (owned != null && read?.stale !== true && sentAway != null && sentAway.size > 0) {
+      const look = currentLook()
+      if (look != null) {
+        const slots = lookSlots(look.emotes, player?.emotes)
+        const kept = slots.map((urn) => (urn !== '' && sentAway.has(itemKey(urn)) ? '' : urn))
+        if (kept.some((urn, i) => urn !== slots[i])) editLook({ emotes: kept })
+      }
+    }
 
     // After the read, so a slot changed meanwhile is the one shown.
     // equipped array index = wheel slot; map item-urn → slot (base defaults when the wheel is empty).

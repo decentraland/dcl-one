@@ -23,7 +23,7 @@ import { BoughtNotice } from "../../components/BoughtNotice";
 import { formatDate, LoadFailure } from "../../components/kit";
 import { usePagedList } from "../../components/usePagedList";
 import { tokenKey } from "../../store/cancelledOffers";
-import { withBought, type Bought } from "../../lib/arrivals";
+import { withBought, type Bought, type Left } from "../../lib/arrivals";
 import gridPager from "../../../discovery/components/GridPager.module.css";
 
 /** What a tenant can do with its LAND: the rent page's own list. */
@@ -38,13 +38,14 @@ function useLandLink(search: string) {
   return { href: useHref(to), onClick: useLinkClickHandler<HTMLAnchorElement>(to) };
 }
 
-function OwnedLand({ address, bought, onAgain }: { address: string; bought: readonly Bought[]; onAgain: () => void }) {
+function OwnedLand({ address, bought, left, onAgain }: { address: string; bought: readonly Bought[]; left: Left; onAgain: () => void }) {
   const browse = useLandLink("");
   const { query, failed, short, current, skeletons, list, pager } = usePagedList(
     myLandKey(address, "owned"),
     "LAND pages",
     (page) => fetchOwnedLandPage(address, page, { client: shopClient() }),
     (page) => page.results.length,
+    (page) => page.results.filter(({ nft }) => left(nft)).map(({ nft }) => tokenKey(nft)),
   );
   const [params] = useSearchParams();
   const mine = bought.filter(({ purchase }) => purchase.kind === "token" && isEthereum(purchase.chainId as ChainId) && landCategoryOf(purchase.contractAddress));
@@ -55,7 +56,7 @@ function OwnedLand({ address, bought, onAgain }: { address: string; bought: read
     const failure = failed ? <LoadFailure error={query.error} what="Your LAND" onRetry={() => void query.refetch()} /> : null;
     if (failure && shown.length === 0) return failure;
     if (!current && !failure) return <ShopInventorySkeleton label="Loading your LAND…" count={skeletons} />;
-    const cards = withBought(current?.results ?? [], shown.flatMap(({ row }) => (row ? [row] : [])), ({ nft }) => nft);
+    const cards = withBought(current?.results ?? [], shown.flatMap(({ row }) => (row ? [row] : [])), ({ nft }) => nft, left);
     if (cards.length === 0) return <ShopNoOwnedLand browse={browse} />;
     return (
       <>
@@ -110,10 +111,10 @@ function Rented({ address }: { address: string }) {
   return <ShopRentedLands active={cards.active} ended={cards.ended} steps={STEPS} browse={browse} linkComponent={ChromeLink} />;
 }
 
-export function LandSection({ address, bought, onAgain, tab, onTab, onOpenFilters }: { address: string; bought: readonly Bought[]; onAgain: () => void; tab: ShopLandTab; onTab: (tab: ShopLandTab) => void; onOpenFilters: () => void }) {
+export function LandSection({ address, bought, left, onAgain, tab, onTab, onOpenFilters }: { address: string; bought: readonly Bought[]; left: Left; onAgain: () => void; tab: ShopLandTab; onTab: (tab: ShopLandTab) => void; onOpenFilters: () => void }) {
   return (
     <ShopLandTabs tab={tab} onTab={onTab} onOpenFilters={onOpenFilters}>
-      {tab === "rented" ? <Rented address={address} /> : <OwnedLand address={address} bought={bought} onAgain={onAgain} />}
+      {tab === "rented" ? <Rented address={address} /> : <OwnedLand address={address} bought={bought} left={left} onAgain={onAgain} />}
     </ShopLandTabs>
   );
 }

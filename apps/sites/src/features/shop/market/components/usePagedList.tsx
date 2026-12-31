@@ -41,9 +41,10 @@ function useFocusAfterRetry(failed: boolean, short: boolean, past: boolean, { is
  * One of the account's lists, a page at a time as the catalogue's: the page is in the address (`?page=2`), and each has a query of
  * its own under `queryKey`. `current` is the page asked for once it is in, `skeletons` how many cards it will have, `failed` that
  * it couldn't be read, `short` that it shows fewer cards than it has because it couldn't be read again, `list` goes on what holds
- * them, and `pager` is the numbers under it. `rowsOf` counts a page's cards.
+ * them, and `pager` is the numbers under it. `rowsOf` counts a page's cards, and `leftOf` names those that aren't shown, as what the
+ * account sent away: `total` leaves out those of the pages read so far, and a last page with nothing else gives way to the one before.
  */
-export function usePagedList<Page extends { total: number }>(queryKey: QueryKey, label: string, read: (page: { first: number; skip: number }) => Promise<Page>, rowsOf: (page: Page) => number) {
+export function usePagedList<Page extends { total: number }>(queryKey: QueryKey, label: string, read: (page: { first: number; skip: number }) => Promise<Page>, rowsOf: (page: Page) => number, leftOf: (page: Page) => readonly string[]) {
   const [params, setParams] = useSearchParams();
   const page = itemsPageIndex(params);
   const qc = useQueryClient();
@@ -55,7 +56,14 @@ export function usePagedList<Page extends { total: number }>(queryKey: QueryKey,
     placeholderData: (before, from) => (from && hashKey(from.queryKey.slice(0, -1)) === hashKey(queryKey) ? before : undefined),
   });
   const total = query.data?.total;
-  const pages = Math.max(1, Math.ceil((total ?? 0) / ITEMS_PAGE_SIZE));
+  // Pages read with another total are from before or after this one.
+  const readPage = (index: number) => {
+    const read = qc.getQueryData<Page>([...queryKey, index]);
+    return read && read.total === total ? read : undefined;
+  };
+  let pages = Math.max(1, Math.ceil((total ?? 0) / ITEMS_PAGE_SIZE));
+  const away = new Set(Array.from({ length: pages }, (_, index) => readPage(index)).flatMap((read) => (read ? leftOf(read) : [])));
+  for (let last = readPage(pages - 1); pages > 1 && last && rowsOf(last) > 0 && leftOf(last).length === rowsOf(last); last = readPage(pages - 1)) pages--;
   const beyond = total !== undefined && page >= pages;
   // The last page can empty while the account is elsewhere (its only item transferred): the one before it opens, once the page
   // itself says so. A count read earlier doesn't: the list may have grown since.
@@ -79,7 +87,7 @@ export function usePagedList<Page extends { total: number }>(queryKey: QueryKey,
   const short = query.isError && incomplete && !bare && !query.isFetching;
   return {
     query,
-    total,
+    total: total === undefined ? undefined : total - away.size,
     failed,
     short,
     list: useFocusAfterRetry(failed, short, past, query),

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
 import {
   avatarShape as profileShape,
   BASE_MALE,
@@ -17,9 +17,11 @@ import PreviewFrame, {
   type PreviewFrameOptions,
   type PreviewRendererName
 } from './PreviewFrame'
+import styles from './PreviewFrame.module.css'
 import { PreviewSurface } from './PreviewControls'
 
 type WebItemPreviewProps = {
+  card?: boolean
   item: CatalogItem
   urn: string | null
   avatarShape: BodyShapeUrn | null
@@ -41,6 +43,7 @@ type WebItemPreviewProps = {
 // switcher stays hidden. An emote keeps Unity's and Bevy's controls, its playback among them; the page's playbar is
 // Babylon's.
 export function WebItemPreview({
+  card = false,
   item,
   urn,
   avatarShape,
@@ -109,7 +112,7 @@ export function WebItemPreview({
   const mounted = wanted && settled && drawing !== null
 
   // What a retired or replaced frame drew is not the next one's, even when the next one comes back under the same key.
-  useEffect(() => {
+  useLayoutEffect(() => {
     setDrawn(null)
   }, [mounted, frame])
 
@@ -122,7 +125,8 @@ export function WebItemPreview({
     profile: wearsOwn ? account! : 'default',
     bodyShape: wearsOwn ? undefined : body,
     type: isEmote ? undefined : itemAlone ? 'wearable' : 'avatar',
-    emote: isEmote ? undefined : 'fashion',
+    // The card and detail keep the same pose so the shopper can compare outfits and open a card mid-load.
+    emote: isEmote ? undefined : drawing === 'bevy' ? 'idle' : 'fashion',
     disableBackground: true,
     // An emote's closer framing. Not for Bevy, which hides its own controls (its emote playback among them) wherever the
     // page frames the view itself, and the page's playbar is Babylon's only.
@@ -132,6 +136,24 @@ export function WebItemPreview({
     ...(drawing ? rendererOptions(drawing, 'marketplace') : {})
   }
   const ready = status === 'ready'
+
+  if (card) {
+    if (!mounted || drawing !== 'bevy') return null
+    return (
+      <span className={styles.card} inert aria-hidden="true" data-card-preview={status}>
+        <PreviewFrame
+          card
+          ambient={isEmote}
+          detailAccount={account}
+          options={options}
+          loadTimeoutMs={UNITY_LOAD_TIMEOUT_MS}
+          onLoad={() => setDrawn({ scene, by: 'bevy' })}
+          onReplaced={() => setDrawn(null)}
+          onError={() => setBevyFailed(true)}
+        />
+      </span>
+    )
+  }
 
   return (
     <PreviewSurface

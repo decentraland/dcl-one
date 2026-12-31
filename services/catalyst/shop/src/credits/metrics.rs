@@ -174,6 +174,8 @@ pub enum PurchaseOutcome {
     PaymentFailed,
     /// The purchase's other settled event, or a later one: no grant.
     AlreadySettled,
+    /// The payment of an order that ended because its whole charge had gone back.
+    AlreadyRefunded,
     NoPurchase,
 }
 
@@ -185,6 +187,7 @@ impl PurchaseOutcome {
             Self::CurrencyMismatch => "currency_mismatch",
             Self::PaymentFailed => "payment_failed",
             Self::AlreadySettled => "already_settled",
+            Self::AlreadyRefunded => "already_refunded",
             Self::NoPurchase => "no_purchase",
         }
     }

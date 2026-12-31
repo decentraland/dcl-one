@@ -69,6 +69,23 @@ describe('bridge catalog page', () => {
     expect(sent).toEqual([{ kind: 'catalogPage', catalog: 'wearables', items: [], total: 0, failed: true, requestId: 3 }])
   })
 
+  it('a wearable says when its oldest and newest copy came, and a copy with no date says nothing', async () => {
+    const HAT = 'urn:decentraland:matic:collections-v2:0x00000000000000000000000000000000000000aa:0'
+    const BAG = 'urn:decentraland:matic:collections-v2:0x00000000000000000000000000000000000000bb:0'
+    http.getJson.mockResolvedValueOnce({
+      elements: [
+        { urn: HAT, name: 'Hat', rarity: 'rare', category: 'hat', individualData: [{ tokenId: '1', transferredAt: '1700000000' }, { tokenId: '2', transferredAt: '1700086400' }] },
+        { urn: BAG, name: 'Bag', rarity: 'rare', category: 'hat', individualData: [{ tokenId: '3' }] }
+      ],
+      totalAmount: 2
+    })
+    const { sent, ask } = start()
+    await ask(query)
+    const items = sent.flatMap((m) => (m.kind === 'catalogPage' ? m.items : []))
+    expect(items.find((w) => w.urn === HAT)).toMatchObject({ firstAcquiredAt: 1700000000, lastAcquiredAt: 1700086400 })
+    expect(items.find((w) => w.urn === BAG)).not.toHaveProperty('lastAcquiredAt')
+  })
+
   it('an empty category that loaded is an empty page that did not fail', async () => {
     http.getJson.mockResolvedValueOnce({ elements: [], totalAmount: 0 })
     const { sent, ask } = start()
@@ -361,6 +378,140 @@ describe('bridge emotes list', () => {
       look.current = { emotes: moved }
       await ask({ kind: 'getEmotes', fresh: true })
       expect(slotOf(sent, X)).toBe(1)
+    })
+
+    it('an emote no longer owned leaves the draft after a read that succeeds, and is never sent', async () => {
+      player.current = { userId: '0xsender' }
+      look.current = { emotes: ['wave', '', '', '', '', `${X}:9`, '', '', '', ''] }
+      http.getJson.mockResolvedValueOnce({ elements: [element(X)], totalAmount: 1 }).mockResolvedValueOnce({ elements: [], totalAmount: 0 })
+      const { sent, ask } = start()
+      await ask({ kind: 'getEmotes' })
+      expect(look.edits).toEqual([])
+      await ask({ kind: 'getEmotes', fresh: true })
+      expect(look.edits).toHaveLength(1)
+      expect(look.edits[0].emotes).toEqual(['wave', '', '', '', '', '', '', '', '', ''])
+      expect(slotOf(sent, X)).toBeUndefined()
+    })
+
+    const others = (page: number, count: number) =>
+      Array.from({ length: count }, (_, i) => element(`urn:decentraland:matic:collections-v2:0x0000000000000000000000000000000000000005:${page * 1000 + i}`))
+    it.each([
+      ['a short page before the total', '0xpartial1', () => ({ elements: [element('urn:decentraland:matic:collections-v2:0x0000000000000000000000000000000000000006:0')], totalAmount: 2 })],
+      ['an empty body', '0xpartial2', () => null],
+      ['the page cap with rows still unread', '0xpartial3', (url: string) => ({ elements: others(Number(new URL(url).searchParams.get('pageNum')), 200), totalAmount: 5001 })]
+    ])('a read short of the whole listing (%s) takes nothing out of the draft', async (_case, userId, answer) => {
+      player.current = { userId }
+      look.current = { emotes: ['wave', '', '', '', '', `${X}:9`, '', '', '', ''] }
+      http.getJson.mockResolvedValueOnce({ elements: [element(X)], totalAmount: 1 })
+      const { ask } = start()
+      await ask({ kind: 'getEmotes' })
+      http.getJson.mockImplementation(async (url: string) => answer(url))
+      await ask({ kind: 'getEmotes', fresh: true })
+      expect(look.edits).toEqual([])
+    })
+
+    // Pages of 200: X is item 0 of contract 4, the others contract 5.
+    const page = (from: number, count: number) => others(0, from + count).slice(from)
+    const byPage = (answers: Array<{ elements?: unknown[]; totalAmount?: number }>) => async (url: string) => answers[Number(new URL(url).searchParams.get('pageNum')) - 1] ?? { elements: [], totalAmount: 0 }
+    it.each([
+      ['a total that changes between pages', '0xshift', [{ elements: page(0, 200), totalAmount: 201 }, { elements: [], totalAmount: 200 }]],
+      ['a row repeated on the next page', '0xrepeat', [{ elements: page(0, 200), totalAmount: 201 }, { elements: page(199, 1), totalAmount: 201 }]],
+      ['a first page without its total', '0xnototal', [{ elements: page(0, 200) }, { elements: [], totalAmount: 200 }]]
+    ])('a listing that isn\'t consistent (%s) takes nothing out of the draft', async (_case, userId, answers) => {
+      player.current = { userId }
+      look.current = { emotes: ['wave', '', '', '', '', `${X}:9`, '', '', '', ''] }
+      http.getJson.mockResolvedValueOnce({ elements: [element(X)], totalAmount: 1 })
+      const { ask } = start()
+      await ask({ kind: 'getEmotes' })
+      http.getJson.mockImplementation(byPage(answers))
+      await ask({ kind: 'getEmotes', fresh: true })
+      expect(look.edits).toEqual([])
+    })
+
+    it('a whole listing over several pages is evidence: X held on two pages, then gone from two pages, leaves', async () => {
+      player.current = { userId: '0xpages' }
+      look.current = { emotes: ['wave', '', '', '', '', `${X}:9`, '', '', '', ''] }
+      http.getJson.mockImplementation(byPage([{ elements: page(0, 200), totalAmount: 201 }, { elements: [element(X)], totalAmount: 201 }]))
+      const { ask } = start()
+      await ask({ kind: 'getEmotes' })
+      http.getJson.mockImplementation(byPage([{ elements: page(0, 200), totalAmount: 201 }, { elements: page(200, 1), totalAmount: 201 }]))
+      await ask({ kind: 'getEmotes', fresh: true })
+      expect(look.edits.map((e) => e.emotes?.[5])).toEqual([''])
+    })
+
+    it('a read that stops short in between keeps the last whole listing: held, short, then gone leaves', async () => {
+      player.current = { userId: '0xbaseline' }
+      look.current = { emotes: ['wave', '', '', '', '', `${X}:9`, '', '', '', ''] }
+      const Y = 'urn:decentraland:matic:collections-v2:0x0000000000000000000000000000000000000006:0'
+      http.getJson
+        .mockResolvedValueOnce({ elements: [element(X)], totalAmount: 1 })
+        .mockResolvedValueOnce({ elements: [element(Y)], totalAmount: 2 })
+        .mockResolvedValueOnce({ elements: [], totalAmount: 0 })
+      const { ask } = start()
+      await ask({ kind: 'getEmotes' })
+      await ask({ kind: 'getEmotes', fresh: true })
+      expect(look.edits).toEqual([])
+      await ask({ kind: 'getEmotes', fresh: true })
+      expect(look.edits.map((e) => e.emotes?.[5])).toEqual([''])
+    })
+
+    it.each([
+      ['another account, before the scene told the hub', (_a: string, b: string) => (identity.logout(), identity.observe(null), (player.current = { userId: b }))],
+      ['the same account signing in again', (a: string) => (identity.logout(), identity.observe(null), (player.current = { userId: a }), identity.observe(a))]
+    ])('what an earlier sign-in saw leave clears nothing after %s', async (_case, next) => {
+      const [a, b] = _case.startsWith('another') ? ['0xsession1', '0xsession2'] : ['0xsession3', '0xsession4']
+      player.current = { userId: a }
+      identity.observe(a)
+      look.current = { emotes: ['wave', '', '', '', '', '', '', '', '', ''] }
+      http.getJson.mockResolvedValueOnce({ elements: [element(X)], totalAmount: 1 }).mockResolvedValueOnce({ elements: [], totalAmount: 0 })
+      const { ask } = start()
+      await ask({ kind: 'getEmotes' })
+      await ask({ kind: 'getEmotes', fresh: true })
+      next(a, b)
+      look.current = { emotes: ['wave', '', '', '', '', `${X}:9`, '', '', '', ''] }
+      http.getJson.mockResolvedValueOnce({ elements: [element('urn:decentraland:matic:collections-v2:0x0000000000000000000000000000000000000006:0')], totalAmount: 2 })
+      await ask({ kind: 'getEmotes', fresh: true })
+      expect(look.edits).toEqual([])
+    })
+
+    it('only an emote seen held and gone since leaves: base emotes, any spelling, and owned ones the node leaves out stay', async () => {
+      player.current = { userId: '0xbases' }
+      const mixed = 'urn:decentraland:matic:collections-v2:0x00000000000000000000000000000000000000Ab:0'
+      const unlisted = 'urn:decentraland:matic:collections-v2:0x0000000000000000000000000000000000000007:0'
+      look.current = { emotes: ['raiseHand', 'robot', 'urn:decentraland:off-chain:base-emotes:disco', `${mixed}:9`, `${unlisted}:3`, '', '', '', '', ''] }
+      http.getJson.mockResolvedValueOnce({ elements: [element(mixed)], totalAmount: 1 }).mockResolvedValueOnce({ elements: [element(mixed.toLowerCase())], totalAmount: 1 })
+      const { ask } = start()
+      await ask({ kind: 'getEmotes' })
+      await ask({ kind: 'getEmotes', fresh: true })
+      expect(look.edits).toEqual([])
+    })
+
+    it('an emote sent away and listed again before the wheel is read stays', async () => {
+      player.current = { userId: '0xbackagain' }
+      look.current = { emotes: ['wave', '', '', '', '', `${X}:9`, '', '', '', ''] }
+      http.getJson
+        .mockResolvedValueOnce({ elements: [element(X)], totalAmount: 1 })
+        .mockResolvedValueOnce({ elements: [], totalAmount: 0 })
+        .mockResolvedValueOnce({ elements: [element(X)], totalAmount: 1 })
+      const { ask } = start()
+      await ask({ kind: 'getEmotes' })
+      await ask({ kind: 'getEmotes', fresh: true })
+      expect(look.edits).toHaveLength(1)
+      look.current = { emotes: ['wave', '', '', '', '', `${X}:9`, '', '', '', ''] }
+      await ask({ kind: 'getEmotes', fresh: true })
+      expect(look.edits).toHaveLength(1)
+    })
+
+    it('a read that fails, or answers the list read before, leaves the draft as it is', async () => {
+      player.current = { userId: '0xkeeper' }
+      look.current = { emotes: ['wave', '', '', '', '', `${X}:9`, '', '', '', ''] }
+      const down = new Error('503')
+      expectConsoleOutput('error', [['[emotes] read again failed, the list read before stands', down]])
+      http.getJson.mockResolvedValueOnce({ elements: [element(X)], totalAmount: 1 }).mockRejectedValueOnce(down)
+      const { ask } = start()
+      await ask({ kind: 'getEmotes' })
+      await ask({ kind: 'getEmotes', fresh: true })
+      expect(look.edits).toEqual([])
     })
   })
 
