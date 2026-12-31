@@ -105,6 +105,11 @@ export async function openDeepLink(url: string): Promise<boolean> {
   return true;
 }
 
+/** Moves a file or folder to the trash of the OS. Rejects when it can't, and then deletes nothing. */
+export async function trashItem(itemPath: string): Promise<void> {
+  await shell.trashItem(itemPath);
+}
+
 export async function getAppVersion() {
   return app.getVersion();
 }

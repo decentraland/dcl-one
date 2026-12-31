@@ -16745,6 +16745,112 @@ mod supervisor {
         db.drop().await;
     }
 
+    #[tokio::test]
+    async fn a_purchase_burst_advances_the_three_indexes_with_their_ordinary_companion() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let net = ChainNet::Matic;
+        let collection = "0x00000000000000000000000000000000000000c1";
+        seed_collection(
+            &db.pool,
+            "matic",
+            collection,
+            10,
+            "urn:decentraland:matic:collections-v2:0xc1",
+            "Crew",
+        )
+        .await;
+        let chain = FakeChain::new(500, vec![], 1000, 100);
+        chain.finalized_lag.store(2, Ordering::SeqCst);
+        let url = serve(chain.clone()).await;
+        let st = state_over(db.pool.clone(), &url, walk_settings(), false);
+        let mut projections = nft_and_sales(&url);
+        projections.push(projection(
+            "trade-events-index",
+            net,
+            &url,
+            Arc::new(|| {
+                Arc::new(TradeEventsIndex {
+                    net: ChainNet::Matic,
+                    chain_id: 137,
+                })
+            }),
+        ));
+        projections.push(projection("mana-transfers-index", net, &url, mana(net)));
+        for p in &mut projections {
+            p.cfg = PeriodicCfg::every(Duration::from_secs(60));
+        }
+        let jobs = Jobs::with_leases(
+            db.pool.clone(),
+            lease_settings("purchase", Duration::from_secs(1)),
+        )
+        .with_wake_pool(db.pool.clone())
+        .with_first_pass_now(true);
+        chain_jobs::spawn(&jobs, network_config(&st, net, projections));
+        let members = [
+            chain_walk::INDEXER_NFT,
+            chain_walk::INDEXER_TRADE_EVENTS,
+            chain_walk::INDEXER_SALES,
+        ];
+        for name in members.into_iter().chain([chain_walk::INDEXER_MANA]) {
+            eventually(name, || published(&db.pool, name, net)).await;
+        }
+        let previous = last_block(&db.pool, chain_walk::INDEXER_MANA).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        chain.calls.lock().clear();
+        // The first pass can see the new block but cannot publish its sale
+        // until the finalized head reaches it. No logs for an unsuccessful
+        // purchase are manufactured from any of the other hints.
+        add_sale(
+            &chain,
+            collection,
+            v2_token(0, 1),
+            u64::try_from(previous + 6).unwrap(),
+        );
+        *chain.head.lock() += 5;
+        let start = tokio::time::Instant::now();
+        for _ in 0..30 {
+            crate::jobs::hint(&db.pool, chain_jobs::PURCHASE);
+        }
+        for name in members {
+            eventually(name, || async {
+                last_block(&db.pool, name).await > previous && published(&db.pool, name, net).await
+            })
+            .await;
+        }
+        assert_eq!(sale_events(&db.pool).await, 0);
+        let shared = || {
+            chain
+                .calls
+                .lock()
+                .iter()
+                .filter(|s| s.as_str() == "chain id")
+                .count()
+        };
+        assert_eq!(shared(), 1);
+        let aligned = || async {
+            let at = last_block(&db.pool, chain_walk::INDEXER_NFT).await;
+            at > previous && last_block(&db.pool, chain_walk::INDEXER_MANA).await == at
+        };
+        eventually("the first walk kept its companion", aligned).await;
+        assert!(start.elapsed() >= Duration::from_secs(6));
+        *chain.head.lock() += 5;
+        for name in members {
+            eventually(name, || async {
+                last_block(&db.pool, name).await >= previous + 6
+                    && published(&db.pool, name, net).await
+            })
+            .await;
+        }
+        assert!(start.elapsed() >= Duration::from_secs(18));
+        assert_eq!(shared(), 2);
+        assert!(sale_events(&db.pool).await > 0);
+        eventually("the second walk kept its companion", aligned).await;
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        db.drop().await;
+    }
+
     /// Two processes with different projections enabled on one network:
     /// the projection both have is walked by one writer, claimed once, and
     /// the one only the second has walks there.

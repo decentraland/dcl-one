@@ -7,6 +7,7 @@ import { type MyAsset, type Order } from "@shop/market/lib/api";
 import { LEGACY_MARKETPLACE_ABI, isOrderMarketplace, marketplaceForTrade, orderMarketplaces } from "@shop/market/lib/contracts";
 import { sameAddress } from "@shop/model/address";
 import { type ChainId, isPolygon } from "@shop/model/chain";
+import { listingId } from "../lib/confirmed-sales";
 import { bounded, READ_TIMEOUT_MS, type ReceiptLog } from "../lib/tx";
 import { readContract } from "../lib/rpc";
 import { fetchTrade, TRADE_ASSET, TradeNotFoundError, type Trade } from "../lib/trades";
@@ -191,7 +192,10 @@ export async function fetchOwnListings(client: ShopClient, seller: string, token
 }
 
 /** Whether the page has `token` on sale, but for a listing it saw cancelled (`dead`, by its id), which the index may still list for a while. */
-export const showsOnSale = (token: Pick<MyAsset, "isOnSale" | "listing">, dead: (id: string) => boolean): boolean => token.isOnSale && !(token.listing && dead(token.listing.tradeId ?? token.listing.orderId));
+export function showsOnSale(token: Pick<MyAsset, "isOnSale" | "listing">, dead: (id: string) => boolean): boolean {
+  const id = token.listing && listingId(token.listing.tradeId, token.listing.orderId);
+  return token.isOnSale && !(id && dead(id));
+}
 
 /** Whether `seller` has `token` on sale, read now, leaving out what this page saw cancelled (`dead`, by its id). Throws when that can't be told. */
 export async function hasListing(client: ShopClient, seller: string, token: ListedToken, dead: (id: string) => boolean): Promise<boolean> {

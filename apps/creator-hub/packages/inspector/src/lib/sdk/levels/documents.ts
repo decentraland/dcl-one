@@ -424,6 +424,12 @@ export function createDocuments(options: Options) {
     return user ? getName(user) : null;
   };
 
+  /** The levels that an open one has copies of, saved or not. */
+  const findUses = (id: string): ReadonlySet<string> => {
+    const document = entries.get(id)?.document;
+    return new Set(document && findCopies(document.sdk.engine).map(({ link }) => link.level));
+  };
+
   const rename = async (id: string, name: string) => {
     const document = active === id ? getEntry(id).document : null;
     if (session.getState().levels.get(id)?.name === name) return;
@@ -466,6 +472,15 @@ export function createDocuments(options: Options) {
     await document.discard(level);
     await drafts.remove(id);
     refresh();
+  };
+
+  /** Gives levels of the scene the version from outside, also the ones that are open. */
+  const replace = async (prepare: Parameters<LevelSession['replace']>[0]) => {
+    await settleEdits();
+    // Undo takes it back there, for all of them.
+    await activate(null);
+    await write(() => session.replace(prepare));
+    await followFiles({ isOwn: true });
   };
 
   /** Shows a level alone for as long as it takes to get a picture. Null while the scene runs. */
@@ -566,8 +581,10 @@ export function createDocuments(options: Options) {
     /** Returns the id of the new one. */
     duplicate: (id: string) => enqueue(() => duplicate(id)),
     findUser,
+    findUses,
     /** Closes its tab and deletes it. Returns its copies, which are ordinary entities now. */
     remove: (id: string) => enqueue(() => remove(id)),
+    replace: (prepare: Parameters<LevelSession['replace']>[0]) => enqueue(() => replace(prepare)),
     /** Null where that can't be. */
     takePicture: (level: Level) => enqueue(() => takePicture(level)),
     async setPicture(id: string, picture: Uint8Array) {

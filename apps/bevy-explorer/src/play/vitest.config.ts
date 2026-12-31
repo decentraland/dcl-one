@@ -87,6 +87,7 @@ export default defineConfig({
           dir: library("."),
           include: ["shop/**/*.test.ts", "ui/apps/shop/checkout/**/*.test.ts"],
           environment: "node",
+          setupFiles: [library("ui/apps/shop/checkout/attempts-setup.ts")],
         },
       },
       {

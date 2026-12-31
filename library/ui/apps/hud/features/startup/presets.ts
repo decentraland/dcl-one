@@ -100,7 +100,7 @@ export const PRESETS: Record<BodyType, Preset[]> = {
         'urn:decentraland:off-chain:base-avatars:aviatorstyle',
         'urn:decentraland:off-chain:base-avatars:black_glove',
         'urn:decentraland:off-chain:base-avatars:sleeveless_punk_shirt',
-        'urn:decentraland:off-chain:base-avatars:distressed_black_jeans',
+        'urn:decentraland:off-chain:base-avatars:distressed_black_Jeans',
         'urn:decentraland:off-chain:base-avatars:citycomfortableshoes',
         'urn:decentraland:off-chain:base-avatars:punk_piercing'
       ],

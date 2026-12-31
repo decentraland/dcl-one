@@ -136,7 +136,7 @@ function app(): void {
   window.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), location.href)
     const { pathname } = url
-    if (pathname.endsWith('/dapps.json')) return Response.json({ flags: { 'dapps-shop-marketplace-features': true, 'dapps-shop-creator-sales': true }, variants: {} })
+    if (pathname === '/internal/feature-flags') return Response.json({ flags: { 'dapps-shop-marketplace-features': true, 'dapps-shop-creator-sales': true }, variants: {} })
     if (pathname.endsWith('/v1/campaigns/active')) return Response.json({ ok: true, data: null })
     if (pathname.endsWith('/v3/catalog/items')) return Response.json({ data: rows, total: rows.length })
     if (pathname.endsWith('/v3/catalog/unified')) return Response.json({ data: LISTINGS, total: LISTINGS.length })

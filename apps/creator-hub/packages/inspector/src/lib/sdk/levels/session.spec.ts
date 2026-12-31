@@ -1,12 +1,14 @@
-import type { Entity } from '@dcl/ecs';
+import type { Entity, PBTween } from '@dcl/ecs';
 
 import { createEngineContext } from '../../data-layer/host/utils/engine';
 import type { EditorComponents, SdkComponents } from '../components';
 import { EditorComponentNames } from '../components';
 import { createOperations } from '../operations';
 import { ROOT } from '../tree';
+import { copyEntities } from './clipboard';
 import { findCopies, isInsideCopy } from './copies';
 import type { LevelFile } from './format';
+import { readWithout } from './overrides';
 import { createLevelSession } from './session';
 
 function createDataLayer(files = new Map<string, Uint8Array>()) {
@@ -42,6 +44,9 @@ function openScene(files?: Files, engine = createEngineContext().engine) {
     Transform: get<SdkComponents['Transform']>('core::Transform'),
     Name: get<SdkComponents['Name']>('core-schema::Name'),
     MeshRenderer: get<SdkComponents['MeshRenderer']>('core::MeshRenderer'),
+    Tween: get<SdkComponents['Tween']>('core::Tween'),
+    Config: get<EditorComponents['Config']>(EditorComponentNames.Config),
+    AdminTools: get<EditorComponents['AdminTools']>(EditorComponentNames.AdminTools),
     TextShape: get<SdkComponents['TextShape']>('core::TextShape'),
     Billboard: get<SdkComponents['Billboard']>('core::Billboard'),
     SyncComponents: get<SdkComponents['SyncComponents']>('core-schema::Sync-Components'),
@@ -356,7 +361,6 @@ describe('levels', () => {
         const transform = { position: { x: 0, y: 3, z: 0 }, parent: 512 };
         dataOf(file, 'core::Transform')[514] = { json: transform };
         dataOf(file, 'core-schema::Name')[514] = { json: { value: 'Bell' } };
-        file.nextPart = 515;
       });
       await scene.session.load();
 
@@ -716,6 +720,172 @@ describe('levels', () => {
       expect([1, 2, 3].map(sizeOf)).toEqual([111, 1111, 11111]);
       expect(sizeOf(4)).toBe(11);
       expect(skipped).toEqual(new Set(['nest-3']));
+    });
+  });
+
+  describe('when a smart platform becomes a level', () => {
+    const FROM = { x: 1, y: 0, z: 1.1 };
+    const UP = 4.3;
+    const above = ({ x, y, z }: typeof FROM, distance = UP) => ({ x, y: y + distance, z });
+    const getMove = ({ Tween }: Scene, entity: Entity) => {
+      const { mode } = Tween.get(entity);
+      return mode?.$case === 'move' ? mode.move : undefined;
+    };
+    const expectMove = (scene: Scene, entity: Entity, distance = UP) => {
+      const { position } = scene.Transform.get(entity);
+      const { start, end } = getMove(scene, entity)!;
+      expect(start).toEqual(position);
+      const expected = above(position, distance);
+      for (const axis of ['x', 'y', 'z'] as const) expect(end![axis]).toBeCloseTo(expected[axis]);
+    };
+    const setDistance = async (scene: Scene, entity: Entity, distance: number) => {
+      const start = { ...scene.Transform.get(entity).position };
+      const move = { start, end: above(start, distance) };
+      scene.Tween.getMutable(entity).mode = { $case: 'move', move };
+      await scene.operations.dispatch();
+    };
+    const addPlatform = (scene: Scene) => {
+      const { operations, Transform, Tween, Config } = scene;
+      const platform = operations.addChild(ROOT, 'Platform');
+      Transform.createOrReplace(platform, { parent: ROOT, position: { ...FROM } });
+      Config.create(platform, {
+        componentName: 'Vertical Platform',
+        fields: [{ name: 'Tween', type: 'core::Tween' }],
+      } as never);
+      Tween.create(platform, {
+        duration: 1000,
+        easingFunction: 0,
+        mode: { $case: 'move', move: { start: { ...FROM }, end: above(FROM) } },
+      });
+      return platform;
+    };
+
+    it('should move each copy from where it stands, which is no change to it', async () => {
+      const scene = openScene();
+      const { session, operations, Link, Transform } = scene;
+      const top = await session.create([addPlatform(scene)], 'Lift');
+      const { level } = Link.get(top);
+      expect(Link.get(top).overrides).toEqual([]);
+      const other = session.place(level, { x: 9.7, y: 2.2, z: 5.3 });
+      await operations.dispatch();
+      expectMove(scene, top);
+      expectMove(scene, other);
+
+      operations.updateValue(Transform, other, { position: { x: 3.1, y: 1, z: 2 } });
+      await operations.dispatch();
+      expectMove(scene, other);
+      expect(Link.get(other).overrides).toEqual([]);
+    });
+
+    it('should show the field without a change as it would be there', async () => {
+      const scene = openScene();
+      const { session, engine, operations, Link } = scene;
+      const top = await session.create([addPlatform(scene)], 'Lift');
+      const { level } = Link.get(top);
+      const other = session.place(level, { x: 9.7, y: 2.2, z: 5.3 });
+      await operations.dispatch();
+      await setDistance(scene, other, 8);
+      const copy = { top: other, link: Link.get(other) };
+      const definition = session.getState().levels.get(level)!;
+      const { mode } = readWithout(engine, copy, definition, copy.link.overrides[0]) as PBTween;
+      const start = { x: 9.7, y: 2.2, z: 5.3 };
+      expect(mode).toEqual({ $case: 'move', move: { start, end: above(start) } });
+    });
+
+    it('should count no change when it also moved another way before', async () => {
+      const scene = openScene();
+      const { session, operations, Link, Tween } = scene;
+      const platform = addPlatform(scene);
+      const end = { ...above(FROM), x: 30 };
+      Tween.getMutable(platform).mode = { $case: 'move', move: { start: { ...FROM }, end } };
+      const top = await session.create([platform], 'Lift');
+      const other = session.place(Link.get(top).level, { x: 9.7, y: 2.2, z: 5.3 });
+      await operations.dispatch();
+      expectMove(scene, other);
+      expect(Link.get(top).overrides).toEqual([]);
+      expect(Link.get(other).overrides).toEqual([]);
+    });
+
+    it('should give a new distance to the level and to the other copies', async () => {
+      const scene = openScene();
+      const { session, operations, Link } = scene;
+      const top = await session.create([addPlatform(scene)], 'Lift');
+      const other = session.place(Link.get(top).level, { x: 9.7, y: 2.2, z: 5.3 });
+      await operations.dispatch();
+      await setDistance(scene, other, 8);
+      expect(Link.get(other).overrides.map(({ path }) => path)).toEqual([['mode', 'move', 'end']]);
+      expectMove(scene, top);
+      await session.applyToLevel(other);
+      expectMove(scene, top, 8);
+      expectMove(scene, other, 8);
+      expect(Link.get(other).overrides).toEqual([]);
+
+      await setDistance(scene, other, 2);
+      await session.reset(other);
+      expectMove(scene, other, 8);
+    });
+
+    it('should move it from its place in the group that holds it', async () => {
+      const scene = openScene();
+      const { session, operations, Link, Transform } = scene;
+      const platform = addPlatform(scene);
+      const wall = operations.addChild(ROOT, 'Wall');
+      Transform.createOrReplace(wall, { parent: ROOT, position: { x: 5, y: 0, z: 5 } });
+      const top = await session.create([platform, wall], 'Room');
+      expect(Transform.get(platform).position).not.toEqual(FROM);
+      expectMove(scene, platform);
+      expect(Link.get(top).overrides).toEqual([]);
+      const other = session.place(Link.get(top).level, { x: 20, y: 0, z: 20 });
+      const [, part] = Link.get(other).parts;
+      expectMove(scene, part.entity as Entity);
+    });
+
+    it('should move it from where it is pasted', async () => {
+      const scene = openScene();
+      const { session, engine, operations, Tween, Transform } = scene;
+      const platform = addPlatform(scene);
+      await operations.dispatch();
+      const clip = copyEntities(engine, [platform])!;
+      operations.updateValue(Transform, platform, { position: { x: 7, y: 7, z: 7 } });
+      await session.paste(clip);
+      const pasted = [...engine.getEntitiesWith(Tween)].map(([entity]) => entity);
+      expect(pasted).toHaveLength(2);
+      for (const entity of pasted) expectMove(scene, entity);
+    });
+  });
+
+  describe('when Admin Tools and what it controls become a level', () => {
+    it('should sync the item of each copy, once a copy gives it to the level', async () => {
+      const scene = openScene();
+      const { session, operations, Link, AdminTools, SyncComponents, NetworkEntity } = scene;
+      const admin = operations.addChild(ROOT, 'Admin');
+      const door = operations.addChild(admin, 'Door');
+      AdminTools.create(admin);
+      scene.Actions.create(door, { id: 7, value: [] });
+      await operations.dispatch();
+      const top = await session.create([admin], 'Office');
+      const other = session.place(Link.get(top).level, { x: 5, y: 0, z: 5 });
+      await operations.dispatch();
+      const otherDoor = Link.get(other).parts[1].entity as Entity;
+
+      operations.updateValue(AdminTools, admin, {
+        smartItemsControl: {
+          ...AdminTools.get(admin).smartItemsControl,
+          isEnabled: true,
+          smartItems: [{ entity: door, customName: '', defaultAction: '' }],
+        },
+      });
+      await operations.dispatch();
+      expect(SyncComponents.has(door)).toBe(true);
+      expect(SyncComponents.has(otherDoor)).toBe(false);
+
+      await session.applyToLevel(top);
+      expect(SyncComponents.get(otherDoor)).toEqual(SyncComponents.get(door));
+      expect(NetworkEntity.get(otherDoor).entityId).not.toBe(NetworkEntity.get(door).entityId);
+      const [item] = AdminTools.get(other).smartItemsControl.smartItems!;
+      expect(item.entity).toBe(otherDoor);
+      expect(Link.get(top).overrides).toEqual([]);
+      expect(Link.get(other).overrides).toEqual([]);
     });
   });
 

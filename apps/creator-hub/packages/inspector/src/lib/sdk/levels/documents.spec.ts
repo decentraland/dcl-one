@@ -1046,6 +1046,20 @@ describe('what is done with a level', () => {
     expect(namesOf(editor)).toEqual(['Gate', 'Tower']);
   });
 
+  it('should say which levels an open one has copies of, also before it is saved', async () => {
+    const editor = await openEditor();
+    const { id } = await addGates(editor);
+    const tower = editor.operations.addChild(ROOT, 'Tower');
+    await editor.operations.dispatch();
+    const top = await editor.session.create([tower], 'Tower');
+    const levels = [...editor.session.getState().levels.values()];
+    const level = levels.find(({ name }) => name === 'Tower')!.id;
+    expect(editor.documents.findUses(level)).toEqual(new Set());
+    await editor.documents.open(level, top);
+    await editor.documents.getActive()!.session.place(id, { x: 0, y: 0, z: 0 });
+    expect(editor.documents.findUses(level)).toEqual(new Set([id]));
+  });
+
   it('should take a picture of what is not a level yet, and leave nothing behind', async () => {
     const takePicture = vi.fn(
       async (_: unknown, show: () => Promise<void>, restore: () => Promise<void>) => {
