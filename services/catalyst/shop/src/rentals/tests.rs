@@ -1671,16 +1671,17 @@ async fn graph_refresh_dates_membership_guards_concurrent_fills_and_retries_inva
     );
 }
 
-async fn wait_for_blocked_request(pool: &sqlx::PgPool, blocker: i32) {
+/// Until a request's `statement` waits for a lock that `blocker` holds.
+async fn wait_for_blocked_request(pool: &sqlx::PgPool, blocker: i32, statement: &str) {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             let blocked: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)) AND query ILIKE '%FOR SHARE%')",
-            ).bind(blocker).fetch_one(pool).await.unwrap();
+                "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)) AND strpos(query,$2)>0)",
+            ).bind(blocker).bind(statement).fetch_one(pool).await.unwrap();
             if blocked { break; }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-    }).await.expect("the route reached its cursor lock");
+    }).await.expect("the route reached its lock");
 }
 
 #[tokio::test]
@@ -1753,7 +1754,7 @@ async fn patch_discards_the_observed_transfer_when_land_rewinds_before_cancellat
             .unwrap();
     let path = format!("/v1/rentals-listings/{id}");
     let refresh = tokio::spawn(async move { send(app, "PATCH", &path, vec![], None).await });
-    wait_for_blocked_request(&pool, pid).await;
+    wait_for_blocked_request(&pool, pid, "FOR SHARE").await;
     sqlx::query(
         "UPDATE land_authz.index_cursor SET folded_block=NULL, updated_at=timezone('UTC',now())",
     )
@@ -2073,7 +2074,7 @@ async fn a_listing_whose_nonce_is_spent_or_signature_used_is_refused_and_not_sto
     let headers = signed_headers(&w, "post", path).await;
     let (app, body) = (router(state.clone()), creation_json(&listing));
     let create = tokio::spawn(async move { send(app, "POST", path, headers, Some(body)).await });
-    wait_for_blocked_request(&pool, pid).await;
+    wait_for_blocked_request(&pool, pid, "FOR SHARE").await;
     sqlx::query("INSERT INTO shop.rental_event(network,block_number,log_index,block_time,rentals_address,kind,signer,new_index,tx_hash)
         VALUES ('ethereum',101,0,1700000101,$1,'signer_index_updated',$2,2,'0x03')")
         .bind(RENTALS).bind(&w.address).execute(&mut *window).await.unwrap();
@@ -2111,6 +2112,64 @@ async fn a_listing_whose_nonce_is_spent_or_signature_used_is_refused_and_not_sto
     assert_eq!(status, StatusCode::CREATED, "{body}");
 }
 
+/// A relisting must not deadlock with the index's fold.
+#[tokio::test]
+async fn a_relisting_waits_for_the_fold_that_closes_the_old_listing() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    publish_land(&pool).await;
+    let w = wallet();
+    transfer(&pool, LAND, "42", RENTALS, 4, 1700000000).await;
+    sqlx::query("INSERT INTO shop.chain_cursor(indexer,network,start_block,last_block,folded_block,folded_at,full_history,chain_id) VALUES ('rentals','ethereum',0,100,100,timezone('UTC',now()),true,1)")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO shop.rental_event(network,block_number,log_index,block_time,rentals_address,kind,contract_address,token_id,signer,tenant,rental_days,price_per_day,signature,tx_hash) VALUES ('ethereum',4,0,1700000000,$1,'rented',$2,42,$3,$4,1,1,'0x42','0x42')")
+        .bind(RENTALS).bind(LAND).bind(&w.address).bind(ESTATE).execute(&pool).await.unwrap();
+    super::index::tests::seed_listing(&pool, LAND, "42", ["0"; 3], "0x01", &w.address, RENTALS)
+        .await;
+    let state = state_over(pool.clone(), Some(market()), true);
+    let path = "/v1/rentals-listings";
+    let post = async |nonce: &str| {
+        let mut body = creation("42", "");
+        body.nonces[2] = nonce.into();
+        body.signature = sign_listing(&w, &body).await;
+        let headers = signed_headers(&w, "post", path).await;
+        let app = router(state.clone());
+        send(app, "POST", path, headers, Some(creation_json(&body))).await
+    };
+
+    let mut fold = pool.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar(
+        "UPDATE signatures.rentals SET status='cancelled' WHERE status='open' RETURNING pg_backend_pid()",
+    )
+    .fetch_one(&mut *fold)
+    .await
+    .unwrap();
+    let closing = async {
+        wait_for_blocked_request(&pool, pid, "INSERT INTO signatures.rental_assets").await;
+        sqlx::query("SELECT 1 FROM shop.chain_cursor WHERE indexer='rentals' FOR UPDATE")
+            .execute(&mut *fold)
+            .await
+            .expect("the fold takes the cursor");
+        fold.commit().await.unwrap();
+    };
+    let ((code, _, response), ()) = tokio::join!(post("3"), closing);
+    assert_eq!(code, StatusCode::CREATED, "{response}");
+
+    let (code, _, response) = post("4").await;
+    assert_eq!(code, StatusCode::CONFLICT, "{response}");
+    assert_eq!(
+        response["error"],
+        "There is already an open rental listing for the asset"
+    );
+    let statuses: Vec<String> =
+        sqlx::query_scalar("SELECT status::text FROM signatures.rentals ORDER BY 1")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(statuses, ["cancelled", "open"]);
+}
+
 #[tokio::test]
 async fn post_rejects_custody_from_a_replaced_rentals_publication() {
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
@@ -2124,36 +2183,52 @@ async fn post_rejects_custody_from_a_replaced_rentals_publication() {
     let path = "/v1/rentals-listings";
     let mut body = creation("42", "");
     body.signature = sign_listing(&w, &body).await;
-    let headers = signed_headers(&w, "post", path).await;
-    let app = router(state_over(pool.clone(), Some(market()), true));
-    let mut rewrite = pool.begin().await.unwrap();
-    let pid: i32 = sqlx::query_scalar(
-        "SELECT pg_backend_pid() FROM shop.chain_cursor WHERE indexer='rentals' FOR UPDATE",
-    )
-    .fetch_one(&mut *rewrite)
-    .await
-    .unwrap();
-    let create =
-        tokio::spawn(
-            async move { send(app, "POST", path, headers, Some(creation_json(&body))).await },
-        );
-    wait_for_blocked_request(&pool, pid).await;
-    sqlx::query("UPDATE shop.rental_event SET signer=$1 WHERE token_id=42")
-        .bind(ESTATE)
+    let state = state_over(pool.clone(), Some(market()), true);
+    // The changed publication is the answer whether or not the asset has an
+    // open listing, and the refused listing leaves nothing behind.
+    for open in [false, true] {
+        if open {
+            sqlx::query("UPDATE shop.rental_event SET signer=$1 WHERE token_id=42")
+                .bind(&w.address)
+                .execute(&pool)
+                .await
+                .unwrap();
+            super::index::tests::seed_listing(
+                &pool, LAND, "42", ["0"; 3], "0x01", &w.address, RENTALS,
+            )
+            .await;
+        }
+        let stored = counts(&pool, "42").await;
+        assert_eq!(stored.1, i64::from(open));
+        let headers = signed_headers(&w, "post", path).await;
+        let (app, sent) = (router(state.clone()), creation_json(&body));
+        let mut rewrite = pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar(
+            "SELECT pg_backend_pid() FROM shop.chain_cursor WHERE indexer='rentals' FOR UPDATE",
+        )
+        .fetch_one(&mut *rewrite)
+        .await
+        .unwrap();
+        let create =
+            tokio::spawn(async move { send(app, "POST", path, headers, Some(sent)).await });
+        wait_for_blocked_request(&pool, pid, "FOR SHARE").await;
+        sqlx::query("UPDATE shop.rental_event SET signer=$1 WHERE token_id=42")
+            .bind(ESTATE)
+            .execute(&mut *rewrite)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE shop.chain_cursor SET reorg_rewinds=reorg_rewinds+1 WHERE indexer='rentals'",
+        )
         .execute(&mut *rewrite)
         .await
         .unwrap();
-    sqlx::query(
-        "UPDATE shop.chain_cursor SET reorg_rewinds=reorg_rewinds+1 WHERE indexer='rentals'",
-    )
-    .execute(&mut *rewrite)
-    .await
-    .unwrap();
-    rewrite.commit().await.unwrap();
-    let (code, _, response) = create.await.unwrap();
-    assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{response}");
-    assert_eq!(response["source"], "rentals-index");
-    assert_eq!(counts(&pool, "42").await, (0, 0, 0, 0));
+        rewrite.commit().await.unwrap();
+        let (code, _, response) = create.await.unwrap();
+        assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{response}");
+        assert_eq!(response["source"], "rentals-index");
+        assert_eq!(counts(&pool, "42").await, stored);
+    }
 }
 
 #[tokio::test]

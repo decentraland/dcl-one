@@ -436,19 +436,6 @@ pub async fn create_rentals_listing(
             "An open rental already exists for this token",
         ));
     }
-    if let Some(evidence) = &rent_evidence {
-        let cursor = super::index::lock_cursor(&mut tx, chain).await?;
-        if cursor != evidence.cursor
-            || !cursor.as_ref().is_some_and(|c| {
-                crate::market::chain_walk::fresh_fold_on(c, chain.id(), write_time).is_some()
-            })
-        {
-            return Ok(unavailable(
-                Source::RentalsIndex,
-                "The Rentals publication changed before the listing could be created",
-            ));
-        }
-    }
     let inserted = Database::insert_listing_on(
         &mut tx,
         &nft.nft_id,
@@ -460,26 +447,48 @@ pub async fn create_rentals_listing(
     )
     .await;
 
-    match inserted {
-        Ok(listing) => {
-            let id =
-                uuid::Uuid::parse_str(&listing.id).map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
-            if super::index::already_closed(&mut tx, chain, id).await? {
-                return Err(ApiError::bad_request(
-                    "The Rentals contract no longer accepts this signature: it was used, or one of its nonces was raised",
-                ));
-            }
-            tx.commit().await?;
-            crate::jobs::hint(
-                state.db.pool(),
-                crate::shared::notifications::wake::MAP_INPUTS,
-            );
-            Ok(Ok2(StatusCode::CREATED, listing).into_response())
+    let stored = match inserted {
+        Ok(listing) => Ok(listing),
+        Err(error) if rent_evidence.is_none() => return Err(insert_refusal(error)),
+        // The error ended the transaction, but a changed publication answers first.
+        Err(error) => {
+            tx.rollback().await?;
+            tx = state.db.pool().begin().await?;
+            Err(error)
         }
-        Err(e) => match Database::conflict(&e) {
-            Some(conflict) => Err(ApiError::conflict(conflict.message())),
-            None => Err(ApiError::from(e)),
-        },
+    };
+    // After the insert, in the fold's order: listings, then the cursor.
+    let cursor = super::index::lock_cursor(&mut tx, chain).await?;
+    if let Some(evidence) = &rent_evidence
+        && (cursor != evidence.cursor
+            || !cursor.as_ref().is_some_and(|c| {
+                crate::market::chain_walk::fresh_fold_on(c, chain.id(), write_time).is_some()
+            }))
+    {
+        return Ok(unavailable(
+            Source::RentalsIndex,
+            "The Rentals publication changed before the listing could be created",
+        ));
+    }
+    let listing = stored.map_err(insert_refusal)?;
+    let id = uuid::Uuid::parse_str(&listing.id).map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
+    if super::index::already_closed(&mut tx, chain, id).await? {
+        return Err(ApiError::bad_request(
+            "The Rentals contract no longer accepts this signature: it was used, or one of its nonces was raised",
+        ));
+    }
+    tx.commit().await?;
+    crate::jobs::hint(
+        state.db.pool(),
+        crate::shared::notifications::wake::MAP_INPUTS,
+    );
+    Ok(Ok2(StatusCode::CREATED, listing).into_response())
+}
+
+fn insert_refusal(error: sqlx::Error) -> ApiError {
+    match Database::conflict(&error) {
+        Some(conflict) => ApiError::conflict(conflict.message()),
+        None => ApiError::from(error),
     }
 }
 

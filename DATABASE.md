@@ -10106,8 +10106,10 @@ custody requires a published Rentals cursor and a rent at or after the LAND
 transfer into custody. Create refuses with 400 a listing whose signature the
 Rentals log already used or whose nonces it already raised: no fold would
 close it until another event touched its asset or lessor. After the insert it
-takes the shared cursor lock and reads the one-listing verdict over every
-stored event, published or not, so the fold of any later window sees the row.
+takes the shared cursor lock once, checks that the Rentals publication which
+named the lessor still stands (503 if not) and reads the one-listing verdict
+over every stored event, published or not, so the fold of any later window sees
+the row.
 PATCH rechecks a current custody observation when a
 later Rentals publication names the lessor, even if its first refresh already
 saved the transfer time. The status job reads the Rentals publication and

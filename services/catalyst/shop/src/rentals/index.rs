@@ -720,17 +720,17 @@ pub(super) async fn fold(
 /// Folds look at a listing only when a later event touches it, so none would
 /// close it.
 ///
-/// Like the folds, it reads every stored event, published or not. The cursor
-/// lock holds the walk's next window back until the caller commits, and that
-/// window's fold sees the listing. Take it after the insert: the fold locks
-/// the listings' rows before the cursor.
+/// Like the folds, it reads every stored event, published or not. The caller
+/// holds the cursor lock ([`lock_cursor`]), taken after the insert: the fold
+/// locks the listings' rows before the cursor. The lock holds the walk's next
+/// window back until the caller commits, and that window's fold sees the
+/// listing.
 pub(super) async fn already_closed(
     conn: &mut PgConnection,
     chain: RentalsChain,
     listing: uuid::Uuid,
 ) -> Result<bool, sqlx::Error> {
     plan_for_values(conn).await?;
-    lock_cursor(conn, chain).await?;
     let verdicts =
         changed_verdicts(conn, chain, chain.venue(), 0, Some((listing, i64::MAX))).await?;
     Ok(!verdicts.is_empty())
