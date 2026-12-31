@@ -61,7 +61,7 @@ use super::{
 /// What a cell must meet: under clean conditions ([`Net::clean`]) or poor ones.
 #[derive(Clone, Copy)]
 struct Bar {
-    /// The network's level ([`LEVELS`]), which the perception bars that hold only up to
+    /// The level of the observer's hop ([`LEVELS`]), which the perception bars that hold only up to
     /// a level read; `None` for a bar of no network, where every one holds.
     level: Option<u8>,
     latency_past_network_ms: f64,
@@ -241,20 +241,21 @@ const HELD: &[Held] = &[
     held(Miss::PosHeight, "m13_v_p95", 10.0, Some(1)),
 ];
 
-/// How bad each network the cells run is, on the scale of `n0` to `n10`: the
+/// How bad the observer's hop is in each network the cells run, on the scale of `n0` to `n10`: the
 /// perception bars that hold only up to a level ([`Held::up_to`]) read it, and each `cell` line
-/// prints it for `rig-table.py`.
+/// prints it for `rig-table.py`. A jitter on the sender's hop alone leaves the observer's hop
+/// clean, and an outage of 2 s is `n9`'s.
 const LEVELS: [(&str, u8); 10] = [
     ("n0", 0),
     ("drifting-sender", 0),
-    ("u150-up", 6),
+    ("u150-up", 0),
     ("n1", 1),
     ("n2", 2),
     ("n3", 3),
     ("n4", 4),
     ("long-path", 5),
     ("n6", 6),
-    ("gap-2s", 1),
+    ("gap-2s", 9),
 ];
 
 fn level(net: &Net) -> u8 {
@@ -910,9 +911,9 @@ cells! {
     turn_n1: Scenario::turn(), "n1" => [Latency(160.0), VelocityJumps(1.51), ClipMismatch(3.03), WeightsP95(0.469), ClipOffset(291.7), DvSmooth(1.54), DvEvents(1.52), DvStrictRate(8.12), DvSeenRate(5.85), PerceivedDv(0.881), PairsBroken(33.3), GhostMove(1.0)];
     turn_n2: Scenario::turn(), "n2" => [Latency(180.0), VelocityJumps(5.58), WeightsP95(0.583), ClipOffset(316.7), MissedChanges(1.0), DvSmooth(6.07), DvEvents(5.60), DvStart(4.93), DvStrictRate(7.58), DvSeenRate(8.34), PerceivedDv(2.56), PairsBroken(81.8), TempoHigh(1.09)];
 
-    jog_u150_up: Scenario::jog_start_stop(false), "u150-up" => [VelocityJumps(4.67), WeightsP95(0.444), ClipOffset(291.7), DvSmooth(4.94), DvEvents(4.31), DvStrictRate(5.78), DvSeenRate(7.56), SpeedModulation(94.2), SpeedModulationMax(96.0), PerceivedDv(2.13), PairsBroken(77.3)];
-    walk_u150_up: Scenario::walk(), "u150-up" => [WeightsP95(0.375), ClipOffset(200.0), DvSmooth(1.10), DvEvents(0.657), DvStrictRate(4.58), DvSeenRate(2.49), SpeedModulation(59.6), SpeedModulationMax(76.3), PerceivedDv(0.477), PairsBroken(29.2), TempoHigh(1.08)];
-    jog_gap_2s: Scenario::jog_start_stop(false), "gap-2s" => [Latency(1420.0), PosP95(1053.7), VelocityJumps(9.44), Extrapolating(62.9), WeightsP95(0.427), ClipOffset(284.7), DvEvents(10.0), DvStrictRate(8.57), PerceivedDv(6.00), Freeze(1.0), TempoHigh(1.07), PosAcross(1063.6)];
+    jog_u150_up: Scenario::jog_start_stop(false), "u150-up" => [VelocityJumps(4.67), WeightsP95(0.444), ClipOffset(291.7), DvSmooth(4.94), DvEvents(4.31), DvStrictRate(5.78), DvSeenRate(7.56), SpeedModulation(94.2), SpeedModulationMax(96.0), PerceivedDv(2.13), PairsBroken(77.3), GhostMove(1.0), RestDrift(0.562), PosAcross(13.4)];
+    walk_u150_up: Scenario::walk(), "u150-up" => [WeightsP95(0.375), ClipOffset(200.0), DvSmooth(1.10), DvEvents(0.657), DvStrictRate(4.58), DvSeenRate(2.49), SpeedModulation(59.6), SpeedModulationMax(76.3), PerceivedDv(0.477), PairsBroken(29.2), GhostMove(1.0), TempoHigh(1.08)];
+    jog_gap_2s: Scenario::jog_start_stop(false), "gap-2s" => [Latency(1420.0), PosP95(1053.7), VelocityJumps(9.44), Extrapolating(62.9), WeightsP95(0.427), ClipOffset(284.7), DvEvents(10.0), DvStrictRate(8.57), PerceivedDv(6.00), TempoHigh(1.07)];
 
     zigzag_clean: Scenario::zigzag(), "n0" => [Latency(185.0), LagPeak(206.0), Yaw(6.52), WeightsP95(0.500), ClipOffset(333.3), MissedChanges(1.0), DvEvents(0.815), PerceivedDv(0.787), GhostMove(1.0), TempoHigh(1.06)];
     zigzag_n1: Scenario::zigzag(), "n1" => [Latency(160.0), Yaw(7.94), VelocityJumps(1.58), ClipMismatch(3.03), WeightsP95(0.462), ClipOffset(300.0), DvEvents(1.60), PerceivedDv(1.29), GhostMove(1.0), TempoHigh(1.06)];
@@ -1482,12 +1483,14 @@ fn the_perception_measures_are_held() {
     );
 }
 
-/// Each level is of a case there is, and a network without one is refused.
+/// Each level is of a case there is, and of the observer's hop: a jitter on the sender's alone
+/// keeps the bars of a clean network. A network without a level is refused.
 #[test]
-fn every_level_is_of_a_case() {
+fn every_level_is_of_a_case_and_of_the_observers_hop() {
     for (case, level) in LEVELS {
         assert_eq!(bar(&net(case)).level, Some(level), "{case}");
     }
+    assert_eq!(level(&net("u150-up")), level(&net("n0")));
     assert!(std::panic::catch_unwind(|| level(&net("n7"))).is_err());
 }
 
