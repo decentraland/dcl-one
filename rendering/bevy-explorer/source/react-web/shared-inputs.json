@@ -23826,11 +23826,11 @@
     },
     {
       "path": "library/ui/components/WearableCard/WearableCard.module.css",
-      "sha256": "182e84d7f0f7272c44ed6f2d1b80e0878223115a8a18c67a62fd3e3650795425"
+      "sha256": "78f5a6389a58d5460cd7bd4f31447f8c3e1c39d434e0911ca9d5c85acdd129d3"
     },
     {
       "path": "library/ui/components/WearableCard/WearableCard.tsx",
-      "sha256": "56aa6ae1b0e1fe09bd972e9cf9a68fa6f77545fc69960f86c7201429eb37faa6"
+      "sha256": "d3725d2dc3708db1214cbbd805af61f82375c0cd5d6aaf2f37870473afd57fdd"
     },
     {
       "path": "library/ui/components/WearableCard/rarity.module.css",

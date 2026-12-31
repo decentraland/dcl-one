@@ -61,8 +61,8 @@ export type WearableCardProps = {
   incompatible?: boolean
   /** False for an item that cannot be taken off: equipped, it offers no action. */
   unequippable?: boolean
-  /** Shows the EQUIP action in its place as busy: the library's Spinner over its hidden text, `aria-busy`, shown with or
-   *  without hover. It still takes a press, which calls `onEquip` (the host decides what a press on a busy action does,
+  /** Shows the EQUIP action in its place as busy, on hover like the action: the library's Spinner over its hidden text,
+   *  `aria-busy`. It still takes a press, which calls `onEquip` (the host decides what a press on a busy action does,
    *  such as cancel), and keeps its size when it becomes the action again. */
   actionLoading?: boolean
   /** An item the host shows before it holds it (a purchase not listed yet): marks the card `data-pending` for automation.
@@ -165,8 +165,7 @@ export function WearableCard({
         rarityStyles.tone,
         ringed && styles.equipped,
         pick && styles.pick,
-        size === 120 && styles.size120,
-        busy && styles.busy
+        size === 120 && styles.size120
       ]
         .filter(Boolean)
         .join(' ')}
