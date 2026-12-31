@@ -966,8 +966,9 @@ impl UsageIndex {
         Ok((usages, executions, reached, used))
     }
 
-    /// Reads the [`REREAD_BLOCKS`] up to the cursor again and adds what the
-    /// earlier read missed. The cursor stays where it is. The pass's budget
+    /// Reads the [`REREAD_BLOCKS`] up to the cursor again, as far as `known`,
+    /// and adds what the earlier read missed. The cursor stays where it is, and
+    /// no block below them is read: the fold starts there. The pass's budget
     /// does not count these requests, so a small one still advances. A window
     /// is no wider than the endpoint was seen to take.
     async fn reread(
@@ -975,11 +976,12 @@ impl UsageIndex {
         rpc: &Rpc<'_>,
         contract: &str,
         last_block: i64,
+        known: i64,
         ctx: Option<&JobContext>,
         outcome: &mut PassOutcome,
     ) -> Result<(), IndexError> {
         let from = (last_block + 1 - REREAD_BLOCKS).max(block_column(self.settings.start_block)?);
-        let (Ok(mut next), Ok(to)) = (u64::try_from(from), u64::try_from(last_block)) else {
+        let (Ok(mut next), Ok(to)) = (u64::try_from(from), u64::try_from(known)) else {
             return Ok(());
         };
         while next <= to {
@@ -1192,7 +1194,7 @@ impl UsageIndex {
         let logs = rpc.on_branch(Some(&final_block));
         // The node that answered can be behind the one the cursor was read from.
         let known = row.last_block.min(block_column(final_block.number)?);
-        self.reread(&logs, contract, known, ctx, &mut outcome)
+        self.reread(&logs, contract, row.last_block, known, ctx, &mut outcome)
             .await
             .context("eth_getLogs of the last blocks")?;
         let from = u64::try_from(row.last_block.saturating_add(1))

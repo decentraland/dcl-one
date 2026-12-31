@@ -1650,6 +1650,49 @@ async fn logs_come_only_from_a_node_with_the_finalized_block() {
     db.drop().await;
 }
 
+/// A finalized block below the cursor moves the end of the blocks read again,
+/// not their start: a use found where the fold no longer looks would be stored
+/// and not debited.
+#[tokio::test]
+async fn a_node_behind_the_cursor_adds_no_use_the_fold_leaves_out() {
+    let Some(db) = OwnDatabase::create("usage_reread_start").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let wallet = scratch_wallet();
+    seed_wallet(&pool, &wallet.address, "0", "200").await;
+    let later = super::store::now() + chrono::Duration::minutes(10);
+    let (first, last) = (salt(), salt());
+    for pledge in [&first, &last] {
+        authorization(&pool, pledge, &wallet.address, 600, "authorized", later).await;
+    }
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let mana = 10u128.pow(19);
+    let used =
+        |block, pledge| credit_used_log(&contract, block, 0, &wallet.address, pledge, mana, mana);
+    // The fold after a pass at 1,990 starts at 1,863.
+    let logs = vec![used(1_862, &first), used(1_863, &last)];
+    let (index, chain) = stub_index(&pool, 137, &contract, logs).await;
+    chain.lock().unwrap().behind = Some(1_861);
+    let out = index.run_pass(None, true).await.unwrap();
+    assert!(out.published && out.usages_written == 0, "{out:?}");
+    {
+        let mut chain = chain.lock().unwrap();
+        (chain.behind, chain.finalized) = (None, 1_980);
+    }
+    let out = index.run_pass(None, true).await.unwrap();
+    assert_eq!((out.usages_written, out.consumed), (1, 1), "{out:?}");
+    assert_eq!(auth_status(&pool, &last).await, "consumed");
+    assert_eq!(auth_status(&pool, &first).await, "authorized");
+    // Farther behind than the blocks read again: nothing to read.
+    chain.lock().unwrap().finalized = 1_800;
+    let asked = chain.lock().unwrap().get_logs;
+    let out = index.run_pass(None, true).await.unwrap();
+    assert_eq!((out.indexed_to, out.usages_written), (1_990, 0), "{out:?}");
+    assert_eq!(chain.lock().unwrap().get_logs, asked);
+    db.drop().await;
+}
+
 /// 20.4 MANA: the purchase's share of [`pledge_with_headroom`]'s credit.
 const BUFFERED_SHARE: &str = "20400000000000000000";
 /// 30.6 MANA: what that credit is signed for.
