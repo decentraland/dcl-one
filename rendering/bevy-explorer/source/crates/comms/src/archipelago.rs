@@ -16,11 +16,13 @@ use tokio::sync::mpsc::{Receiver, Sender};
 use common::{
     rpc::{RpcCall, RpcCallEvent, RpcEventSender},
     structs::{CurrentRealm, WorldHold},
-    util::TaskExt,
+    util::{TaskCompat, TaskExt},
 };
+use ipfs::IpfsAssetServer;
 use wallet::Wallet;
 
 use crate::{
+    adapter::{parse_adapter, AdapterKind},
     global_crdt::GlobalCrdtState,
     pulse::reconnect::random_jitter,
     room_connection::{
@@ -55,6 +57,7 @@ impl Plugin for ArchipelagoPlugin {
             Update,
             (
                 reconnect_websocket,
+                reread_adapter,
                 refresh_island.run_if(not(resource_exists::<WorldHold>)),
                 start_archipelago,
                 connect_websocket,
@@ -103,6 +106,9 @@ pub struct ArchipelagoTransport {
     pub address: String,
     pub receiver: Option<Receiver<NetworkMessage>>,
     generation: u64,
+    /// Set when a re-read of the realm's `/about` replaced `address`, until a socket
+    /// authenticates.
+    address_replaced: bool,
 }
 
 /// When a server that says nothing counts as gone: its machine or the network can vanish without
@@ -179,6 +185,7 @@ pub fn start_archipelago(
                 generation: existing
                     .get(ev.entity)
                     .map_or(0, |transport| transport.generation.wrapping_add(1)),
+                address_replaced: false,
             },
             ConnectionHealth::default(),
         ));
@@ -474,6 +481,7 @@ fn connect_websocket(
         (
             Without<ArchipelagoConnection>,
             Without<NeedsAdapter>,
+            Without<RereadAdapter>,
             Without<RoomSuspended>,
         ),
     >,
@@ -543,31 +551,123 @@ fn reconnect_websocket(
         }
         if health.is_connected() && !connection.authenticated {
             connection.authenticated = true;
+            transport.address_replaced = false;
             recovery.failure = None;
         }
         if let Some((receiver, error)) = connection.task.complete() {
             health.disconnected();
             transport.generation = transport.generation.wrapping_add(1);
             transport.receiver = Some(receiver);
-            let error = error
-                .downcast_ref::<AdmissionError>()
-                .cloned()
-                .unwrap_or(AdmissionError::new(FailureKind::Transient));
+            // Not signed, and dialed again later: the address this socket has may be out of
+            // date, or the realm's configuration may be corrected.
+            let another_host = error.is::<ChallengeNamesAnotherHost>();
+            let error = if another_host {
+                let mut error = AdmissionError::new(FailureKind::Transient);
+                error.retry_after = Some(CHALLENGE_HOST_RETRY_SECS);
+                error
+            } else {
+                error
+                    .downcast_ref::<AdmissionError>()
+                    .cloned()
+                    .unwrap_or(AdmissionError::new(FailureKind::Transient))
+            };
             commands
                 .entity(entity)
                 .try_remove::<ArchipelagoConnection>();
             if refreshable && !error.terminal() {
+                // The login endpoint is asked again, and names the socket to dial.
                 commands.entity(entity).try_insert(NeedsAdapter);
+            } else if another_host {
+                commands.entity(entity).try_insert(RereadAdapter::default());
             }
             warn!(?entity, kind = ?error.kind, "archipelago disconnected");
             let now = time.elapsed_secs_f64();
-            let told = error.retry_after.is_some();
+            // The wait after a challenge for another host is this client's own choice.
+            let told = error.retry_after.is_some() && !another_host;
             recovery.fail(now, error);
             if !told {
                 // A server that ends takes every client's socket with it: spread their return.
                 recovery.retry.scale_wait(now, random_jitter());
             }
         }
+    }
+}
+
+/// Seconds before a socket whose challenge named another host is dialed again, give or take the
+/// retry jitter.
+const CHALLENGE_HOST_RETRY_SECS: f64 = 30.0;
+
+/// On a realm socket whose challenge named another host: the realm's `/about` is read again
+/// before the next dial, in case it now advertises another archipelago socket. A realm that now
+/// selects another kind of adapter is not followed: this socket keeps being dialed every
+/// [`CHALLENGE_HOST_RETRY_SECS`] until the realm is entered again.
+#[derive(Component, Default)]
+struct RereadAdapter(Option<Task<Option<String>>>);
+
+fn reread_adapter(
+    mut commands: Commands,
+    mut owners: Query<(
+        Entity,
+        &mut ArchipelagoTransport,
+        &mut RereadAdapter,
+        &mut RoomRecovery,
+    )>,
+    realm: Res<CurrentRealm>,
+    ipfs: IpfsAssetServer,
+    time: Res<Time>,
+) {
+    for (entity, mut transport, mut reread, mut recovery) in &mut owners {
+        let Some(task) = reread.0.as_mut() else {
+            reread.0 = Some(
+                IoTaskPool::get().spawn_compat(advertised_archipelago_socket(
+                    realm.about_url.clone(),
+                    ipfs.ipfs().client(),
+                )),
+            );
+            continue;
+        };
+        let Some(advertised) = task.complete() else {
+            continue;
+        };
+        commands.entity(entity).try_remove::<RereadAdapter>();
+        if let Some(address) = advertised.filter(|address| *address != transport.address) {
+            transport.address = address;
+            // Only the first address to differ since a socket last authenticated is dialed at
+            // once: a realm whose advertised socket keeps changing is dialed no more often
+            // than one that keeps the same one.
+            if std::mem::replace(&mut transport.address_replaced, true) {
+                info!("the realm advertises another archipelago socket, dialing it after the wait");
+            } else {
+                info!("the realm advertises another archipelago socket, dialing it");
+                recovery.retry.due = time.elapsed_secs_f64();
+            }
+        }
+    }
+}
+
+/// The archipelago socket the realm at `about_url` advertises now, if it advertises one.
+async fn advertised_archipelago_socket(
+    about_url: String,
+    client: reqwest::Client,
+) -> Option<String> {
+    let url = crate::adapter::validate_url(&about_url).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let request = client.get(url).timeout(std::time::Duration::from_secs(10));
+    let response = platform::TracedJsonResponse::send(request).await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    archipelago_socket(&response.json::<ipfs::ServerAbout>().await.ok()?)
+}
+
+/// The socket address of the adapter a realm's `about` selects, when that adapter is an
+/// archipelago one.
+fn archipelago_socket(about: &ipfs::ServerAbout) -> Option<String> {
+    match parse_adapter(about.comms.as_ref()?.selected_adapter()?) {
+        Ok((AdapterKind::Archipelago, address)) => Some(address),
+        _ => None,
     }
 }
 
@@ -681,7 +781,7 @@ async fn archipelago_handler_inner(
             bail!("received empty packet")
         };
 
-        match handshake_reply(message, &wallet).await? {
+        match handshake_reply(message, &wallet, &url).await? {
             Some(reply) => {
                 stream.send(reply.encode_to_vec().into()).await?;
                 debug!(">> auth chain sent");
@@ -808,10 +908,74 @@ async fn archipelago_handler_inner(
     }
 }
 
+/// Whether a challenge that names no host is still signed. Servers from before the
+/// host-naming challenge, third-party realms among them, issue only that kind; turn this off
+/// once they are no longer supported.
+const SIGN_HOSTLESS_CHALLENGES: bool = true;
+
+/// What a socket does with the challenge it is asked to sign.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChallengeCheck {
+    Sign,
+    /// Well formed for this protocol, but names a host other than the one this socket dialed.
+    AnotherHost,
+    Refuse,
+}
+
+/// A challenge that names a host other than the one the socket dialed. It is not signed; the
+/// socket is dialed again later.
+#[derive(Debug)]
+struct ChallengeNamesAnotherHost;
+
+impl std::fmt::Display for ChallengeNamesAnotherHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("challenge names another host")
+    }
+}
+impl std::error::Error for ChallengeNamesAnotherHost {}
+
+/// Checks the challenge the socket at `socket` asks this wallet to sign for a `protocol`
+/// handshake (`archipelago`, `ws-room`). A challenge of the form
+/// `dcl-<protocol>:<host>:<nonce>` names its issuer and must name this socket's host (with
+/// the port when it is not the scheme's default); `dcl-<nonce>` names none and follows
+/// [`SIGN_HOSTLESS_CHALLENGES`]. `socket` comes from [`crate::adapter::validate_url`], so it
+/// has a host and no credentials.
+fn check_challenge(challenge: &str, protocol: &str, socket: &reqwest::Url) -> ChallengeCheck {
+    let sign = |sign: bool| {
+        if sign {
+            ChallengeCheck::Sign
+        } else {
+            ChallengeCheck::Refuse
+        }
+    };
+    let Some(rest) = challenge.strip_prefix("dcl-") else {
+        return ChallengeCheck::Refuse;
+    };
+    let Some((named_protocol, rest)) = rest.split_once(':') else {
+        return sign(SIGN_HOSTLESS_CHALLENGES);
+    };
+    let Some((named_host, nonce)) = rest.rsplit_once(':') else {
+        return ChallengeCheck::Refuse;
+    };
+    if named_protocol != protocol || nonce.is_empty() || named_host.is_empty() {
+        ChallengeCheck::Refuse
+    } else if named_host.eq_ignore_ascii_case(socket.authority()) {
+        ChallengeCheck::Sign
+    } else {
+        ChallengeCheck::AnotherHost
+    }
+}
+
+/// Whether [`check_challenge`] lets the socket at `socket` sign `challenge`.
+pub(crate) fn may_sign_challenge(challenge: &str, protocol: &str, socket: &reqwest::Url) -> bool {
+    check_challenge(challenge, protocol, socket) == ChallengeCheck::Sign
+}
+
 /// The signed reply to a handshake packet, or `None` once the server welcomes this peer.
 async fn handshake_reply(
     message: server_packet::Message,
     wallet: &Wallet,
+    socket: &reqwest::Url,
 ) -> Result<Option<ClientPacket>, anyhow::Error> {
     match message {
         server_packet::Message::Welcome(_) => Ok(None),
@@ -828,8 +992,18 @@ async fn handshake_reply(
                 debug!("archipelago reports an existing session for this wallet");
             }
             debug!("archipelago challenge received");
-            if !challenge_to_sign.starts_with("dcl-") {
-                return Err(AdmissionError::new(FailureKind::Invalid).into());
+            match check_challenge(&challenge_to_sign, "archipelago", socket) {
+                ChallengeCheck::Sign => {}
+                ChallengeCheck::AnotherHost => {
+                    warn!(
+                        dialed = socket.authority(),
+                        "archipelago challenge names another host, not signed"
+                    );
+                    return Err(ChallengeNamesAnotherHost.into());
+                }
+                ChallengeCheck::Refuse => {
+                    return Err(AdmissionError::new(FailureKind::Invalid).into());
+                }
             }
             let chain = wallet.sign_message(challenge_to_sign).await?;
             let auth_chain_json = serde_json::to_string(&chain)?;
@@ -878,7 +1052,9 @@ mod liveness_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{signed_login::StartSignedLogin, websocket_room::StartWsRoom};
+    use crate::{
+        room_connection::finished_task, signed_login::StartSignedLogin, websocket_room::StartWsRoom,
+    };
 
     fn island_app() -> App {
         let mut app = App::new();
@@ -895,6 +1071,21 @@ mod tests {
             .add_event::<RpcCallEvent>();
         #[cfg(feature = "livekit")]
         app.add_event::<crate::livekit::StartLivekit>();
+        // What `reread_adapter` reads `/about` with.
+        IoTaskPool::get_or_init(bevy::tasks::TaskPool::default);
+        app.add_plugins(bevy::asset::AssetPlugin::default())
+            .insert_resource(ipfs::IpfsResource {
+                inner: std::sync::Arc::new(ipfs::IpfsIo::new(
+                    false,
+                    Box::new(bevy::asset::io::memory::MemoryAssetReader {
+                        root: Default::default(),
+                    }),
+                    None,
+                    Default::default(),
+                    1,
+                    tokio::sync::mpsc::unbounded_channel().0,
+                )),
+            });
         app.world_mut().spawn(GlobalCrdtState::new(None));
         app
     }
@@ -905,6 +1096,7 @@ mod tests {
                 address: "wss://example.org/ws".to_owned(),
                 receiver: None,
                 generation,
+                address_replaced: false,
             })
             .id()
     }
@@ -1040,6 +1232,7 @@ mod tests {
                         address: String::new(),
                         receiver: None,
                         generation: 0,
+                        address_replaced: false,
                     },
                     ArchipelagoConnection {
                         task: IoTaskPool::get_or_init(Default::default).spawn(async { ended }),
@@ -1339,7 +1532,9 @@ mod tests {
         use dcl_component::proto_components::kernel::comms::v3::KickedMessage;
         let mut wallet = Wallet::default();
         wallet.finalize_as_guest_with_seed([7; 32]);
-        let reply = |message| futures_lite::future::block_on(handshake_reply(message, &wallet));
+        let socket = reqwest::Url::parse("wss://realm.example/ws").unwrap();
+        let reply =
+            |message| futures_lite::future::block_on(handshake_reply(message, &wallet, &socket));
 
         let signed = reply(server_packet::Message::ChallengeResponse(
             ChallengeResponseMessage {
@@ -1366,6 +1561,381 @@ mod tests {
             kicked.downcast_ref::<AdmissionError>().unwrap().kind,
             FailureKind::IdentityConflict
         );
+    }
+
+    #[test]
+    fn a_challenge_naming_another_host_is_not_signed() {
+        let mut wallet = Wallet::default();
+        wallet.finalize_as_guest_with_seed([7; 32]);
+        let socket = reqwest::Url::parse("wss://realm.example/ws").unwrap();
+        let reply = |challenge: &str| {
+            futures_lite::future::block_on(handshake_reply(
+                server_packet::Message::ChallengeResponse(ChallengeResponseMessage {
+                    challenge_to_sign: challenge.to_owned(),
+                    already_connected: false,
+                }),
+                &wallet,
+                &socket,
+            ))
+        };
+
+        let own = "dcl-archipelago:realm.example:00ff";
+        let Some(ClientPacket {
+            message: Some(client_packet::Message::SignedChallenge(signed)),
+            ..
+        }) = reply(own).unwrap()
+        else {
+            panic!("expected a signed challenge");
+        };
+        assert!(signed.auth_chain_json.contains(own));
+
+        // Another host: not signed, and told apart so the socket is dialed again later.
+        for another in [
+            "dcl-archipelago:other.example:00ff",
+            "dcl-archipelago:realm.example:8443:00ff",
+        ] {
+            let error = reply(another).unwrap_err();
+            assert!(error.is::<ChallengeNamesAnotherHost>(), "{another}");
+        }
+
+        for refused in [
+            "dcl-ws-room:realm.example:00ff",
+            "dcl-archipelago::00ff",
+            "dcl-archipelago:realm.example:",
+            "dcl-realm.example:00ff",
+            "challenge",
+        ] {
+            let error = reply(refused).unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<AdmissionError>().unwrap().kind,
+                FailureKind::Invalid,
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn challenge_hosts_compare_as_the_socket_was_dialed() {
+        let url = |address: &str| reqwest::Url::parse(address).unwrap();
+        for (challenge, protocol, socket, signs) in [
+            (
+                "dcl-archipelago:realm.example:ab",
+                "archipelago",
+                "wss://realm.example/ws",
+                true,
+            ),
+            (
+                "dcl-archipelago:realm.example:ab",
+                "archipelago",
+                "wss://Realm.Example:443/ws",
+                true,
+            ),
+            (
+                "dcl-archipelago:127.0.0.1:5000:ab",
+                "archipelago",
+                "ws://127.0.0.1:5000/ws",
+                true,
+            ),
+            (
+                "dcl-archipelago:[::1]:5000:ab",
+                "archipelago",
+                "ws://[::1]:5000/ws",
+                true,
+            ),
+            (
+                "dcl-ws-room:realm.example:ab",
+                "ws-room",
+                "wss://realm.example/rooms/a",
+                true,
+            ),
+            (
+                "dcl-archipelago:127.0.0.1:ab",
+                "archipelago",
+                "ws://127.0.0.1:5000/ws",
+                false,
+            ),
+            (
+                "dcl-archipelago:realm.example:ab",
+                "ws-room",
+                "wss://realm.example/ws",
+                false,
+            ),
+            (
+                "dcl-archipelago:realm.example.evil.example:ab",
+                "archipelago",
+                "wss://realm.example/ws",
+                false,
+            ),
+            // Older servers name no host.
+            (
+                "dcl-0.k3j2h1",
+                "archipelago",
+                "wss://realm.example/ws",
+                SIGN_HOSTLESS_CHALLENGES,
+            ),
+            (
+                "dcl-00ff",
+                "ws-room",
+                "wss://realm.example/ws",
+                SIGN_HOSTLESS_CHALLENGES,
+            ),
+        ] {
+            assert_eq!(
+                may_sign_challenge(challenge, protocol, &url(socket)),
+                signs,
+                "{challenge} at {socket}"
+            );
+        }
+    }
+
+    fn ended(app: &mut App, owner: Entity, error: anyhow::Error) {
+        let (_sender, receiver) = tokio::sync::mpsc::channel(1);
+        app.world_mut()
+            .entity_mut(owner)
+            .insert(ArchipelagoConnection {
+                task: finished_task((receiver, error)),
+                authenticated: false,
+            });
+    }
+
+    /// A `RereadAdapter` whose read of `/about` has finished with `advertised`.
+    fn reread(advertised: Option<&str>) -> RereadAdapter {
+        RereadAdapter(Some(finished_task(advertised.map(str::to_owned))))
+    }
+
+    /// The earliest and the latest time a wait of [`CHALLENGE_HOST_RETRY_SECS`] from 0 can end.
+    const CHALLENGE_HOST_RETRY_RANGE: (f64, f64) = (
+        CHALLENGE_HOST_RETRY_SECS * (1.0 - crate::pulse::reconnect::JITTER),
+        CHALLENGE_HOST_RETRY_SECS * (1.0 + crate::pulse::reconnect::JITTER),
+    );
+
+    /// A challenge for another host ends the attempt, not the realm's island: `/about` is read
+    /// again and the socket is dialed after a pause. A challenge that is not one stays a final
+    /// refusal.
+    #[test]
+    fn a_challenge_for_another_host_is_retried_after_a_pause() {
+        let mut app = island_app();
+        let another = owner(app.world_mut(), 7);
+        let invalid = owner(app.world_mut(), 7);
+        ended(&mut app, another, ChallengeNamesAnotherHost.into());
+        ended(
+            &mut app,
+            invalid,
+            AdmissionError::new(FailureKind::Invalid).into(),
+        );
+
+        app.update();
+
+        let recovery = app.world().get::<RoomRecovery>(another).unwrap();
+        assert_eq!(recovery.failure, Some(FailureKind::Transient));
+        assert!(!recovery.can_retry(CHALLENGE_HOST_RETRY_RANGE.0 - 0.1));
+        assert!(recovery.can_retry(CHALLENGE_HOST_RETRY_RANGE.1 + 0.1));
+        let reread = app.world().get::<RereadAdapter>(another);
+        assert!(reread.is_some_and(|reread| reread.0.is_some()));
+        assert!(app.world().get::<ArchipelagoConnection>(another).is_none());
+        assert!(app
+            .world()
+            .get::<ArchipelagoTransport>(another)
+            .unwrap()
+            .receiver
+            .is_some());
+
+        let recovery = app.world().get::<RoomRecovery>(invalid).unwrap();
+        assert_eq!(recovery.failure, Some(FailureKind::Invalid));
+        assert!(!recovery.can_retry(1000.0));
+        assert!(app.world().get::<RereadAdapter>(invalid).is_none());
+    }
+
+    /// After a challenge for another host, the socket the realm advertises now is the one dialed.
+    #[test]
+    fn the_socket_the_realm_now_advertises_replaces_the_dialed_one() {
+        let waiting = || {
+            let mut recovery = RoomRecovery::default();
+            let mut error = AdmissionError::new(FailureKind::Transient);
+            error.retry_after = Some(CHALLENGE_HOST_RETRY_SECS);
+            recovery.fail(0.0, error);
+            recovery
+        };
+        let mut app = island_app();
+        let moved = owner(app.world_mut(), 7);
+        let same = owner(app.world_mut(), 7);
+        let unknown = owner(app.world_mut(), 7);
+        for (entity, advertised) in [
+            (moved, Some("wss://other.example/ws")),
+            (same, Some("wss://example.org/ws")),
+            (unknown, None),
+        ] {
+            app.world_mut()
+                .entity_mut(entity)
+                .insert((waiting(), reread(advertised)));
+        }
+
+        app.update();
+
+        for (entity, address, due) in [
+            (moved, "wss://other.example/ws", 0.0),
+            (same, "wss://example.org/ws", CHALLENGE_HOST_RETRY_SECS),
+            (unknown, "wss://example.org/ws", CHALLENGE_HOST_RETRY_SECS),
+        ] {
+            let transport = app.world().get::<ArchipelagoTransport>(entity).unwrap();
+            assert_eq!(transport.address, address);
+            assert_eq!(
+                app.world().get::<RoomRecovery>(entity).unwrap().retry.due,
+                due
+            );
+            assert!(app.world().get::<RereadAdapter>(entity).is_none());
+        }
+    }
+
+    /// A realm whose advertised socket changes with every read is dialed at once only the first
+    /// time: each later change waits like an unchanged address does, until a socket
+    /// authenticates.
+    #[test]
+    fn a_second_changed_address_in_a_row_waits_before_it_is_dialed() {
+        let mut app = island_app();
+        let owner = owner(app.world_mut(), 7);
+        let due = |app: &App| app.world().get::<RoomRecovery>(owner).unwrap().retry.due;
+        let address = |app: &App| {
+            let transport = app.world().get::<ArchipelagoTransport>(owner).unwrap();
+            transport.address.clone()
+        };
+
+        ended(&mut app, owner, ChallengeNamesAnotherHost.into());
+        app.update();
+        assert!(due(&app) >= CHALLENGE_HOST_RETRY_RANGE.0);
+        app.world_mut()
+            .entity_mut(owner)
+            .insert(reread(Some("wss://first.example/ws")));
+        app.update();
+        assert_eq!(address(&app), "wss://first.example/ws");
+        assert_eq!(
+            due(&app),
+            0.0,
+            "the first changed address is dialed at once"
+        );
+
+        ended(&mut app, owner, ChallengeNamesAnotherHost.into());
+        app.update();
+        let wait = due(&app);
+        assert!(wait >= CHALLENGE_HOST_RETRY_RANGE.0);
+        app.world_mut()
+            .entity_mut(owner)
+            .insert(reread(Some("wss://second.example/ws")));
+        app.update();
+        assert_eq!(address(&app), "wss://second.example/ws");
+        assert_eq!(due(&app), wait, "the second one waits");
+        assert!(app.world().get::<RereadAdapter>(owner).is_none());
+    }
+
+    /// A realm whose host moves under a connected client: the socket closes, the old address
+    /// answers with a challenge for the new host, and the new address is dialed at once
+    /// although an attempt has already failed since the last stable connection.
+    #[test]
+    fn a_changed_address_after_an_ordinary_disconnect_is_dialed_at_once() {
+        let mut app = island_app();
+        let owner = owner(app.world_mut(), 7);
+        let due = |app: &App| app.world().get::<RoomRecovery>(owner).unwrap().retry.due;
+
+        ended(
+            &mut app,
+            owner,
+            AdmissionError::new(FailureKind::Transient).into(),
+        );
+        app.update();
+        assert!(app.world().get::<RereadAdapter>(owner).is_none());
+        ended(&mut app, owner, ChallengeNamesAnotherHost.into());
+        app.update();
+        let recovery = app.world().get::<RoomRecovery>(owner).unwrap();
+        assert_eq!(recovery.retry.attempts, 2);
+        assert!(due(&app) >= CHALLENGE_HOST_RETRY_RANGE.0);
+
+        app.world_mut()
+            .entity_mut(owner)
+            .insert(reread(Some("wss://moved.example/ws")));
+        app.update();
+        let transport = app.world().get::<ArchipelagoTransport>(owner).unwrap();
+        assert_eq!(transport.address, "wss://moved.example/ws");
+        assert_eq!(due(&app), 0.0);
+    }
+
+    /// Once a socket authenticates, the next changed address is again dialed at once.
+    #[test]
+    fn an_authenticated_socket_lets_the_next_changed_address_be_dialed_at_once() {
+        let mut app = island_app();
+        let owner = owner(app.world_mut(), 7);
+        let due = |app: &App| app.world().get::<RoomRecovery>(owner).unwrap().retry.due;
+        let moves_to = |app: &mut App, address: &str| {
+            ended(app, owner, ChallengeNamesAnotherHost.into());
+            app.update();
+            app.world_mut()
+                .entity_mut(owner)
+                .insert(reread(Some(address)));
+            app.update();
+        };
+
+        moves_to(&mut app, "wss://first.example/ws");
+        assert_eq!(due(&app), 0.0);
+
+        // A socket that authenticates, then ends.
+        let (_sender, receiver) = tokio::sync::mpsc::channel(1);
+        let health = ConnectionHealth::default();
+        health.connected();
+        app.world_mut().entity_mut(owner).insert((
+            ArchipelagoConnection {
+                task: finished_task((receiver, AdmissionError::new(FailureKind::Transient).into())),
+                authenticated: false,
+            },
+            health,
+        ));
+        app.update();
+
+        moves_to(&mut app, "wss://second.example/ws");
+        assert_eq!(due(&app), 0.0);
+        moves_to(&mut app, "wss://third.example/ws");
+        assert!(due(&app) >= CHALLENGE_HOST_RETRY_RANGE.0);
+    }
+
+    #[test]
+    fn the_advertised_archipelago_socket_is_the_one_the_realm_selects() {
+        for (adapter, fixed_adapter, socket) in [
+            (
+                Some("archipelago:archipelago:wss://realm.example/ws"),
+                None,
+                Some("wss://realm.example/ws"),
+            ),
+            (
+                Some("v3:archipelago:realm.example/ws"),
+                Some("offline:offline"),
+                Some("wss://realm.example/ws"),
+            ),
+            (
+                None,
+                Some("fixed-adapter:archipelago:wss://realm.example/ws"),
+                Some("wss://realm.example/ws"),
+            ),
+            (Some("signed-login:https://realm.example/login"), None, None),
+            (Some("archipelago:ws://realm.example/ws"), None, None),
+            (None, Some("offline:offline"), None),
+            (None, None, None),
+        ] {
+            // As a realm's `/about` carries them.
+            let about = serde_json::from_value::<ipfs::ServerAbout>(json!({
+                "comms": {
+                    "healthy": true,
+                    "protocol": "v3",
+                    "adapter": adapter,
+                    "fixedAdapter": fixed_adapter,
+                },
+            }))
+            .unwrap();
+            assert_eq!(
+                archipelago_socket(&about).as_deref(),
+                socket,
+                "{adapter:?} {fixed_adapter:?}"
+            );
+        }
+        let no_comms = serde_json::from_value::<ipfs::ServerAbout>(json!({})).unwrap();
+        assert_eq!(archipelago_socket(&no_comms), None);
     }
 
     /// Pulse's `DuplicateSession` puts the open socket in identity conflict: it closes, and is not

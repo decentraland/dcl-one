@@ -364,7 +364,7 @@ async fn handle_socket(
                                     break;
                                 }
                                 let nonce: [u8; 32] = rand::rng().random();
-                                challenge_to_sign = format!("dcl-{}", nonce.iter().map(|b| format!("{b:02x}")).collect::<String>());
+                                challenge_to_sign = state.challenges.challenge_text(&nonce);
 
                                 issuance = Some(state.challenges.issue(&challenge_to_sign));
                                 let already_connected = state.registry.has_any_peer(&addr);
