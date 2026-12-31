@@ -698,19 +698,16 @@ mod tests {
         );
     }
 
-    /// The case of the spec run's fixture (`tooling/tests/test_bevy_rig_dump.py`): the shortest
-    /// key script, with a hold on the sender's uplink.
-    const FIXTURE_CASE: &str = "pause-1.0";
-
     /// A spec run of one case is a recording of the case's network and script: the header names
     /// the case, its script and its hops, and the observer follows the source through the hold.
     #[test]
     fn a_spec_run_records_its_case() {
-        let case = link_cases::find(FIXTURE_CASE).unwrap();
+        let name = "pause-1.0";
+        let case = link_cases::find(name).unwrap();
         let (scenario, net, recording, lines) = spec_run_of(case, 1);
         let header: Value = serde_json::from_str(&lines[0]).unwrap();
-        assert_eq!(header["net"]["name"], FIXTURE_CASE);
-        assert_eq!(header["rig"]["cell"], FIXTURE_CASE);
+        assert_eq!(header["net"]["name"], name);
+        assert_eq!(header["rig"]["cell"], name);
         assert_eq!(header["rig"]["scenario"], "j4p");
         assert_eq!(header["rig"]["fps"], 60.0);
         assert_eq!(header["net"]["pulse"]["oneWayMs"], 40.0);
@@ -1465,20 +1462,5 @@ mod tests {
                 println!("spec {} s{seed}{gap} | {}", case.name, report(&m));
             }
         }
-    }
-
-    /// Writes the spec run's fixture to `REPLICATION_SIM_DUMP` as `rig-spec-pause-1.0.jsonl`:
-    /// gzipped, the fixture of `tooling/tests/test_bevy_rig_dump.py`.
-    #[test]
-    #[ignore = "writes the analyzers' spec run fixture: run it by name"]
-    fn write_the_spec_run_fixture() {
-        let dir = dump::dir().expect("REPLICATION_SIM_DUMP names the directory to write to");
-        let (_, _, _, lines) = spec_run_of(link_cases::find(FIXTURE_CASE).unwrap(), 1);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join(format!("rig-spec-{FIXTURE_CASE}.jsonl")),
-            lines.join("\n") + "\n",
-        )
-        .unwrap();
     }
 }

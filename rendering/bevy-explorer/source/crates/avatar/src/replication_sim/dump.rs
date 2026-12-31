@@ -261,9 +261,9 @@ mod tests {
         assert_eq!(dir_of(None), None);
     }
 
-    /// The cell of the analyzers' cross-check (`tooling/tests/test_bevy_rig_dump.py`): a jog
-    /// started and stopped twice under N1 at 60 fps, long enough for a window of the analyzers'.
-    fn cross_check_cell() -> (Scenario, Net, Frames, u64) {
+    /// A jog started and stopped twice under N1 at 60 fps, long enough for a window of the
+    /// analyzers'.
+    fn jog_cell() -> (Scenario, Net, Frames, u64) {
         (
             Scenario::jog_start_stop(false).repeated(2),
             net("n1"),
@@ -291,7 +291,7 @@ mod tests {
     /// rig's own measures of the run.
     #[test]
     fn a_runs_dump_reads_as_a_self_replica_recording() {
-        let cell = cross_check_cell();
+        let cell = jog_cell();
         let (recording, m, lines) = dumped(&cell);
         let parsed: Vec<Value> = lines
             .iter()
@@ -335,7 +335,7 @@ mod tests {
     /// them, so the source's path read from the file is the rig's.
     #[test]
     fn an_observer_frame_between_the_sources_carries_the_source_between_them() {
-        let (scenario, net, _, seed) = cross_check_cell();
+        let (scenario, net, _, seed) = jog_cell();
         let cell = (scenario, net, Frames::at(144.0), seed);
         let (recording, _, lines) = dumped(&cell);
         let parsed: Vec<Value> = lines[1..lines.len() - 1]
@@ -351,16 +351,5 @@ mod tests {
             // of a millimetre in single precision
             assert!((x - want).abs() < 1e-4, "{t}: {x} against {want}");
         }
-    }
-
-    /// Writes the cross-check cell's recording to `REPLICATION_SIM_DUMP` as
-    /// `rig-jog-n1-x2.jsonl`: gzipped, the fixture of `tooling/tests/test_bevy_rig_dump.py`.
-    #[test]
-    #[ignore = "writes the analyzers' cross-check fixture: run it by name"]
-    fn write_the_cross_check_fixture() {
-        let dir = dir().expect("REPLICATION_SIM_DUMP names the directory to write to");
-        let (_, _, lines) = dumped(&cross_check_cell());
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("rig-jog-n1-x2.jsonl"), lines.join("\n") + "\n").unwrap();
     }
 }
