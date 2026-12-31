@@ -27,7 +27,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 // cases of cases.json, the rig's conditions among them; `custom` takes parameters
 const SPEC = JSON.parse(fs.readFileSync(path.join(HERE, 'cases.json'), 'utf8'))
 const CASES = SPEC.cases.map((c) => c.name)
-export const PROFILES = [...CASES, 'n1-nr', 'n2-nr', 'n4-nr', 'n5-livekit-late-nr', 'n5-pulse-late-nr', 'n6-nr']
+export const PROFILES = [...CASES, 'n1-nr', 'n2-nr', 'n4-nr', 'n6-nr']
 // the flags of the web client's benchmark runs, muted; no vsync or frame cap (the engine's cap is
 // /session_graphics fps)
 const CHROME_FLAGS = ['--disable-search-engine-choice-screen', '--disable-session-crashed-bubble',
@@ -325,7 +325,7 @@ export async function runCell(driver, o, cell) {
   const k = {
     down: async (code) => { held.add(code); await key(code, 'down') },
     up: async (code) => { held.delete(code); await key(code, 'up') },
-    tap: async (code, ms = 80) => { await key(code, 'down'); await sleep(ms); await key(code, 'up') },
+    tap: async (code) => { await key(code, 'down'); await sleep(SPEC.tap_ms); await key(code, 'up') },
     until: async (T) => {
       const left = t0 + T - now()
       if (left > 20) await sleep(left - 15)

@@ -13,8 +13,8 @@ use super::{
     current::CurrentReceiver,
     rig::{run_losing_stops, Frames, Recording, SOURCE_WALLET},
     source::Scenario,
-    Net,
 };
+use crate::link_cases::net;
 
 const RUNS: [(u64, Frames); 3] = [
     (1, Frames::at(60.0)),
@@ -57,7 +57,7 @@ fn holds_a_lost_stop(scenario: Scenario) {
     for (seed, frames) in RUNS {
         let mut receiver = CurrentReceiver::new(SOURCE_WALLET);
         let (recording, probes) =
-            run_losing_stops(&scenario, &Net::N3, frames, seed, &mut receiver);
+            run_losing_stops(&scenario, &net("n3"), frames, seed, &mut receiver);
         let (stop, end) = stop_time(&recording);
         let settled = stop + recording.path_delay + STOP_SETTLED;
         let residual = residual_from(&recording, settled, end);
@@ -111,7 +111,7 @@ fn a_lost_jog_stop_under_the_movement_scene_is_probed_and_reached() {
 /// A source that stands throughout is never probed, under N3 or N2.
 #[test]
 fn a_standing_source_is_never_probed() {
-    for net in [Net::N3, Net::N2] {
+    for net in ["n3", "n2"].map(net) {
         for (seed, frames) in RUNS {
             let mut receiver = CurrentReceiver::new(SOURCE_WALLET);
             let (_, probes) =

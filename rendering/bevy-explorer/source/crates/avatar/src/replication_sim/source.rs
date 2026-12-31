@@ -79,7 +79,7 @@ pub struct SourceFrame {
     pub clip: Clip,
     pub transition: f32,
     /// Under the movement scene, the clip the scene plays and whether it is an idle one; it rides
-    /// the animation packet. `None` when no scene drives the avatar.
+    /// the source's Pulse inputs. `None` when no scene drives the avatar.
     pub scene_clip: Option<(Clip, bool)>,
 }
 
@@ -104,9 +104,6 @@ pub struct Scenario {
     script: Arc<dyn Fn(f64) -> Input + Send + Sync>,
     /// How long one play of the script takes, seconds.
     period: f64,
-    /// The source's client is on a Pulse server that carries the scene-driven animation: its
-    /// scene clips go in its Pulse inputs, and none in the animation packet.
-    pub clips_over_pulse: bool,
     /// How often the Pulse server sends the observer the source, which it picks by their distance.
     pub tier: Tier,
     /// How long from the start the measures leave out, seconds: a first play that warms the
@@ -302,10 +299,9 @@ impl Scenario {
     }
 
     /// This scenario with its script played `times` over, back to back: each play starts with the
-    /// body where and as the one before left it. It keeps its server, tier and warm-up.
+    /// body where and as the one before left it. It keeps its tier and warm-up.
     pub fn repeated(&self, times: usize) -> Self {
         Self {
-            clips_over_pulse: self.clips_over_pulse,
             tier: self.tier,
             warm_up: self.warm_up,
             ..Self::play(self.name, self.period, times, self.script.clone())
@@ -318,15 +314,6 @@ impl Scenario {
         Self {
             warm_up: self.period,
             ..self.repeated(2)
-        }
-    }
-
-    /// This scenario on a Pulse server that carries the scene-driven animation
-    /// ([`Self::clips_over_pulse`]).
-    pub fn over_pulse(self) -> Self {
-        Self {
-            clips_over_pulse: true,
-            ..self
         }
     }
 
@@ -373,7 +360,6 @@ impl Scenario {
             frames,
             script,
             period,
-            clips_over_pulse: false,
             tier: Tier::Near,
             warm_up: 0.0,
         }

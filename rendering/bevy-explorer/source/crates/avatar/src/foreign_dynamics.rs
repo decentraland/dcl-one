@@ -908,8 +908,15 @@ fn ingest_remote_samples(
         };
         // A Pulse server that does not carry the animation states no clip, which reads as "none
         // plays": the clips then come in the standalone packet ([`PlayerSceneAnimEvent`]), and a
-        // Pulse state must not end them.
-        let clip = ev.scene_anim.as_ref().filter(|_| over_pulse.0);
+        // Pulse state must not end them. The self replica's states come from its own model of the
+        // server, which carries it whatever this client's server does.
+        let from_the_model = ev
+            .receipt
+            .is_some_and(|receipt| receipt.clock_epoch == SENDER_CLOCK_EPOCH);
+        let clip = ev
+            .scene_anim
+            .as_ref()
+            .filter(|_| over_pulse.0 || from_the_model);
         let animated = pending.as_ref().is_some_and(|slot| slot.animated)
             || clip.is_some_and(|clip| clip.anim.is_some());
         let Some(mut timeline) = timeline else {

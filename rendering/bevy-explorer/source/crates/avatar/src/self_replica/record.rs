@@ -2,27 +2,22 @@
 //!
 //! - `header`, first: `format` ([`FORMAT`]), `clock` (what `t` counts), `tickMs` (the server
 //!   model's tick), `seed`, `tier` (how often the server model sends the ghost the player: `near`,
-//!   `mid` or `far`; null with a placed observer, whose distance picks it), `observerEast` (metres
-//!   east of the player's first state that observer stands, or null), `inputBudget` (what the
-//!   server model does with an input past its budget: `drop` or `refuse`), `offsetEast` (metres the ghost is drawn east of where it plays; its
+//!   `mid` or `far`), `offsetEast` (metres the ghost is drawn east of where it plays; its
 //!   recorded `pos` has it taken off), `tuning` (what reaches the ghost and where it is
 //!   drawn, as `/self_replica status` reports it), `playback` (how every remote avatar plays, the
 //!   ghost among them, as `/remote_playback show` reports it) and `net` (the conditions, as
 //!   `/net_impair` reports them).
 //! - `frame`, one a rendered frame from the first after the start: `i`, `t` and `dt` (real
 //!   seconds since the start, the one clock of both sides), `player` and `ghost` ([`Side`]; `ghost`
-//!   is null while the client shows none: until its first state arrived and from a `left` to the
-//!   next state; its `play` is [`playback_json`]'s), and `io`: what the
-//!   frame sent (`sent` frames, `sentAnims` of them with a scene animation packet) and what reached
-//!   the ghost (`movements`, `teleports` of them flagged as a teleport, `anims`).
+//!   is null until its first state arrived; its `play` is [`playback_json`]'s), and `io`: how many
+//!   frames went out (`sent`) and what reached the ghost (`movements`, `teleports` of them flagged
+//!   as a teleport).
 //! - `net`, when `/net_impair` changes the conditions mid-run: `t` and `net`.
 //! - `tuning`, when the debug panel changes what reaches the ghost mid-run: `t` and `tuning`.
 //! - `playback`, when `/remote_playback` changes how remote avatars play mid-run: `t` and
 //!   `playback`.
 //! - `teleport`, when the player is moved at once: `t`, `pos` (engine space, where it was moved to)
 //!   and `sent` (whether the teleport went to the server model: false off the Pulse grid).
-//! - `left`, when the server model told the ghost's observer that the player left (its sight, or
-//!   disconnected): `t`.
 //! - `footer`, last, on stop: `frames`, `dropped` (lines dropped undrained, oldest first; never the
 //!   header) and `links` (what each hop of the loopback did with its sends).
 
@@ -86,11 +81,9 @@ pub(super) struct Side {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct FrameIo {
     pub(super) sent: u32,
-    pub(super) sent_anims: u32,
     pub(super) movements: u32,
     /// Movements that reached the ghost flagged as a teleport.
     pub(super) teleports: u32,
-    pub(super) anims: u32,
 }
 
 pub(super) fn round(v: f64, places: i32) -> Value {
@@ -248,10 +241,8 @@ pub(super) fn frame_line(
         }),
         "io": {
             "sent": io.sent,
-            "sentAnims": io.sent_anims,
             "movements": io.movements,
             "teleports": io.teleports,
-            "anims": io.anims,
         },
     })
     .to_string()
@@ -272,8 +263,6 @@ pub(super) fn links_json(stats: &LoopbackStats) -> Value {
         "pulseUp": link_json(&stats.pulse_up),
         "pulseDown": link_json(&stats.pulse_down),
         "resyncsUp": link_json(&stats.resyncs_up),
-        "livekitUp": link_json(&stats.livekit_up),
-        "livekitDown": link_json(&stats.livekit_down),
     })
 }
 

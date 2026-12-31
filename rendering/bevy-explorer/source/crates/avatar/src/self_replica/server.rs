@@ -6,11 +6,11 @@
 //! delta against that state, unreliable and sequenced. The first state goes out as the join, a
 //! resync is answered with the full state and a teleport goes out as one, all reliable. Several
 //! inputs between two ticks leave only the last. It serves the subject at the observer's [`Tier`]:
-//! the one the observer's distance picks when the caller places the observer
-//! ([`Server::observe_from`]), the caller's fixed one otherwise (the near tier by default): every
+//! the caller's fixed one (the near tier by default), or, in the tests that place the observer
+//! ([`Server::observe_from`]), the one its distance picks: every
 //! [`TICK_SECS`] with every field of a delta near, every second or fourth tick with fewer further
 //! out, nothing past the far tier's radius. The sender's inputs are held to the server's budget
-//! ([`InputBudget`]).
+//! ([`Bucket`]).
 //!
 //! The server lives in another workspace, so this model restates what it needs of it. Its test
 //! `model_conformance` (`services/catalyst/comms/src/pulse/server/tests/model_conformance.rs`)
@@ -46,7 +46,7 @@
 //! - `services/catalyst/comms/src/pulse/hardening.rs`, `GameplayRateLimiter::admit_input`,
 //!   `DEFAULT_INPUT_MAX_HZ` / `DEFAULT_INPUT_BURST` and `INPUT_OVERFLOW_STREAK_GAP_MS` /
 //!   `INPUT_SUSTAINED_OVERFLOW_MS`, with `apply_gameplay` in
-//!   `services/catalyst/comms/src/pulse/server/mod.rs`: [`InputBudget::Drop`]. The first state is
+//!   `services/catalyst/comms/src/pulse/server/mod.rs`: [`Bucket`]. The first state is
 //!   the handshake's, which the budget does not charge; the teleport's and the registrations'
 //!   budgets are not modelled;
 //! - `services/catalyst/comms/src/pulse/simulation/mod.rs`, `send_delta` and `flush_delta_batch`:
@@ -110,7 +110,7 @@ const VIEW_STALE_TICKS: u32 = 60;
 /// `DEFAULT_INPUT_MAX_HZ` and `DEFAULT_INPUT_BURST`.
 const INPUT_MAX_HZ: u32 = 20;
 const INPUT_BURST: u8 = 16;
-/// With [`InputBudget::Drop`], the inputs dropped one within this of the last, milliseconds, for
+/// Inputs dropped one within this of the last, milliseconds, for
 /// [`INPUT_SUSTAINED_OVERFLOW_MS`], disconnect the sender: the server's
 /// `INPUT_OVERFLOW_STREAK_GAP_MS` and `INPUT_SUSTAINED_OVERFLOW_MS`.
 const INPUT_OVERFLOW_GAP_MS: u32 = 1_000;
@@ -118,9 +118,8 @@ const INPUT_SUSTAINED_OVERFLOW_MS: u32 = 5_000;
 
 /// How often the server sends an observer a subject, which it picks by their distance: the steps
 /// of `DEFAULT_SIMULATION_STEPS`, 50, 100 and 200 ms, over its [`TICK_SECS`] tick. The self
-/// replica serves at the tier `/self_replica start --tier` names, the near one by default, or at
-/// the one its observer's distance picks (`--observer-east`), and the replication rig's cells at
-/// their scenario's. A nearer tier orders first.
+/// replica serves at the tier `/self_replica start --tier` names, the near one by default, and the
+/// replication rig's cells at their scenario's. A nearer tier orders first.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, clap::ValueEnum, serde::Deserialize,
 )]
@@ -172,35 +171,13 @@ impl Tier {
     }
 }
 
-/// What the server does with a movement input past its budget, which refills [`INPUT_MAX_HZ`]
-/// inputs a second up to [`INPUT_BURST`]: a sender whose uplink stalls and then delivers what it
-/// held at once overflows it. By default the input is dropped, as the Pulse server drops it; the
-/// other way refuses the sender. A sender refused, or disconnected, leaves the observer and sends
-/// nothing more: its reconnection is not modelled.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
-pub enum InputBudget {
-    /// Drop each input past the budget before anything reads it, publishing nothing for it, and
-    /// disconnect the sender only once its inputs have kept overflowing for
-    /// [`INPUT_SUSTAINED_OVERFLOW_MS`], each within [`INPUT_OVERFLOW_GAP_MS`] of the one before.
-    #[default]
-    Drop,
-    /// Disconnect the sender at the first input past the budget.
-    Refuse,
-}
-
-impl InputBudget {
-    /// The budget's name, as `/self_replica start --input-budget` takes it.
-    pub fn name(self) -> String {
-        use clap::ValueEnum;
-        self.to_possible_value()
-            .expect("no budget is skipped")
-            .get_name()
-            .to_owned()
-    }
-}
-
-/// The sender's input budget as the server keeps it, refilled one input every
-/// `1000 / INPUT_MAX_HZ` ms from the time of the first, which finds it full.
+/// The sender's input budget as the server keeps it: [`INPUT_BURST`] inputs from the time of the
+/// first, refilled one every `1000 / INPUT_MAX_HZ` ms. A sender whose uplink stalls and then
+/// delivers what it held at once overflows it. An input past the budget is dropped before anything
+/// reads it, and publishes nothing. A sender whose inputs keep overflowing for
+/// [`INPUT_SUSTAINED_OVERFLOW_MS`], each within [`INPUT_OVERFLOW_GAP_MS`] of the one before, is
+/// disconnected: it leaves the observer and sends nothing more, for its reconnection is not
+/// modelled.
 #[derive(Default)]
 struct Bucket {
     tokens: u8,
@@ -211,9 +188,9 @@ struct Bucket {
 }
 
 impl Bucket {
-    /// Whether an input that arrived at server time `now` passes `budget`: `None` when it
+    /// Whether an input that arrived at server time `now` is within the budget: `None` when it
     /// disconnects the sender.
-    fn admit(&mut self, budget: InputBudget, now: u32) -> Option<bool> {
+    fn admit(&mut self, now: u32) -> Option<bool> {
         let interval = 1000 / INPUT_MAX_HZ;
         if self.last_refill_ms == 0 {
             self.tokens = INPUT_BURST;
@@ -230,17 +207,12 @@ impl Bucket {
             self.tokens -= 1;
             return Some(true);
         }
-        match budget {
-            InputBudget::Refuse => None,
-            InputBudget::Drop => {
-                let since = match self.overflow {
-                    Some((since, last)) if now.wrapping_sub(last) <= INPUT_OVERFLOW_GAP_MS => since,
-                    _ => now,
-                };
-                self.overflow = Some((since, now));
-                (now.wrapping_sub(since) < INPUT_SUSTAINED_OVERFLOW_MS).then_some(false)
-            }
-        }
+        let since = match self.overflow {
+            Some((since, last)) if now.wrapping_sub(last) <= INPUT_OVERFLOW_GAP_MS => since,
+            _ => now,
+        };
+        self.overflow = Some((since, now));
+        (now.wrapping_sub(since) < INPUT_SUSTAINED_OVERFLOW_MS).then_some(false)
     }
 }
 
@@ -308,11 +280,10 @@ pub struct Server {
     sent_tier: Tier,
     /// The tick the observer last saw the subject at, while it holds it.
     seen: u32,
-    budget: InputBudget,
     bucket: Bucket,
     /// The sender's clock, as the server reads it from the sample times of its inputs.
     clock: SenderClock,
-    /// The sender was refused or disconnected, and whether the observer is still to be told.
+    /// The sender was disconnected, and whether the observer is still to be told.
     gone: Option<bool>,
     /// The server's count of its ticks: the observer is sent the subject on each tick it counts
     /// at a multiple of the tier's step.
@@ -344,7 +315,6 @@ impl Server {
             observer: None,
             sent_tier: Tier::Near,
             seen: 0,
-            budget: InputBudget::default(),
             bucket: Bucket::default(),
             clock: SenderClock::default(),
             gone: None,
@@ -371,21 +341,17 @@ impl Server {
         }
     }
 
-    /// This server, holding the sender's inputs to `budget`.
-    pub fn with_input_budget(self, budget: InputBudget) -> Self {
-        Self { budget, ..self }
-    }
-
     /// Place the observer at `at`, on the ground of the server's world (x and z, metres, on the
     /// server's axes): from the next tick on, the subject is served at the tier their distance
     /// picks, and not at all past the far tier's radius. `None` serves it at the fixed tier.
+    #[cfg(test)]
     pub fn observe_from(&mut self, at: Option<Vec2>) {
         self.observer = at;
     }
 
     /// Where the subject's newest state stands on the ground of the server's world, as the
     /// server places it from its parcel and position.
-    pub fn subject_ground(&self) -> Option<Vec2> {
+    fn subject_ground(&self) -> Option<Vec2> {
         let state = &self.latest.as_ref()?.state;
         let local = Vec3::new(
             state.position_x_dequantized(),
@@ -398,7 +364,7 @@ impl Server {
 
     /// The tier the observer is sent the subject at now, or `None` when it is sent nothing: the
     /// subject has no state yet, stands past the far tier's radius, or was disconnected.
-    pub fn tier_now(&self) -> Option<Tier> {
+    fn tier_now(&self) -> Option<Tier> {
         if self.gone.is_some() {
             return None;
         }
@@ -452,8 +418,8 @@ impl Server {
     /// An input from the subject that arrived at `at_ms`, which the sender sampled at `sample_ms`
     /// on its own clock (`PlayerStateInput.sample_ms`). Returns the time of the state it makes the
     /// newest, seconds on the server's clock, or `None` when the newest state already matches it,
-    /// or the budget drops it or refuses the sender ([`InputBudget`]). The first state stands for
-    /// the handshake's, which the budget does not charge and which carries no sample time.
+    /// or it is past the budget ([`Bucket`]). The first state stands for the handshake's, which the
+    /// budget does not charge and which carries no sample time.
     pub fn input(
         &mut self,
         at_ms: f64,
@@ -465,7 +431,7 @@ impl Server {
         }
         let arrival = tick_at(at_ms);
         if self.latest.is_some() {
-            match self.bucket.admit(self.budget, arrival) {
+            match self.bucket.admit(arrival) {
                 Some(true) => {}
                 Some(false) => return None,
                 None => {
@@ -1297,8 +1263,9 @@ mod tests {
     /// through the tiers, the far one while the subject stops, and back, out of sight and back,
     /// a teleport out of sight that the history has lost by the time the observer is back, an
     /// uplink that delivers more than the input budget at once, the inputs past it dropped and the
-    /// sender kept, and one that does so until the sender is disconnected; each input late by the
-    /// uplink and placed at its sample time
+    /// sender kept, one that does so until the sender is disconnected, and one that turns so slow
+    /// that the sender's clock starts afresh; each input late by the uplink and placed at its sample
+    /// time
     #[test]
     fn the_model_sends_what_the_pulse_server_sends() {
         use alloy_core::primitives::hex;
@@ -1320,7 +1287,7 @@ mod tests {
                 .collect()
         };
         let cases = fixture["cases"].as_array().expect("cases");
-        assert!(cases.len() >= 5, "{}", cases.len());
+        assert!(cases.len() >= 6, "{}", cases.len());
         for case in cases {
             let name = case["name"].as_str().expect("a name");
             let first_tick = u32::try_from(case["first_tick"].as_u64().expect("a tick")).unwrap();
@@ -1382,39 +1349,11 @@ mod tests {
         }
     }
 
-    /// the inputs a stalled uplink delivers at once past the budget refuse the sender, which
-    /// leaves the observer, or are dropped while the sender keeps being sent
-    #[test]
-    fn inputs_past_the_budget_refuse_the_sender_or_are_dropped() {
-        for budget in [InputBudget::Refuse, InputBudget::Drop] {
-            let mut server = Server::new(WALLET).with_input_budget(budget);
-            // ten inputs a second for a second, each sent on
-            for step in 0..10u32 {
-                server.input(f64::from(step) * 100.0, moving(step + 1), None);
-                server.tick();
-            }
-            // the uplink stalls for two seconds and then delivers its twenty inputs at once
-            let published = (0..20u32)
-                .filter(|step| server.input(3000.0, moving(100 + step), None).is_some())
-                .count();
-            assert_eq!(published, 16, "{budget:?}");
-            let sent = server.tick();
-            let left = sent.iter().any(|(message, reliable)| {
-                *reliable && matches!(message.message, Some(Message::PlayerLeft(_)))
-            });
-            assert_eq!(left, budget == InputBudget::Refuse, "{budget:?}: {sent:?}");
-            assert_eq!(delta_of(&sent).is_some(), budget == InputBudget::Drop);
-            let after = server.input(3100.0, moving(200), None);
-            assert_eq!(after.is_some(), budget == InputBudget::Drop, "{budget:?}");
-            assert_eq!(server.tick().is_empty(), budget == InputBudget::Refuse);
-        }
-    }
-
     /// past the budget for five seconds on end, inputs dropped one within a second of the last,
-    /// the sender is disconnected even when dropped inputs are
+    /// the sender is disconnected
     #[test]
     fn inputs_past_the_budget_for_long_disconnect_a_dropping_sender() {
-        let mut server = Server::new(WALLET).with_input_budget(InputBudget::Drop);
+        let mut server = Server::new(WALLET);
         let mut gone_at = None;
         // forty inputs a second, twice the budget
         for step in 0..400u32 {

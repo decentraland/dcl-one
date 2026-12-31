@@ -12,6 +12,7 @@ use super::{
     source::Scenario,
     Clip, Net,
 };
+use crate::link_cases::net;
 
 /// The drawn speed is read over this long, seconds.
 const WINDOW: f64 = 0.1;
@@ -82,7 +83,7 @@ fn on_the_ground(long: bool) -> Vec<Scenario> {
     [
         Scenario::walk(),
         Scenario::jog_start_stop(false),
-        Scenario::jog_start_stop(true).over_pulse(),
+        Scenario::jog_start_stop(true),
         Scenario::reverse(),
         Scenario::zigzag(),
     ]
@@ -98,12 +99,7 @@ fn on_the_ground(long: bool) -> Vec<Scenario> {
 }
 
 fn record(scenario: &Scenario, net: &Net, seed: u64, fps: f64) -> Recording {
-    let receiver = CurrentReceiver::new(SOURCE_WALLET);
-    let mut receiver = if scenario.clips_over_pulse {
-        receiver.with_pulse_clips()
-    } else {
-        receiver
-    };
+    let mut receiver = CurrentReceiver::new(SOURCE_WALLET);
     run(scenario, net, Frames::at(fps), seed, &mut receiver)
 }
 
@@ -121,8 +117,8 @@ fn over(scenarios: &[Scenario], net: &Net) -> Disagreement {
 /// runs, no more than the lag of the clips behind their starts and stops.
 #[test]
 fn an_outage_leaves_no_clip_stepping_in_place() {
-    let found = over(&on_the_ground(false), &Net::N9);
-    println!("clip against drawn speed | {} | {found:?}", Net::N9.name);
+    let found = over(&on_the_ground(false), &net("n9"));
+    println!("clip against drawn speed | n9 | {found:?}");
     assert!(found.steps_in_place / 15.0 < 0.3, "{found:?}");
 }
 
@@ -131,23 +127,22 @@ fn an_outage_leaves_no_clip_stepping_in_place() {
 #[ignore = "a table to read, a few minutes long"]
 fn every_network_s_disagreement() {
     let scenarios = on_the_ground(true);
-    for net in [
-        Net::N0,
-        Net::N1,
-        Net::N2,
-        Net::N3,
-        Net::N4,
-        Net::N6,
-        Net::N7,
-        Net::N8,
-        Net::N9,
-        Net::N10,
-        Net::WEAK_SENDER,
+    for case in [
+        "n0",
+        "n1",
+        "n2",
+        "n3",
+        "n4",
+        "n6",
+        "n7",
+        "n8",
+        "n9",
+        "n10",
+        "weak-sender",
     ] {
-        let found = over(&scenarios, &net);
+        let found = over(&scenarios, &net(case));
         println!(
-            "gait table | {} | {} of {} frames ({:.2} %) | slides {:.1} s | steps in place {:.1} s",
-            net.name,
+            "gait table | {case} | {} of {} frames ({:.2} %) | slides {:.1} s | steps in place {:.1} s",
             found.frames,
             found.of,
             100.0 * found.frames as f64 / found.of as f64,
