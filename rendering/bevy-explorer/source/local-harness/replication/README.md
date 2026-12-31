@@ -7,11 +7,10 @@ web client) and two live sessions through a deployed Pulse server.
 | File | What it does |
 | --- | --- |
 | `cases.json` | The one list of cases every layer runs: each hop's network, the movement script, the tier, the layers it is meant for, and the references they compare with |
-| `reference-local.json` | What headed web sessions on a local server measured of `clean` and `n3` with `s62`, on sdk7testscenes 20,40: every metric of `replication_metrics.py` with its spread over the runs, their number and the builds. The rig's tests hold it to these |
+| `reference-local.json` | What headed web sessions on a local server measured of 30 cases, on sdk7testscenes 20,40: every metric of `replication_metrics.py` with its spread over the runs, their number and the builds. The rig's tests hold it to `clean` and `n3` |
 | `rig-table.py` | Sums the rig's `cell` lines into its summary table, or sets two runs' perception measures side by side |
 | `self-replica.mjs` | Plays scripted movements under `/net_impair` conditions in the web client, recording each with `/self_replica` |
 | `self-replica-table.py` | Turns those recordings into the self-replica table |
-| `s62-genesis.txt` | The path a production session's player took playing `s62` from the centre of Genesis parcel -115,-122, which the rig's `s62-genesis` source plays |
 
 Both Python scripts run with [uv](https://docs.astral.sh/uv/) (`uv run <script>`), which installs
 numpy for the table on first use. The recorder needs Node 24 and Chrome; it drives the page through
@@ -56,8 +55,10 @@ way, so a sender that runs past it never comes closer than that: `until_closer_m
 `on-request` (a live run that names it). `ci` is not yet coverage: the rig's cells run the networks `n0` to
 `n4`, `long-path`, `n6` to `n10`, `weak-sender`, `drifting-sender`, `u150-up` and `gap-2s`, and their own
 scenarios of the scripts' movements but `s62`, `j4p`, `aoi-exit`, `shuttle`, `shuttle-6`, `turn-stop`,
-`cold-start`, `turn-into-jump`, `teleport-run` and `ledge`, and the tests of the spec run (below) play `clean`, `wifi-spike`, `pause-1.0`, `pause-3.0` and, with `s62`,
-`n3`. Of every other `ci` case, CI checks only that it maps to the link model or names its `model_gap`. `references` are the recorded sessions the layers compare with:
+`cold-start`, `turn-into-jump`, `teleport-run` and `ledge`, and the tests of the spec run (below) play
+`clean`, `wifi-spike`, `pause-1.0`, `pause-3.0` and, with `s62`, `n3`. Of every other `ci` case, CI
+checks only that it maps to the link model or names its `model_gap`. `references` are the recorded
+sessions the layers compare with:
 `local`, our own server on the measuring machine, and `production`, a deployed one. `path_ms` there is the
 one-way delay to that server. It belongs to the reference, so no case has it, and only a comparison with
 that reference adds it.
@@ -67,47 +68,28 @@ What a case is for, and what the player does in it, is its `about` in the file.
 The moving platforms of the rig (`platform_ride`, `platform_walk`) have no case: keys move no platform.
 A rig cell whose network or scenario is missing from the file fails.
 
-A play of a case against the reference `production` adds its `path_ms` to the sender's uplink, the
-observer's downlink and the observer's uplink that its resync requests take:
-where losses or outages make the observer resync, the round trip decides how long a lost state stays
-lost. On the way down the path comes before the observer's own network: a send reaches the hop's stall
-only after crossing it, and the stall releases it after the hop's own delay, so the path delays the
-stream but lengthens no hole (`LinkSpec::path_ms` in the link model). On the way up it comes after the
-client's network and adds to the hop's delay. Without it the rig and the self replica lag 133 to 150 ms
-less than production on `clean`. The spec run takes the reference from `REPLICATION_SIM_REFERENCE`, the
-self replica from `/net_impair <case> --reference production`; unset, it is `local`. Live sessions on a
-local server compare with `local`; on a deployed server the path is real and the tools add nothing.
+A play of a case against the reference `production` adds its `path_ms` to every hop, the observer's
+resync requests included: past the client's own network on the way up, and ahead of it on the way down,
+so it delays the stream but lengthens no hole (`LinkSpec::path_ms` in `crates/avatar/src/link_sim.rs`).
+The spec run takes the reference from `REPLICATION_SIM_REFERENCE`, the self replica from `/net_impair
+<case> --reference production`; unset, it is `local`, with no path. Live sessions on a local server
+compare with `local`; on a deployed server the path is real and the tools add nothing.
 
-Under the network of a case the live tools play, the models also run the live rig's hosts, its
-sending browser and its connection: a browser client hands each Pulse input to
-its network some milliseconds after the frame that made it (a Gaussian of σ 1.6 ms, and 11 % of
-the inputs held a further 6 ms on average), measured from the relays' logs of five clean headed
-sessions (`crates/avatar/src/link_sim.rs`, `HostPath`), and the clients' WebTransport connection
-probes on both Pulse hops: when no other datagram follows a lost one within the probe timeout (the
-round trip, which is the impaired hop as the way back is clean, with a reference's path both ways, and
-25 ms), QUIC sends two probes, and a burst of losses spends itself on them as the
-relay's loss chain meets every datagram; a lost reliable message goes again once the probes are
-acknowledged, a hop past the probe timeout (on the live relay a lost full state goes again 91 ms
-after it at the median under a 30 ms hop). The observer's client runs its frames back to back on
-one thread, whose event loop reads the browser's datagrams about once a frame, so it takes a Pulse
-message in, and stamps its receipt, 1 to 2 frames after it arrived, 1.5 at the median (on the
-live relay a receipt comes 19, 26 and 35 ms after the datagram's release at the 10th, 50th and
-90th percentiles, never sooner than 17.7 ms). Its playback reads the engine's real clock, the
-instant the previous frame finished rendering, so each receipt leads the clock of the frame that
-reads it by 12 ms, at most a frame (on the live client 10.0, 11.9 and 17.3 ms at the 10th, 50th
-and 90th percentiles at 60 frames a second). A resync request the decoder makes of a delta leaves
-as that frame reads it, and one the playback makes on its next frame:
-on the live relay a request leaves 20 to 25 ms after the delta that made it at the median, and
-the server's next tick answers it 43 to 44 ms later. A native client stamps each message as it
-reads it off the socket. The models' own cases (`scenarios`) run without the hosts;
-`/net_impair <case> --hosts on|off` sets them in the self replica.
+Under a case the live tools play, the models also run what the live rig puts around its network, its
+hosts:
 
-The live tools' relay impairs only the way down to the observer, so in a case they play, and
-under the hosts in any case (`--hosts on`, or a case of the models' own played on a key script
-by `REPLICATION_SIM_SCRIPT`), the models send the observer's resync requests up unstalled and
-without loss, over the reference's path alone; the models' own cases without the hosts send them up a
-hop of the downlink's conditions, as the rig's cells do. `/net_impair <case> --hosts on` plays a
-case of the file as the live tools play it, the models' own among them.
+- the sender's browser holds each input some milliseconds past its frame (`HostPath` in `link_sim.rs`);
+- the WebTransport connection probes after a loss, and sends a lost reliable message again once the
+  probes are acknowledged (`LinkSpec::webtransport`);
+- the observer's web client takes a message in, and stamps it, a frame or two after it arrived
+  (`Loopback::deliver` in `crates/avatar/src/self_replica/loopback.rs`);
+- the observer's resync requests go up unstalled and without loss, for the live relay impairs only the
+  way down.
+
+Each names there what it was measured from. The models' own cases (`scenarios`) run without the hosts,
+their resync requests up a hop of the downlink's conditions, as the rig's cells do. `/net_impair <case>
+--hosts on|off` sets the hosts in the self replica, and a case played on a key script by
+`REPLICATION_SIM_SCRIPT` runs them.
 
 The `shuttle` script sprints 40 m back and forth at 10 m/s and `shuttle-6` covers 24 m at 6 m/s, both
 turning every 4 s, so read their Δv split into the straight and after a turn: most of their samples lie
@@ -120,10 +102,7 @@ link model. `/net_impair <case>` sets a case's network in the self replica,
 so `self-replica.mjs --profiles` takes case names too, and serves the ghost at the case's `tier`. It refuses
 the cases the self replica cannot run (a deployed realm, a wait for a distance), a case with a `hold` under
 a script without the step (`--scenarios j4p` has it), and a single stall (`n4`, `gap-2s`) under a script
-that stays in place. The rig's
-spec run plays the cases' key scripts as the live drivers do (below), and `cargo test -p avatar --lib
-replication_sim::spec_run` fails when its reading of a script's marks, stretches and length moves from
-the file's.
+that stays in place.
 
 ## Reproducing the measurements
 
@@ -188,32 +167,15 @@ worst of its three runs. A scenario of a few seconds is too short for a 5 s wind
 cut at each end, so compare layers on the spec run below. Unset, the cells write and print nothing
 more.
 
-The spec run plays the cases of `cases.json` as the live tools play them: each hop's network of
-the case, its key script (`s62`, `j4p`) expanded step by step as the live drivers press the keys,
-its length and its tier, at 60 observer frames a second. The keys move the source at the movement
-scene's walk, jog and sprint with the camera facing north, `Space` jumps, jumps again in the air and
-opens the glider, and a `move_to` moves the source at one velocity. On the ground each axis moves on
-its own, as in the movement scene (`horizontal.ts`): a held one speeds up at 20 m/s², 25 once keys
-have been held a while, and keeps its speed when its key flips sign; a released one stops at once.
-So a reversal takes one frame, and a turn from one axis to the other starts from rest. The cells'
-scenarios keep turning and slowing at 20 m/s². In the air every source, the cells' included, moves as
-in the scene (`vertical.ts`, `horizontal.ts`), at the numbers the rig reads from its `constants.ts` as
-it compiles: a held key slows the rise and the fall half as much, so a tap from standing rises 1.34 m
-and lands after 0.77 s; an air jump waits 0.32 s from the first press, holds the height for 0.2 s and
-launches at 8 m/s along the keys; the glider opens 0.52 s after the air jump's press at the soonest.
-The source plays under the movement scene, its clips on
-Pulse as the live clients send them: the scene's locomotion clip and its speed follow the scene's
-movement blend, which falls for a third of a second and more after a stop, so a stop lost on the
-way to the observer shows at the next delta, as on the live rig, not after a second of silence.
-A case with a hold is played twice over on one connection, its hold in each play, and the second play
-is written, its times counted from its start: live sessions repeat such a case, so their observer has
-measured the player's delay well before the hold. An observer new to the player halves its delay as the
-jog starts and is still growing it back when the hold comes.
-A case the rig cannot play is printed with the reason
-(`spec <case> | left out: …`): a case of the rig's own scenarios, a deployed realm, a stall the link
-model cannot place, a script step that waits for the observer at a distance (`aoi-exit`), a teleport
-(`teleport-run`), or a start at a place of its own (`ledge`). A
-case's `model_gap` is printed beside its runs. Each run is written as `<case>__60fps_s<seed>.jsonl`:
+The spec run plays the cases of `cases.json` as the live tools play them: each hop's network, the key
+script step by step as the live drivers press the keys, its length and its tier, at 60 observer frames
+a second. The source moves as the movement scene moves a player under those keys, on a live client's
+frame clock, with the scene's clips (`crates/avatar/src/replication_sim/source.rs`; the cells' own
+scenarios keep turning and slowing at 20 m/s² on exact frames). A case with a hold is played twice over
+on one connection and the second play is written, for live sessions repeat such a case and their
+observer has measured the player's delay before the hold. A case the rig cannot play is printed with
+the reason (`spec <case> | left out: …`), and a case's `model_gap` beside its runs. Each run is written
+as `<case>__60fps_s<seed>.jsonl`:
 
 ```sh
 REPLICATION_SIM_DUMP=rig-spec cargo test -p avatar --lib replication_sim::spec_run::tests::spec_run -- --ignored --exact --nocapture > rig-spec.txt
@@ -224,44 +186,15 @@ The second command needs the shared metrics (`replication_metrics.py`,
 https://github.com/decentraland/dcl-one/pull/5196).
 
 `REPLICATION_SIM_CASES=clean,u150-up` runs only those cases; `REPLICATION_SIM_SEEDS` sets how many
-seeds each runs. Unset, that is 20, and 60 for `n3`, the least to compare with recorded sessions: over
-ten, the spread between seeds alone can put a case outside the agreement. `REPLICATION_SIM_SCRIPT=s62`
-plays that script in every case in place of its own, for a network of the rig's own scenarios (`n3`,
-`j30-both`) that live sessions ran with `s62`, as those sessions ran it: under the hosts, with
-the observer's resync requests up unimpaired. `REPLICATION_SIM_REFERENCE=production`
-adds the path to the deployed server, to compare with its sessions. The looped cells repeat a one-off stall in every play, every 5 to 8 s, so
-they are no stand-in for a case whose stall comes once or at random.
-
-`REPLICATION_SIM_SCRIPT=s62-genesis` plays `s62` over the ground the live sessions on a deployed
-server play it on, from the centre of Genesis parcel -115,-122. There the player runs up and
-down the terrain: its speed moves between 2.6 and 9 m/s on a jog, and over its steady motion its
-velocity changes by 0.48 m/s over a tenth of a second at the 90th percentile, where on the flat
-ground of the plain `s62` the source moves at the movement scene's 8 and 10 m/s exactly and
-changes by none. The source keeps the script's keys, facing and clips and moves along `s62-genesis.txt`, the
-path of the moving player of a production session without impairment (30 points a second, each
-moving stretch shifted onto the script's start of it, standing between them), at the velocity
-that path gives. Velocity jumps on a source whose speed holds and on one whose speed changes are
-different measures, so compare a live session on the parcel with the rig on `s62-genesis`, not on
-`s62`.
+seeds each runs (unset, 20, and 60 for `n3`: over ten, the spread between seeds alone can put a case
+outside the agreement). `REPLICATION_SIM_SCRIPT=s62` plays that script in every case in place of its
+own, as the live sessions played `n3` and `j30-both`. `REPLICATION_SIM_REFERENCE=production` adds the
+path to the deployed server, to compare with its sessions. The looped cells repeat a one-off stall in
+every play, so they are no stand-in for a case whose stall comes once or at random.
 
 On `s62` the rig is held to the headed sessions of `reference-local.json`, with no path to a server on
-either side: its jumps and median position error on `clean`, and its lag on `clean` and `n3` (`cargo test -p avatar --lib --
-as_the_local_sessions_do`).
-
-A key script's client renders on the recorded clients' frame clock, and its player moves by each frame's own
-length, as a live client's does. The display refreshes every 16.667 ms; a frame strays 1 ms about its
-refresh, one in five comes later still, by 2 ms on average, and about five frames in a thousand slip the
-clock by 2.5 ms or more, 6.5 ms on average. The slips slide the frames against the server's 50 ms ticks, so a
-run meets many phases between them. With the player kept on the exact frames and only the sends spaced by
-that clock, the observer jumps twice as often as a live one. The player moves by
-each frame of its client's clock for the whole of that frame, its first from standing too, with the keys held
-as the frame begins, as the movement scene steps it; the clock's frames meet the keys at other moments in
-each run, so the runs end their legs at different points of the 6.3 cm position grid, as far on average as
-on the exact frames. The movement scene's clip goes out a frame ahead of the velocity it belongs to as the
-player slows: a walk's stop sends its last velocity from the place it rests at, then its rest a pace of 0.1 s
-later. A start sends two inputs a frame apart, and its jog 300 ms after its walk; a jog's stop sends
-the walk it falls to 33 ms after the player stands. The cells' own scenarios do
-none of this.
+either side: its jumps and median position error on `clean`, and its lag on `clean` and `n3`
+(`cargo test -p avatar --lib -- as_the_local_sessions_do`).
 
 ### The self replica
 
@@ -299,16 +232,6 @@ the sender or the playback. The recorder below opens the page with `?preview`.
    scenario's timeline without a browser; `--headed` shows the window (keep it in front: a
    hidden page stops drawing). Two builds compare with
    `uv run local-harness/replication/self-replica-table.py sr-after --before sr-before`.
-
-   To play where the live sessions on a deployed server play and where the rig's `s62-genesis`
-   source was recorded, from the centre of Genesis parcel -115,-122 over its terrain, add
-   `--base-domain decentraland.org --realm https://realm-provider-ea.decentraland.org/main
-   --position -115,-122 --start -1832,-1944 --scenarios s62`: the page opens on that realm, the
-   recorder teleports the player to the parcel's centre before each cell, as it does to 20,40 on
-   the Locomotion Track, and refuses a cell whose player stands more than 1 m from where the live
-   sessions' player starts (`--start`, world metres east and north). A neighbouring parcel's
-   slopes differ: from -117,-124 the player climbs and descends for almost half its motion where
-   the live sessions' player does for under a third.
 
 Scenarios (`--scenarios`) are the key scripts of `cases.json`, plain key input relative to the camera.
 Without the option it plays the single manoeuvres: `startstop`, `reverse`, `turn90`, `zigzag`,
@@ -372,12 +295,6 @@ Two players through the deployed Pulse server, one watching the other. This is d
 
 Live latency includes the uplink, the server and the downlink, and varies by session more than by
 run.
-
-The measurement sessions on a deployed server play the key scripts of `cases.json` in Genesis
-rather than on the flat Locomotion Track: both clients open on parcel -117,-124
-(`?baseDomain=decentraland.org&position=-117,-124`, no realm), and the moving player starts each
-script at the centre of parcel -115,-122. The terrain there changes the moving player's speed as it climbs and descends, which the
-rig plays with its `s62-genesis` source and the self replica from the same start.
 
 ## Sources
 
