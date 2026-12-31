@@ -5,8 +5,9 @@
 //!
 //! Frames are sampled while the player is in world, the loading screen is hidden and the window
 //! is focused (`SamplingStatus::Sampling`). The frame sampling resumed on is left out, its delta
-//! spanning the pause, and so are the GPU readings of the next
-//! [`GPU_READINGS_SKIPPED_AFTER_RESUME`] sampled frames, which can still be the pause's.
+//! spanning the pause, and so is a frame of [`SUSPENDED_FRAME_SECONDS`] or more, a suspend or a
+//! debugger stop; the GPU readings of the next [`GPU_READINGS_SKIPPED_AFTER_RESUME`] sampled frames
+//! after either are left out too, as they can still be the pause's.
 
 use bevy::prelude::*;
 use common::perf::{
@@ -22,11 +23,15 @@ use super::frame_inputs::{FrameInputs, SessionSignals};
 /// the pause.
 const GPU_READINGS_SKIPPED_AFTER_RESUME: u32 = GPU_FRAME_TIME_RING as u32;
 
+/// A frame this long is a suspend or a debugger stop, not play: it is not sampled.
+const SUSPENDED_FRAME_SECONDS: f64 = 60.0;
+
 /// The sample under way. Written by [`advance_populating_sample_system`] only.
 #[derive(Resource, Debug)]
 pub struct PerformancePopulatingSample {
     status: SamplingStatus,
-    /// This frame's delta was counted: `Sampling`, and not the frame sampling resumed on.
+    /// This frame's delta was counted: `Sampling`, not the frame sampling resumed on and not a
+    /// suspend.
     frame_sampled: bool,
     /// Seconds counted so far; paused time never counts.
     sampled_seconds: f64,
@@ -85,10 +90,11 @@ impl PerformancePopulatingSample {
         let next = paused.map_or(SamplingStatus::Sampling, SamplingStatus::Paused);
         let resumed = next.is_sampling() && !self.status.is_sampling();
         self.status = next;
-        if resumed {
+        let suspended = inputs.frame_delta_seconds >= SUSPENDED_FRAME_SECONDS;
+        if resumed || suspended {
             self.sampled_frames_since_resume = 0;
         }
-        self.frame_sampled = next.is_sampling() && !resumed;
+        self.frame_sampled = next.is_sampling() && !resumed && !suspended;
         if !self.frame_sampled {
             return None;
         }
@@ -283,5 +289,22 @@ mod tests {
         assert_eq!(sample.sampled_seconds(), 0.0);
         assert!(sample.advance(&frame(delta, None), None).is_none());
         assert_eq!(sample.sampled_seconds(), delta);
+    }
+
+    #[test]
+    fn a_suspend_is_not_sampled_and_its_gpu_readings_are_left_out() {
+        let mut sample = PerformancePopulatingSample::new();
+        assert!(sample.advance(&frame(0.125, None), None).is_none());
+        assert!(sample.advance(&frame(0.125, None), None).is_none());
+        assert!(sample.frame_sampled());
+        assert!(sample
+            .advance(&frame(SUSPENDED_FRAME_SECONDS, Some(9.0)), None)
+            .is_none());
+        assert!(!sample.frame_sampled());
+        assert_eq!(sample.sampled_seconds(), 0.125);
+        assert!(sample.advance(&frame(0.125, Some(4.0)), None).is_none());
+        assert!(sample.frame_sampled());
+        assert_eq!(sample.sampled_seconds(), 0.25);
+        assert!(sample.gpu_frame_times_ms.is_empty());
     }
 }

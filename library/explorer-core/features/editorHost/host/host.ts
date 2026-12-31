@@ -63,7 +63,7 @@ export interface DclEditorHostV1 {
   spawnEditorScene: () => Promise<{ hash: string }>
   /** fetch a url under `services.projects` or `services.signed` as the signed-in wallet. Rejects
    *  'not-allowed' for any other url, method or editor metadata, 'cancelled' when the player declines
-   *  an undeploy, and 'not-signed-in' for a guest. */
+   *  an undeploy, and 'not-signed-in' with no stored sign-in. */
   signedFetch: (url: string, init?: SignedFetchInit) => Promise<Response>
   /** fetch `path` (`/values…`, `/players/<address>/values…` or `/env/<key>`) from the previewed
    *  project's storage. Rejects 'not-allowed' for any other path or with no preview open. */
@@ -74,7 +74,7 @@ export interface DclEditorHostV1 {
   /** the open preview has new content (a build landed); its scene server restarts on it. */
   previewChanged: () => void
   /** Ask the player to confirm a Worlds deployment, then sign its entity id. Rejects 'cancelled'
-   *  when declined and 'not-signed-in' for a guest. */
+   *  when declined and 'not-signed-in' with no stored sign-in. */
   signDeployment: (request: DeploymentRequest) => Promise<AuthChainLink[]>
   /** Queue a `Creator Action` event with the page's own (lib/analytics), which the engine posts
    *  with its common fields. Any other event name is dropped. */
@@ -109,7 +109,7 @@ export interface EditorHostDeps {
   features: EditorFeatures
   engineConsole: (line: string) => Promise<string>
   identity: () => { address: string | null; isGuest: boolean }
-  /** The stored identity of the wallet the player is in-world as; null for a guest. */
+  /** The stored identity of the wallet the player is in-world as, a guest's included; null when there is none. */
   login: () => Promise<AuthIdentity | null>
   /** The player's answer to "sign this deployment as `wallet`, for `server`?". */
   confirmDeployment: (request: DeploymentRequest, wallet: string, server: string) => Promise<boolean>
@@ -118,6 +118,9 @@ export interface EditorHostDeps {
   setMode: (mode: EditorHudMode) => void
   showCreatePage: (open: boolean) => void
   travel: (realm: string, parcel?: { x: number; y: number }) => Promise<void>
+  /** Back to the startup lobby, when the scenes were opened from it (one still loading or failed included): no world to
+   *  travel back to. False otherwise. */
+  returnToLobby: () => boolean
   scene: (action: 'spawn' | 'kill', source: string, hash: string) => Promise<void>
 }
 
@@ -176,6 +179,8 @@ let returning: Home | null = null
 // The console line that restores the clock the player had when the editor was opened.
 let clock: Promise<string | null> | null = null
 let published = false
+// leaves the scene the published host has open, for a player who signed out
+let leaveSignedOut = (): void => {}
 let editorAttempts = 0
 let editor: Promise<EditorPackage> | null = null
 // the phone UI as last asked for, before the engine replies, so a leave() in between still switches it off
@@ -281,10 +286,12 @@ function editorMetadata(metadata: Record<string, unknown>): boolean {
   return folded.signer === 'dcl:editor' || (typeof folded.intent === 'string' && folded.intent.startsWith('dcl:editor:'))
 }
 
-/** The console line that puts the clock back, from the engine's reply to a bare `/time`. */
+/** The console line that puts the clock back, from the engine's reply to a bare `/time`: a running
+ *  clock on the day cycle, as the Auto switch does, a stopped one at its hour. */
 function clockRestore(reply: string): string | null {
   const clock = /speed (\S+) \(elapsed: ([\d.]+)\)/.exec(reply)
-  return clock == null ? null : `/time ${Number(clock[2]) / 3600} ${clock[1]}`
+  if (clock == null) return null
+  return Number(clock[1]) === 0 ? `/time ${Number(clock[2]) / 3600} 0` : '/time --day-cycle'
 }
 
 function publishHost(source: EditorSource, pageDir: string, deps: EditorHostDeps, flag: string | boolean): void {
@@ -300,6 +307,8 @@ function publishHost(source: EditorSource, pageDir: string, deps: EditorHostDeps
   let scene: Promise<{ hash: string; realm: string }> | null = null
   let editorHash: string | null = null
   let previewing: string | null = null
+  // counts the scenes opened and left, for an openPreview still waiting to travel
+  let openings = 0
   // the project being previewed (its `b64-` entity id names /preview/<id>-<machine>) or the editor's own scene
   const editedScene = (id: string | undefined): boolean => {
     if (id == null) return false
@@ -343,7 +352,7 @@ function publishHost(source: EditorSource, pageDir: string, deps: EditorHostDeps
     return serverSwitch
   }
 
-  const leave = (): void => {
+  const leave = (signedOut = false): void => {
     w.__bevySetViewportActive?.(true)
     if (phone) {
       phone = false
@@ -362,6 +371,7 @@ function publishHost(source: EditorSource, pageDir: string, deps: EditorHostDeps
       console.error('[editor host] unmount failed', e)
     }
     host.openProject = null
+    openings++
     previewing = null
     editorHash = null
     const spawned = scene
@@ -384,7 +394,8 @@ function publishHost(source: EditorSource, pageDir: string, deps: EditorHostDeps
     deps.setMode('off')
     const back = home
     home = null
-    if (back == null) return
+    // signed out: nobody is left to travel
+    if (back == null || signedOut || deps.returnToLobby()) return
     returning = back
     const parcel = PARCEL.exec(back.position ?? '')
     deps
@@ -432,11 +443,14 @@ function publishHost(source: EditorSource, pageDir: string, deps: EditorHostDeps
       readClock()
       const q = new URLSearchParams(location.search)
       home ??= returning ?? { realm: entryRealm(q), position: q.get('position') }
+      const opening = ++openings
       previewing = projectId
       // no trailing slash: the engine appends /about
       const realm = `${pageDir}preview/${projectId}`
       // before the trip, so the client finds its server there
       await serveScene(realm, position)
+      // left, or another scene opened, while the server started: this trip would still take the player there
+      if (opening !== openings) throw new Error('openPreview: superseded')
       await deps.travel(realm, { x: Number(parcel[1]), y: Number(parcel[2]) })
     },
     spawnEditorScene() {
@@ -539,6 +553,15 @@ function publishHost(source: EditorSource, pageDir: string, deps: EditorHostDeps
     }
   }
   w.__dclEditorHost = host
+  leaveSignedOut = () => {
+    if (previewing != null) leave(true)
+  }
+}
+
+/** The player signed out with the page still loaded: the scene the editor has open is left, one still waiting for its
+ *  server included, so it neither stays over the login nor takes the next account there. */
+export function editorSignedOut(): void {
+  leaveSignedOut()
 }
 
 /** Publish the host (once) and load the editor package (once). Rejects when the package failed

@@ -304,7 +304,7 @@ impl ContractsComponent {
         let addr = address.to_lowercase();
         let addresses = self
             .cache
-            .get_or_fetch((), || self.fetch_whitelist())
+            .get_or_fetch_shared((), || self.fetch_whitelist())
             .await?;
         if addresses.is_empty() {
             // An empty list is never trusted past this call.
@@ -414,6 +414,44 @@ mod tests {
         assert_eq!(name, "accept");
         assert_ne!(name, "content-type");
         assert_eq!(value, "application/json");
+    }
+
+    #[test]
+    fn manager_handover_preserves_registry_domain_and_typed_routes() {
+        use crate::credits::settlement::HANDOVER_MANAGER;
+        use crate::policy_entry::{is_credits_manager, manager_routes};
+        use crate::types::ChainId;
+        let json: Value = serde_json::from_slice(ADDRESSES_JSON).unwrap();
+        let manager: Address = json["matic"]["CreditsManager"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(manager, HANDOVER_MANAGER);
+        assert!(is_credits_manager(ChainId::POLYGON, manager));
+        assert!(!is_credits_manager(ChainId::AMOY, manager));
+        assert_eq!(
+            super::super::meta_tx::audited_domain_for(137, manager).map(|d| d.label),
+            Some("CreditsManager")
+        );
+        let routes = manager_routes(ChainId::POLYGON).unwrap();
+        assert_eq!(routes.chain_id, ChainId::POLYGON);
+        assert_eq!(
+            routes.collection_store,
+            json["matic"]["CollectionStore"]
+                .as_str()
+                .unwrap()
+                .parse::<Address>()
+                .unwrap()
+        );
+        assert_eq!(
+            routes.mana,
+            json["matic"]["MANAToken"]
+                .as_str()
+                .unwrap()
+                .parse::<Address>()
+                .unwrap()
+        );
     }
 
     /// A `CreditsManager_DCL_ONE` this map admits to the relay is, on that chain, a

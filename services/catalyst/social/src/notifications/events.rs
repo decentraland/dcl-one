@@ -16,6 +16,7 @@ use super::store::{NewNotification, community_opt_out, insert_event_notification
 use crate::identity::Address;
 
 const PAGE: i64 = 100;
+const INTERVAL: Duration = Duration::from_secs(60);
 const CATCH_UP_SECONDS: i64 = 3600;
 const PASS_BUDGET: Duration = Duration::from_secs(5);
 const SCAN_BUDGET: Duration = Duration::from_secs(3);
@@ -290,6 +291,11 @@ fn metadata(intent: &Intent, recipient: &Recipient, links: &Links) -> Value {
         _ => (name.to_string(), description),
     };
     let mut metadata = json!({"eventId":intent.event_id,"title":title,"description":description,"name":name,"image":catalyst_explore::node_assets::notice_image_url(text(&intent.event,"image"),links.public_base.as_deref(),&links.asset_base),"link":link,"occurredAt":intent.occurred_at.and_utc().to_rfc3339()});
+    // Whether the event is in a World, which the link's `realm` cannot say;
+    // left out for a snapshot queued before it kept the flag.
+    if let Some(world) = intent.event.get("world").and_then(Value::as_bool) {
+        metadata["world"] = json!(world);
+    }
     if matches!(
         intent.kind.as_str(),
         "events_starts_soon" | "events_started" | "event_created"
@@ -589,24 +595,40 @@ async fn within_scan_budget(
     }
 }
 
-/// Cleanup always receives a turn before scanning/dispatch. Independent scan
+/// Cleanup receives a turn before each scheduled scan. Independent scan
 /// budgets prevent one occurrence kind starving the other. Committed rotation
 /// survives a timed-out page. Non-timeout scan failures surface after dispatch;
 /// expected scan deferrals and maintenance failures are error-logged without
 /// delaying the normal delivery cadence.
 pub async fn run_once(pool: &PgPool, links: &Links, now: NaiveDateTime) -> anyhow::Result<u64> {
-    match tokio::time::timeout(CLEANUP_BUDGET, cleanup(pool, now)).await {
-        Ok(Err(error)) => {
-            tracing::error!(%error, "event intent cleanup deferred")
+    deliver(pool, links, now, true).await
+}
+
+// An approval or edit can make even a short occurrence immediately eligible.
+// Always check starts and reminders. Only the maintenance work can wait.
+async fn deliver(
+    pool: &PgPool,
+    links: &Links,
+    now: NaiveDateTime,
+    maintenance: bool,
+) -> anyhow::Result<u64> {
+    if maintenance {
+        match tokio::time::timeout(CLEANUP_BUDGET, cleanup(pool, now)).await {
+            Ok(Err(error)) => {
+                tracing::error!(%error, "event intent cleanup deferred")
+            }
+            Ok(Ok(())) => {}
+            Err(_) => tracing::error!("event intent cleanup exceeded budget"),
         }
-        Ok(Ok(())) => {}
-        Err(_) => tracing::error!("event intent cleanup exceeded budget"),
     }
     let (reminders, starts, ended) = tokio::join!(
         scan_with_budget(pool, "events_starts_soon", 3600, now),
         scan_with_budget(pool, "events_started", 0, now),
         within_scan_budget("events_ended", async {
-            super::event_ended::run_once(pool, now).await.map(|_| ())
+            if maintenance {
+                super::event_ended::run_once(pool, now).await?;
+            }
+            Ok(())
         }),
     );
     let deadline = tokio::time::Instant::now() + PASS_BUDGET;
@@ -629,20 +651,54 @@ pub async fn run_once(pool: &PgPool, links: &Links, now: NaiveDateTime) -> anyho
     Ok(emitted)
 }
 
+// Discard the hint on takeover, cancellation or failure. Wakes before the
+// deadline retain the same target even during a sustained stream of edits.
+fn maintenance_deadline(
+    cached: Option<(Option<u64>, tokio::time::Instant)>,
+    owner: Option<u64>,
+    now: tokio::time::Instant,
+) -> Option<tokio::time::Instant> {
+    cached.and_then(|(held, due)| (held == owner && due > now).then_some(due))
+}
+
+type Deadline = parking_lot::Mutex<Option<(Option<u64>, tokio::time::Instant)>>;
+
+async fn scheduled_pass(
+    deadline: &Deadline,
+    owner: Option<u64>,
+    run: impl AsyncFnOnce(bool) -> anyhow::Result<u64>,
+) -> anyhow::Result<(u64, Duration)> {
+    let started = tokio::time::Instant::now();
+    let pending = maintenance_deadline(deadline.lock().take(), owner, started);
+    let emitted = run(pending.is_none()).await?;
+    let due = pending.unwrap_or(started + INTERVAL);
+    *deadline.lock() = Some((owner, due));
+    Ok((
+        emitted,
+        due.saturating_duration_since(tokio::time::Instant::now()),
+    ))
+}
+
 pub fn spawn(pool: PgPool, links: Links, jobs: &crate::jobs::Jobs) {
-    jobs.register_delivery(
+    let deadline = std::sync::Arc::new(parking_lot::Mutex::new(None));
+    jobs.register_delivery_with_delay(
         "event-notifications",
-        crate::jobs::PeriodicCfg::every(Duration::from_secs(60))
+        crate::jobs::PeriodicCfg::every(INTERVAL)
             .with_wake(crate::shared::notifications::wake::EVENTS)
             .with_error_backoff(Duration::from_secs(300)),
         move |ctx| {
             let (pool, links) = (pool.clone(), links.clone());
+            let deadline = deadline.clone();
             async move {
-                let emitted = run_once(&pool, &links, Utc::now().naive_utc()).await?;
+                let owner = ctx.lease().map(|lease| lease.acquisition());
+                let (emitted, delay) = scheduled_pass(&deadline, owner, async |maintenance| {
+                    deliver(&pool, &links, Utc::now().naive_utc(), maintenance).await
+                })
+                .await?;
                 if emitted > 0 {
                     ctx.progress(format!("{emitted} event notices emitted"));
                 }
-                Ok(())
+                Ok(delay)
             }
         },
     );
@@ -720,6 +776,108 @@ mod tests {
                 sqlx::query_as(settings).fetch_one(&pool).await.unwrap();
             assert_eq!(restored, baseline);
         }
+    }
+
+    #[test]
+    fn event_wakes_keep_the_deadline_only_for_the_same_owner() {
+        let start = tokio::time::Instant::now();
+        let due = start + INTERVAL;
+        assert_eq!(maintenance_deadline(None, Some(1), start), None);
+        for second in 1..60 {
+            let early = start + Duration::from_secs(second);
+            assert_eq!(
+                maintenance_deadline(Some((Some(1), due)), Some(1), early),
+                Some(due)
+            );
+        }
+        assert_eq!(
+            maintenance_deadline(Some((Some(1), due)), Some(2), start),
+            None
+        );
+        assert_eq!(
+            maintenance_deadline(Some((Some(1), due)), Some(1), due),
+            None
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn burst_wakes_keep_the_deadline_and_failed_or_cancelled_passes_forget_it() {
+        let deadline = Deadline::default();
+        let run = async |maintenance: bool| Ok(u64::from(maintenance));
+        let owner = Some(1);
+        for second in 0..=60 {
+            let (maintenance, delay) = scheduled_pass(&deadline, owner, run).await.unwrap();
+            assert_eq!(maintenance, u64::from(second % 60 == 0));
+            assert_eq!(delay, Duration::from_secs(60 - second % 60));
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        let failed = scheduled_pass(&deadline, owner, async |maintenance| {
+            assert!(!maintenance);
+            anyhow::bail!("failed delivery")
+        })
+        .await;
+        assert!(failed.is_err());
+        assert_eq!(scheduled_pass(&deadline, owner, run).await.unwrap().0, 1);
+        let cancelled = scheduled_pass(&deadline, owner, async |maintenance| {
+            assert!(!maintenance);
+            std::future::pending().await
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), cancelled)
+                .await
+                .is_err()
+        );
+        assert_eq!(scheduled_pass(&deadline, owner, run).await.unwrap().0, 1);
+        assert_eq!(scheduled_pass(&deadline, Some(2), run).await.unwrap().0, 1);
+    }
+
+    #[tokio::test]
+    async fn an_early_wake_drains_intents_and_defers_cleanup_and_ended_accounting() {
+        let Some(pool) = crate::db::scratch::isolated_pool(5).await else {
+            return;
+        };
+        let now = Utc::now().naive_utc();
+        let links = test_links(CDN);
+        let event = Uuid::new_v4().to_string();
+        super::super::event_ended::run_once(&pool, now - Span::minutes(5))
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO social.event_notification_intents(id,event_id,kind,event,local_event,occurred_at) VALUES($1,$2,'event_rejected',$3,false,$4)")
+            .bind(Uuid::new_v4()).bind(&event).bind(json!({"user":HOST,"name":"Round","rejection_reason":"Test"})).bind(now).execute(&pool).await.unwrap();
+        let old = Uuid::new_v4();
+        sqlx::query("INSERT INTO social.event_notification_intents(id,event_id,kind,event,local_event,occurred_at,processed_at) VALUES($1,'old','event_approved','{}',false,$2,$2)")
+            .bind(old).bind(now - Span::days(31)).execute(&pool).await.unwrap();
+        let retained = || {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM social.event_notification_intents WHERE id=$1)",
+            )
+            .bind(old)
+            .fetch_one(&pool)
+        };
+        let end = now - Span::minutes(1);
+        let start = (end - Span::hours(2)).and_utc().to_rfc3339();
+        sqlx::query(
+            "INSERT INTO explore.event (id,name,approved,origin,duration_ms,raw,finish_at)
+                     VALUES ('ended','Past event',true,'local',7200000,$1,$2)",
+        )
+        .bind(json!({"start_at": start}))
+        .bind(end)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let accounted = || {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT FROM social.event_ended_occurrences WHERE event_id='ended')",
+            )
+            .fetch_one(&pool)
+        };
+        assert_eq!(deliver(&pool, &links, now, false).await.unwrap(), 1);
+        assert!(!accounted().await.unwrap());
+        assert!(retained().await.unwrap());
+        assert_eq!(run_once(&pool, &links, now).await.unwrap(), 0);
+        assert!(accounted().await.unwrap());
+        assert!(!retained().await.unwrap());
+        assert_eq!(count(&pool, &event, "event_rejected", HOST).await, 1);
     }
 
     #[tokio::test]
@@ -1645,13 +1803,19 @@ mod tests {
             SELECT $1,id,'event_created',raw,true,$3 FROM explore.event WHERE id=$2")
             .bind(large_intent).bind(&large_event).bind(now).execute(pool).await.unwrap();
         let large_before = std::time::Instant::now();
-        dispatch_page(
+        // A slow machine can pass the statement timeout, and the worker then takes the page again.
+        while let Err(error) = dispatch_page(
             pool,
             &origins("https://example.org", "https://events.decentraland.org"),
             now,
         )
         .await
-        .unwrap();
+        {
+            assert!(
+                timed_out(&error) && large_before.elapsed() < Duration::from_secs(30),
+                "{error:#}"
+            );
+        }
         let (cursor, completed): (String, bool) = sqlx::query_as(
             "SELECT recipient_after,processed_at IS NOT NULL FROM social.event_notification_intents WHERE id=$1",
         ).bind(large_intent).fetch_one(pool).await.unwrap();
@@ -2519,6 +2683,35 @@ mod tests {
         );
         assert_eq!(community["communityName"], "Builders");
         assert_eq!(community["attendee"], member.address);
+    }
+
+    #[test]
+    fn notices_say_whether_the_event_is_in_a_world_when_the_snapshot_does() {
+        let links = test_links("https://example.org");
+        let notice = |event: Value| {
+            metadata(
+                &intent("events_started", event),
+                &recipient(false, false),
+                &links,
+            )
+        };
+        let parcel_link = "https://decentraland.org/jump/events?id=legacy-event&position=0%2C0";
+        let world_link = format!("{parcel_link}&realm=party.dcl.eth");
+        let world = notice(json!({"server":"party.dcl.eth","world":true}));
+        assert_eq!(world["world"], true);
+        assert_eq!(world["link"], world_link);
+        let parcel = notice(json!({"server":"party.dcl.eth","world":false}));
+        assert_eq!(parcel["world"], false);
+        assert_eq!(parcel["link"], parcel_link);
+        // Queued before the snapshot kept the flag: not known, so not said.
+        for event in [
+            json!({"server":"party.dcl.eth"}),
+            json!({"server":"party.dcl.eth","world":null}),
+        ] {
+            let queued = notice(event);
+            assert!(queued.get("world").is_none());
+            assert_eq!(queued["link"], world_link);
+        }
     }
 
     /// `Event/cron.ts:51-83`: an occurrence starting within the next hour is

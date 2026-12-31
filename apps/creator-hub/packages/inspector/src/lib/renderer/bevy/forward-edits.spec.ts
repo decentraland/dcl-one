@@ -136,6 +136,156 @@ describe('createForwardEditBridge', () => {
     });
   });
 
+  describe('when the engine replaced the pinned scene instance', () => {
+    const FROZEN = 'tick: 3\nstatus: blocked({"frozen"})\nbroken: false';
+    let pinned: boolean;
+    let status: string;
+    let accepted: Array<{ cmd: string; args: string[] }>;
+    let lost: string[];
+    let errors: string[];
+    let reloads: string[];
+    let losing: ReturnType<typeof createForwardEditBridge>;
+    let ground: Entity;
+
+    const shownModels = () =>
+      accepted
+        .filter(s => s.cmd === 'set_component' && s.args[1] === 'GltfContainer')
+        .map(s => JSON.parse(s.args[2]).src);
+
+    const paint = async (src: string) => {
+      components.GltfContainer(ctx.engine).createOrReplace(ground, { src });
+      await ctx.engine.update(1);
+      await vi.advanceTimersByTimeAsync(300);
+    };
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      vi.spyOn(console, 'debug').mockImplementation(() => {});
+      pinned = true;
+      status = FROZEN;
+      accepted = [];
+      lost = [];
+      errors = [];
+      reloads = [];
+      ground = ctx.engine.addEntity();
+      losing = createForwardEditBridge({
+        context: ctx,
+        engineWindow,
+        shouldForward: () => true,
+        send: async (cmd, args) => {
+          if (!pinned) {
+            throw new Error('active inspection scene no longer exists; use /set_scene to update');
+          }
+          if (cmd === 'scene_stats') return status;
+          accepted.push({ cmd, args });
+          return '';
+        },
+        onSceneLost: cmd => lost.push(cmd),
+        requestReload: reason => reloads.push(reason),
+        onError: label => errors.push(label),
+      });
+      await paint('ground.1.glb');
+      pinned = false;
+    });
+
+    afterEach(() => {
+      losing.disconnect();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    it('should hold the refused edits and send them, in order, once a scene is pinned', async () => {
+      await paint('ground.2.glb');
+      await paint('ground.3.glb');
+      expect(lost).toEqual(['scene_content']);
+      expect(shownModels()).toEqual(['ground.1.glb']);
+
+      pinned = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(shownModels()).toEqual(['ground.1.glb', 'ground.2.glb', 'ground.3.glb']);
+      expect(errors).toEqual([]);
+    });
+
+    it('should send them once the scene is pinned again, even if it plays already', async () => {
+      await paint('ground.2.glb');
+      status = 'tick: 9\nstatus: running\nbroken: false';
+      pinned = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(shownModels()).toEqual(['ground.1.glb']);
+
+      losing.releaseHeldEdits();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(shownModels()).toContain('ground.2.glb');
+      await vi.advanceTimersByTimeAsync(70_000);
+      expect(errors).toEqual([]);
+    });
+
+    it('should notice a second loss too', async () => {
+      await paint('ground.2.glb');
+      pinned = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      pinned = false;
+      await paint('ground.3.glb');
+      expect(lost).toHaveLength(2);
+
+      pinned = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(shownModels().at(-1)).toBe('ground.3.glb');
+    });
+
+    describe('and an entity is deleted while it is gone', () => {
+      let crate: Entity;
+
+      const recover = async () => {
+        pinned = true;
+        losing.releaseHeldEdits();
+        losing.reconcileAfterReplacement();
+        await vi.advanceTimersByTimeAsync(1000);
+      };
+      const restore = async () => {
+        ctx.Name.create(crate, { value: 'Crate' });
+        await ctx.engine.update(1);
+        await vi.advanceTimersByTimeAsync(300);
+      };
+      const sentFor = (cmd: string) =>
+        accepted.filter(s => s.cmd === cmd && s.args.includes(String(crate)));
+
+      beforeEach(async () => {
+        pinned = true;
+        crate = ctx.engine.addEntity();
+        await restore();
+        accepted.length = 0;
+        pinned = false;
+        // The delete is the command that notices the loss.
+        ctx.Name.deleteFrom(crate);
+        await ctx.engine.update(1);
+        await vi.advanceTimersByTimeAsync(300);
+      });
+
+      it('should ask for a reload when it is restored after the recovery', async () => {
+        expect(lost).toEqual(['delete_entity']);
+        await recover();
+        expect(sentFor('delete_entity')).toHaveLength(1);
+
+        await restore();
+        expect(reloads).toHaveLength(1);
+        expect(sentFor('new_entity')).toEqual([]);
+      });
+
+      it('should leave it to the reload when it is restored before the recovery', async () => {
+        await restore();
+        await recover();
+        expect(reloads.length).toBeGreaterThan(0);
+        expect(sentFor('new_entity')).toEqual([]);
+
+        losing.noteReloadStarted(1);
+        losing.reconcileAfterReload(1);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(sentFor('new_entity')).toHaveLength(1);
+      });
+    });
+  });
+
   describe('when an entity is deleted', () => {
     it('should send delete_entity', async () => {
       const entity = ctx.engine.addEntity();
@@ -145,33 +295,7 @@ describe('createForwardEditBridge', () => {
 
       ctx.engine.removeEntity(entity);
       await ctx.engine.update(1);
-
-      expect(sent).toContainEqual({ cmd: 'delete_entity', args: [String(entity)] });
-    });
-  });
-
-  describe('when a Name component is deleted (undo of an add, without a DELETE_ENTITY)', () => {
-    it('should send delete_entity so a mirrored engine drops the whole entity (#1460)', async () => {
-      const GltfContainer = components.GltfContainer(ctx.engine);
-      const entity = ctx.engine.addEntity();
-      ctx.Transform.create(entity, {
-        ...IDENTITY,
-        position: { x: 0, y: 0, z: 0 },
-        parent: ctx.engine.RootEntity,
-      });
-      GltfContainer.create(entity, { src: 'assets/car.glb', visibleMeshesCollisionMask: 3 });
-      ctx.Name.create(entity, { value: 'Car' });
-      await ctx.engine.update(1);
       await new Promise(r => setTimeout(r, 0));
-      sent.length = 0;
-
-      // Undo reverts an add by deleting each component one-by-one — including Name —
-      // and never calls removeEntity, so no DELETE_ENTITY is emitted. The Name delete
-      // must still tear the entity down in the mirrored engine.
-      ctx.Transform.deleteFrom(entity);
-      GltfContainer.deleteFrom(entity);
-      ctx.Name.deleteFrom(entity);
-      await ctx.engine.update(1);
 
       expect(sent).toContainEqual({ cmd: 'delete_entity', args: [String(entity)] });
     });
@@ -751,6 +875,160 @@ describe('createForwardEditBridge', () => {
     });
   });
 
+  describe('when a file is still missing from the content map after the wait', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('should take the model off and set it again once the file is listed', async () => {
+      const lateSent: Array<{ cmd: string; args: string[] }> = [];
+      const lateCtx = new BevySceneContext();
+      let listed = false;
+      const lateBridge = createForwardEditBridge({
+        context: lateCtx,
+        engineWindow,
+        shouldForward: () => true,
+        send: async (cmd, args) => {
+          lateSent.push({ cmd, args });
+          if (cmd === 'scene_content') {
+            return JSON.stringify(listed ? ['assets/terrain/chunks/0_0.abc.glb'] : []);
+          }
+          return '';
+        },
+      });
+
+      const GltfContainer = components.GltfContainer(lateCtx.engine);
+      const entity = lateCtx.engine.addEntity();
+      GltfContainer.create(entity, { src: 'assets/terrain/chunks/0_0.abc.glb' });
+      await lateCtx.engine.update(1);
+      await vi.advanceTimersByTimeAsync(4_000);
+
+      const sets = () =>
+        lateSent.filter(s => s.cmd === 'set_component' && s.args[1] === 'GltfContainer');
+      expect(sets()).toHaveLength(1);
+      expect(lateSent.some(s => s.cmd === 'delete_component')).toBe(false);
+
+      listed = true;
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      const removeIdx = lateSent.findIndex(
+        s => s.cmd === 'delete_component' && s.args[1] === 'GltfContainer',
+      );
+      expect(removeIdx).toBeGreaterThan(-1);
+      expect(sets()).toHaveLength(2);
+      expect(lateSent.lastIndexOf(sets()[1])).toBeGreaterThan(removeIdx);
+      expect(sets()[1].args).toEqual(sets()[0].args);
+
+      lateBridge.disconnect();
+      lateCtx.dispose();
+    });
+
+    it('should not reload a model the entity has since replaced', async () => {
+      const lateSent: Array<{ cmd: string; args: string[] }> = [];
+      const lateCtx = new BevySceneContext();
+      const lateBridge = createForwardEditBridge({
+        context: lateCtx,
+        engineWindow,
+        shouldForward: () => true,
+        send: async (cmd, args) => {
+          lateSent.push({ cmd, args });
+          if (cmd === 'scene_content') return JSON.stringify(['assets/b.glb']);
+          return '';
+        },
+      });
+      const GltfContainer = components.GltfContainer(lateCtx.engine);
+      const entity = lateCtx.engine.addEntity();
+      GltfContainer.create(entity, { src: 'assets/missing.glb' });
+      await lateCtx.engine.update(1);
+      await vi.advanceTimersByTimeAsync(4_000);
+      GltfContainer.createOrReplace(entity, { src: 'assets/b.glb' });
+      await lateCtx.engine.update(1);
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(lateSent.filter(s => s.cmd === 'delete_component')).toHaveLength(0);
+
+      lateBridge.disconnect();
+      lateCtx.dispose();
+    });
+
+    describe('and the model is removed before the file is listed (an undo of the add)', () => {
+      it('should not set the model again once the file is listed', async () => {
+        const lateSent: Array<{ cmd: string; args: string[] }> = [];
+        const lateCtx = new BevySceneContext();
+        let listed = false;
+        const lateBridge = createForwardEditBridge({
+          context: lateCtx,
+          engineWindow,
+          shouldForward: () => true,
+          send: async (cmd, args) => {
+            lateSent.push({ cmd, args });
+            if (cmd === 'scene_content') {
+              return JSON.stringify(listed ? ['assets/terrain/chunks/0_0.abc.glb'] : []);
+            }
+            return '';
+          },
+        });
+        const GltfContainer = components.GltfContainer(lateCtx.engine);
+        const entity = lateCtx.engine.addEntity();
+        GltfContainer.create(entity, { src: 'assets/terrain/chunks/0_0.abc.glb' });
+        await lateCtx.engine.update(1);
+        await vi.advanceTimersByTimeAsync(4_000);
+        GltfContainer.deleteFrom(entity);
+        await lateCtx.engine.update(1);
+        const removedAt = lateSent.length;
+
+        listed = true;
+        await vi.advanceTimersByTimeAsync(40_000);
+
+        expect(
+          lateSent
+            .slice(removedAt)
+            .filter(s => s.cmd === 'set_component' && s.args[1] === 'GltfContainer'),
+        ).toHaveLength(0);
+
+        lateBridge.disconnect();
+        lateCtx.dispose();
+      });
+    });
+
+    describe('and the model is removed while its file is still awaited', () => {
+      it('should drop the set instead of sending it after the removal', async () => {
+        const lateSent: Array<{ cmd: string; args: string[] }> = [];
+        const lateCtx = new BevySceneContext();
+        const lateBridge = createForwardEditBridge({
+          context: lateCtx,
+          engineWindow,
+          shouldForward: () => true,
+          send: async (cmd, args) => {
+            lateSent.push({ cmd, args });
+            return cmd === 'scene_content' ? JSON.stringify([]) : '';
+          },
+        });
+        const GltfContainer = components.GltfContainer(lateCtx.engine);
+        const entity = lateCtx.engine.addEntity();
+        GltfContainer.create(entity, { src: 'assets/terrain/chunks/0_0.abc.glb' });
+        await lateCtx.engine.update(1);
+        await vi.advanceTimersByTimeAsync(1_000);
+        GltfContainer.deleteFrom(entity);
+        await lateCtx.engine.update(1);
+        await vi.advanceTimersByTimeAsync(40_000);
+
+        expect(
+          lateSent.filter(s => s.cmd === 'set_component' && s.args[1] === 'GltfContainer'),
+        ).toHaveLength(0);
+        expect(
+          lateSent.some(s => s.cmd === 'delete_component' && s.args[1] === 'GltfContainer'),
+        ).toBe(true);
+
+        lateBridge.disconnect();
+        lateCtx.dispose();
+      });
+    });
+  });
+
   describe('when an editor Placeholder is written (#1372)', () => {
     it('should forward it as a GltfContainer pointed at the placeholder src', async () => {
       const entity = ctx.engine.addEntity();
@@ -853,8 +1131,7 @@ describe('createForwardEditBridge', () => {
       ctx.Name.create(entity, { value: 'Trigger Area' });
       ctx.editorComponents.Placeholder.create(entity, { src: 'assets/placeholder.glb' });
       await ctx.engine.update(1);
-      await Promise.resolve();
-      await Promise.resolve();
+      await new Promise(r => setTimeout(r, 0));
       sent.length = 0;
 
       ctx.editorComponents.Placeholder.deleteFrom(entity);
@@ -2045,6 +2322,26 @@ describe('createForwardEditBridge', () => {
         });
       });
 
+      describe('and the engine then replaces the scene with one that predates the edit', () => {
+        it('should show the edited value on the next Play', async () => {
+          bridge.refreshEngineScene();
+          await drain();
+          const LightSource = components.LightSource(ctx.engine);
+          LightSource.create(ctx.engine.RootEntity, { active: true, intensity: 3 });
+          await ctx.engine.update(1);
+          await drain();
+
+          snapshot = { '0': { LightSource: { active: true, intensity: 1 } } };
+          bridge.reconcileAfterReplacement();
+          await drain();
+          sent.length = 0;
+          play();
+          await drain();
+
+          expect(rootSets().LightSource).toMatchObject({ active: true, intensity: 3 });
+        });
+      });
+
       describe('and it is edited again while the Stop reload runs', () => {
         it('should show the latest edit on the next Play, not the reloaded value', async () => {
           bridge.refreshEngineScene();
@@ -2256,6 +2553,130 @@ describe('createForwardEditBridge', () => {
           expect(visibilityWrites()).toEqual([[String(hiddenModel), { visible: true }]]);
         });
       });
+    });
+  });
+
+  describe('when an editor tool shows a preview model (setGltfOverride)', () => {
+    const settle = () => new Promise(r => setTimeout(r, 0));
+    const gltfWrites = (entity: number) =>
+      sent
+        .filter(
+          s =>
+            s.cmd === 'set_component' &&
+            s.args[0] === String(entity) &&
+            s.args[1] === 'GltfContainer',
+        )
+        .map(s => JSON.parse(s.args[2]));
+
+    it('should draw the preview file with the authored settings and leave the scene alone', async () => {
+      const GltfContainer = components.GltfContainer(ctx.engine);
+      const entity = ctx.engine.addEntity();
+      GltfContainer.create(entity, {
+        src: 'assets/terrain/0_0.a.glb',
+        visibleMeshesCollisionMask: 2,
+      });
+      await ctx.engine.update(1);
+      await settle();
+
+      bridge.setGltfOverride(entity, 'assets/terrain/0_0.b.glb');
+      await settle();
+
+      const last = gltfWrites(entity).at(-1);
+      expect(last.src).toBe('assets/terrain/0_0.b.glb');
+      expect(last.visibleMeshesCollisionMask & 2).toBe(2);
+      expect(GltfContainer.get(entity).src).toBe('assets/terrain/0_0.a.glb');
+    });
+
+    it('should keep the preview when the authored model is written meanwhile', async () => {
+      const GltfContainer = components.GltfContainer(ctx.engine);
+      const entity = ctx.engine.addEntity();
+      GltfContainer.create(entity, { src: 'a.glb' });
+      await ctx.engine.update(1);
+      bridge.setGltfOverride(entity, 'preview.glb');
+      GltfContainer.getMutable(entity).src = 'c.glb';
+      await ctx.engine.update(1);
+      await settle();
+
+      expect(gltfWrites(entity).at(-1).src).toBe('preview.glb');
+    });
+
+    it('should draw the authored model again when the preview is reset', async () => {
+      const GltfContainer = components.GltfContainer(ctx.engine);
+      const entity = ctx.engine.addEntity();
+      GltfContainer.create(entity, { src: 'a.glb' });
+      await ctx.engine.update(1);
+      bridge.setGltfOverride(entity, 'preview.glb');
+      await settle();
+      bridge.setGltfOverride(entity, null);
+      await settle();
+
+      expect(gltfWrites(entity).at(-1).src).toBe('a.glb');
+    });
+
+    it('should send nothing for a reset with no preview shown', async () => {
+      const entity = ctx.engine.addEntity();
+      sent = [];
+      bridge.setGltfOverride(entity, null);
+      await settle();
+      expect(sent).toEqual([]);
+    });
+
+    it('should load a late model again only while the entity still has it', async () => {
+      const GltfContainer = components.GltfContainer(ctx.engine);
+      const entity = ctx.engine.addEntity();
+      GltfContainer.create(entity, { src: 'b.glb' });
+      await ctx.engine.update(1);
+      await settle();
+      const removals = () =>
+        sent.filter(s => s.cmd === 'delete_component' && s.args[0] === String(entity)).length;
+
+      bridge.reloadModel(entity, 'a.glb');
+      await settle();
+      expect(removals()).toBe(0);
+
+      bridge.reloadModel(entity, 'b.glb');
+      await settle();
+      expect(removals()).toBe(1);
+    });
+  });
+
+  describe('when an editor tool hides entities (setToolHidden)', () => {
+    const settle = () => new Promise(r => setTimeout(r, 0));
+    const visibility = (entity: number) =>
+      sent
+        .filter(
+          s =>
+            s.cmd === 'set_component' &&
+            s.args[0] === String(entity) &&
+            s.args[1] === 'VisibilityComponent',
+        )
+        .map(s => JSON.parse(s.args[2]).visible);
+
+    it('should hide them and show them again', async () => {
+      const entity = ctx.engine.addEntity();
+      bridge.setToolHidden([entity], true);
+      await settle();
+      bridge.setToolHidden([entity], false);
+      await settle();
+      expect(visibility(entity)).toEqual([false, true]);
+    });
+
+    it('should keep an editor-hidden entity hidden when the tool shows it', async () => {
+      const entity = ctx.engine.addEntity();
+      ctx.editorComponents.Hide.create(entity, { value: true });
+      await ctx.engine.update(1);
+      await settle();
+      bridge.setToolHidden([entity], true);
+      bridge.setToolHidden([entity], false);
+      await settle();
+      expect(visibility(entity).at(-1)).toBe(false);
+    });
+
+    it('should send nothing when the state does not change', async () => {
+      const entity = ctx.engine.addEntity();
+      bridge.setToolHidden([entity], false);
+      await settle();
+      expect(visibility(entity)).toEqual([]);
     });
   });
 

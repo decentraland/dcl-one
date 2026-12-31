@@ -180,7 +180,7 @@ describe("parseStatusServices", () => {
     ["a null entry", JSON.stringify([null])],
     ["two entries with the same name", JSON.stringify([{ name: "A", url: URL_A }, { name: " A", url: URL_B }])],
   ])("when the value is %s", (_label, raw) => {
-    it("should fall back to the production services", () => {
+    it("should fall back to the local services", () => {
       expect(parseStatusServices(raw)).toBe(DEFAULT_STATUS_SERVICES);
     });
   });
@@ -194,7 +194,7 @@ describe("parseStatusPageUrl", () => {
   });
 
   describe.each([undefined, "", "javascript:alert(1)", "http://status.example/"])("when the value is %s", (raw) => {
-    it("should fall back to the production status page", () => {
+    it("should fall back to the local status page", () => {
       expect(parseStatusPageUrl(raw)).toBe(DEFAULT_STATUS_PAGE_URL);
     });
   });

@@ -6,6 +6,14 @@ import type { ProfilePhoto } from "@/data/lib/catalyst/social/photos";
 
 import { usePhotoActions } from "./usePhotoActions";
 
+const copy = {
+  shareText: "Share",
+  linkCopied: "Copied",
+  copyFallback: "Copy manually",
+  downloadStarted: "Downloading",
+  downloadFailed: "Could not download",
+};
+
 const photo = {
   id: "11111111-1111-4111-8111-111111111111",
   url: "https://photos.example/photo.png",
@@ -31,16 +39,18 @@ describe("when sharing from the configured public origin", () => {
 
   it("should copy the same direct URL advertised by the X link", async () => {
     writeText.mockResolvedValueOnce(undefined);
-    const { result } = renderHook(() => usePhotoActions(photo, true, "https://reels.example"));
+    const { result } = renderHook(() => usePhotoActions(photo, true, copy, "https://reels.example"));
     await act(async () => result.current.onCopy?.());
     expect(writeText).toHaveBeenCalledWith(shareUrl);
+    expect(result.current.announcement).toBe(copy.linkCopied);
+    expect(new URL(result.current.shareHref!).searchParams.get("text")).toBe(copy.shareText);
     expect(new URL(result.current.shareHref!).searchParams.get("url")).toBe(shareUrl);
   });
 
   it("should announce another successful copy and dismiss temporary feedback", async () => {
     vi.useFakeTimers();
     writeText.mockResolvedValue(undefined);
-    const { result } = renderHook(() => usePhotoActions(photo, true, "https://reels.example"));
+    const { result } = renderHook(() => usePhotoActions(photo, true, copy, "https://reels.example"));
     await act(async () => result.current.onCopy?.());
     const firstAnnouncement = result.current.announcementVersion;
     await act(async () => result.current.onCopy?.());
@@ -51,8 +61,9 @@ describe("when sharing from the configured public origin", () => {
 
   it("should expose the direct URL as fallback when clipboard access fails", async () => {
     writeText.mockRejectedValueOnce(new Error("Denied"));
-    const { result } = renderHook(() => usePhotoActions(photo, true, "https://reels.example"));
+    const { result } = renderHook(() => usePhotoActions(photo, true, copy, "https://reels.example"));
     await act(async () => result.current.onCopy?.());
+    expect(result.current.announcement).toBe(copy.copyFallback);
     expect(result.current.copyFallbackHref).toBe(shareUrl);
   });
 });
@@ -68,17 +79,17 @@ describe("when downloading a photo", () => {
   it("should cancel the unused body of a failed response and announce the failure", async () => {
     const cancel = vi.fn().mockResolvedValue(undefined);
     fetchImage.mockResolvedValueOnce({ ok: false, body: { cancel } });
-    const { result } = renderHook(() => usePhotoActions(photo, true));
+    const { result } = renderHook(() => usePhotoActions(photo, true, copy));
     await act(async () => result.current.onDownload?.());
     expect(cancel).toHaveBeenCalledOnce();
-    expect(result.current.announcement).toMatch(/could not download/i);
+    expect(result.current.announcement).toBe(copy.downloadFailed);
   });
 
   it("should reject a successful response carrying a non-image MIME type", async () => {
     fetchImage.mockResolvedValueOnce(new Response("<html>", { headers: { "Content-Type": "text/html" } }));
-    const { result } = renderHook(() => usePhotoActions(photo, true));
+    const { result } = renderHook(() => usePhotoActions(photo, true, copy));
     await act(async () => result.current.onDownload?.());
-    expect(result.current.announcement).toMatch(/could not download/i);
+    expect(result.current.announcement).toBe(copy.downloadFailed);
   });
 
   it("should ignore duplicate activation and abort when the photo changes", async () => {
@@ -86,7 +97,7 @@ describe("when downloading a photo", () => {
       (_url, { signal }: { signal: AbortSignal }) =>
         new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })),
     );
-    const { result, rerender } = renderHook(({ current }) => usePhotoActions(current, true), {
+    const { result, rerender } = renderHook(({ current }) => usePhotoActions(current, true, copy), {
       initialProps: { current: photo },
     });
     act(() => {

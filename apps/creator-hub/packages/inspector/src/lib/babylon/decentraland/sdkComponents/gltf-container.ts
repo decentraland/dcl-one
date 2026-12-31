@@ -13,6 +13,7 @@ import type { ComponentOperation } from '../component-operations';
 import { EcsEntity } from '../EcsEntity';
 import type { SceneContext } from '../SceneContext';
 import { CAMERA, PLAYER } from '../../../sdk/tree';
+import { toggleSelection } from '../editorComponents/selection';
 import { applyVideoPlayerMaterialToGltf } from './video-player';
 
 let sceneContext: WeakRef<SceneContext>;
@@ -202,6 +203,9 @@ export function removeGltf(entity: EcsEntity) {
     entity.gltfContainer.parent = null;
     entity.gltfContainer.dispose(false, true);
     delete entity.gltfContainer;
+    // The next model has a size of its own.
+    entity.boundingInfoMesh?.dispose();
+    delete entity.boundingInfoMesh;
   }
 
   if (entity.gltfAssetContainer) {
@@ -249,7 +253,7 @@ async function tryLoadGltfAsync(sceneId: string, entity: EcsEntity, filePath: st
         return;
       }
 
-      processGLTFAssetContainer(assetContainer);
+      processGLTFAssetContainer(assetContainer, filePath);
 
       /*
         The purpose of this is to solve the following issue:
@@ -275,6 +279,9 @@ async function tryLoadGltfAsync(sceneId: string, entity: EcsEntity, filePath: st
       entity.resolveGltfPathLoading(filePath);
       entity.setGltfAssetContainer(assetContainer);
       entity.generateBoundingBox();
+      // A model swapped under a selected entity is highlighted like the one it replaces.
+      const { Selection } = entity.context.deref()?.editorComponents ?? {};
+      if (Selection?.has(entity.entityId) && !entity.isLocked()) toggleSelection(entity, true);
 
       // Apply video player material if entity has VideoPlayer component
       void applyVideoPlayerMaterialToGltf(entity);
@@ -355,7 +362,28 @@ export function loadBundledGltf(
   });
 }
 
-export function processGLTFAssetContainer(assetContainer: BABYLON.AssetContainer) {
+/** Names of the terrain tool's water materials (`water_lake`, `ripples_swamp_border`, ...). */
+const TERRAIN_WATER_MATERIAL = /^(water|ripples)_(lake|tropical|swamp)(_border)?$/;
+/** The terrain tool's water models: only these are dimmed, never a creator's own model. */
+export const TERRAIN_WATER_FILE = /^assets\/terrain\/chunks\/water-[^/]+\.glb$/i;
+/** How much of the sky the terrain tool's water reflects here. */
+export const TERRAIN_WATER_ENVIRONMENT = 0.25;
+
+/**
+ * This editor's sky is far brighter than Explorer's, so at full strength its
+ * reflection washes the terrain tool's water out to white (a swamp most of all).
+ * Dimming it here keeps the water the colour Explorer shows.
+ */
+export function dimTerrainWater(material: BABYLON.Material) {
+  if (material instanceof BABYLON.PBRMaterial && TERRAIN_WATER_MATERIAL.test(material.name))
+    material.environmentIntensity = TERRAIN_WATER_ENVIRONMENT;
+}
+
+export function processGLTFAssetContainer(
+  assetContainer: BABYLON.AssetContainer,
+  filePath?: string,
+) {
+  const terrainWater = filePath !== undefined && TERRAIN_WATER_FILE.test(filePath);
   assetContainer.meshes.forEach(mesh => {
     if (mesh instanceof BABYLON.Mesh) {
       if (mesh.geometry && !assetContainer.geometries.includes(mesh.geometry)) {
@@ -406,6 +434,7 @@ export function processGLTFAssetContainer(assetContainer: BABYLON.AssetContainer
         }
       }
     }
+    if (terrainWater) dimTerrainWater(material);
   });
 
   for (const ag of assetContainer.animationGroups) {

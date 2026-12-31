@@ -3,7 +3,7 @@
 // balances, offer and flags. Gates hold the wallet's prompts and the relay's answers until a step releases them, so the
 // screens between are captured; what the flow sent, signed and got back is read from the stand-ins' own records.
 import type { ReactNode } from "react";
-import { decodeFunctionData, type Hex } from "viem";
+import { decodeFunctionData, encodeFunctionResult, type Hex } from "viem";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { setShopClient } from "@shop/api/document-client";
@@ -32,11 +32,12 @@ import type { HostShopFlags } from "@dcl/one-ui/apps/shop/flags";
 import { setShopChainReader } from "@/data/lib/shop/checkout/chain/rpc";
 import type { OfferFetcher } from "@shop/cart/revalidate";
 import { setRpcTransport } from "@/features/shop/market/lib/rpc";
-import { LEGACY_MARKETPLACE_ABI } from "@shop/market/lib/contracts";
+import { ERC721_ABI as TOKEN_ABI, LEGACY_MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { ShopProviders, ShopTopBar } from "@/routes/shop/host";
 import ShopChromeHost from "@/routes/shop/frames/ShopChrome";
 import { ItemDetailRoute } from "@/features/shop/detail/ItemDetail";
 import CartPage from "@/features/shop/checkout/CartPage";
+import SuccessPage from "@/features/shop/history/SuccessPage";
 import { createDemo, type DemoScenario } from "@/features/shop/checkout/demo";
 import { catalogTransport, type CatalogAnswers, type SessionKind } from "@/features/shop/discovery/fixtures";
 
@@ -52,6 +53,11 @@ export type BuyScenario = {
   catalog?: CatalogAnswers;
   /** MANA the buyer holds, by chain. */
   mana?: Partial<Record<137 | 1, bigint>>;
+  /**
+   * The token's open order on its chain's legacy marketplace, as the chain answers it while the purchase is under way.
+   * `sold`: somebody else buys it while this buyer's approval confirms.
+   */
+  order?: { seller: string; price: bigint; sold?: boolean };
   /** The checkout's stand-ins: Credits balance, card switch, authorization, relay, receipts, the wallet's chain. */
   checkout?: Omit<DemoScenario, "session" | "lines" | "path" | "storage">;
   /** Gates held until a step releases them: each wallet prompt (signature or transaction), each relay answer. */
@@ -62,31 +68,17 @@ export type BuyScenario = {
   declared?: HostShopFlags;
   /** How each transaction the wallet sends itself ends on chain, in order (the relay's are `checkout.confirm`): mined, unless said. */
   mined?: ("success" | "reverted")[];
-  /** The wallet refuses its first prompt, as a buyer pressing Reject. */
-  declines?: boolean;
+  /** The wallet refuses a prompt, as a buyer pressing Reject: its first one, or the one after the MANA approval is mined. */
+  declines?: "first" | "after-approval";
   /**
    * The effects' negative controls only: what the app sends, changed on its way to the stand-ins, as a bug sending it
    * elsewhere would. `to` swaps a transaction's destination (one address for another), `chain` the chain a signature is
    * for, `relayed` an address inside the call the relay is given.
    */
   tamper?: { to?: readonly [string, string]; chain?: number; relayed?: readonly [string, string] };
-  /**
-   * The flow ends on the cart with nothing on screen to say what its last press did (a checkout that sends nothing): its
-   * effects also read the cart off the page, the lines it still lists and whether it still shows the repricing notice
-   * that a Checkout press clears.
-   */
-  endsOnCart?: boolean;
   /** The effects' negative controls only: the `press`th press of the control named `button` never reaches the page. */
   swallow?: { button: RegExp; press: number };
 };
-
-/** What the page shows of the cart: the lines it lists, and whether its repricing notice is up. */
-function cartShown() {
-  return {
-    lines: [...document.querySelectorAll(".shop-cartline")].map((line) => line.getAttribute("aria-label")),
-    repriced: document.querySelector('[data-testid="cart-repriced"]') !== null,
-  };
-}
 
 // The listener the last mounted scenario's `swallow` added, removed when the next one mounts.
 let swallowing: AbortController | null = null;
@@ -129,8 +121,14 @@ function loud(transport: ShopTransport, fake: string): ShopTransport {
   };
 }
 
-/** What the catalogue answers beyond the fixtures: nobody has saved the item, and the buyer has saved nothing. */
+/**
+ * What the catalogue answers beyond the fixtures: nobody has saved the item, the buyer has saved nothing, no item on
+ * Ethereum beside it has a copy on sale, and the item's owners, which its page may ask for while an email account's MANA
+ * is still being read (they show alone until then).
+ */
 const PAGE_READS: CatalogAnswers = {
+  "/v1/owners": { data: [], total: 0 },
+  "/v2/catalog": { data: [], total: 0 },
   "/v1/picks/stats": [],
   [`/v1/lists/${DEFAULT_LIST_ID}/picks`]: { results: [], total: 0 },
 };
@@ -165,6 +163,23 @@ const MANA_TOKEN: Record<number, string> = {
 };
 
 const address = (value: unknown) => String(value).toLowerCase();
+
+/**
+ * What a wallet's dialog on Ethereum reads before Buy to tell whether its ETH covers the network fee, as the chain answers
+ * it for a buyer holding plenty: 1 ETH, no code at its address, a 1 gwei base fee and tip, 200,000 gas a step. Undefined
+ * for any other read, and for another address's code or balance.
+ */
+function networkFee(method: string, params: unknown, buyer: string): unknown {
+  const [subject] = (params ?? []) as unknown[];
+  const own = address(subject) === address(buyer);
+  if (method === "eth_blockNumber") return "0x1312d00";
+  if (method === "eth_feeHistory") return { baseFeePerGas: ["0x3b9aca00", "0x3b9aca00"] };
+  if (method === "eth_maxPriorityFeePerGas") return "0x3b9aca00";
+  if (method === "eth_estimateGas") return "0x30d40";
+  if (method === "eth_getCode" && own) return "0x";
+  if (method === "eth_getBalance" && own) return "0xde0b6b3a7640000";
+  return undefined;
+}
 
 /** A call as the effects compare it. */
 type Call = { fn: string } & Record<string, unknown>;
@@ -230,6 +245,23 @@ function Elsewhere() {
   return <p data-capture-elsewhere>{location.pathname}</p>;
 }
 
+/** What the chain answers of a token on sale: its order, and that its seller still holds it and lets the marketplace take it. `sold`: neither any more. Null for any other read. */
+function listedAs({ seller, price }: { seller: string; price: bigint }, data: Hex, sold: boolean): Hex | null {
+  const abi = [...TOKEN_ABI, ...LEGACY_MARKETPLACE_ABI];
+  let call: ReturnType<typeof decodeFunctionData<typeof abi>>;
+  try {
+    call = decodeFunctionData({ abi, data });
+  } catch {
+    return null;
+  }
+  if (call.functionName === "ownerOf") return encodeFunctionResult({ abi, functionName: "ownerOf", result: (sold ? BOOK.creator : seller) as Hex });
+  if (call.functionName === "isApprovedForAll") return encodeFunctionResult({ abi, functionName: "isApprovedForAll", result: true });
+  if (call.functionName !== "orderByAssetId") return null;
+  if (sold) return encodeFunctionResult({ abi, functionName: "orderByAssetId", result: [`0x${"00".repeat(32)}`, `0x${"00".repeat(20)}`, `0x${"00".repeat(20)}`, 0n, 0n] });
+  const tomorrow = BigInt(Math.floor(Date.now() / 1000) + 86_400);
+  return encodeFunctionResult({ abi, functionName: "orderByAssetId", result: [`0x${"01".repeat(32)}`, seller as Hex, call.args[0], price, tomorrow] });
+}
+
 /** Sets up `scenario` and gives the tree to mount, the gates, the host callbacks it called and what it did. */
 export function buyWorld(scenario: BuyScenario) {
   swallowing?.abort();
@@ -240,7 +272,7 @@ export function buyWorld(scenario: BuyScenario) {
   window.__SHOP_FLAGS__ = scenario.declared;
   const catalog = loud(catalogTransport("ok", { ...PAGE_READS, ...scenario.catalog }), "The catalogue");
   setShopClient(createShopClient({ base: "http://shop.test", mode: "canonical", transport: catalog, signer: null }));
-  const demo = createDemo({ session: scenario.session, ...scenario.checkout });
+  const demo = createDemo({ session: scenario.session, pageCart: shopCart, ...scenario.checkout });
   // The checkout's node, as createDemo builds it, over a transport that says what it has no answer for.
   const node = createShopClient({
     base: "https://node.test",
@@ -262,7 +294,7 @@ export function buyWorld(scenario: BuyScenario) {
   const prompted: unknown[] = [];
   /** Each signed meta-transaction: the chain and contract it is for, and the call it carries, as signed. */
   const signed: { chain: number | null; contract: string; from: string; data: string }[] = [];
-  if (scenario.declines) wallet.next = "reject";
+  if (scenario.declines === "first") wallet.next = "reject";
   wallet.request = async (args) => {
     if (args.method === "wallet_switchEthereumChain") prompted.push({ switch: Number.parseInt((args.params?.[0] as { chainId: string }).chainId, 16) });
     if (!SIGNING.has(args.method)) return answer(args);
@@ -295,17 +327,23 @@ export function buyWorld(scenario: BuyScenario) {
   // A transaction the wallet sent, as the chain mines it: its receipt, and an approval's allowance read back after it,
   // only for an approval at the chain's MANA: one sent to another contract approves nothing the checkout reads.
   let sends = 0;
+  let approved = false;
   const mine = (chainId: number, hash: string, to: string | undefined, data: Hex) => {
     const status = scenario.mined?.[sends++] ?? "success";
     demo.chain.receipts.set(hash.toLowerCase(), status);
     if (status !== "success" || data.slice(0, 10) !== "0x095ea7b3" || !to || address(to) !== MANA_TOKEN[chainId]) return;
     const { args } = decodeFunctionData({ abi: ERC20_ABI, data });
     demo.chain.allowances.set(`${chainId}:${wallet.account.toLowerCase()}:${address(args[0])}`, args[1] as bigint);
+    approved = true;
+    if (scenario.declines === "after-approval") wallet.next = "reject";
   };
   // The market's own reads (an order's allowance, its receipts) go to the same chain, never a public RPC.
   setRpcTransport(async (chainId, method, params) => {
+    if (method === "eth_getBlockByNumber" && scenario.order) return { timestamp: `0x${Math.floor(Date.now() / 1000).toString(16)}` };
     if (method === "eth_call") {
       const [{ to, data }] = params as [{ to: string; data: Hex }];
+      const listed = scenario.order && listedAs(scenario.order, data, !!scenario.order.sold && approved);
+      if (listed) return listed;
       try {
         return await demo.chain.call(chainId, to, data);
       } catch (error) {
@@ -317,6 +355,8 @@ export function buyWorld(scenario: BuyScenario) {
       const receipt = await demo.chain.receipt(chainId, (params as [string])[0]);
       return receipt && { status: receipt.status === "success" ? "0x1" : "0x0", transactionHash: receipt.transactionHash };
     }
+    const fee = networkFee(method, params, wallet.account);
+    if (fee !== undefined) return fee;
     console.error(`The chain has no answer for ${method} on ${chainId}`);
     throw new Error(`unsupported ${method}`);
   });
@@ -361,6 +401,7 @@ export function buyWorld(scenario: BuyScenario) {
                 <Route path="/shop/token/:contractAddress/:tokenId" element={<ItemDetailRoute />} />
                 {/* Where Buy goes for a line the page does not buy over itself: the cart's checkout. */}
                 <Route path="/shop/cart" element={<CartPage />} />
+                <Route path="/shop/success" element={<SuccessPage />} />
                 <Route path="*" element={<Elsewhere />} />
               </Routes>
             </ShopChromeHost>
@@ -396,7 +437,6 @@ export function buyWorld(scenario: BuyScenario) {
       }),
       receipts: [...demo.chain.receipts.values()],
       node: demo.shop.log.filter((request) => request.req.method !== "GET").map((request) => request.name),
-      ...(scenario.endsOnCart ? { cart: cartShown() } : {}),
     }),
   };
 }

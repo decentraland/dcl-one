@@ -208,7 +208,7 @@ export type {
 } from './components/ContextMenu/ContextMenu'
 export { KebabMenu } from './components/ContextMenu/KebabMenu'
 export type { KebabMenuProps, MenuTriggerProps } from './components/ContextMenu/KebabMenu'
-export { pressedWith } from './components/ContextMenu/pressedWith'
+export { pressedWith, releasePointerFocus } from './components/ContextMenu/pressedWith'
 export type { PressedWith } from './components/ContextMenu/pressedWith'
 export { CountBadge } from './components/CountBadge/CountBadge'
 export type { CountBadgeProps } from './components/CountBadge/CountBadge'

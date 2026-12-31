@@ -2,10 +2,10 @@
 // cancelling one's own offer): the purchase modal's row for it, why this account can't act on it now, the profile an address
 // has, how it ended well, and the token while it loads.
 
-import { CartItem, DclLogo, ItemThumb, ProfilePic, ShopCreatorBadge, ShopNameCardArt, cardRarity, shopModalIllustrationErrorUrl, shopModalIllustrationSuccessUrl, type ShopCardLinkProps } from "@dcl/one-ui";
+import { Alert, CartItem, DclLogo, ItemThumb, ProfilePic, ShopCreatorBadge, ShopNameCardArt, cardRarity, shopModalIllustrationErrorUrl, shopModalIllustrationSuccessUrl, type ShopCardLinkProps } from "@dcl/one-ui";
 import { useCreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { useLayoutEffect, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { accountLabel, accountName, shortAddress } from "@shop/model/address";
@@ -13,7 +13,8 @@ import { chainLabel, type ChainId } from "@shop/model/chain";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { addressAvatarColor, avatarInitial } from "@web-core/profile/avatarColor";
 import { DialogBody, DialogButton, DialogCtas, DialogShell, DialogWarning, ErrorBody, LoadingBody } from "../../checkout/components/CheckoutDialog";
-import { useShopProvider } from "./kit";
+import { useSignerAway } from "../signerAway";
+import { useNoSigner, useShopProvider } from "./kit";
 import { useToken, type TokenRecord } from "./TokenAction";
 import styles from "./tokenDialog.module.css";
 
@@ -25,14 +26,15 @@ export const tokenName = (token: Pick<TokenRecord, "category" | "name">) => (tok
 export type DialogAsset = Pick<TokenRecord, "category" | "name" | "image"> & { rarity?: string | null; issuedId?: string | null };
 
 /** The token as the purchase modals draw an item. */
-export function TokenAsset({ token, price = null }: { token: DialogAsset; price?: ReactNode }) {
+/** `detail`: what it is, when its kind alone doesn't say enough, such as "Estate · 3 parcels". */
+export function TokenAsset({ token, price = null, detail }: { token: DialogAsset; price?: ReactNode; detail?: string }) {
   if (token.category === "ens")
     return <CartItem art={<ShopNameCardArt name={token.name} size="regular" />} title={tokenName(token)} creator={{ name: "Decentraland NAMEs", avatar: <DclLogo size={20} /> }} price={price} />;
   return (
     <CartItem
       art={<ItemThumb image={token.image || undefined} rarity={cardRarity(token.rarity)} size={137} />}
       title={token.name}
-      creator={{ name: token.issuedId ? `${tokenKind(token)} #${token.issuedId}` : tokenKind(token) }}
+      creator={{ name: detail ?? (token.issuedId ? `${tokenKind(token)} #${token.issuedId}` : tokenKind(token)) }}
       price={price}
     />
   );
@@ -80,7 +82,13 @@ export function TokenNameText({ token }: { token: Pick<DialogAsset, "category" |
   );
 }
 
-export type Block = { text: ReactNode; action?: ReactNode };
+/** Why a listing wasn't taken down when the chain rejects it, or the relay says it would (`callRejected`). */
+export function CancelRejectedText({ token }: { token: Pick<DialogAsset, "category" | "name"> }) {
+  return <>The network rejected it. <TokenNameText token={token} /> may have been sold or taken off sale already.</>;
+}
+
+/** `title`: the dialog's own meanwhile, in place of what it was opened for. */
+export type Block = { title?: string; text: ReactNode; /** It only says how something ended: nothing to beware of. */ informs?: boolean; /** It takes the place of a screen in use, by itself: read out at once. */ interrupts?: boolean; action?: ReactNode; closeLabel?: "Close" };
 
 /**
  * Why this account's wallet can't sign for `what` now, and what would let it; null when it can. `managed`: a web2 account's
@@ -89,6 +97,8 @@ export type Block = { text: ReactNode; action?: ReactNode };
 export function useSignerBlock({ what, managed, sendsOn }: { what: ReactNode; managed: boolean; sendsOn: ChainId | null }): Block | null {
   const wallet = useShopWallet();
   const provider = useShopProvider({ managed });
+  const { byEmail, signsIn, action } = useNoSigner(managed);
+  const away = useSignerAway();
   const { host } = wallet;
   if (!wallet.account)
     return {
@@ -99,12 +109,12 @@ export function useSignerBlock({ what, managed, sendsOn }: { what: ReactNode; ma
         </DialogButton>
       ) : undefined,
     };
-  if (!provider)
+  if (!provider || (wallet.signInUnknown && wallet.accountMismatch))
     return {
-      text: <>{what} needs a web3 wallet.</>,
-      action: host?.onConnectWallet ? (
-        <DialogButton variant="primary" onClick={() => host.onConnectWallet?.()}>
-          Connect a wallet
+      text: signsIn ? <>Sign in again to continue.</> : byEmail ? <>{what} isn&apos;t available from this account.</> : <>{what} needs a web3 wallet{away === "web3" ? " in this browser" : ""}.</>,
+      action: action ? (
+        <DialogButton variant="primary" onClick={action.run}>
+          {action.label}
         </DialogButton>
       ) : undefined,
     };
@@ -138,10 +148,10 @@ export function BlockedBody({ asset, block, onClose, testId }: { asset: ReactNod
   return (
     <DialogBody testId={testId}>
       {asset}
-      <DialogWarning>{block.text}</DialogWarning>
+      {block.informs ? <Alert tone="info">{block.text}</Alert> : <DialogWarning alert={block.interrupts}>{block.text}</DialogWarning>}
       <DialogCtas stack>
         <DialogButton variant="secondary" onClick={onClose}>
-          {block.action ? "Cancel" : "Close"}
+          {block.closeLabel ?? (block.action ? "Cancel" : "Close")}
         </DialogButton>
         {block.action}
       </DialogCtas>
@@ -258,6 +268,37 @@ export function useKeptScreen(keep: TokenDialogSlot["keep"], on: boolean): boole
   const [openedAs] = useState(account);
   useLayoutEffect(() => keep(on ? { account: openedAs } : null), [keep, on, openedAs]);
   return account !== openedAs;
+}
+
+/**
+ * Which of a dialog's two screens an account gets, the one of its own Ethereum address (`here`) or the other, settled as it
+ * opens. The first may still take over once the page can tell, but never from a write under way or from how one ended.
+ */
+export function useEthereumScreen(here: boolean, hold: TokenDialogSlot["keep"]): { onEthereum: boolean; keep: TokenDialogSlot["keep"] } {
+  const [onEthereum, setOnEthereum] = useState(here);
+  const [held, setHeld] = useState(false);
+  const keep = useCallback<TokenDialogSlot["keep"]>(
+    (kept) => {
+      setHeld(kept !== null);
+      hold(kept);
+    },
+    [hold],
+  );
+  if (here && !onEthereum && !held) setOnEthereum(true);
+  return { onEthereum, keep };
+}
+
+/** What an email account whose signer is gone is told where its own Ethereum address would act (`signerAway.ts`). */
+export function useSignInBlock(): Block {
+  const { action } = useNoSigner(true);
+  return {
+    text: "Sign in again to continue.",
+    action: action ? (
+      <DialogButton variant="primary" onClick={action.run}>
+        {action.label}
+      </DialogButton>
+    ) : undefined,
+  };
 }
 
 /** A dialog over a token's page, once the token is read. Another token starts over, and so does another account (`useKeptScreen`). */

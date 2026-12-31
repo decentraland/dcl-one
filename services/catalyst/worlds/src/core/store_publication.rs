@@ -177,6 +177,7 @@ pub async fn deploy_scene_with_on(
 }
 
 /// One transaction: upsert the world (owner from a proven `Deploy::Owner`,
+/// the grants a replaced owner issued dropped,
 /// an operator disable kept, settings refreshed from the entity when the
 /// scene ends up the sole occupant), refuse (400) when an overlapping scene
 /// is newer (greater entity timestamp, ties by byte-wise greater entity id), delete
@@ -278,6 +279,13 @@ pub(in crate::core) async fn deploy_verified_scene_with_on(
     // Under the world row's lock, so a disable racing this publish wins.
     if disabled {
         return Err(world_disabled(world));
+    }
+
+    // The grants on the row were issued under the owner it named.
+    if let (Some(previous), Some(owner)) = (previous_owner.as_deref(), name_owner)
+        && previous != owner.as_str()
+    {
+        super::access::drop_previous_owner_grants(&mut tx, world).await?;
     }
 
     // Under the world row's lock, so a concurrent publish cannot slip past.

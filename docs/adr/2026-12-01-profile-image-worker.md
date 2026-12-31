@@ -194,9 +194,18 @@ event bus and no separate service for social events.
   cluster can probe and scrape it.
 - A picture drawn here does not age out: `PROFILE_IMAGES_CACHE_TTL_SECONDS` now applies to
   copies of the origin's pictures only. `PROFILE_IMAGES_CACHE_MAX_BYTES` still bounds both
-  kinds, oldest first, and a picture it drops is drawn again when it is next asked for.
-  That budget is unbounded by default, so a node that runs a worker should set it, on the
-  worker as well as on `serve`: each process sweeps only after its own writes.
+  kinds: it drops the pictures of entities with no live deployment here first, then the oldest.
+  A picture that several profiles share counts once. A replaced profile's pictures also go once
+  both they and its replacement are 30 days old, whatever the budget, so the rows stay bounded
+  when profiles are deployed again with the same avatar. The history prune deletes what dates
+  the replacement: where it runs, as under the `mirror` posture, pictures over 30 days old go
+  within about two days of it. A current profile's dropped picture comes
+  back when it is next asked for, from an origin that has it or, with
+  `PROFILE_IMAGES_RENDER_ENABLED`, by a new render; with neither, `/profile-images` answers 404
+  until the profile is deployed again.
+  Every `NODE_POSTURE` sets the budget to 5 GiB, for the worker as well as for `serve`; a
+  process with no posture is unbounded unless it is set. Each process sweeps only after its
+  own writes.
 - A known gap, left open on 2026-12-07: a reader's wait holds one of `serve`'s 16 picture
   productions for up to 25 s. Sixteen readers waiting on profiles nobody drew therefore
   answer 503 for every other picture that is not stored, those the origin could serve

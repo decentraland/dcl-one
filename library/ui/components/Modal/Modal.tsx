@@ -2,6 +2,7 @@ import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import type { DialogHTMLAttributes, ReactNode, RefObject } from 'react'
 import { CheckboxLabel } from '../CheckboxLabel/CheckboxLabel'
 import type { CheckboxLabelProps } from '../CheckboxLabel/CheckboxLabel'
+import { TextArrow } from '../TextArrow/TextArrow'
 import { NavArrow } from '../NavArrow/NavArrow'
 import { CloseButton } from '../CloseButton/CloseButton'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
@@ -112,6 +113,8 @@ type FramedParts = {
   closeLabel?: string
   /** A routable detail fills the phone viewport and uses this localized back control. */
   mobileBackLabel?: string
+  /** Shows text beside the arrow only on phone details with mobileBackLabel and the close button enabled. */
+  showMobileBackLabel?: boolean
   /** Uses the desktop cover close. Without a focused trigger, a desktop detail opens with focus on its title. */
   desktopDetailClose?: 'cover'
   /**
@@ -168,6 +171,7 @@ type BareProps = {
   closeButton?: never
   closeLabel?: never
   mobileBackLabel?: never
+  showMobileBackLabel?: never
   desktopDetailClose?: never
   variant?: never
 }
@@ -282,6 +286,7 @@ export function Modal({
   closeButton = true,
   closeLabel = 'Close',
   mobileBackLabel,
+  showMobileBackLabel,
   desktopDetailClose,
   returnFocusRef,
   returnFocusFallbackRef,
@@ -435,6 +440,13 @@ export function Modal({
   }, [dialog, open, dismissOverlay, inPage])
 
   const leave = useMobileDialogMotion(dialog, open, !dismissible)
+  const mobileBackProps = {
+    ref: mobileBackRef,
+    viewport: 'mobile' as const,
+    className: styles.mobileBack,
+    onClick: dismiss,
+    disabled: !dismissible
+  }
   const describedByIds = [description != null ? descriptionId : undefined, describedBy]
     .filter(Boolean)
     .join(' ')
@@ -583,16 +595,16 @@ export function Modal({
             />
           ) : null}
           {layout === 'detail' && mobileBackLabel && closeButton ? (
-            <NavArrow
-              ref={mobileBackRef}
-              direction="left"
-              appearance="none"
-              viewport="mobile"
-              className={styles.mobileBack}
-              aria-label={mobileBackLabel}
-              onClick={dismiss}
-              disabled={!dismissible}
-            />
+            showMobileBackLabel ? (
+              <TextArrow as="button" arrow="start" label={mobileBackLabel} {...mobileBackProps} />
+            ) : (
+              <NavArrow
+                direction="left"
+                appearance="none"
+                aria-label={mobileBackLabel}
+                {...mobileBackProps}
+              />
+            )
           ) : null}
           {/* A cover carries its own visible title, so the hidden one is read first, before it. */}
           {detailed && !desktopCoverClose ? heading : null}

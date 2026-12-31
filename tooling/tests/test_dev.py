@@ -1091,7 +1091,8 @@ class DevTest(unittest.TestCase):
             catalogue_env = dev.runtime_env({**self.config, 'profile': profile})
             for key in ('PLACES_MIRROR_UPSTREAM', 'PLACES_UPSTREAM_URL',
                         'WORLDS_MIRROR_UPSTREAM', 'WORLDS_UPSTREAM_URL',
-                        'WORLD_MANIFEST_UPSTREAM_URL', 'EVENTS_POSTER_UPSTREAM_URL'):
+                        'WORLD_MANIFEST_UPSTREAM_URL', 'WORLD_MANIFEST_MIRROR_INTERVAL_SECS',
+                        'EVENTS_POSTER_UPSTREAM_URL'):
                 self.assertNotIn(key, catalogue_env, (profile, key))
 
     def test_the_testnet_profile_trades_and_relays_on_amoy(self):
@@ -1123,15 +1124,11 @@ class DevTest(unittest.TestCase):
         for key in ('VITE_SHOP_CHAIN_ID', 'COLLECTIONS_CHAIN_ID', 'CONTRACT_ADDRESSES_CHAIN_KEY', 'CONTRACT_ADDRESSES_URL'):
             self.assertNotIn(key, mirror, key)
         # MANA settles on Amoy's venues, which the node accepts only with a testnet ETH_NETWORK, the Matic index on
-        # Amoy and Amoy's own endpoint; USD prices convert at the feed and tolerance of Amoy's marketplaces.
+        # Amoy and Amoy's own endpoint.
         self.assertEqual(env['ETH_NETWORK'], 'sepolia')
         self.assertEqual(env['POLYGON_CHAIN_ID'], env['COLLECTIONS_CHAIN_ID'])
         self.assertNotIn('POLYGON_CHAIN_ID', mirror)
         self.assertIn('80002=https://', env['TRADE_RPC_URLS'])
-        self.assertEqual(env['MANA_USD_AGGREGATOR_ADDRESS'], '0xdcf00f5f60b62b07e668a84c0cedaf6f453d416e')
-        self.assertEqual(env['USD_PEGGED_ORACLE_MAX_AGE_SECS'], '27')
-        for key in ('MANA_USD_AGGREGATOR_ADDRESS', 'USD_PEGGED_ORACLE_MAX_AGE_SECS'):
-            self.assertNotIn(key, mirror, key)
         # Otherwise the mirror profile's catalogue passes, against the testnet subgraphs.
         self.assertEqual(env['MARKETPLACE_MIRRORS_ENABLED'], 'true')
         self.assertIn('index', dev.project({**self.config, 'profile': 'testnet'})['processes'])
@@ -1555,7 +1552,8 @@ class DevTest(unittest.TestCase):
     def test_pulse_comes_back_with_a_fresh_generation_after_losing_its_lease(self):
         processes = dev.project(self.config)['processes']
         policy = processes['pulse']['availability']
-        self.assertEqual(policy['restart'], 'on_failure')
+        # A Pulse stopped while it waits for its database exits 0.
+        self.assertEqual(policy['restart'], 'always')
         # Unlimited: the supervisor never resets the count, and a lease can be lost many times over a stack's life.
         self.assertEqual(policy['max_restarts'], 0)
         self.assertGreaterEqual(policy['backoff_seconds'], 1)

@@ -124,16 +124,26 @@ flowchart TB
 - [Historical backfill](../../services/catalyst/shop/src/market/chain_walk.rs)
   checks log ordering and agreement between logs at each height. When a
   cursor witness is available, it checks the cursor header before and
-  after the read. It does not fetch a separate header for each backfill
-  window end, so the end-header check above applies only to forward walks.
+  after the read. When the last covered block contains logs, the reader
+  checks their hashes and times against that block's header. It uses the
+  cursor header at the same height or charges one additional header read.
+  A matching hash lets both walks fill missing timestamps from the end
+  header, including when the provider shortens the window.
 - The [solo](../../services/catalyst/shop/src/market/chain_walk.rs) and
   [grouped](../../services/catalyst/shop/src/market/chain_group.rs) Shop
   passes choose the target, verify chain identity, recover from branch
   changes and commit each projection's rows under its ownership fence.
 - [LAND](../../services/catalyst/land-authz/src/indexer.rs) uses its own
   leased job, registry identities, checkpoint recovery, timestamp repair and
-  rights fold. It consumes the same range and budget primitives as Shop.
-  Its scheduler and authorization SQL stay in LAND.
+  rights fold. It shares the range, budget and block evidence checks with
+  Shop. LAND keeps evidence per height because replies can be unordered.
+  Supplied times must agree with hydrated times. The opening header can
+  fill missing times at its height when retained logs name its hash.
+  A fresh closing header still verifies the read. Under the fold lock,
+  LAND skips the three rights updates if no event follows the previous
+  fold. Rank repair, publication and the lease check still run.
+  The pass reports HTTP sends separately from the allowance for logs,
+  hydration and repairs. Head and fork checks remain outside that allowance.
 - [Shared RPC](2026-11-13-shared-chain-rpc.md) handles provider calls.
   Shop can also use its configured Portal admission or shadow path. A shadow
   comparison cannot advance the writer. Mirrors, derived jobs and financial
@@ -154,6 +164,9 @@ The supervisor keeps one scheduling slot per projection. In a fleet, a
 `ShopDriver` requests leases independently. The supervisor wakes when a projection
 is due, a task finishes or a lease is lost. With leases disabled, the
 process runs all its configured projections and still checks cursor ownership.
+Before the next dispatch, the supervisor collects peers that have already
+finished. This lets compatible projections run together without waiting
+for a slower peer or moving a due time.
 
 - A projection has at most one attempt in flight. Different projections
   can run concurrently. By default the next regular attempt starts five
@@ -223,8 +236,11 @@ checks whether the projections can share this window.
    topic set. One window can still require several `eth_getLogs` calls.
 2. Shop passes the combined filters and common checkpoint to
    `walker::read_window`. The reader checks the returned prefix and the
-   headers around the read. If the checkpoint hash has changed, Shop
-   withdraws each affected publication and schedules independent recovery.
+   headers around the read. After coverage validation the checkpoint
+   header can overlap timestamp resolution and the shortened prefix header.
+   The reader fetches the closing header after both lanes finish. If the
+   checkpoint hash has changed, Shop withdraws each affected publication
+   and schedules independent recovery.
 3. On a matching branch, `routing::route` tests each log against the
    original filters in the same member order. A transfer matching both
    reaches both. A sale matching only Sales reaches Sales.
@@ -247,6 +263,7 @@ backoff. Each member gets a fresh budget on its next attempt.
 | Network driver | [`NetworkDriver`](../../services/catalyst/chain-index/src/runtime/supervisor.rs) | Keep slot identities stable, mark all participants busy at dispatch and handle a failed task by its ID. |
 | Network supervisor | `supervisor::run` | Observe shutdown, drain completions and release leases. Release builds also assert that expiry clears the acquisition and dispatch starts work, acquires a lease or defers the slot. A violation panics the network supervisor to prevent a busy loop. The jobs harness marks the job failed and does not restart it. Check lease handoff to another eligible replica and restart the affected process to restore its supervisor. A single replica stops indexing that network until restart. |
 | Scheduling | [`Slot` and `IdleCadence`](../../services/catalyst/chain-index/src/runtime/schedule.rs) | A fallback spends its remaining budget. Losing a lease clears the in-memory checkpoint and fallback state. |
+| Gate deadlines | [`runtime::admission`](../../services/catalyst/chain-index/src/runtime/admission.rs) | A solo gate scopes timers and split retry allowances to one future. Shop defines what counts as progress, what to persist and when to retry. Shared gates retain a fixed deadline. |
 | Read admission | [`Budget` and `ScanRange`](../../services/catalyst/chain-index/src/runtime/scan.rs) | Shop allows a first paid read for progress. LAND applies a strict remaining allowance. A returned prefix must end inside the requested inclusive range. |
 | Source | [`LogSource`](../../services/catalyst/chain-index/src/logs.rs) | The source supplies headers, logs and block times. A network label such as `matic` alone cannot distinguish Polygon from Amoy. |
 | Window verification | [`runtime::walker`](../../services/catalyst/chain-index/src/runtime/walker.rs) | `read_window` checks the covered range and header witnesses, fills block times and reports predecessor divergence. The caller must recover from divergence before committing. |
@@ -443,6 +460,39 @@ authorization decision unavailable.
 
 ## Performance and alternatives
 
+With `MARKETPLACE_INDEX_SHARE_TIMESTAMPS=true` a Shop supervisor can
+share overlapping timestamp reads between walks on the same endpoint.
+Every block in a batch of up to 100 must have a log hash to participate.
+A follower subscribes to matching heights and hashes with one 250 ms
+deadline across all leaders. It requests the heights no leader owns
+during that wait and answers their followers at once. Replies its own
+leaders fail to send take one more batch afterwards. Two simultaneous
+requests for blocks [9, 10] and [10, 11] can therefore send three RPC
+methods in two HTTP requests. Full overlap can save an HTTP request too. Direct reads
+and fallback retries also check every height and available log hash.
+Cancellation or an error also releases waiters. No completed result is
+cached. Each walk reads its own opening, checkpoint and closing evidence.
+Only the sender is charged, so compare network totals across projections.
+Track `catalyst_index_shared_timestamps_total` by outcome. Compare the
+fraction of followers timing out or seeing a closed channel with sends
+per accepted window during rollout. Sharing defaults to off.
+
+With `MARKETPLACE_INDEX_ADAPTIVE_WINDOWS=true` a solo or grouped Shop
+walk requires two consecutive RPC commits shortened by range or result
+limits before each reduction. Portal reads do not count or interrupt
+that sequence. Opaque failures clear the sequence. Two matching explicit
+block limits set the new width directly. Otherwise it stays at least half
+the requested span, rounded up. When membership changes before a grouped
+read, the remaining members start a new estimate with that read. A member
+lost during commit invalidates the reading for the previous group.
+Four complete windows at that width let the next request try
+twice as many blocks, capped by `MARKETPLACE_INDEX_WINDOW_BLOCKS`.
+Every pass starts at the configured maximum and resumes from durable
+progress. Budget accounting, address splitting and verification stay
+in place. A temporary limit can mean more commits and header reads while
+the width recovers. Leave this off by default and compare total requests
+and blocks committed per pass on endpoints that repeatedly refuse ranges.
+
 Grouping saves repeated header reads and overlapping log queries when
 writers align. Independent polling preserves progress when they diverge.
 A single shared cursor would make a slow writer delay its peers or lose
@@ -487,3 +537,12 @@ its current reader and the shared reader. Compare checkpoints, persisted
 rows and consumer answers. LAND keeps its periodic job and authorization
 evidence. It uses `Budget` and `ScanRange` independently of the network
 supervisor.
+
+## Checking persisted events
+
+The [read-only reconciliation tool](../../services/catalyst/docs/index-reconcile.md)
+compares a bounded range of published Polygon MANA transfers, or of LAND and
+Estate rights events, with an independent finalized RPC view. LAND publishes
+ahead of Ethereum finality, so its check ends at the index's checkpoint. The operator selects the endpoint and
+schedule. A mismatch is evidence to investigate. The tool never writes
+a cursor or triggers a replay. A matching sample covers only that range.

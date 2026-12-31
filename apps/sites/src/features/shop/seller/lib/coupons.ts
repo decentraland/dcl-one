@@ -14,8 +14,9 @@ import { type ShopClient } from "@shop/api/shop";
 import type { ChainId } from "@shop/model/chain";
 import { COLLECTION_DISCOUNT_COUPON, COUPON_MANAGER_ABI, COUPON_MANAGERS, type ContractData } from "@shop/market/lib/contracts";
 import { readContract } from "../../market/lib/rpc";
-import { networkOf, OFFCHAIN_MARKETPLACE_TYPES, randomSalt, type TradeChecks } from "../../market/lib/trades";
-import { chainSalt, sendCall, signTypedData, waitForReceipt, walletAccount, type WaitOptions } from "../../market/lib/tx";
+import { networkOf, OFFCHAIN_MARKETPLACE_TYPES, randomSalt, signerFor, type TradeChecks } from "../../market/lib/trades";
+import { confirmDiscountEnded } from "../../market/lib/confirmed-sales";
+import { chainSalt, sendCall, signTypedData, waitForReceipt, type WaitOptions } from "../../market/lib/tx";
 import { standardMerkleRoot } from "./merkle";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 
@@ -180,14 +181,14 @@ export async function readCouponIndexes(couponManager: ContractData, signer: str
 
 /** Upstream `createCollectionSale`: one EIP-712 signature, no transaction. Returns what `POST /v1/coupons` takes. */
 export async function createCollectionSale(
-  opts: { provider: Eip1193Provider; review: ReviewToken; chainId: ChainId } & SaleTerms,
+  opts: { provider: Eip1193Provider; review: ReviewToken; account?: string; chainId: ChainId } & SaleTerms,
   deps: { readIndexes?: typeof readCouponIndexes; now?: () => number; salt?: () => Hex } = {},
 ): Promise<CouponCreation> {
   const now = deps.now ? deps.now() : Date.now();
   validateSaleTerms(opts, now);
   const contracts = getCouponContracts(opts.chainId);
   if (!contracts) throw new Error(`Coupons are not available on chain ${opts.chainId}`);
-  const creator = await walletAccount(opts.provider);
+  const creator = await signerFor(opts.provider, opts.account);
   const collections = normalizeCollections(opts.collections);
   const indexes = await (deps.readIndexes ?? readCouponIndexes)(contracts.couponManager, creator);
   const checks: TradeChecks = {
@@ -202,6 +203,8 @@ export async function createCollectionSale(
   };
   const discount = opts.discountPct * 10_000;
   const data = encodeCouponData(discount, collectionsRoot(collections));
+  // The indexes' wait: the wallet may have moved while they were read.
+  await signerFor(opts.provider, creator);
   const signature = await signTypedData(opts.provider, creator, {
     domain: couponDomain(opts.chainId, contracts),
     types: couponTypes(),
@@ -270,11 +273,14 @@ export async function endSale(opts: { provider: Eip1193Provider; review: ReviewT
     callerData: "0x" as Hex,
   };
   const hash = await sendCall(opts.provider, { review: opts.review,
+    account: sale.signer,
     chainId: sale.chainId,
     to: contracts.couponManager.address,
     abi: COUPON_MANAGER_ABI,
     functionName: "cancelSignature",
     args: [[onChainCoupon]],
   });
-  return waitForReceipt(sale.chainId, hash, "Ending the sale", opts.wait);
+  const ended = await waitForReceipt(sale.chainId, hash, "Ending the sale", opts.wait);
+  confirmDiscountEnded(sale.id, sale.signer);
+  return ended;
 }

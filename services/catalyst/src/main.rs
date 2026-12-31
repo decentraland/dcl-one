@@ -25,6 +25,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Sign authorized LAND scene deployments in a separate process.
+    Linker(Box<catalyst::linker::Options>),
     /// Verify the schema, attach the workers and serve HTTP.
     Serve(Box<Config>),
     /// Run chain indexes and marketplace mirrors with a private metrics listener.
@@ -531,10 +533,10 @@ enum StorageCommand {
 
 #[derive(Subcommand)]
 enum BvimpostersCommand {
-    /// Import a renderer's imposter cache (`{level}/{x},{y}-spec.json` +
-    /// `.boimp` + `-floor.boimp`) into the store as stored zips.
+    /// Import the archives an `impost --zip-output <dir>` run wrote
+    /// (`<dir>/imposters/v<version>/<level>/<x>,<y>.<key>.zip`) into the store.
     Seed {
-        realm_cache_dir: String,
+        zip_output_dir: String,
         #[arg(
             long,
             env = "BVIMPOSTERS_STORE_ROOT",
@@ -542,37 +544,16 @@ enum BvimpostersCommand {
         )]
         store_root: String,
         /// Import into the durable publications (`IMPOSTERS_DIR`) instead of
-        /// the store; needs `--realm`.
+        /// the store.
         #[arg(long, env = "IMPOSTERS_DIR")]
         imposters_dir: Option<std::path::PathBuf>,
-        /// The realm the cache was rendered for: its name in the realm table
-        /// or one of its spellings (such as
-        /// `https://realm-provider.decentraland.org/main`). The archives are
-        /// published under the realm's name; a realm the table does not have
-        /// is refused. The cache layout names none, so a publication import
-        /// refuses to guess it.
-        #[arg(long)]
-        realm: Option<String>,
-        /// The realm table, as `serve` reads it: run the import with the
-        /// node's environment.
-        #[arg(long, env = "BVIMPOSTERS_REALMS", default_value = "", value_parser = catalyst_config::parse_imposter_realms)]
-        realms: catalyst_config::ImposterRealms,
-        /// Its about URL is a spelling of the realm `main`, as for `serve`.
-        #[arg(long, env = "PUBLIC_URL")]
-        public_url: Option<String>,
-        /// With an upstream, `BVIMPOSTERS_UPSTREAM_REALM` is a spelling of
-        /// the realm `main`, as for `serve`.
-        #[arg(long, env = "BVIMPOSTERS_UPSTREAM_URL")]
-        upstream_url: Option<String>,
-        #[arg(long, env = "BVIMPOSTERS_UPSTREAM_REALM")]
-        upstream_realm: Option<String>,
         /// The node's database, whose publication ledger records every
         /// imported archive; needed with `IMPOSTERS_DIR`.
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: Option<String>,
     },
-    /// Move every stored zip the list names (`{level}/{x},{y}.{crc}[.zip]`
-    /// per line) out of the store; the list defaults to
+    /// Move every stored zip the list names
+    /// (`v{version}/{level}/{x},{y}.{key}[.zip]` per line) out of the store; the list defaults to
     /// `BVIMPOSTERS_QUARANTINE_LIST`, else `<store root>/readthrough-quarantine.txt`.
     Quarantine {
         list: Option<String>,
@@ -705,6 +686,14 @@ fn schema_layout() -> String {
 }
 
 fn main() -> anyhow::Result<()> {
+    // A renderer consumes only its private pipe. It must install limits
+    // before reading the deck, loading server settings or starting V8.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--cast-render")
+    {
+        return catalyst::comms::cast_presenter::render_once().map_err(Into::into);
+    }
     // The posture writes the environment clap reads, so it expands first.
     // SAFETY: no other thread has started yet.
     #[allow(unsafe_code, reason = "the posture writes the process environment")]
@@ -726,25 +715,19 @@ fn main() -> anyhow::Result<()> {
         .join()
         .map_err(|_| anyhow::anyhow!("CLI parser thread panicked"))?;
     let (mut cli, matches) = parsed.unwrap_or_else(|error| error.exit());
+    let env = |key: &str| std::env::var(key).ok();
+    if let Command::Serve(config) | Command::Index(config) | Command::ProfileImages(config) =
+        &mut cli.command
+    {
+        config.check_subcommand_args(&matches, &env)?;
+    }
     match &mut cli.command {
         Command::Serve(config) => {
-            if let Some(arguments) = matches.subcommand_matches("serve") {
-                config.refuse_argv_secrets(arguments)?;
-            }
-            serve_preflight(config, &|key: &str| std::env::var(key).ok())?;
+            serve_preflight(config, &env)?;
             catalyst::worlds::scene_state::jsruntime::ensure_v8_initialized();
         }
-        Command::Index(config) => {
-            if let Some(arguments) = matches.subcommand_matches("index") {
-                config.refuse_argv_secrets(arguments)?;
-            }
-            check_posture(config)?;
-        }
-        Command::ProfileImages(config) => {
-            if let Some(arguments) = matches.subcommand_matches("profile-images") {
-                config.refuse_argv_secrets(arguments)?;
-            }
-            check_posture(config)?;
+        Command::Index(config) | Command::ProfileImages(config) => {
+            posture::check(config, &env)?;
         }
         _ => {}
     }
@@ -755,19 +738,22 @@ fn main() -> anyhow::Result<()> {
         .block_on(run(cli))
 }
 
-/// The refusals of [`posture::check`] against this process's environment.
-fn check_posture(config: &Config) -> anyhow::Result<()> {
-    posture::check(config, &|key: &str| std::env::var(key).ok())
-}
-
 /// Checks Serve's configuration before initializing V8 or starting the runtime:
-/// the shared posture checks, the DCL NAME reader that world writes need, the
-/// score API a mirror's user writes need (`index` takes neither write), then
-/// the messaging configuration.
+/// the retired download settings, the shared posture checks, the DCL NAME
+/// reader that world writes need, the score API a mirror's user writes need
+/// (`index` takes neither write), then the messaging configuration.
 fn serve_preflight(config: &Config, env: &posture::Lookup) -> anyhow::Result<()> {
+    posture::refuse_satellite_mirror(env)?;
+    posture::refuse_manifest_copy(env)?;
     posture::check(config, env)?;
     posture::worlds_names_reader(config)?;
     posture::unscored_votes(config)?;
+    // Before anything starts; the relay checks it again when it is built (`refuse_an_open_trial_relay`).
+    catalyst::shop::credits::trial::refuse_all_buyers_without_relay(
+        config.shop.credits_trial_mode,
+        config.shop.credits_trial_all_buyers,
+        config.shop.credits_trial_relay_all_wallets,
+    )?;
     config.validate_serve_messaging()
 }
 
@@ -777,6 +763,7 @@ fn serve_preflight(config: &Config, env: &posture::Lookup) -> anyhow::Result<()>
 )]
 async fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
+        Command::Linker(options) => catalyst::linker::run(*options).await,
         Command::Serve(config) => catalyst::serve::serve(*config).await,
         Command::Index(config) => catalyst::index::run(*config).await,
         Command::ProfileImages(config) => catalyst::profile_images::run(*config).await,
@@ -849,6 +836,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 if !done.created.is_empty() {
                     println!("schema migrate: created {} object(s):", done.created.len());
                     for o in &done.created {
+                        println!("  {o}");
+                    }
+                }
+                if !done.views.is_empty() {
+                    println!("schema migrate: replaced {} view(s):", done.views.len());
+                    for o in &done.views {
                         println!("  {o}");
                     }
                 }
@@ -1526,39 +1519,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Bvimposters {
             command:
                 BvimpostersCommand::Seed {
-                    realm_cache_dir,
+                    zip_output_dir,
                     store_root,
                     imposters_dir,
-                    realm,
-                    realms,
-                    public_url,
-                    upstream_url,
-                    upstream_realm,
                     database_url,
                 },
         } => {
             tracing_subscriber::fmt().with_target(false).init();
             if let Some(imposters_dir) = imposters_dir {
-                let realm = realm
-                    .filter(|r| !r.trim().is_empty())
-                    .context("importing into IMPOSTERS_DIR needs --realm: the cache names none")?;
-                let set = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
-                // The upstream's realm counts only with an upstream, as for `serve`.
-                let upstream_realm = set(upstream_url).map(|_| {
-                    set(upstream_realm)
-                        .unwrap_or_else(|| explore::imposters::DEFAULT_UPSTREAM_REALM.to_string())
-                });
-                let table = explore::imposters::key::Realms::build(
-                    &realms.0,
-                    set(public_url).as_deref(),
-                    upstream_realm.as_deref(),
-                )
-                .context("BVIMPOSTERS_REALMS")?;
-                anyhow::ensure!(
-                    table.resolve(&realm).is_some(),
-                    "--realm {realm:?} is no realm of the table (BVIMPOSTERS_REALMS, PUBLIC_URL, \
-                     BVIMPOSTERS_UPSTREAM_REALM): name one or a spelling of one"
-                );
                 let database_url = database_url
                     .as_deref()
                     .filter(|url| !url.trim().is_empty())
@@ -1577,15 +1545,15 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     explore::publication::IMPOSTERS,
                     std::sync::Arc::new(explore::publication::PgLedger::new(pool)),
                 )?;
-                let source = Path::new(&realm_cache_dir).to_path_buf();
+                let source = Path::new(&zip_output_dir).to_path_buf();
                 let counts = tokio::task::spawn_blocking(move || {
-                    explore::imposters::seed::seed_published(&published, &table, &realm, &source)
+                    explore::imposters::seed::seed_published(&published, &source)
                 })
                 .await
                 .context("imposter import task")??;
                 println!(
-                    "imported {} skipped {} crc0 {} incomplete {}",
-                    counts.imported, counts.skipped, counts.crc0, counts.incomplete
+                    "imported {} skipped {} invalid {}",
+                    counts.imported, counts.skipped, counts.invalid
                 );
                 return Ok(());
             }
@@ -1594,10 +1562,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             store
                 .init()
                 .with_context(|| format!("opening the imposter store at {store_root}"))?;
-            let counts = explore::imposters::seed::seed_into(&store, Path::new(&realm_cache_dir))?;
+            let counts = explore::imposters::seed::seed_into(&store, Path::new(&zip_output_dir))?;
             println!(
-                "imported {} skipped {} crc0 {} incomplete {}",
-                counts.imported, counts.skipped, counts.crc0, counts.incomplete
+                "imported {} skipped {} invalid {}",
+                counts.imported, counts.skipped, counts.invalid
             );
             Ok(())
         }

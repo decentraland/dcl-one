@@ -276,6 +276,19 @@ fn state_with(pool: &PgPool, settings: Settings) -> Arc<MarketplaceState> {
     ))
 }
 
+/// Leaves out the items' `priceCurrency`, which the subgraph readers did not
+/// answer, at any depth.
+fn drop_price_currency(body: &mut Value) {
+    match body {
+        Value::Object(map) => {
+            map.remove("priceCurrency");
+            map.values_mut().for_each(drop_price_currency);
+        }
+        Value::Array(rows) => rows.iter_mut().for_each(drop_price_currency),
+        _ => {}
+    }
+}
+
 /// Each route's status and body, with the read's stamp (`as_of`,
 /// `stale_after_secs`), which follows the clock, left out.
 async fn answers(state: &Arc<MarketplaceState>) -> Value {
@@ -294,6 +307,7 @@ async fn answers(state: &Arc<MarketplaceState>) -> Value {
             map.remove("as_of");
             map.remove("stale_after_secs");
         }
+        drop_price_currency(&mut body);
         out.insert(
             uri.to_string(),
             json!({ "status": status.as_u16(), "body": body }),
@@ -668,7 +682,7 @@ async fn a_listing_on_one_network_never_shadows_the_others_item() {
         return;
     };
     let (contract, _, _) = shared_address(&pool).await;
-    super::market_tests::backed_resale(&pool, "ethereum", 1, &contract, "123").await;
+    super::market_tests::backed_ethereum_wearable(&pool, &contract, "123", &wearable_id("0")).await;
     let state = serving(&pool, 2).await;
     for store in [false, true] {
         sqlx::query(
@@ -1062,7 +1076,7 @@ async fn the_unified_feed_keeps_each_networks_item() {
         return;
     };
     let (contract, _, _) = shared_address(&pool).await;
-    super::market_tests::backed_resale(&pool, "ethereum", 1, &contract, "123").await;
+    super::market_tests::backed_ethereum_wearable(&pool, &contract, "123", &wearable_id("0")).await;
     let state = serving(&pool, 2).await;
     let uri = format!("/v3/catalog/unified?groupBy=item&contractAddress={contract}&first=50");
     let (status, body) = route(&state, &uri).await;

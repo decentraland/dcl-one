@@ -88,6 +88,10 @@ pub(crate) struct Nav<'a> {
     /// publish button, so rendering it to every reader gives a stranger
     /// nothing a loopback check does not take back.
     pub token: &'a str,
+    /// The page goes to a browser on this machine that has not opened the
+    /// edit link ([`super::read_only_here`]): the bar says its forms will
+    /// not save, and how to change that.
+    pub read_only: bool,
 }
 
 /// `0x` plus enough hex to recognize a wallet without a full line of it.
@@ -146,6 +150,12 @@ fn pgnav(prefix: &str, nav: &Nav) -> String {
             action = esc(&format!("{prefix}/target/connect")),
             tok = esc(nav.token),
         )),
+    }
+    if nav.read_only {
+        out.push_str(&format!(
+            r#"<span class="u-pill u-pill--default bar__ro" id="read-only" title="{}">Read-only</span>"#,
+            esc(super::READ_ONLY_NOTE)
+        ));
     }
     if !nav.host.is_empty() {
         out.push_str(&format!(

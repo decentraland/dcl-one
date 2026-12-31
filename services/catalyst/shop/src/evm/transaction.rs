@@ -31,8 +31,9 @@ use super::signer::DirectSigner;
 use super::transfer_shortfall;
 use super::upstream::UpstreamForwarder;
 use super::{QUOTA_WINDOW_SECS, Settings};
+use crate::market::moderation;
 use crate::shared::auth_relays::recovery::{Pending, Providers};
-use crate::types::is_hex_address;
+use crate::types::{AssetId, ManaUsdRate, is_hex_address};
 
 #[derive(Debug, Clone)]
 pub struct TransactionData {
@@ -496,6 +497,7 @@ impl TransactionComponent {
             contract_address,
             now,
             None,
+            &[],
         )
         .await
     }
@@ -550,6 +552,7 @@ impl TransactionComponent {
             contract_address,
             now,
             None,
+            &[],
         )
         .await
     }
@@ -568,6 +571,7 @@ impl TransactionComponent {
         contract_address: &str,
         now: NaiveDateTime,
         replay: Option<&SignedCall>,
+        settles: &[AssetId],
     ) -> Result<(), ApiError> {
         let user_address = sender.as_str();
         if !is_hex_address(user_address) || !is_session_id(session_id) {
@@ -653,6 +657,16 @@ impl TransactionComponent {
                 "A matching signed call was already reserved.".into(),
             ));
         }
+        if let Err(refusal) = moderation::refuse(&mut tx, settles.iter().copied()).await {
+            tx.rollback().await?;
+            return Err(match refusal {
+                moderation::Refusal::Flagged => {
+                    super::metrics::validation("moderated_asset");
+                    ApiError::Forbidden(refusal.to_string())
+                }
+                moderation::Refusal::Unchecked(error) => error.into(),
+            });
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -662,9 +676,8 @@ impl TransactionComponent {
         session_id: &str,
         tx_hash: &str,
         accepted: bool,
-    ) -> Result<(), ApiError> {
-        confirm_reservation_with(&self.pool, session_id, tx_hash, accepted).await?;
-        Ok(())
+    ) -> Result<bool, ApiError> {
+        Ok(confirm_reservation_with(&self.pool, session_id, tx_hash, accepted).await?)
     }
 
     /// Only a first attempt still within its hold proves nothing went out.
@@ -728,11 +741,12 @@ impl TransactionComponent {
         }
         check_refused_method(settings, tx)
             .inspect_err(|_| super::metrics::validation("refused_method"))?;
+        check_reported_tokens(settings, tx)?;
         self.check_self_relay(sender)
             .await
             .inspect_err(|_| super::metrics::validation("self_relay"))?;
         self.check_contract_address(contracts, tx).await?;
-        check_sale_price(settings, tx)?;
+        check_sale_price(settings, tx, self.sale_rate(settings, tx).await)?;
         let verified = self.check_meta_tx_signature(tx).await?;
         self.check_user_quota(settings.max_transactions_per_day, sender)
             .await?;
@@ -740,6 +754,22 @@ impl TransactionComponent {
             self.check_gas_price(settings).await?;
         }
         Ok(verified)
+    }
+
+    /// The rate the minimum weighs a dollar price of `tx` at: the one its purchase quote uses
+    /// (`mana::quote::mana_usd_rates`). `None` with no current one, or where no price is in dollars.
+    async fn sale_rate(&self, settings: &Settings, tx: &TransactionData) -> Option<ManaUsdRate> {
+        let (kind, _) = sale_target_call(settings, tx)?;
+        if kind != abi::SaleKind::OffChainMarketplace {
+            return None;
+        }
+        crate::mana::quote::mana_usd_rates(&self.pool)
+            .await
+            .inspect_err(
+                |error| tracing::warn!(%error, "no MANA/USD rate for the minimum sale value"),
+            )
+            .ok()?
+            .purchase
     }
 
     /// Refuses a meta-transaction whose `userAddress` is one of this node's relayer accounts,
@@ -962,8 +992,11 @@ impl TransactionComponent {
                     "Error simulating transaction: {detail}"
                 )))
             }
-            Err(e) => Err(ApiError::InvalidTransaction(format!(
+            Err(e @ ChainError::Response(_)) => Err(ApiError::InvalidTransaction(format!(
                 "Error simulating transaction: {e}"
+            ))),
+            Err(e @ ChainError::Transport(_)) => Err(ApiError::RelayerUnavailable(format!(
+                "Could not simulate the transaction: {e}"
             ))),
         }
     }
@@ -1166,19 +1199,87 @@ fn check_refused_method(settings: &Settings, tx: &TransactionData) -> Result<(),
     }
 }
 
+/// Refuses to relay a sale of, or an offer on, a token reported as stolen
+/// (`crate::reported`), before any simulation or quota.
+fn check_reported_tokens(settings: &Settings, tx: &TransactionData) -> Result<(), ApiError> {
+    let Ok(contract) = tx.params[0].trim().parse::<Address>() else {
+        return Ok(());
+    };
+    let full_data = hex_to_bytes(&tx.params[1]).unwrap_or_default();
+    match crate::reported::relays_a_reported_sale(
+        settings.collections_chain_id,
+        contract,
+        &full_data,
+    ) {
+        Ok(false) => Ok(()),
+        Ok(true) => {
+            super::metrics::validation("reported_token");
+            Err(ApiError::Forbidden(
+                crate::reported::Refusal::Reported.to_string(),
+            ))
+        }
+        Err(undecodable) => {
+            super::metrics::validation("undecodable_sale");
+            Err(ApiError::InvalidTransaction(undecodable.to_string()))
+        }
+    }
+}
+
+/// The assets the relayed call settles a sale of, which
+/// [`Transactions::reserve`] checks (`crate::market::moderation`).
+pub(super) fn settled_assets(
+    settings: &Settings,
+    tx: &TransactionData,
+) -> Result<Vec<AssetId>, ApiError> {
+    let Ok(contract) = tx.params[0].trim().parse::<Address>() else {
+        return Ok(Vec::new());
+    };
+    let full_data = hex_to_bytes(&tx.params[1]).unwrap_or_default();
+    crate::reported::relayed_assets(settings.collections_chain_id, contract, &full_data)
+        .map_err(|undecodable| ApiError::InvalidTransaction(undecodable.to_string()))
+}
+
 /// The minimum sale price, on every registered sale target of the relay's
 /// chain (`abi::sale_target`); a target outside them has nothing to price.
-fn check_sale_price(settings: &Settings, tx: &TransactionData) -> Result<(), ApiError> {
+/// Accepted trades of a shape it cannot price are refused whatever the floor
+/// (`abi::SalePrice::Unpriceable`). A price in dollars is compared as the MANA it
+/// settles for at `rate`; without one, as that many MANA, and a sale under the minimum that a
+/// rate could lift over it is refused as unavailable. The purchase quote offers no relayed
+/// MANA below the same minimum (`policy::Authoritative::with_relay_minimum`).
+fn check_sale_price(
+    settings: &Settings,
+    tx: &TransactionData,
+    rate: Option<ManaUsdRate>,
+) -> Result<(), ApiError> {
     let Some((kind, full_data)) = sale_target_call(settings, tx) else {
         return Ok(());
     };
-    let Some(sale_price) = abi::get_sale_price(&full_data, settings.collections_chain_id, kind)
-    else {
-        return Ok(());
+    let sale_price = match abi::sale_price_at(&full_data, settings.collections_chain_id, kind, rate)
+    {
+        abi::SalePrice::NotASale => return Ok(()),
+        abi::SalePrice::Unpriceable(reason) => {
+            return Err(ApiError::InvalidTransaction(format!(
+                "The meta-transaction accepts trades this service cannot price: {reason}."
+            )));
+        }
+        abi::SalePrice::Priced(price) => price,
     };
     let min = U256::from_str_radix(&settings.min_sale_value_in_wei, 10)
         .map_err(|e| ApiError::Internal(format!("bad MIN_SALE_VALUE_IN_WEI: {e}")))?;
     if sale_price < min {
+        // The rate that gives the most MANA for a dollar: a price still under the minimum passes at none.
+        let most_mana = ManaUsdRate::new(U256::from(1u64), 18);
+        let chain_id = settings.collections_chain_id;
+        if rate.is_none()
+            && matches!(abi::sale_price_at(&full_data, chain_id, kind, most_mana),
+                abi::SalePrice::Priced(price) if price >= min)
+        {
+            return Err(ApiError::RelayerUnavailable(
+                "The price of MANA isn't known right now, so this sale's price in dollars can't be compared with the \
+                 allowed minimum. Try again in a few minutes."
+                    .into(),
+            ));
+        }
         return Err(ApiError::InvalidSalePrice(format!(
             "The transaction data contains a sale price that's lower than the allowed minimum. Sale price: {sale_price} - \
              Minimum price: {min}"
@@ -1208,7 +1309,10 @@ pub fn is_paid_call(settings: &Settings, tx: &TransactionData) -> bool {
     let Some(kind) = abi::sale_target(settings.collections_chain_id, contract) else {
         return false;
     };
-    abi::get_sale_price(&full_data, settings.collections_chain_id, kind).is_some()
+    matches!(
+        abi::sale_price(&full_data, settings.collections_chain_id, kind),
+        abi::SalePrice::Priced(_)
+    )
 }
 
 fn is_hex_data(s: &str) -> bool {
@@ -1740,6 +1844,93 @@ mod tests {
         }
     }
 
+    /// Polygon's off-chain marketplace.
+    const POLYGON_OFF_CHAIN_MARKETPLACE: &str = "0x540fb08edb56aae562864b390542c97f562825ba";
+
+    fn bid_accept_tx(calldata: String) -> TransactionData {
+        TransactionData {
+            from: FROM.into(),
+            params: vec![POLYGON_OFF_CHAIN_MARKETPLACE.into(), calldata],
+        }
+    }
+
+    #[test]
+    fn an_acceptance_the_relay_cannot_price_is_refused_whatever_the_floor() {
+        use abi::trade_fixtures::{accept_of, coupon_accept_of, leg, trade_of};
+        let other = Address::repeat_byte(0x77);
+        let token = Address::repeat_byte(0xd1);
+        let five_mana = U256::from(5_000_000_000_000_000_000u64);
+        // Each amount clears any floor, read as MANA: a bid paying another ERC-20 for a token whose id
+        // does too, and a token listed for another ERC-20.
+        let bid = trade_of(
+            vec![leg(1, other, five_mana)],
+            vec![leg(3, token, U256::from(u64::MAX))],
+        );
+        let listing = trade_of(
+            vec![leg(3, token, U256::ONE)],
+            vec![leg(1, other, five_mana)],
+        );
+        let hex_of = |calldata: Vec<u8>| format!("0x{}", hex::encode(calldata));
+        let accept = |trades| hex_of(accept_of(trades));
+        let coupon_accept = |trades| hex_of(coupon_accept_of(trades));
+        for (what, calldata) in [
+            ("a bid paying another ERC-20", accept(vec![bid.clone()])),
+            (
+                "a token listed for another ERC-20",
+                accept(vec![listing.clone()]),
+            ),
+            ("both in one batch", accept(vec![listing.clone(), bid])),
+            (
+                "a listing for another ERC-20 under a coupon",
+                coupon_accept(vec![listing]),
+            ),
+        ] {
+            let tx = bid_accept_tx(calldata);
+            for floor in ["1000000000000000000", "0"] {
+                let mut settings = Settings::for_tests();
+                settings.min_sale_value_in_wei = floor.into();
+                assert!(
+                    matches!(
+                        check_sale_price(&settings, &tx, None),
+                        Err(ApiError::InvalidTransaction(_))
+                    ),
+                    "{what}, floor {floor}"
+                );
+                assert!(!is_paid_call(&settings, &tx), "{what}, floor {floor}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_priced_acceptance_is_a_paid_call_and_its_cancelled_signature_is_not() {
+        use abi::trade_fixtures::{accept_of, leg, trade_of, wrap_combined};
+        let polygon_mana: Address = "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4"
+            .parse()
+            .unwrap();
+        // A bid paying 2 MANA for a token: a sale, so it spends no free call.
+        let bid = trade_of(
+            vec![leg(
+                1,
+                polygon_mana,
+                U256::from(2_000_000_000_000_000_000u64),
+            )],
+            vec![leg(3, Address::repeat_byte(0xd1), U256::from(7u64))],
+        );
+        let hex_of = |calldata: Vec<u8>| format!("0x{}", hex::encode(calldata));
+        let mut settings = Settings::for_tests();
+        settings.min_sale_value_in_wei = "1000000000000000000".into();
+        let accept = bid_accept_tx(hex_of(accept_of(vec![bid.clone()])));
+        assert!(check_sale_price(&settings, &accept, None).is_ok());
+        assert!(is_paid_call(&settings, &accept));
+        // Cancelling the same signature sells nothing: a free call.
+        let cancel = alloy_sol_types::SolCall::abi_encode(&abi::offchain::cancelSignatureCall {
+            _trades: vec![bid],
+        });
+        let cancel = bid_accept_tx(hex_of(wrap_combined(cancel)));
+        assert!(check_sale_price(&settings, &cancel, None).is_ok());
+        assert!(!is_paid_call(&settings, &cancel));
+    }
+
     #[test]
     fn sale_price_floor_applies_to_the_registered_sale_targets_only() {
         use crate::evm::contracts_addrs::DclContracts;
@@ -1767,7 +1958,7 @@ mod tests {
             params: vec![format!("{:#x}", contracts.marketplace_v2), calldata.clone()],
         };
         assert!(matches!(
-            check_sale_price(&settings, &cheap),
+            check_sale_price(&settings, &cheap, None),
             Err(ApiError::InvalidSalePrice(_))
         ));
         let elsewhere = TransactionData {
@@ -1775,7 +1966,7 @@ mod tests {
             params: vec![CONTRACT.into(), calldata],
         };
         assert!(
-            check_sale_price(&settings, &elsewhere).is_ok(),
+            check_sale_price(&settings, &elsewhere, None).is_ok(),
             "the floor is a rule of the registered sale targets"
         );
     }

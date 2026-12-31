@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { buildInspectorUrl } from './inspectorUrl';
 
@@ -31,6 +31,10 @@ function fakeProject(info: Partial<ProjectInfo> = {}): Project {
 }
 
 describe('buildInspectorUrl', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   describe('when building the url with the default input', () => {
     it('should enable the UI editor', () => {
       expect(buildParams().get('uiEditorEnabled')).toBe('true');
@@ -80,6 +84,17 @@ describe('buildInspectorUrl', () => {
       );
     });
 
+    it('should let the inspector save the scene itself when the realm does not', () => {
+      const params = buildParams({ useBevy: true, bevyRealm: { url: bevyRealm.url } });
+      expect(params.has('dataLayerRpcWsUrl')).toBe(false);
+      expect(params.get('bevyRealm')).toBe('https://realm.example');
+    });
+
+    it("should not have it replace the scene's bundle then", () => {
+      const params = buildParams({ useBevy: true, bevyRealm: { url: bevyRealm.url } });
+      expect(params.has('binIndexJsUrl')).toBe(false);
+    });
+
     it('should pass the realm url to the engine', () => {
       expect(buildParams({ useBevy: true, bevyRealm }).get('bevyRealm')).toBe(
         'https://realm.example',
@@ -110,10 +125,41 @@ describe('buildInspectorUrl', () => {
       );
     });
 
-    it('should not point at the development CDN when disabled', () => {
-      expect(buildParams({ useDevAssetCatalog: false }).get('contentUrl')).not.toBe(
+    it('should win over the content url set at build time', () => {
+      vi.stubEnv('VITE_ASSET_PACKS_CONTENT_URL', 'http://localhost:9000/asset-packs');
+
+      expect(buildParams({ useDevAssetCatalog: true }).get('contentUrl')).toBe(
         'https://builder-items.decentraland.zone',
       );
+    });
+  });
+
+  describe('when the dev asset catalog is disabled', () => {
+    it('should name the production CDN, since a test build defaults to the development one', () => {
+      vi.stubEnv('VITE_ASSET_PACKS_CONTENT_URL', '');
+
+      expect(buildParams({ useDevAssetCatalog: false }).get('contentUrl')).toBe(
+        'https://builder-items.decentraland.org',
+      );
+    });
+
+    it('should use the content url set at build time', () => {
+      vi.stubEnv('VITE_ASSET_PACKS_CONTENT_URL', 'http://localhost:9000/asset-packs');
+
+      expect(buildParams({ useDevAssetCatalog: false }).get('contentUrl')).toBe(
+        'http://localhost:9000/asset-packs',
+      );
+    });
+  });
+
+  describe('when experimental tools are turned on', () => {
+    it('should list them for the inspector', () => {
+      const params = buildParams({ experimentalTools: ['dcl.terrain', 'dcl.levels'] });
+      expect(params.get('experimentalTools')).toBe('dcl.terrain,dcl.levels');
+    });
+
+    it('should leave the parameter out when none are on', () => {
+      expect(buildParams({ experimentalTools: [] }).has('experimentalTools')).toBe(false);
     });
   });
 

@@ -1,0 +1,112 @@
+/* The avatar beside its details, as the Shop's item page lays out an item and what is said about it, on the web
+   background's purple. One column below 1024px: the title, the avatar, then the fields. */
+.page {
+  --glow: 38% 62% at 30% 46%;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  padding: var(--dcl-space-32) var(--dcl-space-24);
+  background: radial-gradient(
+    ellipse var(--glow),
+    var(--dcl-background-web-light) 0%,
+    var(--dcl-background-web-dark) 100%
+  );
+  color: var(--dcl-text-primary);
+}
+.page[data-centred] { --glow: 50% 70% at 50% 50%; }
+.logo { display: block; }
+
+.setup { width: min(100%, 1040px); min-width: 0; }
+.columns {
+  display: grid;
+  grid-template: "head" auto "look" auto "fields" auto / minmax(0, 1fr);
+  gap: var(--dcl-space-24);
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+.head { grid-area: head; display: grid; justify-items: center; gap: var(--dcl-space-16); text-align: center; }
+.titles { display: grid; gap: var(--dcl-space-8); }
+.title {
+  composes: text68656164696e672f31 from "@dcl/one-ui/text-styles.module.css";
+  margin: 0;
+}
+.lead {
+  composes: text626f64792f6d64 from "@dcl/one-ui/text-styles.module.css";
+  margin: 0;
+  color: var(--dcl-text-secondary-on-brand);
+}
+
+.look { grid-area: look; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: var(--dcl-space-16); min-width: 0; }
+.stage { position: relative; display: grid; grid-template-rows: 100%; justify-items: center; }
+/* The floor under the avatar, so a still picture stands on something. */
+.stage::before {
+  content: "";
+  position: absolute;
+  bottom: 2%;
+  width: 180px;
+  height: 28px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, var(--dcl-transparencies-black-60), transparent);
+}
+.stage img { position: relative; display: block; height: 100%; width: auto; max-width: 100%; object-fit: contain; }
+.options { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--dcl-space-12); }
+/* The menu's surface is the page colour, which is purple here. */
+.body { --dcl-bg-page: var(--dcl-background-web-dark); }
+.up { transform: rotate(180deg); }
+
+/* The error red is under 4.5:1 on the page's purple; its light tint reads. */
+.fields { --field-error-ink: var(--dcl-feedback-error-subtle); grid-area: fields; display: grid; gap: var(--dcl-space-24); min-width: 0; }
+/* The boxes line up with the field: each stands in a wider press target, which overhangs by half the difference. */
+.consents { display: grid; justify-items: start; gap: var(--dcl-space-4); margin-inline-start: -6px; }
+.consents a { color: inherit; text-underline-offset: 2px; }
+.submit { width: 100%; }
+
+.message {
+  display: grid;
+  justify-items: center;
+  gap: var(--dcl-space-24);
+  box-sizing: border-box;
+  width: min(100%, 480px);
+  padding: var(--dcl-space-32);
+  border-radius: var(--dcl-radius-lg);
+  background: var(--dcl-bg-surface-brand);
+  text-align: center;
+}
+.message > :global([role]) { text-align: start; }
+.actions { display: grid; justify-items: center; gap: var(--dcl-space-12); width: 100%; }
+
+/* The blocks take the size of what they stand for. */
+.optionsBlock { width: 347px; max-width: 100%; height: 48px; border-radius: var(--dcl-radius-md); }
+.titleBlock { width: 280px; height: 40px; }
+.fieldBlock { width: 100%; height: 109px; }
+.consentsBlock { width: 80%; height: 68px; }
+.submitBlock { width: 100%; height: 56px; }
+
+@media (min-width: 1024px) {
+  .columns {
+    grid-template: "look ." 1fr "look head" auto "look fields" auto "look ." 1fr / minmax(0, 1fr) minmax(0, 440px);
+    column-gap: var(--dcl-space-96);
+    row-gap: 0;
+  }
+  .head { justify-items: start; gap: var(--dcl-space-24); padding-bottom: var(--dcl-space-32); text-align: start; }
+  .look { align-content: center; gap: var(--dcl-space-24); }
+  .stage { height: clamp(360px, 66dvh, 620px); }
+  .stage::before { width: 280px; height: 44px; }
+  .optionsBlock { height: 40px; }
+}
+@media (max-width: 1023.98px) {
+  .page { --glow: 82% 34% at 50% 34%; padding: var(--dcl-space-24) var(--dcl-space-16); }
+  .page[data-centred] { --glow: 110% 46% at 50% 50%; }
+  .setup { max-width: 440px; }
+  /* Room for the two buttons on one line down to a 360px phone. */
+  .options { gap: var(--dcl-space-8); margin-inline: calc(-1 * var(--dcl-space-8)); }
+  .stage { height: clamp(200px, 28dvh, 300px); }
+  .message { padding: var(--dcl-space-32) var(--dcl-space-16) var(--dcl-space-24); }
+}
+@media (pointer: coarse) {
+  .consents { margin-inline-start: -12px; }
+  .consentsBlock { height: 92px; }
+}

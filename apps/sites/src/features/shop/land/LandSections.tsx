@@ -5,7 +5,7 @@
 // Copyright 2020 Metaverse Holdings Ltd. Licensed under the Apache License, Version 2.0.
 import { useEffect, useMemo, useState } from "react";
 
-import { Button, ShopActivityRentals } from "@dcl/one-ui";
+import { Alert, Button, ShopActivityRentals } from "@dcl/one-ui";
 import { useProfiles } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import { parseManaWei } from "@shop/model/money";
@@ -121,11 +121,7 @@ export function LandDetails({ result, rental }: { result: NftResult; rental: Ren
 export function EstateParcels({ parcels, total }: { parcels: { x: number; y: number }[]; total: number }) {
   const [all, setAll] = useState(false);
   if (total === 0) {
-    return (
-      <div className="shop-land-note shop-land-note--warn" role="status">
-        <p>This Estate has been dissolved.</p>
-      </div>
-    );
+    return <Alert tone="warning">This Estate has been dissolved.</Alert>;
   }
   const shown = all ? parcels : parcels.slice(0, 16);
   return (
@@ -147,13 +143,13 @@ export function EstateParcels({ parcels, total }: { parcels: { x: number; y: num
   );
 }
 
-export function EstateUpgradeWarning({ result, listingCreatedAt, isOwnListing }: { result: NftResult; listingCreatedAt: number | null | undefined; isOwnListing: boolean }) {
+export function EstateUpgradeWarning({ result, listingCreatedAt, isOwnListing, className }: { result: NftResult; listingCreatedAt: number | null | undefined; isOwnListing: boolean; className?: string }) {
   const d = landData(result);
   if (d.kind !== "estate" || !isEstateListingAffectedByUpgrade(d.size, listingCreatedAt)) return null;
   return (
-    <div className="shop-land-note shop-land-note--warn" role="alert">
-      <p>{isOwnListing ? "This listing is no longer available. You need to recreate it." : "This listing is no longer available. The seller needs to recreate it."}</p>
-    </div>
+    <Alert tone="warning" role="alert" className={className}>
+      {isOwnListing ? "This listing is no longer available. You need to recreate it." : "This listing is no longer available. The seller needs to recreate it."}
+    </Alert>
   );
 }
 

@@ -5,9 +5,12 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
+import guards
 import inputs
+import staged
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -92,7 +95,7 @@ def receipt(unit, path):
 
 def evidence():
     drift(False)
-    files = [BASELINE, WORK / "Bounds.rs", ROOT / ".github/workflows/index-verification.yml",
+    files = [BASELINE, WORK / "Bounds.rs", WORK / "Runtime.rs", ROOT / ".github/workflows/index-verification.yml",
              ROOT / ".github/workflows/development.yml"]
     files.extend(ROOT / entry.split("  ", 1)[1] for entry in BASELINE.read_text().splitlines())
     for unit in UNITS:
@@ -126,7 +129,7 @@ def models():
     for unit in ["ordered", "coverage", "checkpoint", "land"]:
         spec = (UNITS[unit][0] / "Spec.lean").read_text()
         definition += f"namespace {unit}\n" + spec[spec.index("def allowed"):spec.index("def call")] + f"end {unit}\n"
-    (WORK / "Transition.lean").write_text(definition)
+    (WORK / "Transition.lean").write_text(definition + guards.lean() + staged.lean())
     subprocess.run(["lean", "+leanprover/lean4:v4.36.0", "-DwarningAsError=true",
                     "-o", "Transition.olean", "Transition.lean"], cwd=WORK, check=True)
     required = {
@@ -141,17 +144,41 @@ def models():
                      "Protocol.published_index_correct", "Protocol.staleRollback"},
         "Accounting": {"Accounting.cutExact", "Accounting.bounded", "Accounting.conserved",
                        "Accounting.refund", "Accounting.noWrap", "Accounting.saveExact",
-                       "Accounting.byCurrency"},
+                       "Accounting.byCurrency", "Accounting.allocation", "Accounting.refunds",
+                       "Accounting.activeRates"},
+        "Reversal": {"Reversal.complete", "Reversal.cascade", "Reversal.other"},
         "Ingestion": {"Ingestion.positionOrder", "Ingestion.exactlyOnce", "Ingestion.resume"},
         "Decisions": {"Decisions.positions", "Decisions.range", "Decisions.candidate", "Decisions.landRead"},
-        "Authenticated": {"authenticatedCoverage"},
+        "Authenticated": {"authenticatedCoverage", "Anchored.unique", "Anchored.exactRange"},
         "Normalization": {"Normalize.fieldExact", "Normalize.sticky", "Normalize.complete", "Normalize.rejects", "Normalize.refines"},
         "SqlOperators": {"SQL.whereAndOr", "SQL.ownership", "SQL.grouped", "SQL.nullItemExcluded", "Walker.rates"},
         "Reader": {"Reader.noPending", "Reader.requiredAck", "Reader.safeRead"},
+        "Routing": {"Routing.solo", "Routing.grouped", "Routing.clipped", "Routing.decode",
+                    "Routing.padded", "Routing.bounded", "Routing.quantityForm",
+                    "Routing.mergeTopics", "Routing.compiled"},
+        "Adaptive": {"Adaptive.bounded", "Adaptive.adjacent", "Adaptive.confirmed", "Adaptive.probe"},
+        "Scheduling": {"Scheduling.recovered", "Scheduling.independent", "Scheduling.fallback",
+                       "Scheduling.isolation", "Scheduling.wake", "Scheduling.strict", "Scheduling.deadline", "Scheduling.invalidate"},
+        "Admission": {"Admission.endEvidence", "Admission.locked", "Admission.serial",
+                      "Admission.settlement", "Admission.interrupted", "Admission.takeover"},
+        "VerifiedReads": {"VerifiedReads.page", "VerifiedReads.lookahead", "VerifiedReads.fair",
+                          "VerifiedReads.partition", "VerifiedReads.isolated", "VerifiedReads.merged",
+                          "VerifiedReads.bracket"},
         "Recovery": {"Recovery.atTip", "Recovery.replay"},
+        "Idle": {"Idle.unchanged", "Idle.equivalent", "Idle.invalidates", "Idle.rotation"},
+        "Progress": {"Progress.converge", "Progress.capped", "Progress.reset",
+                     "Progress.noninterference", "Progress.withheld", "Progress.upgrade", "Progress.blocked"},
+        "Persistence": {"Persistence.refused", "Persistence.atomic", "Persistence.snapshot",
+                        "Persistence.takeover", "Persistence.migration", "Persistence.write",
+                        "Persistence.rewind", "Persistence.branch", "Persistence.stale", "Persistence.cap",
+                        "Persistence.fenceAgreement"},
     }
+    built = {"Transition", "Std"}
     for module, roots in required.items():
         src = HERE / (module + ".lean")
+        for dependency in re.findall(r"^import (\w+)", src.read_text(), re.M):
+            require(dependency in built, f"Compile {dependency} before {module}")
+        built.add(module)
         claims = re.findall(r"^#print axioms (\S+)", src.read_text(), re.M)
         result = subprocess.run(["lean", "+leanprover/lean4:v4.36.0", "-DwarningAsError=true",
                                  "-o", WORK / (module + ".olean"), src.name],
@@ -161,18 +188,20 @@ def models():
         require(result.returncode == 0 and roots <= set(claims), f"Missing Lean checks in {module}")
         audit_axioms(result.stdout, claims)
 
-    for module, path, count, inputs in [
-        ("ReadCases", "index_tests/reader_cases.txt", 162, 5),
-        ("PayoutCases", "sale_fold/payout_cases.txt", 112, 4),
+    for module, path, count, columns, separator in [
+        ("ReadCases", MARKET / "index_tests/reader_cases.txt", 162, 5, None),
+        ("PayoutCases", MARKET / "sale_fold/payout_cases.txt", 504, 5, None),
+        ("QuantityCases", CHAIN / "quantity_cases.txt", 21, 1, "\t"),
     ]:
         oracle = subprocess.check_output(
             ["lean", "+leanprover/lean4:v4.36.0", "-DwarningAsError=true", "--run", module + ".lean"],
             env=dict(os.environ, LEAN_PATH=str(WORK)), cwd=HERE, text=True)
         lines = oracle.splitlines()
-        require(len({tuple(line.split()[:inputs]) for line in lines}) == len(lines) == count
-                and (MARKET / path).read_text() == oracle,
+        keys = {tuple(line.split(separator)[:columns]) for line in lines}
+        require(len(keys) == len(lines) == count and path.read_text() == oracle,
                 f"Review and regenerate {path} from {module}.lean")
 
+    subprocess.run([sys.executable, HERE / "history.py"], check=True)
 
 def tlc(jar, large):
     require(sha(jar) == TLC_SHA, "Expected the pinned TLC 1.7.4 jar")

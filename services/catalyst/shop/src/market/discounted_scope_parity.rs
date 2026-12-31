@@ -1,5 +1,5 @@
 //! A read of discounted rows alone that names no contracts reads only the
-//! open trades of the live coupons' collections (`CouponScope::Live`). Its
+//! open trades of the live coupons' collections (`ReadScope::Narrow`). Its
 //! three builders ([`build_unified_items_sql`], [`build_unified_listings_sql`]
 //! and [`build_shop_listings_sql`]) against their oracles over every open
 //! trade, row for row and total for total on one snapshot, at one clock:
@@ -185,9 +185,13 @@ fn listing(r: &PgRow) -> serde_json::Value {
     serde_json::to_value(map_unified_listing(r)).unwrap()
 }
 
-/// Every query on every builder at `clock`, scoped against its oracle on one
-/// snapshot. Answers each case's total.
-async fn compare_all(pool: &PgPool, clock: FeedClock) -> Vec<(String, i64)> {
+/// Each of `queries` on every builder at `clock`, scoped against its oracle on
+/// one snapshot. Answers each case's total.
+pub(super) async fn compare_all(
+    pool: &PgPool,
+    clock: FeedClock,
+    queries: &[&str],
+) -> Vec<(String, i64)> {
     let rate = ManaUsdRate::parse_usd_per_mana("0.5").unwrap();
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -195,7 +199,7 @@ async fn compare_all(pool: &PgPool, clock: FeedClock) -> Vec<(String, i64)> {
         .await
         .unwrap();
     let mut totals = Vec::new();
-    for query in QUERIES {
+    for query in queries {
         let unified = parse_unified_filters(&pairs(&format!("{query}&groupBy=item")));
         let shop = parse_shop_filters(&pairs(query));
         let cases = [
@@ -219,11 +223,41 @@ async fn compare_all(pool: &PgPool, clock: FeedClock) -> Vec<(String, i64)> {
             ),
         ];
         let named = query.contains("contractAddress");
+        let coupons = query.contains("discounted=true") && !named;
+        let of_creators = query.contains("creator=");
         for (feed, scoped, all, map) in cases {
+            // The shop feed reads both kinds of a contract and a creator.
+            let of_both = feed == "shop" && named && of_creators;
+            let kind = shop.listing_type.filter(|_| !of_both);
+            // The resales of one source start from the items.
+            let from_items = feed != "shop"
+                && unified.source.is_some()
+                && kind == Some(ShopListingType::Secondary);
+            let creators = of_creators && !named && !coupons && !from_items;
             assert!(!all.sql.contains("unnest(c.collections)"), "{feed} {query}");
             assert_eq!(
+                scoped.sql.contains("t.signer = ANY("),
+                creators && kind != Some(ShopListingType::Secondary),
+                "{feed} {query}: item orders are those the named creators signed"
+            );
+            assert_eq!(
+                scoped.sql.contains("lower(ci.creator) = ANY("),
+                creators && kind != Some(ShopListingType::Primary),
+                "{feed} {query}: NFT orders are those of the named creators' contracts"
+            );
+            assert_eq!(
+                scoped.sql.contains("unified_trades AS MATERIALIZED ("),
+                creators || (feed == "shop" && (kind.is_some() || !(named || coupons))),
+                "{feed} {query}: which reads verify their trades once"
+            );
+            assert_eq!(
+                scoped.sql.contains("t.type = 'public_nft_order'"),
+                kind != Some(ShopListingType::Primary),
+                "{feed} {query}: a read of item orders verifies no NFT order"
+            );
+            assert_eq!(
                 scoped.sql.contains("unnest(c.collections)"),
-                query.starts_with("discounted=true") && !named,
+                coupons,
                 "{feed} {query}: the coupon scope applies exactly to discounted reads naming no contract"
             );
             assert_eq!(
@@ -241,7 +275,7 @@ async fn compare_all(pool: &PgPool, clock: FeedClock) -> Vec<(String, i64)> {
     totals
 }
 
-fn total(totals: &[(String, i64)], key: &str) -> i64 {
+pub(super) fn total(totals: &[(String, i64)], key: &str) -> i64 {
     totals
         .iter()
         .find(|(k, _)| k == key)
@@ -262,7 +296,7 @@ async fn a_discounted_read_reads_the_rows_of_every_open_trade() {
     let clock = FeedClock { now, since: None };
     seed(&pool, now).await;
     // The legs are not built yet: every trade is read live.
-    let live = compare_all(&pool, clock).await;
+    let live = compare_all(&pool, clock, &QUERIES).await;
     // The live coupon discounts its creator's three USD listings on two
     // items, and the one taking effect at the clock's instant its listing;
     // nothing else is discounted.
@@ -272,7 +306,7 @@ async fn a_discounted_read_reads_the_rows_of_every_open_trade() {
     assert_eq!(total(&live, "items | discounted=false"), 9, "{live:?}");
     // The legs, built, read the same rows.
     trade_listing::drain_all(&pool).await.unwrap();
-    assert_eq!(compare_all(&pool, clock).await, live);
+    assert_eq!(compare_all(&pool, clock, &QUERIES).await, live);
     // A trade written since the drain is journaled and read live beside the
     // legs: a cheaper listing of a discounted item.
     market_tests::item_listing(&pool, "MATIC", 137, LIVE, "0", "2000000000000000000").await;
@@ -281,7 +315,7 @@ async fn a_discounted_read_reads_the_rows_of_every_open_trade() {
         .await
         .unwrap();
     assert!(journaled > 0, "the new trade is journaled");
-    let beside = compare_all(&pool, clock).await;
+    let beside = compare_all(&pool, clock, &QUERIES).await;
     assert_eq!(total(&beside, "items | discounted=true"), 3, "{beside:?}");
     assert_eq!(
         total(&beside, "listings | discounted=true"),
@@ -293,7 +327,7 @@ async fn a_discounted_read_reads_the_rows_of_every_open_trade() {
         .execute(&pool)
         .await
         .unwrap();
-    let none = compare_all(&pool, clock).await;
+    let none = compare_all(&pool, clock, &QUERIES).await;
     assert_eq!(total(&none, "items | discounted=true"), 0, "{none:?}");
     assert_eq!(total(&none, "shop | discounted=true"), 0, "{none:?}");
 }

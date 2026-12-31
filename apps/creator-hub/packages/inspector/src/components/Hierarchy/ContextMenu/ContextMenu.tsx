@@ -1,8 +1,9 @@
 import { useCallback } from 'react';
 import { Item, Submenu, Separator } from 'react-contexify';
+import { EditorHexagons, EditorLink, EditorNodeTypePrefab } from '@dcl/one-ui';
 import type { Entity } from '@dcl/ecs';
 import { useContextMenu } from '../../../hooks/sdk/useContextMenu';
-import { useEntityComponent } from '../../../hooks/sdk/useEntityComponent';
+import { isRoot, useEntityComponent } from '../../../hooks/sdk/useEntityComponent';
 import { getComponentValue } from '../../../hooks/sdk/useComponentValue';
 import { useSdk } from '../../../hooks/sdk/useSdk';
 import { analytics, Event } from '../../../lib/logic/analytics';
@@ -13,6 +14,8 @@ import { useAppDispatch, useAppSelector } from '../../../redux/hooks';
 import { stageCustomAsset } from '../../../redux/data-layer';
 import { getSelectedAssetsTab, selectAssetsTab } from '../../../redux/ui';
 import { AssetsTab } from '../../../redux/ui/types';
+import { canRearrange, findCopy } from '../../../lib/sdk/levels';
+import { useAreCustomItemsLevels, useLevels } from '../../Levels';
 import { useTree } from '../../../hooks/sdk/useTree';
 
 const ContextMenu = (value: Entity) => {
@@ -26,6 +29,12 @@ const ContextMenu = (value: Entity) => {
   const dispatch = useAppDispatch();
   const currentTab = useAppSelector(getSelectedAssetsTab);
   const { select } = useTree();
+  const levels = useLevels();
+  const areCustomItemsLevels = useAreCustomItemsLevels();
+  const canCreateLevel = !!levels && !!sdk && !isRoot(value) && canRearrange(sdk.engine, value);
+  const found = levels && sdk ? findCopy(sdk.engine, value) : null;
+  const copy = found?.top === value && !hasMultipleSelection ? found : null;
+  const level = copy && levels?.state.levels.get(copy.link.level);
 
   const handleCreateCustomAsset = useCallback(async () => {
     if (!sdk) return;
@@ -43,6 +52,11 @@ const ContextMenu = (value: Entity) => {
     );
     dispatch(selectAssetsTab({ tab: AssetsTab.CreateCustomAsset }));
   }, [selectedEntities, dispatch, currentTab, sdk, value, select, hasMultipleSelection]);
+
+  const handleCreateLevel = useCallback(
+    () => levels?.startCreating(hasMultipleSelection ? selectedEntities : [value]),
+    [levels, hasMultipleSelection, selectedEntities, value],
+  );
 
   const handleAddComponent = async (id: string) => {
     // Only allow adding components when a single entity is selected
@@ -64,10 +78,62 @@ const ContextMenu = (value: Entity) => {
 
   return (
     <>
-      <Item onClick={handleAction(handleCreateCustomAsset)}>
-        <CustomAssetIcon />
-        Create Custom Item
-      </Item>
+      {copy && (
+        <>
+          {level && levels?.tabs && (
+            <Item
+              itemID="open-level"
+              onClick={() => levels.tabs?.open(level.id, copy.top)}
+            >
+              <EditorNodeTypePrefab
+                size={16}
+                color="var(--level)"
+                aria-hidden
+              />
+              Open {level.name}
+            </Item>
+          )}
+          <Item
+            itemID="select-copies"
+            onClick={() => void levels?.actions.selectAll(copy.link.level)}
+          >
+            <EditorHexagons
+              size={16}
+              aria-hidden
+            />
+            Select all copies
+          </Item>
+          <Item
+            itemID="unlink-copy"
+            onClick={() => void levels?.actions.unlink(copy)}
+          >
+            <EditorLink
+              size={16}
+              aria-hidden
+            />
+            Unlink from level
+          </Item>
+          <Separator />
+        </>
+      )}
+      {!areCustomItemsLevels && (
+        <Item onClick={handleAction(handleCreateCustomAsset)}>
+          <CustomAssetIcon />
+          Create Custom Item
+        </Item>
+      )}
+      {canCreateLevel && (
+        <Item
+          itemID="create-level"
+          onClick={handleAction(handleCreateLevel)}
+        >
+          <EditorNodeTypePrefab
+            size={16}
+            aria-hidden
+          />
+          Create Level
+        </Item>
+      )}
       {!hasMultipleSelection && availableComponents.length > 0 && (
         <>
           <Separator />

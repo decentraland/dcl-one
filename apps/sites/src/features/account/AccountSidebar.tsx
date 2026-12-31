@@ -6,7 +6,6 @@ import {
   ProfilePic,
   useChromeAuth,
   GeneralDelete,
-  GeneralGift,
   GeneralLock,
   GeneralLogout,
   GeneralRightArrow,
@@ -22,7 +21,7 @@ import type { AccountLinkState } from "./AccountLayout";
 import { ACCOUNT_COPY } from "./copy";
 import { useMagicAccount } from "./useMagicAccount";
 
-export type AccountSection = "wallets" | "notifications" | "credits" | "security" | "delete";
+export type AccountSection = "wallets" | "notifications" | "security" | "delete";
 
 type Item = { id: AccountSection; href: string; Icon: ComponentType<IconProps> };
 
@@ -31,9 +30,6 @@ const SECTIONS: readonly Item[] = [
   { id: "notifications", href: "/account/notifications", Icon: MenusNotifications },
 ];
 
-/** Listed only while its flag is on. */
-const CREDITS: Item = { id: "credits", href: "/account/credits", Icon: GeneralGift };
-
 /** The sections only an email (Magic) account has: its key and its deletion are Magic's to give. */
 const SECURITY: Item = { id: "security", href: "/account/security", Icon: GeneralLock };
 const DELETE: Item = { id: "delete", href: "/account/delete", Icon: GeneralDelete };
@@ -41,8 +37,6 @@ const DELETE: Item = { id: "delete", href: "/account/delete", Icon: GeneralDelet
 type AccountSidebarProps = {
   address: string;
   active: AccountSection | null;
-  /** Whether the Credits Settings section is listed. */
-  creditsSettings: boolean;
   /** Carried by each section link, so Close knows where the reader entered the settings. */
   linkState: AccountLinkState;
   className?: string;
@@ -52,7 +46,7 @@ type AccountSidebarProps = {
  * The account menu: who is signed in, the sections and log out. A rail beside the section from 1024px;
  * below it the whole `/account` screen, where each row reads as "open this section".
  */
-export function AccountSidebar({ address, active, creditsSettings, linkState, className }: AccountSidebarProps) {
+export function AccountSidebar({ address, active, linkState, className }: AccountSidebarProps) {
   const titleId = useId();
   const auth = useChromeAuth();
   const own = auth.account.toLowerCase() === address.toLowerCase();
@@ -95,7 +89,7 @@ export function AccountSidebar({ address, active, creditsSettings, linkState, cl
             {ACCOUNT_COPY.title}
           </h1>
           <ul className={styles.items}>
-            {[...SECTIONS, ...(creditsSettings ? [CREDITS] : []), ...(magic ? [SECURITY] : [])].map((item) => (
+            {[...SECTIONS, ...(magic ? [SECURITY] : [])].map((item) => (
               <li key={item.id}>{row(item)}</li>
             ))}
           </ul>

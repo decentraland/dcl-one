@@ -268,6 +268,25 @@ where
     handler(State(st.clone()), ConnectInfo(peer), HeaderMap::new(), body).await
 }
 
+/// [`post`] from a page that carries the run's token.
+async fn post_with_token<B, F, Fut>(
+    st: &Arc<AppState>,
+    peer: SocketAddr,
+    body: B,
+    handler: F,
+) -> Response
+where
+    F: FnOnce(State<Arc<AppState>>, ConnectInfo<SocketAddr>, HeaderMap, B) -> Fut,
+    Fut: std::future::Future<Output = Response>,
+{
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        format!("Bearer {}", st.token).parse().unwrap(),
+    );
+    handler(State(st.clone()), ConnectInfo(peer), headers, body).await
+}
+
 async fn fetch(st: &Arc<AppState>, peer: SocketAddr) -> Response {
     route(State(st.clone()), ConnectInfo(peer), HeaderMap::new()).await
 }
@@ -342,6 +361,7 @@ fn capture_design(file: &str, badge: &'static str, tok: &'static str, card: &str
         host: "127.0.0.1:8001",
         account: Some(ADDR.into()),
         token: tok,
+        read_only: false,
     };
     let body = format!(
         r#"<main class="dash"><section id="target" class="sec">{card}</section></main><script>{TARGET_SCRIPT}</script>"#
@@ -396,6 +416,85 @@ async fn a_peer_off_this_machine_cannot_publish() {
     assert!(
         body.contains("Publishing runs on the machine"),
         "{body:.400}"
+    );
+}
+
+/// Reading `/deploy` starts the review run only for a page that carries this
+/// run's token; any other GET draws the page and leaves the run slot empty.
+#[tokio::test]
+async fn reading_the_page_without_the_token_starts_no_run() {
+    let _guard = crate::deploy::ENV_LOCK.lock().await;
+    let (_tree, project) = gather("read-only-get");
+    let mut st = crate::start::testkit::state(vec![project]);
+    st.deploy_dry_run = false;
+    let st = Arc::new(st);
+    let with = |pairs: &[(&'static str, &str)]| {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "127.0.0.1:8000".parse().unwrap());
+        for (name, value) in pairs {
+            headers.insert(*name, value.parse().unwrap());
+        }
+        headers
+    };
+    let key = format!("{}={}", st.page_key_cookie(), st.page_key);
+    let bearer = format!("Bearer {}", st.token);
+    let navigation = with(&[
+        ("cookie", &key),
+        ("sec-fetch-mode", "navigate"),
+        ("sec-fetch-dest", "document"),
+        ("sec-fetch-site", "none"),
+    ]);
+    assert!(starts_review(&st, &navigation), "the edit link's browser");
+    assert!(
+        starts_review(&st, &with(&[("authorization", &bearer)])),
+        "the page's own poll"
+    );
+
+    let readers = [
+        ("a browser that did not open the edit link", with(&[])),
+        (
+            "an image of another site",
+            with(&[
+                ("cookie", &key),
+                ("sec-fetch-mode", "no-cors"),
+                ("sec-fetch-dest", "image"),
+                ("sec-fetch-site", "cross-site"),
+            ]),
+        ),
+        (
+            "a tunnel replay",
+            with(&[
+                ("cookie", &key),
+                ("sec-fetch-mode", "navigate"),
+                ("sec-fetch-dest", "document"),
+                (crate::tunnel::FORWARDED_HEADER, "1"),
+            ]),
+        ),
+    ];
+    for (who, headers) in readers {
+        assert!(!starts_review(&st, &headers), "{who}");
+        forget(&st);
+        let resp = route(State(st.clone()), ConnectInfo(LOCAL), headers).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{who} still reads the page");
+        assert!(runs(&st).is_none(), "{who} must not start a run");
+    }
+
+    let relayed = with(&[(crate::tunnel::FORWARDED_HEADER, "1")]);
+    let body = body_of(route(State(st.clone()), ConnectInfo(LOCAL), relayed).await).await;
+    assert!(
+        body.contains("Publishing runs on the machine") && !body.contains(r#"id="publish""#),
+        "a relayed reader is told where publishing runs: {body:.400}"
+    );
+
+    let mut open = crate::start::testkit::state(vec![]);
+    open.allow_remote_deploy = true;
+    assert!(
+        starts_review(&open, &with(&[])),
+        "with --allow-remote-deploy the other device's own navigation starts it"
+    );
+    assert!(
+        !starts_review(&open, &with(&[("sec-fetch-site", "cross-site")])),
+        "and a request of another site still does not"
     );
 }
 
@@ -1105,7 +1204,7 @@ async fn the_signing_endpoint_is_hosted_gated_and_pending_aware() {
         ))
     };
 
-    let blocked = post(&st, LAN, sig_req(), sign_submit).await;
+    let blocked = post_with_token(&st, LAN, sig_req(), sign_submit).await;
     assert_eq!(
         blocked.status(),
         StatusCode::FORBIDDEN,
@@ -1117,7 +1216,7 @@ async fn the_signing_endpoint_is_hosted_gated_and_pending_aware() {
         pending_sign_panel(&st, "").is_none(),
         "no signer, no panel to draw"
     );
-    let idle = post(&st, LOCAL, sig_req(), sign_submit).await;
+    let idle = post_with_token(&st, LOCAL, sig_req(), sign_submit).await;
     assert_eq!(
         idle.status(),
         StatusCode::NOT_FOUND,
@@ -1529,6 +1628,157 @@ async fn the_connect_post_is_gated_and_off_in_dry_runs() {
         "the dry-run seam stops the request before any network"
     );
     assert!(connect_slot(&st).is_none(), "nothing was left pending");
+}
+
+/// The pending row repeats the code the authorize page asks for, and the
+/// link carries the reader, never the secret. The code is derived from the
+/// link, so it matches an approval to this request and nothing more.
+#[test]
+fn a_pending_sign_in_shows_the_code_the_authorize_page_asks_for() {
+    let secret = "22".repeat(32);
+    let reader = deploy_rights::relay_reader(&secret);
+    let url = format!("https://example.com/auth/native?id=abc&reader={reader}");
+    let row = account_row(
+        None,
+        Some(&Connect {
+            id: "abc".to_string(),
+            url: url.clone(),
+            code: "007628".to_string(),
+            state: ConnectState::Waiting,
+        }),
+    );
+    assert!(
+        row.contains(r#"<strong id="connect-code">007 628</strong>"#),
+        "{row}"
+    );
+    assert!(!url.contains(&secret) && !row.contains(&secret));
+}
+
+fn example_bases() -> deploy_rights::AuthBases {
+    deploy_rights::AuthBases {
+        page: "https://example.com/auth/native".to_string(),
+        // Nothing listens here: the wait keeps retrying and ends with the test.
+        relay: "http://127.0.0.1:9/internal/native-auth-relay".to_string(),
+    }
+}
+
+async fn served_connect(st: &Arc<AppState>) -> Response {
+    target_connect_page(State(st.clone()), HeaderMap::new()).await
+}
+
+/// The bar offers the sign-in on every page, so a sign-in started from the
+/// Deploy page has to land on a page of this preview that shows the code and
+/// links to the authorize page in plain markup, with no script involved.
+#[tokio::test]
+async fn a_sign_in_started_outside_target_lands_on_a_page_showing_the_code() {
+    let (_dir, project) = gather("connectelsewhere");
+    let st = state(project);
+    let deploy = body_of(fetch(&st, LOCAL).await).await;
+    assert!(
+        deploy.contains(r#"<form method="post" action="/target/connect">"#)
+            && deploy.contains(">Connect with DCL</button>"),
+        "the Deploy page's bar starts the sign-in with a plain form: {deploy}"
+    );
+    assert!(
+        !include_str!("target.js").contains("/target/connect"),
+        "no page's script changes where the connect form lands"
+    );
+
+    let nothing = served_connect(&st).await;
+    assert_eq!(nothing.status(), StatusCode::SEE_OTHER);
+    assert_eq!(nothing.headers()["location"], "/target");
+
+    let started = begin_connect(&st, example_bases(), &HeaderMap::new());
+    assert_eq!(started.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        started.headers()["location"],
+        "/target/connect",
+        "the POST answers with this preview's own page, whatever page drew the button"
+    );
+    let pending = connect_slot(&st).clone().expect("a sign-in is pending");
+    let landed = served_connect(&st).await;
+    assert_eq!(landed.status(), StatusCode::OK);
+    let html = body_of(landed).await;
+    let panel = &html[html
+        .find(r#"id="connect-pending""#)
+        .expect("the pending panel")..];
+    let panel = &panel[..panel.find("</div>").unwrap()];
+    assert!(
+        panel.contains(&format!(
+            r#"<strong id="connect-code">{} {}</strong>"#,
+            &pending.code[..3],
+            &pending.code[3..]
+        )),
+        "the code is in the markup: {panel}"
+    );
+    assert!(
+        panel.contains(&format!(
+            r#"href="{}" target="_blank" rel="noopener">Open the authorize page</a>"#,
+            super::super::chrome::esc(&pending.url)
+        )) && pending
+            .url
+            .starts_with("https://example.com/auth/native?id="),
+        "an ordinary link opens the authorize page: {panel}"
+    );
+    assert!(
+        panel.contains(r#"<noscript><meta http-equiv="refresh" content="3"></noscript>"#),
+        "without scripts the page still follows the sign-in: {panel}"
+    );
+
+    let first = pending.code.clone();
+    let mut proxied = HeaderMap::new();
+    proxied.insert("x-forwarded-prefix", "/preview".parse().unwrap());
+    let again = begin_connect(&st, example_bases(), &proxied);
+    assert_eq!(again.headers()["location"], "/preview/target/connect");
+    let html = body_of(served_connect(&st).await).await;
+    let second = connect_slot(&st).clone().unwrap();
+    assert!(
+        second.id != pending.id
+            && html.contains(&format!(r#"data-request="{}""#, second.id))
+            && (second.code == first
+                || !html.contains(&format!("{} {}", &first[..3], &first[3..]))),
+        "starting again shows the new request, not the one it replaced: {html}"
+    );
+    *connect_slot(&st) = None;
+}
+
+/// A wait that outlived its request reports nothing: only the pending
+/// request's own wait may mark it failed, and an approval clears the slot.
+#[test]
+fn an_abandoned_wait_leaves_a_newer_sign_in_pending() {
+    let (_dir, project) = gather("connectstale");
+    let st = state(project);
+    let pending = |id: &str| Connect {
+        id: id.to_string(),
+        url: "https://example.com/auth/native?id=x".to_string(),
+        code: "123456".to_string(),
+        state: ConnectState::Waiting,
+    };
+    *connect_slot(&st) = Some(pending("second"));
+
+    settle_connect(&st, "first", Err("the sign-in expired".to_string()));
+    assert!(
+        matches!(
+            connect_slot(&st).as_ref().map(|c| &c.state),
+            Some(ConnectState::Waiting)
+        ),
+        "the newer request is still waiting and still shows its code"
+    );
+
+    settle_connect(&st, "second", Err("the sign-in expired".to_string()));
+    assert!(matches!(
+        connect_slot(&st).as_ref().map(|c| &c.state),
+        Some(ConnectState::Failed(why)) if why == "the sign-in expired"
+    ));
+    let failed = connect_slot(&st).clone().unwrap();
+    assert!(
+        connect_panel(&failed, "").contains("The sign-in did not finish"),
+        "the sign-in page says why instead of showing a code"
+    );
+
+    *connect_slot(&st) = Some(pending("third"));
+    settle_connect(&st, "third", Ok(()));
+    assert!(connect_slot(&st).is_none());
 }
 
 /// A finished run is history: the ring for this process, the JSONL for the
@@ -2061,7 +2311,7 @@ async fn the_preflight_answers_before_the_wallet_signs() {
     let (_dir, project) = gather("preflight");
     let st = state(project);
     let ask = |peer: SocketAddr, addr: &str| {
-        post(
+        post_with_token(
             &st,
             peer,
             Ok(axum::Json(
@@ -2963,6 +3213,106 @@ async fn scene_removal_is_gated_and_bound_to_the_selected_world() {
             .status(),
         StatusCode::CONFLICT
     );
+}
+
+/// The panel's two POSTs answer a page that was handed a token of the run:
+/// the bearer of the edit link's page, or the deploy token of the signing
+/// link. A local request with neither is refused before the signer is asked.
+#[tokio::test]
+async fn the_panel_routes_need_a_token_of_the_run() {
+    let (_dir, project) = gather("sign-token");
+    let st = state(project);
+    adopt_cli_signing(&st, parked_signer());
+    let with = |pairs: &[(&'static str, &str)]| {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(*name, value.parse().unwrap());
+        }
+        headers
+    };
+    let sign = |headers: HeaderMap| {
+        sign_submit(
+            State(st.clone()),
+            ConnectInfo(LOCAL),
+            headers,
+            Ok(axum::Json(
+                serde_json::from_value(json!({
+                    "address": "0x0", "signature": "0x0", "entityId": "bogus"
+                }))
+                .unwrap(),
+            )),
+        )
+    };
+    let check = |headers: HeaderMap| {
+        preflight(
+            State(st.clone()),
+            ConnectInfo(LOCAL),
+            headers,
+            Ok(axum::Json(
+                serde_json::from_value(json!({ "address": ADDR })).unwrap(),
+            )),
+        )
+    };
+    let bearer = format!("Bearer {}", st.token);
+
+    for (who, headers) in [
+        ("no token", with(&[])),
+        (
+            "another token",
+            with(&[("x-deploy-token", "fedcba9876543210")]),
+        ),
+        ("an empty token", with(&[("x-deploy-token", "")])),
+        ("another bearer", with(&[("authorization", "Bearer nope")])),
+    ] {
+        let refused = sign(headers.clone()).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "sign with {who}");
+        assert!(
+            body_of(refused).await.contains("edit link"),
+            "the refusal says how to get a page that signs"
+        );
+        assert_eq!(
+            check(headers).await.status(),
+            StatusCode::FORBIDDEN,
+            "preflight with {who}"
+        );
+    }
+    let signer = signer_slot(&st).clone().expect("still pending");
+    assert!(
+        signer.signer_address().is_none() && signer.progress().phase == "idle",
+        "a refused request never reaches the signer"
+    );
+
+    for (who, headers) in [
+        ("the bearer", with(&[("authorization", &bearer)])),
+        (
+            "the deploy token",
+            with(&[("x-deploy-token", "0123456789abcdef")]),
+        ),
+    ] {
+        let passed = check(headers.clone()).await;
+        assert_eq!(passed.status(), StatusCode::OK, "preflight with {who}");
+        let answered = sign(headers).await;
+        assert_eq!(answered.status(), StatusCode::OK, "sign with {who}");
+        assert_eq!(
+            json_of(answered).await["stale"],
+            true,
+            "the signer itself answered {who}: the id is not the pending one"
+        );
+    }
+
+    let mut open = crate::start::testkit::state(vec![]);
+    open.allow_remote_deploy = true;
+    assert!(
+        signing_token_refusal(&open, &with(&[])).is_none(),
+        "--allow-remote-deploy signs from a device that is handed no token"
+    );
+    assert!(
+        SCRIPT.contains("headers: signHeaders()")
+            && SCRIPT.contains("'x-deploy-token': deployToken"),
+        "the panel sends what its page was handed"
+    );
+    *signer_slot(&st) = None;
+    *runs(&st) = None;
 }
 
 /// After a DNS rebind `Origin` and `Host` agree on the attacker's domain and

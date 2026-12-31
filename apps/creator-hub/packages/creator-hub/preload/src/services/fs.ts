@@ -5,7 +5,9 @@ import { promisify } from 'util';
 import { shell } from 'electron';
 
 import { resolveWithin } from '/shared/resolve-within';
-import { isSceneContentPath } from '/shared/writable-path';
+import { isEditorWritablePath } from '/shared/writable-path';
+
+import { invoke } from './ipc';
 
 type WriteFileData = Parameters<typeof fs.writeFile>[1];
 type WriteFileOptions = Parameters<typeof fs.writeFile>[2];
@@ -57,6 +59,11 @@ export async function rm(path: string, options?: { recursive?: boolean }) {
 
 export async function rename(oldPath: string, newPath: string) {
   await fs.rename(oldPath, newPath);
+}
+
+/** Moves the file or folder to the trash of the OS, where the user can get it back. */
+export async function trash(path: string) {
+  await invoke('electron.trashItem', path);
 }
 
 export async function readdir(path: string) {
@@ -133,7 +140,7 @@ export async function resolveWritableWithin(base: string, relativePath: string) 
     await storedPath(nodePath.resolve(base)),
     await storedPath(resolved),
   );
-  if (!isSceneContentPath(relativePath) || !isSceneContentPath(stored)) {
+  if (!isEditorWritablePath(relativePath) || !isEditorWritablePath(stored)) {
     throw new Error(`The editor cannot modify "${relativePath}"`);
   }
   return resolved;

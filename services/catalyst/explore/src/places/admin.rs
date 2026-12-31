@@ -2283,8 +2283,34 @@ mod tests {
                 got["data"]["disabled"].clone(),
                 got["data"]["disabled_reason"].clone()
             ),
-            (json!(true), json!("spam")),
-            "the PATCH's free-text reason is the stored disabled_reason"
+            (json!(true), json!("moderation")),
+            "a reason in the operator's words reads as the moderation code"
+        );
+        let (_, status_list) = call(
+            &app,
+            "POST",
+            "/api/places/status",
+            None,
+            Some(json!([place])),
+        )
+        .await;
+        assert_eq!(
+            status_list["data"][0]["disabled_reason"],
+            json!("moderation"),
+            "{status_list}"
+        );
+        let stored: (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT m.reason, p.raw->>'disabled_reason' FROM explore.place p \
+             JOIN explore.place_moderation m ON m.place_id = p.id WHERE p.id = $1",
+        )
+        .bind(&place)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            stored,
+            (Some("spam".to_string()), Some("spam".to_string())),
+            "the operator's wording is kept as written"
         );
         let (status, _) = call(
             &app,
@@ -2830,6 +2856,72 @@ mod tests {
         }
     }
 
+    /// The by-id read and `POST /api/places/status` answer the four stored
+    /// codes as written, any other text as `moderation`, and no reason as null.
+    #[tokio::test]
+    async fn the_reads_answer_the_disabled_reason_as_one_of_its_codes() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let mut rows = Vec::new();
+        for (stored, answered) in [
+            (Some("opt_out"), json!("opt_out")),
+            (Some("undeployment"), json!("undeployment")),
+            (Some("overwritten"), json!("overwritten")),
+            (Some("moderation"), json!("moderation")),
+            (Some("spam"), json!("moderation")),
+            (None, Value::Null),
+        ] {
+            let id = uuid::Uuid::new_v4().to_string();
+            sqlx::query(
+                "INSERT INTO explore.place (id, base_position, title, content_rating, disabled, raw) \
+                 VALUES ($1, '0,0', 'harbour scene', 'E', true, $2)",
+            )
+            .bind(&id)
+            .bind(json!({
+                "id": id, "disabled": true, "disabled_reason": stored, "content_rating": "E"
+            }))
+            .execute(&pool)
+            .await
+            .unwrap();
+            rows.push((id, stored, answered));
+        }
+        let app = router(Arc::new(ExploreState::new(
+            pool.clone(),
+            Settings::for_tests(),
+            None,
+        )));
+        let ids: Vec<&String> = rows.iter().map(|(id, ..)| id).collect();
+        let (status, list) = call(&app, "POST", "/api/places/status", None, Some(json!(ids))).await;
+        assert_eq!(status, StatusCode::CREATED, "{list}");
+        for (id, stored, answered) in &rows {
+            let (status, got) = call(&app, "GET", &format!("/api/places/{id}"), None, None).await;
+            assert_eq!(status, StatusCode::OK, "{got}");
+            assert_eq!(
+                (
+                    got["data"]["disabled"].clone(),
+                    got["data"]["disabled_reason"].clone()
+                ),
+                (json!(true), answered.clone()),
+                "by id, stored {stored:?}"
+            );
+            let listed = list["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|d| d["id"] == json!(id))
+                .unwrap_or_else(|| panic!("{id} is not in {list}"));
+            assert_eq!(
+                (
+                    listed["disabled"].clone(),
+                    listed["disabled_reason"].clone()
+                ),
+                (json!(true), answered.clone()),
+                "status list, stored {stored:?}"
+            );
+        }
+    }
+
     /// A world-scene place takes every admin write through its overlays; once disabled, only `PATCH` reaches it.
     #[tokio::test]
     async fn world_scene_places_take_every_admin_write() {
@@ -3085,8 +3177,9 @@ mod tests {
         );
     }
 
-    /// The data team cannot rank an excluded world-scene place, and a retired
-    /// identity takes a decision without a notice.
+    /// The data team cannot rank an excluded world-scene place. A retired
+    /// identity takes a decision without a notice while no scene stands on its
+    /// parcels; one that was replaced refuses it, naming the current scene.
     #[tokio::test]
     async fn world_scene_curation_holds_for_the_data_team_and_retired_ids_stay_quiet() {
         let _outbox = crate::moderation_hooks::TEST_LOCK.lock().await;
@@ -3180,6 +3273,18 @@ mod tests {
             .unwrap();
             assert_eq!(queued, notices, "{id}");
         }
+
+        let replaced = uuid::Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO explore.world_scene_place (world_name, identity, parcels, entity_id, active) VALUES ('curated.dcl.eth', $1::uuid, ARRAY['1,1', '1,2'], NULL, false)")
+            .bind(&replaced)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let path = format!("/api/places/{replaced}/disable");
+        let (status, body) = call(&app, "PATCH", &path, Some("admin"), None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body["error"].as_str().unwrap().contains(&active), "{body}");
+        assert_eq!(moderation::overlay(&pool, &replaced).await.unwrap(), None);
     }
 
     /// A scene identity that is also a catalogue id: the score path waits on

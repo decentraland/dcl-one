@@ -126,3 +126,28 @@ describe('ExperimentalTab dcl.dev/play setting', () => {
     });
   });
 });
+
+describe.each([
+  { tool: 'terrain tool', key: 'experimental_terrain', setting: 'experimentalTerrain' },
+  { tool: 'levels', key: 'experimental_levels', setting: 'experimentalLevels' },
+  { tool: 'Blocks tool', key: 'experimental_blocks', setting: 'experimentalBlocks' },
+])('ExperimentalTab $tool setting', ({ key, setting }) => {
+  afterEach(() => {
+    buildMode.IS_NON_PRODUCTION_BUILD = true;
+  });
+
+  describe('when the build is a production release', () => {
+    it('should show the setting off by default and save it when it is turned on', () => {
+      buildMode.IS_NON_PRODUCTION_BUILD = false;
+      const { updateSettings } = renderTab({ scenesPath: '/scenes' });
+      const toggle = screen.getByRole('switch', {
+        name: `modal.app_settings.fields.${key}.toggle`,
+      });
+
+      expect(toggle.getAttribute('aria-checked')).toBe('false');
+      fireEvent.click(toggle);
+
+      expect(updateSettings).toHaveBeenCalledWith({ scenesPath: '/scenes', [setting]: true });
+    });
+  });
+});

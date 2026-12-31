@@ -164,7 +164,7 @@ impl PortalSettings {
 /// waits for the next interval, an error fails the attempt.
 pub type Gate = Arc<dyn Fn() -> BoxFuture<'static, anyhow::Result<Option<String>>> + Send + Sync>;
 
-pub(super) mod gate;
+use crate::chain_index::runtime::admission;
 mod registration;
 
 /// A fresh index for each lease acquisition.
@@ -180,6 +180,7 @@ pub struct NetworkConfig {
     pub pool: PgPool,
     pub http: crate::http::Outbound,
     pub cooldowns: crate::chain_index::rpc::Cooldowns,
+    pub timestamp_flights: Option<crate::chain_index::logs::TimestampFlights>,
     pub settings: IndexSettings,
     pub projections: Vec<Projection>,
     /// Maximum idle time for a solo gate (five times this for the whole
@@ -263,13 +264,15 @@ pub fn spawn(jobs: &Jobs, network_config: NetworkConfig) {
 /// leases, which walks every projection and claims on the pool).
 pub fn spawn_with(jobs: &Jobs, network_config: NetworkConfig, leases: Option<Arc<dyn TakeLease>>) {
     let fleet = jobs.fleet_jobs();
+    let signal = (fleet && leases.is_some() && network_config.name == job_name(ChainNet::Matic))
+        .then(|| jobs.message_signal(PURCHASE));
     let cfgs: Vec<PeriodicCfg> = network_config
         .projections
         .iter()
         .map(|p| jobs.periodic_cfg(p.cfg.clone()))
         .collect();
     jobs.spawn(network_config.name.clone(), move |ctx| {
-        run(ctx, network_config, cfgs, leases, fleet)
+        run(ctx, network_config, cfgs, leases, fleet, signal)
     });
 }
 
@@ -337,7 +340,7 @@ impl Acquisition {
 
 use crate::chain_index::runtime::schedule;
 use crate::chain_index::runtime::supervisor::{self, NetworkDriver, any_cancelled};
-use schedule::Phase;
+use schedule::{Apart, Phase};
 
 /// A task in flight: the slots it runs for and, for a shared walk, the count
 /// of the requests it attempts.
@@ -371,6 +374,7 @@ async fn run(
     cfgs: Vec<PeriodicCfg>,
     leases: Option<Arc<dyn TakeLease>>,
     fleet: bool,
+    signal: Option<Arc<tokio::sync::Notify>>,
 ) -> anyhow::Result<()> {
     if !fleet {
         ctx.set_state(Some(JobState::StoodDown));
@@ -384,6 +388,8 @@ async fn run(
         cfgs,
         leases,
         running: HashMap::new(),
+        signal,
+        purchase: PurchaseTimer::default(),
     };
     supervisor::run(driver).await;
     Ok(())
@@ -392,6 +398,8 @@ async fn run(
 /// Bind the shared scheduling loop to Shop's lease backend, provider
 /// cooldowns, pass factories and publication lifecycle.
 struct ShopDriver {
+    signal: Option<Arc<tokio::sync::Notify>>,
+    purchase: PurchaseTimer,
     ctx: JobContext,
     network_config: Arc<NetworkConfig>,
     cfgs: Vec<PeriodicCfg>,
@@ -410,6 +418,46 @@ impl NetworkDriver for ShopDriver {
     type Checkpoint = Checkpoint;
     type Budget = Budget;
     type Done = Done;
+
+    fn signal(&self) -> Option<Arc<tokio::sync::Notify>> {
+        self.signal.clone()
+    }
+
+    fn on_signal(&mut self, slots: &[Slot]) {
+        if slots.iter().any(purchase_member) {
+            self.purchase.offer(Instant::now());
+        }
+    }
+
+    fn early_deadline(&self) -> Option<Instant> {
+        self.purchase.due
+    }
+
+    fn start_early(&mut self, slots: &mut [Slot], tasks: &mut JoinSet<Done>) {
+        let now = Instant::now();
+        self.purchase.fire(now);
+        for i in 0..slots.len() {
+            if self.ctx.cancel.is_cancelled() {
+                break;
+            }
+            // Only a purchase index can start a walk. Keep the ordinary
+            // companions together so they retain a common checkpoint.
+            if !purchase_ready(&slots[i], now)
+                || self
+                    .network_config
+                    .cooldowns
+                    .until(&self.network_config.projections[i].url)
+                    .is_some()
+            {
+                continue;
+            }
+            if early_group_ready(&self.network_config, slots, i, now) {
+                self.dispatch(i, slots, tasks, now);
+            } else {
+                tracing::info!(lease = %self.network_config.projections[i].lease, "skipping early Polygon walk to keep peers together");
+            }
+        }
+    }
 
     fn projection_count(&self) -> usize {
         self.network_config.projections.len()
@@ -453,6 +501,22 @@ impl NetworkDriver for ShopDriver {
             return;
         }
         let others = companions(&self.network_config, slots, i, now);
+        let outcome = if others.is_empty() {
+            alone_because(&self.network_config, slots, i, now)
+        } else {
+            "shared"
+        };
+        for &j in others.iter().chain([&i]) {
+            if let Some(a) = &slots[j].acquisition {
+                let network = a.index.net().db_name();
+                chain_walk::WALKS
+                    .handle([a.index.indexer(), network, outcome])
+                    .increment(1);
+                if j == i {
+                    chain_walk::WALK_DISPATCHES.handle([network]).increment(1);
+                }
+            }
+        }
         if others.is_empty() {
             dispatch_attempt(
                 &self.ctx,
@@ -508,6 +572,70 @@ impl NetworkDriver for ShopDriver {
     }
 }
 
+pub(crate) const PURCHASE: &str = "shop-polygon-purchase";
+
+#[derive(Default)]
+struct PurchaseTimer {
+    due: Option<Instant>,
+    earliest: Option<Instant>,
+    retry: bool,
+}
+
+impl PurchaseTimer {
+    // Do not move an armed deadline. A new hint during the trailing
+    // interval shares that attempt and earns at most one further try.
+    fn offer(&mut self, now: Instant) {
+        let first = now + Duration::from_secs(6);
+        self.due
+            .get_or_insert(first.max(self.earliest.unwrap_or(first)));
+        self.retry = true;
+    }
+
+    fn fire(&mut self, now: Instant) {
+        let next = now + Duration::from_secs(12);
+        self.earliest = Some(next);
+        self.due = std::mem::take(&mut self.retry).then_some(next);
+    }
+}
+
+fn purchase_member(slot: &Slot) -> bool {
+    slot.acquisition.as_ref().is_some_and(|a| {
+        healthy(a)
+            && a.guard.is_some()
+            && a.index.net() == ChainNet::Matic
+            && matches!(
+                a.index.indexer(),
+                chain_walk::INDEXER_NFT
+                    | chain_walk::INDEXER_TRADE_EVENTS
+                    | chain_walk::INDEXER_SALES
+            )
+    })
+}
+
+// A running peer can still finish at this checkpoint, even if its
+// last known position is different or absent. Leave ordinary deadlines
+// alone when an early walk would strand that peer.
+fn early_group_ready(config: &NetworkConfig, slots: &[Slot], i: usize, now: Instant) -> bool {
+    let Some(at) = slots[i].shared_checkpoint() else {
+        return false;
+    };
+    neighbours(config, i).all(|j| {
+        let peer = &slots[j];
+        peer.acquisition.is_none()
+            || (peer.phase != Phase::Running
+                && (peer.checkpoint.as_ref().is_some_and(|other| other != at)
+                    || peer.can_join(at, now, healthy)))
+    })
+}
+
+fn purchase_ready(slot: &Slot, now: Instant) -> bool {
+    slot.phase == Phase::Idle
+        && slot.invitable
+        && slot.due > now
+        && slot.shared_checkpoint().is_some_and(|c| c.full_history)
+        && purchase_member(slot)
+}
+
 fn defer_for_rpc(network_config: &NetworkConfig, i: usize, slot: &mut Slot) -> bool {
     let Some(until) = network_config
         .cooldowns
@@ -520,6 +648,17 @@ fn defer_for_rpc(network_config: &NetworkConfig, i: usize, slot: &mut Slot) -> b
     slot.cadence = schedule::IdleCadence::default();
     slot.line = "waiting for the RPC endpoint to recover".into();
     true
+}
+
+/// Whether a projection holds its lease and is out of backoff.
+fn healthy(a: &Acquisition) -> bool {
+    !a.lost.is_cancelled() && a.failures == 0
+}
+
+/// The other projections reading slot `i`'s endpoint.
+fn neighbours(network_config: &NetworkConfig, i: usize) -> impl Iterator<Item = usize> {
+    let projections = &network_config.projections;
+    (0..projections.len()).filter(move |&j| j != i && projections[j].url == projections[i].url)
 }
 
 /// The projections that walk with slot `i`, due now: idle ones holding their
@@ -535,14 +674,34 @@ fn companions(
     let Some(at) = slots[i].shared_checkpoint() else {
         return Vec::new();
     };
-    let url = &network_config.projections[i].url;
-    (0..slots.len())
-        .filter(|&j| j != i)
-        .filter(|&j| {
-            slots[j].can_join(at, now, |a| !a.lost.is_cancelled() && a.failures == 0)
-                && network_config.projections[j].url == *url
-        })
+    neighbours(network_config, i)
+        .filter(|&j| slots[j].can_join(at, now, healthy))
         .collect()
+}
+
+/// Why slot `i` found no companions: its own state first, then the peer on
+/// its endpoint that came nearest to joining.
+fn alone_because(
+    network_config: &NetworkConfig,
+    slots: &[Slot],
+    i: usize,
+    now: Instant,
+) -> &'static str {
+    if slots[i].must_walk_alone() {
+        return "alone";
+    }
+    let Some(at) = slots[i].shared_checkpoint() else {
+        return "unplaced";
+    };
+    neighbours(network_config, i)
+        .filter_map(|j| slots[j].apart(at, now, healthy))
+        .min()
+        .map_or("no_peer", |apart| match apart {
+            Apart::NotDue => "not_due",
+            Apart::Busy => "busy",
+            Apart::Elsewhere => "elsewhere",
+            Apart::Unavailable => "unavailable",
+        })
 }
 
 fn dispatch_attempt(
@@ -623,6 +782,7 @@ fn dispatch_group(
             &config.pool,
             crate::chain_index::rpc::Rpc::at(&config.http, &url)
                 .with_cooldowns(&config.cooldowns)
+                .with_timestamp_flights(config.timestamp_flights.as_ref())
                 .with_cost(&cost),
             &config.settings,
             walkers,
@@ -1356,7 +1516,7 @@ async fn attempt(
         if let Some(gate) = &projection.gate {
             // Bound admission only. A stuck gate must leave its slot free
             // to retry, including when a shared walk falls back to solo.
-            match gate::solo(network_config.member_deadline, gate()).await {
+            match admission::solo(network_config.member_deadline, gate()).await {
                 Ok(Some(why)) => return (Attempt::Waiting(why), None, false),
                 Ok(None) => {}
                 Err(err) => return (Attempt::Ran(Err(err)), None, false),
@@ -1369,6 +1529,7 @@ async fn attempt(
                 chain_walk::RpcSource::new(
                     crate::chain_index::rpc::Rpc::at(&network_config.http, &projection.url)
                         .with_cooldowns(&network_config.cooldowns)
+                        .with_timestamp_flights(network_config.timestamp_flights.as_ref())
                         .with_cost(&cost),
                 )
                 .recording(&recorder),
@@ -1821,8 +1982,8 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
         let shadow = portal
             .filter(|p| p.mode == PortalMode::Shadow)
             .and_then(|p| spawn_shadow(jobs, p, net));
-        let admission = portal.and_then(|p| match p.mode {
-            PortalMode::Source { deadline } => admission(p, net, deadline),
+        let portal_source = portal.and_then(|p| match p.mode {
+            PortalMode::Source { deadline } => build_portal_source(p, net, deadline),
             PortalMode::Shadow => None,
         });
         spawn(
@@ -1832,13 +1993,19 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
                 pool: state.pool.clone(),
                 http: state.http.clone(),
                 cooldowns: Default::default(),
+                timestamp_flights: state
+                    .settings
+                    .market
+                    .indexes
+                    .share_timestamps
+                    .then(Default::default),
                 settings: state.settings.market.indexes.clone(),
                 projections,
                 member_deadline: Duration::from_secs(60),
                 post_fold_wait: Duration::from_millis(1),
                 stats: Arc::default(),
                 shadow,
-                portal: admission,
+                portal: portal_source,
             },
         );
     }
@@ -1846,7 +2013,7 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
 
 /// `net`'s portal as a source; `None` when its reader cannot be built
 /// (startup already checked it).
-fn admission(
+fn build_portal_source(
     settings: &PortalSettings,
     net: ChainNet,
     deadline: Duration,
@@ -2357,6 +2524,7 @@ mod tests {
                 .unwrap(),
             http: crate::http::Outbound::for_tests(),
             cooldowns: Default::default(),
+            timestamp_flights: None,
             settings: IndexSettings::default(),
             projections,
             member_deadline: Duration::from_secs(60),
@@ -2578,6 +2746,120 @@ mod tests {
         assert!(companions(&config, &slots, 0, now).is_empty());
         slots[1].acquisition.as_mut().unwrap().failures = 0;
         slots[1].after_alone(true);
+        assert!(companions(&config, &slots, 0, now).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_solo_walk_names_the_nearest_reason_it_has_no_companion() {
+        let mut config = network_config(vec![
+            projection("a", "http://rpc"),
+            projection("b", "http://rpc"),
+            projection("c", "http://rpc"),
+        ]);
+        let now = Instant::now();
+        let mut slots: Vec<Slot> = (0..3)
+            .map(|i| slot(&config.projections[i], Some(checkpoint(98)), now))
+            .collect();
+        let because = |config: &NetworkConfig, slots: &[Slot]| {
+            assert!(companions(config, slots, 0, now).is_empty());
+            alone_because(config, slots, 0, now)
+        };
+        slots[2].acquisition.as_mut().unwrap().failures = 1;
+        slots[1].acquisition.as_ref().unwrap().lost.cancel();
+        assert_eq!(because(&config, &slots), "unavailable");
+        slots[2].acquisition.as_mut().unwrap().failures = 0;
+        slots[2].checkpoint = Some(checkpoint(97));
+        assert_eq!(because(&config, &slots), "elsewhere");
+        slots[2].phase = Phase::Running;
+        assert_eq!(because(&config, &slots), "elsewhere");
+        slots[2].checkpoint = Some(checkpoint(98));
+        assert_eq!(because(&config, &slots), "busy");
+        slots[2].phase = Phase::Idle;
+        slots[2].due = now + Duration::from_secs(1);
+        assert_eq!(because(&config, &slots), "not_due");
+        for peer in [1, 2] {
+            config.projections[peer].url = "http://other".into();
+        }
+        assert_eq!(because(&config, &slots), "no_peer");
+        slots[0].checkpoint = None;
+        assert_eq!(because(&config, &slots), "unplaced");
+        slots[0].after_alone(true);
+        assert_eq!(because(&config, &slots), "alone");
+    }
+
+    #[test]
+    fn purchase_bursts_never_extend_a_deadline_or_skip_the_gap() {
+        let mut t = PurchaseTimer::default();
+        let base = Instant::now();
+        let at = |seconds| base + Duration::from_secs(seconds);
+        for n in 0..6 {
+            t.offer(at(n));
+            assert_eq!(t.due, Some(at(6)));
+        }
+        t.fire(at(6));
+        assert_eq!(t.due, Some(at(18)));
+        t.fire(at(18));
+        assert_eq!(t.due, None);
+        for n in 19..30 {
+            t.offer(at(n));
+            assert_eq!(t.due, Some(at(30)));
+        }
+        t.fire(at(31));
+        for n in 32..43 {
+            t.offer(at(n));
+            assert_eq!(t.due, Some(at(43)));
+        }
+        t.fire(at(43));
+        assert_eq!(t.due, Some(at(55)));
+        t.fire(at(55));
+        assert_eq!(t.due, None);
+    }
+
+    #[tokio::test]
+    async fn a_purchase_waits_for_local_peers_that_can_finish_at_its_checkpoint() {
+        let mut config = network_config(vec![
+            projection("a", "http://rpc"),
+            projection("b", "http://rpc"),
+        ]);
+        let now = Instant::now();
+        let due = now + Duration::from_secs(30);
+        let mut slots = [
+            slot(&config.projections[0], Some(checkpoint(98)), due),
+            Slot::new(due),
+        ];
+        // A standby slot on a split deployment has no local acquisition.
+        assert!(early_group_ready(&config, &slots, 0, now));
+        slots[1] = slot(&config.projections[1], None, due);
+        assert!(!early_group_ready(&config, &slots, 0, now));
+        slots[1].phase = Phase::Running;
+        for at in [None, Some(checkpoint(97)), Some(checkpoint(98))] {
+            slots[1].checkpoint = at;
+            assert!(!early_group_ready(&config, &slots, 0, now));
+        }
+        config.projections[1].url = "http://other".into();
+        assert!(early_group_ready(&config, &slots, 0, now));
+        config.projections[1].url = "http://rpc".into();
+
+        // Both chances are consumed even with a busy peer. A later
+        // signal can invite it once it has completed its fold.
+        let mut timer = PurchaseTimer::default();
+        timer.offer(now);
+        for delay in [6, 18] {
+            let fire = now + Duration::from_secs(delay);
+            assert_eq!(timer.due, Some(fire));
+            timer.fire(fire);
+            assert!(!early_group_ready(&config, &slots, 0, fire));
+            assert_eq!(slots[0].due, due);
+        }
+        assert_eq!(timer.due, None);
+        slots[1].phase = Phase::Idle;
+        assert!(!early_group_ready(&config, &slots, 0, now));
+        slots[1].invitable = true;
+        assert!(early_group_ready(&config, &slots, 0, now));
+        slots[1].acquisition.as_mut().unwrap().failures = 1;
+        assert!(!early_group_ready(&config, &slots, 0, now));
+        slots[1].checkpoint = Some(checkpoint(97));
+        assert!(early_group_ready(&config, &slots, 0, now));
         assert!(companions(&config, &slots, 0, now).is_empty());
     }
 

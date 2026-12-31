@@ -13,10 +13,12 @@ import { parseNameLabel } from "@shop/model/asset";
 import { presentPayment } from "@shop/payment/present";
 import { RATE, web2, web3, SIGNED_OUT, BOOK } from "@shop/payment/fixtures";
 import { LAND_NETWORKS } from "@shop/land/contracts";
+import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import {
   buildNameUseCreditsArgs,
   checkNameAvailability,
   controllerAbi,
+  CreditsManagerMismatchError,
   creditsChainFor,
   fetchNameCreditRoute,
   idToSalt,
@@ -144,7 +146,7 @@ describe("Across fill", () => {
 });
 
 const ROUTE = { externalCall: { target: "0x000000000000000000000000000000000000e0e0", selector: "0x11223344", data: "0xdd", expiresAt: 5, salt: "0x02" }, customExternalCallSignature: "0xc5", quoteId: "q", estimatedRouteDuration: 1, fromChainId: "137", toChainId: "1", provider: "across" as const };
-const CREDIT = { id: `0x${"ab".repeat(32)}`, amount: "102000000000000000000", availableAmount: "102000000000000000000", expiresAt: 1700000000, signature: "0x5151", contract: "0x000000000000000000000000000000000000c0de" };
+const CREDIT = { id: `0x${"ab".repeat(32)}`, amount: "102000000000000000000", availableAmount: "102000000000000000000", expiresAt: 1700000000, signature: "0x5151", contract: requireContracts(CHAIN.POLYGON).creditsManager!.address as string };
 
 const { signature: _withheld, ...UNSIGNED } = CREDIT;
 
@@ -317,6 +319,21 @@ describe("CLAIM_NAME_WITH_CREDITS: register with credits", () => {
     ).rejects.toMatchObject({ name: "TxPendingError" });
     expect(slow.sent.map((t) => t.fn)).toEqual(["approve"]);
     expect(waiting.requests.some((r) => r.url.endsWith("/credit-authorizations/cancel"))).toBe(true);
+  });
+
+  it.each([
+    ["credits alone", 5000, "102000000000000000000"],
+    ["credits and MANA", 3000, "60000000000000000000"],
+  ])("asks nothing of the wallet for a credit of another manager than the Shop's, paying with %s", async (_, cents, amount) => {
+    const wallet = fakeWallet({ account: BUYER, chainId: CHAIN.POLYGON, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 0n }], writes: [useCreditsAbi] });
+    const other = { ...CREDIT, amount, availableAmount: amount, contract: "0x000000000000000000000000000000000000c0de" };
+    const { signature: _otherWithheld, ...otherUnsigned } = other;
+    const client = creditsServer({ authorize: { body: { credit: otherUnsigned, maxCreditedValue: amount, usdCents: cents, oracleRate: "1" } }, route: { ...ROUTE, credit: other } });
+    await expect(
+      registerNameWithUsdCredits({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, creditsCents: usdCents(cents), quotedCents: usdCents(5000), maxManaWei: 40n * 10n ** 18n, provider: wallet, client, wait: pollCountedWait(20) }),
+    ).rejects.toBeInstanceOf(CreditsManagerMismatchError);
+    expect(wallet.sent).toEqual([]);
+    expect(client.requests.some((r) => r.url.endsWith("/credit-authorizations/cancel"))).toBe(true);
   });
 });
 
@@ -524,6 +541,27 @@ describe("CLAIM_NAME: register with MANA on Ethereum", () => {
       expect(wallet.sent[1]!.args).toEqual(wallet.sent[0]!.args);
     });
 
+    it("asks for no new approval when the wallet was on another chain only for its nonce count", async () => {
+      const { wallet, state } = chain(0n);
+      const first = await register(wallet).catch((e: unknown) => e);
+      expect(first).toMatchObject({ step: "approve" });
+      const ask = wallet.request.bind(wallet);
+      let away = 0;
+      wallet.request = async (req) => {
+        if (req.method !== "eth_getTransactionCount") return ask(req);
+        away += 1;
+        wallet.emit("chainChanged", "0x89");
+        state.mined = 1n;
+        const count = await ask(req);
+        state.mined = 0n;
+        wallet.emit("chainChanged", "0x1");
+        return count;
+      };
+      await expect(register(wallet)).rejects.toMatchObject({ step: "approve", txHash: (first as { txHash: string }).txHash });
+      expect(away).toBe(1);
+      expect(wallet.sent).toHaveLength(1);
+    });
+
     it("sends a new registration after one it cancelled, also once the page was reloaded", async () => {
       const { wallet, cancel } = chain(NAME_PRICE_WEI);
       expect(await register(wallet)).toMatchObject({ status: "unconfirmed" });
@@ -708,7 +746,7 @@ describe("the offer seam", () => {
     }, 1)!;
     const offer = await source(label, web3(), new AbortController().signal);
     expect(offer.sale).toBe("primaryNameRegistration");
-    expect(asked[0]).toMatchObject({ listing: { name: "Nacho" }, asset: { chainId: 1, contract: MAINNET.nameRegistrar, token: { kind: "token", tokenId: nameTokenIdOf("Nacho") } } });
+    expect(asked[0]).toMatchObject({ nullOnlyFor: "nameTaken", listing: { name: "Nacho" }, asset: { chainId: 1, contract: MAINNET.nameRegistrar, token: { kind: "token", tokenId: nameTokenIdOf("Nacho") } } });
     const taken = seamNameOffer(async (queries) => ({ [queries[0]!.key]: null }), 1)!;
     await expect(taken(label, web3(), new AbortController().signal)).rejects.toBeInstanceOf(NameAlreadyRegisteredError);
   });
@@ -747,5 +785,156 @@ describe("an error answer from a read", () => {
     const reader = rpcReader(CHAIN.SEPOLIA, { base: "https://peer.example", fetchImpl: answer });
     await expect(reader.call("0x0000000000000000000000000000000000000001", "0x")).rejects.toThrow("502");
     expect(released.value).toBe(true);
+  });
+});
+
+describe("when the relay is too busy for a read", () => {
+  const ADDRESS = "0x0000000000000000000000000000000000000001";
+  let answers: Response[];
+  let released: number;
+  let fetchImpl: ReturnType<typeof vi.fn<typeof fetch>>;
+  let read: (signal?: AbortSignal) => Promise<string>;
+
+  const busy = (retryAfter?: string) =>
+    new Response(new ReadableStream({ cancel: () => void released++ }), { status: 429, headers: retryAfter === undefined ? {} : { "Retry-After": retryAfter } });
+  const served = () => Response.json({ jsonrpc: "2.0", id: 1, result: "0x2a" });
+
+  beforeEach(() => {
+    vi.useFakeTimers({ now: new Date("2026-01-01T00:00:00Z") });
+    released = 0;
+    answers = [];
+    fetchImpl = vi.fn<typeof fetch>(async () => answers.shift()!);
+    const reader = rpcReader(CHAIN.SEPOLIA, { base: "https://peer.example", fetchImpl });
+    read = (signal) => reader.call(ADDRESS, "0x", signal);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  describe("and a later try is served", () => {
+    beforeEach(() => {
+      answers = [busy(), busy(), served()];
+    });
+
+    it("should wait longer before each try, release each refused body and answer the read", async () => {
+      const answer = read();
+      await vi.advanceTimersByTimeAsync(499);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(answer).resolves.toBe("0x2a");
+      expect(released).toBe(2);
+    });
+  });
+
+  describe.each([
+    ["seconds", "1", 1_000],
+    ["a date", "Thu, 01 Jan 2026 00:00:01 GMT", 1_000],
+    ["more than a page waits", "3600", 2_000],
+    ["no wait", "0", 500],
+    ["nothing readable", "soon", 500],
+  ])("and its Retry-After names %s", (_, retryAfter, wait) => {
+    beforeEach(() => {
+      answers = [busy(retryAfter), served()];
+    });
+
+    it(`should try again after ${wait} ms`, async () => {
+      const answer = read();
+      await vi.advanceTimersByTimeAsync(wait - 1);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(answer).resolves.toBe("0x2a");
+    });
+  });
+
+  describe("and it never stops", () => {
+    beforeEach(() => {
+      answers = Array.from({ length: 9 }, () => busy());
+    });
+
+    it("should fail with the status after three more tries", async () => {
+      const failed = expect(read()).rejects.toThrow("The chain reader answered 429");
+      await vi.advanceTimersByTimeAsync(60_000);
+      await failed;
+      expect(fetchImpl).toHaveBeenCalledTimes(4);
+    });
+  });
+
+  describe("and the read is aborted during the wait", () => {
+    let controller: AbortController;
+
+    beforeEach(() => {
+      controller = new AbortController();
+      answers = [busy(), served()];
+    });
+
+    it("should reject at once with the abort's reason and send nothing more", async () => {
+      const failed = expect(read(controller.signal)).rejects.toThrow("page closed");
+      await vi.advanceTimersByTimeAsync(100);
+      controller.abort(new Error("page closed"));
+      await failed;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe.each([
+    ["503 with a wait, full as a whole", () => new Response(null, { status: 503, headers: { "Retry-After": "1" } }), 1_000],
+    ["JSON-RPC's limit exceeded, for the node behind it", () => Response.json({ jsonrpc: "2.0", id: 1, error: { code: -32005, message: "The relay is busy; retry in a moment" } }), 500],
+  ])("and it answers %s", (_, full, wait) => {
+    beforeEach(() => {
+      answers = [full(), served()];
+    });
+
+    it(`should try again after ${wait} ms`, async () => {
+      const answer = read();
+      await vi.advanceTimersByTimeAsync(wait - 1);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(answer).resolves.toBe("0x2a");
+    });
+  });
+
+  describe("and the node behind it stays full", () => {
+    beforeEach(() => {
+      answers = Array.from({ length: 9 }, () => Response.json({ jsonrpc: "2.0", id: 1, error: { code: -32005, message: "The relay is busy; retry in a moment" } }));
+    });
+
+    it("should fail with its message after three more tries", async () => {
+      const failed = expect(read()).rejects.toThrow("The relay is busy");
+      await vi.advanceTimersByTimeAsync(60_000);
+      await failed;
+      expect(fetchImpl).toHaveBeenCalledTimes(4);
+    });
+  });
+
+  describe("and an error about the call answers the next try", () => {
+    beforeEach(() => {
+      answers = [busy(), Response.json({ jsonrpc: "2.0", id: 1, error: { code: 3, message: "execution reverted" } }), served()];
+    });
+
+    it("should fail with that error", async () => {
+      const failed = expect(read()).rejects.toThrow("execution reverted");
+      await vi.advanceTimersByTimeAsync(60_000);
+      await failed;
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe("and another error answers the next try", () => {
+    beforeEach(() => {
+      answers = [busy(), new Response(null, { status: 503 }), served()];
+    });
+
+    it("should fail with that status", async () => {
+      const failed = expect(read()).rejects.toThrow("503");
+      await vi.advanceTimersByTimeAsync(60_000);
+      await failed;
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    });
   });
 });

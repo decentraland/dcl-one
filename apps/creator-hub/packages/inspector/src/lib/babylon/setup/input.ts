@@ -4,6 +4,7 @@ import type { EcsEntity } from '../decentraland/EcsEntity';
 import { snapManager } from '../decentraland/snap-manager';
 import { keyState, Keys } from '../decentraland/keys';
 import { createSpawnPointManager } from '../decentraland/spawn-point-manager';
+import { isToolPointerCaptured } from '../decentraland/tool-surface';
 
 let isSnapEnabled = snapManager.isEnabled();
 let isShiftKeyDown = false;
@@ -50,11 +51,13 @@ export function initKeyboard(canvas: HTMLCanvasElement, scene: BABYLON.Scene) {
     if (e.type === BABYLON.PointerEventTypes.POINTERDOWN) {
       const evt = e.event as PointerEvent;
       scene.getEngine().getRenderingCanvas()!.focus();
-      if (evt.button === 0)
+      if (evt.button === 0 && !isToolPointerCaptured())
         interactWithScene(scene, 'pointerDown', evt.offsetX, evt.offsetY, evt.pointerId);
+    } else if (e.type === BABYLON.PointerEventTypes.POINTERDOUBLETAP) {
+      getSceneContext(scene)?.rendererEvents.emit('doubleClick', undefined);
     } else if (e.type === BABYLON.PointerEventTypes.POINTERUP) {
       const evt = e.event as PointerEvent;
-      if (evt.button === 0)
+      if (evt.button === 0 && !isToolPointerCaptured())
         interactWithScene(scene, 'pointerUp', evt.offsetX, evt.offsetY, evt.pointerId);
     }
   });
@@ -190,7 +193,10 @@ export function interactWithScene(
     spawnPointManager.selectSpawnPoint(null);
     context.rendererEvents.emit('pick', {
       target: { kind: 'entity', entity: entity.entityId },
-      modifiers: { multi: !!keyState[Keys.KEY_CTRL] || !!keyState[Keys.KEY_SHIFT] },
+      modifiers: {
+        multi: !!keyState[Keys.KEY_CTRL] || !!keyState[Keys.KEY_SHIFT],
+        alt: !!keyState[Keys.KEY_ALT],
+      },
     });
   } else if (
     !entity &&

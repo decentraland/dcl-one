@@ -23,9 +23,20 @@
 //                            page's origin, and anything else leaves the stream off
 //   provided by this module:
 //     __bevyLoadProgress / __bevyLoadStep  — weighted boot progress for the login bar
+//     __bevyLoadReports — how many times the loader has reported (every chunk of the download): the
+//       host's sign that a slow boot is still going
 //     __bevyReadyToLaunch / __bevyLaunch(realm?, position?, host?) — deferred engine_run; `host`
 //                            carries the host's own options (holdWorld, sessionId, campaignAnonUserId) for this launch
 //     __bevyPanic — readable Rust panic text (the JS throw is a generic "unreachable" trap)
+//     __bevyBootFailure — { message }, set when the engine does not start: its initialisation
+//       rejected, or its render or engine worker reported that it did not start. The crash watchdog
+//       is not armed before the first heartbeat, so the host shows its start-up error for it
+//       (library/explorer-core/engine/startupWatch.ts); the host sets it too when this module does
+//       not load (EngineHost)
+//     __bevyBootRan — false from this module's first statement, true from its last: false once it
+//       loaded means that it threw as it ran
+//     __engineFirstFrame — false until the launched engine's first heartbeat, then true: the host's
+//       sign of life after a launch
 //     __perfAppend / __perfPanic / __perfEnd / __perfStream — the benchmark stream's page side,
 //       defined only when the host set window.__bevyPerfStream (above) with a path perf_stream.js
 //       accepts: the engine's log and CSV bytes go to the harness through it. The engine's panic
@@ -48,9 +59,11 @@
 //       web shell (bevy-shell:exit-fullscreen) when the page is its frame
 //     __hudTakesCancel() — OPTIONAL, set by the HUD: true while the player's Cancel closes a HUD
 //       surface the engine cannot see (one that holds no input), so __bevyExitFullscreen stays
-//     __onEngineCrash(message, source) — OPTIONAL host callback; the watchdog calls it instead of
-//       rendering any overlay (React owns the error UI). The watchdog also posts the engine's
-//       Explorer Error itself (engine_crash_event): the engine can no longer.
+//     __onEngineCrash(message, source, cause) — OPTIONAL host callback; the watchdog calls it instead of
+//       rendering any overlay (React owns the error UI). `cause` is `memory` for a crash that
+//       running out of memory explains, and `message` then says first which memory. The watchdog
+//       also posts the engine's Explorer Error itself (engine_crash_event): the engine can no longer.
+//       For a crash from memory that one also says which memory, how sure that is and how long before
 //     window.engine / engine_console_command — the console RPC (built by engine.js post-launch)
 //     __bevyStartServer(options) — starts a headless scene server for a local preview beside the
 //       client (engine.js startServer): for the host that opened the preview. `options` are
@@ -68,8 +81,11 @@
 //       pinned), for the host's "Skip to Home"; set alongside __bevyReadyToLaunch
 //     __bevyTermsAccepted() — whether the persisted config has accepted the terms (null =
 //       unknown), so the host can hold a link's world for its welcome page; set alongside too
-import { initEngine, start, prepareRender, applyOptionsToUrlParams, engine_home_scene, engine_terms_accepted, engine_crash_event, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode } from './engine.js'
+import { initEngine, start, prepareRender, applyOptionsToUrlParams, engine_home_scene, engine_terms_accepted, engine_crash_event, engine_refused_allocation, engine_refused_allocation_at, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode } from './engine.js'
 import { createPerfStream } from './perf_stream.js'
+
+window.__bevyBootRan = false
+window.__engineFirstFrame = false
 
 // ---- boot progress (replaces ui.js's DOM loading steps) -----------------------------------------
 // Weight of each step in the overall bar (sums to 100). Step ids are read by the React login bar
@@ -85,6 +101,7 @@ function publish() {
   if (currentStep != null) total += ((STEP_WEIGHTS[currentStep] ?? 0) * currentProgress) / 100
   window.__bevyLoadProgress = Math.min(100, Math.round(total))
   window.__bevyLoadStep = currentStep
+  window.__bevyLoadReports = (window.__bevyLoadReports ?? 0) + 1
 }
 // engine.js calls these as bare globals.
 window.setLoadingStepActive = (step) => { currentStep = step; currentProgress = 0; publish() }
@@ -136,11 +153,6 @@ publish()
   const floodCounts = new Map()
 
   const nowMs = () => (window.performance?.now ? performance.now() : Date.now())
-  const errMessage = (err) => {
-    if (!err) return 'Unknown error'
-    if (typeof err === 'string') return err
-    return err.message || err.stack || String(err)
-  }
 
   // A benchmark run that hangs or loses its GPU ends here, as a failure (exit code 101): without
   // this it waits for the harness's timeout, and with the device lost the engine's own end reports
@@ -152,22 +164,108 @@ publish()
     } catch (_) {}
   }
 
+  // A crash rarely says that memory caused it: a refused allocation aborts the engine as a bare
+  // `unreachable`, and a texture the graphics card had no room for fails later, as invalid. So the
+  // cause is read from what came before.
+  const MEMORY_ERROR = new RegExp(
+    [
+      'out of memory|could not allocate memory|maximum memory size exceeded|array buffer allocation failed',
+      // a lost device's message, as Dawn (Chrome's WebGPU) words it: the driver's code, or its own type
+      'E_OUTOFMEMORY|VK_ERROR_OUT_OF_(DEVICE|HOST)_MEMORY|unexpected error type OutOfMemory'
+    ].join('|'),
+    'i'
+  )
+  // wgpu's error for memory the graphics card refused, as the render worker logs it: the whole line's
+  // shape, since another line's message can quote a scene's text. Kept for the page's life, dismissed
+  // crash or not: the card's own errors never say it again.
+  const GPU_REFUSAL = /^%cERROR%c [^%]*web_worker\.rs:\d+[^%]*%c\s*uncaptured wgpu error: OutOfMemory/
+  let gpuRefusedAt = null
+  // The line that told of a lost device, and when. It explains every crash after it, a refused
+  // buffer's included, but not one the engine had already died of.
+  let lostDevice = null
+
+  // Which memory ran out: `says` so to the player, `domain` to analytics; when it was refused; and
+  // whether that is `confirmed`, by the very error that stopped the engine. Any other refusal is only
+  // suspected: nothing ties it to the crash, and nothing says when its effect ends.
+  const pageRanOut = (at) => ({ says: 'The page ran out of memory.', domain: 'page', at, confirmed: true })
+  /** The graphics driver's refusal; `text` is the error that tells of it, null for an earlier one. */
+  function graphicsRanOut(text, at) {
+    // Vulkan alone says whose memory it was: the card's, or the system's, which the driver uses too
+    const whose = /VK_ERROR_OUT_OF_(DEVICE|HOST)_MEMORY/i.exec(text ?? '')?.[1].toLowerCase()
+    return {
+      says: `The graphics ${whose === 'host' ? 'driver' : 'card'} ran out of memory.`,
+      domain: whose ? `graphics_${whose}` : 'graphics',
+      at,
+      confirmed: text != null
+    }
+  }
+  /** The engine's last refused allocation, if there was one; `aborted` for a trap it may have ended in. */
+  function engineRanOut(aborted) {
+    let bytes = 0
+    let ago = 0
+    try {
+      bytes = engine_refused_allocation()
+      // by the wall clock, the one clock the engine's threads share with the page
+      ago = Math.max(0, Date.now() - engine_refused_allocation_at())
+    } catch (_) {}
+    if (!bytes) return null
+    const says = `The engine ran out of memory (an allocation of ${bytes} bytes failed).`
+    return { says, domain: 'engine', at: nowMs() - ago, confirmed: aborted && ago <= 1000 }
+  }
+
+  // What may have stopped the frames, in order: each panic, each trap, and each error that memory
+  // explains (`ranOut` says which). The first that they did not outlive did, and whatever is recorded
+  // after it follows from it. That is known only once they stop, so all are kept until a heartbeat
+  // outlives them; a crash the player dismissed keeps its cause while the engine stays dead.
+  let causes = []
+  const MAX_CAUSES = 64
+  const atTheStop = (e) => e != null && e.at >= lastBeat - 1000
+  const stopCause = () => causes.find(atTheStop)
+
   // `endsRun` (a reason for endRun) also ends the benchmark run; a crash without one leaves it going.
   function crash(err, source, latch, endsRun) {
+    // told only once, so kept even while another crash is on screen
+    if (source === 'gpu') lostDevice ??= { text: errMessage(err), source, at: nowMs() }
     // the engine ended its own run (an `AppExit`: the benchmark autopilot), so its frames stopping is no crash
     if (shown || window.__engineExited) return
     shown = true
     if (latch) floodLatched = true
-    const msg = errMessage(err)
+    let msg = errMessage(err)
+    let ranOut = null
+    // when the engine stopped, or its picture did
+    let stoppedAt = lastBeat
+    let cause = stopCause()
+    // a buffer the browser refused may be the lost device's own doing, told before the loss is
+    const diedFirst = cause?.at < lostDevice?.at && cause.ranOut?.domain !== 'page'
+    if (source === 'runtime' || (lostDevice && !diedFirst)) {
+      const { text, at } = lostDevice ?? { text: msg, at: nowMs() }
+      stoppedAt = at
+      if (MEMORY_ERROR.test(text) || GPU_REFUSAL.test(text)) ranOut = graphicsRanOut(text, at)
+      else if (gpuRefusedAt != null) ranOut = graphicsRanOut(null, gpuRefusedAt)
+      cause = ranOut && lostDevice
+    } else {
+      if (cause) stoppedAt = cause.at
+      // a panic that came first tells its own cause
+      ranOut = cause ? cause.ranOut : engineRanOut(false)
+    }
+    if (cause) {
+      if (!msg.includes(cause.text)) msg = `${cause.text}\n\nthen (${source || 'error'}): ${msg}`
+      source = cause.source
+    }
+    if (ranOut) msg = `${ranOut.says}\n\n${msg}`
     if (endsRun) endRun(endsRun)
     console.error('[crash watchdog]', source || 'error', err)
     try {
-      window.__onEngineCrash?.(msg, source || 'error')
+      if (ranOut) window.__onEngineCrash?.(msg, source || 'error', 'memory')
+      else window.__onEngineCrash?.(msg, source || 'error')
     } catch (_) {}
     // The engine prepared its own crash report (null before the terms are accepted); keepalive
     // so it still goes if the host reloads the page.
     try {
-      const event = engine_crash_event(msg, source || 'error')
+      const memory = ranOut
+        ? [ranOut.domain, ranOut.confirmed ? 'confirmed' : 'suspected', Math.max(0, Math.round(stoppedAt - ranOut.at))]
+        : []
+      const event = engine_crash_event(msg, source || 'error', ...memory)
       if (event) {
         const { url, body } = JSON.parse(event)
         fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true }).catch(() => {})
@@ -180,7 +278,6 @@ publish()
     shown = false
     floodLatched = false
     lastError = null
-    lastBeat = nowMs()
     missedTicks = 0
     recoverTicks = 0
     lastBeatCount = beatCount
@@ -189,13 +286,26 @@ publish()
   }
   window.__rearmCrashWatchdog = rearm
 
+  // How a wasm trap reads: a `WebAssembly.RuntimeError`.
+  const TRAP = /^(uncaught )?runtimeerror: /i
+
   function recordError(err, source) {
     console.error('[engine error]', source || 'error', err)
+    const text = errMessage(err)
+    // a refused allocation's own trap says only `unreachable`, as a panic's does after the panic
+    const aborted = source !== 'panic' && /^(uncaught )?(runtimeerror: )?unreachable\b/i.test(text)
+    const trapped = aborted || (source !== 'panic' && (TRAP.test(text) || err?.name === 'RuntimeError'))
+    const ranOut = MEMORY_ERROR.test(text) ? pageRanOut(nowMs()) : trapped ? engineRanOut(aborted) : null
+    if (ranOut || trapped || source === 'panic') {
+      causes = causes.filter(atTheStop)
+      // a full list keeps the first and the newest
+      causes[Math.min(causes.length, MAX_CAUSES - 1)] = { text, ranOut, source: source || 'error', at: nowMs() }
+    }
     // A panic is followed by the generic "unreachable" trap it causes (window 'error' /
     // 'unhandledrejection'); keep the panic text as the crash reason and append later errors.
     if (lastError?.source === 'panic' && source !== 'panic') {
       if (lastError.appended++ < 5) {
-        lastError.err = `${errMessage(lastError.err)}\n\nthen (${source || 'error'}): ${errMessage(err)}`
+        lastError.err = `${errMessage(lastError.err)}\n\nthen (${source || 'error'}): ${text}`
       }
       return
     }
@@ -232,6 +342,9 @@ publish()
   // device no-ops every call while the loop keeps beating, so nothing else would ever show the
   // modal. Keep the prefix in sync.
   const GPU_FATAL_PREFIX = '[gpu fatal]'
+  // A worker's rejected promise, as bevy's web_worker.js prints it here: the render loop is a task, so
+  // its trap is one, and never fires the worker's `error` event. Most others stop nothing.
+  const WORKER_REJECTION = /^\[([^\]]+ worker)\] unhandled rejection: ([^]*)/
   const origConsoleError = console.error.bind(console)
   console.error = function () {
     try {
@@ -244,6 +357,12 @@ publish()
         recordError(first, 'panic')
       } else if (typeof first === 'string' && first.startsWith(GPU_FATAL_PREFIX)) {
         crash(first, 'gpu', true, 'gpu')
+      } else if (typeof first === 'string') {
+        const [, worker, text] = WORKER_REJECTION.exec(first) ?? []
+        if (worker && (TRAP.test(text) || MEMORY_ERROR.test(text))) {
+          // its stack says no more than the panic it follows
+          recordError(lastError?.source === 'panic' ? text.split('\n', 1)[0] : text, worker)
+        }
       }
     } catch (_) {}
     return origConsoleError.apply(console, arguments)
@@ -258,12 +377,16 @@ publish()
   console.log = function () {
     try {
       const first = arguments[0]
-      if (typeof first === 'string') considerFatalRepeat(first)
+      if (typeof first === 'string') {
+        if (GPU_REFUSAL.test(first)) gpuRefusedAt = nowMs()
+        considerFatalRepeat(first)
+      }
     } catch (_) {}
     return origConsoleLog.apply(console, arguments)
   }
 
   window.__engineHeartbeat = () => {
+    if (!beatsSeen) window.__engineFirstFrame = true
     lastBeat = nowMs()
     beatsSeen = true
     beatCount++
@@ -305,14 +428,14 @@ publish()
     }
     if (advanced) { missedTicks = 0; return }
     missedTicks++
-    const corroborated = lastError && lastError.at >= lastBeat - 1000
+    const corroborated = lastError && (atTheStop(lastError) || stopCause())
     if (missedTicks < (corroborated ? ERROR_CONFIRM_TICKS : HANG_TICKS)) return
     const hung = missedTicks >= HANG_TICKS ? 'watchdog' : null
     if (lastError) crash(lastError.err, lastError.source, false, hung)
     else
       crash(
         `The engine stopped responding (no frames for ~${Math.round((missedTicks * WATCHDOG_MS) / 1000)}s). ` +
-          'It may have run out of memory, or a worker thread crashed and deadlocked the main thread.',
+          'One of its worker threads may have crashed.',
         'watchdog',
         false,
         hung
@@ -507,6 +630,20 @@ window.__bevyExitFullscreen = () => {
 }
 
 // ---- boot: compile WASM + warm the GPU cache, then wait for the host to launch -------------------
+function errMessage(err) {
+  if (!err) return 'Unknown error'
+  if (typeof err === 'string') return err
+  return String(err.message || err.stack || err)
+}
+
+// The engine did not start. The watchdog is not armed before the first heartbeat, so the host shows
+// its start-up error for this.
+function bootFailed(e) {
+  console.error('[boot] the engine did not start', e)
+  window.reportEngineError?.(e, 'boot')
+  window.__bevyBootFailure ??= { message: `The engine could not start: ${errMessage(e)}` }
+}
+
 initEngine()
   .then(() => {
     // An invalid hash throws here and fails the boot, rather than the engine quietly connecting
@@ -538,13 +675,13 @@ initEngine()
     }
     window.setLoadingStepActive('gpu')
     // spawns the render worker; gpu_cache.js warms its device there before the launch
-    return prepareRender()
+    return prepareRender(bootFailed)
   })
   .then(() => {
     window.setLoadingStepCompleted('gpu')
     // Deferred launch: the host calls this once the user picks a destination — avoiding a wasted
     // default-realm load. One engine per page (see start()'s __bevyStarted guard).
-    window.__bevyLaunch = (realm, position, host) => start({ ...config, holdWorld: host?.holdWorld === true, sessionId: host?.sessionId, campaignAnonUserId: host?.campaignAnonUserId, realm, position })
+    window.__bevyLaunch = (realm, position, host) => start({ ...config, holdWorld: host?.holdWorld === true, sessionId: host?.sessionId, campaignAnonUserId: host?.campaignAnonUserId, realm, position }, bootFailed)
     // The home that applies at startup ({ realm (null = none pinned), parcel: "x,y", pinned }), valid once
     // engine_init has loaded the config — the host's places picker targets it from "Skip to
     // Home" before launching.
@@ -554,7 +691,6 @@ initEngine()
     window.__bevyTermsAccepted = () => { try { return engine_terms_accepted() } catch { return null } }
     window.__bevyReadyToLaunch = true
   })
-  .catch((e) => {
-    console.error('[boot] engine init failed', e)
-    window.reportEngineError?.(e, 'boot')
-  })
+  .catch(bootFailed)
+
+window.__bevyBootRan = true

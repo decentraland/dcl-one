@@ -5,12 +5,12 @@ import { decodeFunctionData, encodeFunctionResult, keccak256, parseAbi, parseTra
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
-import { ERC721_ABI, LEGACY_MARKETPLACE, manaToken } from "@shop/market/lib/contracts";
+import { LEGACY_MARKETPLACE, manaToken } from "@shop/market/lib/contracts";
 import { registerBoundSender } from "@shop/market/lib/intentProvider";
 import { NAME_PRICE_WEI, registrarAbi } from "@shop/names/name";
 import { EthereumPurchaseStore } from "./purchase";
 import { createEthereumSender } from "./sender";
-import { fakeChain, installChain, memoryRecords, pageTurn, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
+import { fakeChain, installChain, memoryRecords, pageTurn, queueLock, scriptCall, scriptSeller, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
 import type { EthereumPurchase } from "./venue";
 
 const PRICE = NAME_PRICE_WEI;
@@ -47,7 +47,7 @@ describe("a second purchase while the account's first one is on its way", () => 
       chain.calls.set(`${MANA}:${toFunctionSelector(TOKEN.find((f) => f.name === name)!)}`, (call) => encodeFunctionResult({ abi: TOKEN, functionName: name, result: answer(call.data) }));
     read("balanceOf", () => balance);
     read("allowance", (data) => allowances.get((decodeFunctionData({ abi: TOKEN, data }).args as readonly string[])[1]!.toLowerCase()) ?? 0n);
-    scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+    scriptSeller(chain, net.land, SELLER);
     scriptCall(chain, net.nameRegistrar, registrarAbi, "available", true);
     scriptCall(chain, BOOK, ORDER, "orderByAssetId", [`0x${"0a".repeat(32)}`, SELLER, net.land as Hex, PRICE, 4_000_000_000n]);
     chain.broadcast = (raw) => {
@@ -78,7 +78,7 @@ describe("a second purchase while the account's first one is on its way", () => 
     const records = memoryRecords();
     const lock = queueLock();
     const provider = { request: async () => Promise.reject(new Error("plain request")) };
-    const send = createEthereumSender({ buildChainId: () => TEST_CHAIN, now: () => NOW, sleep: async () => {}, lock, records, signer: async () => signer, capable: () => true });
+    const send = createEthereumSender({ buildChainId: () => TEST_CHAIN, now: () => NOW, sleep: async () => {}, lock, records, signer: async () => signer, held: () => true });
     registerBoundSender(provider, (tx, intent, step, live) => send(signer.address, tx, intent, step, live), () => TEST_CHAIN);
     store = (purchase) =>
       new EthereumPurchaseStore(purchase, { chainId: TEST_CHAIN, account: signer.address, provider: () => provider, records, lock, turn: pageTurn(), signedIn: () => true, now: () => NOW, sleep: () => new Promise((r) => setTimeout(r, 1)) });

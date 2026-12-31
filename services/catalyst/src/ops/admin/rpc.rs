@@ -1,7 +1,8 @@
 //! `/admin/api/rpc/*`: the EVM relay's method allowlist and network map
 //! (`ops::rpc::admin`, bearer `CATALYRST_RPC_ADMIN_TOKEN`), each the relay's
-//! own handler with the bearer this node configured. Process state the
-//! relay audits itself (`domain` `rpc`); not gated by `OPS_WRITES_ENABLED`,
+//! own handler with the bearer this node configured. The relay stores its
+//! methods for every replica, keeps its networks in this process and audits
+//! both itself (`domain` `rpc`); not gated by `OPS_WRITES_ENABLED`,
 //! as the relay's own routes are not. An upstream URL may carry a gateway key in its path,
 //! so the console's row keeps its host only, the relay's rule.
 

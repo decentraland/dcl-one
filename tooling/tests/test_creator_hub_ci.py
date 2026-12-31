@@ -73,7 +73,14 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(resolve(E2E + 'Transform.spec.ts').inspector, {'test/e2e/Transform.spec.ts'})
 
     def test_a_page_object_runs_the_specs_that_import_it(self):
-        self.assertEqual(resolve(E2E + 'pageObjects/Transform.ts').inspector, {'test/e2e/Transform.spec.ts'})
+        self.assertEqual(
+            resolve(E2E + 'pageObjects/Transform.ts').inspector,
+            {
+                'test/e2e/Transform.spec.ts',
+                'test/e2e/Terrain.spec.ts',
+                'test/e2e/Blocks.spec.ts',
+            },
+        )
 
     def test_a_helper_runs_the_specs_that_reach_it_through_page_objects(self):
         got = resolve(E2E + 'utils/sleep.ts').inspector
@@ -125,6 +132,15 @@ class SelectionTest(unittest.TestCase):
                      'library/shop/cart/splitPlan.ts', 'library/shop/model/purchase.ts',
                      'library/web-core/catalyst/backpack.ts', 'library/web-core/auth/identity.ts',
                      'library/ui/components/Button/Button.tsx'):
+            with self.subTest(path=path):
+                got = resolve(path)
+                self.assertEqual((got.creator_hub, got.inspector, got.offline, got.live), (True, set(), False, False))
+
+    def test_the_explorer_files_the_outfit_spec_reads_require_no_e2e(self):
+        # The inspector's wearables.spec.ts checks the NPC base outfit against the Explorer's default_wearables, and
+        # reads the body shape constants it names from emotes.rs.
+        for path in ('rendering/bevy-explorer/source/crates/collectibles/src/base_wearables.rs',
+                     'rendering/bevy-explorer/source/crates/collectibles/src/emotes.rs'):
             with self.subTest(path=path):
                 got = resolve(path)
                 self.assertEqual((got.creator_hub, got.inspector, got.offline, got.live), (True, set(), False, False))
