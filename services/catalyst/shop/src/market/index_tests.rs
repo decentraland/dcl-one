@@ -17367,10 +17367,12 @@ mod supervisor {
 
     /// From the next walk on, `failing` requests whose [`call_tag`] is `like`,
     /// or a `like` with more after it, get HTTP 503 once `answered` succeeded.
+    /// With a `lag` they are answered that much later instead.
     struct Outage {
         like: &'static str,
         answered: usize,
         failing: usize,
+        lag: Option<Duration>,
         walking: bool,
     }
 
@@ -17380,6 +17382,7 @@ mod supervisor {
                 like,
                 answered,
                 failing,
+                lag: None,
                 walking: false,
             }
         }
@@ -17420,11 +17423,16 @@ mod supervisor {
     ) -> axum::response::Response {
         if body.is_object() {
             let tag = call_tag(&body);
+            let met = |o: &mut Outage| o.meets(&tag).then_some(o.lag);
             // Each one sees every request.
-            let met = outages.lock().iter_mut().filter(|o| o.meets(&tag)).count();
-            if met > 0 {
-                chain.calls.lock().push(tag);
-                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            let met: Vec<_> = outages.lock().iter_mut().filter_map(met).collect();
+            match met.first() {
+                Some(Some(lag)) => tokio::time::sleep(*lag).await,
+                Some(None) => {
+                    chain.calls.lock().push(tag);
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                None => {}
             }
         }
         rpc(State(chain), headers, body).await
@@ -17535,6 +17543,32 @@ mod supervisor {
         for indexer in PAIR {
             assert_eq!(counts.passes(indexer, "failed"), 1);
         }
+    }
+
+    /// Polygon's finalized read is still open when the head read beside it
+    /// fails, and answers after the endpoint's hold of two seconds has ended.
+    async fn outlasts_the_hold(answered: usize, failing: usize) {
+        let mut finalized = Outage::new("finalized", answered, failing);
+        finalized.lag = Some(Duration::from_secs(3));
+        let outages = vec![Outage::new("head", answered, failing), finalized];
+        let Some((calls, counts)) = recovery(outages).await else {
+            return;
+        };
+        assert_eq!(walks(&calls), 2, "{calls:?}");
+        for indexer in PAIR {
+            assert_eq!(counts.passes(indexer, "failed"), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_opening_that_outlasts_the_hold_is_retried_by_the_group() {
+        // The opening repeats its failed reads once.
+        outlasts_the_hold(0, 2).await;
+    }
+
+    #[tokio::test]
+    async fn closes_that_outlast_the_hold_are_retried_by_the_group() {
+        outlasts_the_hold(1, 1).await;
     }
 
     /// Only once in a row: when the group's retry fails too, each member goes

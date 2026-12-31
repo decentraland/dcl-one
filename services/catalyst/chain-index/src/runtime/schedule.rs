@@ -180,10 +180,10 @@ impl<A, C, B> Slot<A, C, B> {
         self.due = now;
     }
 
-    /// Keep the slot at `checkpoint` for one more shared walk, after a read
-    /// its group shared met an endpoint on hold. It can join a peer before
-    /// its due time. Refused until [`Self::succeeded`] when the last shared
-    /// walk was such a retry.
+    /// Keep the slot at `checkpoint` for one more shared walk, after the
+    /// endpoint failed the last one. It can join a peer before its due time.
+    /// Refused until [`Self::succeeded`] when the last shared walk was such a
+    /// retry.
     pub fn retry_together(&mut self, checkpoint: Option<C>, now: Instant) -> bool {
         if checkpoint.is_none() || self.must_walk_alone() || self.retried {
             return false;

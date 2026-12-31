@@ -104,23 +104,35 @@ pub(crate) fn log_conflict(block: i64, index: i64) -> RpcError {
 /// One supervisor's holds on its configured endpoints. No request sleeps
 /// here. The supervisor delays new passes while current reads finish.
 #[derive(Default)]
-pub struct Cooldowns(Mutex<HashMap<String, Instant>>);
+pub struct Cooldowns(Mutex<HashMap<String, Hold>>);
+
+struct Hold {
+    until: Instant,
+    /// The last failure that set or renewed it.
+    set: Instant,
+}
 
 impl Cooldowns {
     pub fn until(&self, url: &str) -> Option<Instant> {
-        self.0
-            .lock()
-            .expect("cooldowns")
-            .get(url)
-            .copied()
-            .filter(|until| *until > Instant::now())
+        let holds = self.0.lock().expect("cooldowns");
+        let until = holds.get(url)?.until;
+        (until > Instant::now()).then_some(until)
+    }
+
+    /// Whether the endpoint failed at `start` or later, even if its hold has
+    /// ended since.
+    pub fn set_since(&self, url: &str, start: Instant) -> bool {
+        let holds = self.0.lock().expect("cooldowns");
+        holds.get(url).is_some_and(|hold| hold.set >= start)
     }
 
     fn hold(&self, url: &str, duration: Duration) {
-        let until = Instant::now() + duration;
-        let mut entries = self.0.lock().expect("cooldowns");
-        let entry = entries.entry(url.to_owned()).or_insert(until);
-        *entry = (*entry).max(until);
+        let set = Instant::now();
+        let until = set + duration;
+        let mut holds = self.0.lock().expect("cooldowns");
+        let hold = holds.entry(url.to_owned()).or_insert(Hold { until, set });
+        hold.until = hold.until.max(until);
+        hold.set = set;
     }
 }
 
@@ -1027,6 +1039,26 @@ mod tests {
                 .transport_failure(method, &HttpError::Status(status));
             assert!(holds.until(url).is_some());
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hold_is_remembered_after_it_ends_and_renewed_by_a_shorter_one() {
+        let holds = Cooldowns::default();
+        let second = Duration::from_secs(1);
+        let start = Instant::now();
+        assert!(!holds.set_since("a", start));
+        holds.hold("a", 5 * second);
+        let end = holds.until("a").unwrap();
+        assert!(holds.set_since("a", start) && !holds.set_since("b", start));
+        tokio::time::advance(second).await;
+        let later = Instant::now();
+        assert!(!holds.set_since("a", later));
+        holds.hold("a", 2 * second);
+        assert_eq!(holds.until("a"), Some(end));
+        assert!(holds.set_since("a", later));
+        tokio::time::advance(5 * second).await;
+        assert_eq!(holds.until("a"), None);
+        assert!(holds.set_since("a", later));
     }
 
     #[test]

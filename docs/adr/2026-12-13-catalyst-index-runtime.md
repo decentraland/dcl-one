@@ -255,12 +255,14 @@ next full attempt runs alone. A failed chain ID, checkpoint header or
 head read instead clears each member's checkpoint and applies failure
 backoff. Each member gets a fresh budget on its next attempt.
 
-An endpoint hold says nothing about the shared filter. If the endpoint is
-on hold when a shared read or a member's close fails, the members keep
-their committed checkpoints and walk together once more, on a fresh
-budget, when the hold ends. A second failure before a pass succeeds
-follows the rules above. The opening reads the cursor again, so a stale
-checkpoint only regroups the member.
+An endpoint hold says nothing about the shared filter. If the endpoint
+went on hold during a shared walk or a member's close that failed, the
+members keep their committed checkpoints and walk together once more, on a
+fresh budget, when the hold ends. The hold can end before the failure is
+known: Polygon's head and finalized reads go out together, and the failure
+of one is reported once both are answered. A second failure before a pass
+succeeds follows the rules above. The opening reads the cursor again, so a
+stale checkpoint only regroups the member.
 
 ## Interfaces in the implementation
 

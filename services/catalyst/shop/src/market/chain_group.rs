@@ -105,7 +105,7 @@ pub enum MemberEnd {
         solo: bool,
     },
     /// A shared read failed: it goes on alone with `budget`, or once more
-    /// with its group from `checkpoint` when the endpoint is on hold.
+    /// with its group from `checkpoint` when the endpoint itself failed.
     Fallback {
         budget: Budget,
         checkpoint: Checkpoint,
