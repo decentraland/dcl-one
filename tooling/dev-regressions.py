@@ -617,17 +617,6 @@ def external_targets():
     return set(MANDATORY_ARCHIPELAGO) | {(target, kind) for target, kind, _ in EXTERNAL}
 
 
-def provisioned_selection():
-    arguments = SELECTION.split()
-    if (os.environ.get("CATALYST_TEST_SHARD") or "1/1") != "1/1":
-        # A later workspace-wide --lib would rebuild every skipped test harness.
-        needed = {f"{kind}/{name}" for name, kind in external_targets()} | {"lib/dcl_auth"}
-        extra = run([sys.executable, str(ROOT / "tooling/catalyst-test-targets.py"),
-                     "exclude", *arguments, "--", *sorted(needed)], ROOT / "services/catalyst")
-        arguments.extend(extra.splitlines())
-    return arguments
-
-
 def build_external():
     # Preserve the broad runner's feature graph; choose targets from this exact build.
     selected = external_targets()
@@ -637,6 +626,17 @@ def build_external():
             filters.extend([f"--{kind}", name])
     return run(["cargo", "test", "--locked", *provisioned_selection(), *filters, "--no-run",
                 "--message-format=json-render-diagnostics"], ROOT / "services/catalyst")
+
+
+def provisioned_selection():
+    arguments = SELECTION.split()
+    if (os.environ.get("CATALYST_TEST_SHARD") or "1/1") != "1/1":
+        # A later workspace-wide --lib would rebuild every skipped test harness.
+        needed = {f"{kind}/{name}" for name, kind in external_targets()} | {"lib/dcl_auth"}
+        extra = run([sys.executable, str(ROOT / "tooling/catalyst-test-targets.py"),
+                     "exclude", *arguments, "--", *sorted(needed)], ROOT / "services/catalyst")
+        arguments.extend(extra.splitlines())
+    return arguments
 
 
 def check_external():
