@@ -2249,20 +2249,11 @@ describe("a purchase the relay turns down for its fees", () => {
     expect(screen.queryByTestId("purchase-pays")).toBeNull();
   });
 
-  it("the page gone with the choice open, its Credits are given back and nothing is sent", async () => {
-    const { demo, unmount } = await turnedDown();
-    await choice();
-    unmount();
-    await waitFor(() => expect(cancelled(demo)).toBe(1));
-    expect(asks(demo)).toBe(0);
-  });
-
-  it.each(["Credits", "MANA"] as const)("the page gone before the relay turns it down, paid in %s: nobody is asked, nothing is sent and nothing stays held", async (pays) => {
+  /** Pressed with `pays`, and turned down by the relay once `answered`. `paying`: whether a page still holds the account's MANA payments. */
+  const pressed = async (pays: "Credits" | "MANA", answered: Promise<void> = Promise.resolve()) => {
     onTestFinished(marketplaceOn());
     onTestFinished(fakeChain({}));
-    let answer!: () => void;
-    const answered = new Promise<void>((resolve) => (answer = resolve));
-    const { demo, unmount } = renderBuy({ session: "web3" }, { ...(pays === "MANA" ? { item: { offer: (x) => wearableResale(x), listing: { tradeId: "trade-resale-1" }, name: "Vintage Jacket", rarity: "epic", category: "wearable" } } : {}), tweak: (d) => {
+    const view = renderBuy({ session: "web3" }, { ...(pays === "MANA" ? { item: { offer: (x) => wearableResale(x), listing: { tradeId: "trade-resale-1" }, name: "Vintage Jacket", rarity: "epic", category: "wearable" } } : {}), tweak: (d) => {
       if (pays === "MANA") {
         holdMana(10n ** 21n)(d);
         d.chain.allowances.set(`137:${BOOK.buyer.toLowerCase()}:${BOOK.marketplace.contract.toLowerCase()}`, 10n ** 30n);
@@ -2275,15 +2266,35 @@ describe("a purchase the relay turns down for its fees", () => {
         return response;
       }) as typeof post;
     } });
+    const { demo } = view;
     const paying = () => demo.services.locks!.request(manaPaymentLock(BOOK.buyer), { ifAvailable: true }, async (lock) => lock === null);
     await pressBuy(await settledDialog());
     await waitFor(() => expect(demo.relay.posts).toHaveLength(1), { timeout: 5000 });
-    if (pays === "MANA") expect(await paying()).toBe(true);
+    expect(await paying()).toBe(pays === "MANA");
+    const nothingHeld = async () => {
+      await waitFor(async () => expect([await paying(), cancelled(demo)]).toEqual([false, pays === "MANA" ? 0 : 1]));
+      expect(asks(demo)).toBe(0);
+    };
+    return { ...view, nothingHeld };
+  };
+
+  it.each(["Credits", "MANA"] as const)("the page gone before the relay turns it down, paid in %s: nobody is asked, nothing is sent and nothing stays held", async (pays) => {
+    let answer!: () => void;
+    const { unmount, nothingHeld } = await pressed(pays, new Promise<void>((resolve) => (answer = resolve)));
     unmount();
     await act(async () => answer());
-    if (pays === "MANA") await waitFor(async () => expect(await paying()).toBe(false));
-    else await waitFor(() => expect(cancelled(demo)).toBe(1));
-    expect(asks(demo)).toBe(0);
+    await nothingHeld();
+  });
+
+  const OTHER = `0x${"e".repeat(40)}`;
+  it.each((["Credits", "MANA"] as const).flatMap((pays) => (["the page is left", "the buyer signs out", "the wallet changes account"] as const).map((how) => [how, pays] as const)))("%s with the choice open, paid in %s: nothing is sent and nothing stays held", async (how, pays) => {
+    const { demo, unmount, setHost, nothingHeld } = await pressed(pays);
+    await choice();
+    if (how === "the page is left") unmount();
+    else if (how === "the buyer signs out") setHost({ identity: null, walletKind: null, web3Usable: false, provider: () => null });
+    else setHost({ provider: () => ({ ...demo.wallet, request: (call: Parameters<typeof demo.wallet.request>[0]) => (call.method === "eth_accounts" ? Promise.resolve([OTHER]) : demo.wallet.request(call)) }) as typeof demo.wallet });
+    await waitFor(() => expect(screen.queryByTestId("purchase-pays")).toBeNull());
+    await nothingHeld();
   });
 
   it("the page moving to another listing ends the choice, with nothing sent", async () => {

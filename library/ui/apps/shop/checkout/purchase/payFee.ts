@@ -23,6 +23,19 @@ export class FeeDeclinedError extends Error {
   }
 }
 
+/** The buyer took longer to choose than the node holds the Credits for. */
+export class CreditExpiredError extends Error {
+  constructor() {
+    super("The Credits held for this purchase expired before it was sent, so nothing was bought. Try again.");
+    this.name = "CreditExpiredError";
+  }
+}
+
+/** Asked once the buyer has chosen, right before their wallet is: a call spending expired Credits only costs its fee. */
+export function assertCreditsHeld(credits: readonly { expiresAt: number | string }[]): void {
+  if (credits.some((c) => Number(c.expiresAt) * 1000 <= Date.now())) throw new CreditExpiredError();
+}
+
 /** A sale priced below what the relay takes: nobody signs for it, and waiting doesn't change that. */
 export const tooLowToRelay = (): GaslessUnavailableError => new GaslessUnavailableError(TOO_LOW_TEXT, "relayer-rejected", { error: "sale_price_too_low" });
 

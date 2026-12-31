@@ -636,6 +636,27 @@ describe("a split whose outcome is not known", () => {
     expect(demo.shop.log.filter((r) => r.name === "cancelCreditAuthorizations")).toHaveLength(1);
   });
 
+  it("the fee chosen once the Credits held for it expired: the wallet isn't asked, nothing stays held and the buyer is told", async () => {
+    const { demo, line } = setup();
+    demo.chain.allowances.set(managerKey(), 10n ** 21n);
+    Object.assign(demo.relay.state, { mode: "refuse", refuseStatus: 503 });
+    onTestFinished(fakeChain({}));
+    await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
+    const pay = await within(await screen.findByTestId("purchase-pays", undefined, { timeout: 5000 })).findByRole("button", { name: "Pay the fee yourself" });
+    await waitFor(() => expect(pay).toBeEnabled());
+    // Past the 15 minutes the fake node holds a credit for.
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
+    try {
+      await act(async () => fireEvent.click(pay));
+      expect(await screen.findByText("The Credits held for this purchase expired before it was sent, so nothing was bought. Try again.", undefined, { timeout: 5000 })).toBeTruthy();
+    } finally {
+      clock.mockRestore();
+    }
+    expect(demo.wallet.requests.filter((r) => r.method === "eth_sendTransaction")).toEqual([]);
+    expect(demo.shop.log.filter((r) => r.name === "cancelCreditAuthorizations")).toHaveLength(1);
+    expect(readSplitHoldRecord(BOOK.buyer, splitHoldLine(line.asset))).toBeNull();
+  });
+
   it("after a refusal the relay marked as not sent, a direct sale whose wallet lost its answer (4900) is held: its credit is kept", async () => {
     const { demo, line } = setup();
     demo.chain.allowances.set(managerKey(), 10n ** 21n);

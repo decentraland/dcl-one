@@ -45,7 +45,7 @@ import { canPayGasItself } from "@shop/checkout/lib/wallet-kind";
 import { buildGroupUseCreditsArgs, buyOneWithCredits, creditsManagerFor, groupPurchases, type AnyPurchase } from "./credits";
 import { encodeMarketplaceCall, encodeStoreBuy, type ListingCoupon, type SignedTrade, type SpendableCredit, type StoreItemToBuy } from "./encoding";
 import { buyOneGasless, isSettlementPending, waitForSettlement } from "./gasless";
-import { feePayer, tooLowToRelay } from "./payFee";
+import { assertCreditsHeld, feePayer, tooLowToRelay } from "./payFee";
 import type { RailContext } from "./rail";
 import { confirmMetaTx, isMetaTxPending } from "./tx-confirm";
 
@@ -582,6 +582,7 @@ async function payGapWithManaNow(ctx: RailContext, target: PurchaseTarget, opts:
     }
   }
   const provider = await feePayer(ctx, { chainId, from: ctx.buyer, to: built.manager.address, data: built.data }, unsent);
+  assertCreditsHeld(opts.credits);
   let handedOff = false;
   try {
     return await buyOneWithCredits({ ...ctx, provider }, {

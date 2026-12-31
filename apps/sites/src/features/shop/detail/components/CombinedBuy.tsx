@@ -89,7 +89,7 @@ import { subscribeWallet } from "@web-core/auth/wallet-events";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { AuthorizationAsked } from "../../checkout/components/PurchaseSteps";
 import { useFeeChoice, type FeeChoice } from "../../checkout/feeChoice";
-import { FeeDeclinedError } from "@dcl/one-ui/apps/shop/checkout/purchase/payFee";
+import { CreditExpiredError, FeeDeclinedError } from "@dcl/one-ui/apps/shop/checkout/purchase/payFee";
 import { stoppedText } from "../../checkout/stoppedText";
 import { manaNetworkOf } from "../../market/components/kit";
 import { findMinted, lookOf } from "../../market/lib/arrivals";
@@ -807,7 +807,7 @@ export function useCombinedBuy({
           ? NOT_RECORDED
           : e instanceof SellerStoppedError
             ? stoppedText(e)
-          : e instanceof SaleCancelledError || e instanceof FeeDeclinedError
+          : e instanceof SaleCancelledError || e instanceof FeeDeclinedError || e instanceof CreditExpiredError
             ? e.message
             : e instanceof GrantNotRecordedError ||
                 e instanceof ExactGrantUnavailableError ||

@@ -49,7 +49,7 @@ import type { SignedTrade } from "./encoding";
 import { buyManyGasless, isSettlementPending, waitForSettlement } from "./gasless";
 import { acceptPayingMana, ApprovalNotGivenError, manaSpenderFor, mintPayingMana, NOT_APPROVED, purchaseFor, relayedAllowanceCovers, SaleCancelledError, splitTerms, type MintToBuy } from "./mana";
 import { assertReviewLive, NO_REVIEW, ReviewEndedError } from "@shop/model/review";
-import { FeeDeclinedError, feePayer, type FeeRequest, payable } from "./payFee";
+import { assertCreditsHeld, CreditExpiredError, FeeDeclinedError, feePayer, type FeeRequest, payable } from "./payFee";
 import type { RailContext } from "./rail";
 import { heldByBuyer, listedTokens, listingCheck, sellerCheck, SellerStoppedError, tokensOfCall, type AlreadySent, type CreditsHeld } from "./sellerCheck";
 import { expiredCredit, expiryProvenSince, findCreditRecords } from "./splitHold";
@@ -213,14 +213,6 @@ export type GroupResult =
   | { status: "authUnknown"; operationId: string };
 
 const RELAY_REFUSED = "The relay refused this purchase.";
-
-/** The buyer took longer to choose than the node holds the Credits for. */
-class CreditExpiredError extends Error {
-  constructor() {
-    super("The Credits held for this purchase expired before it was sent, so nothing was bought. Try again.");
-    this.name = "CreditExpiredError";
-  }
-}
 
 const FALLBACK = "We couldn't complete this part of your purchase. Nothing was charged for it.";
 const NO_CREDIT_ANSWER = "We didn't get an answer about your Credits, so nothing was bought. Try again now: Credits already held for this purchase are used for it, or come back on their own.";
@@ -692,7 +684,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
       const direct = buildGroupUseCreditsArgs(groupPurchases(purchases)[0]!, ctx.buyer);
       const { payFee } = ctx;
       const provider = await feePayer({ ...saleCtx, payFee: payFee && ((request) => payFee({ ...request, lines })) }, { chainId, from: ctx.buyer, to: direct.manager.address, data: direct.data }, unsent);
-      if (Number(credit.expiresAt) * 1000 <= Date.now()) throw new CreditExpiredError();
+      assertCreditsHeld([credit]);
       // A contract account's transaction is a call to itself, which carries no useCredits to read: such a group is
       // followed as any Credits group is, never kept by a call it can't be found by. What the account is must be known
       // before the wallet is handed anything: the relay's answer, else a read that says so; one that can't, stops it.
