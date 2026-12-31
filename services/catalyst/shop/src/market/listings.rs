@@ -1448,6 +1448,9 @@ async fn remember_replacement(
     let (ids, hashes): (Vec<_>, Vec<_>) = old.into_iter().unzip();
     let mut savepoint = sqlx::Connection::begin(&mut **tx).await?;
     let result = async {
+        let previous: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
+            .fetch_one(&mut *savepoint)
+            .await?;
         sqlx::query("SET LOCAL lock_timeout = '100ms'")
             .execute(&mut *savepoint)
             .await?;
@@ -1472,12 +1475,23 @@ async fn remember_replacement(
         .bind(hashes)
         .bind(new_id)
         .execute(&mut *savepoint)
-        .await
+        .await?;
+        // RELEASE preserves SET LOCAL. Restore the caller's budget for
+        // deferred triggers at commit. A rollback restores it on failure.
+        sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+            .bind(previous)
+            .execute(&mut *savepoint)
+            .await
     }
     .await;
-    if result.is_err() {
+    if let Err(error) = result {
         savepoint.rollback().await?;
-        tracing::warn!("could not record the previous listing for item detail");
+        let code = error.as_database_error().and_then(|db| db.code());
+        tracing::warn!(
+            sqlstate = code.as_deref().unwrap_or("unknown"),
+            trade_id = new_id,
+            "could not record the previous listing for item detail"
+        );
         Ok(())
     } else {
         savepoint.commit().await
@@ -2840,6 +2854,33 @@ mod tests {
         let first = witness().await;
         assert_eq!(first.len(), 1);
         assert_eq!((&first[0].0, &first[0].1), (&old_id, &new_id));
+        // A deferred trigger at commit keeps the original wait on both paths.
+        let check_timeout = async |expected: bool| {
+            let mut tx = db.pool.begin().await.unwrap();
+            sqlx::query("SET LOCAL lock_timeout = '2345ms'")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let prior = sqlx::query_as(
+                "DELETE FROM shop.trade_replacement RETURNING old_id, old_signature_hash",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            super::remember_replacement(&mut tx, vec![prior], &new_id)
+                .await
+                .unwrap();
+            let (timeout, recorded): (String, bool) = sqlx::query_as(
+            "SELECT current_setting('lock_timeout'), EXISTS (SELECT 1 FROM shop.trade_replacement)",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+            assert_eq!(recorded, expected);
+            assert_eq!(timeout, "2345ms");
+            tx.rollback().await.unwrap();
+        };
+        check_timeout(true).await;
         // The third price proves both earlier cancellations again.
         cancel_all.store(true, Ordering::SeqCst);
         let third = create_trade(&db.pool, Some(&state), &new, &new.signer, *NOW_MS)
@@ -2877,6 +2918,7 @@ mod tests {
             .execute(&db.pool)
             .await
             .unwrap();
+        check_timeout(false).await;
         new.received[0].amount = Some("500".into());
         sign(&mut new, &market);
         create_trade(&db.pool, Some(&state), &new, &new.signer, *NOW_MS)

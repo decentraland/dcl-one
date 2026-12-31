@@ -9888,8 +9888,9 @@ during the confirmation window. A replacement of a single-use Ethereum
 NFT order can record up to four pairs in `shop.trade_replacement` in the
 listing transaction. Only previous signatures checked at their own venue
 and still present under the second lock qualify. The optional write uses
-a savepoint and a short lock timeout. An error confined to the savepoint
-leaves the listing intact. A failure of the transaction still aborts both.
+a savepoint and a short lock timeout. The previous timeout is restored
+before commit, including for deferred triggers. An error confined to the
+savepoint leaves the listing intact. A failure of the transaction still aborts both.
 
 The item and token queries exclude a previous trade before pricing,
 counting and paging only when the exact signature hash still matches
