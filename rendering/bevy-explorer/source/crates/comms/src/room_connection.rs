@@ -452,6 +452,18 @@ fn request_credentials(
     }
 }
 
+/// Whether a credential answer may name a room of this kind. A realm's answer names any room
+/// but another sign-in. Every other room is LiveKit, except the scene room of a local preview,
+/// which the preview's own server may carry on a ws-room.
+fn credential_names_allowed_room(kind: AdapterKind, realm: bool, preview_scene: bool) -> bool {
+    match kind {
+        AdapterKind::SignedLogin => false,
+        AdapterKind::Livekit => true,
+        AdapterKind::Websocket => realm || preview_scene,
+        AdapterKind::Archipelago | AdapterKind::Offline => realm,
+    }
+}
+
 pub(crate) fn finish_credentials(
     mut commands: Commands,
     mut manager: AdapterManager,
@@ -488,7 +500,10 @@ pub(crate) fn finish_credentials(
         match result.and_then(|adapter| {
             let (kind, _) =
                 parse_adapter(&adapter).map_err(|_| AdmissionError::new(FailureKind::Invalid))?;
-            if kind == AdapterKind::SignedLogin || (!realm && kind != AdapterKind::Livekit) {
+            let preview_scene = scene.is_some_and(|scene| {
+                common::structs::names_local_file_paths(&scene.scene.scene_id)
+            });
+            if !credential_names_allowed_room(kind, realm, preview_scene) {
                 return Err(AdmissionError::new(FailureKind::Invalid));
             }
             Ok(adapter)
@@ -1375,6 +1390,75 @@ mod tests {
                 .world()
                 .resource::<Events<crate::livekit::StartLivekit>>()
                 .is_empty());
+        }
+    }
+
+    #[test]
+    fn a_ws_room_is_a_realm_room_or_a_local_previews_scene_room() {
+        use AdapterKind::*;
+        for (kind, realm, preview_scene, allowed) in [
+            (Livekit, false, false, true),
+            (Websocket, true, false, true),
+            (Websocket, false, true, true),
+            (Websocket, false, false, false),
+            (Archipelago, true, false, true),
+            (Archipelago, false, true, false),
+            (Offline, false, true, false),
+            (SignedLogin, true, true, false),
+        ] {
+            assert_eq!(
+                credential_names_allowed_room(kind, realm, preview_scene),
+                allowed,
+                "{kind:?} realm={realm} preview_scene={preview_scene}"
+            );
+        }
+    }
+
+    #[cfg(feature = "livekit")]
+    #[test]
+    fn a_ws_room_scene_credential_starts_a_room_only_for_a_local_preview_scene() {
+        for (scene_id, allowed) in [("b64-L3Byb2plY3QtaG9zdA==", true), ("bafyscene", false)] {
+            let mut app = completion_app();
+            let context = app.world_mut().spawn_empty().id();
+            let task = completed(
+                &app,
+                Ok("ws-room:ws://127.0.0.1:8000/mini-comms/scene".to_owned()),
+            );
+            let entity = app
+                .world_mut()
+                .spawn((
+                    RoomContext(context),
+                    RoomRecovery::default(),
+                    NeedsAdapter,
+                    task,
+                    crate::SceneRoomTarget {
+                        scene: crate::SetCurrentScene {
+                            realm_name: "realm".into(),
+                            realm_about_url: String::new(),
+                            scene_id: scene_id.into(),
+                        },
+                        is_world: false,
+                    },
+                ))
+                .id();
+            app.update();
+
+            let started: Vec<_> = app
+                .world()
+                .resource::<Events<crate::websocket_room::StartWsRoom>>()
+                .iter_current_update_events()
+                .map(|event| (event.entity, event.context))
+                .collect();
+            let recovery = app.world().get::<RoomRecovery>(entity).unwrap();
+            if allowed {
+                assert_eq!(started, [(entity, context)], "{scene_id}");
+                assert_eq!(recovery.failure, None);
+                assert!(app.world().get::<NeedsAdapter>(entity).is_none());
+            } else {
+                assert!(started.is_empty(), "{scene_id}");
+                assert_eq!(recovery.failure, Some(FailureKind::Invalid));
+                assert!(app.world().get::<NeedsAdapter>(entity).is_some());
+            }
         }
     }
 

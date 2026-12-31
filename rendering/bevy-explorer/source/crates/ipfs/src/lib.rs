@@ -592,6 +592,7 @@ impl Default for ServerAbout {
                 protocol: "v3".to_owned(),
                 fixed_adapter: Some("offline:offline".to_owned()),
                 adapter: None,
+                gatekeeper_url: None,
             }),
             configurations: Default::default(),
             lambdas: Default::default(),

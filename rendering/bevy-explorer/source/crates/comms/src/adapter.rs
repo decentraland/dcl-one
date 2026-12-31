@@ -179,6 +179,7 @@ mod tests {
                         protocol: "v3".into(),
                         adapter: Some(adapter.into()),
                         fixed_adapter: None,
+                        gatekeeper_url: None,
                     }),
                     ..Default::default()
                 })

@@ -3016,6 +3016,19 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   scene it is dropped. The flag is true only while that room is connected. A client's room carries
   the scene the player is in. In a local preview or a world with one scene it carries every scene
   of the realm.
+- **A local preview can serve its own scene rooms.** A client asks the preview gatekeeper for
+  the room of a scene a local dev server serves (a `b64-` hash): the one the launch names
+  (`--preview-gatekeeper`, `?previewGatekeeper=`), else the endpoint the realm names in its
+  `about` as `comms.gatekeeperUrl`, else the hosted one. The realm's endpoint is taken only from
+  a realm that lists local scene parcels, on that realm's own origin, where the player's signed
+  requests already go, and over cleartext on loopback only; a realm that names none, or one that
+  fails these checks, is asked nothing and the hosted gatekeeper answers. The answer for such a
+  scene may name a `ws-room`, which a preview server with no LiveKit gives its scene server;
+  every other scene room is LiveKit. The socket is checked as every room address is, and the
+  room is connected while its socket is. An update on any ws-room names its recipients in
+  `WsPeerUpdate.recipients` as a LiveKit room addresses them (a peer's address,
+  `authoritative-server`); a server that does not read the field sends the update to the whole
+  room (`lib.rs`, `room_connection.rs`, `scene_rooms.rs`, `websocket_room.rs`).
 - **A Cast presentation bot's topic messages reach the scene.** A scene message from a sender
   that is not a wallet is dropped, except from `authoritative-server` and, on the `presentation`
   topic only, from a non-empty `presentation-bot:` identity arriving on a LiveKit transport of

@@ -9,7 +9,7 @@ use crate::{SceneRoomConnection, ServerSceneRooms, Transport};
 
 #[cfg(feature = "livekit")]
 use crate::livekit::room::Connected;
-/// Never inserted: without LiveKit no scene room connects.
+/// Never inserted: without LiveKit only a socket room connects.
 #[cfg(not(feature = "livekit"))]
 #[derive(Component)]
 struct Connected;
@@ -57,6 +57,7 @@ pub struct SceneRooms<'w, 's> {
         (
             &'static Transport,
             Has<Connected>,
+            Option<&'static crate::room_connection::ConnectionHealth>,
             Option<&'static crate::SceneRoomModeration>,
         ),
     >,
@@ -75,19 +76,22 @@ impl SceneRooms<'_, '_> {
     }
 
     pub fn transport(&self, scene_hash: &str) -> Option<&Transport> {
-        let (transport, _, _) = self.rooms.get(self.room(scene_hash)?).ok()?;
+        let (transport, ..) = self.rooms.get(self.room(scene_hash)?).ok()?;
         Some(transport)
     }
 
     pub fn moderation(&self, scene_hash: &str) -> Option<&crate::SceneRoomModeration> {
-        self.rooms.get(self.room(scene_hash)?).ok()?.2
+        self.rooms.get(self.room(scene_hash)?).ok()?.3
     }
 
-    /// Whether the room that carries the scene is connected: `isConnectedSceneRoom`.
+    /// Whether the room that carries the scene is connected: `isConnectedSceneRoom`. A LiveKit
+    /// room says so with its marker, a socket room with its health.
     pub fn connected(&self, scene_hash: &str) -> bool {
         self.room(scene_hash)
             .and_then(|room| self.rooms.get(room).ok())
-            .is_some_and(|(_, connected, _)| connected)
+            .is_some_and(|(_, connected, health, _)| {
+                connected || health.is_some_and(|health| health.is_connected())
+            })
     }
 
     pub(crate) fn carries(&self, transport: Entity, scene_hash: &str) -> bool {
@@ -229,6 +233,29 @@ mod tests {
             scene_room("bafyB", &no_client, &server("bafyA"), true),
             None
         );
+    }
+
+    #[test]
+    fn a_socket_room_is_connected_while_its_socket_is() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut app = App::new();
+        test_support::init_scene_rooms(&mut app);
+        let context = app.world_mut().spawn_empty().id();
+        let (room, _receiver) = test_support::spawn_client_room(&mut app, "bafyA", context);
+        fn bafy_a(rooms: SceneRooms) -> bool {
+            rooms.connected("bafyA")
+        }
+        let connected = |app: &mut App| app.world_mut().run_system_once(bafy_a).unwrap();
+        assert!(!connected(&mut app), "no marker, no health");
+
+        let health = crate::room_connection::ConnectionHealth::default();
+        app.world_mut().entity_mut(room).insert(health.clone());
+        assert!(!connected(&mut app), "a socket still connecting");
+        health.connected();
+        assert!(connected(&mut app));
+        health.disconnected();
+        assert!(!connected(&mut app));
     }
 
     #[test]

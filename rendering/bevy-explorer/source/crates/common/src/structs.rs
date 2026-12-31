@@ -3955,6 +3955,8 @@ pub struct CommsConfig {
     pub protocol: String,
     pub fixed_adapter: Option<String>,
     pub adapter: Option<String>,
+    /// The scene-room endpoint of a local preview server that answers for its own scenes.
+    pub gatekeeper_url: Option<String>,
 }
 
 #[derive(Deserialize, Debug, Clone, Default)]
