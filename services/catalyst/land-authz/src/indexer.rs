@@ -1078,19 +1078,33 @@ async fn check_unanswered(
 /// pass that stored more since then moved the cursor, so this range rolls
 /// back). A replay reads stored ranges again, and [`insert_events`] keeps a
 /// stored event, so a wrong one would outlive it. A log answered without its
-/// transaction does not replace the same event with one.
+/// transaction does not replace the same event with one, and a transfer
+/// stored without its sender or transaction is left to the repair
+/// ([`repair_transfer_parties`]).
+///
+/// Dropping also withdraws the publication, as [`rewind_reorg`] does: an
+/// incremental fold would not write back a key whose newest event is gone.
+/// Answers whether it withdrew one. The cursor row is waited for at most
+/// [`Settings::rebind_lock_timeout`].
 async fn drop_unanswered(
     conn: &mut PgConnection,
     settings: &Settings,
     (from, to): (i64, i64),
     events: &[AuthzEvent],
     documents: &[EstateDataEvent],
-) -> Result<(), sqlx::Error> {
-    // The cursor row before the rights, as a fold and a reorg take them.
-    sqlx::query("SELECT 1 FROM land_authz.index_cursor WHERE network = $1 FOR UPDATE")
-        .bind(&settings.network)
+) -> Result<bool, sqlx::Error> {
+    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(lock_timeout_setting(settings.rebind_lock_timeout))
         .execute(&mut *conn)
         .await?;
+    // The cursor row before the rights, as a fold and a reorg take them.
+    let folded: Option<i64> = sqlx::query_scalar(
+        "SELECT folded_block FROM land_authz.index_cursor WHERE network = $1 FOR UPDATE",
+    )
+    .bind(&settings.network)
+    .fetch_optional(&mut *conn)
+    .await?
+    .flatten();
     let c = Columns::of(events);
     let dropped: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(delete_events_sql(
         "block_number BETWEEN $1 AND $4 AND NOT EXISTS ( \
@@ -1098,10 +1112,11 @@ async fn drop_unanswered(
                                   $10::text[], $11::text[], $12::text[], $13::text[], $14::boolean[], $15::text[], $16::text[]) \
                        AS u(b, i, t, a, k, tid, eid, acct, op, appr, sender, hash) \
              WHERE u.b = block_number AND u.i = log_index \
-               AND (u.hash IS NULL OR u.hash IS NOT DISTINCT FROM tx_hash) \
-               AND (u.t, u.a, u.k, u.tid::numeric, u.eid::numeric, u.acct, u.op, u.appr, u.sender) \
+               AND (u.hash IS NULL OR tx_hash IS NULL OR u.hash = tx_hash) \
+               AND (from_address IS NULL OR u.sender IS NOT DISTINCT FROM from_address) \
+               AND (u.t, u.a, u.k, u.tid::numeric, u.eid::numeric, u.acct, u.op, u.appr) \
                    IS NOT DISTINCT FROM \
-                   (block_time, token_address, kind, token_id, estate_id, account, operator, approved, from_address))",
+                   (block_time, token_address, kind, token_id, estate_id, account, operator, approved))",
     )))
     .bind(from)
     .bind(&settings.land_registry)
@@ -1145,16 +1160,18 @@ async fn drop_unanswered(
     .execute(&mut *conn)
     .await?
     .rows_affected();
-    if dropped > 0 || documents > 0 {
-        sqlx::query(
-            "UPDATE land_authz.index_cursor SET rewrites = rewrites + 1 WHERE network = $1",
-        )
-        .bind(&settings.network)
-        .execute(&mut *conn)
-        .await?;
-        tracing::warn!(network = %settings.network, from, to, events = dropped, documents, "land-authz: replaced stored events that differ from what the chain answered");
+    if dropped == 0 && documents == 0 {
+        return Ok(false);
     }
-    Ok(())
+    sqlx::query(
+        "UPDATE land_authz.index_cursor \
+         SET rewrites = rewrites + 1, folded_block = NULL, folded_at = NULL WHERE network = $1",
+    )
+    .bind(&settings.network)
+    .execute(&mut *conn)
+    .await?;
+    tracing::warn!(network = %settings.network, from, to, events = dropped, documents, "land-authz: replaced stored events that differ from what the chain answered");
+    Ok(folded.is_some())
 }
 
 /// `land_authz.index_cursor`, one row per network.
@@ -2384,9 +2401,18 @@ pub async fn sync_range(
             }
         }
         let mut tx = state.pool.begin().await?;
-        if replayed {
-            drop_unanswered(&mut tx, &state.settings, range, &events, &documents).await?;
-        }
+        let withdrawn = if replayed {
+            match drop_unanswered(&mut tx, &state.settings, range, &events, &documents).await {
+                Err(error) if lock_not_available(&error) => {
+                    tracing::warn!(network = %network, from = next, to = reached, "land-authz: a replayed range waits on a lock another pass holds; retrying next pass");
+                    outcome.paused = true;
+                    return Ok(());
+                }
+                withdrawn => withdrawn?,
+            }
+        } else {
+            false
+        };
         let written = insert_events(&mut tx, &events).await?;
         insert_estate_data(&mut tx, &documents).await?;
         set_cursor(
@@ -2413,6 +2439,12 @@ pub async fn sync_range(
             ));
         }
         state.retry_upper.store(u64::MAX, Ordering::SeqCst);
+        if withdrawn {
+            // The rebuild waits for the next pass, which has no publication
+            // to refresh in time, as after a reorg.
+            outcome.paused = true;
+            return Ok(());
+        }
         committed = Some(header.hash);
         next = reached + 1;
     }

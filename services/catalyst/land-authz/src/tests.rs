@@ -3239,6 +3239,13 @@ async fn stored_index(pool: &PgPool) -> String {
     .unwrap()
 }
 
+async fn rewrites(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT rewrites FROM land_authz.index_cursor")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn a_replay_keeps_the_events_an_endpoint_leaves_out() {
     let Some(db) = ScratchDb::create().await else {
@@ -3406,6 +3413,135 @@ async fn the_headers_of_unanswered_events_count_in_the_request_allowance() {
     chain.requests.store(0, Ordering::SeqCst);
     publish(&again, &ctx).await;
     assert_eq!(chain.requests.load(Ordering::SeqCst), quiet);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_right_dropped_above_a_published_fold_is_folded_again() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let (chain, state) = published_index(&db, &ctx).await;
+    let owner = || async {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT owner FROM land_authz.token_right WHERE token_address = $1 AND x = 37 AND y = 55",
+        )
+        .bind(LAND)
+        .fetch_optional(&db.pool)
+        .await
+        .unwrap()
+        .flatten()
+    };
+    let folded = || async {
+        cursor(&db.pool, NETWORK_MAINNET)
+            .await
+            .unwrap()
+            .unwrap()
+            .folded_block
+    };
+    chain.push(transfer(START + 1_005, 9, LAND, ALICE, CARL, TOKEN_37_55));
+    chain.head.store(START + 1_010, Ordering::SeqCst);
+    publish(&state(None), &ctx).await;
+    assert_eq!(owner().await.as_deref(), Some(CARL));
+    // The chain no longer has that transfer, and the replay ends below it.
+    chain.logs.lock().pop();
+    let replay = state(Some(START + 950));
+    chain.head.store(START + 1_000, Ordering::SeqCst);
+    publish(&replay, &ctx).await;
+    assert_eq!(folded().await, Some(START as i64 + 1_000));
+    // The pass that drops it withdraws the publication and ends, as a reorg's
+    // does: the rebuild runs in the next one, without the live pass's limit.
+    chain.head.store(START + 1_020, Ordering::SeqCst);
+    let before = rewrites(&db.pool).await;
+    let out = indexer::run_pass(&replay, &ctx).await.unwrap();
+    assert!(out.paused && !out.published, "{out:?}");
+    assert_eq!(rewrites(&db.pool).await, before + 1);
+    assert_eq!(folded().await, None);
+    assert!(replay.ready_snapshot().await.is_none());
+    publish(&replay, &ctx).await;
+    assert_eq!(owner().await.as_deref(), Some(ALICE));
+    // A pass that finds nothing to drop above the fold keeps the publication.
+    chain.push(transfer(START + 1_030, 0, LAND, ALICE, CARL, TOKEN_37_55));
+    chain.head.store(START + 1_040, Ordering::SeqCst);
+    publish(&replay, &ctx).await;
+    let replay = state(Some(START + 1_025));
+    chain.head.store(START + 1_027, Ordering::SeqCst);
+    publish(&replay, &ctx).await;
+    let before = rewrites(&db.pool).await;
+    chain.head.store(START + 1_040, Ordering::SeqCst);
+    assert!(indexer::run_pass(&replay, &ctx).await.unwrap().published);
+    assert_eq!(rewrites(&db.pool).await, before);
+    assert_eq!(owner().await.as_deref(), Some(CARL));
+    db.drop().await;
+}
+
+/// A transfer indexed before the log kept its sender and transaction is
+/// equal to the chain's: the replay keeps it and the repair fills it.
+#[tokio::test]
+async fn a_replay_leaves_a_transfer_without_its_parties_to_the_repair() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let (_chain, state) = published_index(&db, &ctx).await;
+    let sound = stored_index(&db.pool).await;
+    for (column, at) in [("from_address", 10), ("tx_hash", 40)] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE land_authz.authz_event SET {column} = NULL WHERE block_number = $1 AND log_index = 0"
+        )))
+        .bind(START as i64 + at)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    let before = rewrites(&db.pool).await;
+    let replay = state(Some(START));
+    publish(&replay, &ctx).await;
+    assert_eq!(rewrites(&db.pool).await, before + 1, "only the rewind");
+    for _ in 0..3 {
+        indexer::run_pass(&replay, &ctx).await.unwrap();
+    }
+    assert_eq!(stored_index(&db.pool).await, sound);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_replay_that_waits_on_a_fold_pauses_instead_of_failing() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let (_chain, state) = published_index(&db, &ctx).await;
+    let sound = stored_index(&db.pool).await;
+    sqlx::query(
+        "UPDATE land_authz.authz_event SET account = $1 WHERE block_number = $2 AND log_index = 0",
+    )
+    .bind(DANA)
+    .bind(START as i64 + 10)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let wrong = stored_index(&db.pool).await;
+    // The lock a running fold holds until it commits.
+    let mut fold = db.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM land_authz.index_cursor FOR KEY SHARE")
+        .execute(&mut *fold)
+        .await
+        .unwrap();
+    let replay = state(Some(START));
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        indexer::run_pass(&replay, &ctx),
+    )
+    .await
+    .expect("the wait is bounded")
+    .unwrap();
+    assert!(out.paused && !out.published, "{out:?}");
+    assert_eq!(stored_index(&db.pool).await, wrong);
+    fold.rollback().await.unwrap();
+    publish(&replay, &ctx).await;
+    assert_eq!(stored_index(&db.pool).await, sound);
     db.drop().await;
 }
 
