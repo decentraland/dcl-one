@@ -224,3 +224,69 @@ describe('NEW for a day after the newest copy came', () => {
     expect(within(screen.getByRole('button', { name: 'Top Hat' })).getByText('EQUIP')).toBeInTheDocument()
   })
 })
+
+describe('the Backpack with something just bought, under another sort', () => {
+  const sortBy = (label: string): void => {
+    if (screen.queryByRole('menuitemradio', { name: label }) == null) fireEvent.click(screen.getByRole('button', { name: /Filter & Sort/ }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: label }))
+  }
+
+  it('draws nothing bought here and keeps the server page whole; back to Newest it is first again', () => {
+    const list = Array.from({ length: 16 }, (_, i) => wearable(i + 1))
+    renderBackpack({ list, total: 20, justBought: [hatBought] })
+    sortBy('Name A-Z')
+    expect(cardNames()).toEqual(list.map((w) => w.name))
+    sortBy('Newest')
+    expect(cardNames()[0]).toBe('Top Hat')
+    expect(cardNames()).toHaveLength(16)
+  })
+
+  it('buy, change the sort, the item listed on page 2: every owned item shows once, and the card with no Equip goes, its selection too', async () => {
+    const page1 = Array.from({ length: 16 }, (_, i) => wearable(i + 1))
+    const { rerender } = renderBackpack({ list: page1, total: 16, justBought: [hatBought] })
+    await userEvent.click(screen.getByRole('button', { name: 'Top Hat' }))
+    expect(within(details()).getByText('Top Hat')).toBeInTheDocument()
+    sortBy('Name A-Z')
+    // The server lists it on page 2 of this sort; the Backpack, reading page 1, still waits for it.
+    rerender({ list: page1, total: 17, justBought: [hatBought] })
+    expect(cardNames()).toEqual(page1.map((w) => w.name))
+    expect(screen.getByText('No item selected')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '2' }))
+    const hat = wearable(99, { urn: `${HAT_URN}:42`, name: 'Top Hat', category: 'hat', rarity: 'rare' })
+    rerender({ list: [hat], total: 17, justBought: [hatBought] })
+    expect(cardNames()).toEqual(['Top Hat'])
+    expect(within(screen.getByRole('button', { name: 'Top Hat' })).getByText('EQUIP')).toBeInTheDocument()
+  })
+
+  it('leaves nothing selected when a selected wearable bought here stops being drawn: another category, another page', async () => {
+    const list = Array.from({ length: 16 }, (_, i) => wearable(i + 1))
+    const { rerender } = renderBackpack({ list, total: 20, justBought: [hatBought] })
+    await userEvent.click(screen.getByRole('button', { name: 'Top Hat' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Feet' }))
+    expect(screen.getByText('No item selected')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear Feet' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Top Hat' }))
+    fireEvent.click(screen.getByRole('button', { name: '2' }))
+    rerender({ list: list.slice(0, 4), total: 20, justBought: [hatBought] })
+    expect(screen.getByText('No item selected')).toBeInTheDocument()
+  })
+
+  it('leaves nothing selected when a search hides a selected emote bought here, and keeps it while the emotes are read again', async () => {
+    const { rerender } = renderBackpack({ justBought: [bowBought] }, [WAVE], 'emotes')
+    await userEvent.click(screen.getByRole('button', { name: 'Bow' }))
+    rerender({}, { loading: true })
+    rerender({}, { loading: false })
+    expect(within(details()).getByText('Bow')).toBeInTheDocument()
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'zz')
+    expect(screen.queryByRole('button', { name: 'Bow' })).toBeNull()
+    await userEvent.clear(screen.getByPlaceholderText('Search'))
+    expect(screen.getByRole('button', { name: 'Bow' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByText('No item selected')).toBeInTheDocument()
+  })
+
+  it('keeps an emote bought here first in its list, read whole and sorted here', () => {
+    renderBackpack({ justBought: [bowBought] }, [WAVE, { urn: 'urn:a:1', name: 'Aardvark', rarity: 'epic' }], 'emotes')
+    sortBy('Name A-Z')
+    expect(screen.getAllByRole('button', { pressed: false }).map((b) => b.getAttribute('aria-label')).filter((n) => n === 'Bow' || n === 'Aardvark' || n === 'Wave')[0]).toBe('Bow')
+  })
+})
