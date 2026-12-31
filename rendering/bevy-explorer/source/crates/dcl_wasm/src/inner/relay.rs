@@ -451,7 +451,9 @@ pub fn relay_pump() -> u32 {
                     moved += 1;
                     sent = sent.and(to_b(&ToScene::Global(update)));
                 }
-                Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                    sent = sent.and(to_b(&ToScene::Global(GlobalCrdtStateUpdate::Missed)));
+                }
                 Err(_) => break,
             }
         }

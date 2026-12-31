@@ -3,7 +3,7 @@
 // settlement-chain MANA lacks one, so its contracts are swapped here for one that does. Nothing may be signed, posted
 // or sent from the wallet; without relay-only, the wallet sends it, as before.
 
-import { reviewAttempt } from "@shop/model/review";
+import { freshReview } from "../fresh-review";
 import { maxUint256, decodeFunctionData } from "viem";
 import { describe, expect, it, vi } from "vitest";
 
@@ -51,7 +51,7 @@ describe("a grant for a MANA with no meta-transaction to relay", () => {
 
   it("relay only: nothing is signed, posted or sent from the wallet", async () => {
     const { relay, wallet, ctx } = rail();
-    const e = await setAuthorization({ review: reviewAttempt(), ...ctx, relayOnly: true, auth, active: true }).catch((x: unknown) => x);
+    const e = await setAuthorization({ review: freshReview(), ...ctx, relayOnly: true, auth, active: true }).catch((x: unknown) => x);
     expect(e).toBeInstanceOf(GaslessUnavailableError);
     expect((e as GaslessUnavailableError).reason).toBe("disabled");
     expect(wallet.requests.filter((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction")).toEqual([]);
@@ -60,7 +60,7 @@ describe("a grant for a MANA with no meta-transaction to relay", () => {
 
   it("control: without relay only, the wallet sends it, in full", async () => {
     const { relay, wallet, ctx } = rail();
-    await setAuthorization({ review: reviewAttempt(), ...ctx, auth, active: true });
+    await setAuthorization({ review: freshReview(), ...ctx, auth, active: true });
     expect(relay.posts).toHaveLength(0);
     expect(wallet.sent.map((tx) => decodeFunctionData({ abi: ERC20_ABI, data: tx.data }).args[1])).toEqual([maxUint256]);
   });

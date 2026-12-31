@@ -1,4 +1,4 @@
-import type { Entity } from '@dcl/ecs';
+import type { ComponentDefinition, Entity } from '@dcl/ecs';
 import { CrdtMessageType } from '@dcl/ecs';
 
 import { isLoadingScene } from '../../sdk/connect-stream';
@@ -22,19 +22,19 @@ const isEditorOnly = (componentName: string, placeholder: string) =>
  */
 export function watchUnforwardedEdits(
   context: Pick<BevySceneContext, 'engine' | 'editorComponents' | 'Name' | 'onChange'>,
-  onEdit: () => void,
+  onEdit: (entity: Entity, component: ComponentDefinition<unknown>) => void,
 ): () => void {
   const placeholder = context.editorComponents.Placeholder.componentName;
   const values = new Map<string, string>();
   let deleted = new Set<Entity>();
-  let stripped = new Set<Entity>();
+  let stripped: Parameters<typeof onEdit>[] = [];
 
   // The changes of a message are all reported before this runs, in the order of the components.
   const tellOfStripped = () => {
-    const isEdit = [...stripped].some(entity => !deleted.has(entity));
+    const taken = stripped.filter(([entity]) => !deleted.has(entity));
     deleted = new Set();
-    stripped = new Set();
-    if (isEdit) onEdit();
+    stripped = [];
+    for (const [entity, component] of taken) onEdit(entity, component);
   };
 
   return context.onChange((entity, op, component, value) => {
@@ -46,7 +46,7 @@ export function watchUnforwardedEdits(
     if (op === CrdtMessageType.DELETE_COMPONENT && isName) {
       values.delete(key);
       deleted.add(entity);
-      if (deleted.size === 1 && stripped.size === 0) queueMicrotask(tellOfStripped);
+      if (deleted.size === 1 && stripped.length === 0) queueMicrotask(tellOfStripped);
       return;
     }
     const previous = values.get(key);
@@ -55,8 +55,8 @@ export function watchUnforwardedEdits(
     if (current === undefined) values.delete(key);
     else values.set(key, current);
     if (isLoadingScene(context.engine) || (isName && previous === undefined)) return;
-    if (current !== undefined) return onEdit();
-    if (deleted.size === 0 && stripped.size === 0) queueMicrotask(tellOfStripped);
-    stripped.add(entity);
+    if (current !== undefined) return onEdit(entity, component);
+    if (deleted.size === 0 && stripped.length === 0) queueMicrotask(tellOfStripped);
+    stripped.push([entity, component]);
   });
 }

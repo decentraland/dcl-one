@@ -237,7 +237,7 @@ export function createShellTopUp(deps: ShellTopUpDeps): ShellTopUp {
       show(s, { step: 'creating', pack }, { onClose: () => close(s) })
       let order: CheckoutSession
       try {
-        order = await svc.checkout(pack.id, client(s.buyer), { live: () => live(s) })
+        order = await svc.checkout(pack.id, client(s.buyer), { live: () => live(s), seen: undefined })
       } catch (e) {
         console.warn('[credits] the payment could not start:', e)
         tab.close()

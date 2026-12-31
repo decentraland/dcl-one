@@ -1,11 +1,11 @@
 // Tops the scenario's wallets up from the treasury, on the run's testnet, before a run: a wallet under half its target gets
 // what it lacks to reach it, so most runs send nothing.
-import { createPublicClient, createWalletClient, erc20Abi, formatEther, http, parseEther, type Hex } from "viem";
+import { createPublicClient, createWalletClient, encodeFunctionData, erc20Abi, formatEther, http, parseEther, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { feesFor } from "./fees.mts";
-import { placeOf, type Place } from "./places.mts";
-import type { Tx } from "./report.mts";
-import { DEFAULT_RPC } from "./wallet.mts";
+import { AMOY, SEPOLIA, placeOf, type Place } from "./places.mts";
+import type { Restored, Tx } from "./report.mts";
+import { DEFAULT_RPC, dispatch } from "./wallet.mts";
 
 /** `gas`: what the chain's gas is paid in, POL on Amoy and ETH on Sepolia. */
 export type Funds = { gas: bigint; mana: bigint };
@@ -48,9 +48,35 @@ export function treasuryShortfall(treasury: Funds, plan: TopUp[], coin: Place["c
   return short.length ? short.join(" and ") : null;
 }
 
-export const clientAt = ({ chain }: Place, rpc?: string) => createPublicClient({ chain, transport: http(rpc ?? DEFAULT_RPC[chain.id]) });
+function localRpc(url: string) {
+  const { protocol, hostname } = new URL(url);
+  return (protocol === "http:" || protocol === "https:") && ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
+}
+const rpcTransport = (url: string) => http(url, localRpc(url) ? { fetchOptions: { redirect: "error" } } : undefined);
+export const clientAt = ({ chain }: Place, rpc?: string) => createPublicClient({ chain, transport: rpcTransport(rpc ?? DEFAULT_RPC[chain.id]!) });
 /** Reads one testnet, which it names: what takes one knows from it where it is. */
 export type ChainClient = ReturnType<typeof clientAt>;
+
+export function rpcNodes(env: NodeJS.ProcessEnv) {
+  function node(place: Place, setting?: string) {
+    const rpc = setting ?? DEFAULT_RPC[place.chain.id]!;
+    return { rpc, chain: clientAt(place, rpc) };
+  }
+  return { Amoy: node(AMOY, env.E2E_RPC_AMOY), Sepolia: node(SEPOLIA, env.E2E_RPC_SEPOLIA) };
+}
+export type Nodes = ReturnType<typeof rpcNodes>;
+export const walletTransport = (nodes: Nodes) => (id: number) => rpcTransport(nodes[placeOf(id).name].rpc);
+
+export async function loopbackAnvil(chain: ChainClient, expected?: number): Promise<boolean> {
+  try {
+    if (!chain.transport.url || !localRpc(chain.transport.url)) return false;
+    const version = await chain.request({ method: "web3_clientVersion" }, { retryCount: 0 });
+    if (!/^anvil(?:\/|$)/i.test(version)) return false;
+    return expected === undefined || Number(await chain.request({ method: "eth_chainId" }, { retryCount: 0 })) === expected;
+  } catch {
+    return false;
+  }
+}
 
 /** The relay's balance around a run: read before it, and again after it only if that account did pay for `txs`. */
 export async function relayBalance(chain: ChainClient, account: Hex | null) {
@@ -68,27 +94,38 @@ export async function fundsOf(chain: ChainClient, address: Hex): Promise<Funds> 
   return { gas, mana };
 }
 
-/** Sends `plan` from the treasury, one transaction at a time, and returns the hashes once each is mined. */
-export async function topUp(chain: ChainClient, key: Hex, plan: TopUp[], onSent: (hash: Hex) => void, rpc?: string): Promise<void> {
+/** Sends one top-up at a time. Each attempt stays in its step unless the node explicitly refused it. */
+export async function topUp(chain: ChainClient, key: Hex, plan: TopUp[], onDispatch: (hash: Hex) => () => void, rpc?: string): Promise<void> {
   const { chain: at, name, coin, mana } = placeOf(chain.chain.id);
   const chainId = await chain.getChainId();
   if (chainId !== at.id) throw new Error(`refused: the RPC is on chain ${chainId}, not ${name}`);
   const account = privateKeyToAccount(key);
   const short = treasuryShortfall(await fundsOf(chain, account.address), plan, coin);
   if (short) throw new Error(`the treasury is short of ${short} on ${name}`);
-  const treasury = createWalletClient({ account, chain: at, transport: http(rpc ?? DEFAULT_RPC[at.id]) });
+  const treasury = createWalletClient({ account, chain: at, transport: rpcTransport(rpc ?? DEFAULT_RPC[at.id]!) });
   // One still waiting isn't in anyone's balance yet: this plan would send it twice.
   const [latest, pending] = await Promise.all([chain.getTransactionCount({ address: account.address }), chain.getTransactionCount({ address: account.address, blockTag: "pending" })]);
   if (pending > latest) throw new Error(`the treasury has a transaction still waiting on ${name}: run again once it is mined`);
-  const mined = async (hash: Hex) => {
-    onSent(hash);
+  const transfer = async (tx: { to: Hex; value?: bigint; data?: Hex }) => {
+    const ready = await treasury.prepareTransactionRequest({ ...tx, ...(await feesFor(at.id, chain)) });
+    const serializedTransaction = await treasury.signTransaction(ready);
+    const hash = await dispatch(serializedTransaction, onDispatch, () => treasury.sendRawTransaction({ serializedTransaction }));
     const receipt = await chain.waitForTransactionReceipt({ hash, timeout: 120_000 });
     if (receipt.status !== "success") throw new Error(`the top-up ${hash} reverted`);
   };
   for (const t of plan) {
-    if (t.gas > 0n) await mined(await treasury.sendTransaction({ to: t.to, value: t.gas, ...(await feesFor(at.id, chain)) }));
-    if (t.mana > 0n) await mined(await treasury.writeContract({ address: mana, abi: erc20Abi, functionName: "transfer", args: [t.to, t.mana], ...(await feesFor(at.id, chain)) }));
+    if (t.gas > 0n) await transfer({ to: t.to, value: t.gas });
+    if (t.mana > 0n) await transfer({ to: mana, data: encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [t.to, t.mana] }) });
   }
+}
+
+/** Each wallet here is used only to restore the batch's permissions. */
+export async function permissionFees(chain: ChainClient, name: string, wallet: { sent: Hex[]; lost: number }): Promise<Restored | undefined> {
+  if (!wallet.sent.length && !wallet.lost) return;
+  const tx: Tx[] = [...new Set(wallet.sent)].map(hash => ({ hash, by: name }));
+  await readFees(chain, tx);
+  for (const payment of tx) payment.fee ??= null;
+  return { on: placeOf(chain.chain.id).name, tx, unresolved: Array.from({ length: wallet.lost }, () => name) };
 }
 
 /** Fills in what each transaction cost, from its receipt; one that isn't mined yet stays without a fee. */
@@ -96,7 +133,9 @@ export async function readFees(chain: ChainClient, txs: Tx[]): Promise<void> {
   await Promise.all(
     txs.map(async (tx) => {
       const receipt = await chain.getTransactionReceipt({ hash: tx.hash }).catch(() => null);
-      if (receipt) tx.fee = Number(formatEther(receipt.gasUsed * receipt.effectiveGasPrice));
+      if (receipt?.transactionHash?.toLowerCase() === tx.hash.toLowerCase() &&
+          (receipt.status === "success" || receipt.status === "reverted") && receipt.gasUsed > 0n && receipt.effectiveGasPrice >= 0n)
+        tx.fee = Number(formatEther(receipt.gasUsed * receipt.effectiveGasPrice));
     }),
   );
 }

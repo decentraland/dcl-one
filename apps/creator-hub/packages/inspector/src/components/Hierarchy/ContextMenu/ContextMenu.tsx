@@ -15,7 +15,7 @@ import { stageCustomAsset } from '../../../redux/data-layer';
 import { getSelectedAssetsTab, selectAssetsTab } from '../../../redux/ui';
 import { AssetsTab } from '../../../redux/ui/types';
 import { canRearrange, findCopy } from '../../../lib/sdk/levels';
-import { useLevels } from '../../Levels';
+import { useAreCustomItemsLevels, useLevels } from '../../Levels';
 import { useTree } from '../../../hooks/sdk/useTree';
 
 const ContextMenu = (value: Entity) => {
@@ -30,6 +30,7 @@ const ContextMenu = (value: Entity) => {
   const currentTab = useAppSelector(getSelectedAssetsTab);
   const { select } = useTree();
   const levels = useLevels();
+  const areCustomItemsLevels = useAreCustomItemsLevels();
   const canCreateLevel = !!levels && !!sdk && !isRoot(value) && canRearrange(sdk.engine, value);
   const found = levels && sdk ? findCopy(sdk.engine, value) : null;
   const copy = found?.top === value && !hasMultipleSelection ? found : null;
@@ -115,10 +116,12 @@ const ContextMenu = (value: Entity) => {
           <Separator />
         </>
       )}
-      <Item onClick={handleAction(handleCreateCustomAsset)}>
-        <CustomAssetIcon />
-        Create Custom Item
-      </Item>
+      {!areCustomItemsLevels && (
+        <Item onClick={handleAction(handleCreateCustomAsset)}>
+          <CustomAssetIcon />
+          Create Custom Item
+        </Item>
+      )}
       {canCreateLevel && (
         <Item
           itemID="create-level"

@@ -753,7 +753,7 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
         if (args.method === "eth_sendTransaction") open = false;
         return answer;
       };
-      const failed = await rent(wallet, () => 1_000, { live: () => open, revoke: () => {} });
+      const failed = await rent(wallet, () => 1_000, { live: () => open, seen: undefined, revoke: () => {} });
       expect(failed).toMatchObject({ name: "AllowanceClearedError", cause: { name: "ReviewEndedError" } });
     });
 
@@ -776,7 +776,7 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
         }
         return request(args);
       };
-      const failed = await rent(wallet, () => clock, { live: () => open, revoke: () => {} });
+      const failed = await rent(wallet, () => clock, { live: () => open, seen: undefined, revoke: () => {} });
       expect(failed).toMatchObject({ name: "ReviewEndedError" });
       expect(wallet.sent).toEqual([]);
     });
