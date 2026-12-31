@@ -506,7 +506,8 @@ mod tests {
     #[test]
     fn the_fifo_cases_keep_the_order_their_uniform_twins_do_not() {
         use crate::link_sim::{Delivery, Link};
-        // the sender's inputs, ten a second, and how many arrive before one sent earlier
+        // sends `every_ms` apart, and how many arrive before one sent earlier: 25 ms, closer than
+        // the sender's ten inputs a second, so a uniform jitter reorders many
         let overtaken = |spec: LinkSpec, every_ms: f64| {
             let mut link = Link::new(spec, 7);
             for n in 0..5000u32 {

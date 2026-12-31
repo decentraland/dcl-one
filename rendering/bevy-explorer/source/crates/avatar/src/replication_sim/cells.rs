@@ -10,8 +10,8 @@
 //! list. A measure within the band of its bar, or of its recorded value, may go either way: a run
 //! on another platform can land it on the other side. The band is [`ON_THE_BAR`] of the value; at
 //! least [`OBSERVER_FRAME_MS`] for the clip offset, which moves in whole observer frames;
-//! [`COUNT_SLACK`] for jerks and extra clip changes; and none for missed clip changes, which are
-//! held exactly. Run with `--nocapture` for every cell's numbers ("clip … ahead of" or "behind
+//! [`COUNT_SLACK`] for jerks and extra clip changes; and none for missed clip changes, stops never
+//! settled on and parts of the movement never found, which are held exactly. Run with `--nocapture` for every cell's numbers ("clip … ahead of" or "behind
 //! the body" is `anim_offset_ms`); each cell's `misses […]` is its list as the run recorded it.
 //!
 //! Every scenario but two stands first, and a standing source sends nothing past its join, so
@@ -24,7 +24,9 @@
 //! stands off it are printed, not held.
 //!
 //! Each cell also holds the perception measures with a bar (M1 to M13, [`HELD`], from
-//! [`perception`]), past their bars like any other measure, and prints all of them.
+//! [`perception`]), past their bars like any other measure, and prints all of them. One with
+//! nothing to measure, as the stops of a run without one, is no miss. A run that never finds a part
+//! of its movement ([`Part`], [`MOVEMENTS`]) counts as one ([`Miss::PartsLost`]).
 //!
 //! The receive path draws its pairs with the shipped edges. [`EDGES_VAR`] runs every cell with
 //! other edges instead, any name `/remote_playback edges` takes (`RIG_EDGES=shared`): the cells
@@ -38,6 +40,8 @@
 //! play, which leaves the second N1's.
 
 use std::f32::consts::{PI, TAU};
+
+use bevy::math::Vec3;
 
 use crate::{
     foreign_dynamics::{
@@ -84,6 +88,15 @@ struct Bar {
     weights_p95: f64,
     anim_offset_ms: f64,
     extra_changes: f64,
+}
+
+/// A part of a movement that perception measures are taken on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Smooth,
+    Stop,
+    Jump,
+    Turn,
 }
 
 const CLEAN: Bar = Bar {
@@ -157,6 +170,7 @@ enum Miss {
     StopOvershoot,
     StopReturn,
     StopBack,
+    Unsettled,
     TakeOffLag,
     TakeOffDip,
     GravityLow,
@@ -172,6 +186,8 @@ enum Miss {
     TempoHigh,
     PosAcross,
     PosHeight,
+    /// The parts of the movement a run never found, over the cell's runs ([`parts_lost`]).
+    PartsLost,
 }
 
 /// A perception measure a cell is held to: its key ([`perception::ROWS`]), its bar and the highest
@@ -185,9 +201,11 @@ enum Miss {
 /// - M4: the perceived velocity's error at most 0.4 m/s;
 /// - M5: under 5 % of the pairs on smooth motion not drawn as one cubic, and their steps at most
 ///   0.13 m/s;
-/// - M6: a stop's overshoot and return at most 5 cm each, its speed back at most 0.4 m/s;
+/// - M6: a stop's overshoot and return at most 5 cm each, its speed back at most 0.4 m/s, and up to
+///   N2 no stop the avatar is still over 5 cm off a second later, which has no ghost move or drift to
+///   show, nor an overshoot when it falls short;
 /// - M7: a take-off's lag at most a frame, its dip at most 1 cm, g_eff 0.92 to 1.30 of the
-///   source's;
+///   source's, as seen on the observer's clock;
 /// - M8: no backward, freeze or ghost move (counts, which take [`COUNT_SLACK`] as the jerks do) and
 ///   a standing avatar's drift at most 0.5 cm (a pixel at 5 m), up to N2;
 /// - M9: no frame heading more than 45° off the source's up to N1, the facing past a turn's end
@@ -225,6 +243,7 @@ const HELD: &[Held] = &[
     held(Miss::StopOvershoot, "m6_over_cm", 5.0, None),
     held(Miss::StopReturn, "m6_return_cm", 5.0, None),
     held(Miss::StopBack, "m6_v_back", 0.4, None),
+    held(Miss::Unsettled, "m6_unsettled", 0.0, Some(2)),
     held(Miss::TakeOffLag, "m7_lag_frames", 1.0, None),
     held(Miss::TakeOffDip, "m7_dip_cm", 1.0, None),
     held(Miss::GravityLow, "m7_g_min", 0.92, None),
@@ -241,6 +260,30 @@ const HELD: &[Held] = &[
     held(Miss::PosAcross, "m13_h_p95", 10.0, Some(1)),
     held(Miss::PosHeight, "m13_v_p95", 10.0, Some(1)),
 ];
+
+impl Part {
+    /// The held measures that have a value in a run that finds the part. Not among them: M3, which
+    /// takes a whole second of smooth motion, M5, which takes a whole pair of states in it, and
+    /// stepped ones for its steps, and M8's ghost moves and drift, which take a stop the avatar
+    /// settled on.
+    fn measures(self) -> &'static [&'static str] {
+        match self {
+            Part::Smooth => &["m1_smooth_p99", "m2_strict_per_s", "m2_seen_per_s"],
+            Part::Stop => &["m6_over_cm", "m6_return_cm", "m6_v_back", "m6_unsettled"],
+            Part::Jump => &["m7_lag_frames", "m7_dip_cm", "m7_g_min", "m7_g_max"],
+            Part::Turn => &["m9_turn_over", "m9_turn_lag_ms"],
+        }
+    }
+}
+
+/// How many of `parts` a run never found: a measure taken on one has no value. Counted run by run,
+/// since the worst of a cell's runs takes a value one run lacks from another.
+fn parts_lost(run: &Perception, parts: &[Part]) -> usize {
+    parts
+        .iter()
+        .filter(|part| part.measures().iter().any(|key| run.get(key).is_nan()))
+        .count()
+}
 
 /// How bad the observer's hop is in each network the cells run, on the scale of `n0` to `n10`: the
 /// perception bars that hold only up to a level ([`Held::up_to`]) read it, and each `cell` line
@@ -267,7 +310,7 @@ fn level(net: &Net) -> u8 {
         .1
 }
 
-/// The worst of two runs' measures. A measure that is not a number in either run stays one, so
+/// The worst of two runs' measures, and the parts of the movement lost in both. A measure that is not a number in either run stays one, so
 /// [`misses`] still fails it.
 fn worst(a: Metrics, b: Metrics) -> Metrics {
     Metrics {
@@ -321,6 +364,7 @@ fn worst(a: Metrics, b: Metrics) -> Metrics {
         ),
         missed_changes: a.missed_changes.max(b.missed_changes),
         extra_changes: a.extra_changes.max(b.extra_changes),
+        parts_lost: a.parts_lost + b.parts_lost,
         perception: a.perception.worst(&b.perception),
     }
 }
@@ -358,7 +402,8 @@ const OBSERVER_FRAME_MS: f64 = 1000.0 / 30.0;
 /// `atan2`, `asin` and `to_euler` or on the playback's delay, whose last bit can differ between the
 /// platforms' maths libraries, so a count on its bar could flip between them. A missed clip change
 /// takes no slack: it is a source clip change the observer never makes within a second of it, a
-/// discrete event that does not hang on a last bit.
+/// discrete event that does not hang on a last bit. Nor does a stop never settled on or a part of the
+/// movement never found: a slack of one would let a cell's only stop through.
 const COUNT_SLACK: f64 = 1.0;
 /// The least band of a measure whose bar may be 0 but that is no count: the velocity jumps'
 /// episodes a second, a share of frames heading off, %: half an episode a second, half a percent.
@@ -375,6 +420,8 @@ fn is_count(miss: Miss) -> bool {
             | Miss::HardResets
             | Miss::MissedChanges
             | Miss::ExtraChanges
+            | Miss::Unsettled
+            | Miss::PartsLost
             | Miss::Backward
             | Miss::Freeze
             | Miss::GhostMove
@@ -386,7 +433,7 @@ fn is_count(miss: Miss) -> bool {
 /// held negated, its limit below zero, and moves by its own size the same way.
 fn widen(miss: Miss, limit: f64, side: f64) -> f64 {
     match miss {
-        Miss::MissedChanges => limit,
+        Miss::MissedChanges | Miss::Unsettled | Miss::PartsLost => limit,
         _ if is_count(miss) => (limit + side * COUNT_SLACK).max(0.0),
         Miss::ClipOffset => limit + side * (limit * ON_THE_BAR).max(OBSERVER_FRAME_MS),
         Miss::DvStrictRate | Miss::DvSeenRate | Miss::Heading => {
@@ -524,6 +571,15 @@ fn measures(m: &Metrics, bar: &Bar) -> Vec<(Miss, f64, f64, String)> {
         bar.extra_changes,
         format!("extra clip changes {}", m.extra_changes),
     );
+    add(
+        Miss::PartsLost,
+        m.parts_lost as f64,
+        0.0,
+        format!(
+            "parts of the movement never found in a run {}",
+            m.parts_lost
+        ),
+    );
     // the perception measures a cell has: one with nothing to measure, as the stops of a run
     // without one, is no miss
     for held in HELD {
@@ -629,7 +685,9 @@ fn measure_cell<R: Receiver>(
     runs.iter()
         .map(|(seed, frames)| {
             let recording = run(scenario, net, *frames, *seed, &mut receiver());
-            measure_from(&recording, scenario.warm_up)
+            let mut m = measure_from(&recording, scenario.warm_up);
+            m.parts_lost = parts_lost(&m.perception, movement(scenario).2);
+            m
         })
         .reduce(worst)
         .expect("a cell has runs")
@@ -942,40 +1000,40 @@ cells! {
 
     jump_standing_clean: Scenario::jump_standing(), "n0" => [Latency(210.0), LagPeak(218.6)];
     jump_standing_n1: Scenario::jump_standing(), "n1" => [Latency(205.0), ClipOffset(66.7)];
-    jump_standing_n2: Scenario::jump_standing(), "n2" => [Latency(235.0), LagPeak(251.5), Extrapolating(55.6), TakeOffLag(3.95)];
-    jump_standing_n3: Scenario::jump_standing(), "n3" => [Latency(220.0), PosP95(26.3), Extrapolating(48.3), TakeOffLag(6.95), GravityLow(-0.478)];
+    jump_standing_n2: Scenario::jump_standing(), "n2" => [Latency(235.0), LagPeak(251.5), Extrapolating(55.6), TakeOffLag(3.95), PartsLost(1.0)];
+    jump_standing_n3: Scenario::jump_standing(), "n3" => [Latency(220.0), PosP95(26.3), Extrapolating(48.3), TakeOffLag(6.95), GravityLow(-0.453), GravityHigh(1.31)];
     jump_standing_n6: Scenario::jump_standing(), "n6" => [Latency(200.0), TakeOffLag(1.42)];
 
     jump_running_clean: Scenario::jump_running(false), "n0" => [Latency(180.0), LagPeak(236.3), ClipMismatch(3.59), WeightsP95(0.514), ClipOffset(284.7), DvEvents(0.469), DvStart(1.09), PerceivedDv(0.558)];
     jump_running_n1: Scenario::jump_running(false), "n1" => [Latency(160.0), LagPeak(211.9), VelocityJumps(1.60), ClipMismatch(3.62), WeightsP95(0.503), ClipOffset(270.8), DvSmooth(1.23), DvEvents(1.54), DvStart(1.60), DvStrictRate(9.23), DvSeenRate(6.19), PerceivedDv(0.898), PairsBroken(40.0)];
-    jump_running_n2: Scenario::jump_running(false), "n2" => [Latency(185.0), LagPeak(268.3), VelocityJumps(6.38), WeightsP95(0.583), ClipOffset(333.3), MissedChanges(1.0), DvSmooth(4.53), DvEvents(7.05), DvStart(4.93), DvStrictRate(11.3), DvSeenRate(11.3), PerceivedDv(3.38), PairsBroken(60.0), TakeOffLag(1.68), GhostMove(1.0), RestDrift(1.26), TempoHigh(1.09)];
-    jump_running_n3: Scenario::jump_running(false), "n3" => [Latency(185.0), LagPeak(264.4), Peak(11.7), VelocityJumps(5.99), ClipMismatch(9.09), WeightsP95(0.590), ClipOffset(266.7), MissedChanges(1.0), DvSmooth(2.85), DvEvents(6.41), DvStart(6.71), DvStrictRate(3.13), DvSeenRate(5.00), PerceivedDv(3.10), TakeOffLag(2.89), GravityHigh(1.55), TempoHigh(1.10)];
+    jump_running_n2: Scenario::jump_running(false), "n2" => [Latency(185.0), LagPeak(268.3), VelocityJumps(6.38), WeightsP95(0.583), ClipOffset(333.3), MissedChanges(1.0), DvSmooth(4.53), DvEvents(7.05), DvStart(4.93), DvStrictRate(11.3), DvSeenRate(11.3), PerceivedDv(3.38), PairsBroken(60.0), TakeOffLag(1.68), GhostMove(1.0), RestDrift(1.26), TempoHigh(1.09), PartsLost(1.0)];
+    jump_running_n3: Scenario::jump_running(false), "n3" => [Latency(185.0), LagPeak(264.4), Peak(11.7), VelocityJumps(5.99), ClipMismatch(9.09), WeightsP95(0.590), ClipOffset(266.7), MissedChanges(1.0), DvSmooth(2.85), DvEvents(6.41), DvStart(6.71), DvStrictRate(3.13), DvSeenRate(5.00), PerceivedDv(3.10), TakeOffLag(2.89), GravityHigh(1.51), TempoHigh(1.10)];
     jump_running_n6: Scenario::jump_running(false), "n6" => [Latency(170.0), PosP95(79.4), VelocityJumps(8.00), WeightsP95(0.503), ClipOffset(266.7), DvSmooth(5.11), DvEvents(9.56), DvStart(2.35), DvStrictRate(6.15), DvSeenRate(10.8), PerceivedDv(5.25), PairsBroken(100.0), TakeOffLag(1.62)];
 
     jump_running_scene_pulse_clean: Scenario::jump_running(true), "n0" => [Latency(180.0), LagPeak(236.3), DvEvents(0.472), DvStart(1.09), PerceivedDv(0.558)];
     jump_running_scene_pulse_n1: Scenario::jump_running(true), "n1" => [Latency(160.0), LagPeak(236.0), VelocityJumps(1.71), DvSmooth(1.62), DvEvents(1.57), DvStart(2.31), DvStrictRate(7.74), DvSeenRate(7.89), PerceivedDv(1.16), PairsBroken(75.0), TakeOffLag(1.22), TempoHigh(1.08)];
-    jump_running_scene_pulse_n2: Scenario::jump_running(true), "n2" => [Latency(175.0), LagPeak(262.1), VelocityJumps(6.78), WeightsP95(0.625), DvSmooth(4.42), DvEvents(5.82), DvStart(7.23), DvStrictRate(6.32), DvSeenRate(11.1), PerceivedDv(2.26), PairsBroken(100.0), TakeOffLag(3.73), GravityLow(-0.779), GhostMove(1.0), RestDrift(3.53), TempoHigh(1.09)];
+    jump_running_scene_pulse_n2: Scenario::jump_running(true), "n2" => [Latency(175.0), LagPeak(262.1), VelocityJumps(6.78), WeightsP95(0.625), DvSmooth(4.42), DvEvents(5.82), DvStart(7.23), DvStrictRate(6.32), DvSeenRate(11.1), PerceivedDv(2.26), PairsBroken(100.0), TakeOffLag(3.73), GravityLow(-0.754), GhostMove(1.0), RestDrift(3.53), TempoHigh(1.09)];
     jump_running_scene_pulse_long_path: Scenario::jump_running(true), "long-path" => [Latency(170.0), LagPeak(237.7), VelocityJumps(1.71), DvSmooth(1.61), DvEvents(1.58), DvStart(2.28), DvStrictRate(7.91), DvSeenRate(7.89), PerceivedDv(0.989), PairsBroken(75.0), TakeOffLag(1.12), TempoHigh(1.08)];
 
     jump_running_scene_pulse_clean_warm: Scenario::jump_running(true).warmed(), "n0" => [Latency(175.0), DvEvents(0.465), DvStrictRate(1.54), GhostMove(1.0)];
     jump_running_scene_pulse_n1_warm: Scenario::jump_running(true).warmed(), "n1" => [Latency(155.0), Peak(5.79), VelocityJumps(1.47), DvSmooth(0.834), DvEvents(1.74), DvStrictRate(9.19), DvSeenRate(4.50), PerceivedDv(0.740), PairsBroken(40.0), TakeOffLag(1.63), GhostMove(1.0)];
-    jump_running_scene_pulse_n2_warm: Scenario::jump_running(true).warmed(), "n2" => [PosP95(200.7), VelocityJumps(8.52), DvSmooth(4.66), DvEvents(9.88), DvStrictRate(9.19), DvSeenRate(10.7), PerceivedDv(5.92), PairsBroken(100.0), TakeOffLag(1.46), GravityLow(-0.856), Freeze(1.0), GhostMove(1.0), RestDrift(0.824)];
+    jump_running_scene_pulse_n2_warm: Scenario::jump_running(true).warmed(), "n2" => [PosP95(200.7), VelocityJumps(8.52), DvSmooth(4.66), DvEvents(9.88), DvStrictRate(9.19), DvSeenRate(10.7), PerceivedDv(5.92), PairsBroken(100.0), TakeOffLag(1.46), GravityLow(-0.832), Freeze(1.0), GhostMove(1.0), RestDrift(0.824)];
     jump_running_scene_pulse_long_path_warm: Scenario::jump_running(true).warmed(), "long-path" => [Latency(165.0), Peak(7.88), VelocityJumps(1.46), DvSmooth(0.881), DvEvents(1.73), DvStrictRate(9.29), DvSeenRate(4.50), PerceivedDv(0.672), PairsBroken(40.0), TakeOffLag(1.55), GravityLow(-0.886)];
 
-    double_jump_clean: Scenario::double_jump(), "n0" => [Latency(170.0), LagPeak(212.8), Peak(15.3), TakeOffLag(1.85), GravityLow(-0.499)];
-    double_jump_n1: Scenario::double_jump(), "n1" => [Latency(175.0), LagPeak(206.5), Peak(18.2), TakeOffLag(1.04), GravityLow(-0.328)];
-    double_jump_n2: Scenario::double_jump(), "n2" => [Latency(215.0), Peak(31.6), WeightsP95(0.500), ClipOffset(200.0), TakeOffLag(5.52), GravityLow(-0.0737)];
-    double_jump_n3: Scenario::double_jump(), "n3" => [Latency(240.0), Peak(15.7), ClipOffset(166.7), MissedChanges(1.0), TakeOffLag(3.37), GravityLow(-0.337), GravityHigh(2.88)];
+    double_jump_clean: Scenario::double_jump(), "n0" => [Latency(170.0), LagPeak(212.8), Peak(15.3), TakeOffLag(1.85), GravityLow(-0.566)];
+    double_jump_n1: Scenario::double_jump(), "n1" => [Latency(175.0), LagPeak(206.5), Peak(18.2), TakeOffLag(1.04), GravityLow(-0.359), GravityHigh(1.36)];
+    double_jump_n2: Scenario::double_jump(), "n2" => [Latency(215.0), Peak(31.6), WeightsP95(0.500), ClipOffset(200.0), TakeOffLag(5.52), GravityLow(-0.0663)];
+    double_jump_n3: Scenario::double_jump(), "n3" => [Latency(240.0), Peak(15.7), ClipOffset(166.7), MissedChanges(1.0), TakeOffLag(3.37), GravityLow(-0.305), GravityHigh(2.82)];
 
-    glide_clean: Scenario::glide(), "n0" => [Latency(165.0), LagPeak(211.6), Peak(15.3), VelocityJumps(1.18), DvEvents(2.03), PerceivedDv(0.643), TakeOffLag(1.85), GravityLow(-0.495), TempoHigh(1.07)];
-    glide_n1: Scenario::glide(), "n1" => [Latency(175.0), LagPeak(205.8), Peak(18.2), VelocityJumps(1.47), DvSmooth(1.41), DvEvents(2.10), DvStrictRate(7.55), DvSeenRate(5.54), SpeedModulation(23.2), SpeedModulationMax(23.2), PerceivedDv(1.17), PairsBroken(30.0), TakeOffLag(1.09), GravityLow(-0.322), TempoHigh(1.08)];
-    glide_n2: Scenario::glide(), "n2" => [Latency(210.0), PosP95(66.7), Peak(31.6), Jerks(2.0), VelocityJumps(7.46), WeightsP95(1.00), ClipOffset(200.0), MissedChanges(2.0), DvSmooth(5.14), DvEvents(7.81), DvStart(5.23), DvStrictRate(5.62), DvSeenRate(7.66), SpeedModulation(95.1), SpeedModulationMax(95.1), PerceivedDv(4.97), PairsBroken(80.0), TakeOffLag(5.52), GravityLow(0.270), GhostMove(1.0), RestDrift(4.20), TempoHigh(1.09)];
-    glide_n3: Scenario::glide(), "n3" => [Latency(200.0), VelocityJumps(7.56), WeightsP95(0.417), ClipOffset(100.0), MissedChanges(1.0), DvSmooth(2.03), DvEvents(7.73), DvStrictRate(2.54), DvSeenRate(1.51), SpeedModulation(13.3), SpeedModulationMax(13.3), PerceivedDv(3.99), TakeOffLag(1.59), GravityLow(-0.158), GravityHigh(2.88), TempoHigh(1.10)];
-    glide_n4: Scenario::glide(), "n4" => [Latency(195.0), PosP95(186.1), Peak(18.2), VelocityJumps(8.24), DvSmooth(1.89), DvEvents(9.92), DvStrictRate(5.60), DvSeenRate(4.80), SpeedModulation(69.4), SpeedModulationMax(69.4), PerceivedDv(5.92), PairsBroken(33.3), TakeOffLag(1.09), GravityLow(-0.322), GravityHigh(1.74), TempoHigh(1.08)];
+    glide_clean: Scenario::glide(), "n0" => [Latency(165.0), LagPeak(211.6), Peak(15.3), VelocityJumps(1.18), DvEvents(2.03), PerceivedDv(0.643), TakeOffLag(1.85), GravityLow(-0.561), TempoHigh(1.07)];
+    glide_n1: Scenario::glide(), "n1" => [Latency(175.0), LagPeak(205.8), Peak(18.2), VelocityJumps(1.47), DvSmooth(1.41), DvEvents(2.10), DvStrictRate(7.55), DvSeenRate(5.54), SpeedModulation(23.2), SpeedModulationMax(23.2), PerceivedDv(1.17), PairsBroken(30.0), TakeOffLag(1.09), GravityLow(-0.362), TempoHigh(1.08)];
+    glide_n2: Scenario::glide(), "n2" => [Latency(210.0), PosP95(66.7), Peak(31.6), Jerks(2.0), VelocityJumps(7.46), WeightsP95(1.00), ClipOffset(200.0), MissedChanges(2.0), DvSmooth(5.14), DvEvents(7.81), DvStart(5.23), DvStrictRate(5.62), DvSeenRate(7.66), SpeedModulation(95.1), SpeedModulationMax(95.1), PerceivedDv(4.97), PairsBroken(80.0), TakeOffLag(5.52), GravityLow(0.268), GhostMove(1.0), RestDrift(4.20), TempoHigh(1.09)];
+    glide_n3: Scenario::glide(), "n3" => [Latency(200.0), VelocityJumps(7.56), WeightsP95(0.417), ClipOffset(100.0), MissedChanges(1.0), DvSmooth(2.03), DvEvents(7.73), DvStrictRate(2.54), DvSeenRate(1.51), SpeedModulation(13.3), SpeedModulationMax(13.3), PerceivedDv(3.99), TakeOffLag(1.59), GravityLow(-0.118), GravityHigh(2.83), TempoHigh(1.10)];
+    glide_n4: Scenario::glide(), "n4" => [Latency(195.0), PosP95(186.1), Peak(18.2), VelocityJumps(8.24), DvSmooth(1.89), DvEvents(9.92), DvStrictRate(5.60), DvSeenRate(4.80), SpeedModulation(69.4), SpeedModulationMax(69.4), PerceivedDv(5.92), PairsBroken(33.3), TakeOffLag(1.09), GravityLow(-0.362), GravityHigh(1.68), TempoHigh(1.08)];
 
     platform_ride_clean: Scenario::platform_ride(false), "n0" => [Latency(180.0), LagPeak(210.2), DvEvents(0.701), TempoHigh(1.07)];
     platform_ride_n1: Scenario::platform_ride(false), "n1" => [Latency(150.0), DvEvents(0.863), PerceivedDv(0.435), GhostMove(1.0), RestDrift(0.934), TempoHigh(1.07)];
-    platform_ride_n2: Scenario::platform_ride(false), "n2" => [LagPeak(250.6), DvEvents(1.64), DvStart(1.67), PerceivedDv(1.39), StopBack(1.54), GhostMove(2.0), RestDrift(2.80), TempoHigh(1.10)];
+    platform_ride_n2: Scenario::platform_ride(false), "n2" => [LagPeak(250.6), DvEvents(1.64), DvStart(1.67), PerceivedDv(1.39), StopBack(1.54), Unsettled(1.0), GhostMove(2.0), RestDrift(2.80), TempoHigh(1.10)];
     platform_ride_n3: Scenario::platform_ride(false), "n3" => [Latency(185.0), VelocityJumps(2.23), DvEvents(2.39), DvStart(2.02), PerceivedDv(1.19), TempoHigh(1.11)];
     platform_ride_n6: Scenario::platform_ride(false), "n6" => [Latency(170.0), DvEvents(1.31), PerceivedDv(0.574), StopBack(0.866)];
     platform_ride_scene_pulse_clean: Scenario::platform_ride(true), "n0" => [Latency(180.0), LagPeak(210.2), DvEvents(0.701), TempoHigh(1.07)];
@@ -1094,7 +1152,7 @@ impl Receiver for ExactCopy {
 /// A receiver that copies the source exactly scores next to nothing on every scenario at every
 /// frame rate: its lag, and no position, peak, facing or clip error, jerk or clip change of its own
 /// beyond one frame, and no perceived error of speed or gravity of its own, nor at a steady frame
-/// rate a take-off lag.
+/// rate a take-off lag. It has every part [`MOVEMENTS`] gives its movement, and no other.
 /// The measures count only what a receiver adds, never what the source does itself or what the
 /// frame rate makes of it.
 #[test]
@@ -1177,7 +1235,92 @@ fn an_exact_copy_scores_next_to_nothing() {
                 frames.hiccup,
                 report(&m)
             );
+            let counted = [
+                (Part::Smooth, "m2_smooth_s"),
+                (Part::Stop, "m6_stops"),
+                (Part::Jump, "m7_jumps"),
+                (Part::Turn, "m9_turns"),
+            ];
+            let found: Vec<Part> = counted
+                .into_iter()
+                .filter(|(_, count)| m.perception.get(count) > 0.0)
+                .map(|(part, _)| part)
+                .collect();
+            assert_eq!(found, movement(&scenario).2, "{}", scenario.name);
         }
+    }
+}
+
+/// An exact copy that stops 10 cm short of where the source ends.
+struct StopsShort {
+    copy: ExactCopy,
+    end: Vec3,
+}
+
+impl Receiver for StopsShort {
+    fn receive(&mut self, _at: f64, _arrival: Arrival) {}
+
+    fn frame(&mut self, now: f64) -> Option<RemotePose> {
+        let mut pose = self.copy.frame(now)?;
+        let left = self.copy.frames[0].pos - self.end;
+        if (pose.pos - self.end).length() < 0.1 {
+            pose.pos = self.end + left.normalize() * 0.1;
+        }
+        Some(pose)
+    }
+}
+
+/// A stop the avatar never settles on is missed, though it runs past nothing, comes back from
+/// nowhere and never stands to move or drift: a copy that stops 10 cm short misses that alone of M6
+/// and M8.
+#[test]
+fn a_stop_never_settled_on_is_missed() {
+    let (scenario, n0) = (Scenario::jog_start_stop(false), net("n0"));
+    let m = measure_cell(&scenario, &n0, &RUNS, || StopsShort {
+        copy: ExactCopy {
+            frames: scenario.frames.clone(),
+            delay: n0.pulse_delay() + 0.1,
+            server_zero: (CLOCK_START_MS + n0.pulse.one_way_ms) / 1000.0,
+        },
+        end: scenario.frames[scenario.frames.len() - 1].pos,
+    });
+    let mut new = judge(&m, &bar(&n0), &[]).new;
+    new.retain(|miss| (Miss::StopOvershoot..=Miss::RestDrift).contains(miss));
+    assert_eq!(new, [Miss::Unsettled], "{}", report(&m));
+}
+
+/// A run that never finds a part of its movement fails the cell, though the cell's other runs find
+/// it: here the N0 jog's stop and smooth motion, looked for in a source that only stands, first or
+/// last of the runs. A source that stands under its own movement loses nothing.
+#[test]
+fn a_part_of_the_movement_a_run_never_finds_fails_the_cell() {
+    let n0 = net("n0");
+    let measured = |scenario: &Scenario| {
+        measure_cell(scenario, &n0, &RUNS[..1], || {
+            CurrentReceiver::new(SOURCE_WALLET)
+        })
+    };
+    let jog = measured(&Scenario::jog_start_stop(false));
+    assert_eq!(jog.parts_lost, 0, "{}", report(&jog));
+    let mut stand = Scenario::stand();
+    assert_eq!(measured(&stand).parts_lost, 0);
+    stand.name = Scenario::jog_start_stop(false).name;
+    let lost = measured(&stand);
+    for m in [
+        worst(jog.clone(), lost.clone()),
+        worst(lost.clone(), jog.clone()),
+    ] {
+        assert!(!m.perception.get("m6_over_cm").is_nan(), "{}", report(&m));
+        let missed = |listed: &[(Miss, f64)]| {
+            let verdict = judge(&m, &bar(&n0), listed);
+            (
+                verdict.new.contains(&Miss::PartsLost),
+                verdict.worse.contains(&Miss::PartsLost),
+            )
+        };
+        assert_eq!(missed(&[]), (true, false));
+        assert_eq!(missed(&[(Miss::PartsLost, 1.0)]), (false, true));
+        assert_eq!(missed(&[(Miss::PartsLost, 2.0)]), (false, false));
     }
 }
 
@@ -1210,6 +1353,7 @@ fn meets_the_clean_bar() -> Metrics {
         anim_offset_at_latency_ms: 10.0,
         missed_changes: 0,
         extra_changes: 0,
+        parts_lost: 0,
         perception: Perception::default(),
     }
 }
@@ -1473,6 +1617,9 @@ fn the_perception_measures_are_held() {
         judge(&stronger, &CLEAN, &listed).improved,
         [Miss::GravityLow]
     );
+    // one a cell lists fails it once it has no value, whatever its movement has
+    let gone = with(&[("m7_g_min", 0.5), ("m8_backward", 2.0)]);
+    assert_eq!(judge(&gone, &CLEAN, &listed).fixed, [Miss::DvSmooth]);
     // past N2 a backward step has no bar
     let n3 = Bar {
         level: Some(3),
@@ -1592,46 +1739,61 @@ fn a_clip_offset_one_frame_off_holds() {
     );
 }
 
-/// The rig's scenarios by the code their names start with, each with the key script of the shared
-/// spec that plays its movement on the layers with a real client, or why the spec has none.
-const MOVEMENTS: [(&str, Result<&str, &str>); 15] = [
-    ("S1", Ok("walk")),
-    ("S2/S5", Ok("startstop")),
-    ("S4", Ok("start-after-standing")),
-    ("S6", Ok("reverse")),
-    ("S8", Ok("turn90")),
-    ("S7", Ok("zigzag")),
-    ("C1", Ok("jog-from-start")),
-    ("C2", Ok("walk-from-start")),
-    ("S21", Ok("stand")),
-    ("S9", Ok("jump-standing")),
-    ("S10", Ok("jump-running")),
-    ("S11", Ok("double-jump")),
-    ("S12", Ok("glide")),
+/// A movement of the rig's scenarios: the code their names start with; the key script of the
+/// shared spec that plays it on the layers with a real client, or why the spec has none; and the
+/// parts it has.
+type Movement = (
+    &'static str,
+    Result<&'static str, &'static str>,
+    &'static [Part],
+);
+
+const NO_PLATFORM: Result<&str, &str> = Err("keys move no platform: it takes a scene with one");
+
+const MOVEMENTS: &[Movement] = &[
+    ("S1", Ok("walk"), &[Part::Smooth, Part::Stop]),
+    ("S2/S5", Ok("startstop"), &[Part::Smooth, Part::Stop]),
     (
-        "P1",
-        Err("keys move no platform: it takes a scene with one"),
+        "S4",
+        Ok("start-after-standing"),
+        &[Part::Smooth, Part::Stop],
     ),
+    ("S6", Ok("reverse"), &[Part::Smooth, Part::Stop, Part::Turn]),
+    ("S8", Ok("turn90"), &[Part::Smooth, Part::Stop, Part::Turn]),
+    ("S7", Ok("zigzag"), &[Part::Stop, Part::Turn]),
+    ("C1", Ok("jog-from-start"), &[Part::Smooth, Part::Stop]),
+    ("C2", Ok("walk-from-start"), &[Part::Smooth, Part::Stop]),
+    ("S21", Ok("stand"), &[]),
+    ("S9", Ok("jump-standing"), &[Part::Jump]),
     (
-        "P2",
-        Err("keys move no platform: it takes a scene with one"),
+        "S10",
+        Ok("jump-running"),
+        &[Part::Smooth, Part::Stop, Part::Jump],
     ),
+    ("S11", Ok("double-jump"), &[Part::Jump]),
+    ("S12", Ok("glide"), &[Part::Smooth, Part::Stop, Part::Jump]),
+    ("P1", NO_PLATFORM, &[Part::Stop]),
+    ("P2", NO_PLATFORM, &[Part::Smooth, Part::Stop]),
 ];
+
+/// The movement `scenario` plays; fails one [`MOVEMENTS`] leaves out.
+fn movement(scenario: &Scenario) -> &'static Movement {
+    let code = scenario.name.split(' ').next();
+    MOVEMENTS
+        .iter()
+        .find(|(known, _, _)| Some(*known) == code)
+        .unwrap_or_else(|| panic!("the scenario `{}` is not in `MOVEMENTS`", scenario.name))
+}
 
 /// Fails a cell that plays a movement [`MOVEMENTS`] leaves out.
 pub(super) fn assert_in_the_spec(scenario: &Scenario) {
-    let code = scenario.name.split(' ').next();
-    assert!(
-        MOVEMENTS.iter().any(|(known, _)| Some(*known) == code),
-        "the scenario `{}` is not in `MOVEMENTS`",
-        scenario.name
-    );
+    movement(scenario);
 }
 
 /// The key script of every movement is a case of the spec, and every scenario has its movement.
 #[test]
 fn every_movement_of_the_cells_is_in_the_spec() {
-    for (name, script) in MOVEMENTS {
+    for &(name, script, _) in MOVEMENTS {
         match script {
             Ok(script) => {
                 let case = crate::link_cases::find(script)

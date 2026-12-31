@@ -484,7 +484,7 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   [--reorder share] [--reorder-ms ms]` sets that model's conditions,
   and only those, from the next send on: a case of `local-harness/replication/cases.json` by name,
   which sets the sender's and the observer's hops apart (`clean`, the replication rig's `n0` to
-  `n10`, `u150-up` and so on), a non-reordering twin (`n1-nr`, `n2-nr`, `n4-nr`, `n6-nr`) or
+  `n4` and `n6` to `n10`, `u150-up` and so on), a non-reordering twin (`n1-nr`, `n2-nr`, `n4-nr`, `n6-nr`) or
   `custom`, with any parameter changed on both hops.
   `fifo` is the uniform jitter with the sends kept in order, and `nr` is RFC 8868's
   non-reordering jitter, under which a late send holds back the ones behind

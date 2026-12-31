@@ -454,7 +454,7 @@ struct Counts {
     steps_back: u64,
     /// The playhead of the last frame recorded.
     last_t_play: Option<f64>,
-    /// Sends lost while Shift was held: Pulse inputs and scene animation packets.
+    /// Pulse inputs lost while Shift was held.
     shift_lost: u64,
 }
 
@@ -531,7 +531,7 @@ struct Run {
     /// The movement scene's clips by urn, named by their files, from the player's requests.
     clip_names: HashMap<String, String>,
     counts: Counts,
-    /// The conditions as they took effect, the observer's stall moved to when they did.
+    /// The conditions as they took effect, a stall of either hop moved to when they did.
     net: Net,
     /// The loopback runs [`Self::net`] without its losses: they wait for Shift
     /// ([`ShiftLossMode::Fields`]).
@@ -1067,8 +1067,8 @@ fn status(
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/net_impair")]
 struct NetImpairCommand {
-    /// A case of `local-harness/replication/cases.json` (`clean`, `n0` to `n10`, `u150-up` and so
-    /// on), a non-reordering twin (`n1-nr`, `n2-nr`, `n4-nr`, `n6-nr`), `custom` (clean, with the
+    /// A case of `local-harness/replication/cases.json` (`clean`, `n0` to `n4`, `long-path`,
+    /// `n6` to `n10`, `u150-up` and so on), a non-reordering twin (`n1-nr`, `n2-nr`, `n4-nr`, `n6-nr`), `custom` (clean, with the
     /// non-reordering jitter) or `current` (the conditions now, the options changing only what they
     /// name)
     profile: Option<String>,
@@ -1176,7 +1176,7 @@ fn net_conditions(
     Ok(new)
 }
 
-/// Run a running replica's loopback under `impairment` from now on, an observer stall starting
+/// Run a running replica's loopback under `impairment` from now on, a stall of either hop starting
 /// as long after now as the conditions name (without their losses while they wait for Shift), and
 /// mark the change in the recording.
 fn change_net(replica: &mut SelfReplica, impairment: &Impairment, real: &Time<Real>) {
