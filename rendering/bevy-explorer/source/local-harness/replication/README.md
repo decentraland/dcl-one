@@ -345,53 +345,16 @@ is not compared). Nor is a speed ripple that repeats with the states (every 0.1 
 of it): it cancels in the velocity change and the jumps, which are read over 0.1 s. M3 of the
 self-replica table's `--perception` shows it, from a recording or a live pair.
 
-`--events` adds the movement's events, found on the player's path and measured on the ghost at its
-playhead, each defined exactly in `--help`:
+`--events` adds the movement's events: stops, turns and jumps, found on the player's path and measured on
+the ghost at its playhead. It prints a summary row per recording (with `--before`, `before → after`) and
+one row per event.
 
-- **Stops**: the player from at least 1 m/s to standing. Overrun (how far, cm, and how long more
-  than 5 cm, ms, the ghost runs past the stop point), return (how far it comes back) and settle
-  (from the playhead reaching the stop to the ghost staying within 5 cm of it).
-- **Turns**: the player's facing turning faster than 90°/s. Yaw overshoot past the final facing,
-  yaw lag (when the ghost's facing crosses the turn's middle, less when the player's does, on the
-  playhead) and the largest position error during the turn. A turn is `not made` when the ghost's
-  facing never crosses that middle the way the player turns.
-- **Jumps**: each take-off of the player, a jump or an air jump: its climb grows upward by more
-  than 2 m/s from one frame to the next, as the rig's take-off, and the climb leaves the ground
-  (`grounded` false, the feet more than 0.2 m up), so a step up a stair is none. A jump runs up to
-  the next take-off or 0.2 s past the landing. Apex error (the ghost's highest point less the
-  player's, cm, below zero when lower) and apex time error (ms).
+`--perception` adds the perception metrics M1–M13 with their bars, which [Sources](#sources) traces to
+their studies. Each column is one edges mode (`/remote_playback edges`, from the recording's `playback`),
+so `shared` and `two-piece` stand side by side, whether one run switches mode or `--before` holds the
+other mode's run. A value past its bar is marked ✗ at the network levels the bar holds at.
 
-It prints a summary row per recording (with `--before`, `before → after`) and one row per event.
-Stops also give the ghost's fastest speed back (`v_back`) and, once it has settled, how often it
-moves and how far it drifts beyond the player's own drift; jumps give the take-off's lag, the dip under
-it and the ghost's gravity against the player's. The ghost's gravity is fitted on the observer's
-clock, so a ghost that plays the arc slower than the player shows a lower gravity.
-
-`--perception` adds the perception metrics M1–M13 with their bars. Each column is one edges
-mode (`/remote_playback edges`, from the recording's `playback`), so `shared` and `two-piece` stand
-side by side, whether one run switches mode or `--before` holds the other mode's run. The first
-second of the ghost (and after a gap or a hard reset) is measured apart from the steady frames,
-and the steady frames split into smooth motion, the windows around take-offs, landings,
-starts, stops, turns and impulses, and the other moving frames (a curve, a slow change of speed, a jump's flight). A value past its bar is marked ✗ at the network levels the bar
-holds at. `--help` defines each row.
-
-| Metric | What it measures | Bar |
-| --- | --- | --- |
-| M1 | Δv over 0.1 s, off the player's own: smooth, other moving, events, start | P99 ≤ 0.4 m/s |
-| M2 | episodes of Δv above 0.13 and 0.4 m/s per second of smooth motion | < 0.5/s; 0/s |
-| M3 | the ghost's speed swing over 1 s of smooth motion, and its share at 10 Hz | ≤ 12 % (strict 5 %) |
-| M4 | the velocities through a 40 ms low-pass, as the eye smooths them | max ≤ 0.4 m/s |
-| M5 | the receiver's pairs | n/a: needs the receiver's per-pair class, step and arrival times |
-| M6 | stops: overshoot, return, `v_back`, settle, unsettled | ≤ 5 cm; ≤ 5 cm (2); ≤ 0.4 m/s; unsettled 0 at N0–N2 |
-| M7 | take-off lag, dip, gravity ratio, `peak_cm` | ≤ 1 frame; ≤ 1 cm; 0.92–1.30 |
-| M8 | backward, freeze ≥ 100 ms, ghost_move, rest drift, ghost steps over 2 m no teleport explains | 0 at N0–N2 |
-| M9 | heading off by > 45°, turns not made, yaw overshoot and lag, corner cut E⊥ | 0 at N0–N1; 0; ≤ 5°; ≤ 30 ms |
-| M10 | rate change per frame, tempo C3 P1/P99, hard resets | 0.90–1.06 |
-| M11 | sideways speed of the ghost and the player; foot slip | comparative; slip n/a: needs each clip's stride |
-| M12 | LDLJ and SPARC of smooth motion, player against ghost | comparative |
-| M13 | position error at the playhead, horizontal and vertical apart | P95 ≤ 10 cm at N0–N1 |
-
-The dip assumes a level floor, as the recordings carry no floor height.
+`--help` defines each event's numbers and each metric, with its bar and the frames it reads.
 
 To judge a change, record the same matrix on the build before it and print both with
 `--before`. The profiles with loss vary from run to run, so compare their rows over several runs.
@@ -422,20 +385,16 @@ Live latency includes the uplink, the server and the downlink, and varies by ses
 run.
 
 When each client records its own player and the other player as it draws it, in the self replica's
-format with the wall clock (`wz`, `wallAtZero`) and the wallets (`wallet`, `peer`, `ghost.wallet`)
-that `replication_metrics.py --help` lists, the table measures A as B draws it. Its tests split a self
-replica's recording into such a pair. `replication_metrics.py` reads the same two files from a dir.
+format (`replication_metrics.py --help` lists the fields a live pair needs), the table measures A as B
+draws it, and `replication_metrics.py` reads the same two files from a dir:
 
 ```sh
 uv run local-harness/replication/self-replica-table.py --live a.jsonl b.jsonl --events --merged-out live-after.jsonl
 ```
 
-It merges the two on the wall clock (A's `player`, B's `ghost` of A's wallet, on A's clock; A's
-recording must name its wallet) and prints the self replica's numbers with B's receiver delay
-(P50 of the delay it holds for A). The observer does not know when A sent each state, so the
-playhead's offset from A's clock is fitted within 0..400 ms and printed (`Live offset`); the script
-warns when the fit sits at a bound of that range or, with too few moving frames, falls back to
-200 ms. The merged file reads as one recording later: compare two runs with
+It prints the self replica's numbers with B's receiver delay and the playhead's fitted offset from
+A's clock (`Live offset`), and warns when that fit sits at a bound of its range or had too few moving
+frames. The merged file reads as one recording later: compare two runs with
 `--before live-before.jsonl`, or read B as A draws it with `--live b.jsonl a.jsonl`.
 
 The fitted offset also takes up a ghost drawn a constant time late, so a live pair's E P95 does not
