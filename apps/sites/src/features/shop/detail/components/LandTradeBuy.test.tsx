@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { useLocation } from "react-router";
 import { beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from "vitest";
-import { reportPurchaseCompleted, reportPurchaseStopped } from "../../market/lib/funnelEvents";
+import { reportPurchaseCompleted } from "../../market/lib/funnelEvents";
 
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, demoIdentity, DemoShell } from "../../checkout/demo";
