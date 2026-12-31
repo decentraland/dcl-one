@@ -211,6 +211,32 @@ describe('WearableCard', () => {
       expect(card('Hat')).toHaveTextContent('')
     })
 
+    it('should show EQUIP busy in its place with actionLoading: a spinner over its hidden text, aria-busy, and no press', async () => {
+      const onClick = vi.fn()
+      const onEquip = vi.fn()
+      const { container } = render(<WearableCard name="Hat" actionLoading onClick={onClick} onEquip={onEquip} />)
+      const action = screen.getByText('EQUIP').parentElement!
+      expect(action).toHaveAttribute('role', 'button')
+      expect(action).toHaveAttribute('aria-busy', 'true')
+      expect(action).toHaveAttribute('aria-disabled', 'true')
+      expect(action).not.toHaveAttribute('data-ui-sound')
+      expect(action.querySelector('[class*="spinner"]')).not.toBeNull()
+      expect(container.querySelector('[class*="incompatibleCover"]')).toBeNull()
+      await userEvent.click(action)
+      expect(onEquip).not.toHaveBeenCalled()
+      expect(onClick).not.toHaveBeenCalled()
+      // The card itself still takes a press.
+      await userEvent.click(card('Hat'))
+      expect(onClick).toHaveBeenCalledTimes(1)
+    })
+
+    it('should leave UNEQUIP as it is on an equipped card with actionLoading', () => {
+      render(<WearableCard name="Hat" equipped actionLoading />)
+      const action = screen.getByText('UNEQUIP')
+      expect(action).not.toHaveAttribute('aria-busy')
+      expect(action).toHaveAttribute('data-ui-sound', 'unequip')
+    })
+
     it('should offer nothing with no action, and neither cover the tile nor say why, while it still takes a press', async () => {
       const onClick = vi.fn()
       const onEquip = vi.fn()

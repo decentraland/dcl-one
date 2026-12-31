@@ -66,7 +66,7 @@ const BACKPACK_TABS: TitleBarSection[] = [
 const PAGE_SIZE = 16
 
 // An item bought here that the server doesn't list yet (./boughtRefresh): a card drawn from what its purchase said, its
-// picture the catalyst's for its urn, marked NEW (the card's own mark for a new item) and offering no action: nothing is
+// picture the catalyst's for its urn, marked NEW (the card's own mark for a new item), its EQUIP shown busy: nothing is
 // equipped before its token is held.
 const NO_BOUGHT: readonly JustBought[] = []
 type Bought<T> = T & { justBought: true }
@@ -993,7 +993,7 @@ export function BackpackPage({
                             isSmart={w.isSmart}
                             count={w.amount}
                             isNew
-                            noAction
+                            actionLoading
                             selected={selected != null && selected.urn === w.urn}
                             selectedRing
                             size={120}
@@ -1094,7 +1094,7 @@ export function BackpackPage({
                             rarity={asRarity(e.rarity)}
                             count={e.amount}
                             isNew
-                            noAction
+                            actionLoading
                             selected={selected != null && selected.urn === e.urn}
                             selectedRing
                             size={120}

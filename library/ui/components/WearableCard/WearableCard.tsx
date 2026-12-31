@@ -63,6 +63,9 @@ export type WearableCardProps = {
   /** Offers no action under the hovered card, with no cover or note (an item that can't be equipped yet); the card is
    *  still pressed and selected. */
   noAction?: boolean
+  /** Shows the EQUIP action in its place as busy, as the library Button's loading state does: disabled, a spinner over
+   *  its hidden text, `aria-busy`. Pressing it does nothing; it keeps its size when it becomes the action. */
+  actionLoading?: boolean
   /** The glyph in the top-left flap, e.g. the wearable category's. */
   categoryIcon?: ReactNode
   /** A number shown top-right, e.g. the emote wheel slot the item is in. */
@@ -115,6 +118,7 @@ export function WearableCard({
   incompatible = false,
   unequippable = true,
   noAction = false,
+  actionLoading = false,
   categoryIcon,
   slotNumber,
   onClick,
@@ -141,6 +145,8 @@ export function WearableCard({
           ? text.unequip
           : null
         : text.equip
+  // The EQUIP action, busy until the item can be equipped (never an UNEQUIP: an equipped item can be taken off).
+  const busy = actionLoading && action === text.equip
   // An equipped card that the selected ring marks shows that ring alone: the design draws no state with both.
   const ringed = pick ? selected : equipped && !(selectedRing && selected)
   const hostArt = {
@@ -218,17 +224,26 @@ export function WearableCard({
       />
       {action != null && (
         <span
-          className={`${styles.action} ${equipped ? styles.unequip : styles.equip}`}
+          className={[styles.action, equipped ? styles.unequip : styles.equip, busy && styles.busy].filter(Boolean).join(' ')}
           role="button"
-          data-ui-sound={equipped ? 'unequip' : 'equip'}
+          aria-busy={busy || undefined}
+          aria-disabled={busy || undefined}
+          data-ui-sound={busy ? undefined : equipped ? 'unequip' : 'equip'}
           onClick={(event) => {
             event.stopPropagation()
-            onEquip?.()
+            if (!busy) onEquip?.()
           }}
           // The card's own double press is not this action's.
           onDoubleClick={(event) => event.stopPropagation()}
         >
-          {action}
+          {busy ? (
+            <>
+              <span className={styles.busyLabel}>{action}</span>
+              <span className={styles.spinner} aria-hidden="true" />
+            </>
+          ) : (
+            action
+          )}
         </span>
       )}
     </button>

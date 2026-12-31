@@ -40,6 +40,12 @@ function renderBackpack(over: Partial<BackpackState>, emoteList: Emote[] = [WAVE
 const grid = () => screen.getByRole('region', { name: 'Catalog' })
 const cardNames = () => within(grid()).getAllByRole('button').filter((b) => b.hasAttribute('aria-pressed') && b.hasAttribute('aria-label')).map((b) => b.getAttribute('aria-label'))
 const details = () => screen.getByRole('complementary', { name: 'Item details' })
+/** A card's EQUIP: 'ready', 'busy' (a card bought here, waiting for the server's list: shown, not pressable) or 'none'. */
+const equipOf = (card: HTMLElement): 'ready' | 'busy' | 'none' => {
+  const label = within(card).queryByText('EQUIP')
+  if (label == null) return 'none'
+  return (label.closest('[role="button"]') ?? label).getAttribute('aria-busy') === 'true' ? 'busy' : 'ready'
+}
 
 describe('the Backpack with a wearable just bought', () => {
   it('shows it first, marked, offering no equip, and a double click equips nothing', async () => {
@@ -47,8 +53,8 @@ describe('the Backpack with a wearable just bought', () => {
     expect(cardNames()).toEqual(['Top Hat', 'Item 1'])
     const card = screen.getByRole('button', { name: 'Top Hat' })
     expect(within(card).getByText('NEW')).toBeInTheDocument()
-    expect(within(card).queryByText('EQUIP')).toBeNull()
-    expect(within(screen.getByRole('button', { name: 'Item 1' })).getByText('EQUIP')).toBeInTheDocument()
+    expect(equipOf(card)).toBe('busy')
+    expect(equipOf(screen.getByRole('button', { name: 'Item 1' }))).toBe('ready')
     await userEvent.dblClick(card)
     expect(backpack.equip).not.toHaveBeenCalled()
     // It can be looked at: the details say its name, and nothing of a description it doesn't know.
@@ -64,7 +70,7 @@ describe('the Backpack with a wearable just bought', () => {
     expect(cardNames()).toEqual(['Top Hat', 'Item 1'])
     const card = screen.getByRole('button', { name: 'Top Hat' })
     expect(card).toHaveAttribute('aria-pressed', 'true')
-    expect(within(card).getByText('EQUIP')).toBeInTheDocument()
+    expect(equipOf(card)).toBe('ready')
     expect(within(card).queryByText('NEW')).toBeNull()
     expect(within(details()).getByText('Top Hat')).toBeInTheDocument()
   })
@@ -107,8 +113,8 @@ describe('the Backpack with a wearable just bought', () => {
     expect(cardNames()).toHaveLength(16)
     const scarf = screen.getByRole('button', { name: 'Scarf' })
     expect(scarf).toHaveAttribute('aria-pressed', 'true')
-    expect(within(scarf).getByText('EQUIP')).toBeInTheDocument()
-    expect(within(screen.getByRole('button', { name: 'Top Hat' })).queryByText('EQUIP')).toBeNull()
+    expect(equipOf(scarf)).toBe('ready')
+    expect(equipOf(screen.getByRole('button', { name: 'Top Hat' }))).toBe('busy')
   })
 
   it('shows only under the filters it meets', async () => {
@@ -134,7 +140,7 @@ describe('the Backpack with a wearable just bought', () => {
     expect(cardNames()).toEqual(['Top Hat'])
     const card = screen.getByRole('button', { name: 'Top Hat' })
     expect(within(card).getByText('NEW')).toBeInTheDocument()
-    expect(within(card).getByText('EQUIP')).toBeInTheDocument()
+    expect(equipOf(card)).toBe('ready')
     rerender({ list: [{ ...owned, amount: 2 }], justBought: [{ ...hatBought, count: 3 }] })
     expect(within(screen.getByRole('button', { name: 'Top Hat' })).getByText('x2')).toBeInTheDocument()
     expect(within(screen.getByRole('button', { name: 'Top Hat' })).getByText('NEW')).toBeInTheDocument()
@@ -165,7 +171,7 @@ describe('the Backpack with an emote just bought', () => {
     expect(screen.getAllByRole('button', { pressed: false }).map((b) => b.getAttribute('aria-label')).filter((n) => n === 'Bow' || n === 'Wave')).toEqual(['Bow', 'Wave'])
     const card = screen.getByRole('button', { name: 'Bow' })
     expect(within(card).getByText('NEW')).toBeInTheDocument()
-    expect(within(card).queryByText('EQUIP')).toBeNull()
+    expect(equipOf(card)).toBe('busy')
     await userEvent.dblClick(card)
     fireEvent.mouseEnter(card)
     fireEvent.keyDown(window, { key: '3' })
@@ -178,7 +184,7 @@ describe('the Backpack with an emote just bought', () => {
     rerender({ justBought: [] }, { list: [WAVE, { urn: `${BOW_URN}:5`, name: 'Bow', rarity: 'epic' }] })
     const card = screen.getByRole('button', { name: 'Bow' })
     expect(card).toHaveAttribute('aria-pressed', 'true')
-    expect(within(card).getByText('EQUIP')).toBeInTheDocument()
+    expect(equipOf(card)).toBe('ready')
     expect(within(details()).getByText('Bow')).toBeInTheDocument()
   })
 })
@@ -222,7 +228,7 @@ describe('NEW for a day after the newest copy came', () => {
     expect(marked('Top Hat')).toBe(true)
     rerender({ list: [listed, wearable(1)], total: 2, justBought: [] })
     expect(marked('Top Hat')).toBe(true)
-    expect(within(screen.getByRole('button', { name: 'Top Hat' })).getByText('EQUIP')).toBeInTheDocument()
+    expect(equipOf(screen.getByRole('button', { name: 'Top Hat' }))).toBe('ready')
   })
 })
 
@@ -256,7 +262,7 @@ describe('the Backpack with something just bought, under another sort', () => {
     const hat = wearable(99, { urn: `${HAT_URN}:42`, name: 'Top Hat', category: 'hat', rarity: 'rare' })
     rerender({ list: [hat], total: 17, justBought: [hatBought] })
     expect(cardNames()).toEqual(['Top Hat'])
-    expect(within(screen.getByRole('button', { name: 'Top Hat' })).getByText('EQUIP')).toBeInTheDocument()
+    expect(equipOf(screen.getByRole('button', { name: 'Top Hat' }))).toBe('ready')
   })
 
   it('leaves nothing selected when a selected wearable bought here stops being drawn: another category, another page', async () => {
