@@ -366,7 +366,13 @@ export function createCartStore(opts: CartStoreOptions): CartStore {
       commit({ ...s, checkout });
       if (event.type === "confirmed") {
         for (const id of lineIds) unsettled.delete(lineOf(s.account, id));
-        if (s.account && group?.creditIds?.length) opts.onSpent?.(s.account, group.creditIds);
+        if (s.account && group?.creditIds?.length) {
+          try {
+            opts.onSpent?.(s.account, group.creditIds);
+          } catch {
+            // It is confirmed, whatever its caller made of it.
+          }
+        }
       }
       return checkout;
     },

@@ -2,6 +2,7 @@
 // runManaGroup, its relayed and direct paths, the MANA guard, and the attempt kept at each checkpoint
 // (shell/shop/manaPurchase). The Shop server, the chain, the relay and the wallet are the checkout's fakes.
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { subscribeSpentCredits } from '@shop/credits/spentCredits'
 import { decodeFunctionData, keccak256, maxUint256, parseAbi, type Hex } from 'viem'
 import { batchAuthorization, createFakeChain, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet, creatorTrade, NOTHING_LOGGED } from '@dcl/one-ui/apps/shop/checkout/fakes'
 import { CREDITS_MANAGER_ABI, OFFCHAIN_META_TX_ABI } from '@shop/checkout/chain/abi'
@@ -1253,6 +1254,8 @@ describe('the in-world purchase with MANA', () => {
     })
 
     it('reads a hash it found to be another transaction no more: its next check goes to the node\'s record of its credit', async () => {
+      const spent = vi.fn()
+      onTestFinished(subscribeSpentCredits(spent))
       on()
       const w = world()
       splitShop(w)
@@ -1274,6 +1277,8 @@ describe('the in-world purchase with MANA', () => {
       const foreign = [...w.txs.keys()][0]!
       expect(reads.filter((h) => h === foreign)).toHaveLength(1)
       expect(p.events.some((e) => e.state === 'succeeded' || e.state === 'failed')).toBe(false)
+      // The web Shop goes on showing its Credits as on hold.
+      expect(spent).not.toHaveBeenCalled()
     })
 
     it('finds a sale whose answer was lost by the transaction the node indexed its credit in, and completes it', async () => {

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../test-setup";
 import { toFunctionSelector, type Abi, type AbiFunction } from "viem";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { spentCredits, subscribeSpentCredits } from "@shop/credits/spentCredits";
 
 import { isIapMode, resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
@@ -212,6 +212,8 @@ describe("CLAIM_NAME_WITH_CREDITS: register with credits", () => {
   });
 
   it("authorizes the quote for the NAME, submits useCredits to the credit's manager, reports it and follows the fill", async () => {
+    // Whoever hears its Credits were spent changes nothing of how it ended.
+    onTestFinished(subscribeSpentCredits(() => { throw new Error("listener"); }));
     const wallet = fakeWallet({ account: BUYER, chainId: CHAIN.POLYGON, writes: [useCreditsAbi] });
     const client = creditsServer();
     const stages: string[] = [];

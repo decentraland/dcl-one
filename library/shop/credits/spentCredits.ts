@@ -10,44 +10,59 @@ import type { HeldCredits } from "./credits";
 const KEPT = 50;
 
 const listeners = new Set<() => void>();
-/** What this page noted, by account: all there is where storage is blocked. */
-const noted = new Map<string, string[]>();
+/** What storage didn't take, by account: known to this page alone. */
+const unsaved = new Map<string, string[]>();
+
+const strings = (ids: unknown): string[] => (Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []);
 
 function parse(raw: string | null): string[] {
   try {
-    const ids: unknown = JSON.parse(raw ?? "[]");
-    return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
+    return strings(JSON.parse(raw ?? "[]"));
   } catch {
     return [];
   }
 }
 
-function stored(storage: CartStorage | null, account: string): string[] {
+/** The newest noted for `account` (lowercase), as storage has them now: another tab may have noted more since. */
+function kept(storage: CartStorage | null, account: string): string[] {
+  let stored: string[] = [];
   try {
-    return parse(storage?.getItem(SPENT_CREDITS_KEY_PREFIX + account) ?? null);
+    stored = parse(storage?.getItem(SPENT_CREDITS_KEY_PREFIX + account) ?? null);
   } catch {
-    return [];
+    // Storage blocked: what this page noted is all there is.
   }
+  return [...new Set([...stored, ...(unsaved.get(account) ?? [])])].slice(-KEPT);
 }
 
-/** Takes note that `account`'s purchase paid with these credits went through. Never throws: a purchase doesn't depend on it. */
+/**
+ * Takes note that `account`'s purchase paid with these credits went through. Never throws, whatever storage or a listener
+ * does: the purchase is over by then, and how it ended doesn't depend on this.
+ */
 export function noteSpentCredits(storage: CartStorage | null, account: string, creditIds: readonly string[]): void {
+  const added = strings(creditIds).map((id) => id.toLowerCase());
+  if (added.length === 0) return;
   const key = account.toLowerCase();
-  const ids = [...new Set([...stored(storage, key), ...(noted.get(key) ?? []), ...creditIds.map((id) => id.toLowerCase())])].slice(-KEPT);
-  noted.set(key, ids);
+  const ids = [...new Set([...kept(storage, key).filter((id) => !added.includes(id)), ...added])].slice(-KEPT);
   try {
-    storage?.setItem(SPENT_CREDITS_KEY_PREFIX + key, JSON.stringify(ids));
+    if (!storage) throw new Error("no storage");
+    storage.setItem(SPENT_CREDITS_KEY_PREFIX + key, JSON.stringify(ids));
+    unsaved.delete(key);
   } catch {
-    // Storage full or blocked: known to this page alone.
+    // Storage full or blocked.
+    unsaved.set(key, [...new Set([...(unsaved.get(key) ?? []), ...added])].slice(-KEPT));
   }
-  for (const listener of listeners) listener();
+  for (const listener of listeners) {
+    try {
+      listener();
+    } catch {
+      // The others still hear of it.
+    }
+  }
 }
 
 /** The credits noted for `account`, as one string that changes only when they do. */
 export function spentCredits(storage: CartStorage | null, account: string | null | undefined): string {
-  if (!account) return "[]";
-  const key = account.toLowerCase();
-  return JSON.stringify([...new Set([...stored(storage, key), ...(noted.get(key) ?? [])])]);
+  return JSON.stringify(account ? kept(storage, account.toLowerCase()) : []);
 }
 
 export function subscribeSpentCredits(listener: () => void): () => void {

@@ -69,6 +69,25 @@ describe("the credits this browser saw spent", () => {
     expect(JSON.parse(storage.getItem("dcl-shop-spent-credits:v1:0xtabs")!)).toHaveLength(50);
   });
 
+  it("lose none of another tab's when an older tab notes one more", () => {
+    const storage = memory();
+    const ids = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `0x${from + i}`);
+    noteSpentCredits(storage, "0xstale", ids(1, 50));
+    storage.setItem("dcl-shop-spent-credits:v1:0xstale", JSON.stringify(ids(51, 100)));
+    noteSpentCredits(storage, "0xstale", ["0x101"]);
+    expect(JSON.parse(storage.getItem("dcl-shop-spent-credits:v1:0xstale")!)).toEqual(ids(52, 101));
+    expect(JSON.parse(spentCredits(storage, "0xstale"))).toEqual(ids(52, 101));
+  });
+
+  it("reach every listener though one throws, and ids that aren't ids are left out", () => {
+    const heard = vi.fn();
+    const offs = [subscribeSpentCredits(() => { throw new Error("listener"); }), subscribeSpentCredits(heard)];
+    expect(() => noteSpentCredits(memory(), "0xthrows", ["0xaa", 7, null] as unknown as string[])).not.toThrow();
+    expect(heard).toHaveBeenCalledTimes(1);
+    for (const off of offs) off();
+    expect(() => noteSpentCredits(memory(), "0xthrows", "0xaa" as unknown as string[])).not.toThrow();
+  });
+
   it("are known to the page alone where storage is blocked or unreadable, and noting them never throws", () => {
     expect(() => noteSpentCredits(blocked, "0xblocked", ["0xaa"])).not.toThrow();
     expect(spentCredits(blocked, "0xblocked")).toBe('["0xaa"]');
@@ -98,6 +117,12 @@ describe("a checkout", () => {
     const { store, onSpent } = sent(["0xaa"]);
     store.dispatch("g", { type: "confirmed" });
     expect(onSpent.mock.calls).toEqual([[ACCOUNT, ["0xaa"]]]);
+  });
+
+  it("stays confirmed though the one it tells throws", () => {
+    const { store, onSpent } = sent(["0xaa"]);
+    onSpent.mockImplementation(() => { throw new Error("told"); });
+    expect(store.dispatch("g", { type: "confirmed" }).groups[0]!.status).toBe("confirmed");
   });
 
   it("tells nothing of a purchase that reverted, nor of one paid without Credits", () => {

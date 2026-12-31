@@ -296,6 +296,8 @@ describe("buying with Credits and MANA", () => {
   });
 
   it("a finished purchase has the page read its MANA balance again", async () => {
+    // Whoever hears its Credits were spent changes nothing of how it ended.
+    onTestFinished(subscribeSpentCredits(() => { throw new Error("listener"); }));
     setup();
     const balance = [SHOP_QUERY_KEYS.manaBalance, BOOK.buyer.toLowerCase(), 137];
     act(() => void pageQueries!.setQueryData(balance, 10n ** 21n));
