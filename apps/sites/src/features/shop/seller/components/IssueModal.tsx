@@ -20,6 +20,9 @@ import styles from "./SellerForms.module.css";
 /** An earlier batch of the collection is the one in doubt, and only that same one goes again: at the nonce it signed, so at most one of the two runs while the first is open. */
 const EARLIER_BATCH = "We couldn't confirm an earlier batch of copies from this collection, so nothing was sent now. It may still go through, so check if those copies arrived before you try again. For now, you can only send that same batch, with the same addresses and amounts.";
 
+/** Over the form that batch fills in, before anything is pressed. */
+const FILLED_IN = "We couldn't confirm your last batch of copies, so it's filled in here. It may still go through, so check if those copies arrived before you send it again.";
+
 /** The issue dialog, the Shop's purchase modal: the recipients in its body, Cancel and Issue in its actions. */
 export function IssueModal({
   item,
@@ -173,6 +176,8 @@ export function IssueModal({
           <Alert tone="warning" role="alert">
             {EARLIER_BATCH}
           </Alert>
+        ) : write.state.kind === "idle" && unconfirmed && rows === unconfirmed ? (
+          <Alert tone="warning">{FILLED_IN}</Alert>
         ) : (
           <WriteStatus state={write.state} />
         )}

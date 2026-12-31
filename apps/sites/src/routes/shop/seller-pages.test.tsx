@@ -2344,8 +2344,12 @@ describe("Discounts, issuance and the listing import", () => {
         const { wallet, relay } = await lost();
         reopen(wallet, publishable, [BOOK.creator]);
         expect(filled()).toEqual(BATCH);
+        const notices = () => screen.getAllByText(/copies/i).filter((n) => /couldn't confirm/i.test(n.textContent!));
+        expect(notices().map((n) => n.textContent)).toEqual(["We couldn't confirm your last batch of copies, so it's filled in here. It may still go through, so check if those copies arrived before you send it again."]);
+        expect(screen.getByRole("button", { name: "Issue" })).toBeEnabled();
         await press("Issue");
         await waitFor(() => expect(relay.posts).toBe(2));
+        expect(screen.queryByText(/filled in here/)).toBeNull();
         const [first, second] = wallet.signed.map((typed) => (typeof typed === "string" ? JSON.parse(typed) : typed).message);
         expect(second).toEqual(first);
         expect(wallet.sent).toHaveLength(0);
@@ -2355,6 +2359,7 @@ describe("Discounts, issuance and the listing import", () => {
         const { wallet } = await lost();
         reopen(wallet, { ...publishable, blockchainItemId: "7" });
         expect(filled()).toEqual([["", "1"]]);
+        expect(screen.queryByText(/filled in here/)).toBeNull();
       });
 
       it("empties the form on the press that finds that batch over, so a second press can't issue it twice", async () => {
