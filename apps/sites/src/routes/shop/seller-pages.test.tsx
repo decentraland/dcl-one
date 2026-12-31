@@ -38,6 +38,7 @@ import { marketplaceOn } from "@/features/shop/market/testing-flags";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { confirmItemListed, purchasesChangeHands, resetConfirmedForTests } from "@/features/shop/market/lib/confirmed-sales";
 import { failureProperties, reportShopFailure } from "@/features/shop/market/lib/failureReport";
+import { saleChanged } from "@/data/lib/shop/sale-changes";
 
 vi.mock("@/features/shop/market/lib/failureReport", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/features/shop/market/lib/failureReport")>()),
@@ -836,7 +837,8 @@ describe("My store", () => {
   describe("an item just put on sale, while the reads don't have it", () => {
     const LISTINGS = /^\/v3\/catalog\/shop$/;
     const ROWS = /^\/v3\/catalog\/items$/;
-    const listing = (itemId: string, priceCredits: number) => ({ listingType: "primary", itemId, contractAddress: BOOK.collection, priceCredits, tradeId: `t${itemId}`, compareAtCredits: null, saleEndsAt: null });
+    const listing = (itemId: string, priceCredits: number) => ({ listingType: "primary", itemId, contractAddress: BOOK.collection, priceCredits, tradeId: itemId === "7" ? newId : `t${itemId}`, compareAtCredits: null, saleEndsAt: null });
+    let newId = "t7";
     const onSale = (itemId: string) => ({ itemId, contractAddress: BOOK.collection, isOnSale: true, price: "1" });
     let known: [string, number][] = [];
     let rowsOnly = false;
@@ -844,7 +846,7 @@ describe("My store", () => {
     /** What the Shop says of the listing itself; null while it can't be read. */
     let status: string | null = null;
     beforeEach(() => {
-      [known, rowsOnly, reads, status] = [[["7", 25]], false, 0, null];
+      [known, rowsOnly, reads, status, newId] = [[["7", 25]], false, 0, null, "t7"];
       vi.useFakeTimers({ shouldAdvanceTime: true });
       onTestFinished(() => void vi.useRealTimers());
     });
@@ -952,6 +954,81 @@ describe("My store", () => {
       expect(await row("Cyber Boots")).toHaveTextContent(/On sale for\s*15/);
       act(() => purchasesChangeHands(null, wallet.address));
       expect(await row("Cyber Boots")).toHaveTextContent("Not listed");
+    });
+
+    describe("after a change made in Create, in another tab", () => {
+      let hidden = false;
+      beforeEach(() => {
+        hidden = false;
+        const spy = vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+        onTestFinished(() => spy.mockRestore());
+      });
+      /** Create writes in its own tab: this one hears of it from the browser. */
+      const changed = (account: string, itemId: string, sale: string) => act(() => (saleChanged(account, BOOK.collection, itemId, sale), void window.dispatchEvent(new StorageEvent("storage"))));
+
+      it("keeps an item taken off sale as the Shop has it, and reads on until the Shop has it off", async () => {
+        const wallet = fakeWallet();
+        open(wallet);
+        expect(await row("Neon Jacket")).toHaveTextContent(/On sale for\s*25/);
+        changed(wallet.address, "7", "off");
+        await pass(1_000);
+        expect(await row("Neon Jacket")).toHaveTextContent(/On sale for\s*25/);
+        known = [];
+        await pass(3_500);
+        expect(await row("Neon Jacket")).toHaveTextContent("Not listed");
+        const before = reads;
+        await pass(60_000);
+        expect(reads).toBe(before);
+      });
+
+      it.each([
+        ["put on sale", "8", [["7", 25], ["8", 15]], "Cyber Boots", /On sale for\s*15/],
+        ["given another price", "7", [["7", 30]], "Neon Jacket", /On sale for\s*30/],
+      ] as const)("shows an item %s once the Shop has it", async (_what, itemId, next, name, text) => {
+        const wallet = fakeWallet();
+        open(wallet);
+        await row(name);
+        // The new listing has an id of its own.
+        changed(wallet.address, itemId, itemId === "7" ? "credits:new-7" : "credits:t8");
+        if (itemId === "7") newId = "new-7";
+        known = next.map(([id, price]) => [id, price]);
+        await pass(3_500);
+        expect(await row(name)).toHaveTextContent(text);
+      });
+
+      it("reads a collection once however many of its items changed, not while the tab is hidden, and two minutes at most", async () => {
+        const wallet = fakeWallet();
+        open(wallet);
+        await row("Neon Jacket");
+        const opened = reads;
+        hidden = true;
+        changed(wallet.address, "7", "off");
+        changed(wallet.address, "8", "credits:t8");
+        await pass(1_000);
+        expect(reads).toBe(opened);
+        hidden = false;
+        await pass(3_500);
+        expect(reads).toBe(opened + 1);
+        await pass(2 * 60_000);
+        const after = reads;
+        expect(after - opened).toBeLessThanOrEqual(7);
+        await pass(5 * 60_000);
+        expect(reads).toBe(after);
+        expect(await row("Neon Jacket")).toHaveTextContent(/On sale for\s*25/);
+      });
+
+      it("reads nothing more for another account's change, nor with a storage that can't be read", async () => {
+        const wallet = fakeWallet();
+        open(wallet);
+        await row("Neon Jacket");
+        const opened = reads;
+        changed(BOOK.reseller, "7", "off");
+        await pass(10_000);
+        localStorage.setItem("dcl-shop-sale-changes:v1", "{broken");
+        act(() => void window.dispatchEvent(new StorageEvent("storage")));
+        await pass(10_000);
+        expect(reads).toBe(opened);
+      });
     });
   });
 
