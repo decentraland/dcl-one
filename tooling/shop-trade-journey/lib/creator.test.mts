@@ -5,7 +5,7 @@ import { CALLS } from "./asked.mts";
 import { envelope } from "./polygon-relay.mts";
 import { CASES } from "./cases.mts";
 import { onPaper, type Context } from "./scenarios.mts";
-import { creatorCollections, firstSale, KEPT, listingAction, hatsBlocked, hatsSelection, PREPARE_HATS, usesHats, HATS, type Made } from "./creator.mts";
+import { creatorCollections, firstSale, KEPT, leftOpen, listingAction, hatsBlocked, hatsSelection, PREPARE_HATS, usesHats, HATS, type Made } from "./creator.mts";
 import { Waiting } from "./evidence.mts";
 import { AMOY } from "./places.mts";
 
@@ -124,4 +124,10 @@ test("a permission named only by the relay's 504 is turned off again, once its t
     else await assert.rejects(done, /Reconcile the enable/, mode);
     assert.deepEqual(sends, mode === "confirmed" ? [disable] : [], mode);
   }
+});
+
+test("My store has a result to close after a sale or issued copies, and none after a discount, whose step closes its own", () => {
+  assert.equal(leftOpen({ name: "Hat", credits: 1 }), "shop-primary-listed");
+  assert.equal(leftOpen({ name: "Hat", left: () => 1 }), "shop-issue-done");
+  for (const discount of ["active", "cancelled"] as const) assert.equal(leftOpen({ discount }), null);
 });

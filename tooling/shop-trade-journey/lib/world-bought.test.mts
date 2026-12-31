@@ -77,6 +77,13 @@ test("a wearable that an avatar can't be without is on when its card offers noth
   assert.match((await backpack([[0, listed]], { pressed: bare, listedAt: 5_000 })).error, /equipped after one press/, "an emote's card always offers one or the other");
 });
 
+test("a card that only loses its action doesn't count as the server's listing", async () => {
+  const { said, notes } = await backpack([[0, listed]], { pressed: [[0, plain]], listedAt: 5_000, kept: true });
+  assert.match(said, /equipped after/);
+  assert.ok(notes.some(n => /its wait wasn't seen/.test(n)), notes.join());
+  assert.ok(!notes.some(n => /The server listed/.test(n)));
+});
+
 test("where the server lists the item at once, one press equips it", async () => {
   const { said, notes } = await backpack([[0, listed]]);
   assert.equal(said, "NEW after 0.1 s, Equip after 0.2 s, equipped after 0.3 s");

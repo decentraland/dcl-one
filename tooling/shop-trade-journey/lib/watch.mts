@@ -64,20 +64,26 @@ export async function watchAndReload(page: { reload(options: { waitUntil: "domco
   for (const reload of [false, true]) {
     const what = label + (reload ? " after reloading" : " without reloading");
     try {
-      if (reload) await page.reload({ waitUntil: "domcontentloaded", timeout: PAGE_MS });
-      let loaded = time.now();
-      // A page can keep what it read once, so a late one is opened again now and then, as a person would.
-      const again = async () => {
-        const seen = await read();
-        if (!reload || !options.reloadEvery || seen.ok || time.now() - loaded < options.reloadEvery) return seen;
-        loaded = time.now();
+      let loaded = time.now(), open = true;
+      const closed = { ok: false, shown: "the page couldn't be opened again" };
+      const load = async () => {
         try {
           await page.reload({ waitUntil: "domcontentloaded", timeout: PAGE_MS });
-          return await read();
-        } catch {
-          // The next one can work: only the whole wait ends the watch.
-          return { ok: false, shown: "the page couldn't be opened again" };
+          open = true;
+        } catch (e) {
+          if (!options.reloadEvery) throw e;
+          // The next one can work: only the whole wait ends the watch. Until then, what is there was read before.
+          open = false;
         }
+        loaded = time.now();
+      };
+      if (reload) await load();
+      // A page can keep what it read once, so a late one is opened again now and then, as a person would.
+      const again = async () => {
+        const seen = open ? await read() : closed;
+        if (!reload || !options.reloadEvery || seen.ok || time.now() - loaded < options.reloadEvery) return seen;
+        await load();
+        return open ? await read().catch(() => closed) : closed;
       };
       await observe(again, s, what, !reload, time, options.settleMs);
       await options.after?.(what);

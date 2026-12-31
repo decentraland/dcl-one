@@ -137,10 +137,15 @@ export async function equipsBought(s: Pick<StepTools, "wait" | "note" | "shot">,
   const early = o.unlisted?.();
   await tile.first().getByText("EQUIP", { exact: true }).click({ timeout: PAGE_MS });
   if (early) {
-    // Listed in the meantime, it is equipped with no wait to see.
-    const next = await until("the pressed Equip to show that it waits", SEEN_MS, card => card.busy || on(card));
-    s.note(next.busy ? "Pressed before the server listed the item, Equip showed that it waits" : "The server listed the item as Equip was pressed, so there was no wait to see");
-    if (next.busy) await s.shot("Equip waits for the server to list the item");
+    // Listed in the meantime, it is equipped with no wait to see. A card that only lost its action doesn't tell which it was.
+    const next = await until("the pressed Equip to show that it waits", SEEN_MS, card => card.busy || card.equipped).catch(async (error: unknown) => {
+      const card = await read().catch(() => undefined);
+      if (card && on(card)) return undefined;
+      throw error;
+    });
+    s.note(!next ? "The card showed neither that Equip waits nor UNEQUIP, so its wait wasn't seen"
+      : next.busy ? "Pressed before the server listed the item, Equip showed that it waits" : "The server listed the item as Equip was pressed, so there was no wait to see");
+    if (next?.busy) await s.shot("Equip waits for the server to list the item");
   } else if (o.unlisted) s.note("Equip was pressed once the test had let the server list the item, so its wait wasn't checked");
   await until("the bought item to be equipped after one press", INDEXED_MS, on).catch((error: unknown) => {
     const why = o.unjudged?.();

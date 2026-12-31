@@ -354,6 +354,9 @@ async function storeView(page: Person["page"], change: StoreChange | { name: str
   return { ok: !list && /on sale for/i.test(price) && /credits?/i.test(price) && figure(price) === change.credits, shown: (price || "no price") + (list ? ", Put on sale" : "") };
 }
 
+/** The result that the action before left open, over My store. A discount's step closes its own. */
+export const leftOpen = (change: StoreChange) => "discount" in change ? null : "left" in change ? "shop-issue-done" : "shop-primary-listed";
+
 export function storePage(c: Context, change: StoreChange, keep?: (page: Person["page"]) => Promise<void>): Step {
   const discount = "discount" in change;
   const what = discount ? `the ${PCT}% discount ${change.discount === "active" ? "running" : "ended"}`
@@ -363,8 +366,7 @@ export function storePage(c: Context, change: StoreChange, keep?: (page: Person[
     actor: "A", onFailure: "goes on",
     async run(s) {
       const { page } = c.a;
-      const done = discount ? (change.discount === "active" ? "shop-sale-started" : null)
-        : "left" in change ? "shop-issue-done" : "shop-primary-listed";
+      const done = leftOpen(change);
       if (done) {
         const dialog = page.getByRole("dialog").filter({ has: page.getByTestId(done) });
         await dialog.getByRole("button", { name: done === "shop-primary-listed" ? "Done" : "Close", exact: true }).last().click();

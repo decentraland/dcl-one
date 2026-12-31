@@ -534,6 +534,17 @@ describe("a listing taken down on Ethereum", () => {
     assert.deepEqual(failures, []);
     assert.ok(notes.some(n => /couldn't be opened again/.test(n)));
   });
+  it("goes on after the first of them fails, and trusts nothing until one works", async () => {
+    const { failures, notes, reloads } = await watch(1_000, n => n === 1);
+    assert.deepEqual(failures, []);
+    assert.equal(reloads, 2);
+    assert.ok(notes.some(n => /token after reloading .*couldn't be opened again for 30/.test(n)), notes.join());
+  });
+  it("fails when none of them works", async () => {
+    const { failures } = await watch(1_000, () => true);
+    assert.equal(failures.length, 1);
+    assert.match(failures[0]!, /after reloading.*couldn't be opened again/);
+  });
   it("fails when it is still there after that", async () => {
     const { failures } = await watch(REMOVAL_MS * 2);
     assert.equal(failures.length, 1);
