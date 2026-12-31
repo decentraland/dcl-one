@@ -75,12 +75,7 @@ that reference adds it.
 | `rate-up` | 30 ms, 12 kbit/s with a 300 ms queue | 0 | CI, live on request |
 | `dup-reorder` | 30 ms, 5 % reordered, 2 % twice | 30 ms, 5 % reordered, 2 % twice | CI, live on request |
 | `sender-stall-2s` | 40 ms, out 2 s every 15 ± 3 s | 40 ms | CI, live |
-| `pause-0.5` | 40 ms; held 0.5 s mid-run | 40 ms | CI |
 | `pause-1.0` | 40 ms; held 1 s mid-run | 40 ms | CI, live |
-| `pause-1.3` | 40 ms; held 1.3 s mid-run | 40 ms | CI |
-| `pause-1.5` | 40 ms; held 1.5 s mid-run | 40 ms | CI |
-| `pause-1.7` | 40 ms; held 1.7 s mid-run | 40 ms | CI |
-| `pause-1.8` | 40 ms; held 1.8 s mid-run | 40 ms | CI |
 | `pause-2.0` | 40 ms; held 2 s mid-run | 40 ms | CI, live |
 | `pause-3.0` | 40 ms; held 3 s mid-run | 40 ms | CI, live |
 | `real-realm` | the deployment's | the deployment's | live on request |
