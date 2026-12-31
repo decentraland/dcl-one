@@ -65,6 +65,44 @@ async function opened(holds: boolean, singlePage = false, key: typeof KEY = KEY)
   return { actor, ask, from, relays, toWallet, page, main, routes };
 }
 
+it("records only complete transaction hashes from timeouts and never treats them as a receipt", async () => {
+  const { actor } = await opened(false);
+  const recorded: string[] = [];
+  actor.wallet.onDispatched = (hash, via) => {
+    recorded.push(via + " " + hash);
+    return () => {};
+  };
+  const hash = "0x" + "b1".repeat(32);
+  forwarding(actor)(500, { message: "transaction " + hash });
+  forwarding(actor)(504, { message: "transaction " + hash + "ff" });
+  forwarding(actor)(504, { message: "unrelated " + hash });
+  forwarding(actor)(504, { txHash: hash });
+  assert.deepEqual(await allSent(actor, 10), [null, null, null, null]);
+  assert.deepEqual(recorded, ["unconfirmed " + hash]);
+});
+
+it("saves a named relay timeout for reconciliation without confirming a console payment", async t => {
+  const { mkdtempSync, rmSync, readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { recordJourney } = await import("./evidence.mts");
+  const dir = mkdtempSync(join(tmpdir(), "timeout-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "transactions.json");
+  const { actor, relays } = await opened(false);
+  const journey = recordJourney(file, [actor]);
+  const hash = "0x" + "4a".repeat(32);
+  relays().answers(504, { message: "transaction " + hash + " may have been broadcast: private details" });
+  await new Promise(resolve => setImmediate(resolve));
+  const saved = () => JSON.parse(readFileSync(file, "utf8"));
+  assert.deepEqual(saved().unconfirmed, [{ hash, by: "the relay, for A" }]);
+  assert.deepEqual(await allSent(actor, 10), [null]);
+  assert.equal(actor.relay[0]!.hash, null);
+  await assert.rejects(journey.settle(), /reconcile/i);
+  assert.deepEqual(saved().tx, []);
+  assert.doesNotMatch(readFileSync(file, "utf8"), /private details/);
+});
+
 it("requires a fresh relay hash for a console cancellation and saves direct sends before dispatch", async t => {
   const { mkdtempSync, rmSync, mkdirSync } = await import("node:fs");
   const { join } = await import("node:path");

@@ -141,6 +141,25 @@ describe("Evidence", () => {
     actors[1]!.wallet.onDispatched!(HASH, "relay");
     assert.deepEqual(tx(), [{ hash: HASH, by: "the relay, for B" }]);
   });
+  it("saves an isolated relay timeout immediately and leaves the fee unknown", async () => {
+    const { forwarding } = await import("./actor.mts");
+    const { evidence, actors } = await filmed("forwarded-timeout", {});
+    for (const actor of actors) {
+      actor.relayed = [];
+      Object.assign(actor.context, { tracing: { stop: async () => {} }, close: async () => {} });
+      Object.assign(actor.page, { video: () => null });
+    }
+    const saved = () => (JSON.parse(readFileSync(join(evidence.dir, "run.json"), "utf8")) as RunRecord).steps[0]!;
+    await evidence.step("one", "A", async () => {
+      forwarding(actors[0]!)(504, { message: "transaction " + HASH + " may have been broadcast: private details" });
+      assert.ok(saved().notes.some(line => line.includes(HASH) && /unconfirmed/i.test(line)));
+    });
+    await evidence.close(() => {});
+    assert.deepEqual(saved().tx, []);
+    assert.deepEqual(saved().unresolved, ["the relay"]);
+    assert.equal(totalGas(spendOf(evidence.run, [])), Infinity);
+    assert.doesNotMatch(JSON.stringify(saved()), /private details/);
+  });
   it("saves a hash during the step, retracts a definite refusal and counts a repeated hash once", async () => {
     const { evidence } = await filmed("checkpoint", {});
     const saved = () => (JSON.parse(readFileSync(join(evidence.dir, "run.json"), "utf8")) as RunRecord).steps[0]!.tx;
@@ -350,6 +369,21 @@ describe("Evidence", () => {
       actors[0]!.page.screenshot = async () => (asked ||= (asks(), true), Buffer.of());
       await assert.rejects(evidence.step("one", "A", async () => {}), /does not expect/);
       assert.deepEqual(await ended(evidence), ["failed", undefined]);
+    });
+    it("retains the reconciliation instruction when a wallet request arrives after the last step", async () => {
+      const { mkdirSync } = await import("node:fs");
+      const { evidence, actors, asks } = await asking("reconcile-late");
+      await evidence.step("one", "A", async () => {});
+      const temp = join(evidence.dir, "run.json.tmp");
+      mkdirSync(temp);
+      assert.throws(() => actors[0]!.wallet.onDispatched!(HASH, "relay"));
+      rmSync(temp, { recursive: true });
+      asks();
+      await ended(evidence);
+      const saved = JSON.parse(readFileSync(join(evidence.dir, "run.json"), "utf8")) as RunRecord;
+      assert.ok(saved.late?.includes("Reconcile " + HASH));
+      assert.match(saved.late!, /A's wallet: it was asked/);
+      assert.ok(renderReport(saved).includes("Reconcile " + HASH));
     });
     it("fails the run when it comes after the last step, and says so in the report", async () => {
       const { evidence, asks } = await asking("after-the-last");

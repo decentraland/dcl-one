@@ -11,7 +11,7 @@ import type { Restored, RunRecord } from "./report.mts";
 import type { Scenario } from "./scenarios.mts";
 
 for (const kind of ["blocked", "mixed", "failed before starting", "failed after starting", "pending RPC", "write failed",
-  "lost reply", "definite refusal", "batch stopped", "same wallet twice", "isolated purchase",
+  "lost reply", "definite refusal", "refused after case failure", "batch stopped", "same wallet twice", "isolated purchase",
   "creator first", "seller first", "creator first with failed save", "seller first with failed save"] as const) it("restores only admitted wallets — " + kind, async t => {
   const runs = mkdtempSync(join(tmpdir(), "restore-"));
   t.after(() => rmSync(runs, { recursive: true, force: true }));
@@ -76,7 +76,7 @@ for (const kind of ["blocked", "mixed", "failed before starting", "failed after 
           mkdirSync(refuse);
         }
         if (kind === "lost reply") throw new Error("Connection closed after submission");
-        if (kind === "definite refusal") return Response.json({ jsonrpc: "2.0", id,
+        if (kind === "definite refusal" || kind === "refused after case failure") return Response.json({ jsonrpc: "2.0", id,
           error: { code: -32000, message: "insufficient funds for gas * price + value" } });
         return result(hash);
       default: return Response.json({ jsonrpc: "2.0", id, error: { code: -32601, message: "Unsupported " + method } });
@@ -105,7 +105,7 @@ for (const kind of ["blocked", "mixed", "failed before starting", "failed after 
       ? [participant("A", keys.a), participant("B", keys.b), participant("C", keys.third)] : [participant("A", keys.a)];
     await enter(people);
     assert.deepEqual(people.map(p => p.name), s === seller ? ["A", "B", "C"] : ["A"]);
-    if (kind === "failed after starting" || kind === "mixed") throw new Error("case failed");
+    if (kind === "failed after starting" || kind === "refused after case failure" || kind === "mixed") throw new Error("case failed");
     if (kind === "batch stopped") o.reconcile = "Reconcile the relay payment";
     mkdirSync(dir, { recursive: true });
     if (kind === "write failed") mkdirSync(join(dir, "run.json.tmp"));
@@ -144,6 +144,10 @@ for (const kind of ["blocked", "mixed", "failed before starting", "failed after 
   const expected = { hash, by: "seller" };
   assert.deepEqual(pending.map(rows => rows.map(row => [row.on, row.tx])), [[["Sepolia", [expected]]]]);
   const final = saved().flatMap(row => row.tx.map(tx => [row.on, tx]));
-  assert.deepEqual(final, kind === "definite refusal" ? [] :
+  if (kind === "refused after case failure") {
+    const link = logs.find(line => line.includes("All of them: "))!.split("All of them: ")[1]!;
+    assert.match(readFileSync(link, "utf8"), /case failed/);
+  }
+  assert.deepEqual(final, kind === "definite refusal" || kind === "refused after case failure" ? [] :
     [["Sepolia", { ...expected, fee: kind === "lost reply" ? null : 0.000021 }]]);
 });

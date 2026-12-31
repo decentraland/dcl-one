@@ -131,6 +131,15 @@ test("the notification case opts out of video and tracing before its windows ope
   assert.equal(row("UC-05f").unfilmed, true);
 });
 
+test("a recovered relay write still stops the next paid collection even with a known fee", async () => {
+  const calls: number[] = [];
+  await assert.rejects(runCollections([1, 2], true, async n => {
+    calls.push(n);
+    return { late: "Reconcile the relay hash before another paid run.", spend: [{ payer: "the relay", gas: 0.01, transactions: 1 }] } as RunRecord;
+  }), /reconcile/i);
+  assert.deepEqual(calls, [1]);
+});
+
 test("a missing collection fee or unresolved submission stops the next paid collection", async () => {
   for (const unresolved of [false, true]) {
     const calls: number[] = [];
