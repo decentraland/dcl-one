@@ -40,11 +40,12 @@ export async function openSection(hud: Frame, kind: Kind) {
 
 type Choice = boolean | "fallback";
 export async function selectItem(hud: Frame, sites: string, rows: () => Promise<Row[]>, kind: Kind, usable: (price: number) => boolean, accept: (card: Card) => Choice | Promise<Choice> = () => true) {
-  const cards = shop(hud).locator("article[data-rarity]:visible").filter({ has: hud.getByTitle(credits) });
+  const grid = shop(hud).locator('div[aria-busy="false"] > article[data-rarity]:visible');
   const empty = shop(hud).getByText(/^(Nothing on sale right now|No matches found)$/i);
-  await cards.first().or(empty).first().waitFor(wait);
-  if (await empty.isVisible()) throw new Waiting("No " + kind + " is on sale in the Shop");
+  await grid.first().or(empty).first().waitFor(wait);
   const listings = await rows();
+  if (await empty.isVisible()) throw new Waiting("No " + kind + " is on sale in the Shop");
+  const cards = grid.filter({ has: hud.getByTitle(credits) });
   let selected: { select: Locator; card: Card; price: string } | undefined;
   for (const tile of await cards.all()) {
     const select = tile.locator("button[aria-describedby][aria-pressed]");

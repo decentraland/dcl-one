@@ -257,7 +257,7 @@ export function rentalPage(x: Person, token: () => Token, expected: Period[] | "
 }
 
 /** Go to My LAND opens My items. Its rented card links back to the parcel or Estate. */
-export function renterPage(x: Person, token: () => Token, period: Period, end: () => Promise<number>): Step {
+export function renterPage(x: Person, token: () => Token, period: Period, end: () => Promise<number>, time = clock): Step {
   return {
     name: `${x.name} checks the rental in My items and on the LAND page without reloading and after reloading`,
     part: "then", actor: x.name, onFailure: "goes on",
@@ -283,7 +283,7 @@ export function renterPage(x: Person, token: () => Token, period: Period, end: (
         const actions = (await box.locator("a:visible,button:visible").allInnerTexts()).map((word) => word.trim());
         const offered = await box.locator('[data-testid="land-buy"],[data-testid="land-rent"],[data-testid="land-price"],[data-testid="land-rent-price"]').count();
         return {
-          ok: here(page) === path && shown === `You are renting this ${kind} until ${dates[0]}.` && actions.includes("Manage in Creator Hub") && !offered && !await page.getByTestId("land-manage").isVisible(),
+          ok: here(page) === path && shown === `You are renting this ${kind} until ${dates[0]}.` && actions.some(action => lower(action) === "manage in creator hub") && !offered && !await page.getByTestId("land-manage").isVisible(),
           shown: [shown || "no tenant notice", ...actions, ...(offered ? ["still offered"] : [])].join(", "),
         };
       };
@@ -291,7 +291,7 @@ export function renterPage(x: Person, token: () => Token, period: Period, end: (
       const check = async (label: string, read: () => Promise<Reading>, reload = false) => {
         try {
           if (reload) await page.reload({ waitUntil: "domcontentloaded", timeout: PAGE_MS });
-          await observe(read, s, label + (reload ? " after reloading" : " without reloading"), !reload);
+          await observe(read, s, label + (reload ? " after reloading" : " without reloading"), !reload, time);
         } catch (e) {
           const message = e instanceof Error ? e.message : String(e);
           s.note(message);
@@ -345,8 +345,8 @@ export const copyPage = (c: Context, x: Person, token: () => Token, item: () => 
 
 /** Start before the click so even a brief return between screenshots is recorded. */
 export function watchName(path: string) {
-  let seen = false;
-  let gone = false;
+  let seenAt: number | undefined;
+  let goneAt: number | undefined;
   let returned = false;
   let loading = true;
   const read = () => {
@@ -357,19 +357,26 @@ export function watchName(path: string) {
     const present = cards.some(el => [el, ...el.querySelectorAll("a[href]")].some(link =>
       link instanceof HTMLAnchorElement && link.origin === location.origin && link.pathname.toLowerCase() === path));
     if (present) {
-      seen = true;
-      if (gone) returned = true;
+      seenAt ??= performance.now();
+      if (goneAt !== undefined) returned = true;
     } else {
       if (visible('[aria-busy="true"], [role="progressbar"]').length ||
           (!cards.length && !visible('[data-testid="owned-empty"]').some(el => el.innerText.includes("No NAMEs yet")))) return;
-      gone = true;
+      goneAt ??= performance.now();
     }
     loading = false;
   };
   const observer = new MutationObserver(read);
   observer.observe(document, { childList: true, subtree: true, attributes: true });
   read();
-  return { sample() { read(); return { seen, gone, returned, loading }; }, stop() { observer.disconnect(); } };
+  return {
+    sample() {
+      read();
+      const visibleMs = seenAt === undefined ? undefined : (goneAt ?? performance.now()) - seenAt;
+      return { visibleMs, gone: goneAt !== undefined, returned, loading };
+    },
+    stop() { observer.disconnect(); },
+  };
 }
 
 async function nameShelf(page: Page, path: string, s: StepTools, reload: boolean, time: typeof clock) {
@@ -378,25 +385,25 @@ async function nameShelf(page: Page, path: string, s: StepTools, reload: boolean
   try {
     if (!reload) await page.getByTestId("shop-transfer-done").getByRole("button", { name: "Go to my items" }).click({ timeout: PAGE_MS });
     let missing: number | undefined;
-    let stale: number | undefined;
+    let noted = false;
     await s.wait(label + " to show the NAME is gone", async () => {
-      const { seen, gone, returned, loading } = await watch.evaluate(w => w.sample());
-      if (returned || (seen && !reload)) {
+      const { visibleMs, gone, returned, loading } = await watch.evaluate(w => w.sample());
+      if (returned || (visibleMs !== undefined && !reload)) {
         const why = label + (returned ? " showed the NAME again after it disappeared" : " still showed the transferred NAME");
         await s.shot(why, false);
         throw new Error(why);
       }
-      if (seen && stale === undefined) {
-        stale = time.now();
+      if (visibleMs !== undefined && !noted) {
+        noted = true;
         s.note(label + " showed the transferred NAME");
         if (!gone) await s.shot(label + " shows the NAME", false);
       }
-      if (!gone && stale !== undefined && time.now() - stale >= 10_000)
-        throw new Error(label + " still shows the NAME after ten seconds");
+      if (visibleMs !== undefined && (gone ? visibleMs > 10_000 : visibleMs >= 10_000))
+        throw new Error(label + (gone ? " showed the NAME for " + seconds(visibleMs) + ", longer than ten seconds" : " still shows the NAME after ten seconds"));
       if (loading || !gone) return;
       if (missing === undefined) {
         missing = time.now();
-        if (stale !== undefined) s.note("The NAME disappeared after " + seconds(missing - stale));
+        if (visibleMs !== undefined) s.note("The NAME disappeared after " + seconds(visibleMs));
         await s.shot(label + " without the NAME", false);
         if ((await watch.evaluate(w => w.sample())).returned) throw new Error(label + " showed the NAME again");
       }

@@ -203,6 +203,62 @@ test("selects an unowned card first, uses a known copy as fallback and stops on 
   assert.deepEqual(searches, ["Hat", "Boxing Gloves"]);
 });
 
+test("IW-02 searches past two settled grids without Credits titles and stops on a broken grid or response", async () => {
+  const { selectItem } = await import("./world-purchase.mts");
+  const { findPaidItem } = await import("./world-paid.mts");
+  const { eligible } = await import("./world-settlement.mts");
+  const searches: string[] = [], selected: string[] = [];
+  let busy = false, missing = false;
+  const page = () => {
+    const term = searches.at(-1);
+    const store = term === "Boxing Gloves";
+    return Array.from({ length: 18 }, (_, i) => ({
+      name: store && !i ? term : (term ?? "Wearable") + " " + i,
+      title: store && !i ? "3 Credits" : i % 2 ? "1 MANA" : "",
+      category: "wearable", contractAddress: card.contract, itemId: String(i), chainId: AMOY.chain.id,
+      priceCredits: store && !i ? 3 : 0, manaWei: parseEther("1").toString(), available: 2,
+      acquisition: store && !i ? "store" : "resale", listingType: store && !i ? "primary" : "resale",
+    }));
+  };
+  const button = { waitFor: async () => {} };
+  const panel = { filter: () => panel, getByTitle: () => ({ first: () => button }), getByRole: () => button };
+  function grid(selector: string, title?: RegExp) {
+    const items = page().filter(item => !title || title.test(item.title));
+    return {
+      first() { return this; }, or() { return this; },
+      async waitFor() {
+        if (!items.length || (busy && selector.includes('aria-busy="false"'))) throw new Error("Grid timed out");
+      },
+      filter: ({ has }: { has: RegExp }) => grid(selector, has),
+      all: async () => items.map(item => ({
+        locator: () => ({ textContent: async () => item.name, click: async () => selected.push(item.name) }),
+        getByTitle: () => ({ last: () => ({ getAttribute: async () => item.title }) }),
+        evaluate: async () => "",
+      })),
+    };
+  }
+  const hud = {
+    getByTitle: (title: RegExp) => title,
+    getByRole: () => ({
+      locator: (selector: string) => selector === "aside" ? panel : grid(selector),
+      getByText: () => ({ isVisible: async () => false }),
+    }),
+  };
+  const choose = () => selectItem(hud as never, "https://shop.example", async () => missing ? [] : page(),
+    "wearable", () => true, candidate => eligible("IW-02", candidate));
+  const search = async (term: string) => { searches.push(term); };
+  assert.equal((await findPaidItem("IW-02", choose, search)).card.name, "Boxing Gloves");
+  assert.deepEqual(searches, ["Hat", "Boxing Gloves"]);
+  searches.length = 0;
+  missing = true;
+  await assert.rejects(findPaidItem("IW-02", choose, search), /No matching catalogue response/);
+  missing = false;
+  busy = true;
+  await assert.rejects(findPaidItem("IW-02", choose, search), /Grid timed out/);
+  assert.deepEqual(searches, []);
+  assert.deepEqual(selected, ["Boxing Gloves"]);
+});
+
 test("the same one-Credit emote on the older marketplace is still refused", async t => {
   const { cardFor } = await import("./world-guard.mts");
   const { AMOY_TRADE_CONTRACTS } = await import("./contracts.mts");
@@ -227,6 +283,7 @@ for (const first of ["response", "heading"]) test("a settled old wearable grid c
   const row = { name: input, acquisition: "store", priceCredits: 3 };
   const path = sites + "/shop-api/v3/catalog/unified?groupBy=item&category=wearable&onSale=true&skip=0&search=boxing+gloves";
   let heading!: () => void, response!: () => void;
+  let status = 200;
   let gridReads = 0, selected = false, filters = false;
   const grid = {
     first: () => grid, or: () => grid,
@@ -266,7 +323,7 @@ for (const first of ["response", "heading"]) test("a settled old wearable grid c
         path.replace("onSale=true", "onSale=false"), path.replace("groupBy=item", "groupBy=collection")])
         assert.equal(matches({ url: () => other }), false);
       assert.ok(matches({ url: () => path }));
-      response = () => resolve({ ok: () => true, json: async () => ({ data: [row] }) });
+      response = () => resolve({ ok: () => status === 200, status: () => status, json: async () => ({ data: [row] }) });
     }) }),
   };
   const pending = searchSales(hud as never, sites, input, true);
@@ -277,5 +334,13 @@ for (const first of ["response", "heading"]) test("a settled old wearable grid c
   assert.equal(gridReads, 0);
   (first === "response" ? heading : response)();
   assert.deepEqual(await pending, [row]);
+  assert.equal(gridReads, 1);
+
+  status = 503;
+  const failed = searchSales(hud as never, sites, input, false);
+  await new Promise(resolve => setImmediate(resolve));
+  heading();
+  response();
+  await assert.rejects(failed, /HTTP 503/);
   assert.equal(gridReads, 1);
 });

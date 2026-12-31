@@ -8,7 +8,7 @@ import { outcome, type RunRecord } from "./report.mts";
 import { SEPOLIA } from "./places.mts";
 import { rents } from "./stops.mts";
 import { emailRentNotice, rentChoices } from "./land.mts";
-import { checkOwner, checkRentPrice, observe, watchAndReload, type OwnerView } from "./watch.mts";
+import { checkOwner, checkRentPrice, observe, renterPage, watchAndReload, type OwnerView } from "./watch.mts";
 
 const listed: OwnerView = { view: "token", ready: true, price: "1.5", actions: ["Edit price", "Remove from sale"] };
 const off = { ...listed, price: "", actions: ["Transfer", "Resell item"] };
@@ -22,6 +22,52 @@ const sample = async (at: (second: number) => OwnerView) => {
   await run;
   return { notes: notes.join(" "), shots };
 };
+
+describe("what the renter sees", () => {
+  const notice = "You are renting this parcel until December 31, 2026.";
+  const manage = "MANAGE IN CREATOR HUB";
+  function visit(actions: string[], shown = notice, offered = "") {
+    let now = 0;
+    const token = { contract: SEPOLIA_LAND, tokenId: "5" };
+    const link = { first() { return this; }, click: async () => {} };
+    const card = {
+      filter() { return this; }, first() { return this; }, locator() { return this; },
+      count: async () => 1, isVisible: async () => true, getAttribute: async () => null,
+      allInnerTexts: async () => ["Rented until Dec 31, 2026 · 1 day · 1 MANA"],
+    };
+    const box = {
+      locator: (selector: string) => ({
+        allInnerTexts: async () => selector.startsWith(".shop-landtoken__upper") ? [shown] : actions,
+        count: async () => Number(selector.includes(`[data-testid="${offered}"]`)),
+      }),
+    };
+    const page = {
+      url: () => "https://shop.example/shop/token/" + token.contract + "/5",
+      evaluate: async () => ["December 31, 2026", "Dec 31, 2026"],
+      getByTestId: (id: string) => id === "rented-land" ? card : id === "land-sale-box" ? box : { isVisible: async () => false },
+      locator: () => link, getByRole: () => ({ getByText: () => link }),
+      waitForURL: async () => {}, reload: async () => {}, goBack: async () => {},
+    };
+    const time = { now: () => now, pause: async (ms: number) => { now += ms; } };
+    return renterPage({ name: "B", page } as never, () => token, { days: 1, perDay: "1" }, async () => 0, time)
+      .run({ note() {}, shot: async () => {} } as never);
+  }
+
+  it("recognizes the Creator Hub action in capitals before and after reload", async () => {
+    await visit([manage, "MAKE AN OFFER"]);
+    await visit(["Manage in Creator Hub"]);
+  });
+  it("requires the whole Creator Hub action even when another action is present", async () => {
+    await assert.rejects(visit(["MAKE AN OFFER"]), /the rented parcel without reloading.*MAKE AN OFFER.*after reloading/);
+    await assert.rejects(visit([manage + " NOW"]), /the rented parcel/);
+  });
+  it("still requires the exact rental date and no Buy, Rent or price", async () => {
+    await assert.rejects(visit([manage], notice.replace("31", "30")), /December 30/);
+    for (const id of ["land-buy", "land-rent", "land-price", "land-rent-price"]) {
+      await assert.rejects(visit([manage], notice, id), /still offered/);
+    }
+  });
+});
 
 describe("what the owner sees", () => {
   it("allows 80 seconds for the bell and keeps a minute for pages", async () => {
@@ -210,7 +256,7 @@ describe("A's NAME after a transfer", () => {
     assert.ok(!onPaper(row).some(step => step.actor === "A" && step.name.includes("My items")));
   });
 
-  for (const test of ["empty", "another NAME", "still there", "loading", "briefly back", "stays back", "returns later"]) {
+  for (const test of ["empty", "another NAME", "still there", "loading", "briefly back", "stays back", "returns later", "gone at 9s", "gone at 11s"]) {
     it("checks the first view and watches the reload — " + test, async () => {
       const { runInNewContext } = await import("node:vm");
       const { sentName, watchName } = await import("./watch.mts");
@@ -228,7 +274,8 @@ describe("A's NAME after a transfer", () => {
         querySelectorAll() { return []; }
         getClientRects() { return [1]; }
       }
-      const show = () => reload < 0 ? test === "still there" :
+      const disappears = test === "gone at 9s" ? 9000 : test === "gone at 11s" ? 11_000 : 0;
+      const show = () => reload < 0 ? test === "still there" : now - reload < disappears ||
         test === "stays back" || (test === "briefly back" && now - reload < 2000);
       let flash = false;
       const page = {
@@ -245,7 +292,7 @@ describe("A's NAME after a transfer", () => {
         evaluateHandle: async (start: typeof watchName, target: string) => {
           const state = runInNewContext("(" + start.toString() + ")", {
             get location() { return new URL(url); },
-            HTMLAnchorElement: Link,
+            HTMLAnchorElement: Link, performance: { now: () => now },
             MutationObserver: class { constructor(f: () => void) { mutation = f; } observe() {} disconnect() {} },
             document: { querySelectorAll(selector: string) {
               if (selector.includes("shop-asset-tile")) {
@@ -278,7 +325,11 @@ describe("A's NAME after a transfer", () => {
           const end = now + limit;
           while (now < end) {
             if (await probe()) return;
-            now += 1000;
+            if (disappears && reload >= 0 && now - reload === 7000) {
+              now = reload + disappears;
+              mutation();
+              now = reload + 12_000;
+            } else now += 1000;
             if (test === "returns later" && reload >= 0 && now - reload === 15_000) {
               flash = true; mutation(); flash = false; mutation();
             }
@@ -288,11 +339,12 @@ describe("A's NAME after a transfer", () => {
       } as never);
       if (test === "still there") await assert.rejects(run, /still showed/);
       else if (test === "loading") await assert.rejects(run, /Timed out/);
-      else if (test === "stays back") await assert.rejects(run, /ten seconds/);
+      else if (test === "stays back" || test === "gone at 11s") await assert.rejects(run, /ten seconds/);
       else if (test === "returns later") await assert.rejects(run, /again/);
       else {
         await run;
         assert.ok(now - reload >= 30_000);
+        if (test === "gone at 9s") assert.ok(notes.some(n => n.includes("disappeared after 9s")));
         if (test === "briefly back") assert.ok(notes.some(n => n.includes("disappeared after 2s")));
       }
       assert.deepEqual(visits, ["Names", "token", "Names", "reload Names", "fresh token"]);
