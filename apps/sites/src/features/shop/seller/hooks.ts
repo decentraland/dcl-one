@@ -13,6 +13,7 @@ import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { CONFIRMED_FOR_MS, FIRST_READ_MS, forgetItemsListed, LAST_READ_MS, useDiscountsEnded, useItemsListed } from "../market/lib/confirmed-sales";
 import { fetchFavoriteStats } from "../market/lib/favoriteStats";
+import { fetchTrade, type Trade } from "../market/lib/trades";
 import { fetchPublishableItems } from "@shop/market/publishableInventory";
 import { builderInventoryReads } from "./lib/builder";
 import { fetchCollectionSaleState, type CollectionSaleState, type PublishableItem } from "@shop/market/collections";
@@ -71,9 +72,15 @@ const NO_STATES: SaleStates = {};
 /** On sale for Credits. An old listing in MANA that is still read isn't the one made here. */
 const inCredits = (state: CollectionSaleState | undefined): boolean => !!state?.isOnSale && !state.manaWei;
 
+/** Whether the Shop says the listing is over: taken down, in any tab, or sold out. One it can't tell of isn't. */
+async function listingOver({ tradeId }: { tradeId: string }): Promise<boolean> {
+  const trade: (Trade & { status?: string }) | null = await fetchTrade(tradeId).catch(() => null);
+  return trade?.status === "cancelled" || trade?.status === "sold";
+}
+
 /**
  * The items' sale state with what `address` put on sale here and the reads don't have yet. Its collections are read again
- * until they do, more and more apart, and then `readAll` once. For what is shown only: nothing may be done on its word.
+ * until they do or the listing is over, more and more apart, and then `readAll` once. For what is shown only: nothing may be done on its word.
  */
 function useWithListedHere(address: string | null, read: SaleStates | undefined, readAll: () => Promise<unknown>): SaleStates {
   const listed = useItemsListed();
@@ -100,8 +107,10 @@ function useWithListedHere(address: string | null, read: SaleStates | undefined,
           const its = await fetchCollectionSaleState(collection, shopClient()).catch(() => NO_STATES);
           return asked.some((i) => i.contractAddress === collection && inCredits(its[i.itemId]));
         };
-        const found = await Promise.all([...new Set(asked.map((i) => i.contractAddress))].map(has));
-        if (live && found.includes(true)) await latest.current.readAll();
+        const [found, over] = await Promise.all([Promise.all([...new Set(asked.map((i) => i.contractAddress))].map(has)), Promise.all(asked.map(listingOver))]);
+        if (!live) return;
+        if (over.includes(true)) return forgetItemsListed(asked.filter((_, i) => over[i]));
+        if (found.includes(true)) await latest.current.readAll();
         if (!live) return;
         wait = Math.min(wait * 2, LAST_READ_MS);
         later();

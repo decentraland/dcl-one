@@ -833,8 +833,10 @@ describe("My store", () => {
     let known: [string, number][] = [];
     let rowsOnly = false;
     let reads = 0;
+    /** What the Shop says of the listing itself; null while it can't be read. */
+    let status: string | null = null;
     beforeEach(() => {
-      [known, rowsOnly, reads] = [[["7", 25]], false, 0];
+      [known, rowsOnly, reads, status] = [[["7", 25]], false, 0, null];
       vi.useFakeTimers({ shouldAdvanceTime: true });
       onTestFinished(() => void vi.useRealTimers());
     });
@@ -846,6 +848,7 @@ describe("My store", () => {
         routes: storeRoutes([
           { method: "GET", path: LISTINGS, reply: () => (reads++, { body: { data: known.filter(([id]) => !rowsOnly || id === "7").map(([id, price]) => listing(id, price)), total: known.length } }) },
           { method: "GET", path: ROWS, reply: () => ({ body: { data: known.map(([id]) => onSale(id)), total: known.length } }) },
+          { method: "GET", path: /^\/v1\/trades\/p-1$/, reply: () => (status === null ? { status: 503, body: { error: "Service Unavailable" } } : { body: { ok: true, data: { id: "p-1", status } } }) },
           { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => ({ status: 201, body: { ok: true, data: { ...(body as object), id: "p-1", contract: MARKET } } }) },
         ]),
       });
@@ -897,6 +900,26 @@ describe("My store", () => {
       known = [["8", 15]];
       await pass(3_500);
       expect((await screen.findAllByRole("button", { name: /discount/i })).length).toBeGreaterThan(0);
+    });
+
+    // Collections are managed in a tab of their own, so nothing in this one hears of it.
+    it.each(["cancelled", "sold"])("stops saying so when the listing is %s before the reads ever had it", async (end) => {
+      const wallet = fakeWallet();
+      status = "unknown";
+      open(wallet);
+      await row("Cyber Boots");
+      listed(wallet.address);
+      await pass(3_500);
+      status = "open";
+      await pass(6_500);
+      expect(await row("Cyber Boots")).toHaveTextContent(/On sale for\s*15/);
+      status = end;
+      await pass(12_500);
+      expect(await row("Cyber Boots")).toHaveTextContent("Not listed");
+      expect(within(await row("Cyber Boots")).getByTestId("store-item-list")).toBeInTheDocument();
+      const before = reads;
+      await pass(60_000);
+      expect(reads).toBe(before);
     });
 
     it("says what the reads say once ten minutes pass without it", async () => {
