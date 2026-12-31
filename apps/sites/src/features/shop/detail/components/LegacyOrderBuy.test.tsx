@@ -7,10 +7,15 @@ import { useState } from "react";
 import { useLocation } from "react-router";
 import { beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from "vitest";
 
+import { AttemptBusyError, AttemptEndedError } from "@shop/checkout/chain/attempts";
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, demoIdentity, DemoShell } from "../../checkout/demo";
+import { payTheFee, readyToPay } from "../../market/components/payFee.testing";
+import * as confirmedSales from "../../market/lib/confirmed-sales";
+import { MetaTransactionError } from "../../market/lib/metaTx";
+import { fakeChain } from "../../market/testing";
 import { ReportedTokenError } from "../../market/lib/reported";
-import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, SellerPermissionOffError, SellerPermissionUnreadError, TxPendingError, TxRevertedError } from "../../market/lib/tx";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, EarlierMayRunError, OutcomeUnknownError, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, SellerPermissionOffError, SellerPermissionUnreadError, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { executeLegacyOrder, type OrderPhase } from "../../market/purchase/executeOrder";
 import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import type { ManaWei } from "@shop/model/money";
@@ -421,6 +426,233 @@ async function press(user: ReturnType<typeof userEvent.setup>, button: HTMLEleme
   await user.keyboard("{Enter}");
 }
 
+/** The relay's word that it sent nothing, and why. */
+const refusal = (code: string, status = 503, notSent = true) => new MetaTransactionError("no", code, status, true, { error: code }, notSent, undefined, { chainId: 137, from: BOOK.buyer, to: LEGACY_MARKETPLACE[137]!.address, data: "0x12" });
+/** Buy, once it can be pressed. */
+const buyButton = async () => {
+  const button = await screen.findByTestId("order-buy");
+  await vi.waitFor(() => expect(button).toBeEnabled());
+  return button;
+};
+
+describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
+  beforeEach(() => {
+    vi.mocked(executeLegacyOrder).mockClear();
+    // The network the fee is read from.
+    return fakeChain({});
+  });
+  const paid = () => vi.mocked(executeLegacyOrder).mock.calls.map(([opts]) => opts.paid);
+
+  it("buys from a wallet on Ethereum with no switch, and says that there is no network fee", async () => {
+    open({ walletChainId: 1 });
+    expect(await screen.findByText(/There's no network fee\./)).toBeInTheDocument();
+    expect(screen.queryByTestId("order-network")).toBeNull();
+    await act(async () => fireEvent.click(await buyButton()));
+    expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+    expect([paid(), asked!.chainId]).toEqual([[undefined], 1]);
+  });
+
+  it.each([
+    ["high_congestion", "Network fees on Polygon are very high right now, so we can't cover this one. Nothing was sent."],
+    ["sale_price_too_low", "This is priced too low for us to cover the network fee. You can send it from your wallet and pay the fee."],
+    ["relayer_unavailable", "Buying with no network fee isn't available right now, and nothing was sent."],
+  ])("says why, for %s, and pays only once the buyer chooses to, on Polygon", async (code, why) => {
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(refusal(code));
+    open({ walletChainId: 1 });
+    await act(async () => fireEvent.click(await buyButton()));
+    const pays = await screen.findByTestId("order-pays");
+    expect(pays).toHaveTextContent(why);
+    expect(screen.getByTestId("order-pays-fee")).toHaveTextContent("POL for the network fee");
+    expect([paid(), asked!.chainId]).toEqual([[undefined], 1]);
+    await payTheFee();
+    expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+    expect([paid(), asked!.chainId]).toEqual([[undefined, "sale"], 137]);
+  });
+
+  it("pays for the authorization alone when that is what the relay refused", async () => {
+    vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
+      opts.onStep?.("approval");
+      throw refusal("high_congestion");
+    });
+    open();
+    await act(async () => fireEvent.click(await buyButton()));
+    expect(await screen.findByTestId("order-pays")).toHaveTextContent("This only authorizes the Marketplace. You buy Vintage Jacket in the next step.");
+    await payTheFee();
+    expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+    expect(paid()).toEqual([undefined, "approval"]);
+  });
+
+  it("says that the authorization can't be completed when it would fail, and offers no fee to pay", async () => {
+    vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
+      opts.onStep?.("approval");
+      throw refusal("invalid_transaction", 400);
+    });
+    open();
+    await act(async () => fireEvent.click(await buyButton()));
+    expect(await screen.findByRole("alert")).toHaveTextContent("It can't be completed right now. Nothing was bought.");
+    expect(screen.queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
+  });
+
+  it("sends nothing when the wallet refuses to change network, and says there is no POL when there isn't", async () => {
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(refusal("high_congestion")).mockRejectedValueOnce(Object.assign(new Error("insufficient funds for gas * price + value"), { code: -32000 }));
+    open({ walletChainId: 1 });
+    await act(async () => fireEvent.click(await buyButton()));
+    await screen.findByTestId("order-pays");
+    const answer = asked!.request.bind(asked);
+    asked!.request = async (request) => (request.method === "wallet_switchEthereumChain" ? Promise.reject(Object.assign(new Error("User rejected the request."), { code: 4001 })) : answer(request));
+    await payTheFee();
+    expect(await screen.findByTestId("order-pays-network")).toHaveTextContent("Your wallet didn't switch to Polygon, so nothing was sent.");
+    expect(paid()).toEqual([undefined]);
+    asked!.request = answer;
+    await payTheFee();
+    await vi.waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("You don't have enough POL for the network fee. Nothing was bought."));
+  });
+
+  it.each<[string, Error, string]>([
+    ["a throttle", refusal("rate_limited", 429), "Too many fee-free requests."],
+    ["a call that would fail", refusal("invalid_transaction", 400), "The purchase can't go through now: the listing may have been sold or removed. Nothing was bought."],
+    ["a refusal that doesn't say that nothing was sent", refusal("relayer_unavailable", 503, false), "Buying with no network fee isn't available right now."],
+  ])("offers no fee to pay after %s", async (_, error, says) => {
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(error);
+    open();
+    await act(async () => fireEvent.click(await buyButton()));
+    expect(await screen.findByRole("alert")).toHaveTextContent(says);
+    expect(screen.queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
+  });
+
+  it.each<[string, OrderPhase, boolean, string, string]>([
+    ["the purchase, by the relay", "confirming", true, "Check My items", "We couldn't tell whether you bought Vintage Jacket. Wait a few minutes and check My items before you try again."],
+    ["the purchase, by the wallet", "confirming", false, "Check your wallet", "We couldn't tell whether you bought Vintage Jacket. Check your wallet's activity and My items before you try again."],
+    ["the authorization, by the relay", "approving", true, "Authorization not confirmed", "We couldn't tell whether the authorization went out, so nothing was bought. Wait a few minutes before you try again."],
+  ])("only closes when it can't tell how %s ended", async (_, phase, relayed, title, says) => {
+    vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
+      opts.onStep?.(phase === "approving" ? "approval" : "sale");
+      throw new OutcomeUnknownError(undefined, relayed);
+    });
+    open();
+    await act(async () => fireEvent.click(await buyButton()));
+    expect(await screen.findByTestId("order-unknown")).toHaveTextContent(says);
+    expect(screen.getByRole("dialog", { name: `${title} — Vintage Jacket` })).toBeInTheDocument();
+    for (const name of ["Pay the fee yourself", "Try again", "Buy"]) expect(screen.queryByRole("button", { name })).toBeNull();
+  });
+
+  it("approves again over an approval that may still run only once the buyer is warned and chooses to", async () => {
+    const exit = { call: "0x1", open: ["1"], revision: "r" };
+    vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
+      opts.onStep?.("approval");
+      throw new EarlierMayRunError(undefined, false, undefined, exit);
+    });
+    open();
+    await act(async () => fireEvent.click(await buyButton()));
+    expect(await screen.findByTestId("order-warned")).toHaveTextContent("We couldn't confirm your last try. It may still go through, so wait a few minutes before you try again.");
+    expect(executeLegacyOrder).toHaveBeenCalledTimes(1);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
+    expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+    expect(vi.mocked(executeLegacyOrder).mock.calls.map(([opts]) => opts.review.exit)).toEqual([undefined, exit]);
+  });
+
+  it.each<[string, { changed?: boolean; gone?: boolean; reported?: boolean }, string]>([
+    ["isn't on sale any more", { gone: true }, "This listing is no longer available. Refresh the page to see it as it is now."],
+    ["was reported, on sale or not", { gone: true, reported: true }, "This item was reported as stolen. It can't be bought, sold or rented here."],
+    ["changed", { changed: true }, "This listing changed. Close and review it again."],
+  ])("only closes, saying why, when the token %s under the warning of an earlier approval", async (_, now, why) => {
+    vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
+      opts.onStep?.("approval");
+      throw new EarlierMayRunError(undefined, false, undefined, { call: "0x1", open: ["1"], revision: "r" });
+    });
+    const demo = buyerDemo();
+    const page = (now: { changed?: boolean; gone?: boolean; reported?: boolean }) => (
+      <DemoShell demo={demo} path={`/shop/token/${BOOK.collection}/42`}>
+        <LegacyOrderBuy name="Vintage Jacket" contractAddress={BOOK.collection} tokenId="42" order={ORDER} quoted={null} onClose={() => {}} {...now} />
+      </DemoShell>
+    );
+    const { rerender } = render(page({}));
+    await act(async () => fireEvent.click(await buyButton()));
+    await screen.findByTestId("order-warned");
+    const asks = vi.spyOn(demo.wallet, "request");
+    rerender(page(now));
+    const warned = screen.getByTestId("order-warned");
+    expect(warned).toHaveTextContent("We couldn't confirm your last try. It may still go through");
+    expect(warned).toHaveTextContent(why);
+    expect(within(warned).getAllByRole("button").map((button) => button.textContent)).toEqual(["Close"]);
+    expect(executeLegacyOrder).toHaveBeenCalledTimes(1);
+    expect(asks.mock.calls.filter(([{ method }]) => /^eth_sign|^eth_send/.test(method))).toEqual([]);
+  });
+
+  it("never offers to buy again while an earlier purchase may still run", async () => {
+    vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
+      opts.onStep?.("sale");
+      throw new EarlierMayRunError(undefined, false, async () => true, { call: "0x1", open: ["1"], revision: "r" });
+    });
+    open();
+    await act(async () => fireEvent.click(await buyButton()));
+    expect(await screen.findByTestId("order-unknown")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("checks an earlier purchase again with nothing sent, and goes back to the review once it is over", async () => {
+    const check = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(true).mockRejectedValueOnce(new Error("no answer")).mockResolvedValueOnce(false);
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new EarlierMayRunError(undefined, false, check));
+    open();
+    await act(async () => fireEvent.click(await buyButton()));
+    const again = async () => act(async () => fireEvent.click(await screen.findByRole("button", { name: "Check again" })));
+    await again();
+    expect(screen.getByTestId("order-unknown")).toHaveTextContent("Your last try to buy Vintage Jacket may still go through");
+    await again();
+    expect(screen.getByTestId("order-unknown")).toBeInTheDocument();
+    await again();
+    expect(await buyButton()).toBeInTheDocument();
+    expect(check).toHaveBeenCalledTimes(3);
+    expect(executeLegacyOrder).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([["the wallet", false], ["the relay", true]])("says the same whoever sent the earlier purchase, and names no wallet (%s)", async (_, relayed) => {
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new EarlierMayRunError(undefined, relayed, async () => true));
+    open();
+    await act(async () => fireEvent.click(await buyButton()));
+    expect(await screen.findByTestId("order-unknown")).toHaveTextContent("Your last try to buy Vintage Jacket may still go through, so you can't buy it again yet. Look in My items, or check again later. Other listings aren't affected.");
+    expect(screen.getByRole("dialog", { name: "Check your last try — Vintage Jacket" })).not.toHaveTextContent(/your wallet/i);
+    expect(within(screen.getByTestId("order-unknown")).getAllByRole("button").map((button) => button.textContent)).toEqual(["Close", "Check again"]);
+  });
+
+  it("sends to My items when the listing is gone once the earlier purchase is over", async () => {
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new EarlierMayRunError(undefined, false, async () => false));
+    open();
+    await act(async () => fireEvent.click(await buyButton()));
+    const again = await screen.findByRole("button", { name: "Check again" });
+    vi.mocked(orderSellerPermission).mockResolvedValue("moved");
+    await act(async () => fireEvent.click(again));
+    await waitFor(() => expect(screen.getByTestId("seller-permission")).toHaveTextContent(/^This listing is no longer available\. Check My items to see if you bought it\.$/));
+    expect(screen.queryByTestId("order-buy")).toBeNull();
+    expect(executeLegacyOrder).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<[string, () => Error]>([
+    ["the relay refused it, and its owner may pay", () => refusal("high_congestion")],
+    ["the relay refused it for good", () => refusal("invalid_transaction", 400)],
+    ["nobody can tell how it ended", () => new OutcomeUnknownError(undefined, true)],
+    ["an earlier one has finished", () => new AttemptEndedError()],
+    ["another one is open", () => new AttemptBusyError()],
+  ])("no longer counts the token as being bought once %s", async (_, error) => {
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(error());
+    const stopped = vi.spyOn(confirmedSales, "stopBuying");
+    onTestFinished(() => stopped.mockRestore());
+    open();
+    await act(async () => fireEvent.click(await buyButton()));
+    await waitFor(() => expect(stopped).toHaveBeenCalledTimes(1));
+  });
+
+  it("doesn't say that it failed when an earlier purchase has finished, or another one is open", async () => {
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new AttemptBusyError()).mockRejectedValueOnce(new AttemptEndedError());
+    open();
+    await act(async () => fireEvent.click(await buyButton()));
+    expect((await screen.findByRole("alert")).textContent!.trim()).toBe("Another request for this is still open, here or in another tab. Nothing new was sent.");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await act(async () => fireEvent.click(await buyButton()));
+    expect(await screen.findByTestId("order-unknown")).toHaveTextContent("We couldn't tell whether you bought Vintage Jacket. Wait a few minutes and check My items");
+  });
+});
+
 describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
   it("Buy pressed from the keyboard keeps the focus in the dialog while the wallet asks, and after the purchase", async () => {
     const user = userEvent.setup();
@@ -454,13 +686,16 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     await tabsStayInside(user, dialog);
   });
 
-  it("the network switch pressed from the keyboard keeps the focus in the dialog while the wallet asks", async () => {
+  it("the network switch of the fee it pays, pressed from the keyboard, keeps the focus in the dialog while the wallet asks", async () => {
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(refusal("high_congestion"));
+    onTestFinished(fakeChain({}));
     const user = userEvent.setup();
     const dialog = open({ walletChainId: 1 });
-    const change = await screen.findByTestId("order-switch");
-    // Too long to share a phone's row with Cancel: the two stack there.
-    expect(change.parentElement).toHaveAttribute("data-stack");
-    await press(user, change);
+    await act(async () => fireEvent.click(await buyButton()));
+    const answer = asked!.request.bind(asked);
+    asked!.request = async (request) => (request.method === "wallet_switchEthereumChain" ? new Promise(() => {}) : answer(request));
+    await press(user, await readyToPay());
+    await screen.findByRole("button", { name: "Switching to Polygon…" });
     await tabsStayInside(user, dialog);
   });
 

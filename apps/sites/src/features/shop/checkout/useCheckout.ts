@@ -1,7 +1,8 @@
 // from: shop@94584a5c:app/src/pages/Cart.tsx (checkout, confirmPurchase, chargeOrTopUp, the sign-in and
 //       top-up resumes), app/src/hooks/useCartAvailability.ts
 import { NO_REVIEW, reviewAttempt, type ReviewToken } from "@shop/model/review";
-import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
+import { tryingAgain, useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
+import type { Exit } from "@shop/checkout/chain/attempts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
@@ -24,7 +25,7 @@ import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { stashResumeIntent, takeResumeIntent } from "@web-core/shop-auth-return";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
-import { setAuthorization, type ShopAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
+import { getAuthorizationStatus, setAuthorization, type ShopAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
 import { grantDirect } from "@dcl/one-ui/apps/shop/checkout/lib/directGrant";
 import { reviewCart, type CartReview, type ResolvedLine } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
 import { releaseAuthorizing, resumeCheckout, runGroups, watchGroup, type ApprovalRequest, type CheckoutDeps, type GroupResult } from "@dcl/one-ui/apps/shop/checkout/purchase/executor";
@@ -146,7 +147,7 @@ function sentLines(state: PurchaseState | null): Set<string> {
 
 export type PendingApproval = {
   request: ApprovalRequest;
-  grant(): Promise<void>;
+  grant(exit?: Exit): Promise<void>;
   resolve(granted: boolean): void;
 };
 
@@ -668,13 +669,15 @@ export function useCheckout(
         unanswered.current = resolve;
         setApproval({
           request,
-          grant: async () => {
+          grant: async (exit) => {
             const auth = request.auth as ShopAuthorization;
             // The run's token: signed or handed over after the purchase stopped being the caller's, it is neither recorded nor sent.
             const from = { provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, review: ctx.review, check: request.check };
             // Off the relay's chain the wallet grants exactly what the sale can pull, never in full.
             if (request.direct) return grantDirect({ ...from, auth, cap: request.requiredWei, wait: ctx.wait }).catch(ended);
-            await setAuthorization({ ...from, auth, active: true, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl }).catch(ended);
+            // An earlier try may have landed since the purchase asked: then nothing more is asked of the wallet. Unread, it is.
+            const landed = await getAuthorizationStatus(auth, ctx.buyer, request.requiredWei, ctx.reader).catch(() => false);
+            if (!landed) await setAuthorization({ ...from, review: tryingAgain(ctx.review, exit), auth, active: true, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl }).catch(ended);
             await request.inEffect?.();
           },
           resolve,

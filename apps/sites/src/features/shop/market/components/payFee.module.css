@@ -1,0 +1,12 @@
+/* On a phone the notice's two buttons go one over the other at any label length, as a dialog's stacked buttons do. */
+@media (max-width: 767px) {
+  .choice {
+    flex-basis: 100%;
+  }
+}
+
+/* What it costs, on a line of its own under why. */
+.cost {
+  display: block;
+  margin-block-start: var(--dcl-space-4);
+}

@@ -49,6 +49,36 @@ export class WalletRefusal extends RefusedBeforeWallet {
   }
 }
 
+/**
+ * Holds a step that asks `wallet` for `buyer` to the wallet and the sign-in it opened with. Once its account changes, it
+ * disconnects, or `same` reads false (another wallet or sign-in is here), the step is over, also when the first is back:
+ * `held` never answers true again. `onLeft` runs as soon as the wallet itself says so; `end` stops listening to it.
+ */
+export function holdWallet(wallet: Eip1193Provider, buyer: string, same: () => boolean, onLeft: () => void): { held: () => boolean; end: () => void } {
+  let left = false
+  const leave = (): void => {
+    if (left) return
+    left = true
+    onLeft()
+  }
+  const onAccounts = (accounts: unknown): void => {
+    const first: unknown = Array.isArray(accounts) ? accounts[0] : undefined
+    if (typeof first !== 'string' || first.toLowerCase() !== buyer) leave()
+  }
+  wallet.on?.('accountsChanged', onAccounts)
+  wallet.on?.('disconnect', leave)
+  return {
+    held: () => {
+      left ||= !same()
+      return !left
+    },
+    end: () => {
+      wallet.removeListener?.('accountsChanged', onAccounts)
+      wallet.removeListener?.('disconnect', leave)
+    }
+  }
+}
+
 export interface PurchaseIntent {
   buyer: string
   chainId: number
