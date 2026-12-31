@@ -36,6 +36,7 @@ fn links() -> Links {
         shop_url: BASE.into(),
         assets_url: "https://node.test/notifications/assets/email".into(),
         preferences_url: "https://decentraland.org/account".into(),
+        item_images: None,
     }
 }
 
@@ -1198,10 +1199,27 @@ async fn an_alert_for_an_item_off_sale_again_waits_for_its_next_return() {
     assert_eq!(request, "pending");
 
     observe(3).await;
-    let summary = run_pass(&r.pool, r.mailer.as_ref(), &links())
+    let stored = format!(
+        "{}/urn:x:5/thumbnail",
+        crate::market::collections_fold::IMAGE_BASE
+    );
+    sqlx::query("UPDATE shop.items SET image = $2 WHERE contract_address = $1")
+        .bind(&c)
+        .bind(stored)
+        .execute(&r.pool)
         .await
         .unwrap();
+    let links = Links {
+        item_images: Some("https://node.test".into()),
+        ..links()
+    };
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), &links).await.unwrap();
     assert_eq!(summary.sent, 1, "{summary:?}");
+    assert_eq!(
+        r.mailer.sent.lock().last().unwrap().1.image.as_deref(),
+        Some("https://node.test/lambdas/collections/contents/urn:x:5/thumbnail"),
+        "the picture is on the configured catalyst"
+    );
 }
 
 /// The item's return can commit between the look that found it off sale and the skip: the

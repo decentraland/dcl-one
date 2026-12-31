@@ -1,7 +1,7 @@
 // Shop item preview with avatar, wearable, and emote states. On the web the avatar is the Bevy avatar preview iframe at
 // /avatar-preview/, with wearable-preview's Unity only as the flagged fallback; inside the Explorer it is the Explorer's own preview host, fed the worn outfit.
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { ItemPreviewSession, PreviewSurface, WebItemPreview } from "@dcl/one-ui/apps/shop/preview";
 
 import { useWearerProfile, type WearerProfile } from "../lib/useWearerProfile";
@@ -127,7 +127,13 @@ function ExplorerItemPreview({ item, avatarShape = null, renderer }: ItemPreview
   );
 }
 
-function WebPreviewHost({ item, avatarShape = null, renderer }: ItemPreviewProps) {
+type CardPreviewProps = { item: CatalogItem; pending: ReactNode };
+
+export function CardPreview({ item, pending }: CardPreviewProps): ReactNode {
+  return <WebPreviewHost item={item} card pending={pending} />;
+}
+
+function WebPreviewHost({ item, avatarShape = null, renderer, card = false, pending }: ItemPreviewProps & { card?: boolean; pending?: ReactNode }) {
   const urn = item.urn ?? itemUrn(item);
   const canPreview = !!urn && item.category !== "ens";
   // Read on the client only. An item with no preview (a NAME) never asks, so it never pays for the link probe.
@@ -137,13 +143,21 @@ function WebPreviewHost({ item, avatarShape = null, renderer }: ItemPreviewProps
   // A lighter device that the page was told to treat as such keeps the thumbnail until asked; any other draws at once.
   const show3d = renderer === "full" || shown || (!renderer && device?.webgl === true);
   const { account } = useShopWallet();
-  const wanted = canPreview && show3d;
+  const wanted = canPreview && show3d && (!card || device?.full === true);
   const profile = useWearerProfile(account, wanted);
   // Only the Unity fallback reads its flag, and only on a full device.
-  const unityFlag = useRemoteFlagState(REMOTE_FLAG.unityWearablePreview, wanted && device?.full === true);
+  const unityFlag = useRemoteFlagState(REMOTE_FLAG.unityWearablePreview, !card && wanted && device?.full === true);
   const ownBody = account ? profile.data?.avatar?.bodyShape : null;
+  if (card) {
+    if (!canPreview) return null;
+    if (device?.full == null || (wanted && account && profile.isLoading)) return pending;
+    // Keep the thumbnail on a signed-in card if the profile is unavailable.
+    // A hover should not silently substitute a guest for a missing profile.
+    if (!wanted || (account && !ownBody)) return null;
+  }
   return (
     <WebItemPreview
+      card={card}
       item={item}
       urn={urn}
       avatarShape={avatarShape}
@@ -153,7 +167,7 @@ function WebPreviewHost({ item, avatarShape = null, renderer }: ItemPreviewProps
       account={account}
       ownBody={ownBody}
       profileLoading={profile.isLoading}
-      unityFlag={unityFlag}
+      unityFlag={card ? false : unityFlag}
     />
   );
 }

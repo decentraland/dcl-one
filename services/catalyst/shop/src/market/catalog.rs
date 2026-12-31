@@ -4121,7 +4121,12 @@ async fn fetch_page_answering(
         }
         None => 0,
     };
-    Ok((rows.iter().map(row_to_item).collect(), total))
+    let page = rows.iter().map(|r| {
+        let mut item = row_to_item(r);
+        item.thumbnail = state.settings.item_image(item.thumbnail);
+        item
+    });
+    Ok((page.collect(), total))
 }
 
 /// A read of the mainnet catalogue's legacy listings takes them from
