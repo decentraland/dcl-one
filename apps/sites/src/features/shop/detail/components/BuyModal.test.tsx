@@ -2204,6 +2204,7 @@ describe("a purchase the relay turns down for its fees", () => {
   it("says so and what it costs, with the item and its price, and asks the wallet for nothing until it is chosen", async () => {
     const { demo, dialog } = await turnedDown();
     const pays = await choice();
+    expect(within(dialog).getByTestId("buy-modal-balance")).toHaveTextContent(/^My Credits Balance:/);
     expect(pays).toHaveTextContent("Rainbow Hat");
     expect(within(pays).getByRole("alert")).toHaveTextContent(/^Network fees on Polygon are very high right now, so we can't cover this one\. Nothing was sent\. You can wait, or send it now from your wallet and pay the network fee\./);
     expect(within(pays).getByTestId("purchase-pays-fee")).toHaveTextContent("POL for the network fee");
@@ -2213,6 +2214,27 @@ describe("a purchase the relay turns down for its fees", () => {
     expect([asks(demo), demo.relay.posts.length]).toEqual([1, 1]);
     expect(cancelled(demo)).toBe(0);
   });
+
+  it("paid in MANA, it is asked beside the MANA the buyer holds, and beside their Credits when those pay", async () => {
+    onTestFinished(marketplaceOn());
+    onTestFinished(fakeChain({}));
+    const { demo } = renderBuy({ session: "web3" }, { tweak: (d) => {
+      holdMana(10n ** 21n)(d);
+      d.chain.allowances.set(`137:${BOOK.buyer.toLowerCase()}:${BOOK.store.contract.toLowerCase()}`, 10n ** 21n);
+      Object.assign(d.relay.state, { mode: "refuse", refuseStatus: 503 });
+    } });
+    const dialog = await settledDialog();
+    await within(dialog).findByTestId("payment-method-step");
+    const method = () => within(screen.getByTestId("payment-method-step"));
+    fireEvent.click(method().getByRole("checkbox", { name: /^Credits/ }));
+    fireEvent.click(method().getByRole("checkbox", { name: /^Polygon MANA/ }));
+    await waitFor(() => expect(method().getByRole("button", { name: "Buy" })).toBeEnabled());
+    expect(within(dialog).getByTestId("buy-modal-balance")).toHaveTextContent(/^My Credits Balance:/);
+    await act(async () => fireEvent.click(method().getByRole("button", { name: "Buy" })));
+    await choice();
+    expect(within(dialog).getByTestId("buy-modal-balance")).toHaveTextContent(/^My MANA Balance:1,000$/);
+    expect(asks(demo)).toBe(0);
+  }, 15_000);
 
   it("left for later, the dialog goes, its Credits are given back at once and nothing is sent", async () => {
     const { demo, closed } = await turnedDown();
