@@ -127,223 +127,13 @@ Each cell starts the ghost with every playback setting at its default, after
 `/remote_playback reset`.
 
 The table gives, per condition, the median over the scenarios (with how many have a value, as `300 (1/3)`,
-when some have none) of the reference metrics, the ones
-`replication_metrics.py` computes for every layer (its docstring defines them):
+when some have none) of the metrics every layer is compared by: the lag, the position P95 at that lag, Δv P50,
+P95 and P99, and the jumps and holes a minute ([Comparing layers](#comparing-layers)).
+`--playhead` prints instead the position error at the ghost's playhead and the share of frames extrapolated,
+for which only a self replica's or a live recording carries the playhead. `--cells` adds one row per recording.
 
-- **Lag**, ms: the one shift of the player's path closest on average to the ghost while the player
-  moves, found in 1/60 s steps and then fitted between the neighbouring steps, so a change of less
-  than a frame shows.
-- **Position P95 at the lag**, cm: the distance between the ghost and the player's path at that
-  shift, which includes the drift of the receiver's delay around it.
-- **Δv P50, P95 and P99 steady**, m/s: the change of horizontal velocity over 0.1 s, less the
-  player's own, on the player's steady motion, leaving out the observer's own frame hitches. One or
-  two episodes decide a run's P99; the P50 and P95 hold steadier.
-- **Jumps > 0.4 m/s per min** of that steady motion, and **Holes ≥ 0.3 s per min**: runs of frames
-  played past the newest state while the player runs.
-
-`--playhead` prints instead the two numbers that need the ghost's playhead, which only a self replica's
-or a live recording carries:
-
-- **E P95**, the position error at the ghost's playhead, cm: the horizontal distance between the
-  ghost and where the player was at the time the ghost plays.
-- **Extrapolating**, % of moving frames: frames played past the newest received state, over the
-  frames where the player or the ghost moves (a standing player sends nothing).
-
-The rig's `metrics.rs` keeps definitions of its own for its cells' bars: its best shift takes the
-smallest median 3D distance, and its `velocity_jump`, which `--perception` M1 shares, reads
-velocities over 0.05 s on every frame, turns and stops included. Compare neither with the numbers
-above. On the recordings the tests hold:
-
-| Recording | Lag: best shift → shared, ms | Δv P99: every frame → steady, m/s |
-| --- | --- | --- |
-| `clean__reverse` (a self replica) | 212 → 213 | 0.86 → 0.37 |
-| `clean`, median of the synthetic matrix | 129 → 128 | 5.00 → 3.88 |
-| `n2-nr`, median of the synthetic matrix | 309 → 306 | 4.66 → 3.40 |
-
-`self-replica-table.py --help` gives the exact definitions; the frames it leaves out around teleports are
-those of the playhead's numbers, the events and the perception metrics, not of the shared metrics above.
-`--cells` adds one row per recording.
-
-To compare layers, read every recording with the same definitions:
-
-```sh
-uv run local-harness/replication/replication_metrics.py <live trace dir | live pair dir | recording.jsonl | matrix dir>... --csv layers.csv
-```
-
-A live trace dir holds the two clients' `a.jsonl` and `b.jsonl` and `meta.json` from a measurement
-build. A live pair dir holds the two clients' recordings, `a.jsonl` by the one that moves and
-`b.jsonl` by the one that watches, and may hold a `meta.json` whose marks split the run by case. The
-script's docstring lists the fields it reads.
-
-A window of 50 s or more is measured in two parts: its first 25 s, the start, and the rest, the steady
-part that every metric without a `start_` prefix reads. A case starts on a new Pulse session of the
-sender, which registers each scene file, a clip or a step's sound, as it first plays it. A registration
-that arrives after the input that names it makes the server send the player's last position again under
-a later time, and the observer draws a stop and a dash. By 25 s of `s62` the files of its jog and its run
-are registered, and from there on a case jumps as often on a new session as on an older one. The 25 s
-count from the window's start: 26 s into a recording on its own, 25 s after the mark of a live run's case
-that follows another. The
-`start_` metrics tell how a remote player looks in its first seconds. An observer that stays connected across a
-case with a longer delay still draws the player with that delay as the next case opens, and its delay glides to the
-case's own for seconds: a run whose observer opens the case with the player in the other band gives no start,
-also with `--new-session`, but for a run of the rig, whose observer connects anew. A delay left over within one
-band still counts as the case's own start.
-The `start_` metrics are compared only over runs known to have played the case on a new session: a live run whose
-`meta.json` records a new flow of the sender for the case (the live runner's `cases[].flows`), a run of the rig,
-or any run with `--new-session`, and decide with five of those on each side. A start whose reference has fewer
-than five reads `too little live data` (with `live_runs`, how many it has) instead of a pass or a failure; the case
-and its window stay as they are. With fewer on the layer's side alone they decide nothing either.
-A shorter window, as a pause's, is measured whole. Where
-a case is measured in two parts, a run too short for that is left out and named, as one that stopped early.
-
-The lag is searched up to 0.9 s. A fit that ends there, or at 0 as when two wall clocks disagree, is no
-measurement: the lag and every
-metric read at it are then left empty. One fresh frame inside a stall leaves it one hole when either side of
-it lasts 0.3 s or more; a joined hole joins no third, so that states arriving at their rate, each drawn on one
-frame, make no one long hole. The observer may stay past the newest state through the player's turn or stand:
-the player's running again within such a stall adds to its hole after a turn, and after a stand is a hole
-of its own. A hole of 0.75 s or more is a hold, a link that delivers
-nothing while the player runs on: the lag is fitted outside it and the catch-up after it, and the row
-adds how long the ghost froze (`freeze_s`), how fast it was drawn after the release (`rel_peak`,
-`rel_dv_max`), how long it ran faster than the player (`rel_fast_s`), how late it arrived
-(`rel_late_s`) and how far it ran back or past (`rel_back_cm`, `rel_over_cm`). Several holds in one
-run count each, one ending where the next starts; a hold with time undrawn in it gives none of those
-numbers. A hold sets its corrections and tier changes off once, so they are also counted per hold
-(`corr025_per_hold`, `tier_per_hold`), which no length of the recording changes.
-
-A stop's overshoot is read over 0.8 s after it, inside a window that ends 1 s before the recording:
-a recording needs about 2.2 s of standing after its last stop (more at a lag past 0.2 s), or that stop
-counts in `stops_cut`, and `--write-reference` names the cases that have one. Where either side has such a
-stop, a stop overshoot is undecided unless it disagrees with every cut run at the value most in its favour (at
-least what that run's stops read, 0 without one, and at most without limit). The player moving again within
-those 0.8 s ends the reading 0.1 s before it does.
-
-Time in which the observer rendered frames without drawing the player, to the end of its recording and from
-5 s after both record, is left out of every metric and reported as `undrawn_share`. A metric whose field no frame records, as corrections in a recording
-without them, has no value (`null`) rather than 0.
-
-Each row also splits Δv by what the player did last within 3 s: `straight`, `after_stop` (moving
-again after standing for 0.2 s or more) and `after_turn` (heading changed by more than 20° within
-0.4 s, a reversal through zero speed included), with each part's P50, P95, P99 and seconds, so a
-tail that follows reversals reads apart from the noise of straight runs.
-
-`--cell` also prints the inputs as one cell, one case on one layer over its runs. A cell pools the
-runs: a percentile is taken over every run's points and a rate over every run's minutes, because on
-one run of about 20 s of steady motion one or two episodes decide Δv P99, and correction tails decide
-position P95. Beside each pooled value stands the median of the runs' own (`<metric>_med`). A stop
-overshoot is either a few centimetres or a rare episode of 20 cm or more, so a cell gives the median
-of the runs' largest overshoot and the share of runs past 20 cm. Each run's share of observer frames
-longer than 20 ms (`b_frames20_runs`) stands beside them: frames the 25 ms hitch rule keeps still let
-the observer draw past the newest state more often, so on lossy links with little jitter that share
-moves the jumps and Δv P99. A headless observer draws fewer such frames than a headed one, so its jumps
-on those links compare with a wider tolerance.
-
-`agree(layer, headed, case, shift, layer_name=...)` in the script tests a layer's cell against the headed
-two-client reference of the same case and build. Its thresholds, the `AGREE` table, come from the
-reference's run-to-run spread: each floor is the noise of the quietest case or the metric's quantum,
-and each fraction lies just above the worst noise of the median over the cases. Position is held to the
-spread of the case's own reference runs: s is the standard deviation of their own values, n how many
-have one and m how many of the layer's runs do. A cell of m runs, pooled, falls by chance within
-2.5 s √(1/m + 1/n) of the reference's P50 and 3 s √(1/m + 1/n) of its P95 on every case of three live
-references but one (bootstrapped for m = 5 and 20, at the 95th percentile), where a fraction of the
-value was tighter than a lossy link's spread and looser than a clean one's. When one reference run holds
-most of s (without it s is under half) and the verdict with it differs from the one on the spread and
-the pooled value without it, the metric is left undecided and names that run: a broken run and a link whose tail one run of a few
-catches look alike there, and only more runs tell them apart.
-
-| Metric | Compared | Agrees when the difference is at most |
-|---|---|---|
-| Δv P99 steady | pooled | max(1.4 m/s, 30 %); 45 % on `wifi-spike` and `dl-burst`, where a few loss episodes make it |
-| Jumps per min | pooled | max(8, 20 %); a headless observer's on `n3` and `dl-burst`, max(8, 35 %) |
-| Position P95 | pooled | max(1.4 cm, 3 s √(1/m + 1/n)), on every case |
-| Position P50 | pooled | max(0.3 cm, 2.5 s √(1/m + 1/n)), on every case |
-| Lag | median of runs | 17 ms, after the layer's constant shift when one is given; `--lag-shift fit` takes the median of its differences over cases |
-| Holes ≥ 0.3 s per min | pooled | 0 if the reference has none, else max(2.5, 45 %); max(4, 70 %) on `n3` |
-| Longest hole | median of runs | max(80 ms, 45 %), deciding only with ten runs on each side |
-| Stop overshoot | median of runs | max(4 cm, 50 %); only reported on `n3` and `mobile-4g-both`, where it is bimodal |
-| Runs overshooting > 20 cm | share | 50 points, also where the reference has none: one run of five moves the share by 20 |
-| Back steps per min | pooled | max(5, 50 %) |
-| Straight back steps per min, while the player keeps 0.5 m/s or more, a slow ride on a platform included | pooled | max(1, 50 %) |
-| Longest back step | median of runs | only reported |
-| Corrections > 0.25 m per min | pooled | max(2.5, 30 %); 50 % on `n3` |
-| Tier changes per min | pooled | max(4, 35 %) |
-| On the `pause-*` cases of 1 s or more, in place of the two rates above: | | |
-| Corrections, tier changes per hold | pooled | max(0.5, 30 %) |
-| Freeze | median of runs | max(0.1 s, 5 %) |
-| Peak speed after the release | median of runs | max(1 m/s, 10 %); only reported on `pause-3.0` |
-| Largest Δv after the release | median of runs | max(1.5 m/s, 15 %); only reported on `pause-3.0` |
-| Time drawn faster than the player | median of runs | max(0.1 s, 10 %) |
-| Arrival after the player stopped | median of runs | max(0.1 s, 10 %) |
-| Run back after the release | median of runs | max(5 cm, 50 %); 80 % on `pause-3.0` |
-| Run past the player's farthest point | median of runs | max(4 cm, 50 %) |
-| Share of time undrawn | pooled | 0.2 points |
-| Pulse resyncs per run | median of runs | max(2, 30 %) |
-| Disconnect share (binary outcomes) | share | exactly equal |
-| On the start, the first 25 s of a window of 50 s or more: | | |
-| Jumps per min | pooled | max(16, 55 %) |
-| Δv P99 steady | pooled | max(1.5 m/s, 45 %); only reported on `home-wifi-both` |
-| Position P95 | pooled | max(2.3 cm, 3 s √(1/m + 1/n)) over the runs on a new session, on every case |
-| Lag | median of runs | 17 ms, as above; only reported on `bloat-up` |
-| Back steps per min | pooled | max(7, 50 %) |
-| Largest stop overshoot | median of runs | max(4 cm, 50 %); only reported on `bloat-up` and `mobile-4g-both` |
-| Holes of 0.3 s or more per min | pooled | max(3.5, 80 %); only reported on `bloat-up` |
-| Corrections past 0.25 m per min | pooled | max(4, 70 %) |
-| Band changes per min | pooled | max(5, 35 %) |
-| Share of time undrawn | pooled | 0.2 points |
-| With fewer than five headed runs on a new session | | `too little live data`, never a pass or a failure |
-
-The steady part of `s62` is 31 s, so on `n3`, `dl-burst` and `mobile-4g-both`, where a few loss episodes
-decide them, the jumps and Δv P99 need ten runs on each side. Even then two pools of ten headed runs differ in
-jumps by up to 36 to 52 % (95th percentile, bootstrap), past the tolerance of 20 %: read one failure there
-beside the other metrics, or record more runs.
-
-Percentages are of the reference's value. A comparison counts only with at least five runs on each
-side that have a value of the metric (ten for the longest hole, whose median of five runs one lossy run
-moves, and for the jumps and Δv P99 on `n3`, `dl-burst` and `mobile-4g-both`); with fewer, `agree` reports how it would stand without deciding. A layer with enough runs, more of
-whose repeats or holds lack a value than of the reference's, does not agree. Resyncs and disconnects
-come from the session, not the recordings, so the caller adds them to a cell (`cell(raws, extra)`).
-
-The reference is a JSON file with one cell per case: its values, the spread of the runs' own, the
-number of runs, the builds it was recorded on, the length of the start (`warmup_s`) and of the shortest
-window that has one (`start_window_s`); a file with others is refused. Write it from the headed runs, then test a layer's
-runs of the same cases against it:
-
-```sh
-uv run local-harness/replication/replication_metrics.py <headed run>... --min-fps 58 --write-reference reference.json --sha client=<sha> --sha server=<sha>
-uv run local-harness/replication/replication_metrics.py <layer's run>... --min-fps 58 --reference reference.json
-```
-
-A run's case is its mark's label up to `#`, or without marks the file name up to `__`; the rest of the
-name, but a trailing `_s<seed>`, must be the same in each recording of a case, so a self replica's
-scenarios of one condition (`clean__reverse`, `clean__stops`) are refused as repeats of one case. Where a case's
-repeats in one input are all shorter than 30 s, a pause's, and others follow the first (`#0`), only the time undrawn
-of that first one counts: an observer connected since the case before still draws it at the delay that case left. The check prints
-a line per case and metric and exits 1 when a metric disagrees or more of the layer's repeats or holds lack it, and 3
-when a case is not in the reference, is played otherwise than there, has a metric that would fail but too
-few runs to decide it, or has too few runs to decide any
-metric, when one reference run holding most of the spread leaves position after the start undecided, when the reference
-lacks a value the layer has or neither side has a lag, when an input gave no window to measure or stopped
-early (under 80 % of the reference runs' length, 40 % on a pause, or fewer repeats of its case than
-the reference's run with the most), when the runs' windows fall on both sides of 30 s (position
-leaves out the first 8 s only of a window that long, so it is not compared), or when a case of the
-reference has no input (`--subset` allows that). An input it cannot read exits 2, and so does a reference in
-another format: write that one again from its recordings. It allows no constant lag
-shift unless `--lag-shift` gives one. The docstring describes the file and the other options.
-
-A 0 judges the ghost while the player moves, on the motion the observer drew without a hitch. It says
-nothing of what the ghost does while the player stands: M8 of the self-replica table's `--perception`
-reads that from a recording or a live pair. Nor does the observer's frame rate decide anything:
-`hitch_share`, `steady_s` and `b_fps` say how much motion was left out (run the inputs once without
-`--reference` to see them), and `--min-fps` leaves slow observers out of the check as it does of the
-reference. The lag is judged by the runs' median, so fewer than half of them can be drawn later without
-a failure. Not detected yet, since the reference would need to keep more: a run whose player stopped
-moving early while the recording ran on is judged on the motion it has (only the window's length is
-compared); corrections and band changes a minute count standing time too, so a longer stand dilutes
-them; and outside the pauses a freeze of several seconds in a minority of runs passes where the
-reference has holes of its own (a hole over 0.3 s counts once, however long, and the number of holds
-is not compared). Nor is a speed ripple that repeats with the states (every 0.1 s, or a whole fraction
-of it): it cancels in the velocity change and the jumps, which are read over 0.1 s. M3 of the
-self-replica table's `--perception` shows it, from a recording or a live pair.
+Compare none of these with the rig's `cell` lines: its `metrics.rs` keeps definitions of its own for its cells'
+bars, a best shift by the median 3D distance and velocity changes on every frame, turns and stops included.
 
 `--events` adds the movement's events: stops, turns and jumps, found on the player's path and measured on
 the ghost at its playhead. It prints a summary row per recording (with `--before`, `before → after`) and
@@ -420,10 +210,59 @@ To compare two builds live, run both arms alike, so that only the change differs
   native clients over ENet as well, as the desktop client ships too.
 - **At least five boots per arm, alternating.** Start a fresh pair of clients for each run,
   alternating the arms (main, PR, main, PR, …), and compare the arms' pooled cells
-  (`replication_metrics.py --cell`) by the `AGREE` thresholds in "The self replica" above.
+  (`replication_metrics.py --cell`) by the tolerances and run counts in
+  [Comparing layers](#comparing-layers). A smaller difference is noise.
 
 Not adopted, because the reference is a headed observer and samples use the frame's own clock:
 render-free clients as the reference, and the time the console returns a sample as its frame clock.
+
+### Comparing layers
+
+`replication_metrics.py` reads the recordings of every layer with one set of definitions:
+
+```sh
+uv run local-harness/replication/replication_metrics.py <live trace dir | live pair dir | recording.jsonl | matrix dir>... [--csv layers.csv] [--cell]
+```
+
+It prints a row per window, and with `--cell` all of them pooled as one cell. `--help` defines the inputs, the
+windows and every metric. To read a row:
+
+- A window of 50 s or more is measured in two parts. The `start_` metrics tell how a remote player looks in
+  its first 25 s, while the server still learns the sender's scene files; every other metric covers the rest.
+- An empty value (`null`) is no measurement, never a 0, as when no frame records the field or the lag's fit ends
+  at the edge of its search.
+- Time in which the observer did not draw the player is left out of every metric and reported as `undrawn_share`.
+- A stop needs about 2.2 s of standing after it to read its overshoot; one with less counts in `stops_cut`.
+- An observer with fewer frames over 20 ms, as a headless one, jumps less on lossy links with little jitter:
+  compare `b_frames20_runs` beside the jumps.
+
+Write a reference from headed two-client runs, then test a layer's runs of the same cases against it:
+
+```sh
+uv run local-harness/replication/replication_metrics.py <headed run>... --min-fps 58 --write-reference reference.json --sha client=<sha> --sha server=<sha>
+uv run local-harness/replication/replication_metrics.py <layer's run>... --min-fps 58 --reference reference.json
+```
+
+The check prints a line per case and metric, with `why` where it does not decide. It exits 0 when the layer
+agrees, 1 when a metric disagrees, 3 when something could not be judged and 2 when a file could not be read;
+`--help` lists the causes of each. The tolerances are the `AGREE` table in the script, each beside the spread of
+headed runs it comes from. A metric decides with five runs on each side, or ten for the longest hole and, on
+`n3`, `dl-burst` and `mobile-4g-both`, for the jumps and Δv P99. Even two pools of ten headed runs differ in jumps
+there by up to 36 to 52 % (95th percentile, bootstrap), past the tolerance of 20 %: read one failure there beside
+the other metrics, or record more runs. A start needs five runs on a new Pulse session, and reads `too little live
+data` where the reference has fewer.
+
+A 0 judges the ghost while the player moves, on the motion the observer drew without a hitch. It does not cover:
+
+- the ghost while the player stands (M8 of the self-replica table's `--perception` reads it), and a speed ripple
+  that repeats every 0.1 s or a whole fraction of it, which cancels in Δv and the jumps (M3 there shows it);
+- the observer's frame rate: `hitch_share`, `steady_s` and `b_fps`, printed without `--reference`, say how much
+  motion was left out, and `--min-fps` leaves slow observers out;
+- a lag drawn later in fewer than half of the runs, since the lag is judged by their median;
+- a run whose player stopped moving early while the recording ran on: only the window's length is compared;
+- corrections and band changes diluted by a longer stand, since their minutes count standing time;
+- outside the pauses, a freeze of several seconds in a minority of runs where the reference has holes of its own:
+  a hole of 0.3 s or more counts once however long, and holds are not compared.
 
 ## Sources
 
@@ -461,12 +300,6 @@ jump, and merges back a live pair split from one recording; the dry run checks t
 timelines. `tooling/tests/test_bevy_self_replica_table.py` runs the self-test, measures each event
 and perception metric on recordings with known errors, and holds the table of a fixed self-replica
 matrix to the same bytes, so the other options cannot move the self replica's numbers.
-`tooling/tests/test_bevy_replication_metrics.py` measures a live trace, a live pair and a recording of
-one trajectory alike, reads the lag of a link held for 2 s, writes and checks a reference file, fits a known delay to the millisecond, puts a known disturbance in the right part
-of Δv and a disturbed start in the `start_` metrics alone, and checks each threshold of `AGREE` at its edge.
-
-A live comparison of two builds decides only with at least five alternating boots per arm, ten for the jumps
-and Δv P99 on `n3`, `dl-burst` and `mobile-4g-both`. The
-arms differ when their pooled cells differ by more than the reference's run-to-run spread, as the
-`AGREE` table in "The self replica" sets it for Δv P99 steady, position P95 and the lag. A smaller
-difference is noise; Δv P50 and P95, which single episodes move less, stand beside it.
+`tooling/tests/test_bevy_replication_metrics.py` measures one trajectory alike from a live trace, a live pair and
+a recording, puts known disturbances in the metrics they belong to, writes and checks a reference file, and
+checks each tolerance of `AGREE` at its edge.
