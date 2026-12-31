@@ -355,6 +355,12 @@ impl Fx {
             let f = items::parse_filters(&pairs).unwrap();
             let catalog = items::parse_catalog_items_params(&pairs);
             let expected = {
+                // Reuse plans for the reference page and count across the grid.
+                // The production read below still chooses its own plans.
+                sqlx::raw_sql("SET LOCAL plan_cache_mode = force_generic_plan")
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
                 let (sql, args) = items::build_items_query(
                     &f,
                     &served,
@@ -382,6 +388,10 @@ impl Fx {
                     .await
                     .unwrap()
                     .get("count");
+                sqlx::raw_sql("SET LOCAL plan_cache_mode = auto")
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
                 (grid_rows(&rows), total)
             };
             let (rows, total) = items::items_rows(
