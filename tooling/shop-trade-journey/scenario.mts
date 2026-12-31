@@ -22,7 +22,7 @@ import { emailFunds, reconcileEmail, type Mainnets } from "./lib/email-funds.mts
 import { mailFor, type EmailAccount, type Mail } from "./lib/email.mts";
 import { guarded, launchWithGraphics } from "./lib/browser.mts";
 import { journeyEnv, parseItem, parseTopup } from "./lib/env.mts";
-import { COVER_ADDRESSES, Evidence, recordHash, saveRecord, saveRun, purchasePictures, newFolder, runFolder, untraced } from "./lib/evidence.mts";
+import { appendLate, COVER_ADDRESSES, Evidence, recordHash, saveRecord, saveRun, purchasePictures, newFolder, runFolder, untraced } from "./lib/evidence.mts";
 import { TWO_OF_EACH, amountFrom, loopbackAnvil, rpcNodes, walletTransport, type Nodes, fundsOf, planTopUps, permissionFees, readFees, relayBalance, targetFunds, topUp, treasuryShortfall, type ChainClient, type Funds } from "./lib/funding.mts";
 import { duplicatePurchase } from "./lib/listing-states.mts";
 import { cancelledLocal, localSettings, preparePurchase, protectPurchase, type LocalRun } from "./lib/cancelled-gate.mts";
@@ -379,15 +379,15 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
       await evidence.close(async (r) => {
         const around = await relayAround(r.steps.flatMap(s => s.tx));
         // Read once the windows are closed, when no page can send anything any more.
-        if (localPurchase?.lock.state.duplicates) r.late = [r.late, duplicatePurchase].filter(Boolean).join(" ");
+        if (localPurchase?.lock.state.duplicates) appendLate(r, duplicatePurchase);
         else if (localPurchase && b.cut.length) r.blocked ??= "Repeat the isolated run. " + b.cut.join(". ");
         if (localPurchase && (b.wallet.submissions || b.wallet.bound.length))
-          r.late ??= "An unexpected transaction left the isolated wallet";
-        if (scenario.id === "UC-22e" && a.cut.length) r.late ??= a.cut.join(". ");
+          appendLate(r, "An unexpected transaction left the isolated wallet");
+        if (scenario.id === "UC-22e" && a.cut.length) appendLate(r, a.cut.join(". "));
         if (store && (a.cut.length || a.wallet.submissions || a.relay.length > 1))
-          r.late ??= "Unexpected wallet or relay request during the Store purchase";
+          appendLate(r, "Unexpected wallet or relay request during the Store purchase");
         if (scenario.polygonFirst && people.some(x => x.cut.length || x.wallet.submissions || x.wallet.bound.length))
-          r.late ??= "Unexpected wallet or relay request during the Polygon check";
+          appendLate(r, "Unexpected wallet or relay request during the Polygon check");
         if (check) await reconcileEmail(r, a, people.filter(x => x !== a), check);
         if (balances) r.unsent = await nothingSent(balances, leaked(people));
         if (o.gas) r.spend = spendOf(r, [...(on === AMOY ? ["the relay"] : []), "the treasury"]).map((s) => (s.payer === "the relay" ? { ...s, ...around } : s));

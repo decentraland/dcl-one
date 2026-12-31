@@ -11,7 +11,7 @@ import { whyStop } from "./mode.mts";
 import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_RENTALS } from "./contracts.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 import { PREPARE_HATS } from "./creator.mts";
-import { costBy, planOf, relayCalls, SENDS, shortOf, WITH_ESTATES, type Price, type Start, type Wallet } from "./plan.mts";
+import { costBy, costOf, measured, planOf, relayCalls, SENDS, shortOf, WITH_ESTATES, type Price, type Start, type Wallet } from "./plan.mts";
 import type { Scenario } from "./scenarios.mts";
 
 it("plans the one changed Store charge and three bids with cancellation on the local chains", async t => {
@@ -109,6 +109,12 @@ it("plans just the three mask actions, including the fee and the final permissio
 
 const NOW: Price = { gwei: 100, how: "usual" };
 const MOST: Price = { gwei: 200, how: "high" };
+it("estimates a relayed Credits purchase of two items without marking it as measured", () => {
+  const call = "relayed: pay for two with Credits";
+  assert.equal(measured(call), false);
+  assert.equal(costOf(call, { gwei: 70, how: "usual" }), 0.06251);
+  assert.equal(costOf(call, { gwei: 70, how: "high" }), 0.07);
+});
 const plan = (ids: string, start = both(), price = NOW) => planOf(casesOf(ids), start, TARGET, { Amoy: price, Sepolia: { gwei: 0, how: "usual" } });
 const sent = (ids: string, start?: Start) => plan(ids, start).flatMap((e) => e.sends.map((t) => `${e.id} ${t.part}: ${t.by}, ${t.gas}${t.spare ? " (spare)" : ""}`));
 

@@ -218,13 +218,21 @@ describe("cancelLeftOpen", () => {
     x.relay.push({ status: 200, hash: `0x${"1".padStart(64, "0")}` });
     assert.deepEqual([await cancelLeftOpen(c, x), calls.length], [{ cancelled: 0, left: [] }, 1]);
   });
+  it("only looks for a timed-out receipt when the relay parser identified a hash", async () => {
+    const { c, x, calls, wallet } = chain();
+    const trade = signed("ab");
+    wallet.signed.push(trade);
+    x.relay.push({ status: 504, hash: null, message: "transaction 0x" + "1".padStart(64, "0") });
+    calls.push({ to: MARKETPLACE, data: cancelCall(SIGNER, trade) });
+    assert.equal((await cancelLeftOpen(c, x)).cancelled, 1);
+  });
   for (const result of ["success", "reverted", "timeout", "unrelated"] as const) {
     it(`checks the transaction named in a relay 504 before cancelling (${result})`, async (t) => {
       const { c, x, calls, wallet } = chain();
       const trade = signed("ab");
       wallet.signed.push(trade);
       const hash = `0x${"1".padStart(64, "0")}` as Hex;
-      x.relay.push({ status: 504, hash: null, message: `transaction ${hash} may have been broadcast: its send did not finish` });
+      x.relay.push({ status: 504, hash: null, unconfirmed: hash });
       calls.push({ to: MARKETPLACE, data: cancelCall(SIGNER, result === "unrelated" ? signed("cd") : trade) });
       const wait = c.chain.waitForTransactionReceipt;
       const checked: { hash: Hex; timeout?: number; calls: number }[] = [];
@@ -248,7 +256,7 @@ describe("cancelLeftOpen", () => {
       const { c, x, wallet, calls } = chain();
       const trade = signed("ab");
       const hash = ("0x" + "1".padStart(64, "0")) as Hex;
-      x.relay.push({ status: 504, hash, message: "timed out" });
+      x.relay.push({ status: 504, hash: null, unconfirmed: hash });
       if (mismatch === "discount") {
         const creator = testnetWallet({ key: KEY });
         await creator.request({ method: "eth_signTypedData_v4", params: [SIGNER, JSON.stringify(discount())] });

@@ -90,11 +90,21 @@ it("saves a named relay timeout for reconciliation without confirming a console 
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "transactions.json");
   const { actor, relays } = await opened(false);
-  const journey = recordJourney(file, [actor]);
+  const other = (await opened(false)).actor;
+  other.name = "B";
+  const logs: string[] = [];
+  t.mock.method(console, "error", (line: string) => logs.push(line));
+  const journey = recordJourney(file, [actor, other]);
   const hash = "0x" + "4a".repeat(32);
   relays().answers(504, { message: "transaction " + hash + " may have been broadcast: private details" });
   await new Promise(resolve => setImmediate(resolve));
   const saved = () => JSON.parse(readFileSync(file, "utf8"));
+  for (const { wallet } of [actor, other]) {
+    await assert.rejects(wallet.beforePayment!(), new RegExp(hash));
+    assert.throws(() => wallet.allows!({} as never), new RegExp(hash));
+  }
+  assert.ok(logs.some(line => /reconcile/i.test(line) && line.includes(hash)));
+  assert.doesNotMatch(logs.join(" "), /private details/);
   assert.deepEqual(saved().unconfirmed, [{ hash, by: "the relay, for A" }]);
   assert.deepEqual(await allSent(actor, 10), [null]);
   assert.equal(actor.relay[0]!.hash, null);
