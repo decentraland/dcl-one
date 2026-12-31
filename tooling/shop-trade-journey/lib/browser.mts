@@ -26,7 +26,11 @@ export function launch(): Promise<Browser> {
  * The same, drawing with a Mac's own graphics. Software drawing, which headless Chromium does otherwise, can hold a page
  * with a 3D preview for half a minute before it leaves for the next one.
  */
-export function launchWithGraphics(): Promise<Browser> {
+export function launchWithGraphics(inWorld = false): Promise<Browser> {
+  if (inWorld) return chromium.launch({
+    channel: "chrome", headless: true,
+    args: ["--force-high-performance-gpu", "--mute-audio", "--autoplay-policy=no-user-gesture-required", "--disable-background-networking"],
+  });
   return process.platform === "darwin" && !process.env.CHROMIUM_BIN ? chromium.launch({ channel: "chromium", args: ["--use-angle=metal"], headless: true }) : launch();
 }
 

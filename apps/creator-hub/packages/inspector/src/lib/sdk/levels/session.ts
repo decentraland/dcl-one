@@ -25,10 +25,12 @@ import { getChanges, isSameOverride, recordChanges, recordDifferences } from './
 import { getChildren, getLinks, getTransforms, getTree, toEntityMap } from './links';
 import { getNames, NAME, readPart } from './parts';
 import { getAt, setAt } from './paths';
+import type { Incoming, SceneLevels } from './library/incoming';
 import { readInputs, refreshInputs } from './scripts';
 import type { Levels } from './sync';
 import { guardParts } from './switch';
 import { applySync, contains, findLoops, planSync, syncLevels } from './sync';
+import { addSceneTags, hasNewTags } from './tags';
 import { createNamer, writeCopies, writeValues } from './write-copies';
 
 type Sdk = Pick<SdkContextValue, 'engine' | 'operations'>;
@@ -228,6 +230,58 @@ export function createLevelSession(
     return level;
   };
 
+  /** Throws when `parent` can't get anything. */
+  const checkParent = (parent: Entity) => {
+    if (findCopy(engine, parent)) throw new Error('Nothing can be added inside a copy');
+  };
+
+  const place = (id: string, position: Vector3Type, parent: Entity = engine.RootEntity): Entity => {
+    const level = getLevel(id);
+    if (!canPlace(id)) throw new Error('A level can’t have a copy of itself inside');
+    checkParent(parent);
+    const Nodes = engine.getComponent(EditorComponentNames.Nodes) as EditorComponents['Nodes'];
+    const top = engine.addEntity();
+    getTransforms(engine).create(top, { parent, position });
+    getNames(engine).create(top, { value: createNamer(engine)(level.name) });
+    Nodes.createOrReplace(engine.RootEntity, { value: pushChild(engine, parent, top) });
+    writeCopies(engine, [{ top, level, link: null }]);
+    operations.updateSelectedEntity(top);
+    return top;
+  };
+
+  /** Brings levels from outside into the scene with their files, and does `edit`. */
+  const bring = async (prepare: (scene: SceneLevels) => Promise<Incoming>, edit?: () => void) => {
+    // Which paths are taken is only known once the files were read.
+    if (!state.isLoaded) await load();
+    const { levels: before } = state;
+    const incoming = await prepare({ levels: before, taken: [...contents.keys()] });
+    const { move, versions: made } = incoming;
+    remember([...made, ...move.versions.values()]);
+    const { levels, skipped } = syncLevels(
+      new Map([...move.levels, ...incoming.levels.map(level => [level.id, level] as const)]),
+      getVersion,
+    );
+    const changed = [...levels.values()].filter(level => before.get(level.id) !== level);
+    // The levels come last: one is only there when all it needs is.
+    const files = new Map([
+      ...incoming.pickFiles(changed),
+      ...changed.map(level => [level.path, saveLevel(level).content] as const),
+    ]);
+    const moved = new Set([...move.versions.values()].map(({ id }) => id));
+    // Without a change of the scene, the files are an undo step of their own, which must not wait
+    // for one. The copies that get up to date are counted by `update`.
+    const changesScene =
+      !!edit ||
+      hasNewTags(engine, incoming.levels) ||
+      findCopies(engine).some(({ link }) => moved.has(link.level));
+    const editScene = () => {
+      move.applyTo(engine);
+      edit?.();
+      addSceneTags(engine, incoming.levels);
+    };
+    await update(levels, files, { skipped, edit: changesScene ? editScene : undefined });
+  };
+
   const canPlace = (id: string) =>
     within === undefined || (id !== within && !contains(state.levels, id, within));
 
@@ -366,19 +420,35 @@ export function createLevelSession(
       }),
 
     /** Places a copy. The caller dispatches. */
-    place(id: string, position: Vector3Type, parent: Entity = engine.RootEntity): Entity {
-      const level = getLevel(id);
-      if (!canPlace(id)) throw new Error('A level can’t have a copy of itself inside');
-      if (findCopy(engine, parent)) throw new Error('Nothing can be added inside a copy');
-      const Nodes = engine.getComponent(EditorComponentNames.Nodes) as EditorComponents['Nodes'];
-      const top = engine.addEntity();
-      getTransforms(engine).create(top, { parent, position });
-      getNames(engine).create(top, { value: createNamer(engine)(level.name) });
-      Nodes.createOrReplace(engine.RootEntity, { value: pushChild(engine, parent, top) });
-      writeCopies(engine, [{ top, level, link: null }]);
-      operations.updateSelectedEntity(top);
-      return top;
-    },
+    place,
+
+    /**
+     * Adds a level from outside the scene and places a copy of it, as one undo step. When the scene
+     * has that level, it is a copy of the scene's. Returns the copy.
+     */
+    placeIncoming: (
+      id: string,
+      prepare: (scene: SceneLevels) => Promise<Incoming>,
+      position: Vector3Type,
+      parent: Entity = engine.RootEntity,
+    ) =>
+      enqueue(async () => {
+        checkParent(parent);
+        let top!: Entity;
+        const edit = () => void (top = place(id, position, parent));
+        if (!state.isLoaded) await load();
+        if (state.levels.has(id)) {
+          const editWithTags = () => {
+            edit();
+            addSceneTags(engine, [getLevel(id)]);
+          };
+          await update(state.levels, new Map(), { edit: editWithTags });
+        } else await bring(prepare, edit);
+        return top;
+      }),
+
+    /** Gives levels of the scene, and all their copies, the version from outside. */
+    replace: (prepare: (scene: SceneLevels) => Promise<Incoming>) => enqueue(() => bring(prepare)),
 
     /** Adds what was copied, also from another tab, as one undo step. */
     paste: (clip: Clip) =>
@@ -424,7 +494,7 @@ export function createLevelSession(
           throw new Error('Update this copy before you change its level');
         }
         const applied = override ? [override] : copy.link.overrides;
-        const { engine: own, nextPart } = saveLevel(level).level;
+        const { engine: own } = saveLevel(level).level;
         const entities = toEntityMap(copy.link);
         const read = readForLevel(engine, entities);
         const ownTokens = createTokens(
@@ -463,7 +533,7 @@ export function createLevelSession(
           writeValues(own, part as Entity, values, before, ownTokens, () => 0 as Entity);
         }
         recordChanges(own, changes, getVersion, new Set());
-        const saved = saveLevel({ ...level, engine: own, nextPart });
+        const saved = saveLevel({ ...level, engine: own });
         remember([saved.level]);
         const synced = syncLevels(new Map([...state.levels, [level.id, saved.level]]), getVersion);
         await update(synced.levels, new Map([[level.path, saved.content], ...synced.files]), {

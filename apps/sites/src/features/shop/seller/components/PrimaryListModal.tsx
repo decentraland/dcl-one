@@ -5,19 +5,24 @@
 // item's remaining supply, and the first listing from a collection first lets the marketplace mint it (a
 // one-time, gasless approval). The creator is paid in MANA.
 
+import type { Exit } from "@shop/checkout/chain/attempts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { useLinkClickHandler } from "react-router";
 
 import { Alert, Button, CartItem, GeneralVerified, InputWebCreatorTools, ItemThumb, Modal, cardRarity } from "@dcl/one-ui";
 import { useCreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { shortAddress } from "@shop/model/address";
 import { sameAddress } from "@shop/model/address";
 import type { ChainId } from "@shop/model/chain";
 import { CENTS_PER_CREDIT, formatUsd, usdCents } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
-import { useShopProvider, useSignsInApp, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
+import { PayFeeBody, payOffer } from "../../market/components/payFee";
+import { retryOf, TryAgainBody } from "../../market/components/tryAgain";
+import { useRelaysOnly, useShopProvider, useSignsInApp, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
 import { createPrimaryUsdPeggedListing, ensureMinter, isMarketplaceMinter, primaryListingUses, usdCentsToUsdWei } from "../../market/lib/trades";
+import { confirmItemListed } from "../../market/lib/confirmed-sales";
 import { WalletAccountChangedError } from "../../market/lib/tx";
 import type { PublishableItem } from "@shop/market/collections";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
@@ -44,6 +49,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
   const provider = useShopProvider({ managed: true });
   const block = useWalletBlock("Putting an item on sale", { managed: true });
   const inApp = useSignsInApp();
+  const relayOnly = useRelaysOnly();
   const formId = useId();
   const [credits, setCredits] = useState("");
   const write = useWrite(false, { flow: "put_on_sale", chainId });
@@ -66,6 +72,78 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
   // The one rule for publishing, for the button and for the form (Enter in the price submits it too).
   const canPublish = valid && !write.busy && enabled !== null;
   const asset = <CartItem art={<ItemThumb image={item.thumbnail || undefined} rarity={cardRarity(item.rarity)} size={137} />} title={item.name} creator={creatorName ? { name: `By ${creatorName}` } : undefined} price={null} />;
+
+  /** `paying`: the wallet whose owner chose to send the collection's approval and pay the fee. The listing is only signed. */
+  function publish(paying?: Eip1193Provider, exit?: Exit) {
+    const wallet = paying ?? provider;
+    if (!wallet) return;
+    // What this press showed: "ready" promised no approval, so one found missing now is not asked for on it.
+    const shownReady = enabled === true;
+    let approvalNotShown = false;
+    void (async () => {
+      const done = await write.run("Enabling sales for this collection…", "On sale.", async (progress, review) => {
+        const approval = await ensureMinter({
+          provider: wallet,
+          review,
+          account: account ?? undefined,
+          contractAddress: item.contractAddress,
+          chainId,
+          paid: !!paying,
+          beforeEnable: () => {
+            if (shownReady) throw new ApprovalNotShownHereError();
+          },
+        }).catch(async (error: unknown) => {
+          if (error instanceof ApprovalNotShownHereError) {
+            // The dialog now shows the approval, and asks for it on its own press.
+            approvalNotShown = true;
+            await qc.cancelQueries({ queryKey: minterKey, exact: true });
+            qc.setQueryData(minterKey, false);
+          }
+          throw error;
+        });
+        // The collection lets the Shop mint it from here: a retry after a declined signature is one step.
+        // A read still in flight started before the approval, so it is dropped rather than left to overwrite this.
+        await qc.cancelQueries({ queryKey: minterKey, exact: true });
+        qc.setQueryData(minterKey, true);
+        progress(inApp ? "Signing the listing…" : "Sign the listing in your wallet…");
+        const expiresAtMs = now() + SIX_MONTHS_MS;
+        // The listing as confirmed here: every remaining unit of this item, at this price, paid to this account.
+        const confirmed = confirmIntent({
+          kind: "listing",
+          account: account ?? "",
+          chainId,
+          asset: { kind: "item", contract: item.contractAddress, itemId: BigInt(item.blockchainItemId) },
+          price: { kind: "usdPegged", wei: BigInt(usdCentsToUsdWei(value * CENTS_PER_CREDIT)) },
+          beneficiary: account ?? "",
+          uses: primaryListingUses(item.remainingSupply),
+          expiresAtMs,
+        });
+        const trade = await createPrimaryUsdPeggedListing({
+          provider: intentProvider(wallet, confirmed, () => review.live()),
+          review,
+          account: account ?? undefined,
+          item: { contractAddress: item.contractAddress, itemId: item.blockchainItemId, chainId },
+          usdCents: value * CENTS_PER_CREDIT,
+          uses: item.remainingSupply,
+          expiresAtMs,
+        }).catch((e: unknown) => {
+          // The collection's approval went out on this press, so it isn't said that nothing did: the next one asks for the listing alone.
+          if (inApp && approval !== null && e instanceof WalletAccountChangedError) throw new Error("Your sign-in changed before the last step was sent. Try again.", { cause: e });
+          throw e;
+        });
+        progress("Publishing your item…");
+        const created = await postListingWithRetry(trade, { review });
+        if (account) confirmItemListed({ account, contractAddress: item.contractAddress, itemId: item.blockchainItemId, priceCredits: value, tradeId: created.id });
+        // What an import left unlisted is for sale again.
+        if (account) settleMoving(account, (m) => sameAddress(m.contractAddress, item.contractAddress) && m.itemId === item.blockchainItemId);
+        await qc.invalidateQueries({ queryKey: ["store-sale-state"] });
+        await qc.invalidateQueries({ queryKey: ["collection-sale-state"] });
+        return created.id;
+      }, exit);
+      // Not a failure to show: the dialog changed to the approval it needs.
+      if (!done && approvalNotShown) write.reset();
+    })();
+  }
 
   // A wallet that changes mid-write keeps the dialog open on the write's progress: closing it would end the write.
   if (block || !provider)
@@ -107,6 +185,35 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
         </p>
       </Modal>
     );
+  // Only the collection's approval goes through the relay. An account that only relays, such as an email one, never pays a fee.
+  const offer = write.state.kind === "failed" && !relayOnly ? payOffer(write.state.error) : null;
+  if (offer)
+    return (
+      <Modal layout="purchase" title={title} subtitle={subtitle} closeOnBackdrop={false} onClose={onClose}>
+        <PayFeeBody
+          testId="shop-primary-pays"
+          chainId={chainId}
+          offer={offer}
+          unavailable="Enabling sales for this collection with no network fee isn't available right now, and nothing was sent."
+          onLater={onClose}
+          onFails={write.fail}
+          onEnds={write.reset}
+          send={(from) => publish(from, offer.call.exit)}
+          after={<p className={styles.note}>This only enables sales for “{item.collectionName}”. You sign the listing in the next step.</p>}
+        >
+          {asset}
+        </PayFeeBody>
+      </Modal>
+    );
+  const exit = write.state.kind === "failed" ? retryOf(write.state.error) : null;
+  if (exit)
+    return (
+      <Modal layout="purchase" title={title} subtitle={subtitle} closeOnBackdrop={false} onClose={onClose}>
+        <TryAgainBody testId="shop-primary-warned" check="wait" exit={exit} chainId={chainId} onClose={onClose} onRetry={() => publish(undefined, exit)} onEnds={write.reset}>
+          {asset}
+        </TryAgainBody>
+      </Modal>
+    );
   return (
     <Modal
       layout="purchase"
@@ -138,71 +245,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
         aria-label={`Put ${item.name} on sale`}
         onSubmit={(e) => {
           e.preventDefault();
-          if (!canPublish) return;
-          // What this press showed: "ready" promised no approval, so one found missing now is not asked for on it.
-          const shownReady = enabled === true;
-          let approvalNotShown = false;
-          void (async () => {
-            const done = await write.run("Enabling sales for this collection…", "On sale.", async (progress, review) => {
-              const approval = await ensureMinter({
-                provider,
-                review,
-                account: account ?? undefined,
-                contractAddress: item.contractAddress,
-                chainId,
-                beforeEnable: () => {
-                  if (shownReady) throw new ApprovalNotShownHereError();
-                },
-              }).catch(async (error: unknown) => {
-                if (error instanceof ApprovalNotShownHereError) {
-                  // The dialog now shows the approval, and asks for it on its own press.
-                  approvalNotShown = true;
-                  await qc.cancelQueries({ queryKey: minterKey, exact: true });
-                  qc.setQueryData(minterKey, false);
-                }
-                throw error;
-              });
-              // The collection lets the Shop mint it from here: a retry after a declined signature is one step.
-              // A read still in flight started before the approval, so it is dropped rather than left to overwrite this.
-              await qc.cancelQueries({ queryKey: minterKey, exact: true });
-              qc.setQueryData(minterKey, true);
-              progress(inApp ? "Signing the listing…" : "Sign the listing in your wallet…");
-              const expiresAtMs = now() + SIX_MONTHS_MS;
-              // The listing as confirmed here: every remaining unit of this item, at this price, paid to this account.
-              const confirmed = confirmIntent({
-                kind: "listing",
-                account: account ?? "",
-                chainId,
-                asset: { kind: "item", contract: item.contractAddress, itemId: BigInt(item.blockchainItemId) },
-                price: { kind: "usdPegged", wei: BigInt(usdCentsToUsdWei(value * CENTS_PER_CREDIT)) },
-                beneficiary: account ?? "",
-                uses: primaryListingUses(item.remainingSupply),
-                expiresAtMs,
-              });
-              const trade = await createPrimaryUsdPeggedListing({
-                provider: intentProvider(provider, confirmed, () => review.live()),
-                review,
-                account: account ?? undefined,
-                item: { contractAddress: item.contractAddress, itemId: item.blockchainItemId, chainId },
-                usdCents: value * CENTS_PER_CREDIT,
-                uses: item.remainingSupply,
-                expiresAtMs,
-              }).catch((e: unknown) => {
-                // The collection's approval went out on this press, so it isn't said that nothing did: the next one asks for the listing alone.
-                if (inApp && approval !== null && e instanceof WalletAccountChangedError) throw new Error("Your sign-in changed before the last step was sent. Try again.", { cause: e });
-                throw e;
-              });
-              progress("Publishing your item…");
-              const created = await postListingWithRetry(trade, { review });
-              // What an import left unlisted is for sale again.
-              if (account) settleMoving(account, (m) => sameAddress(m.contractAddress, item.contractAddress) && m.itemId === item.blockchainItemId);
-              await qc.invalidateQueries({ queryKey: ["store-sale-state"] });
-              await qc.invalidateQueries({ queryKey: ["collection-sale-state"] });
-              return created.id;
-            });
-            // Not a failure to show: the dialog changed to the approval it needs.
-            if (!done && approvalNotShown) write.reset();
-          })();
+          if (canPublish) publish();
         }}
       >
         {asset}

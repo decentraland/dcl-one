@@ -327,7 +327,8 @@ pub async fn token_record(
             let Some(net) = chain.net else {
                 return Ok(Lookup::Unknown);
             };
-            if chain_walk::ready_cursor(pool, INDEXER_NFT, net, now)
+            let chain_id = crate::types::chain_id_column(chain.chain_id.0)?;
+            if chain_walk::ready_cursor_on(pool, INDEXER_NFT, net, chain_id, now)
                 .await
                 .is_none()
             {
@@ -446,7 +447,8 @@ pub async fn legacy_order(
     let Some(net) = chain.net else {
         return Ok((None, false));
     };
-    if chain_walk::ready_cursor(pool, INDEXER_NFT, net, chrono::Utc::now())
+    let chain_id = crate::types::chain_id_column(chain.chain_id.0)?;
+    if chain_walk::ready_cursor_on(pool, INDEXER_NFT, net, chain_id, chrono::Utc::now())
         .await
         .is_none()
     {
@@ -688,6 +690,46 @@ mod payment_path_facts_tests {
         assert_eq!(credits.contract, mana_role);
         assert_eq!(credits.item, mana_item);
         (mana_role, mana_item, available)
+    }
+
+    /// The NFT index answers for the chain it was walked on, and for no other
+    /// under the same network name.
+    #[tokio::test]
+    async fn a_token_is_read_from_the_index_of_its_own_chain() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
+            return;
+        };
+        sqlx::query("INSERT INTO shop.nft (network, contract_address, token_id, owner, minted_block, minted_at, transferred_block, transferred_log, transferred_at) VALUES ('ethereum', $1, 7, $2, 1, 0, 1, 0, 0)")
+            .bind(COLLECTION)
+            .bind(CREATOR)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let contract = EvmAddress::parse(COLLECTION).unwrap().address();
+        let books = [
+            (Book::testnet(|_| None), ChainId::SEPOLIA),
+            (Book::production(|_| None), ChainId::ETHEREUM),
+        ];
+        for walked in [ChainId::SEPOLIA, ChainId::ETHEREUM] {
+            sqlx::query("INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, folded_block, folded_at, full_history, chain_id) VALUES ('nft', 'ethereum', 0, 200, 200, timezone('UTC', now()), true, $1) ON CONFLICT (indexer, network) DO UPDATE SET chain_id = EXCLUDED.chain_id")
+                .bind(crate::types::chain_id_column::<i64>(walked.0).unwrap())
+                .execute(&pool)
+                .await
+                .unwrap();
+            for (book, asked) in &books {
+                let chain = book.chain(*asked).unwrap();
+                let role = Lookup::Found(ContractRole::Collection);
+                let token = token_record(&pool, chain, &role, contract, U256::from(7))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    matches!(token, Lookup::Found(_)),
+                    *asked == walked,
+                    "asked {asked:?}, walked {walked:?}: {token:?}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -942,7 +984,7 @@ pub async fn resolve(
     }
     let asset = line.asset.ok_or(ResolveError::NoAsset)?;
     let chain = book
-        .market_chain(asset.chain_id)
+        .chain(asset.chain_id)
         .ok_or(ResolveError::UnknownChain(asset.chain_id))?
         .clone();
     if line.listing.acquisition.as_deref() == Some("store") {
@@ -959,6 +1001,9 @@ pub async fn resolve(
             pool, rentals, chain, session, asset, token_id, rental_id, line,
         )
         .await;
+    }
+    if chain.legacy_marketplace.is_none() {
+        return Err(ResolveError::NoVenue("legacy marketplace"));
     }
     let (order, ready) = legacy_order(pool, &chain, asset.contract.address(), token_id).await?;
     if !ready {

@@ -7,6 +7,7 @@ import {
   type ComponentType,
   type CSSProperties,
   type MouseEventHandler,
+  type PointerEventHandler,
   type ReactNode
 } from 'react'
 import {
@@ -49,6 +50,9 @@ export type ShopCardCreator = {
 }
 
 export type ShopCardProps = {
+  onPointerEnter?: PointerEventHandler<HTMLElement>
+  onPointerLeave?: PointerEventHandler<HTMLElement>
+  onPointerCancel?: PointerEventHandler<HTMLElement>
   name: string
   'data-testid'?: string
   'aria-label'?: string

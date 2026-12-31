@@ -4,6 +4,7 @@ import type {
 } from '../../../../agents/bevy/src/scene-ui-visibility';
 import {
   createSceneUiVisibility,
+  freezeEvent,
   sceneUiVisibleAfter,
   showUiArgs,
 } from '../../../../agents/bevy/src/scene-ui-visibility';
@@ -151,6 +152,14 @@ describe('sceneUiVisibleAfter', () => {
     it('should hide the UI', () => {
       expect(sceneUiVisibleAfter(true, 'stop')).toBe(false);
     });
+  });
+});
+
+describe('freezeEvent', () => {
+  it('should tell a stopped scene from a paused one', () => {
+    expect(freezeEvent({ frozen: false })).toBe('play');
+    expect(freezeEvent({ frozen: true })).toBe('pause');
+    expect(freezeEvent({ frozen: true, stopped: true })).toBe('stop');
   });
 });
 

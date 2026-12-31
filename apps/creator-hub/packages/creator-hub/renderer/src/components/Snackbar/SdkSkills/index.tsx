@@ -5,6 +5,7 @@ import { t } from '/@/modules/store/translation/utils';
 import { useWorkspace } from '/@/hooks/useWorkspace';
 
 import { SnackbarAction, SnackbarAlert } from '../Alert';
+import { trackUpdateNotice } from '../update-notice';
 
 export function SdkSkills({
   project,
@@ -16,11 +17,18 @@ export function SdkSkills({
   onClose: () => void;
 }) {
   const { updateSdkSkills } = useWorkspace();
+  const notice = installed ? 'skills' : 'missing_skills';
 
   const handleClickAction = useCallback(() => {
+    trackUpdateNotice(notice, 'update', project.id);
     updateSdkSkills(project);
     onClose();
-  }, [project, updateSdkSkills, onClose]);
+  }, [notice, project, updateSdkSkills, onClose]);
+
+  const handleDismiss = useCallback(() => {
+    trackUpdateNotice(notice, 'dismiss', project.id);
+    onClose();
+  }, [notice, project.id, onClose]);
 
   return (
     <SnackbarAlert
@@ -32,7 +40,7 @@ export function SdkSkills({
             : t('snackbar.sdk_skills.missing.action')}
         </SnackbarAction>
       }
-      onClose={onClose}
+      onClose={handleDismiss}
     >
       {installed ? t('snackbar.sdk_skills.outdated.title') : t('snackbar.sdk_skills.missing.title')}
     </SnackbarAlert>
