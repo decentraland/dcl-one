@@ -27,9 +27,11 @@
 //! its `is_public` and document are refreshed from the source (the source is
 //! the authority until cutover), but only while the row is one this import
 //! wrote (`camera_reel.imported_images`) and its `review_status` is `ok`, so
-//! a moderator's verdict and a photo uploaded here are never touched.
+//! a moderator's verdict and a photo uploaded here are never touched. That
+//! record outlives the photo, so one deleted here is not imported again.
 //! `prune` deletes the imported rows the source no longer has, through the
-//! owner-delete path (the blobs are withheld as for any delete).
+//! owner-delete path (the blobs are withheld as for any delete), and their
+//! records.
 //!
 //! A source row that the local constraints refuse, whose objects are
 //! missing, or that cannot be fetched is skipped and reported by id and
@@ -109,7 +111,7 @@ pub enum SkipReason {
     ImageUndecodable,
     /// A photo uploaded here has this id; it is not the source's to change.
     LocalPhoto,
-    /// Its owner deleted this photo here after an earlier import.
+    /// An earlier import wrote this photo and it was deleted here since.
     DeletedHere,
     /// The local table refused the row (a `CHECK` named in the detail).
     Refused,
@@ -196,12 +198,14 @@ struct SourceRow {
     is_public: bool,
 }
 
+/// What this node has of a source row: its photo, the import's record of it, or both.
 #[derive(sqlx::FromRow)]
 struct LocalRow {
     id: Uuid,
-    review_status: String,
-    is_public: bool,
-    metadata: Json<Value>,
+    /// `None`: the photo was imported and deleted here since.
+    review_status: Option<String>,
+    is_public: Option<bool>,
+    metadata: Option<Json<Value>>,
     imported: bool,
 }
 
@@ -305,9 +309,11 @@ async fn import_page(
 ) -> anyhow::Result<()> {
     let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
     let local: HashMap<Uuid, LocalRow> = sqlx::query_as::<_, LocalRow>(
-        "SELECT i.id, i.review_status, i.is_public, i.metadata, (m.id IS NOT NULL) AS imported \
-         FROM camera_reel.images i LEFT JOIN camera_reel.imported_images m ON m.id = i.id \
-         WHERE i.id = ANY($1)",
+        "SELECT s.id, i.review_status, i.is_public, i.metadata, (m.id IS NOT NULL) AS imported \
+         FROM unnest($1::uuid[]) s (id) \
+         LEFT JOIN camera_reel.images i ON i.id = s.id \
+         LEFT JOIN camera_reel.imported_images m ON m.id = s.id \
+         WHERE i.id IS NOT NULL OR m.id IS NOT NULL",
     )
     .bind(&ids)
     .fetch_all(target)
@@ -315,17 +321,6 @@ async fn import_page(
     .context("reading the page's local rows")?
     .into_iter()
     .map(|r| (r.id, r))
-    .collect();
-    let deleted_here: HashSet<Uuid> = sqlx::query_scalar(
-        "SELECT DISTINCT image_id FROM camera_reel.withheld_blobs \
-         WHERE image_id = ANY($1) AND reason = $2",
-    )
-    .bind(&ids)
-    .bind(crate::db::WITHHELD_DELETED)
-    .fetch_all(target)
-    .await
-    .context("reading the page's photos deleted here")?
-    .into_iter()
     .collect();
 
     let mut new_rows = Vec::new();
@@ -335,19 +330,22 @@ async fn import_page(
             continue;
         }
         match local.get(&row.id) {
-            None if deleted_here.contains(&row.id) => report.skip(Skip {
+            None => new_rows.push(row),
+            Some(here) if here.review_status.is_none() => report.skip(Skip {
                 id: row.id,
                 reason: SkipReason::DeletedHere,
                 detail: None,
             }),
-            None => new_rows.push(row),
             Some(here) if !here.imported => report.skip(Skip {
                 id: row.id,
                 reason: SkipReason::LocalPhoto,
                 detail: None,
             }),
-            Some(here) if here.review_status != "ok" => report.kept_moderated += 1,
-            Some(here) if here.is_public == row.is_public && here.metadata.0 == row.metadata.0 => {
+            Some(here) if here.review_status.as_deref() != Some("ok") => report.kept_moderated += 1,
+            Some(here)
+                if here.is_public == Some(row.is_public)
+                    && here.metadata.as_ref() == Some(&row.metadata) =>
+            {
                 report.unchanged += 1
             }
             Some(_) if options.dry_run => report.updated += 1,
@@ -556,7 +554,8 @@ fn classify_store_error(error: crate::storage::gc::GcError) -> InsertError {
 }
 
 /// Writes the blobs through `gc::begin_for_rows` and commits the row with
-/// its provenance. A concurrent insert of the same id returns `fresh = false`.
+/// its provenance. An id imported meanwhile, deleted again or not, or uploaded
+/// here returns `fresh = false`.
 async fn insert(
     target: &PgPool,
     storage: &Storage,
@@ -575,6 +574,22 @@ async fn insert(
         .map(|((_, bytes), _)| bytes.len() as u64)
         .sum();
     let [(image_hash, _), (thumbnail_hash, _)] = &blobs;
+    let recorded = sqlx::query(
+        "INSERT INTO camera_reel.imported_images (id) VALUES ($1) ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(row.id)
+    .execute(&mut *tx)
+    .await
+    .map_err(row_failed)?
+    .rows_affected()
+        == 1;
+    if !recorded {
+        tx.rollback().await.map_err(row_failed)?;
+        return Ok(Inserted {
+            fresh: false,
+            stored,
+        });
+    }
     let inserted = sqlx::query(
         "INSERT INTO camera_reel.images \
          (id, user_address, image_hash, thumbnail_hash, is_public, review_status, \
@@ -596,13 +611,10 @@ async fn insert(
     .rows_affected()
         == 1;
     if inserted {
-        sqlx::query("INSERT INTO camera_reel.imported_images (id) VALUES ($1)")
-            .bind(row.id)
-            .execute(&mut *tx)
-            .await
-            .map_err(row_failed)?;
+        tx.commit().await.map_err(row_failed)?;
+    } else {
+        tx.rollback().await.map_err(row_failed)?;
     }
-    tx.commit().await.map_err(row_failed)?;
     Ok(Inserted {
         fresh: inserted,
         stored,
@@ -698,15 +710,15 @@ fn is_retryable(e: &reqwest::Error) -> bool {
 
 /// Deletes every imported row whose id the complete pass did not read,
 /// through the delete path (the blobs are withheld, as for an owner's
-/// delete). Returns how many it deleted, or would delete on a dry run.
+/// delete), and its record, so a source that has it again brings it back.
+/// Returns how many it deleted, or would delete on a dry run.
 async fn prune(target: &PgPool, seen: &HashSet<Uuid>, dry_run: bool) -> anyhow::Result<u64> {
-    // Only the delete path is used: no URLs, and a cache that holds nothing.
-    let db = crate::db::Database::new(target.clone(), "", 0, 0);
     let mut pruned = 0u64;
     let mut after = Uuid::nil();
     loop {
         let ids: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM camera_reel.imported_images WHERE id > $1 ORDER BY id LIMIT 1000",
+            "SELECT m.id FROM camera_reel.imported_images m JOIN camera_reel.images i ON i.id = m.id \
+             WHERE m.id > $1 ORDER BY m.id LIMIT 1000",
         )
         .bind(after)
         .fetch_all(target)
@@ -721,16 +733,31 @@ async fn prune(target: &PgPool, seen: &HashSet<Uuid>, dry_run: bool) -> anyhow::
                 pruned += 1;
                 continue;
             }
-            let deleted = db
-                .delete_image_owned(&id.to_string(), None, chrono::Utc::now().naive_utc())
+            if delete_pruned(target, id)
                 .await
-                .context("deleting an imported row the source no longer has")?;
-            if deleted.is_some_and(|d| d.deleted) {
+                .context("deleting an imported row the source no longer has")?
+            {
                 pruned += 1;
             }
         }
     }
     Ok(pruned)
+}
+
+/// The photo and the import's record of it, in one transaction.
+async fn delete_pruned(target: &PgPool, id: Uuid) -> anyhow::Result<bool> {
+    let mut tx = target.begin().await?;
+    let now = chrono::Utc::now().naive_utc();
+    let deleted = crate::db::delete_image_on(&mut tx, id, None, now).await?;
+    if deleted.is_none() {
+        return Ok(false);
+    }
+    sqlx::query("DELETE FROM camera_reel.imported_images WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 #[cfg(test)]

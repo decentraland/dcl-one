@@ -645,8 +645,10 @@ async fn the_import_copies_the_old_service_and_keeps_its_urls() {
     s.done().await;
 }
 
+/// Whatever became of its files: a photo deleted here stays deleted, also one that was rejected
+/// first and one whose twin with the same bytes is still up. A pruned one comes back with its source.
 #[tokio::test]
-async fn a_photo_its_owner_deleted_here_is_not_imported_again() {
+async fn a_photo_deleted_here_is_not_imported_again() {
     let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
         return;
     };
@@ -654,42 +656,62 @@ async fn a_photo_its_owner_deleted_here_is_not_imported_again() {
     let bucket = Bucket::default();
     let bucket_url = serve_bucket(bucket.clone()).await;
     let owner = s.owner(&random_address());
-    let [deleted, kept] = [Uuid::new_v4(), Uuid::new_v4()];
-    for (n, id) in [(1, deleted), (2, kept)] {
-        for (key, bytes) in [
-            (format!("{id}-shot.png"), png(40, 30, n)),
-            (format!("{id}-thumbnail-shot.png"), png(20, 15, n)),
-        ] {
-            bucket.objects.lock().unwrap().insert(key, bytes.to_vec());
-        }
+    let [deleted, rejected, twin, kept] = std::array::from_fn(|_| Uuid::new_v4());
+    let insert = async |id: Uuid| {
         source
             .insert(
                 id,
                 &owner,
                 &format!("{OLD_API}/{id}-shot.png"),
                 &format!("{OLD_API}/{id}-thumbnail-shot.png"),
-                &document(&owner, &Uuid::new_v4().to_string()),
+                &document(&owner, "place"),
                 Some("2024-01-01 10:00:00"),
                 true,
             )
             .await;
+    };
+    for (n, id) in [(1, deleted), (2, rejected), (3, twin), (3, kept)] {
+        for (key, bytes) in [
+            (format!("{id}-shot.png"), png(40, 30, n)),
+            (format!("{id}-thumbnail-shot.png"), png(20, 15, n)),
+        ] {
+            bucket.objects.lock().unwrap().insert(key, bytes.to_vec());
+        }
+        insert(id).await;
     }
     let first = import(&source, &s, &bucket_url, false, false).await;
-    assert_eq!(first.imported, 2, "{first:#?}");
+    assert_eq!(first.imported, 4, "{first:#?}");
+    let now = chrono::Utc::now().naive_utc();
     s.db()
-        .delete_image_owned(
-            &deleted.to_string(),
-            Some(&owner),
-            chrono::Utc::now().naive_utc(),
-        )
+        .update_image_review_status(&rejected.to_string(), "rejected", now)
         .await
         .unwrap()
         .unwrap();
+    for id in [deleted, rejected, twin] {
+        s.db()
+            .delete_image_owned(&id.to_string(), Some(&owner), now)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let mut gone = [deleted, rejected, twin].map(|id| (id, "deleted_here"));
+    gone.sort();
 
     let again = import(&source, &s, &bucket_url, false, false).await;
     assert_eq!((again.imported, again.unchanged), (0, 1), "{again:#?}");
-    assert_eq!(skipped(&again), [(deleted, "deleted_here")]);
-    assert_eq!(row(s.db().pool(), deleted).await, None);
+    assert_eq!(skipped(&again), gone);
+
+    sqlx::query("DELETE FROM images WHERE id = $1")
+        .bind(kept)
+        .execute(&source.pool)
+        .await
+        .unwrap();
+    let incomplete = import(&source, &s, &bucket_url, false, true).await;
+    assert_eq!(incomplete.pruned, Some(1), "{incomplete:#?}");
+    insert(kept).await;
+    let complete = import(&source, &s, &bucket_url, false, true).await;
+    assert_eq!((complete.imported, complete.pruned), (1, Some(0)));
+    assert_eq!(skipped(&complete), gone);
     source.drop().await;
 }
 
