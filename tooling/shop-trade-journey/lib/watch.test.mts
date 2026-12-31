@@ -514,10 +514,10 @@ describe("returning to My store after Manage", () => {
 
 describe("a listing taken down on Ethereum", () => {
   const token = { contract: SEPOLIA_NAMES, tokenId: "1" };
-  const watch = async (goneAt: number) => {
+  const watch = async (goneAt: number, down = (_: number) => false) => {
     let now = 0, reloads = 0, loadedAt = 0;
     const notes: string[] = [];
-    const page = { reload: async () => { reloads++; loadedAt = now; } };
+    const page = { reload: async () => { reloads++; if (down(reloads)) throw new Error("net::ERR_TIMED_OUT"); loadedAt = now; } };
     // The page keeps what it read when it was opened.
     const read = async () => reloads === 0 || loadedAt >= goneAt ? { ok: true, shown: "no sale price" } : { ok: false, shown: "2 MANA" };
     const failures = await watchAndReload(page, read, { note: n => void notes.push(n), shot: async () => {} }, "token", { now: () => now, pause: async ms => void (now += ms) }, lateRemoval(token, "off"));
@@ -528,6 +528,11 @@ describe("a listing taken down on Ethereum", () => {
     assert.deepEqual(failures, []);
     assert.ok(reloads > 2);
     assert.ok(notes.some(n => /token after reloading was late: it took 1[2-5]\d/.test(n)), notes.join());
+  });
+  it("goes on after one of its reloads fails", async () => {
+    const { failures, notes } = await watch(100_000, n => n === 3);
+    assert.deepEqual(failures, []);
+    assert.ok(notes.some(n => /couldn't be opened again/.test(n)));
   });
   it("fails when it is still there after that", async () => {
     const { failures } = await watch(REMOVAL_MS * 2);

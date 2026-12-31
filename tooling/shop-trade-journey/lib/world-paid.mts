@@ -248,7 +248,7 @@ function stepsFor(id: WorldBuy, c: Context): Step[] {
         await view().getByRole("button", { name: /^Go to backpack$/i }).click(wait);
         pressed = from;
         listedFrom = Date.now() + UNLISTED_MS;
-      }, { unlisted: () => !!unlisted && Date.now() < listedFrom, guard, unjudged: () => noList(unlisted) }).finally(() => { if (unlisted && pressed !== undefined) s.note(readsSaid(unlisted.reads, pressed)); });
+      }, { ...(unlisted ? { unlisted: () => Date.now() < listedFrom } : {}), kept: wearable, guard, unjudged: () => noList(unlisted) }).finally(() => { if (unlisted && pressed !== undefined) s.note(readsSaid(unlisted.reads, pressed)); });
       const unjudged = noList(unlisted);
       if (unjudged) throw new Error(unjudged);
       return said;

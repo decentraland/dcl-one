@@ -22,9 +22,9 @@ test("only a card that is NEW in time counts as shown at once", () => {
 
 type State = string | undefined;
 /** The Backpack over time: what the item's card says from each moment on, and `pressed` since Equip was pressed. "loading"
- * before the words: the action is busy. `listedAt`: until then the test keeps the item off the list. */
-async function backpack(says: [from: number, words: State][], { unjudged, listedAt = 0, pressed = says.filter(([, w]) => w === listed).map(([from]) => [from, equipped]) }:
-  { unjudged?: () => string | undefined; listedAt?: number; pressed?: [from: number, words: State][] } = {}) {
+ * before the words: the action is busy. `listedAt`: until then the test keeps the item off the list, and without it the site is a deployed one. */
+async function backpack(says: [from: number, words: State][], { unjudged, listedAt, kept, pressed = says.filter(([, w]) => w === listed).map(([from]) => [from, equipped]) }:
+  { unjudged?: () => string | undefined; listedAt?: number; kept?: boolean; pressed?: [from: number, words: State][] } = {}) {
   let clock = 0, clicks = 0;
   const notes: string[] = [], shots: string[] = [];
   const at = (list: [number, State][]) => list.filter(([from]) => from <= clock).at(-1)?.[1];
@@ -34,7 +34,7 @@ async function backpack(says: [from: number, words: State][], { unjudged, listed
   const tile = { count: async () => { clock += 100; return words() === undefined ? 0 : 1; }, first: () => card };
   const tools = { note: (text: string) => notes.push(text), shot: async (text: string) => void shots.push(text),
     wait: async (what: string, probe: () => Promise<unknown>) => { const got = await probe(); if (got) return got; throw new Error("no " + what); } };
-  const result = await equipsBought(tools as never, tile as never, async () => {}, { unlisted: () => clock < listedAt, guard() {}, ...(unjudged ? { unjudged } : {}) }, () => clock, async () => {}).then(said => ({ said, error: "" }), (error: Error) => ({ said: "", error: error.message }));
+  const result = await equipsBought(tools as never, tile as never, async () => {}, { ...(listedAt === undefined ? {} : { unlisted: () => clock < listedAt }), ...(kept ? { kept } : {}), guard() {}, ...(unjudged ? { unjudged } : {}) }, () => clock, async () => {}).then(said => ({ said, error: "" }), (error: Error) => ({ said: "", error: error.message }));
   return { ...result, notes, shots, clicks };
 }
 
@@ -63,6 +63,18 @@ test("an item listed as Equip is pressed has no wait to see", async () => {
   const { said, notes } = await backpack([[0, listed]], { pressed: [[0, equipped]], listedAt: 5_000 });
   assert.match(said, /equipped after 0.4 s/);
   assert.ok(notes.some(n => /no wait to see/.test(n)));
+});
+
+test("a press made once the item is listed says that its wait wasn't checked", async () => {
+  const { said, notes } = await backpack([[0, undefined], [400, plain], [6000, listed]], { listedAt: 5_000 });
+  assert.match(said, /equipped after 6.1 s/);
+  assert.ok(notes.some(n => /wait wasn't checked/.test(n)));
+});
+
+test("a wearable that an avatar can't be without is on when its card offers nothing more", async () => {
+  const bare = [[0, "loading " + listed], [6000, plain]] as [number, State][];
+  assert.match((await backpack([[0, listed]], { pressed: bare, listedAt: 5_000, kept: true })).said, /equipped after 6.0 s/);
+  assert.match((await backpack([[0, listed]], { pressed: bare, listedAt: 5_000 })).error, /equipped after one press/, "an emote's card always offers one or the other");
 });
 
 test("where the server lists the item at once, one press equips it", async () => {

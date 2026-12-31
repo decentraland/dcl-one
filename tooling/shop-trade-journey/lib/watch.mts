@@ -70,9 +70,14 @@ export async function watchAndReload(page: { reload(options: { waitUntil: "domco
       const again = async () => {
         const seen = await read();
         if (!reload || !options.reloadEvery || seen.ok || time.now() - loaded < options.reloadEvery) return seen;
-        await page.reload({ waitUntil: "domcontentloaded", timeout: PAGE_MS });
         loaded = time.now();
-        return read();
+        try {
+          await page.reload({ waitUntil: "domcontentloaded", timeout: PAGE_MS });
+          return await read();
+        } catch {
+          // The next one can work: only the whole wait ends the watch.
+          return { ok: false, shown: "the page couldn't be opened again" };
+        }
       };
       await observe(again, s, what, !reload, time, options.settleMs);
       await options.after?.(what);

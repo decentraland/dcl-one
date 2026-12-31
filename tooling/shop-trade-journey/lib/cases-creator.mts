@@ -104,6 +104,8 @@ const STORE = [
         let [had, price] = [NaN, NaN];
         return [
           finds(c, ON_SALE!, i => { requireListing(i); item = i; }),
+          // A discount that a case before this one ended can still show for a while.
+          seesPrice(c, () => item!, 1),
           c.gas ? hasCredits(c, c.b, credits => (had = credits)) : holdsCredits(c, c.b, 100),
           {
             name: "B buys it for 1 Credit", part: "when", actor: "B",
