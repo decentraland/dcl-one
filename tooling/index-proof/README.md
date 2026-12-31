@@ -313,19 +313,19 @@ These models mirror SQL and Rust by hand. Each file starts with its theorems
 in one sentence each, followed by its assumptions. The theorems speak about
 the model. The case tables tie it to the code: Lean generates a table, and a
 Rust test runs each row through the production functions, on PostgreSQL where
-they are SQL. Every main rule has a counterexample that shows the weaker rule
-failing.
+they are SQL. Counterexamples show the main weaker rules failing. A model
+without a table is not compared with the code by a test.
 
 | Model | What it proves | Table |
 |---|---|---|
 | [Price.lean](Price.lean) | The price of each use of a signed credit, and that the total does not depend on the order in which uses are found when each has a price | [price_cases.txt](../../services/catalyst/shop/src/credits/price_cases.txt) |
 | [Debt.lean](Debt.lean) | A settlement keeps `balance - held - owed`, so what a wallet owes is what later passes debit | |
-| [Wallet.lean](Wallet.lean) | A pledge is granted only within the balance less holds and debts. The balance never goes below zero | [wallet_cases.txt](../../services/catalyst/shop/src/credits/wallet_cases.txt) |
-| [WalletPasses.lean](WalletPasses.lean) | Every pass of the usage index starts below every unsettled use | |
-| [Rentals.lean](Rentals.lean) | The fold of a window writes what a full fold writes, a refresh leaves the verdict of the fold alone, and a listing created during a fold is refused or followed | [verdict_cases.txt](../../services/catalyst/shop/src/rentals/verdict_cases.txt) |
-| [Land.lean](Land.lean) | Incremental and full folds agree with the registries' rule. A replay refuses an answer that leaves out a stored event of the chain, and returns no token to an earlier owner | [land_cases.txt](../../services/catalyst/land-authz/src/tests/land_cases.txt) |
+| [Wallet.lean](Wallet.lean) | A pledge is granted only within the balance less holds and debts, and the balance never goes below zero. Once the index has read every use up to its block, every use is settled and no headroom is unpaid, the uses cost at most what was topped up, money charged back later included | [wallet_cases.txt](../../services/catalyst/shop/src/credits/wallet_cases.txt) |
+| [WalletPasses.lean](WalletPasses.lean) | Every pass of the usage index starts below every unsettled use, if a use found late is within the last 128 blocks up to the cursor | |
+| [Rentals.lean](Rentals.lean) | For a listing whose status agrees with the log before a window, the fold of the window writes what a full fold writes, and a refresh leaves that status alone. A listing created during a fold is refused or followed. Rewinds are outside | [verdict_cases.txt](../../services/catalyst/shop/src/rentals/verdict_cases.txt) |
+| [Land.lean](Land.lean) | Incremental and full folds agree with the registries' rule. A replay that no rewind interrupts refuses an answer that leaves out a stored event of the chain. It returns no token to an earlier owner if the stored log outside the replayed blocks matches the chain | [land_cases.txt](../../services/catalyst/land-authz/src/tests/land_cases.txt) |
 | [Sources.lean](Sources.lean) | A cursor moves only past blocks whose matching logs are stored. A publication names the filter it was read with | |
-| [Repairs.lean](Repairs.lean) | A repair of old rows completes only after every old block was read | [archive_marker_cases.txt](../../services/catalyst/shop/src/market/archive_marker_cases.txt) |
+| [Repairs.lean](Repairs.lean) | A repair of old bids and Estates completes only after every old block was read, and the registry repair only after a log matched each row | [archive_marker_cases.txt](../../services/catalyst/shop/src/market/archive_marker_cases.txt) |
 
 What they take for granted:
 
