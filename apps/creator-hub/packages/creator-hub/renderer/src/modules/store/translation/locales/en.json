@@ -759,7 +759,7 @@
         },
         "experimental_levels": {
           "toggle": "Levels",
-          "help": "Adds levels to the scene editor: group a room, an enemy or a door once and place it many times. When you change the level, every copy follows. Copies are saved as ordinary entities, so they show in every Decentraland client. Open scenes reload when you change this."
+          "help": "Adds levels to the scene editor: group a room, an enemy or a door once and place it many times. When you change the level, every copy follows. Copies are saved as ordinary entities, so they show in every Decentraland client. Your custom items appear there as levels, under My levels, in all your scenes. Open scenes reload when you change this."
         },
         "experimental_blocks": {
           "toggle": "Blocks tool",

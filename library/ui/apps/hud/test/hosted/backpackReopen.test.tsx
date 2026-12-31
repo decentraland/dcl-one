@@ -97,3 +97,22 @@ describe('backpack reopening', () => {
     onPage(1)
   })
 })
+
+describe('a page a read left past the end', () => {
+  it('goes back to the last page there is', () => {
+    const s = fakeSession()
+    const query = vi.fn()
+    const cap = { urn: 'urn:hat', name: 'Cap', rarity: 'epic', category: 'hat', equipped: false }
+    const page = (list: typeof cap[], total: number) => (
+      <SessionProvider value={s}>
+        <BackpackPage backpack={{ ...s.backpack, open: true, list, total, query }} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />
+      </SessionProvider>
+    )
+    const view = render(page([cap], 17))
+    fireEvent.click(screen.getByRole('button', { name: '2' }))
+    expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1 }))
+    // its one item left the account: the same page now answers none of 16
+    view.rerender(page([], 16))
+    expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ page: 0 }))
+  })
+})

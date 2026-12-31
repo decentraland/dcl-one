@@ -511,6 +511,19 @@ describe('when a popup shows the engine through the page', () => {
     expect(over.style.getPropertyValue('--popup-hole')).toBe('')
   })
 
+  // Chrome does not cut a layer with a backdrop-filter when the clip runs far past it.
+  it("should keep the clip of each layer inside the layer's own box", () => {
+    render(<PopupHost />)
+    act(() => {
+      openPopup(() => <div>under</div>)
+      openPopup(() => <Owner />)
+    })
+    const [under, owner] = backdrops()
+    for (const clip of [under.style.clipPath, owner.style.getPropertyValue('--popup-hole')]) {
+      expect(clip).toMatch(/^polygon\(evenodd, 0(px)? 0(px)?, 100% 0(px)?, 100% 100%, 0(px)? 100%, 0(px)? 0(px)?, /)
+    }
+  })
+
   it('should close the layers again when the window goes', () => {
     render(<PopupHost />)
     act(() => {

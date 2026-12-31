@@ -11,19 +11,114 @@
   flex-wrap: wrap;
 }
 
+.sections {
+  flex: 1;
+  min-height: 0;
+  padding: 0 10px;
+  overflow-y: auto;
+  container: level-sections / size;
+}
+
+/* No box of its own, so its title sticks to the edges of the panel and not to its own. */
+.section {
+  display: contents;
+}
+
+.sectionHead {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  min-height: 32px;
+  align-items: center;
+  gap: 8px;
+  background-color: var(--base-20);
+}
+
+/* The titles of both sections would cover most of a low panel, and its cards with it. */
+@container level-sections (height < 130px) {
+  .sectionHead {
+    position: static;
+  }
+
+  .cards > .card {
+    scroll-margin: 0;
+  }
+}
+
+.fold {
+  display: flex;
+  height: 32px;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  padding: 0 4px 0 0;
+  border: none;
+  background: none;
+  color: var(--palette-neutral-softWhite);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.fold:focus-visible {
+  border-radius: 4px;
+  outline: var(--focus-ring-width) solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.fold svg {
+  transition: transform 150ms;
+}
+
+.fold[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+.sectionFact {
+  color: var(--palette-neutral-gray3);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.sectionHead .note {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 2px 4px 2px 10px;
+  border-radius: 6px;
+  background-color: var(--level-tint);
+  color: var(--level-text);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.note > * {
+  flex: none;
+}
+
 .cards {
   --card-width: calc(var(--tile-size, 80px) + 44px);
 
   display: flex;
-  flex: 1;
   flex-wrap: wrap;
   align-content: flex-start;
   gap: 10px;
-  min-height: 0;
   margin: 0;
-  padding: 8px 10px;
-  overflow-y: auto;
+  padding: 4px 0 10px;
+  border-radius: 9px;
   list-style: none;
+}
+
+.cards.over {
+  outline: 2px solid var(--level);
+  outline-offset: -2px;
+  background-color: var(--level-tint);
 }
 
 .card {
@@ -31,6 +126,7 @@
   box-sizing: border-box;
   width: var(--card-width);
   overflow: hidden;
+  scroll-margin: 36px 0;
   border: 2px solid transparent;
   border-radius: 9px;
   background-color: var(--palette-neutral-onyxDark1);
@@ -50,6 +146,26 @@
 
 .dragged {
   opacity: 0.5;
+}
+
+.bad .picture {
+  filter: grayscale(1);
+  opacity: 0.35;
+}
+
+.bad .usage {
+  color: var(--warning-main);
+}
+
+.warning {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  display: flex;
+  padding: 3px;
+  border-radius: 5px;
+  background-color: color-mix(in srgb, var(--base-20) 88%, transparent);
+  color: var(--warning-main);
 }
 
 .fresh {
@@ -182,6 +298,15 @@
     background-color 150ms;
 }
 
+.drop.small {
+  width: auto;
+  min-height: 26px;
+  flex-direction: row;
+  gap: 6px;
+  padding: 0 10px;
+  border-radius: 6px;
+}
+
 .drop:hover,
 .drop.over {
   border-color: var(--level);
@@ -230,7 +355,7 @@
 .previewPicture {
   flex: 1 1 92px;
   width: 100%;
-  min-height: 72px;
+  min-height: 48px;
   border-radius: 7px;
 }
 
@@ -250,6 +375,14 @@
   margin: 0;
   color: var(--palette-neutral-gray3);
   font-size: 12px;
+}
+
+.preview .previewWarning {
+  flex: none;
+  margin: 0;
+  color: var(--warning-main);
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .previewActions {
@@ -272,6 +405,7 @@
 @media (prefers-reduced-motion: reduce) {
   .card,
   .card .open:global(.btn),
+  .fold svg,
   .drop {
     transition: none;
   }

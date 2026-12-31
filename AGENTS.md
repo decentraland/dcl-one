@@ -113,7 +113,7 @@ The files in `docs/ownership/` hold the contracts between backend areas: what an
 - [`explore`](docs/ownership/explore.md): discovery and explorer-facing APIs (places, their world-scene identities and removal feed, events, map, realms, flags, client config, the OpenSea metadata resolver), the feature flag publisher, the auth API's relay state, asset-bundle (`/ab-cdn`) and imposter publications, imposter bakes, the Registry.
 - [`social`](docs/ownership/social.md): community ranking, badges, profile pictures, and `social.notifications`, written only through `shared::notifications`.
 - [`builder`](docs/ownership/builder.md): collections and items, who may read or change them, their chain state, curation and review, the committee, third parties, rarities, terms acceptances, the newsletter, the wearable validator's requests, forum topics and Slack notices.
-- [`shop`](docs/ownership/shop.md): Marketplace and Store, Credits (receipts, scene rewards, publication fees, the Camera upload rule), rentals; which audience sees each Marketplace feature and who pays in Credits or MANA. Read it before changing what the Shop shows, sells or settles, in the web UI or the backend.
+- [`shop`](docs/ownership/shop.md): Marketplace and Store, transaction publication checks, Credits (receipts, scene rewards, publication fees, the Camera upload rule), rentals; which audience sees each Marketplace feature and who pays in Credits or MANA. Read it before changing what the Shop shows, sells or settles, in the web UI or the backend.
 - [`worlds`](docs/ownership/worlds.md): world catalogues, deployments, permissions, access rechecks, world/player storage, encrypted env values, SDK7 scene hosting with per-scene isolation, limits and cancellation.
 - [`comms`](docs/ownership/comms.md) (layer 8): Pulse, the archipelago connector (`/ws`), referral login credit, the gatekeeper (sole custody of the LiveKit key, admission, the wallet deny list with Explore's operator entries, World player reservations, passwords and lobbies, internal request replay, moderation, player reports, voice, streaming, LiveKit webhook, room events, room presenter authority), place removal cleanup, the Cast presenter and broadcasts, presence, online status, island statistics and hot scenes, the message router, multiplayer, scene insights, the shared `job-wakes` listener, connector and fleet job leases; also the `social.*` tables for rooms, voice, streams, Pulse, player reports, scene admins and scene bans.
 - [`storage`](docs/ownership/storage.md): the shared hash-addressed blob store, its trees, its denylist, withheld photos and hand-off pins.
@@ -188,9 +188,13 @@ The comms end-to-end tool in `services/catalyst/comms-e2e` drives the same conso
 starts `harness-util join` (`rendering/bevy-explorer/source/local-harness/presence/harness-util`)
 as its LiveKit client, so a change to either updates it in the same change: the reply of
 `/world_state`, `/pulse_state`, `/connectivity_state` or `/transport_state` (read by
-`src/explorer.rs` and `src/scenarios/explorer.rs`), the replies to
-`/player_position`, `/movement_profile` and `/foreign_movement` (`src/scenarios/explorer_replication.rs`),
-a launch option it passes (`src/explorer.rs`),
+`src/explorer.rs`, `src/scenarios/explorer.rs` and `src/replication/`), a launch option it passes
+(`src/explorer.rs`, `src/replication/load.rs`), what `replication` drives in the web client (the start
+page's buttons, `/press_key`, `/live_record`, `/pulse_connection`, `/room_connection`,
+`/room_diagnostics`, `/movement_profile`, `/foreign_movement`, `/session_graphics`, `/teleport`,
+`/move_player_to`, the web driver's flags and JSON requests),
+the replies to `/player_position`, `/movement_profile` and `/foreign_movement`
+(`src/scenarios/explorer_replication.rs`),
 or the `join` line protocol, its stdin commands and stdout JSON events (`src/livekit.rs`). Its
 README, "What the explorer answers", lists the replies it reads; `cargo test -p
 catalyst-comms-e2e` covers the parsers, and the explorer scenarios check them against a build.

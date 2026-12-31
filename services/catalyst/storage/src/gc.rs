@@ -690,6 +690,10 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
     ),
     ("shop.trades.hashed_signature", "an order digest"),
     (
+        "shop.trade_replacement.old_signature_hash",
+        "a copy of the previous order's signature hash",
+    ),
+    (
         "shop.account_listing_offer.hashed_signature",
         "a copy of an order digest",
     ),

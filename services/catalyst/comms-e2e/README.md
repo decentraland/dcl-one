@@ -16,7 +16,7 @@ running two clients did.
 | Protocol bots (`pulse`, `archipelago`, `gatekeeper`, `livekit`) | Thin clients. They sign, connect and send whatever a scenario tells them to, valid or not, and keep a view of what the server told them. They have no policy of their own: no reconnect, no pacing, no backoff. |
 | Fault link (`fault`) | A relay a client dials instead of the stack. A scenario can stall, drop, delay, reorder or duplicate either direction, give it a path with a delay, jitter that never reorders and loss (`Link`), queue what arrives and let it go together (`Queue`), give it the conditions of a real network (`Path`, see [Networks](#networks)) and hold that path on command (`hold`), half-open or cut the flows that exist, orphan TCP connections (closed towards the client, left open towards the stack) and close a UDP port so it answers "unreachable". A UDP link notes every datagram it receives, in time order, before its fault acts: its time, its size and what the fault did with it, or that the relay dropped it first (a closed port, a half-open or cut flow), as lost (`history`, `windows`, `cadence`). What a queue kept for a flow half-opened or cut before the queue ended is lost with that flow. |
 | Cases (`cases`) | Reads the shared case file: networks, movement scripts and references by name. |
-| Explorer actor (`explorer`) | The real headless explorer as a child process, behind fault links, driven through its loopback console. Bots observe it in protocol scenarios; the replication benchmarks pair two explorers. |
+| Explorer actor (`explorer`) | The real headless explorer as a child process, behind fault links, driven through its loopback console. Bots observe it in protocol scenarios; the replication benchmarks and `replication` pair two. |
 | Oracles (`oracle`, `livekit::RoomService`) | The servers' own word: Prometheus metrics, the statistics routes, LiveKit's room service. |
 | Engine (`engine`) | Runs scenarios, repeats races with seeds, waits on conditions with deadlines, and reports. |
 
@@ -274,7 +274,19 @@ same size, nor a silence a long frame made from one the gate made: the readout s
 `explorer-uplink-cadence` checks the measure itself, walking and then standing still once the last
 leg has ended.
 
+## Live replication
+
+`comms-e2e replication` records two live clients on a private stack: one moves by a script, the
+other watches, and a fault link in front of each plays the networks of the shared case file. Two
+Chrome windows over WebTransport are the reference; two headless explorers over ENet compare builds
+with each other only. Each load leaves both recordings, `meta.json` and a journal of every
+datagram that crossed each link. See [the runbook](REPLICATION_BENCHMARK.md).
+
 ### Live movement and bandwidth
+
+The two-client benchmark scenarios below stay beside `replication` until it can run from `main`
+(it needs the explorer's `/live_record` and the shared case file with `after_hold_ms` and
+`tap_ms`); then they and the `replication_stack` fixture go.
 
 The two-client benchmark scenarios measure rendered movement against the sender's own path and
 record client-facing Pulse bandwidth over ENet. They run only when named, so ordinary test suites
@@ -291,14 +303,14 @@ uniform bounded non-reordering delay on the sender's uplink. The downlink is cle
 counts and rates, and per-client/direction UDP and IP bytes and bitrates for both phases.
 The scenario also writes `replication-trace.json` and a redacted `replication-console.json` to the repeat's work directory.
 
-See [the reproducible benchmark runbook](REPLICATION_BENCHMARK.md) for a small local fixture,
+See [their runbook](REPLICATION_SCENARIOS.md) for a small local fixture,
 stack file, A/B commands and report comparison. Use repeat runs to measure variability before drawing
 a conclusion from individual percentiles.
 
 ### What the explorer answers
 
-The headless explorer's console is the scenarios' view into the client. These are the commands
-they use and the shape of each answer:
+The explorer's console is the scenarios' and `replication`'s view into the client. These are the
+commands they use and the shape of each answer:
 
 | Command | Answer |
 |---|---|
@@ -308,8 +320,13 @@ they use and the shape of each answer:
 | `/transport_state` | JSON: `total` and `transports`, each with a `type` (`Pulse`, `Archipelago`) and its `players`, and `withoutSceneSlot`, the players no scene sees because every scene slot is taken |
 | `/move_player_to x y z [seconds]` | Text. Moves the player at once, which Pulse sees as a teleport, or over the seconds given, which it sees as movement. Preview mode only, so the scenarios that move the player start the explorer with `--preview`. |
 | `/connected_players`, `/get_user_data` | Text |
-| `/movement_profile <wallet>`, `/foreign_movement` | Select a remote subject, then read `count`, `wallet`, rendered `position` in Bevy coordinates (negate Z for world coordinates), `timestamp`, `age`, `timeline.lead_ms` (null until the subject plays) and `timeline.drawn_secs`, the engine's real time of the frame that drew `position` |
-| `/player_position` | Sender world coordinates as `(x, y, z)` text |
+| `/player_position` | World coordinates as `(x, y, z)` text |
+| `/movement_profile <wallet>`, `/foreign_movement` | Select a remote subject, then read `count`, `wallet`, rendered `position` in Bevy coordinates (negate Z for world coordinates), `timestamp`, `age`, `timeline.lead_ms` (null until the subject plays) and `timeline.drawn_secs`, the engine's real time of the frame that drew `position`. `replication` reads only `wallet` and whether there is a `position`; the `explorer-replication-*` scenarios read all of them |
+| `/live_record start [wallet]`, `drain [--max-lines n]`, `stop` | `replication`: JSON Lines (`header`; a frame's `t`, `dt`, `wz`, `player.pos` and `ghost.pos`, `ghost` absent while the other player is not drawn; `footer` with `frames` and `dropped`), drained until a reply is not full, and after `stop` until one is empty. Preview mode only. |
+| `/session_graphics fps <n>`, `/teleport x y --wait`, `/changerealm <realm>`, `/current_scene_state` | `replication` on the web: the frame rate, and the way to the scene (`tick` over 0 once it runs) |
+| `/pulse_connection disconnect\|connect` | `replication` on the web: ends the Pulse session and begins a new one, before every case. Not in the headless explorer. |
+| `/room_diagnostics island\|scene`, `/room_connection island\|scene connect\|disconnect` | `replication` on the web: JSON with `room.state` (`connected`), and leaving and joining that LiveKit room. The observer keeps drawing a player it shares a room with. |
+| `/hud_wait`, `/hud_click`, `/press_key <code> --state down\|up` | `replication` on the web: the start page's buttons `Advanced`, `Continue anyway` and `Play as guest`, and the script's keys; a reply that says `synthetic` was no real input and fails the load |
 
 A player in the headless explorer cannot play an emote from the console, so the emote limits are
 tested at the wire by `pulse-refusal-codes`, not through the explorer.
@@ -367,6 +384,7 @@ virtual clock. The Explorer's `link_sim.rs` has its own tests and does not read 
 
 ## Limits
 
-- Voice calls, load and soak runs, and a browser client are outside what this tool does.
+- Voice calls, load and soak runs are outside what this tool does. The scenarios drive the headless
+  explorer; only `replication` drives a browser, on Windows.
 - On Windows, give console commands that start with `/` to the tool from a shell that does not
   rewrite them as paths (in Git Bash: `MSYS_NO_PATHCONV=1`).

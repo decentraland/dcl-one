@@ -191,7 +191,8 @@ fn ms(secs: f64) -> f64 {
     (secs * 1e6).round() / 1e3
 }
 
-fn edges_name(edge: EdgeMode) -> &'static str {
+/// The name `/remote_playback edges` gives `edge`.
+pub(crate) fn edges_name(edge: EdgeMode) -> &'static str {
     match edge {
         EdgeMode::SharedTangent => "shared",
         EdgeMode::OneSidedHermite => "old",
@@ -200,7 +201,9 @@ fn edges_name(edge: EdgeMode) -> &'static str {
     }
 }
 
-fn edges_named(name: &str) -> Result<EdgeMode, String> {
+/// The edges `/remote_playback edges <name>` sets; the replication rig's `RIG_EDGES` takes the
+/// same names.
+pub(crate) fn edges_named(name: &str) -> Result<EdgeMode, String> {
     match name.to_ascii_lowercase().as_str() {
         "shared" => Ok(EdgeMode::SharedTangent),
         "old" => Ok(EdgeMode::OneSidedHermite),

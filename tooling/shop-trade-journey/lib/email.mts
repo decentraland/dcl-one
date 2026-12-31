@@ -8,16 +8,17 @@ import type { StepTools } from "./evidence.mts";
 import { taggedInbox } from "./env.mts";
 import { watchFor, type Inbox, type Watch } from "./inbox.mts";
 import { plainError } from "./report.mts";
+import { SEPOLIA } from "./places.mts";
 import { answer, domainChain, type TestnetWallet } from "./wallet.mts";
 
 /** Where an account's codes are mailed, and how they are read. */
-export type Mail = { address: string; watch(): Promise<Watch> };
+export type Mail = { checkLogin?(): void; address: string; watch(): Promise<Watch> };
 export const mailFor = (inbox: Inbox, tag: string): Mail => {
   const address = taggedInbox(inbox.address, tag);
   return { address, watch: () => watchFor(inbox, address) };
 };
 /** One that signed in once: its address, and what its browser kept, with which other windows are signed in too. */
-export type EmailAccount = { address: Hex; storage: Awaited<ReturnType<BrowserContext["storageState"]>> };
+export type EmailAccount = { loginReads?: ReturnType<typeof import("./email-gate.mts").emailDiagnostics>["refused"]; address: Hex; storage: Awaited<ReturnType<BrowserContext["storageState"]>> };
 
 const SIGNER = "/internal/thirdweb-sign";
 /** The service itself, for what a page would have signed or sent there without the site. */
@@ -41,19 +42,31 @@ export async function signsByEmail(context: Pick<BrowserContext, "route">, walle
     if (route.request().method() !== "POST") return route.fallback();
     let real: APIResponse | undefined;
     const sign = async (): Promise<Hex> => {
-      real = await route.fetch().catch((e: Error) => {
-        cut.push(`${SIGNER}: the site didn't answer (${plainError(e).split("\n")[0]})`);
+      const body = route.request().postDataJSON() as { kind?: string; typedData?: TypedData };
+      const typed = wallet.chainId() === SEPOLIA.chain.id && body?.kind === "typedData" ? body.typedData : undefined;
+      real = await route.fetch({ maxRedirects: 0, maxRetries: 0 }).catch(() => {
+        cut.push("email-signer-unavailable");
         throw new Error("the site didn't answer");
       });
+      if (real.status() >= 300 && real.status() < 400) {
+        real = undefined;
+        cut.push("a redirect from the signer");
+        throw new Error("the signer redirected the request");
+      }
       const { signature } = (await real.json().catch(() => ({}))) as { signature?: Hex };
       if (!real.ok() || !signature) throw new Error(`the site signed nothing, and answered ${real.status()}`);
+      if (typed && !await verifyTypedData({ ...typed, signature, address: wallet.address } as never).catch(() => false)) {
+        real = undefined;
+        cut.push("a signature that does not match the typed data");
+        throw new Error("unexpected signature");
+      }
       return signature;
     };
     let refused: string | undefined;
     try {
       refused = (await answer(wallet, askedOfWallet(route.request().postDataJSON() as never), undefined, sign)).error?.message;
-    } catch (e) {
-      cut.push(`${SIGNER}: ${(e as Error).message}`);
+    } catch {
+      cut.push("email-request-refused");
       refused = "refused";
     }
     // The site's own answer reaches the page as it is, a failure too.
@@ -61,7 +74,7 @@ export async function signsByEmail(context: Pick<BrowserContext, "route">, walle
   }));
   await context.route(SERVICE, guarded((route) => {
     if (route.request().method() !== "POST") return route.fallback();
-    cut.push(new URL(route.request().url()).pathname);
+    cut.push("email-service-refused");
     return route.abort();
   }));
 }
@@ -104,8 +117,10 @@ export async function givesCode(page: Page, mail: Mail, see: Pick<StepTools, "sh
 }
 async function typesCode(page: Page, mail: Mail, see: Pick<StepTools, "shot">): Promise<void> {
   // From before it is asked for, so that no earlier code can be taken for this one.
+  mail.checkLogin?.();
   const watch = await mail.watch();
   try {
+    mail.checkLogin?.();
     await page.getByTestId("email-input").fill(mail.address);
     await see.shot("the email address, before Continue");
     await page.getByTestId("email-submit-button").click();
@@ -116,6 +131,7 @@ async function typesCode(page: Page, mail: Mail, see: Pick<StepTools, "shot">): 
     await see.shot("the page asks for the code it mailed");
     const { code } = await watch.code(CODE_MS);
     await page.getByTestId("otp-input-0").click();
+    mail.checkLogin?.();
     await page.keyboard.type(code, { delay: 60 });
   } finally {
     watch.close();
