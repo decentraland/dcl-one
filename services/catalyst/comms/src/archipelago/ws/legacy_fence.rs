@@ -2,14 +2,106 @@ use super::*;
 use crate::archipelago::control_v4::{AssignmentPayload, LaneKey, V4Error, V4Owner};
 use crate::gatekeeper::admission::cluster::fence::{PulseAdmissionStamp, TokenFence};
 use crate::protocol::archipelago::archipelago::IslandChangedMessage;
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::sync::Notify;
 use tokio::time::Instant;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
+/// How long one shared read answers for the settled sockets: the next one may be late.
+const SHARED_READ_LIFE: Duration = Duration::from_secs(4);
+const SHARED_READ_PAGE: usize = 1000;
 /// Drawn after each complete check, so sockets that connected together check apart.
 const CHECK_INTERVAL_MS: std::ops::RangeInclusive<u64> = 25_000..=35_000;
 
+/// All a poll reads of an assignment row `a` and the registered Pulse of `$1`, as one text.
+macro_rules! assignment_version {
+    () => {
+        "md5(concat_ws(' ', a.owner_epoch, a.assignment_revision, a.fencing_token, a.assignment_json,
+             (SELECT source_incarnation FROM social.pulse_authority_generation WHERE deployment_audience=$1)))"
+    };
+}
+
+const CHANGED: &str = concat!(
+    "SELECT s.at - 1 FROM unnest($2::text[], $3::text[], $4::text[]) WITH ORDINALITY AS s(wallet, session, version, at)
+     LEFT JOIN social.archipelago_v4_assignments a
+       ON a.deployment_audience=$1 AND a.owner_address=s.wallet AND a.lane_key='realm' AND a.owner_session=s.session
+      AND a.updated_at>=timezone('UTC',clock_timestamp())-interval '90 seconds'
+     WHERE ",
+    assignment_version!(),
+    " IS DISTINCT FROM s.version"
+);
+
+/// The settled sockets of this process. One statement every [`POLL_INTERVAL`] asks which of
+/// their rows changed, and only those sockets poll.
+#[derive(Default)]
+pub struct SettledSockets {
+    held: parking_lot::Mutex<HashMap<u64, Settled>>,
+    read_at: parking_lot::Mutex<Option<Instant>>,
+}
+
+struct Settled {
+    wallet: String,
+    session: String,
+    version: String,
+    changed: Arc<Notify>,
+}
+
+impl SettledSockets {
+    pub fn start(state: &AppState, jobs: &crate::jobs::Jobs) {
+        let Some(audience) = state.gatekeeper.cluster.control_v4_audience.clone() else {
+            return;
+        };
+        let state = state.clone();
+        let every = crate::jobs::PeriodicCfg::every(POLL_INTERVAL);
+        jobs.spawn_periodic("archipelago-settled-sockets", every, move |_ctx| {
+            let (state, audience) = (state.clone(), audience.clone());
+            async move {
+                let pool = &state.gatekeeper.pool;
+                Ok(state.settled_sockets.read(pool, &audience).await?)
+            }
+        });
+    }
+
+    /// Lets go of the sockets whose row changed, is gone or is no longer renewed.
+    async fn read(&self, pool: &sqlx::PgPool, audience: &str) -> sqlx::Result<()> {
+        let started = Instant::now();
+        let sockets: Vec<(u64, String, String, String)> = (self.held.lock().iter())
+            .map(|(id, s)| (*id, s.wallet.clone(), s.session.clone(), s.version.clone()))
+            .collect();
+        for page in sockets.chunks(SHARED_READ_PAGE) {
+            let changed: Vec<i64> = sqlx::query_scalar(CHANGED)
+                .bind(audience)
+                .bind(page.iter().map(|s| s.1.as_str()).collect::<Vec<_>>())
+                .bind(page.iter().map(|s| s.2.as_str()).collect::<Vec<_>>())
+                .bind(page.iter().map(|s| s.3.as_str()).collect::<Vec<_>>())
+                .fetch_all(pool)
+                .await?;
+            let mut held = self.held.lock();
+            for at in changed {
+                let socket = usize::try_from(at).ok().and_then(|at| page.get(at));
+                if let Some(socket) = socket.and_then(|(id, ..)| held.remove(id)) {
+                    socket.changed.notify_one();
+                }
+            }
+        }
+        *self.read_at.lock() = Some(started);
+        Ok(())
+    }
+
+    fn holds(&self, id: u64) -> bool {
+        let read_at = *self.read_at.lock();
+        read_at.is_some_and(|at| at.elapsed() < SHARED_READ_LIFE)
+            && self.held.lock().contains_key(&id)
+    }
+}
+
 pub(super) struct LegacyFence {
-    pub(super) timer: tokio::time::Interval,
+    timer: tokio::time::Interval,
+    /// Fired when the shared read lets go of this socket.
+    changed: Arc<Notify>,
+    settled: Arc<SettledSockets>,
+    id: u64,
     last_fence: Option<TokenFence>,
     /// The stamp that last passed the complete check, and when it needs another.
     checked: Option<(PulseAdmissionStamp, Instant)>,
@@ -17,6 +109,7 @@ pub(super) struct LegacyFence {
 
 impl Drop for LegacyFence {
     fn drop(&mut self) {
+        self.settled.held.lock().remove(&self.id);
         crate::archipelago::metrics::LEGACY_FENCED_SOCKETS
             .handle([])
             .decrement(1.0);
@@ -32,7 +125,8 @@ fn next_check() -> Duration {
 }
 
 impl LegacyFence {
-    pub fn new() -> Self {
+    /// For the socket of the link `id`.
+    pub fn new(settled: Arc<SettledSockets>, id: u64) -> Self {
         let mut timer = tokio::time::interval(POLL_INTERVAL);
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         crate::archipelago::metrics::LEGACY_FENCED_SOCKETS
@@ -40,13 +134,43 @@ impl LegacyFence {
             .increment(1.0);
         Self {
             timer,
+            changed: Arc::default(),
+            settled,
+            id,
             last_fence: None,
             checked: None,
         }
     }
 
+    /// Waits for the next poll: [`POLL_INTERVAL`] after the last, or as soon as the shared
+    /// read finds a change.
+    pub async fn due(&mut self) {
+        tokio::select! {
+            _ = self.timer.tick() => {}
+            () = self.changed.notified() => {}
+        }
+    }
+
+    /// Call after each poll: an exhausted SQL deadline must leave a receive interval.
+    pub fn polled(&mut self) {
+        self.timer.reset();
+    }
+
+    /// Whether the shared read answers for this socket, whose last poll still counts.
+    fn unchanged(&self, state: &AppState, link: &PeerLink, address: &str) -> bool {
+        let (Some(fence), Some((stamp, due))) = (&self.last_fence, &self.checked) else {
+            return false;
+        };
+        Instant::now() < *due
+            && !link.needs_assignment()
+            && self.settled.holds(self.id)
+            && (state.registry)
+                .bind_selected_realm(address, link, fence.clone(), stamp.clone())
+                .is_some()
+    }
+
     /// Whether this is the delivered assignment of the current Pulse, checked recently enough.
-    fn settled(
+    fn is_settled(
         &self,
         state: &AppState,
         link: &PeerLink,
@@ -86,17 +210,23 @@ impl LegacyFence {
         let Some(audience) = state.gatekeeper.cluster.control_v4_audience.as_ref() else {
             return true;
         };
+        if self.unchanged(state, link, address) {
+            return true;
+        }
+        self.settled.held.lock().remove(&self.id);
         crate::archipelago::metrics::LEGACY_ASSIGNMENT_ATTEMPTS
             .handle([])
             .increment(1);
-        let row = sqlx::query(
+        let row = sqlx::query(concat!(
             "SELECT owner_epoch, assignment_revision, fencing_token, assignment_json,
               (SELECT source_incarnation::text FROM social.pulse_authority_generation
-               WHERE deployment_audience=$1) AS current_source
-            FROM social.archipelago_v4_assignments
+               WHERE deployment_audience=$1) AS current_source, ",
+            assignment_version!(),
+            " AS version
+            FROM social.archipelago_v4_assignments a
             WHERE deployment_audience=$1 AND owner_address=$2 AND lane_key='realm'
               AND owner_session=$3 AND updated_at>=timezone('UTC',clock_timestamp())-interval '90 seconds'",
-        )
+        ))
         .bind(audience)
         .bind(address)
         .bind(session)
@@ -125,9 +255,10 @@ impl LegacyFence {
                 fencing_token: crate::casts::non_negative(token),
             };
             let source: Option<String> = row.try_get("current_source").ok().flatten();
-            Some((assignment, fence, source))
+            let version: String = row.try_get("version").ok()?;
+            Some((assignment, fence, source, version))
         });
-        let Some((assignment, token_fence, source)) = assignment else {
+        let Some((assignment, token_fence, source, version)) = assignment else {
             state.registry.detach_selected_realm(link);
             self.last_fence = None;
             return true;
@@ -136,7 +267,7 @@ impl LegacyFence {
             state.registry.detach_selected_realm(link);
             return true;
         };
-        let settled = self.settled(state, link, &token_fence, &stamp, source.as_deref());
+        let settled = self.is_settled(state, link, &token_fence, &stamp, source.as_deref());
         if !(settled || self.check(state, &stamp).await)
             || stamp.wallet != address
             || stamp.session != session
@@ -154,6 +285,15 @@ impl LegacyFence {
             return true;
         };
         if self.last_fence.as_ref() == Some(&token_fence) && !link.needs_assignment() {
+            if self.is_settled(state, link, &token_fence, &stamp, source.as_deref()) {
+                let socket = Settled {
+                    wallet: address.into(),
+                    session: session.into(),
+                    version,
+                    changed: self.changed.clone(),
+                };
+                self.settled.held.lock().insert(self.id, socket);
+            }
             return true;
         }
         if !super::io::send_outgoing(
@@ -237,7 +377,6 @@ mod tests {
     use crate::interfaces::test_support::{RecordedLogins, StubDirectory, StubPolicy, StubScenes};
     use crate::protocol::pulse::decentraland::pulse::PeerClusterSnapshot;
     use parking_lot::Mutex;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
     const SESSION: &str = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -344,6 +483,7 @@ mod tests {
             let (link, events, _): (PeerLink, SocketEvents, _) =
                 state.registry.on_peer_connected(&wallet, SESSION);
             socket.attach_assignments(link.clone(), events, true);
+            let fence = LegacyFence::new(state.settled_sockets.clone(), link.id);
             Some(Self {
                 state,
                 pool,
@@ -351,7 +491,7 @@ mod tests {
                 wallet,
                 link,
                 socket,
-                fence: LegacyFence::new(),
+                fence,
                 pulse,
                 requests,
                 jobs,
@@ -359,8 +499,18 @@ mod tests {
             })
         }
 
-        /// Runs one poll and counts its requests to Pulse.
+        async fn shared_read(&self) {
+            let settled = &self.state.settled_sockets;
+            settled.read(&self.pool, &self.audience).await.unwrap();
+        }
+
+        /// Runs the shared read and one poll, and counts its requests to Pulse.
         async fn poll(&mut self) -> usize {
+            self.shared_read().await;
+            self.poll_alone().await
+        }
+
+        async fn poll_alone(&mut self) -> usize {
             let before = self.requests.load(SeqCst);
             assert!(
                 self.fence
@@ -438,6 +588,54 @@ mod tests {
         assert_eq!(socket.poll().await, 0, "the new check counts");
         assert_eq!(socket.delivered(), 1);
         assert!(!socket.announced_again());
+        socket.finish().await;
+    }
+
+    /// With no database to ask, only what the shared read found can keep the socket attached.
+    #[tokio::test]
+    async fn a_settled_socket_asks_nothing_while_the_shared_read_answers_for_it() {
+        let Some(mut socket) = Fixture::new(true).await else {
+            return;
+        };
+        socket.deliver().await;
+        assert_eq!(socket.poll().await, 0);
+        socket.shared_read().await;
+        socket.jobs.shutdown(Duration::from_secs(1)).await;
+        socket.pool.close().await;
+        for _ in 0..3 {
+            assert_eq!(socket.poll_alone().await, 0);
+            assert!(!socket.announced_again());
+        }
+        // The shared read is late: the socket asks for itself again.
+        advance(5).await;
+        socket.poll_alone().await;
+        assert!(socket.announced_again());
+    }
+
+    #[tokio::test]
+    async fn a_change_wakes_the_socket_at_once_and_a_renewal_does_not() {
+        let Some(mut socket) = Fixture::new(true).await else {
+            return;
+        };
+        socket.deliver().await;
+        socket.poll().await;
+        socket.fence.due().await;
+        socket.fence.polled();
+        for (change, wakes) in [
+            (
+                "UPDATE social.archipelago_v4_assignments SET updated_at=updated_at+interval '1 second' WHERE deployment_audience=$1",
+                false,
+            ),
+            (
+                "UPDATE social.archipelago_v4_assignments SET updated_at='-infinity' WHERE deployment_audience=$1",
+                true,
+            ),
+        ] {
+            socket.update(change).await;
+            socket.shared_read().await;
+            let woken = tokio::time::timeout(Duration::from_millis(500), socket.fence.due()).await;
+            assert_eq!(woken.is_ok(), wakes, "{change}");
+        }
         socket.finish().await;
     }
 
@@ -563,17 +761,17 @@ mod tests {
     async fn legacy_polling_lives_only_as_long_as_the_fence() {
         let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
         let _local = dcl_metrics::set_default_local_recorder(&recorder);
-        let mut fence = LegacyFence::new();
+        let mut fence = LegacyFence::new(Default::default(), 1);
         assert!(
             recorder
                 .handle()
                 .render()
                 .contains("dcl_connector_legacy_fenced_sockets 1")
         );
-        fence.timer.tick().await;
+        fence.due().await;
         let completed = tokio::time::Instant::now();
-        fence.timer.reset();
-        fence.timer.tick().await;
+        fence.polled();
+        fence.due().await;
         assert!(completed.elapsed() >= POLL_INTERVAL);
         drop(fence);
         let rendered = recorder.handle().render();

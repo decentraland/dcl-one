@@ -42,6 +42,7 @@ crate::shared::send_sync_once! {
         pub challenges: Arc<ChallengeStore>,
 
         pub control_v4: Arc<AssignmentAuthority>,
+        pub(super) settled_sockets: Arc<super::ws::legacy_fence::SettledSockets>,
         pub replica_id: String,
 
         pub ban_checker: Arc<BanChecker>,

@@ -158,6 +158,7 @@ pub async fn build_state_for_role(
         gatekeeper,
         challenges,
         control_v4,
+        settled_sockets: Default::default(),
         replica_id,
         ban_checker,
         deny_list,
@@ -168,6 +169,9 @@ pub async fn build_state_for_role(
         },
     });
     feed::start(&state, jobs);
+    if state.primary {
+        ws::legacy_fence::SettledSockets::start(&state, jobs);
+    }
     Ok(state)
 }
 
