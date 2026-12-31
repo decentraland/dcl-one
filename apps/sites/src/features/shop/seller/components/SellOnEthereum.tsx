@@ -27,9 +27,9 @@ import { AllowMarketplace } from "../../market/components/AllowMarketplace";
 import { formatDate, ManaAmount, manaNetworkOf, useShopProvider } from "../../market/components/kit";
 import { manaInUsd, tomorrow } from "../../market/components/OfferDialog";
 import { useIsOwner, type TokenRecord } from "../../market/components/TokenAction";
-import { BlockedBody, DialogHint, TokenAsset, tokenKind, tokenName, TokenNameText, TokenDoneBody, useKeptScreen, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
+import { BlockedBody, DialogHint, TokenAsset, tokenKind, tokenName, TokenNameText, TokenDoneBody, useKeptScreen, useSignInBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
 import { EstateCheckError, useOfferedEstate } from "../../market/components/useOfferedEstate";
-import { useTradesOnEthereum } from "../../market/emailTrading";
+import { useTradesAfterSignIn, useTradesOnEthereum } from "../../market/emailTrading";
 import { ethereumWalletNow, holdWallet } from "../../market/ethereum/capability";
 import { SendRefusedError } from "../../market/ethereum/sender";
 import { listingCancelled, liveTradeId } from "../../market/lib/dead-listings";
@@ -79,6 +79,8 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   const [seller] = useState(account);
   const owner = useIsOwner(token);
   const capable = useTradesOnEthereum(token);
+  const signsIn = useTradesAfterSignIn(token);
+  const signIn = useSignInBlock();
   const provider = useShopProvider({ managed: true });
   const rate = useManaRate().data;
   const [price, setPrice] = useState("");
@@ -167,7 +169,9 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
               ),
             }
           : !capable
-            ? { text: NOT_NOW }
+            ? signsIn
+              ? signIn
+              : { text: NOT_NOW }
             : estate.empty
               ? { text: estate.empty }
               : null;
@@ -255,7 +259,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
       sent = true;
       const created = await postListingWithRetry(trade, { review, cancelledOrder: removed });
       setStage({ kind: "done", wei: amount });
-      patchManageCaches(qc, { address: seller, contractAddress: token.contractAddress, tokenId: token.tokenId, category: token.category }, { kind: "listed", price: { kind: "mana", wei: amount }, tradeId: created.id });
+      patchManageCaches(qc, { address: seller, contractAddress: token.contractAddress, chainId: token.chainId, tokenId: token.tokenId, category: token.category }, { kind: "listed", price: { kind: "mana", wei: amount }, tradeId: created.id });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
     } catch (error) {
       if (sent && !listingRefused(error) && !legacyConflict(error)) return setStage({ kind: "unknown" });
@@ -409,7 +413,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
               {fitsManaAction(label) ? <ShopManaAction action="Sell for" amount={label} network={network} /> : "Put up for sale"}
             </DialogButton>
           </DialogCtas>
-          <DialogHint>No wallet pop-up: confirming here signs it from your email account, with no network fee.</DialogHint>
+          <DialogHint>Confirming here signs it from your email account, with no network fee.</DialogHint>
         </DialogBody>
       ) : null}
 

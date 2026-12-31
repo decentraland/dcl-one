@@ -1,8 +1,17 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { FiAlertTriangle as WarningIcon } from 'react-icons/fi';
-import { GeneralCopy, GeneralDelete, GeneralPaste, GeneralReset } from '@dcl/one-ui';
+import {
+  EditorNodeTypePrefab,
+  GeneralCopy,
+  GeneralDelete,
+  GeneralPaste,
+  GeneralReset,
+} from '@dcl/one-ui';
 import { cx } from '../../lib/utils/cx';
 import { titleCaseNode } from '../../lib/utils/title-case';
+import { useLevels } from '../Levels/context';
+import { countOf } from '../Levels/labels';
+import { useComponentChanges } from '../Levels/useComponentChanges';
 import { Button } from '../Button';
 import { InfoTooltip } from '../ui/InfoTooltip';
 import { ArrowDownIcon } from '../Icons/Design';
@@ -86,8 +95,18 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
     onPasteValues,
     onResetValues,
     enabled: clipboardEnabled,
+    canCopy,
     canReset,
   } = useComponentClipboard(props.entity, props.component);
+
+  const entities = props.entity === undefined ? [] : [props.entity].flat();
+  const changes = useComponentChanges(
+    entities.length === 1 ? entities[0] : undefined,
+    props.component?.componentName,
+  );
+  const levels = useLevels();
+  const resetChanges = () =>
+    void levels?.run(async () => changes && levels.session?.reset(changes.top, changes.overrides));
 
   const hasMenu = !!props.onRemoveContainer || clipboardEnabled;
 
@@ -101,7 +120,7 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
         {finalRightContent}
         {hasMenu && (
           <MoreOptionsMenu className="ContainerMenu">
-            {clipboardEnabled ? (
+            {canCopy ? (
               <Button
                 variant="secondary"
                 size="sm"
@@ -140,6 +159,19 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
                 Reset Values
               </Button>
             ) : null}
+            {changes ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={resetChanges}
+              >
+                <EditorNodeTypePrefab
+                  size="1em"
+                  aria-hidden
+                />{' '}
+                Reset to Level Values
+              </Button>
+            ) : null}
             {props.onRemoveContainer ? (
               <Button
                 variant="secondary"
@@ -162,10 +194,12 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
     finalRightContent,
     hasMenu,
     clipboardEnabled,
+    canCopy,
     onCopyValues,
     onPasteValues,
     canReset,
     onResetValues,
+    changes,
     props.onRemoveContainer,
   ]);
 
@@ -188,6 +222,14 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
         >
           {Icon}
           <span>{props.keepCase ? props.label : titleCaseNode(props.label)}</span>
+          {changes && (
+            <span
+              className="changed-mark"
+              role="img"
+              aria-label={`${countOf(changes.overrides.length, 'change')} on this copy only`}
+              title={`${countOf(changes.overrides.length, 'change')} on this copy only`}
+            />
+          )}
           {renderIndicator()}
           {shouldRenderRightContent && renderRightContent()}
         </div>

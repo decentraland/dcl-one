@@ -1027,7 +1027,7 @@ impl SceneHostState {
             }
             Ok(Err(reason)) => {
                 tracing::info!(scene = %scene.identity.key, %address, %reason, "admission revoked; closing the socket");
-                summary.kicked = usize::from(scene.remove_connection(client.index, client.id));
+                summary.kicked = usize::from(scene.close_connection(client.index, client.id));
             }
         }
         summary

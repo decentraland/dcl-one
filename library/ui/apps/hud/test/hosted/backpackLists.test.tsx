@@ -17,9 +17,10 @@ const outfits = (failed?: true): SceneToPage => ({ kind: 'outfits', metadata: { 
 const emotes = (failed?: true): SceneToPage => ({ kind: 'emotes', emotes: [], failed })
 
 describe.each([
-  { name: 'emotes', request: 'getEmotes' as const, read: emotesOf, answer: emotes },
-  { name: 'saved outfits', request: 'getOutfits' as const, read: outfitsOf, answer: outfits }
-])('the $name of the Backpack', ({ request, read, answer }) => {
+  // The emotes are read again at each opening, quietly: one received or bought since shows.
+  { name: 'emotes', request: 'getEmotes' as const, read: emotesOf, answer: emotes, reopened: [{ kind: 'getEmotes', fresh: true }, { kind: 'getEmotes', fresh: true }] },
+  { name: 'saved outfits', request: 'getOutfits' as const, read: outfitsOf, answer: outfits, reopened: [{ kind: 'getOutfits' }] }
+])('the $name of the Backpack', ({ request, read, answer, reopened }) => {
   const opened = async (): Promise<Harness> => {
     const h = renderSession()
     await enterAsGuest(h)
@@ -32,13 +33,14 @@ describe.each([
     vi.useRealTimers()
   })
 
-  it('an empty list is not a failure, and is not asked for again', async () => {
+  it('an empty list is not a failure, and the next opening shows it while it asks again only as it must', async () => {
     const h = await opened()
     h.driver.emit(answer())
     expect(read(h)).toMatchObject({ loading: false, failed: false })
     act(() => h.session().backpack.toggle())
     act(() => h.session().backpack.toggle())
-    expect(h.driver.sentOf(request)).toHaveLength(1)
+    expect(h.driver.sentOf(request)).toEqual(reopened)
+    expect(read(h)).toMatchObject({ loading: false, failed: false })
   })
 
   it.each([

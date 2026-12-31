@@ -2088,8 +2088,9 @@ async fn listing_gate(st: &MarketplaceState) -> (StatusCode, Option<String>, Str
 /// (`trades::ready`) answers the envelope naming the index and the networks
 /// behind, and the open-listing read drops a network's trades as soon as
 /// its cursor falls behind, in the same statement. The stored records of
-/// `/v1/trades`, which carry no status, are served on the mirror's pass
-/// alone, whatever the cursors say.
+/// `/v1/trades` and `/v1/trades/{id}` are served on the mirror's pass alone,
+/// whatever the cursors say: the list carries no status, and the one record
+/// says `unknown` while its network's verdicts are not published.
 #[tokio::test]
 async fn the_listing_routes_fail_closed_until_the_trade_events_index_is_current_on_both_networks() {
     let Some(db) = ScratchDb::create().await else {
@@ -2147,6 +2148,15 @@ async fn the_listing_routes_fail_closed_until_the_trade_events_index_is_current_
         "no cursor, no listing"
     );
     records_served().await;
+    let status_of = |id: String| {
+        let app = app.clone();
+        async move {
+            let (code, body) = get_json(&app, &format!("/v1/trades/{id}")).await;
+            assert_eq!(code, StatusCode::OK, "{body}");
+            body["data"]["status"].as_str().map(str::to_string)
+        }
+    };
+    assert_eq!(status_of(id.clone()).await.as_deref(), Some("unknown"));
 
     // Polygon current, Ethereum not: still refused, naming Ethereum.
     sqlx::query("INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, fold_through, folded_block, folded_at, full_history, chain_id) VALUES ('trade_events', 'matic', 0, 10, 10, 10, timezone('UTC', now()), true, 137)")
@@ -2161,6 +2171,7 @@ async fn the_listing_routes_fail_closed_until_the_trade_events_index_is_current_
         vec![id.clone()],
         "the read itself asks only the trade's network"
     );
+    assert_eq!(status_of(id.clone()).await.as_deref(), Some("open"));
 
     trade_events::tests::publish_cursors(&db.pool).await;
     assert_eq!(listing_gate(&st).await.0, StatusCode::OK);
@@ -2192,6 +2203,19 @@ async fn the_listing_routes_fail_closed_until_the_trade_events_index_is_current_
     .unwrap();
     assert_eq!(listing_gate(&st).await.0, StatusCode::OK, "mid-pass");
     assert_eq!(listed_ids(&db.pool).await, vec![id.clone()], "mid-pass");
+    assert_eq!(status_of(id.clone()).await.as_deref(), Some("open"));
+    assert_eq!(status_of(sold.clone()).await.as_deref(), Some("sold"));
+    crate::test_db::trade_verdict(&db.pool, &id, "cancelled").await;
+    assert_eq!(status_of(id.clone()).await.as_deref(), Some("cancelled"));
+    // Open, but its cancellation would go unseen: no verdict settles it.
+    crate::test_db::open_trade_verdict(&db.pool, &id).await;
+    sqlx::query("UPDATE shop.trade_chain_state SET digest = NULL, digest_failed_at = timezone('UTC', now()) WHERE trade_id = $1::uuid")
+        .bind(&id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(status_of(id.clone()).await.as_deref(), Some("unknown"));
+    crate::test_db::open_trade_verdict(&db.pool, &id).await;
 
     // The walker's clock a few minutes ahead of the reader's still counts;
     // past the skew allowance it does not.
@@ -2223,6 +2247,9 @@ async fn the_listing_routes_fail_closed_until_the_trade_events_index_is_current_
     assert!(listed_ids(&db.pool).await.is_empty());
     assert_eq!(listing_gate(&st).await.0, StatusCode::SERVICE_UNAVAILABLE);
     records_served().await;
+    for trade in [id, sold] {
+        assert_eq!(status_of(trade).await.as_deref(), Some("unknown"));
+    }
     db.drop().await;
 }
 
@@ -8402,6 +8429,43 @@ async fn concurrent_timestamp_fallbacks_share_multiple_http_batches_only_when_en
         assert_eq!(sends, if enabled { 2 } else { 6 });
         assert_eq!(fresh.requests, 2);
         assert_eq!(chain.batches.load(Ordering::SeqCst), sends + fresh.requests);
+
+        // The overlap removes one method from the second batch, even though
+        // both callers still need to send an HTTP request.
+        chain.calls.lock().clear();
+        let started = std::time::Instant::now();
+        let (first, second) = tokio::select! {
+            reads = async {
+                tokio::join!(biased;
+                    walker::window_times(&source, &logs[..2], &header),
+                    walker::window_times(&source, &logs[1..3], &header)
+                )
+            } => reads,
+            () = async {
+                while started.elapsed() < std::time::Duration::from_secs(10) {
+                    tokio::task::yield_now().await;
+                }
+            } => panic!("overlapping timestamp fixture stalled"),
+        };
+        let (first, second) = (first.unwrap(), second.unwrap());
+        assert_eq!((first.requests, second.requests), (1, 1));
+        assert_eq!(
+            first.value,
+            HashMap::from([(0, time_of(0)), (1, time_of(1))])
+        );
+        assert_eq!(
+            second.value,
+            HashMap::from([(1, time_of(1)), (2, time_of(2))])
+        );
+        let calls = chain.calls.lock();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            calls
+                .iter()
+                .map(|call| call.matches("header ").count())
+                .sum::<usize>(),
+            if enabled { 3 } else { 4 }
+        );
     }
 }
 
@@ -10486,6 +10550,84 @@ async fn a_backfill_stops_between_narrowed_windows_on_cancel_or_budget() {
     let mut edge = Backfill::new(&source, 3, &mut chunk, cursor, None);
     let (window, _) = edge.read(9, 10, &groups).await.unwrap().unwrap();
     assert_eq!(window.reached, 10);
+}
+
+#[tokio::test]
+async fn a_populated_backfill_end_needs_matching_independent_evidence() {
+    use chain_walk::{Backfill, LogGroup, RpcSource};
+    let chain = FakeChain::new(50, vec![log_at(ALICE, vec![], vec![], 6, 0)], 2, 100);
+    let url = serve(chain.clone()).await;
+    let http = crate::http::Outbound::for_tests();
+    let source = RpcSource::new(Rpc::at(&http, &url));
+    let groups = [LogGroup {
+        addresses: vec![ALICE.into()],
+        topics: json!([]),
+    }];
+    let hash = chain.hash_of(10);
+    let cursor = Some((10, hash.as_str()));
+    let mut chunk = 100;
+    for (field, message) in [
+        ("hash", "end log hash mismatch"),
+        ("time", "end log timestamp mismatch"),
+        ("height", "backfill end header mismatch"),
+    ] {
+        let recording = Recording {
+            bad_header: (field == "height").then_some(6),
+            bad_prefix: false,
+            inner: RpcSource::new(Rpc::at(&http, &url)),
+            offers: Mutex::default(),
+        };
+        if field == "hash" {
+            chain.first_header_hash.lock().insert(6, chain.hash_of(5));
+        } else if field == "time" {
+            chain.first_header_time.lock().insert(6, time_of(5));
+        }
+        let mut reader = Backfill::new(&recording, 100, &mut chunk, cursor, None);
+        let error = reader.read(5, 8, &groups).await.err().unwrap();
+        assert!(error.to_string().contains(message), "{error:#}");
+    }
+
+    chain.strip_timestamps.store(true, Ordering::SeqCst);
+    chain.calls.lock().clear();
+    let mut reader = Backfill::new(&source, 5, &mut chunk, cursor, None);
+    let (prefix, times) = reader.read(5, 8, &groups).await.unwrap().unwrap();
+    assert_eq!((prefix.reached, times[&6]), (6, time_of(6)));
+    assert!(reader.read(7, 8, &groups).await.unwrap().is_none());
+    assert_eq!(
+        *chain.calls.lock(),
+        [
+            "header 10",
+            "logs 5..8 x1",
+            "logs 5..6 x1",
+            "header 6",
+            "header 10"
+        ]
+    );
+
+    chain.calls.lock().clear();
+    let hash = chain.hash_of(6);
+    let mut reader = Backfill::new(&source, 3, &mut chunk, Some((6, &hash)), None);
+    reader.read(5, 6, &groups).await.unwrap().unwrap();
+    assert_eq!(
+        *chain.calls.lock(),
+        ["header 6", "logs 5..6 x1", "header 6"]
+    );
+
+    chain.calls.lock().clear();
+    let verified = walker::read_window(&source, 5, 8, &groups, &mut chunk, &mut None, None)
+        .await
+        .unwrap();
+    assert_eq!((verified.requests, verified.times[&6]), (5, time_of(6)));
+    assert_eq!(
+        *chain.calls.lock(),
+        [
+            "header 8",
+            "logs 5..8 x1",
+            "logs 5..6 x1",
+            "header 6",
+            "header 8"
+        ]
+    );
 }
 
 /// A source recording every window the walk accepts.
@@ -14265,10 +14407,23 @@ mod supervisor {
                     let walks = stats.walks.load(Ordering::SeqCst);
                     for indexer in [INDEXER_NFT, INDEXER_SALES] {
                         let shared = counted(indexer, "shared").unwrap_or_default();
-                        // The stop can cut the last one short.
-                        assert!((walks..=walks + 1).contains(&shared), "{}", handle.render());
+                        assert_eq!(shared, walks, "{}", handle.render());
                         assert_eq!(counted(indexer, "unplaced"), Some(1), "{}", handle.render());
                     }
+                    let total = |family: &str, skip: &str| -> usize {
+                        handle
+                            .render()
+                            .lines()
+                            .filter(|l| l.starts_with(family) && !l.contains(skip))
+                            .map(|l| l.rsplit(' ').next().unwrap().parse::<usize>().unwrap())
+                            .sum()
+                    };
+                    assert_eq!(
+                        total("catalyst_index_walk_dispatches_total{", "none"),
+                        walks + total("catalyst_index_walks_total{", "outcome=\"shared\""),
+                        "{}",
+                        handle.render()
+                    );
                     db.drop().await;
                 });
         });
@@ -16584,6 +16739,112 @@ mod supervisor {
         );
         assert!(a.shutdown(Duration::from_secs(5)).await.is_empty());
         assert!(b.shutdown(Duration::from_secs(5)).await.is_empty());
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_purchase_burst_advances_the_three_indexes_with_their_ordinary_companion() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let net = ChainNet::Matic;
+        let collection = "0x00000000000000000000000000000000000000c1";
+        seed_collection(
+            &db.pool,
+            "matic",
+            collection,
+            10,
+            "urn:decentraland:matic:collections-v2:0xc1",
+            "Crew",
+        )
+        .await;
+        let chain = FakeChain::new(500, vec![], 1000, 100);
+        chain.finalized_lag.store(2, Ordering::SeqCst);
+        let url = serve(chain.clone()).await;
+        let st = state_over(db.pool.clone(), &url, walk_settings(), false);
+        let mut projections = nft_and_sales(&url);
+        projections.push(projection(
+            "trade-events-index",
+            net,
+            &url,
+            Arc::new(|| {
+                Arc::new(TradeEventsIndex {
+                    net: ChainNet::Matic,
+                    chain_id: 137,
+                })
+            }),
+        ));
+        projections.push(projection("mana-transfers-index", net, &url, mana(net)));
+        for p in &mut projections {
+            p.cfg = PeriodicCfg::every(Duration::from_secs(60));
+        }
+        let jobs = Jobs::with_leases(
+            db.pool.clone(),
+            lease_settings("purchase", Duration::from_secs(1)),
+        )
+        .with_wake_pool(db.pool.clone())
+        .with_first_pass_now(true);
+        chain_jobs::spawn(&jobs, network_config(&st, net, projections));
+        let members = [
+            chain_walk::INDEXER_NFT,
+            chain_walk::INDEXER_TRADE_EVENTS,
+            chain_walk::INDEXER_SALES,
+        ];
+        for name in members.into_iter().chain([chain_walk::INDEXER_MANA]) {
+            eventually(name, || published(&db.pool, name, net)).await;
+        }
+        let previous = last_block(&db.pool, chain_walk::INDEXER_MANA).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        chain.calls.lock().clear();
+        // The first pass can see the new block but cannot publish its sale
+        // until the finalized head reaches it. No logs for an unsuccessful
+        // purchase are manufactured from any of the other hints.
+        add_sale(
+            &chain,
+            collection,
+            v2_token(0, 1),
+            u64::try_from(previous + 6).unwrap(),
+        );
+        *chain.head.lock() += 5;
+        let start = tokio::time::Instant::now();
+        for _ in 0..30 {
+            crate::jobs::hint(&db.pool, chain_jobs::PURCHASE);
+        }
+        for name in members {
+            eventually(name, || async {
+                last_block(&db.pool, name).await > previous && published(&db.pool, name, net).await
+            })
+            .await;
+        }
+        assert_eq!(sale_events(&db.pool).await, 0);
+        let shared = || {
+            chain
+                .calls
+                .lock()
+                .iter()
+                .filter(|s| s.as_str() == "chain id")
+                .count()
+        };
+        assert_eq!(shared(), 1);
+        let aligned = || async {
+            let at = last_block(&db.pool, chain_walk::INDEXER_NFT).await;
+            at > previous && last_block(&db.pool, chain_walk::INDEXER_MANA).await == at
+        };
+        eventually("the first walk kept its companion", aligned).await;
+        assert!(start.elapsed() >= Duration::from_secs(6));
+        *chain.head.lock() += 5;
+        for name in members {
+            eventually(name, || async {
+                last_block(&db.pool, name).await >= previous + 6
+                    && published(&db.pool, name, net).await
+            })
+            .await;
+        }
+        assert!(start.elapsed() >= Duration::from_secs(18));
+        assert_eq!(shared(), 2);
+        assert!(sale_events(&db.pool).await > 0);
+        eventually("the second walk kept its companion", aligned).await;
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
         db.drop().await;
     }
 

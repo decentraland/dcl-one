@@ -172,8 +172,9 @@ The page speaks the `@dcl/schemas` preview protocol: options from the URL (`cont
 `background`, `disableBackground`, `disableDefaultEmotes`, `peerUrl`, `marketplaceServerUrl`,
 `env`, `type`, `mode`, `lockAlpha`, `lockBeta`, `lockRadius`, `disableSwitcher`, `disableFace`,
 `disableDefaultWearables`, `showSceneBoundaries`, `showAnimationReference`, `shadow`, `glow`) and from
-`update` messages (`lockRadius` also leaves the wheel and vertical swipes to the embedding page: the
-engine never sees them and the page around the frame scrolls); `ready` at boot, `module_loaded` once the engine's module is downloaded and
+`update` messages. When the host sets `lockRadius`, the engine never sees wheel events and vertical swipes scroll the embedding page. A horizontal one-finger drag turns an interactive camera with a locked radius unless `lockAlpha` is set. The `profile`, `authentication` and `jesus` modes lock the camera radius even when the host omits `lockRadius`.
+
+The page sends `ready` at boot, `module_loaded` once the engine's module is downloaded and
 compiled (a host may time the engine's start from there rather than through the download),
 `started` once per page when the engine is up (its render device exists and its frames run),
 `load {renderer: "bevy"}`, `error {message, fatal?}`, `emote_event` (`animation_play`,
@@ -277,7 +278,7 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   from above), in marketplace and builder modes, unless `lockBeta`; auto-rotation (0.2 rad/s)
   resumes a second after the last drag, in marketplace mode only and not while an emote item plays,
   and only then does a tilt level back; right drag pans within 2 m; the wheel zooms between 1/1.5
-  and 2 times the framed distance; input in marketplace and builder modes only;
+  and 2 times the framed distance. In profile modes a horizontal drag also turns the avatar when input is enabled and yaw is unlocked;
 - its zoom options, by its rule (`ZoomRange`) after the Babylon preview's: `zoom` (0..100) is the
   closest view, `wheelZoom` how far the wheel pulls back from it, `wheelStart` (100 the closest,
   50 by default) where the view starts, `zoomScale` extra zoom over the rest, in every view (the
@@ -459,13 +460,18 @@ ignored.
 ## Publication
 
 The preview ships in the Explorer's web build
-([ADR 2026-11-25](../../docs/adr/2026-11-25-avatar-preview-served-by-sites.md)). The web job of
-`.github/workflows/bevy-explorer-ci.yml` compiles both modules from the same commit as the engine
-(`apps/bevy-explorer/build-web.py`), caches them by their inputs (`tooling/play-artifact.py
-preview-inputs`: the engine's inputs and this crate; a page or packaging change reuses them) and
-packages them with `tools/package.py` into the play artifact's `avatar-preview/`. Pull requests
-build the modules without wasm-opt; `main` builds them optimized and fails over 10 MB gzip per
-module. Sites serves:
+([ADR 2026-11-25](../../docs/adr/2026-11-25-avatar-preview-served-by-sites.md)). The web job in
+`.github/workflows/bevy-explorer-ci.yml` caches the WebGPU and WebGL2 modules as a pair.
+`apps/bevy-explorer/build-web.py` records both Cargo dependency lists. The cache key in
+`tooling/play-artifact.py` covers the files either backend uses, build-script watches,
+dependency settings and build tools. It also covers the tracked Basis Universal sources
+in `library/vendor/basisu/` and the Explorer web assets under `deploy/web/` selected
+by the engine fingerprint. Changes there can cause a miss even when neither backend
+reads the changed file. Edits to unrelated engine crates or the preview page can
+reuse the compiled pair. The job verifies the modules before
+`tools/package.py` packages them into the play artifact's `avatar-preview/` directory.
+Standard pull request builds skip wasm-opt. The optimized build on `main` fails if
+either module exceeds 10 MB gzip. Sites serves:
 
 - `/avatar-preview/`: the page, revalidated on every visit;
 - `/assets/avatar-preview/`: everything it loads, under content-hashed names, cached for good.

@@ -1,0 +1,507 @@
+import type { Page } from "playwright-core";
+import { boughtText, buyingTabs, visitShelf } from "./buying-tab.mts";
+import { formatEther, parseEther } from "viem";
+import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_NAMES } from "./contracts.mts";
+import type { Period } from "./stops.mts";
+import type { StepTools } from "./evidence.mts";
+import { lower, PAGE_MS, type Context, type Person, type Step } from "./scenarios.mts";
+import { itemUrl, shopApi, tokenRecord, type Item, type Token } from "./shop.mts";
+
+type Reading = { ok: boolean; shown: string };
+type Capture = Pick<StepTools, "note" | "shot">;
+const seconds = (ms: number) => `${Math.round(ms / 100) / 10}s`;
+const clock = { now: Date.now, pause: (ms: number) => new Promise<void>((done) => setTimeout(done, ms)) };
+
+/** A change during the watch gets the same time to settle as the first view. */
+export async function observe(read: () => Promise<Reading>, s: Capture, label: string, watch: boolean, time = clock, settleMs = PAGE_MS) {
+  const start = time.now();
+  let first: number | undefined;
+  let wrong: number | undefined;
+  let last = "";
+  let since = start;
+  for (;;) {
+    const { ok, shown } = await read();
+    const now = time.now();
+    if (last !== shown) {
+      if (last) s.note(`${label} at ${seconds(since - start)} — ${last} for ${seconds(now - since)}`);
+      last = shown;
+      since = now;
+    }
+    if (ok) {
+      wrong = undefined;
+      if (first === undefined) {
+        first = now;
+        s.note(`${label} settled in ${seconds(now - start)} — ${shown}`);
+        await s.shot(label);
+      }
+      if (!watch || now - first >= 30_000) {
+        if (watch) await s.shot(label + " at the end of the watch");
+        if (shown.includes("You bought this") || label.includes("buying tab")) s.note(label + " ended with " + shown);
+        return;
+      }
+    } else {
+      wrong ??= now;
+      if (now - wrong >= settleMs) {
+        await s.shot(label + " after " + seconds(settleMs));
+        throw new Error(`${label} after ${seconds(now - start)} — ${shown}`);
+      }
+    }
+    await time.pause(1000);
+  }
+}
+
+/** Record both results even if the first view never settles. */
+export async function watchAndReload(page: { reload(options: { waitUntil: "domcontentloaded"; timeout: number }): Promise<unknown> }, read: () => Promise<Reading>, s: Capture, label: string, time = clock, options: { after?: (label: string) => Promise<void>; settleMs?: number } = {}) {
+  const failures: string[] = [];
+  for (const reload of [false, true]) {
+    const what = label + (reload ? " after reloading" : " without reloading");
+    try {
+      if (reload) await page.reload({ waitUntil: "domcontentloaded", timeout: PAGE_MS });
+      await observe(read, s, what, !reload, time, options.settleMs);
+      await options.after?.(what);
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      s.note(why);
+      failures.push(why);
+    }
+  }
+  return failures;
+}
+
+export type OwnerView = { view: "land" | "manage" | "token"; ready: boolean; price: string; actions: string[]; notice?: string; buy?: boolean };
+export function checkOwner({ view, ready, price, actions, notice, buy }: OwnerView, expected: string, email = false, purchase = false): Reading {
+  const shown = [ready ? "" : "waiting for the item", notice, price ? `${price} MANA` : "no sale price", ...actions, buy ? "Buy" : ""].filter(Boolean).join(", ");
+  if (notice || buy) return { shown, ok: purchase && ready && expected === "off" && view !== "manage" &&
+    notice === boughtText && !price && !buy && !actions.length };
+  const has = (word: string) => actions.some(action => view === "manage" ? lower(action) === lower(word) : action === word);
+  const none = (...words: string[]) => !words.some(has);
+  const amount = price.replaceAll(",", "");
+  const exact = expected !== "off" && expected !== "sold" && /^\d+(?:\.\d+)?$/.test(amount) && parseEther(amount) === parseEther(expected);
+  let ok: boolean;
+  if (expected === "sold") ok = !actions.length && !price;
+  else if (view === "land") ok = has("Manage") && (expected === "off" ? !price : exact);
+  else if (view === "manage") ok = expected === "off"
+    ? !price && has("Sell") && has("List for sale") && !has("Selling")
+    : exact && has("Selling") && has(email ? "Remove listing" : "Edit listing") && !has("List for sale");
+  else ok = expected === "off"
+    ? !price && has("Transfer") && (has("Resell item") || has("Put on sale")) && none("Edit price", "Remove from sale")
+    : exact && has("Edit price") && has("Remove from sale") && none("Transfer", "Resell item", "Put on sale");
+  return { ok: ready && ok, shown };
+}
+
+const pathFor = (token: Token) => `/shop/token/${lower(token.contract)}/${token.tokenId}`;
+const here = (page: Page) => lower(new URL(page.url()).pathname.replace(/\/$/, ""));
+
+/** Read all visible buttons and the amount in one frame. */
+async function ownerView(page: Page, token: Token, view: OwnerView["view"], purchase = false): Promise<OwnerView> {
+  return page.evaluate(({ view, name, path, purchase }) => {
+    const visible = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)]
+      .filter((el) => el.getClientRects().length && getComputedStyle(el).visibility !== "hidden");
+    const has = (selector: string) => visible(selector).length > 0;
+    const actions: string[] = [];
+    const add = (id: string, text: string) => { if (has(`[data-testid="${id}"]`)) actions.push(text); };
+    let ready: boolean;
+    let amount: string;
+    if (view === "manage") {
+      const box = 'section[aria-labelledby="shop-land-sell"]';
+      const buttons = visible(`${box} h2, ${box} a, ${box} button, section[aria-labelledby="shop-land-title"] a`);
+      actions.push(...buttons.map((el) => el.innerText.trim()));
+      amount = box + " .shop-land-mana__value";
+      ready = has("#shop-land-sell");
+    } else if (view === "land") {
+      add("land-manage", "Manage");
+      add("land-remove", "Remove listing");
+      add("land-transfer", "Transfer");
+      amount = '[data-testid="land-price"] .shop-landtoken__price-mana';
+      ready = has('[data-testid="land-not-for-sale"], [data-testid="land-price"]');
+    } else {
+      add("owner-edit-price", "Edit price");
+      add("owner-remove", "Remove from sale");
+      add("owner-transfer", "Transfer");
+      add("owner-resell", name ? "Put on sale" : "Resell item");
+      amount = '[data-testid="owner-price"]';
+      ready = has('[data-testid="manage-actions"], [data-testid="detail-not-for-sale"], [data-testid="cta-buy-now"], [data-testid="cta-buy"]');
+    }
+    const notice = purchase ? visible('[data-testid="token-bought"]').map(el => el.innerText.trim().replace(/\s+/g, " ")).join(" ") : "";
+    const buy = purchase && has('[data-testid="land-buy"], [data-testid="cta-buy"], [data-testid="cta-buy-now"]');
+    if (purchase && view === "token") amount += ', [data-testid="item-price"]:not([data-variant="none"])';
+    if (purchase && view === "land") amount = '[data-testid="land-price"]';
+    const marks = visible(amount);
+    const price = marks.map((el) => el.innerText.trim().match(/\d[\d.,]*/)?.[0] ?? "unreadable").join(" and ");
+    return { ready: (ready || !!notice) && location.pathname.toLowerCase().replace(/\/$/, "") === path, actions, price, view, notice, buy };
+  }, { view, purchase, name: lower(token.contract) === SEPOLIA_NAMES, path: pathFor(token) + (view === "manage" ? "/manage" : "") });
+}
+
+export async function closeResult(page: Page, id: string) {
+  const result = page.getByTestId(id);
+  const dialog = page.getByRole("dialog").filter({ has: result });
+  const done = result.getByRole("button", { name: /^(Done|Continue shopping)$/i });
+  if (await done.isVisible()) await done.click();
+  else await dialog.getByRole("button", { name: /^Close( dialog)?$/i }).first().click({ timeout: PAGE_MS });
+  await result.waitFor({ state: "hidden", timeout: PAGE_MS });
+}
+
+async function follow(page: Page, path: string, s: Capture, destination: string) {
+  s.note("Followed the Shop's link to " + destination);
+  await page.locator(`a[href="${path}" i]:visible`).first().click({ timeout: PAGE_MS });
+  await page.waitForURL((url) => lower(url.pathname) === path, { timeout: PAGE_MS });
+}
+
+/** The bidder's row on the Made tab and the same offer on its token. */
+export function bidderPage(x: Person, token: () => Token, price: string | null): Step {
+  return {
+    name: `${x.name} checks the ${price ? price + " MANA offer" : "cancelled offer"} in My items and on the token without reloading and after reloading`,
+    part: "then", actor: x.name, onFailure: "goes on",
+    async run(s) {
+      const { page } = x;
+      const t = token();
+      const path = pathFor(t);
+      const land = [SEPOLIA_LAND, SEPOLIA_ESTATES].some((contract) => lower(t.contract) === contract);
+      const row = page.getByTestId("shop-bid-row").filter({ has: page.locator(`a[href="${path}" i]`) });
+      const made = page.getByRole("tab", { name: /^Made/ });
+      if (price || here(page) === path) {
+        const dialog = page.getByRole("dialog");
+        await dialog.getByText("My offers", { exact: true }).click({ timeout: PAGE_MS });
+        s.note("Followed My offers to My items");
+      } else {
+        await closeResult(page, "shop-cancel-offer-done");
+      }
+      const failures = await watchAndReload(page, async () => {
+        if (!await made.isVisible()) return { ok: false, shown: "Waiting for Made" };
+        if (await made.getAttribute("aria-selected") !== "true") await made.click();
+        const ready = await page.getByTestId("shop-empty").filter({ hasText: "You have not placed any bids" }).isVisible()
+          || await page.getByTestId("shop-bid-row").first().isVisible();
+        const count = await row.count();
+        const cancel = await row.getByRole("button", { name: /^Cancel bid$/, disabled: false }).first().isVisible();
+        const cancelled = !!count && await row.getByText(/^Cancelled$/).first().isVisible();
+        const amount = (await row.getByRole("cell").nth(2).allInnerTexts()).join("").match(/[\d.,]+/)?.[0]?.replaceAll(",", "");
+        return {
+          ok: ready && (price ? count === 1 && cancel && amount === price : !cancel && (count === 0 || cancelled)),
+          shown: ready ? `${count} matching rows, ${amount ?? "no price"}, ${cancel ? "Cancel bid" : cancelled ? "Cancelled" : "no action"}` : "Waiting for bids",
+        };
+      }, s, "offers made");
+      if (price && await row.count()) await follow(page, path, s, "the token");
+      else {
+        s.note("Used Back to return to the token");
+        await page.goBack({ waitUntil: "domcontentloaded", timeout: PAGE_MS });
+      }
+      if (here(page) !== path) throw new Error([...failures, "The token page did not open"].join(". "));
+      const activity = page.getByTestId(land ? "land-activity" : "item-activity");
+      const offers = activity.getByRole("tab", { name: /^Offers/ });
+      const all = land ? activity.locator(".shop-landtoken__bid-row") : activity.getByTestId("activity-offer");
+      const mine = all.filter({ has: page.locator(`a[href*="${lower(x.address)}" i]`) });
+      failures.push(...await watchAndReload(page, async () => {
+        if (!await offers.isVisible()) return { ok: false, shown: "Waiting for Offers" };
+        if (await offers.getAttribute("aria-selected") !== "true") await offers.click();
+        const loaded = await all.first().isVisible() || await activity.getByText(/no offers|first one to make an offer/i).first().isVisible();
+        const count = await mine.count();
+        const cell = land ? mine.locator(".shop-landtoken__stat-value").nth(1) : mine.getByRole("cell").nth(1);
+        const amount = (await cell.allInnerTexts()).join("").match(/[\d.,]+/)?.[0]?.replaceAll(",", "");
+        return {
+          ok: loaded && (price ? count === 1 && amount === price : !count),
+          shown: loaded ? `${count} offers from ${x.name}, ${amount ?? "no price"}` : "Waiting for the token's offers",
+        };
+      }, s, "token offers"));
+      if (failures.length) throw new Error(failures.join(". "));
+    },
+  };
+}
+
+/** The LAND page quotes the highest daily rate and lists the possible lengths. */
+export function checkRentPrice(terms: Period[], amount: string, unit: string, offered: string): Reading {
+  const clean = amount.replaceAll(",", "");
+  const daily = terms.map((p) => parseEther(p.perDay)).reduce((a, b) => a > b ? a : b);
+  const days = terms.map((p) => p.days);
+  const last = days.pop()!;
+  const expected = `(${days.length ? days.join(", ") + " or " : ""}${last} ${!days.length && last === 1 ? "day" : "days"})`;
+  return {
+    ok: /^\d+(?:\.\d+)?$/.test(clean) && parseEther(clean) === daily && /^\/\s*day$/.test(unit) && offered === expected,
+    shown: amount ? `${amount} MANA ${unit} ${offered}` : "no rent price",
+  };
+}
+
+export async function rentPrice(page: Page, terms: Period[]): Promise<Reading> {
+  const box = page.getByTestId("land-sale-box");
+  const tab = box.getByRole("tab", { name: "Rent", exact: true });
+  if (await tab.isVisible() && await tab.getAttribute("aria-selected") !== "true") await tab.click();
+  const price = box.getByTestId("land-rent-price");
+  if (!await price.isVisible()) return { ok: false, shown: "no rent price" };
+  const part = async (name: string) => (await price.locator(".shop-landtoken__" + name + ":visible").allInnerTexts()).join(" ").trim();
+  return checkRentPrice(terms, await part("price-mana"), await part("per-day"), await part("rent-days"));
+}
+
+export function rentalPage(x: Person, token: () => Token, expected: Period[] | "claimed" | null): Step {
+  const title = expected === "claimed" ? "the claimed LAND" : expected ? "the rental at " + expected[0]!.perDay + " MANA a day and its periods" : "the removal of the rental";
+  return {
+    name: `${x.name} checks ${title} on the LAND page without reloading and after reloading`,
+    part: "then", actor: x.name, onFailure: "goes on",
+    async run(s) {
+      const { page } = x;
+      const path = pathFor(token());
+      if (here(page) !== path) await follow(page, path, s, "the LAND page");
+      const box = page.getByTestId("land-sale-box");
+      const rent = box.getByRole("tab", { name: "Rent", exact: true });
+      const failures = await watchAndReload(page, async () => {
+        if (here(page) !== path || !await page.getByTestId("land-manage").isVisible()) return { ok: false, shown: "Manage is missing" };
+        const offered = await rent.isVisible() || await box.getByTestId("land-rent-price").isVisible() || await box.getByTestId("land-rent").isVisible();
+        if (!expected || expected === "claimed") {
+          const ended = await box.getByText(/rent .* ended|rented until/i).first().isVisible();
+          const settled = await page.getByTestId("land-not-for-sale").or(page.getByTestId("land-price")).first().isVisible();
+          return { ok: settled && !offered && !ended, shown: offered ? "Rent is available" : ended ? "The rental is still shown" : settled ? "Manage, no rental" : "Waiting for the LAND" };
+        }
+        return rentPrice(page, expected);
+      }, s, "LAND rental");
+      if (failures.length) throw new Error(failures.join(". "));
+    },
+  };
+}
+
+/** Go to My LAND opens My items. Its rented card links back to the parcel or Estate. */
+export function renterPage(x: Person, token: () => Token, period: Period, end: () => Promise<number>, time = clock): Step {
+  return {
+    name: `${x.name} checks the rental in My items and on the LAND page without reloading and after reloading`,
+    part: "then", actor: x.name, onFailure: "goes on",
+    async run(s) {
+      const { page } = x;
+      const path = pathFor(token());
+      const kind = lower(token().contract) === SEPOLIA_ESTATES ? "estate" : "parcel";
+      const dates = await page.evaluate((ms) => (["long", "short"] as const).map((month) =>
+        new Date(ms).toLocaleDateString("en-US", { month, year: "numeric", day: "numeric" })), await end());
+      const rows = page.getByTestId("rented-land").filter({ has: page.locator(`a[href="${path}" i]`), visible: true });
+      const card = async (): Promise<Reading> => {
+        const count = await rows.count();
+        if (count !== 1) return { ok: false, shown: count + " matching rentals in My items" };
+        const shown = (await rows.locator("p").first().allInnerTexts()).join(" ").replace(/\s+/g, " ").trim();
+        const active = await rows.getAttribute("data-ended") === null;
+        const days = period.days + (period.days === 1 ? " day" : " days");
+        const total = formatEther(parseEther(period.perDay) * BigInt(period.days));
+        return { ok: active && shown === `Rented until ${dates[1]} · ${days} · ${total} MANA`, shown: shown || "no rental details" };
+      };
+      const land = async (): Promise<Reading> => {
+        const box = page.getByTestId("land-sale-box");
+        const shown = (await box.locator(".shop-landtoken__upper:visible").allInnerTexts()).join(" ").replace(/\s+/g, " ").trim();
+        const actions = (await box.locator("a:visible,button:visible").allInnerTexts()).map((word) => word.trim());
+        const offered = await box.locator('[data-testid="land-buy"],[data-testid="land-rent"],[data-testid="land-price"],[data-testid="land-rent-price"]').count();
+        return {
+          ok: here(page) === path && shown === `You are renting this ${kind} until ${dates[0]}.` && actions.some(action => lower(action) === "manage in creator hub") && !offered && !await page.getByTestId("land-manage").isVisible(),
+          shown: [shown || "no tenant notice", ...actions, ...(offered ? ["still offered"] : [])].join(", "),
+        };
+      };
+      const failures: string[] = [];
+      const check = async (label: string, read: () => Promise<Reading>, reload = false) => {
+        try {
+          if (reload) await page.reload({ waitUntil: "domcontentloaded", timeout: PAGE_MS });
+          await observe(read, s, label + (reload ? " after reloading" : " without reloading"), !reload, time);
+        } catch (e) {
+          const message = e instanceof Error ? e.message : String(e);
+          s.note(message);
+          failures.push(message);
+        }
+      };
+      await page.getByRole("dialog").getByText("Go to My LAND", { exact: true }).click({ timeout: PAGE_MS });
+      await check("My items", card);
+      const missing = !await rows.first().isVisible();
+      if (missing) await check("My items", card, true);
+      if (await rows.first().isVisible()) {
+        await follow(page, path, s, "the rented " + kind);
+        await check("the rented " + kind, land);
+        await check("the rented " + kind, land, true);
+        if (!missing) {
+          await page.goBack({ waitUntil: "domcontentloaded", timeout: PAGE_MS });
+          await check("My items", card, true);
+        }
+      }
+      if (failures.length) throw new Error(failures.join(". "));
+    },
+  };
+}
+
+/** The item page shows how many copies this buyer owns once the new token is indexed. */
+export const copyPage = (c: Context, x: Person, token: () => Token, item: () => Item = () => c.item): Step => ({
+  name: `${x.name} checks the number of copies without reloading and after reloading`,
+  part: "then", actor: x.name, onFailure: "goes on",
+  async run(s) {
+    const { page } = x;
+    const { contract, itemId } = item();
+    const path = lower(new URL(itemUrl(c.sites, item())).pathname);
+    await closeResult(page, "buy-modal-complete");
+    let count: number | undefined;
+    const failures = await watchAndReload(page, async () => {
+      if (count === undefined && (await tokenRecord(c.sites, token()))?.owner === lower(x.address)) {
+        const response = await shopApi<{ total: number }>(c.sites, `nfts?owner=${lower(x.address)}&contractAddress=${contract}&itemId=${itemId}&first=1`);
+        if (response?.total && Number.isSafeInteger(response.total)) {
+          count = response.total;
+          s.note(`The Shop counts ${count} copies including the new token`);
+        }
+      }
+      const note = page.getByTestId("you-own-note");
+      const shown = await note.isVisible() ? await note.innerText() : "No owned copies shown";
+      const copies = /You own ([\d,]+) cop(?:y|ies)\b/i.exec(shown)?.[1];
+      return { ok: here(page) === path && !!copies && Number(copies.replaceAll(",", "")) === count, shown };
+    }, s, "buyer’s item page");
+    if (failures.length) throw new Error(failures.join(". "));
+  },
+});
+
+/** Start before the click so even a brief return between screenshots is recorded. */
+export function watchName(path: string) {
+  let seenAt: number | undefined;
+  let goneAt: number | undefined;
+  let returned = false;
+  let loading = true;
+  const read = () => {
+    loading = true;
+    if (location.pathname !== "/shop/my-items" || location.search !== "?section=names") return;
+    const visible = (s: string) => [...document.querySelectorAll<HTMLElement>(s)].filter(el => el.getClientRects().length);
+    const cards = visible('[data-testid="my-items-browse"] [data-testid="shop-asset-tile"]');
+    const present = cards.some(el => [el, ...el.querySelectorAll("a[href]")].some(link =>
+      link instanceof HTMLAnchorElement && link.origin === location.origin && link.pathname.toLowerCase() === path));
+    if (present) {
+      seenAt ??= performance.now();
+      if (goneAt !== undefined) returned = true;
+    } else {
+      if (visible('[aria-busy="true"], [role="progressbar"]').length ||
+          (!cards.length && !visible('[data-testid="owned-empty"]').some(el => el.innerText.includes("No NAMEs yet")))) return;
+      goneAt ??= performance.now();
+    }
+    loading = false;
+  };
+  const observer = new MutationObserver(read);
+  observer.observe(document, { childList: true, subtree: true, attributes: true });
+  read();
+  return {
+    sample() {
+      read();
+      const visibleMs = seenAt === undefined ? undefined : (goneAt ?? performance.now()) - seenAt;
+      return { visibleMs, gone: goneAt !== undefined, returned, loading };
+    },
+    stop() { observer.disconnect(); },
+  };
+}
+
+async function nameShelf(page: Page, path: string, s: StepTools, reload: boolean, time: typeof clock) {
+  const label = "A's My items " + (reload ? "after reloading" : "from the transfer dialog");
+  const watch = await page.evaluateHandle(watchName, path);
+  try {
+    if (!reload) await page.getByTestId("shop-transfer-done").getByRole("button", { name: "Go to my items" }).click({ timeout: PAGE_MS });
+    let missing: number | undefined;
+    let noted = false;
+    await s.wait(label + " to show the NAME is gone", async () => {
+      const { visibleMs, gone, returned, loading } = await watch.evaluate(w => w.sample());
+      if (returned || (visibleMs !== undefined && !reload)) {
+        const why = label + (returned ? " showed the NAME again after it disappeared" : " still showed the transferred NAME");
+        await s.shot(why, false);
+        throw new Error(why);
+      }
+      if (visibleMs !== undefined && !noted) {
+        noted = true;
+        s.note(label + " showed the transferred NAME");
+        if (!gone) await s.shot(label + " shows the NAME", false);
+      }
+      if (visibleMs !== undefined && (gone ? visibleMs > 10_000 : visibleMs >= 10_000))
+        throw new Error(label + (gone ? " showed the NAME for " + seconds(visibleMs) + ", longer than ten seconds" : " still shows the NAME after ten seconds"));
+      if (loading || !gone) return;
+      if (missing === undefined) {
+        missing = time.now();
+        if (visibleMs !== undefined) s.note("The NAME disappeared after " + seconds(visibleMs));
+        await s.shot(label + " without the NAME", false);
+        if ((await watch.evaluate(w => w.sample())).returned) throw new Error(label + " showed the NAME again");
+      }
+      if (reload && time.now() - missing < 30_000) return;
+      if (reload) s.note("The NAME stayed gone for 30 seconds after reloading");
+      return true;
+    }, PAGE_MS + (reload ? 30_000 : 0));
+  } finally {
+    await watch.evaluate(w => w.stop()).catch(() => {});
+    await watch.dispose();
+  }
+}
+
+/** My items → token → transfer → My items. Skip the transfer route in both directions. */
+export const sentName = (x: Person, token: () => Token, time = clock): Step => ({
+  name: "A checks that the NAME is gone from My items and the token has no owner actions without reloading and after reloading",
+  part: "then", actor: x.name, onFailure: "goes on",
+  async run(s) {
+    const { page } = x;
+    const path = pathFor(token());
+    const options = { timeout: PAGE_MS, waitUntil: "domcontentloaded" } as const;
+    const failures: string[] = [];
+    const check = async (probe: () => Promise<void>) => {
+      try { await probe(); }
+      catch (error) {
+        const why = error instanceof Error ? error.message : String(error);
+        s.note(why);
+        failures.push(why);
+      }
+    };
+    const origin = new URL(page.url()).origin;
+    const shelf = origin + "/shop/my-items?section=names";
+    await check(() => nameShelf(page, path, s, false, time));
+    if (page.url() !== shelf) throw new Error([...failures, "Go to my items did not open Names"].join(". "));
+    const read = async () => checkOwner(await ownerView(page, token(), "token"), "sold");
+    await check(async () => {
+      await page.evaluate(() => history.go(-2));
+      await page.waitForURL(u => u.origin === origin && lower(u.pathname) === path, options);
+      await observe(read, s, "token without reloading", true, time);
+    });
+    await check(async () => {
+      await page.evaluate(() => history.go(2));
+      await page.waitForURL(shelf, options);
+      await page.reload({ ...options, waitUntil: "commit" });
+      await nameShelf(page, path, s, true, time);
+    });
+    await check(async () => {
+      await page.goto(origin + path, options);
+      await observe(read, s, "token after reloading", false, time);
+    });
+    if (failures.length) throw new Error(failures.join(". "));
+  },
+});
+
+export const ownerPage = (x: Person, token: () => Token, expected: string, action?: "purchase" | "transfer" | "lost reply"): Step => ({
+  name: `${x.name} checks ${action === "transfer" || action === "lost reply" ? "the item after transferring it" : action === "purchase" ? "the item after buying it" : expected === "sold" ? "the item after accepting" : expected === "off" ? "the item off sale" : "the listing for " + expected + " MANA"} without reloading and after reloading`,
+  part: "then", actor: x.name, onFailure: "goes on",
+  async run(s) {
+    const { page } = x;
+    const t = token();
+    const path = pathFor(t);
+    const land = [SEPOLIA_LAND, SEPOLIA_ESTATES].some((contract) => lower(t.contract) === contract);
+    const done = action === "purchase" && x.mail ? "ethereum-send" : action === "purchase" ? (await page.getByTestId("order-complete").isVisible() ? "order-complete" : "buy-modal-complete")
+      : action === "transfer" ? "shop-transfer-done"
+      : expected === "sold" ? "shop-accept-done" : expected === "off" ? "shop-remove-done" : "shop-sell-done";
+    const buyer = action === "purchase" ? buyingTabs.get(page) : undefined;
+    if (action !== "lost reply") await closeResult(page, done);
+    if (buyer) buyer.onToken = true;
+    const manage = land && expected !== "sold" && here(page) === path + "/manage";
+    if (!manage && here(page) !== path) await follow(page, path, s, "the item");
+    const views: OwnerView["view"][] = !land ? ["token"] : expected === "sold" ? ["land"] : manage ? ["manage", "land"] : ["land", "manage"];
+    const failures: string[] = [];
+    let pending = false;
+    for (const view of views) {
+      if (view === "manage" && pending) break;
+      const target = path + (view === "manage" ? "/manage" : "");
+      if (here(page) !== target) await follow(page, target, s, view === "manage" ? "Manage" : "the LAND page");
+      const arriving = buyer && view !== "manage" ? buyer : undefined;
+      const original = page.url();
+      const reload = async (options: { waitUntil: "domcontentloaded"; timeout: number }) => {
+        if (arriving) arriving.onToken = false;
+        if (arriving && here(page) !== target) return page.goto(original, options);
+        return page.reload(options);
+      };
+      failures.push(...await watchAndReload({ reload }, async () => {
+        const owner = await ownerView(page, t, view, !!arriving);
+        const state = checkOwner(owner, expected, !!x.mail, !!arriving);
+        pending = state.ok && !!owner.notice;
+        if (!arriving && action === "purchase" && await page.locator('[data-testid="land-buy"]:visible, [data-testid="cta-buy"]:visible, [data-testid="cta-buy-now"]:visible').count()) {
+          return { ok: false, shown: state.shown + ", Buy" };
+        }
+        return state;
+      }, s, arriving ? view + " in the buying tab" : view, clock, {
+        after: async label => {
+          if (arriving?.measure && label.endsWith("without reloading")) await visitShelf(page, path, land, arriving, s);
+        },
+      }));
+    }
+    if (failures.length) throw new Error(failures.join(". "));
+  },
+});

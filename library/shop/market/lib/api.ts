@@ -109,6 +109,7 @@ export type MyAssetsFilters = {
   skip?: number;
   search?: string;
   rarities?: string[];
+  network?: "ethereum" | "polygon";
   wearableCategories?: string[];
   emoteCategories?: string[];
   onlyOnSale?: boolean;
@@ -129,6 +130,7 @@ export async function fetchMyAssets(client: ShopClient, owner: string, filters: 
     orderDirection: "desc",
     search: filters.search,
     itemRarity: filters.rarities,
+    network: filters.network && (filters.network === "ethereum" ? "ETHEREUM" : "MATIC"),
     // One category per read, as the catalog's: a group (Head, Accessories) is its flag, never a list of categories,
     // which /v1/nfts would narrow to the first.
     ...catalogCategoryParams(filters.wearableCategories),

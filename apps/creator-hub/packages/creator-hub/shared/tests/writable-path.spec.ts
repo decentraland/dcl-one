@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isSceneContentPath } from '../writable-path';
+import { isEditorWritablePath, isSceneContentPath } from '../writable-path';
 
 describe('isSceneContentPath', () => {
   it.each([
@@ -61,5 +61,34 @@ describe('isSceneContentPath', () => {
     'CLAUDE.md/notes.txt',
   ])('refuses %s', path => {
     expect(isSceneContentPath(path)).toBe(false);
+  });
+});
+
+describe('isEditorWritablePath', () => {
+  it.each([
+    'assets/scene/main.composite',
+    '.editor/levels/2bdfa0ae-445b.json',
+    '.editor/levels/2bdfa0ae-445b.jpg',
+    '.editor\\levels\\2bdfa0ae-445b.json',
+  ])('allows %s', path => {
+    expect(isEditorWritablePath(path)).toBe(true);
+  });
+
+  it.each([
+    'package.json',
+    '.editor/project.json',
+    '.editor/levels',
+    '.editor/levels/run.js',
+    '.editor/levels/.hidden.json',
+    '.editor/levels/../project.json',
+    '.editor/levels/sub/door.json',
+    '.editor/levels/door.json/../../project.json',
+    '.editor/levels/door.json:stream',
+    '.editor/levels/door.json\n',
+    './.editor/levels/door.json',
+    'assets/.editor/levels/door.json',
+    '.vscode/levels/settings.json',
+  ])('refuses %s', path => {
+    expect(isEditorWritablePath(path)).toBe(false);
   });
 });

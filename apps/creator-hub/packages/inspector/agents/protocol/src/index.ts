@@ -37,6 +37,16 @@ export function isFrozenSceneStatus(stats: string): boolean {
   return blocked !== null && /"frozen"/i.test(blocked[1]);
 }
 
+/**
+ * Whether a console error says the pinned scene instance is gone: the engine replaced it
+ * (a reload, an unload), and commands go nowhere until `/set_scene` pins the new one.
+ */
+export function isPinnedSceneGone(error: unknown): boolean {
+  return /active inspection scene no longer exists/i.test(
+    error instanceof Error ? error.message : String(error),
+  );
+}
+
 /** A plain position on the wire (no engine vector type). */
 export interface BusVec3 {
   x: number;
@@ -150,6 +160,12 @@ export interface AvatarHitbox {
   scale: BusVec3;
 }
 
+/** A line of the scene's log. `text` may span several lines (an error's stack). */
+export interface SceneLogEntry {
+  level: 'log' | 'warn' | 'error';
+  text: string;
+}
+
 /**
  * agent → inspector (`to: 'page'`). Viewport interaction results:
  *  - `pick`: entity under the click (entity 0 = clean miss / deselect).
@@ -227,6 +243,8 @@ export type AgentToPage =
   // inspector works in the scene's origin frame. `target` is a point the camera
   // looks at (position + forward). Throttled by the agent.
   | { kind: 'camera-pose'; position: BusVec3; target: BusVec3 }
+  // Answers `query-drawn` with that id: what the host asked for before it is on screen.
+  | { kind: 'drawn'; id: number }
   // The agent has booted and is listening. One-shot editor state that the host
   // pushes (rather than the user triggering) — notably the spawn areas (#1374) —
   // is lost if posted before the agent's message listener is up. The agent emits
@@ -242,11 +260,20 @@ export type AgentToPage =
   // `id`: the `reset-scene` or `reload-scene` it answers. `reloaded: false`: the
   // scene was not reloaded.
   | { kind: 'reset-complete'; ok: boolean; id?: number; reloaded?: boolean }
+  // The answer to `repin-scene`: the live scene instance is pinned and has frozen, or
+  // (`ok: false`) none could be pinned in time. None comes when a `reset-scene` or
+  // `reload-scene` took over: its `reset-complete` does.
+  | { kind: 'scene-repinned'; ok: boolean }
   // The inspected scene logged a runtime error (a throw in main()/a system — the
   // engine records it as a SceneError). The agent polls the scene logs and reports
   // each NEW error so the host can notify the user and stop the scene (#1448).
   // `message` is the error's first log line.
   | { kind: 'scene-error'; message: string }
+  // What the inspected scene logged since the last report, for the editor's console.
+  // `instance` names the scene instance that wrote it: a reload starts another one,
+  // reported with no entries as soon as it starts, so the host can tell a run's lines
+  // from those the next instance writes while it loads.
+  | { kind: 'scene-logs'; instance: number; entries: SceneLogEntry[] }
   // The scene entity under the pointer while editing is OFF (Interact toggled on),
   // so the host can show its PointerEvents hover hint — e.g. "Press E" (#1476). The
   // engine's own hover-hint HUD isn't mounted in the editor. `entity` 0 = pointer
@@ -337,6 +364,16 @@ export type PageToScene =
   // The inspector sends the scene-local point to frame (its center); the agent
   // tweens the fly-camera to a fixed default standoff looking at it.
   | { kind: 'reset-camera'; position: BusVec3 }
+  // Move the editor camera to a scene-local position, looking at `target`, in that
+  // many seconds (0 = at once). Opening a level and going back to the scene fly.
+  | { kind: 'fly-camera'; position: BusVec3; target: BusVec3; seconds: number }
+  // Show an open level alone (`true`) or the scene (`false`). The host tells the
+  // engine; the agent puts a floor with a grid under it, or for a picture of the level
+  // nothing but a `backdrop` of one color ('#rrggbb') behind it.
+  // Re-sent on `editor-ready`.
+  | { kind: 'set-stage'; shown: boolean; backdrop?: string }
+  // Ask for a `drawn` once all that was asked before is on screen, but for a flight that takes time.
+  | { kind: 'query-drawn'; id: number }
   // Dolly the editor fly-camera along its look direction (the toolbar zoom in/out
   // buttons + scroll). `delta` > 0 zooms IN (move forward), < 0 zooms OUT; its
   // magnitude is a step count. The agent moves a fixed distance per step along the
@@ -378,7 +415,8 @@ export type PageToScene =
   // subject to edit; the editor agent keeps running regardless. Editor default is
   // frozen; the toolbar toggle sends this. Enacted via the engine's
   // `/freeze_scene` / `/unfreeze_scene` console commands on the pinned scene.
-  | { kind: 'set-scene-frozen'; frozen: boolean }
+  // `stopped`: frozen at its initial state, not paused, so its UI is hidden.
+  | { kind: 'set-scene-frozen'; frozen: boolean; stopped?: boolean }
   // Stop/reset the inspected scene to its authored initial state (the toolbar's
   // Stop button, #1376). The agent restarts the scene in place via the engine's
   // `reload <hash>` console command on the pinned scene — fast, scene-scoped
@@ -390,6 +428,9 @@ export type PageToScene =
   // `reset-complete`, and `paused`: the scene lands paused, not stopped.
   | { kind: 'reset-scene'; id?: number; paused?: boolean }
   | { kind: 'reload-scene'; id?: number; paused?: boolean }
+  // The engine replaced the pinned scene instance on its own: pin the live one, without
+  // reloading it. Answered by `scene-repinned`.
+  | { kind: 'repin-scene' }
   // The fly-camera movement keys currently held on the HOST. While the editor
   // camera is free, the inspector swallows WASD / Space / E / Q on the engine window
   // (so the same keys can't also walk the engine's avatar — the engine never sees

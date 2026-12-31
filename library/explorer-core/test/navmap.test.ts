@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import type { MapSearch } from '../features/map/mapApi'
 import type { DiscoverPlace } from '../features/places/placesApi'
 import type { EventData } from '../engine/protocol'
-import { homeOf, isHomePlace, NO_HOME, placeHomeTarget } from '../features/map/home'
+import { homeOf, isHomePlace, isLandingPlace, NO_HOME, placeHomeTarget } from '../features/map/home'
 import { createNavigationStore, destinationParcel, isRouteTo, placeParcel } from '../features/map/navigation'
 import { Navmap, pagination, type NavmapApi } from '../features/map/navmap'
 import { parcelCenter } from '../features/map/mapCoords'
@@ -620,6 +620,16 @@ describe('home', () => {
     expect(isHomePlace({ parcel: null, world: 'mansion.dcl.eth' }, WORLD)).toBe(true)
     expect(isHomePlace({ parcel: null, world: 'mansion.dcl.eth' }, PLAZA)).toBe(false)
     expect(isHomePlace(NO_HOME, PLAZA)).toBe(false)
+  })
+
+  it("knows the landing card's place by any parcel, by its base when it lists none, and a World in any case", () => {
+    const at = (x: number, y: number, world: string | null = null) => ({ world, parcel: { x, y } })
+    expect(isLandingPlace(at(1, 0), PLAZA)).toBe(true)
+    expect(isLandingPlace(at(9, 9), PLAZA)).toBe(false)
+    expect(isLandingPlace(at(4, 5), { ...PLAZA, positions: [], base_position: '4,5' })).toBe(true)
+    expect(isLandingPlace(at(3, 3, 'mansion.dcl.eth'), { ...WORLD, world_name: 'Mansion.dcl.eth' })).toBe(true)
+    expect(isLandingPlace(at(1, 0, 'mansion.dcl.eth'), PLAZA)).toBe(false)
+    expect(isLandingPlace(at(0, 0), WORLD)).toBe(false)
   })
 
   it('saves a place as home by its base parcel, a road by the picked parcel and a world by its name', () => {
