@@ -2,8 +2,6 @@ import React, { useCallback, useEffect, useState, useMemo, useRef } from 'react'
 import {
   EditorNodeTypePrefab,
   GeneralCleanup,
-  GeneralCollapseVertically,
-  GeneralExpandVertically,
   GeneralFolderOpen,
   GeneralOptimize,
   GeneralSync,
@@ -45,7 +43,12 @@ import { AssetsTab } from '../../redux/ui/types';
 import { useScanAssets } from '../../hooks/useScanAssets';
 import { useImportAssetToFilesystem } from '../../hooks/useImportAssetToFilesystem';
 import { AssetPacksIcon, CustomItemsIcon, LocalAssetsIcon } from '../Icons/AssetsTabs';
-import { ImportIcon, PreviewHiddenIcon, PreviewVisibleIcon } from '../Icons/AssetsPanel';
+import {
+  ImportIcon,
+  PreviewHiddenIcon,
+  PreviewVisibleIcon,
+  VerticalToggleIcon,
+} from '../Icons/AssetsPanel';
 import { AssetsCatalog } from '../AssetsCatalog';
 import { CatalogAssetContextMenu } from '../AssetsCatalog/Asset/ContextMenu/CatalogAssetContextMenu';
 import { ProjectAssetExplorer } from '../ProjectAssetExplorer';
@@ -508,11 +511,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
                 aria-expanded={!isAssetsPanelCollapsed}
                 data-test-id="assets-collapse-toggle"
               >
-                {isAssetsPanelCollapsed ? (
-                  <GeneralExpandVertically aria-hidden />
-                ) : (
-                  <GeneralCollapseVertically aria-hidden />
-                )}
+                <VerticalToggleIcon open={!isAssetsPanelCollapsed} />
               </button>
             }
             openOnTriggerMouseEnter={true}
