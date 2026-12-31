@@ -193,6 +193,29 @@ describe('spawnNative', () => {
     }
   })
 
+  test('exited sends its signal and resolves once the client is gone', async () => {
+    const script = `
+      const http = require('node:http')
+      const port = Number(process.argv[process.argv.indexOf('--automation-port') + 1])
+      http.createServer((request, response) => {
+        request.resume()
+        request.on('end', () => {
+          response.writeHead(200, { 'content-type': 'application/json' })
+          response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32602, message: 'unknown or already collected call id' } }))
+        })
+      }).listen(port, '127.0.0.1')
+      setInterval(() => {}, 1000)
+    `
+    const client = await spawnNative({ bin: process.execPath, args: ['-e', script, '--'], startTimeoutMs: 5000 })
+    const waiting = client.exited()
+    assert.equal(await client.answers(), true)
+    await client.exited('SIGKILL')
+    await waiting
+    assert.equal(await client.answers(), false)
+    await client.exited()
+    await client.close()
+  })
+
   test('a client whose console never answers is killed when the start times out', async () => {
     // A client that holds the port but was started with another token: it refuses ours forever.
     const probe = createServer()

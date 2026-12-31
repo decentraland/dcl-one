@@ -10,6 +10,8 @@ export interface WebLaunchOptions {
   headless?: boolean
   args?: string[]
   windowSize?: [number, number]
+  /** A directory for Chrome's profile, kept when the console closes; a temporary one unless given. */
+  profile?: string
   /** How long `ready()` may take: the engine worker's start plus the page's first load. */
   readyTimeoutMs?: number
   /** How long one command may take. */
@@ -105,7 +107,8 @@ export class WebConsole implements Console {
         chrome: options.chrome,
         headless: options.headless ?? false,
         args: options.args ?? [],
-        windowSize: options.windowSize ?? [1600, 900]
+        windowSize: options.windowSize ?? [1600, 900],
+        profile: options.profile
       })
     } catch (error) {
       // the driver closed the browser with the error; what the page said travels on the error

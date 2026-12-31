@@ -108,6 +108,15 @@ export class NativeConsole implements Console {
     }
   }
 
+  /** Resolves once the client this console started has exited, `signal` sent to it first when given. */
+  async exited(signal?: NodeJS.Signals): Promise<void> {
+    const child = this.#process
+    if (!child || exited(child)) return
+    const gone = new Promise<void>((resolve) => child.once('exit', () => resolve()))
+    if (signal) child.kill(signal)
+    await gone
+  }
+
   async close(): Promise<void> {
     const child = this.#process
     this.#process = undefined
