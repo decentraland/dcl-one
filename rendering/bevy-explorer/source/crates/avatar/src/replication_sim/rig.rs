@@ -129,11 +129,7 @@ fn play(
     lose_stops: bool,
 ) -> (Recording, Probes) {
     let mut tick_t = first_tick(seed);
-    let mut sender = Sender::new(
-        SOURCE_WALLET,
-        PulseParcelGrid::default(),
-        scenario.clips_over_pulse,
-    );
+    let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default());
     // a weak sender's client runs its sender only on the frames it renders
     let mut sender_frames = SenderFrames::new(net.sender_fps, seed);
     let mut loopback = Loopback::new(net, scenario.tier, seed, SOURCE_WALLET, Instant::now());
@@ -164,7 +160,9 @@ fn play(
                     for registration in sent.registrations {
                         loopback.register(now_ms, registration);
                     }
-                    loopback.send(now_ms, sent.state, sent.anim);
+                    if let Some(state) = sent.state {
+                        loopback.send(now_ms, state);
+                    }
                 }
             }
             source.push(Sample {
@@ -260,7 +258,7 @@ mod tests {
         use crate::self_replica::server::Server;
         use dcl_component::proto_components::pulse;
 
-        let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default(), false);
+        let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default());
         let mut server = Server::new(SOURCE_WALLET);
         let frames_a_tick = (TICK / SOURCE_FRAME).round() as usize;
         let (mut inputs, mut messages) = (0, Vec::new());

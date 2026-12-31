@@ -18,9 +18,9 @@ numpy for the table on first use. The recorder needs Node 24 and Chrome; it driv
 ## The cases
 
 `cases.json` describes each hard case once, for the rig, the self replica and the live tools
-alike. A case sets the Pulse path hop by hop: `up` is the sender's hop to the server, `down` the
-observer's hop from it. `livekit` sets both LiveKit hops; absent, they take `down` without its
-stall, as the rig's conditions do, and `{}` leaves LiveKit unimpaired. Each hop takes
+alike; no layer keeps a network of its own. A case sets the Pulse path hop by hop: `up` is the
+sender's hop to the server, `down` the observer's hop from it. No case impairs LiveKit: movement and
+the animation a scene drives both go over Pulse. Each hop takes
 `delay_ms`, `jitter_ms` with `jitter` `uniform` (±, reorders), `fifo` (±, in the
 order sent) or `nr` (a σ, in the order sent), `loss_pct` with `burst` (the mean run of a loss),
 `reorder_pct` with `reorder_ms`, `duplicate_pct` (sends that arrive twice, of which the transport hands
@@ -42,7 +42,7 @@ speed over `ms`, or at once when `ms` is 0. `start` is where a script that needs
 
 `layers` names what a case is meant for: `ci` (the rig), `self-replica`, `live` (every live run) and
 `on-request` (a live run that names it). `ci` is not yet coverage: the rig's cells run the networks `n0` to
-`n10`, `weak-sender`, `drifting-sender`, `u150-up` and `gap-2s`, and their own scenarios of the movements
+`n10`, `long-path`, `weak-sender`, `drifting-sender`, `u150-up` and `gap-2s`, and their own scenarios of the movements
 below but `aoi-exit`, `shuttle`, `shuttle-6`, `turn-stop`, `cold-start`, `turn-into-jump`, `teleport-run` and
 `ledge`. Of every other `ci` case, CI checks only that it maps to the link model or names its `model_gap`. `references` are the recorded sessions the layers compare with:
 `local`, our own server on the measuring machine, and `production`, a deployed one. `path_ms` there is the
@@ -87,8 +87,7 @@ that reference adds it.
 | `n2` | 80±40 ms, 2 % lost in bursts of 3, 5 % reordered | 80±40 ms, 2 % lost in bursts of 3, 5 % reordered | CI, live on request |
 | `n3` | 30 ms, 10 % lost | 30 ms, 10 % lost | CI, live |
 | `n4` | 40±10 ms | 40±10 ms, out 0.5 s once | CI |
-| `n5-livekit-late` | 40±10 ms; LiveKit 115±10 ms a hop | 40±10 ms | CI |
-| `n5-pulse-late` | 115±10 ms; LiveKit 40±10 ms a hop | 115±10 ms | CI |
+| `long-path` | 115±10 ms | 115±10 ms | CI |
 | `n6` | 150±30 ms | 150±30 ms | CI |
 | `n7` | 250±50 σ ms in order, 10 % up to 1000 ms later | 250±50 σ ms in order, 10 % up to 1000 ms later | CI |
 | `n8` | 60±20 ms, 20 % lost in bursts of 4 | 60±20 ms, 20 % lost in bursts of 4 | CI |
@@ -129,10 +128,9 @@ The `shuttle` script sprints 40 m back and forth at 10 m/s and `shuttle-6` cover
 turning every 4 s, so read their Δv split into the straight and after a turn: most of their samples lie
 within 2 s of a turn. The engine zeroes the player's velocity at the end of each `shuttle-6` leg.
 
-Every network a rig cell runs under is the case of the same name (`n0` to `n10`, `weak-sender`,
-`drifting-sender`, `u150-up`, `gap-2s`, `clean`), and `cargo test -p avatar --lib --
-link_cases every_network_of_the_cells` fails when the two differ or a case the models should run
-does not map to the link model. `/net_impair <case>` sets a case's network in the self replica,
+A rig cell names the case it takes its network from and fails when the file has none of that name.
+`cargo test -p avatar --lib -- link_cases` fails when a case the models should run does not map to the
+link model. `/net_impair <case>` sets a case's network in the self replica,
 so `self-replica.mjs --profiles` takes case names too, and serves the ghost at the case's `tier`. It refuses
 the cases the self replica cannot run (a deployed realm, a wait for a distance, a stall at random times),
 a case with a `hold` under a script without the step (`--scenarios j4p` has it), and a single stall (`n4`,
@@ -147,8 +145,9 @@ cargo test -p avatar --lib replication_sim -- --nocapture --test-threads=1 > rig
 uv run local-harness/replication/rig-table.py rig-after.txt [--before rig-before.txt]
 ```
 
-Each `cell` line is one scenario under one network condition, the worst of three runs at 60, 30
-and 144 fps (`crates/avatar/src/replication_sim/cells.rs`). The table gives the latency past the
+Each `cell` line is one scenario under one case's network, the worst of three runs at 60, 30
+and 144 fps (`crates/avatar/src/replication_sim/cells.rs`), with the level of the observer's hop on the
+scale of `n0` to `n10`: some bars hold only up to a level. The table gives the latency past the
 network (median over the cells), the jerks and the jump apex errors (sums over the cells), and
 the position P95 of `glide_n2` and `jog_n4`. To compare two receivers, run the same command on each
 checkout and pass the earlier output as `--before`: only the cells both have are counted, and

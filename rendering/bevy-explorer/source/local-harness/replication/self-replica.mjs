@@ -27,7 +27,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 // cases of cases.json, the rig's conditions among them; `custom` takes parameters
 const SPEC = JSON.parse(fs.readFileSync(path.join(HERE, 'cases.json'), 'utf8'))
 const CASES = SPEC.cases.map((c) => c.name)
-export const PROFILES = [...CASES, 'n1-nr', 'n2-nr', 'n4-nr', 'n5-livekit-late-nr', 'n5-pulse-late-nr', 'n6-nr']
+export const PROFILES = [...CASES, 'n1-nr', 'n2-nr', 'n4-nr', 'n6-nr']
 // the flags of the web client's benchmark runs, muted; no vsync or frame cap (the engine's cap is
 // /session_graphics fps)
 const CHROME_FLAGS = ['--disable-search-engine-choice-screen', '--disable-session-crashed-bubble',
