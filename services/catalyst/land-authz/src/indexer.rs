@@ -3,8 +3,9 @@
 //! `land_authz.authz_event` in `UNNEST` chunks with the cursor advanced in the
 //! same transaction (a `kill -9` between passes re-fetches at most one range
 //! and `ON CONFLICT DO NOTHING` drops the duplicates; a stored event that
-//! differs from the answer is deleted first), a bounded number of
-//! log, timestamp and repair requests per pass (a full replay is many passes,
+//! differs from the answer is deleted first, and one the answer leaves out
+//! only when its block's `logsBloom` rules it out), a bounded number of
+//! log, header and repair requests per pass (a full replay is many passes,
 //! each leaving a durable `last_block`), then the fold of the touched keys
 //! into `token_right` / `estate_land` / `account_right` and, only when the
 //! confirmed head is within [`HEAD_LAG_BLOCKS`] of what was indexed, the
@@ -32,11 +33,12 @@
 //! only the keys an event past the previous `folded_block` touched, and
 //! arrives at the same rows because each key's history is read whole.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::chain_index::runtime::walker::BlockEvidence;
 use crate::chain_index::runtime::{Budget, ScanRange};
+use alloy_primitives::{Address, B256, Bloom, BloomInput, U256};
 use anyhow::{Context, bail};
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
 use serde_json::json;
@@ -44,7 +46,7 @@ use sqlx::{PgConnection, PgPool};
 
 use super::events::{
     ALL_TOPICS, AuthzEvent, DecodeError, EstateDataEvent, TOPIC_TRANSFER_3, TOPIC_TRANSFER_5,
-    TOPIC_TRANSFER_6, decode_estate_data, decode_log, is_data_topic,
+    TOPIC_TRANSFER_6, decode_estate_data, decode_log, is_data_topic, kind_topics,
 };
 use super::{KIND_ADD_LAND, KIND_REMOVE_LAND, KIND_TRANSFER, LandAuthzState, Settings};
 use crate::jobs::JobContext;
@@ -901,11 +903,181 @@ pub async fn insert_events(
     Ok(written)
 }
 
+/// Whether blocks `[from, to]` hold stored events: only a range read again
+/// does, a range past the log holds nothing.
+async fn holds_events(pool: &PgPool, (from, to): (i64, i64)) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM land_authz.authz_event WHERE block_number BETWEEN $1 AND $2) \
+             OR EXISTS (SELECT 1 FROM land_authz.estate_data_event WHERE block_number BETWEEN $1 AND $2)",
+    )
+    .bind(from)
+    .bind(to)
+    .fetch_one(pool)
+    .await
+}
+
+/// A stored event or estate document with no log at its position in an answer.
+#[derive(sqlx::FromRow)]
+struct Unanswered {
+    block_number: i64,
+    log_index: i32,
+    token_address: String,
+    kind: String,
+    token_id: Option<String>,
+    estate_id: Option<String>,
+    account: Option<String>,
+    operator: Option<String>,
+    from_address: Option<String>,
+}
+
+impl Unanswered {
+    /// Whether its block's `bloom` shows that the chain has no such log: none
+    /// of its registry and kind or, when the answer holds logs of the
+    /// registry in the block (`served`), none with its topics. Alone, its
+    /// topics prove nothing: the stored values may be the wrong ones.
+    fn ruled_out(&self, bloom: &Bloom, served: bool) -> bool {
+        let holds = |bytes: &[u8]| bloom.contains_input(BloomInput::Raw(bytes));
+        let Ok(registry) = self.token_address.parse::<Address>() else {
+            return false;
+        };
+        let signed = kind_topics(&self.kind)
+            .iter()
+            .filter_map(|topic| topic.parse::<B256>().ok())
+            .any(|topic| holds(topic.as_slice()));
+        if !holds(registry.as_slice()) || !signed {
+            return true;
+        }
+        let ids = [&self.token_id, &self.estate_id].into_iter().flatten();
+        let accounts = [&self.account, &self.operator, &self.from_address];
+        served
+            && ids
+                .filter_map(|id| U256::from_str_radix(id, 10).ok().map(B256::from))
+                .chain(
+                    accounts
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|account| Some(account.parse::<Address>().ok()?.into_word())),
+                )
+                .any(|topic| !holds(topic.as_slice()))
+    }
+}
+
+const UNANSWERED_SQL: &str = "
+SELECT block_number, log_index, token_address, kind, token_id::text AS token_id, estate_id::text AS estate_id,
+       account, operator, from_address
+FROM (
+    SELECT block_number, log_index, token_address, kind, token_id, estate_id, account, operator, from_address
+    FROM land_authz.authz_event WHERE token_address IN ($1, $2)
+    UNION ALL
+    SELECT block_number, log_index, token_address, 'estate_data', NULL, estate_id, NULL, NULL, NULL
+    FROM land_authz.estate_data_event WHERE token_address = $2
+) stored
+WHERE block_number BETWEEN $3 AND $6 AND (block_number, log_index, kind) > ($3, $4, $5)
+  AND NOT EXISTS (
+      SELECT 1 FROM UNNEST($7::bigint[], $8::int[]) AS log(b, i) WHERE log.b = block_number AND log.i = log_index)
+ORDER BY block_number, log_index, kind LIMIT $9";
+
+/// Checks the stored events of blocks `[from, end]` that `logs`, the answer
+/// for them, has no log for. An endpoint may leave out logs it no longer
+/// keeps, so a missing log alone is no reason to drop an event: its block's
+/// header has to rule it out ([`Unanswered::ruled_out`]). The header of `end`
+/// comes in the same batch, which one node answers, and must be the one the
+/// range was verified with. An event that is not ruled out is an error that
+/// names it. Batches past `allowance` are not sent: the block to end a
+/// smaller range at is answered instead.
+async fn check_unanswered(
+    state: &LandAuthzState,
+    rpc: &Rpc<'_>,
+    from: u64,
+    end: &BlockHeader,
+    logs: &[RpcLog],
+    mut allowance: usize,
+    requests: &mut usize,
+) -> Result<Option<u64>, IndexError> {
+    let settings = &state.settings;
+    let (mut blocks, mut indexes, mut served) = (Vec::new(), Vec::new(), HashSet::new());
+    for log in logs {
+        let index = hex_to_i64(&log.log_index).and_then(|i| i32::try_from(i).ok());
+        if let (Some(block), Some(index)) = (hex_to_i64(&log.block_number), index) {
+            blocks.push(block);
+            indexes.push(index);
+            served.insert((block, log.address.to_ascii_lowercase()));
+        }
+    }
+    // A page and the header of `end` fill one batch.
+    let page = HEADER_BATCH - 1;
+    let mut after = (row_block(from), -1, String::new());
+    loop {
+        let rows: Vec<Unanswered> = sqlx::query_as(UNANSWERED_SQL)
+            .bind(&settings.land_registry)
+            .bind(&settings.estate_registry)
+            .bind(after.0)
+            .bind(after.1)
+            .bind(&after.2)
+            .bind(row_block(end.number))
+            .bind(&blocks)
+            .bind(&indexes)
+            .bind(len_i64(page))
+            .fetch_all(&state.pool)
+            .await?;
+        let Some(first) = rows.first() else {
+            return Ok(None);
+        };
+        if allowance == 0 {
+            // Every row below this one is ruled out. A single block needs
+            // one batch at most.
+            return Ok(Some(from.max(first.block_number.unsigned_abs() - 1)));
+        }
+        let mut numbers: Vec<u64> = rows
+            .iter()
+            .map(|row| row.block_number.unsigned_abs())
+            .chain([end.number])
+            .collect();
+        numbers.dedup();
+        allowance -= 1;
+        *requests += 1;
+        let headers: HashMap<i64, (BlockHeader, Option<String>)> = rpc
+            .block_bloom_batch(&numbers)
+            .await?
+            .into_iter()
+            .map(|read| (row_block(read.0.number), read))
+            .collect();
+        if !headers
+            .get(&row_block(end.number))
+            .is_some_and(|(header, _)| header.same_block(end))
+        {
+            return Err(IndexError::Rpc(format!(
+                "block {} was not answered as it was read with the logs of blocks {from}..={}",
+                end.number, end.number
+            )));
+        }
+        for row in &rows {
+            let (block, index, kind) = (row.block_number, row.log_index, &row.kind);
+            let bloom = headers
+                .get(&block)
+                .and_then(|(_, bloom)| bloom.as_deref()?.parse::<Bloom>().ok());
+            let served = served.contains(&(block, row.token_address.clone()));
+            if !bloom.is_some_and(|bloom| row.ruled_out(&bloom, served)) {
+                return Err(IndexError::Rpc(format!(
+                    "the endpoint answered no log for the stored {kind} at block {block} index {index}, \
+                     and the block's logsBloom does not rule it out; nothing was replaced. \
+                     Replay with an endpoint that serves the logs of that block"
+                )));
+            }
+        }
+        match rows.into_iter().next_back() {
+            Some(last) => after = (last.block_number, last.log_index, last.kind),
+            None => return Ok(None),
+        }
+    }
+}
+
 /// Drops the configured registries' stored events of blocks `[from, to]` that
 /// are not in the chain's answer for them (`events`, `documents`), with the
-/// rights each dropped event decided. A range past the log holds nothing. A
-/// replay reads stored ranges again, and [`insert_events`] keeps a stored
-/// event, so a wrong one would outlive it. A log answered without its
+/// rights each dropped event decided, once [`check_unanswered`] passed (a
+/// pass that stored more since then moved the cursor, so this range rolls
+/// back). A replay reads stored ranges again, and [`insert_events`] keeps a
+/// stored event, so a wrong one would outlive it. A log answered without its
 /// transaction does not replace the same event with one.
 async fn drop_unanswered(
     conn: &mut PgConnection,
@@ -914,17 +1086,6 @@ async fn drop_unanswered(
     events: &[AuthzEvent],
     documents: &[EstateDataEvent],
 ) -> Result<(), sqlx::Error> {
-    let stored: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM land_authz.authz_event WHERE block_number BETWEEN $1 AND $2) \
-             OR EXISTS (SELECT 1 FROM land_authz.estate_data_event WHERE block_number BETWEEN $1 AND $2)",
-    )
-    .bind(from)
-    .bind(to)
-    .fetch_one(&mut *conn)
-    .await?;
-    if !stored {
-        return Ok(());
-    }
     // The cursor row before the rights, as a fold and a reorg take them.
     sqlx::query("SELECT 1 FROM land_authz.index_cursor WHERE network = $1 FOR UPDATE")
         .bind(&settings.network)
@@ -2021,6 +2182,7 @@ fn land_rpc_cost(network: &str, phase: &'static str) -> RpcCost {
 /// Indexes `[from, to]` with at most `max(request_budget, 2)` log and
 /// timestamp requests. Fork checks are counted outside that allowance.
 /// Each answered range commits with its cursor advance.
+/// [`check_unanswered`] spends the same allowance.
 pub async fn sync_range(
     state: &LandAuthzState,
     rpc: &Rpc<'_>,
@@ -2209,9 +2371,22 @@ pub async fn sync_range(
         let events = decode_logs(&logs)?;
         let documents = decode_estate_data_logs(&logs, &state.settings.estate_registry);
         let reached_row = row_block(reached);
-        let mut tx = state.pool.begin().await?;
         let range = (row_block(next), reached_row);
-        drop_unanswered(&mut tx, &state.settings, range, &events, &documents).await?;
+        let replayed = holds_events(&state.pool, range).await?;
+        if replayed {
+            let allowance = Budget::strict(request_budget, outcome.requests).remaining();
+            let sent = &mut outcome.requests;
+            let less = check_unanswered(state, rpc, next, &header, &logs, allowance, sent).await?;
+            if let Some(upper) = less {
+                state.retry_upper.store(upper, Ordering::SeqCst);
+                outcome.paused = true;
+                return Ok(());
+            }
+        }
+        let mut tx = state.pool.begin().await?;
+        if replayed {
+            drop_unanswered(&mut tx, &state.settings, range, &events, &documents).await?;
+        }
         let written = insert_events(&mut tx, &events).await?;
         insert_estate_data(&mut tx, &documents).await?;
         set_cursor(

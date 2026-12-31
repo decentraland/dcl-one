@@ -71,6 +71,21 @@ pub const ALL_TOPICS: [&str; 11] = [
     TOPIC_UPDATE,
 ];
 
+/// The `topic0` values that a row of `kind` in `land_authz.authz_event` can
+/// come from; for any other kind, the data documents'.
+pub fn kind_topics(kind: &str) -> &'static [&'static str] {
+    match kind {
+        KIND_UPDATE_OPERATOR => &[TOPIC_UPDATE_OPERATOR],
+        KIND_UPDATE_MANAGER => &[TOPIC_UPDATE_MANAGER],
+        KIND_APPROVED_FOR_ALL => &[TOPIC_APPROVAL_FOR_ALL],
+        KIND_APPROVAL => &[TOPIC_APPROVAL],
+        KIND_TRANSFER => &[TOPIC_TRANSFER_3, TOPIC_TRANSFER_5, TOPIC_TRANSFER_6],
+        KIND_ADD_LAND => &[TOPIC_ADD_LAND],
+        KIND_REMOVE_LAND => &[TOPIC_REMOVE_LAND],
+        _ => &[TOPIC_CREATE_ESTATE, TOPIC_UPDATE],
+    }
+}
+
 /// The position of the asset id among the topics of a data document log
 /// (`CreateEstate`, `Update`); `None` for any other `topic0`.
 fn data_asset_topic(topic0: &str) -> Option<usize> {

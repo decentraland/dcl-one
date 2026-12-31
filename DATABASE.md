@@ -15111,7 +15111,11 @@ registry's deployment block (mainnet 6,236,547, the marketplace squid's
 That replay re-reads both registries from there and replaces the stored
 events that differ from the chain's; until it publishes,
 readers use the subgraph fallbacks and Genesis collaborator grants fail
-closed. Its duration is not measured. Completeness check: `SELECT
+closed. A replay keeps the events an endpoint leaves out. A stored event
+with no log at its position is deleted only when its block's `logsBloom`
+rules it out. Otherwise the pass writes nothing and fails with an error that
+names the event, and the replay goes on once the endpoint serves the logs of
+that block. Its duration is not measured. Completeness check: `SELECT
 min(block_number) FROM land_authz.estate_data_event` is at or below the
 first `CreateEstate` block.
 

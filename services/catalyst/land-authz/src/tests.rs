@@ -18,6 +18,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
+use alloy_primitives::{B256, Bloom};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
@@ -2125,7 +2126,15 @@ struct FakeChain {
     batch_reverse: AtomicBool,
     batch_omit: AtomicU64,
     batch_conflict: AtomicBool,
+    /// Header batches come from a node on another branch, whose blocks hold
+    /// no log.
+    batch_forked: AtomicBool,
     logs_reverse: AtomicBool,
+    /// `eth_getLogs` leaves out the logs of the blocks below this one, as a
+    /// node that pruned them does.
+    pruned_below: AtomicU64,
+    /// Answered as every header's `logsBloom` instead of its logs' own.
+    bloom: Mutex<Option<Value>>,
     hold_next_logs: AtomicBool,
     logs_held: tokio::sync::Notify,
     release_logs: tokio::sync::Notify,
@@ -2170,7 +2179,10 @@ impl FakeChain {
             batch_reverse: AtomicBool::new(false),
             batch_omit: AtomicU64::new(u64::MAX),
             batch_conflict: AtomicBool::new(false),
+            batch_forked: AtomicBool::new(false),
             logs_reverse: AtomicBool::new(false),
+            pruned_below: AtomicU64::new(0),
+            bloom: Mutex::new(None),
             hold_next_logs: AtomicBool::new(false),
             logs_held: Default::default(),
             release_logs: Default::default(),
@@ -2207,6 +2219,28 @@ impl FakeChain {
         } else {
             format!("0x{number:064x}")
         }
+    }
+
+    fn header(&self, number: u64, batched: bool) -> Value {
+        let forked = batched && self.batch_forked.load(Ordering::SeqCst);
+        let time = match self.header_time.load(Ordering::SeqCst) {
+            u64::MAX => 1_500_000_000 + number * 12,
+            time => time,
+        };
+        let mut bloom = Bloom::ZERO;
+        for log in self.logs.lock().iter().filter(|l| block_of(l) == number) {
+            if !forked {
+                let topics: Vec<B256> = serde_json::from_value(log["topics"].clone()).unwrap();
+                let address = serde_json::from_value(log["address"].clone()).unwrap();
+                bloom.accrue_raw_log(address, &topics);
+            }
+        }
+        json!({
+            "number": format!("0x{number:x}"),
+            "hash": if forked { forked_hash(number) } else { self.header_hash(number) },
+            "timestamp": format!("0x{time:x}"),
+            "logsBloom": self.bloom.lock().clone().unwrap_or_else(|| json!(bloom)),
+        })
     }
 }
 
@@ -2247,10 +2281,7 @@ async fn rpc(
             .take(chain.batch_limit.load(Ordering::SeqCst))
             .map(|request| {
                 let number = hex_to_i64(request["params"][0].as_str().unwrap()).unwrap();
-                json!({"jsonrpc": "2.0", "id": request["id"], "result": {
-                    "number": format!("0x{number:x}"), "hash": chain.header_hash(number as u64),
-                    "timestamp": format!("0x{:x}", if chain.header_time.load(Ordering::SeqCst) == u64::MAX { 1_500_000_000 + number as u64 * 12 } else { chain.header_time.load(Ordering::SeqCst) })
-                }})
+                json!({"jsonrpc": "2.0", "id": request["id"], "result": chain.header(number as u64, true)})
             })
             .collect();
         if chain.batch_reverse.load(Ordering::SeqCst) {
@@ -2290,9 +2321,7 @@ async fn rpc(
                 chain.header_started.notify_one();
                 chain.header_release.notified().await;
             }
-            reply(json!({"number": format!("0x{number:x}"), "hash": chain.header_hash(number as u64),
-                "timestamp": format!("0x{:x}", if chain.header_time.load(Ordering::SeqCst) == u64::MAX { 1_500_000_000 + number as u64 * 12 } else { chain.header_time.load(Ordering::SeqCst) })
-            })).into_response()
+            reply(chain.header(number as u64, false)).into_response()
         }
 
         Some("eth_chainId") => {
@@ -2364,9 +2393,10 @@ async fn rpc(
                     .into_response();
             }
             let logs = chain.logs.lock();
+            let kept = from.max(chain.pruned_below.load(Ordering::SeqCst));
             let mut hits: Vec<&Value> = logs
                 .iter()
-                .filter(|l| (from..=to).contains(&block_of(l)))
+                .filter(|l| (kept..=to).contains(&block_of(l)))
                 .filter(|l| topics.iter().any(|t| l["topics"][0] == json!(t)))
                 .collect();
             hits.sort_by_key(|l| (block_of(l), l["logIndex"].as_str().unwrap().to_string()));
@@ -3144,6 +3174,238 @@ async fn a_replay_replaces_stored_events_the_chain_does_not_have() {
     run(Some(START)).await;
     assert_eq!(log().await, sound);
     assert_eq!(rewrites().await, before + 1, "only the rewind");
+    db.drop().await;
+}
+
+/// An index of [`fixture_chain`] published over `db`, and a maker of states
+/// that replay it from a block.
+async fn published_index(
+    db: &ScratchDb,
+    ctx: &JobContext,
+) -> (Arc<FakeChain>, impl Fn(Option<u64>) -> SharedState + use<>) {
+    let (chain, total_logs) = fixture_chain();
+    let url = serve(chain.clone()).await;
+    let pool = db.pool.clone();
+    let state = move |replay_from_block| {
+        let settings = Settings {
+            rpc_url: Some(url.clone()),
+            index_enabled: true,
+            replay_from_block,
+            rebind_lock_timeout: std::time::Duration::from_millis(200),
+            ..Settings::for_tests()
+        };
+        state_over(pool.clone(), settings)
+    };
+    // The first pass leaves the rank to the next one.
+    for _ in 0..2 {
+        publish(&state(None), ctx).await;
+    }
+    assert_eq!(event_count(&db.pool).await, total_logs as i64);
+    (chain, state)
+}
+
+async fn publish(state: &SharedState, ctx: &JobContext) {
+    for _ in 0..20 {
+        if indexer::run_pass(state, ctx).await.unwrap().published {
+            return;
+        }
+    }
+    panic!("not published in 20 passes");
+}
+
+/// Passes until one ends with an error, which it answers.
+async fn refused(state: &SharedState, ctx: &JobContext) -> String {
+    for _ in 0..20 {
+        match indexer::run_pass(state, ctx).await {
+            Ok(out) => assert!(!out.published),
+            Err(error) => return format!("{error:#}"),
+        }
+    }
+    panic!("no pass was refused");
+}
+
+/// Every stored event and right, as text.
+async fn stored_index(pool: &PgPool) -> String {
+    sqlx::query_scalar(
+        "SELECT concat_ws('|', \
+             (SELECT string_agg(e::text, ';' ORDER BY block_number, log_index) FROM land_authz.authz_event e), \
+             (SELECT string_agg(d::text, ';' ORDER BY block_number, log_index) FROM land_authz.estate_data_event d), \
+             (SELECT string_agg(r::text, ';' ORDER BY token_address, token_id) FROM land_authz.token_right r), \
+             (SELECT string_agg(a::text, ';' ORDER BY a::text) FROM land_authz.account_right a), \
+             (SELECT string_agg(m::text, ';' ORDER BY m::text) FROM land_authz.estate_land m))",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_replay_keeps_the_events_an_endpoint_leaves_out() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let (chain, state) = published_index(&db, &ctx).await;
+    let sound = stored_index(&db.pool).await;
+    // Every log is gone, then only those of the first blocks.
+    for (from, pruned_below, named) in [
+        (START, u64::MAX, START + 10),
+        (START + 15, START + 45, START + 20),
+    ] {
+        chain.pruned_below.store(pruned_below, Ordering::SeqCst);
+        let replay = state(Some(from));
+        let error = refused(&replay, &ctx).await;
+        assert!(
+            error.contains(&format!("at block {named} index 0")),
+            "{error}"
+        );
+        assert_eq!(stored_index(&db.pool).await, sound);
+        assert_eq!(
+            cursor(&db.pool, NETWORK_MAINNET)
+                .await
+                .unwrap()
+                .unwrap()
+                .last_block,
+            from as i64 - 1
+        );
+        // The same replay goes on once the endpoint serves the logs.
+        chain.pruned_below.store(0, Ordering::SeqCst);
+        publish(&replay, &ctx).await;
+        assert_eq!(stored_index(&db.pool).await, sound);
+    }
+    db.drop().await;
+}
+
+/// The stored values are not proof that the block holds no log: a wrong row
+/// stays until the endpoint serves the event that belongs there.
+#[tokio::test]
+async fn a_replay_keeps_a_wrong_event_until_the_endpoint_serves_the_right_one() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let (chain, state) = published_index(&db, &ctx).await;
+    let sound = stored_index(&db.pool).await;
+    sqlx::query(
+        "UPDATE land_authz.authz_event SET account = $1 WHERE block_number = $2 AND log_index = 0",
+    )
+    .bind(DANA)
+    .bind(START as i64 + 10)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let wrong = stored_index(&db.pool).await;
+    chain.pruned_below.store(START + 11, Ordering::SeqCst);
+    let replay = state(Some(START));
+    let error = refused(&replay, &ctx).await;
+    assert!(
+        error.contains(&format!("at block {} index 0", START + 10)),
+        "{error}"
+    );
+    assert_eq!(stored_index(&db.pool).await, wrong);
+    chain.pruned_below.store(0, Ordering::SeqCst);
+    publish(&replay, &ctx).await;
+    assert_eq!(stored_index(&db.pool).await, sound);
+    db.drop().await;
+}
+
+/// Plants an event and an estate document that the chain never had, in a
+/// block with no log and beside the logs of another.
+async fn plant_strays(pool: &PgPool) {
+    let at = START as i64;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account, from_address) \
+             VALUES ({}, 9, 1, '{LAND}', 'transfer', {token}, '{CARL}', '{ZERO_ADDR}'), \
+                    ({}, 9, 1, '{LAND}', 'transfer', {token}, '{BOB}', '{CARL}'); \
+         INSERT INTO land_authz.estate_data_event (block_number, log_index, token_address, estate_id, name) \
+             VALUES ({}, 8, '{ESTATE}', 500, 'never written')",
+        at + 15,
+        at + 100,
+        at + 45,
+        token = land_token(77, 77),
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_replay_deletes_an_unanswered_event_only_on_a_readable_header_of_its_branch() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let (chain, state) = published_index(&db, &ctx).await;
+    let sound = stored_index(&db.pool).await;
+    plant_strays(&db.pool).await;
+    let planted = stored_index(&db.pool).await;
+    let replay = state(Some(START));
+    for bloom in [Value::Null, json!("0x"), json!("0x00"), json!(7)] {
+        *chain.bloom.lock() = Some(bloom);
+        let error = refused(&replay, &ctx).await;
+        assert!(
+            error.contains(&format!("at block {} index 9", START + 15)),
+            "{error}"
+        );
+        assert_eq!(stored_index(&db.pool).await, planted);
+    }
+    *chain.bloom.lock() = None;
+    // A header that is missing, and one of another branch.
+    chain.batch_omit.store(START + 15, Ordering::SeqCst);
+    refused(&replay, &ctx).await;
+    assert_eq!(stored_index(&db.pool).await, planted);
+    chain.batch_omit.store(u64::MAX, Ordering::SeqCst);
+    chain.batch_forked.store(true, Ordering::SeqCst);
+    refused(&replay, &ctx).await;
+    assert_eq!(stored_index(&db.pool).await, planted);
+    chain.batch_forked.store(false, Ordering::SeqCst);
+    // The blooms rule all three out.
+    publish(&replay, &ctx).await;
+    assert_eq!(stored_index(&db.pool).await, sound);
+    db.drop().await;
+}
+
+/// The header reads count in the allowance, a pass that runs out of it asks
+/// for less, and a replay with nothing to drop reads no header for it.
+#[tokio::test]
+async fn the_headers_of_unanswered_events_count_in_the_request_allowance() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let (chain, state) = published_index(&db, &ctx).await;
+    let sound = stored_index(&db.pool).await;
+    let one_range = |state: SharedState| Settings {
+        requests_per_pass: 2,
+        ..state.settings.clone()
+    };
+    let replay = state_over(db.pool.clone(), one_range(state(Some(START + 900))));
+    chain.requests.store(0, Ordering::SeqCst);
+    publish(&replay, &ctx).await;
+    let quiet = chain.requests.load(Ordering::SeqCst);
+    // One event more than a header batch holds beside the range's own end.
+    sqlx::query(
+        "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account, from_address) \
+         SELECT $1 + n, 0, 1, $2, 'transfer', 5, $3, $4 FROM generate_series(1, $5) n",
+    )
+    .bind(START as i64 + 850)
+    .bind(LAND)
+    .bind(CARL)
+    .bind(BOB)
+    .bind(HEADER_BATCH as i64)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let replay = state_over(db.pool.clone(), one_range(state(Some(START + 840))));
+    let out = indexer::run_pass(&replay, &ctx).await.unwrap();
+    assert!(out.paused, "{out:?}");
+    assert_eq!(out.requests, 2, "the logs and one header batch");
+    publish(&replay, &ctx).await;
+    assert_eq!(stored_index(&db.pool).await, sound);
+    let again = state_over(db.pool.clone(), one_range(state(Some(START + 900))));
+    chain.requests.store(0, Ordering::SeqCst);
+    publish(&again, &ctx).await;
+    assert_eq!(chain.requests.load(Ordering::SeqCst), quiet);
     db.drop().await;
 }
 
