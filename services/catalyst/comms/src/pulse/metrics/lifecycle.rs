@@ -16,6 +16,7 @@ const CONNECTIONS_OPENED: &str = "pulse_connections_opened_total";
 const CONNECTIONS_CLOSED: &str = "pulse_connections_closed_total";
 const CONNECTIONS: &str = "pulse_connections";
 const ADMISSION_CLOSED: &str = "pulse_admission_closed";
+const JOURNAL_WAIT: &str = "pulse_replay_journal_wait_seconds";
 const IGNORED: &str = "pulse_messages_ignored_total";
 const CORRUPTED: &str = "pulse_corrupted_packets_total";
 const WT_DROPS: &str = "pulse_webtransport_drops_total";
@@ -309,6 +310,13 @@ pub const FAMILIES: &[Descriptor] = &[
         None,
         &[],
     ),
+    Descriptor::gauge(
+        JOURNAL_WAIT,
+        "How long records have waited without the replay journal finishing a write; 0 when none \
+         waits or the journal failed. New players wait with them.",
+        Some(Unit::Seconds),
+        &[],
+    ),
     Descriptor::counter(
         IGNORED,
         "Messages from a connected peer dropped without a reply or a disconnect, by transport \
@@ -346,6 +354,7 @@ pub fn register_series() {
         let _ = counter!(CORRUPTED, "transport" => transport.label());
     }
     admission_closed(false);
+    journal_wait(std::time::Duration::ZERO);
     for kind in WtDrop::ALL {
         let _ = counter!(WT_DROPS, "kind" => kind.label());
     }
@@ -368,6 +377,11 @@ pub fn connection_closed(transport: Transport) {
 /// Whether the server refuses every new player because its replay journal failed.
 pub fn admission_closed(closed: bool) {
     gauge!(ADMISSION_CLOSED).set(if closed { 1.0 } else { 0.0 });
+}
+
+/// How long replay records have waited without the journal finishing a write.
+pub fn journal_wait(wait: std::time::Duration) {
+    gauge!(JOURNAL_WAIT).set(wait.as_secs_f64());
 }
 
 pub fn connections(transport: Transport, open: usize) {

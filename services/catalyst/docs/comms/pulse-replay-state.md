@@ -66,6 +66,17 @@ write again. Connected players keep playing and `/metrics` keeps answering.
 journal write failed; admission is closed". Fix the volume, then restart Pulse:
 only a restart opens admission. Every player reconnects.
 
+## A write hangs while Pulse runs
+
+A volume can also stop answering without an error. Pulse then keeps running and
+`pulse_admission_closed` stays 0, but no new handshake is answered: each waits
+for its record until Pulse disconnects the player with `auth_timeout`, after 30 s
+by default. Connected players keep playing.
+
+`pulse_replay_journal_wait_seconds` shows it: how long records have waited without
+the journal finishing a write. Check the volume. Admission resumes by itself when
+the write finishes; if the write fails instead, the section above applies.
+
 ## Recovery
 
 `PULSE_REPLAY_STATE_INITIALIZE=true` creates a missing `journal.tsv` with a
