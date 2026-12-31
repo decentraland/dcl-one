@@ -20,6 +20,10 @@ detail and signed `/comms-gatekeeper/scene-stream-access` return 404. Import
 wanted Places records and verify discovery, detail, and stream access as an
 authorized user on the isolated node. An operator can instead set
 `PLACES_DERIVE_FROM_CONTENT=true` to derive Places from all held Genesis scenes.
+A scene published on this node continues the imported place on its base parcel,
+else the one with its exact footprint: it keeps that id, and stays disabled if
+the place was. Any other enabled import on its parcels ends as `overwritten`.
+A synced scene does neither.
 Reconcile existing catalogue IDs first if they differ from the derived parcel IDs
 to avoid duplicate listings.
 

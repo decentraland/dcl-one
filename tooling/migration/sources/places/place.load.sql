@@ -67,7 +67,9 @@ WHERE r.set_by = 'migration:places' AND r.overlay IS DISTINCT FROM EXCLUDED.over
 -- (user_favorites, user_likes) are imported and counted in
 -- place_interaction_counts. A world or id this node already publishes in the
 -- local leg is left to it, and a row derived from this node's content
--- (raw.source = 'content') is never overwritten, as the mirror does.
+-- (raw.source = 'content') is never overwritten, as the mirror does. Nor is a
+-- place that a scene published here replaced (`overwritten`): Places does not
+-- know of that scene.
 INSERT INTO explore.place AS p
     (id, base_position, title, description, creator_address, content_rating,
      categories, likes, dislikes, favorites, deployed_at, disabled, highlighted,
@@ -103,6 +105,7 @@ ON CONFLICT (id) DO UPDATE SET
     fetched_at      = EXCLUDED.fetched_at,
     origin          = 'local'
 WHERE p.raw->>'source' IS DISTINCT FROM 'content'
+  AND p.raw->>'disabled_reason' IS DISTINCT FROM 'overwritten'
   AND (p.base_position, p.title, p.description, p.creator_address, p.content_rating,
        p.categories, p.likes, p.dislikes, p.favorites, p.deployed_at, p.disabled,
        p.highlighted, p.raw, p.origin)
