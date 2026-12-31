@@ -102,11 +102,11 @@ export async function prepare(c: Context, operation: Operation, actor: Person, t
     }));
     const fresh = freshBuyer(report.scenario, operation);
     const tokenPage = fresh && now.find(p => p.how === actor.name + " token")?.page;
-    // The receipt notice can precede Sell or Manage. Keep the original action timing independent.
+    // The receipt notice can precede what its owner can do. Keep the original action timing independent.
     const arrival: Probe[] = tokenPage ? [{
       name: "purchase visible", how: actor.name + " token notice or owner controls", page: tokenPage,
       visibility: now.find(p => p.page === tokenPage)?.visibility,
-      read: () => tokenPage.locator('[data-testid="token-bought"]:visible, [data-testid="owner-resell"]:visible, [data-testid="land-manage"]:visible').first().isVisible(),
+      read: () => tokenPage.locator('[data-testid="token-bought"]:visible, [data-testid="owner-resell"]:visible, [data-testid="land-owner-actions"]:visible').first().isVisible(),
     }] : [];
     const buying = fresh ? buyingProbes(page, "/shop/token/" + token.contract.toLowerCase() + "/" + token.tokenId, report.scenario === "UC-25a") : [];
     if (fresh) for (const p of [...now, ...arrival]) {
