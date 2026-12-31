@@ -5077,6 +5077,28 @@ mod tests {
                                         own_tokens_compared += usize::from(own);
                                     }
                                 }
+                                // The total has no page, offset or large-owner argument.
+                                // Check both gates once per plan in this repeatable-read
+                                // snapshot. Windows 1 and 2 share the generic plan.
+                                if window < 2 {
+                                    let mut total = async |gated: bool| {
+                                        let _gate = owner_gate::gated(gated);
+                                        let (sql, args) = build_nfts_total(&f, s, land, now, since);
+                                        sqlx::query_scalar_with::<_, i64, _>(
+                                            sqlx::AssertSqlSafe(sql),
+                                            args,
+                                        )
+                                        .fetch_one(&mut *tx)
+                                        .await
+                                        .unwrap()
+                                    };
+                                    let gated = total(true).await;
+                                    let expected = total(false).await;
+                                    assert_eq!(
+                                        gated, expected,
+                                        "{q:?}, lessor {lessor}, legs {legs}, floor {since:?}, total for window {window}"
+                                    );
+                                }
                                 for large in [false, true] {
                                     let mut read = async |gated: bool| {
                                         let _gate = owner_gate::gated(gated);
@@ -5092,28 +5114,18 @@ mod tests {
                                             LastSale::default(),
                                             None,
                                         );
-                                        let (total, total_args) =
-                                            build_nfts_total(&f, s, land, now, since);
                                         let gate = page.contains(OWNER_V3_CTE);
                                         let rows =
                                             sqlx::query_with(sqlx::AssertSqlSafe(page), args)
                                                 .fetch_all(&mut *tx)
                                                 .await
                                                 .unwrap();
-                                        let total: i64 = sqlx::query_scalar_with(
-                                            sqlx::AssertSqlSafe(total),
-                                            total_args,
-                                        )
-                                        .fetch_one(&mut *tx)
-                                        .await
-                                        .unwrap();
-                                        (raw_rows(&rows), total, gate)
+                                        (raw_rows(&rows), gate)
                                     };
-                                    let (rows, total, gate) = read(true).await;
-                                    let (expected, expected_total, _) = read(false).await;
+                                    let (rows, gate) = read(true).await;
+                                    let (expected, _) = read(false).await;
                                     assert_eq!(
-                                        (&rows, total),
-                                        (&expected, expected_total),
+                                        rows, expected,
                                         "{q:?}, lessor {lessor}, legs {legs}, floor {since:?}, \
                                          window ({first}, {skip}), large {large}"
                                     );
