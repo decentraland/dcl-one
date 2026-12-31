@@ -338,6 +338,7 @@ describe("when an email account puts its LAND up for rent", () => {
     await screen.findByTestId("shop-allow-confirm");
     s.view = { ...s.view, mustStayOpen: true, send: { kind: "sending", steps: [{ step: "allow-rentals", state: "sending" }] } };
     act(() => primeRemoteFlags({ ...ON, extra: true } as never));
+    await waitFor(() => expect(screen.queryByTestId("shop-allow-confirm")).toBeNull());
     act(() => primeRemoteFlags(off));
     expect(screen.queryByTestId("shop-rent-out-blocked")).toBeNull();
     expect(screen.queryByTestId("shop-allow-confirm")).toBeNull();
@@ -478,8 +479,9 @@ describe("when an email account puts its LAND up for rent", () => {
     expect(screen.queryByRole("button", { name: /List for rent|^Rent$|Edit / })).toBeNull();
     expect(screen.getByRole("link", { name: "Sell" })).toHaveAttribute("href", expect.stringMatching(/\/sell$/));
     act(() => primeRemoteFlags({ ...ON, "dapps-shop-email-trading": false }));
+    // The page can hear of the switch a tick later.
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Sell" })).toBeNull());
     expect(screen.queryByRole("note")).toBeNull();
-    expect(screen.queryByRole("link", { name: "Sell" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Sell" })).toBeNull();
   });
 });
