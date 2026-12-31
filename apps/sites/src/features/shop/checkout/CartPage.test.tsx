@@ -710,7 +710,7 @@ describe("the cart page", () => {
       await act(async () => fireEvent.click(within(pays).getByRole("button", { name: "Try again later" })));
       const left = await screen.findByTestId("cart-unfinished");
       expect(within(left).getAllByRole("listitem")).toHaveLength(2);
-      expect(left).toHaveTextContent("Nothing was sent. Not paid yet: Party Bundle for 2 MANA on Polygon.");
+      expect(left).toHaveTextContent("This payment wasn't sent. Not paid yet: Party Bundle for 2 MANA on Polygon.");
       expect(left).toHaveTextContent("Another payment went through and won't be charged again.");
       expect(within(left).getByRole("button", { name: "Resume" })).toBeEnabled();
     }, 15_000);

@@ -1955,7 +1955,7 @@ describe("a purchase the relay turns down on its own chain", () => {
       const h = await paidWith(method);
       if (method === "mana") cover(h);
       const payFee = vi.fn(async () => null);
-      expect(await run(h, payFee)).toMatchObject({ status: "failed", failure: { kind: "rejected", message: "Nothing was sent." } });
+      expect(await run(h, payFee)).toMatchObject({ status: "failed", failure: { kind: "rejected", message: "This payment wasn't sent." } });
       expect(payFee).toHaveBeenCalledOnce();
       expect(sent(h)).toEqual([]);
       expect(cancels(h)).toHaveLength(method === "credits" ? 1 : 0);

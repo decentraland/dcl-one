@@ -19,7 +19,7 @@ export type FeeRequest = { error: GaslessUnavailableError & { call: RefusedCall 
 export class FeeDeclinedError extends Error {
   override name = "FeeDeclinedError";
   constructor() {
-    super("Nothing was sent.");
+    super("This payment wasn't sent.");
   }
 }
 

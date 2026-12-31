@@ -1402,6 +1402,11 @@ describe("Buy now's dialog", () => {
       return request(args);
     }) as typeof demo.wallet.request;
     await act(async () => fireEvent.click(authorize));
+    // The balance and the price beside the fee are in the same currency.
+    const pays = await screen.findByTestId("purchase-pays", undefined, { timeout: 5000 });
+    expect(screen.getByTestId("buy-modal-balance")).toHaveTextContent(/^My Credits Balance:3/);
+    expect(within(pays).getByTestId("buy-modal-asset")).toHaveTextContent(/\d+ Credits/);
+    expect(within(pays).getByTestId("buy-modal-asset")).not.toHaveTextContent(/MANA/);
     await payFee();
     await waitFor(() => expect(demo.wallet.requests.some((r) => r.method === "eth_sendTransaction")).toBe(true), { timeout: 5000 });
     const buying = within(dialog).getByRole("group", { name: "Buy Rainbow Hat" });
