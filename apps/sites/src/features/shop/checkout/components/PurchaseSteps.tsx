@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { Alert, Button, ShopAuthorizeSteps, ShopManaText } from "@dcl/one-ui";
 import { contractAt } from "@dcl/one-ui/apps/shop/checkout/chain/contracts";
+import { isGaslessUnavailable, provedNotSent } from "@dcl/one-ui/apps/shop/checkout/chain/metatx";
 import { TxPendingError, wasRefusedBeforeWallet } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
 import {
   ExactGrantUnavailableError,
@@ -24,13 +25,15 @@ import { AttemptOpenError, type Exit } from "@shop/checkout/chain/attempts";
 import { answersWarning } from "@shop/checkout/lib/last-try";
 import { groupInFlight, groupSent } from "@shop/cart/machine";
 import type { CartGroup } from "@shop/cart/partition";
-import { friendlyError, isRejection } from "@shop/checkout/lib/errors";
+import { friendlyError, isRejection, relayWaitText } from "@shop/checkout/lib/errors";
 import { chainLabel, isPolygon } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import type { GroupProgress } from "@shop/model/purchase";
 import { shopPath } from "@shop/route-pages";
-import { manaNetworkOf } from "../../market/components/kit";
+import { manaNetworkOf, unconfirmedText } from "../../market/components/kit";
 import { TRY_AGAIN_TITLE, TryAgainBody } from "../../market/components/tryAgain";
+import { PayFeeBody, payOffer, type PayOffer } from "../../market/components/payFee";
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import accessibility from "../../ShopAccessibility.module.css";
 import type { PendingApproval } from "../useCheckout";
 
@@ -49,7 +52,7 @@ export type AuthorizationAsked = {
   name: string;
   price: ReactNode;
   /** Asks the wallet, inside the press. Throws when it doesn't go through. `exit`: the one retry chosen after its warning. */
-  grant(exit?: Exit): Promise<void>;
+  grant(exit?: Exit, paying?: Eip1193Provider): Promise<void>;
   onAuthorized(): void;
   onCancel(): void;
 };
@@ -96,12 +99,16 @@ type Unanswered = { tone: "error" | "warning"; text: string };
 
 const NOT_AUTHORIZED = "The authorization didn't go through. Try again.";
 
+/** The relay had it, and its answer was lost: it may still go through. Pressed again, the same one is asked for in its place. */
+const unanswered = (e: unknown): boolean => isGaslessUnavailable(e) && !provedNotSent(e);
+
 /** Still confirming, here or in another window: not known to have failed. One whose review is old sent nothing. */
 const stillConfirming = (e: unknown): boolean => (isAuthorizationPending(e) && !(e instanceof GrantReviewError)) || e instanceof TxPendingError;
 
 function whyNot(e: unknown, chainId: number, managed: boolean): string {
   // The page itself stopped it, or its own check did: not the buyer in the wallet.
   if (wasRefusedBeforeWallet(e) || SAID.some((kind) => e instanceof kind)) return (e as Error).message;
+  if (unanswered(e)) return unconfirmedText(relayWaitText(e));
   // An email account has no wallet to decline in.
   if (isRejection(e)) return managed ? NOT_AUTHORIZED : "You declined the authorization in your wallet.";
   if (stillConfirming(e)) return `Your MANA authorization is still confirming on ${chainLabel(chainId)}. Press Authorize again in a moment to check it.`;
@@ -110,7 +117,7 @@ function whyNot(e: unknown, chainId: number, managed: boolean): string {
 
 /** The step on screen. `busy`: nothing closes the dialog. */
 export type PurchaseSteps = { asked: AuthorizationAsked; busy: boolean } & (
-  | { at: "authorize"; error: Unanswered | null; authorize(): void; /** An earlier try may still go through beside another: what `again` chooses, for this request alone. */ warned: Exit | null; again(): void; unwarn(): void }
+  | { at: "authorize"; error: Unanswered | null; authorize(): void; /** An earlier try may still go through beside another: what `again` chooses, for this request alone. */ warned: Exit | null; again(): void; /** The relay turned it down: what `pay` sends from the wallet. */ pays: PayOffer | null; pay(from: Eip1193Provider): void; fails(error: unknown): void; unwarn(): void }
   | { at: "buy" }
 );
 
@@ -120,7 +127,7 @@ const choiceOf = (e: unknown): Exit | null => (e instanceof AttemptOpenError && 
 /** The dialog's title while `steps` are on it. */
 export const stepsTitle = (steps: PurchaseSteps): string => (steps.at === "authorize" && steps.warned ? TRY_AGAIN_TITLE : PURCHASE_STEPS_TITLE);
 
-type Press = { id: object | null; busy: boolean; error: Unanswered | null; warned?: { exit: Exit; since: number } };
+type Press = { id: object | null; busy: boolean; error: Unanswered | null; warned?: { exit: Exit; since: number }; pays?: PayOffer };
 const NO_PRESS: Press = { id: null, busy: false, error: null };
 
 /**
@@ -148,23 +155,28 @@ export function usePurchaseSteps(asked: AuthorizationAsked | null, paying: (give
   if (asked) {
     const pressed = press.id === asked.id;
     const warned = pressed && !press.busy ? press.warned : undefined;
-    const authorize = async (exit?: Exit) => {
+    const pays = (pressed && !press.busy && press.pays) || null;
+    const failed = (e: unknown): Unanswered => ({ tone: stillConfirming(e) || unanswered(e) ? "warning" : "error", text: whyNot(e, asked.auth.chainId, managed) });
+    const authorize = async (exit?: Exit, paying?: Eip1193Provider) => {
       if (asking.current === asked.id) return;
       asking.current = asked.id;
       setPress({ id: asked.id, busy: true, error: null });
       let error: Unanswered | null = null;
       let choice: Exit | null = null;
+      let offer: PayOffer | null = null;
       try {
-        await asked.grant(exit);
+        await (paying ? asked.grant(exit, paying) : asked.grant(exit));
       } catch (e) {
         choice = managed ? null : choiceOf(e);
-        error = { tone: stillConfirming(e) ? "warning" : "error", text: whyNot(e, asked.auth.chainId, managed) };
+        // An exact one goes through the relay or not at all.
+        offer = managed || asked.exact ? null : payOffer(e, { unsigned: true });
+        error = failed(e);
       }
       if (asking.current === asked.id) asking.current = null;
       const now = latest.current;
       if (now?.id !== asked.id) return;
       if (error !== null) {
-        setPress(choice ? { id: asked.id, busy: false, error: null, warned: { exit: choice, since: Date.now() } } : { id: asked.id, busy: false, error });
+        setPress(choice ? { id: asked.id, busy: false, error: null, warned: { exit: choice, since: Date.now() } } : offer ? { id: asked.id, busy: false, error: null, pays: offer } : { id: asked.id, busy: false, error });
         return;
       }
       setGiven(now);
@@ -179,6 +191,9 @@ export function usePurchaseSteps(asked: AuthorizationAsked | null, paying: (give
       authorize: () => void authorize(),
       warned: warned?.exit ?? null,
       again: () => void (warned && answersWarning(warned.since) && authorize(warned.exit)),
+      pays,
+      pay: (from) => void (pays && authorize(pays.call.exit, from)),
+      fails: (e) => setPress({ id: asked.id, busy: false, error: failed(e) }),
       unwarn: () => setPress(NO_PRESS),
     };
   }
@@ -230,7 +245,7 @@ export function PurchaseStepsBody({ steps, sent, managed }: { steps: PurchaseSte
     <ShopAuthorizeSteps
       {...shared}
       at="authorize"
-      plain={!!steps.warned}
+      plain={!!steps.warned || !!steps.pays}
       permission={{
         of: "mana",
         network: manaNetworkOf(auth.chainId),
@@ -247,6 +262,24 @@ export function PurchaseStepsBody({ steps, sent, managed }: { steps: PurchaseSte
       status={steps.error ? <Alert tone={steps.error.tone} role="alert" data-testid="authorize-step-error">{steps.error.text}</Alert> : undefined}
     />
   );
+  if (steps.pays)
+    return (
+      <>
+        {authorizes}
+        <PayFeeBody
+          testId="authorize-step-pays"
+          chainId={auth.chainId}
+          offer={steps.pays}
+          unavailable="Authorizing your MANA with no network fee isn't available right now, and nothing was sent."
+          onLater={steps.asked.onCancel}
+          onFails={steps.fails}
+          onEnds={steps.unwarn}
+          send={steps.pay}
+        >
+          {null}
+        </PayFeeBody>
+      </>
+    );
   if (steps.warned)
     return (
       <>

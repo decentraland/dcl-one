@@ -9,7 +9,7 @@ import type { UsdCents } from '@shop/model/money'
 import { BOOK, ITEM, storeMint } from '@shop/payment/fixtures'
 import type { StoredLogin } from '@explorer-core/features/auth/sso'
 import { SHOP_PROTOCOL, type ShopOperationEvent } from '@dcl/one-ui/apps/shop/shopProtocol'
-import { createShellShop, FEE_BALANCE_TIMEOUT_MS, type ShellPurchaseHandlers, type ShellPurchaseView } from '../shell/shop/purchase'
+import { createShellShop, type ShellPurchaseHandlers, type ShellPurchaseView } from '../shell/shop/purchase'
 
 const BUYER = BOOK.buyer.toLowerCase()
 const CONTRACT = BOOK.collection.toLowerCase()
@@ -146,26 +146,6 @@ describe('the shell purchase on the real rails', () => {
     expect(r.shop.log.some((q) => q.name === 'cancelCreditAuthorizations')).toBe(false)
   })
 
-  it('sends a web3 wallet’s purchase directly to the dedicated manager', async () => {
-    const r = rails({ trusted: DEDICATED, kind: 'web3', gasless: false })
-    await r.buy()
-    await r.until('success')
-    expect(r.wallet.sent).toHaveLength(1)
-    expect(r.wallet.sent[0].to.toLowerCase()).toBe(DEDICATED)
-    expect(r.relay.posts).toHaveLength(0)
-  })
-
-  it('holds a purchase the wallet sent and then dropped before its hash: nothing given back, nothing sent again', async () => {
-    const r = rails({ trusted: DEDICATED, kind: 'web3', gasless: false })
-    r.wallet.next = 'lost'
-    await r.buy()
-    await r.until('pending')
-    expect(r.wallet.sent).toHaveLength(1)
-    expect(r.shop.log.some((q) => q.name === 'cancelCreditAuthorizations')).toBe(false)
-    expect(r.shown.some((s) => s.view.step === 'failed')).toBe(false)
-    expect(r.events.some((e) => e.state === 'failed' || e.state === 'succeeded')).toBe(false)
-  })
-
   it('refuses a credit issued for a manager the deployment doesn’t trust, and gives the credit back', async () => {
     const r = rails({ trusted: REGISTRY, kind: 'managed' })
     await r.buy()
@@ -223,157 +203,56 @@ describe('the shell purchase on the real rails', () => {
     await managed.buy()
     expect((await managed.until('failed')).view).toMatchObject({ step: 'failed', retry: true })
     expect(managed.shop.log.find((q) => q.name === 'cancelCreditAuthorizations')?.body).toEqual({ salts: [`0x${'a1'.repeat(32)}`] })
-    // A web3 wallet: it sends the same credit itself.
+    // A web3 wallet: the same, and it is never asked to pay the fee.
     const web3 = rails({ trusted: DEDICATED, kind: 'web3' })
     web3.relay.state.mode = 'refuse'
     await web3.buy()
-    await web3.until('success')
-    expect(web3.relay.posts).toHaveLength(1)
-    expect(web3.wallet.sent).toHaveLength(1)
-    expect(web3.shop.log.filter((q) => q.name === 'authorizeCreditBatch')).toHaveLength(1)
+    expect((await web3.until('failed')).view).toMatchObject({ step: 'failed', retry: true })
+    expect(web3.shop.log.find((q) => q.name === 'cancelCreditAuthorizations')?.body).toEqual({ salts: [`0x${'a1'.repeat(32)}`] })
+    expect(web3.wallet.sent).toHaveLength(0)
   })
 
-  it('offers a funded web3 wallet on another network the switch, which moves it and buys on a fresh attempt', async () => {
-    // The relay refuses (not sent); the wallet's own transaction needs Polygon, and the wallet is on Ethereum.
-    const r = rails({ trusted: DEDICATED, kind: 'web3', walletChain: 1 })
-    r.relay.state.mode = 'refuse'
-    await r.buy()
-    const failed = await r.until('failed')
-    expect(failed.view).toMatchObject({ step: 'failed', retry: true, switchTo: 'Polygon' })
-    expect((failed.view as { message: string }).message).toBe('Fee-free checkout is unavailable right now. You can switch to Polygon and pay the network fee with your wallet. Nothing was bought.')
-    expect(r.wallet.sent).toHaveLength(0)
-    expect(r.shop.log.find((q) => q.name === 'cancelCreditAuthorizations')?.body).toEqual({ salts: [`0x${'a1'.repeat(32)}`] })
-    // One click: the wallet moves to Polygon, then a fresh attempt reads the terms anew.
-    failed.handlers.onSwitchNetwork?.()
-    failed.handlers.onSwitchNetwork?.() // a second press while the wallet answers does nothing more
-    ;(await r.until('confirm')).handlers.onConfirm?.()
-    await r.until('success')
-    expect(r.wallet.requests.filter((q) => q.method === 'wallet_switchEthereumChain')).toEqual([{ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x89' }] }])
-    expect(r.wallet.chainId).toBe(137)
-    expect(r.wallet.sent).toHaveLength(1)
-    expect(r.shop.log.filter((q) => q.name === 'authorizeCreditBatch')).toHaveLength(2)
-    expect(r.events.at(-1)).toMatchObject({ state: 'succeeded' })
-  })
+  const asked = (r: ReturnType<typeof rails>, method: string) => r.wallet.requests.some((q) => q.method === method)
 
-  it('tells a web3 wallet without the fee money that it didn’t go out, with no talk of networks', async () => {
-    const r = rails({ trusted: DEDICATED, kind: 'web3', walletChain: 1 })
+  it.each([
+    ['on Polygon', 137],
+    ['on another network', 1]
+  ])('tells a web3 wallet %s that the fee-free way is unavailable, gives its Credits back and never opens it to pay', async (_, walletChain) => {
+    const r = rails({ trusted: DEDICATED, kind: 'web3', walletChain })
     r.relay.state.mode = 'refuse'
-    r.chain.balance = async () => 10n ** 16n // 0.01, under the 0.05 floor
+    r.relay.state.refuseStatus = 503
+    r.relay.state.refuseBody = { code: 'high_congestion', not_sent: true }
+    r.chain.balance = async () => 10n ** 20n
     await r.buy()
     const failed = await r.until('failed')
     expect(failed.view).toMatchObject({ step: 'failed', retry: true, message: 'Fee-free checkout is unavailable right now. Nothing was bought. Try again later.' })
     expect(failed.view).not.toHaveProperty('switchTo')
-    expect(r.wallet.requests.some((q) => q.method === 'wallet_switchEthereumChain')).toBe(false)
-  })
-
-  it('leaves the switch on offer when the buyer declines it in the wallet, and says so when the switch fails', async () => {
-    const r = rails({ trusted: DEDICATED, kind: 'web3', walletChain: 1 })
-    r.relay.state.mode = 'refuse'
-    const ask = r.wallet.request.bind(r.wallet)
-    let answer: 'decline' | 'fail' = 'decline'
-    let switches = 0
-    r.wallet.request = async (args) => {
-      if (args.method === 'wallet_switchEthereumChain') {
-        switches++
-        throw answer === 'decline' ? Object.assign(new Error('User rejected the request.'), { code: 4001 }) : Object.assign(new Error('Internal error'), { code: -32603 })
-      }
-      return ask(args)
-    }
-    await r.buy()
-    const failed = await r.until('failed')
-    const shown = r.shown.length
-    failed.handlers.onSwitchNetwork?.()
-    await vi.waitFor(() => expect(switches).toBe(1))
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(r.shown).toHaveLength(shown)
-    // Declined, the offer stands: pressing again asks the wallet again, and this time the switch fails.
-    answer = 'fail'
-    failed.handlers.onSwitchNetwork?.()
-    await vi.waitFor(() => expect(r.shown.length).toBeGreaterThan(shown))
-    expect(switches).toBe(2)
-    expect(r.shown.at(-1)!.view).toMatchObject({ step: 'failed', retry: true, message: 'Your wallet didn’t move to Polygon. Switch it there yourself, then try again.' })
+    expect(r.shop.log.find((q) => q.name === 'cancelCreditAuthorizations')?.body).toEqual({ salts: [`0x${'a1'.repeat(32)}`] })
+    expect([r.wallet.sent.length, asked(r, 'eth_sendTransaction'), asked(r, 'wallet_switchEthereumChain')]).toEqual([0, false, false])
+    // Trying again reads the terms anew, and buys once the relay carries it.
+    r.relay.state.mode = 'ok'
+    failed.handlers.onRetry?.()
+    ;(await r.until('confirm')).handlers.onConfirm?.()
+    await r.until('success')
     expect(r.wallet.sent).toHaveLength(0)
   })
 
-  it('keeps the offer when the wallet answers the switch but stays on its network, until it really moves', async () => {
-    // A wallet may add a network and leave the one it was on selected (EIP-3085): its answer isn't a switch.
-    const r = rails({ trusted: DEDICATED, kind: 'web3', walletChain: 1 })
+  it('tells an email account that the purchase didn’t go out, with no word of a fee or a wallet', async () => {
+    const r = rails({ trusted: DEDICATED, kind: 'managed' })
     r.relay.state.mode = 'refuse'
-    const ask = r.wallet.request.bind(r.wallet)
-    let stays = true
-    r.wallet.request = async (args) => {
-      if (args.method === 'wallet_switchEthereumChain' && stays) return null
-      return ask(args)
-    }
+    r.relay.state.refuseStatus = 503
+    r.relay.state.refuseBody = { code: 'high_congestion', not_sent: true }
     await r.buy()
-    const failed = await r.until('failed')
-    const shown = r.shown.length
-    failed.handlers.onSwitchNetwork?.()
-    await vi.waitFor(() => expect(r.wallet.requests.filter((q) => q.method === 'eth_chainId').length).toBeGreaterThan(0))
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    // No fresh checkout while the wallet is still on Ethereum.
-    expect(r.shown).toHaveLength(shown)
-    expect(r.wallet.chainId).toBe(1)
-    expect(r.shop.log.filter((q) => q.name === 'authorizeCreditBatch')).toHaveLength(1)
-    // The offer stands: this press really moves it, and the purchase starts again.
-    stays = false
-    failed.handlers.onSwitchNetwork?.()
-    ;(await r.until('confirm')).handlers.onConfirm?.()
-    await r.until('success')
-    expect(r.wallet.chainId).toBe(137)
-    expect(r.shop.log.filter((q) => q.name === 'authorizeCreditBatch')).toHaveLength(2)
+    const { message } = (await r.until('failed')).view as { message: string }
+    expect(message).not.toMatch(/fee|wallet|network/i)
+    expect(r.wallet.sent).toHaveLength(0)
   })
 
-  it('never offers a managed wallet on another network the switch, nor reads its balance', async () => {
-    const r = rails({ trusted: DEDICATED, kind: 'managed', gasless: false, walletChain: 1 })
-    let reads = 0
-    r.chain.balance = async () => {
-      reads++
-      return 10n ** 18n
-    }
+  it.each(['web3', 'managed'] as const)('sends nothing from a %s wallet while the relay is off', async (kind) => {
+    const r = rails({ trusted: DEDICATED, kind, gasless: false })
     await r.buy()
-    const failed = await r.until('failed')
-    expect(failed.view).toMatchObject({ step: 'failed', retry: true, message: 'This purchase couldn’t go out. Nothing was bought. Try again later.' })
-    expect(failed.view).not.toHaveProperty('switchTo')
-    expect(reads).toBe(0)
-  })
-
-  it('offers a funded web3 wallet the switch plainly on a checkout that only sends from the wallet', async () => {
-    const r = rails({ trusted: DEDICATED, kind: 'web3', gasless: false, walletChain: 1 })
-    await r.buy()
-    const failed = await r.until('failed')
-    expect(failed.view).toMatchObject({
-      step: 'failed',
-      switchTo: 'Polygon',
-      message: 'Your wallet is on another network. Switch it to Polygon to send this purchase. Nothing was bought.'
-    })
-    expect(r.relay.posts).toHaveLength(0)
-  })
-
-  it('leaves the offer out when the balance never answers, and the failure can still be closed or tried again', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      const r = rails({ trusted: DEDICATED, kind: 'web3', walletChain: 1 })
-      r.relay.state.mode = 'refuse'
-      let asked = false
-      r.chain.balance = () => {
-        asked = true
-        return new Promise<bigint>(() => {})
-      }
-      await r.buy()
-      await vi.waitFor(() => expect(asked).toBe(true))
-      expect(r.shown.at(-1)!.view.step).toBe('processing')
-      await vi.advanceTimersByTimeAsync(FEE_BALANCE_TIMEOUT_MS)
-      const failed = await r.until('failed')
-      expect(failed.view).toMatchObject({ step: 'failed', retry: true, message: 'Fee-free checkout is unavailable right now. Nothing was bought. Try again later.' })
-      expect(failed.view).not.toHaveProperty('switchTo')
-      expect(failed.handlers.onRetry).toBeTypeOf('function')
-      expect(failed.handlers.onClose).toBeTypeOf('function')
-      expect(r.shop.log.filter((q) => q.name === 'authorizeCreditBatch')).toHaveLength(1)
-      expect(r.wallet.sent).toHaveLength(0)
-    } finally {
-      vi.useRealTimers()
-    }
+    expect((await r.until('failed')).view).toMatchObject({ step: 'failed', retry: true })
+    expect([r.relay.posts.length, r.wallet.sent.length]).toEqual([0, 0])
   })
 
   it('says the account’s spent fee-free quota, and when it frees up, to a managed wallet', async () => {
@@ -391,18 +270,16 @@ describe('the shell purchase on the real rails', () => {
     expect(failed.view).not.toHaveProperty('switchTo')
   })
 
-  it('gives a funded web3 wallet the relay’s reason beside the switch', async () => {
+  it('gives a web3 wallet the relay’s own reason', async () => {
     const r = rails({ trusted: DEDICATED, kind: 'web3', walletChain: 1 })
     r.relay.state.mode = 'refuse'
     r.relay.state.refuseStatus = 429
     r.relay.state.refuseBody = { error: 'relay_budget_spent', message: 'The relay budget for today is spent' }
     await r.buy()
     const failed = await r.until('failed')
-    expect(failed.view).toMatchObject({
-      step: 'failed',
-      switchTo: 'Polygon',
-      message: 'The shared fee-free limit for this operation has been reached. Try again later. You can switch to Polygon and pay the network fee with your wallet. Nothing was bought.'
-    })
+    expect(failed.view).toMatchObject({ step: 'failed', message: 'The shared fee-free limit for this operation has been reached. Try again later. Nothing was bought.' })
+    expect(failed.view).not.toHaveProperty('switchTo')
+    expect(r.wallet.sent).toHaveLength(0)
   })
 
   it('relays nothing when the hand-off isn’t kept: the signed purchase never leaves the browser', async () => {
@@ -414,17 +291,10 @@ describe('the shell purchase on the real rails', () => {
     expect(r.relay.posts).toHaveLength(0)
   })
 
-  it('sends nothing directly when the hand-off isn’t kept', async () => {
-    const r = rails({ trusted: DEDICATED, kind: 'web3', gasless: false, storage: memoryStorage((key, value) => key.includes(':record:') && value.includes('"status":"submitted"')) })
-    await r.buy()
-    await r.until('failed')
-    expect(r.wallet.sent).toHaveLength(0)
-  })
-
   it('refuses to sign once the wallet moved to another account mid-purchase', async () => {
-    const r = rails({ trusted: DEDICATED, kind: 'web3', gasless: false })
+    const r = rails({ trusted: DEDICATED, kind: 'web3' })
     const send = r.wallet.request.bind(r.wallet)
-    // The account changes right after the purchase reads it, before the transaction is asked for.
+    // The account changes right after the purchase reads it, before the signature is asked for.
     let reads = 0
     r.wallet.request = async (args) => {
       if (args.method === 'eth_accounts' && ++reads === 2) r.wallet.account = '0x' + '7'.repeat(40)
@@ -432,6 +302,6 @@ describe('the shell purchase on the real rails', () => {
     }
     await r.buy()
     await r.until('failed')
-    expect(r.wallet.sent).toHaveLength(0)
+    expect([r.relay.posts.length, r.wallet.sent.length]).toEqual([0, 0])
   })
 })

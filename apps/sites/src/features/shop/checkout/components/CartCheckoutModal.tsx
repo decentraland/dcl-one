@@ -16,6 +16,7 @@ import type { ManaWei } from "@shop/model/money";
 import type { CartLineDisplay, GroupProgress } from "@shop/model/purchase";
 import { manaNetworkOf } from "../../market/components/kit";
 import { DialogAsset, DialogAssetList, DialogShell, ErrorBody, NoFundsBody, ProcessingBody, useLeaveHold } from "./CheckoutDialog";
+import { FeeChoiceBody, type FeeChoice } from "../feeChoice";
 import { PurchaseStepsBody, stepsTitle, type PurchaseSteps } from "./PurchaseSteps";
 
 const TEXT = {
@@ -28,6 +29,9 @@ const TEXT = {
 
 /** A cart line as the dialog lists it: what it shows, its whole-credit price per unit and how many units. */
 export type CheckoutLine = { id: string; display: CartLineDisplay; priceCredits: number; quantity: number };
+
+/** A line of a payment whose fee is asked for, at what the payment takes for each unit: whole Credits, or MANA. */
+export type FeeLine = CheckoutLine & { priceMana?: { network: ReturnType<typeof manaNetworkOf>; wei: ManaWei } };
 
 /** The payment under way, of all the checkout has: "2/3". */
 export type PaymentCount = { number: number; total: number };
@@ -46,6 +50,8 @@ export type CartCheckoutPhase =
   | { kind: "nofunds"; shortfall: number }
   /** The payment under way takes MANA that has to be authorized first, or has just been. `mana`: the buyer's, null unread. */
   | { kind: "steps"; steps: PurchaseSteps; sent: boolean; managed: boolean; mana: ManaWei | null }
+  /** The relay didn't carry the payment under way, which buys `lines`. */
+  | { kind: "fee"; choice: FeeChoice; lines: FeeLine[] }
   /** Preparing (the Credits reserved, the purchase signed) or completing (sent, being confirmed). */
   | { kind: "processing"; stage: "preparing" | "completing"; payment: PaymentCount | null }
   | { kind: "error"; message: string | null };
@@ -69,7 +75,8 @@ export default function CartCheckoutModal(props: {
   const busy = phase.kind === "processing" || !!steps?.busy;
   const close = () => {
     if (busy) return;
-    if (steps) steps.asked.onCancel();
+    if (phase.kind === "fee") phase.choice.later();
+    else if (steps) steps.asked.onCancel();
     else props.onClose();
   };
   useLeaveHold(phase.kind === "processing" || steps?.at === "buy");
@@ -87,7 +94,7 @@ export default function CartCheckoutModal(props: {
       testId="cart-checkout"
       busy={busy}
       onClose={close}
-      closeOnBackdrop={!steps}
+      closeOnBackdrop={!steps && phase.kind !== "fee"}
       tall={phase.kind === "processing"}
       wide={phase.kind === "nofunds"}
       phase={steps?.at ?? phase.kind}
@@ -95,6 +102,15 @@ export default function CartCheckoutModal(props: {
       status={payment ? `${processingText} Payment ${payment.number} of ${payment.total}` : processingText}
     >
       {phase.kind === "steps" ? <PurchaseStepsBody steps={phase.steps} sent={phase.sent} managed={phase.managed} /> : null}
+      {phase.kind === "fee" ? (
+        <FeeChoiceBody choice={phase.choice}>
+          <DialogAssetList>
+            {phase.lines.map((l) => (
+              <DialogAsset key={l.id} display={l.display} priceCredits={l.priceCredits} priceMana={l.priceMana} quantity={l.quantity} />
+            ))}
+          </DialogAssetList>
+        </FeeChoiceBody>
+      ) : null}
       {phase.kind === "nofunds" ? (
         <NoFundsBody
           testId="cart-checkout"

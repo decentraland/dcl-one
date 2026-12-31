@@ -9,7 +9,7 @@ import { Alert, Button, formatEth, shopEthereumChecks, ShopEthereumFundsCheck, u
 import { revisionNow } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
 import { signInNow } from "@dcl/one-ui/apps/shop/checkout/sign-in-turn";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { isGaslessUnavailable } from "@shop/checkout/chain/metatx";
+import { isGaslessUnavailable, provedNotSent } from "@shop/checkout/chain/metatx";
 import { relayLimitText } from "@shop/checkout/lib/errors";
 import { HIGH_FEES_TEXT, payInstead, type PayInstead, type RefusedCall, TOO_LOW_TEXT } from "@shop/checkout/lib/relay-refusal";
 import { chainLabel, gasTokenSymbol, type ChainId } from "@shop/model/chain";
@@ -33,11 +33,11 @@ export type PayOffer = {
   call: RefusedCall;
 };
 
-/** What `error` lets a wallet's owner choose: null unless the relay turned down a call, says that it sent nothing, and another way may work. */
-export function payOffer(error: unknown): PayOffer | null {
+/** What `error` lets a wallet's owner choose: null unless the relay turned down a call, says that it sent nothing, and another way may work. `unsigned`: also for a call that never got to the relay, whose wallet can't sign for it. */
+export function payOffer(error: unknown, { unsigned = false }: { unsigned?: boolean } = {}): PayOffer | null {
   // The site's own relay client, or the one the checkout shares with Settings.
   const refused =
-    error instanceof MetaTransactionError ? error : isGaslessUnavailable(error) && !error.earlierOpen ? { notSent: error.reason === "relayer-rejected", code: error.refusal.error, reason: error.detail, call: error.call } : null;
+    error instanceof MetaTransactionError ? error : isGaslessUnavailable(error) && (!error.earlierOpen || error.call?.exit) ? { notSent: unsigned ? provedNotSent(error) : error.reason === "relayer-rejected", code: error.refusal.error, reason: error.detail, call: error.call } : null;
   const kind = refused && payInstead(refused);
   if (!kind || !refused.call) return null;
   const limit = relayLimitText(error);

@@ -2,6 +2,8 @@
 import "../../test-setup";
 // Buy now's dialog over the cart's own fakes (checkout/demo): the screens upstream's BuyModal shows, and that the
 // purchase goes through the cart's checkout without ever touching the buyer's cart.
+import { fakeChain } from "../../market/testing";
+import { payTheFee } from "../../market/components/payFee.testing";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { purchasesArrived, resetConfirmedForTests, updatePurchase, usePurchases } from "../../market/lib/confirmed-sales";
 import { CHECKOUT_KEY_PREFIX } from "@shop/checkout/persistenceKeys";
@@ -147,6 +149,12 @@ const leaving = () => {
   const event = new Event("beforeunload", { cancelable: true });
   window.dispatchEvent(event);
   return event.defaultPrevented;
+};
+
+/** The relay turned it down for its fees: the buyer chooses to pay them. */
+const payFee = async () => {
+  onTestFinished(fakeChain({}));
+  await payTheFee(await screen.findByTestId("purchase-pays", undefined, { timeout: 5000 }));
 };
 
 describe("the dialog on a resale, which only MANA pays", () => {
@@ -409,6 +417,7 @@ describe("the dialog on a resale, which only MANA pays", () => {
     await pressBuy(await settledDialog());
     const approve = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
     await act(async () => fireEvent.click(approve));
+    await payFee();
     await waitFor(() => expect(demo.wallet.requests.some((r) => r.method === "eth_sendTransaction")).toBe(true), { timeout: 5000 });
     const buying = screen.getByRole("group", { name: "Buy Vintage Jacket" });
     expect(buying).toHaveTextContent("Now confirm the purchase in your wallet: Vintage Jacket for 0.8 MANA.");
@@ -1388,11 +1397,12 @@ describe("Buy now's dialog", () => {
     let signed = 0;
     demo.wallet.request = (async (args: Parameters<typeof request>[0]) => {
       // The relay takes the authorization, and refuses the signed sale: the wallet is asked to send it.
-      if (args.method === "eth_signTypedData_v4" && ++signed === 2) demo.relay.state.mode = "refuse";
+      if (args.method === "eth_signTypedData_v4" && ++signed === 2) Object.assign(demo.relay.state, { mode: "refuse", refuseStatus: 503 });
       if (args.method === "eth_sendTransaction") demo.wallet.next = "hold";
       return request(args);
     }) as typeof demo.wallet.request;
     await act(async () => fireEvent.click(authorize));
+    await payFee();
     await waitFor(() => expect(demo.wallet.requests.some((r) => r.method === "eth_sendTransaction")).toBe(true), { timeout: 5000 });
     const buying = within(dialog).getByRole("group", { name: "Buy Rainbow Hat" });
     expect(buying).toHaveTextContent(/Now confirm the purchase in your wallet: Rainbow Hat for 3 Credits and [\d.]+ MANA\./);
@@ -2137,12 +2147,13 @@ describe("after a try the wallet may have sent", () => {
     const view = renderBuy({ session: "web3" }, { item, tweak: (d) => {
       holdMana(wei)(d);
       d.chain.allowances.set(`137:${BOOK.buyer}:${BOOK.marketplace.contract}`, 10n ** 21n);
-      d.relay.state.mode = "refuse";
+      Object.assign(d.relay.state, { mode: "refuse", refuseStatus: 503 });
     } });
     const { demo } = view;
     const dialog = await settledDialog();
     demo.wallet.next = "lost";
     await pressBuy(dialog);
+    await payFee();
     const error = await within(dialog).findByTestId("buy-error", undefined, { timeout: 5000 });
     expect(error).toHaveTextContent("Your wallet didn't say whether it sent this purchase, so it may have gone through. Check My Items before you try again.");
     expect(demo.wallet.sent).toHaveLength(1);
@@ -2171,5 +2182,68 @@ describe("after a try the wallet may have sent", () => {
     expect(await within(dialog).findByTestId("buy-error", undefined, { timeout: 5000 })).toHaveTextContent(GONE);
     expect(authorizations(demo)).toHaveLength(asked);
     expect(sends(demo)).toBe(sent);
+  });
+});
+
+describe("a purchase the relay turns down for its fees", () => {
+  const asks = (demo: ReturnType<typeof createDemo>) => demo.wallet.requests.filter((r) => r.method === "eth_sendTransaction").length;
+  const cancelled = (demo: ReturnType<typeof createDemo>) => demo.shop.log.filter((r) => r.name === "cancelCreditAuthorizations").length;
+  const turnedDown = async (tweak: (d: ReturnType<typeof createDemo>) => void = () => {}, session: "web2" | "web3" = "web3") => {
+    onTestFinished(marketplaceOn());
+    onTestFinished(fakeChain({}));
+    const view = renderBuy({ session }, { tweak: (d) => {
+      Object.assign(d.relay.state, { mode: "refuse", refuseStatus: 503 });
+      tweak(d);
+    } });
+    const dialog = await settledDialog();
+    await pressBuy(dialog);
+    return { ...view, dialog };
+  };
+  const choice = () => screen.findByTestId("purchase-pays", undefined, { timeout: 5000 });
+
+  it("says so and what it costs, with the item and its price, and asks the wallet for nothing until it is chosen", async () => {
+    const { demo, dialog } = await turnedDown();
+    const pays = await choice();
+    expect(pays).toHaveTextContent("Rainbow Hat");
+    expect(within(pays).getByRole("alert")).toHaveTextContent(/^Network fees on Polygon are very high right now, so we can't cover this one\. Nothing was sent\. You can wait, or send it now from your wallet and pay the network fee\./);
+    expect(within(pays).getByTestId("purchase-pays-fee")).toHaveTextContent("POL for the network fee");
+    expect(asks(demo)).toBe(0);
+    await payTheFee(pays);
+    expect(await within(dialog).findByTestId("buy-modal-pending", undefined, { timeout: 5000 })).toBeTruthy();
+    expect([asks(demo), demo.relay.posts.length]).toEqual([1, 1]);
+    expect(cancelled(demo)).toBe(0);
+  });
+
+  it("left for later, the dialog goes, its Credits are given back at once and nothing is sent", async () => {
+    const { demo, closed } = await turnedDown();
+    await act(async () => fireEvent.click(within(await choice()).getByRole("button", { name: "Try again later" })));
+    await waitFor(() => expect(cancelled(demo)).toBe(1));
+    expect([closed(), asks(demo)]).toEqual([1, 0]);
+    expect(screen.queryByTestId("purchase-pays")).toBeNull();
+  });
+
+  it("the page gone with the choice open, its Credits are given back and nothing is sent", async () => {
+    const { demo, unmount } = await turnedDown();
+    await choice();
+    unmount();
+    await waitFor(() => expect(cancelled(demo)).toBe(1));
+    expect(asks(demo)).toBe(0);
+  });
+
+  it("the page moving to another listing ends the choice, with nothing sent", async () => {
+    const { demo, setChanged } = await turnedDown();
+    await choice();
+    setChanged(true);
+    await waitFor(() => expect(screen.queryByTestId("purchase-pays")).toBeNull());
+    await waitFor(() => expect(cancelled(demo)).toBe(1));
+    expect(asks(demo)).toBe(0);
+  });
+
+  it("an email account is offered no fee to pay", async () => {
+    const { demo, dialog } = await turnedDown(() => {}, "web2");
+    expect(await within(dialog).findByTestId("buy-error", undefined, { timeout: 5000 })).toBeTruthy();
+    expect(dialog.textContent).not.toMatch(/wallet|pay the (network )?fee/i);
+    expect(screen.queryByTestId("purchase-pays")).toBeNull();
+    expect(asks(demo)).toBe(0);
   });
 });

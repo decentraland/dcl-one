@@ -45,6 +45,7 @@ import { canPayGasItself } from "@shop/checkout/lib/wallet-kind";
 import { buildGroupUseCreditsArgs, buyOneWithCredits, creditsManagerFor, groupPurchases, type AnyPurchase } from "./credits";
 import { encodeMarketplaceCall, encodeStoreBuy, type ListingCoupon, type SignedTrade, type SpendableCredit, type StoreItemToBuy } from "./encoding";
 import { buyOneGasless, isSettlementPending, waitForSettlement } from "./gasless";
+import { feePayer, tooLowToRelay } from "./payFee";
 import type { RailContext } from "./rail";
 import { confirmMetaTx, isMetaTxPending } from "./tx-confirm";
 
@@ -252,7 +253,7 @@ async function ensureManaAllowance(ctx: RailContext, chainId: ChainId, spender: 
     throw ctx.approvedOnly === "asked" ? new AllowanceShortError() : new ApprovalNotGivenError();
   }
   const { check } = ctx;
-  const granted = await ensureAuthorization({
+  const ask = (paying?: Pick<RailContext, "provider" | "gasless" | "review">) => ensureAuthorization({
     auth,
     provider: ctx.provider,
     account: ctx.buyer,
@@ -269,6 +270,12 @@ async function ensureManaAllowance(ctx: RailContext, chainId: ChainId, spender: 
     check,
     requiredWei,
     exact,
+    ...paying,
+  });
+  const granted = await ask().catch(async (e: unknown) => {
+    // An exact one goes through the relay or not at all.
+    if (exact || !isGaslessUnavailable(e) || !e.call) throw e;
+    return ask({ provider: await feePayer(ctx, e.call, e), gasless: false, review: { ...ctx.review, live: () => ctx.review.live(), exit: e.call.exit } });
   });
   return granted && check ? { ...ctx, check: (sent) => check(sent ?? "authorized") } : ctx;
 }
@@ -282,7 +289,8 @@ type SentCallHooks = { onSignedCall?: (call: SignedCall) => void; onWalletSend?:
 
 /**
  * Relay `data` to `target` when gasless is on; a declined prompt or a relayed-but-unconfirmed call
- * propagates (never re-submitted directly: that could run it twice). Otherwise the wallet sends it.
+ * propagates (never re-submitted directly: that could run it twice). Otherwise the wallet sends it: on the relay's chain,
+ * only once the buyer chose to pay its fee (`feePayer`).
  * `onSigned` marks the hand-off: after the relayed signature (right before the relay is called), or
  * right before the wallet is asked to send. From then on the call may be broadcast. With `ctx.relayOnly`, a call the
  * relay can't run (or the relay off) is never sent from the wallet instead.
@@ -292,7 +300,8 @@ async function relayOrSend(
   opts: { target: MetaTxTarget; data: Hex; onSigned?: () => void; onBroadcast?: (txHash: Hex) => void; onConfirmed?: (receipt: TxReceipt) => void; what: string } & SentCallHooks,
 ): Promise<Hex> {
   // Relayed only on the chain the relay runs calls on: anywhere else the wallet sends it (`assertSender` held it to one that can).
-  const gasless = relayRuns(opts.target.chainId, ctx.gasless ?? gaslessEnabled());
+  const gasless = relayRuns(opts.target.chainId, ctx.gasless ?? gaslessEnabled()) && !ctx.tooLow;
+  let unsent: unknown = ctx.tooLow ? tooLowToRelay() : new GaslessUnavailableError("gasless checkout disabled", "disabled");
   // The hand-off waited on the wallet (its signature, or its approval before): a purchase no longer its caller's
   // (`RailContext.review`) by then is neither relayed nor handed to the wallet. The relay and the wallet's send read it too.
   const onSigned = () => {
@@ -323,10 +332,12 @@ async function relayOrSend(
       if (isSignatureDeclined(e) || isMetaTxPending(e)) throw e;
       if (isGaslessUnavailable(e) && (e.reason === "relayer-unreachable" || e.refusal?.error === "rate_limited")) throw e;
       if (!isGaslessUnavailable(e) || !canPayGasItself(ctx.walletKind) || ctx.relayOnly) throw e;
+      unsent = e;
     }
   }
+  const provider = await feePayer(ctx, { chainId: opts.target.chainId, from: ctx.buyer, to: opts.target.address, data: opts.data }, unsent);
   return sendAndConfirm({
-    provider: ctx.provider,
+    provider,
     reader: ctx.reader,
     chainId: opts.target.chainId,
     from: ctx.buyer,
@@ -533,6 +544,7 @@ async function payGapWithManaNow(ctx: RailContext, target: PurchaseTarget, opts:
   // keeps of it is what leaves, never a second build (its external call carries a salt of its own each time).
   const built = buildGroupUseCreditsArgs(groupPurchases([purchase])[0]!, ctx.buyer);
   const call = built.args.externalCall;
+  let unsent: unknown = new GaslessUnavailableError("gasless checkout disabled", "disabled");
   opts.onDispatch?.({ manager: built.manager.address, target: call.target, selector: call.selector, callData: call.data, useCredits: built.data });
   if (relayRuns(chainId, ctx.gasless ?? gaslessEnabled())) {
     let relayed: Hex | undefined;
@@ -566,11 +578,13 @@ async function payGapWithManaNow(ctx: RailContext, target: PurchaseTarget, opts:
         throw e;
       }
       if (e.refusal?.error === "rate_limited" || !canPayGasItself(ctx.walletKind)) throw e;
+      unsent = e;
     }
   }
+  const provider = await feePayer(ctx, { chainId, from: ctx.buyer, to: built.manager.address, data: built.data }, unsent);
   let handedOff = false;
   try {
-    return await buyOneWithCredits(ctx, {
+    return await buyOneWithCredits({ ...ctx, provider }, {
       purchase,
       built,
       onHandoff: (data) => {

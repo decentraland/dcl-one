@@ -23,7 +23,7 @@ import { manaNetworkOf } from "../market/components/kit";
 import { manaChainOf } from "@shop/payment/rule";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
-import CartCheckoutModal, { paymentUnderWay, type CartCheckoutPhase, type CheckoutLine } from "./components/CartCheckoutModal";
+import CartCheckoutModal, { paymentUnderWay, type CartCheckoutPhase, type CheckoutLine, type FeeLine } from "./components/CartCheckoutModal";
 import { authorizationOf, paymentSent, usePurchaseSteps } from "./components/PurchaseSteps";
 import CartLineRow from "./components/CartLineRow";
 import { LeaveHoldReleased } from "./components/CheckoutDialog";
@@ -184,7 +184,7 @@ function CartScreen() {
   const wasRunning = useRef(false);
   useEffect(() => {
     if (wasRunning.current && !co.running) {
-      const failed = Object.values(co.results).find((r) => r.status === "failed" && !r.topUp);
+      const failed = Object.values(co.results).find((r) => r.status === "failed" && !r.topUp && !r.later);
       if (failed?.status === "failed") setFailure({ message: stoppedText(failed.failure, partlyPaid(co.checkout?.groups ?? [], co.results)) });
     }
     wasRunning.current = co.running;
@@ -322,7 +322,22 @@ function CartScreen() {
   // The cart's checkout dialog (upstream's CartCheckoutModal): the progress while the purchase runs (with the steps of a
   // payment whose MANA has to be authorized), the failure once it stops, the packs when the Credits fall short.
   const sent = !!co.checkout?.groups.some((g) => g.status === "submitted" || g.status === "pending");
-  const dialogPhase: CartCheckoutPhase | null = steps
+  const paidFor = co.fee ? co.checkout?.groups.find((g) => g.status === "authorizing") : undefined;
+  const feeLines: FeeLine[] = (paidFor?.lineIds ?? []).flatMap((id) => {
+    const line = co.lines.find((l) => l.id === id);
+    const quote = co.views[id]?.options.find((o) => o.method === paidFor!.key.method);
+    if (!line) return [];
+    return [{
+      id,
+      display: line.display,
+      quantity: lineUnitsOf(line),
+      priceCredits: quote?.charge == null ? 0 : creditsFloor(quote.charge),
+      ...(quote?.quote?.method === "mana" ? { priceMana: { network: manaNetworkOf(paidFor!.key.chainId), wei: quote.quote.amount } } : {}),
+    }];
+  });
+  const dialogPhase: CartCheckoutPhase | null = co.fee
+    ? { kind: "fee", choice: co.fee, lines: feeLines }
+    : steps
     ? {
         kind: "steps",
         steps,

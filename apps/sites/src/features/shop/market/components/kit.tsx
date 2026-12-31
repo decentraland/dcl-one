@@ -235,11 +235,14 @@ const mayStillComplete = (error: unknown): boolean => unanswered(error) || isTxP
 /** The relay sent nothing, for reasons of its own. */
 const NOT_COVERED = NOT_DONE;
 
+/** Said of what was sent, or may have been, with no answer since. `wait`: how long the relay asks to wait. */
+export const unconfirmedText = (wait?: string): string => ["We couldn't confirm whether the transaction went through. It may still complete, so check before trying again.", wait].filter(Boolean).join(" ");
+
 /** What a failed write means to its owner: declined, still pending, reverted, wrong network, or an error. `relaysOnly`: an email account's. */
 export function writeFailureText(thrown: unknown, relaysOnly = false): string {
   const error = failureFor(thrown, relaysOnly);
   if (unanswered(error)) {
-    return ["We couldn't confirm whether the transaction went through. It may still complete, so check before trying again.", error instanceof OutcomeUnknownError ? error.wait : relayWaitText(error)].filter(Boolean).join(" ");
+    return unconfirmedText(error instanceof OutcomeUnknownError ? error.wait : relayWaitText(error));
   }
   const limit = relayLimitText(error);
   if (limit) return limit;

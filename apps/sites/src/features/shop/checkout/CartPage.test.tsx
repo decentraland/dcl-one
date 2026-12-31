@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import "../test-setup";
+import { payTheFee } from "../market/components/payFee.testing";
+import { fakeChain } from "../market/testing";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { lazy, type ReactElement, type ReactNode } from "react";
@@ -637,14 +639,51 @@ describe("the cart page", () => {
       onTestFinished(marketplaceOn());
       await lost();
       const { demo } = renderCart({ session: "web3", lines: [MIXED[1]!] });
-      demo.relay.state.mode = "refuse";
+      Object.assign(demo.relay.state, { mode: "refuse", refuseStatus: 503 });
+      onTestFinished(fakeChain({}));
       await authorize();
       await again();
-      await waitFor(() => expect(within(screen.getByTestId("authorize-step-warned")).getByRole("alert").textContent).toBe(`${WARNS} If your last try also goes through, you may pay the network fee twice.`), { timeout: 4000 });
+      const pays = await screen.findByTestId("authorize-step-pays", undefined, { timeout: 4000 });
+      expect(within(pays).getByRole("alert")).toHaveTextContent("If your last try also goes through, you may pay the network fee twice.");
       expect(demo.wallet.sent).toHaveLength(0);
-      await again();
+      await clickWhenEnabled(() => within(pays).getByRole("button", { name: "Pay the fee yourself" }));
       await waitFor(() => expect(demo.wallet.sent.length).toBeGreaterThan(0), { timeout: 4000 });
       expect(demo.wallet.sent[0]!.to.toLowerCase()).toBe(auth.contractAddress.toLowerCase());
+    }, 15_000);
+  });
+
+  describe("with a payment the relay turns down for its fees", () => {
+    const turnedDown = async () => {
+      onTestFinished(marketplaceOn());
+      onTestFinished(fakeChain({}));
+      // Credits pay for the hat, then MANA for the bundle.
+      const view = renderCart({ session: "web3", lines: MIXED }, (d) => void Object.assign(d.relay.state, { mode: "refuse", refuseStatus: 503 }));
+      await clickWhenEnabled(confirmButton);
+      return { ...view, pays: await screen.findByTestId("purchase-pays", undefined, { timeout: 4000 }) };
+    };
+    const asks = (demo: ReturnType<typeof createDemo>) => demo.wallet.requests.filter((r) => r.method === "eth_sendTransaction").length;
+
+    it("shows only what that payment buys, and the wallet is asked for it once its fee is chosen", async () => {
+      const { demo, pays } = await turnedDown();
+      expect(within(pays).getAllByText("Rainbow Hat")).toHaveLength(1);
+      expect(pays).toHaveTextContent(/Credits/);
+      expect(pays).not.toHaveTextContent(/MANA/);
+      expect(asks(demo)).toBe(0);
+      await payTheFee(pays);
+      await waitFor(() => expect(asks(demo)).toBe(1), { timeout: 4000 });
+    }, 15_000);
+
+    it("left for later, the cart is back as it was, with no failure, nothing sent and its Credits given back", async () => {
+      const { demo, pays } = await turnedDown();
+      await act(async () => fireEvent.click(within(pays).getByRole("button", { name: "Try again later" })));
+      await waitFor(() => expect(demo.shop.log.filter((r) => r.name === "cancelCreditAuthorizations")).toHaveLength(1));
+      await waitFor(() => expect(screen.queryByTestId("purchase-pays")).toBeNull());
+      await waitFor(() => expect(confirmButton()).toBeEnabled());
+      expect(screen.queryByTestId("authorize-step-action")).toBeNull();
+      expect(demo.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4")).toHaveLength(1);
+      expect(screen.queryByText("Oops! Something went wrong")).toBeNull();
+      expect(demo.cart.getSnapshot().lines).toHaveLength(2);
+      expect(asks(demo)).toBe(0);
     }, 15_000);
   });
 

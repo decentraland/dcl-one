@@ -52,13 +52,11 @@ import { primeShellFlags } from './flags'
 import { parseEvmAddress } from '@shop/model/address'
 import { CHAIN, chainLabel, type ChainId } from '@shop/model/chain'
 import { belowRelayMinimum } from '@shop/payment/rule'
-import { isRejection } from '@shop/checkout/lib/errors'
 import { readManaBalanceWei } from '@dcl/one-ui/apps/shop/checkout/lib/mana'
 import { REMOTE_FLAG } from '@shop/discovery/lib/rolloutFlags'
 import type { Exit, Seen } from '@shop/checkout/chain/attempts'
 import { lastTryText } from '@shop/checkout/lib/last-try'
 import { tryingAgain } from '@dcl/one-ui/apps/shop/checkout/useReviewAttempts'
-import { requestChainSwitch } from '@shop/checkout/chain/wallet-network'
 import { itemAsset } from '@shop/model/asset'
 import { creditsCeil, creditsFloor, manaForRemainder, subCents, wholeCreditsFloor, type ManaWei, type UsdCents } from '@shop/model/money'
 import type { CartLine, GroupProgress, GroupStatus, PurchaseOffer, PurchaseState } from '@shop/model/purchase'
@@ -710,11 +708,10 @@ type PartOutcome =
   | { kind: 'pending' }
   /**
    * Nothing of the group was handed off, or its transaction reverted. `message` says it as a purchase of
-   * its own; `part`, as one transaction of a checkout. `retry`: how it may start again. `switchTo`: the
-   * network the buyer's own wallet can send it from, once it is moved there. `left`: another wallet took the place of the
-   * one that approved it, so the purchase just closes.
+   * its own; `part`, as one transaction of a checkout. `retry`: how it may start again. `left`:
+   * another wallet took the place of the one that approved it, so the purchase just closes.
    */
-  | { kind: 'failed'; message: string; part: string; retry: 'cancelled' | 'failed' | null; topUp?: number; switchTo?: number; authUnknown?: true; left?: true }
+  | { kind: 'failed'; message: string; part: string; retry: 'cancelled' | 'failed' | null; topUp?: number; authUnknown?: true; left?: true }
 
 /**
  * A Credits or split part of a cart paid with Credits and MANA together, as runPart runs it: its credit asked for under the
@@ -795,26 +792,10 @@ export function splitRefusedNotice(refused: SplitQuote, now: SplitQuote | undefi
 const REVERTED_PART = 'one of its transactions failed on-chain; the Credits it held come back on their own.'
 const REVERTED_ALONE = 'The transaction failed on-chain. Nothing was bought; the Credits it held come back on their own.'
 /**
- * The buyer's own wallet would send the purchase, on another network than the one it is on. A self-custody
- * wallet holding the fee money is offered the switch: saying that the fee-free way is unavailable when it was
- * tried first, plainly on a checkout that only sends from the wallet. Any other wallet is told the purchase didn't
- * go out: a managed one, never told of networks or fees, and one short of the fee money, or whose balance can't be
- * read in time. When the relay said why the fee-free way couldn't run (its daily limits: the failure's
- * `feeFreeNote`), that reason is said in place of "Fee-free checkout is unavailable right now".
+ * The relay couldn't run a wallet's purchase, and it is the only way to send one here: the wallet is never asked to pay its
+ * network fee. When the relay said why (its daily limits: the failure's `feeFreeNote`), that is said instead.
  */
-const switchAfterFeeFree = (chainId: number, note?: string): string =>
-  `${note ?? 'Fee-free checkout is unavailable right now.'} You can switch to ${chainLabel(chainId)} and pay the network fee with your wallet. Nothing was bought.`
-const switchDirect = (chainId: number): string => `Your wallet is on another network. Switch it to ${chainLabel(chainId)} to send this purchase. Nothing was bought.`
 const FEE_FREE_UNAVAILABLE = 'Fee-free checkout is unavailable right now. Nothing was bought. Try again later.'
-const NOT_SENT_LATER = 'This purchase couldn’t go out. Nothing was bought. Try again later.'
-/**
- * The least of the network's own currency (0.05) a wallet holds to be offered the switch, as the web Shop offers its
- * fee-paying fallback. A threshold for the offer, not an estimate of the fee, which varies: an estimate reverts for
- * reasons that aren't the fee.
- */
-const FEE_OFFER_FLOOR_WEI = 50_000_000_000_000_000n
-/** How long the balance read may take before the offer is left out: it decides an offer, never the purchase. */
-export const FEE_BALANCE_TIMEOUT_MS = 4000
 /** How long after its latest send a MANA sale not yet on chain may be retried (./manaFlow). */
 export { RETRY_AFTER_MS } from './manaFlow'
 
@@ -1147,53 +1128,6 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     })
     show(op, { step: 'failed', message, retry: retry != null }, { onClose: () => close(op, 'failed'), ...(onRetry ? { onRetry } : {}) })
   }
-  /**
-   * A failure the buyer's own wallet gets past from `chainId`: SWITCH TO … AND RETRY moves the wallet there,
-   * from the buyer's own click (a wallet refuses a switch it can't tie to one), then tries again as TRY AGAIN
-   * does. A declined switch leaves the offer standing; a switch that fails says so.
-   */
-  const failSwitching = (op: Operation, message: string, chainId: number, wallet: Eip1193Provider, again: () => void): void => {
-    analytics.fail(op)
-    let switching = false
-    show(op, { step: 'failed', message, retry: true, switchTo: chainLabel(chainId) }, {
-      onClose: () => close(op, 'failed'),
-      onSwitchNetwork: () => {
-        if (switching || !canRestart(op)) return
-        analytics.retry(op)
-        switching = true
-        requestChainSwitch(wallet, chainId)
-          // A wallet may add the network and stay on the one it was on (EIP-3085): only a wallet now on the
-          // purchase's network tries again, and any other keeps the offer for another press.
-          .then(() => wallet.request({ method: 'eth_chainId' }))
-          .then(
-            (current) => {
-              if (slot.holds(op) && Number(current) === chainId) again()
-              else switching = false
-            },
-            (e: unknown) => {
-              switching = false
-              if (!slot.holds(op) || isRejection(e)) return
-              fail(op, `Your wallet didn’t move to ${chainLabel(chainId)}. Switch it there yourself, then try again.`, again)
-            }
-          )
-      }
-    })
-  }
-  /** Whether `buyer` holds the fee money the switch is offered for on `chainId`: false on a failed or slow read. */
-  const feeMoney = (chainId: number, buyer: string): Promise<boolean> =>
-    new Promise((resolve) => {
-      const timer = setTimeout(() => resolve(false), FEE_BALANCE_TIMEOUT_MS)
-      Promise.resolve()
-        .then(() => svc.reader().balance(chainId, buyer))
-        .then(
-          (wei) => wei >= FEE_OFFER_FLOOR_WEI,
-          () => false
-        )
-        .then((funded) => {
-          clearTimeout(timer)
-          resolve(funded)
-        })
-    })
   /** Purchase in progress; one paid in MANA shows what it offers now (./manaFlow). */
   const showPending = (op: Operation): void => {
     if (op.receiptUnkept) {
@@ -2483,8 +2417,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
         else if (outcome.topUp != null) {
           if (quote.split) await requote(op, req, { refused: quote.split, current: () => op.buyer === quote.buyer && current() })
           else present(op, req, { ...quote, balance: outcome.topUp })
-        } else if (outcome.switchTo != null) failSwitching(op, outcome.message, outcome.switchTo, wallet, () => restart(op, req, 'failed'))
-        else fail(op, outcome.message, outcome.retry === 'cancelled' ? again : outcome.retry === 'failed' ? () => restart(op, req, 'failed') : undefined)
+        } else fail(op, outcome.message, outcome.retry === 'cancelled' ? again : outcome.retry === 'failed' ? () => restart(op, req, 'failed') : undefined)
         return
       }
       if (co) presentCheckout(co)
@@ -3090,7 +3023,6 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
             onStale: signInChanged
           })
         }
-        else if (outcome.switchTo != null) failSwitching(op, outcome.message, outcome.switchTo, wallet, () => restart(op, req, 'failed'))
         else fail(op, outcome.message, outcome.retry === 'cancelled' ? again : outcome.retry === 'failed' ? () => restart(op, req, 'failed') : undefined)
         return
       }
@@ -3495,10 +3427,10 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     const manager = svc.manager(chainId)
     const call = group.key.call.kind
     if (!manager || call === 'one') return { kind: 'failed', message: "Buying with Credits isn't available here right now.", part: 'buying the rest with Credits isn’t available here right now.', retry: null }
-    const refused = (message: string, part: string, retry: 'cancelled' | 'failed' | null, topUp?: number, switchTo?: number): PartOutcome => {
+    const refused = (message: string, part: string, retry: 'cancelled' | 'failed' | null, topUp?: number): PartOutcome => {
       op.state = 'reviewing'
       publish(op)
-      return { kind: 'failed', message, part, retry, ...(topUp != null ? { topUp } : {}), ...(switchTo != null ? { switchTo } : {}) }
+      return { kind: 'failed', message, part, retry, ...(topUp != null ? { topUp } : {}), }
     }
     // Whether it is still its buyer's: a split's, also the wallet that approved its MANA, until its sale is posted.
     const live = (): boolean => current() && (split?.step?.held() ?? true)
@@ -3713,17 +3645,9 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
         if (current() && !live()) return { ...(refused(result.failure.message, result.failure.message, null) as Extract<PartOutcome, { kind: 'failed' }>), left: true }
         // The balance fell short between the quote and the authorization: Insufficient Funds after all.
         if (result.topUp) return refused(result.failure.message, 'your Credits balance didn’t cover the rest of it.', null, creditsFloor(result.topUp.balanceCents as UsdCents))
-        // The wallet's own transaction found the wallet on another network. Only a self-custody wallet holding
-        // the fee money is offered the switch (a managed one's balance isn't even read).
-        const required = result.failure.switchTo
-        if (required != null) {
-          const feeFree = result.failure.feeFreeUnavailable === true
-          const funded = quote.kind === 'web3' && (await feeMoney(required, quote.buyer))
-          if (funded) {
-            return refused(feeFree ? switchAfterFeeFree(required, result.failure.feeFreeNote) : switchDirect(required), `the rest of it needs your wallet on ${chainLabel(required)} to pay the network fee.`, 'failed', undefined, required)
-          }
+        if (quote.kind === 'web3' && result.failure.feeFreeUnavailable) {
           const note = result.failure.feeFreeNote
-          return refused(feeFree ? (note != null ? `${note} Nothing was bought.` : FEE_FREE_UNAVAILABLE) : NOT_SENT_LATER, NEVER_WENT, 'failed')
+          return refused(note != null ? `${note} Nothing was bought.` : FEE_FREE_UNAVAILABLE, NEVER_WENT, 'failed')
         }
         // A failed group handed nothing off, or its transaction reverted: either way this attempt is over.
         const why = result.failure.kind === 'reverted' ? REVERTED_PART : result.failure.gone ? gonePart(result.failure) : result.failure.message
