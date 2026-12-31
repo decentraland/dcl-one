@@ -227,30 +227,33 @@ export function PurchaseStepsBody({ steps, sent, managed }: { steps: PurchaseSte
     );
   }
   const authorizes = (
-      <ShopAuthorizeSteps
-        {...shared}
-        at="authorize"
-        permission={{
-          of: "mana",
-          network: manaNetworkOf(auth.chainId),
-          // No purchase reaches this step off the relay's chain yet. One that does has more to say: how many approvals the wallet asks
-          // for (`DirectApproval`'s `replaces` and `heldClearing`, `grantDirect`'s `onLeg`), and why the amount is above the price
-          // (`usdPegged`).
-          ...(exact ? { for: "purchase" } : { for: "purchases", count }),
-          total: formatMana(amount, { group: true }),
-          contract: { name: contract?.displayName ?? contract?.name ?? auth.spenderAddress, href: explorerAddressUrl(auth.chainId, auth.spenderAddress) ?? undefined },
-          chain,
-          networkFee: !isPolygon(auth.chainId),
-        }}
-        busy={steps.busy ? (managed ? "Authorizing your MANA. The purchase comes next." : `Authorize it in your wallet, then wait for ${chain} to confirm it. The purchase comes next.`) : undefined}
-        status={steps.error ? <Alert tone={steps.error.tone} role="alert" data-testid="authorize-step-error">{steps.error.text}</Alert> : undefined}
-      />
+    <ShopAuthorizeSteps
+      {...shared}
+      at="authorize"
+      permission={{
+        of: "mana",
+        network: manaNetworkOf(auth.chainId),
+        // No purchase reaches this step off the relay's chain yet. One that does has more to say: how many approvals the wallet asks
+        // for (`DirectApproval`'s `replaces` and `heldClearing`, `grantDirect`'s `onLeg`), and why the amount is above the price
+        // (`usdPegged`).
+        ...(exact ? { for: "purchase" } : { for: "purchases", count }),
+        total: formatMana(amount, { group: true }),
+        contract: { name: contract?.displayName ?? contract?.name ?? auth.spenderAddress, href: explorerAddressUrl(auth.chainId, auth.spenderAddress) ?? undefined },
+        chain,
+        networkFee: !isPolygon(auth.chainId),
+      }}
+      busy={steps.busy ? (managed ? "Authorizing your MANA. The purchase comes next." : `Authorize it in your wallet, then wait for ${chain} to confirm it. The purchase comes next.`) : undefined}
+      status={steps.error ? <Alert tone={steps.error.tone} role="alert" data-testid="authorize-step-error">{steps.error.text}</Alert> : undefined}
+    />
   );
   if (steps.warned)
     return (
-      <TryAgainBody testId="authorize-step-warned" check={exact ? "exact" : "any"} exit={steps.warned} chainId={auth.chainId} onClose={steps.asked.onCancel} onRetry={steps.again} onEnds={steps.unwarn}>
+      <>
         {authorizes}
-      </TryAgainBody>
+        <TryAgainBody testId="authorize-step-warned" check={exact ? "exact" : "any"} exit={steps.warned} chainId={auth.chainId} onClose={steps.asked.onCancel} onRetry={steps.again} onEnds={steps.unwarn}>
+          {null}
+        </TryAgainBody>
+      </>
     );
   return (
     <>
