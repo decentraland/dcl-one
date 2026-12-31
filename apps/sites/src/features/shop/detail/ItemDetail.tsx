@@ -5,7 +5,7 @@
 //       v2 ui3/src/marketplace/pages/MkAssetDetailView.tsx, MkAssetPage.tsx (superseded)
 // Licence of the Marketplace parts: Apache-2.0, Copyright 2020 Metaverse Holdings Ltd.
 
-import { Suspense, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useHref, useLinkClickHandler, useLocation, useNavigate, useParams } from "react-router";
 
 import { Alert, Button, EmptyState, GeneralEdit, GeneralHideUi, GeneralLeftArrow, GeneralRightArrow, GeneralTransfer, ItemThumb, RarityTag, ShopBadgeSkeleton, Skeleton, ShopSale, Tag, TextArrow, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon, type RarityTagRarity } from "@dcl/one-ui";
@@ -616,6 +616,11 @@ export default function ItemDetail() {
   // The creator's own item: what they do with it takes the place of buying it. Another person's resale of it is still theirs to buy.
   const ownItem = !isTokenRoute && !!account && !!routeItemId && sameAddress(current.creator, account) && isPolygon(current.chainId);
   const ownSale = ownItem && !isResale(current);
+  // With one of their dialogs open, its actions stay for that account and item whatever the reads say: gone midway, the dialog would leave its write half done.
+  const ownKey = !isTokenRoute && account && routeItemId ? `${account}|${contractAddress}|${routeItemId}`.toLowerCase() : null;
+  const [managing, setManaging] = useState<string | null>(null);
+  const onManaging = useCallback((open: boolean) => setManaging(open ? ownKey : null), [ownKey]);
+  const showsOwnActions = (!!ownKey && managing === ownKey) || (ownItem && !wallet.resolving && !awaitingIdentity && purchase.kind !== "conflict");
 
   const legacyOrder = isTokenRoute && !tokenResale?.tradeId ? (token?.legacyOrder ?? null) : null;
   const listingRef: CartListingRef = useMemo(
@@ -1512,7 +1517,7 @@ export default function ItemDetail() {
                 </section>
               )}
 
-              {ownItem && !wallet.resolving && !awaitingIdentity && purchase.kind !== "conflict" ? (
+              {showsOwnActions && account && routeItemId ? (
                 <Suspense
                   fallback={
                     <div className="shop-detail__manage" aria-busy="true">
@@ -1521,6 +1526,7 @@ export default function ItemDetail() {
                   }
                 >
                   <OwnItemActions
+                    key={ownKey}
                     account={account}
                     contractAddress={contractAddress}
                     itemId={routeItemId}
@@ -1531,6 +1537,7 @@ export default function ItemDetail() {
                     listed={listedHere && readListing?.tradeId !== listedHere.tradeId ? listedHere : undefined}
                     behind={goneHere}
                     onRead={() => rereadShopQueries(() => new AbortController(), [listingRead, itemRead]).then((read) => read && redraw())}
+                    onManaging={onManaging}
                   />
                 </Suspense>
               ) : null}

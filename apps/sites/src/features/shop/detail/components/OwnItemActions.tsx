@@ -35,6 +35,8 @@ type Props = {
   behind: boolean;
   /** Reads the listing and the stock again, with what is shown still on screen. */
   onRead: () => Promise<unknown>;
+  /** Told while a dialog is open: the page keeps these on screen until it closes. */
+  onManaging: (open: boolean) => void;
 };
 
 /** Runs `read` while `waiting`, more and more apart, for as long as what was done here is waited for. */
@@ -63,9 +65,15 @@ function useReadUntil(waiting: string | null, read: () => Promise<unknown>): voi
   }, [waiting]);
 }
 
-export default function OwnItemActions({ account, contractAddress, itemId, chainId, asset, sale, stock, listed, behind, onRead }: Props) {
+export default function OwnItemActions({ account, contractAddress, itemId, chainId, asset, sale, stock, listed, behind, onRead, onManaging }: Props) {
   const creations = useCreations(account);
   const [dialog, setDialog] = useState<{ kind: "list" | "issue" } | { kind: "remove"; tradeId: string } | { kind: "edit"; tradeId: string; credits: number } | null>(null);
+  const open = dialog !== null;
+  useEffect(() => {
+    if (!open) return;
+    onManaging(true);
+    return () => onManaging(false);
+  }, [open, onManaging]);
   // What the page showed as copies were issued, or as a removal ended with no answer: it is read again until it changes.
   const shown = `${sale.kind === "managed" ? sale.tradeId : sale.kind}|${stock}`;
   const [from, setFrom] = useState<string | null>(null);

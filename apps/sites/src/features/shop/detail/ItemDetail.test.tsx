@@ -14,7 +14,7 @@ import { reserveOfferAccept, resetCancelledOffersForTests, tokenKey } from "../m
 
 import { GeneralMana, GeneralPolygonMana } from "@dcl/one-ui";
 import { shopCart } from "@dcl/one-ui/apps/shop/wallet-account";
-import { invalidateShopQueries, peekShopQuery } from "@shop/discovery/queryCache";
+import { invalidateShopQueries, peekShopQuery, primeShopQuery } from "@shop/discovery/queryCache";
 import { landNetwork } from "@shop/land/contracts";
 import { COLLECTION, COLLECTION_META, CREATOR, ITEM_ID, ITEM_META, L1_MINT, PRIMARY_WEARABLE, RESALE_WEARABLE, tokenNft, RESELLER, STORE_EMOTE, ShopHarness, TOKEN_ID, catalogClient, catalogTransport, catalogRow, defaultAnswers, fixtureHost, type CatalogAnswers, type CatalogScenario, type SessionKind } from "../discovery/fixtures";
 import { cartLineId } from "@shop/cart/store";
@@ -616,6 +616,35 @@ describe("the item route (a collection item, sold by its creator)", () => {
       fireEvent.click(screen.getByTestId("own-item-edit"));
       expect(await screen.findByRole("dialog", { name: "Edit price" })).toBeInTheDocument();
       expect(screen.getByLabelText("Price")).toHaveValue("12");
+    });
+
+    it("should keep an open dialog when its listing is taken down and the reads that would name the item fail", async () => {
+      record(990);
+      let down = false;
+      const row = { ...PRIMARY_WEARABLE };
+      const listings = vi.fn(() => {
+        if (down) throw new Error("listings down");
+        return row;
+      });
+      const wallet = { request: async () => [CREATOR] } as never;
+      itemPage({ overrides: { ...reads(listings), [`/v1/trades/${row.tradeId}`]: () => new Promise(() => {}) }, host: { ...fixtureHost("web3", CREATOR), provider: () => wallet } });
+      await screen.findByTestId("own-item-edit");
+      await waitFor(() => expect(screen.getByTestId("own-item-edit")).toBeEnabled());
+      fireEvent.click(screen.getByTestId("own-item-edit"));
+      const dialog = await screen.findByRole("dialog", { name: "Edit price" });
+      fireEvent.change(screen.getByLabelText("Price"), { target: { value: "30" } });
+      // The page reads its listing again, and can't.
+      down = true;
+      listings.mockClear();
+      act(() => primeShopQuery(["another read"], null));
+      await waitFor(() => expect(listings).toHaveBeenCalled());
+      act(() => markListingCancelled(new QueryClient(), row.tradeId!));
+      await waitFor(() => expect(screen.getByTestId("item-price")).toHaveTextContent("—"));
+      expect(dialog).toBeInTheDocument();
+      expect(screen.getByLabelText("Price")).toHaveValue("30");
+      // Closed, the page is back to what its reads say.
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByTestId("own-item-actions")).toBeNull());
     });
 
     it("should put it up for sale when it isn't, once its record is read", async () => {
