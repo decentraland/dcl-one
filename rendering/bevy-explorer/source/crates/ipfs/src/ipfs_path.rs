@@ -161,16 +161,13 @@ impl IpfsType {
         }
     }
 
-    /// Only an unlisted web URL can bypass the content map. Use the same normalized file
-    /// name and permissions for the downloader, the cache key and the media players.
+    /// After a content-map miss, use the same normalized file name and permissions
+    /// for the downloader, the cache key and the media players.
     pub(super) fn unlisted_url(&self, context: &IpfsContext) -> Option<url::Url> {
         let Self::ContentFile { file_path, .. } = self else {
             return None;
         };
-        if context.require_content_map
-            || common::structs::server_mode()
-            || !is_http_url(file_path)
-            || self.hash_names_content(context)
+        if context.require_content_map || common::structs::server_mode() || !is_http_url(file_path)
         {
             return None;
         }
@@ -213,7 +210,7 @@ impl IpfsType {
 
     // true when `hash` is the content's own id, taken from data a server gave us. The other
     // hashes are digests of the url, made here.
-    fn hash_names_content(&self, context: &IpfsContext) -> bool {
+    pub(super) fn hash_names_content(&self, context: &IpfsContext) -> bool {
         match self {
             IpfsType::ContentFile {
                 content_hash: scene_hash,
@@ -288,11 +285,21 @@ impl From<&IpfsType> for PathBuf {
                 content_hash: scene_hash,
                 file_path,
             } => {
-                // Mark the final component without letting PathBuf::pop collapse the
-                // double slash in a URL whose host is its last component.
-                let mut file_path = file_path.clone();
-                let start = file_path.rfind(['/', '\\']).map_or(0, |i| i + 1);
-                file_path.insert(start, '.');
+                // PathBuf::pop removes redundant separators next to a filename, but
+                // would also collapse the double slash of a URL ending at its host.
+                let file_path = if is_http_url(file_path) {
+                    let mut url = file_path.clone();
+                    let start = url.rfind(['/', '\\']).map_or(0, |i| i + 1);
+                    url.insert(start, '.');
+                    PathBuf::from(url)
+                } else {
+                    let mut path = PathBuf::from(file_path);
+                    let name = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
+                    let marked = format!(".{name}");
+                    path.pop();
+                    path.push(marked);
+                    path
+                };
 
                 PathBuf::from("$content_file")
                     .join(scene_hash)
@@ -1436,6 +1443,28 @@ mod tests {
         assert_eq!(hash("otherhash", "models/emotes/foo.glb"), None);
         // a url under a scene with no registered content map (a far LOD's mesh) still resolves
         assert!(hash("otherhash", "https://example.com/foo.glb").is_some());
+    }
+
+    #[test]
+    fn asset_paths_keep_deployed_filenames_with_redundant_separators() {
+        let mut context = IpfsContext::default();
+        context.entities.insert(
+            "scene".into(),
+            IpfsEntity {
+                collection: ContentMap::new_single("images/tree.png".into(), "bafytree".into()),
+                metadata: None,
+            },
+        );
+        for source in ["images//tree.png", "images/./tree.png", "images/tree.png/"] {
+            let asset = IpfsPath::new(IpfsType::new_content_file("scene".into(), source.into()));
+            let path = PathBuf::from(&asset);
+            let decoded = IpfsPath::new_from_path(&path).unwrap().unwrap();
+            assert_eq!(
+                decoded.hash(&context).as_deref(),
+                Some("bafytree"),
+                "{source}"
+            );
+        }
     }
 
     #[test]

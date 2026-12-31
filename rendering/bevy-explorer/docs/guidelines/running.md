@@ -134,6 +134,7 @@ client follows redirects; a scene server fails a request that is redirected. Non
 applies to a page opened with `sceneJs`, which runs scenes outside the scene container.
 
 For scene media, use a deployed file name or an absolute HTTP or HTTPS URL with a host.
+Video players also accept `livekit-video://` sources for live tracks.
 The native player downloads deployed media over HTTP(S). Local preview mappings to files
 under registered roots work for assets such as textures. An offline capture requires mapped
 files. On the web, an empty source clears the player silently. A nonempty source

@@ -2017,9 +2017,9 @@ impl IpfsIo {
     pub fn content_source(&self, file_path: &str, content_hash: &str) -> Option<ContentSource> {
         let file = IpfsType::new_content_file(content_hash.to_owned(), file_path.to_owned());
         let context = self.context.blocking_read();
-        if let Some(url) = file.unlisted_url(&context) {
+        if !file.hash_names_content(&context) {
             // A direct stream needs no realm base URL.
-            return Some(ContentSource::Direct(url));
+            return file.unlisted_url(&context).map(ContentSource::Direct);
         }
         IpfsPath::new(file)
             .to_url(&context)
