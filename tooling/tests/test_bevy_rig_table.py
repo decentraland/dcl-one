@@ -1,12 +1,13 @@
 """The replication rig's table reads the `cell` lines of the cargo test output it documents."""
 import importlib.util
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
-SPEC = importlib.util.spec_from_file_location(
-    'rig_table',
-    Path(__file__).parents[2] / 'rendering/bevy-explorer/source/local-harness/replication/rig-table.py')
+SCRIPT = Path(__file__).parents[2] / 'rendering/bevy-explorer/source/local-harness/replication/rig-table.py'
+SPEC = importlib.util.spec_from_file_location('rig_table', SCRIPT)
 rig_table = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(rig_table)
 
@@ -22,17 +23,127 @@ cell stand_clean | S21 stand 10 s | N0 clean | misses [] | on the bar [] | laten
 test result: ok. 3 passed; 0 failed
 '''
 
+# Two runs of the same cells, the shipped edges' and one with `RIG_EDGES=shared`, as the rig prints
+# them with their edges and perception measures.
+SHIPPED_OUTPUT = '''test replication_sim::cells::jog_clean ... cell jog_clean | S2/S5 jog | N0 clean | edges two-piece | misses [] | | on the bar [] | latency 190 ms (180 ms past the network), pos p50/p95/max 1.0/2.0/3.0 cm, peak 0.0 cm, jerks 0, perception [m1_smooth_p99=0.21 m8_backward=1 m6_over_cm=- m13_h_p95=12.0]
+ok
+cell jog_n3 | S2/S5 jog | N3 30 ms, 10% loss | edges two-piece | misses [] | | on the bar [] | latency 190 ms (180 ms past the network), pos p50/p95/max 1.0/2.0/3.0 cm, peak 0.0 cm, jerks 0, perception [m1_smooth_p99=0.30 m8_backward=2 m13_h_p95=20.0]
+cell jog_n4 | S2/S5 jog | N4 500 ms stall | edges two-piece | misses [] | | on the bar [] | latency 230 ms (150 ms past the network), pos p50/p95/max 4.4/175.0/230.9 cm, peak 0.0 cm, jerks 1, perception [m1_smooth_p99=2.5]
+'''
+SHARED_OUTPUT = '''test replication_sim::cells::jog_clean ... cell jog_clean | S2/S5 jog | N0 clean | edges shared | misses [] | | on the bar [] | latency 190 ms (180 ms past the network), pos p50/p95/max 1.0/2.0/3.0 cm, peak 0.0 cm, jerks 0, perception [m1_smooth_p99=0.52 m8_backward=0 m6_over_cm=3.0 m13_h_p95=4.0]
+ok
+cell jog_n3 | S2/S5 jog | N3 30 ms, 10% loss | edges shared | misses [] | | on the bar [] | latency 190 ms (180 ms past the network), pos p50/p95/max 1.0/2.0/3.0 cm, peak 0.0 cm, jerks 0, perception [m1_smooth_p99=0.40 m8_backward=1 m13_h_p95=30.0]
+'''
+
+# One cell under jitter in two runs, each classing the pairs as its own edges draw them: the
+# two-piece edges step a third of them, the shared edges clamp some and step none.
+M5_SHIPPED = '''cell jog_n1 | S2/S5 jog | N1 40±10 ms | edges two-piece | misses [] | | on the bar [] | latency 190 ms (180 ms past the network), pos p50/p95/max 1.0/2.0/3.0 cm, peak 0.0 cm, jerks 0, perception [m5_rejected_pct=32.0 m5_step_p95=0.50 m5_clamped_pct=0.0]
+'''
+M5_SHARED = '''cell jog_n1 | S2/S5 jog | N1 40±10 ms | edges shared | misses [] | | on the bar [] | latency 190 ms (180 ms past the network), pos p50/p95/max 1.0/2.0/3.0 cm, peak 0.0 cm, jerks 0, perception [m5_rejected_pct=8.0 m5_step_p95=- m5_clamped_pct=8.0]
+'''
+
+FIELDS = ('past', 'pos', 'peak', 'jerks')
+
 
 class RigTableTest(unittest.TestCase):
-    def test_reads_cell_lines_after_the_libtest_prefix(self):
+    def parse(self, text):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'rig-after.txt'
-            path.write_text(OUTPUT, encoding='utf-8')
-            cells = rig_table.parse(path)
+            path.write_text(text, encoding='utf-8')
+            return rig_table.parse(path)
+
+    def test_reads_cell_lines_after_the_libtest_prefix(self):
+        cells = self.parse(OUTPUT)
         self.assertEqual(sorted(cells), ['glide_n2', 'jog_n4', 'stand_clean'])
-        self.assertEqual(cells['glide_n2'], {'past': 145.0, 'pos': 40.1, 'peak': 7.1, 'jerks': 3.0})
-        self.assertEqual(cells['jog_n4'], {'past': 150.0, 'pos': 167.6, 'peak': 0.0, 'jerks': 1.0})
+        self.assertEqual({k: cells['glide_n2'][k] for k in FIELDS},
+                         {'past': 145.0, 'pos': 40.1, 'peak': 7.1, 'jerks': 3.0})
+        self.assertEqual({k: cells['jog_n4'][k] for k in FIELDS},
+                         {'past': 150.0, 'pos': 167.6, 'peak': 0.0, 'jerks': 1.0})
         self.assertEqual(cells['stand_clean']['pos'], 0.0)
+        self.assertEqual(cells['jog_n4']['level'], 4)
+        self.assertEqual(cells['jog_n4']['perception'], {})
+
+    def test_reads_the_edges_and_the_perception_measures(self):
+        cells = self.parse(SHIPPED_OUTPUT)
+        self.assertEqual(cells['jog_clean']['edges'], 'two-piece')
+        self.assertEqual(self.parse(SHARED_OUTPUT)['jog_clean']['edges'], 'shared')
+        self.assertEqual(cells['jog_clean']['level'], 0)
+        p = cells['jog_clean']['perception']
+        self.assertEqual(p['m1_smooth_p99'], 0.21)
+        self.assertEqual(p['m8_backward'], 1.0)
+        self.assertNotEqual(p['m6_over_cm'], p['m6_over_cm'])
+
+    def test_sets_each_cell_beside_the_same_cell_of_the_other_run_and_marks_values_past_their_bars(self):
+        report = rig_table.edges_report(self.parse(SHIPPED_OUTPUT), self.parse(SHARED_OUTPUT))
+        lines = report.splitlines()
+        # the cells both runs have
+        self.assertIn('2 cells (jog_clean, jog_n3)', lines[0])
+        self.assertEqual(lines[2], '| Metric | Bar | two-piece | shared |')
+        # over the cells: the median of the P99s; the backward steps summed over the cells up to N2,
+        # where their bar holds
+        self.assertIn('| M1 Δv smooth P99, m/s | ≤ 0.4 | 0.26 | 0.46 ✗ |', lines)
+        self.assertIn('| M8 backward | 0 (N0–N2) | 1 ✗ | 0 |', lines[:lines.index('jog_clean')])
+        # per cell: N0 holds the backward step's bar, N3 does not
+        clean, n3 = lines.index('jog_clean'), lines.index('jog_n3')
+        self.assertIn('| M8 backward | 0 (N0–N2) | 1 ✗ | 0 |', lines[clean:n3])
+        self.assertIn('| M8 backward | 0 (N0–N2) | 2 | 1 |', lines[n3:])
+        self.assertIn('| M13 E_play horizontal P95, cm | ≤ 10 (N0–N1) | 12.0 ✗ | 4.0 |', lines[clean:n3])
+        self.assertNotIn('jog_n4', report)
+
+    def test_holds_every_column_to_the_same_bars_on_the_pairs_its_edges_drew(self):
+        lines = rig_table.edges_report(self.parse(M5_SHIPPED), self.parse(M5_SHARED)).splitlines()
+        cell = lines[lines.index('jog_n1'):]
+        self.assertIn('| M5 pairs on smooth motion not one cubic, % | < 5 | 32.0 ✗ | 8.0 ✗ |', cell)
+        self.assertIn('| M5 step of stepped pairs on smooth motion P95, m/s | ≤ 0.13 | 0.50 ✗ | - |', cell)
+        self.assertIn('| M5 pairs on smooth motion drawn as one cubic with a slope clamped, % |  | 0.0 | 8.0 |', cell)
+        # a label's own bars are escaped, so each row keeps its columns
+        self.assertTrue(all(line.replace('\\|', '').count('|') == 5 for line in cell if line.startswith('| M5')),
+                        cell)
+
+    def test_labels_two_runs_of_the_same_edges_by_their_files(self):
+        shipped = self.parse(SHIPPED_OUTPUT)
+        lines = rig_table.edges_report(shipped, shipped, ('main', 'head')).splitlines()
+        self.assertEqual(lines[2], '| Metric | Bar | main | head |')
+        self.assertEqual(rig_table.column_names('main/rig.txt', 'head/rig.txt'), ('main/rig.txt', 'head/rig.txt'))
+        self.assertEqual(rig_table.column_names('main.txt', 'head.txt'), ('main', 'head'))
+
+    def run_script(self, text, *options, other=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'rig-after.txt'
+            path.write_text(text, encoding='utf-8')
+            if other is not None:
+                other_path = Path(tmp) / 'rig-shared.txt'
+                other_path.write_text(other, encoding='utf-8')
+                options = ('--edges', str(other_path), *options)
+            return subprocess.run([sys.executable, '-I', str(SCRIPT), str(path), *options],
+                                  capture_output=True, encoding='utf-8')
+
+    def test_summarises_every_cell_of_a_run(self):
+        done = self.run_script(SHIPPED_OUTPUT)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(done.stdout.startswith('| 3 cells (3 with movement), worst of 3 runs |'), done.stdout)
+
+    def test_refuses_options_that_would_go_unread(self):
+        for options, word in ((('--edges', 'shared.txt', '--before', 'before.txt'), '--before'),
+                              (('--cells', 'jog_n1'), '--cells')):
+            done = self.run_script(SHIPPED_OUTPUT, *options)
+            self.assertEqual(done.returncode, 2, options)
+            self.assertIn(word, done.stderr)
+
+    def test_edges_takes_only_the_cells_asked_for(self):
+        done = self.run_script(SHIPPED_OUTPUT, '--cells', 'jog_n3', other=SHARED_OUTPUT)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('1 cells (jog_n3)', done.stdout)
+        self.assertIn('| Metric | Bar | two-piece | shared |', done.stdout)
+        self.assertNotIn('jog_clean', done.stdout)
+
+    def test_refuses_cells_the_two_runs_do_not_share(self):
+        done = self.run_script(SHIPPED_OUTPUT, '--cells', 'jog_clean,jog_n4', other=SHARED_OUTPUT)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('not a cell of both runs: jog_n4', done.stderr)
+        done = self.run_script(OUTPUT, other=SHARED_OUTPUT)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('no cell in common', done.stderr)
 
 
 if __name__ == '__main__':

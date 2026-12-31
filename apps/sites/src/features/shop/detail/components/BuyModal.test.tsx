@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { setSplitPaymentForTests } from "@shop/payment/present";
 
 import type { CartAddInput } from "@shop/cart/store";
+import { spentCredits } from "@shop/credits/spentCredits";
 import { createDemo, DemoShell, type DemoLine, type DemoScenario } from "../../checkout/demo";
 import { marketplaceOn } from "../../market/testing-flags";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
@@ -1118,6 +1119,8 @@ describe("Buy now's dialog", () => {
     expect(within(dialog).getByRole("link", { name: /^Try in world/ })).toHaveAttribute("target", "_blank");
     fireEvent.click(within(dialog).getByRole("button", { name: "Continue shopping" }));
     expect(closed()).toBe(1);
+    // Its Credits are no longer shown as on hold, here or after a reload.
+    expect(JSON.parse(spentCredits(localStorage, BOOK.buyer))).toHaveLength(1);
   });
 
   it("under StrictMode the item is bought once, one unit", async () => {

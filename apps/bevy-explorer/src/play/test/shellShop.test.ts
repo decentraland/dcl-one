@@ -2,7 +2,8 @@
 // it signs, for whom, what it tells the HUD, and how it follows a purchase that outlives its dialog. The
 // Shop's reads, the executor and its watcher are fakes here (shellShopRails runs the real ones); the cart
 // partition, review and the per-operation ledger are the real ones.
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { subscribeSpentCredits } from '@shop/credits/spentCredits'
 import type { Eip1193Provider } from '@web-core/auth/eip1193'
 import type { CartGroup } from '@shop/cart/partition'
 import { createFakeLocks, createFakeShop, createFakeWallet, creatorTrade, type FakeWallet } from '@dcl/one-ui/apps/shop/checkout/fakes'
@@ -1905,6 +1906,8 @@ describe('a purchase of several items (the cart)', () => {
     }
 
     it('never takes its checkout’s confirmed step as bought when the hash it was answered is another credit’s purchase', async () => {
+      const spent = vi.fn()
+      onTestFinished(subscribeSpentCredits(spent))
       const node = recordOf()
       const t = setup({
         items: ITEMS,
@@ -1919,6 +1922,8 @@ describe('a purchase of several items (the cart)', () => {
       // The watch looks again and again; none of those looks is a success on the confirmed step alone.
       await vi.waitFor(() => expect(t.sleeps.length).toBeGreaterThan(3))
       expect(t.events.some((e) => e.state === 'succeeded')).toBe(false)
+      // The web Shop goes on showing its Credits as on hold.
+      expect(spent).not.toHaveBeenCalled()
       expect(t.run).toHaveBeenCalledTimes(1)
       // The node then indexes the credit's consumption under another hash, which is this group's own call: bought, once.
       node.settle(OWN)
