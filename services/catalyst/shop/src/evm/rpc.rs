@@ -1,5 +1,5 @@
-//! One JSON-RPC round trip over the process's guarded client
-//! (`crate::http::Outbound`): the endpoint is an operator-configured URL that
+//! JSON-RPC calls over the shared client (`crate::http::jsonrpc`), with the
+//! relay's two kinds of failure and one answer per read of a request: the endpoint is an operator-configured URL that
 //! may carry a gateway key in its path, so it is never echoed in an error or
 //! a log line, and every request passes the SSRF guard and the body cap.
 
@@ -9,10 +9,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::time::{Instant, timeout_at};
 
-use crate::http::{Outbound, SendError, read_body_capped};
+use crate::http::Outbound;
+use crate::http::jsonrpc::{Rpc as Node, RpcError as NodeError};
 
 /// Receipts of a busy block carry hundreds of logs; four MiB covers them.
 const RPC_BODY_CAP: usize = 4 * 1024 * 1024;
@@ -192,34 +193,17 @@ impl Rpc {
     }
 
     async fn send(&self, method: &str, params: Value) -> Answer {
-        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
-        let resp = self
-            .http
-            .post(&self.url)
-            .timeout(self.timeout)
-            .json(&body)
-            .send()
+        let reply = Node::new(&self.http, &self.url)
+            .with_timeout(self.timeout)
+            .with_body_cap(RPC_BODY_CAP)
+            .envelope_strict_status(method, params)
             .await
             .map_err(|e| match e {
-                SendError::Refused(m) => {
-                    RpcError::Transport(format!("{method}: endpoint refused: {m}"))
-                }
-                SendError::Unresolved(m) => RpcError::Transport(format!("{method}: {m}")),
-                SendError::Http(e) => RpcError::Transport(format!("{method}: {e}")),
+                NodeError::Transport(m) => RpcError::Transport(format!("{method}: {m}")),
+                e => RpcError::Transport(format!("{method}: {e}")),
             })?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(RpcError::Transport(format!(
-                "{method}: rpc responded with status {}",
-                status.as_u16()
-            )));
-        }
-        let bytes = read_body_capped(resp, RPC_BODY_CAP)
-            .await
-            .map_err(|e| RpcError::Transport(format!("{method}: {e}")))?;
-        let reply: Value = serde_json::from_slice(&bytes)
-            .map_err(|e| RpcError::Transport(format!("{method}: malformed rpc body: {e}")))?;
         let has_result = reply.get("result").is_some();
+        // Typed: an answer that is no JSON-RPC reply is the node's failure, not the target's.
         let parsed: JsonRpcResponse = serde_json::from_value(reply)
             .map_err(|e| RpcError::Transport(format!("{method}: malformed rpc body: {e}")))?;
         if let Some(err) = parsed.error {
@@ -269,6 +253,7 @@ pub fn parse_quantity_u64(hex_str: &str) -> Result<u64, RpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn revert_is_distinguished_from_transport() {
@@ -345,5 +330,60 @@ mod tests {
             Duration::from_secs(1),
         );
         assert!(!format!("{rpc:?}").contains("SECRET"));
+    }
+
+    /// Only a JSON-RPC error of a 2xx reply is the target's answer; anything
+    /// else that is no reply is the node's failure.
+    #[tokio::test]
+    async fn an_odd_answer_is_the_nodes_failure() {
+        let answers = [
+            (200, r#"{"result":"0x1","error":null}"#),
+            (200, r#"{"result":null}"#),
+            (200, r#"{"jsonrpc":"2.0"}"#),
+            (200, r#"{"error":{"code":3,"message":"no"}}"#),
+            (200, r#"{"error":"busy"}"#),
+            (200, r#""busy""#),
+            (200, "<html>"),
+            (500, r#"{"error":{"code":3,"message":"no"}}"#),
+        ];
+        let app = axum::Router::new().route(
+            "/{n}",
+            axum::routing::post(
+                move |axum::extract::Path(n): axum::extract::Path<usize>| async move {
+                    let (status, body) = answers[n];
+                    (axum::http::StatusCode::from_u16(status).unwrap(), body)
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut got = Vec::new();
+        for n in 0..answers.len() {
+            let url = format!("http://{addr}/{n}");
+            let rpc = Rpc::new(Outbound::for_tests(), &url, Duration::from_secs(5));
+            got.push(match rpc.send("eth_call", json!([])).await {
+                Ok(answer) => format!("{answer:?}"),
+                Err(RpcError::Response { code, message }) => format!("{code} {message}"),
+                Err(RpcError::Transport(why)) => {
+                    assert!(why.starts_with("eth_call: "), "{why}");
+                    "failed".into()
+                }
+            });
+        }
+        assert_eq!(
+            got,
+            [
+                r#"Some(String("0x1"))"#,
+                "Some(Null)",
+                "None",
+                "3 no",
+                "failed",
+                "failed",
+                "failed",
+                "failed"
+            ]
+        );
+        server.abort();
     }
 }
