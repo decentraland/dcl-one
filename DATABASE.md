@@ -10471,9 +10471,10 @@ instead name its block's canonical hash, and the window must hold every
 pending event, at the same provider and block time, or nothing is written.
 Those headers come from the same endpoint as the logs: one that answers for an
 old block from another branch, with the same block time, while agreeing on the
-published block could set a wrong flag. A failed run writes nothing, is
-counted in `catalyst_index_published_repair_failures_total` and starts again
-at the same block after the next publication. Existing
+published block could set a wrong flag. When a log read runs out of time, the
+run asks again for the range it narrowed to, up to three reads. A failed run
+writes nothing, is counted in `catalyst_index_published_repair_failures_total`
+and starts again at the same block after the next publication. Existing
 current-provider readers continue using the same state snapshots. Historical
 readers require every relevant version through their block to be classified.
 A review without a stored root reads as unapproved, as in the registry squid.

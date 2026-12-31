@@ -1314,6 +1314,31 @@ mod tests {
         pending.db.drop().await;
     }
 
+    /// A slow endpoint ends a log read before it answers.
+    #[tokio::test]
+    async fn a_review_repair_asks_again_for_the_range_a_slow_read_narrowed_to() {
+        let Some(pending) = PendingReviews::create("registry_repair_slow").await else {
+            return;
+        };
+        let run = async |source: &RepairArchive| {
+            POLYGON
+                .after_publish(&pending.db.pool, source, &pending.owner, 100, 20)
+                .await
+        };
+        let source = pending.archive(0, false);
+        run(&source).await.unwrap_err();
+        let asked = [(100, 17), (25, 15), (6, 13)];
+        assert_eq!(*source.asked.lock().unwrap(), asked);
+        assert_eq!(pending.flags().await, [None, None]);
+
+        let source = pending.archive(25, false);
+        // The tip, the slow read's two, the answer, one event block, the tip.
+        assert_eq!(run(&source).await.unwrap(), 6);
+        assert_eq!(*source.asked.lock().unwrap(), asked[..2]);
+        assert_eq!(pending.flags().await, [Some(true), None]);
+        pending.db.drop().await;
+    }
+
     async fn assert_registry_unavailable(state: &SharedState, path: &str, message: &str) {
         let response = request(state, path).await;
         assert_eq!(

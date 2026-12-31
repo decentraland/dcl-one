@@ -8,8 +8,12 @@ use anyhow::ensure;
 use sqlx::PgPool;
 
 use super::{Change, LogSource, Owner, ThirdPartyRegistryIndex, decode, log_group, valid_id};
+use crate::chain_index::rpc::RpcError;
 use crate::market::chain_walk::{ChainIndex, INDEXER_THIRD_PARTY_REGISTRY, log_position};
 use crate::market::sale_history::{RepairAttempt, error_requests};
+
+/// Log reads of one run. Each can take two minutes, and the walk waits.
+const LOG_READS: usize = 3;
 
 pub(super) async fn backfill_reviews(
     index: ThirdPartyRegistryIndex,
@@ -67,7 +71,7 @@ async fn classify(
     used: &mut usize,
 ) -> anyhow::Result<()> {
     let tip = u64::try_from(head)?;
-    let to = tip.min(from.saturating_add(window_blocks.saturating_sub(1)));
+    let mut to = tip.min(from.saturating_add(window_blocks.saturating_sub(1)));
     let before = source.header(tip).await?;
     *used += before.requests;
     ensure!(
@@ -75,9 +79,26 @@ async fn classify(
         "registry review repair anchor changed"
     );
     let groups = [log_group(index.contract)];
-    let batch = source
-        .archive_window(from, to, &groups, &mut 1, remaining - 3)
-        .await?;
+    let mut reads = 1;
+    let batch = loop {
+        // Leave one event block's header and the last read of the tip.
+        let budget = remaining.saturating_sub(*used + 2);
+        match source
+            .archive_window(from, to, &groups, &mut 1, budget)
+            .await
+        {
+            // A slow endpoint ends a read before it answers: ask on from the
+            // range it narrowed to.
+            Err(RpcError::Budget { upper, requests })
+                if upper < to && requests < budget && reads < LOG_READS =>
+            {
+                *used += requests;
+                to = upper;
+                reads += 1;
+            }
+            read => break read?,
+        }
+    };
     *used += batch.requests;
     let mut blocks = Vec::new();
     let mut logs = Vec::new();
