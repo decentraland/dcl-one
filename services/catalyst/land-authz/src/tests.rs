@@ -2137,6 +2137,9 @@ struct FakeChain {
     /// Blocks from this one on are of another fork: their headers answer
     /// [`forked_hash`] (a reorg).
     fork_from: AtomicU64,
+    /// Hashes that the next single header requests answer instead of their
+    /// own, the last one first: a node on another branch.
+    stray_hashes: Mutex<Vec<String>>,
     /// A reorg ([`reorg_from`]) applied right after the next `eth_getLogs`
     /// answer whose range reaches its block: the chain moves under a read.
     reorg_after_logs: Mutex<Option<(u64, Vec<Log>)>>,
@@ -2178,6 +2181,7 @@ impl FakeChain {
             header_block_from: AtomicU64::new(u64::MAX),
             header_block_until: AtomicU64::new(u64::MAX),
             fork_from: AtomicU64::new(u64::MAX),
+            stray_hashes: Mutex::default(),
             reorg_after_logs: Mutex::new(None),
             reorg_on_header: Mutex::new(None),
             header_started: tokio::sync::Notify::new(),
@@ -2291,7 +2295,8 @@ async fn rpc(
                 chain.header_started.notify_one();
                 chain.header_release.notified().await;
             }
-            reply(json!({"number": format!("0x{number:x}"), "hash": chain.header_hash(number as u64),
+            let stray = chain.stray_hashes.lock().pop();
+            reply(json!({"number": format!("0x{number:x}"), "hash": stray.unwrap_or_else(|| chain.header_hash(number as u64)),
                 "timestamp": format!("0x{:x}", if chain.header_time.load(Ordering::SeqCst) == u64::MAX { 1_500_000_000 + number as u64 * 12 } else { chain.header_time.load(Ordering::SeqCst) })
             })).into_response()
         }
@@ -2663,6 +2668,57 @@ async fn an_endpoint_on_another_or_an_unreadable_chain_leaves_the_index_untouche
     let out = indexer::run_pass(&state(None), &ctx).await.unwrap();
     assert!(out.reorg_rewound_to.is_some());
     assert_ne!(index().await, published);
+    db.drop().await;
+}
+
+/// Two reads of the cursor block have to agree on another hash before the
+/// log is rewound: one read may come from a node on another branch.
+#[tokio::test]
+async fn one_stray_header_of_the_cursor_block_leaves_the_index_untouched() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (chain, _) = fixture_chain();
+    let settings = Settings {
+        rpc_url: Some(serve(chain.clone()).await),
+        index_enabled: true,
+        requests_per_pass: 1_000,
+        ..Settings::for_tests()
+    };
+    let state = state_over(db.pool.clone(), settings);
+    let (_jobs, ctx) = job_ctx().await;
+    // The second pass records the checkpoint a reorg rewinds to.
+    for _ in 0..2 {
+        assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
+    }
+    let index = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT concat_ws('|',
+                (SELECT json_agg(c)::text FROM land_authz.index_cursor c),
+                (SELECT json_agg(e ORDER BY block_number, log_index)::text FROM land_authz.authz_event e),
+                (SELECT json_agg(t ORDER BY token_address, token_id)::text FROM land_authz.token_right t))",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    };
+    let published = index().await;
+    let stray = || forked_hash(START + 1_000);
+    let another = || format!("0x{:064x}", (START + 1_000) | 1 << 61);
+    // The second read answers the stored hash, then a third one.
+    for hashes in [vec![stray()], vec![another(), stray()]] {
+        *chain.stray_hashes.lock() = hashes;
+        let error = indexer::run_pass(&state, &ctx).await.unwrap_err();
+        assert!(format!("{error:#}").contains("two hashes"), "{error:#}");
+        assert!(chain.stray_hashes.lock().is_empty());
+        assert_eq!(index().await, published);
+        assert!(state.ready_snapshot().await.is_some());
+    }
+    assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
+    // Two reads that agree are a reorg.
+    *chain.stray_hashes.lock() = vec![stray(), stray()];
+    let out = indexer::run_pass(&state, &ctx).await.unwrap();
+    assert!(out.reorg_rewound_to.is_some(), "{out:?}");
     db.drop().await;
 }
 

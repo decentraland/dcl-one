@@ -2148,8 +2148,9 @@ pub async fn sync_range(
 /// checkpoint moves to [`CHECKPOINT_DEPTH_BLOCKS`] below the cursor: that
 /// block's chain hash, read between two reads of the cursor block that
 /// both still answer the recorded hash, so it is the ancestor of what was
-/// indexed. On a mismatch, the blocks the log holds past the fork point
-/// came from a fork the chain abandoned: [`rewind_reorg`] moves the cursor
+/// indexed. On a mismatch that a second read repeats, the blocks the log
+/// holds past the fork point came from a fork the chain abandoned (two reads
+/// that differ fail the pass instead): [`rewind_reorg`] moves the cursor
 /// to the checkpoint when the chain still has the checkpoint's hash there,
 /// and to the block before the start block otherwise (no checkpoint yet,
 /// or a reorg deeper than it), and answers the block it now stands on.
@@ -2230,6 +2231,14 @@ async fn check_cursor_block(
             Ok(None)
         }
         Some(stored) => {
+            // One read on another hash may come from another node.
+            let again = rpc.block_header(last_height).await?;
+            if !again.hash.eq_ignore_ascii_case(&header.hash) {
+                return Err(IndexError::Rpc(format!(
+                    "block {last_height} answered two hashes, {} and {}; nothing was rewound",
+                    header.hash, again.hash
+                )));
+            }
             let mut to = (row_block(settings.start_block) - 1, None);
             if let (Some(block), Some(hash)) = (checkpoint_block, checkpoint_hash)
                 && block < last_block
