@@ -32,6 +32,15 @@ function collectEvents(): Array<Record<string, any>> {
 
 const confirmButton = () => screen.queryByTestId("pay-with-credits") ?? screen.getByTestId("pay-with-credits-topup");
 
+/** Checks and clicks in one step: the cart is priced twice, so the button turns enabled, disabled, enabled. */
+async function clickWhenEnabled(button: () => HTMLElement) {
+  await waitFor(() => {
+    expect(button()).toBeEnabled();
+    fireEvent.click(button());
+  });
+  await act(async () => {});
+}
+
 beforeEach(() => {
   window.history.replaceState({}, "", "/shop/cart");
   Object.assign(window, { __DCL_PUBLIC__: { SHOP_SEGMENT_WRITE_KEY: "shop-key-example" } });
@@ -50,10 +59,7 @@ describe("when a buyer pays for the cart on the website's Shop", () => {
         <CartPage />
       </DemoShell>,
     );
-    await waitFor(() => {
-      expect(confirmButton()).toBeEnabled();
-      fireEvent.click(confirmButton());
-    });
+    await clickWhenEnabled(confirmButton);
     expect(await screen.findByText("SUCCESS PAGE")).toBeTruthy();
     await act(async () => {});
     await waitFor(() => expect(events.map((e) => e.event)).toEqual(["Shop Started Checkout", "Shop Completed Purchase"]));
@@ -73,10 +79,7 @@ describe("when a buyer pays for the cart on the website's Shop", () => {
         <CartPage />
       </DemoShell>,
     );
-    await waitFor(() => {
-      expect(confirmButton()).toBeEnabled();
-      fireEvent.click(confirmButton());
-    });
+    await clickWhenEnabled(confirmButton);
     expect(await screen.findByText("SUCCESS PAGE")).toBeTruthy();
     await waitFor(() => expect(purchases(events)).toHaveLength(2));
     const [first, second] = purchases(events).sort((a, b) => String(a.items[0].item_id).localeCompare(String(b.items[0].item_id)));
@@ -97,10 +100,7 @@ describe("when a buyer pays for the cart on the website's Shop", () => {
         <CartPage />
       </DemoShell>,
     );
-    await waitFor(() => {
-      expect(confirmButton()).toBeEnabled();
-      fireEvent.click(confirmButton());
-    });
+    await clickWhenEnabled(confirmButton);
     await waitFor(() => expect(events.some((e) => e.event === "Shop Purchase Failed")).toBe(true));
     await waitFor(() => expect(purchases(events)).toHaveLength(1));
     expect(purchases(events)[0]).toMatchObject({ partial: true, payment_type: "credits", transaction_hash: expect.stringMatching(/^0x/) });
@@ -118,9 +118,7 @@ describe("when a buyer pays for the cart on the website's Shop", () => {
         <CartPage />
       </DemoShell>,
     );
-    const pay = () => screen.getByTestId("pay-with-mana");
-    await waitFor(() => expect(pay()).toBeEnabled());
-    fireEvent.click(pay());
+    await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
     await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 })));
     await waitFor(() => expect(purchases(events)).toHaveLength(1), { timeout: 5000 });
     const [sale] = purchases(events);
