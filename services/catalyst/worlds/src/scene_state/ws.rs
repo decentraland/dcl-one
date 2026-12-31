@@ -113,14 +113,14 @@ fn undetermined(e: AuthorityNotEstablished) -> AdmissionRefused {
     AdmissionRefused::Undetermined(e.to_string())
 }
 
-/// May `address` be in `scene` at `now`? A world scene asks whether its world
-/// is open (`Policy::world_admission`), then `Policy::readmit` (bans, owner,
-/// the access setting; `secret` from the signed metadata), a Genesis scene
-/// `Policy::is_banned`, the local development scene nobody. `prior` is how the
-/// client was admitted before (a re-check without the secret): a shared-secret
-/// world keeps a client it admitted by secret until a ban or an access-type
-/// change refuses it, and an authority fault leaves a client admitted as owner
-/// undetermined.
+/// May `address` be in `scene` at `now`? A world scene asks `Policy::readmit`
+/// (bans, owner, the access setting; `secret` from the signed metadata), then
+/// whether its world is open (`Policy::world_admission`, last: its quota block
+/// may wait on the owner), a Genesis scene `Policy::is_banned`, the local
+/// development scene nobody. `prior` is how the client was admitted before
+/// (a re-check without the secret): a shared-secret world keeps a client it
+/// admitted by secret until a ban or an access-type change refuses it, and
+/// an authority fault leaves a client admitted as owner undetermined.
 pub async fn admit(
     state: &SceneHostState,
     scene: &SceneIdentity,
@@ -133,29 +133,32 @@ pub async fn admit(
     match &scene.key {
         SceneKey::Local => Ok(None),
         SceneKey::World(world) => {
-            let WorldAdmission::Open(_) = state
-                .policy
-                .world_admission(world, now)
-                .await
-                .map_err(undetermined)?
-            else {
-                return Err(AdmissionRefused::WorldClosed);
-            };
-            match state
+            let grant = match state
                 .policy
                 .readmit(world, address, secret, scene_id, None, prior, now)
                 .await
                 .map_err(undetermined)?
             {
-                Access::Allowed(grant) => Ok(Some(grant)),
-                Access::Banned(ban) => Err(AdmissionRefused::Banned(ban)),
+                Access::Allowed(grant) => Some(grant),
+                Access::Banned(ban) => return Err(AdmissionRefused::Banned(ban)),
                 Access::InvalidSecret
                     if secret.is_none() && prior == Some(AccessGrant::SharedSecret) =>
                 {
-                    Ok(prior)
+                    prior
                 }
-                Access::InvalidSecret => Err(AdmissionRefused::InvalidSecret),
-                Access::NotAllowed => Err(AdmissionRefused::NotAllowed),
+                Access::InvalidSecret => return Err(AdmissionRefused::InvalidSecret),
+                Access::NotAllowed => return Err(AdmissionRefused::NotAllowed),
+            };
+            match state
+                .policy
+                .world_admission(world, now)
+                .await
+                .map_err(undetermined)?
+            {
+                WorldAdmission::Open(_) => Ok(grant),
+                WorldAdmission::Unknown | WorldAdmission::Blocked => {
+                    Err(AdmissionRefused::WorldClosed)
+                }
             }
         }
         // A Genesis scene's bans are on its place, which a redeploy keeps.

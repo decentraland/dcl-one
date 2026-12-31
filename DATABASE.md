@@ -7476,7 +7476,9 @@ wake either schedule and coalesce into one permit. A valid hint for a world
 absent from the host's room map skips the local snapshot and wake. Passes are
 spaced by at least 250 ms after completion.
 Each World decision adds two indexed revision reads to
-its existing policy reads. The host keeps existing clients when authority is
+its existing policy reads, the last of which is the World's own row: a World
+that is unknown, on the name deny list or blocked admits nobody and lets go of
+its clients as passes reach them. The host keeps existing clients when authority is
 unknown and removes a denied client only by its exact local connection ID.
 Complete-pass latency grows with connected clients and authority latency; the
 wake interval is not a propagation guarantee. Source snapshots use O(clients)
