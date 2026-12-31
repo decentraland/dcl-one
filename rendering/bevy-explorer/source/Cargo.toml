@@ -410,7 +410,7 @@ boimp = { git = "https://github.com/decentraland/dcl-one", rev = "bb5f22c848ccbb
 num-traits = "0.2"
 async-compat = "0.2"
 # The Segment queue and send daemon (crates/analytics); a commit on decentraland/segment.
-segment = { git = "https://github.com/decentraland/segment", rev = "b4e4d355e82d1a2782f7b91acf7dc2e7ea968244", default-features = false, features = [
+segment = { git = "https://github.com/decentraland/segment", rev = "79349a9634cccf2fc6c4a7598c602ef3bc26ece4", default-features = false, features = [
   "native-tls",
 ] }
 async-fs = "2.0"
