@@ -10,7 +10,7 @@ const KEY = `0x${"11".repeat(32)}` as const;
 const SITE = "https://testnet.example.com";
 
 it("keeps an isolated forward without a reply unknown and counts a confirmed result once", async () => {
-  const { actor } = await opened(true, true);
+  const { actor } = await opened(true, { singlePage: true });
   const recorded: string[] = [];
   actor.wallet.onDispatched = (hash, via) => {
     recorded.push(via + " " + hash);
@@ -29,19 +29,19 @@ it("keeps an isolated forward without a reply unknown and counts a confirmed res
 });
 
 /** A window of a browser that opens nothing, and what became of each request its page made. */
-async function opened(holds: boolean, singlePage = false, key: typeof KEY = KEY) {
+async function opened(holds: boolean, options: { singlePage?: boolean; originalPageOnly?: boolean; inWorld?: boolean } = {}, key: typeof KEY = KEY) {
   type Route = { request: () => { method: () => string; url: () => string }; abort: () => void; fallback: () => void };
   const routes: { matches: (url: URL) => boolean; handler: (r: Route) => void }[] = [];
-  type Source = { frame: { url: () => string }; page: { mainFrame: () => unknown } };
+  type Source = { frame: { url: () => string; parentFrame?: () => unknown }; page: { mainFrame: () => unknown } };
   let toWallet!: (source: Source, req: { method: string }) => Promise<unknown>;
   const heard = new Map<string, (x: unknown) => void>();
-  const main = {};
+  const main = { url: (): string => SITE };
   const page = { on: (event: string, hears: (x: unknown) => void) => void heard.set(event, hears), evaluate: async () => {}, mainFrame: () => main };
   const context = {
     setDefaultNavigationTimeout: () => {}, exposeBinding: async (_: string, to: typeof toWallet) => void (toWallet = to), addInitScript: async () => {}, newPage: async () => page,
     route: async (matches: (url: URL) => boolean, handler: (r: Route) => void) => void routes.push({ matches, handler }),
   };
-  const actor = await openActor({ newContext: async () => context } as unknown as Browser, { name: "A", key, allowedTo: [], sites: SITE, holds, singlePage });
+  const actor = await openActor({ newContext: async () => context } as unknown as Browser, { name: "A", key, allowedTo: [], sites: SITE, holds, ...options });
   const ask = (method: string, path: string) => {
     let end = "sent";
     for (const { matches, handler } of routes) if (matches(new URL(path, SITE))) handler({ request: () => ({ method: () => method, url: () => `${SITE}${path}` }), abort: () => void (end = "cut off"), fallback: () => {} });
@@ -193,7 +193,7 @@ for (const late of [false, true]) it("stops both console wallets after a failed 
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "transactions.json");
   const { generatePrivateKey } = await import("viem/accounts");
-  const seller = await opened(false), buyer = await opened(false, false, generatePrivateKey());
+  const seller = await opened(false), buyer = await opened(false, {}, generatePrivateKey());
   seller.actor.name = "seller";
   buyer.actor.name = "buyer";
   const logs: string[] = [];
@@ -354,8 +354,53 @@ describe("who reaches a window's wallet", () => {
     assert.deepEqual(state.signed.map(r => r.nonce), id === "20o" ? [8n, 8n] : [8n]);
   });
 
+  for (const holds of [false, true]) describe(holds ? "in-world dry run" : "paid in-world run", () => {
+    const app = SITE + "/play/app.html";
+    it("lets the game read the connected accounts without connecting the wallet", async () => {
+      const { actor, page, main, toWallet } = await opened(holds, { inWorld: true });
+      const game = { url: () => app, parentFrame: () => main };
+      const read = () => toWallet({ page, frame: game }, { method: "eth_accounts" });
+      assert.deepEqual(await read(), { result: [] });
+      const connected = await toWallet({ page, frame: main }, { method: "eth_requestAccounts" });
+      assert.deepEqual(connected, { result: [actor.wallet.address] });
+      game.url = () => app + "?session=test#start";
+      assert.deepEqual(await read(), connected);
+      assert.deepEqual(actor.cut, []);
+    });
+
+    it("stops every other game request and account reads from other sources", async () => {
+      const { actor, page, main, toWallet } = await opened(holds, { inWorld: true });
+      const game = { url: () => app, parentFrame: () => main };
+      const refuse = async (method: string, frame: Parameters<typeof toWallet>[0]["frame"] = game, tab = page) => {
+        const before = actor.cut.length;
+        assert.deepEqual(await toWallet({ page: tab, frame }, { method }), { error: { code: 4100, message: "Unexpected wallet source" } });
+        assert.equal(actor.cut.length, before + 1);
+      };
+      for (const method of ["eth_requestAccounts", "eth_chainId", "eth_signTypedData_v4", "eth_sendTransaction"]) await refuse(method);
+      await refuse("eth_accounts", { ...game, parentFrame: () => game });
+      await refuse("eth_accounts", { ...game, url: () => app + "/extra" });
+      await refuse("eth_accounts", { ...game, url: () => "https://other.example.com/play/app.html" });
+      const other = { ...main, parentFrame: () => null };
+      const tab = { ...page, mainFrame: () => other };
+      await refuse("eth_accounts", { ...game, parentFrame: () => other }, tab);
+      await refuse("eth_accounts", other, tab);
+      main.url = () => "https://other.example.com/play";
+      await refuse("eth_accounts");
+      assert.deepEqual(actor.wallet.wanted, []);
+    });
+  });
+
+  it("keeps the game read out of both stricter page modes", async () => {
+    for (const mode of [{ singlePage: true }, { originalPageOnly: true }]) {
+      const { actor, page, main, toWallet } = await opened(true, { inWorld: true, ...mode });
+      const frame = { url: () => SITE + "/play/app.html", parentFrame: () => main };
+      await toWallet({ page, frame }, { method: "eth_accounts" });
+      assert.equal(actor.cut.length, 1);
+    }
+  });
+
   it("restricts an isolated purchase to the original page, its main frame and the site's own origin", async () => {
-    const { toWallet, page, main, from, actor } = await opened(true, true);
+    const { toWallet, page, main, from, actor } = await opened(true, { singlePage: true });
     const frame = Object.assign(main, { url: (): string => SITE });
     const ask = () => toWallet({ page, frame }, { method: "eth_chainId" });
     assert.match(JSON.stringify(await ask()), /0x13882/);

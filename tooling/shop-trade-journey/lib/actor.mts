@@ -160,21 +160,28 @@ export async function openActor(
       if (!next.holds) throw new Error("this window only takes a wallet that sends nothing");
       current = next;
     };
-    // Only the Shop's own top-level page may reach the wallet: no iframe, no other origin.
+    // The game can read connected accounts. Only the shell can connect, sign or send.
     await context.exposeBinding("__e2eWallet", (source, req: { method: string; params?: unknown[] }) => {
-      const origin = URL.parse(source.frame.url())?.origin ?? "a page with no address";
+      const url = URL.parse(source.frame.url());
+      const origin = url?.origin ?? "a page with no address";
+      const site = new URL(sites).origin;
+      if (opts.inWorld && !opts.singlePage && !opts.originalPageOnly && req.method === "eth_accounts" &&
+          source.page === page && origin === site && url?.pathname === "/play/app.html" &&
+          source.frame.parentFrame() === page.mainFrame() && URL.parse(page.mainFrame().url())?.origin === site) {
+        return answer(current, req);
+      }
       const second = active && review && source.page === review && current === wallet && wallet.holds && checkedRelay(wallet);
-      if ((opts.singlePage || opts.originalPageOnly || (opts.inWorld && !opts.holds)) &&
-          ((source.page !== page && !second) || source.frame !== source.page.mainFrame() || origin !== new URL(sites).origin)) {
+      if ((opts.singlePage || opts.originalPageOnly || opts.inWorld) &&
+          ((source.page !== page && !second) || source.frame !== source.page.mainFrame() || origin !== site)) {
         cut.push("Only the original Shop page may ask the wallet");
         return { error: { code: 4100, message: "Unexpected wallet source" } };
       }
       if (observers.has(source.page)) {
-        if (origin === new URL(sites).origin && source.frame === source.page.mainFrame() &&
+        if (origin === site && source.frame === source.page.mainFrame() &&
             [...READS, "eth_accounts", "eth_chainId", "net_version"].includes(req.method)) return answer(current, req);
         return { error: { code: 4100, message: "Read-only tab" } };
       }
-      if (origin !== new URL(sites).origin) return answer(current, req, origin);
+      if (origin !== site) return answer(current, req, origin);
       return answer(current, req, source.frame === source.page.mainFrame() ? undefined : `a frame of ${origin}`);
     });
     const provider = await context.addInitScript(PAGE_PROVIDER);
