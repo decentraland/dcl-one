@@ -606,7 +606,7 @@ describe("the cart page", () => {
       await act(async () => void (await new Promise((r) => setTimeout(r, 600))));
       await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
     };
-    const WARNS = "We couldn't confirm your last try. It may still go through, so wait a few minutes before you try again. If it's pending in your wallet, cancel it there first.";
+    const WARNS = "We couldn't confirm your last try. It may still go through and allow all your MANA again, even if you turn that off later. Wait a few minutes before you try again. If it's pending in your wallet, cancel it there first.";
 
     it("warns before it asks for anything, and Try again authorizes once and buys", async () => {
       onTestFinished(marketplaceOn());

@@ -809,6 +809,22 @@ describe('the purchase dialog', () => {
       expect(h.onClose).toHaveBeenCalledTimes(1)
     })
 
+    it('takes a press of its own for a second warning, right after the first one was answered', () => {
+      vi.useFakeTimers()
+      const onAuthorize = vi.fn()
+      const at = (state: 'warned' | 'waiting') => <ShopPurchaseDialog view={{ ...view, state, message: 'It may still go through.' }} onClose={vi.fn()} onAuthorize={onAuthorize} />
+      const { rerender } = render(at('warned'))
+      act(() => void vi.advanceTimersByTime(ARM_MS))
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      rerender(at('waiting'))
+      rerender(at('warned'))
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      expect(onAuthorize).toHaveBeenCalledTimes(1)
+      act(() => void vi.advanceTimersByTime(ARM_MS))
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      expect(onAuthorize).toHaveBeenCalledTimes(2)
+    })
+
     it('says which payment of several it authorizes', () => {
       show({ ...view, state: 'ready', progress: { at: 2, of: 2 } })
       expect(screen.getByRole('dialog', { name: 'Authorize MANA' }).textContent).toContain('Payment 2 of 2')

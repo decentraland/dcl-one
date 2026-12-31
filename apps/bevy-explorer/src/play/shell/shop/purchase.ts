@@ -101,7 +101,7 @@ import { withUtm } from '@explorer-core/lib/utm'
 import { trustedCreditsManager, type TrustedManager } from './config'
 import { cartOwed, createLedger, partOver, planOver, STORAGE_REFUSED, type CartSplitPart, type CartSplitPartView, type CartSplitReceipt, type CartSplitRecord, type OperationRecord } from './ledger'
 import { readShellBalance, signedInBuyer } from './balance'
-import { authorizeFailure, chosenAgain, createManaFlow, GONE_PART_START, gonePart, MANA_AFTER_PENDING_PART, MANA_BALANCE_TIMEOUT_MS, MANA_REST_CANCELLED_PART, MANA_REST_UNHELD_PART, manaPart, noManaSpent, type ManaQuoted, type ManaSale } from './manaFlow'
+import { authorizeFailure, chosenAgain, createManaFlow, GONE_PART_START, gonePart, MANA_AFTER_PENDING_PART, MANA_BALANCE_TIMEOUT_MS, MANA_REST_CANCELLED_PART, MANA_REST_UNHELD_PART, manaPart, noManaSpent, sameWallet, type ManaQuoted, type ManaSale } from './manaFlow'
 import { mayHoldMana, seesCartSplit, seesMana, seesSplit } from './manaGate'
 import { listingCheck, SellerStoppedError, type ListingCheck } from '@dcl/one-ui/apps/shop/checkout/purchase/sellerCheck'
 import { splitEnvelope, splitExecution, type SplitSale } from '@dcl/one-ui/apps/shop/checkout/purchase/splitEvidence'
@@ -110,7 +110,7 @@ import { createPurchaseAnalytics } from './purchaseAnalytics'
 import { createLiveNamePurchase, productionNameManaBuild } from './nameManaPurchase'
 import { nameSnapshot } from './nameManaJournal'
 import { createNamePurchase, nameBuild, namesModeFor, type NameStanding } from './namePurchase'
-import { assertWalletAccount, guardedProvider, WalletRefusal, type PurchaseIntent } from './walletGuard'
+import { assertWalletAccount, guardedProvider, holdWallet, WalletRefusal, type PurchaseIntent } from './walletGuard'
 import { hostApiOptions } from '../../shop/api/host'
 import { loginSigner } from '../loginSigner'
 import { webLock } from '../webLock'
@@ -3231,8 +3231,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
    * Authorize MANA for a split: exactly the gap to the Credits manager, from the buyer's click, through the guarded wallet
    * and the fee-free relay only (the guard admits that approve, of that amount, only while AUTHORIZE runs). The approval's
    * lock (`grantLock`) is taken at the click and, once the allowance covers the gap, handed to the caller still held (its
-   * release), for the sale to hand off under; null when it doesn't go on. CANCEL (or Escape) closes the purchase with
-   * nothing reserved.
+   * release), for the sale to hand off under; null when it doesn't go on. CANCEL (or Escape), and another wallet or sign-in
+   * (`holdWallet`), closes the purchase with nothing reserved.
    */
   const authorizeGap = (
     op: Operation,
@@ -3268,8 +3268,15 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           return
         }
         answered = true
+        step.end()
         resolve(granted)
       }
+      const leave = (): void => {
+        if (answered) return
+        if (slot.holds(op)) close(op, 'cancelled')
+        answer(null)
+      }
+      const step = holdWallet(wallet, quote.buyer, () => current() && sameWallet(deps.wallet ?? null, wallet, quote.buyer), leave)
       const manager = svc.manager(part.group.key.chainId)!
       // The guard holds the approval (`phase: 'approve'` signs no sale). The intent binds no approval; it holds any purchase
       // call through this provider to what the buyer confirmed (the item, at the offer shown, its MANA the gap).
@@ -3280,7 +3287,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
         manager,
         units: part.items.flatMap((l) => Array.from({ length: l.quantity }, () => ({ contract: l.contract, itemId: l.itemId }))),
         sale: { venue: part.group.key.contract.toLowerCase(), call: part.group.key.call.kind as PurchaseIntent['sale']['call'] },
-        current,
+        current: step.held,
         // The approval alone: no sale may be signed under this permission.
         split: { gapWei: gap, phase: 'approve', mayApprove: () => approving && !answered }
       }
@@ -3291,17 +3298,14 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           op,
           { step: 'authorize', venue: 'Decentraland Credits', network: chainLabel(auth.chainId), required: gap, allowance: 'exact', state, ...(message ? { message } : {}), ...(retry ? {} : { retry: false as const }) },
           {
-            onClose: () => {
-              if (answered) return
-              close(op, 'cancelled')
-              answer(null)
-            },
+            onClose: leave,
             onAuthorize: () => void grant()
           }
         )
       }
       const grant = async (): Promise<void> => {
         if (state === 'waiting' || answered || !retry) return
+        if (!step.held()) return leave()
         const exit = again
         again = undefined
         state = 'waiting'
@@ -3315,7 +3319,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
         // wallet signs leaves the signed approval unsent. It throws rather than answering `not_sent`, so a stored approval
         // whose earlier send was ambiguous keeps its record.
         const gated = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
-          if ((init?.method ?? 'GET').toUpperCase() === 'POST' && (!approving || answered || !slot.holds(op) || !current())) {
+          if ((init?.method ?? 'GET').toUpperCase() === 'POST' && (!approving || answered || !slot.holds(op) || !step.held())) {
             throw new Error('The authorization was cancelled before it was sent.')
           }
           return send(input, init)
@@ -3326,11 +3330,9 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
         // The purchase may have ended while the lock was awaited: then it goes at once and nothing is asked, read or sent.
         // Closed (CANCEL) or replaced by another step: nothing more to do here, and another dialog is never touched. Still
         // this purchase's dialog but signed in as someone else now: it ends here, cancelled, so it doesn't stay waiting.
-        if (answered || !slot.holds(op) || !current()) {
+        if (answered || !slot.holds(op) || !step.held()) {
           held?.()
-          if (!answered && slot.holds(op)) close(op, 'cancelled')
-          answer(null)
-          return
+          return leave()
         }
         if (!held) {
           if (answered) return
@@ -3353,7 +3355,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
             requiredWei: gap,
             exact: true,
             check,
-            provider: svc.guard(prompting(op, intentProvider(wallet, confirmed, current), quote.kind), intent),
+            provider: svc.guard(prompting(op, intentProvider(wallet, confirmed, step.held), quote.kind), intent),
             account: quote.buyer,
             walletKind: quote.kind,
             reader: svc.reader(),
@@ -3369,7 +3371,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
                 seen,
                 live: () => {
                   heldBack = elsewhere()
-                  return heldBack === null && approving && !answered && slot.holds(op) && current()
+                  return heldBack === null && approving && !answered && slot.holds(op) && step.held()
                 }
               },
               exit
@@ -3381,8 +3383,10 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           // Not granted: the lock goes, for AUTHORIZE again or another window.
           held()
           if (answered) return
+          if (!step.held()) return leave()
           if (e instanceof SellerStoppedError) {
             answered = true
+            step.end()
             reject(e)
             return
           }

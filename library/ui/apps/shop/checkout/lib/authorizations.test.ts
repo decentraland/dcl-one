@@ -24,6 +24,7 @@ import { NoSenderError } from "../chain/sender";
 import { RefusedBeforeWallet, TxRevertedError } from "../chain/wallet";
 import { refusedBeforeWallet } from "@shop/checkout/chain/wallet-network";
 import {
+  GrantReviewError,
   AuthorizationKind,
   AuthorizationPendingError,
   encodeAuthorizationCall,
@@ -182,6 +183,35 @@ describe("an exact grant that may still land", () => {
       expect([relay.posts.length, sent()]).toEqual([1, [maxUint256]]);
     });
 
+    it("a choice that said nothing of a fee never opens the wallet, though the relay turns the account down before anything moves", async () => {
+      const { chain, relay, ctx, sent } = rail("ok");
+      await lost();
+      const code = vi.spyOn(chain, "code").mockRejectedValueOnce(new Error("rpc down"));
+      const first = await stopped(grant(ctx));
+      expect(first.exit).toMatchObject({ pays: false });
+      code.mockResolvedValue("0x60806040");
+      const second = await stopped(grant(ctx, undefined, first.exit));
+      // Nothing was asked for in between: only the fee tells the two warnings apart.
+      expect(second.exit).toMatchObject({ pays: true, revision: first.exit!.revision, open: first.exit!.open });
+      expect([relay.posts.length, sent()]).toEqual([0, []]);
+      await grant(ctx, undefined, second.exit);
+      expect([relay.posts.length, sent()]).toEqual([0, [maxUint256]]);
+    });
+
+    it("a choice that said nothing of a fee isn't paid for either once the earlier one is found over: the relay's refusal is what it says", async () => {
+      const { relay, ctx, sent } = rail("refuse");
+      await lost();
+      const { exit } = await stopped(grant(ctx));
+      const subject = subjectOf({ chainId: CHAIN.POLYGON, from: BOOK.buyer, to: allowance.contractAddress, data: encodeAuthorizationCall(allowance, true) });
+      const [earlier] = openAttempts(subject);
+      const fetchImpl: typeof fetch = async (...asked) => {
+        localStorage.removeItem(`dcl-shop-attempt:v1:${subject}:${earlier!.id}`);
+        return relay.fetchImpl(...asked);
+      };
+      await expect(grant({ ...ctx, fetchImpl }, undefined, exit)).rejects.toBeInstanceOf(GaslessUnavailableError);
+      expect([relay.posts.length, sent(), openAttempts(subject)]).toEqual([1, [], []]);
+    });
+
     it("a choice whose answer the relay lost is never paid for: the next press asks for the same nonce", async () => {
       const { relay, ctx, sent, signed } = rail("fail-after-send");
       await lost();
@@ -337,6 +367,24 @@ describe("an exact grant that may still land", () => {
     expect(relay.posts[1]).toEqual(relay.posts[0]);
     expect(relayedApproval(relay.posts[1])?.amount).toBe(100n);
     expect(sent()).toEqual([]);
+  });
+
+  it("a recorded approve isn't sent again from a form that another tab made old, which is told to review again", async () => {
+    const { relay, ctx } = rail("fail-after-send");
+    await expect(setAuthorization({ review: freshReview(), ...ctx, auth: allowance, active: true, amount: GAP })).rejects.toBeInstanceOf(AuthorizationPendingError);
+    const recorded = readPendingGrant(allowance, BOOK.buyer);
+    const review = freshReview();
+    const subject = subjectOf({ chainId: CHAIN.POLYGON, from: BOOK.buyer, to: allowance.contractAddress, data: encodeAuthorizationCall(allowance, true, GAP) });
+    localStorage.setItem(`dcl-shop-attempt-revision:v1:${subject}`, "another-tab");
+    relay.state.mode = "ok";
+    const clock = later(PENDING_GRANT_HOLD_MS + 1);
+    try {
+      await expect(setAuthorization({ review, ...ctx, auth: allowance, active: true, amount: GAP })).rejects.toBeInstanceOf(GrantReviewError);
+    } finally {
+      clock.mockRestore();
+    }
+    expect(relay.posts).toHaveLength(1);
+    expect(readPendingGrant(allowance, BOOK.buyer)).toEqual(recorded);
   });
 
   it("a lost approve of 100 never keeps a gap of 1 waiting: past the hold, an approve of 1 is signed at the very same nonce, never the 100 again", async () => {

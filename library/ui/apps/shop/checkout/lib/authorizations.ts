@@ -16,7 +16,7 @@ import { decodeExecuteMetaTransaction, GaslessUnavailableError, isSignatureDecli
 import { checkOpen, inTurn, openGrants } from "../chain/attempts";
 import { shopChainReader, waitForReceipt, type ChainReader } from "../chain/rpc";
 import { sendAndConfirm, TxPendingError, TxRevertedError, wasRefusedBeforeWallet } from "../chain/wallet";
-import { readChainId as activeChainId } from "@shop/checkout/chain/wallet-network";
+import { readChainId as activeChainId, refusedBeforeWallet } from "@shop/checkout/chain/wallet-network";
 import { pageLocalStorage } from "../../../../../web-core/pageStorage";
 import { createPendingGrantStore, PENDING_GRANT_HOLD_MS, type PendingGrant } from "@shop/checkout/pendingGrant";
 export { PENDING_GRANT_HOLD_MS } from "@shop/checkout/pendingGrant";
@@ -469,8 +469,10 @@ async function resendPendingGrant(opts: AuthorizationContext & { auth: ShopAutho
   } catch (e) {
     // Refused, reverted (its nonce may be spent already) or lost: still reconciled by its nonce on the next try. Settled
     // by `confirmGrant` (still confirming, or past its nonce and not in place): as it said.
-    // Held back beside another that may still run, it wasn't sent: its owner may choose to send it all the same.
-    throw e instanceof TxPendingError || e instanceof GrantNotInEffectError || e instanceof GrantUncheckedError || e instanceof AttemptOpenError ? e : new AuthorizationPendingError();
+    // Held back beside another that may still run, it wasn't sent: its owner may choose to send it all the same. Nor was it
+    // where what was confirmed is old by now: that has to be reviewed again.
+    const said = [TxPendingError, GrantNotInEffectError, GrantUncheckedError, AttemptOpenError, AttemptStaleError, AttemptEndedError].some((kind) => e instanceof kind);
+    throw said ? e : new AuthorizationPendingError();
   }
 }
 
@@ -499,6 +501,8 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
   const relayed = target !== null && relayRuns(auth.chainId, opts.gasless ?? gaslessEnabled()) ? target : null;
   // Relay only, and no relay to run it: nothing is signed, and the wallet never sends it instead.
   if (opts.relayOnly && relayed === null) throw new GaslessUnavailableError("Fee-free approvals are off, so nothing was sent.", "disabled");
+  /** The relay's refusal of a retry chosen where no fee was named: the wallet is never asked to pay for that one. */
+  let unpaid: Error | null = null;
   // Held back on its way to the wallet, and tried again: its owner was told that it costs the fee, and the relay had turned it down.
   if (relayed !== null && !(opts.review.exit?.pays && !opts.relayOnly)) {
     try {
@@ -531,18 +535,21 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
       const fallback = canPayGasItself(opts.walletKind) && (await onChain(provider, auth.chainId));
       if (!fallback) throw e;
       opts.onRelayFailed?.(e);
+      if (opts.review.exit) unpaid = e as Error;
     }
   }
   await sendAndConfirm({
-    provider,
+    // Beside no earlier request any more, there is nothing to warn of: the relay's refusal stands, and nothing is paid.
+    provider: unpaid ? { request: async (asked) => (asked.method === "eth_sendTransaction" ? Promise.reject(refusedBeforeWallet(unpaid!)) : provider.request(asked)) } : provider,
     reader,
     chainId: auth.chainId,
     from: account,
     to: auth.contractAddress,
     data: functionData,
     what: "The authorization",
-    // Read right before the wallet is asked to send it: a purchase gone by now isn't approved for.
-    review: opts.review,
+    // Read right before the wallet is asked to send it: a purchase gone by now isn't approved for. A retry chosen where no
+    // fee was named is not a choice to pay one: beside an earlier request, only a warning that names it lets it be paid.
+    review: opts.review.exit?.pays ? opts.review : { ...opts.review, exit: undefined },
     check: opts.check && (() => opts.check!()),
   });
 }

@@ -24,6 +24,7 @@ import { signedInAs } from "@/data/lib/auth/typed-data";
 import { relayLimitText } from "@shop/checkout/lib/errors";
 import { relayRefused } from "../../market/purchase/outcome";
 import { GaslessCancelFailedError, onChainTrade, primaryListingUses, randomSalt, usdCentsToUsdWei, type Trade } from "../../market/lib/trades";
+import { useSignInNow } from "@dcl/one-ui/apps/shop/checkout/sign-in-turn";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { LoadFailure, Loading, useRelaysOnly, useShopAccountKind, useShopProvider, useSignsInApp, useWalletBlock, writeFailureText } from "../../market/components/kit";
 import { PayFeeAlert, payOffer, type PayOffer } from "../../market/components/payFee";
@@ -461,7 +462,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                             role="alert"
                             className={styles.importNotice}
                             actions={
-                              <Button size="sm" variant="secondary" disabled={running || priceOf(c) === null} onClick={() => answersWarning(warned.since) && void run({ item: c, exit: warned.exit })}>
+                              <Button size="sm" variant="secondary" disabled={!provider || !!block || running || priceOf(c) === null} onClick={() => answersWarning(warned.since) && void run({ item: c, exit: warned.exit })}>
                                 Try again
                               </Button>
                             }
@@ -537,20 +538,22 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
  * it, and so can the Activity page's listings section.
  */
 export default function ImportListings() {
-  const { account } = useShopWallet();
+  const { account, session: signedIn } = useShopWallet();
+  const signIn = useSignInNow();
   const marketplace = useMarketplace("web3");
   const query = useImportable(account);
   // The dialog works on what it opened with, until it is closed: a refresh after a run (an import changes the listings
   // it read) may update the panel, but must not take away a row, its outcome or the warning of an item left unlisted.
-  const [session, setSession] = useState<{ account: string; creations: ImportItem[]; owned: ImportItem[] } | null>(null);
-  // Another account, or none, ends the session for good: only the launcher opens a dialog, with that account's rows.
-  const current = account?.toLowerCase() ?? null;
-  const [sessionAccount, setSessionAccount] = useState(current);
-  if (sessionAccount !== current) {
-    setSessionAccount(current);
+  const [session, setSession] = useState<{ by: string; creations: ImportItem[]; owned: ImportItem[] } | null>(null);
+  // Another sign-in, or none, ends the session for good, also at the same address: only the launcher opens a dialog, with
+  // that sign-in's rows, and what the one before still waits for is shown to nobody.
+  const current = account ? `${account.toLowerCase()}:${signedIn.kind}:${signIn}` : null;
+  const [sessionBy, setSessionBy] = useState(current);
+  if (sessionBy !== current) {
+    setSessionBy(current);
     setSession(null);
   }
-  const open = session && session.account === current ? session : null;
+  const open = session && session.by === current ? session : null;
   const qc = useQueryClient();
   // A dialog closed over a row read as changed reads the list again: until that read ends, the launcher opens nothing, so
   // the next dialog opens with the list as it is now. A failed read shows its own retry.
@@ -575,7 +578,7 @@ export default function ImportListings() {
   return (
     <>
       {dialog ? null : <LeftUnlisted account={account} moving={moving.filter((m) => !m.told)} query={query} />}
-      <ImportPanel query={query} removed={removed} marketplace={marketplace} hidden={!!dialog} rereading={rereading} onOpen={(creations, owned) => setSession({ account: account.toLowerCase(), creations, owned })} />
+      <ImportPanel query={query} removed={removed} marketplace={marketplace} hidden={!!dialog} rereading={rereading} onOpen={(creations, owned) => current && setSession({ by: current, creations, owned })} />
       {dialog}
     </>
   );

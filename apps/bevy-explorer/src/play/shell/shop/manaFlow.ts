@@ -30,6 +30,7 @@ import { seenNow } from '@dcl/one-ui/apps/shop/checkout/chain/attempts'
 import { isPendingTxError } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
 import type { ManaWei, UsdCents } from '@shop/model/money'
 import type { CartLine, GroupFailure, PurchaseOffer } from '@shop/model/purchase'
+import { liveWhile } from '@shop/model/review'
 import type { Session } from '@shop/model/settlement'
 import type { StoredLogin } from '@explorer-core/features/auth/sso'
 import { SHOP_PROTOCOL, TERMINAL_STATES, type ShopBuyRequest, type ShopLine, type ShopOperationState, type ShopWalletKind } from '@dcl/one-ui/apps/shop/shopProtocol'
@@ -50,7 +51,7 @@ import { boundedReader, deadline, manaIncluded, resolveMana, verifiedVenue } fro
 import { isGaslessUnavailable, isSignatureDeclined, provedNotSent, readMetaTxNonce, relaySignedMetaTransaction } from '@dcl/one-ui/apps/shop/checkout/chain/metatx'
 import { RefusedBeforeWallet } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
 import { STORAGE_REFUSED, type Ledger } from './ledger'
-import { assertWalletAccount, WalletRefusal } from './walletGuard'
+import { assertWalletAccount, holdWallet, WalletRefusal } from './walletGuard'
 import type { Checkout, DialogSlot, ManaQuote, ManaQuotePart, Operation, Quote, QuotePart, ShellPurchaseHandlers, ShellPurchaseView, ShellShopServices, ShellShopWallet } from './purchase'
 
 /** A MANA sale the chain says can no longer run: it never did. */
@@ -59,6 +60,9 @@ const MANA_NOT_BOUGHT_PART = 'one of its transactions didn’t go through; no MA
 const AUTHORIZE_NOT_THROUGH = "The authorization didn't go through. Try again."
 /** The relay is off (or this MANA has no fee-free route), so nothing went out, and AUTHORIZE again can't send it either. */
 const AUTHORIZE_RELAY_OFF = "Fee-free transactions aren't available right now, so nothing was sent and your purchase hasn't been submitted."
+
+/** Whether `wallet` is the one that signs for `buyer` here. An in-app one is made anew at each read: its sign-in tells. */
+export const sameWallet = (here: ShellShopWallet | null, wallet: Eip1193Provider, buyer: string): boolean => here?.kind(buyer) !== 'web3' || here.provider(buyer) === wallet
 
 /** Whether an approve failed for want of the relay itself: in-world it goes only through the relay, so it can't go now. */
 function relayOff(e: unknown): boolean {
@@ -678,7 +682,7 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
         result = await svc.run(
           // The guard lets an approve go only from the buyer's AUTHORIZE (`mayApprove`): every wallet's approval takes that
           // step, an in-app (managed) wallet's too, whose signer would otherwise sign it unasked.
-          { ctx, store, guard: createSpendGuard(), requestApproval: (request) => authorize(op, request, ctx, terms, attempt, working, cart?.progress), approvalStepAlways: true },
+          { ctx, store, guard: createSpendGuard(), requestApproval: (request) => authorize(op, request, ctx, wallet, current, terms, attempt, working, cart?.progress), approvalStepAlways: true },
           group,
           resolved
         )
@@ -845,12 +849,15 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
    * The executor's request for MANA's allowance (requestApproval): Authorize MANA. AUTHORIZE grants it from the buyer's
    * click, through the guarded wallet and the purchase's relay transport; true once it is set, and the dialog back on
    * `working` (Processing). CANCEL (or Escape) closes the purchase: false at once, and nothing more goes for it, so an
-   * approval confirmed later never starts the sale. In a cart, it says which payment it is for (`progress`).
+   * approval confirmed later never starts the sale. Another wallet or sign-in closes it the same way (`holdWallet`). In a
+   * cart, it says which payment it is for (`progress`).
    */
   const authorize = (
     op: Operation,
     request: ApprovalRequest,
     ctx: RailContext,
+    wallet: Eip1193Provider,
+    current: () => boolean,
     terms: ManaSaleTerms,
     attempt: ReturnType<typeof createManaAttempt>,
     working: ShellPurchaseView,
@@ -867,16 +874,20 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
       const answer = (granted: boolean): void => {
         if (answered) return
         answered = true
+        step.end()
         resolve(granted)
       }
+      /** The purchase ends here, unsent. */
+      const leave = (): void => {
+        if (answered) return
+        attempt.close()
+        answer(false)
+      }
+      const step = holdWallet(wallet, ctx.buyer, () => current() && sameWallet(injected(), wallet, ctx.buyer), leave)
       const draw = (): void => {
         if (answered) return
-        // The dialog went to something else: no one can answer this step, so the purchase ends here, unsent.
-        if (!slot.holds(op)) {
-          attempt.close()
-          answer(false)
-          return
-        }
+        // The dialog went to something else: no one can answer this step.
+        if (!slot.holds(op)) return leave()
         show(
           op,
           {
@@ -892,11 +903,7 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
           {
             // Only while this step is the question: once answered (the allowance set and the sale on its way), a late
             // CANCEL from this view does nothing.
-            onClose: () => {
-              if (answered) return
-              attempt.close()
-              answer(false)
-            },
+            onClose: leave,
             onAuthorize: () => void grant()
           }
         )
@@ -907,6 +914,7 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
        */
       const grant = async (): Promise<void> => {
         if (state === 'waiting' || answered || !retry) return
+        if (!step.held()) return leave()
         const exit = again
         again = undefined
         state = 'waiting'
@@ -918,15 +926,17 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
           const landed = await getAuthorizationStatus(request.auth, ctx.buyer, request.requiredWei, ctx.reader).catch(() => false)
           if (!landed) {
             await attempt.authorize(() =>
-              setAuthorization({ auth: request.auth, active: true, provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl, gasless: ctx.gasless, relayOnly: ctx.relayOnly, review: tryingAgain(ctx.review, exit), check: request.check })
+              setAuthorization({ auth: request.auth, active: true, provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl, gasless: ctx.gasless, relayOnly: ctx.relayOnly, review: tryingAgain(liveWhile(ctx.review, step.held), exit), check: request.check })
             )
           }
           await request.inEffect?.()
         } catch (e) {
           if (answered) return
+          if (!step.held()) return leave()
           // What it is for can't be bought any more: the purchase ends with that reason, as there is nothing to authorize for.
           if (e instanceof SellerStoppedError) {
             answered = true
+            step.end()
             reject(e)
             return
           }

@@ -2,7 +2,7 @@
 // Shop and the in-world one.
 import type { Exit } from "../chain/attempts";
 
-/** `mana`: what is allowed now, an amount that an earlier try could put back once it is spent, or any. `byEmail`: an email account's, which has no wallet to look in. */
+/** `mana`: what is allowed now, an amount that an earlier try could put back once it is spent, or any, which it could allow again once turned off. `byEmail`: an email account's, which has no wallet to look in. */
 export type LastTry = { mana?: "exact" | "any"; byEmail: boolean };
 
 export function lastTryText({ other, pays }: Pick<Exit, "other" | "pays">, { mana, byEmail }: LastTry): string {
@@ -10,7 +10,9 @@ export function lastTryText({ other, pays }: Pick<Exit, "other" | "pays">, { man
   const said =
     other || mana === "exact"
       ? `We couldn't confirm an earlier try to allow ${other ? "a different amount of" : "this"} MANA. It may still go through and replace the amount you allow now, even after you buy. W${wait}`
-      : `We couldn't confirm your last try. It may still go through, so w${wait}`;
+      : mana === "any"
+        ? `We couldn't confirm your last try. It may still go through and allow all your MANA again, even if you turn that off later. W${wait}`
+        : `We couldn't confirm your last try. It may still go through, so w${wait}`;
   return pays && !byEmail ? `${said} ${PAYS_TWICE}` : said;
 }
 

@@ -89,14 +89,16 @@ afterEach(() => {
 
 /** The import under a signed-in account the test can sign out or switch, as the host page does. */
 function mountAccounts() {
-  const wallets = { a: fakeWallet(), b: fakeWallet({ key: `0x${"22".repeat(32)}` as Hex }) };
+  const a = fakeWallet();
+  // `mail`: an email account's sign-in, at the address of `a`.
+  const wallets = { a, b: fakeWallet({ key: `0x${"22".repeat(32)}` as Hex }), mail: a };
   let sign: (who: keyof typeof wallets | null) => void = () => {};
   function Host() {
     const [who, setWho] = useState<keyof typeof wallets | null>("a");
     sign = setWho;
     const wallet = who ? wallets[who] : null;
     return (
-      <ShopWalletProvider host={{ identity: wallet ? testIdentity(wallet.address, 86_400_000) : null, walletKind: wallet ? "web3" : null, provider: wallet ? () => wallet : null }}>
+      <ShopWalletProvider host={{ identity: wallet ? testIdentity(wallet.address, 86_400_000) : null, walletKind: wallet ? (who === "mail" ? "managed" : "web3") : null, provider: wallet ? () => wallet : null }}>
         <ImportListings />
       </ShopWalletProvider>
     );
@@ -305,6 +307,59 @@ describe("the listing import keeps its outcome until the creator closes it", () 
         expect(within(again).getByRole("checkbox", { name: "Include Neon Jacket" })).toBeEnabled();
       });
     }
+  });
+
+  describe("a warning of an earlier try, once an email account signs in at the same address", () => {
+    const exit = { call: "0x1", open: ["a"], revision: "1", other: false, pays: false };
+    const mayRun = () => new RelistFailedError(new EarlierMayRunError(undefined, true, undefined, exit));
+    const open = async () => {
+      fireEvent.click(await screen.findByRole("button", { name: "Review and list" }));
+      return screen.getByRole("dialog", { name: "Bring your listings into the Shop" });
+    };
+    const start = async () => {
+      importable([listing("o1", "Neon Jacket")]);
+      vi.mocked(prepareImportRow).mockImplementation(() => new Promise(() => {}));
+      const sign = mountAccounts();
+      fireEvent.click(within(await open()).getByRole("button", { name: "List 1 item" }));
+      return sign;
+    };
+    /** Nothing of it is left to the email account, nor to the wallet's owner once back. */
+    const gone = async (sign: Awaited<ReturnType<typeof start>>) => {
+      const nothing = async () => {
+        await act(async () => {});
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+        expect(document.body.textContent).not.toMatch(/last try/);
+      };
+      await nothing();
+      expect(document.body.textContent).not.toMatch(/wallet/);
+      sign("a");
+      await nothing();
+      expect(importListing).toHaveBeenCalledTimes(1);
+      const list = within(await open()).getByRole("button", { name: "List 1 item" });
+      vi.mocked(importListing).mockResolvedValueOnce(undefined as never);
+      await waitFor(() => expect(list).toBeEnabled());
+      fireEvent.click(list);
+      await waitFor(() => expect(importListing).toHaveBeenCalledTimes(2));
+      expect(vi.mocked(importListing).mock.calls[1]![2].review.exit).toBeUndefined();
+    };
+
+    it("goes with the wallet's sign-in", async () => {
+      vi.mocked(importListing).mockRejectedValueOnce(mayRun());
+      const sign = await start();
+      expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+      sign("mail");
+      await gone(sign);
+    });
+
+    it("isn't shown when it comes after the change", async () => {
+      let fail!: (e: unknown) => void;
+      vi.mocked(importListing).mockReturnValueOnce(new Promise<never>((_, reject) => (fail = reject)));
+      const sign = await start();
+      sign("mail");
+      await act(async () => fail(mayRun()));
+      await gone(sign);
+    });
   });
 
   describe("an import that stops after its old listing started coming down", () => {

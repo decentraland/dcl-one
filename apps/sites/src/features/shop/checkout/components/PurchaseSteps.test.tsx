@@ -155,7 +155,7 @@ describe("a purchase that has to authorize its MANA", () => {
 describe("an earlier authorization that may still go through", () => {
   const exit = (over: Partial<Exit> = {}): Exit => ({ call: "0x1", open: ["a"], revision: "1", other: false, pays: false, ...over });
   const stopped = (over: Partial<Exit> = {}) => new AttemptOpenError(["wallet"], undefined, exit(over));
-  const WAIT = "It may still go through, so wait a few minutes before you try again. If it's pending in your wallet, cancel it there first.";
+  const AGAIN = "It may still go through and allow all your MANA again, even if you turn that off later. Wait a few minutes before you try again. If it's pending in your wallet, cancel it there first.";
   const REPLACES = "It may still go through and replace the amount you allow now, even after you buy. Wait a few minutes before you try again. If it's pending in your wallet, cancel it there first.";
   const TWICE = "If your last try also goes through, you may pay the network fee twice.";
   const again = () => act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
@@ -165,7 +165,7 @@ describe("an earlier authorization that may still go through", () => {
   afterEach(() => void vi.useRealTimers());
 
   it.each([
-    ["any amount, twice", false, {}, `We couldn't confirm your last try. ${WAIT}`],
+    ["any amount, twice", false, {}, `We couldn't confirm your last try. ${AGAIN}`],
     ["the same amount", true, {}, `We couldn't confirm an earlier try to allow this MANA. ${REPLACES}`],
     ["another amount", true, { other: true }, `We couldn't confirm an earlier try to allow a different amount of MANA. ${REPLACES}`],
     ["any after an amount, paid for", false, { other: true, pays: true }, `We couldn't confirm an earlier try to allow a different amount of MANA. ${REPLACES} ${TWICE}`],
