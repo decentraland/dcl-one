@@ -66,9 +66,7 @@ export function SceneList({ projects, sortBy, onSort }: Props) {
           </FiltersBar>
         ) : null}
       </Column>
-      <div className="list">
-        <Projects projects={projects} />
-      </div>
+      <Projects projects={projects} />
     </div>
   );
 }

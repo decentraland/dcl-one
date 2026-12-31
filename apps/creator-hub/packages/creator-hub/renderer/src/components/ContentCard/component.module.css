@@ -1,11 +1,12 @@
+/* Four cards to a row as in the Figma pages, fewer when a card would get narrower than the minimum.
+   The columns share the whole row. */
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(
+    auto-fill,
+    minmax(max(260px, (100% - 60px) / 4), 1fr)
+  );
   gap: 20px;
-}
-
-.grid:has(> .card[data-doc]) {
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
 }
 
 /* A thumbnail above a 110px text block; the doc cards put a 48px icon in the thumbnail's place. */
@@ -20,7 +21,9 @@
   cursor: pointer;
 }
 
+/* The set width keeps the minimum height from widening a narrow card past its column. */
 .card[data-doc] {
+  width: 100%;
   aspect-ratio: 416 / 260;
   min-height: 210px;
 }

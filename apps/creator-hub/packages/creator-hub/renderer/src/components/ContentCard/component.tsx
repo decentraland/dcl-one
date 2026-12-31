@@ -100,7 +100,7 @@ export const ContentCard = memo(function ContentCard({
   );
 });
 
-/** The cards of a page section, as many to a row as fit. */
+/** The cards of a page section, up to four to a row, filling its width. */
 export function ContentCardGrid({ children }: PropsWithChildren) {
   return <div className={styles.grid}>{children}</div>;
 }

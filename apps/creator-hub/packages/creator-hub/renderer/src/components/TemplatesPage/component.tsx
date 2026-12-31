@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router';
 import Text from '/@/atoms/Text';
 
 import { useWorkspace } from '/@/hooks/useWorkspace';
+import { ContentCardGrid } from '/@/components/ContentCard';
 import { ProjectCard } from '/@/components/ProjectCard';
 import { t } from '/@/modules/store/translation/utils';
 import { TEMPLATES, Difficulty } from '/@/modules/templates';
@@ -114,14 +115,12 @@ export function TemplatesPage() {
               />
             </>
           </FiltersBar>
-          <div className="template-list">
+          <ContentCardGrid>
             <ProjectCard
               data-testid="templates-page-new-scene-button"
               title={t('templates.new_scene.title')}
               description={t('templates.new_scene.description')}
               imageUrl={NewScenePng}
-              width={320}
-              height={320}
               onClick={handleClickTemplate()}
             />
             {sortTemplatesBy(templates, sortBy).map(template => (
@@ -132,12 +131,10 @@ export function TemplatesPage() {
                 imageUrl={template.imageUrl}
                 videoUrl={template.videoUrl}
                 action={templateCodeAction(template.repo)}
-                width={320}
-                height={320}
                 onClick={handleClickTemplate(template.repo)}
               />
             ))}
-          </div>
+          </ContentCardGrid>
         </div>
       </Container>
       {openModal?.type === 'create-project' && (

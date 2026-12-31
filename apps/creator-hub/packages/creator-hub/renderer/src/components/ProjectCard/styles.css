@@ -1,12 +1,9 @@
-/* Figma scene-card and template-card: the thumbnail fills the card above a 110px text block. */
+/* Figma scene-card and template-card: a thumbnail above a 110px text block, as wide as its grid column. */
 .ProjectCard {
   position: relative;
   display: flex;
   flex-direction: column;
-  flex: 0 0 auto;
-  box-sizing: border-box;
-  width: 256px;
-  height: 240px;
+  min-width: 0;
   border-radius: 16px;
   overflow: hidden;
   background-color: var(--palette-whiteTransparent-faint);
@@ -54,8 +51,7 @@
 
 .ProjectCard .thumbnail {
   position: relative;
-  flex: 1;
-  min-height: 0;
+  aspect-ratio: 416 / 273;
   border-radius: 16px;
   overflow: hidden;
 }
@@ -118,8 +114,10 @@
   text-overflow: ellipsis;
 }
 
-/* The menu or code button shows while the card is hovered, focused or its menu is open. */
+/* The menu or code button shows while the card is hovered, focused or its menu is open; until then
+   the title has the whole row. */
 .ProjectCard .action {
+  position: absolute;
   flex-shrink: 0;
   opacity: 0;
 }
@@ -127,6 +125,7 @@
 .ProjectCard:hover .action,
 .ProjectCard:focus-within .action,
 .ProjectCard .action:has([aria-expanded="true"]) {
+  position: static;
   opacity: 1;
 }
 

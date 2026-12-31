@@ -5,8 +5,8 @@ import { t } from '/@/modules/store/translation/utils';
 import { openLearnResource } from '/@/lib/openLearnResource';
 
 import { Container } from '../Container';
+import { ContentCard, ContentCardGrid } from '../ContentCard';
 import { Navbar, NavbarItem } from '../Navbar';
-import { Image } from '../Image';
 import { Title } from '../Title';
 
 import './styles.css';
@@ -23,34 +23,23 @@ function Playlist(props: { list: string; videos: { id: string; title: string }[]
           {props.title}
         </Text>
       </div>
-      <div className="content">
-        {props.videos.map((video, index) => (
-          <Video
-            key={index}
-            list={props.list}
-            id={video.id}
-            title={video.title}
+      <ContentCardGrid>
+        {props.videos.map(({ id, title }) => (
+          <ContentCard
+            key={id}
+            title={title}
+            imageUrl={`https://img.youtube.com/vi/${id}/mqdefault.jpg`}
+            onClick={() =>
+              openLearnResource(
+                'videos',
+                'video',
+                title,
+                `https://youtu.be/${id}?list=${props.list}`,
+              )
+            }
           />
         ))}
-      </div>
-    </div>
-  );
-}
-
-function Video(props: { id: string; list: string; title: string }) {
-  const url = `https://youtu.be/${props.id}?list=${props.list}`;
-  return (
-    <div
-      className="video"
-      onClick={() => openLearnResource('videos', 'video', props.title, url)}
-      title={props.title}
-    >
-      <Image
-        className="thumbnail"
-        src={`https://img.youtube.com/vi/${props.id}/0.jpg`}
-        alt={props.title}
-      />
-      <span className="title">{props.title}</span>
+      </ContentCardGrid>
     </div>
   );
 }

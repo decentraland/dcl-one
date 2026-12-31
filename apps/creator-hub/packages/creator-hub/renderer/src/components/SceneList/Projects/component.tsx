@@ -9,6 +9,7 @@ import { useWorkspace } from '/@/hooks/useWorkspace';
 import { addBase64ImagePrefix } from '/@/modules/image';
 import type { Option } from '/@/components/Dropdown/types';
 
+import { ContentCardGrid } from '../../ContentCard';
 import { EmptyState, InlineLink } from '../../ManagePage/EmptyState';
 import { DeleteProject } from '../../Modals/DeleteProject';
 import { DeploymentHistory } from '../../Modals/DeploymentHistory';
@@ -23,7 +24,7 @@ export function Projects({ projects }: Props) {
   if (!projects.length) return <NoScenes />;
 
   return (
-    <>
+    <ContentCardGrid>
       <div
         className="new-scene"
         data-testid="scene-list-new-scene-tile"
@@ -35,7 +36,7 @@ export function Projects({ projects }: Props) {
           project={project}
         />
       ))}
-    </>
+    </ContentCardGrid>
   );
 }
 

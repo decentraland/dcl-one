@@ -83,8 +83,9 @@ Read `.ai/skills/figma/SKILL.md` before pulling a frame. It covers the Figma MCP
 | Buttons | Buttons `20705:10837` | dialog 48px, 15 / 700; empty view 46px, 16; page title 40px, 14 / 700, 12px radius; section title and rows 32px, 12 / 600, 8px radius; labels uppercase | Creator Hub `DialogButton` `size` (`dialog`, `lg`, `md`, `sm`), `themes/button-looks.css` |
 | Button tones | Buttons | primary Ruby; secondary White 10, hover White 20; outline an inset 1px White 40; disabled the whole button at 40% | same |
 | Editor button | Buttons | 26px, 6px radius, 10 / 600 uppercase; the outlined one has a White 40 line and no fill | inspector `AddButton` |
-| Page and section title | Section Title Bar `20448:15585` | 24 / 600 on a 40px row (32px for a section), 32px between blocks | Creator Hub `Title` (`level`, `actions`) |
+| Page and section title | Section Title Bar `20448:15585` | page: 32 / 700 on a 40px row; section: 24 / 600 on a 32px row; 32px between blocks | Creator Hub `Title` (`level`, `actions`), `ManagePage` |
 | Empty view | Layouts `22195:1573` | 80px icon, title 24 / 600, text 16 / 150%, 24px gaps, one 46px button; the page-size one, for Sign in: title 30, 20px gaps, one outlined 48px button | Creator Hub `ManagePage/EmptyState` (`size`: `section`, `page`), `SignInCard` |
+| Card rows | Cards `20910:7505` | four cards to a row 20px apart, sharing its width; fewer when a card would be under 260px | Creator Hub `ContentCardGrid` |
 | Learn and More cards | Cards `20910:7505` | White 5 fill, White 10 line, 16px radius, title 20 / 600, text 14 Silver on two lines | Creator Hub `ContentCard` |
 | Modal | Modals `21457:14856` | 600px wide, Shadow fill with two glows, White 10 line, 24px radius, padding 48 / 64, title 22 / 600 | Creator Hub `Modals/Modal`, inspector `Modal--glow` |
 | Editor title bar | Title Bar `22373:27214` | 50px on Black, title 18 / 600, 32px buttons with 16px icons and 13 / 700 labels | Creator Hub `EditorPage` |
@@ -92,7 +93,7 @@ Read `.ai/skills/figma/SKILL.md` before pulling a frame. It covers the Figma MCP
 | Side and bottom panels | Panels `21670:18705` | Charcoal, 1px apart on Black; the 36px tab strips and title bars on Shadow | inspector `--tree-bg-color`, `App`, `EntityHeader` |
 | Panel scrollbar | Panels `21673:47915` | 8px wide, Black 40 handle with a White 60 line | inspector `theme/base.css` |
 | Scene panel | Panels `16374:113939` | tab bar 1px under the title bar; the tips wallet and the scene notes each in a card with a `--gray-0` line, 8px radius, 10px padding | inspector `SceneInspector` |
-| Bottom panel header | Panels | 40px; tabs 12 / 600 uppercase with 20px icons, 16px apart; import button 32px | inspector `Assets` |
+| Bottom panel header | Panels | 40px; tabs 12 / 600 uppercase with 20px icons, 16px apart; import button 32px; 1px of Black under it; collapse and expand icons `19435:10614`, `19435:10615`, `15879:351`, `18368:3971` in the DCL ONE Design System file | inspector `Assets`, `Icons/AssetsPanel` |
 | Search fields | Panels | White 5 fill, White 40 line: 32px with 14px text in the bottom panel, 24px with 12px text over the entity trees | inspector `Assets-search`, `Hierarchy` |
 | Asset filters | Panels `21671:46632` | one 40px row: folder toggle 22px, search, 32px pills 5px apart (the active one White 10, the others a White 10 line), thumbnail size slider at the end | inspector `Assets-toolbar`, `Filters`, `TileSizeSlider` |
 | Custom items, empty | Panels `22325:52003` | 80px circle, 24px gap, text 16 / 150% with the tutorial link inline | inspector `CustomAssets` |

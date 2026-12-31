@@ -22,12 +22,8 @@
 }
 
 .SceneList .new-scene {
-  flex: none;
-  width: 256px;
-  height: 234px;
-  background-repeat: no-repeat;
-  background-position: center;
-  background-size: cover;
+  min-height: 234px;
+  background-size: 100% 100%;
   background-image: url(/assets/images/new-scene-button.svg);
   cursor: pointer;
 }
@@ -40,10 +36,4 @@
   flex: 1;
   min-width: 0;
   padding-bottom: 32px;
-}
-.SceneList .list {
-  display: flex;
-  gap: 16px;
-  max-width: 100%;
-  flex-wrap: wrap;
 }
