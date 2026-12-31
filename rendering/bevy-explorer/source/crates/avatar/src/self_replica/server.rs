@@ -1297,8 +1297,9 @@ mod tests {
     /// through the tiers, the far one while the subject stops, and back, out of sight and back,
     /// a teleport out of sight that the history has lost by the time the observer is back, an
     /// uplink that delivers more than the input budget at once, the inputs past it dropped and the
-    /// sender kept, and one that does so until the sender is disconnected; each input late by the
-    /// uplink and placed at its sample time
+    /// sender kept, one that does so until the sender is disconnected, and one that turns so slow
+    /// that the sender's clock starts afresh; each input late by the uplink and placed at its sample
+    /// time
     #[test]
     fn the_model_sends_what_the_pulse_server_sends() {
         use alloy_core::primitives::hex;
@@ -1320,7 +1321,7 @@ mod tests {
                 .collect()
         };
         let cases = fixture["cases"].as_array().expect("cases");
-        assert!(cases.len() >= 5, "{}", cases.len());
+        assert!(cases.len() >= 6, "{}", cases.len());
         for case in cases {
             let name = case["name"].as_str().expect("a name");
             let first_tick = u32::try_from(case["first_tick"].as_u64().expect("a tick")).unwrap();
