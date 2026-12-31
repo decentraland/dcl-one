@@ -7510,6 +7510,100 @@ async fn the_waitlist_sees_an_item_its_creator_lists_by_a_trade() {
     pool.close().await;
 }
 
+/// With `SHOP_ITEM_IMAGE_BASE_URL` set, every route answers the same bytes but
+/// for the stored item pictures, which name that catalyst; unset, or for
+/// another host's picture, nothing changes.
+#[tokio::test]
+async fn item_pictures_are_answered_from_the_configured_catalyst() {
+    use super::collections_fold::IMAGE_BASE;
+    let up = FakeGraph::new();
+    let Some((pool, fixture, contract)) = owned_polygon_market(&up).await else {
+        return;
+    };
+    item_listing(&pool, "MATIC", 137, &contract, "0", "1000000000000000000").await;
+    backed_resale(&pool, "matic", 137, &contract, "1").await;
+    // Token 1 is the item's first copy; its sale in the store pays its creator.
+    for statement in [
+        "UPDATE shop.nft SET item_id = 0, issued_id = 1".to_string(),
+        format!("UPDATE shop.sale_asset SET seller = '{CREATOR}' WHERE seller IS NULL"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    super::owned_items::test_support::publish(
+        &pool,
+        &[super::chain_walk::ChainNet::Matic],
+        false,
+        Duration::ZERO,
+    )
+    .await;
+    let app = |base: Option<&str>| {
+        let mut settings = super::owned_items::test_support::walking(fixture.settings.clone());
+        settings.item_image_base_url = base.map(str::to_string);
+        let state = Arc::new(super::MarketplaceState::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings,
+        ));
+        state.test_allow_loopback.store(true, Ordering::Relaxed);
+        market_router(state)
+    };
+    let item = format!("contractAddress={contract}");
+    let routes = [
+        format!("/v1/catalog?{item}"),
+        format!("/v2/catalog?{item}"),
+        format!("/v1/items?{item}&itemId=0"),
+        format!("/v3/catalog/items?{item}"),
+        format!("/v3/catalog/shop?{item}"),
+        format!("/v3/catalog/unified?{item}&includeLegacySecondary=true"),
+        format!("/v3/catalog/unified?groupBy=item&{item}"),
+        format!("/v3/catalog/unified?groupBy=item&items={contract}-0"),
+        format!("/v1/nfts?{item}"),
+        format!("/v1/nfts?owner={WALLET_A}&category=wearable"),
+        format!("/v1/stores/{CREATOR}/stats"),
+    ];
+    let node = "https://node.example.org";
+    let urn = format!("urn:decentraland:matic:collections-v2:{contract}:0");
+    let foreign = "https://pictures.example.org/hat.png".to_string();
+    let mut wrong = Vec::new();
+    for (stored, moved) in [
+        (
+            format!("{IMAGE_BASE}/{urn}/thumbnail"),
+            format!("{node}/lambdas/collections/contents/{urn}/thumbnail"),
+        ),
+        (foreign.clone(), foreign),
+    ] {
+        sqlx::query("UPDATE shop.items SET image = $2 WHERE contract_address = $1")
+            .bind(&contract)
+            .bind(&stored)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for route in &routes {
+            let (status, unset) = get(app(None), route).await;
+            if status != StatusCode::OK || !unset.to_string().contains(&stored) {
+                wrong.push(format!("{route} names no {stored}: {status} {unset}"));
+                continue;
+            }
+            let (_, mut set) = get(app(Some(node)), route).await;
+            let mut expected: Value =
+                serde_json::from_str(&unset.to_string().replace(&stored, &moved)).unwrap();
+            for body in [&mut expected, &mut set] {
+                if let Some(body) = body.as_object_mut() {
+                    body.remove("as_of"); // The time of each read.
+                }
+            }
+            if set != expected {
+                wrong.push(format!("{route}: {set} is not {expected}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    pool.close().await;
+}
+
 /// Repeat the exact same reads while their trade and ownership publications
 /// change independently of the catalogue. Every leg uses the new proof.
 #[tokio::test]

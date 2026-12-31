@@ -32,6 +32,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::email::{self, BODY, CONTENT_WIDTH, FONT, HEADING};
+use crate::market::collections_fold::item_image_url;
 use crate::market::{MarketplaceState, moderation};
 use crate::shared::identity::Address;
 use crate::shared::markup::escape_html;
@@ -123,6 +124,8 @@ pub struct Links {
     pub assets_url: String,
     /// The account's notification preferences.
     pub preferences_url: String,
+    /// `SHOP_ITEM_IMAGE_BASE_URL`.
+    pub item_images: Option<String>,
 }
 
 /// One alert to send.
@@ -915,7 +918,10 @@ pub(super) async fn run_eligible_pass(
                 Some(None) => {
                     let alert = Alert {
                         item_name: row.item_name.clone(),
-                        image: row.image.clone(),
+                        image: row
+                            .image
+                            .clone()
+                            .map(|i| item_image_url(links.item_images.as_deref(), i)),
                         item_url: item_url(&links.shop_url, &row.contract_address, &row.item_id),
                         outbox_id: row.id,
                     };
