@@ -57,7 +57,7 @@ import { navProfileCopy } from "./nav-profile-copy";
 import { NOTIFICATION_PAGE_LIMIT } from "@/data/lib/chrome";
 import { useChromeNotifications } from "./useChromeNotifications";
 import styles from "./SitesTopBar.module.css";
-import { reportAccountMenuOpened, reportBalanceClicked, reportNetworkSwitchRequested, reportTopBarSignIn } from "@/features/shop/market/lib/funnelEvents";
+import { reportAccountMenuOpened, reportBalanceClicked, reportNetworkSwitchRequested, reportTopBarSignIn } from "../../shop/market/lib/funnelEvents";
 
 function inboxDescription(row: Notification) {
   const body = notificationBody(row);
