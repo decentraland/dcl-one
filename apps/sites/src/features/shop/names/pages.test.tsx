@@ -28,6 +28,8 @@ import NamesHub from "./NamesHub";
 import NamesPage from "./NamesPage";
 import { interimNameOffer, NameAlreadyRegisteredError } from "./offer";
 import { RESUME_NAME_KEY } from "./resume";
+import { creditsBalanceKey } from "@shop/credits/balance-query";
+import { spentCredits } from "@shop/credits/spentCredits";
 import { takeTopUpReturn } from "../credits/returns";
 import type { EvmAddress } from "@shop/model/address";
 import type { PurchaseOffer } from "@shop/model/purchase";
@@ -1677,6 +1679,52 @@ describe("the NAME buy dialog", () => {
     expect(waiting).not.toHaveTextContent(/went through|being registered/);
     expect(within(waiting).getByRole("link", { name: TX_LINK }).getAttribute("href")).toMatch(/^https:\/\/polygonscan\.com\/tx\//);
     expect(wallet.sent.map((t) => t.fn)).toEqual(["useCredits"]);
+  });
+
+  it("a refused Credits purchase has the header and the dialog read the balance again, and can be tried again if that read fails", async () => {
+    let refused = false;
+    const { wallet } = setup({
+      session: "web3",
+      chainId: 137,
+      extra: {
+        ...creditRoute().extra,
+        "GET /shop-api/v1/users/0x0000000000000000000000000000000000000b0b/credits": async () => (refused ? { status: 503, body: { error: "unavailable" } } : balance(10_000)),
+      },
+    });
+    const header = creditsBalanceKey(BUYER);
+    queries.setQueryData(header, { balanceCents: 10_000, credits: 1_000 });
+    const ask = wallet.request.bind(wallet);
+    wallet.request = async (req) => {
+      if (req.method !== "eth_sendTransaction" || refused) return ask(req);
+      refused = true;
+      throw Object.assign(new Error("User rejected the request."), { code: 4001 });
+    };
+    const dialog = await open();
+    reenter(dialog, "Nacho");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("The request was declined. Nothing was charged.");
+    expect(queries.getQueryState(header)?.isInvalidated).toBe(true);
+    await waitFor(() => expect(dialog).not.toHaveTextContent("My Credits Balance:"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Buy" }));
+    expect(await screen.findByRole("dialog", { name: "Purchase complete!" })).toBeInTheDocument();
+  });
+
+  it("a Credits purchase found done while it waited no longer has its Credits on hold", async () => {
+    localStorage.clear();
+    const { wallet } = setup({ session: "web3", chainId: 137, timing: { ...timing, watchMs: 5 }, extra: creditRoute().extra });
+    const ask = wallet.request.bind(wallet);
+    let mined = false;
+    wallet.request = async (req) => (req.method === "eth_getTransactionReceipt" && !mined ? null : ask(req));
+    const dialog = await open();
+    reenter(dialog, "Nacho");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    await screen.findByRole("dialog", { name: "Waiting for confirmation" });
+    expect(JSON.parse(spentCredits(localStorage, BUYER))).toEqual([]);
+    mined = true;
+    onTestFinished(setRpcTransport(async (_chain, method) => (method === "eth_getTransactionReceipt" ? { status: "0x1", blockNumber: "0x1" } : null)));
+    await screen.findByRole("dialog", { name: "Your NAME is being registered" });
+    expect(JSON.parse(spentCredits(localStorage, BUYER))).toHaveLength(1);
   });
 
   it("a Credits registration still crossing links its Polygon transaction, though the new balance leaves only MANA able to pay", async () => {

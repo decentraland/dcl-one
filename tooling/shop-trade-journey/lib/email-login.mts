@@ -11,7 +11,7 @@ export function atLogin(page: Page, origin: string) {
 }
 
 type Fields = Record<string, unknown>;
-export function loginExchange(page: Page, origin: string, wallet: TestnetWallet, email: string) {
+export function loginExchange(page: Page, origin: string, wallet: TestnetWallet, email: string, beforeLogin?: (account: Hex, token: string) => Promise<void>) {
   let phase = "start";
   let token: string;
   let address: Hex;
@@ -46,6 +46,7 @@ export function loginExchange(page: Page, origin: string, wallet: TestnetWallet,
           Math.abs(end - Date.now() - 30 * 86_400_000) > 60_000) throw new Error("email-login-format");
       phase = "signing";
       delete wallet.signsIn;
+      await beforeLogin?.(address, token);
       const signature = await sign();
       if (!await verifyMessage({ address, message, signature })) throw new Error("email-login-signature");
       wallet.address = address;

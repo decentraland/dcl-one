@@ -216,6 +216,11 @@ export function recordHash(txs: Tx[], hash: Hex, by: string, save: () => void) {
   };
 }
 
+export function appendLate(run: RunRecord, ...reasons: string[]) {
+  run.late = [run.late, ...reasons].filter(Boolean).join(" ");
+  return run.late;
+}
+
 /** The console journey has no scenario steps or report. */
 export function recordJourney(file: string, actors: Actor[]) {
   const tx: Tx[] = [];
@@ -235,6 +240,11 @@ export function recordJourney(file: string, actors: Actor[]) {
       }
       // Retain a possible submission even when the file is unavailable.
       return recordHash(via === "unconfirmed" ? unconfirmed : tx, hash, "the relay, for " + name, () => {
+        if (via === "unconfirmed") {
+          const message = "Reconcile the unanswered relay request for " + name + " (" + hash + ") before another payment.";
+          failure ??= message;
+          console.error(message);
+        }
         try { save(); }
         catch {
           const message = "Could not save the relay hash for " + name + ". Reconcile " + hash + " before another payment.";
@@ -337,8 +347,8 @@ export class Evidence {
           return this.#record(step, hash, via === "wallet" ? `${a.name}'s wallet` : `the relay, for ${a.name}`);
         } catch (error) {
           if (via !== "wallet") {
-            this.run.late = [this.run.late, "Could not save the relay hash. Reconcile " + hash + " before another paid run."].filter(Boolean).join(" ");
-            stopBatch?.(this.run.late);
+            const reason = appendLate(this.run, "Could not save the relay hash. Reconcile " + hash + " before another paid run.");
+            stopBatch?.(reason);
           }
           throw error;
         }
@@ -623,7 +633,7 @@ export class Evidence {
       }
       if (a.drainPayments) {
         await a.drainPayments();
-        if (a.cut.length) this.run.late ??= "Unexpected payment request during checkout. " + a.cut.join(". ");
+        if (a.cut.length) appendLate(this.run, "Unexpected payment request during checkout. " + a.cut.join(". "));
       }
       if (!video) continue;
       const name = `video-${a.name}.webm`;
@@ -634,7 +644,7 @@ export class Evidence {
     const { news: late } = await this.#settled();
     if (late.length) {
       const requests = late.map(({ a, w }) => `${a.name}'s wallet: ${w.why ?? `it was asked ${w.asked.what}`}`);
-      this.run.late = [this.run.late, ...requests].filter(Boolean).join("; ");
+      appendLate(this.run, ...requests);
     }
     if (!this.run.emailGuard) {
       // A relay can answer after the last step took its pictures, including while allSent waits.

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Listing an Estate for sale, over its page: signed for the parcels on screen, with the fingerprint the Marketplace asks for.
 import "@/features/shop/test-setup";
-import { emptyBooks } from "./listing-test-setup";
+import { emptyBooks, emptyOrder } from "./listing-test-setup";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
@@ -15,18 +15,24 @@ import { setIntentMismatchReporter, type IntentMismatchReport } from "@shop/mark
 import { reviewAttempt } from "@shop/model/review";
 import { createManaListing, resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
 import { nftRow } from "@/features/shop/market/fixtures";
-import { fakeChain, fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
+import { fakeChain, fakeWallet, orderCancelledLog, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop, permissionNote } from "./market-test-harness";
 
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
 
 const { estate } = landNetwork(1);
+const VENUE = LEGACY_MARKETPLACE[1]!.address;
+const ORDER_ID = `0x${"07".repeat(32)}`;
 const FINGERPRINT = `0x${"cd".repeat(32)}` as const;
 const PARCELS = [{ x: 12, y: -4 }, { x: 13, y: -4 }, { x: 14, y: -4 }];
 let restore: () => void;
 let posted: { sent: { extra: string }[] }[];
 /** Whether the Marketplace may move the wallet's Estates, as the registry answers it now. */
 let approved: () => boolean;
+/** The old Marketplace's order of the Estate, as its book answers it now. */
+let book: () => readonly unknown[];
+/** Whose order that is: its book says so when it takes it down. */
+let seller: string | null;
 /** What the browser wallet was asked to sign that isn't what was confirmed: it is asked anyway, so this is how it shows. */
 let mismatches: IntentMismatchReport[];
 
@@ -39,12 +45,16 @@ beforeEach(() => {
   resetShopQueries();
   posted = [];
   approved = () => true;
+  book = () => emptyOrder;
+  seller = null;
   mismatches = [];
   setIntentMismatchReporter((report) => mismatches.push(report));
   vi.mocked(readEstateAsShown).mockReset().mockResolvedValue({ fingerprint: FINGERPRINT, asShown: true } as never);
   restore = fakeChain({
+    logs: () => (seller ? [orderCancelledLog(VENUE, ORDER_ID, seller, { contractAddress: estate, tokenId: "7" })] : []),
     contracts: {
       ...emptyBooks,
+      [VENUE]: { abi: LEGACY_MARKETPLACE_ABI, answer: () => book() },
       [latestOffChainMarketplace(1).address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
       [manaToken(1).address]: { abi: ERC20_ABI, answer: () => 0n },
       [estate]: { abi: ERC721_ABI, answer: (fn) => (fn === "isApprovedForAll" ? approved() : 0n) },
@@ -66,20 +76,22 @@ const trades: FakeRoute = {
   },
 };
 
-const VENUE = LEGACY_MARKETPLACE[1]!.address;
-
 /**
  * The sale dialog of the wallet's Estate 7, over its page. `listed`: on sale already, by a classic order of the old Marketplace,
  * or by a listing signed for the Marketplace.
  */
-async function review(parcels = PARCELS, listed: "order" | "trade" | null = null) {
-  const wallet = fakeWallet({ chainId: 1 });
+async function review(parcels = PARCELS, listed: "order" | "trade" | null = null, chainId = 1) {
+  const wallet = fakeWallet({ chainId });
   const market = latestOffChainMarketplace(1).address;
   // Signed earlier by the same account, from another opening: none of it is what this one signs.
   const signedBefore = listed === "trade" ? await createManaListing({ review: reviewAttempt(), provider: fakeWallet({ chainId: 1 }), nft: { contractAddress: estate, tokenId: "7", chainId: 1 }, priceWei: 50n * 10n ** 18n, expiresAtMs: Date.now() + 9e8, fingerprint: FINGERPRINT }) : null;
   const row = nftRow({ tokenId: "7", itemId: "7", name: "Dragon City", owner: wallet.address, ...(listed ? { onSale: { price: "50000000000000000000", tradeId: listed === "trade" ? "t-old" : null } } : {}) });
   const nft = { ...row.nft, contractAddress: estate, itemId: null, chainId: 1, network: "ETHEREUM", category: "estate", data: { estate: { size: parcels.length, parcels, description: null } } };
-  const order = row.order && { ...row.order, contractAddress: estate, chainId: 1, network: "ETHEREUM", marketplaceAddress: listed === "trade" ? market : VENUE, tradeId: listed === "trade" ? "t-old" : null };
+  const order = row.order && { ...row.order, ...(listed === "order" ? { id: ORDER_ID } : {}), contractAddress: estate, chainId: 1, network: "ETHEREUM", marketplaceAddress: listed === "trade" ? market : VENUE, tradeId: listed === "trade" ? "t-old" : null };
+  if (order && listed === "order") {
+    seller = wallet.address;
+    book = () => (sentCalls(wallet).includes("cancelOrder") ? emptyOrder : [ORDER_ID, wallet.address, estate, BigInt(order.price), BigInt(order.expiresAt)]);
+  }
   const nfts: FakeRoute = { method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [{ ...row, nft, order }], total: 1 } }) };
   const orders: FakeRoute = { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: order ? [order] : [], total: order ? 1 : 0 } }) };
   const old: FakeRoute = { method: "GET", path: /^\/v1\/trades\/t-old$/, reply: () => ({ body: { ok: true, data: { ...signedBefore, id: "t-old", contract: market } } }) };
@@ -159,6 +171,49 @@ function sentCalls(wallet: ReturnType<typeof fakeWallet>): string[] {
   const abiOf = (to: string) => (to.toLowerCase() === estate.toLowerCase() ? ERC721_ABI : to.toLowerCase() === VENUE.toLowerCase() ? LEGACY_MARKETPLACE_ABI : MARKETPLACE_ABI);
   return wallet.sent.map((tx) => decodeFunctionData({ abi: abiOf(tx.to), data: tx.data }).functionName);
 }
+
+describe("taking an Estate off sale from the window that edits its price", () => {
+  /** Opens it, and presses its removal. */
+  async function toRemoval(listed: "order" | "trade") {
+    const opened = await review(PARCELS, listed);
+    expect(await screen.findByLabelText("Price")).toBeInTheDocument();
+    expect(opened.dialog().queryByRole("button", { name: "Cancel" })).toBeNull();
+    fireEvent.click(opened.dialog().getByRole("button", { name: "Remove listing" }));
+    return opened;
+  }
+
+  it.each([
+    ["a classic order", "order", "cancelOrder"],
+    ["a signed listing", "trade", "cancelSignature"],
+  ] as const)("should take %s down, saying the network fee first, and list nothing", async (_what, listed, cancel) => {
+    const { wallet } = await toRemoval(listed);
+    const confirm = await screen.findByTestId("shop-remove-confirm");
+    expect(confirm).toHaveTextContent("Your wallet pays the network fee on Ethereum.");
+    expect(wallet.sent).toHaveLength(0);
+    fireEvent.click(within(confirm).getByRole("button", { name: "Remove listing" }));
+    await waitFor(() => expect(sentCalls(wallet)).toEqual([cancel]));
+    expect(wallet.sent[0]!.to.toLowerCase()).toBe((listed === "order" ? VENUE : latestOffChainMarketplace(1).address).toLowerCase());
+    expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
+    expect([wallet.signed.length, posted.length]).toEqual([0, 0]);
+    expect(mismatches).toEqual([]);
+  });
+
+  it.each(["order", "trade"] as const)("should ask a wallet on another network to switch before anything else (%s)", async (listed) => {
+    const { wallet } = await review(PARCELS, listed, 137);
+    const blocked = await screen.findByTestId("shop-sell-blocked");
+    fireEvent.click(within(blocked).getByRole("button", { name: "Switch to Ethereum" }));
+    fireEvent.click(await within(screen.getByTestId("shop-sell")).findByRole("button", { name: "Remove listing" }));
+    expect(await screen.findByTestId("shop-remove-confirm")).toBeInTheDocument();
+    expect(wallet.sent).toHaveLength(0);
+  });
+
+  it("should not offer it while the Estate isn't on sale", async () => {
+    const { dialog } = await review();
+    expect(await screen.findByLabelText("Price")).toBeInTheDocument();
+    expect(dialog().getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(dialog().queryByRole("button", { name: "Remove listing" })).toBeNull();
+  });
+});
 
 describe("putting an Estate up again at another price", () => {
   /** The Marketplace may not move it yet: the wallet is asked first, and the registry answers yes once it was. */

@@ -2,6 +2,7 @@
 // (shell/shop/ledger CartSplitRecord), its parts run in order (split, Credits, MANA) on the web Shop's real rails, each
 // credit asked for under the plan's id for it, and each bought part delivered with its cart receipt. The Shop server, the
 // chain, the relay and the wallet are the checkout's fakes.
+import '@dcl/one-ui/apps/shop/checkout/attempts-setup'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { maxUint256, type Hex } from 'viem'
 import { batchAuthorization, createFakeChain, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet, creatorTrade, NOTHING_LOGGED } from '@dcl/one-ui/apps/shop/checkout/fakes'

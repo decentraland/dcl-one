@@ -17,12 +17,14 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { liveWhile, NO_REVIEW, ReviewEndedError, type ReviewToken } from "@shop/model/review";
-import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
+import { tryingAgain, useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
+import type { Exit } from "@shop/checkout/chain/attempts";
 
 import { ShopManaText } from "@dcl/one-ui";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { authorizeUsdCredit, cancelUsdIntents } from "@shop/credits/credits";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
+import { readCreditsAgain } from "../../credits/hooks";
 import { noteSpentCredits } from "@shop/credits/spentCredits";
 import { pageLocalStorage } from "@web-core/pageStorage";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
@@ -210,7 +212,7 @@ type CombinedBuyRun = {
   blocked: string | null;
   start(): Promise<void>;
   /** The MANA approval a self-custody wallet grants before the purchase. */
-  grant(): Promise<void>;
+  grant(exit?: Exit): Promise<void>;
   /** Granted: the purchase goes on, on the terms it started with, unless the screen that started it is gone. */
   approved(): void;
   declined(): void;
@@ -249,7 +251,8 @@ export function splitAuthorization(run: CombinedBuyRun, name: string): Authoriza
   const { auth } = run.phase;
   const { credits, manaWei } = run.agreed;
   return {
-    id: auth,
+    // Each approval step's own: the same contract is asked for by every split, and what is chosen in one says nothing of the next.
+    id: run.phase,
     payment: "split",
     auth,
     exact: true,
@@ -647,6 +650,7 @@ export function useCombinedBuy({
     // The sale's terms, kept with the hold before it may leave: what tells its execution apart (purchase/splitEvidence.ts).
     // A holder, since the callbacks below set it: read after them, it is whatever they last wrote.
     const kept: { sale: SplitSale | null; reverted: string | null } = { sale: null, reverted: null };
+    let bought = false;
     // Set once the sale itself goes to the relay or the wallet: before it, a failure is the MANA approval's, and no sale left.
     let dispatched = false;
     // Kept with each record, so a purchase of another item this one holds back can say which item to check.
@@ -678,6 +682,7 @@ export function useCombinedBuy({
       }
       setSent(null);
       if (settled.kind === "spent") {
+        bought = true;
         setPhase({ kind: "success", txHash: settled.txHash });
         finished(ctx.buyer, settled.txHash, record.creditId);
       } else setPhase({ kind: "error", message: SPENT_ELSEWHERE });
@@ -825,6 +830,8 @@ export function useCombinedBuy({
         return;
       }
       setPhase({ kind: "error", message, final: overFor(e) });
+    } finally {
+      if (!bought) readCreditsAgain(qc);
     }
   }
 
@@ -894,7 +901,7 @@ export function useCombinedBuy({
     agreed,
     blocked,
     start,
-    grant: async () => {
+    grant: async (exit) => {
       const ctx = context(confirmed.current);
       if (phase.kind !== "approve") return;
       if (!ctx) throw new Error("Connect your wallet again to approve.");
@@ -939,12 +946,13 @@ export function useCombinedBuy({
           // a dialog closed or terms changed meanwhile leave no grant, and neither does a hold of this item by another
           // purchase, nor another item's split that may still spend the allowance (this approve would set it from under it).
           // Read before the wallet is asked, and once it has signed: the press's token, and the terms and account it agreed.
-          review: {
-            live: () => {
+          review: tryingAgain(
+            liveWhile(ctx.review, () => {
               heldBack = splitBlock(ctx.buyer, true)?.message ?? null;
-              return heldBack === null && ctx.review.live() && stillAgreed(agreedTerms)();
-            },
-          },
+              return heldBack === null && stillAgreed(agreedTerms)();
+            }),
+            exit,
+          ),
         });
       } catch (e) {
         release?.();

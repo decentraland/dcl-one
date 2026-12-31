@@ -5,7 +5,7 @@ import { flowsOf } from "./levels.mts";
 import { AMOY } from "./places.mts";
 import type { StepTools } from "./evidence.mts";
 import { onPaper, type Context } from "./scenarios.mts";
-import { correctWebItem, isWorn, urnOf, wearState, type Preview } from "./world-browse.mts";
+import { alreadyWorn, correctWebItem, isWorn, urnOf, wearState, type Preview } from "./world-browse.mts";
 
 test("IW-11 shows Wearables before choosing All and returns to Wearables later", async () => {
   const events: string[] = [];
@@ -108,6 +108,23 @@ test("IW-11 skips A's own wearable, waits for selection to dress the preview, ta
     assert.deepEqual(events.splice(0), expected);
   }
   assert.ok(notes.includes("Waiting for preview 1 rendered only"));
+});
+
+test("a copy adds exactly one decimal token number to the item URN", () => {
+  const item = { contract: AMOY.mana, itemId: "4" };
+  const urn = urnOf(item);
+  const look = (suffix: string): Preview[] => [{
+    kind: "preview", selected: { wearables: [urn + suffix] },
+    rendered: { processed: true, wearables: [{ urn: urn + suffix }] },
+  }];
+  for (const suffix of ["", ":0", ":123456789012345678901234567890"]) {
+    assert.equal(alreadyWorn(look(suffix), item), true);
+    assert.equal(isWorn(look(suffix), item), true);
+  }
+  for (const suffix of [":", ":abc", ":1a", ":1:2", ":1:", ":-1", ":1.5", ": 3", ":2\n"]) {
+    assert.equal(alreadyWorn(look(suffix), item), false, suffix);
+    assert.equal(isWorn(look(suffix), item), false, suffix);
+  }
 });
 
 test("the avatar must render the selected wearable in the preview", () => {

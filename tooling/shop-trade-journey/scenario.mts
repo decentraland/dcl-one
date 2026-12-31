@@ -13,7 +13,9 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatEther, parseEther, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { allSent, leaked, openActor, relayFull, signIn, openShop, EmailFirstPage } from "./lib/actor.mts";
+import { allSent, leaked, openActor, RELAY_MS, relayFull, signIn, openShop, EmailFirstPage } from "./lib/actor.mts";
+import { amoyCase, rehearse } from "./lib/amoy-limits.mts";
+import { amoyPlan, runAmoy } from "./lib/amoy-run.mts";
 import { emailRentalPhase, onePurchase, type Parcels } from "./lib/email-cases.mts";
 import { purchaseBudget } from "./lib/purchase-fee.mts";
 import { claimSelection, emailCase, payableEmail } from "./lib/email-budget.mts";
@@ -22,7 +24,7 @@ import { emailFunds, reconcileEmail, type Mainnets } from "./lib/email-funds.mts
 import { mailFor, type EmailAccount, type Mail } from "./lib/email.mts";
 import { guarded, launchWithGraphics } from "./lib/browser.mts";
 import { journeyEnv, parseItem, parseTopup } from "./lib/env.mts";
-import { COVER_ADDRESSES, Evidence, recordHash, saveRecord, saveRun, purchasePictures, newFolder, runFolder, untraced } from "./lib/evidence.mts";
+import { appendLate, COVER_ADDRESSES, Evidence, recordHash, saveRecord, saveRun, purchasePictures, newFolder, runFolder, untraced } from "./lib/evidence.mts";
 import { TWO_OF_EACH, amountFrom, loopbackAnvil, rpcNodes, walletTransport, type Nodes, fundsOf, planTopUps, permissionFees, readFees, relayBalance, targetFunds, topUp, treasuryShortfall, type ChainClient, type Funds } from "./lib/funding.mts";
 import { duplicatePurchase } from "./lib/listing-states.mts";
 import { cancelledLocal, localSettings, preparePurchase, protectPurchase, type LocalRun } from "./lib/cancelled-gate.mts";
@@ -39,7 +41,7 @@ import { withRentalClock } from "./lib/cases-ethereum.mts";
 import { AMOY_COUPON_MANAGER } from "./lib/contracts.mts";
 import { hatsBlocked, hatsSelection, madeBy, PREPARE, PREPARE_HATS } from "./lib/creator.mts";
 import { inboxFrom } from "./lib/inbox.mts";
-import { cancelLeftOpen, LATE_MS, permissionsNow, putBack } from "./lib/direct.mts";
+import { cancelLeftOpen, permissionsNow, putBack } from "./lib/direct.mts";
 import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
 import { inbox } from "./lib/notifications.mts";
 import { allowedTo, AMOY, SEPOLIA, type Place } from "./lib/places.mts";
@@ -54,7 +56,8 @@ import { forecast, forecastText, leavesOut, type Asked } from "./lib/forecast.mt
 import { accountOf, pickedBy, type Picks } from "./lib/levels.mts";
 import { PRICE } from "./lib/plan.mts";
 import { dearNow, lines, modeOf, turns, whyStop, type Mode } from "./lib/mode.mts";
-import { profileOrigin, publishProfile } from "./lib/signed.mts";
+import { tellsAt } from "./lib/card.mts";
+import { clearItemNotice, profileOrigin, publishProfile, readItemNotice } from "./lib/signed.mts";
 import { checkSite, remoteOrigin, type Site } from "./lib/target.mts";
 import { keyFrom, testnetWallet } from "./lib/wallet.mts";
 
@@ -137,14 +140,14 @@ const signsIn = (o: Setup, x: Person): Step =>
     : { name: `${x.name} signs in`, part: "given", actor: x.name, run: (s) => signIn(x, o.site.origin, IDLE_MS, s) };
 
 /** Signs in by email in a window of its own, the first time that it is asked, and keeps what the browser kept. */
-function signsInOnce(mail: Mail, sites: string, nodes: Nodes, gas: boolean): () => Promise<EmailAccount> {
+function signsInOnce(mail: Mail, sites: string, nodes: Nodes, gas: boolean, beforeLogin?: (account: Hex, session: string) => Promise<void>): () => Promise<EmailAccount> {
   let once: Promise<EmailAccount> | undefined;
   return () => (once ??= (async () => {
     const browser = await launchWithGraphics();
     try {
       const diagnostics = emailDiagnostics();
       const a = await openActor(browser, { name: "A", mail, transport: walletTransport(nodes), allowedTo: [], sites, holds: true,
-        chainId: SEPOLIA.chain.id, emailGuard: { caseId: "login", diagnostics, dry: !gas, login: mail.address, nonce: 0, budget: 0n, rpc: "", pending: async () => { throw new Error("email-login-only"); } } });
+        chainId: beforeLogin ? 80002 : SEPOLIA.chain.id, emailGuard: { caseId: "login", beforeLogin, diagnostics, dry: !gas, login: mail.address, nonce: 0, budget: 0n, rpc: "", pending: async () => { throw new Error("email-login-only"); } } });
       await signIn(a, sites, IDLE_MS);
       if (a.cut.length || !a.finishEmail || new URL(a.page.url()).origin !== sites) throw new Error("email-login-refused");
       const storage = await a.context.storageState();
@@ -297,6 +300,15 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
     const localPurchase = purchase && { ...purchase, lock: await protectPurchase(b, purchase.run) };
     const known = new Set(o.gas && scenario.id !== PREPARE && scenario.id !== "UC-18n" && !isolated && !scenario.inWorld ? (await Promise.all((email ? (scenario.roles.b ? [b] : []) : [a, b]).map((x) => inbox(x.key, origin)))).flat().map((n) => n.id) : []);
     const context: Context = { creatorAddress: scenario.id === "UC-02i" && o.keys.third ? address(o.keys.third) : undefined, worldLocal: o.local, localPurchase, ...purchaseBudget(scenario.id, o.gas ? emailGuard?.budget : undefined), expected: check?.expected, parcels: o.parcels, walletA: address(o.keys.a), grantsPort: o.grantsPort, gas: o.gas, a, b, ...(c ? { third: c } : {}), known, sites: origin, chain, item: o.item, price: o.price, topup: o.topup };
+    if (scenario.id === "UC-05f" && o.gas && !o.holds && !b.mail && !b.wallet.holds &&
+        b.key === o.keys.b && b.address === address(o.keys.b) && b.wallet.address.toLowerCase() === b.address.toLowerCase()) {
+      const email = tellsAt();
+      context.notice = {
+        email,
+        read: item => readItemNotice(origin, o.configuredOrigin, b.address, o.keys.b, item, email),
+        clear: item => clearItemNotice(origin, o.configuredOrigin, b.address, o.keys.b, item),
+      };
+    }
     if (scenario.id === "UC-32h" && o.gas && !o.holds && !a.mail && a.key === o.keys.a && a.address === address(o.keys.a)) {
       profileOrigin(origin, o.configuredOrigin);
       context.profile = { dir, publish: (metadata) => publishProfile(origin, o.configuredOrigin, a.address, o.keys.a, metadata) };
@@ -374,20 +386,20 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
       if (entered) await evidence.cleansUp(steps.filter((x) => x.always));
     } finally {
       await finishMeasurements(context);
-      // A window that closes takes the relay's answers with it.
-      if (o.gas && !check) await Promise.all(people.map((x) => allSent(x, LATE_MS)));
+      // A window that closes takes the relay's answers with it. This ends as soon as each call has its answer.
+      if (o.gas && !check) await Promise.all(people.map((x) => allSent(x, RELAY_MS)));
       await evidence.close(async (r) => {
         const around = await relayAround(r.steps.flatMap(s => s.tx));
         // Read once the windows are closed, when no page can send anything any more.
-        if (localPurchase?.lock.state.duplicates) r.late = [r.late, duplicatePurchase].filter(Boolean).join(" ");
+        if (localPurchase?.lock.state.duplicates) appendLate(r, duplicatePurchase);
         else if (localPurchase && b.cut.length) r.blocked ??= "Repeat the isolated run. " + b.cut.join(". ");
         if (localPurchase && (b.wallet.submissions || b.wallet.bound.length))
-          r.late ??= "An unexpected transaction left the isolated wallet";
-        if (scenario.id === "UC-22e" && a.cut.length) r.late ??= a.cut.join(". ");
+          appendLate(r, "An unexpected transaction left the isolated wallet");
+        if (scenario.id === "UC-22e" && a.cut.length) appendLate(r, a.cut.join(". "));
         if (store && (a.cut.length || a.wallet.submissions || a.relay.length > 1))
-          r.late ??= "Unexpected wallet or relay request during the Store purchase";
+          appendLate(r, "Unexpected wallet or relay request during the Store purchase");
         if (scenario.polygonFirst && people.some(x => x.cut.length || x.wallet.submissions || x.wallet.bound.length))
-          r.late ??= "Unexpected wallet or relay request during the Polygon check";
+          appendLate(r, "Unexpected wallet or relay request during the Polygon check");
         if (check) await reconcileEmail(r, a, people.filter(x => x !== a), check);
         if (balances) r.unsent = await nothingSent(balances, leaked(people));
         if (o.gas) r.spend = spendOf(r, [...(on === AMOY ? ["the relay"] : []), "the treasury"]).map((s) => (s.payer === "the relay" ? { ...s, ...around } : s));
@@ -472,7 +484,9 @@ async function tellsPlan(asked: Asked, scenarios: Scenario[], runs: string, simu
 }
 
 async function main(): Promise<boolean> {
-  const { gas, holds, atOnce, plan, maxGwei, picks, names } = modeOf(process.argv.slice(2));
+  const args = process.argv.slice(2);
+  const dry = rehearse(args);
+  const { gas, holds, atOnce, plan, maxGwei, picks, names } = modeOf(args.filter(arg => arg !== "--rehearse"));
   capAmoy(maxGwei);
   if (gas && names.includes("UC-01j")) {
     console.log("UC-01j = blocked: The local Shop has no email sign-in for this relay simulation");
@@ -481,9 +495,18 @@ async function main(): Promise<boolean> {
   const isolated = names.length === 1 && cancelledLocal(names[0]!);
   if (isolated && process.env.E2E_ENV_FILE !== undefined) throw new Error("The isolated purchase takes no environment file");
   if (gas && names.includes("UC-18n")) localEndpoints(process.env);
+  const amoyId = amoyCase(names, picks, gas || plan || dry);
+  if (amoyId) privateRun = true;
+  if (amoyId && plan) {
+    console.log(JSON.stringify(amoyPlan(amoyId)));
+    return true;
+  }
   const env = journeyEnv();
   const nodes = rpcNodes(env);
   const target = remoteOrigin(env.E2E_REMOTE_ORIGIN);
+  if (amoyId && (dry || gas && !holds)) return runAmoy(amoyId, env, target, nodes,
+    env.E2E_RUNS_DIR ?? fileURLToPath(new URL("../../state/shop-trade-journey/runs", import.meta.url)), maxGwei,
+    (mail, check) => signsInOnce(mail, target, nodes, gas, check)(), dry);
   const cases = gas || plan ? await localPaidCases(nodes, env.E2E_LOCAL_SHOP === "1", target, env.E2E_REMOTE_ORIGIN, names.length === 1 ? names[0] : undefined) : CASES;
   const localShop = env.E2E_LOCAL_SHOP === "1" || ["127.0.0.1", "localhost", "[::1]"].includes(new URL(target).hostname);
   const named = !localShop && (gas || plan) && !Object.keys(picks).length ? deployedCards(cases, names) : cases;

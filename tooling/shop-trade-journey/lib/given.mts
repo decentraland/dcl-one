@@ -197,7 +197,7 @@ export function noGas(x: Person): { from(): void; step: Step } {
 }
 
 /** The step in which a token passes from one to the other for its price, and all that must follow. `by`: who acts in it. */
-export const sale = (c: Context, sides: Sides, token: () => Token, how: { name: string; by: Person; stops: Stops; asks?: Asks; run(s: StepTools): Promise<void> }): Step[] => [
+export const sale = (c: Context, sides: Sides, token: () => Token, how: { name: string; by: Person; stops: Stops; asks?: Asks; run(s: StepTools): Promise<void | string> }): Step[] => [
   {
     name: how.name, part: "when",
     actor: how.by.name,
@@ -206,8 +206,9 @@ export const sale = (c: Context, sides: Sides, token: () => Token, how: { name: 
     async run(s) {
       const sent = sentFromNow(how.by);
       await prepare(c, how.by === sides.from ? "accept" : "buy", how.by, token());
-      await how.run(s);
-      return checkSale(c, s, token(), sent, sides);
+      const detail = await how.run(s);
+      const paid = await checkSale(c, s, token(), sent, sides);
+      return detail ? paid + ". " + detail : paid;
     },
   },
   how.by === sides.from ? ownerPage(sides.from, token, "sold") : ownerPage(sides.to, token, "off", "purchase"),

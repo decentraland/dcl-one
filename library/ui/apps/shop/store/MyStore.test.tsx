@@ -1,7 +1,7 @@
 import { StrictMode } from 'react'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { StoreCollection, StoreItem, StoreStats } from '../../../../shop/market/storeStats'
 import type { SaleRow } from '../../../../shop/market/sales'
 import { resolveRange } from '../../../../shop/market/storeRange'
@@ -517,6 +517,25 @@ describe('StoreEndConfirm', () => {
       expect(screen.getByTestId('creator-sale-end-confirm')).not.toBeDisabled()
       // A line of its own in the discount, not squeezed beside the buttons.
       expect(screen.getByTestId('creator-sale-end-confirm').parentElement).not.toContainElement(screen.getByTestId('creator-sale-end-error'))
+    })
+  })
+
+  describe('when an earlier try may still end it', () => {
+    it('should warn, and take only a press made once it has been read', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      onTestFinished(() => void vi.useRealTimers())
+      const confirm = vi.fn(async () => {}).mockRejectedValueOnce(new Error('open'))
+      const ended = vi.fn()
+      render(<StoreEndConfirm onConfirm={confirm} errorText={() => ({ mayRun: 'It may still go through.' })} onKeep={() => {}} onEnded={ended} />)
+      fireEvent.click(screen.getByTestId('creator-sale-end-confirm'))
+      expect(await screen.findByRole('alert')).toHaveTextContent('It may still go through.')
+      expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      expect(confirm).toHaveBeenCalledTimes(1)
+      vi.setSystemTime(Date.now() + 600)
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      await waitFor(() => expect(ended).toHaveBeenCalledTimes(1))
+      expect(confirm).toHaveBeenCalledTimes(2)
     })
   })
 
