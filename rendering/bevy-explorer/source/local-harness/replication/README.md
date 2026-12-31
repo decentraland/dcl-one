@@ -70,11 +70,15 @@ of dcl.dev itself. What the sessions of each measured is in `reference-<name>.js
 delay of the path those sessions ran over: half of the 135 ms round trip measured to the deployed server
 before those of `production` ran, and of the 132.5 ms measured as the first of `dcldev` ran. It belongs
 to the recordings: a round trip measured later does not change it, no case has it, and only a comparison
-with that reference adds it. A window of 50 s or longer is measured without its first 25 s, which the
-reference files give apart as `start_*`; the rig's tests measure a run the same way. The files leave out the
-sessions whose sender began the case on a faster path that the server still remembered (but on `rate-up`,
-whose sender connects over the open uplink before the case narrows it), and the first of a session's repeats of a case whose repeats are all shorter than 30 s (`pause-1.0`), which the observer still
-draws at the delay of the case before.
+with that reference adds it. On `clean` the sessions lag the local ones by that round trip, within 2 ms for
+`production` and 5 ms for `dcldev`. A window of 50 s or longer is measured without its first 25 s, which the
+reference files give apart as `start_*`; the rig's tests measure a run the same way.
+
+Some sessions were left out before a file was written, so its `dropped` does not name them: those sessions
+whose sender began the case on a faster path that the server still remembered (but on `rate-up`, whose
+sender connects over the open uplink before the case narrows it), and the first of a session's repeats of
+a case whose repeats are all shorter than 30 s (`pause-1.0`), which the observer still draws at the delay
+of the case before.
 
 What a case is for, and what the player does in it, is its `about` in the file.
 
@@ -86,7 +90,7 @@ resync requests included: past the client's own network on the way up, and ahead
 so it delays the stream but lengthens no hole (`LinkSpec::path_ms` in `crates/comms/src/link_sim.rs`).
 The spec run takes the reference from `REPLICATION_SIM_REFERENCE`, the self replica from `/net_impair
 <case> --reference production`; unset, it is `local`, with no path. Live sessions on a local server
-compare with `local`; on a deployed server the path is real and the tools add nothing.
+with no path compare with `local`; on a deployed server the path is real and the tools add nothing.
 
 Under a case the live tools play, the models also run what the live rig puts around its network, its
 hosts:
