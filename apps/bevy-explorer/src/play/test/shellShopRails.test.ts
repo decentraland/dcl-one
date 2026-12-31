@@ -248,6 +248,17 @@ describe('the shell purchase on the real rails', () => {
     expect(r.wallet.sent).toHaveLength(0)
   })
 
+  it.each(['web3', 'managed'] as const)('tells a %s account nothing of the relay’s own funds, and gives its Credits back', async (kind) => {
+    const r = rails({ trusted: DEDICATED, kind })
+    r.relay.state.mode = 'refuse'
+    r.relay.state.refuseBody = { error: 'invalid_transaction', message: 'Error simulating transaction: insufficient funds for gas' }
+    await r.buy()
+    const { message } = (await r.until('failed')).view as { message: string }
+    expect(message).not.toMatch(/network fee|POL|enough|funds|wallet/i)
+    expect([r.wallet.sent.length, asked(r, 'eth_sendTransaction'), asked(r, 'wallet_switchEthereumChain')]).toEqual([0, false, false])
+    expect(r.shop.log.filter((q) => q.name === 'cancelCreditAuthorizations')).toHaveLength(1)
+  })
+
   it.each(['web3', 'managed'] as const)('sends nothing from a %s wallet while the relay is off', async (kind) => {
     const r = rails({ trusted: DEDICATED, kind, gasless: false })
     await r.buy()
