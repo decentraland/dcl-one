@@ -36,6 +36,7 @@ async function preview(backend, missingCache = false, files = null, initialise =
   let onEngineEvent = null;
   const window = {
     innerWidth: 700, innerHeight: 700,
+    frameElement: engine.frameElement,
     get sessionStorage() { return engine.sessionStorage; },
     addEventListener(type, listener, options) { listeners[type] = listener; listenerOptions[type] = options; },
     postMessage(message) { messages.push(message); },
@@ -240,6 +241,25 @@ test('the second failure is reported', async () => {
 
 // the emote commands the page sent to the engine, in order
 const emoteCommands = (commands) => commands.filter(command => command.op === 'emote' || command.op === 'stopEmote');
+
+test('a catalogue emote is silent before its first frame and on reuse, with sound restored by detail', async () => {
+  let card = true;
+  const frameElement = { hasAttribute: name => card && name === 'data-preview-card' };
+  const page = await preview('webgpu', false, null, async () => {}, '&emote=dance', null, {}, { frameElement });
+  await page.boot();
+  const sound = () => page.commands.filter(cmd => cmd.op === 'sound').map(cmd => cmd.enabled);
+  assert.deepEqual(sound(), [false]);
+  assert.ok(page.commands.findIndex(cmd => cmd.op === 'sound') < page.commands.findIndex(cmd => cmd.op === 'emote'));
+  card = false;
+  page.request('emote', 'enableSound');
+  assert.deepEqual(sound(), [false, true]);
+  assert.equal(emoteCommands(page.commands).length, 1);
+  await page.park();
+  card = true;
+  await page.update({ emote: 'wave' });
+  assert.deepEqual(sound(), [false, true, false]);
+  assert.equal(emoteCommands(page.commands).length, 2);
+});
 
 test('an update replaces the one before it', async () => {
   const page = await preview('webgpu', false, null, async () => {}, '&emote=dance');

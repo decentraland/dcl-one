@@ -873,6 +873,8 @@ impl Plugin for HostPlugin {
         app.init_resource::<OrbitCamera>();
         app.init_resource::<PendingOutfit>();
         app.init_resource::<LoadGate>();
+        app.init_resource::<FitState>();
+        app.add_systems(Last, advance_hidden_poses);
         app.init_resource::<HideFace>();
         app.init_resource::<crate::spring_bones::SpringBonesHost>();
         app.init_resource::<crate::spring_bones::SpringBonePoseRequests>();
@@ -1894,7 +1896,7 @@ fn fit_to_bounds(
     ),
     (mut sound, mut gate): (ResMut<crate::audio::PreviewSound>, ResMut<LoadGate>),
     (mut state, mut built, failures, retries): (
-        Local<FitState>,
+        ResMut<FitState>,
         Local<AvatarBuilt>,
         Query<&avatar::AvatarLoadFailures>,
         Query<(), With<avatar::RetryRenderAvatar>>,
@@ -2026,7 +2028,7 @@ fn fit_to_bounds(
     }
 
     // PostUpdate applied the previous seek and propagated the joint transforms. Measure
-    // that pose before asking for the next one, one pose per frame.
+    // that pose before asking for the next one, one pose per update.
     // The avatar turns around its root. Track the farthest reach in any direction.
     let axis = surfaces.origin(root);
     let fields = &mut *state;
@@ -2040,11 +2042,10 @@ fn fit_to_bounds(
     surfaces.measure(root, true, &mut grow);
 
     // the whole clip, a pose at a time, short of its end (a one-shot at its end has finished)
-    const SAMPLES: u32 = 20;
     let sample = state.samples.unwrap_or(0) + 1;
-    if sample < SAMPLES && control.duration > 0.0 {
+    if sample < FIT_SAMPLES && control.duration > 0.0 {
         state.samples = Some(sample);
-        state.pose_time = control.duration * sample as f32 / SAMPLES as f32;
+        state.pose_time = control.duration * sample as f32 / FIT_SAMPLES as f32;
         control.seek = Some(state.pose_time);
         return;
     }
@@ -2058,6 +2059,19 @@ fn fit_to_bounds(
     gate.avatar_framed = true;
     timing(&flags, "sampled");
     gate.avatar_failed = state.failed;
+    let aspect = windows
+        .single()
+        .map(|w| w.width() / w.height().max(1.0))
+        .unwrap_or(1.0);
+    frame_measured_avatar(
+        &mut orbit,
+        &state,
+        gate.marketplace && gate.item_wanted,
+        aspect,
+    );
+}
+
+fn frame_measured_avatar(orbit: &mut OrbitCamera, state: &FitState, wearable: bool, aspect: f32) {
     let Some((min, max)) = state.seen else {
         return;
     };
@@ -2076,19 +2090,7 @@ fn fit_to_bounds(
     } else {
         (min, max)
     };
-    let aspect = windows
-        .single()
-        .map(|w| w.width() / w.height().max(1.0))
-        .unwrap_or(1.0);
-    fit_avatar(
-        &mut orbit,
-        gate.marketplace && gate.item_wanted,
-        min,
-        max,
-        radius,
-        reach,
-        aspect,
-    );
+    fit_avatar(orbit, wearable, min, max, radius, reach, aspect);
 }
 
 fn fit_avatar(
@@ -2302,7 +2304,7 @@ fn fit_item(
     time: Res<Time>,
     flags: Res<crate::StageFlags>,
     mut orbit: ResMut<OrbitCamera>,
-    items: Query<(Entity, Ref<AvatarSelection>), With<PreviewItem>>,
+    items: Query<(Entity, Ref<AvatarSelection>, &avatar::animate::EmoteControl), With<PreviewItem>>,
     surfaces: Surfaces,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut reports: EventReader<AvatarLoadReport>,
@@ -2310,7 +2312,7 @@ fn fit_item(
     mut state: Local<ItemFitState>,
     failures: Query<&avatar::AvatarLoadFailures>,
 ) {
-    let Ok((item, selection)) = items.single() else {
+    let Ok((item, selection, control)) = items.single() else {
         return;
     };
     let now = time.elapsed_secs();
@@ -2340,20 +2342,29 @@ fn fit_item(
             }
         }
     }
-    // the body is hidden and the pose held a moment after loading; a lost report gives up later
+    // A standalone item is spawned paused at its first pose. In Shop, measure
+    // the visible meshes after the seek, keeping the fallback for missing bounds.
     let settled = state.loaded.is_some_and(|at| now - at > 0.3);
-    if state.done || (!settled && now - state.changed_at < 10.0) {
+    let fallback = settled || now - state.changed_at >= 10.0;
+    let ready = gate.marketplace
+        && control.paused
+        && control.seek.is_none()
+        && state.loaded.is_some_and(|at| now > at);
+    if state.done || (!fallback && !ready) {
         return;
     }
-    state.done = true;
-    gate.item_framed = true;
-    timing(&flags, "item-fit");
     let mut seen: Option<(Vec3, Vec3)> = None;
     surfaces.measure(item, false, &mut |point: Vec3| {
         let (min, max) = seen.get_or_insert((point, point));
         *min = min.min(point);
         *max = max.max(point);
     });
+    if !fallback && !state.stable_bounds(now, seen) {
+        return;
+    }
+    state.done = true;
+    gate.item_framed = true;
+    timing(&flags, "item-fit");
     let Some((min, max)) = seen else {
         return;
     };
@@ -2361,13 +2372,7 @@ fn fit_item(
         .single()
         .map(|w| w.width() / w.height().max(1.0))
         .unwrap_or(1.0);
-    let tan_v = (orbit.fov_degrees.to_radians() / 2.0).tan();
-    let tan_h = tan_v * aspect;
-    // its height, and across it the widest it can turn to (the circumradius of its footprint),
-    // with the Unity renderer's 5% margin
-    const MARGIN: f32 = 1.05;
     let size = max - min;
-    let radius = 0.5 * size.xz().length();
     // centred on its middle, or without auto-centre on its own origin, as the renderer aims
     orbit.item_target = if orbit.auto_center {
         (min + max) / 2.0
@@ -2378,7 +2383,15 @@ fn fit_item(
     orbit.item_ready = true;
     orbit.item_size = size;
     orbit.item_scale = unity_item_scale(size, orbit.orthographic, aspect);
-    orbit.item_distance = ((size.y / 2.0) / tan_v).max(radius / tan_h).max(0.1) * MARGIN;
+    orbit.item_distance = item_distance(size, orbit.fov_degrees, aspect);
+}
+
+fn item_distance(size: Vec3, fov_degrees: f32, aspect: f32) -> f32 {
+    let tan_v = (fov_degrees.to_radians() / 2.0).tan();
+    let tan_h = tan_v * aspect;
+    let radius = 0.5 * size.xz().length();
+    const MARGIN: f32 = 1.05;
+    ((size.y / 2.0) / tan_v).max(radius / tan_h).max(0.1) * MARGIN
 }
 
 /// The item's size over the size the Unity renderer scales an item to before framing it: its
@@ -2398,14 +2411,35 @@ fn unity_item_scale(size: Vec3, orthographic: bool, aspect: f32) -> f32 {
 
 /// Keeps `item_scale` in step with the panel's shape and the projection after the item's fit, so
 /// the host's offset moves the item view as far after a resize or a projection change.
-fn track_item_scale(mut orbit: ResMut<OrbitCamera>, windows: Query<&Window, With<PrimaryWindow>>) {
+fn track_item_scale(
+    mut orbit: ResMut<OrbitCamera>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    gate: Res<LoadGate>,
+    state: Res<FitState>,
+    mut last_aspect: Local<Option<f32>>,
+) {
+    if !orbit.item_ready && !gate.marketplace {
+        return;
+    }
+    let Ok(window) = windows.single() else { return };
+    let aspect = window.width() / window.height().max(1.0);
+    if aspect <= 0.0 {
+        return;
+    }
+    // A card can become the detail without a new outfit. Fit both views to
+    // the new panel using the measured bounds, leaving playback untouched.
+    if gate.marketplace && *last_aspect != Some(aspect) {
+        *last_aspect = Some(aspect);
+        if state.done {
+            frame_measured_avatar(&mut orbit, &state, gate.item_wanted, aspect);
+        }
+        if orbit.item_ready {
+            orbit.item_distance = item_distance(orbit.item_size, orbit.fov_degrees, aspect);
+        }
+    }
     if !orbit.item_ready {
         return;
     }
-    let aspect = windows
-        .single()
-        .map(|w| w.width() / w.height().max(1.0))
-        .unwrap_or(1.0);
     let scale = unity_item_scale(orbit.item_size, orbit.orthographic, aspect);
     if scale != orbit.item_scale {
         orbit.item_scale = scale;
@@ -2419,6 +2453,21 @@ struct ItemFitState {
     changed_at: f32,
     loaded: Option<f32>,
     done: bool,
+    measured: Option<(f32, Vec3, Vec3)>,
+}
+
+impl ItemFitState {
+    // Hidden updates run at the same instant. Confirm the bounds in another frame.
+    fn stable_bounds(&mut self, now: f32, bounds: Option<(Vec3, Vec3)>) -> bool {
+        let Some((min, max)) = bounds else {
+            self.measured = None;
+            return false;
+        };
+        let previous = self.measured.replace((now, min, max));
+        previous.is_some_and(|(at, low, high)| {
+            now > at && min.abs_diff_eq(low, 0.0001) && max.abs_diff_eq(high, 0.0001)
+        })
+    }
 }
 
 /// Hides the item's base body (but the head for a facial feature) and keeps it from casting a
@@ -2656,9 +2705,53 @@ fn blend(matrices: &[Mat4], index: &[u16; 4], weight: &[f32; 4]) -> Mat4 {
     blended
 }
 
+const FIT_SAMPLES: u32 = 20;
+
+// During initial framing the clip is paused and the thumbnail covers the canvas.
+// A seek needs the normal avatar and transform systems, but no intermediate draw.
+// Stop as soon as the animation needs another real frame or the budget runs out.
+fn advance_hidden_poses(world: &mut World) {
+    let gate = world.resource::<LoadGate>();
+    if !gate.marketplace || !gate.armed || gate.avatar_framed {
+        return;
+    }
+    let progress = |world: &World| {
+        let fit = world.resource::<FitState>();
+        // Rewind and signal readiness in a normal frame, with its normal clock.
+        fit.samples
+            .filter(|n| !fit.done && fit.pose_retries == 0 && *n < FIT_SAMPLES - 1)
+    };
+    let Some(mut sample) = progress(world) else {
+        return;
+    };
+    let start = bevy::platform::time::Instant::now();
+    let frame_time = *world.resource::<Time>();
+    // A long frame would apply its entire stall to each spring step.
+    if frame_time.delta() > std::time::Duration::from_millis(40) {
+        return;
+    }
+    for _ in 0..4 {
+        // Input and camera motion consume the frame delta only once. The spring
+        // simulation in PostUpdate needs a step for each pose it follows.
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::ZERO);
+        world.run_schedule(Update);
+        *world.resource_mut::<Time>() = frame_time;
+        world.run_schedule(PostUpdate);
+        let Some(next) = progress(world) else {
+            break;
+        };
+        if next <= sample || start.elapsed() >= std::time::Duration::from_millis(5) {
+            break;
+        }
+        sample = next;
+    }
+}
+
 /// What `fit_to_bounds` has measured since the last outfit change: it waits for the outfit (and
-/// the emote the host asked for), steps the paused clip through `SAMPLES` poses, then frames once.
-#[derive(Default)]
+/// the emote the host asked for), steps the paused clip through `FIT_SAMPLES` poses, then frames once.
+#[derive(Resource, Default)]
 struct FitState {
     changed_at: f32,
     loaded: Option<f32>,
@@ -3118,6 +3211,130 @@ mod tests {
             ..default()
         };
         (state, true, true)
+    }
+
+    #[test]
+    fn a_wide_item_transferred_from_a_card_matches_direct_detail_framing() {
+        let size = Vec3::new(4.0, 0.5, 0.2);
+        let mut app = App::new();
+        app.insert_resource(OrbitCamera {
+            item_ready: true,
+            item_size: size,
+            ..default()
+        })
+        .insert_resource(LoadGate {
+            marketplace: true,
+            item_wanted: true,
+            ..default()
+        })
+        .insert_resource(FitState {
+            done: true,
+            seen: Some((Vec3::ZERO, size)),
+            reach: 2.0,
+            ..default()
+        })
+        .add_systems(Update, track_item_scale);
+        let mut window = Window::default();
+        window.resolution.set(188.0, 188.0);
+        let id = app.world_mut().spawn((window, PrimaryWindow)).id();
+        app.update();
+        let card = app.world().resource::<OrbitCamera>().item_distance;
+        app.world_mut()
+            .get_mut::<Window>(id)
+            .unwrap()
+            .resolution
+            .set(1045.0, 752.0);
+        app.update();
+        let detail = app.world().resource::<OrbitCamera>();
+        let aspect = 1045.0 / 752.0;
+        assert!(detail.item_distance < card);
+        assert_eq!(
+            detail.item_distance,
+            item_distance(size, detail.fov_degrees, aspect)
+        );
+        let mut direct = OrbitCamera::default();
+        frame_measured_avatar(
+            &mut direct,
+            app.world().resource::<FitState>(),
+            true,
+            aspect,
+        );
+        assert_eq!(detail.fit, direct.fit);
+        assert_eq!(detail.fit_target, direct.fit_target);
+    }
+
+    #[test]
+    fn fast_item_fit_needs_matching_visible_bounds_in_two_frames() {
+        let mut state = ItemFitState::default();
+        let bounds = Some((Vec3::ZERO, Vec3::ONE));
+        assert!(!state.stable_bounds(1.0, bounds));
+        assert!(!state.stable_bounds(1.0, bounds));
+        assert!(!state.stable_bounds(2.0, None));
+        assert!(!state.stable_bounds(3.0, bounds));
+        assert!(!state.stable_bounds(4.0, Some((Vec3::ZERO, Vec3::Y))));
+        assert!(!state.stable_bounds(5.0, bounds));
+        assert!(state.stable_bounds(6.0, bounds));
+    }
+
+    #[test]
+    fn only_a_paused_marketplace_fit_with_a_seek_to_measure_can_step() {
+        let mut world = World::new();
+        world.insert_resource(LoadGate {
+            armed: true,
+            ..default()
+        });
+        world.insert_resource(measuring().0);
+        // No schedules are installed. Any attempted step would panic.
+        advance_hidden_poses(&mut world);
+        world.resource_mut::<LoadGate>().marketplace = true;
+        world.resource_mut::<LoadGate>().armed = false;
+        advance_hidden_poses(&mut world);
+        world.resource_mut::<LoadGate>().armed = true;
+        world.resource_mut::<LoadGate>().avatar_framed = true;
+        advance_hidden_poses(&mut world);
+        world.resource_mut::<LoadGate>().avatar_framed = false;
+        world.resource_mut::<FitState>().pose_retries = 1;
+        advance_hidden_poses(&mut world);
+        world.resource_mut::<FitState>().pose_retries = 0;
+        world.resource_mut::<FitState>().samples = None;
+        advance_hidden_poses(&mut world);
+        world.resource_mut::<FitState>().samples = Some(FIT_SAMPLES - 1);
+        advance_hidden_poses(&mut world);
+    }
+
+    #[test]
+    fn hidden_steps_restore_the_clock_and_stop_on_a_stalled_seek() {
+        let mut app = App::new();
+        let delta = std::time::Duration::from_millis(16);
+        let mut time = Time::<()>::default();
+        time.advance_by(delta);
+        app.insert_resource(time)
+            .insert_resource(LoadGate {
+                armed: true,
+                marketplace: true,
+                ..default()
+            })
+            .insert_resource(measuring().0)
+            .add_systems(Update, |clock: Res<Time>| {
+                assert!(clock.delta().is_zero());
+            })
+            .add_systems(
+                PostUpdate,
+                move |clock: Res<Time>, mut fit: ResMut<FitState>| {
+                    assert_eq!(clock.delta(), delta);
+                    fit.reach += 1.0;
+                },
+            );
+        advance_hidden_poses(app.world_mut());
+        assert_eq!(app.world().resource::<FitState>().reach, 1.4);
+        assert_eq!(app.world().resource::<Time>().delta(), delta);
+        assert_eq!(app.world().resource::<Time>().elapsed(), delta);
+
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(90));
+        advance_hidden_poses(app.world_mut());
+        assert_eq!(app.world().resource::<FitState>().reach, 1.4);
     }
 
     #[test]

@@ -44,7 +44,9 @@ export async function measureDownlinkMbps(): Promise<number | null> {
         bytesAfterHalf += value.byteLength;
       }
     }
-    if (received < MIN_PROBE_BYTES || halfAt === null || bytesAfterHalf === 0) return null;
+    // A buffered read can cross the midpoint and leave just a few bytes.
+    // Timing that tail against the 1 ms floor would make a fast link look slow.
+    if (halfAt === null || bytesAfterHalf < MIN_PROBE_BYTES) return null;
     // A single read delivering the whole rest clamps to 1 ms; that reads "fast", which it is.
     const seconds = Math.max(performance.now() - halfAt, 1) / 1000;
     return (bytesAfterHalf * 8) / 1e6 / seconds;

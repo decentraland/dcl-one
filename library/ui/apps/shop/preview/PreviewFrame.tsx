@@ -187,14 +187,17 @@ const liveFor = (n: number, serialized: string, options: PreviewFrameOptions): L
   sentAt: performance.now(),
 });
 
-// A product change remounts the purchase UI. Keep only a finished Bevy frame across
-// that transition. The web Shop can also hold one suspended frame between visits.
+// A product change remounts the purchase UI. A card can pass its exact scene
+// to the detail while loading. Only finished frames can switch products.
 // A renderer without suspension support gets only the short product handoff.
 const HANDOFF_MS = 500;
 const CATALOG_MS = 15_000;
 const MAX_SCENES_PER_FRAME = 8;
 
+type CardLoad = { live: Live; drawn: boolean; canPark: boolean };
+
 type Parked = {
+  card?: CardLoad;
   node: HTMLIFrameElement;
   mount: Mount;
   held: Set<string>;
@@ -234,8 +237,18 @@ function SessionHost({ children, account }: { children: ReactNode; account: stri
     // A renderer that loses its device while parked reports the failure only once.
     const onMessage = (event: MessageEvent) => {
       const parked = stash.parked;
-      if (parked && event.source === parked.node.contentWindow && event.origin === new URL(parked.mount.base).origin && event.data?.type === "error") {
-        discard();
+      if (!parked || event.source !== parked.node.contentWindow || event.origin !== new URL(parked.mount.base).origin) return;
+      if (event.data?.type === "error") return discard();
+      // A card can finish between its removal and the detail committing its slot.
+      if (!parked.card) return;
+      const { live } = parked.card;
+      if (event.data?.type === "ready") live.ready = true;
+      if (event.data?.type === "started") live.engineUp = true;
+      if (event.data?.type === "load") {
+        live.answered = true;
+        live.awaiting = null;
+        parked.card.drawn = true;
+        parked.card.canPark = event.data.payload?.canPark === true;
       }
     };
     document.addEventListener("visibilitychange", check);
@@ -257,6 +270,7 @@ function SessionHost({ children, account }: { children: ReactNode; account: stri
 }
 
 type Props = {
+  card?: boolean;
   detailAccount?: string | null;
   options: PreviewFrameOptions;
   /** Each change after the first plays the emote again, through the preview's controller. */
@@ -302,7 +316,7 @@ type Props = {
   decorative?: boolean;
 };
 
-export default function PreviewFrame({ detailAccount, options, replay = 0, loadTimeoutMs, onLoad, onError, onReplaced, ambient = false, concealed = false, decorative = false }: Props) {
+export default function PreviewFrame({ card = false, detailAccount, options, replay = 0, loadTimeoutMs, onLoad, onError, onReplaced, ambient = false, concealed = false, decorative = false }: Props) {
   const frame = useRef<HTMLIFrameElement | null>(null);
   const slot = useRef<HTMLDivElement>(null);
   const session = useContext(DetailFrame);
@@ -332,6 +346,14 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
   const post = (type: string, payload: unknown) => frame.current?.contentWindow?.postMessage({ type, payload }, origin);
   const requests = useRef(0);
   const control = (method: string) => post("controller_request", { id: `shop-preview-${method}-${++requests.current}`, namespace: "emote", method, params: [] });
+  // A different product may inherit the frame while the previous emote is
+  // still playing. Restore sound only once the detail owns a drawn scene.
+  const restoreDetailSound = () => {
+    const node = frame.current;
+    if (card || !node?.hasAttribute("data-preview-card")) return;
+    node.removeAttribute("data-preview-card");
+    control("enableSound");
+  };
   const push = useRef(() => undefined as void);
   push.current = () => {
     const now = live.current;
@@ -378,10 +400,25 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
     let node: HTMLIFrameElement;
     let scenes = 1;
     drawn.current = false;
+    canPark.current = false;
     // React can reconnect this layout effect with its refs intact after hiding
     // a product. Neither a new boot nor a reused frame has answered this load.
     live.current = liveFor(mount.n, mount.serialized, mount.options);
-    if (previous && performance.now() < previous.deadline && previous.account === detailAccount && previous.node.isConnected && !needsMount(previous.mount, previous.held, mount.options)) {
+    const available = previous && performance.now() < previous.deadline && previous.account === detailAccount && previous.node.isConnected;
+    const continuing = available && previous.card?.live.delivered === mount.serialized ? previous.card : null;
+    if (available && continuing) {
+      node = previous.node;
+      target.moveBefore(node, null);
+      scenes = previous.scenes;
+      live.current = { ...continuing.live, n: mount.n };
+      drawn.current = continuing.drawn;
+      canPark.current = continuing.canPark;
+      if (continuing.drawn) {
+        queueMicrotask(() => {
+          if (frame.current === node && live.current.delivered === latest.current) callbacks.current.onLoad("bevy");
+        });
+      }
+    } else if (available && (!previous.card || previous.card.drawn) && !needsMount(previous.mount, previous.held, mount.options)) {
       node = previous.node;
       target.moveBefore(node, null);
       scenes = previous.scenes + 1;
@@ -406,15 +443,17 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
       frame.current = null;
       const host = stash.host.current;
       // Bound retained engine assets even on a long run through the carousel.
-      if (document.hidden || !host?.isConnected || !node.isConnected || !drawn.current || live.current.awaiting !== null || scenes >= MAX_SCENES_PER_FRAME) {
+      const transfer = card && (drawn.current || live.current.awaiting !== null);
+      const finished = drawn.current && live.current.awaiting === null;
+      if (document.hidden || !host?.isConnected || !node.isConnected || (!transfer && !finished) || scenes >= MAX_SCENES_PER_FRAME) {
         node.remove();
         return;
       }
-      const suspend = stash.catalog && canPark.current;
+      const suspend = !transfer && stash.catalog && canPark.current;
       const duration = suspend ? CATALOG_MS : HANDOFF_MS;
       if (suspend) {
         node.contentWindow?.postMessage({ type: "park" }, origin);
-      } else {
+      } else if (!transfer) {
         node.contentWindow?.postMessage({ type: "controller_request", payload: { id: "shop-handoff", namespace: "emote", method: "pause", params: [] } }, origin);
       }
       discardParked(stash);
@@ -424,15 +463,44 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
       host.style.height = `${height}px`;
       if (document.activeElement === node) node.blur();
       host.moveBefore(node, null);
-      const timer = window.setTimeout(() => {
-        if (stash.parked?.node === node) {
-          stash.parked = undefined;
-          node.remove();
+      const pending = transfer ? { live: live.current, drawn: drawn.current, canPark: canPark.current } : undefined;
+      const expire = () => {
+        const parked = stash.parked;
+        if (parked?.node !== node) return;
+        // Allow a short same-scene handoff without waking or replaying the
+        // outfit. After that, only a finished, pausable engine may stay.
+        const remaining = parked.deadline + CATALOG_MS - HANDOFF_MS - performance.now();
+        if (stash.catalog && parked.card?.drawn && parked.card.canPark && remaining > 0) {
+          parked.card = undefined;
+          node.contentWindow?.postMessage({ type: "park" }, origin);
+          parked.deadline += CATALOG_MS - HANDOFF_MS;
+          parked.timer = window.setTimeout(expire, remaining);
+        } else {
+          discardParked(stash);
         }
-      }, duration);
-      stash.parked = { node, mount, deadline: performance.now() + duration, held: live.current.held, account: detailAccount, scenes, timer };
+      };
+      const timer = window.setTimeout(expire, duration);
+      stash.parked = { node, mount, card: pending, deadline: performance.now() + duration, held: live.current.held, account: detailAccount, scenes, timer };
     };
-  }, [handoff, mount, origin, detailAccount]);
+  }, [handoff, mount, origin, detailAccount, card]);
+
+  // Keep the frame muted across the gap between a card and its destination.
+  useLayoutEffect(() => {
+    const node = frame.current;
+    if (!node || !mount.options.bevy) return;
+    if (!card) {
+      if (drawn.current) restoreDetailSound();
+      return;
+    }
+    node.setAttribute("data-preview-card", "");
+    const hide = () => node.contentDocument?.querySelector(".ui")?.setAttribute("hidden", "");
+    hide();
+    node.addEventListener("load", hide);
+    return () => {
+      node.removeEventListener("load", hide);
+      node.contentDocument?.querySelector(".ui")?.removeAttribute("hidden");
+    };
+  }, [card, mount, detailAccount]);
 
   useLayoutEffect(() => {
     // A frame built or reused by hand carries this host's attributes, not the last one's; a change to them leaves it in
@@ -501,6 +569,7 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
         }
         if (!answersEveryReload(mount.options) || answeredFor === null || answeredFor === latest.current || failedToStart) {
           if (type === "load") {
+            restoreDetailSound();
             if (callbacks.current.ambient) control("disableSound");
             const renderer = payload?.renderer;
             callbacks.current.onLoad(renderer === "unity" || renderer === "babylon" || renderer === "bevy" ? renderer : undefined);
@@ -514,7 +583,7 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [origin, mount]);
+  }, [origin, mount, card]);
 
   useEffect(() => {
     if (loadTimeoutMs === undefined) return;
@@ -529,7 +598,11 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
       timer = undefined;
       expired = true;
       const now = live.current;
-      if (now.n === mount.n && !now.answered) callbacks.current.onError("The preview did not load in time.");
+      if (now.n === mount.n && !now.answered) {
+        // A timed-out card must not offer its stalled load to the detail.
+        if (card) now.awaiting = null;
+        callbacks.current.onError("The preview did not load in time.");
+      }
     };
     const run = () => {
       since = performance.now();
@@ -551,7 +624,7 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
       document.removeEventListener("visibilitychange", onVisibility);
       window.clearTimeout(timer);
     };
-  }, [mount, loadTimeoutMs]);
+  }, [mount, loadTimeoutMs, card]);
 
   useEffect(() => {
     if (!decorative) return;

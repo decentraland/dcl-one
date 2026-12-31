@@ -813,6 +813,12 @@ function cameraCall(cmd) {
 async function apply(prepared) {
   if (!state.engineReady) return;
   const o = options();
+  // Silence a catalogue card before its emote can start, including when a
+  // parked detail wakes here. The detail host restores sound on transfer.
+  if (state.bridgeSound && window.frameElement?.hasAttribute('data-preview-card')) {
+    state.bridgeSound = false;
+    ui.sound();
+  }
   state.applyRuns += 1;
   const run = (async () => {
     state.loadSent = false;
