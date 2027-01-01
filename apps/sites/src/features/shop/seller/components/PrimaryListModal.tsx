@@ -31,6 +31,7 @@ import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { legacyConflict, listingRefused, postListingWithRetry } from "../lib/import";
 import { findItemListing } from "../lib/itemListing";
+import { reportItemListed, reportListingFailed } from "../../market/lib/funnelEvents";
 import { settleMoving } from "../lib/movingListings";
 import { markListingCancelled } from "../../market/lib/dead-listings";
 import { liveWhile, type ReviewToken } from "@shop/model/review";
@@ -224,8 +225,10 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), edit, on
     let approvalNotShown = false;
     let sent = false;
     let unanswered = false;
+    let failure: unknown = null;
+    const listedAt = value;
     void (async () => {
-      const done = await write.run(replaces ? (inApp ? REMOVING : CONFIRM_REMOVAL) : edit ? REPRICING : "Enabling sales for this collection…", "On sale.", async (progress, attempt) => {
+      const done = await write.run(replaces ? (inApp ? REMOVING : CONFIRM_REMOVAL) : edit ? REPRICING : "Enabling sales for this collection…", "On sale.", (progress, attempt) => (async () => {
         const review = replaces ? liveWhile(attempt, signedIn) : attempt;
         if (replaces) {
           await takeDown(paying ?? provider, !!paying, review, () => progress(REMOVING)).catch((e: unknown) => {
@@ -296,9 +299,14 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), edit, on
         await qc.invalidateQueries({ queryKey: ["store-sale-state"] });
         await qc.invalidateQueries({ queryKey: ["collection-sale-state"] });
         return created.id;
-      }, exit);
+      })().catch((e: unknown) => {
+        failure = e;
+        throw e;
+      }), exit);
       // Not a failure to show: the dialog changed to the approval it needs.
-      if (!done && (approvalNotShown || standing || unanswered)) write.reset();
+      if (done) void reportItemListed({ contract: item.contractAddress, itemId: item.blockchainItemId, priceCredits: listedAt });
+      else if (approvalNotShown || standing || unanswered) write.reset();
+      else void reportListingFailed(failure);
     })();
   }
 

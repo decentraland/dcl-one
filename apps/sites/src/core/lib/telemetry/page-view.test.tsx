@@ -121,9 +121,24 @@ describe("usePageView", () => {
     await waitFor(() => expect(names()).toEqual(["/events"]));
   });
 
-  it("sends nothing on surfaces the legacy site never served, the Shop included", async () => {
-    const router = setup(undefined, "/shop/items");
-    for (const path of ["/marketplace/browse", "/builder/collections", "/play", "/creator-hub/x", "/SHOP/items", "/docs/sdk/intro"]) {
+  it("sends the Shop's pages' views to the Shop's source, never to the Sites one", async () => {
+    const router = setup({ sid: "sid-1", analyticsUserId: "0xabc" }, "/shop/items");
+    await waitFor(() => expect(page).toHaveBeenCalledTimes(1));
+    await act(() => router.navigate("/shop/items?sort=newest"));
+    await act(() => router.navigate("/Shop/cart"));
+    await act(() => router.navigate("/shop-native"));
+    await act(() => router.navigate("/create"));
+    await waitFor(() => expect(page).toHaveBeenCalledTimes(3));
+    expect(page.mock.calls).toEqual([
+      ["/shop/items", {}, { sid: "sid-1", source: "shop", userId: "0xabc" }],
+      ["/Shop/cart", {}, { sid: "sid-1", source: "shop", userId: "0xabc" }],
+      ["/create", {}, { sid: "sid-1", userId: "0xabc" }],
+    ]);
+  });
+
+  it("sends nothing on surfaces the legacy site never served", async () => {
+    const router = setup(undefined, "/shop-native");
+    for (const path of ["/marketplace/browse", "/builder/collections", "/play", "/creator-hub/x", "/marketplace-native", "/docs/sdk/intro"]) {
       await act(() => router.navigate(path));
     }
     await act(() => router.navigate("/create"));
@@ -163,7 +178,7 @@ describe("usePageView", () => {
   it("sends a page again after leaving through an excluded surface and coming back", async () => {
     const router = setup(undefined, "/events");
     await waitFor(() => expect(page).toHaveBeenCalledTimes(1));
-    await act(() => router.navigate("/shop/items"));
+    await act(() => router.navigate("/builder/collections"));
     await act(() => router.navigate("/events"));
     await waitFor(() => expect(names()).toEqual(["/events", "/events"]));
   });

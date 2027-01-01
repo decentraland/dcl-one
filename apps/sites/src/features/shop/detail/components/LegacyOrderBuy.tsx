@@ -69,6 +69,8 @@ import { CHECKING_MANA, ManaPaymentNote, useManaPayment } from "./ManaPayment";
 import { CHECKING_FEE, useWalletFee, WalletFeeNote } from "./WalletFee";
 import { ManaPurchaseSteps, movedTo, purchaseFrame, purchaseOf, purchaseStatus, type PurchaseUnderWay } from "./ManaPurchaseSteps";
 import type { LegacyOrderRef } from "@shop/detail/api";
+import { landCategoryOf } from "@shop/land/contracts";
+import { heldManaRate, manaUsd, newCheckoutId, reportPurchaseCompleted, reportSafely, reportPurchaseEnded, reportPurchaseStopped, tokenLine, useBuyWindowOpened } from "../../market/lib/funnelEvents";
 
 export type LegacyOrderBuyProps = {
   name: string;
@@ -205,6 +207,9 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     if (!busy) onClose();
   };
   const isName = isNameRegistrar(contractAddress);
+  // The token as its purchase events name it, at the order's price.
+  const sold = () => tokenLine({ contract: contractAddress, tokenId, category: display?.category ?? landCategoryOf(contractAddress)?.category ?? (isName ? "ens" : null), priceWei: price, usd: manaUsd(price, heldManaRate(qc, chainId)) });
+  useBuyWindowOpened(sold());
   const assign = useAssignName(phase.kind === "success" && isName ? { name, account: buyer.current } : null, close);
   // What stopped the purchase may be over by now, or not: the seller's permission is read again with it.
   const retry = () => {
@@ -224,6 +229,8 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   }
   useLeaveHold(busy);
 
+  // Names this press of the buy button on its purchase events; none for a purchase found already sent.
+  const checkoutId = useRef<string | null>(null);
   /** Why it failed, true also when an earlier purchase of it bought it. */
   const told = (message: string) => (overEarlier.current ? message.replace(/\b(nothing) was bought\b/gi, "$1 new was bought") : message);
 
@@ -235,6 +242,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
 
   function bought(hash: string) {
     setPhase({ kind: "success", txHash: hash });
+    reportSafely(() => reportPurchaseCompleted({ checkoutId: checkoutId.current ?? newCheckoutId(), lines: [sold()], paymentType: "mana", transactionHash: hash }));
     // The order spent MANA: the balances, the token and the buyer's lists are read again.
     invalidateAfterPurchase(qc, { contractAddress, tokenId });
     if (buyer.current && confirmBought({ kind: "token", contractAddress, tokenId, hash, tradeId: null }, buyer.current, chainId)) {
@@ -251,6 +259,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   async function buy({ paid, paying, exits = {} }: { paid?: Step; paying?: Eip1193Provider; exits?: Partial<Record<Step, Exit>> } = {}) {
     const from = paying ?? provider;
     if (!ready || !mana.covers || fee.short || fee.reading || seller.reading || !from || busy || !wallet.account) return;
+    checkoutId.current = newCheckoutId();
     const spender = LEGACY_MARKETPLACE[chainId]?.address ?? null;
     setPhase(purchaseOf({ name, price, chainId, spender: spender ?? order.marketplaceAddress, paysToAuthorize: paid === "approval" }));
     let sent: string | null = null;
@@ -303,6 +312,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           return ended({ kind: "unknown", step, relayed: true });
         }
         if (earlierUntold(e)) return ended({ kind: "error", busy: true, message: e.message });
+        if (e instanceof MetaTransactionError || noFundsForFee(e)) void reportPurchaseStopped(e, undefined, checkoutId.current);
         if (e instanceof MetaTransactionError) return ended(overEarlier.current && step === "sale" && relayRejectsCall(e) ? mayBeBought() : { kind: "error", message: told(relayFailure(e, step)) });
         if (noFundsForFee(e)) return ended({ kind: "error", message: told(`You don't have enough ${gasTokenSymbol(chainId)} for the network fee. Nothing was bought.`) });
       }
@@ -314,6 +324,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       if (failure.kind === "error") {
         fee.reread();
         stopBuying(token, asked.buyer);
+        void reportPurchaseStopped(e, undefined, checkoutId.current);
       }
       setPhase(doubted ? mayBeBought() : failure.kind === "error" ? { ...failure, message: told(failure.message) } : { ...failure, look: () => lookAtPurchase(failure, asked) });
       if (failure.kind === "pending") {
@@ -340,6 +351,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
         if (buyer.current) stopBuying(token, buyer.current);
         // One replaced in the wallet says nothing of the listing, nor of the earlier one.
         if (overEarlier.current && confirming.kind === "pending") return setPhase(end === "dropped" ? { kind: "unknown", step: "sale", relayed: false } : mayBeBought());
+        if (confirming.kind === "pending") void reportPurchaseEnded("reverted", undefined, checkoutId.current);
         setPhase({ kind: "error", message: told(endedText(confirming.kind, end)) });
       } else if (confirming.kind === "pending") bought(confirming.txHash);
       // The purchase itself is the buyer's to confirm again: the listing may have changed while the approval confirmed. Its

@@ -81,6 +81,7 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { CreditsAmount, ManaAmount } from "../discovery/components/PriceTag";
 import styles from "@dcl/one-ui/apps/shop/ShopNameBuyModal.module.css";
 import "./names.css";
+import { creditsToUsd, newCheckoutId, reportNameBought, reportNameCheckoutClicked, reportNamePurchased } from "../market/lib/funnelEvents";
 
 type Rail = "credits" | "mana" | "mixed";
 /** Confirm; Buy Credits (`packs`), its order being created (`ordering`) and, back from the checkout, Credits added
@@ -258,6 +259,8 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const [firstStep, setFirstStep] = useState<"clear" | "approve">("approve");
   const [stepDone, setStepDone] = useState(false);
   const started = useRef(false);
+  // The Credits and MANA split the purchase ran with: the balances reload after it, which changes the one offered.
+  const paid = useRef<typeof mixed>(null);
   // The buyer's confirmation (`@shop/model/review`), begun on Buy and ended when the dialog goes.
   const attempts = useReviewAttempts();
   // Only the purchase holds the dialog open. A Credits order being created can still be left: closing ends its attempt,
@@ -441,9 +444,14 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
 
   /** The credit of a purchase sent and not known to be done: once it is, it no longer shows as on hold. */
   const creditSent = useRef<string | null>(null);
+  // Names this press of the buy button on its purchase event.
+  const checkoutId = useRef<string | null>(null);
   async function buy() {
     if (started.current || !matches || !chosenReady || !wallet.account) return;
     started.current = true;
+    checkoutId.current = newCheckoutId();
+    void reportNameCheckoutClicked(name, rail !== "mana");
+    paid.current = rail === "mixed" ? mixed : null;
     setPaidWith(rail);
     setBuyer(rail === "mana" ? wallet.signer : wallet.account);
     setStepDone(false);
@@ -947,6 +955,24 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   useEffect(() => {
     if (phase === "success" && buyer) confirmBought({ kind: "name", name }, buyer, ethChain);
   }, [phase, buyer, name, ethChain]);
+  const told = useRef(false);
+  useEffect(() => {
+    if (phase !== "success" || !paidWith || told.current) return;
+    told.current = true;
+    void reportNameBought({ name, rail: paidWith, txHash });
+  }, [phase, paidWith, name, txHash]);
+  // Paid for, registered or still being registered: the purchase event, once, with what this rail charged.
+  const paidFor = useRef(false);
+  useEffect(() => {
+    if ((phase !== "success" && phase !== "pending") || !paidWith || paidFor.current) return;
+    paidFor.current = true;
+    const leg = paidWith === "mixed" ? paid.current : null;
+    const credits = paidWith === "mana" ? null : leg ? leg.credits : priceCredits;
+    const manaWei = paidWith === "credits" ? null : leg ? leg.manaWei : manaQuote;
+    const manaUsdCents = manaOpt?.quote?.method === "mana" ? manaOpt.quote.usdCents : undefined;
+    const usd = paidWith !== "mana" ? (credits === null ? null : creditsToUsd(credits)) : typeof manaUsdCents === "number" ? manaUsdCents / 100 : priceCredits === null ? null : creditsToUsd(priceCredits);
+    void reportNamePurchased({ checkoutId: checkoutId.current ?? newCheckoutId(), rail: paidWith, credits, manaWei, usd, txHash, settlement: phase === "success" ? "registered" : "pending" });
+  }, [phase, paidWith, txHash, priceCredits, manaQuote, manaOpt]);
   const assign = useAssignName(phase === "success" ? { name, account: buyer } : null, onClose);
   const myItems = (
     <Button size="lg" viewport="responsive" variant={phase === "success" && !assign.action ? undefined : "secondary"} onClick={() => navigate("/shop/my-items")}>

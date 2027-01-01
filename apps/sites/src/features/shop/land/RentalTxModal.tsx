@@ -21,6 +21,7 @@ import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, Pr
 import { useShopAccountKind } from "../market/components/kit";
 import { TokenAsset } from "../market/components/tokenDialog";
 import { reportShopFailure } from "../market/lib/failureReport";
+import { reportRentalClaimed } from "../market/lib/funnelEvents";
 
 export type RentalTxKind = "claim" | "remove";
 
@@ -93,6 +94,7 @@ function RentalTxDialog({ kind, asset, rental, account, provider, client, onClos
       // Gone meanwhile: the page watches what was sent, and tells how it ended.
       if (signal.aborted) return;
       setStage(null);
+      if (kind === "claim") void reportRentalClaimed({ nftId: rental.nftId, rentalId: rental.id });
       onDone(out.rental);
     } catch (e) {
       if (signal.aborted && submitted) return;

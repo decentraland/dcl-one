@@ -30,6 +30,7 @@ import { subCategoryLabel } from "@shop/discovery/lib/categories";
 import type { ShopClient } from "@shop/api/shop";
 import { shopFlags } from "@dcl/one-ui/apps/shop/flags";
 import "./search.css";
+import { reportSearchAll, reportSearchResult, reportSearchResultClicked, reportSuggestionClicked } from "@/features/shop/market/lib/funnelEvents";
 import { sitesShopClient } from "@/data/lib/auth/shop-client";
 
 const DEBOUNCE_MS = 200;
@@ -116,7 +117,11 @@ export default function SearchDropdown({ debounceMs = DEBOUNCE_MS, client = site
     setState((s) => ({ ...s, loading: true, error: false }));
     const timer = setTimeout(() => {
       fetchSuggestions(query, {}, readOptions(controller.signal)).then(
-        (data) => !controller.signal.aborted && setState({ query, data, loading: false, error: false }),
+        (data) => {
+          if (controller.signal.aborted) return;
+          setState({ query, data, loading: false, error: false });
+          void reportSearchResult({ searchTerm: query, items: data.items.map((item) => item.id), collections: data.collections.map((col) => col.contractAddress) });
+        },
         (e) => !controller.signal.aborted && (e as { name?: string })?.name !== "AbortError" && setState({ query, data: EMPTY_SUGGESTIONS, loading: false, error: true }),
       );
     }, debounceMs);
@@ -159,7 +164,7 @@ export default function SearchDropdown({ debounceMs = DEBOUNCE_MS, client = site
       return [...recents, ...popular];
     }
     const out: ShopSearchRow[] = [];
-    for (const f of facets) {
+    for (const [position, f] of facets.entries()) {
       out.push({
         id: suggestionRowId("facet", facetId(f)),
         kind: "facet",
@@ -168,10 +173,13 @@ export default function SearchDropdown({ debounceMs = DEBOUNCE_MS, client = site
         title: facetLabel(f),
         sub: facetPath(f) || undefined,
         thumb: <FacetThumb facet={f} />,
-        activate: () => go(facetUrl(f)),
+        activate: (via) => {
+          void reportSuggestionClicked({ query, type: "facet", position, via, facetKind: f.kind, facetKey: f.key });
+          go(facetUrl(f));
+        },
       });
     }
-    for (const item of data.items) {
+    for (const [position, item] of data.items.entries()) {
       const path = detailRouteFor(item);
       out.push({
         id: suggestionRowId("item", item.id),
@@ -188,20 +196,29 @@ export default function SearchDropdown({ debounceMs = DEBOUNCE_MS, client = site
             rarity={entryRarity(item.rarity)}
           />
         ),
-        activate: () => path && go(path),
+        activate: (via) => {
+          if (!path) return;
+          void reportSuggestionClicked({ query, type: "item", position, via, itemId: item.id });
+          void reportSearchResultClicked({ searchTerm: query, position, itemId: item.id });
+          go(path);
+        },
       });
     }
-    for (const col of data.collections) {
+    for (const [position, col] of data.collections.entries()) {
       out.push({
         id: suggestionRowId("collection", col.contractAddress),
         kind: "collection",
         section: "collections",
         label: col.name,
         entry: <CollectionEntry readOptions={readOptions} contractAddress={col.contractAddress} name={col.name} query={query} creator={byCreator(col.creator, col.creatorName)} />,
-        activate: () => go(`${SHOP_BASE}/collection/${col.contractAddress}`),
+        activate: (via) => {
+          void reportSuggestionClicked({ query, type: "collection", position, via, contract: col.contractAddress });
+          void reportSearchResultClicked({ searchTerm: query, position, collection: col.contractAddress });
+          go(`${SHOP_BASE}/collection/${col.contractAddress}`);
+        },
       });
     }
-    for (const cr of data.creators) {
+    for (const [position, cr] of data.creators.entries()) {
       out.push({
         id: suggestionRowId("creator", cr.address),
         kind: "creator",
@@ -213,11 +230,18 @@ export default function SearchDropdown({ debounceMs = DEBOUNCE_MS, client = site
             {cr.face ? <img src={cr.face} alt="" /> : null}
           </span>
         ),
-        activate: () => go(`${SHOP_BASE}/items/creator/${cr.address}`),
+        activate: (via) => {
+          void reportSuggestionClicked({ query, type: "creator", position, via });
+          void reportSearchResultClicked({ searchTerm: query, position });
+          go(`${SHOP_BASE}/items/creator/${cr.address}`);
+        },
       });
     }
     if (data.total > 0)
-      out.push({ id: suggestionRowId("see-all", query), kind: "see-all", section: "see-all", label: t("search.seeAll", { count: data.total.toLocaleString() }), activate: () => submit(query) });
+      out.push({ id: suggestionRowId("see-all", query), kind: "see-all", section: "see-all", label: t("search.seeAll", { count: data.total.toLocaleString() }), activate: () => {
+        void reportSearchAll(query);
+        submit(query);
+      } });
     return out;
   }, [query, recent, facets, data, go, submit, readOptions]);
 
@@ -234,7 +258,10 @@ export default function SearchDropdown({ debounceMs = DEBOUNCE_MS, client = site
       setOpen(true);
       setActive(action.index);
     } else if (action.type === "activate") rows[active]?.activate("keyboard");
-    else if (action.type === "submit") submit(value);
+    else if (action.type === "submit") {
+      if (query) void reportSearchAll(query);
+      submit(value);
+    }
     else if (action.type === "close") setOpen(false);
     else if (action.type === "clear") clear();
   };

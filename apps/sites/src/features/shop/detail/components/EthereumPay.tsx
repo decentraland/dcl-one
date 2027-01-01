@@ -25,6 +25,7 @@ import { purchaseKey, venueOf, type EthereumPurchase } from "../../market/ethere
 import { fetchTrade, type Trade } from "../../market/lib/trades";
 import { BoughtName } from "./BoughtName";
 import { readsAgainOnOpen, tradeFault, type EthereumListing } from "../lib/ethereumPay";
+import { manaUsd, newCheckoutId, reportPurchaseCompleted, reportSafely, reportPurchaseEnded, tokenLine, useBuyWindowOpened } from "../../market/lib/funnelEvents";
 
 export type EthereumPayListing = EthereumListing & {
   /** What the order asks, in MANA. A trade is its own price: this is then the page's reading of it. */
@@ -37,6 +38,11 @@ export type EthereumPayListing = EthereumListing & {
   /** An Estate's parcels, as the page shows them: one that holds any others isn't what the buyer saw. */
   parcels?: readonly { x: number; y: number }[];
 };
+
+/** The failed sends already reported as purchases that failed. */
+const reportedFailures = new WeakSet<object>();
+// The purchases already reported, by transaction: a finished one opened again is not sent twice.
+const reportedPurchases = new Set<string>();
 
 /** A purchase found again in what this browser keeps, with no listing: it can be followed, not made. */
 export type KeptPurchase = Extract<EthereumPurchase, { kind: "kept" }>;
@@ -201,13 +207,33 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
   useLeaveHold(view.mustStayOpen);
   // Once per opening, with the dialog open or closed.
   const bought = useRef(false);
+  // Names the press of the confirm button on its purchase events; none for a purchase found already sent.
+  const checkoutId = useRef<string | null>(null);
   const complete = view.send?.kind === "complete";
+  // The token as its purchase events name it, at the price it sold for, else the listing's.
+  const sold = (priceWei: bigint | null) =>
+    tokenLine({ contract: token.contractAddress, tokenId: token.tokenId, category: landCategoryOf(token.contractAddress)?.category ?? (isNameRegistrar(token.contractAddress) ? "ens" : null), priceWei, usd: manaUsd(priceWei, view.usd.mana) });
+  useBuyWindowOpened(purchase !== null && purchase.kind !== "kept" ? sold(listing?.price ?? null) : null, open);
   useEffect(() => {
     if (!complete || bought.current) return;
     bought.current = true;
+    const price = view.send?.kind === "complete" ? (view.send.price ?? null) : null;
+    reportSafely(() => {
+      const hash = view.txUrl?.match(/0x[0-9a-fA-F]{64}/)?.[0] ?? null;
+      if (hash && reportedPurchases.has(hash)) return;
+      if (hash) reportedPurchases.add(hash);
+      return reportPurchaseCompleted({ checkoutId: checkoutId.current ?? newCheckoutId(), lines: [sold(price ?? listing?.price ?? null)], paymentType: "mana", transactionHash: hash });
+    });
     invalidateAfterPurchase(qc, { contractAddress: token.contractAddress.toLowerCase(), tokenId: token.tokenId });
     onBought();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the purchase completes
   }, [complete, qc, token, onBought]);
+  const failed = open && view.send?.kind === "failed" ? view.send : null;
+  useEffect(() => {
+    if (!failed || reportedFailures.has(failed)) return;
+    reportedFailures.add(failed);
+    void reportPurchaseEnded(failed.reason === "rejected" ? "refused" : failed.reason, undefined, checkoutId.current);
+  }, [failed]);
 
   // The switch going off empties the hook: what this account sent stays on screen as last known. Another account, or
   // none, never sees it.
@@ -312,7 +338,10 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
         usd={view.usd}
         blocked={reported ? "reported" : changed ? "changed" : view.historyBlocked ? "history" : null}
         busy={view.busy}
-        onConfirm={() => press(() => view.confirm(unreported))}
+        onConfirm={() => {
+          checkoutId.current = newCheckoutId();
+          press(() => view.confirm(unreported));
+        }}
         onClose={wait}
       />
     );

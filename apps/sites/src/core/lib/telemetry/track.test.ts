@@ -679,6 +679,9 @@ describe("page, identify, gates and the telemetry client (fetch mocked)", () => 
 
   it("redacts credential paths in any case and with a trailing slash, and the wallet in a confirmation link's query", () => {
     expect(withoutSensitivePath("/CAST/S/live-key/")).toBe("/cast/s/:key/");
+    expect(withoutSensitivePath("/shop/accounts/0xAbC123")).toBe("/shop/accounts/:address");
+    expect(withoutSensitivePath("/Shop/Items/Creator/0xabc123?sort=newest")).toBe("/shop/Items/Creator/:address?sort=newest");
+    expect(withoutSensitivePath("/shop/items/outfits/12")).toBe("/shop/items/outfits/12");
     expect(withoutSensitivePath("/Account/Confirm-Email/CODE-1/")).toBe("/account/Confirm-Email/:code/");
     expect(withoutSensitivePath("/Invite/0xabcdef0123456789abcdef0123456789abcdef01")).toBe("/invite/:referrer");
     expect(withoutSensitivePath("/invite")).toBe("/invite");

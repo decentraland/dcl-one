@@ -82,6 +82,7 @@ import { patchManageCaches } from "../lib/manage-cache";
 import { dateAhead, forResale, resaleEnded, resaleHolds, reviewResale } from "../lib/resaleAuthority";
 import { usePreparedListing } from "../lib/usePreparedListing";
 import styles from "./TokenSell.module.css";
+import { reportResalePublished } from "../../market/lib/funnelEvents";
 
 const DAY = 86_400_000;
 const DEFAULT_EXPIRATION_DAYS = 30;
@@ -603,6 +604,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       const created = await postListingWithRetry(trade, { review, cancelledOrder });
       patchManageCaches(qc, { address: account, contractAddress: token.contractAddress, chainId: token.chainId, tokenId: token.tokenId, category: token.category }, { kind: "listed", price: { kind: "mana", wei: amount }, tradeId: created.id });
       setPhase({ kind: "done", wei: amount });
+      void reportResalePublished({ category: token.category, tokenId: token.tokenId, priceWei: amount });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
     } catch (thrown) {
       // Its new owner ended the confirmation.

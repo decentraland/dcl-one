@@ -2,13 +2,14 @@
 //       app/src/components/CreatorBadge/CreatorBadge.tsx;
 //       shop@2d3bf62:app/src/hooks/useFavoriteCount.ts, app/src/components/CreatorName/CreatorName.tsx
 
-import { lazy, Suspense, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 import { rarityDescription, rarityLabel } from "@shop/discovery/lib/rarity";
 import { Button, ShopCard, ShopCardFavorite, ShopCart, ShopCreatorBadge, ShopView, Skeleton, shopCreditsCoinUrl, useShopQuery, useThumbnailPublicBase } from "@dcl/one-ui";
 
 import { initialPreviewDecision } from "../../detail/lib/previewDevice";
-import { CardLink, DetailItem } from "./CardLink";
+import { CardLink, DetailItem, DetailPlace } from "./CardLink";
+import { reportCartAdd } from "../../market/lib/funnelEvents";
 import { shopCartDrawer } from "@shop/cart/drawer";
 import { cartLineId } from "@shop/cart/store";
 import { shopCart, useCart, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -62,7 +63,7 @@ export type AssetCardProps = {
 
 /** What the cart reads of an item: its asset, its listing and how the cart shows it. */
 export type CartSource = Pick<CatalogItem, "contractAddress" | "chainId" | "itemId" | "name" | "thumbnail" | "category" | "rarity" | "creator" | "priceCredits"> &
-  Partial<Pick<CatalogItem, "tokenId" | "tradeId" | "acquisition" | "wearableCategory" | "urn" | "available">>;
+  Partial<Pick<CatalogItem, "tokenId" | "tradeId" | "acquisition" | "wearableCategory" | "urn" | "available" | "isSmart">>;
 
 export function assetOf(item: Pick<CatalogItem, "contractAddress" | "chainId" | "itemId" | "tokenId">): AssetId | null {
   const contract = parseEvmAddress(item.contractAddress);
@@ -93,6 +94,7 @@ export function cartInputFor(item: CartSource, source?: string) {
       urn: item.urn,
       href: detailRouteFor(item) ?? undefined,
       ...(item.priceCredits > 0 ? { priceCredits: item.priceCredits } : {}),
+      ...(typeof item.isSmart === "boolean" ? { isSmart: item.isSmart } : {}),
     },
     provenance: source ? { source } : {},
     available: item.tokenId ? 1 : (item.available ?? null),
@@ -184,6 +186,7 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
   const [thumbFailures, setThumbFailures] = useState(0);
   const thumbSource = item.thumbnail ? (thumbFailures ? item.thumbnail : publicThumbnail(item.thumbnail, 320, thumbnailBase)) : undefined;
   const early = position !== undefined && position < 10;
+  const place = useMemo(() => ({ source, position }), [source, position]);
   // A browse card, in either mode (a creator's unlisted items and the off-catalogue grids are view cards), says
   // NOT FOR SALE for a mint with no copies left, as upstream's AssetCard: to a buyer the two mean the same.
   // The outfit pages, which read cardPrice directly, keep upstream's SOLD OUT.
@@ -221,7 +224,9 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
     e.stopPropagation();
     if (!input || cartFull) return;
     const before = line?.quantity ?? 0;
-    const after = shopCart.add(input).quantity;
+    const held = shopCart.add(input);
+    const after = held.quantity;
+    if (after > before) reportCartAdd(shopCart, held, source);
     if (after > before) shopCartDrawer.added();
     else shopCartDrawer.open();
   };
@@ -260,6 +265,7 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
   // chunks one import level at a time.
   return (
     <DetailItem.Provider value={item}>
+      <DetailPlace.Provider value={place}>
       <ShopCard
         variant="catalogue"
         onPointerEnter={(event) => {
@@ -421,6 +427,7 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
           ) : null
         }
       />
+      </DetailPlace.Provider>
     </DetailItem.Provider>
   );
 }

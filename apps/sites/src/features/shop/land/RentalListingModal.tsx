@@ -43,6 +43,7 @@ import { dateAfterToday, dateInputMs, dateInputValue } from "../market/pages/tok
 import styles from "../seller/pages/TokenSell.module.css";
 import rentStyles from "./RentOnEthereum.module.css";
 import "./land.css";
+import { reportRentalUpserted } from "../market/lib/funnelEvents";
 
 export type RentalListingAsset = { chainId: number; contractAddress: string; tokenId: string; openRentalId: string | null; name: string; image: string };
 
@@ -206,6 +207,15 @@ function RentalListingDialog({
         expiresAt: expiryMs,
         client,
         reader,
+      });
+      void reportRentalUpserted({
+        nftId: created.nftId,
+        assetType: category === "estate" ? "estate" : "parcel",
+        rentalId: created.id,
+        pricePerDay: created.periods[0]?.pricePerDay ?? "",
+        operation: editing ? "edit" : "create",
+        periods: created.periods.map((period) => period.maxDays).join(","),
+        expiresAt: created.expiration,
       });
       onDone(created);
     });

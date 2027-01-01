@@ -12,6 +12,7 @@ import { assignName, claimedName, type AssignNameResult } from "@/data/lib/catal
 import { activeProfileQuery } from "@/data/lib/profile/active-profile";
 import { profileKeys } from "@/data/lib/profile/queries";
 import { DialogBody, DialogButton, DialogCtas, DialogShell, LoadingBody, PendingBody, ProcessingBody } from "../checkout/components/CheckoutDialog";
+import { reportAvatarNameSet } from "../market/lib/funnelEvents";
 
 const TITLE = "Assign to avatar";
 
@@ -45,6 +46,7 @@ function AssignNameDialog({ name, account, onBack, onClose }: { name: string; ac
     const identity = getIdentity();
     const result = identity ? await assignName(identity, account, name, row.id).catch(() => "failed" as const) : "session";
     if (result === "assigned") {
+      void reportAvatarNameSet(name);
       void renameProfileIdentity(queries, account, name);
       void queries.invalidateQueries({ queryKey: profileKeys.profile(account) });
     }

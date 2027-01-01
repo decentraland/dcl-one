@@ -1227,6 +1227,39 @@ describe("Buy now's dialog", () => {
     expect(demo.relay.posts.map(relayedApproval).filter((a) => a !== null)).toEqual([{ owner: BOOK.buyer.toLowerCase(), spender: manager, amount: 17n * 10n ** 17n }]);
   });
 
+  it("the window opening sends Shop Started Checkout, before anything is pressed, and the split's purchase is sent once it settles", async () => {
+    const events: Array<Record<string, any>> = [];
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/internal/session") return Promise.resolve(Response.json({ sid: "sid-example" }));
+      if (!/\/v1\/track$/.test(url)) return real(input, init);
+      events.push(JSON.parse(String(init?.body)));
+      return Promise.resolve(new Response(null, { status: 200 }));
+    });
+    Object.assign(window, { __DCL_PUBLIC__: { SHOP_SEGMENT_WRITE_KEY: "shop-key-example" } });
+    window.history.replaceState({}, "", PATH);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      Reflect.deleteProperty(window, "__DCL_PUBLIC__");
+      window.history.replaceState({}, "", "/");
+    });
+    renderBuy({ session: "web3", balanceCents: 30, handlers: { authorizeCredit: singleCredit } }, { tweak: holdMana(2n * 10n ** 18n) });
+    const dialog = await settledDialog();
+    await waitFor(() => expect(events.map((e) => e.event)).toEqual(["Shop Started Checkout"]));
+    expect(events[0]!.properties).toMatchObject({ checkout_source: "item_page", cart_size: 1 });
+    const step = await within(dialog).findByTestId("payment-method-step");
+    const confirm = within(step).getByRole("button", { name: "Buy" });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    await act(async () => fireEvent.click(confirm));
+    await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 })));
+    expect(await screen.findByTestId("buy-modal-complete", undefined, { timeout: 5000 })).toBeTruthy();
+    await waitFor(() => expect(events.filter((e) => e.event === "Shop Completed Purchase")).toHaveLength(1));
+    const sale = events.find((e) => e.event === "Shop Completed Purchase")!.properties;
+    expect(sale).toMatchObject({ payment_type: "credits_and_mana", items: [{ item_id: "7", price_mana: 1.7 }], value_credits: 12, value_usd: 1.2, value_mana: 1.7, transaction_hash: expect.stringMatching(/^0x/), partial: false });
+    expect(events.filter((e) => e.event === "Shop Started Checkout")).toHaveLength(1);
+  }, 15_000);
+
   it("the split isn't started while the cart's payment for the item has no answer: the dialog says to check that one", async () => {
     const { demo, lineId } = renderBuy({ session: "web3", balanceCents: 30, handlers: { authorizeCredit: singleCredit } }, { tweak: holdMana(2n * 10n ** 18n) });
     const buyer = BOOK.buyer.toLowerCase();

@@ -3,6 +3,7 @@ import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { reportPurchaseCompleted } from "../../market/lib/funnelEvents";
 
 import { createCartStore, type CartStore } from "@shop/cart/store";
 import { evmAddress } from "@shop/model/address";
@@ -37,6 +38,7 @@ vi.mock("../../market/ethereum/useEthereumPurchase", () => ({
 }));
 vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({ ...(await original<object>()), useShopWallet: () => ({ account: hook.account || null, session: hook.account ? { kind: "web2", account: hook.account } : { kind: "signed-out" } }) }));
 vi.mock("../../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => "on" }));
+vi.mock("../../market/lib/funnelEvents", async (original) => ({ ...(await original<typeof import("../../market/lib/funnelEvents")>()), reportPurchaseCompleted: vi.fn(async () => {}) }));
 vi.mock("../../mana/BuyManaModal", () => ({ default: ({ network, onClose }: { network: string; onClose(): void }) => <button onClick={onClose}>close buy mana on {network}</button> }));
 const readOpenOffers = vi.hoisted(() => vi.fn(async () => 0n));
 vi.mock("../../market/purchase/offerAllowance", async (original) => ({ ...(await original<object>()), readOpenOffers }));
@@ -374,7 +376,18 @@ describe("EthereumPay", () => {
     expect(did.confirm).not.toHaveBeenCalled();
   });
 
+  it("should report a finished purchase once when its window is opened again", () => {
+    vi.mocked(reportPurchaseCompleted).mockClear();
+    show({ review: null, txUrl: `https://etherscan.io/tx/0x${"5e".repeat(32)}`, send: { kind: "complete", item: base.item, price: 120n * MANA, steps: [{ step: "buy", state: "confirmed" }] } });
+    mount();
+    cleanup();
+    mount();
+    expect(vi.mocked(reportPurchaseCompleted)).toHaveBeenCalledOnce();
+    expect(vi.mocked(reportPurchaseCompleted).mock.calls[0]![0]).toMatchObject({ transactionHash: `0x${"5e".repeat(32)}` });
+  });
+
   it("should tell the page once when it went through, also with the dialog closed", () => {
+    vi.mocked(reportPurchaseCompleted).mockClear();
     show({ review: null, send: { kind: "sending", steps: [{ step: "buy", state: "sent" }] } });
     const { update, onBought } = mount();
     update({ open: false });
@@ -385,6 +398,8 @@ describe("EthereumPay", () => {
     update({ open: false, onBought: onBoughtLater });
     expect(onBought).toHaveBeenCalledOnce();
     expect(onBoughtLater).not.toHaveBeenCalled();
+    // Reported once, as a sale in MANA at the price it sold for; its dollars are empty without a rate.
+    expect(vi.mocked(reportPurchaseCompleted).mock.calls).toEqual([[{ checkoutId: expect.any(String), lines: [expect.objectContaining({ contract: net.land.toLowerCase(), tokenId: "42", category: "parcel", priceMana: 120, priceUsd: null })], paymentType: "mana", transactionHash: null }]]);
     expect(invalidateAfterPurchase).toHaveBeenCalledExactlyOnceWith(expect.anything(), { contractAddress: net.land.toLowerCase(), tokenId: "42" });
   });
 

@@ -13,6 +13,7 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { avatarShape as profileShape, BASE_MALE, itemShapes, type BodyShapeUrn } from "@shop/detail/lib/bodyShape";
 import { pickRenderer } from "../lib/pickRenderer";
 import { usePreviewDeviceState } from "../lib/previewDevice";
+import { reportPreviewInit, usePreviewFallbackReport } from "../../market/lib/funnelEvents";
 import { itemUrn } from "@shop/detail/lib/urn";
 import { keepEquipped } from "@shop/detail/lib/wearableRules";
 import { fetchWearableRules, sharedEntityBase } from "../lib/wearable-rules";
@@ -148,6 +149,15 @@ function WebPreviewHost({ item, avatarShape = null, renderer, card = false, pend
   // Only the Unity fallback reads its flag, and only on a full device.
   const unityFlag = useRemoteFlagState(REMOTE_FLAG.unityWearablePreview, !card && wanted && device?.full === true);
   const ownBody = account ? profile.data?.avatar?.bodyShape : null;
+  const fallback = usePreviewFallbackReport();
+  const noWebgl = !card && canPreview && device?.webgl === false;
+  useEffect(() => {
+    if (noWebgl) fallback("no-webgl");
+  }, [noWebgl, fallback]);
+  const drawsWearable = !card && wanted && item.category === "wearable";
+  useEffect(() => {
+    if (drawsWearable) void reportPreviewInit();
+  }, [drawsWearable]);
   if (card) {
     if (!canPreview) return null;
     if (device?.full == null || (wanted && account && profile.isLoading)) return pending;
@@ -168,6 +178,7 @@ function WebPreviewHost({ item, avatarShape = null, renderer, card = false, pend
       ownBody={ownBody}
       profileLoading={profile.isLoading}
       unityFlag={card ? false : unityFlag}
+      onRendererFailed={(renderer) => fallback(renderer === "bevy" ? "bevy-failed" : "unity-failed")}
     />
   );
 }

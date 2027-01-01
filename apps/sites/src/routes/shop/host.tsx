@@ -2,12 +2,14 @@
 import { useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useLocation } from "react-router";
 
+import { useChromeAuth } from "@dcl/one-ui";
 import { ItemPreviewSession } from "@dcl/one-ui/apps/shop/preview";
 import { RemoteFlagsProvider } from "@dcl/one-ui/apps/shop/remote-flags";
 import { identitySigner } from "@web-core/auth/shopRequest";
 import { ShopServicesProvider, useShopServices, type ShopServices } from "@/features/shop/checkout/services";
 import ShopChrome from "./frames/ShopChrome";
 import { accountWallet } from "@/features/shop/market/lib/accountWallet";
+import { markShopSignIn, reportSignedOutThen, useShopPageViewed, useShopSignInReports } from "@/features/shop/market/lib/funnelEvents";
 import { ShopManaHeldProvider } from "@/features/shop/market/mana-held";
 import ShopCreditsChip from "./frames/ShopCreditsChip";
 import { ShopDataAgain } from "@/features/shop/market/lib/ShopDataAgain";
@@ -16,6 +18,7 @@ import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import type { AuthIdentity } from "@web-core/auth/identity";
 
 import { useAuth } from "@/data/lib/auth/index";
+import { hasMagicSession } from "@/data/lib/auth/magic-session";
 import { browserProvider, currentWalletKind, managedShopProvider, managedSignerFor, signerAway, web3Usable, type EthereumOfferSign, type EthereumSend, type ResaleAuthority } from "@/data/lib/auth/shop-wallet";
 import { installSitesShopClient } from "@/data/lib/auth/shop-client";
 import { readDappsFlags } from "@/data/lib/feature-flags.browser";
@@ -64,7 +67,9 @@ export function useSitesShopHost(): ShopWalletHost {
   return useMemo<ShopWalletHost>(() => {
     const walletKind = typeof window === "undefined" ? null : currentWalletKind(identity);
     const signIn = (opts?: { returnTo?: string }) => {
-      if (!ending.current) openSignIn({ redirectTo: opts?.returnTo ?? returnTo.current });
+      if (ending.current) return;
+      markShopSignIn();
+      openSignIn({ redirectTo: opts?.returnTo ?? returnTo.current });
     };
     // Signing in again leaves the page: Magic's logout gets to finish first, and the visitor comes back to where they pressed.
     const signInAfresh = (opts?: { returnTo?: string }) => {
@@ -73,7 +78,10 @@ export function useSitesShopHost(): ShopWalletHost {
       const redirectTo = opts?.returnTo ?? returnTo.current;
       void disconnect()
         .finally(() => void (ending.current = false))
-        .then(() => openSignIn({ redirectTo }));
+        .then(() => {
+          markShopSignIn();
+          openSignIn({ redirectTo });
+        });
     };
     return {
       identity,
@@ -120,6 +128,7 @@ export function ShopProviders({ host, services, children }: { host: ShopWalletHo
 export function ShopTopBar() {
   const { reader } = useShopServices();
   const wallet = useShopWallet();
+  const { onSignOut } = useChromeAuth();
   return (
     <SitesTopBar
       manaReader={reader}
@@ -129,6 +138,7 @@ export function ShopTopBar() {
       signedIn={wallet.session.kind !== "signedOut"}
       account={wallet.account ?? undefined}
       onSignIn={wallet.host?.onSignIn}
+      onSignOut={onSignOut && (() => reportSignedOutThen(onSignOut))}
       balances={<ShopCreditsChip />}
     />
   );
@@ -139,10 +149,18 @@ function BrowseSession({ children }: { children: ReactNode }) {
   return <ItemPreviewSession account={account ?? null}>{children}</ItemPreviewSession>;
 }
 
+/** Identifies the signed-in account to the Shop's Segment source and reports a sign-in the visitor came back from. */
+export function useShopAccountReports(host: ShopWalletHost): void {
+  const signedIn = !host.resolving && !!host.identity;
+  useShopSignInReports(signedIn ? (host.walletKind === "managed" && hasMagicSession() ? "magic" : "wallet") : null);
+}
+
 /** The web Shop frame and its document session. */
 export default function SitesShopFrame({ children }: { children: ReactNode }) {
   useState(installSitesShopClient);
+  useShopPageViewed();
   const host = useSitesShopHost();
+  useShopAccountReports(host);
   return (
     <ShopProviders host={host}>
       <ShopChrome topbar={<ShopTopBar />}>

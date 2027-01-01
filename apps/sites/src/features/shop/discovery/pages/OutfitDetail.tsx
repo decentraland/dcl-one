@@ -2,7 +2,7 @@
 //       app/src/hooks/useOutfits.ts (useOutfitItems, useOutfitCart), app/src/lib/outfits.ts (classifyOutfitItem)
 
 import { Alert, Button, ShopIndexNotice as IndexNotice, ShopOutfitDetail, ShopGlyph as Icon, useShopQuery, ChromeLink } from "@dcl/one-ui";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 
 import { isShopApiError } from "@shop/api/client";
@@ -30,6 +30,7 @@ import { detailRouteFor } from "@shop/discovery/lib/routes";
 import { classifyOutfitItem, fetchOutfit, isListingUnavailable, outfitItemKey, outfitRadialGradient, outfitRefKey, resolveOutfitItem, thumbnailUrl, type Outfit, type OutfitItemState } from "./outfits";
 import "./outfitdetail.css";
 import { shopReads } from "@/data/lib/shop/reads";
+import { reportCartAdd, reportOutfitAddedToCart, reportOutfitViewed } from "../../market/lib/funnelEvents";
 
 export { fetchOutfit, type Outfit } from "./outfits";
 
@@ -240,6 +241,12 @@ function OutfitContent({ outfit }: { outfit: Outfit }) {
   const cartAssets = useMemo(() => new Set(lines.map((l) => assetKey(l.asset))), [lines]);
   const [adding, setAdding] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
+  const viewed = useRef<string | null>(null);
+  useEffect(() => {
+    if (viewed.current === outfit.id) return;
+    viewed.current = outfit.id;
+    void reportOutfitViewed(outfit.id, outfit.items.length);
+  }, [outfit.id, outfit.items.length]);
 
   const rows: ItemRow[] = useMemo(
     () =>
@@ -328,12 +335,15 @@ function OutfitContent({ outfit }: { outfit: Outfit }) {
         }),
       );
       let added = 0;
+      let totalCredits = 0;
       for (const item of live) {
         const input = item ? cartInputFor(item, "outfit") : null;
-        if (!input) continue;
-        shopCart.add({ ...input, provenance: { source: "outfit", outfitId: outfit.id } });
+        if (!item || !input) continue;
+        reportCartAdd(shopCart, shopCart.add({ ...input, provenance: { source: "outfit", outfitId: outfit.id } }), "outfit");
         added++;
+        totalCredits += item.priceCredits;
       }
+      void reportOutfitAddedToCart({ outfitId: outfit.id, added, skippedInCart: inCartCount, skippedOwn: ownCount, skippedUnavailable: outfit.items.length - added - inCartCount - ownCount, totalCredits });
       if (added === 0) setStatus(COPY.noneLeft);
       else if (added < outfit.items.length) setStatus(`Added ${added} of ${outfit.items.length} items`);
     } catch {

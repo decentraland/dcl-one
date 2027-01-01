@@ -13,6 +13,8 @@ import type { PurchaseOffer } from "@shop/model/purchase";
 import type { PaymentMethod } from "@shop/model/settlement";
 import { SHOP_BASE } from "@shop/route-aliases";
 
+import { reportCartAdd } from "../market/lib/funnelEvents";
+
 export type PurchaseRequest = {
   line: CartAddInput;
   /** The buyer's choice; the presentation default when null. */
@@ -38,6 +40,9 @@ export function cartLauncher(cart: CartStore = shopCart, drawer: CartDrawerStore
       if (offer) cart.markSeen(id, offer);
     } else if (offer) cart.markSeen(id, offer);
     cart.setMethod(id, method);
+    const after = cart.getSnapshot().lines;
+    const held = after.find((l) => l.id === id);
+    if (held && held.quantity > before) reportCartAdd(cart, held, "item_detail");
     if (intent === "buy") navigate(`${SHOP_BASE}/cart`);
     // The banner counts what the cart took: a token already in it, or a mint at its stock, adds nothing.
     else if ((cart.getSnapshot().lines.find((l) => l.id === id)?.quantity ?? 0) > before) drawer.added();

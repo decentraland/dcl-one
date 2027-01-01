@@ -49,6 +49,7 @@ import { salePermission, StillMoves } from "./saleAuthorization";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
 import { BlockedBody, DialogHint, DialogLead, OthersWriteDialog, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useOwnWrite, useSignerBlock, type Block } from "./tokenDialog";
 import { usePreparedOffer } from "./usePreparedOffer";
+import { reportBidAccepted } from "../lib/funnelEvents";
 
 /** The two steps a wallet's owner sees when the marketplace's permission is missing, each with a press of its own. */
 type At = "authorize" | "action";
@@ -424,6 +425,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       // Confirmed: held for the page's life before anything else, which can't undo that.
       hold.sent();
       setPhase({ kind: "done", txHash });
+      void reportBidAccepted(bid);
       // The account that sold it, which the wallet may have left during a long wait for the network.
       forgetSold(qc, openedAs, token);
       // The permission may have been given on the way: the next offer on this collection reads it again.

@@ -58,7 +58,8 @@ export type CartStore = {
   markSeen(id: string, offer: PurchaseOffer | null): void;
   clear(): void;
   restore(lines: CartLine[]): void;
-  startCheckout(groups: CartGroup[]): PurchaseState;
+  /** `checkoutId`: what names the buyer's confirmation on each of its groups. */
+  startCheckout(groups: CartGroup[], checkoutId?: string): PurchaseState;
   dispatch(keyId: string, event: GroupEvent): PurchaseState;
   replaceCheckout(state: PurchaseState | null): void;
   /**
@@ -368,13 +369,13 @@ export function createCartStore(opts: CartStoreOptions): CartStore {
     restore(lines) {
       if (latest().lines.length === 0 && lines.length > 0) update(() => lines.map((l) => ({ ...l })));
     },
-    startCheckout(groups) {
+    startCheckout(groups, checkoutId) {
       const s = current();
       if (!s.account) throw new Error("a checkout needs a signed-in account");
       // Never before what is stored, so that each change from here is later than it: should they not be saved, they are still
       // told for the newer.
       const stored = readCheckout(storage(), s.account)?.groups ?? [];
-      const checkout = newCheckout(s.account, groups, Math.max(now(), ...stored.map((g) => g.updatedAt)));
+      const checkout = newCheckout(s.account, groups, Math.max(now(), ...stored.map((g) => g.updatedAt)), undefined, checkoutId);
       commit({ ...s, checkout });
       return checkout;
     },

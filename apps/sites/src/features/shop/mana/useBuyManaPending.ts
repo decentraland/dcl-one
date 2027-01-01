@@ -11,6 +11,7 @@ import { TRANSAK_FOLLOW_MS, type TransakCurrency } from "@shop/checkout/lib/tran
 import { invalidateAfterManaDelivered } from "@/data/lib/shop/transak";
 
 import type { BuyManaResume } from "./BuyManaModal";
+import { reportManaCardPurchase } from "../market/lib/funnelEvents";
 import { followTransakOrder, manaLandedOn, mergeRead, type FollowBackoff } from "./followTransakOrder";
 import {
   claimManaFollow,
@@ -121,6 +122,7 @@ export function useBuyManaPending(
         // No purchase (a closed-on order never paid): the notice just returns to its default.
         if (outcome === "none") return;
         const known = mergeRead({}, read);
+        if (outcome === "completed" && currency === "MANA") void reportManaCardPurchase({ id: order.orderId, amount: known.cryptoAmount ?? null, network: manaLandedOn(known, order.network), txHash: known.transactionHash ?? null });
         if (outcome === "completed" && queryClient && currency === "MANA") invalidateAfterManaDelivered(queryClient, account, manaLandedOn(known, order.network));
         setHeld({ account, dialog: { ...order, end: { outcome, read: known, reason: read.errorMessage ?? null } } });
       },

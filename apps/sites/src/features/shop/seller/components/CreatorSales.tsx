@@ -6,7 +6,7 @@
 // listing is left alone and the review says so. A node without its coupons index explains the outage.
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { Alert, Button, Chip, EmptyState, FieldError, GeneralVerified, InputWebCreatorTools, Modal, WebSelect } from "@dcl/one-ui";
 import { answersWarning } from "@shop/checkout/lib/last-try";
@@ -32,6 +32,7 @@ import {
 import type { SaleableCollection } from "@shop/market/saleableCollections";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { t } from "@shop/discovery/intl";
+import { reportSaleAbandoned, reportSaleCreated, reportSaleReviewed, reportSaleStarted } from "../../market/lib/funnelEvents";
 import styles from "./SellerForms.module.css";
 
 const DAY = 86_400_000;
@@ -68,12 +69,15 @@ export function salePrice(credits: number, pct: number): number {
 export function SellerDiscountModal({
   collection,
   picker,
+  available = 0,
   chainId = settlementChainId(),
   onClose,
   now = Date.now,
 }: {
   collection: SaleableCollection | null;
   picker?: ReactNode;
+  /** How many collections the picker offers, when none is chosen yet. */
+  available?: number;
   chainId?: ChainId;
   onClose: () => void;
   now?: () => number;
@@ -102,6 +106,18 @@ export function SellerDiscountModal({
     if (!write.busy && write.state.kind !== "done") write.reset();
   }
   const reviewing = reviewed !== null && reviewed.target === target;
+  // The dialog opened: told once.
+  const started = useRef(false);
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    void reportSaleStarted({ collectionsAvailable: collection ? 1 : available, preselected: collection !== null });
+  }, [collection, available]);
+  /** Closes the dialog; one closed before a discount started is told as left. */
+  const leave = () => {
+    if (write.state.kind !== "done") void reportSaleAbandoned(!collection ? "pick" : reviewing ? "review" : "form");
+    onClose();
+  };
   // A write that failed after the page swapped the collection under it: its terms and error stay on screen until the
   // creator goes back, rather than vanishing into the new collection's form.
   const staleFailure = !write.busy && write.state.kind === "failed" && submitted !== null && submitted.target !== target;
@@ -123,7 +139,7 @@ export function SellerDiscountModal({
   // A wallet that changes mid-write keeps the dialog open on the write's progress: closing it would end the write.
   if (block || !provider)
     return (
-      <Modal layout="purchase" title={t("myStore.newDiscount")} subtitle={subtitle} dismissible={!write.busy} closeButton={!write.busy} closeOnBackdrop={false} onClose={onClose}>
+      <Modal layout="purchase" title={t("myStore.newDiscount")} subtitle={subtitle} dismissible={!write.busy} closeButton={!write.busy} closeOnBackdrop={false} onClose={leave}>
         {block}
         {write.busy ? <WriteStatus state={write.state} /> : null}
       </Modal>
@@ -174,6 +190,7 @@ export function SellerDiscountModal({
       progress("Publishing the discount…");
       try {
         const published = await postCoupon(payload, review);
+        void reportSaleCreated({ saleId: published.id, discountPct: sale.pct, durationH: Math.round((sale.endsAtMs - now()) / 3_600_000), capped: !!sale.cap });
         await qc.invalidateQueries({ queryKey: ["creator-sales"] });
         return published.id;
       } catch (e) {
@@ -192,7 +209,7 @@ export function SellerDiscountModal({
       dismissible={!write.busy}
       closeButton={!write.busy}
       closeOnBackdrop={false}
-      onClose={onClose}
+      onClose={leave}
       actions={
         shown ? (
           <>
@@ -205,10 +222,14 @@ export function SellerDiscountModal({
           </>
         ) : (
           <>
-            <Button size="lg" viewport="responsive" variant="secondary" onClick={onClose}>
+            <Button size="lg" viewport="responsive" variant="secondary" onClick={leave}>
               Cancel
             </Button>
-            <Button size="lg" viewport="responsive" disabled={!collection || !!problem} onClick={() => target && setReviewed({ target, at: now() })}>
+            <Button size="lg" viewport="responsive" disabled={!collection || !!problem} onClick={() => {
+                if (!target) return;
+                setReviewed({ target, at: now() });
+                void reportSaleReviewed({ discountPct: pct, durationH: days * 24, capped: !!cap });
+              }}>
               Review
             </Button>
           </>

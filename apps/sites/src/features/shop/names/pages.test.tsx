@@ -32,6 +32,7 @@ import { creditsBalanceKey } from "@shop/credits/balance-query";
 import { ENDED_CREDITS_KEY } from "@shop/checkout/persistenceKeys";
 import { spentCredits } from "@shop/credits/spentCredits";
 import { takeTopUpReturn } from "../credits/returns";
+import { reportNameBought, reportNamePurchased } from "../market/lib/funnelEvents";
 import type { EvmAddress } from "@shop/model/address";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import { nameRegistration } from "@shop/payment/fixtures";
@@ -60,6 +61,7 @@ const capability = vi.hoisted(() => ({ on: false }));
 const avatar = vi.hoisted(() => ({ read: vi.fn<(account: string) => Promise<unknown>>() }));
 vi.mock("@/data/lib/catalyst/initial-profile", async (original) => ({ ...(await original<object>()), readProfile: avatar.read }));
 beforeEach(() => void avatar.read.mockReset().mockResolvedValue({ id: "p1", metadata: { avatars: [{ name: "Ada#1234", hasClaimedName: false }] } }));
+vi.mock("../market/lib/funnelEvents", async (original) => ({ ...(await original<object>()), reportNameBought: vi.fn(async () => {}), reportNamePurchased: vi.fn(async () => {}) }));
 vi.mock("../market/ethereum/capability", async (original) => ({ ...(await original<object>()), useEthereumByEmail: () => capability.on }));
 vi.mock("@shop/checkout/chain/contracts", async (original) => {
   const real = await original<typeof import("@shop/checkout/chain/contracts")>();
@@ -1550,6 +1552,8 @@ describe("the NAME buy dialog", () => {
   });
 
   it("registers with MANA through the registrar on Ethereum after the re-entry gate", async () => {
+    vi.mocked(reportNameBought).mockClear();
+    vi.mocked(reportNamePurchased).mockClear();
     const { wallet } = setup({ session: "web3" });
     const dialog = await open();
     fireEvent.click(await within(dialog).findByRole("radio", { name: "Ethereum MANA" }));
@@ -1560,6 +1564,8 @@ describe("the NAME buy dialog", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
     const done = await screen.findByRole("dialog", { name: "Purchase complete!" });
     expect(within(done).getByText("Your purchase was successful! Nacho shows in My Items in a few minutes.")).toBeInTheDocument();
+    expect(vi.mocked(reportNameBought).mock.calls).toEqual([[{ name: "Nacho", rail: "mana", txHash: expect.stringMatching(/^0x/) }]]);
+    expect(vi.mocked(reportNamePurchased).mock.calls).toEqual([[{ checkoutId: expect.stringMatching(/^[0-9a-f-]{36}$/), rail: "mana", credits: null, manaWei: 100n * 10n ** 18n, usd: expect.any(Number), txHash: expect.stringMatching(/^0x/), settlement: "registered" }]]);
     expect(within(done).getByRole("button", { name: "My items" })).toBeInTheDocument();
     expect(within(done).getByRole("button", { name: "Assign to avatar" })).toBeInTheDocument();
     expect(within(done).getByRole("link", { name: TX_LINK }).getAttribute("href")).toMatch(/^https:\/\/etherscan\.io\/tx\//);

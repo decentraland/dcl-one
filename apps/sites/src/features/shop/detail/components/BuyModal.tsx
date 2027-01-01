@@ -72,6 +72,7 @@ import { backpackDeepLink, jumpUrl } from "../lib/jump";
 import styles from "./BuyModal.module.css";
 import { splitAuthorization, useCombinedBuy } from "./CombinedBuy";
 import PaymentMethodStep, { type StepRail, type StepRails } from "./PaymentMethodStep";
+import { funnelLineOf, reportPayWithManaClicked, useBuyWindowOpened } from "../../market/lib/funnelEvents";
 
 const TEXT = {
   titleBuy: "Buy Item",
@@ -238,6 +239,9 @@ export default function BuyModal(props: BuyModalProps) {
   // The buyer's own cart, which the dialog's stands in for below.
   const { cart: buyerCart } = useShopServices();
   useEffect(() => clearWhenSent(cart, buyerCart, account, lineRef.current.asset), [cart, buyerCart, account]);
+  // The window opening is the checkout's start, whichever way it was opened.
+  const { asset, listing, display, provenance, seen } = props.line;
+  useBuyWindowOpened(funnelLineOf({ asset, listing: listing ?? {}, display, provenance: provenance ?? {}, quantity: 1, seen: seen ?? null }));
   if (typeof document === "undefined") return null;
   return createPortal(
     <EnsureQueryClient>
@@ -516,6 +520,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
       co.acceptChanges();
       return;
     }
+    if (chosen === "mana") void reportPayWithManaClicked({ contract: tokenContract, itemId, tokenId, category: display.category ?? null });
     if (chosen === "combined") void combined.start();
     else if (chosen === selected) confirm();
   };

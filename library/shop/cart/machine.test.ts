@@ -48,6 +48,17 @@ describe("the group state machine", () => {
     expect(checkoutSummary(state)).toMatchObject({ confirmed: 1, failed: 1, submitted: 1, complete: false, settled: 1, total: 3 });
   });
 
+  it("keeps who was handed the payment until it ends, and forgets it when the group is started again", () => {
+    let state = checkout();
+    const keyId = state.groups[0]!.keyId;
+    state = run(state, keyId, [{ type: "authorize" }, { type: "authorized", creditIds: ["0xa1"] }, { type: "submit", sentBy: "relay" }]);
+    expect(state.groups[0]!.sentBy).toBe("relay");
+    state = run(state, keyId, [{ type: "failed", failure: { kind: "rejected", message: "The relay refused this purchase." } }, { type: "authorize" }]);
+    expect(state.groups[0]!.sentBy).toBeUndefined();
+    state = run(state, keyId, [{ type: "authorized", creditIds: ["0xa1"] }, { type: "submit", sentBy: "wallet" }, { type: "hash", txHash: "0xd4" }, { type: "observed" }, { type: "confirmed" }]);
+    expect(state.groups[0]).toMatchObject({ status: "confirmed", sentBy: "wallet" });
+  });
+
   it("resumes only unfinished groups: confirmed are left alone, handed-off ones are watched, never re-run", () => {
     let state = checkout();
     const [credits, mana, name] = state.groups.map((g) => g.keyId) as [string, string, string];

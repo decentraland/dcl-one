@@ -18,6 +18,9 @@ import { rarityCardPalette, rarityColor } from "@shop/discovery/lib/rarity";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import AssetCard, { CardCreator } from "./AssetCard";
 import CategoryFlap from "./CategoryFlap";
+import { reportItemClicked } from "../../market/lib/funnelEvents";
+
+vi.mock("../../market/lib/funnelEvents", async (original) => ({ ...(await original<typeof import("../../market/lib/funnelEvents")>()), reportItemClicked: vi.fn(async () => {}) }));
 
 const capability = vi.hoisted(() => ({ on: false }));
 vi.mock("../../market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on }));
@@ -549,5 +552,14 @@ describe("the card's links", () => {
       await waitFor(() => expect(document.querySelector('link[rel="modulepreload"]')).not.toBeNull());
       unmount();
     }
+  });
+});
+
+describe("when a card is clicked", () => {
+  it("should report the click once, with the list it is in and its place there", () => {
+    vi.mocked(reportItemClicked).mockClear();
+    card(item(), "signedOut", { source: "trending", position: 3 });
+    fireEvent.click(screen.getByTestId("card-link"));
+    expect(vi.mocked(reportItemClicked).mock.calls).toEqual([[{ contract: PRIMARY_WEARABLE.contractAddress, itemId: PRIMARY_WEARABLE.itemId, tokenId: undefined, source: "trending", position: 3, priceCredits: 12 }]]);
   });
 });

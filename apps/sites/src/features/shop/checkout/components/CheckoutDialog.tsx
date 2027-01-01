@@ -36,6 +36,7 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { MAX_OFFER_PACKS, offerablePacks } from "@shop/credits/packs";
 import { createPackCheckout } from "@dcl/one-ui/apps/shop/credits/payments";
+import { reportBuyCreditsPrompted, reportBuyCreditsStarted, reportRedirectedToStripe, sentBeforeLeaving } from "../../market/lib/funnelEvents";
 import { Alert, Button, CartItem, CreditsPack, CurrencyTip, DclLogo, ItemLabel, ItemThumb, Modal, ProgressBar, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, Skeleton, ShopManaText, cardRarity, shopCreditsCoinUrl, shopModalIllustrationErrorUrl, Spinner, useMediaQuery } from "@dcl/one-ui";
 import { CreditsOnHoldText } from "./CreditsOnHold";
 import { flapGlyph, useCartCreator } from "./itemRow";
@@ -447,6 +448,15 @@ export function NoFundsBody(props: {
   // being read lets no pack be bought until it lands or `CARD_READ_BOUND_MS` passes, whichever is first.
   const { account } = useShopWallet();
   const balance = useBalance(account);
+  // Told once per time the screen opens, once the balance is read or its read has failed.
+  const prompted = useRef(false);
+  const balanceRead = !account || !balance.isLoading;
+  const balanceCredits = balance.data ? balance.data.credits : null;
+  useEffect(() => {
+    if (prompted.current || !balanceRead) return;
+    prompted.current = true;
+    void reportBuyCreditsPrompted({ from: props.testId === "cart-checkout" ? "cart_checkout" : "item_checkout", shortfall: props.shortfall, balanceCredits });
+  }, [props.testId, props.shortfall, balanceRead, balanceCredits]);
   const card = useCardSwitch(!account || balance.isError ? "open" : cardPurchasesOf(balance.data), account);
   const closed = card === "paused" ? card : null;
   const noPacks = iap || closed != null;
@@ -463,8 +473,12 @@ export function NoFundsBody(props: {
     setError(null);
     const review = props.review();
     const leaving = props.onLeave();
+    const pack = { usd: selected.usd, credits: selected.credits };
+    void reportBuyCreditsStarted(pack);
     try {
       const session = await createPackCheckout(selected.id, review, client);
+      // The report leaves before the page does, and is never waited for long.
+      if (session.url && mounted.current && review.live()) await sentBeforeLeaving(reportRedirectedToStripe(session.orderId, pack));
       // The order's answer may come late: a dialog gone, or a review ended meanwhile, leaves for no checkout.
       if (!mounted.current || !review.live()) {
         props.onFailed(leaving);

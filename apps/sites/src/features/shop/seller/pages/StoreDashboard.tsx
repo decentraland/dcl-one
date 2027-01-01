@@ -619,6 +619,7 @@ export default function StoreDashboard({ address, preview = false }: { address: 
           {saleOpen ? (
             <SellerDiscountModal
               collection={salePick && !preview ? salePick : null}
+              available={saleable.length}
               picker={
                 saleable.length > 1 ? (
                   <Dropdown<string>

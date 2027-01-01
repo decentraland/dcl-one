@@ -27,6 +27,7 @@ import { CancelEthereumOffer } from "./CancelEthereumOffer";
 import { CancelOfferDialog } from "./CancelOfferDialog";
 import { distanceToNow } from "../pages/tokenActionUi";
 import { ManaAmount, manaNetworkOf, useShopProvider } from "./kit";
+import { reportBidArchived } from "../lib/funnelEvents";
 
 function ReviewButton({ to }: { to: string }) {
   const href = useHref(to);
@@ -100,7 +101,11 @@ export default function BidRow({ bid, asset, viewer, archived = false }: { bid: 
             <>
               {/* Reviewing (and accepting) a bid received is the owner's: a web3 wallet's, or an email account's where it may trade. */}
               {bid.tokenId && !expired && (web3 || trades || reviews) ? <ReviewButton to={shopPath("tokenBids", { contractAddress: bid.contractAddress, tokenId: bid.tokenId })} /> : null}
-              <Button size="sm" variant="secondary" onClick={() => (archived ? unarchiveBid(viewer, bid.id) : archiveBid(viewer, bid.id))}>
+              <Button size="sm" variant="secondary" onClick={() => {
+                if (archived) return unarchiveBid(viewer, bid.id);
+                archiveBid(viewer, bid.id);
+                void reportBidArchived(bid);
+              }}>
                 {archived ? "Unarchive" : "Archive"}
               </Button>
             </>

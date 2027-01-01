@@ -11,6 +11,9 @@ import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import FittingRoom from "./FittingRoom";
+import { reportTriedOn } from "../../market/lib/funnelEvents";
+
+vi.mock("../../market/lib/funnelEvents", async (original) => ({ ...(await original<typeof import("../../market/lib/funnelEvents")>()), reportTriedOn: vi.fn(async () => {}) }));
 
 const MALE = "urn:decentraland:off-chain:base-avatars:BaseMale";
 const FEMALE = "urn:decentraland:off-chain:base-avatars:BaseFemale";
@@ -40,7 +43,7 @@ vi.mock("@/features/wearable-preview/WearablePreview", () => ({
 }));
 
 const item = (id: string, urn: string, wearableCategory: string, name: string, gender?: "male" | "female") =>
-  ({ id, urn, name, category: "wearable", wearableCategory, gender, thumbnail: `https://thumbs.example/${id}.png` }) as unknown as CatalogItem;
+  ({ id, urn, name, category: "wearable", wearableCategory, gender, priceCredits: 40, thumbnail: `https://thumbs.example/${id}.png` }) as unknown as CatalogItem;
 const ITEMS = [item("hoodie", HOODIE, "upper_body", "Hoodie"), item("hat", HAT, "hat", "Hat")];
 
 const frame = () => screen.getByTitle("3D preview") as HTMLIFrameElement;
@@ -242,5 +245,14 @@ describe("when opening the fitting room from the cart", () => {
     fireEvent.keyDown(screen.getByRole("dialog", { name: "Fitting room" }), { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByRole("button", { name: "Try on" })).toHaveFocus();
+  });
+});
+
+describe("when the fitting room opens", () => {
+  it("should report it once, with how many items it holds", () => {
+    vi.mocked(reportTriedOn).mockClear();
+    const { rerender } = render(<FittingRoom items={ITEMS} onClose={() => {}} />);
+    rerender(<FittingRoom items={[...ITEMS]} onClose={() => {}} />);
+    expect(vi.mocked(reportTriedOn).mock.calls).toEqual([[{ cartSize: 2, wearables: 2, emotes: 0, valueCredits: 80 }]]);
   });
 });

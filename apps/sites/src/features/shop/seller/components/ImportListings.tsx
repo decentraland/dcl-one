@@ -47,6 +47,7 @@ import {
 } from "../lib/import";
 import { cancellationMayBeSent, cancellationNotSent, cancellationPending, forgetSettled, oldListingDown, seenDown, settleMoving, useMovingListings, watchDown, type MovingListing } from "../lib/movingListings";
 import { reportShopFailure } from "../../market/lib/failureReport";
+import { reportListingMigrated } from "../../market/lib/funnelEvents";
 import { failureFor, WalletAccountChangedError } from "../../market/lib/tx";
 import styles from "./SellerForms.module.css";
 
@@ -309,6 +310,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
         });
         // For sale again. The old one is down, though the list may hold it a little longer.
         oldListingDown(account, moving, true);
+        void reportListingMigrated({ contract: item.contractAddress, itemId: item.itemId ?? item.oldTradeId ?? null, priceCredits: price });
         setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "done" } }));
       } catch (e) {
         const gone = !!removed[item.oldTradeId] || e instanceof RelistFailedError;

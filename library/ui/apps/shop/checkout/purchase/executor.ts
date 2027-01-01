@@ -194,7 +194,8 @@ export function splitPriceOf(unit: ResolvedLine): bigint | null {
 export type TopUpNeeded = { requiredCents: number; balanceCents: number };
 
 export type GroupResult =
-  | { status: "confirmed"; txHash: string | null }
+  /** `sentBy`: who sent a Credits payment run here, the relay or the buyer's wallet. */
+  | { status: "confirmed"; txHash: string | null; sentBy?: "relay" | "wallet" }
   | { status: "pending"; txHash: string | null; wait?: string }
   | {
       status: "failed";
@@ -619,13 +620,15 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
   let txHash: Hex | null = null;
   // The hand-off: after the relayed signature and before the relay is called, or right before the wallet is asked to send.
   // A purchase no longer its caller's by then (the wallet's wait included) sends nothing, and its credit goes back.
-  const handoff = () => {
+  let sentBy: "relay" | "wallet" | undefined;
+  const handoff = (to: "relay" | "wallet") => {
     assertUnchanged(deps, group);
     if (handedOff) return;
     if (!ctx.review.live()) throw new SaleCancelledError();
     handedOff = true;
+    sentBy = to;
     guard.submitStarted(creditId);
-    dispatchSafe(store, keyId, { type: "submit" });
+    dispatchSafe(store, keyId, { type: "submit", sentBy: to });
   };
   const broadcast = (hash: Hex) => {
     txHash = hash;
@@ -652,7 +655,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
         await buyManyGasless(saleCtx, {
           purchases,
           onBuilt,
-          onSigned: handoff,
+          onSigned: () => handoff("relay"),
           ...(split?.onEnvelope
             ? {
                 onSignedCall: (call: { data: Hex }) => {
@@ -710,14 +713,14 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
           // Checked before the wallet counts as handed the call: one refused here was never passed on.
           if (!ctx.review.live()) throw new SaleCancelledError();
           walletHandedOff = true;
-          handoff();
+          handoff("wallet");
         },
         onBroadcast: ({ txHash: h }) => broadcast(h),
       });
     }
     guard.submitFinished(creditId);
     dispatchSafe(store, keyId, { type: "confirmed", ...(txHash ? { txHash } : {}) });
-    return { status: "confirmed", txHash };
+    return { status: "confirmed", txHash, ...(sentBy ? { sentBy } : {}) };
   } catch (e) {
     guard.submitFinished(creditId);
     // Stopped before anything went: the caller couldn't keep the call or its bytes (refused), what the account is couldn't

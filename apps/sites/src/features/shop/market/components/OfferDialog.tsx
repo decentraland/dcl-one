@@ -43,6 +43,7 @@ import { retryOf, TryAgainBody } from "./tryAgain";
 import { DialogHint, TokenAsset } from "./tokenDialog";
 import { EstateCheckError, useOfferedEstate } from "./useOfferedEstate";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
+import { reportBidPlaced } from "../lib/funnelEvents";
 
 const DAY = 86_400_000;
 /** The account's wallets, where it buys or moves MANA. */
@@ -380,6 +381,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         return null;
       }
       const trade = await placeBid({ ...bid, expiresAtMs, fingerprint, approved: part === "sign" || approves === null }).catch(failed);
+      if (subject.category) void reportBidPlaced({ category: subject.category, tokenId: "tokenId" in target ? target.tokenId : null, itemId: "itemId" in target ? target.itemId : null, priceWei: bid.priceWei });
       // The offer is out: the lists read again on their own, and a slow one doesn't hold the dialog.
       void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
       void qc.invalidateQueries({ queryKey: ["bids-by-address"] });

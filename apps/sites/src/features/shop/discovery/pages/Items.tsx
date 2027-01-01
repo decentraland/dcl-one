@@ -32,6 +32,7 @@ import gridPager from "../components/GridPager.module.css";
 import "../components/browselayout.css";
 import "./items.css";
 import { shopReads } from "@/data/lib/shop/reads";
+import { reportLoadMore, useListReports } from "../../market/lib/funnelEvents";
 
 const SEO_TITLE = "Browse Collectibles";
 const seoSearchTitle = (query: string) => `Search results for “${query}”`;
@@ -116,6 +117,8 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
     if (nextPage === page) return;
     setSearchParams(pageParams(searchParams, nextPage));
   };
+
+  useListReports({ query: q, settled: !showSkeletons && !grid.error, resultCount: grid.total, filters: { category, subCategory: subCategory ?? null, rarities, minPriceCredits: resold ? null : (min ?? null), maxPriceCredits: resold ? null : (max ?? null), status, smart, sort: sortOption.key }, itemIds: grid.items.map((item) => item.id), priceMin, priceMax });
 
   const listingsFreshness = useListingsFreshness(isUnified && category !== "names");
 
@@ -256,7 +259,10 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
                 </>
               )}
             </div>
-            {!paginated ? <LoadMore hasNextPage={infinite.hasNextPage} isFetching={infinite.isFetchingNextPage} isError={infinite.isFetchNextPageError} onLoadMore={infinite.fetchNextPage} /> : null}
+            {!paginated ? <LoadMore hasNextPage={infinite.hasNextPage} isFetching={infinite.isFetchingNextPage} isError={infinite.isFetchNextPageError} onLoadMore={() => {
+              void reportLoadMore(Math.floor(grid.items.length / ITEMS_PAGE_SIZE) + 1);
+              void infinite.fetchNextPage();
+            }} /> : null}
           </>
         )}
         {paginated && !correctingPage ? <Pager variant="catalogue" className={gridPager.pager} previousLabel={t("overview.previous")} nextLabel={t("overview.next")} page={page} count={Math.max(pages, page + 1)} label={t("overview.carouselPages", { title: t("nav.collectibles") })} onChange={pickPage} /> : null}

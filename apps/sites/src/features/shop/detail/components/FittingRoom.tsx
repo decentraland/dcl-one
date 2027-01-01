@@ -9,15 +9,24 @@
 import { ShopFittingRoom } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useWearerProfile } from "../lib/useWearerProfile";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
 import { conflictingIds, defaultWorn, isWearable, toggleWorn, wornKey, wornUrns } from "@shop/discovery/lib/outfit";
 import { avatarShape, BASE_MALE, type BodyShapeUrn, dominantShape, isCompatible, itemShapes, requiredShape, shapeLabel } from "@shop/detail/lib/bodyShape";
 import AvatarStage from "./AvatarStage";
+import { reportTriedOn } from "../../market/lib/funnelEvents";
 
 export default function FittingRoom({ items, onClose }: { items: CatalogItem[]; onClose: () => void }) {
   const { account } = useShopWallet();
+  // The room opened: told once, with what it held then.
+  const told = useRef(false);
+  useEffect(() => {
+    if (told.current) return;
+    told.current = true;
+    const wearables = items.filter(isWearable).length;
+    void reportTriedOn({ cartSize: items.length, wearables, emotes: items.length - wearables, valueCredits: items.reduce((sum, item) => sum + item.priceCredits, 0) });
+  }, [items]);
   const profile = useWearerProfile(account);
   // Her body once her profile settles, held while it is read again (a purchase evicts it), so the room neither
   // resets her ticks nor remounts the stage meanwhile.

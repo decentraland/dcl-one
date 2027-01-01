@@ -43,6 +43,7 @@ import { formatDate, ManaAmount, manaNetworkOf, useShopProvider, useSignsInApp }
 import { PayFeeBody, payOffer, type PayOffer } from "./payFee";
 import { retryOf, TryAgainBody } from "./tryAgain";
 import { BlockedBody, DialogHint, FeeRow, OthersWriteDialog, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useOwnWrite, useSignerBlock, type Block, type DialogAsset } from "./tokenDialog";
+import { reportBidCancelled } from "../lib/funnelEvents";
 
 type Phase =
   | { kind: "review" }
@@ -218,6 +219,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
       } else {
         await cancelBid({ provider: wallet, review: attempts.begin(exit), bid, mode, wait, onAnswered });
       }
+      void reportBidCancelled(bid);
       done();
     } catch (error) {
       // Cancelled before, which the page hadn't heard: what its bidder wanted is done, and nothing was sent now.

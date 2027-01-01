@@ -39,6 +39,7 @@ import { peekShopQuery } from "@shop/discovery/queryCache";
 import { useResource } from "./useResource";
 import "./land.css";
 import "./lands.css";
+import { reportEstateSizeBoundChanged, reportPriceBoundChanged } from "../market/lib/funnelEvents";
 
 
 export type LandsPageProps = {
@@ -120,6 +121,14 @@ function Sentinel({ onVisible, active }: { onVisible(): void; active: boolean })
     return () => io.disconnect();
   }, [active]);
   return <div ref={ref} className="shop-lb-sentinel" aria-hidden="true" />;
+}
+
+/** The old Marketplace's events for a price or size bound that changed. */
+function reportBounds(now: LandFilters, patch: Partial<LandFilters>): void {
+  if (patch.minPrice !== undefined && patch.minPrice !== now.minPrice) void reportPriceBoundChanged("min", patch.minPrice);
+  if (patch.maxPrice !== undefined && patch.maxPrice !== now.maxPrice) void reportPriceBoundChanged("max", patch.maxPrice);
+  if (patch.minEstateSize !== undefined && patch.minEstateSize !== now.minEstateSize) void reportEstateSizeBoundChanged("min", patch.minEstateSize);
+  if (patch.maxEstateSize !== undefined && patch.maxEstateSize !== now.maxEstateSize) void reportEstateSizeBoundChanged("max", patch.maxEstateSize);
 }
 
 export default function LandsPage({ client, loadTiles }: LandsPageProps) {
@@ -346,7 +355,10 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
               Done
             </Button>
           </div>
-          <ShopLandFilters filters={filters} onChange={(patch, how) => update(patch, {}, how)} rentalPeriods={RENTAL_PERIODS} />
+          <ShopLandFilters filters={filters} onChange={(patch, how) => {
+            reportBounds(filters, patch);
+            update(patch, {}, how);
+          }} rentalPeriods={RENTAL_PERIODS} />
         </div>
         <section className="shop-lb__main" aria-label="LAND results" aria-busy={listing.status === "loading"}>
           <LandManaNotice className="shop-lb-mananote" />

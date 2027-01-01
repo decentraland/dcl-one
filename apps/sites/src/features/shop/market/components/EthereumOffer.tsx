@@ -40,6 +40,7 @@ import { EstateCheckError, useOfferedEstate } from "./useOfferedEstate";
 import { LoadFailure, shortAddr, useShopProvider } from "./kit";
 import { manaInUsd, roughly, tomorrow, WALLETS_HREF, type BidSubject } from "./OfferDialog";
 import { OpenOffer } from "./OpenOffer";
+import { reportBidPlaced } from "../lib/funnelEvents";
 
 const DAY = 86_400_000;
 /** How long the typing has to rest before the fee is worked out for what was typed. */
@@ -165,6 +166,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
     invalidateShopQueries('["activity-offers"');
     invalidateShopQueries('["land-bids"');
     setStage(end.kind === "sent" ? { kind: "sent" } : { kind: "unsure", trade: end.trade });
+    if (end.kind === "sent" && subject.category && amount !== null) void reportBidPlaced({ category: subject.category, tokenId: target.tokenId, priceWei: amount });
   };
 
   /**

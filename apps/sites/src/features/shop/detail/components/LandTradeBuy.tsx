@@ -18,6 +18,8 @@ import { removeSentToken } from "@shop/cart/sentToken";
 import { chainLabel, type ChainId } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
+import { landCategoryOf } from "@shop/land/contracts";
+import { heldManaRate, manaUsd, newCheckoutId, reportPurchaseCompleted, reportSafely, reportPurchaseEnded, reportPurchaseStopped, tokenLine, useBuyWindowOpened } from "../../market/lib/funnelEvents";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import {
@@ -171,6 +173,9 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
     if (!busy) onClose();
   };
   const isName = !!land && isNameRegistrar(land.contractAddress);
+  // The token as its purchase events name it, at the trade's price once it is read; none while the trade names no token.
+  const sold = () => (token ? tokenLine({ contract: token.contractAddress, tokenId: token.tokenId, category: display?.category ?? landCategoryOf(token.contractAddress)?.category ?? (isName ? "ens" : null), priceWei: shown, usd: manaUsd(shown, heldManaRate(qc, chainId)) }) : null);
+  useBuyWindowOpened(sold());
   const assign = useAssignName(phase.kind === "success" && isName ? { name, account: buyer.current } : null, close);
   // What stopped the purchase may be over by now, or not: the seller's permission is read again with it.
   const retry = () => {
@@ -179,8 +184,14 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   };
   useLeaveHold(busy);
 
+  // Names this press of the buy button on its purchase events; none for a purchase found already sent.
+  const checkoutId = useRef<string | null>(null);
   function bought(hash: string) {
     setPhase({ kind: "success", txHash: hash });
+    reportSafely(() => {
+      const line = sold();
+      if (line) return reportPurchaseCompleted({ checkoutId: checkoutId.current ?? newCheckoutId(), lines: [line], paymentType: "mana", transactionHash: hash });
+    });
     // The trade spent MANA: the balances, the token and the buyer's lists are read again.
     invalidateAfterPurchase(qc, land);
     if (buyer.current && token && confirmBought({ kind: "token", contractAddress: token.contractAddress, tokenId: token.tokenId, hash, tradeId }, buyer.current, chainId)) {
@@ -192,6 +203,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
 
   async function buy() {
     if (!ready || !mana.covers || fee.short || fee.reading || seller.reading || !provider || busy || !current || !wallet.account || price === null) return;
+    checkoutId.current = newCheckoutId();
     setPhase(purchaseOf({ name, price, chainId, spender: current.contract }));
     let sent: string | null = null;
     buyer.current = wallet.account;
@@ -218,6 +230,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
       if (failure.kind === "error") {
         fee.reread();
         if (token) stopBuying(token, asked.buyer);
+        void reportPurchaseStopped(e, undefined, checkoutId.current);
       }
       setPhase(failure.kind === "error" ? failure : { ...failure, look: () => lookAtPurchase(failure, asked) });
       if (failure.kind === "pending") {
@@ -242,6 +255,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
         // A transaction that failed on chain still paid its fee.
         fee.reread();
         if (token && buyer.current) stopBuying(token, buyer.current);
+        if (confirming.kind === "pending") void reportPurchaseEnded("reverted", undefined, checkoutId.current);
         setPhase({ kind: "error", message: endedText(confirming.kind, end) });
       } else if (confirming.kind === "pending") bought(confirming.txHash);
       // The purchase itself is the buyer's to confirm again: the listing may have changed while the approval confirmed. Its

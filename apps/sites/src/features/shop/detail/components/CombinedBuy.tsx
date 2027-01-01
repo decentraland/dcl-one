@@ -48,7 +48,8 @@ import {
 } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
 import { formatAmount } from "@shop/checkout/lib/currency";
 import { friendlyError, isRejection } from "@shop/checkout/lib/errors";
-import { formatMana } from "@shop/model/money";
+import { creditsCeil, formatMana } from "@shop/model/money";
+import { funnelLineOf, manaAmount, newCheckoutId, reportPurchaseCompleted, reportSafely } from "../../market/lib/funnelEvents";
 import { webLock } from "@web-core/web-lock";
 import { isSettlementPending } from "@dcl/one-ui/apps/shop/checkout/purchase/gasless";
 import { purchaseTargetFor, resolveLine, tradeManaPrice } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
@@ -306,6 +307,16 @@ export function useCombinedBuy({
     }
     if (!mounted.current) invalidateShopQueries();
   };
+  // Names this press of the pay button on its purchase event; none for a purchase found already sent.
+  const checkoutId = useRef<string | null>(null);
+  /** The split bought the item: its purchase event, at the item's whole price, with the MANA that paid part of it. */
+  const reportSold = (hash: string, record: SplitHold) =>
+    reportSafely(() => {
+      const agreed = terms.current?.mixed ?? null;
+      const base = funnelLineOf({ asset: line.asset, listing: line.listing ?? {}, display: line.display, provenance: line.provenance ?? {}, quantity: 1, seen: terms.current?.offer ?? offer ?? line.seen ?? null });
+      const sold = { ...base, priceCredits: agreed ? creditsCeil(agreed.priceCents) : base.priceCredits, priceMana: manaAmount(agreed?.manaWei ?? record.sale?.gapWei) };
+      return reportPurchaseCompleted({ checkoutId: checkoutId.current ?? newCheckoutId(), lines: [sold], paymentType: "credits_and_mana", transactionHash: hash });
+    });
   const [phase, setPhase] = useState<CombinedPhase>({ kind: "review" });
   const guard = useRef(createSpendGuard());
   /** The attempt this dialog last sent. */
@@ -498,6 +509,7 @@ export function useCombinedBuy({
 
   async function start() {
     if (busy) return;
+    checkoutId.current = newCheckoutId();
     // This press's token: the one before (if any) is revoked.
     const review = attempts.begin();
     confirmed.current = review;
@@ -692,6 +704,7 @@ export function useCombinedBuy({
         bought = true;
         setPhase({ kind: "success", txHash: settled.txHash });
         finished(ctx.buyer, settled.txHash, record.creditId);
+        reportSold(settled.txHash, record);
       } else setPhase({ kind: "error", message: SPENT_ELSEWHERE });
       return true;
     };
@@ -897,6 +910,7 @@ export function useCombinedBuy({
     if (settled.kind === "spent") {
       setPhase({ kind: "success", txHash: settled.txHash });
       finished(account, sentHere.current !== null && sentHere.current === record.attempt ? settled.txHash : null, record.creditId);
+      reportSold(settled.txHash, record);
     } else if (settled.kind === "elsewhere") {
       // Its credit paid for something else: nothing was bought here, and there is no credit left to give back.
       setPhase({ kind: "error", message: SPENT_ELSEWHERE });

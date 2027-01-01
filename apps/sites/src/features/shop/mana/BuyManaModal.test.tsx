@@ -14,6 +14,9 @@ vi.mock("@/data/lib/auth/shop-client", () => ({
 }));
 
 import BuyManaModal, { type BuyManaResume } from "./BuyManaModal";
+import { reportBuyManaOpened, reportManaCardPurchase, reportManaCardPurchaseStarted } from "../market/lib/funnelEvents";
+
+vi.mock("../market/lib/funnelEvents", async (original) => ({ ...(await original<object>()), reportManaCardPurchase: vi.fn(async () => {}), reportBuyManaOpened: vi.fn(async () => {}), reportManaCardPurchaseStarted: vi.fn(async () => {}) }));
 import { advance, fakeTimers } from "./buyManaTestkit";
 import { claimManaFollow, manaFollowerKey, PENDING_KEEP_MS, readPendingManaOrder } from "./pendingManaOrder";
 
@@ -136,12 +139,20 @@ describe("BuyManaModal", () => {
         ],
       });
       clients.signed = client;
+      vi.mocked(reportManaCardPurchase).mockClear();
+      vi.mocked(reportBuyManaOpened).mockClear();
+      vi.mocked(reportManaCardPurchaseStarted).mockClear();
       const { invalidate } = show();
+      expect(reportBuyManaOpened).toHaveBeenCalledOnce();
       await openWidget();
+      expect(reportManaCardPurchaseStarted).not.toHaveBeenCalled();
       widgetSays("TRANSAK_ORDER_CREATED", { id: "o-1", status: "AWAITING_PAYMENT_FROM_USER", network: "polygon" });
+      expect(vi.mocked(reportManaCardPurchaseStarted).mock.calls[0]![0]).toMatchObject({ id: "o-1" });
       widgetSays("TRANSAK_ORDER_SUCCESSFUL", { id: "o-1", status: "PROCESSING" });
       expect(await screen.findByRole("heading", { name: "Your MANA is on its way!" })).toBeInTheDocument();
+      expect(reportManaCardPurchase).not.toHaveBeenCalled();
       expect(await screen.findByRole("heading", { name: "You're all set!" })).toBeInTheDocument();
+      expect(new Set(vi.mocked(reportManaCardPurchase).mock.calls.map((call) => JSON.stringify(call)))).toEqual(new Set([JSON.stringify([{ id: "o-1", amount: 512.5, network: "polygon", txHash: HASH }])]));
       expect(screen.getByText("+512.5")).toBeInTheDocument();
       expect(reads(sent, "o-1")).toHaveLength(2);
       expect(invalidate).toHaveBeenCalledWith({ queryKey: ["shop-mana-balance"] });
