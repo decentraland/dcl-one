@@ -720,7 +720,7 @@ describe("which buying tabs are followed until the owner can use the item", () =
 });
 
 describe("a page after a transaction on Ethereum", () => {
-  const watch = async (read: (at: number) => { ok: boolean; shown: string; again?: string }, confirmed = 0, opens = confirmed) => {
+  const watch = async (read: (at: number) => { ok: boolean; shown: string; again?: string; leftover?: string }, confirmed = 0, opens = confirmed) => {
     let now = opens;
     const page = { reload: async () => void (now += 1000) };
     const time = { now: () => now, pause: async (ms: number) => void (now += ms) };
@@ -779,6 +779,11 @@ describe("a page after a transaction on Ethereum", () => {
     const offers = { ok: false, shown: "1 MANA, Accept", again: "Accept" }, gone = { ok: true, shown: "Sell" };
     const { failures } = await watch((at) => at < 2_000 || (at >= 3_000 && at < 4_000) ? offers : gone);
     assert.match(failures[0]!, /offers “Accept” again, \ds after it had gone/);
+  });
+  it("takes a leftover Cancel as late, and fails after five minutes", async () => {
+    const stays = { ok: false, shown: "1 matching rows, Cancel bid", leftover: "Cancel bid" }, gone = { ok: true, shown: "0 matching rows, no action" };
+    assert.deepEqual(await watch((at) => at < 120_000 ? stays : gone).then(({ failures, said }) => ({ failures, said })), { failures: [], said: "Late: the page took 120s to show it" });
+    assert.equal((await watch(() => stays)).failures.length, 2);
   });
   it("never counts a view as right while it offers the same thing again", async () => {
     const { failures } = await watch(() => ({ ok: true, shown: "Sell, Accept", again: "Accept" }));

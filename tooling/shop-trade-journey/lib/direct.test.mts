@@ -360,6 +360,26 @@ describe("the LAND that B sells to an email account", () => {
       if (sends) assert.equal(decodeFunctionData({ abi: CALLS, data: calls[0]!.data }).functionName, "cancelSignature");
     }
   });
+  it("is known to be sold by what the marketplace says, even when nobody has the purchase's hash", async (t) => {
+    const trade = { ...asked("ab"), domain: { ...asked("ab").domain, verifyingContract: SEPOLIA.marketplace, salt: `0x${sepolia.id.toString(16).padStart(64, "0")}` } };
+    t.mock.method(globalThis, "fetch", async (url: string) => Response.json(String(url).includes("/bids?") ? { data: { results: [] } } : { data: [{ nft: { tokenId: "7", owner: SIGNER } }], total: 1 }));
+    for (const sold of [true, false]) {
+      const wallet = testnetWallet({ key: KEY, chainId: sepolia.id, allowedTo: [SEPOLIA.marketplace, SEPOLIA_LAND] });
+      const sent: string[] = [];
+      wallet.sendOwn = async ({ to }) => {
+        sent.push(to);
+        return ZEROS;
+      };
+      const b = { name: "B", address: SIGNER, wallet, relay: [] };
+      const readContract = async ({ functionName }: { functionName: string }) => functionName === "ownerOf" ? SIGNER : functionName === "allowance" ? 10n ** 18n : BigInt(sold);
+      const c = { chain: { chain: sepolia, readContract, waitForTransactionReceipt: async () => ({ status: "success" }) }, sites: "https://testnet.example.com", price: "1", gas: true, a: { name: "A", address: ITEMS, wallet: { sent: [] }, relay: [] }, b } as unknown as Context;
+      const steps = emailPurchase(false).steps(c);
+      await steps[0]!.run({} as never);
+      await wallet.request({ method: "eth_signTypedData_v4", params: [SIGNER, JSON.stringify(trade)] });
+      await steps.find((s) => s.always)!.run({ note() {} } as never);
+      assert.deepEqual(sent, sold ? [] : [SEPOLIA.marketplace]);
+    }
+  });
   it("is reported when it can't be taken down", async () => {
     const { run, notes } = closing(false, true);
     await assert.rejects(async () => run(), /may still be open/);

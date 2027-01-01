@@ -325,9 +325,7 @@ export function emailPurchase(renew: boolean): Variant {
       if (!c.gas) return dryPurchase(c, renew);
       let land!: Token;
       let offered!: Token;
-      let covered = false;
       const price = parseEther("1");
-      const approval = letsSpendMana(SEPOLIA.marketplace, "1", "1", SEPOLIA);
       const accept: Stops = asked => onlyOf(c.b, land, accepts("listing", [{ asset: land, price: "1" }], true, SEPOLIA))(asked);
       const offer = renew ? emailOffer(false, () => offered).steps(c) : [];
       const cleanup = renew && c.gas ? [offer.pop()!] : [];
@@ -340,6 +338,8 @@ export function emailPurchase(renew: boolean): Variant {
             const free = await freeLands(c, renew ? 2 : 1);
             land = free[0]!;
             offered = free[1]!;
+            // Its last step asks the marketplace whether anyone bought this listing, before it cancels it.
+            c.b.wallet.trackPublicListing = true;
             const left = await allowance(c);
             // The guard of a paid purchase lets one transaction through: the purchase.
             if (!renew && left !== price) throw new Waiting("A needs to allow the marketplace exactly 1 MANA already");
@@ -351,8 +351,7 @@ export function emailPurchase(renew: boolean): Variant {
         {
           name: "A reviews B's listing and its fee in ETH", part: "when", actor: "A",
           async run(s) {
-            covered = await allowance(c) === price;
-            if (renew && !covered) throw new Error("the open offer does not have exactly 1 MANA authorized");
+            if (await allowance(c) !== price) throw new Error("A doesn't allow the marketplace exactly 1 MANA");
             await opensLand(c, c.a, land);
             const { page } = c.a;
             await page.getByTestId("land-buy").click({ timeout: PAGE_MS });
@@ -360,23 +359,19 @@ export function emailPurchase(renew: boolean): Variant {
             await appears(page, s, next);
             await next.click();
             const review = page.getByTestId("ethereum-review");
-            await appears(page, s, ready(review, covered ? "Buy" : "Authorize and buy"));
+            await appears(page, s, ready(review, "Buy"));
             if (renew) await review.getByText(/uses the MANA you authorized for your open offers/i).waitFor({ timeout: PAGE_MS });
             await s.shot("the price and network fee");
           },
         },
         ...sale(c, { from: c.b, to: c.a }, () => land, {
-          name: "A buys B's LAND for 1 MANA", by: c.a, stops: asked => (covered ? accept : approval)(asked),
-          asks: [{ maybe: asked => {
-            if (covered) throw new Error("the purchase already has permission");
-            return approval(asked);
-          } }, accept],
+          name: "A buys B's LAND for 1 MANA", by: c.a, stops: accept, asks: [accept],
           async run(s) {
             const { page } = c.a;
             const before = c.a.wallet.sent.length;
-            await ready(page.getByTestId("ethereum-review"), covered ? "Buy" : "Authorize and buy").click();
-            await finishEmailPurchase(c, s, before + (covered ? 0 : 1));
-            if (c.a.wallet.sent.length !== before + (covered ? 1 : 2)) throw new Error("the purchase sent the wrong number of transactions");
+            await ready(page.getByTestId("ethereum-review"), "Buy").click();
+            await finishEmailPurchase(c, s, before);
+            if (c.a.wallet.sent.length !== before + 1) throw new Error("the purchase sent the wrong number of transactions");
             c.expected!.mana -= price;
             c.expected!.lands.push(land.tokenId);
             c.parcels!.bought = land.tokenId;
@@ -391,7 +386,7 @@ export function emailPurchase(renew: boolean): Variant {
         },
         ...(renew ? [{
           name: "A sees Authorize again and restores permission for just the open offer", part: "when", actor: "A",
-          stops: approval,
+          stops: letsSpendMana(SEPOLIA.marketplace, "1", "1", SEPOLIA),
           async run(s) {
             const { page } = c.a;
             await openOffers(page, c.sites, "Made");

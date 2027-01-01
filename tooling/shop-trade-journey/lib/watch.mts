@@ -334,12 +334,13 @@ export function bidderPage(x: Person, token: () => Token, price: string | null):
           || await page.getByTestId("shop-bid-row").first().isVisible();
         const count = await row.count();
         const cancel = await row.getByRole("button", { name: /^Cancel bid$/, disabled: false }).first().isVisible();
-        const again = !price && late.options.since !== undefined && cancel ? "Cancel bid" : undefined;
+        // The Shop reads the chain before it asks the wallet to cancel, and refuses an offer that has ended: its Cancel is only late.
+        const leftover = !price && late.options.since !== undefined && cancel ? "Cancel bid" : undefined;
         const cancelled = !!count && await row.getByText(/^Cancelled$/).first().isVisible();
         const amount = (await row.getByRole("cell").nth(2).allInnerTexts()).join("").match(/[\d.,]+/)?.[0]?.replaceAll(",", "");
         return {
           ok: ready && (price ? count === 1 && cancel && amount === price : !cancel && (count === 0 || cancelled)),
-          again,
+          leftover,
           shown: ready ? `${count} matching rows, ${amount ?? "no price"}, ${cancel ? "Cancel bid" : cancelled ? "Cancelled" : "no action"}` : "Waiting for bids",
         };
       }, s, "offers made", clock, late.options);
@@ -358,12 +359,12 @@ export function bidderPage(x: Person, token: () => Token, price: string | null):
         if (await offers.getAttribute("aria-selected") !== "true") await offers.click();
         const loaded = await all.first().isVisible() || await activity.getByText(/no offers|first one to make an offer/i).first().isVisible();
         const count = await mine.count();
-        const again = !price && late.options.since !== undefined && await pressable(mine, /^Cancel( bid| offer)?$/).count() ? "Cancel" : undefined;
+        const leftover = !price && late.options.since !== undefined && await pressable(mine, /^Cancel( bid| offer)?$/).count() ? "Cancel" : undefined;
         const cell = land ? mine.locator(".shop-landtoken__stat-value").nth(1) : mine.getByRole("cell").nth(1);
         const amount = (await cell.allInnerTexts()).join("").match(/[\d.,]+/)?.[0]?.replaceAll(",", "");
         return {
           ok: loaded && (price ? count === 1 && amount === price : !count),
-          again,
+          leftover,
           shown: loaded ? `${count} offers from ${x.name}, ${amount ?? "no price"}` : "Waiting for the token's offers",
         };
       }, s, "token offers", clock, late.options));
