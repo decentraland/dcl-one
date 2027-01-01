@@ -16,8 +16,10 @@ const ownText = (element: Element) => [...element.childNodes].flatMap((node) => 
 
 function read() {
   if (!byEmail) return;
+  // Find every direct parent in one scan of this render, including the body.
+  const blockParents = new Set<Element | null>(Array.from(document.body.querySelectorAll("p, div, section"), (block) => block.parentElement));
   for (const element of [document.body, ...document.body.querySelectorAll("*")]) {
-    const said = [...NAMED_BY.map((name) => element.getAttribute(name)), ...(element.querySelector(":scope > p, :scope > div, :scope > section") ? [ownText(element)] : [element.textContent])];
+    const said = [...NAMED_BY.map((name) => element.getAttribute(name)), ...(blockParents.has(element) ? [ownText(element)] : [element.textContent])];
     for (const text of said) if (text && NAMES_A_WALLET.test(text)) found.add(text.replace(/\s+/g, " ").trim());
   }
 }
