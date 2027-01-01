@@ -1174,7 +1174,9 @@ The HUD's controls and surfaces sound through one place each, and the page only 
   slots), `tab` (a button that selects a page, as the menu's page list),
   `menu` (a button that opens a menu and has no `aria-haspopup`), `equip` or `unequip` (a button
   that puts an item on or takes it off: `backpackEquip` and `backpackUnequip`, on the item card's
-  EQUIP and UNEQUIP, a slot's unequip and an outfit's EQUIP), `map` (the map's markers and the
+  EQUIP and UNEQUIP, a slot's unequip and an outfit's EQUIP; a just-bought card's EQUIP sounds it
+  when pressed, also when it only keeps the press until the item can go on, while its busy pill and
+  the later putting on sound nothing), `map` (the map's markers and the
   minimap: `mapHover` and `mapClick`), `hover` (a highlight alone, where the feature plays the
   press: the map's zoom buttons), or `off`, which silences it and everything under it (the debug
   panel's controls, the scene editor's home, an empty emote slot). A new control needs nothing

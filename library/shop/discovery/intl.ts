@@ -639,6 +639,7 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "creatorSale.endSale": "End discount",
   "creatorSale.confirmEnd": "End now",
   "creatorSale.keepSale": "Keep it",
+  "creatorSale.close": "Close",
   "creatorSale.ending": "Ending…",
   "creatorSale.endedToast": "Your discount has ended.",
   "creatorSale.endError": "Couldn’t end the discount. Please try again.",

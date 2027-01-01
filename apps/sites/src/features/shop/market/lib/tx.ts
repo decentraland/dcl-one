@@ -8,18 +8,22 @@
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { encodeFunctionData, type Abi } from "viem";
 
-import { RefusedBeforeWallet, wasRefusedBeforeWallet } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
+import { RefusedBeforeWallet } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
 import { ERROR_COPY } from "@shop/checkout/lib/errors";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
-import type { ChainId } from "@shop/model/chain";
-import { askingFor, isUserRejection, requireChain, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
+import { isPolygon, type ChainId } from "@shop/model/chain";
+import { askingFor, declined, requireChain, walletRefused, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
+import { AttemptBusyError, AttemptsUnreadableError, type Exit, type Opened } from "@shop/checkout/chain/attempts";
+import { inTurn, settleAttempt } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
 import { bounded, READ_TIMEOUT_MS, ReadTimeoutError } from "@web-core/bounded";
-import { learnNonce, nonceKnown, noteSent } from "@shop/market/lib/sent";
+import { learnNonce, nonceKnown, nonceOf, noteSent } from "@shop/market/lib/sent";
 import { AllowanceClearedError } from "@shop/market/lib/allowance";
 import { endedByReport, ReportedTokenError, sellsReported } from "./reported";
+import { attemptReads, asEarlier } from "./attempts";
 import { rpc } from "./rpc";
 
 export { bounded, READ_TIMEOUT_MS, ReadTimeoutError } from "@web-core/bounded";
+export { declined, noFundsForFee, walletRefused } from "@shop/checkout/chain/wallet-network";
 
 export class TxRevertedError extends Error {
   override name = "TxRevertedError";
@@ -94,6 +98,11 @@ export class WalletAccountChangedError extends RefusedBeforeWallet {
     );
     this.approvalSent = !!opts.approvalSent;
   }
+}
+
+/** The token isn't the account's any more. */
+export class TokenMovedError extends Error {
+  override name = "TokenMovedError";
 }
 
 /**
@@ -173,12 +182,6 @@ export function isTxReverted(e: unknown): e is TxRevertedError {
   return (e as { name?: string } | null)?.name === "TxRevertedError";
 }
 
-/** The wallet declined (4001, or ethers' ACTION_REJECTED), or said so in words (EIP-1193 wallets vary). */
-export function declined(e: unknown): boolean {
-  if (isUserRejection(e) || (e as { code?: unknown } | null)?.code === "ACTION_REJECTED") return true;
-  return /user (rejected|denied)/i.test((e as { message?: string } | null)?.message ?? "");
-}
-
 /** The wallet or the relay was asked and its answer was lost: the write may have gone out. `relayed`: the relay had it, so the wallet's activity never shows it. */
 export class OutcomeUnknownError extends Error {
   override name = "OutcomeUnknownError";
@@ -190,17 +193,22 @@ export class OutcomeUnknownError extends Error {
   }
 }
 
-export const noFundsForFee = (e: unknown): boolean => /insufficient funds/i.test((e as { message?: string } | null)?.message ?? "");
-
 /**
- * A wallet's answer to a send that says nothing went out: the owner's no, a request or an account it doesn't take (EIP-1193's
- * 4100 and 4200), no funds for the fee; or this page's own refusal, before the wallet was asked. Not a wallet that
- * disconnected meanwhile (4900, 4901), which may have sent it.
+ * This one went nowhere, but one the relay was handed before on the same thing may still run: nothing else is sent for it.
+ * `refused`: the relay's own refusal of this one, when it was asked. `check`: whether it still may, read again with nothing
+ * sent or asked.
  */
-export function walletRefused(e: unknown): boolean {
-  const code = (e as { code?: unknown } | null)?.code;
-  return wasRefusedBeforeWallet(e) || declined(e) || code === 4100 || code === 4200 || noFundsForFee(e);
+export class EarlierMayRunError extends OutcomeUnknownError {
+  constructor(readonly refused?: Error, relayed = true, readonly check?: () => Promise<boolean>, /** The one retry its owner may choose once warned. */ readonly exit?: Exit) {
+    super(undefined, relayed);
+  }
 }
+
+/** What `error` says to its owner. An email account (`relaysOnly`) never pays for it instead, so it reads the relay's refusal. */
+export const failureFor = (error: unknown, relaysOnly: boolean): unknown => (relaysOnly && error instanceof EarlierMayRunError && error.refused ? error.refused : error);
+
+/** Another request for the same thing is still open, or can't be looked for: it may have done it, so nothing says that this failed. */
+export const earlierUntold = (error: unknown): error is AttemptBusyError | AttemptsUnreadableError => error instanceof AttemptBusyError || error instanceof AttemptsUnreadableError;
 
 /**
  * How a MANA buy (approve, then the sale) that threw ended, for its dialog. `sent` is the sale's hash once its
@@ -245,6 +253,8 @@ export type WriteCall = {
   functionName: string;
   args: readonly unknown[];
   value?: bigint;
+  /** The order or offer confirmed, for a call that names only its token (`inTurn`). */
+  reviewed?: string;
   /** The account this call was decided for: another one on the wallet throws WalletAccountChangedError, unprompted. */
   account?: string;
   /** Bound on the wallet's network and account reads before the prompt: a late answer ends the call unprompted. */
@@ -277,13 +287,35 @@ export async function sendCall(provider: Eip1193Provider, call: WriteCall): Prom
   if (call.account && from !== call.account.toLowerCase()) throw new WalletAccountChangedError();
   const tx: Record<string, string> = { from, to: call.to, data };
   if (call.value) tx.value = `0x${call.value.toString(16)}`;
-  assertReviewLive(call.review);
-  call.onAsk?.();
-  const hash = (await provider.request(askingFor({ method: "eth_sendTransaction", params: [tx] }, call))) as string;
-  if (typeof hash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error("The wallet did not return a transaction hash.");
-  noteSent(hash, from);
-  void learnNonce((method, params) => provider.request({ method, params }), hash);
-  return hash;
+  const ask = async (record?: Opened) => {
+    let hash: string;
+    try {
+      hash = (await provider.request(askingFor({ method: "eth_sendTransaction", params: [tx] }, call))) as string;
+    } catch (e) {
+      if (walletRefused(e)) record?.refused();
+      throw e;
+    }
+    if (typeof hash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error("The wallet did not return a transaction hash.");
+    record?.sent(hash);
+    noteSent(hash, from);
+    void learnNonce((method, params) => provider.request({ method, params }), hash).then(() => {
+      const nonce = nonceOf(hash, from);
+      if (nonce !== null) record?.learnt(nonce);
+    });
+    return hash;
+  };
+  if (!isPolygon(call.chainId)) {
+    assertReviewLive(call.review);
+    call.onAsk?.();
+    return ask();
+  }
+  // Beside one on the same thing that may still run, this would be a second one, or be undone by it.
+  const same = { chainId: call.chainId, from, to: call.to, data };
+  return inTurn(same, "wallet", { review: call.review, reads: attemptReads(same), reviewed: call.reviewed }, async (turn) => {
+    assertReviewLive(call.review);
+    call.onAsk?.();
+    return ask(turn.open());
+  }).catch(asEarlier);
 }
 
 export type ReceiptLog = { address: string; topics: `0x${string}`[]; data: `0x${string}` };
@@ -323,6 +355,7 @@ export async function waitForMined(chainId: ChainId, txHash: string, what = "The
     } catch {
       // A failed (or unanswered) read is not a revert: keep waiting until the deadline.
     }
+    if (receipt?.status === "0x1" || receipt?.status === "0x0") await settleAttempt(txHash);
     if (receipt?.status === "0x1") return { hash: txHash, block: minedBlock(receipt), logs: receipt.logs ?? [] };
     if (receipt?.status === "0x0") throw new TxRevertedError(txHash);
     void learnNonce((method, params) => rpc(chainId, method, params), txHash);

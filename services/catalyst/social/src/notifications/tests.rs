@@ -18,14 +18,17 @@ use super::store::test_support::{fresh_address, seed_notification};
 use super::types::default_message_type;
 use super::{Settings, SharedState, State, router};
 use crate::identity::Address;
+use crate::rpc::profiles::Profiles;
 use crate::shared::signed_fetch::test_support::{
     address as signer_address, signed_headers, signed_headers_by,
 };
 
 async fn state(settings: Settings) -> Option<SharedState> {
     let pool = crate::db::scratch::pool(4).await?;
+    let profiles = Profiles::new(Some(pool.clone()));
     Some(Arc::new(State::new(
         pool,
+        profiles,
         settings,
         crate::http::Outbound::for_tests(),
         None,
@@ -1105,7 +1108,13 @@ async fn a_request_that_ends_during_the_profile_read_counts_no_mail() {
         ..Settings::default()
     };
     let http = crate::http::Outbound::for_tests();
-    let state = Arc::new(State::new(pool.clone(), settings, http, None));
+    let state = Arc::new(State::new(
+        pool.clone(),
+        Profiles::new(Some(pool.clone())),
+        settings,
+        http,
+        None,
+    ));
     let wallet = alloy::signers::local::PrivateKeySigner::random();
     let ask = async |email: &str| {
         let set = "/notifications/set-email";
@@ -2743,6 +2752,7 @@ mod ingest {
         let pool = crate::notifications::store::test_support::private_pool(tag).await?;
         Some(Arc::new(State::new(
             pool,
+            Profiles::new(None),
             Settings {
                 governance_token: Some("gov".into()),
                 ..Settings::default()

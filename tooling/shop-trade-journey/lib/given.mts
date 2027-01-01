@@ -14,6 +14,7 @@ import { inbox, newNotice } from "./notifications.mts";
 import { AMOY, placeOf, type Place } from "./places.mts";
 import { aboutNow, checkSale, hearsOfLand, holdsOffer, listedAt, lower, notForSale, notified, offerOf, ownedAfter, PAGE_MS, shownAsOwner, sold, type Context, type Person, type Sides, type Step } from "./scenarios.mts";
 import { buyButton, freeToken, idleToken, listToken, makeOffer, ownerAction, text, tokenUrl, type Token } from "./shop.mts";
+import { seenByShop } from "./shop-node.mts";
 import { seesAllowance, seesApproval, seesOwner } from "./stage.mts";
 import { showStaged, stagedTrade, type Staged } from "./staged.mts";
 import { signs } from "./stops.mts";
@@ -31,6 +32,7 @@ async function ownOrGiven(c: Context, s: StepTools, x: Person, contract: string)
   const theirs = own || !other.wallet ? undefined : await free(other);
   if (!theirs) return own;
   await moveToken(c, other, theirs, x.address);
+  await seenByShop(c.chain, `that ${x.name} has the token`, async (chain) => lower(await chain.readContract({ address: theirs.contract as Hex, abi: erc721Abi, functionName: "ownerOf", args: [BigInt(theirs.tokenId)] })) === lower(x.address));
   await shownAsOwner(c, s, theirs, x);
   // Or it would come during the use case, and pass for the notice of another transfer.
   await hearsOfLand(c, s, x, theirs);
@@ -197,7 +199,7 @@ export function noGas(x: Person): { from(): void; step: Step } {
 }
 
 /** The step in which a token passes from one to the other for its price, and all that must follow. `by`: who acts in it. */
-export const sale = (c: Context, sides: Sides, token: () => Token, how: { name: string; by: Person; stops: Stops; asks?: Asks; run(s: StepTools): Promise<void> }): Step[] => [
+export const sale = (c: Context, sides: Sides, token: () => Token, how: { name: string; by: Person; stops: Stops; asks?: Asks; run(s: StepTools): Promise<void | string> }): Step[] => [
   {
     name: how.name, part: "when",
     actor: how.by.name,
@@ -206,8 +208,9 @@ export const sale = (c: Context, sides: Sides, token: () => Token, how: { name: 
     async run(s) {
       const sent = sentFromNow(how.by);
       await prepare(c, how.by === sides.from ? "accept" : "buy", how.by, token());
-      await how.run(s);
-      return checkSale(c, s, token(), sent, sides);
+      const detail = await how.run(s);
+      const paid = await checkSale(c, s, token(), sent, sides);
+      return detail ? paid + ". " + detail : paid;
     },
   },
   how.by === sides.from ? ownerPage(sides.from, token, "sold") : ownerPage(sides.to, token, "off", "purchase"),

@@ -366,9 +366,11 @@ const emailBuys = (p: Pages, renew: boolean) => {
   if (renew) emailBid(p, false);
   p.given("B", "items", true);
   p.sign("B", "Lists its own free LAND at 1 MANA", "The buyer may take it for 1 MANA until cancellation or expiry.");
-  if (!renew) p.send("use case", "email account", "Allows exactly 1 MANA if needed", "allow MANA");
   p.send("use case", "email account", "Buys B's LAND", "take a LAND's listing or offer");
   p.entry.moves.push({ from: "email account", to: "B and the marketplace", mana: 1 });
+  p.entry.stays.push("B cancels its listing if the LAND wasn't bought, and pays the gas. If that fails, anyone can buy it for 1 MANA until it expires.");
+  if (!renew) p.entry.stays.push("It starts only if the email account already allows the marketplace exactly 1 MANA. A try without that uses up the case.");
+  p.entry.stays.push("The marketplace keeps B's permission to sell its LAND.");
   if (renew) {
     p.send("use case", "email account", "Authorizes its open offer again", "allow MANA");
     p.send("cleanup", "email account", "Cancels its offer", "cancel");
@@ -583,13 +585,13 @@ export const SENDS: Record<string, (p: Pages) => void> = {
   "UC-17b": offeredBy("B", (p) => p.cancels("B", { what: "its offer", relay: false })),
   "UC-18a": offeredBy("B", (p) => {
     p.given("A", "items", true);
-    p.send("use case", "A", "Accepts B's offer of 1 MANA", "take a listing or an offer");
+    p.relayed("A", "Accepts B's offer of 1 MANA", "relayed: buy a token", `Only B's offer for this token. ${ONCE}`);
     p.sold("A");
   }),
   "UC-18b": offeredBy("A", (p) => {
     p.given("B", "items", false);
     p.allows("B", "items");
-    p.send("use case", "B", "Accepts A's offer of 1 MANA", "take a listing or an offer");
+    p.relayed("B", "Accepts A's offer of 1 MANA", "relayed: buy a token", `Only A's offer for this token. ${ONCE}`);
     p.sold("B");
   }),
   "UC-19a": offeredBy("B", listedBy("A", undefined, "2")),
@@ -652,6 +654,17 @@ export const SENDS: Record<string, (p: Pages) => void> = {
     makerLists(p, ["the item"]);
     p.relayed(MAKER, "Removes the listing in Manage", "relayed: cancel", "Only the listing just signed.", "cancel");
     p.entry.cancels.push("The creator cancels once if the page did not submit the removal.");
+  },
+  "UC-02f": (p) => {
+    discounts(p);
+    p.buysWithCredits("B", { sure: false });
+    p.send("cleanup", MAKER, "Ends its discount", "end a discount");
+    p.entry.cancels.push(`${MAKER} ends its discount`);
+    p.entry.stays.push("The copy that B bought. The creator's listing stays open for the copies left.");
+  },
+  "UC-22c": (p) => {
+    p.buysWithCredits("B", { sure: false });
+    p.entry.stays.push("The copy that B bought. The creator's listing stays open for the copies left.");
   },
   "UC-22e": (p) => {
     p.relayed(MAKER, "Issues two copies to B", "relayed: issue", `Gives B those copies. ${ONCE}`);
@@ -908,8 +921,10 @@ export function planOf(cases: Scenario[], start: Start, target: Record<Place["na
     }
     return p.entry;
   });
+  const emailed = new Set(cases.filter((s) => s.email).map((s) => s.id));
   for (const on of ["Amoy", "Sepolia"] as const) {
-    if (!entries.some((e) => e.on === on)) continue;
+    // An email case puts no permission back.
+    if (!entries.some((e) => e.on === on && !emailed.has(e.id))) continue;
     const back = new Pages({ id: `end, ${on}`, title: "The permissions go back to what they were", on, sends: [], signs: [], moves: [], cancels: [], stays: [] }, now[on], prices[on]);
     for (const x of ["A", "B"] as const) {
       for (let n = now[on][x].others ?? 0; n < (start[on][x].others ?? 0); n++) back.send("cleanup", x, "Turns on again a permission it had", "allow items");

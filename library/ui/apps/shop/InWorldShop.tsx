@@ -417,6 +417,15 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const favouritesShown = Math.min(favouritesPage, favouritesPages - 1)
   const favourites = useFavoritePage(loginAddress, favouriteIds.data, favouritesShown, creatorSales, shop.open && section === 'favourites' && flagsKnown)
   const toggleFavourite = useToggleFavorite(loginAddress, () => showToast("Your favourites couldn't be updated. Try again in a moment.", { tone: 'error' }))
+  // A heart's press, reported as it is made with the size the list takes: a save the server then refuses still counts.
+  const pressFavourite = (item: Parameters<typeof toggleFavourite>[0], saved: boolean, source: 'item_detail' | 'cart'): (() => void) | undefined => {
+    const press = toggleFavourite(item, saved)
+    const size = favouriteIds.data?.length ?? 0
+    return press && (() => {
+      press()
+      trackShop(saved ? 'Shop Removed From Favorites' : 'Shop Added To Favorites', { source, favorites_size: saved ? Math.max(0, size - 1) : size + 1 })
+    })
+  }
   useEffect(() => {
     if (favouritesScroller.current) favouritesScroller.current.scrollTop = 0
   }, [favouritesShown])
@@ -1219,7 +1228,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         onBuy={pricing === listingKey(shown) ? undefined : (input) => buy(shown, input)}
         onAddToCart={pricing === listingKey(shown) ? undefined : addToCart(shown)}
         saved={shownSaved}
-        onSave={favouriteIds.data != null ? toggleFavourite(shown, shownSaved) : undefined}
+        onSave={favouriteIds.data != null ? pressFavourite(shown, shownSaved, 'item_detail') : undefined}
         resales={marketplaceFlag}
       />
     ) : null
@@ -1389,7 +1398,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                       canIncrement: inWorldCart.canAdd(l),
                       saved,
                       // As the item panel's: it waits for the saved ids.
-                      onSave: favouriteIds.data != null ? toggleFavourite(item, saved) : undefined
+                      onSave: favouriteIds.data != null ? pressFavourite(item, saved, 'cart') : undefined
                     }
                   })}
                   total={cart.reduce((n, l) => n + l.credits * l.quantity, 0)}

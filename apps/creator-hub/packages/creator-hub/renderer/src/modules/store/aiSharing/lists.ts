@@ -31,14 +31,14 @@ export async function refreshShownQueue(
 export const loadSharedTurns = createAsyncThunk(
   'aiSharing/loadSharedTurns',
   async ({ reset }: { reset: boolean }, { getState, rejectWithValue }) => {
-    const wallet = currentWallet();
-    if (wallet === null) return rejectWithValue('Signed out');
     // Read before the request: a delete or a fresh load that lands meanwhile bumps it, and this
     // page is then dropped instead of bringing back turns that are gone.
     const generation = getState().aiSharing.shared.generation;
+    const wallet = currentWallet();
+    if (wallet === null) return rejectWithValue({ error: 'Signed out', generation });
     const cursor = reset ? null : getState().aiSharing.shared.next;
     const response = await api.listTurns(wallet, cursor);
-    if (!response.ok) return rejectWithValue(response.error);
+    if (!response.ok) return rejectWithValue({ error: response.error, generation });
     return { ...response.data, reset, generation };
   },
 );

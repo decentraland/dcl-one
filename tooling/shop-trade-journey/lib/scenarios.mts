@@ -33,7 +33,11 @@ export const CART_ITEMS = 3;
 export type Person = Actor & { worldGate?: Awaited<ReturnType<typeof import("./world-settlement.mts").protectWorldBuy>>; key: Hex; address: Hex };
 /** `gas`: its wallets send, so what a use case starts from is really there. `known`: the notifications A and B already had,
  * and then each one the scenario has accounted for. `chain`: the testnet it runs on. */
-export type Context = { creatorAddress?: Hex; worldLocal?: boolean; localPurchase?: import("./cancelled-gate.mts").Purchase; readonly purchaseGas?: bigint | undefined; parcels?: import("./email-cases.mts").Parcels; expected?: import("./email-funds.mts").Holdings; walletA?: Hex; profile?: { dir: string; publish(metadata: unknown): Promise<string> }; changeEmail?: () => Promise<void>; grantsPort?: string; gas: boolean; a: Person; b: Person; /** Only in a use case that has a `third`. */ third?: Person; known: Set<string>; sites: string; chain: ChainClient; item: Item; price: string; topup: string };
+export type Context = { notice?: {
+  email: string;
+  read(item: Item): ReturnType<typeof import("./signed.mts").readItemNotice>;
+  clear(item: Item): Promise<number>;
+}; creatorAddress?: Hex; /** What the Builder answers the test creator about its own `list`. */ creatorReads?: (list: "items" | "collections", search: string) => Promise<object>; worldLocal?: boolean; localPurchase?: import("./cancelled-gate.mts").Purchase; readonly purchaseGas?: bigint | undefined; parcels?: import("./email-cases.mts").Parcels; expected?: import("./email-funds.mts").Holdings; walletA?: Hex; profile?: { dir: string; publish(metadata: unknown): Promise<string> }; changeEmail?: () => Promise<void>; grantsPort?: string; gas: boolean; a: Person; b: Person; /** Only in a use case that has a `third`. */ third?: Person; known: Set<string>; sites: string; chain: ChainClient; item: Item; price: string; topup: string };
 export type Step = {
   name: string;
   part: Part;
@@ -277,7 +281,7 @@ export const ownedAfter = (c: Context, token: () => Token, { from, to } = sides(
       await shownAsOwner(c, s, token(), to);
       await Promise.all([c.a, c.b].map((x) => x.page.goto(tokenUrl(c.sites, token()))));
       const land = isLand(token());
-      await Promise.all([to.page.getByTestId(land ? "land-manage" : "owner-resell").waitFor({ timeout: PAGE_MS }), land ? landNotForSale(from) : notForSale(from)]);
+      await Promise.all([to.page.getByTestId(land ? "land-owner-actions" : "owner-resell").waitFor({ timeout: PAGE_MS }), land ? landNotForSale(from) : notForSale(from)]);
     },
   },
   {

@@ -252,6 +252,13 @@ impl Fx {
     ) -> Vec<Value> {
         let mut first = Vec::new();
         let (mut all, mut by_network) = (0, 0);
+        // Only compare results in the request matrix. Reuse PostgreSQL's
+        // parameterized plan across the different filter values on this
+        // snapshot. Leave the gate and the separate plan assertions alone.
+        sqlx::raw_sql("SET LOCAL plan_cache_mode = force_generic_plan")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
         for query in requests() {
             let f = parse_unified_filters(&pairs(&query));
             let today = page(tx, build_unified_items_sql(&f, rate(), feed)).await;
@@ -284,6 +291,10 @@ impl Fx {
                 (first, all) = today;
             }
         }
+        sqlx::raw_sql("SET LOCAL plan_cache_mode = auto")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
         assert_eq!(by_network, all, "{label}: each item is on one network");
         self.listings_keep_their_network(tx, label, feed).await;
         self.grid_agrees(tx, label, gate, feed).await;

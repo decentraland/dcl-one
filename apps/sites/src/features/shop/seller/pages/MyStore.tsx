@@ -92,7 +92,7 @@ export function StoreTiles({ stats, trend, period }: { stats: StoreStats; trend:
 function itemState(item: StoreItem, network: "ethereum" | "polygon") {
   switch (item.state) {
     case "discounted":
-      return item.priceCredits !== null ? `On sale for ${item.priceCredits} credits` : "On sale";
+      return item.priceCredits !== null ? `On sale for ${t("assetCard.credits", { count: item.priceCredits })}` : "On sale";
     case "classic":
       return item.manaWei ? <>Listed for <ShopManaText network={network} amount={formatMana((parseManaWei(item.manaWei) ?? 0n) as ManaWei, { group: true })} /> only</> : "Listed in MANA only";
     case "unlisted":

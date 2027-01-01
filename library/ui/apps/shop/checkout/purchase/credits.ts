@@ -230,12 +230,13 @@ export type GroupCallbacks = {
 };
 
 /** Several purchases in as few signatures as possible, group by group; returns the hashes in group order. */
-export async function buyManyWithCredits(ctx: RailContext, opts: { purchases: AnyPurchase[] } & GroupCallbacks): Promise<Hex[]> {
+export async function buyManyWithCredits(ctx: RailContext, opts: { purchases: AnyPurchase[]; /** The call already built for `purchases`, when they are one group: sent as is. */ built?: BuiltUseCredits } & GroupCallbacks): Promise<Hex[]> {
   if (opts.purchases.length === 0) throw new Error("No items to buy");
   const groups = groupPurchases(opts.purchases);
   const hashes: Hex[] = [];
+  if (opts.built && groups.length !== 1) throw new Error("A call already built is for one group");
   for (const group of groups) {
-    const built = buildGroupUseCreditsArgs(group, ctx.buyer);
+    const built = opts.built ?? buildGroupUseCreditsArgs(group, ctx.buyer);
     keepBuilt(built, opts.onBuilt);
     if (opts.onDispatch?.(built.data) === false) throw new CallNotKeptError();
     let hash: Hex;

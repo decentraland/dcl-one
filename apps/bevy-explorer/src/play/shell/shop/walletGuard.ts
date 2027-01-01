@@ -49,6 +49,45 @@ export class WalletRefusal extends RefusedBeforeWallet {
   }
 }
 
+/** What a purchase is held to: `held`, read last before anything is asked or sent for it; `end`, once its sale went or it is over: nothing after that ends it. */
+export interface WalletHold {
+  held: () => boolean
+  end: () => void
+}
+
+/**
+ * Holds a purchase that asks `wallet` for `buyer`, from its approval step until its sale is sent, to the wallet and the
+ * sign-in that step opened with. Once its account changes, it disconnects, or `same` reads false (another wallet or sign-in
+ * is here), it is over, also when the first is back: `held` never answers true again. `onLeft` runs once, as soon as the
+ * wallet itself says so or `held` finds it out.
+ */
+export function holdWallet(wallet: Eip1193Provider, buyer: string, same: () => boolean, onLeft: () => void): WalletHold {
+  let left = false
+  let ended = false
+  const leave = (): void => {
+    if (left) return
+    left = true
+    onLeft()
+  }
+  const onAccounts = (accounts: unknown): void => {
+    const first: unknown = Array.isArray(accounts) ? accounts[0] : undefined
+    if (typeof first !== 'string' || first.toLowerCase() !== buyer) leave()
+  }
+  wallet.on?.('accountsChanged', onAccounts)
+  wallet.on?.('disconnect', leave)
+  return {
+    held: () => {
+      if (!ended && !left && !same()) leave()
+      return !left
+    },
+    end: () => {
+      ended = true
+      wallet.removeListener?.('accountsChanged', onAccounts)
+      wallet.removeListener?.('disconnect', leave)
+    }
+  }
+}
+
 export interface PurchaseIntent {
   buyer: string
   chainId: number
@@ -342,6 +381,8 @@ export function guardedProvider(provider: Eip1193Provider, intent: PurchaseInten
           const checked = JSON.stringify(typed)
           const approve = splitMana(intent, (typed as { domain: { verifyingContract?: unknown } }).domain.verifyingContract) != null
           await ready(approve ? null : 'authorized')
+          // The last word, with nothing awaited between it and the wallet.
+          stillCurrent()
           // Asked again after the awaits: the buyer's AUTHORIZE may have ended meanwhile.
           if (approve && !intent.split!.mayApprove()) refuse('MANA is approved only when you authorize it, so nothing was sent.')
           return provider.request({ method, params: [args[0], checked] })

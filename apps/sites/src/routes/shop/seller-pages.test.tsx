@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter, RouterProvider } from "react-router";
@@ -15,6 +15,7 @@ import { MANA, sale } from "@/features/shop/market/fixtures";
 import { COLLECTION_V2_ABI, ERC721_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, COUPON_MANAGER_ABI, COUPON_MANAGERS } from "@shop/market/lib/contracts";
 import { fakeChain, fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop, StoryShell, testIdentity } from "./market-test-harness";
+import { payTheFee } from "@/features/shop/market/components/payFee.testing";
 import { CurrencyTips } from "@dcl/one-ui";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { ManaAmount } from "@/features/shop/market/components/kit";
@@ -23,7 +24,7 @@ import { IssueModal } from "@/features/shop/seller/components/IssueModal";
 import { PrimaryListModal } from "@/features/shop/seller/components/PrimaryListModal";
 import { oldListingDown, useMovingListings } from "@/features/shop/seller/lib/movingListings";
 import ImportListings, { ImportListingsView } from "@/features/shop/seller/components/ImportListings";
-import { MyStoreView, SalesHistory, StoreTiles } from "@/features/shop/seller/pages/MyStore";
+import { CollectionsTable, MyStoreView, SalesHistory, StoreTiles } from "@/features/shop/seller/pages/MyStore";
 import { hashV1 } from "@/data/lib/catalyst/deployment";
 import { MarketSignIn, ShopSignInPanel } from "@/features/shop/seller/pages/SellerSignIn";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
@@ -37,11 +38,17 @@ import { marketplaceOn } from "@/features/shop/market/testing-flags";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { confirmItemListed, purchasesChangeHands, resetConfirmedForTests } from "@/features/shop/market/lib/confirmed-sales";
 import { failureProperties, reportShopFailure } from "@/features/shop/market/lib/failureReport";
+import { saleChanged } from "@/data/lib/shop/sale-changes";
 
 vi.mock("@/features/shop/market/lib/failureReport", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/features/shop/market/lib/failureReport")>()),
   reportShopFailure: vi.fn(async () => {}),
 }));
+
+vi.mock("@/features/shop/market/lib/confirmed-sales", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/features/shop/market/lib/confirmed-sales")>();
+  return { ...actual, confirmItemListed: vi.fn(actual.confirmItemListed) };
+});
 
 const MY_STORE_FLAG = "dapps-shop-my-store";
 
@@ -249,7 +256,8 @@ describe("Store settings: the owner's own store", () => {
       fireEvent.change(await screen.findByLabelText("Description"), { target: { value: "Neon things, since 2021" } });
       storeRead = () => new Response("busy", { status: 503 });
       fireEvent.click(screen.getByRole("button", { name: "Save" }));
-      await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/shop\/items\/creator\//));
+      // The page and not the address, which changes before the form leaves the screen.
+      expect(await screen.findByTestId("creator-page")).toBeInTheDocument();
       expect(deployed).toHaveLength(1);
       await act(() => router.navigate("/shop/store-settings"));
       expect(await screen.findByTestId("shop-error")).toBeInTheDocument();
@@ -667,7 +675,8 @@ describe("My store", () => {
       expect(await screen.findAllByTestId("store-sale")).toHaveLength(2);
       expect(screen.getByTestId("store-chart-total")).toHaveTextContent("2");
       expect(skeletons).not.toHaveBeenCalled();
-    });
+      // Each of the two failed reads is tried again after about 2 s.
+    }, 20_000);
 
     it("doesn't call the items up to date when their status or a collection failed too, and Try again reads those as well", async () => {
       const STATUS = /^\/v3\/catalog\/shop$/;
@@ -817,7 +826,7 @@ describe("My store", () => {
     expect(screen.getByText(/\$1\.50/)).toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: "Publish “Cyber Boots”" })).toBeInTheDocument();
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Put on sale" }));
-    expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent("15 credits");
+    expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent("15 Credits");
     expect(screen.getByRole("dialog", { name: "It’s on sale! 🎉" })).toBeInTheDocument();
     expect(posted[0]).toMatchObject({ type: "public_item_order", sent: [{ assetType: 4, itemId: "8" }], received: [{ assetType: 2, amount: "1500000000000000000", beneficiary: wallet.address }] });
     expect((posted[0] as { checks: { uses: number } }).checks.uses).toBe(990);
@@ -828,7 +837,8 @@ describe("My store", () => {
   describe("an item just put on sale, while the reads don't have it", () => {
     const LISTINGS = /^\/v3\/catalog\/shop$/;
     const ROWS = /^\/v3\/catalog\/items$/;
-    const listing = (itemId: string, priceCredits: number) => ({ listingType: "primary", itemId, contractAddress: BOOK.collection, priceCredits, tradeId: `t${itemId}`, compareAtCredits: null, saleEndsAt: null });
+    const listing = (itemId: string, priceCredits: number) => ({ listingType: "primary", itemId, contractAddress: BOOK.collection, priceCredits, tradeId: itemId === "7" ? newId : `t${itemId}`, compareAtCredits: null, saleEndsAt: null });
+    let newId = "t7";
     const onSale = (itemId: string) => ({ itemId, contractAddress: BOOK.collection, isOnSale: true, price: "1" });
     let known: [string, number][] = [];
     let rowsOnly = false;
@@ -836,7 +846,7 @@ describe("My store", () => {
     /** What the Shop says of the listing itself; null while it can't be read. */
     let status: string | null = null;
     beforeEach(() => {
-      [known, rowsOnly, reads, status] = [[["7", 25]], false, 0, null];
+      [known, rowsOnly, reads, status, newId] = [[["7", 25]], false, 0, null, "t7"];
       vi.useFakeTimers({ shouldAdvanceTime: true });
       onTestFinished(() => void vi.useRealTimers());
     });
@@ -944,6 +954,81 @@ describe("My store", () => {
       expect(await row("Cyber Boots")).toHaveTextContent(/On sale for\s*15/);
       act(() => purchasesChangeHands(null, wallet.address));
       expect(await row("Cyber Boots")).toHaveTextContent("Not listed");
+    });
+
+    describe("after a change made in Create, in another tab", () => {
+      let hidden = false;
+      beforeEach(() => {
+        hidden = false;
+        const spy = vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+        onTestFinished(() => spy.mockRestore());
+      });
+      /** Create writes in its own tab: this one hears of it from the browser. */
+      const changed = (account: string, itemId: string, sale: string) => act(() => (saleChanged(account, BOOK.collection, itemId, sale), void window.dispatchEvent(new StorageEvent("storage"))));
+
+      it("keeps an item taken off sale as the Shop has it, and reads on until the Shop has it off", async () => {
+        const wallet = fakeWallet();
+        open(wallet);
+        expect(await row("Neon Jacket")).toHaveTextContent(/On sale for\s*25/);
+        changed(wallet.address, "7", "off");
+        await pass(1_000);
+        expect(await row("Neon Jacket")).toHaveTextContent(/On sale for\s*25/);
+        known = [];
+        await pass(3_500);
+        expect(await row("Neon Jacket")).toHaveTextContent("Not listed");
+        const before = reads;
+        await pass(60_000);
+        expect(reads).toBe(before);
+      });
+
+      it.each([
+        ["put on sale", "8", [["7", 25], ["8", 15]], "Cyber Boots", /On sale for\s*15/],
+        ["given another price", "7", [["7", 30]], "Neon Jacket", /On sale for\s*30/],
+      ] as const)("shows an item %s once the Shop has it", async (_what, itemId, next, name, text) => {
+        const wallet = fakeWallet();
+        open(wallet);
+        await row(name);
+        // The new listing has an id of its own.
+        changed(wallet.address, itemId, itemId === "7" ? "credits:new-7" : "credits:t8");
+        if (itemId === "7") newId = "new-7";
+        known = next.map(([id, price]) => [id, price]);
+        await pass(3_500);
+        expect(await row(name)).toHaveTextContent(text);
+      });
+
+      it("reads a collection once however many of its items changed, not while the tab is hidden, and two minutes at most", async () => {
+        const wallet = fakeWallet();
+        open(wallet);
+        await row("Neon Jacket");
+        const opened = reads;
+        hidden = true;
+        changed(wallet.address, "7", "off");
+        changed(wallet.address, "8", "credits:t8");
+        await pass(1_000);
+        expect(reads).toBe(opened);
+        hidden = false;
+        await pass(3_500);
+        expect(reads).toBe(opened + 1);
+        await pass(2 * 60_000);
+        const after = reads;
+        expect(after - opened).toBeLessThanOrEqual(7);
+        await pass(5 * 60_000);
+        expect(reads).toBe(after);
+        expect(await row("Neon Jacket")).toHaveTextContent(/On sale for\s*25/);
+      });
+
+      it("reads nothing more for another account's change, nor with a storage that can't be read", async () => {
+        const wallet = fakeWallet();
+        open(wallet);
+        await row("Neon Jacket");
+        const opened = reads;
+        changed(BOOK.reseller, "7", "off");
+        await pass(10_000);
+        localStorage.setItem("dcl-shop-sale-changes:v1", "{broken");
+        act(() => void window.dispatchEvent(new StorageEvent("storage")));
+        await pass(10_000);
+        expect(reads).toBe(opened);
+      });
     });
   });
 
@@ -1220,6 +1305,35 @@ describe("My store", () => {
       expect(await screen.findByTestId("creator-sale-end-error")).toHaveTextContent("Couldn’t end the discount. Please try again.");
       expect(reportShopFailure).toHaveBeenCalledWith(expect.objectContaining({ flow: "end_sale", chainId: CHAIN.POLYGON, account: "web3" }));
       expect(wallet.sent).toHaveLength(0);
+    });
+
+    it("warns after a try the wallet never answered, and sends one more only when it is pressed again", async () => {
+      const wallet = fakeWallet();
+      const request = wallet.request.bind(wallet);
+      let asked = 0;
+      wallet.request = (async (args: { method: string }) => {
+        if (args.method === "eth_sendTransaction" && asked++ === 0) throw Object.assign(new Error("Internal JSON-RPC error."), { code: -32603 });
+        return request(args as never);
+      }) as typeof wallet.request;
+      mountShop({ path: "/shop/my-store?tab=discounts", who: "web3", wallet, routes: storeRoutes([{ method: "GET", path: /^\/v1\/coupons$/, reply: () => ({ body: { data: [runningSale(wallet.address)] } }) }]) });
+      fireEvent.click(await screen.findByTestId("creator-sale-end"));
+      const press = async () => {
+        await waitFor(() => expect(screen.getByTestId("creator-sale-end-confirm")).toBeEnabled());
+        fireEvent.click(screen.getByTestId("creator-sale-end-confirm"));
+      };
+      await press();
+      await screen.findByTestId("creator-sale-end-error");
+      expect([asked, wallet.sent.length]).toEqual([1, 0]);
+      await press();
+      await waitFor(() => expect(screen.getByTestId("creator-sale-end-error")).toHaveTextContent("We couldn't confirm your last try. It may still go through, so wait a few minutes before you try again. If it's pending in your wallet, cancel it there first. If your last try also goes through, you may pay the network fee twice."));
+      expect(screen.getByTestId("creator-sale-end-confirm")).toHaveTextContent("Try again");
+      // The second click of the press that brought it.
+      await press();
+      expect(asked).toBe(1);
+      await act(async () => void (await new Promise((r) => setTimeout(r, 600))));
+      await press();
+      await waitFor(() => expect(screen.getByTestId("creator-sale")).toHaveAttribute("data-status", "cancelled"));
+      expect([asked, wallet.sent.length]).toEqual([2, 1]);
     });
 
     it("asks the wallet for nothing when it is on another account, and says so", async () => {
@@ -1514,6 +1628,13 @@ async function renderAlone(node: React.ReactNode, who: "web2" | "web3" = "web3")
   await act(async () => {});
   return view;
 }
+
+it("names an item's price in Credits in its collection's row", async () => {
+  const item = { key: "k", itemId: "7", name: "Neon Jacket", thumbnail: "", rarity: "epic", left: 1, minted: 1, sold: 1, state: "discounted", priceCredits: 1250, manaWei: null };
+  await renderAlone(<CollectionsTable stats={{ collections: [{ contractAddress: BOOK.collection, collectionId: "c", name: "Neon Nights", items: [item], listed: 1, sold: 1, earningsWei: 0n, claimed: 1, runTotal: 2 }] } as never} catalogue={[]} />);
+  fireEvent.click(screen.getByRole("button", { name: "Neon Nights" }));
+  expect(screen.getByTestId("store-item-state")).toHaveTextContent(/^On sale for 1,250 Credits ·/);
+});
 
 const publishable: PublishableItem = {
   id: "i8",
@@ -1882,7 +2003,7 @@ describe("Discounts, issuance and the listing import", () => {
           onClose={() => {}}
         />,
       );
-      expect(screen.getByTestId("shop-sale-preview")).toHaveTextContent("would still sell for the same price");
+      expect(screen.getByTestId("shop-sale-preview")).toHaveTextContent(/^An item priced \d+ Credits? would still sell for the same price/);
       fireEvent.click(screen.getByRole("button", { name: "50%" }));
       fireEvent.click(screen.getByRole("button", { name: "Review" }));
       fireEvent.click(screen.getByRole("button", { name: "Start" }));
@@ -2172,6 +2293,312 @@ describe("Discounts, issuance and the listing import", () => {
     expect(screen.getByRole("button", { name: "Issue" })).toBeDisabled();
   });
 
+  describe("when the relay doesn't cover it", () => {
+    const HIGH_FEES = "Network fees on Polygon are very high right now, so we can't cover this one. Nothing was sent.";
+    const refuse = (body: object, status = 503) => async () => new Response(JSON.stringify({ ok: false, ...body }), { status });
+    const busy = refuse({ code: "high_congestion", not_sent: true });
+    /** The dialog with a wallet on Ethereum, and what the relay answers it. */
+    async function open(node: React.ReactNode, answer: () => Promise<Response>, { minter = true, who = "web3" as "web3" | "web2" } = {}) {
+      const wallet = fakeWallet({ chainId: 1 });
+      const relay = { posts: 0, took: false };
+      restoreChain?.();
+      restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? minter || wallet.sent.length > 0 || relay.took : 0n) }, [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n } } });
+      const before = globalThis.fetch;
+      globalThis.fetch = (async (url: string, init?: RequestInit) => {
+        if (!String(url).endsWith("/v1/transactions")) return before(url, init);
+        relay.posts++;
+        const said = await answer();
+        relay.took ||= said.ok;
+        return said;
+      }) as typeof fetch;
+      render(
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <MemoryRouter>
+            <StoryShell who={who} wallet={wallet} host={{ walletKind: who === "web2" ? "managed" : "web3", provider: () => wallet as never }}>
+              {node}
+            </StoryShell>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      return { wallet, relay };
+    }
+    const press = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
+    const issue = async () => {
+      fireEvent.change(screen.getByPlaceholderText("0x…"), { target: { value: BOOK.reseller } });
+      await press("Issue");
+    };
+
+    it.each<[string, () => Promise<Response>, RegExp]>([
+      ["its answer was lost", async () => Promise.reject(new TypeError("Failed to fetch")), /We couldn't confirm whether the transaction went through/],
+      ["it doesn't say that it sent nothing", refuse({ code: "high_congestion" }), /We couldn't confirm whether the transaction went through/],
+      ["it can't cover the fee", busy, /This can't be done right now, and nothing was sent\. Try again later\./],
+      ["it only asks to wait", refuse({ code: "rate_limited", not_sent: true }, 429), /Too many fee-free requests/],
+      ["the call itself would fail", refuse({ code: "invalid_transaction", not_sent: true }, 400), /It can't be completed right now\. Nothing was sent\./],
+    ])("never offers to pay for the copies when %s", async (_, answer, says) => {
+      const { wallet } = await open(<IssueModal item={publishable} onClose={() => {}} />, answer);
+      await issue();
+      expect(await screen.findByRole("alert")).toHaveTextContent(says);
+      expect(screen.queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
+      expect(wallet.sent).toHaveLength(0);
+    });
+
+    it("counts the copies left by the chain once it says that they ran out, whatever the catalogue still says", async () => {
+      const { wallet, relay } = await open(<IssueModal item={publishable} onClose={() => {}} />, busy);
+      restoreChain!();
+      restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "items" ? ["epic", 1000n, 1000n, 0n, BOOK.creator, "", ""] : 0n) } } });
+      await issue();
+      expect((await screen.findByRole("alert")).textContent).toBe("No copies are left to issue, so nothing was sent.");
+      expect(screen.getByText("“Cyber Boots” · 0 left to issue")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Issue" })).toBeDisabled();
+      expect(screen.queryByText(/You can issue at most/)).toBeNull();
+      expect([wallet.signed.length, relay.posts]).toEqual([0, 0]);
+    });
+
+    it("asks for fewer copies when some are left, and issues again once they fit", async () => {
+      await open(<IssueModal item={publishable} onClose={() => {}} />, busy);
+      restoreChain!();
+      restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "items" ? ["epic", 1000n, 998n, 0n, BOOK.creator, "", ""] : 0n) } } });
+      fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "3" } });
+      await issue();
+      expect((await screen.findByRole("alert")).textContent).toBe("Only 2 copies are left to issue, so nothing was sent.");
+      expect(screen.getByText("“Cyber Boots” · 2 left to issue")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Issue" })).toBeDisabled();
+      fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "2" } });
+      expect(screen.getByRole("button", { name: "Issue" })).toBeEnabled();
+    });
+
+    it("says that an earlier batch is the one in doubt when another one is issued, and issues that same one again", async () => {
+      const answers = [async () => Promise.reject(new TypeError("Failed to fetch")), busy];
+      const { wallet, relay } = await open(<IssueModal item={publishable} onClose={() => {}} />, () => answers.shift()!());
+      await issue();
+      await screen.findByRole("alert");
+      cleanup();
+      render(
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <MemoryRouter>
+            <StoryShell who="web3" wallet={wallet} host={{ walletKind: "web3", provider: () => wallet as never }}>
+              <IssueModal item={publishable} onClose={() => {}} />
+            </StoryShell>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "2" } });
+      await issue();
+      expect((await screen.findByRole("alert")).textContent).toBe(
+        "We couldn't confirm an earlier batch of copies from this collection, so nothing was sent now. It may still go through, so check if those copies arrived before you try again. For now, you can only send that same batch, with the same addresses and amounts.",
+      );
+      expect([wallet.signed.length, relay.posts]).toEqual([1, 1]);
+      fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "1" } });
+      await issue();
+      await waitFor(() => expect(relay.posts).toBe(2));
+      const [first, second] = wallet.signed.map((typed) => (typeof typed === "string" ? JSON.parse(typed) : typed).message);
+      expect(second).toEqual(first);
+      expect(wallet.sent).toHaveLength(0);
+    });
+
+    describe("opened again after a batch whose answer was lost", () => {
+      const reopen = (wallet: Awaited<ReturnType<typeof open>>["wallet"], item = publishable, initialRecipients?: string[]) => {
+        cleanup();
+        render(
+          <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+            <MemoryRouter>
+              <StoryShell who="web3" wallet={wallet} host={{ walletKind: "web3", provider: () => wallet as never }}>
+                <IssueModal item={item} initialRecipients={initialRecipients} onClose={() => {}} />
+              </StoryShell>
+            </MemoryRouter>
+          </QueryClientProvider>,
+        );
+      };
+      const filled = () => screen.getAllByRole("group", { name: /^Recipient / }).map((row) => [within(row).getByLabelText<HTMLInputElement>("Address").value.toLowerCase(), within(row).getByLabelText<HTMLInputElement>("Amount").value]);
+      const BATCH = [
+        [BOOK.reseller, "2"],
+        [BOOK.creator, "1"],
+      ].map(([address, amount]) => [address!.toLowerCase(), amount]);
+      /** Sends `BATCH`, whose answer is lost, and closes the dialog. */
+      async function lost() {
+        const answers = [async () => Promise.reject(new TypeError("Failed to fetch")), busy];
+        const opened = await open(<IssueModal item={publishable} initialRecipients={[BOOK.reseller, BOOK.creator]} onClose={() => {}} />, () => answers.shift()!());
+        fireEvent.change(screen.getAllByLabelText("Amount")[0]!, { target: { value: "2" } });
+        await press("Issue");
+        await screen.findByRole("alert");
+        return opened;
+      }
+
+      it("has that batch filled in, and sends that same one", async () => {
+        const { wallet, relay } = await lost();
+        reopen(wallet, publishable, [BOOK.creator]);
+        expect(filled()).toEqual(BATCH);
+        const notices = () => screen.getAllByText(/copies/i).filter((n) => /couldn't confirm/i.test(n.textContent!));
+        expect(notices().map((n) => n.textContent)).toEqual(["We couldn't confirm your last batch of copies, so it's filled in here. It may still go through, so check if those copies arrived before you send it again."]);
+        expect(screen.getByRole("button", { name: "Issue" })).toBeEnabled();
+        await press("Issue");
+        await waitFor(() => expect(relay.posts).toBe(2));
+        expect(screen.queryByText(/filled in here/)).toBeNull();
+        const [first, second] = wallet.signed.map((typed) => (typeof typed === "string" ? JSON.parse(typed) : typed).message);
+        expect(second).toEqual(first);
+        expect(wallet.sent).toHaveLength(0);
+      });
+
+      it("doesn't fill it in for another item of the collection", async () => {
+        const { wallet } = await lost();
+        reopen(wallet, { ...publishable, blockchainItemId: "7" });
+        expect(filled()).toEqual([["", "1"]]);
+        expect(screen.queryByText(/filled in here/)).toBeNull();
+      });
+
+      it("empties the form on the press that finds that batch over, so a second press can't issue it twice", async () => {
+        const { wallet, relay } = await lost();
+        reopen(wallet);
+        restoreChain!();
+        restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "items" ? ["epic", 1000n, 1n, 0n, BOOK.creator, "", ""] : 1n) } } });
+        await press("Issue");
+        await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/has finished, so nothing new was sent/));
+        expect(filled()).toEqual([["", "1"]]);
+        expect(screen.getByRole("button", { name: "Issue" })).toBeDisabled();
+        expect([wallet.signed.length, relay.posts]).toEqual([1, 1]);
+      });
+    });
+
+    it("sends nothing on the press that finds the earlier batch arrived, and says that it finished", async () => {
+      const answers = [async () => Promise.reject(new TypeError("Failed to fetch")), busy];
+      const { wallet, relay } = await open(<IssueModal item={publishable} onClose={() => {}} />, () => answers.shift()!());
+      await issue();
+      await screen.findByRole("alert");
+      cleanup();
+      render(
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <MemoryRouter>
+            <StoryShell who="web3" wallet={wallet} host={{ walletKind: "web3", provider: () => wallet as never }}>
+              <IssueModal item={publishable} onClose={() => {}} />
+            </StoryShell>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      restoreChain!();
+      restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "items" ? ["epic", 1000n, 1n, 0n, BOOK.creator, "", ""] : 1n) } } });
+      await issue();
+      await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/has finished, so nothing new was sent/));
+      expect([wallet.signed.length, relay.posts, wallet.sent.length]).toEqual([1, 1, 0]);
+    });
+
+    it("never offers to pay for the copies while an earlier request may still go through", async () => {
+      const answers = [async () => Promise.reject(new TypeError("Failed to fetch")), busy];
+      const { wallet, relay } = await open(<IssueModal item={publishable} onClose={() => {}} />, () => answers.shift()!());
+      await issue();
+      expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't confirm whether the transaction went through");
+      cleanup();
+      render(
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <MemoryRouter>
+            <StoryShell who="web3" wallet={wallet} host={{ walletKind: "web3", provider: () => wallet as never }}>
+              <IssueModal item={publishable} onClose={() => {}} />
+            </StoryShell>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      await issue();
+      expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't confirm whether the transaction went through");
+      expect(screen.queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
+      expect([relay.posts, wallet.sent.length]).toEqual([2, 0]);
+    });
+
+    const EMAIL_WRITES: [string, React.ReactElement, () => Promise<void>][] = [
+      ["the copies", <IssueModal item={publishable} onClose={() => {}} />, issue],
+      ["the collection's permission", <PrimaryListModal item={publishable} onClose={() => {}} />, async () => {
+        fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "15" } });
+        await press("Enable & put on sale");
+      }],
+    ];
+    describe.each(EMAIL_WRITES)("tells an email account, for %s,", (_, dialog, ask) => {
+      it.each([
+        ["doesn't cover it", { code: "high_congestion", message: "gas price 900 gwei is over the cap", not_sent: true }, 503],
+        ["says that it would fail", { code: "invalid_transaction", message: "execution reverted", not_sent: true }, 400],
+      ])("to try again later, with no wallet nor fee to pay, when the relay %s", async (_why, body, status) => {
+        const { wallet, relay } = await open(dialog, refuse(body, status), { who: "web2", minter: false });
+        await ask();
+        expect((await screen.findByRole("alert")).textContent).toBe("This can't be done right now, and nothing was sent. Try again later.");
+        expect(screen.queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
+        expect([relay.posts, wallet.sent.length]).toEqual([1, 0]);
+      });
+
+      it("that it can't tell when the relay doesn't say that it sent nothing", async () => {
+        const { wallet } = await open(dialog, refuse({ code: "invalid_transaction", message: "execution reverted" }, 400), { who: "web2", minter: false });
+        await ask();
+        expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't confirm whether the transaction went through.");
+        expect(wallet.sent).toHaveLength(0);
+      });
+    });
+
+    it("enables a collection again over a try that may still go through only once its creator is warned", async () => {
+      const node = <PrimaryListModal item={publishable} onClose={() => {}} />;
+      const enable = async () => {
+        fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "15" } });
+        await press("Enable & put on sale");
+      };
+      const first = await open(node, busy, { minter: false });
+      await enable();
+      first.wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+      await payTheFee(await screen.findByTestId("shop-primary-pays"));
+      await waitFor(() => expect(screen.queryByTestId("shop-primary-pays")).toBeNull());
+      await press("Enable & put on sale");
+      const warned = await screen.findByTestId("shop-primary-warned");
+      expect([first.relay.posts, first.wallet.sent.length]).toEqual([1, 0]);
+      fireEvent.click(within(warned).getByRole("button", { name: "Try again" }));
+      expect(await screen.findByTestId("shop-primary-pays")).toHaveTextContent("you may pay the network fee twice.");
+      expect([first.relay.posts, first.wallet.sent.length]).toEqual([2, 0]);
+    });
+
+    it("asks before the wallet pays to let the Shop sell a collection, and signs the listing after it", async () => {
+      const { wallet, relay } = await open(<PrimaryListModal item={publishable} onClose={() => {}} />, busy, { minter: false });
+      fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "15" } });
+      await press("Enable & put on sale");
+      const pays = await screen.findByTestId("shop-primary-pays");
+      expect(pays).toHaveTextContent(HIGH_FEES);
+      expect(pays).toHaveTextContent("This only enables sales for “Neon Nights”. You sign the listing in the next step.");
+      expect(wallet.sent).toHaveLength(0);
+      const signed = wallet.signed.length;
+      await payTheFee();
+      await waitFor(() => expect(wallet.signed).toHaveLength(signed + 1));
+      expect((wallet.signed.at(-1) as { primaryType: string }).primaryType).toBe("Trade");
+      expect([relay.posts, wallet.sent.length]).toEqual([1, 1]);
+    });
+
+    const takes = async () => new Response(JSON.stringify({ ok: true, txHash: `0x${"a".repeat(64)}` }));
+    const lostThenAgain = async (wallet: ReturnType<typeof fakeWallet>) => {
+      wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+      await payTheFee(await screen.findByTestId("shop-primary-pays"));
+      await waitFor(() => expect(screen.queryByTestId("shop-primary-pays")).toBeNull());
+      await press("Enable & put on sale");
+      fireEvent.click(within(await screen.findByTestId("shop-primary-warned")).getByRole("button", { name: "Try again" }));
+    };
+    it.each<[string, (() => Promise<Response>)[], (wallet: ReturnType<typeof fakeWallet>) => Promise<void>]>([
+      ["with no fee", [takes], async () => {}],
+      ["with the fee paid", [busy], async () => payTheFee(await screen.findByTestId("shop-primary-pays"))],
+      ["on a warned try", [busy, takes], lostThenAgain],
+    ])("tells My Store of the listing once, when the Shop has taken it, after enabling the collection %s", async (_, answers, goOn) => {
+      const { setShopClient } = await import("@shop/api/document-client");
+      const { fakeShop } = await import("@/features/shop/market/testing");
+      onTestFinished(() => setShopClient(null));
+      const told = vi.mocked(confirmItemListed);
+      told.mockClear();
+      let accept!: () => void;
+      const accepted = new Promise<void>((resolve) => (accept = resolve));
+      let posted = 0;
+      setShopClient(
+        fakeShop([{ method: "POST", path: /^\/v1\/trades$/, reply: async ({ body }) => (posted++, await accepted, { status: 201, body: { ok: true, data: { ...(body as object), id: "p-1", contract: MARKET } } }) }]).client,
+      );
+      const { wallet } = await open(<PrimaryListModal item={publishable} onClose={() => {}} />, () => answers.shift()!(), { minter: false });
+      fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "15" } });
+      await press("Enable & put on sale");
+      await goOn(wallet);
+      await waitFor(() => expect(posted).toBe(1));
+      expect(told).not.toHaveBeenCalled();
+      await act(async () => accept());
+      await screen.findByTestId("shop-primary-listed");
+      expect(told.mock.calls).toEqual([[{ account: wallet.address, contractAddress: BOOK.collection, itemId: publishable.blockchainItemId, priceCredits: 15, tradeId: "p-1" }]]);
+    });
+  });
+
   it("the import tool lists creations for credits and shows owned resales staying in MANA, never importable", async () => {
     const creation: ImportItem = { oldTradeId: "o1", listingType: "primary", contractAddress: BOOK.collection, itemId: "7", tokenId: null, name: "Neon Jacket", thumbnail: "", rarity: "rare", category: "wearable", wearableCategory: null, manaWei: MANA(3), available: 25, network: "MATIC", chainId: 137, suggestedCredits: 15 };
     const owned: ImportItem = { ...creation, oldTradeId: "o2", listingType: "secondary", itemId: null, tokenId: "42", name: "Resold Visor", suggestedCredits: null };
@@ -2293,7 +2720,7 @@ describe("an email account's own store, signed in-app: everything there is gasle
     expect(await screen.findByText("This collection is ready — publishing is instant.")).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText("10"), { target: { value: "15" } });
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Put on sale" }));
-    expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent("15 credits");
+    expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent("15 Credits");
     expect(signed).toEqual(["Trade"]);
     expect(posted[0]).toMatchObject({ signer: wallet.address.toLowerCase(), sent: [{ assetType: 4, itemId: "8" }], received: [{ beneficiary: wallet.address }] });
   });
