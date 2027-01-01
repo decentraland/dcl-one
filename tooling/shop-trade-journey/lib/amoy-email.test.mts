@@ -30,6 +30,7 @@ test("only one explicitly named Amoy email case can claim a paid attempt", () =>
 
 import { TYPES } from "./staged.mts";
 import { decodeFunctionData, hashTypedData, encodeAbiParameters, encodeEventTopics, erc20Abi, erc721Abi, encodeFunctionData, keccak256, maxUint256, toHex, zeroAddress, zeroHash, type Hex } from "viem";
+import { shownByShop } from "./amoy-book.mts";
 import { amoyGuard, relayReply, reservation, routes } from "./amoy-guard.mts";
 import { contracts, draft, envelope, exactCall, judge, one, relayData, storeCall } from "./amoy-intent.mts";
 import { monitor, validate, type Pins } from "./amoy-chain.mts";
@@ -1675,5 +1676,27 @@ test("a paid run releases its lock only when it settled or sent nothing", async 
     }
   } finally {
     for (const [name, value] of debug) if (value !== undefined) process.env[name] = value;
+  }
+});
+
+test("the other person's trade is shown by the Shop before its page is opened", async (t) => {
+  const id = "807f0338-0000-4000-8000-000000000001", pins = { origin: "https://testnet.example.com", collection: zeroAddress, token: "7" } as unknown as Pins;
+  const wait = async (listing: boolean, answers: (string | null)[]) => {
+    let now = 0, reads = 0;
+    const fetched = t.mock.method(globalThis, "fetch", async (url: string) => {
+      assert.match(String(url), listing ? /\/v1\/nfts\?/ : /\/v1\/bids\?.*status=open/);
+      const shown = answers[Math.min(reads++, answers.length - 1)];
+      if (shown === null) return new Response(null, { status: 503 });
+      return Response.json({ data: listing ? [{ order: shown ? { tradeId: shown } : undefined }] : { results: shown ? [{ tradeId: shown }] : [] } });
+    });
+    try { await shownByShop(pins, listing, id, { now: () => now, pause: async ms => void (now += ms) }); }
+    finally { fetched.mock.restore(); }
+    return reads;
+  };
+  for (const listing of [true, false]) {
+    assert.equal(await wait(listing, [id]), 3);
+    // Not there yet, an unanswered read, and a server that is behind another each start the count again.
+    assert.equal(await wait(listing, ["", id, null, id, "", id]), 8);
+    await assert.rejects(wait(listing, ["another"]), /not shown by the Shop/);
   }
 });
