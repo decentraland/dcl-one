@@ -368,6 +368,9 @@ const emailBuys = (p: Pages, renew: boolean) => {
   p.sign("B", "Lists its own free LAND at 1 MANA", "The buyer may take it for 1 MANA until cancellation or expiry.");
   p.send("use case", "email account", "Buys B's LAND", "take a LAND's listing or offer");
   p.entry.moves.push({ from: "email account", to: "B and the marketplace", mana: 1 });
+  p.entry.stays.push("B cancels its listing if the LAND wasn't bought, and pays the gas. If that fails, anyone can buy it for 1 MANA until it expires.");
+  if (!renew) p.entry.stays.push("It starts only if the email account already allows the marketplace exactly 1 MANA. A try without that uses up the case.");
+  p.entry.stays.push("The marketplace keeps B's permission to sell its LAND.");
   if (renew) {
     p.send("use case", "email account", "Authorizes its open offer again", "allow MANA");
     p.send("cleanup", "email account", "Cancels its offer", "cancel");
@@ -918,8 +921,10 @@ export function planOf(cases: Scenario[], start: Start, target: Record<Place["na
     }
     return p.entry;
   });
+  const emailed = new Set(cases.filter((s) => s.email).map((s) => s.id));
   for (const on of ["Amoy", "Sepolia"] as const) {
-    if (!entries.some((e) => e.on === on)) continue;
+    // An email case puts no permission back.
+    if (!entries.some((e) => e.on === on && !emailed.has(e.id))) continue;
     const back = new Pages({ id: `end, ${on}`, title: "The permissions go back to what they were", on, sends: [], signs: [], moves: [], cancels: [], stays: [] }, now[on], prices[on]);
     for (const x of ["A", "B"] as const) {
       for (let n = now[on][x].others ?? 0; n < (start[on][x].others ?? 0); n++) back.send("cleanup", x, "Turns on again a permission it had", "allow items");

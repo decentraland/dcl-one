@@ -393,7 +393,7 @@ payment is confirmed is reported separately from an unknown payment. Both stop t
 #### Paid Sepolia cases
 
 With `--spend-gas` an email run accepts only a single case by its exact ID. Set `E2E_MAX_ETH` explicitly
-to at most 0.0016 for UC-43h or UC-27c, or 0.0022 for UC-31c. Set `E2E_MAX_BATCH_ETH` to at least
+to at most 0.0016 for UC-43h or UC-27c, or 0.0022 for UC-31c or UC-25j. Set `E2E_MAX_BATCH_ETH` to at least
 the case limit and at most 0.0054. A file named for the case in the user's `.shop-journey-paid`
 directory reserves the entire case once, even if it fails or stops before signing. A retry is refused.
 Before claiming a case, the runner locks the email login in the same directory for the paid run.
@@ -406,7 +406,15 @@ Offers require at least 0.00146 ETH of budget, with a ceiling of 4 gwei, 165,000
 check My offers and cancel any open 1 MANA offer manually when fees permit.
 The case checks the cancellation receipt and the Marketplace's record for that offer.
 
-Only the email account can send. There are no top-ups or permission resets. UC-31c takes a free LAND's
+Only the email account can send, except in UC-25j. There are no top-ups or permission resets.
+
+In UC-25j the email account buys a LAND from B for 1 MANA, in one transaction. It has to allow the marketplace
+exactly 1 MANA already: the case asks for no permission, and a try without it uses up the case. B needs a free LAND
+and ETH for up to two transactions: letting the marketplace sell its LAND, which stays on, and cancelling the listing
+if nobody bought it. If that cancellation fails, the report says so and anyone can buy the LAND for 1 MANA until the
+listing expires: take it down by hand in B's My items.
+
+UC-31c takes a free LAND's
 decimal token ID in `E2E_EMAIL_BOUGHT_LAND`. The parcel stays with B. B signs in to check My items and the bell.
 
 ### Timing the Shop

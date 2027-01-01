@@ -2,6 +2,7 @@
 // Other assets are outside this check. Signing has its own Sepolia restriction.
 import { formatEther, encodeFunctionData, erc20Abi, erc721Abi, toHex, type Hex } from "viem";
 import { SEPOLIA_LAND, ETHEREUM_ASSETS, POLYGON_MANA } from "./contracts.mts";
+import { sellsToEmail } from "./email-budget.mts";
 import type { ChainClient } from "./funding.mts";
 import { SEPOLIA } from "./places.mts";
 import { tokensOf } from "./shop.mts";
@@ -89,9 +90,6 @@ type FinalChecks = Pick<Awaited<ReturnType<typeof emailFunds>>, "audit" | "expec
   receipt(hash: Hex): Promise<{ transactionHash: Hex; from: Hex; gasUsed: bigint; effectiveGasPrice: bigint; status: string }>;
 };
 
-/** What B may do in a paid purchase from it: sign one listing, allow the marketplace on its LAND, and take the listing down. */
-const SELLS: Record<string, { bound: number; sent: number }> = { "UC-25j": { bound: 1, sent: 2 } };
-
 // Never let one failure prevent the other end reads. Only fixed codes and confirmed costs reach the report.
 export async function reconcileEmail(run: RunRecord, a: Actor, others: Actor[], check: FinalChecks) {
   const failures: string[] = [];
@@ -106,7 +104,7 @@ export async function reconcileEmail(run: RunRecord, a: Actor, others: Actor[], 
     failures.push("email-cancellation-unconfirmed");
     run.emailOffer = { until: new Date(audit.expires * 1000).toISOString(), published: !!audit.published };
   }
-  const may = SELLS[run.uc] ?? { bound: 0, sent: 0 };
+  const may = sellsToEmail(run.uc);
   const theirs = new Set<string>();
   for (const x of others) {
     for (const hash of x.wallet.sent) theirs.add(hash);

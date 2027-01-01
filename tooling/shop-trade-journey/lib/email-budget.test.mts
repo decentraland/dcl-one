@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { parseEther } from "viem";
 import { emailFailure } from "./email-failure.mts";
 import { CASES } from "./cases.mts";
-import { emailBudget, claimCase, claimSelection, receiptCost, cancellation } from "./email-budget.mts";
+import { emailBudget, heldBesideEmail, payableEmail, sellsToEmail, claimCase, claimSelection, receiptCost, cancellation } from "./email-budget.mts";
 import { SEPOLIA } from "./places.mts";
 
 test("one paid email case per invocation and one durable claim per case, including retries", () => {
@@ -99,4 +99,15 @@ test("a missing report fee cannot free a reservation and a failed receipt cannot
   assert.throws(() => receiptCost(receipt, hash, from, 5n));
   for (const change of [{ status: "reverted" }, { from: "" }, { transactionHash: "" }, { gasUsed: 0n }])
     assert.throws(() => receiptCost({ ...receipt, ...change }, hash, from, 6n));
+});
+
+test("the other wallet of an email case is released only where it sells in a paid run", () => {
+  const released = CASES.filter(s => s.email && !heldBesideEmail(s.id, true)).map(s => s.id);
+  assert.deepEqual(released, ["UC-25j"]);
+  for (const s of CASES.filter(s => s.email)) {
+    assert.equal(heldBesideEmail(s.id, false), true);
+    const { bound, sent } = sellsToEmail(s.id);
+    assert.equal(bound + sent > 0, released.includes(s.id));
+    if (released.includes(s.id)) assert.ok(payableEmail(s.id) && s.roles.b);
+  }
 });

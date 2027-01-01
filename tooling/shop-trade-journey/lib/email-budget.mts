@@ -39,6 +39,11 @@ const SINGLE = new Map([
   ["UC-25j", ["accept"]],
 ]);
 export const singleCall = (id: string, method: string) => !!SINGLE.get(id)?.includes(method);
+/** What B may do in a paid case that buys from it: sign one listing, and send its permission and that listing's cancellation. */
+const SELLS = new Map([["UC-25j", { bound: 1, sent: 2 }]]);
+export const sellsToEmail = (id: string) => SELLS.get(id) ?? { bound: 0, sent: 0 };
+/** Whether the other wallet of an email case signs and sends nothing: always, but where the case buys from it with gas. */
+export const heldBesideEmail = (id: string, gas: boolean) => !(gas && SELLS.has(id));
 export const payableEmail = (id: string) => caps.has(id);
 
 function configured(value: string | undefined, max: bigint) {

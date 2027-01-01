@@ -3,6 +3,7 @@ import { erc721Abi, erc20Abi, formatEther, formatUnits, parseAbi, parseEther } f
 import { simulateOfferAllowance } from "./email-gate.mts";
 import { sentFromNow } from "./actor.mts";
 import { manaPermission, needsGas, type Variant } from "./case.mts";
+import { cancelLeftOpen } from "./direct.mts";
 import { SEPOLIA_LAND, SEPOLIA_MASKS, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
 import { Waiting, type StepTools, type Stops } from "./evidence.mts";
 import { RENTALS, approvesRental, continueRental, emailRentNotice, isRentedOut, paysRental, picksPeriod, rentalResult, rentedAfter, rentedUntil, reviewsRental, canBuyLand, cantBuyLand, canRent, cantRent, fillsRental, forRentAt, holderOf, manages, offersOnLand, ON_LAND, opensLand, ownerActions } from "./land.mts";
@@ -405,6 +406,17 @@ export function emailPurchase(renew: boolean): Variant {
             await holdsOffer(c, s, c.a, offered, "1");
           },
         } satisfies Step] : []),
+        {
+          name: "B's listing isn't left open", part: "after", actor: "B", always: true,
+          async run(s) {
+            const { cancelled, left } = await cancelLeftOpen(c, c.b);
+            if (left.length) {
+              s.note("B's listing of its LAND for 1 MANA may still be open. Check B's My items and take it down by hand.");
+              throw new Error("B's listing may still be open");
+            }
+            s.note(cancelled ? "B cancelled its listing" : "There was nothing to cancel");
+          },
+        },
         ...cleanup,
       ];
     },

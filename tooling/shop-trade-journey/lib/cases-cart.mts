@@ -15,7 +15,7 @@ import { creditsOf, creditsOff, grantsOf, mockCardProblem } from "./credits.mts"
 import { fundsOf } from "./funding.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 import { signedGet, signedPost } from "./signed.mts";
-import { OFFERS, restage, seesCredits, stage, stagePrice } from "./stage.mts";
+import { OFFERS, restage, seesNoCredits, stage, stagePrice } from "./stage.mts";
 import { accepts, buysNew, buysWithCredits, either, inAnyOrder, letsSpendMana, MARKETPLACE, once, payment, STORE } from "./stops.mts";
 
 const TWO = "Two items and not three: a run that sends nothing can't top the wallets up, and theirs covers no more.";
@@ -169,7 +169,7 @@ async function gotEach(c: Context, x: Person, s: StepTools, sent: () => Hex[], i
 const fillsAndPays = "fills the cart and pays";
 const STAGED_IF_FREE = "Without gas, staged: enough MANA to pay. Only this run's window sees it.";
 /** The MANA that the cart takes, whatever `x` holds: a run that sends nothing may find less. */
-const canPay = (c: Context, x: Person): Step[] => (c.gas ? [] : [seesFunds(c, x, "5")]);
+const canPay = (c: Context, x: Person): Step[] => (c.gas ? [] : [seesFunds(c, x, String(5 * Math.max(1, Number(c.price))))]);
 const CART = variants("UC-07", "Pay for several items at once", [
   {
     v: "a", title: "with MANA, first time", roles: { b: fillsAndPays }, missing: CREATOR_NOTICE, note: TWO, sends: "alone", staged: STAGED_IF_FREE,
@@ -269,8 +269,11 @@ const CART = variants("UC-07", "Pay for several items at once", [
       let items!: Item[];
       return [
         ...canPay(c, c.a),
-        // With Credits for the cart, the checkout goes on to hold them as soon as A is back.
-        ...(c.gas ? [] : [{ name: "A has no Credits", part: "given", actor: "Staged", run: () => seesCredits(c.a, 0) } satisfies Step]),
+        // The checkout goes on to hold Credits as soon as A is back, unless it knows by then that A has none.
+        ...(c.gas ? [] : [{
+          name: "A has no Credits", part: "given", actor: "Staged",
+          run: async () => seesNoCredits(c.a, await signedGet<object>(c.a.key, `${c.sites}/shop-api/v1/users/${lower(c.a.address)}/credits`)),
+        } satisfies Step]),
         manaPermission(c, c.a, STORE, "the Collection Store", true),
         filled(c, c.a, (i) => (items = i)),
         {
