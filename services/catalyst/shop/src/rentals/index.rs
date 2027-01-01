@@ -19,6 +19,9 @@
 //!   (a transfer, a dissolved estate, expiry: [`super::status`], or an
 //!   unknown one) stays cancelled unless a rent of it appears.
 //!
+//! A stored rent that started after the last indexed block stays as it is
+//! until the walk passes it: an import can know a rent before this log does.
+//!
 //! Readers trust the statuses only while the cursor is published
 //! (`chain_walk::is_ready`); before that a listing is `open` as posted, and
 //! the rent quote (`shop::mana`) checks the nonces on chain instead.
@@ -383,7 +386,10 @@ pub(super) async fn insert_events(
 /// one-listing read probes `rental_event_signature_idx` for its own
 /// signature instead. `$2` is the Rentals address, lowercase; the nonces
 /// are `[contract, signer, asset]`.
-/// `$3`, when set, narrows it to one listing (the refresh route).
+/// `$3`, when set, narrows it to one listing (the refresh route). `ahead` marks
+/// a stored rent the log lacks but may still bring: it started after the last
+/// indexed block. With that block past `$5`, or its time unknown, every stored
+/// rent the log lacks is one. `$7` names the index's cursor.
 const VERDICT_SQL: &str = "
 WITH visible_events AS NOT MATERIALIZED (
     SELECT * FROM shop.rental_event WHERE block_number <= $5
@@ -427,7 +433,10 @@ SELECT t.id, t.status, t.cancel_reason, t.tenant, t.started_at, t.rented_days,
        (COALESCE((SELECT max(e.new_index) FROM visible_events e WHERE e.network = $4 AND e.rentals_address = $2 AND e.kind = 'contract_index_updated'), 0) > t.contract_nonce
         OR COALESCE((SELECT max(e.new_index) FROM visible_events e WHERE e.network = $4 AND e.rentals_address = $2 AND e.kind = 'signer_index_updated' AND e.signer = t.lessor), 0) > t.signer_nonce
         OR COALESCE((SELECT max(e.new_index) FROM visible_events e WHERE e.network = $4 AND e.rentals_address = $2 AND e.kind = 'asset_index_updated'
-                       AND e.signer = t.lessor AND e.contract_address = t.contract_address AND e.token_id = t.token_id), 0) > t.asset_nonce) AS invalidated
+                       AND e.signer = t.lessor AND e.contract_address = t.contract_address AND e.token_id = t.token_id), 0) > t.asset_nonce) AS invalidated,
+       COALESCE(rented.block_number IS NULL AND t.status IN ('executed', 'claimed') AND t.started_at > COALESCE((
+            SELECT c.last_block_time FROM shop.chain_cursor c
+            WHERE c.indexer = $7 AND c.network = 'ethereum' AND c.last_block <= $5), 0), false) AS ahead
 FROM touched t
 LEFT JOIN LATERAL (
     SELECT e.block_number, e.log_index, e.block_time, e.tenant, e.rental_days FROM visible_events e
@@ -444,6 +453,9 @@ pub const CANCEL_NONCE: &str = "nonce";
 pub struct Verdict {
     pub id: uuid::Uuid,
     pub status: &'static str,
+    /// The listing keeps its stored status and reason, and only loses what an
+    /// earlier rent left on it.
+    pub leftover: bool,
     pub started_at: Option<i64>,
     pub tenant: Option<String>,
     pub rented_days: Option<i32>,
@@ -475,8 +487,7 @@ pub fn fold_may_write(current: &str, cancel_reason: Option<&str>, status: &str) 
 }
 
 /// The verdicts of the touched listings that differ from what is stored, in
-/// the status or, for a rented listing, in the rent (only `listing`'s when
-/// set).
+/// the status or in the rent (only `listing`'s when set).
 pub(super) async fn changed_verdicts(
     conn: &mut PgConnection,
     chain: RentalsChain,
@@ -484,6 +495,18 @@ pub(super) async fn changed_verdicts(
     since: i64,
     listing: Option<(uuid::Uuid, i64)>,
 ) -> Result<Vec<Verdict>, sqlx::Error> {
+    Ok(read_verdicts(conn, chain, venue, since, listing).await?.0)
+}
+
+/// [`changed_verdicts`], and the earliest start of the touched rents that are
+/// ahead of the walk, which get no verdict.
+async fn read_verdicts(
+    conn: &mut PgConnection,
+    chain: RentalsChain,
+    venue: &str,
+    since: i64,
+    listing: Option<(uuid::Uuid, i64)>,
+) -> Result<(Vec<Verdict>, Option<i64>), sqlx::Error> {
     let rows = sqlx::query(VERDICT_SQL)
         .bind(since)
         .bind(venue)
@@ -491,36 +514,40 @@ pub(super) async fn changed_verdicts(
         .bind(chain.event_network())
         .bind(listing.map_or(i64::MAX, |(_, published)| published))
         .bind(chain.id())
+        .bind(chain.indexer())
         .fetch_all(&mut *conn)
         .await?;
-    Ok(rows
-        .iter()
+    let (ahead, reached): (Vec<_>, Vec<_>) = rows.iter().partition(|r| r.get("ahead"));
+    let verdicts = reached
+        .into_iter()
         .filter_map(|r| {
-            let rented_at: Option<i64> = r.get("rented_at");
-            let status = verdict(rented_at, r.get("claimed"), r.get("invalidated"));
-            let current: String = r.get("status");
-            let reason: Option<String> = r.get("cancel_reason");
+            let started_at: Option<i64> = r.get("rented_at");
             let tenant: Option<String> = r.get("rented_tenant");
             let rented_days: Option<i32> = r.get("rental_days");
-            let another_rent = status == current
-                && matches!(status, "executed" | "claimed")
-                && (rented_at, &tenant, rented_days)
-                    != (r.get("started_at"), &r.get("tenant"), r.get("rented_days"));
-            (another_rent || fold_may_write(&current, reason.as_deref(), status)).then(|| Verdict {
+            let status = verdict(started_at, r.get("claimed"), r.get("invalidated"));
+            let current: String = r.get("status");
+            let reason: Option<String> = r.get("cancel_reason");
+            let moves = fold_may_write(&current, reason.as_deref(), status);
+            let another_rent = (started_at, &tenant, rented_days)
+                != (r.get("started_at"), &r.get("tenant"), r.get("rented_days"));
+            (moves || another_rent).then(|| Verdict {
                 id: r.get("id"),
                 status,
-                started_at: rented_at,
+                leftover: !moves && started_at.is_none(),
+                started_at,
                 tenant,
                 rented_days,
             })
         })
-        .collect())
+        .collect();
+    let first_ahead = ahead.iter().filter_map(|r| r.get("started_at")).min();
+    Ok((verdicts, first_ahead))
 }
 
 /// Writes the verdicts: the rental's status and cancel reason, start and
 /// days, the listing's tenant; `now` stamps `updated_at`. A listing without a
-/// rent keeps nothing of an earlier one, and one with a rent of other days
-/// drops the period chosen for it.
+/// rent keeps nothing of an earlier one, also where its status stays, and one
+/// with a rent of other days drops the period chosen for it.
 ///
 /// The verdicts that close or execute a listing land first, then the
 /// reopenings (a rebuild after a reorg removed a nonce move or a rent). A
@@ -543,12 +570,13 @@ pub async fn apply_verdicts(
     verdicts: &[Verdict],
     now: NaiveDateTime,
 ) -> Result<u64, sqlx::Error> {
-    let (opening, closing): (Vec<&Verdict>, Vec<&Verdict>) =
-        verdicts.iter().partition(|v| v.status == "open");
+    let (unrented, closing): (Vec<&Verdict>, Vec<&Verdict>) = verdicts
+        .iter()
+        .partition(|v| v.status == "open" || v.leftover);
     // The reopenings go last, so a listing the closing writes close frees
     // its asset for them.
     if closing.is_empty() {
-        return reopen(conn, &opening, now).await;
+        return reopen(conn, &unrented, now).await;
     }
     let ids: Vec<uuid::Uuid> = closing.iter().map(|v| v.id).collect();
     let statuses: Vec<&str> = closing.iter().map(|v| v.status).collect();
@@ -582,60 +610,89 @@ pub async fn apply_verdicts(
     .fetch_one(&mut *conn)
     .await?;
     let updated = u64::try_from(updated).unwrap_or(0);
-    Ok(updated + reopen(conn, &opening, now).await?)
+    Ok(updated + reopen(conn, &unrented, now).await?)
 }
 
 /// The reopenings of [`apply_verdicts`]: per asset the newest listing that
 /// is still valid at `now` (the reader's expiry
 /// test, `expiration < now`), and only while no other listing of the asset
-/// is open.
+/// is open. Then the leftovers of earlier rents.
 async fn reopen(
     conn: &mut PgConnection,
-    opening: &[&Verdict],
+    unrented: &[&Verdict],
     now: NaiveDateTime,
 ) -> Result<u64, sqlx::Error> {
-    if opening.is_empty() {
+    if unrented.is_empty() {
         return Ok(0);
     }
-    let ids: Vec<uuid::Uuid> = opening.iter().map(|v| v.id).collect();
+    let ids: Vec<uuid::Uuid> = unrented.iter().map(|v| v.id).collect();
+    let opening: Vec<uuid::Uuid> = unrented
+        .iter()
+        .filter(|v| !v.leftover)
+        .map(|v| v.id)
+        .collect();
     // A stale offer must not block restoration of a valid one after a rewind.
-    sqlx::query(
-        "UPDATE signatures.rentals r SET status='cancelled',cancel_reason='expired',
-                 started_at=NULL,rented_days=NULL,period_chosen=NULL,
-                 updated_at=greatest(r.updated_at,r.expiration)
-                 FROM signatures.rentals x WHERE x.id=ANY($1)
-                 AND (r.contract_address,r.token_id)=(x.contract_address,x.token_id)
-                 AND (r.status='open' OR (r.id=x.id AND r.status IN ('executed','claimed'))) AND r.expiration < $2",
+    let expired = without_rent(
+        conn,
+        "status = 'cancelled', cancel_reason = 'expired', updated_at = greatest(r.updated_at, r.expiration)
+         FROM signatures.rentals x WHERE x.id = ANY($1)
+           AND (r.contract_address, r.token_id) = (x.contract_address, x.token_id)
+           AND (r.status = 'open' OR (r.id = x.id AND r.status IN ('executed', 'claimed'))) AND r.expiration < $2",
+        &opening,
+        now,
     )
-    .bind(&ids)
-    .bind(now)
-    .execute(&mut *conn)
     .await?;
-    let reopened = sqlx::query(
-        "UPDATE signatures.rentals r SET status = 'open', cancel_reason = NULL, started_at = NULL, \
-             rented_days = NULL, period_chosen = NULL, updated_at = $2 \
-         FROM (SELECT DISTINCT ON (x.contract_address, x.token_id) x.id \
-               FROM signatures.rentals x \
-               WHERE x.id = ANY($1) AND x.expiration >= $2 \
-               ORDER BY x.contract_address, x.token_id, x.created_at DESC, x.id DESC) pick \
-         WHERE r.id = pick.id \
-           AND NOT EXISTS (SELECT 1 FROM signatures.rentals o \
-                           WHERE o.contract_address = r.contract_address AND o.token_id = r.token_id \
+    let reopened = without_rent(
+        conn,
+        "status = 'open', cancel_reason = NULL, updated_at = $2
+         FROM (SELECT DISTINCT ON (x.contract_address, x.token_id) x.id
+               FROM signatures.rentals x
+               WHERE x.id = ANY($1) AND x.expiration >= $2
+               ORDER BY x.contract_address, x.token_id, x.created_at DESC, x.id DESC) pick
+         WHERE r.id = pick.id
+           AND NOT EXISTS (SELECT 1 FROM signatures.rentals o
+                           WHERE o.contract_address = r.contract_address AND o.token_id = r.token_id
                              AND o.status = 'open' AND o.id <> r.id)",
+        &opening,
+        now,
     )
-    .bind(&ids)
-    .bind(now)
-    .execute(&mut *conn)
-    .await?
-    .rows_affected();
-    sqlx::query(
-        "UPDATE signatures.rental_listings l SET tenant = NULL FROM signatures.rentals r \
-         WHERE l.id = ANY($1) AND l.tenant IS NOT NULL AND r.id = l.id AND r.status IN ('open', 'cancelled')",
-    )
-    .bind(&ids)
-    .execute(&mut *conn)
     .await?;
-    Ok(reopened)
+    // Every other listing here keeps its status, a blocked reopening too.
+    let cleared = without_rent(
+        conn,
+        "updated_at = $2 FROM signatures.rental_listings l
+         WHERE r.id = ANY($1) AND l.id = r.id AND r.status IN ('open', 'cancelled')
+           AND (r.started_at IS NOT NULL OR r.rented_days IS NOT NULL OR l.tenant IS NOT NULL)",
+        &ids,
+        now,
+    )
+    .await?;
+    Ok(expired + reopened + cleared)
+}
+
+/// Updates the rentals that `update` names (`$1` its ids, `$2` now), takes the
+/// rent off them and off their listings, and counts them.
+async fn without_rent(
+    conn: &mut PgConnection,
+    update: &'static str,
+    ids: &[uuid::Uuid],
+    now: NaiveDateTime,
+) -> Result<u64, sqlx::Error> {
+    let written: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "WITH moved AS (
+             UPDATE signatures.rentals r SET started_at = NULL, rented_days = NULL, period_chosen = NULL, {update}
+             RETURNING r.id
+         ), listed AS (
+             UPDATE signatures.rental_listings l SET tenant = NULL
+             FROM moved m WHERE l.id = m.id AND l.tenant IS NOT NULL
+         )
+         SELECT count(*) FROM moved"
+    )))
+    .bind(ids)
+    .bind(now)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(u64::try_from(written).unwrap_or(0))
 }
 
 /// Whether the venue's log holds an event past `since`. With `since >= 0`
@@ -679,14 +736,15 @@ async fn plan_for_values(conn: &mut PgConnection) -> sqlx::Result<()> {
 
 /// The `shop.worker_progress` row, at the chain's scope, with which an import of
 /// listings asks for a rebuild
-/// (`tooling/migration/sources/signatures-server/rentals.load.sql`).
+/// (`tooling/migration/sources/signatures-server/rentals.load.sql`). It waits
+/// for the walk to reach `position`, a block time. A fold that leaves a rent
+/// ahead of the walk asks again for its start: no event may come for it.
 const IMPORTED: &str = "rental_listing_import";
 
 /// The fold: the touched listings' verdicts written in one transaction. An
 /// incremental fold with no event of the venue past `since` reads no
 /// listing; a rebuild (`since` < 0, including a Sepolia owner generation's
-/// first fold and the first one after an import) always runs the verdict
-/// query.
+/// first fold and the ones an import asks for) always runs the verdict query.
 pub(super) async fn fold(
     pool: &PgPool,
     chain: RentalsChain,
@@ -717,12 +775,16 @@ pub(super) async fn fold(
         .await?;
     // An import wrote listings with the status they had elsewhere. Its request
     // is taken before the listings, the order in which the import writes them.
-    let imported = sqlx::query("DELETE FROM shop.worker_progress WHERE worker = $1 AND scope = $2")
-        .bind(IMPORTED)
-        .bind(chain.id())
-        .execute(&mut *tx)
-        .await?
-        .rows_affected()
+    let imported = sqlx::query(
+        "DELETE FROM shop.worker_progress WHERE worker = $1 AND scope = $2 AND position <= COALESCE(( \
+             SELECT last_block_time FROM shop.chain_cursor WHERE indexer = $3 AND network = 'ethereum'), 0)",
+    )
+    .bind(IMPORTED)
+    .bind(chain.id())
+    .bind(chain.indexer())
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
         > 0;
     let since = since.filter(|_| !new_generation && !imported);
     let range = chain_walk::EventLog::Rentals
@@ -732,7 +794,20 @@ pub(super) async fn fold(
         .plan(async |since| has_events_since(&mut tx, chain, venue, since).await)
         .await?;
     let written = if plan != chain_walk::FoldPlan::Idle {
-        let verdicts = changed_verdicts(&mut tx, chain, venue, range.since(), None).await?;
+        let (verdicts, ahead) = read_verdicts(&mut tx, chain, venue, range.since(), None).await?;
+        // Put back before the listings are written, for the same reason.
+        if let Some(start) = ahead {
+            sqlx::query(
+                "INSERT INTO shop.worker_progress AS p (worker, scope, position, ceiling) VALUES ($1, $2, $3, $3) \
+                 ON CONFLICT (worker, scope) DO UPDATE SET position = EXCLUDED.position, ceiling = EXCLUDED.ceiling \
+                 WHERE p.position > EXCLUDED.position",
+            )
+            .bind(IMPORTED)
+            .bind(chain.id())
+            .bind(start)
+            .execute(&mut *tx)
+            .await?;
+        }
         apply_verdicts(&mut tx, &verdicts, now.naive_utc()).await?
     } else {
         0
@@ -1188,6 +1263,16 @@ pub(crate) mod tests {
         );
     }
 
+    /// Puts the walk past the time of every event of these tests.
+    async fn walk_past_the_events(pool: &PgPool) {
+        sqlx::query(
+            "UPDATE shop.chain_cursor SET last_block_time = extract(epoch FROM now())::bigint",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
     /// A fold at the present time by the projection's owner, claimed as a
     /// process without leases claims it.
     async fn fold_as_owner(pool: &PgPool, venue: &str, since: Option<i64>) -> anyhow::Result<u64> {
@@ -1591,6 +1676,7 @@ pub(crate) mod tests {
             &chain_walk::IndexSettings::default(),
         )
         .await;
+        walk_past_the_events(&pool).await;
         let rent = |tenant: u64, days: u64| {
             rented_log(
                 &land,
@@ -1659,6 +1745,270 @@ pub(crate) mod tests {
             .await
             .unwrap();
         }
+    }
+
+    /// An imported rent later than the last indexed block stays, through a
+    /// rebuild, an event of its asset and a refresh. It is judged once the walk
+    /// is past it, without an event of its own, and only then.
+    #[tokio::test]
+    async fn an_imported_rent_ahead_of_the_walk_stays_until_the_walk_passes_it() {
+        const START: i64 = 1_700_000_000;
+        for rented in [true, false] {
+            let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+                return;
+            };
+            let addr = |n: u64| format!("0x{n:040x}");
+            let land = addr(1);
+            let sig = format!("0x{}", hex::encode([9u8; 65]));
+            let id =
+                seed_listing(&pool, &land, "1", ["0"; 3], &sig, &addr(7), RENTALS_MAINNET).await;
+            sqlx::query(
+                "WITH l AS (UPDATE signatures.rental_listings SET tenant = $2 WHERE id = $1) \
+                 UPDATE signatures.rentals r SET status = 'executed', rented_days = 7, \
+                     started_at = to_timestamp($3) AT TIME ZONE 'UTC', period_chosen = p.id \
+                 FROM signatures.rental_periods p WHERE r.id = $1 AND p.rental_id = r.id",
+            )
+            .bind(id)
+            .bind(addr(9))
+            .bind(START)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let owner = chain_walk::test_owner(
+                &pool,
+                &RentalsIndex::mainnet(),
+                &chain_walk::IndexSettings::default(),
+            )
+            .await;
+            let walked_to = async |block: i64, time: i64| {
+                sqlx::query(
+                    "UPDATE shop.chain_cursor SET last_block = $1, last_block_time = $2, \
+                         fold_through = $1, folded_block = $1, folded_at = timezone('UTC', now()), full_history = true \
+                     WHERE indexer = 'rentals'",
+                )
+                .bind(block)
+                .bind(time)
+                .execute(&pool)
+                .await
+                .unwrap();
+            };
+            let refold = async |since: i64| {
+                fold(
+                    &pool,
+                    RentalsChain::Mainnet,
+                    RENTALS_MAINNET,
+                    Some(since),
+                    Utc::now(),
+                    &owner,
+                )
+                .await
+                .unwrap()
+            };
+            let index_log = async |log: RpcLog, time: i64| {
+                let event = decode_log(&log, time).unwrap().unwrap();
+                let mut conn = pool.acquire().await.unwrap();
+                insert_events(&mut conn, RentalsChain::Mainnet, &[event])
+                    .await
+                    .unwrap();
+            };
+            let request = async || -> Option<i64> {
+                sqlx::query_scalar(
+                    "SELECT position FROM shop.worker_progress WHERE worker = 'rental_listing_import' AND scope = 1",
+                )
+                .fetch_optional(&pool)
+                .await
+                .unwrap()
+            };
+            let period = async || -> bool {
+                sqlx::query_scalar(
+                    "SELECT period_chosen IS NOT NULL FROM signatures.rentals WHERE id = $1",
+                )
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            };
+            sqlx::query(
+                "INSERT INTO shop.worker_progress (worker, scope) VALUES ('rental_listing_import', 1)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let imported = ("executed".to_string(), Some(addr(9)), Some(7), true);
+
+            walked_to(40, START - 1).await;
+            assert_eq!(refold(40).await, 0, "the import's rebuild");
+            assert_eq!(status_of(&pool, id).await, imported);
+            assert_eq!(request().await, Some(START), "asked again for its time");
+
+            // An earlier nonce move of the asset makes an ordinary fold and a
+            // refresh look at the listing.
+            index_log(
+                asset_index_log(&addr(7), &land, U256::from(1u8), 1, 41, 0),
+                START - 1,
+            )
+            .await;
+            walked_to(41, START - 1).await;
+            assert_eq!(refold(40).await, 0, "an event of the asset");
+            let refreshed = fold_listing(
+                &pool,
+                RentalsChain::Mainnet,
+                RENTALS_MAINNET,
+                id,
+                Utc::now(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(refreshed, Some(0), "a refresh");
+            assert_eq!(status_of(&pool, id).await, imported);
+            assert!(period().await);
+            assert_eq!(request().await, Some(START));
+
+            if rented {
+                let log = rented_log(
+                    &land,
+                    U256::from(1u8),
+                    &addr(7),
+                    &addr(9),
+                    7,
+                    U256::from(1u8),
+                    &[9; 65],
+                    42,
+                    0,
+                );
+                index_log(log, START).await;
+            }
+            walked_to(42, START).await;
+            assert_eq!(refold(41).await, u64::from(!rented));
+            let expected = if rented {
+                imported
+            } else {
+                ("cancelled".to_string(), None, None, false)
+            };
+            assert_eq!(status_of(&pool, id).await, expected);
+            assert_eq!(period().await, rented);
+            assert_eq!(request().await, None);
+            assert_eq!(refold(42).await, 0);
+        }
+    }
+
+    /// What an earlier rent left on a listing that is not rented goes, and its
+    /// status and reason stay, when a fold looks at it.
+    #[tokio::test]
+    async fn a_fold_clears_what_an_earlier_rent_left_on_a_listing() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let addr = |n: u64| format!("0x{n:040x}");
+        let owner = chain_walk::test_owner(
+            &pool,
+            &RentalsIndex::mainnet(),
+            &chain_walk::IndexSettings::default(),
+        )
+        .await;
+        // Two listings of one asset: an open one, and a newer one a nonce move
+        // closed, which the log no longer holds but the open one keeps closed.
+        let mut ids = Vec::new();
+        for (n, token, status, reason) in [
+            (1u8, "1", "open", None),
+            (2, "1", "cancelled", Some("nonce")),
+            (3, "3", "cancelled", Some("transferred")),
+            (4, "4", "cancelled", None),
+        ] {
+            let sig = format!("0x{}", hex::encode([n; 65]));
+            sqlx::query("UPDATE signatures.rentals SET status = 'cancelled' WHERE status = 'open'")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let id = seed_listing(
+                &pool,
+                &addr(1),
+                token,
+                ["0"; 3],
+                &sig,
+                &addr(7),
+                RENTALS_MAINNET,
+            )
+            .await;
+            ids.push((id, status, reason));
+        }
+        let state = async |id: uuid::Uuid| {
+            sqlx::query_as::<_, (String, Option<String>, bool)>(
+                "SELECT r.status::text, r.cancel_reason, \
+                        (r.started_at, r.rented_days, r.period_chosen, l.tenant) IS NULL \
+                 FROM signatures.rentals r JOIN signatures.rental_listings l USING (id) WHERE r.id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let refold = async |since: Option<i64>| {
+            fold(
+                &pool,
+                RentalsChain::Mainnet,
+                RENTALS_MAINNET,
+                since,
+                Utc::now(),
+                &owner,
+            )
+            .await
+            .unwrap()
+        };
+        let leave = async |detail: &str| {
+            for &(id, status, reason) in &ids {
+                sqlx::query(
+                    "WITH l AS (UPDATE signatures.rental_listings \
+                                SET tenant = CASE WHEN $4 = 'tenant' THEN $5 END WHERE id = $1) \
+                     UPDATE signatures.rentals SET status = $2::signatures.rental_status, cancel_reason = $3, \
+                         started_at = CASE WHEN $4 = 'start' THEN '2026-01-01'::timestamp END, \
+                         rented_days = CASE WHEN $4 = 'days' THEN 7 END, period_chosen = id WHERE id = $1",
+                )
+                .bind(id)
+                .bind(status)
+                .bind(reason)
+                .bind(detail)
+                .bind(addr(9))
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        };
+        for detail in ["tenant", "start", "days"] {
+            leave(detail).await;
+            assert_eq!(
+                refold(None).await,
+                4,
+                "{detail}: one write for each listing"
+            );
+            for &(id, status, reason) in &ids {
+                let expected = (status.to_string(), reason.map(String::from), true);
+                assert_eq!(state(id).await, expected, "{detail}");
+            }
+            assert_eq!(refold(None).await, 0, "nothing is left");
+        }
+
+        // An ordinary fold clears the open listing its event names, and leaves
+        // the closed ones to a rebuild.
+        leave("tenant").await;
+        let event = decode_log(
+            &asset_index_log(&addr(7), &addr(1), U256::from(1u8), 0, 41, 0),
+            1_700_000_000,
+        )
+        .unwrap()
+        .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        insert_events(&mut conn, RentalsChain::Mainnet, &[event])
+            .await
+            .unwrap();
+        drop(conn);
+        assert_eq!(refold(Some(40)).await, 1);
+        let mut cleared = Vec::new();
+        for &(id, ..) in &ids {
+            cleared.push(state(id).await.2);
+        }
+        assert_eq!(cleared, [true, false, false, false]);
+        assert_eq!(refold(Some(41)).await, 0);
     }
 
     /// A listing imported behind the fold's cursor takes its status from the
@@ -1834,6 +2184,7 @@ pub(crate) mod tests {
             &chain_walk::IndexSettings::default(),
         )
         .await;
+        walk_past_the_events(&pool).await;
 
         assert_eq!(
             fold(
