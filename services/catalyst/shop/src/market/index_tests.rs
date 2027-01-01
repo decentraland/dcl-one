@@ -17789,6 +17789,49 @@ mod recovery {
         db.drop().await;
     }
 
+    /// The job keeps its claim through a recovery, so the recovery itself says
+    /// whether the cursor it leaves with nothing read covers the index.
+    #[tokio::test]
+    async fn a_late_start_read_again_under_one_claim_publishes_nothing() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let (chain, url) = chain_of(1_000, vec![], 10_000).await;
+        let st = state_over(db.pool.clone(), &url, index_settings(100, 100), false);
+        assert!(publish(&st, &url, &MANA).await.published);
+        // Read whole by a release whose index began at block 10.
+        sqlx::query("UPDATE shop.chain_cursor SET start_block = 10, filter = 'another'")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let rpc = chain_walk::RpcSource::new(Rpc::at(&st.http, &url));
+        let holdings = chain_walk::Holdings::default();
+        let job = || {
+            let settings = &st.settings.market.indexes;
+            chain_walk::job_pass(
+                &db.pool,
+                &rpc,
+                &MANA,
+                settings,
+                &holdings,
+                None,
+                None,
+                &|_| {},
+            )
+        };
+        assert!(job().await.unwrap().published);
+        chain.fork(40, 0xee, vec![]);
+        assert_eq!(job().await.unwrap().reorg_rewound_to, Some(9));
+        assert!(!job().await.unwrap().published);
+        let row: (i64, bool, String) =
+            sqlx::query_as("SELECT last_block, full_history, filter FROM shop.chain_cursor")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(row, (998, false, "another".to_owned()));
+        db.drop().await;
+    }
+
     /// Each projection keeps its newest 64 points, and an operator's rebuild
     /// drops them all with the history.
     #[tokio::test]

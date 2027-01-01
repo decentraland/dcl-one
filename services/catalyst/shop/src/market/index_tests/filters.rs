@@ -300,3 +300,63 @@ async fn the_step_names_the_histories_that_predate_the_column() {
     );
     db.drop().await;
 }
+
+/// The first SQL statement after `heading` in DATABASE.md, for `index`.
+fn documented(heading: &str, index: &dyn ChainIndex) -> String {
+    let docs = include_str!(concat!(env!("DCL_ONE_ROOT"), "/DATABASE.md"));
+    let (_, section) = docs.split_once(heading).expect(heading);
+    let (_, statement) = section.split_once("```sql\n").unwrap();
+    let (statement, _) = statement.split_once("```").unwrap();
+    statement
+        .replace("<indexer>", index.indexer())
+        .replace("<network>", index.net().db_name())
+        .replace("<start block>", &index.start_block().to_string())
+}
+
+/// A release that adds an older contract also moves the walk's start. The
+/// plain request is refused; the one that names the new start rebuilds.
+#[tokio::test]
+async fn a_rebuild_from_an_earlier_block_names_its_start() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let index = ManaTransfersIndex {
+        net: ChainNet::Matic,
+    };
+    let url = serve(FakeChain::new(1_000, vec![], 10_000, 100)).await;
+    let st = state_over(db.pool.clone(), &url, index_settings(100, 100), false);
+    assert!(publish(&st, &url, &index).await.published);
+    let late = i64::try_from(index.start_block()).unwrap() + 10;
+    sqlx::query("UPDATE shop.chain_cursor SET start_block = $1, filter = 'another'")
+        .bind(late)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let row = async || {
+        sqlx::query_as::<_, (i64, bool, String, bool, i32)>(
+            "SELECT start_block, full_history, filter, quarantined_at IS NOT NULL, rebuilds FROM shop.chain_cursor",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    };
+    let request = async |heading: &str| {
+        let statement = documented(heading, &index);
+        let done = sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(done.rows_affected(), 1);
+    };
+
+    request("- *Rebuild*, a history that cannot be proven.").await;
+    assert!(!pass(&st, &url, &index).await.rebuilt);
+    assert_eq!(row().await, (late, true, "another".to_owned(), true, 0));
+
+    request("- *Rebuild*. Request it as above.").await;
+    assert!(pass(&st, &url, &index).await.rebuilt);
+    assert!(publish(&st, &url, &index).await.published);
+    let current = chain_walk::filter_id(&index);
+    assert_eq!(row().await, (late - 10, true, current, false, 1));
+    db.drop().await;
+}

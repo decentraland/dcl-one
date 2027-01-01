@@ -11770,7 +11770,8 @@ pass claims the projection again and acts.
   checkpoint hash is not the source's at that height. Then the cursor stays
   in quarantine with the reason, and nothing is deleted, not even the
   notification producers' positions. A source that does not answer decides
-  nothing. A database for another chain begins empty:
+  nothing. A database for another chain begins empty. To start at another
+  block, name it in the request, as *A changed filter* shows:
 
   ```sql
   UPDATE shop.chain_cursor SET rebuild_requested_at = timezone('UTC', now()),
@@ -11782,14 +11783,29 @@ pass claims the projection again and acts.
   history was read with (`chain_walk::filter_id`). The index writes it when
   it starts to read from the first block: for a cursor that has read nothing,
   in a rebuild, and in a reorg recovery that goes back to the start. Each
-  claim of a cursor that has read nothing also sets `full_history`: whether it
-  starts no later than the first block of the running index. Step
+  claim of a cursor that has read nothing, and each such recovery, also sets
+  `full_history`: whether the cursor starts no later than the first block of
+  the running index. Step
   `0153_shop_chain_cursor_filter` named the histories that existed before the
   column. Nothing else writes it. When the index asks for others, or a
   history has no name, `CatalystIndexFilterChanged` fires and the index goes
   on walking and serving, but the blocks it had already read can lack logs.
   The release that changes a filter says which of these applies:
-  - *Rebuild*. Request it as above. It writes the name.
+  - *Rebuild*. Request it as above. It writes the name. But a contract older
+    than the others also moves the block where the walk starts. The request
+    above is then refused, which stops the index, and a cursor that has read
+    nothing walks but never publishes. Name the new start in the request:
+
+    ```sql
+    UPDATE shop.chain_cursor SET start_block = <start block>,
+           rebuild_requested_at = timezone('UTC', now()),
+           folded_block = NULL, folded_at = NULL, owner_generation = owner_generation + 1
+     WHERE indexer = '<indexer>' AND network = '<network>';
+    ```
+
+    `<start block>` is the first block of the index in that release, or the
+    node's `MARKETPLACE_INDEX_START_BLOCK_ETHEREUM` or `_MATIC`. A refused request
+    names it in `quarantine_reason`. This statement also replaces that request.
   - *Repair*. A repair that reads the missing logs does not write the name.
     The release writes it, as below, once its repairs cover the whole
     difference: every added contract and topic, over every block already read.

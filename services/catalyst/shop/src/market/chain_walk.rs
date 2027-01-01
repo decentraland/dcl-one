@@ -898,11 +898,11 @@ impl Owner {
 /// `net`) and returns it, creating the row when there is none: at
 /// `start_block - 1` and bound to `chain_id`, the chain the source proved.
 /// Returns too the filter the history was read with ([`filter_id`]), `None`
-/// when nothing recorded it. A row that has read no block takes `filter`,
-/// unless it starts after `start_block`, and its history is full when it starts
-/// no later than `first_block`, where the index begins; a history keeps its
-/// own. Run it on the session that holds the job's lease ([`Holdings::owner`]),
-/// so the grant belongs to the lease the job holds.
+/// when nothing recorded it, and whether the row has read no block. Such a row
+/// takes `filter`, unless it starts after `start_block`, and its history is full
+/// when it starts no later than `first_block`, where the index begins; a history
+/// keeps its own. Run it on the session that holds the job's lease
+/// ([`Holdings::owner`]), so the grant belongs to the lease the job holds.
 pub async fn claim(
     conn: &mut PgConnection,
     indexer: &str,
@@ -911,7 +911,7 @@ pub async fn claim(
     first_block: u64,
     chain_id: i64,
     filter: &str,
-) -> sqlx::Result<(i64, Option<String>)> {
+) -> sqlx::Result<(i64, Option<String>, bool)> {
     use sqlx::Connection;
     let mut tx = conn.begin().await?;
     sqlx::query("SET LOCAL statement_timeout = '2000ms'")
@@ -920,7 +920,7 @@ pub async fn claim(
     sqlx::query("SET LOCAL lock_timeout = '1500ms'")
         .execute(&mut *tx)
         .await?;
-    let claimed: (i64, Option<String>) = sqlx::query_as(
+    let claimed: (i64, Option<String>, bool) = sqlx::query_as(
         "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, full_history, chain_id, owner_generation, sepolia_trade_v1, filter) \
          VALUES ($1, $2, $3, $3 - 1, $3 <= $4, $5, 1, $1 = 'trade_events' AND $5 = 11155111, $6) \
          ON CONFLICT (indexer, network) DO UPDATE SET owner_generation = shop.chain_cursor.owner_generation + 1, \
@@ -929,7 +929,7 @@ pub async fn claim(
              filter = CASE WHEN shop.chain_cursor.last_block < shop.chain_cursor.start_block \
                             AND shop.chain_cursor.start_block <= EXCLUDED.start_block \
                            THEN EXCLUDED.filter ELSE shop.chain_cursor.filter END \
-         RETURNING owner_generation, filter",
+         RETURNING owner_generation, filter, last_block < start_block",
     )
     .bind(indexer)
     .bind(net.db_name())
@@ -978,7 +978,7 @@ impl Holdings {
                 let start = settings.start_override(net).unwrap_or(ix.start_block());
                 let first = ix.start_block();
                 let filter = filter_id(ix);
-                let (generation, stored) = match lease {
+                let (generation, stored, unread) = match lease {
                     Some(lease) => {
                         let filter = filter.clone();
                         lease
@@ -997,7 +997,12 @@ impl Holdings {
                 };
                 if stored.as_ref() != Some(&filter) {
                     let stored = stored.as_deref().unwrap_or("not recorded");
-                    tracing::error!(indexer, network = net.db_name(), stored, %filter, "marketplace index: its history was not read with the contracts and topics it asks for now, so its old blocks can lack logs");
+                    let why = if unread {
+                        "it starts after the block this node walks from, so it will lack the logs before it"
+                    } else {
+                        "its history was not read with the contracts and topics it asks for now, so its old blocks can lack logs"
+                    };
+                    tracing::error!(indexer, network = net.db_name(), stored, %filter, "marketplace index: {why}");
                 }
                 let started = Started::default();
                 self.held
@@ -2378,8 +2383,8 @@ async fn rebuild(
     };
     if let Some(why) = refusal {
         let why = format!(
-            "rebuild refused: {why}; a rebuild keeps the projection's chain and start block, \
-             and a database for another chain or start begins empty"
+            "rebuild refused: {why}; a database for another chain begins empty, \
+             and a request can set another start_block (DATABASE.md, \"A changed filter\")"
         );
         let set = sqlx::query(
             "UPDATE shop.chain_cursor SET quarantined_at = COALESCE(quarantined_at, timezone('UTC', now())), \
@@ -2909,15 +2914,20 @@ pub(crate) async fn recover(
     )
     .await
     .context("rewinding the cursor from the checkpoint it was read at")?;
-    // With no point kept the whole history is read again. The name also
-    // covers where the index starts, so a cursor that starts later keeps its own.
-    if found.is_none() && cur.start_block <= casts::to_i64(ix.start_block())? {
-        sqlx::query("UPDATE shop.chain_cursor SET filter = $3 WHERE indexer = $1 AND network = $2")
-            .bind(name)
-            .bind(net.db_name())
-            .bind(filter_id(ix))
-            .execute(&mut *tx)
-            .await?;
+    // With no point kept the cursor has read nothing, as at a claim. The name
+    // also covers where the index starts, so a later start keeps its own.
+    if found.is_none() {
+        sqlx::query(
+            "UPDATE shop.chain_cursor SET full_history = start_block <= $3, \
+                 filter = CASE WHEN start_block <= $3 THEN $4 ELSE filter END \
+             WHERE indexer = $1 AND network = $2",
+        )
+        .bind(name)
+        .bind(net.db_name())
+        .bind(casts::to_i64(ix.start_block())?)
+        .bind(filter_id(ix))
+        .execute(&mut *tx)
+        .await?;
     }
     owner.check(&mut tx).await?;
     tx.commit().await?;
