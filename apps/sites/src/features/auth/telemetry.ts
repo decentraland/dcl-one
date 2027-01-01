@@ -18,8 +18,14 @@ import type { ConnectionOption } from "./login/options";
 /** Upstream's `ConnectionType`: a browser or phone wallet is web3, an email or social account web2. */
 export type LoginType = "web3" | "web2";
 
-/** Where a sign-in failed: the page's own names for its steps. */
-export type LoginErrorContext = "Social sign-in" | "Social sign-in return" | "Browser wallet sign-in" | "WalletConnect sign-in";
+/** Where a sign-in failed: the page's own names for its steps, and upstream's for asking for an email code. */
+export type LoginErrorContext =
+  | "Social sign-in"
+  | "Social sign-in return"
+  | "Browser wallet sign-in"
+  | "WalletConnect sign-in"
+  | "Error sending verification code"
+  | "Error resending OTP";
 
 /**
  * What a failure is reported as: one of a few categories, with `unknown` for the rest. A provider's own text (an OTP
@@ -40,12 +46,19 @@ export type AuthErrorCategory =
 
 /** The category of a sign-in failure, read from its code, its name and its text, here in the page. */
 export function authErrorCategory(error: unknown): AuthErrorCategory {
-  const failure = (error && typeof error === "object" ? error : {}) as { code?: unknown; name?: unknown; message?: unknown };
+  const failure = (error && typeof error === "object" ? error : {}) as {
+    code?: unknown;
+    name?: unknown;
+    message?: unknown;
+    status?: unknown;
+  };
   if (failure.code === 4001 || failure.code === "ACTION_REJECTED") return "user_rejected";
   if (failure.code === -32002) return "pending_request";
   if (failure.code === 4200 || failure.code === -32601) return "signature_unsupported";
   if (failure.name === "ErrorUnlockingWallet") return "wallet_locked";
   if (failure.name === "TimeoutError") return "timeout";
+  // thirdweb's own text for too many codes doesn't say so.
+  if (failure.name === "ThirdwebError" && failure.status === 429) return "rate_limited";
   const text = (typeof error === "string" ? error : typeof failure.message === "string" ? failure.message : "").toLowerCase();
   if (/user (rejected|denied|cancell?ed)|rejected the request|access_denied/.test(text)) return "user_rejected";
   if (/failed to fetch|network|offline|internet connection/.test(text)) return "network";

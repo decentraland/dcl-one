@@ -550,6 +550,19 @@ export default function LoginPage({
     setPending(null);
   }, []);
 
+  /** Asks thirdweb for a code. A failure is reported here, so that a test account's code, the BFF's, isn't counted. */
+  const requestCode = useCallback(
+    async (email: string, context: "Error sending verification code" | "Error resending OTP") => {
+      try {
+        await auth.startEmailSignIn(email);
+      } catch (err) {
+        tracker.loginError(err, context);
+        throw err;
+      }
+    },
+    [auth, tracker],
+  );
+
   const sendCode = useCallback(
     async (email: string) => {
       if (redirect.current) return;
@@ -560,7 +573,7 @@ export default function LoginPage({
         // A test account of the mobile app gets its code from the mobile BFF, unless the BFF refuses the address.
         const viaTestAuth =
           !!handoff?.testAuth && isTestAuthEmail(email, handoff.testAuth) && (await sendTestAuthCode(email, handoff.testAuth));
-        if (!viaTestAuth) await auth.startEmailSignIn(email);
+        if (!viaTestAuth) await requestCode(email, "Error sending verification code");
         setTestAuthEmail(viaTestAuth);
         setOtpEmail(email);
       } catch (err) {
@@ -573,7 +586,7 @@ export default function LoginPage({
         setEmailBusy(false);
       }
     },
-    [auth, handoff, tracker],
+    [handoff, requestCode, tracker],
   );
 
   const verifyCode = useCallback(
@@ -617,8 +630,8 @@ export default function LoginPage({
       if (!(await sendTestAuthCode(otpEmail, handoff.testAuth))) throw new Error(t("email_login_modal.failed_resend"));
       return;
     }
-    await auth.startEmailSignIn(otpEmail);
-  }, [auth, handoff, otpEmail, testAuthEmail]);
+    await requestCode(otpEmail, "Error resending OTP");
+  }, [handoff, otpEmail, requestCode, testAuthEmail]);
 
   const busy = pending !== null && modal !== null;
 
