@@ -163,6 +163,7 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0151_explore_event_window_index",
             "0152_imposter_bake_archives",
             "0155_camera_import_keeps_deleted",
+            "0158_trade_event_digest",
         ])
         .collect()
 }

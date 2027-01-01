@@ -11971,10 +11971,22 @@ is refolded (`folded_block = -1`). A trade that cannot get one is marked
 The verdict fold touches:
 - the trades with no folded verdict;
 - the trades a traded or cancelled signature past the cursor names, by hash
-  or digest;
+  or digest, and those whose digest a V3 sale past the cursor names;
 - every trade of a signer or contract whose signature index moved past the
   cursor;
 - on a rebuild, every trade of the network.
+
+It counts a trade's uses and cancellations as its contract does:
+- **V1** keys both by the signature alone, so an event counts whoever signed
+  or cancelled (`trade_events::V1_CONTRACTS`);
+- **V2** keys both by the signer and the signature;
+- **V3** keys both by the signer and the digest. `shop.trade_event.trade_digest`
+  holds the digest a V3 sale names, so a sale with another signature of the
+  same terms counts. `trade_event_digest_idx` finds those sales. A V3 sale
+  without the column counts only by its signature until its log is read again.
+
+Between an event's write and the fold of the same pass, the open-listing reads
+hide a trade only for an event with its own signature and signer.
 
 The trades with no folded verdict are read from two places, not found by
 testing every trade:

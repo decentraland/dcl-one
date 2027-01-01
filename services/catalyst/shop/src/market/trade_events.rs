@@ -3,15 +3,21 @@
 //! first contract's deployment, and folded into one chain verdict per stored
 //! trade (`shop.trade_chain_state`), upstream's `mv_trades` order
 //! (marketplace-server ae872a4, `logic/trades/materialized-view.ts`):
-//! `cancelled` when its signer cancelled the signature or a signer or
+//! `cancelled` when its signature was cancelled or a signer or
 //! contract signature index moved away from the one it was signed with,
 //! else `sold` once the Traded executions of its signature reach
 //! `checks.uses`, else `open`; expiry stays a read-time rule. The contract's
 //! own rules (`Signatures.sol`, `Verifications.sol`, `Marketplace.sol` at
-//! offchain-marketplace-contract 87350c6): uses are counted per (signer,
-//! keccak256(signature)); a cancellation is keyed by (caller, hash), so only
-//! the signer's cancels a trade; V3 keys cancellations on the trade's
-//! EIP-712 digest: the one the trade stored when it was created or imported
+//! offchain-marketplace-contract 87350c6, V1 at its tag v1.0.0) say which
+//! logs count for a trade:
+//! - V1 keys uses and cancellations by keccak256(signature) alone, whoever
+//!   the log names;
+//! - V2 keys uses by (signer, hash) and a cancellation by (caller, hash), so
+//!   only the signer's cancels a trade;
+//! - V3 keys both by the trade's EIP-712 digest in place of the hash, so
+//!   another signature of the same terms spends their uses.
+//!
+//! The digest is the one the trade stored when it was created or imported
 //! (`shop.trades.trade_digest`), else the one the fold rebuilds from the
 //! stored trade, accepted only when the signature recovers the signer over
 //! it. A V3 trade with no such digest is marked (`digest_failed_at`) and
@@ -89,6 +95,13 @@ pub fn marketplaces(net: ChainNet) -> &'static [(&'static str, u64, bool)] {
     deployments(net.chain_id())
 }
 
+/// The V1 contracts, which key uses and cancellations by the signature alone.
+pub(super) const V1_CONTRACTS: [&str; 4] = [V1_MATIC, V1_ETHEREUM, V1_AMOY, V1_SEPOLIA];
+const V1_MATIC: &str = "0x540fb08edb56aae562864b390542c97f562825ba";
+const V1_ETHEREUM: &str = "0x2d6b3508f9aca32d2550f92b2addba932e73c1ff";
+const V1_AMOY: &str = "0x6ab20ae56673ed65f520b7be332aeb61b3ed727d";
+const V1_SEPOLIA: &str = "0x54bdd3ffc1448bdab0251f05dd554eec803adb2f";
+
 /// A marketplace contract, its deployment block and whether it cancels by digest (V3).
 type Deployment = (&'static str, u64, bool);
 
@@ -106,11 +119,7 @@ pub(super) const DEPLOYMENTS: [(i64, &[Deployment]); 4] = [
     (
         listings::MATIC_MAINNET,
         &[
-            (
-                "0x540fb08edb56aae562864b390542c97f562825ba",
-                62_349_044,
-                false,
-            ),
+            (V1_MATIC, 62_349_044, false),
             (
                 "0xa40b1d129b8906888720686f3a01921ddf37716f",
                 77_807_803,
@@ -126,11 +135,7 @@ pub(super) const DEPLOYMENTS: [(i64, &[Deployment]); 4] = [
     (
         listings::ETHEREUM_MAINNET,
         &[
-            (
-                "0x2d6b3508f9aca32d2550f92b2addba932e73c1ff",
-                20_843_699,
-                false,
-            ),
+            (V1_ETHEREUM, 20_843_699, false),
             (
                 "0x1b67d0e31eeb6b52d8eeed71d3616c2f5b33b8e7",
                 23_598_480,
@@ -146,11 +151,7 @@ pub(super) const DEPLOYMENTS: [(i64, &[Deployment]); 4] = [
     (
         listings::MATIC_AMOY,
         &[
-            (
-                "0x6ab20ae56673ed65f520b7be332aeb61b3ed727d",
-                12_490_079,
-                false,
-            ),
+            (V1_AMOY, 12_490_079, false),
             (
                 "0x1b67d0e31eeb6b52d8eeed71d3616c2f5b33b8e7",
                 27_973_439,
@@ -166,11 +167,7 @@ pub(super) const DEPLOYMENTS: [(i64, &[Deployment]); 4] = [
     (
         listings::ETHEREUM_SEPOLIA,
         &[
-            (
-                "0x54bdd3ffc1448bdab0251f05dd554eec803adb2f",
-                6_770_056,
-                false,
-            ),
+            (V1_SEPOLIA, 6_770_056, false),
             (
                 "0x1b67d0e31eeb6b52d8eeed71d3616c2f5b33b8e7",
                 9_455_328,
@@ -260,6 +257,8 @@ pub struct TradeEvent {
     pub kind: &'static str,
     pub caller: String,
     pub hashed_signature: Option<String>,
+    /// The digest of the terms a V3 execution spent a use of.
+    pub trade_digest: Option<String>,
     pub new_index: Option<String>,
     pub signer: Option<String>,
     pub assets: Option<Value>,
@@ -322,6 +321,7 @@ pub fn decode_log(log: &RpcLog, block_time: i64) -> Result<Option<TradeEvent>, D
             .and_then(|t| topic_address(t))
             .unwrap_or_default(),
         hashed_signature: None,
+        trade_digest: None,
         new_index: None,
         signer: None,
         assets: None,
@@ -333,7 +333,8 @@ pub fn decode_log(log: &RpcLog, block_time: i64) -> Result<Option<TradeEvent>, D
     };
     Ok(Some(match topic0.as_str() {
         TOPIC_TRADED | TOPIC_TRADED_V3 => {
-            need(3, KIND_TRADED)?;
+            let v3 = topic0 == TOPIC_TRADED_V3;
+            need(if v3 { 4 } else { 3 }, KIND_TRADED)?;
             let data =
                 hex::decode(log.data.trim_start_matches("0x")).map_err(|e| DecodeError::Trade {
                     block,
@@ -348,6 +349,7 @@ pub fn decode_log(log: &RpcLog, block_time: i64) -> Result<Option<TradeEvent>, D
                 })?;
             TradeEvent {
                 hashed_signature: Some(log.topics[2].to_ascii_lowercase()),
+                trade_digest: v3.then(|| log.topics[3].to_ascii_lowercase()),
                 signer: Some(format!("{:#x}", trade.signer)),
                 assets: Some(
                     json!({ "sent": assets_json(&trade.sent), "received": assets_json(&trade.received), "uses": trade.checks.uses.to_string() }),
@@ -388,20 +390,21 @@ pub async fn insert_events(
     for chunk in rows.chunks(1_000) {
         let r = sqlx::query(
             "INSERT INTO shop.trade_event \
-                 (network, block_number, log_index, block_time, marketplace_address, kind, caller, hashed_signature, new_index, signer, assets, tx_hash) \
-             SELECT $1, b, i, t, m, k, c, h, n::numeric, s, a, x \
-             FROM UNNEST($2::bigint[], $3::int[], $4::bigint[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::jsonb[], $12::text[]) \
-                  AS u(b, i, t, m, k, c, h, n, s, a, x) \
+                 (network, block_number, log_index, block_time, marketplace_address, kind, caller, hashed_signature, new_index, signer, assets, tx_hash, trade_digest) \
+             SELECT $1, b, i, t, m, k, c, h, n::numeric, s, a, x, d \
+             FROM UNNEST($2::bigint[], $3::int[], $4::bigint[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::jsonb[], $12::text[], $13::text[]) \
+                  AS u(b, i, t, m, k, c, h, n, s, a, x, d) \
              ON CONFLICT (network, block_number, log_index) DO UPDATE SET assets = EXCLUDED.assets, tx_hash=EXCLUDED.tx_hash, \
-                 block_time=EXCLUDED.block_time, caller=EXCLUDED.caller \
+                 block_time=EXCLUDED.block_time, caller=EXCLUDED.caller, trade_digest=EXCLUDED.trade_digest \
              WHERE trade_event.kind = 'traded' AND EXCLUDED.kind = 'traded' \
                AND (trade_event.tx_hash='' OR trade_event.tx_hash=EXCLUDED.tx_hash) \
                AND trade_event.marketplace_address=EXCLUDED.marketplace_address AND trade_event.signer=EXCLUDED.signer \
                AND trade_event.hashed_signature = EXCLUDED.hashed_signature \
                AND (trade_event.caller='' OR trade_event.caller=EXCLUDED.caller) \
                AND (trade_event.block_time=0 OR trade_event.block_time=EXCLUDED.block_time) \
-               AND (trade_event.assets,trade_event.tx_hash,trade_event.block_time,trade_event.caller) IS DISTINCT FROM \
-                   (EXCLUDED.assets,EXCLUDED.tx_hash,EXCLUDED.block_time,EXCLUDED.caller)",
+               AND (trade_event.trade_digest IS NULL OR trade_event.trade_digest=EXCLUDED.trade_digest) \
+               AND (trade_event.assets,trade_event.tx_hash,trade_event.block_time,trade_event.caller,trade_event.trade_digest) IS DISTINCT FROM \
+                   (EXCLUDED.assets,EXCLUDED.tx_hash,EXCLUDED.block_time,EXCLUDED.caller,EXCLUDED.trade_digest)",
         )
         .bind(net.db_name())
         .bind(chain_walk::event_column(chunk, |r| r.block_number))
@@ -415,6 +418,7 @@ pub async fn insert_events(
         .bind(chain_walk::event_column(chunk, |r| r.signer.as_deref()))
         .bind(chain_walk::event_column(chunk, |r| r.assets.as_ref()))
         .bind(chain_walk::event_column(chunk, |r| r.tx_hash.as_str()))
+        .bind(chain_walk::event_column(chunk, |r| r.trade_digest.as_deref()))
         .execute(&mut *conn)
         .await?;
         written += r.rows_usize();
@@ -698,6 +702,9 @@ async fn fill_v3_digests(
 /// fold has `since = -1` and refolds every trade, the ones whose verdict a
 /// rebuild deleted included.
 ///
+/// `$4` names the V1 contracts ([`V1_CONTRACTS`]): their logs count whoever
+/// signed or cancelled.
+///
 /// A signature names at most one trade (`hashed_signature` is unique), so
 /// its arm looks up each event's trade by that key. As a join, the planner
 /// hashed every trade whenever it expected many events past `since`: 7.7k
@@ -728,6 +735,10 @@ touched AS (
     SELECT s.trade_id FROM shop.trade_event e JOIN shop.trade_chain_state s ON s.digest = e.hashed_signature
     WHERE e.network = $1 AND e.block_number > $2 AND e.hashed_signature IS NOT NULL
   UNION
+    SELECT s.trade_id FROM shop.trade_event e JOIN shop.trade_chain_state s ON s.digest = e.trade_digest
+    CROSS JOIN LATERAL (SELECT lower(t.network) AS network FROM shop.trades t WHERE t.id = s.trade_id LIMIT 1) t
+    WHERE e.network = $1 AND e.block_number > $2 AND e.trade_digest IS NOT NULL AND t.network = $1
+  UNION
     SELECT t.id FROM shop.trade_event e
     JOIN shop.trades t ON t.signer = e.caller AND lower(t.contract) = e.marketplace_address AND lower(t.network) = e.network
     WHERE e.network = $1 AND e.block_number > $2 AND e.kind = 'signer_index_increased' AND e.new_index IS NOT NULL
@@ -745,13 +756,15 @@ verdict AS (
     LEFT JOIN shop.trade_chain_state d ON d.trade_id = t.id
     CROSS JOIN LATERAL (
         SELECT count(*)::int AS executions, max(e.block_time) AS executed_at FROM shop.trade_event e
-        WHERE e.hashed_signature IN (t.hashed_signature, d.digest) AND e.kind = 'traded' AND e.network = lower(t.network)
-          AND e.marketplace_address = lower(t.contract) AND e.signer = t.signer
+        WHERE (e.hashed_signature IN (t.hashed_signature, d.digest) OR e.trade_digest = d.digest) AND e.kind = 'traded'
+          AND e.network = lower(t.network) AND e.marketplace_address = lower(t.contract)
+          AND (e.signer = t.signer OR e.marketplace_address = ANY($4))
     ) x
     CROSS JOIN LATERAL (
         SELECT EXISTS (SELECT 1 FROM shop.trade_event e
             WHERE e.kind = 'signature_cancelled' AND e.hashed_signature IN (t.hashed_signature, d.digest)
-              AND e.caller = t.signer AND e.network = lower(t.network) AND e.marketplace_address = lower(t.contract)) AS cancelled
+              AND (e.caller = t.signer OR e.marketplace_address = ANY($4))
+              AND e.network = lower(t.network) AND e.marketplace_address = lower(t.contract)) AS cancelled
     ) c
     CROSS JOIN LATERAL (
         SELECT COALESCE((SELECT e.new_index FROM shop.trade_event e
@@ -807,6 +820,7 @@ pub async fn fold(
         .bind(net.db_name())
         .bind(since.unwrap_or(-1))
         .bind(upto)
+        .bind(&V1_CONTRACTS[..])
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -1631,7 +1645,8 @@ async fn accepted_event(
     let network = trade.network.to_ascii_lowercase();
     let executed: Option<i64> = sqlx::query_scalar(
         "SELECT e.block_time FROM shop.trade_event e \
-         WHERE e.hashed_signature = (SELECT hashed_signature FROM shop.trades WHERE id = $1::uuid) \
+         WHERE (e.hashed_signature = (SELECT hashed_signature FROM shop.trades WHERE id = $1::uuid) \
+                OR e.trade_digest = (SELECT digest FROM shop.trade_chain_state WHERE trade_id = $1::uuid)) \
            AND e.kind = 'traded' AND e.network = $2 AND e.marketplace_address = $3 AND e.block_number <= $4 \
          ORDER BY e.block_number DESC, e.log_index DESC LIMIT 1",
     )
@@ -1834,6 +1849,7 @@ pub(crate) mod tests {
             kind: KIND_SIGNATURE_CANCELLED,
             caller: "caller".into(),
             hashed_signature: Some("signature".into()),
+            trade_digest: None,
             new_index: None,
             signer: None,
             assets: None,
@@ -2075,6 +2091,7 @@ pub(crate) mod tests {
                 Some(listings::hashed_signature(&sig)),
                 "the topic is the stored hashed_signature"
             );
+            assert_eq!(ev.trade_digest, v3.then(|| log.topics[3].clone()));
             assert_eq!(ev.signer.as_deref(), Some(signer));
             assert_eq!(ev.caller, "0x00000000000000000000000000000000000000b2");
             let assets = ev.assets.unwrap();
@@ -2476,9 +2493,128 @@ pub(crate) mod tests {
         db.drop().await;
     }
 
-    /// Main's verdict fold before the queue (f8c5a5084d), verbatim: its first
-    /// arm tests every trade of the network against its verdict, and its
-    /// signature arm joins the trades. The oracle the queued fold is held to.
+    /// A verdict counts the uses and cancellations its contract counts: V1 by
+    /// the signature alone, V2 by the signature and its signer, V3 by the
+    /// signer and the digest of the terms, whichever signature carried them.
+    #[tokio::test]
+    async fn a_verdict_counts_what_its_contract_counts() {
+        const SIGNER: &str = "0x00000000000000000000000000000000000000a1";
+        const OTHER: &str = "0x00000000000000000000000000000000000000b2";
+        let Some(db) = crate::market::tests::support::OwnDb::create("trade_keys").await else {
+            return;
+        };
+        let pool = &db.pool;
+        publish_cursors(pool).await;
+        let net = ChainNet::Matic;
+        let ix = TradeEventsIndex::mainnet(net);
+        let owner = chain_walk::test_owner(pool, &ix, &chain_walk::IndexSettings::default()).await;
+        let (own, another) = ("0x01", "0x02");
+        let hashed = |signature: &str| {
+            format!(
+                "{:#x}",
+                keccak256(hex::decode(signature.trim_start_matches("0x")).unwrap())
+            )
+        };
+        let [v1, v2, v3] = [0, 1, 2].map(|i| marketplaces(net)[i].0);
+        // The digest `traded_log` names.
+        let digest = format!("{:#x}", B256::repeat_byte(0x11));
+        let sale = |venue: &str, signer: &str, signature: &str| {
+            traded_log(5, 0, venue, OTHER, signer, signature, 1, venue == v3)
+        };
+        let cancel = |venue: &str, caller: &str| {
+            crate::market::index_tests::log_at(
+                venue,
+                vec![
+                    TOPIC_SIGNATURE_CANCELLED.to_string(),
+                    topic_of(caller),
+                    hashed(own),
+                ],
+                vec![],
+                5,
+                0,
+            )
+        };
+        for (venue, log, expected) in [
+            (v1, sale(v1, SIGNER, own), TradeStatus::Sold),
+            (v1, sale(v1, OTHER, own), TradeStatus::Sold),
+            (v1, sale(v1, SIGNER, another), TradeStatus::Open),
+            (v1, sale(v2, OTHER, own), TradeStatus::Open),
+            (v1, cancel(v1, OTHER), TradeStatus::Cancelled),
+            (v2, sale(v2, SIGNER, own), TradeStatus::Sold),
+            (v2, sale(v2, OTHER, own), TradeStatus::Open),
+            (v2, cancel(v2, OTHER), TradeStatus::Open),
+            (v3, sale(v3, SIGNER, own), TradeStatus::Sold),
+            (v3, sale(v3, SIGNER, another), TradeStatus::Sold),
+            (v3, sale(v3, OTHER, another), TradeStatus::Open),
+        ] {
+            sqlx::raw_sql("DELETE FROM shop.trades; DELETE FROM shop.trade_event")
+                .execute(pool)
+                .await
+                .unwrap();
+            let id: String = sqlx::query_scalar(
+                "INSERT INTO shop.trades (network, chain_id, signature, hashed_signature, checks, signer, type, \
+                     expires_at, effective_since, contract) \
+                 VALUES ('MATIC', 137, $1, $2, '{\"uses\":1}', $3, 'public_nft_order', \
+                     timezone('UTC', now()) + interval '1 day', timezone('UTC', now()) - interval '1 hour', $4) \
+                 RETURNING id::text",
+            )
+            .bind(own)
+            .bind(hashed(own))
+            .bind(SIGNER)
+            .bind(venue)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO shop.trade_chain_state (trade_id, network, digest, status, folded_block) \
+                 VALUES ($1::uuid, 'matic', $2, 'open', 0)",
+            )
+            .bind(&id)
+            .bind((venue == v3).then_some(&digest))
+            .execute(pool)
+            .await
+            .unwrap();
+            let case = format!("{venue}: {log:?}");
+            let mut conn = pool.acquire().await.unwrap();
+            ix.write(&mut conn, &[log], &HashMap::new()).await.unwrap();
+            drop(conn);
+            ix.fold(pool, Some(0), 10, &owner).await.unwrap();
+            assert_eq!(status_of(pool, &id).await.unwrap(), expected, "{case}");
+        }
+        db.drop().await;
+    }
+
+    /// A V3 sale stored without its digest takes it when its log is read again.
+    #[tokio::test]
+    async fn a_replay_fills_the_digest_of_a_v3_sale() {
+        const SIGNER: &str = "0x00000000000000000000000000000000000000a1";
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let market = marketplaces(ChainNet::Matic)[2].0;
+        let log = traded_log(5, 0, market, SIGNER, SIGNER, "0x01", 1, true);
+        let row = decode_log(&log, 55).unwrap().unwrap();
+        let mut old = row.clone();
+        old.trade_digest = None;
+        let mut conn = pool.acquire().await.unwrap();
+        for (event, written) in [(&old, 1), (&row, 1), (&row, 0), (&old, 0)] {
+            let n = insert_events(&mut conn, ChainNet::Matic, std::slice::from_ref(event))
+                .await
+                .unwrap();
+            assert_eq!(n, written);
+        }
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT trade_digest FROM shop.trade_event")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        assert_eq!(stored, row.trade_digest);
+    }
+
+    /// Main's verdict fold before the queue (f8c5a5084d), with the current keys
+    /// of uses and cancellations: its first arm tests every trade of the
+    /// network against its verdict, and its signature arms join the trades.
+    /// The oracle the queued fold is held to.
     const MAIN_FOLD_SQL: &str = "
 WITH touched AS (
     SELECT t.id FROM shop.trades t
@@ -2492,6 +2628,11 @@ WITH touched AS (
   UNION
     SELECT s.trade_id FROM shop.trade_event e JOIN shop.trade_chain_state s ON s.digest = e.hashed_signature
     WHERE e.network = $1 AND e.block_number > $2 AND e.hashed_signature IS NOT NULL
+  UNION
+    SELECT t.id FROM shop.trade_event e
+    JOIN shop.trade_chain_state s ON s.digest = e.trade_digest
+    JOIN shop.trades t ON t.id = s.trade_id AND lower(t.network) = e.network
+    WHERE e.network = $1 AND e.block_number > $2
   UNION
     SELECT t.id FROM shop.trade_event e
     JOIN shop.trades t ON t.signer = e.caller AND lower(t.contract) = e.marketplace_address AND lower(t.network) = e.network
@@ -2510,13 +2651,15 @@ verdict AS (
     LEFT JOIN shop.trade_chain_state d ON d.trade_id = t.id
     CROSS JOIN LATERAL (
         SELECT count(*)::int AS executions, max(e.block_time) AS executed_at FROM shop.trade_event e
-        WHERE e.hashed_signature IN (t.hashed_signature, d.digest) AND e.kind = 'traded' AND e.network = lower(t.network)
-          AND e.marketplace_address = lower(t.contract) AND e.signer = t.signer
+        WHERE (e.hashed_signature IN (t.hashed_signature, d.digest) OR e.trade_digest = d.digest) AND e.kind = 'traded'
+          AND e.network = lower(t.network) AND e.marketplace_address = lower(t.contract)
+          AND (e.signer = t.signer OR e.marketplace_address = ANY($4))
     ) x
     CROSS JOIN LATERAL (
         SELECT EXISTS (SELECT 1 FROM shop.trade_event e
             WHERE e.kind = 'signature_cancelled' AND e.hashed_signature IN (t.hashed_signature, d.digest)
-              AND e.caller = t.signer AND e.network = lower(t.network) AND e.marketplace_address = lower(t.contract)) AS cancelled
+              AND (e.caller = t.signer OR e.marketplace_address = ANY($4))
+              AND e.network = lower(t.network) AND e.marketplace_address = lower(t.contract)) AS cancelled
     ) c
     CROSS JOIN LATERAL (
         SELECT COALESCE((SELECT e.new_index FROM shop.trade_event e
@@ -2582,6 +2725,7 @@ ON CONFLICT (trade_id) DO UPDATE SET
             .bind(net.db_name())
             .bind(since)
             .bind(upto)
+            .bind(&V1_CONTRACTS[..])
             .execute(&mut *tx)
             .await
             .unwrap()
@@ -2593,6 +2737,7 @@ ON CONFLICT (trade_id) DO UPDATE SET
             .bind(net.db_name())
             .bind(since)
             .bind(upto)
+            .bind(&V1_CONTRACTS[..])
             .execute(&mut *tx)
             .await
             .unwrap()
@@ -3575,6 +3720,7 @@ ON CONFLICT (id) DO UPDATE
                     .bind(m.db_name())
                     .bind(10_i64)
                     .bind(11_i64)
+                    .bind(&V1_CONTRACTS[..])
                     .execute(&mut *pass)
                     .await
                     .unwrap();

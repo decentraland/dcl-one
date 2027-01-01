@@ -17025,7 +17025,9 @@ INSERT INTO shop.land_proximity (x, y, distance_to_plaza, adjacent_to_road) VALU
 -- trade signature (shop.trades.hashed_signature), `caller` the
 -- transaction's msg sender (for a cancellation, whose signature it cancels),
 -- `new_index` the raised signer or contract signature index, `signer` and
--- `assets` the Traded event's trade (its sent/received arrays, read as a unit).
+-- `assets` the Traded event's trade (its sent/received arrays, read as a unit),
+-- `trade_digest` the EIP-712 digest a V3 Traded names (null in a V1 or V2 one,
+-- and in a V3 row last written before the column existed).
 CREATE TABLE shop.trade_event (
     network text NOT NULL,
     block_number bigint NOT NULL,
@@ -17039,6 +17041,7 @@ CREATE TABLE shop.trade_event (
     signer varchar(42),
     assets jsonb,
     tx_hash text NOT NULL,
+    trade_digest text,
     PRIMARY KEY (network, block_number, log_index),
     CONSTRAINT trade_event_network_known CHECK (network IN ('ethereum', 'matic')),
     CONSTRAINT trade_event_kind_known CHECK (kind IN ('traded', 'signature_cancelled', 'signer_index_increased', 'contract_index_increased')),
@@ -17049,6 +17052,8 @@ CREATE TABLE shop.trade_event (
 
 -- A trade's executions and cancellations: WHERE hashed_signature = ANY($1).
 CREATE INDEX trade_event_signature_idx ON shop.trade_event (hashed_signature, kind) WHERE hashed_signature IS NOT NULL;
+-- A V3 trade's executions, whichever signature of its terms they carried.
+CREATE INDEX trade_event_digest_idx ON shop.trade_event (trade_digest) WHERE trade_digest IS NOT NULL;
 -- The current signer / contract index of a marketplace: the latest row of
 -- (network, marketplace_address, kind, caller) by block.
 CREATE INDEX trade_event_index_idx ON shop.trade_event (network, marketplace_address, kind, caller, block_number DESC, log_index DESC) WHERE new_index IS NOT NULL;
