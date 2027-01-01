@@ -586,8 +586,11 @@ async fn block_times(
     let times = headers
         .into_values()
         .map(|header| {
-            let time = block_ref(header.number, header.timestamp)?.time;
-            Ok((block_column(header.number)?, time))
+            let (number, timestamp) = (header.number, header.timestamp);
+            let time = DateTime::from_timestamp(timestamp, 0).ok_or_else(|| {
+                IndexError::Malformed(format!("block {number} has timestamp {timestamp}"))
+            })?;
+            Ok((block_column(number)?, time.naive_utc()))
         })
         .collect::<Result<_, IndexError>>()?;
     Ok((times, requests))
