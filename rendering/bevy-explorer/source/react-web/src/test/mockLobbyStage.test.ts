@@ -47,6 +47,11 @@ describe('the mock bridge lobby looks', () => {
     await vi.waitFor(() => expect(offers()).toEqual([ALL]))
   })
 
+  it('acknowledges Fit with the fallback zoom when there is no renderer', async () => {
+    send({ kind: 'previewZoom', zoom: 0.4, anchor: 0.5, fit: { requestId: 2, panel: RECT, inset: 32 } })
+    await vi.waitFor(() => expect(heard).toContainEqual({ kind: 'previewFitted', requestId: 2, zoom: 0.4 }))
+  })
+
   it('should stay quiet when the lobby closes or another region reports', async () => {
     send({ kind: 'engineViewport', region: 'lobby', rect: null })
     send({ kind: 'engineViewport', region: 'avatarPreview', rect: RECT, dpr: 1 })

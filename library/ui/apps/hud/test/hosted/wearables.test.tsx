@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { BackpackPage } from '../../features/backpack/BackpackPage'
 import { BRIDGE_CALL_TIMEOUT_MS } from '../../features/session/useEngineSession'
 import { SessionProvider } from '../../features/session/SessionContext'
-import type { Wearable } from '@explorer-core/engine/protocol'
+import { PREVIEW_MIN_ZOOM, type Wearable } from '@explorer-core/engine/protocol'
 import { renderSession, enterAsGuest } from '../harness'
 
 // DOMAIN: wearables (backpack) — catalog fetch, preview (non-persisting), equip.
@@ -15,6 +15,67 @@ describe('wearables domain', () => {
     rarity: 'common',
     category: 'hat',
     equipped
+  })
+
+  it('applies only the matching Fit acknowledgement, once', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    const callback = vi.fn()
+    const fit = { panel: { x: 0, y: 40, width: 500, height: 850 }, inset: 32, lastZoom: 1, button: { x: 430, y: 835 }, updated: vi.fn(), applied: callback }
+    act(() => h.session().backpack.zoom(PREVIEW_MIN_ZOOM, 0.5, fit))
+    const first = h.driver.last('previewZoom')!.fit!.requestId
+    act(() => h.session().backpack.zoom(PREVIEW_MIN_ZOOM, 0.5, fit))
+    const current = h.driver.last('previewZoom')!.fit!.requestId
+    h.driver.emit({ kind: 'previewFitted', requestId: first, zoom: 0.45 })
+    expect(callback).not.toHaveBeenCalled()
+    h.driver.emit({ kind: 'previewFitted', requestId: current, zoom: 0.7 })
+    h.driver.emit({ kind: 'previewFitted', requestId: current, zoom: 0.8 })
+    expect(callback).toHaveBeenCalledTimes(1)
+    expect(callback.mock.calls[0][0]).toBe(0.7)
+    h.driver.emit({ kind: 'previewFitted', requestId: current, zoom: 0.63, update: 'reframe' })
+    expect(fit.updated).toHaveBeenCalledWith(0.63, 'reframe')
+    act(() => h.session().backpack.zoom(1, 0.5, 'outfit'))
+    expect(h.driver.last('previewZoom')).toMatchObject({ zoom: 1, outfitChanged: true })
+  })
+
+  it.each(['timeout', 'cancelled'])('ignores updates for an old Fit after a second request ends (%s)', async (cause) => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    const fit = { panel: { x: 0, y: 40, width: 500, height: 850 }, inset: 32, lastZoom: 1, button: { x: 430, y: 835 }, updated: vi.fn(), applied: vi.fn() }
+    vi.useFakeTimers()
+    try {
+      act(() => h.session().backpack.zoom(PREVIEW_MIN_ZOOM, 0.5, fit))
+      const first = h.driver.last('previewZoom')!.fit!.requestId
+      h.driver.emit({ kind: 'previewFitted', requestId: first, zoom: 0.6 })
+      act(() => h.session().backpack.zoom(PREVIEW_MIN_ZOOM, 0.5, { ...fit, lastZoom: 0.6 }))
+      const second = h.driver.last('previewZoom')!.fit!.requestId
+      if (cause === 'timeout') act(() => vi.advanceTimersByTime(BRIDGE_CALL_TIMEOUT_MS))
+      else h.driver.emit({ kind: 'previewFitted', requestId: second, zoom: 0.6, cancelled: true })
+      h.driver.emit({ kind: 'previewFitted', requestId: first, zoom: 0.3, update: 'reframe' })
+      h.driver.emit({ kind: 'previewFitted', requestId: second, zoom: 1, update: 'reset' })
+      expect(fit.updated).not.toHaveBeenCalled()
+      expect(fit.applied).toHaveBeenLastCalledWith(0.6, true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('releases Fit if the bridge loses the reply and ignores a late response', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    const applied = vi.fn()
+    vi.useFakeTimers()
+    try {
+      act(() => h.session().backpack.zoom(1, 0.5, { panel: { x: 0, y: 0, width: 300, height: 500 }, inset: 32, lastZoom: 0.63, button: { x: 240, y: 430 }, updated: vi.fn(), applied }))
+      const requestId = h.driver.last('previewZoom')!.fit!.requestId
+      act(() => vi.advanceTimersByTime(BRIDGE_CALL_TIMEOUT_MS))
+      expect(h.driver.last('previewZoom')).toEqual({ kind: 'previewZoom', zoom: 0.63, anchor: 0.5 })
+      expect(applied).toHaveBeenCalledWith(0.63, true)
+      h.driver.emit({ kind: 'previewFitted', requestId, zoom: 0.5 })
+      expect(applied).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('opening the backpack fetches wearables + emotes once', async () => {
@@ -55,6 +116,45 @@ describe('wearables domain', () => {
     // Equipped set is decoupled from the grid (drives the per-category slots).
     h.driver.emit({ kind: 'wearables', equipped: [wearable('urn:mask', true)] })
     expect(h.session().backpack.equipped.map((w) => w.urn)).toEqual(['urn:mask'])
+  })
+
+  it('keeps a built-in sweater at full size and fits a custom preview until it is cleared', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().backpack.toggle())
+    const shirt = { ...wearable('urn:decentraland:off-chain:base-avatars:f_sweater', true), category: 'upper_body' }
+    const wings = { ...wearable('urn:wings', true), category: 'upper_body' }
+    h.driver.emit({ kind: 'wearables', equipped: [shirt] })
+    const page = () => {
+      const session = h.session()
+      return (
+        <SessionProvider value={session}>
+          <BackpackPage backpack={session.backpack} emotes={session.emotes} profile={session.profile} onNavigate={() => {}} setEngineViewport={() => {}} />
+        </SessionProvider>
+      )
+    }
+    const view = render(page())
+    const fit = async (zoom: number) => {
+      view.rerender(page())
+      await userEvent.click(screen.getByRole('button', { name: 'Fit avatar in view' }))
+      expect(h.driver.last('previewZoom')).toMatchObject({ zoom })
+    }
+    await fit(1)
+    act(() => h.session().backpack.preview([wings.urn]))
+    await fit(PREVIEW_MIN_ZOOM)
+    act(() => h.session().backpack.preview([]))
+    await fit(PREVIEW_MIN_ZOOM)
+    act(() => h.session().backpack.preview(null))
+    await fit(1)
+    act(() => h.session().backpack.preview([shirt.urn]))
+    act(() => h.session().backpack.previewOutfit(0))
+    expect(h.driver.last('previewAvatar')).toMatchObject({ urns: null })
+    h.driver.emit({ kind: 'wearables', equipped: [wings] })
+    await fit(PREVIEW_MIN_ZOOM)
+    act(() => h.session().backpack.restoreOutfitPreview())
+    h.driver.emit({ kind: 'wearables', equipped: [shirt] })
+    await fit(1)
+    await fit(1)
   })
 
   it("matches the grid's items to worn ones spelled in another case", async () => {

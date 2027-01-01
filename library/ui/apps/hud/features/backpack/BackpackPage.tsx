@@ -38,7 +38,7 @@ import { CatalystImg } from '../../components/CatalystImg'
 import { knownUserColor, useProfile } from '../session/profileStore'
 import { useItemCreator } from './itemCreatorStore'
 import { CategoryIcon } from './categoryIcons'
-import { AvatarDragSurface } from '../engine/AvatarDragSurface'
+import { AvatarDragSurface, previewFadeStyle } from '../engine/AvatarDragSurface'
 import { EngineViewport } from '../engine/EngineViewport'
 import { MainMenuShell } from '../menu/MainMenuShell'
 import { BackpackModal } from './BackpackModal'
@@ -736,11 +736,12 @@ export function BackpackPage({
     }
   }, [backpack.open, backpack.list, backpack.equipped, backpack.bodyShape, backpack.equip, backpack.preview, emotes.list, emotes.equip, emoteSlot, tab, awaited, wearablePresses, emotePress, equipEmote])
 
-  // The preview camera follows the selected category; emotes and outfits show the whole avatar.
-  useEffect(() => {
-    if (!backpack.open) return
-    backpack.focus(tab === 'wearables' && section === 'categories' ? previewFocusFor(cat) : 'body')
-  }, [backpack.open, backpack.focus, tab, section, cat])
+  // Reframe on each selection, even when two categories share a focus and the user has panned.
+  const framePreview = useCallback((wholeBody: boolean, outfitChanged?: boolean) => {
+    const focus = !wholeBody && tab === 'wearables' && section === 'categories' ? previewFocusFor(cat) : 'body'
+    if (outfitChanged) backpack.focus(focus, true)
+    else backpack.focus(focus)
+  }, [backpack.focus, tab, section, cat])
 
   // Open on the requested tab (the emote wheel's "Customise [E]" requests 'emotes'). Only fires on the
   // open transition / when the request changes, so a manual tab switch while open is preserved.
@@ -901,7 +902,7 @@ export function BackpackPage({
       </MainMenuShell>
     )
   return shell(
-      <div ref={pageBox} className={`${styles.page} ${modal ? styles.inModal : ''}`.trim()}>
+      <div ref={pageBox} style={previewFadeStyle} className={`${styles.page} ${modal ? styles.inModal : ''}`.trim()}>
         <div className={`${styles.backdrop} ${previewReady ? '' : styles.backdropShut}`.trim()} aria-hidden="true" />
         <TitleBar
           variant="backpack"
@@ -949,7 +950,16 @@ export function BackpackPage({
               <div ref={previewFocus} className={styles.previewFocus} />
             </div>
             <div className={styles.avatarDrag}>
-              <AvatarDragSurface onRotate={backpack.rotate} onScroll={tab === 'wearables' ? backpack.scroll : undefined} onPan={tab === 'wearables' ? backpack.pan : undefined} />
+              <AvatarDragSurface
+                onRotate={backpack.rotate}
+                onZoom={backpack.zoom}
+                fitClassName={styles.fitView}
+                fitAtNormalSize={backpack.fitAtNormalSize}
+                lookKey={JSON.stringify([backpack.equipped.map((item) => item.urn).sort(), [...backpack.forceRender].sort()])}
+                framePreview={framePreview}
+                onScroll={tab === 'wearables' ? backpack.scroll : null}
+                onPan={tab === 'wearables' ? backpack.pan : undefined}
+              />
             </div>
             <HintsButton className={styles.hints} hints={modal ? HINTS_MODAL : HINTS} />
             <RandomizeBar

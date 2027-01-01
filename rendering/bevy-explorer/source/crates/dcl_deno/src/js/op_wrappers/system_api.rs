@@ -70,6 +70,7 @@ pub fn ops(super_user: bool) -> Vec<OpDecl> {
             op_send_chat(),
             op_set_chat_bubble_text(),
             op_set_avatar_shape_nametag(),
+            op_get_avatar_turn_bounds(),
             op_get_chat_reaction_stream(),
             op_read_chat_reaction_stream(),
             op_send_chat_reaction(),
@@ -497,6 +498,17 @@ pub fn op_set_avatar_shape_nametag(
     #[serde] nametag: Option<AvatarShapeNametag>,
 ) {
     dcl_js::system_api::op_set_avatar_shape_nametag(state, entity, nametag)
+}
+
+#[op2]
+pub async fn op_get_avatar_turn_bounds(
+    state: Rc<RefCell<OpState>>,
+    entity: u32,
+    pitch: f32,
+) -> Result<JsPlain<Option<system_bridge::AvatarTurnBounds>>, OpError> {
+    Ok(JsPlain(
+        dcl_js::system_api::op_get_avatar_turn_bounds(state, entity, pitch).await?,
+    ))
 }
 
 #[op2]

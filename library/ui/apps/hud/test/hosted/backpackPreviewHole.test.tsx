@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { describe, it, expect, vi } from 'vitest'
 import { render } from '@testing-library/react'
 import { BackpackPage } from '../../features/backpack/BackpackPage'
+import { SessionProvider } from '../../features/session/SessionContext'
 import styles from '../../features/backpack/BackpackPage.module.css'
 import { fakeProfileState, fakeSession } from '../harness'
 
@@ -13,7 +14,9 @@ describe('Backpack preview hole', () => {
   const page = (previewReady?: boolean, modal = false): HTMLElement => {
     const s = fakeSession()
     const { container } = render(
-      <BackpackPage backpack={{ ...s.backpack, open: true }} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} modal={modal} {...(previewReady != null ? { previewReady } : {})} />
+      <SessionProvider value={s}>
+        <BackpackPage backpack={{ ...s.backpack, open: true }} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} modal={modal} {...(previewReady != null ? { previewReady } : {})} />
+      </SessionProvider>
     )
     return container.querySelector(`.${styles.backdrop}`)!
   }
@@ -26,10 +29,9 @@ describe('Backpack preview hole', () => {
     expect(page(true)).not.toHaveClass(styles.backdropShut)
   })
 
-  // The modal over the lobby cuts its own, wider hole (`.inModal .backdrop`): the shut backdrop must
-  // win over it too, or the lobby under the modal shows through. jsdom computes no `mask`, so this reads
-  // the rule itself.
+  // The closed mask must override the modal dimensions. jsdom cannot compute masks.
   it('keeps the backdrop whole over the lobby too', () => {
+    expect(page(false, true)).toHaveClass(styles.backdropShut)
     const css = readFileSync(join(__dirname, '../../features/backpack/BackpackPage.module.css'), 'utf8')
     const shut = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].find(([, selector]) => selector.includes('backdropShut'))
     expect(shut).toBeDefined()

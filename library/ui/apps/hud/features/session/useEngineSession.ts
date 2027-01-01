@@ -3,6 +3,8 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { clearLogins, getLogin, redirectToAuth, returnedFromAuth, rootAddress, type AuthIdentity, type LoginMethod, type StoredLogin } from '@explorer-core/features/auth/sso'
+import type { FitPreview, ZoomPreview } from '../engine/AvatarDragSurface'
+import { isBaseWearable } from '@explorer-core/engine/outfitRandomizer'
 import { FREE_SLOTS } from '@explorer-core/engine/outfitDeletion'
 import { hoverKey, proximityKey } from '@explorer-core/engine/pointerKeys'
 import type { LoginDriver, NewAccountPick } from '@explorer-core/engine/driver'
@@ -313,8 +315,10 @@ export interface BackpackState {
   setColor: (target: AvatarColorTarget, hex: string) => void
   /** Preview a set on the avatar without equipping it (selecting); null reverts to the look. */
   preview: (urns: string[] | null) => void
+  /** Fallback for built-in outfits when no mesh measurement is available. */
+  fitAtNormalSize?: boolean
   /** Frame part of the preview avatar (follows the selected category). */
-  focus: (focus: PreviewFocus) => void
+  focus: (focus: PreviewFocus, outfitChanged?: boolean) => void
   /** Where the Shop draws its stage image on screen, for the scene to draw behind the preview avatar, and how its
    *  page draws the avatar (the catalogue's framing, unless given); null gives the preview the Backpack's backdrop
    *  back. */
@@ -325,9 +329,7 @@ export interface BackpackState {
   emote: (urn: string | null) => void
   /** Turn the preview avatar by `degrees` about its vertical axis (a drag over it). */
   rotate: (degrees: number) => void
-  /** Zoom the preview avatar's camera: `zoom` × the framing in use, PREVIEW_MIN_ZOOM to PREVIEW_MAX_ZOOM, keeping the
-   *  height `anchor` (0 top, 1 bottom of the camera's view) where it is (the wheel over it); zoomed out, about the feet. */
-  zoom: (zoom: number, anchor: number) => void
+  zoom: ZoomPreview
   /** The wheel over the Backpack's preview avatar (previewScroll). */
   scroll: (delta: number) => void
   /** The right button's drag over the Backpack's preview avatar (previewPan). */
@@ -1798,6 +1800,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     driverRef.current?.send({ kind: 'getCommunities' })
   }, [])
   const [signinStageReady, setSigninStageReady] = useState(false)
+  const fitTimer = useFallbackTimer(BRIDGE_CALL_TIMEOUT_MS)
+  const fitReply = useRef<{ requestId: number; fit: FitPreview; applied: boolean } | null>(null)
   const [avatarPreviewReady, setAvatarPreviewReady] = useState(false)
   const previewOpen = useRef(false)
   const previewReadyFallback = useFallbackTimer(AVATAR_PREVIEW_READY_TIMEOUT_MS)
@@ -3471,6 +3475,20 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'passportPreviewState':
           setPassportPreviewState({ id: msg.id, state: msg.state })
           break
+        case 'previewFitted': {
+          const reply = fitReply.current
+          if (reply?.requestId !== msg.requestId) break
+          if (msg.update && reply.applied) {
+            reply.fit.updated(msg.zoom, msg.update)
+            if (msg.update === 'reset') fitReply.current = null
+          } else if (!msg.update && !reply.applied) {
+            fitTimer.clear()
+            if (msg.cancelled) fitReply.current = null
+            else reply.applied = true
+            reply.fit.applied(msg.zoom, msg.cancelled)
+          }
+          break
+        }
         case 'avatarPreviewReady':
           previewReadyFallback.clear()
           if (previewOpen.current) setAvatarPreviewReady(true)
@@ -5341,11 +5359,18 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setAvatarColors((prev) => ({ ...prev, [target]: hex }))
     driverRef.current?.send({ kind: 'setAvatarColor', target, color: hexToColor3(hex) })
   }, [])
+  // A Shop try-on replaces the displayed wearables without changing the equipped list.
+  const [previewIsBase, setPreviewIsBase] = useState<boolean | null>(null)
+  const fitAtNormalSize = useMemo(
+    () => previewIsBase ?? (lookRequest == null && equippedWearables.length > 0 && equippedWearables.every((w) => isBaseWearable(w.urn))),
+    [previewIsBase, lookRequest, equippedWearables]
+  )
   const previewWearables = useCallback((urns: string[] | null) => {
+    setPreviewIsBase(urns == null ? null : urns.length > 0 && urns.every(isBaseWearable))
     driverRef.current?.send({ kind: 'previewAvatar', urns })
   }, [])
-  const focusPreview = useCallback((focus: PreviewFocus) => {
-    driverRef.current?.send({ kind: 'previewFocus', focus })
+  const focusPreview = useCallback((focus: PreviewFocus, outfitChanged?: boolean) => {
+    driverRef.current?.send({ kind: 'previewFocus', focus, ...(outfitChanged && { outfitChanged }) })
   }, [])
   const stagePreview = useCallback((rect: { x: number; y: number; width: number; height: number } | null, framing?: PreviewStageFraming, theme?: PreviewStageTheme) => {
     driverRef.current?.send({ kind: 'previewStage', rect, ...(framing != null ? { framing } : {}), ...(theme != null ? { theme } : {}) })
@@ -5367,9 +5392,26 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const turnLobbyAvatar = useCallback((degrees: number) => {
     driverRef.current?.send({ kind: 'previewRotate', degrees, stage: 'lobby' })
   }, [])
-  const zoomPreview = useCallback((zoom: number, anchor: number) => {
-    driverRef.current?.send({ kind: 'previewZoom', zoom, anchor })
-  }, [])
+  const zoomPreview = useCallback<ZoomPreview>((zoom, anchor, request) => {
+    if (request != null && request !== 'outfit') {
+      const fit = request
+      const requestId = nextRequestId()
+      fitReply.current = { requestId, fit, applied: false }
+      // A bridge reload can lose the reply. Let the player try again.
+      fitTimer.start(() => {
+        if (fitReply.current?.requestId !== requestId || fitReply.current.applied) return
+        fitReply.current = null
+        // A suspended renderer can resume after the deadline. Cancel its work too.
+        driverRef.current?.send({ kind: 'previewZoom', zoom: fit.lastZoom, anchor })
+        fit.applied(fit.lastZoom, true)
+      })
+      driverRef.current?.send({ kind: 'previewZoom', zoom, anchor, fit: { requestId, panel: fit.panel, inset: fit.inset, button: fit.button } })
+    } else {
+      fitTimer.clear()
+      fitReply.current = null
+      driverRef.current?.send({ kind: 'previewZoom', zoom, anchor, ...(request === 'outfit' && { outfitChanged: true }) })
+    }
+  }, [fitTimer])
   const scrollPreview = useCallback((delta: number) => {
     driverRef.current?.send({ kind: 'previewScroll', delta })
   }, [])
@@ -5529,9 +5571,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const previewOutfit = useCallback((slot: number) => {
     const driver = driverRef.current
     if (driver == null) return
+    // Clear the Shop override so the saved outfit determines the fallback scale.
+    previewWearables(null)
     setOutfitEquipping(slot)
     driver.send({ kind: 'previewOutfit', slot })
-  }, [])
+  }, [previewWearables])
   const restoreOutfitPreview = useCallback(() => {
     driverRef.current?.send({ kind: 'restoreOutfitPreview' })
   }, [])
@@ -6124,7 +6168,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       if (region === 'avatarPreview') {
         setAvatarPreviewRect(rect)
         if (rect == null) {
+          fitTimer.clear()
+          fitReply.current = null
           previewOpen.current = false
+          setPreviewIsBase(null)
           previewReadyFallback.clear()
           setAvatarPreviewReady(false)
         } else if (!previewOpen.current) {
@@ -6148,7 +6195,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       }
       driverRef.current?.send({ kind: 'engineViewport', region, rect, dpr, ...(focus != null && rect != null ? { focus } : {}), ...(clip != null && rect != null ? { clip } : {}) })
     },
-    [previewReadyFallback, expectMinimapCamera]
+    [fitTimer, previewReadyFallback, expectMinimapCamera]
   )
   const setLobbyStage = useCallback((options: { preset?: string; idleEmotes?: boolean }) => {
     lobbyStageOptions.current = { ...lobbyStageOptions.current, ...options }
@@ -7162,7 +7209,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       equipped: lookRequest == null ? equippedWearables : NO_WEARABLES,
       loading: catalogLoading || lookRequest === 'loading', failed: catalogFailed || lookRequest === 'failed',
       query: queryCatalog, retry: retryCatalog,
-      loadLook, open: backpackOpen, toggle: toggleBackpack, show: showBackpack, bodyShape, colors: avatarColors, setColor: setAvatarColor, equip: equipWearables, saveError, retrySave, revertSave, preview: previewWearables, focus: focusPreview, stage: stagePreview, nametag: nametagPreview, emote: emotePreview, rotate: rotatePreview, zoom: zoomPreview, scroll: scrollPreview, pan: panPreview, forceRender, setForceRender,
+      loadLook, open: backpackOpen, toggle: toggleBackpack, show: showBackpack, bodyShape, colors: avatarColors, setColor: setAvatarColor, equip: equipWearables, saveError, retrySave, revertSave, preview: previewWearables, fitAtNormalSize, focus: focusPreview, stage: stagePreview, nametag: nametagPreview, emote: emotePreview, rotate: rotatePreview, zoom: zoomPreview, scroll: scrollPreview, pan: panPreview, forceRender, setForceRender,
       outfits: outfits.outfits, outfitSlots: extraOutfitSlots ? 2 * FREE_SLOTS : FREE_SLOTS, outfitsLoaded, outfitOperation, outfitEquipping, warnAboutClearingExtraOutfits,
       outfitsFailed: listReads.getOutfits === 'failed', retryOutfits,
       saveOutfit, deleteOutfit, outfitError, dismissOutfitError, equipOutfit, previewOutfit, restoreOutfitPreview, showOutfits,

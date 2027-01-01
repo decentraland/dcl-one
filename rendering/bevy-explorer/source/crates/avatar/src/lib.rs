@@ -96,6 +96,7 @@ mod remote_ik;
 #[cfg(feature = "explorer")]
 pub(crate) mod remote_timeline;
 pub mod spring_bones;
+pub mod surfaces;
 mod two_bone_ik;
 
 /// IK integrates all time since the last sampled pose. A held pose already includes IK.
@@ -285,6 +286,7 @@ impl Plugin for AvatarPlugin {
         app.add_plugins(AvatarTexturePlugin);
         app.add_plugins(DynamicNametagPlugin);
         app.add_plugins(NametagPlugin);
+        app.add_systems(Last, surfaces::answer_turn_bounds);
         app.add_plugins(reaction::ReactionPlugin);
         app.add_plugins(JumpMarkerPlugin);
         app.add_plugins(GhostAvatarPlugin);
