@@ -28,8 +28,16 @@ export async function forkSource(net: Network, lookup: ReturnType<typeof replay>
         if (body.length > 16_384) throw Error();
       }
       check();
-      const { id, method, params, jsonrpc } = JSON.parse(body);
-      if (jsonrpc !== "2.0" || !Number.isSafeInteger(id) || typeof method !== "string" || !Array.isArray(params)) throw Error();
+      const { id, method, params = method === "eth_chainId" ? [] : undefined, jsonrpc } = JSON.parse(body);
+      if (jsonrpc !== "2.0" || !Number.isSafeInteger(id) || typeof method !== "string") throw Error();
+      // Decline both capability probes locally. Anvil then uses individual state reads.
+      if ((method === "anvil_nodeInfo" && params === null) ||
+          (method === "eth_getAccountInfo" && Array.isArray(params) && params.length === 2)) {
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ jsonrpc, id, error: { code: -32601, message: "Method not found" } }));
+        return;
+      }
+      if (!Array.isArray(params)) throw Error();
       const result = lookup(method, params);
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ jsonrpc, id, result }));

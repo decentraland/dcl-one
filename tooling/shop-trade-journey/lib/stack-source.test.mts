@@ -32,11 +32,19 @@ test("the fork listener stops serving reads after a cache miss", async t => {
     };
     assert.match(source.url, /^http:\/\/127\.0\.0\.1:\d+$/);
     assert.deepEqual(await send("eth_chainId"), [200, JSON.stringify({ jsonrpc: "2.0", id: 5, result: pins[net].chain })]);
+    const noParams = await fetch(source.url, { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 8, method: "eth_chainId" }) });
+    assert.equal(noParams.status, 200);
+    await noParams.body?.cancel();
+    const probe = await fetch(source.url, { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "anvil_nodeInfo", params: null }) });
+    assert.equal((await probe.json() as { error: { code: number } }).error.code, -32601);
+    const unsupported = await fetch(source.url, { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 10,
+      method: "eth_getAccountInfo", params: ["0x" + "0".repeat(40), "latest"] }) });
+    assert.equal((await unsupported.json() as { error: { code: number } }).error.code, -32601);
     assert.equal((await send("eth_chainId", "/wrong"))[0], 403);
     source.check();
     assert.equal((await send("eth_getCode"))[0], 403);
     assert.throws(source.check, /unavailable/);
     assert.equal((await send("eth_chainId"))[0], 403);
-    assert.deepEqual(calls, ["eth_chainId", "eth_getCode"]);
+    assert.deepEqual(calls, ["eth_chainId", "eth_chainId", "eth_getCode"]);
   }
 });

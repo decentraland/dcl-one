@@ -22,6 +22,7 @@ test("the public scan sees untracked files and changes hidden by later edits wit
     writeFileSync(path, value);
     const failure = scan();
     assert.equal(failure.status, 1);
+    assert.match(failure.stderr, /local\.mts/);
     assert.ok(!(failure.stderr + failure.stdout).includes(value));
   }
   git("add", "local.mts");

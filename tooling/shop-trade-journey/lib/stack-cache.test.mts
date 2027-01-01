@@ -37,8 +37,10 @@ test("the separate cache command checks the fork before publishing any read", as
     if (fault === "protocol") return res.end(JSON.stringify({ id, result: chain }));
     if (method === "eth_chainId") return out(fault === "chain" ? "0x1" : chain);
     if (method === "eth_getBlockByNumber") {
+      if (params[1]) return out({ number: height, hash, transactions: [{ blockHash: hash, blockNumber: height,
+        hash, transactionIndex: "0x0" }] });
       assert.deepEqual(params, [height, false]);
-      return out({ number: height, hash: fault === "hash" ? "0x" + "0".repeat(64) : hash, withdrawals: [withdrawal], ...(fault === "field" ? { [token]: "0x7" } : {}) });
+      return out({ number: height, hash: fault === "hash" ? "0x" + "0".repeat(64) : hash, transactions: [], withdrawals: [withdrawal], ...(fault === "field" ? { [token]: "0x7" } : {}) });
     }
     assert.equal(method, read.method);
     assert.deepEqual(params, read.params);
@@ -85,6 +87,8 @@ test("the separate cache command checks the fork before publishing any read", as
     assert.deepEqual(readdirSync(parent), []);
   }
   fault = "";
+  assert.notEqual(await run([{ method: "eth_getBlockByNumber", params: [height, true] }]), 0);
+  assert.deepEqual(readdirSync(parent), []);
   assert.equal(await run([read]), 0);
   assert.deepEqual(calls, ["eth_chainId", "eth_getBlockByNumber", read.method]);
   assert.deepEqual(readdirSync(parent), ["state"]);
@@ -115,4 +119,26 @@ test("the separate cache command checks the fork before publishing any read", as
     writeFileSync(file, changed);
     assert.throws(() => openCache(cache, "amoy"));
   }
+});
+
+test("the pinned Sepolia header carries a block access list hash and a slot number", async () => {
+  const { checked, pins, hex, header } = await import("./stack-cache.mts");
+  const block = { hash: pins.sepolia.hash, number: hex(pins.sepolia.block), blockAccessListHash: hash, slotNumber: "0x12" };
+  const verify = (fields: object) => checked("sepolia", header("sepolia"), { ...block, ...fields });
+  verify({});
+  for (const bad of [{ blockAccessListHash: "0x11" }, { slotNumber: "0x00" }, { slot: "0x1" }])
+    assert.throws(() => verify(bad));
+});
+
+test("the fork can request transactions only for its pinned block", async () => {
+  const { checked, pins, hex } = await import("./stack-cache.mts");
+  const pin = pins.sepolia;
+  const number = hex(pin.block);
+  const tx = { hash, blockHash: pin.hash, blockNumber: number, transactionIndex: "0x0", accessList: [] };
+  const full = (row: object, tag = number) => checked("sepolia", { method: "eth_getBlockByNumber", params: [tag, true] },
+    { hash: pin.hash, number, transactions: [row] });
+  full(tx);
+  assert.throws(() => full(tx, "latest"));
+  for (const change of [{ blockHash: hash }, { transactionIndex: "0x1" }, { input: token }, { unexpected: token }])
+    assert.throws(() => full({ ...tx, ...change }));
 });

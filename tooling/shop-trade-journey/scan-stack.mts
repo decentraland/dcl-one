@@ -11,13 +11,26 @@ const patterns = [
   /-{5}BEGIN |(?:mnemonic|private[_-]?key|seed|signature|api[_-]?key)\s*["']?\s*[:=]\s*["']?\w+/i,
 ];
 
+// Builder's Amoy proxy code hash and the EIP-4788 system contract are public.
+const fixtureConstants = [
+  "0xe8aa6287567a0945907cc65108e8b18ba8cd8bff5675eb3b3d405125525ed1cf",
+  "0x000f3df6d732807ef1319fb7b8bb8522d0beac02",
+];
+
+function refuse(file: string, line?: number): never {
+  const hidden = /[\x00-\x1f]/.test(file) || file.includes(hostname()) || patterns.some(re => re.test(file));
+  console.error("Review", hidden ? "a sensitive filename" : file, line ? "added line " + line : "");
+  throw Error();
+}
+
 function check(file: string, lines: string[]) {
-  if (!/\.(?:mts|rs|md|toml)$/.test(file) || file.startsWith(".github/")) throw Error();
+  if (!/\.(?:mts|rs|md|toml)$/.test(file) || file.startsWith(".github/")) refuse(file);
   for (const [i, line] of [file, ...lines].entries()) {
-    const value = line.replace(pins.amoy.hash, "").replace(pins.sepolia.hash, "");
+    let value = line.replace(pins.amoy.hash, "").replace(pins.sepolia.hash, "");
+    if (file === "tooling/shop-trade-journey/lib/stack-store.mts" || file === "tooling/shop-trade-journey/scan-stack.mts")
+      for (const id of fixtureConstants) value = value.replace(id, "");
     if (value.includes("\0") || value.includes(hostname()) || patterns.some(re => re.test(value))) {
-      console.error("Review file or added line", i);
-      throw Error();
+      refuse(file, i);
     }
   }
 }
@@ -31,12 +44,12 @@ try {
     const diff = (...args: string[]) => git("diff", "--no-ext-diff", "--no-textconv", ...flags, ...args);
     for (const file of diff("--name-only", "-z").split("\0").filter(Boolean)) {
       const patch = diff("-U0", "--", file);
-      if (/^Binary files|^new file mode (?!100644)/m.test(patch)) throw Error();
+      if (/^Binary files|^new file mode (?!100644)/m.test(patch)) refuse(file);
       check(file, patch.split("\n").filter(l => l.startsWith("+") && !l.startsWith("+++ ")));
     }
   }
   for (const file of git("ls-files", "-z", "--others", "--exclude-standard").split("\0").filter(Boolean)) {
-    if (!lstatSync(file).isFile()) throw Error();
+    if (!lstatSync(file).isFile()) refuse(file);
     check(file, readFileSync(file, "utf8").split("\n"));
   }
   console.log("Public stack scan passed. Review names and fixture data by hand before sharing.");

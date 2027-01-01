@@ -1,7 +1,7 @@
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { cacheFolder, checked, digest, header, validate, type Read } from "./lib/stack-cache.mts";
+import { cacheFolder, checked, digest, header, matchBlock, validate, type Read } from "./lib/stack-cache.mts";
 
 async function prepare() {
   const [, , net, path] = process.argv;
@@ -28,7 +28,7 @@ async function prepare() {
     seen.add(key);
   }
 
-  const rows = [];
+  const rows: [Read, unknown][] = [];
   for (const r of requests) {
     const id = rows.length + 1;
     const response = await fetch(url, {
@@ -43,6 +43,7 @@ async function prepare() {
     const reply = await response.json() as { jsonrpc: string; id: number; result: unknown };
     if (reply.jsonrpc !== "2.0" || reply.id !== id || !("result" in reply) || "error" in reply) throw Error();
     checked(net, r, reply.result);
+    if (r.method === "eth_getBlockByNumber" && r.params[1]) matchBlock(rows[1]![1], reply.result);
     rows.push([r, reply.result]);
   }
   const data = JSON.stringify({ rows, checksum: digest(JSON.stringify(rows)) });

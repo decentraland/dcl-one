@@ -764,3 +764,22 @@ listener. Preparing a header alone cannot provision a Shop case.
 Before pushing stack changes, run `node scan-stack.mts "$base"` here with
 the full base commit ID. Check names, paths and fixture data manually too.
 Keep cache contents, runtime data and reports outside the repository.
+
+### Local Store fixture for UC-01h
+
+The fork source also needs `eth_getBlockByNumber` with the pinned block
+number in hex and `true` for transactions. Include it once in the additional
+reads for each chain. This is public block data and stays in the private
+cache. Keep fresh account and collection state separate.
+
+`startStore` in `lib/stack-forks.mts` takes the cache directory, a private
+exclusions directory and the expected checkout revision. The exclusions
+directory holds `exclude` and `exclude.sha256`. Use sorted unique lowercase hex
+SHA-256 digests of lowercase account addresses, separated by newlines, and the SHA-256 digest
+of that text without a trailing newline. Keep both files outside Git.
+Run with no inherited journey settings and with Anvil on PATH.
+
+Each invocation generates its own accounts and starts two pinned forks
+on loopback. Setup creates one collection, approves it and checks one
+unissued Store item at 1 MANA. The case receives read-only RPC methods.
+Call `close()` in a finally block to stop the two child processes.

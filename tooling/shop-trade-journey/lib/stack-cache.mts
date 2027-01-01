@@ -37,7 +37,7 @@ export function validate(net: Network, r: Read) {
   const height = hex(pins[net].block);
   if (!Array.isArray(p) || typeof method !== "string" || Object.keys(r).length !== 2) throw Error("Invalid read");
   if (method === "eth_chainId" && !p.length) return;
-  if (method === "eth_getBlockByNumber" && p.length === 2 && p[0] === height && p[1] === false) return;
+  if (method === "eth_getBlockByNumber" && p.length === 2 && p[0] === height && typeof p[1] === "boolean") return;
   if (typeof p[0] === "string" && /^0x[0-9a-f]{40}$/i.test(p[0]) && p.at(-1) === height) {
     if (["eth_getCode", "eth_getBalance", "eth_getTransactionCount"].includes(method) && p.length === 2) return;
     if (method === "eth_getStorageAt" && p.length === 3 && typeof p[1] === "string" && (quantity.test(p[1]) || word.test(p[1]))) return;
@@ -53,6 +53,8 @@ const fields = new Set([
 ]);
 
 function blockField([key, value]: [string, unknown]) {
+  if (key === "blockAccessListHash") return typeof value === "string" && word.test(value);
+  if (key === "slotNumber") return typeof value === "string" && quantity.test(value);
   if (key === "transactions" || key === "uncles")
     return Array.isArray(value) && value.every(x => typeof x === "string" && word.test(x));
   if (key === "withdrawals") return Array.isArray(value) && value.every(w =>
@@ -61,19 +63,40 @@ function blockField([key, value]: [string, unknown]) {
   return fields.has(key) && (value === null || (typeof value === "string" && /^0x[\da-f]*$/i.test(value)));
 }
 
+const txFields = new Set(("type chainId nonce gas maxFeePerGas maxPriorityFeePerGas to value input r s yParity v hash " +
+  "blockHash blockNumber transactionIndex from gasPrice blockTimestamp maxFeePerBlobGas").split(" "));
+
+function transactions(rows: unknown, pin: typeof pins[Network]) {
+  return Array.isArray(rows) && rows.every((tx, i) => tx?.blockHash === pin.hash && tx.blockNumber === hex(pin.block) &&
+    tx.transactionIndex === hex(i) && typeof tx.hash === "string" && word.test(tx.hash) &&
+    Object.entries(tx).every(([k, v]) => {
+      if (k === "accessList") return Array.isArray(v) && !v.length;
+      if (k === "blobVersionedHashes") return Array.isArray(v) && v.every(h => typeof h === "string" && word.test(h));
+      return txFields.has(k) && ((k === "to" && v === null) || (typeof v === "string" && /^0x[\da-f]*$/i.test(v)));
+    }));
+}
+
 export function checked(net: Network, r: Read, result: unknown) {
   validate(net, r);
   const pin = pins[net];
   if (r.method === "eth_getBlockByNumber") {
     const block = result as Record<string, unknown>;
     if (block?.hash === pin.hash && block.number === hex(pin.block) &&
-        Object.entries(block).every(blockField)) return;
+        (!r.params[1] || transactions(block.transactions, pin)) &&
+        Object.entries(block).every(entry => (entry[0] === "transactions" && r.params[1]) || blockField(entry))) return;
   } else if (typeof result === "string") {
     if (r.method === "eth_chainId" ? result === hex(pin.chain) :
         r.method === "eth_getStorageAt" ? word.test(result) :
         r.method === "eth_getCode" ? /^0x(?:[\da-f]{2})*$/i.test(result) : quantity.test(result)) return;
   }
   throw Error("Unexpected pinned RPC result");
+}
+
+export function matchBlock(summary: unknown, full: unknown) {
+  const hashes = (summary as { transactions: unknown }).transactions;
+  const rows = (full as { transactions: { hash: string }[] }).transactions;
+  if (!Array.isArray(hashes) || hashes.length !== rows.length || rows.some((row, i) => row.hash !== hashes[i]))
+    throw Error("Pinned transaction list mismatch");
 }
 
 export function openCache(path: string, net: Network) {
@@ -95,7 +118,9 @@ export function openCache(path: string, net: Network) {
     return value;
   };
   lookup({ method: "eth_chainId", params: [] });
-  lookup(header(net));
+  const block = lookup(header(net));
+  const full = map.get(JSON.stringify(["eth_getBlockByNumber", [hex(pins[net].block), true]]));
+  if (full) matchBlock(block, full);
   return lookup;
 }
 
