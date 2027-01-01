@@ -892,6 +892,11 @@ describe("the NAME buy dialog", () => {
     });
 
     it("says neither paid nor cancelled for a Credits payment replaced in the wallet, and offers no second try", async () => {
+      // An earlier try's, still on hold: said beside this one, it would be read as this purchase's.
+      const salt = `0x${"c6".repeat(32)}`;
+      localStorage.setItem(ENDED_CREDITS_KEY, JSON.stringify([salt]));
+      onTestFinished(() => localStorage.removeItem(ENDED_CREDITS_KEY));
+      const held = { cents: 5_000, credits: 500, releasesAtSeconds: null, purchases: [{ salt, credits: 500, releasesAtSeconds: null, contractAddress: null, itemId: null }] };
       const { chain, buy } = waiting("credits");
       chain.mined = 0;
       await buy();
@@ -899,6 +904,10 @@ describe("the NAME buy dialog", () => {
       chain.mined = 1;
       const failed = await screen.findByRole("dialog", { name: "Something went wrong" });
       expect(failed).toHaveTextContent("We couldn't confirm whether the purchase went through.");
+      await act(async () => void queries.setQueryData(creditsBalanceKey(BUYER), { balanceCents: 100_000, credits: 10_000, held }));
+      // The dialog hears of it, and what the failure started ends before the test does.
+      await new Promise((settled) => setTimeout(settled, 50));
+      expect(failed).not.toHaveTextContent("on hold");
       expect(within(failed).queryByRole("button", { name: "Try again" })).toBeNull();
     });
 

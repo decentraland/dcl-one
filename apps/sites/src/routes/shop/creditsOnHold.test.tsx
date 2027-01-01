@@ -10,6 +10,8 @@ import { storeMint } from "@shop/payment/fixtures";
 import { batchAuthorization, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import BuyModal, { resetBuyNowCarts } from "@/features/shop/detail/components/BuyModal";
 import CartPage from "@/features/shop/checkout/CartPage";
+import { fakeChain } from "@/features/shop/market/testing";
+import { payTheFee } from "@/features/shop/market/components/payFee.testing";
 import { createDemo, DemoShell } from "@/features/shop/checkout/demo";
 
 /** A node that keeps each credit it issues on hold, given back or spent, as it does until its index reads past it. */
@@ -126,6 +128,28 @@ it.each(from)("a signature refused from %s shows what is left and what is on hol
   // The refused try's alone: what the purchase spent isn't on hold.
   expect(onHold()!.parentElement).toHaveTextContent("12");
   expect(node.holds).toHaveLength(2);
+}, 20_000);
+
+it.each(from)("a try from %s the wallet never answered for says nothing of an earlier one's Credits coming back", async (_, open) => {
+  const node = holdingNode(400);
+  const { demo, buy, again } = open(node);
+  await waitFor(() => expect(balance()).toBe("40"));
+  demo.wallet.next = "reject";
+  await press(buy);
+  await refused();
+  await waitFor(() => expect(notice()).toHaveTextContent(ON_HOLD));
+  // The relay is out, so the wallet sends it itself, and its answer is lost.
+  Object.assign(demo.relay.state, { mode: "refuse", refuseStatus: 503 });
+  onTestFinished(fakeChain({}));
+  await press(() => screen.getByRole("button", { name: "Try again" }));
+  await again();
+  const fee = await screen.findByTestId("purchase-pays", undefined, { timeout: 5000 });
+  demo.wallet.next = "lost";
+  await payTheFee(fee);
+  await waitFor(() => expect(screen.getByTestId("buy-error")).toHaveTextContent("it may have gone through"), { timeout: 5000 });
+  await waitFor(() => expect(balance()).toBe("16"));
+  expect(onHold()).toBeInTheDocument();
+  expect(notice()).toBeNull();
 }, 20_000);
 
 it.each(from)("a purchase from %s that goes through never shows its Credits as on hold", async (_, open) => {

@@ -9,7 +9,7 @@ import type { ReturningCredits } from "@shop/credits/endedCredits";
 import { chainLabel, isPolygon } from "@shop/model/chain";
 import { creditsFloor, formatMana } from "@shop/model/money";
 import type { CartLine, GroupProgress } from "@shop/model/purchase";
-import { partlyPaid, stoppedText } from "../stoppedText";
+import { mayStillBuy, partlyPaid, stoppedText } from "../stoppedText";
 import { unanswered, UNANSWERED_TEXT } from "../unanswered";
 import type { NotTaken, UnpaidGroup } from "../useCheckout";
 import { CreditsOnHoldText } from "./CreditsOnHold";
@@ -196,7 +196,7 @@ export default function UnfinishedPurchase({ titleId, payments, unpaid, notTaken
       ) : (
         left.map((one) => <span key={one.payment.keyId}>{became(one, false)}</span>)
       )}
-      {returning && !inFlight && unpaid.some((g) => g.held && g.key.method === "credits") ? (
+      {returning && !inFlight && !payments.some((p) => mayStillBuy(p.failure)) && unpaid.some((g) => g.held && g.key.method === "credits") ? (
         <span data-testid="credits-on-hold">
           {" "}
           <CreditsOnHoldText {...returning} />

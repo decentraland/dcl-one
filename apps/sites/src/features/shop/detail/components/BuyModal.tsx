@@ -48,7 +48,7 @@ import { useReturningCredits } from "../../credits/hooks";
 import { authorizationOf, paymentSent, PurchaseStepsBody, stepsTitle, usePurchaseSteps } from "../../checkout/components/PurchaseSteps";
 import { EnsureQueryClient, ShopServicesProvider, useShopServices } from "../../checkout/services";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
-import { stoppedText } from "../../checkout/stoppedText";
+import { mayStillBuy, stoppedText } from "../../checkout/stoppedText";
 import { useCheckout, type Blocker, type BlockerKind, type PurchasedLine } from "../../checkout/useCheckout";
 import { buyNowNamespace } from "@shop/checkout/persistenceKeys";
 import { useQueryClient } from "@tanstack/react-query";
@@ -420,8 +420,9 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   }, [sent]);
 
   const returning = useReturningCredits(co.account);
-  // What failed was a try paid in Credits, all of it or a part: not a price that couldn't be read, nor an item gone.
-  const triedCredits = run.kind === "error" || (result?.status === "failed" && co.checkout?.groups[0]?.key.method === "credits");
+  // What failed was a try paid in Credits, all of it or a part, that can't buy any more: not a price that couldn't be read,
+  // an item gone, nor another purchase still confirming.
+  const triedCredits = (run.kind === "error" && !!run.tried) || (result?.status === "failed" && !mayStillBuy(result.failure) && co.checkout?.groups[0]?.key.method === "credits");
   const busy = phase === "processing";
   // Closing drops this dialog's top-up hand-off: a top-up finished later must not come back and buy this item. So does
   // any other way the dialog goes, except leaving for the pack checkout it started.

@@ -104,7 +104,7 @@ type CombinedPhase =
   | { kind: "success"; txHash: string | null }
   | { kind: "pending" }
   /** `final`: trying again now meets the same (the listing ended), so only closing is offered. */
-  | { kind: "error"; message: string; held?: HeldItem; final?: boolean };
+  | { kind: "error"; message: string; held?: HeldItem; final?: boolean; /** A run of this dialog that ended with nothing sent. */ tried?: true };
 
 /** Another item whose purchase holds this one back, as its record names it, and its page, where it can be checked again. */
 export type HeldItem = { name: string; href: string };
@@ -839,7 +839,7 @@ export function useCombinedBuy({
         setPhase({ kind: "pending" });
         return;
       }
-      setPhase({ kind: "error", message, final: overFor(e) });
+      setPhase({ kind: "error", message, final: overFor(e), tried: true });
     } finally {
       if (!bought) readCreditsAgain(qc);
     }
@@ -873,7 +873,7 @@ export function useCombinedBuy({
       setUnsent(null);
       if (cleared === "replaced") return;
       setSent(null);
-      setPhase({ kind: "error", message: unsent.message });
+      setPhase({ kind: "error", message: unsent.message, tried: true });
       return;
     }
     const settled = await settleSplitHold(record, { account, reader: services.reader, client: services.client, finalizedTime });

@@ -34,7 +34,7 @@ import { ShopPaymentCtas as PaymentCtas } from "@dcl/one-ui";
 import type { CartLine } from "@shop/model/purchase";
 import { cartRails } from "@shop/checkout/lib/cart-rails";
 import { EnsureQueryClient, useShopServices } from "./services";
-import { partlyPaid, stoppedText } from "./stoppedText";
+import { mayStillBuy, partlyPaid, stoppedText } from "./stoppedText";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { groupInFlight } from "@shop/cart/machine";
 import { PRIORITY_LINE_COUNT } from "@shop/cart/pictureConfig";
@@ -191,7 +191,7 @@ function CartScreen() {
     if (wasRunning.current && !co.running) {
       const [keyId, failed] = Object.entries(co.results).find(([, r]) => r.status === "failed" && !r.topUp && !r.later) ?? [];
       const credits = co.checkout?.groups.find((g) => g.keyId === keyId)?.key.method === "credits";
-      if (failed?.status === "failed") setFailure({ message: stoppedText(failed.failure, partlyPaid(co.checkout?.groups ?? [], co.results)), credits });
+      if (failed?.status === "failed") setFailure({ message: stoppedText(failed.failure, partlyPaid(co.checkout?.groups ?? [], co.results)), credits: credits && !mayStillBuy(failed.failure) });
     }
     wasRunning.current = co.running;
   }, [co.running, co.results, co.checkout]);

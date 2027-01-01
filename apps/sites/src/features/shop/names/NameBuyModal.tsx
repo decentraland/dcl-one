@@ -935,7 +935,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           {cartItem}
           <Alert tone="error">
             {error.text}
-            {returning && paidWith !== "mana" ? <> <CreditsOnHoldText {...returning} /></> : null}
+            {returning && paidWith !== "mana" && !error.retryUnsafe ? <> <CreditsOnHoldText {...returning} /></> : null}
           </Alert>
         </>
       ) : null}
