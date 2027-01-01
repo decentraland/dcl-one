@@ -1050,11 +1050,9 @@ async fn check_unanswered(
         allowance = allowance.saturating_sub(1);
         *requests += 1;
         let read = rpc.block_bloom_batch(&numbers).await;
-        let whole_batch = read.as_ref().is_ok_and(|headers| {
-            headers
-                .iter()
-                .any(|(header, _)| header.number == end.number)
-        });
+        let whole_batch = read
+            .as_ref()
+            .is_ok_and(|headers| headers.len() == numbers.len());
         if !whole_batch && page > 1 {
             page = page.div_ceil(10);
             continue;
@@ -1101,7 +1099,16 @@ async fn check_unanswered(
             }
             allowance = allowance.saturating_sub(1);
             *requests += 1;
-            let Some(all) = whole_block(rpc, header, &bloom).await? else {
+            let all = whole_block(rpc, header, &bloom)
+                .await
+                .map_err(|error| match error {
+                    RpcError::Rpc(said) => IndexError::Rpc(format!(
+                        "{unanswered}, and refused the logs of that block: {said}; \
+                         nothing was replaced"
+                    )),
+                    error => error.into(),
+                })?;
+            let Some(all) = all else {
                 return Err(IndexError::Rpc(format!(
                     "{unanswered}, nor all the logs of that block, and its logsBloom does not rule \
                      the event out; nothing was replaced. \
@@ -2725,6 +2732,51 @@ SELECT count(*) FROM gone"
     )
 }
 
+/// Whether the blocks `[from, to]` start with ones whose logs an endpoint may
+/// have dropped. Nearer the head, no pass spends a request on that question.
+fn starts_old(from: u64, to: u64) -> bool {
+    usize::try_from(to.saturating_sub(from)).is_ok_and(|blocks| blocks >= HEADER_BATCH)
+}
+
+/// The share of a live pass that [`replay_may_start`] can take.
+const REPLAY_CHECK_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Whether the requested replay from `from` can start now. Its rewind
+/// withdraws the rights until the history is read again, so the endpoint
+/// first has to show that it keeps the old logs ([`keeps_logs`]). Until it
+/// does, the replay stays requested and the pass goes on without it.
+async fn replay_may_start(
+    state: &LandAuthzState,
+    rpc_url: &str,
+    from: u64,
+    sent: &AtomicUsize,
+) -> Result<bool, sqlx::Error> {
+    let settings = &state.settings;
+    // No block below the registries' first one tells anything.
+    let first = from.max(settings.start_block);
+    let indexed = cursor(&state.pool, &settings.network).await?;
+    let Some(last) = indexed
+        .and_then(|row| u64::try_from(row.last_block).ok())
+        .filter(|last| starts_old(first, *last))
+    else {
+        return Ok(true);
+    };
+    let cost = land_rpc_cost(&settings.network, "walk");
+    let rpc = Rpc::at(&state.http, rpc_url)
+        .with_cost(&cost)
+        .counting(sent);
+    let check = keeps_logs(&rpc, first, last);
+    let why = match tokio::time::timeout(REPLAY_CHECK_TIME_LIMIT, check).await {
+        Ok(Ok(kept)) if kept.value => return Ok(true),
+        Ok(Ok(_)) => format!("it does not serve the logs from block {first}"),
+        Ok(Err(error)) => error.to_string(),
+        Err(_) => "it did not answer in time".to_owned(),
+    };
+    crate::chain_index::rpc::waiting_land_replay();
+    tracing::error!(network = %settings.network, from, %why, "land-authz: the requested replay waits and the index goes on without it: the endpoint did not show that it keeps the old logs. Set ETH_RPC_URL to one that does, or unset LAND_AUTHZ_REPLAY_FROM_BLOCK");
+    Ok(false)
+}
+
 /// Whether the requested replay is now durable, so the pass goes on; it is
 /// then consumed. A deferred one stays requested and ends the pass without
 /// an error, so the next pass comes at the normal interval rather than
@@ -2772,6 +2824,10 @@ async fn run_pass_to_publication(
     let replay = settings
         .replay_from_block
         .filter(|_| !state.replay_requested.load(Ordering::SeqCst));
+    let replay = match replay {
+        Some(from) if !replay_may_start(state, rpc_url, from, sent).await? => None,
+        replay => replay,
+    };
     // A full replay rebinds the cursor to the configured registries, so it
     // runs before the check that refuses a cursor indexed from other ones
     // (the remedy that check names); a partial replay never rewinds another
@@ -2848,12 +2904,10 @@ async fn run_pass_to_publication(
     let from = u64::try_from(row.last_block + 1)
         .with_context(|| format!("cursor block {} is below the start", row.last_block))?;
     if from <= target {
-        // An endpoint without the old logs answers their blocks with none. A
-        // stored event shows it ([`check_unanswered`]), so this asks only when
-        // none is stored from here on, and not near the head. The requests are
-        // not the walk's, so they never use up a small allowance.
-        let behind = usize::try_from(target - from).is_ok_and(|blocks| blocks >= HEADER_BATCH);
-        if behind && !holds_events(pool, (row_block(from), row_block(target))).await? {
+        // An endpoint without the old logs answers their blocks with none, and
+        // a stored event shows it only for its own block. The requests are not
+        // the walk's, so they never use up a small allowance.
+        if starts_old(from, target) {
             let kept = keeps_logs(&rpc, from, target)
                 .await
                 .context("checking that the endpoint keeps old logs")?;

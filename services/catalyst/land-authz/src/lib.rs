@@ -203,7 +203,8 @@ pub struct Settings {
     /// timestamp-header and repair calls per pass, excluding head probes and
     /// the block headers that check a range's fork.
     pub requests_per_pass: usize,
-    /// `LAND_AUTHZ_REPLAY_FROM_BLOCK`: rewind durably once at the first pass
+    /// `LAND_AUTHZ_REPLAY_FROM_BLOCK`: rewind durably once, at the first pass
+    /// whose endpoint shows that it keeps the logs from there
     /// (the start block for a full repair, which may also switch registries).
     /// Held per process: while it stays set, every restart replays again, so
     /// unset it once the replay has published.

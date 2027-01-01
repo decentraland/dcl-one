@@ -15163,14 +15163,25 @@ an error that names the event, and the replay goes on once the endpoint serves
 the logs of that block. These requests count in
 `LAND_AUTHZ_INDEX_REQUESTS_PER_PASS`; the first block of a range is checked
 even when they are spent. Its duration is not measured.
-An index that holds no event from its next block on, as at first or after a
-rewind, has nothing to compare an answer with, and an endpoint that dropped
-its old logs answers a range with none and no error. So a pass that starts
-there, 100 blocks or more behind the head, first checks the endpoint: the logs
-it answers for the oldest of the next 100 blocks with a log must make up that
-block's `logsBloom`. Otherwise the pass fails and indexes nothing. These two
-requests, more with an endpoint that limits its batches, are outside the
-allowance. Completeness check: `SELECT
+An endpoint that dropped its old logs answers a range with none and no error,
+and a stored event shows it only for its own block. So a pass that starts 100
+blocks or more behind its target first checks the endpoint: the logs it
+answers for the oldest of the next 100 blocks with a log must make up that
+block's `logsBloom`. Otherwise the pass fails and indexes nothing. A requested
+replay makes the same check at its first block before it withdraws the
+published rights. Until the check passes, the rights stay published, the
+ordinary passes go on, and each of them asks again: it logs the reason as an
+error and raises `catalyst_chain_rpc_refusals_total{reason="land_replay"}`.
+The check usually takes two requests, more with an endpoint that limits its
+batches. They are outside the allowance, and no pass near the head sends them.
+The endpoint has to answer `eth_getLogs` for a block's hash without an
+address.
+The check does not show that the whole history is there. It reads one block of
+the first 100, so logs missing further on can still stop a replay after the
+rights are withdrawn. Behind one URL, a node with the old logs can answer the
+check and one without them the range. A stored event of that range still fails
+the pass, but where nothing is stored the missing events are not noticed. Use an endpoint whose every node keeps the full history. Completeness
+check: `SELECT
 min(block_number) FROM land_authz.estate_data_event` is at or below the
 first `CreateEstate` block.
 

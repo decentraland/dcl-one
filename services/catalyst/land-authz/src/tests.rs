@@ -2130,11 +2130,16 @@ struct FakeChain {
     /// no log.
     batch_forked: AtomicBool,
     logs_reverse: AtomicBool,
-    /// `eth_getLogs` leaves out the logs of the blocks below this one, as a
-    /// node that pruned them does.
+    /// `eth_getLogs` leaves out the logs of the blocks from the first to
+    /// below the second, as a node that pruned them does.
+    pruned_from: AtomicU64,
     pruned_below: AtomicU64,
-    /// Answered as every header's `logsBloom` instead of its logs' own.
-    bloom: Mutex<Option<Value>>,
+    /// `eth_getLogs` refuses this block's hash with an error.
+    hash_refused: AtomicU64,
+    /// A header batch is answered with only this many of its last headers.
+    batch_last: AtomicUsize,
+    /// `(block, logsBloom)`: what its header answers instead of its logs' own.
+    bloom: Mutex<Option<(u64, Value)>>,
     /// `(by hash, block, index)`: a log left out of the answers for a block's
     /// hash, or of those for a range.
     left_out: Mutex<Option<(bool, u64, u32)>>,
@@ -2184,7 +2189,10 @@ impl FakeChain {
             batch_conflict: AtomicBool::new(false),
             batch_forked: AtomicBool::new(false),
             logs_reverse: AtomicBool::new(false),
+            pruned_from: AtomicU64::new(0),
             pruned_below: AtomicU64::new(0),
+            hash_refused: AtomicU64::new(u64::MAX),
+            batch_last: AtomicUsize::new(usize::MAX),
             bloom: Mutex::new(None),
             left_out: Mutex::new(None),
             hold_next_logs: AtomicBool::new(false),
@@ -2209,6 +2217,11 @@ impl FakeChain {
 
     fn answered_logs(&self) -> Vec<(u64, u64)> {
         self.calls.lock().clone()
+    }
+
+    fn pruned(&self, number: u64) -> bool {
+        (self.pruned_from.load(Ordering::SeqCst)..self.pruned_below.load(Ordering::SeqCst))
+            .contains(&number)
     }
 
     fn header_gated(&self, number: u64) -> bool {
@@ -2243,7 +2256,10 @@ impl FakeChain {
             "number": format!("0x{number:x}"),
             "hash": if forked { forked_hash(number) } else { self.header_hash(number) },
             "timestamp": format!("0x{time:x}"),
-            "logsBloom": self.bloom.lock().clone().unwrap_or_else(|| json!(bloom)),
+            "logsBloom": match &*self.bloom.lock() {
+                Some((block, other)) if *block == number => other.clone(),
+                _ => json!(bloom),
+            },
         })
     }
 }
@@ -2297,6 +2313,8 @@ async fn rpc(
             conflict["result"]["timestamp"] = json!("0x2a");
             replies.insert(0, conflict);
         }
+        let last = chain.batch_last.load(Ordering::SeqCst);
+        replies.drain(..replies.len().saturating_sub(last));
         return axum::Json(replies).into_response();
     }
     let reply =
@@ -2360,11 +2378,11 @@ async fn rpc(
             reply(json!(format!("0x{head:x}"))).into_response()
         }
         Some("eth_getLogs") => {
-            if chain.hold_next_logs.swap(false, Ordering::SeqCst) {
+            let filter = &body["params"][0];
+            if filter["blockHash"].is_null() && chain.hold_next_logs.swap(false, Ordering::SeqCst) {
                 chain.logs_held.notify_one();
                 chain.release_logs.notified().await;
             }
-            let filter = &body["params"][0];
             let left_out = *chain.left_out.lock();
             let answers = |log: &Value, by_hash: bool| {
                 left_out.is_none_or(|(hash, block, index)| {
@@ -2373,11 +2391,15 @@ async fn rpc(
                 })
             };
             if let Some(hash) = filter.get("blockHash") {
-                let kept = chain.pruned_below.load(Ordering::SeqCst);
+                if *hash == json!(chain.header_hash(chain.hash_refused.load(Ordering::SeqCst))) {
+                    let message = "Please specify an address in your request";
+                    return axum::Json(json!({ "jsonrpc": "2.0", "id": body["id"], "error": { "code": -32701, "message": message } }))
+                        .into_response();
+                }
                 let logs = chain.logs.lock();
                 let whole: Vec<&Value> = logs
                     .iter()
-                    .filter(|l| l["blockHash"] == *hash && block_of(l) >= kept)
+                    .filter(|l| l["blockHash"] == *hash && !chain.pruned(block_of(l)))
                     .filter(|l| answers(l, true))
                     .collect();
                 return reply(json!(whole)).into_response();
@@ -2414,10 +2436,10 @@ async fn rpc(
                     .into_response();
             }
             let logs = chain.logs.lock();
-            let kept = from.max(chain.pruned_below.load(Ordering::SeqCst));
             let mut hits: Vec<&Value> = logs
                 .iter()
-                .filter(|l| (kept..=to).contains(&block_of(l)) && answers(l, false))
+                .filter(|l| (from..=to).contains(&block_of(l)) && !chain.pruned(block_of(l)))
+                .filter(|l| answers(l, false))
                 .filter(|l| [LAND, ESTATE].contains(&l["address"].as_str().unwrap()))
                 .filter(|l| topics.iter().any(|t| l["topics"][0] == json!(t)))
                 .collect();
@@ -3279,12 +3301,14 @@ async fn a_replay_keeps_the_events_an_endpoint_leaves_out() {
     let (_jobs, ctx) = job_ctx().await;
     let (chain, state) = published_index(&db, &ctx).await;
     let sound = stored_index(&db.pool).await;
-    // Every log is gone, then only those of the first blocks.
-    for (from, pruned_below, named) in [
-        (START, u64::MAX, START + 10),
-        (START + 15, START + 45, START + 20),
+    // Only the oldest logs are kept, so that the replay starts, or also those
+    // past a gap.
+    for (from, pruned, named) in [
+        (START, START + 11..u64::MAX, START + 20),
+        (START + 15, START + 21..START + 45, START + 30),
     ] {
-        chain.pruned_below.store(pruned_below, Ordering::SeqCst);
+        chain.pruned_from.store(pruned.start, Ordering::SeqCst);
+        chain.pruned_below.store(pruned.end, Ordering::SeqCst);
         let replay = state(Some(from));
         let error = refused(&replay, &ctx).await;
         assert!(
@@ -3322,16 +3346,17 @@ async fn a_replay_keeps_a_wrong_event_until_the_endpoint_serves_the_right_one() 
         "UPDATE land_authz.authz_event SET account = $1 WHERE block_number = $2 AND log_index = 0",
     )
     .bind(DANA)
-    .bind(START as i64 + 10)
+    .bind(START as i64 + 20)
     .execute(&db.pool)
     .await
     .unwrap();
     let wrong = stored_index(&db.pool).await;
-    chain.pruned_below.store(START + 11, Ordering::SeqCst);
+    chain.pruned_from.store(START + 11, Ordering::SeqCst);
+    chain.pruned_below.store(START + 21, Ordering::SeqCst);
     let replay = state(Some(START));
     let error = refused(&replay, &ctx).await;
     assert!(
-        error.contains(&format!("at block {} index 0", START + 10)),
+        error.contains(&format!("at block {} index 0", START + 20)),
         "{error}"
     );
     assert_eq!(stored_index(&db.pool).await, wrong);
@@ -3379,7 +3404,7 @@ async fn a_replay_deletes_an_unanswered_event_only_on_a_readable_header_of_its_b
         assert_eq!(stored_index(&db.pool).await, planted);
     };
     for bloom in [Value::Null, json!("0x"), json!("0x00"), json!(7)] {
-        *chain.bloom.lock() = Some(bloom);
+        *chain.bloom.lock() = Some((START + 15, bloom));
         no_header().await;
     }
     *chain.bloom.lock() = None;
@@ -3393,6 +3418,78 @@ async fn a_replay_deletes_an_unanswered_event_only_on_a_readable_header_of_its_b
     chain.batch_forked.store(false, Ordering::SeqCst);
     // The blooms rule all three out.
     publish(&replay, &ctx).await;
+    assert_eq!(stored_index(&db.pool).await, sound);
+    db.drop().await;
+}
+
+/// A replay withdraws the rights, so it starts only on an endpoint that shows
+/// that it keeps the old logs. Until then the index goes on without it.
+#[tokio::test]
+async fn a_replay_waits_for_the_old_logs_while_the_rights_stay_published() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let (chain, state) = published_index(&db, &ctx).await;
+    let before = rewrites(&db.pool).await;
+    let replay = state(Some(START));
+    let logs_dropped = (u64::MAX, u64::MAX);
+    let filter_refused = (0, START + 10);
+    let mut head = START + 1_000;
+    for (pruned_below, hash_refused) in [logs_dropped, filter_refused] {
+        chain.pruned_below.store(pruned_below, Ordering::SeqCst);
+        chain.hash_refused.store(hash_refused, Ordering::SeqCst);
+        // Also a replay from below the registries, whose first blocks hold no log.
+        for replay in [&replay, &state(Some(0))] {
+            head += 1;
+            chain.head.store(head, Ordering::SeqCst);
+            let out = indexer::run_pass(replay, &ctx).await.unwrap();
+            assert!(out.published, "{out:?}");
+            assert_eq!(out.indexed_to, head as i64);
+            assert!(replay.ready_snapshot().await.is_some());
+            assert_eq!(rewrites(&db.pool).await, before, "the replay waits");
+        }
+    }
+    chain.pruned_below.store(0, Ordering::SeqCst);
+    chain.hash_refused.store(u64::MAX, Ordering::SeqCst);
+    let sound = stored_index(&db.pool).await;
+    publish(&replay, &ctx).await;
+    assert_eq!(rewrites(&db.pool).await, before + 1, "the replay ran");
+    assert_eq!(stored_index(&db.pool).await, sound);
+    db.drop().await;
+}
+
+/// An index built without its old events has later ones stored. They do not
+/// show that the endpoint keeps the logs before them.
+#[tokio::test]
+async fn a_replay_checks_the_old_logs_when_later_events_are_stored() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let (chain, state) = published_index(&db, &ctx).await;
+    let sound = stored_index(&db.pool).await;
+    let kept = START + 300;
+    sqlx::query("DELETE FROM land_authz.authz_event WHERE block_number < $1")
+        .bind(kept as i64)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(event_count(&db.pool).await > 0, "setup");
+    chain.pruned_below.store(kept, Ordering::SeqCst);
+    // A replay that an earlier pass started.
+    let state = state(None);
+    let started = indexer::begin_replay(&db.pool, &state.settings, START).await;
+    assert_eq!(started.unwrap(), indexer::ReplayStart::Begun);
+    for _ in 0..2 {
+        let error = refused(&state, &ctx).await;
+        assert!(
+            error.contains(&format!("does not serve the logs from block {START}")),
+            "{error}"
+        );
+    }
+    chain.pruned_below.store(0, Ordering::SeqCst);
+    publish(&state, &ctx).await;
     assert_eq!(stored_index(&db.pool).await, sound);
     db.drop().await;
 }
@@ -3533,7 +3630,9 @@ async fn a_replay_drops_nothing_on_a_part_of_a_blocks_logs() {
     let sound = stored_index(&db.pool).await;
     plant_undecided(&db.pool, blocks, 5).await;
     let planted = stored_index(&db.pool).await;
-    let (replay, moved) = (replay(), blocks.0 as u64);
+    let moved = blocks.0 as u64;
+    // Each case replays from the start: a pass that starts at the block itself
+    // is refused before it reads the range.
     for (left_out, why) in [
         ((true, moved, 0), "nor all the logs of that block"),
         ((true, moved, 3), "nor all the logs of that block"),
@@ -3541,7 +3640,7 @@ async fn a_replay_drops_nothing_on_a_part_of_a_blocks_logs() {
         ((false, moved, 7), "left out the log at index 7"),
     ] {
         *chain.left_out.lock() = Some(left_out);
-        let error = refused(&replay, &ctx).await;
+        let error = refused(&replay(), &ctx).await;
         assert!(error.contains(why), "{left_out:?}: {error}");
         assert!(
             error.contains(&format!("at block {moved} index 5")),
@@ -3550,6 +3649,14 @@ async fn a_replay_drops_nothing_on_a_part_of_a_blocks_logs() {
         assert_eq!(stored_index(&db.pool).await, planted);
     }
     *chain.left_out.lock() = None;
+    chain.hash_refused.store(moved, Ordering::SeqCst);
+    let replay = replay();
+    let error = refused(&replay, &ctx).await;
+    for said in [&format!("at block {moved} index 5"), "specify an address"] {
+        assert!(error.contains(said), "{error}");
+    }
+    assert_eq!(stored_index(&db.pool).await, planted);
+    chain.hash_refused.store(u64::MAX, Ordering::SeqCst);
     publish(&replay, &ctx).await;
     assert_eq!(stored_index(&db.pool).await, sound);
     db.drop().await;
@@ -3608,7 +3715,7 @@ async fn a_replay_trusts_no_bloom_that_lacks_an_answered_log() {
     .await
     .unwrap();
     let planted = stored_index(&db.pool).await;
-    *chain.bloom.lock() = Some(json!(Bloom::ZERO));
+    *chain.bloom.lock() = Some((START + 100, json!(Bloom::ZERO)));
     let replay = state(Some(START));
     let error = refused(&replay, &ctx).await;
     let named = format!("at block {} index 9, nor a header", START + 100);
@@ -3645,6 +3752,22 @@ async fn a_replay_asks_for_fewer_headers_when_a_batch_is_cut() {
     assert_eq!(stored_index(&db.pool).await, planted);
     chain.batch_limit.store(usize::MAX, Ordering::SeqCst);
     publish(&replay, &ctx).await;
+    assert_eq!(stored_index(&db.pool).await, sound);
+    db.drop().await;
+}
+
+/// A limited endpoint can lose any header of a batch, also the first ones.
+#[tokio::test]
+async fn a_replay_asks_for_fewer_headers_when_a_batch_loses_its_first_ones() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let (chain, state) = published_index(&db, &ctx).await;
+    let sound = stored_index(&db.pool).await;
+    plant_strays(&db.pool).await;
+    chain.batch_last.store(2, Ordering::SeqCst);
+    publish(&state(Some(START)), &ctx).await;
     assert_eq!(stored_index(&db.pool).await, sound);
     db.drop().await;
 }
