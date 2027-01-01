@@ -2327,7 +2327,11 @@ mod tests {
                 .await
                 .is_empty()
         );
+        let settled = |session: &str| fence.selected_settled(wallet, session);
+        assert!(settled(&hint.session));
+        assert!(!settled("another session of the wallet"));
         slot.state.lock().await.unsettled = true;
+        assert!(!settled(&hint.session));
         assert_eq!(
             fence.selected_reconciliation_batch(128, 128).await,
             vec![(wallet.into(), hint.session.clone())],
@@ -2344,6 +2348,9 @@ mod tests {
                 key: None,
                 _credit: fence.mutation_credit().unwrap(),
             });
+            drop(state);
+            assert!(!settled(&hint.session), "an attempt is open");
+            let mut state = slot.state.lock().await;
             PgAssignmentFence::reconcile_attempt(&mut state, Some(&moved));
             assert!(state.owned.as_ref().unwrap().same_fact(&moved));
             assert!(
@@ -2352,11 +2359,16 @@ mod tests {
             );
         }
         slot.state.lock().await.unsettled = false;
-        tokio::time::advance(Duration::from_secs(5)).await;
+        assert!(settled(&hint.session));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(!settled(&hint.session), "the renewal is due");
+        tokio::time::advance(Duration::from_secs(4)).await;
         assert_eq!(
             fence.selected_reconciliation_batch(128, 128).await,
             vec![(wallet.into(), hint.session.clone())]
         );
+        slot.state.lock().await.renewed_at = Some(tokio::time::Instant::now());
+        assert!(settled(&hint.session));
         fence.observe_selected_hint(
             wallet,
             &PeerClusterChange {
@@ -2364,6 +2376,7 @@ mod tests {
                 ..hint.clone()
             },
         );
+        assert!(!settled(&hint.session), "a newer hint waits");
         assert_eq!(
             fence.selected_reconciliation_batch(128, 128).await,
             vec![(wallet.into(), hint.session.clone())]
