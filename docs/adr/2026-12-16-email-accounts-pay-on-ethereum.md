@@ -276,7 +276,7 @@ opens from the token's page.
 
 ### Managing a rented LAND
 
-The two on a rental are on the LAND's manage page. Their dialog reads the
+The two on a rental are on the LAND's own page. Their dialog reads the
 Rentals contract as it opens, and that answer is what is confirmed.
 
 - A withdrawal names the index the open listing was signed at. When the contract
@@ -287,7 +287,7 @@ Rentals contract as it opens, and that answer is what is confirmed.
 
 ### Listing for rent
 
-An account lists its LAND or Estate for rent from its manage page, behind
+An account lists its LAND or Estate for rent from the LAND's own page, behind
 `dapps-shop-email-trading` too.
 
 - The Rentals contract is allowed first, when it isn't: a transaction of its

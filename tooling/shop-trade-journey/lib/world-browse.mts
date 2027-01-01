@@ -61,6 +61,16 @@ export function alreadyWorn(look: Preview[], item: Item) {
     (v.selected.wearables.some(same) || v.rendered?.wearables.some(w => same(w.urn))));
 }
 
+/** The emotes in a player's wheel, from the profile that the site has. None for a player with no profile yet. */
+export async function wheelOf(sites: string, owner: string): Promise<string[]> {
+  const answer = await fetch(new URL("/lambdas/profiles/" + owner.toLowerCase(), sites), { signal: AbortSignal.timeout(PAGE_MS) });
+  if (answer.status === 404) return [];
+  if (!answer.ok) throw new Error("The site didn't say which emotes A has in the wheel: " + answer.status);
+  const { avatars = [] } = await answer.json() as { avatars?: { avatar?: { emotes?: { urn: string }[] } }[] };
+  return avatars[0]?.avatar?.emotes?.map(e => e.urn) ?? [];
+}
+export const inWheel = (wheel: string[], item: Item) => wheel.some(isOf(item));
+
 export function correctWebItem(url: string, expected: string) {
   const at = new URL(url), to = new URL(expected);
   return at.origin === to.origin && at.pathname === to.pathname;

@@ -8,6 +8,21 @@ use parking_lot::RwLock;
 use sqlx::Connection as _;
 use std::time::Duration;
 
+/// Limits the transaction's statements to 2 s, or keeps its shorter limit, and
+/// answers the limit before. The server must finish even if a request drops its
+/// future; the setting ends with the transaction.
+macro_rules! bound_statements {
+    () => {
+        "WITH prior AS MATERIALIZED (SELECT current_setting('statement_timeout') AS value)
+         SELECT value, set_config('statement_timeout',
+             CASE WHEN value::interval = interval '0' THEN '2000ms'
+                  ELSE LEAST(EXTRACT(EPOCH FROM value::interval) * 1000, 2000)::bigint::text || 'ms' END,
+             true) FROM prior"
+    };
+}
+
+const BEGIN_BOUNDED: &str = concat!("BEGIN; ", bound_statements!());
+
 /// Entity and content ids this node refuses to serve, on every route that
 /// hands out bytes from the ONE store (`/contents/{hash}` here and under the
 /// worlds nest, the builder's `/contents/{hash}`) and in every read of
@@ -77,10 +92,9 @@ impl Denylist {
                     .any(|pointer| self.denies_pointer(&pointer.to_lowercase())));
         };
         tokio::time::timeout(Duration::from_secs(5), async {
-            let mut tx = pool.begin().await?;
-            let denied = self
-                .contains_in_transaction(&mut tx, ids, pointers, false)
-                .await?;
+            // Every file request asks: the limit goes out with the BEGIN, in one message.
+            let mut tx = pool.begin_with(BEGIN_BOUNDED).await?;
+            let denied = self.listed(&mut tx, ids, pointers).await?;
             tx.commit().await?;
             Ok(denied)
         })
@@ -109,12 +123,10 @@ impl Denylist {
         }
         tokio::time::timeout(Duration::from_secs(5), async {
             if conn.is_in_transaction() {
-                self.contains_in_transaction(conn, ids, &[], true).await
+                self.contains_in_transaction(conn, ids).await
             } else {
-                let mut tx = conn.begin().await?;
-                let denied = self
-                    .contains_in_transaction(&mut tx, ids, &[], false)
-                    .await?;
+                let mut tx = conn.begin_with(BEGIN_BOUNDED).await?;
+                let denied = self.listed(&mut tx, ids, &[]).await?;
                 tx.commit().await?;
                 Ok(denied)
             }
@@ -127,18 +139,24 @@ impl Denylist {
         &self,
         conn: &mut sqlx::PgConnection,
         ids: &[&str],
-        pointers: &[&str],
-        restore: bool,
     ) -> sqlx::Result<bool> {
-        // The server must finish even if a request drops its future. Keep any
-        // tighter caller budget; SET LOCAL disappears with commit/rollback.
-        let previous: String = sqlx::query_scalar(
-            "WITH prior AS MATERIALIZED (SELECT current_setting('statement_timeout') AS value)
-             SELECT value, set_config('statement_timeout',
-                 CASE WHEN value::interval = interval '0' THEN '2000ms'
-                      ELSE LEAST(EXTRACT(EPOCH FROM value::interval) * 1000, 2000)::bigint::text || 'ms' END,
-                 true) FROM prior",
-        ).fetch_one(&mut *conn).await?;
+        let previous: String = sqlx::query_scalar(bound_statements!())
+            .fetch_one(&mut *conn)
+            .await?;
+        let denied = self.listed(conn, ids, &[]).await?;
+        sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+            .bind(previous)
+            .execute(conn)
+            .await?;
+        Ok(denied)
+    }
+
+    async fn listed(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        ids: &[&str],
+        pointers: &[&str],
+    ) -> sqlx::Result<bool> {
         #[cfg(any(test, feature = "test-support"))]
         self.authority_statements
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -166,12 +184,6 @@ impl Denylist {
             .fetch_one(&mut *conn)
             .await?
         };
-        if restore {
-            sqlx::query("SELECT set_config('statement_timeout', $1, true)")
-                .bind(previous)
-                .execute(conn)
-                .await?;
-        }
         Ok(denied
             || self
                 .remote

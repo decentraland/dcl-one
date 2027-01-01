@@ -8,11 +8,26 @@ import { withRentalClock } from "./cases-ethereum.mts";
 import { enterAccount, leaveAccount } from "./actor.mts";
 import { cartItems } from "./cases-cart.mts";
 import { browseRarity, filteredCatalogue } from "./cases-browse.mts";
+import { relayAcceptance } from "./cases-trade.mts";
 import { grantsOf } from "./credits.mts";
 import { clientAt, rpcNodes, walletTransport } from "./funding.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 import { accountOf, flowsOf, tierOf } from "./levels.mts";
 import { onPaper } from "./scenarios.mts";
+
+it("requires a successful relay receipt and no transaction or POL from the seller", () => {
+  const before = { nonce: 1, pol: 100n, sent: 0, requests: 2, relays: 0 };
+  const after = { ...before, requests: 3, relays: 1 };
+  const receipt = { status: "success", gasUsed: 750n, from: AMOY.marketplace };
+  assert.match(relayAcceptance(AMOY.mana, before, after, receipt), /750/);
+  for (const change of [{ nonce: 2 }, { pol: 99n }, { sent: 1 }, { requests: 2 }, { requests: 4 }, { relays: 0 }, { relays: 2 }]) {
+    assert.throws(() => relayAcceptance(AMOY.mana, before, { ...after, ...change }, receipt));
+  }
+  assert.throws(() => relayAcceptance(AMOY.mana, before, after, { ...receipt, from: AMOY.mana }));
+  assert.throws(() => relayAcceptance(AMOY.mana, before, after, { ...receipt, status: "reverted" }));
+  assert.match(relayAcceptance(AMOY.mana, before, { ...before, requests: 4, relays: 2 }, receipt, 2), /750/);
+  assert.throws(() => relayAcceptance(AMOY.mana, before, after, receipt, 2));
+});
 
 describe("Shop cases on the local copies", () => {
   it("uses the same filters for a server-rendered page and its next page", async t => {

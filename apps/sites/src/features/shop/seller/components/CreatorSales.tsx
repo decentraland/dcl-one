@@ -242,8 +242,8 @@ export function SellerDiscountModal({
                 {example !== null && !problem ? (
                   <p className={styles.note} data-testid="shop-sale-preview">
                     {salePrice(example, pct) < example
-                      ? `Example: an item priced ${example} credits sells for ${salePrice(example, pct)} credits while the discount runs.`
-                      : `An item priced ${example} credits would still sell for the same price: prices are whole Credits, so pick a bigger discount.`}
+                      ? `Example: an item priced ${t("assetCard.credits", { count: example })} sells for ${t("assetCard.credits", { count: salePrice(example, pct) })} while the discount runs.`
+                      : `An item priced ${t("assetCard.credits", { count: example })} would still sell for the same price: prices are whole Credits, so pick a bigger discount.`}
                   </p>
                 ) : null}
                 {problem ? <FieldError>{PROBLEM_TEXT[problem]}</FieldError> : null}

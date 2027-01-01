@@ -2100,9 +2100,11 @@ impl crate::comms::interfaces::AccessPolicy for Policy {
             {
                 WorldAdmission::Unknown
             }
+            // A disabled world needs no owner, whose lookup may wait.
+            Some(row) if world_blocked(row.blocked_since, None, now) => WorldAdmission::Blocked,
             Some(row) => {
                 let quota = self.live_quota_block(world, &row).await;
-                if world_blocked(row.blocked_since, quota, now) {
+                if world_blocked(None, quota, now) {
                     WorldAdmission::Blocked
                 } else {
                     WorldAdmission::Open(row.access_type)
@@ -3029,6 +3031,28 @@ mod tests {
             "the next refusal is the memo's entry, not a lookup of its own"
         );
         assert_eq!(ens.requests.load(Ordering::Relaxed), 1);
+    }
+
+    /// A disabled world is refused without asking who holds it now.
+    #[tokio::test]
+    async fn a_disabled_world_asks_no_owner() {
+        use crate::comms::interfaces::AccessPolicy;
+        let Some((p, ens)) = scratch_with_ens().await else {
+            return;
+        };
+        let world = ens_world();
+        seed_world(&p, &world, None, AccessType::Unrestricted, None).await;
+        sqlx::query("UPDATE worlds.worlds SET blocked_since = $2 WHERE name = $1")
+            .bind(world.key())
+            .bind(now())
+            .execute(p.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            p.world_admission(&world, now()).await.unwrap(),
+            WorldAdmission::Blocked
+        );
+        assert_eq!(ens.requests.load(std::sync::atomic::Ordering::Relaxed), 0);
     }
 
     /// An unheld name's "nobody" is memoized like a holder; a name that fails

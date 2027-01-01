@@ -590,6 +590,22 @@ class ReadyNginxTest(GatewayFixture):
         self.assertIsNotNone(request_id)
         self.assertTrue(dispatch.endswith(request_id.group()), dispatch)
 
+    def test_the_access_log_keeps_the_route_of_a_cast_link_only(self):
+        self.expect_pool("/ping", b"A", b"B")
+        conn = HTTPConnection(*self.address, timeout=4)
+        try:
+            conn.request("GET", "/cast/s/unique-key?a=b",
+                         headers={"Host": "localhost", "Referer": "https://gateway.example/cast/s/unique-key"})
+            conn.getresponse().read()
+            conn.request("GET", "/ordinary-path?a=b", headers={"Host": "localhost"})
+            conn.getresponse().read()
+        finally:
+            conn.close()
+        log = self.access.read_text()
+        self.assertRegex(log, r'"GET /cast/s/- HTTP/1\.1" \d+ \d+ "https://gateway\.example/cast/s/-"')
+        self.assertRegex(log, r'"GET /ordinary-path\?a=b HTTP/1\.1" \d+ \d+ "-"')
+        self.assertNotIn("unique-key", log)
+
     def test_buffered_writes_select_the_current_pool_after_a_reload(self):
         # A alone could have been chosen when each request started.
         self.b.ready = False

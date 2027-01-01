@@ -1,12 +1,13 @@
 import type { Frame } from "playwright-core";
-import { formatEther, parseEther, toHex } from "viem";
-import { AMOY_CREDITS_MANAGER } from "./contracts.mts";
+import { formatEther, parseEther, toHex, type Hex } from "viem";
+import { AMOY_CREDITS_MANAGER, AMOY_DISCOUNTS } from "./contracts.mts";
 import { cents, CREDIT, issued, type Cents, type Issued } from "./credits.mts";
 import type { Person } from "./scenarios.mts";
 import { AMOY } from "./places.mts";
 import { shopApi } from "./shop.mts";
 import { assets, callIn, type Asked } from "./asked.mts";
-import { buysWithCredits } from "./stops.mts";
+import { couponData } from "./settlement.mts";
+import { A_PART, buysWithCredits, rootOf } from "./stops.mts";
 
 export type Card = { name: string; credits: number; contract: string; itemId: string; price: string;
   trade?: { id: string; signature: string; signer: string; currency: "MANA" | "dollars"; beneficiary: string } };
@@ -60,27 +61,40 @@ export function checkLine(card: Card, body: unknown) {
 
 const same = (v: string | undefined, expected: string) => !!v && v.toLowerCase() === expected.toLowerCase();
 
-export function checkPurchase(asked: Asked, buyer: string, card: Card, hold?: Issued) {
-  const fail = () => new Error(`The wallet was asked ${asked.what}. A expected one ${card.name} for ${card.credits} Credits and no MANA`);
+/** A creator's discount, by its signature: what the buyer pays, and the percentage taken off. */
+export type Discount = { credits: number; pct: number; signature?: string };
+
+export function checkPurchase(asked: Asked, buyer: string, card: Card, hold?: Issued, discount?: Discount) {
+  const credits = discount?.credits ?? card.credits;
+  const fail = () => new Error(`The wallet was asked ${asked.what}. Expected one ${card.name} for ${credits} Credits and no MANA`);
   if (asked.by?.chain !== AMOY.chain.id || !same(asked.by.from, buyer) || !asked.what.endsWith("with a signature") ||
-      !same(asked.contract, AMOY_CREDITS_MANAGER) || asked.call?.name !== "useCredits" || asked.credits?.length !== 1) throw fail();
+      !same(asked.contract, AMOY_CREDITS_MANAGER) || asked.call?.name !== "useCredits" ||
+      // The page can ask again for the same credit when an answer is late, and then has it twice.
+      !asked.credits?.[0] || !asked.credits.every(g => g && g.salt === asked.credits![0]!.salt && g.signature === asked.credits![0]!.signature)) throw fail();
+  if (discount && (!card.trade || !hold)) throw fail();
   if (!card.trade) return buysWithCredits(buyer, [{ item: card, price: card.price }], () => card.credits)(asked);
   const given = asked.credits[0];
   const args = asked.call.args[0] as { credits: { value: bigint; expiresAt: bigint; salt: string }[]; creditsSignatures: string[];
     externalCall: { target: string; selector: string; data: string }; maxCreditedValue: bigint; maxUncreditedValue: bigint; customExternalCallSignature: string };
   const one = args.credits[0], ext = args.externalCall;
-  if (!given || given.cents !== cents(card.credits) || !one || args.credits.length !== 1 || args.creditsSignatures.length !== 1 ||
+  if (!given || given.cents !== cents(credits) || !one || args.credits.length !== 1 || args.creditsSignatures.length !== 1 ||
       !same(one.salt, given.salt) || one.value !== given.value || one.expiresAt !== given.expires || !same(args.creditsSignatures[0], given.signature) ||
       args.maxUncreditedValue !== 0n || args.maxCreditedValue !== given.most || (!hold && given.most !== parseEther(card.price)) ||
       (hold && (given.most !== hold.most || given.value !== hold.value || given.signature !== hold.signature)) ||
       args.customExternalCallSignature !== "0x" || !same(ext.target, AMOY.marketplace)) throw fail();
-  checkSale(callIn(ext.selector + ext.data.slice(2)), buyer, card);
-  return hold ? "One checked Credits purchase" : `A declined one ${card.name} at ${card.credits} Credits. No MANA requested`;
+  checkSale(callIn(ext.selector + ext.data.slice(2)), buyer, card, discount);
+  return hold ? "One checked Credits purchase" : `A declined one ${card.name} at ${credits} Credits. No MANA requested`;
 }
 
-export function checkSale(call: Asked["call"] | null, buyer: string, card: Card) {
+export function checkSale(call: Asked["call"] | null, buyer: string, card: Card, discount?: Discount) {
   const fail = () => new Error("The signed sale differs from the selected item, price or beneficiary");
-  if (call?.name !== "accept" || !card.trade) throw fail();
+  if (call?.name !== (discount ? "acceptWithCoupon" : "accept") || !card.trade) throw fail();
+  if (discount) {
+    const coupons = call.args[1] as { signature: string; couponAddress: string; data: Hex }[], coupon = coupons[0];
+    if (coupons.length !== 1 || !coupon || !discount.signature || !same(coupon.signature, discount.signature) || !same(coupon.couponAddress, AMOY_DISCOUNTS)) throw fail();
+    const { discountType, discount: off, root } = couponData(coupon.data);
+    if (discountType !== A_PART || off !== BigInt(discount.pct * 10_000) || !same(root, rootOf(card.contract))) throw fail();
+  }
   const sales = call.args[0] as { signer: string; signature: string; sent: unknown; received: unknown }[];
   const sale = sales[0];
   if (!sale || sales.length !== 1 || !same(sale.signature, card.trade.signature) || !same(sale.signer, card.trade.signer)) throw fail();

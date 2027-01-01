@@ -4,12 +4,12 @@ import { formatEther, parseEther } from "viem";
 import { passLogin, switchAccount } from "./actor.mts";
 import { fundsOf } from "./funding.mts";
 import { asItem, byEmail, CREATOR, DOLLARS, errorSaid, fromStore, manaPermission, mustSay, needsGas, owned, pick, seesFunds, seesPermission, signsInByEmail, STAGED_FUNDS, STAGED_PERMISSION, variants, waits, WHO_PAID } from "./case.mts";
-import { appears, buyButton, catalogue, followPurchase, itemUrl, payButton, resales, reviewItem, text, type Item, type ItemRow, type Token } from "./shop.mts";
+import { appears, buyButton, catalogue, choosesToPayFee, followPurchase, itemUrl, payButton, resales, reviewItem, text, type Item, type ItemRow, type Token } from "./shop.mts";
 import { cardsPaused, ITEM_BY_CARD } from "./cases-card.mts";
 import { WITH_BOTH, WITH_CREDITS } from "./cases-credits.mts";
 import { COVER_EMAIL } from "./create.mts";
-import { noReceipts, tellsAt } from "./card.mts";
-import { about, asCreator, finds, listsInStore, OFF_SALE, ON_SALE, storePage, type Made } from "./creator.mts";
+import { noReceipts } from "./card.mts";
+import { about, asCreator, finds, listsInStore, notificationHat, OFF_SALE, ON_SALE, storePage, type Made } from "./creator.mts";
 import { nowOnSale } from "./notifications.mts";
 import { noGas } from "./given.mts";
 import { EMOTES, buyOne, CREATOR_NOTICE, lower, notified, PAGE_MS, purchase, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
@@ -79,20 +79,20 @@ const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
   }, WHO_PAID),
   { v: "c", title: "already authorized", roles: { a: one }, missing: CREATOR_NOTICE, sends: "alone", steps: (c) => AGAIN(c, () => c.item) },
   {
-    v: "d", title: "the relay refuses, so the wallet sends it and pays the gas", roles: { a: one }, sends: "alone",
+    v: "d", title: "the relay refuses, so the buyer chooses to pay the fee", roles: { a: one }, sends: "alone",
     note: "Staged: the relay's answer. The site's own relay is never asked.",
     steps: (c) => {
       let token!: Token;
       return [
         manaPermission(c, c.a, STORE, "the Collection Store", true),
         {
-          name: "A buys a new item, and the relay refuses to send it", part: "when",
+          name: "A buys a new item, the relay refuses, and A chooses to pay the fee", part: "when",
           actor: "A",
           stops: buysNew(c.a.address, [{ item: c.item, price: c.price }], true),
           asks: whenRelayIsDown((gas) => buysNew(c.a.address, [{ item: c.item, price: c.price }], gas)),
           async run(s) {
             await fakeRelay(c.a, "refuses");
-            const bought = await buyOne(c, s, "mana");
+            const bought = await buyOne(c, s, "mana", (buy) => choosesToPayFee(c.a.page, s, () => c.a.wallet.sent.length, buy));
             token = bought.token;
             return bought.detail;
           },
@@ -426,20 +426,36 @@ const NOT_BOUGHT = variants("UC-05", "An item that can't be bought", [
       return [
         finds(c, ON_SALE!, i => item = i),
         {
-          name: "A opens its page, and can't buy it", part: "then",
+          name: "A opens its page, which offers to manage the item and not to buy it", part: "then",
           actor: "A",
           async run(s) {
-            await c.a.page.goto(itemUrl(c.sites, item));
-            await c.a.page.getByTestId("payment-panel").or(c.a.page.getByTestId("detail-not-for-sale")).first().waitFor({ timeout: PAGE_MS });
-            // What it can be paid with comes after its price.
-            await c.a.page.waitForTimeout(3000);
-            if (!(await buyButton(c.a.page).isVisible())) return "The page offers no way to buy it";
-            await s.shot("the page, which offers to buy it");
-            await buyButton(c.a.page).click();
-            const said = c.a.page.getByRole("dialog").getByText(/your own (listing|item)/i).first();
-            await said.or(payButton(c.a.page)).first().waitFor({ timeout: PAGE_MS });
-            if (await payButton(c.a.page).count()) throw new Error("the page offers to buy it, and Buy can be pressed");
-            return `The page offers to buy it, and then says “${(await said.innerText()).trim()}”`;
+            const { page } = c.a;
+            await page.goto(itemUrl(c.sites, item));
+            const own = page.getByTestId("own-item-actions");
+            // The page can offer to buy it until it knows whose item it is.
+            await appears(page, s, own);
+            await noBuy(c.a);
+            if (await page.getByTestId("cta-add-to-cart").count()) throw new Error("the page offers to add A's own item to the cart");
+            if (await own.getByTestId("own-item-list").count()) throw new Error("the page says that the item isn't on sale, and it is");
+            const manages = own.getByTestId("own-item-remove").or(own.getByTestId("own-item-manage"));
+            await manages.waitFor({ timeout: PAGE_MS });
+            return `The page offers “${(await manages.innerText()).trim()}”`;
+          },
+        },
+        {
+          name: "A opens Remove from sale and closes it. The item stays on sale", part: "then",
+          actor: "A",
+          async run(s) {
+            const { page } = c.a;
+            const remove = page.getByTestId("own-item-remove");
+            if (!(await remove.count())) return "A listing made elsewhere. The page leads to its collection instead";
+            await remove.click();
+            await page.getByTestId("remove-item-review").waitFor({ timeout: PAGE_MS });
+            await s.shot("the review, before anything is removed");
+            await page.getByTestId("remove-item-review").getByRole("button", { name: "Cancel", exact: true }).click();
+            await page.getByTestId("remove-item").waitFor({ state: "hidden", timeout: PAGE_MS });
+            await remove.waitFor({ timeout: PAGE_MS });
+            return "Nothing was signed or sent";
           },
         },
       ];
@@ -499,15 +515,25 @@ const NOT_BOUGHT = variants("UC-05", "An item that can't be bought", [
     }],
   },
   needsGas({
+    // Where the site can't send email, a wallet gets this notification once for each item: its second request for the same
+    // item brings none. The usual B has used its turn up, and this B has one.
+    otherBuyer: true,
     v: "f", title: "someone asks to be told, and it goes on sale", unfilmed: true, roles: { a: "sells its collection", b: "asks to be told" }, ...asCreator(OFF_SALE!),
     pending: async (sites, run) => (await asCreator(OFF_SALE!).pending!(sites, run)) ?? (await noReceipts()),
     steps: (c) => {
       let item!: Made;
       let asked = 0;
+      let confirmed: Item | undefined;
       return [
-        finds(c, OFF_SALE!, (i) => (item = i)),
         {
-          name: "B asks on its page to be told when it is available", part: "when",
+          name: "A owns the unlisted wearable in the dedicated collection", actor: "Chain", part: "given",
+          async run() {
+            item = await notificationHat(c.sites, c.a.address, c.chain);
+            return "Item " + item.itemId;
+          },
+        },
+        {
+          name: "B checks the empty form and asks to be notified", part: "when",
           actor: "B",
           async run(s) {
             const { page } = c.b;
@@ -515,13 +541,32 @@ const NOT_BOUGHT = variants("UC-05", "An item that can't be bought", [
             await page.addInitScript(COVER_EMAIL);
             await page.goto(itemUrl(c.sites, item));
             const [form, waiting] = [page.getByTestId("notify"), page.getByTestId("notify-subscribed")];
-            await appears(page, s, form.or(waiting).first());
-            if (await waiting.isVisible()) throw new Error("the page says that B asked already, from an earlier run");
-            await form.getByRole("textbox").fill(tellsAt());
+            const notice = c.notice;
+            if (!notice) throw new Error("B's test wallet cannot check this notification");
+            const target = { contract: item.contract, itemId: item.itemId };
+            if (await notice.read(target) !== "absent" || await waiting.isVisible())
+              throw new Error("B is already subscribed. The existing request was left untouched");
+            await form.waitFor({ timeout: PAGE_MS });
+            const field = form.getByRole("textbox");
+            if (await field.inputValue() !== "") throw new Error("B's notification form must be empty");
+            await field.fill(notice.email).catch(() => { throw new Error("Could not enter the test inbox"); });
             await s.shot("the email that B leaves");
-            await form.getByRole("button", { disabled: false }).click();
-            await waiting.or(form.getByRole("alert")).first().waitFor({ timeout: PAGE_MS });
-            if (!(await waiting.isVisible())) throw new Error(`the page says “${(await form.getByRole("alert").innerText()).trim()}”`);
+            try {
+              const [reply] = await Promise.all([
+                page.waitForResponse(r => r.url() === c.sites + "/shop-api/v1/notify-requests" &&
+                  r.request().method() === "POST" && r.request().frame() === page.mainFrame(), { timeout: PAGE_MS }),
+                form.getByRole("button", { disabled: false }).click(),
+              ]);
+              const sent = reply.request().postDataJSON();
+              if (reply.request().redirectedFrom() || reply.status() !== 201 || (await reply.json())?.ok !== true ||
+                  sent.contractAddress.toLowerCase() !== target.contract || sent.itemId !== target.itemId ||
+                  sent.chainId !== c.chain.chain.id || sent.email !== notice.email)
+                throw new Error();
+              confirmed = target;
+            } catch {
+              throw new Error("Reconcile B's item notification. The request was not confirmed");
+            }
+            await waiting.waitFor({ timeout: PAGE_MS });
             asked = Date.now();
             return `The page says “${await text(page, "notify-subscribed")}”`;
           },
@@ -537,7 +582,22 @@ const NOT_BOUGHT = variants("UC-05", "An item that can't be bought", [
           },
         },
         storePage(c, { name: OFF_SALE!, credits: 2 }),
-        notified(c, c.b, "the item is available", () => nowOnSale(item)),
+        { ...notified(c, c.b, "the item is available", () => nowOnSale(item)),
+          name: "B sees the item available in the bell. Email delivery is outside this check" },
+        {
+          name: "B clears the notification request for this item", part: "after", actor: "B", always: true, onFailure: "goes on",
+          async run() {
+            if (!confirmed) return "No confirmed request to clear";
+            const target = confirmed;
+            confirmed = undefined;
+            try {
+              const state = await c.notice!.read(target);
+              if (state === "absent") return "No pending request remained";
+              if (state === "pending" && await c.notice!.clear(target) === 1) return "Cleared B's confirmed request";
+            } catch { /* Leave an uncertain outcome for the operator. */ }
+            throw new Error("Reconcile B's item notification before another run");
+          },
+        },
       ];
     },
   }, `a pass that spends gas, and ${CREATOR}`),

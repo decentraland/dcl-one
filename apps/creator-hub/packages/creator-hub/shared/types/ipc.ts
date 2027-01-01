@@ -149,7 +149,9 @@ export const AI_EXTERNAL_ACCESS_REQUESTED = 'ai.externalAccessRequested';
 
 // What `ai.revertTurn` did: 'blocked' means an outside agent edited the scene after the turn
 // started, so nothing was undone (undoing would have removed the agent's edits instead).
-export type AiRevertResult = 'reverted' | 'blocked';
+// 'scene_closed' means the turn's scene is not open, or was closed since: the editor keeps its
+// undo history only while a scene is open, so nothing was undone either.
+export type AiRevertResult = 'reverted' | 'blocked' | 'scene_closed';
 
 export type AiAskExpired = { id: string };
 
@@ -340,7 +342,7 @@ export interface Ipc {
   // AI scene assistant. `ai.send` streams its result over AI_STREAM_EVENT (payload
   // AiEvent) to the calling WebContents; the returned turnId correlates the stream.
   'ai.detectProviders': (apiKeyFromEnv?: boolean) => Promise<AiProviderInfo[]>;
-  'ai.send': (path: string, params: AiSendParams) => Promise<{ turnId: string }>;
+  'ai.send': (path: string, params: AiSendParams) => Promise<{ turnId: string; stopped?: true }>;
   'ai.stop': () => Promise<void>;
   'ai.reset': (path?: string) => Promise<void>;
   // Drop one saved session's provider resume ids (deleting it from the scene's history).

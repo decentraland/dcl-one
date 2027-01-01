@@ -41,11 +41,6 @@ export function rentalPermission(land: Sold): ShopPermission {
   };
 }
 
-/** The token isn't the account's any more. */
-export class TokenMovedError extends Error {
-  override name = "TokenMovedError";
-}
-
 /** What the owner authorized in a sale's dialog, which stays however the sale ended. `byEmail`: an email account did. */
 export function StillMoves({ token, byEmail = false }: { token: Sold; byEmail?: boolean }) {
   return (

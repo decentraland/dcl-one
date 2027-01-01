@@ -54,6 +54,36 @@ function nested(m: Record<string, unknown>, parent: string, ...keys: string[]): 
 
 const cname = (m: Record<string, unknown>): string => str(m, "communityName") ?? "a community";
 
+/** Who sent a tip or a gift: the notification carries only their address. */
+function sender(m: Record<string, unknown>): string {
+  const address = str(m, "senderAddress");
+  return address ? `${address.slice(0, 6)}\u{2026}${address.slice(-4)}` : "Someone";
+}
+
+/** A tip's amount, with at most two decimals; without one when the notification carries none. */
+function tip(m: Record<string, unknown>): string {
+  const amount = Math.round(Number(m.amount) * 100) / 100;
+  return amount > 0 ? `a tip of ${amount} MANA` : "a tip";
+}
+
+const sentence = (text: string): string => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
+
+/** What a ban or its warning says: its reason, its last day (UTC) and the moderator's own words. */
+function moderation(m: Record<string, unknown>): string {
+  const reason = str(m, "reason");
+  const message = str(m, "customMessage");
+  // Milliseconds or an ISO date; a ban without an end carries null.
+  const ends = new Date((m.expiresAt ?? NaN) as number | string).getTime();
+  return [
+    reason && `Reason: ${sentence(reason)}`,
+    ends > 0 && `Until ${new Date(ends).toLocaleDateString("en-US", { dateStyle: "long", timeZone: "UTC" })}.`,
+    message && sentence(message),
+    "Contact Support for more information.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 const FRIENDSHIP_BODY: Record<string, string> = {
   social_service_friendship_request: "wants to be your friend!",
   social_service_friendship_accepted: "accepted your friend request.",
@@ -106,6 +136,28 @@ const NOTIFICATION_TEMPLATES: Record<
   community_ownership_transferred: (m) => ({
     title: "Community Ownership Transferred",
     body: `You're now the owner of ${cname(m)}.`,
+  }),
+  tip_received: (m) => ({
+    title: "New Tip received!",
+    body: `${sender(m)} sent you ${tip(m)} for one of your scenes!`,
+  }),
+  transfer_received: (m) => ({
+    title: "Gift received",
+    body: `${sender(m)} sent you something! It's on its way to your Backpack.`,
+  }),
+  banned: (m) => ({ title: "You Have Been Banned", body: moderation(m) }),
+  ban_warning: (m) => ({ title: "Policy Violation Detected", body: `Your account has been flagged. ${moderation(m)}` }),
+  ban_lifted: () => ({
+    title: "Your Access Has Been Restored",
+    body: "Your ban has been lifted, and your account is now active again.",
+  }),
+  user_banned_from_scene: (m) => ({
+    title: str(m, "placeTitle") ?? "Scene Access Restricted",
+    body: "Your access to this scene has been restricted by scene admins.",
+  }),
+  user_unbanned_from_scene: (m) => ({
+    title: str(m, "placeTitle") ?? "Scene Access Restored",
+    body: "Your access to this scene has been restored by scene admins.",
   }),
   item_discounted: (m) => ({
     title: "A favorite is on sale",
@@ -161,16 +213,21 @@ export function notificationBody(n: Notification | null | undefined): string {
   return templateFor(n)?.body ?? "";
 }
 
+const profilePath = (address: unknown, tab = ""): string | null =>
+  typeof address === "string" && /^0x[0-9a-fA-F]{40}$/.test(address) ? `/profile/${address.toLowerCase()}${tab}` : null;
+
 /**
- * Where a notification leads: its own link, or, for a friend request, which carries none, the sender's
- * profile, where the request is accepted or rejected.
+ * Where a notification leads: its own link; for a streaming one its scene, which `url` names, unless it tells that the
+ * World's scene is gone; for a friend request the sender's profile, where it is accepted or rejected; for a referral the
+ * referrer's rewards. The `url` of a referral or a World names a page this site doesn't have.
  */
 export function notificationLink(n: Notification | null | undefined): string | null {
-  const l = n?.metadata?.link;
+  const gone = n?.type === "streaming_place_updated" && n.metadata?.isWorld === true;
+  const l = n?.metadata?.link ?? (n?.type?.startsWith("streaming_") && !gone ? n.metadata?.url : undefined);
   if (typeof l === "string" && (/^https?:\/\//.test(l) || /^\/(?!\/)[a-zA-Z0-9/_?#=&.,%-]*$/.test(l))) return l;
+  if (n?.type?.startsWith("referral_")) return profilePath(n.metadata?.address, "/referral-rewards");
   if (n?.type !== "social_service_friendship_request") return null;
-  const sender = (n.metadata?.sender as { address?: unknown } | null | undefined)?.address;
-  return typeof sender === "string" && /^0x[0-9a-fA-F]{40}$/.test(sender) ? `/profile/${sender.toLowerCase()}` : null;
+  return profilePath((n.metadata?.sender as { address?: unknown } | null | undefined)?.address);
 }
 
 export function notificationImage(n: Notification | null | undefined): string | null {

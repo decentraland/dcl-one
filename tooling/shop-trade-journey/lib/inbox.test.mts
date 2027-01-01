@@ -90,6 +90,13 @@ describe("watchFor", () => {
     assert.equal(asked[0], 'LOGIN "tests@example.com" "not \\"a\\" real\\\\one"');
     assert.deepEqual(asked.slice(1), ["EXAMINE INBOX", "NOOP", `UID SEARCH UID 10:* TO "${TO}"`, "UID FETCH 10 (UID BODY.PEEK[])", "UID FETCH 11 (UID BODY.PEEK[])"]);
   });
+  it("doesn't take the code of an earlier request that comes late", async () => {
+    const dated = (ms: number, code: string) => `Date: ${new Date(Date.now() + ms).toUTCString()}\r\n` + mail({ body: `Your code is ${code}.` });
+    const { open } = server({ 10: dated(-20_000, "999999"), 11: dated(-3_000, "123456") });
+    const watch = await watchFor(INBOX, TO, { open, everyMs: 1 });
+    assert.equal((await watch.code(1000)).code, "123456");
+    watch.close();
+  });
   it("says so when none comes, and reads a mail once", async () => {
     const { asked, open } = server({ 10: mail({ body: "Welcome" }) });
     const watch = await watchFor(INBOX, TO, { open, everyMs: 1 });

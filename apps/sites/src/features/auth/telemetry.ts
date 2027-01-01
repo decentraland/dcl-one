@@ -1,4 +1,5 @@
-// from: auth@e081cc6:src/hooks/useAnalytics.ts (trackLoginClick, trackLoginSuccess with identifyUser),
+// from: auth@e081cc6:src/hooks/useAnalytics.ts (trackLoginClick, trackLoginSuccess with identifyUser,
+//       trackTermsOfServiceSuccess, trackAvatarEditSuccess),
 //       src/shared/utils/errorHandler.ts (Login Error: `error`, `context`),
 //       src/components/EmailLoginModal/useEmailOtp.ts (the OTP events), src/modules/analytics/types.ts (the names).
 // decentraland/auth is Apache-2.0.
@@ -17,8 +18,14 @@ import type { ConnectionOption } from "./login/options";
 /** Upstream's `ConnectionType`: a browser or phone wallet is web3, an email or social account web2. */
 export type LoginType = "web3" | "web2";
 
-/** Where a sign-in failed: the page's own names for its steps. */
-export type LoginErrorContext = "Social sign-in" | "Social sign-in return" | "Browser wallet sign-in" | "WalletConnect sign-in";
+/** Where a sign-in failed: the page's own names for its steps, and upstream's for asking for an email code. */
+export type LoginErrorContext =
+  | "Social sign-in"
+  | "Social sign-in return"
+  | "Browser wallet sign-in"
+  | "WalletConnect sign-in"
+  | "Error sending verification code"
+  | "Error resending OTP";
 
 /**
  * What a failure is reported as: one of a few categories, with `unknown` for the rest. A provider's own text (an OTP
@@ -39,15 +46,24 @@ export type AuthErrorCategory =
 
 /** The category of a sign-in failure, read from its code, its name and its text, here in the page. */
 export function authErrorCategory(error: unknown): AuthErrorCategory {
-  const failure = (error && typeof error === "object" ? error : {}) as { code?: unknown; name?: unknown; message?: unknown };
+  const failure = (error && typeof error === "object" ? error : {}) as {
+    code?: unknown;
+    name?: unknown;
+    message?: unknown;
+    status?: unknown;
+    unreachable?: unknown;
+  };
   if (failure.code === 4001 || failure.code === "ACTION_REJECTED") return "user_rejected";
   if (failure.code === -32002) return "pending_request";
   if (failure.code === 4200 || failure.code === -32601) return "signature_unsupported";
   if (failure.name === "ErrorUnlockingWallet") return "wallet_locked";
   if (failure.name === "TimeoutError") return "timeout";
+  // thirdweb's own text for too many codes doesn't say so.
+  if (failure.name === "ThirdwebError" && failure.status === 429) return "rate_limited";
+  if (failure.unreachable === true) return "network";
   const text = (typeof error === "string" ? error : typeof failure.message === "string" ? failure.message : "").toLowerCase();
   if (/user (rejected|denied|cancell?ed)|rejected the request|access_denied/.test(text)) return "user_rejected";
-  if (/failed to fetch|network|offline|internet connection/.test(text)) return "network";
+  if (/failed to fetch|load failed|network|offline|internet connection/.test(text)) return "network";
   if (/timed? ?out/.test(text)) return "timeout";
   if (/too many|rate limit/.test(text)) return "rate_limited";
   if (/expired/.test(text)) return "expired";
@@ -67,6 +83,10 @@ export type AuthTracker = {
   /** `OTP Verification Failure`, as the failure's category. */
   otpFailed(error: unknown): void;
   otpResent(): void;
+  /** `Terms of service success`: a new account's terms accepted and its profile saved. */
+  termsAccepted(): void;
+  /** `Avatar Edit Success`: a new account's profile saved with this look. */
+  avatarSaved(avatar: { bodyShape: string; wearables: string[] }): void;
 };
 
 const NOTHING: AuthTracker = {
@@ -76,6 +96,8 @@ const NOTHING: AuthTracker = {
   otpVerified() {},
   otpFailed() {},
   otpResent() {},
+  termsAccepted() {},
+  avatarSaved() {},
 };
 
 /** The tracker for a visitor's session id (`sid`, also Sites' anonymous id), or one that sends nothing without one. */
@@ -90,6 +112,9 @@ export function authTracker(sid: string): AuthTracker {
     otpVerified: () => client.track("OTP Verification Success", {}),
     otpFailed: (error) => client.track("OTP Verification Failure", { error: authErrorCategory(error) }),
     otpResent: () => client.track("OTP Resend", {}),
+    termsAccepted: () => client.track("Terms of service success", { is_guest: false }),
+    avatarSaved: ({ bodyShape, wearables }) =>
+      client.track("Avatar Edit Success", { is_guest: false, avatar_shape: { bodyShape, wearables } }),
   };
 }
 
@@ -117,6 +142,8 @@ function sessionTracker(): Deferred {
     otpVerified: later("otpVerified"),
     otpFailed: later("otpFailed"),
     otpResent: later("otpResent"),
+    termsAccepted: later("termsAccepted"),
+    avatarSaved: later("avatarSaved"),
   };
 }
 

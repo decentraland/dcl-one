@@ -60,8 +60,12 @@ export function getPathForFile(file: File): string {
 }
 
 // Start one turn. Its events stream over AI_STREAM_EVENT — subscribe with
-// `subscribeAiStream` before calling this. Returns the turnId that correlates them.
-export async function send(path: string, params: AiSendParams): Promise<{ turnId: string }> {
+// `subscribeAiStream` before calling this. Returns the turnId that correlates them, and `stopped`
+// when the turn was stopped before it started, so none will come.
+export async function send(
+  path: string,
+  params: AiSendParams,
+): Promise<{ turnId: string; stopped?: true }> {
   return invoke('ai.send', path, params);
 }
 

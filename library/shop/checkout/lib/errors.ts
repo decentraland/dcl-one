@@ -5,7 +5,7 @@
 
 import { AttemptError } from "../chain/attempts";
 import { isShopApiError } from "../../api/client";
-import { isWalletUnauthorizedError, isWrongNetworkError } from "../chain/wallet-network";
+import { isRelayError, isWalletUnauthorizedError, isWrongNetworkError, noFundsForFee } from "../chain/wallet-network";
 import { chainLabel } from "../../model/chain";
 import { CURRENCY } from "./currency";
 
@@ -141,8 +141,8 @@ export function friendlyError(e: unknown, fallback: string, opts: { sale?: boole
   if (opts.sale) {
     const msg = ((e as ErrLike | null)?.message ?? "").toLowerCase();
     // A wallet's or an RPC's words for a transaction whose fee it can't pay: not about the price.
-    if (!isShopApiError(e) && msg.includes("insufficient funds")) return ERROR_COPY.noFundsForFee;
-    if (isInsufficient(e)) return ERROR_COPY.insufficient;
+    if (!isShopApiError(e) && noFundsForFee(e)) return ERROR_COPY.noFundsForFee;
+    if (!isRelayError(e) && isInsufficient(e)) return ERROR_COPY.insufficient;
     if (/not for sale|not found|no active listing|404/.test(msg) || (isShopApiError(e) && e.status === 404)) return ERROR_COPY.soldOrRemoved;
     if (msg.includes("your own listing")) return ERROR_COPY.cantBuyOwn;
   }

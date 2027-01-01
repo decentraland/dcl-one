@@ -18,6 +18,7 @@ import { TranslationProvider } from '/@/components/TranslationProvider';
 import { AuthProvider } from '/@/components/AuthProvider';
 import { PageViewTracker } from '/@/components/PageViewTracker';
 import { AiSharingUploader } from '/@/hooks/useAiSharingUploader';
+import { AiTurnEvents } from '/@/hooks/useAiTurnEvents';
 
 import { AiChatWindow } from '/@/components/AiChatWindow';
 import { ConsoleWindow } from '/@/components/ConsoleWindow';
@@ -126,6 +127,7 @@ if (isAiChatWindow || isConsoleWindow) {
                 <PageViewTracker />
                 <AuthProvider>
                   <AiSharingUploader />
+                  <AiTurnEvents />
                   <RouteErrorBoundary>
                     <Routes>
                       <Route
