@@ -11,7 +11,7 @@ import { ShopHarness, fixtureHost } from "../../discovery/fixtures";
 import { createFakeChain, mintLog } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { chromeKeys } from "@/data/lib/chrome";
 import { findMinted, lookOf } from "../lib/arrivals";
-import { confirmBought, confirmGone, copiesInMyItems, followSent, forgetBought, inMyItems, startBuying, stopBuying, purchasesChangeHands, resetConfirmedForTests } from "../lib/confirmed-sales";
+import { confirmBought, confirmGone, copiesInMyItems, followSent, mayLeave, forgetBought, inMyItems, startBuying, stopBuying, purchasesChangeHands, resetConfirmedForTests } from "../lib/confirmed-sales";
 import { setRpcTransport } from "../lib/rpc";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -36,7 +36,7 @@ const parcel = nft({ contractAddress: LAND, tokenId: "77", name: "Parcel 1,2", c
 const old = nft({ contractAddress: HAT, tokenId: "1", name: "Old Hat", owner: me });
 
 /** What the server answers: the lists it has (`more`: how many are on their other pages), whether the buyer owns what they bought, and what fails. */
-const server = vi.hoisted(() => ({ list: [] as unknown[], arrived: [] as unknown[], down: false, tokenDown: false, byOwner: false, more: 0, asked: [] as Record<string, unknown>[] }));
+const server = vi.hoisted(() => ({ list: [] as unknown[], arrived: [] as unknown[], down: false, tokenDown: false, byOwner: false, pages: null as unknown[][] | null, more: 0, asked: [] as Record<string, unknown>[] }));
 vi.mock("@/data/lib/auth/shop-client", () => ({
   sitesShopClient: () => ({
     market: {
@@ -52,6 +52,7 @@ vi.mock("@/data/lib/auth/shop-client", () => ({
         if (query.tokenId && server.tokenDown) throw new Error("down");
         if (query.tokenId || query.itemId || (query.category === "ens" && query.search)) return answer(server.arrived);
         if (server.down) throw new Error("down");
+        if (server.pages) return { data: server.pages[Number(query.skip) / 48] ?? [], total: server.pages.flat().length };
         const list = answer(query.isLand ? server.list.filter((row) => (row as typeof hat).nft.category === "parcel") : query.category === "wearable" ? server.list.filter((row) => (row as typeof hat).nft.category === "wearable") : []);
         return { ...list, total: list.total + server.more };
       },
@@ -67,7 +68,7 @@ let onChain: (method: string) => Promise<void> = async () => {};
 let restore = () => {};
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  Object.assign(server, { list: [old], arrived: [], down: false, tokenDown: false, byOwner: false, more: 0, asked: [] });
+  Object.assign(server, { list: [old], arrived: [], down: false, tokenDown: false, byOwner: false, pages: null, more: 0, asked: [] });
   receipt = { status: "0x1" };
   holder = null;
   onChain = async () => {};
@@ -867,6 +868,75 @@ describe("when a token was sent away here and the server's list still has it", (
     await after(120_000);
     expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
     expect(sessionStorage.getItem(KEY)).toBeNull();
+  });
+
+  it("should leave it out once the chain has a transfer that confirms late, its dialog closed or not", async () => {
+    mayLeave(HAT_7, me);
+    holder = me;
+    open();
+    await after(180_000);
+    expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
+    holder = OTHER;
+    await after(30_000);
+    expect(await names()).toEqual(["Old Hat"]);
+    // Another node, still behind.
+    holder = me;
+    await after(60_000);
+    expect(await names()).toEqual(["Old Hat"]);
+    await after(120_000);
+    expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
+  });
+
+  it("should go on asking who has one it hides, long after, while nobody says", async () => {
+    confirmGone(HAT_7, me);
+    vi.setSystemTime(Date.now() + 60 * 60_000);
+    holder = null;
+    open();
+    await after(60_000);
+    expect(await names()).toEqual(["Old Hat"]);
+    holder = me;
+    await after(30_000);
+    expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
+  });
+
+  it("should not forget it while the list on screen still has it, whatever the token's own read says", async () => {
+    confirmGone(HAT_7, me);
+    server.arrived = [];
+    open();
+    await after(60_000);
+    expect(await names()).toEqual(["Old Hat"]);
+    expect(sessionStorage.getItem(KEY)).not.toBeNull();
+    server.list = [old];
+    await after(30_000);
+    expect(sessionStorage.getItem(KEY)).toBeNull();
+  });
+
+  it("should say one number of items on every page, and not stay on a last page it was alone on", async () => {
+    const more = (from: number, n: number) => Array.from({ length: n }, (_, i) => nft({ contractAddress: HAT, tokenId: String(from + i), name: `Hat ${from + i}`, owner: me }));
+    confirmGone(HAT_7, me);
+    server.pages = [[mine, ...more(100, 47)], more(200, 2)];
+    const first = open();
+    expect(await names()).toHaveLength(47);
+    expect(screen.getByText(/^49 items$/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /next/i }));
+    await vi.waitFor(async () => expect(await names()).toEqual(["Hat 200", "Hat 201"]));
+    expect(screen.getByText(/^49 items$/i)).toBeInTheDocument();
+    first.unmount();
+    server.pages = [more(100, 48), [mine]];
+    open("?section=wearables&page=2");
+    await vi.waitFor(async () => expect(await names()).toHaveLength(48));
+    expect(screen.getByText(/^48 items$/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /next/i })).toBeNull();
+  });
+
+  it("should read what a reload left of the others when one of them names no token", async () => {
+    sessionStorage.setItem(KEY, JSON.stringify([{ ...HAT_7, tokenId: "seven", account: me, at: Date.now() }, { ...HAT_7, account: me, at: Date.now() }]));
+    holder = null;
+    open();
+    await after(5_000);
+    holder = OTHER;
+    await after(30_000);
+    expect(await names()).toEqual(["Old Hat"]);
   });
 
   it("should show it again once it is bought back here", async () => {

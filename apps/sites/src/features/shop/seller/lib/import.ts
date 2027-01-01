@@ -49,7 +49,7 @@ export type ImportItem = Omit<ImportableListing, "listingType"> & {
 export class ImportRestrictedError extends Error {
   override name = "ImportRestrictedError";
   constructor() {
-    super("Only your own creations can be listed for credits. A token you own is a resale and keeps its MANA listing.");
+    super("Only your own creations can be listed for Credits. A token you own is a resale and keeps its MANA listing.");
   }
 }
 
@@ -346,7 +346,7 @@ export async function importListing(
   },
 ): Promise<Trade> {
   if (item.listingType !== "primary" || !item.itemId) throw new ImportRestrictedError();
-  if (!Number.isSafeInteger(priceCredits) || priceCredits < 1) throw new RangeError("A price is a whole number of credits, at least 1");
+  if (!Number.isSafeInteger(priceCredits) || priceCredits < 1) throw new RangeError("A price is a whole number of Credits, at least 1");
   const chainId = item.chainId as ChainId;
   // The relay sends only on Polygon: anywhere else the cancellation would be the wallet's to send, and pay for.
   if (opts.relayOnly && !isPolygon(chainId)) throw new Error("Moving a listing in with no fee works only on Polygon.");

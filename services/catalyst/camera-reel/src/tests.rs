@@ -757,6 +757,33 @@ fn ranking_repair_backs_off_only_after_a_clean_scan() {
     assert_eq!(pass.next_delay(false), minute);
 }
 
+/// Other areas lock the hash of a wallet: an upload that is still writing its
+/// files must not hold that key, only the one the wallet's next upload takes.
+#[tokio::test]
+async fn an_upload_holds_the_wallets_photo_lock_alone() {
+    let Some(mut s) = scratch(Settings::new(API_URL)).await else {
+        return;
+    };
+    let owner = s.owner(&random_address());
+    let hash = s.hash(&hash_bytes_v1(tag().as_bytes()));
+    let photo = image(&owner, &hash, &hash, false, "");
+    let mut upload = s.db().pool().begin().await.unwrap();
+    crate::db::Database::insert_image_within_limit_on(&mut upload, &photo, 500, None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut other = s.db().pool().begin().await.unwrap();
+    let free: (bool, bool) = sqlx::query_as(
+        "SELECT pg_try_advisory_xact_lock(hashtext($1)), \
+                pg_try_advisory_xact_lock(hashtext('camera-reel:' || $1))",
+    )
+    .bind(&owner)
+    .fetch_one(&mut *other)
+    .await
+    .unwrap();
+    assert_eq!(free, (true, false));
+}
+
 #[tokio::test]
 async fn ranking_repair_after_cutover_finds_rows_restored_while_idle() {
     let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {

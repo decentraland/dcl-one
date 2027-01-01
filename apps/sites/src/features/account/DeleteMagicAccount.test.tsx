@@ -30,6 +30,13 @@ vi.mock("@/data/lib/auth/magic-session", async (original) => ({
 }));
 vi.mock("@/data/lib/auth/session", () => ({ getIdentity: auth.getIdentity }));
 vi.mock("@/data/lib/auth/signer", () => ({ signRequest: auth.signRequest }));
+const report = vi.hoisted(() => ({ request: vi.fn(), succeeded: vi.fn(async () => {}), failed: vi.fn(async (_error: unknown) => {}) }));
+vi.mock("./accountEvents", () => ({
+  reportDeleteAccountRequest: () => {
+    report.request();
+    return { succeeded: report.succeeded, failed: report.failed };
+  },
+}));
 
 import { ACCOUNT_COPY } from "./copy";
 import { DeletionError, useMagicAccountDeletion } from "./DeleteMagicAccount";
@@ -112,6 +119,14 @@ describe("useMagicAccountDeletion", () => {
       expect((result.current.error as DeletionError).support).toBe(true);
       expect(onDeleted).not.toHaveBeenCalled();
     });
+
+    it("should report the request and then its failure with the error the member is shown", async () => {
+      const result = run();
+      await waitFor(() => expect(result.current.isError).toBe(true));
+      expect(report.request).toHaveBeenCalledOnce();
+      expect(report.failed).toHaveBeenCalledExactlyOnceWith(result.current.error);
+      expect(report.succeeded).not.toHaveBeenCalled();
+    });
   });
 
   describe("when the relay deletes the account", () => {
@@ -125,6 +140,16 @@ describe("useMagicAccountDeletion", () => {
       expect(auth.signRequest).toHaveBeenCalledWith({ signer: ADDRESS }, "DELETE", "/auth-api/accounts", { didToken: "did-token" });
       expect(fetchMock).toHaveBeenCalledWith("/auth-api/accounts", { method: "DELETE", headers: { "x-signed": "yes" } });
       expect(onDeleted).toHaveBeenCalledOnce();
+    });
+
+    it("should report the request before the deletion is asked for and its success before the account is signed out", async () => {
+      const result = run();
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(report.request).toHaveBeenCalledOnce();
+      expect(report.request.mock.invocationCallOrder[0]).toBeLessThan(auth.getIdToken.mock.invocationCallOrder[0]!);
+      expect(report.succeeded).toHaveBeenCalledOnce();
+      expect(report.failed).not.toHaveBeenCalled();
+      expect(report.succeeded.mock.invocationCallOrder[0]).toBeLessThan(onDeleted.mock.invocationCallOrder[0]!);
     });
   });
 });

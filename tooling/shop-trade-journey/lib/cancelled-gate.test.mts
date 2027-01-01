@@ -133,15 +133,15 @@ it("distinguishes a fresh approval from an existing permission and repeats an in
 });
 
 it("cuts redirects, duplicate POSTs, another host, a frame and raw broadcasts across the context", async () => {
-  for (const mode of ["success", "redirect", "host", "frame", "raw", "other", "second tab", "closed", "changed fork"]) {
+  for (const mode of ["success", "redirect", "lost", "host", "frame", "raw", "other", "second tab", "closed", "changed fork"]) {
     let handler!: (route: Route) => Promise<void>;
     let tabs = 1, fetches = 0, fulfilled = 0;
     const frame = {}, page = { url: () => origin, isClosed: () => false, mainFrame: () => frame };
     const context = { on() {}, pages: () => Array(tabs).fill(page), routeWebSocket() {},
       route(_: string, fn: typeof handler) { handler = fn; } };
     const wallet = { holds: true, chainId: () => AMOY.chain.id, address: buyer } as Person["wallet"];
-    const cut: string[] = [];
-    const lock = await protectPurchase({ context, page, wallet, address: buyer, cut, relayed: [] } as unknown as Person, run);
+    const cut: string[] = [], relayed: Promise<unknown>[] = [];
+    const lock = await protectPurchase({ context, page, wallet, address: buyer, cut, relayed } as unknown as Person, run);
     if (mode === "success") {
       const held = await protectPurchase({ context: { ...context, route() {} }, page, wallet, address: buyer, cut, relayed: [] } as unknown as Person,
         localSettings("UC-12i", env, seller, buyer));
@@ -169,11 +169,14 @@ it("cuts redirects, duplicate POSTs, another host, a frame and raw broadcasts ac
         assert.equal(o.maxRedirects, 0);
         assert.equal(o.maxRetries, 0);
         fetches++;
+        if (mode === "lost") throw new Error("socket hang up");
         return { status: () => mode === "redirect" ? 307 : 400, json: async () => ({ not_sent: true, message: signature }) };
       },
       abort: async () => {}, fulfill: async () => { fulfilled++; },
     } as unknown as Route);
     await attempt();
+    assert.deepEqual(await Promise.all(relayed.map(x => Promise.race([x, new Promise(done => setImmediate(done, "still waiting"))]))),
+      ["success", "redirect", "lost"].includes(mode) ? [null] : []);
     if (mode === "success") {
       assert.equal(cut.length, 0);
       assert.match(lock.state.answer, /400, not_sent=true/);
@@ -183,7 +186,7 @@ it("cuts redirects, duplicate POSTs, another host, a frame and raw broadcasts ac
       assert.deepEqual(cut, ["The Shop sent the purchase to the relay twice"]);
     }
     assert.ok(cut.length);
-    assert.equal(fetches, mode === "success" || mode === "redirect" ? 1 : 0);
+    assert.equal(fetches, ["success", "redirect", "lost"].includes(mode) ? 1 : 0);
     assert.equal(fulfilled, mode === "success" ? 1 : 0);
   }
 });

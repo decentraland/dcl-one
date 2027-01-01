@@ -86,6 +86,8 @@ export type PaymentPanelProps = {
    * An email account pays this MANA on Ethereum from its own address: Buy opens that purchase. `underWay`: one is on its way, and Buy shows it.
    */
   onEthereum?: { open(): void; underWay: boolean } | null;
+  /** The creator's own sale: its price and stock, with nothing to buy. */
+  own?: boolean;
   /** The page still follows a purchase of this that another sign-in sent here: Buy waits for it. */
   buyWaits?: boolean;
 };
@@ -198,6 +200,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
   const buyLabel = current.method === "credits" ? t("itemDetail.buyWithCredits") : t("itemDetail.buyWithMana");
 
   const stock = props.stock ?? null;
+  const own = !!props.own;
   const inDialog = !!props.onBuyNow;
   const sale = current.method === "credits" ? (props.sale ?? null) : null;
   const resale = props.resale ?? null;
@@ -208,7 +211,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
   const needsWallet = session.kind === "web2" && current.method === "mana" && current.state.kind === "walletRequired";
   const onEthereum = needsWallet ? (props.onEthereum ?? null) : null;
   const signsInFirst = !!wallet.signsInFirst && current.method === "mana";
-  const priceOnly = signsInFirst ? !wallet.onSignIn : needsWallet && !onEthereum;
+  const priceOnly = own || (signsInFirst ? !wallet.onSignIn : needsWallet && !onEthereum);
   // Signed out, a price in MANA only (a resale) asks to sign in first: what the account can pay with isn't known until then.
   const signInForMana = session.kind === "signedOut" && current.method === "mana" && current.state.kind === "walletRequired" && !!wallet.onSignIn;
   const cartDisabled = props.atStockCap || props.canAdd === false || needsWallet;
@@ -314,6 +317,11 @@ export default function PaymentPanel(props: PaymentPanelProps) {
               <span className="shop-pay__stock">
                 {stockText(stock)}
               </span>
+              {own && stock.supply === 0 ? (
+                <span className="shop-pay__caption" data-testid="out-of-stock">
+                  {t("itemDetail.outOfStock")}
+                </span>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -324,7 +332,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
             {t("assetCard.unitsLeftAtThisPrice", { count: sale.unitsLeft })}
           </p>
         ) : null}
-        {rows.length > 1 && !inDialog ? (
+        {rows.length > 1 && !inDialog && !own ? (
           <fieldset className="shop-pay__options">
             <legend>{t("itemDetail.payWith")}</legend>
             {rows.map((row) => (
@@ -347,7 +355,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
         ) : null}
       </div>
 
-      {inDialog ? null : (
+      {own || inDialog ? null : (
         <>
           {outage ? (
             <Alert tone="warning" data-testid="payment-outage" actions={retryPrice}>

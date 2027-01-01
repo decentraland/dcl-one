@@ -2014,7 +2014,12 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
                 let waiting: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'content.deployments'::regclass AND NOT granted AND mode = 'AccessShareLock')",
+                    // Scratch databases cloned from the same template share relation OIDs.
+                    // A reader blocked in another clone says nothing about this pass.
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks
+                     WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                       AND relation = 'content.deployments'::regclass
+                       AND NOT granted AND mode = 'AccessShareLock')",
                 ).fetch_one(&pool).await.unwrap();
                 if waiting { break; }
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -2387,6 +2392,7 @@ mod tests {
             sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS (SELECT 1 FROM pg_locks
                  WHERE locktype = 'advisory' AND mode = 'ShareLock' AND NOT granted
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
                    AND (classid::bigint << 32 | objid::bigint) = $1)",
             )
             .bind(SNAPSHOT_ROWS_LOCK)

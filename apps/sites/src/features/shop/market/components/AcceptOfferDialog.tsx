@@ -35,7 +35,7 @@ import { emailTradingStopped, inAppFailureText, useEmailTrading } from "../email
 import { CANT_COMPLETE, MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
 import { ReportedTokenError } from "../lib/reported";
 import { ApprovalNotShownError, hasApproval } from "../lib/trades";
-import { earlierUntold, declined, failureFor, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
+import { earlierUntold, declined, failureFor, isTxPending, isTxReverted, TokenMovedError, type WaitOptions } from "../lib/tx";
 import { BidderShortError, acceptablePrice, acceptBid, acceptPreparedOffer, authorizeAcceptance, isBidTrade, OfferChangedError, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, offerPayment, OfferUnsupportedError, readBidderShort, TokenListedError, type AcceptStep, type BidderShort } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { reserveOfferAccept, tokenKey } from "../store/cancelledOffers";
@@ -43,8 +43,9 @@ import { EmailPermissionNote } from "./EmailPermissionNote";
 import { manaNetworkOf, useRelaysOnly, useShopProvider } from "./kit";
 import { PayFeeBody, payOffer, type PayOffer } from "./payFee";
 import { retryOf, TryAgainBody } from "./tryAgain";
+import { mayLeave } from "../lib/confirmed-sales";
 import { forgetSold, OfferReview, useOwnListing } from "./offerReview";
-import { salePermission, StillMoves, TokenMovedError } from "./saleAuthorization";
+import { salePermission, StillMoves } from "./saleAuthorization";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
 import { BlockedBody, DialogHint, DialogLead, OthersWriteDialog, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useOwnWrite, useSignerBlock, type Block } from "./tokenDialog";
 import { usePreparedOffer } from "./usePreparedOffer";
@@ -64,8 +65,8 @@ type Phase =
   /** The wallet or the relay was asked and its answer was lost. `relayed`: the relay had the step, so no wallet's activity shows it. */
   | { kind: "unknown"; wait?: string; step: AcceptStep; relayed?: boolean }
   /** `retry`: the same offer can be accepted again. `at`: from the step it failed in. */
-  /** `busy`: another request for it is being made, so it isn't known yet that it failed. */
-  | { kind: "error"; message: ReactNode; retry: boolean; at?: At; busy?: boolean }
+  /** `busy`: another request for it is being made, so it isn't known yet that it failed. `left`: the token left, maybe to this offer's bidder. */
+  | { kind: "error"; message: ReactNode; retry: boolean; at?: At; busy?: boolean; left?: boolean }
   /** The relay sent nothing of `step`, and its owner may send it from the wallet and pay the fee. */
   | { kind: "pays"; step: AcceptStep; offer: PayOffer; at?: At }
   /** An earlier one may still run: this one goes only if its owner chooses to try again. */
@@ -73,6 +74,9 @@ type Phase =
   /** The offer isn't the one shown any more, or not open: nothing was asked of the wallet. */
   | { kind: "gone"; title: string; message: string }
   | { kind: "done"; txHash: string };
+
+/** It may have left by an acceptance from another device: it isn't said that the offer wasn't accepted. */
+const tokenLeft = (token: TokenRecord): Phase => ({ kind: "error", retry: false, left: true, message: <><TokenNameText token={token} /> isn&apos;t in this account anymore.</> });
 
 const EMAIL_ACCEPT_OFF = "Accepting offers from this account isn't available right now.";
 
@@ -128,7 +132,7 @@ function emailAcceptFailure(thrown: unknown, step: AcceptStep, token: TokenRecor
   if (error instanceof OfferChangedError || error instanceof OfferMismatchError) return gone("This offer changed", "It isn't the offer you reviewed anymore, so it wasn't accepted.");
   const failed = (message: ReactNode, retry = true): Phase => ({ kind: "error", retry, message });
   if (error instanceof EmailTradingOffError) return failed(EMAIL_ACCEPT_OFF, false);
-  if (error instanceof TokenMovedError) return failed(<><TokenNameText token={token} /> isn&apos;t in this account anymore.</>, false);
+  if (error instanceof TokenMovedError) return tokenLeft(token);
   if (error instanceof MetaTransactionError) {
     if (error.code === "sale_price_too_low") return failed(`This offer is too low to accept with no network fee. ${permissionGiven ? "You" : "Nothing was sent and you"} still have your item.`, false);
     const limit = relayLimitText(error);
@@ -170,7 +174,7 @@ function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenR
   if (error instanceof OfferMismatchError) return gone("This offer changed", error.message);
   if (reportedText(error) === ERROR_COPY.reported) return gone("Offer can't be accepted", REPORTED_LINE);
   const failed = (message: ReactNode): Phase => ({ kind: "error", retry: true, message });
-  if (error instanceof TokenMovedError) return { kind: "error", retry: false, message: <><TokenNameText token={token} /> isn&apos;t in this account anymore.</> };
+  if (error instanceof TokenMovedError) return tokenLeft(token);
   // It starts in a moment: a later try may find it in effect.
   if (error instanceof OfferNotYetEffectiveError) return failed(uncheckedText(permissionGiven));
   const offer = payOffer(error);
@@ -372,7 +376,11 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
         permissionGiven = false;
         setStays(false);
       };
-      const onSubmitted = () => setPhase({ kind: "working", step: "accept", sent: true, at });
+      const onSubmitted = () => {
+        // From here the pages of the token ask who has it, whether this dialog sees it confirm or not.
+        mayLeave(token, openedAs);
+        setPhase({ kind: "working", step: "accept", sent: true, at });
+      };
       let txHash: string;
       if (reviewed) {
         const pressed = liveWhile(attempts.begin(exit), reviewed.signedIn);
@@ -454,6 +462,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       // An acceptance that went out, or may have, is never sent again from this page. A permission alone sends no acceptance.
       if ((ended.kind === "pending" || ended.kind === "unknown") && ended.step === "accept") hold.sent();
       else hold.release();
+      if (ended.kind === "unknown" && ended.step === "accept") mayLeave(token, openedAs);
       // Once it was authorized, another try is the sale's step, which reads the permission again: authorizing isn't asked for twice.
       // Found missing since, it starts at the first step again. What changed since it was opened is reviewed again.
       setPhase(ended.kind === "error" || ended.kind === "pays" || ended.kind === "warned" ? { ...ended, at: error instanceof AttemptStaleError ? undefined : at && (permissionGiven ? "action" : "authorize") } : ended);
@@ -649,7 +658,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
         </PendingBody>
       ) : null}
 
-      {phase.kind === "error" ? <ErrorBody headline={phase.busy ? "" : "The offer wasn't accepted."} message={phase.message} closeLabel={!phase.retry ? "Close" : undefined} onClose={onClose} onRetry={phase.retry ? () => setPhase(phase.at ? { kind: "steps", at: phase.at } : { kind: "review" }) : undefined} /> : null}
+      {phase.kind === "error" ? <ErrorBody headline={phase.busy || phase.left ? "" : "The offer wasn't accepted."} message={phase.message} closeLabel={!phase.retry ? "Close" : undefined} onClose={onClose} onRetry={phase.retry ? () => setPhase(phase.at ? { kind: "steps", at: phase.at } : { kind: "review" }) : undefined} /> : null}
 
       {phase.kind === "gone" ? (
         <TokenDoneBody testId="shop-accept-gone" failed text={phase.message}>

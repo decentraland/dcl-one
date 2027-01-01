@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { decodeFunctionData, type Hex } from "viem";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
@@ -17,6 +17,7 @@ import { payTheFee } from "./payFee.testing";
 import { RpcError } from "../lib/rpc";
 import { WalletAccountChangedError } from "../lib/tx";
 import { fakeChain, fakeShop, fakeWallet, noWait } from "../testing";
+import { resetConfirmedForTests } from "../lib/confirmed-sales";
 import { TransferDialog } from "./TransferDialog";
 
 const TO = `0x${"c3".repeat(20)}`;
@@ -73,7 +74,38 @@ async function confirm(fee = "Your wallet pays the network fee on Ethereum.", to
   fireEvent.click(transfer);
 }
 
+/** What this tab keeps of what was sent from it. */
+const kept = () => (JSON.parse(sessionStorage.getItem("dcl-shop-sent:v1") ?? "[]") as { tokenId: string; account: string }[]).map(({ tokenId, account }) => [tokenId, account]);
+
 describe("TransferDialog", () => {
+  beforeEach(() => {
+    resetConfirmedForTests();
+    sessionStorage.clear();
+  });
+
+  it("should have its pages ask who has the token once it went out, before it confirms", async () => {
+    const { wallet } = await ready({ network: { pending: all } });
+    await confirm();
+    await screen.findByTestId("shop-transfer-pending");
+    expect(kept()).toEqual([["66", wallet.address.toLowerCase()]]);
+  });
+
+  it("should have them ask too when nobody knows whether it went out, and not when it didn't", async () => {
+    const { wallet } = await ready();
+    const ask = wallet.request.bind(wallet);
+    wallet.failNext("eth_sendTransaction", Object.assign(new Error("User rejected the request."), { code: 4001 }));
+    await confirm();
+    await screen.findByRole("alert");
+    expect(kept()).toEqual([]);
+    wallet.request = async (request: { method: string; params?: unknown }) => (request.method === "eth_sendTransaction" ? null : ask(request as never));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    const transfer = within(await screen.findByTestId("shop-transfer-confirm")).getByRole("button", { name: "Transfer" });
+    await waitFor(() => expect(transfer).toBeEnabled());
+    fireEvent.click(transfer);
+    await screen.findByTestId("shop-transfer-unknown");
+    expect(kept()).toEqual([["66", wallet.address.toLowerCase()]]);
+  });
+
   it("should wait for the wallet, then for the network, and say where the NAME went", async () => {
     const { wallet, onClose } = await ready();
     let answer: (() => void) | null = null;

@@ -507,6 +507,8 @@ describe("the activity page", () => {
       ["processing", null, "credited", "Completed"],
       ["credited", null, "reversed", "Reversed"],
       ["credited", null, "partially_reversed", "Partly reversed"],
+      ["unavailable", "Couldn't reopen it right now.", "initiated", "Unfinished"],
+      ["unavailable", null, "processing", "Processing"],
     ])("answered %s, opens no page and says %s of an order now %s", async (status, text, now, pill) => {
       const openExternal = vi.fn();
       let listed = "initiated";
@@ -519,6 +521,7 @@ describe("the activity page", () => {
           userCreditOrders: reads,
           resumePackOrder: () => {
             listed = now;
+            if (status === "unavailable") return { status: 502, body: { error: "stripe" } };
             return { status: 409, body: { ok: false, error: "order is no longer payable", status } };
           },
           sales: () => ({ data: [], total: 0 }),
