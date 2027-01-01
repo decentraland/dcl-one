@@ -123,8 +123,11 @@ pub(crate) async fn user_credits_body(
         .await?;
     let spendable = state.credits.spendable_on(&mut tx, wallet).await?;
     let held = Credits::held_on(&mut *tx, wallet).await?;
+    let unused_cents = held.as_ref().map_or(0, |held| held.cents);
+    let lacking = UsdCents::new(spendable.lacking_cents(unused_cents)).credits_ceil();
     let mut response =
         user_credits_response(spendable.spendable_cents(), held, state.card_purchases());
+    response.usd.owed_credits = Some(lacking).filter(|credits| *credits > 0);
     let blocked = Credits::claim_blocked_on(&mut *tx, wallet).await?;
     tx.commit().await?;
     if blocked {
@@ -153,6 +156,7 @@ fn user_credits_response(
             balance_cents: cents.get(),
             credits: cents.credits_floor(),
             held,
+            owed_credits: None,
         },
         card_purchases,
     }

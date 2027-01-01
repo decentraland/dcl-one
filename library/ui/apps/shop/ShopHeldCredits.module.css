@@ -47,3 +47,16 @@
 .caveat {
   color: var(--dcl-text-secondary);
 }
+
+/* Where the Shop's bar wraps, its first chip is at the left edge. */
+@media (max-width: 900px) {
+  .panel {
+    right: auto;
+    left: 0;
+  }
+
+  .root + .root .panel {
+    right: 0;
+    left: auto;
+  }
+}

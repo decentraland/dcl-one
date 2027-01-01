@@ -4,7 +4,9 @@ import type { HeldOut } from "./HeldOut";
 /**
  * The USD block (upstream `get-user-credits.ts`): `balanceCents` is the
  * SPENDABLE balance (the live pledges already subtracted), `credits` its
- * floor, `held` the pledges themselves when there are any (what the Shop's
- * credits page shows as "on hold").
+ * floor, `held` the pledges not used yet when there are any (what the Shop's
+ * credits page shows as "on hold"). `owedCredits`, this node's own field, is
+ * what the wallet has to add to cover the credits it used, when its balance
+ * does not.
  */
-export type UsdCredits = { balanceCents: bigint, credits: number, held?: HeldOut, };
+export type UsdCredits = { balanceCents: bigint, credits: number, held?: HeldOut, owedCredits?: number, };

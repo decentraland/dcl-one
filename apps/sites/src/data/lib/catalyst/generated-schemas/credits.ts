@@ -263,6 +263,7 @@ export const UsdCreditsSchema = z.object({
   balanceCents: z.coerce.bigint(),
   credits: z.number(),
   held: HeldOutSchema.optional(),
+  owedCredits: z.number().optional(),
 });
 
 export const UserCreditItemSchema = z.object({

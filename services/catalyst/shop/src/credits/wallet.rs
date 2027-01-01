@@ -93,7 +93,7 @@ impl Credits {
     /// chain, so the operator's block, which refuses new pledges, does not
     /// hold it back. Nor do the wallet's other open pledges when the credit
     /// `was_held`: its price was set aside beside theirs. A debit that had no
-    /// hold leaves them covered.
+    /// hold leaves them covered. A debit the balance refuses writes nothing.
     pub(crate) async fn settle_in_tx(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -119,6 +119,36 @@ impl Credits {
             });
         }
         let amount = amount.as_str();
+        let current = sqlx::query(
+            "SELECT available::text AS available, \
+                    (available - COALESCE(( \
+                         SELECT SUM(usd_cents) FROM credits.authorizations \
+                         WHERE address = $1 AND status IN ('authorized', 'retired') AND NOT $4 \
+                     ), 0)::numeric / $3::numeric >= $2::numeric) AS sufficient, \
+                    LEAST(earned_available, $2::numeric)::text AS earned_spent, \
+                    ($2::numeric - LEAST(earned_available, $2::numeric))::text AS paid_spent \
+             FROM credits.wallets WHERE address = $1 FOR UPDATE",
+        )
+        .bind(address)
+        .bind(amount)
+        .bind(UsdCents::CENTS_PER_CREDIT)
+        .bind(was_held)
+        .fetch_optional(&mut **tx)
+        .await?;
+
+        let current = current.filter(|row| row.get("sufficient"));
+        // The ledger may have this debit already, whatever is left.
+        if current.is_none() {
+            let made: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM credits.idempotency WHERE scope = 'spend' AND idempotency_key = $1)",
+            )
+            .bind(idempotency_key)
+            .fetch_one(&mut **tx)
+            .await?;
+            if !made {
+                return Err(ApiError::payment_required("insufficient credits balance"));
+            }
+        }
         if let Some(key) = idempotency_key {
             let claimed = sqlx::query(
                 "INSERT INTO credits.idempotency \
@@ -162,30 +192,9 @@ impl Credits {
             }
         }
 
-        let current = sqlx::query(
-            "SELECT available::text AS available, \
-                    (available - COALESCE(( \
-                         SELECT SUM(usd_cents) FROM credits.authorizations \
-                         WHERE address = $1 AND status IN ('authorized', 'retired') AND NOT $4 \
-                     ), 0)::numeric / $3::numeric >= $2::numeric) AS sufficient, \
-                    LEAST(earned_available, $2::numeric)::text AS earned_spent, \
-                    ($2::numeric - LEAST(earned_available, $2::numeric))::text AS paid_spent \
-             FROM credits.wallets WHERE address = $1 FOR UPDATE",
-        )
-        .bind(address)
-        .bind(amount)
-        .bind(UsdCents::CENTS_PER_CREDIT)
-        .bind(was_held)
-        .fetch_optional(&mut **tx)
-        .await?;
-
         let Some(current) = current else {
             return Err(ApiError::payment_required("insufficient credits balance"));
         };
-        let sufficient: bool = current.get("sufficient");
-        if !sufficient {
-            return Err(ApiError::payment_required("insufficient credits balance"));
-        }
         let earned_spent: String = current.get("earned_spent");
         let paid_spent: String = current.get("paid_spent");
 

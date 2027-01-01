@@ -38,10 +38,11 @@
 //!   expiry is not proof a signed credit went unused), a later log debits
 //!   the remainder it spent at the credit's oracle rate. A replay finds the
 //!   settlement row and moves nothing; a debit the balance cannot cover
-//!   rolls back and is reported, and every later pass and the reconciler's
-//!   full pass retry it. The fold starts at the first log still owed or at
-//!   `folded_block - REREAD_BLOCKS`, whichever is lower, and at the start of
-//!   the log in a process's first pass, which does not know what is owed.
+//!   writes nothing and is reported, the wallet's later ones wait behind it,
+//!   and every later pass and the reconciler's full pass retry them. A pass
+//!   reads the logs still owed by their keys and the rest from
+//!   `folded_block - REREAD_BLOCKS` on. A process's first pass under a lease
+//!   does not know what is owed: it reads the log from its start.
 //! - the publish: `folded_block = last_block = target` with the target's
 //!   chain time, only when the finalized head moved at most
 //!   [`HEAD_LAG_BLOCKS`] during the pass and no stop block holds the index
@@ -55,12 +56,13 @@
 //! past the credit's expiry; a node without the index reads nothing, so it
 //! expires no pledge).
 
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use alloy_primitives::U256;
 use anyhow::{Context, bail};
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
+use parking_lot::Mutex;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 
@@ -806,19 +808,6 @@ pub async fn fold(
     super::settlement::settle(credits, chain_id, contract, since, through).await
 }
 
-/// [`fold`] under the index job's lease (`settlement::settle_fenced`), with
-/// the headroom still unpaid.
-async fn fold_fenced(
-    credits: &Credits,
-    chain_id: i64,
-    contract: &str,
-    since: i64,
-    through: i64,
-    fence: Option<&crate::jobs::Fence>,
-) -> Result<super::settlement::Settled, ApiError> {
-    super::settlement::settle_fenced(credits, chain_id, contract, since, through, true, fence).await
-}
-
 /// What one pass did; the job trace and the tests read it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PassOutcome {
@@ -831,10 +820,19 @@ pub struct PassOutcome {
     pub paused: bool,
     pub consumed: usize,
     pub failed: usize,
-    /// Logs left for later behind an earlier, unsettled use of their credit
-    /// (`settlement::DEFERRED`): the pass that settles that one settles them.
+    /// Logs left for later behind a refused debit of their wallet or an
+    /// unsettled use of their credit (`settlement::DEFERRED`).
     pub deferred: usize,
     pub published: bool,
+}
+
+/// What this process's last fold left unsettled, in log order.
+#[derive(Clone)]
+struct Owed {
+    /// The lease acquisition it ran under. Under another one the log may have
+    /// changed below the published fold meanwhile.
+    generation: Option<i64>,
+    logs: Vec<super::settlement::LogKey>,
 }
 
 /// The index state: the ONE pool and client, the credits component the fold
@@ -846,12 +844,8 @@ pub struct UsageIndex {
     pub credits: Credits,
     span: AtomicU64,
     ceiling: AtomicU64,
-    /// Every log at or below this block is settled: the next fold starts here,
-    /// or lower when it reads the last blocks again. `-1` until a fold of this
-    /// process has read the whole log. Another process that takes the lease
-    /// meanwhile leaves nothing below it: it folds from the same
-    /// `folded_block`, less [`REREAD_BLOCKS`], or lower.
-    settled_through: AtomicI64,
+    /// `None` until a fold of this process has read the whole log.
+    owed: Mutex<Option<Owed>>,
     replay_requested: AtomicBool,
     chain_checked: AtomicBool,
     /// The NAME executor the registry pairs with this index's manager
@@ -883,7 +877,7 @@ impl UsageIndex {
             credits,
             span: AtomicU64::new(INITIAL_SPAN),
             ceiling: AtomicU64::new(MAX_SPAN),
-            settled_through: AtomicI64::new(-1),
+            owed: Mutex::new(None),
             replay_requested: AtomicBool::new(false),
             chain_checked: AtomicBool::new(false),
             name_executors,
@@ -1229,30 +1223,34 @@ impl UsageIndex {
             return Ok(outcome);
         }
         let target_col = block_column(target)?;
-        // `-1`, the full pass, before a first fold and in a process's first.
-        let since = row
-            .folded_block
-            .map_or(-1, |folded| {
-                (folded - REREAD_BLOCKS).min(self.settled_through.load(Ordering::Relaxed))
-            })
-            .clamp(-1, target_col);
-        let settled = fold_fenced(
+        let fence = ctx.and_then(JobContext::fence);
+        let generation = fence.map(crate::jobs::Fence::generation);
+        // The full pass, `-1`, before a first fold and in this lease's first.
+        let known = self.owed.lock().clone();
+        let (owed, since) = match (known, row.folded_block) {
+            (Some(owed), Some(folded)) if owed.generation == generation => {
+                (owed.logs, (folded - REREAD_BLOCKS).clamp(-1, target_col))
+            }
+            _ => (Vec::new(), -1),
+        };
+        let settled = super::settlement::settle_fenced(
             &self.credits,
             settings.chain_id,
             contract,
-            since,
-            target_col,
-            ctx.and_then(JobContext::fence),
+            super::settlement::Fold {
+                owed: &owed,
+                since,
+                through: target_col,
+                headroom: true,
+            },
+            fence,
         )
         .await
         .map_err(|e| anyhow::anyhow!("folding the usages: {e}"))?;
-        // The last blocks can still gain a log: they are read again.
-        let settled_through = settled
-            .unsettled_from
-            .map_or(i64::MAX, |block| block - 1)
-            .min(target_col - REREAD_BLOCKS);
-        self.settled_through
-            .store(settled_through, Ordering::Relaxed);
+        *self.owed.lock() = Some(Owed {
+            generation,
+            logs: settled.unsettled,
+        });
         let diffs = settled.diffs;
         outcome.consumed = diffs.iter().filter(|d| d.consumed && !d.replayed).count();
         outcome.failed = diffs

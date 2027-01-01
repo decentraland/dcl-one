@@ -46,8 +46,8 @@ export type HeldCredits = {
  */
 export type CardPurchases = "open" | "paused";
 
-/** The `usd` block of a credits read. */
-export type UsdBlock = { balanceCents: UsdCents; credits: number; held?: HeldCredits };
+/** The `usd` block of a credits read. `owedCredits`: what the wallet has to add to cover the credits it already used. */
+export type UsdBlock = { balanceCents: UsdCents; credits: number; held?: HeldCredits; owedCredits?: number };
 
 /**
  * The `usd` block with the read's own `cardPurchases`, decoded: a node that has no card switch sends none, and card
@@ -129,13 +129,14 @@ function decodeHeld(v: unknown): HeldCredits | undefined {
   };
 }
 
-/** The `usd` block: whole credits are the balance's floor; `held` only when something is held. */
+/** The `usd` block: whole credits are the balance's floor; `held` only when something is held, `owedCredits` when owed. */
 export function decodeUsdBalance(v: unknown): UsdBlock {
   const u = obj(v);
   if (!u) return { balanceCents: ZERO_CENTS, credits: 0 };
   const balanceCents = cents(u.balanceCents);
   const held = decodeHeld(u.held);
-  return { balanceCents, credits: creditsFloor(balanceCents), ...(held ? { held } : {}) };
+  const owedCredits = num(u.owedCredits);
+  return { balanceCents, credits: creditsFloor(balanceCents), ...(held ? { held } : {}), ...(owedCredits > 0 ? { owedCredits } : {}) };
 }
 
 export function decodeUserCredits(v: unknown): UserCreditsResponse {

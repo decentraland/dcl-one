@@ -272,8 +272,10 @@ pub struct CreditsTotals {
 
 /// The USD block (upstream `get-user-credits.ts`): `balanceCents` is the
 /// SPENDABLE balance (the live pledges already subtracted), `credits` its
-/// floor, `held` the pledges themselves when there are any (what the Shop's
-/// credits page shows as "on hold").
+/// floor, `held` the pledges not used yet when there are any (what the Shop's
+/// credits page shows as "on hold"). `owedCredits`, this node's own field, is
+/// what the wallet has to add to cover the credits it used, when its balance
+/// does not.
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "credits/"))]
 pub struct UsdCredits {
@@ -284,4 +286,7 @@ pub struct UsdCredits {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub held: Option<super::history::HeldOut>,
+    #[serde(rename = "owedCredits", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub owed_credits: Option<i64>,
 }

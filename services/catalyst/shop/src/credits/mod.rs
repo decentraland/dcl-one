@@ -1244,8 +1244,8 @@ impl State {
             .filter(|d| !d.consumed && d.kind != settlement::DEFERRED)
             .map(|d| d.credit_id.as_str())
             .collect();
-        // In this full pass a log is deferred only behind an earlier log of
-        // its credit that could not be debited, which `unpaid` reports.
+        // In this full pass a log is deferred only behind an earlier debit of
+        // its wallet that was not made, which `unpaid` reports.
         let deferred: Vec<&str> = diffs
             .iter()
             .filter(|d| d.kind == settlement::DEFERRED)
@@ -1255,7 +1255,7 @@ impl State {
             tracing::warn!(
                 count = deferred.len(),
                 credit_ids = ?deferred,
-                "reconcile: CreditUsed events left behind an earlier use of their credit that is not settled"
+                "reconcile: CreditUsed events left behind an earlier debit of their wallet that was not made"
             );
         }
         if !unpaid.is_empty() {

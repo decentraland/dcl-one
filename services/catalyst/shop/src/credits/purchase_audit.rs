@@ -12,7 +12,7 @@
 //!   (`credits.usage_settlements`, credits × 10): the credit's charged price
 //!   on its first use (with the headroom that use consumed, once debited), the
 //!   remainder charge on a later one. A log whose debit has not landed yet
-//!   (the reconciler retries it) adds nothing.
+//!   (each settlement pass retries it) adds nothing.
 //! - `consumedUsdCents` values each credit's wei at that credit's own oracle
 //!   rate, summed exactly and rounded once. A credit with no recorded rate
 //!   values its consumption at 0.

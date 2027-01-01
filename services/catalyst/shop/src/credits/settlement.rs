@@ -26,14 +26,15 @@
 //!   (`credit-used:<salt>:headroom`): the purchase's hold covers the charge
 //!   alone, so when the wallet cannot cover that part the charge is debited
 //!   and settled without it, the part stays on the row (`unpaid_credits`)
-//!   and every later index pass retries it ([`settle_unpaid_headroom`]).
+//!   and every later index pass retries it ([`UNPAID_HEADROOM_SQL`]).
 //!   A first log the index finds after a later one settled as the purchase
 //!   debits what the two cost in the order of the chain, less that purchase.
 //!   The authorization becomes `consumed` whatever it was (`retired`,
 //!   `released`, `expired`: a cancel or an expiry is not proof a signed
 //!   credit went unused), and its hash is queued for revocation. A debit the
-//!   balance cannot cover rolls back and is retried by every later index
-//!   pass, and by the reconciler's full pass. A credit used after its hold
+//!   balance cannot cover writes nothing and is retried by every later index
+//!   pass, and by the reconciler's full pass; the later debits of its wallet
+//!   wait behind it. A credit used after its hold
 //!   was released or expired, one consumed near its MANA cap, and one its
 //!   wallet cannot cover each queue an alert (`alerts.rs`): the first two in
 //!   the settlement's transaction, the last once that rolled back.
@@ -53,6 +54,7 @@
 //!   `pending` row is retried until its credit expires, then closed `failed`
 //!   ([`close_expired`]): an expired credit can no longer be spent.
 
+use std::collections::HashSet;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -96,7 +98,7 @@ const REVOCATION_DEAD_CONFIRM_SECS: u32 = 600;
 /// is not evidence: it is logged and left for manual reconciliation.
 const REVOCATION_DEAD_RELEASE_MAX_AGE_DAYS: i32 = 7;
 /// Logs one settlement statement lists (keyset over the log key).
-const SETTLE_BATCH: i64 = 200;
+const SETTLE_BATCH: u8 = 200;
 
 /// The registry's Polygon CreditsManager. Keep historical payment evidence
 /// recognizable regardless of which service now signs for the contract.
@@ -632,21 +634,46 @@ struct Candidate {
     sender: String,
     value_wei: String,
     tx_hash: String,
+    /// The authorization's: the wallet that pays, its state and its charge.
+    address: String,
+    status: String,
+    usd_cents: i64,
 }
 
-const CANDIDATES_SQL: &str = "SELECT u.block_number, u.log_index, u.salt, u.sender, u.value_wei::text AS value_wei, u.tx_hash \
-     FROM credits.usages u \
-     JOIN credits.authorizations a ON a.id = u.salt \
-     LEFT JOIN credits.usage_settlements s ON s.chain_id = u.chain_id AND s.block_number = u.block_number AND s.log_index = u.log_index \
-     WHERE u.chain_id = $1 AND u.contract = $2 AND u.block_number > $3 AND u.block_number <= $4 \
-       AND s.chain_id IS NULL AND (u.block_number, u.log_index) > ($5, $6) \
-     ORDER BY u.block_number, u.log_index \
-     LIMIT $7";
+/// A log's `(block, log index)`.
+pub type LogKey = (i64, i32);
+
+/// The logs of chain `$1` and manager `$2` not settled yet that `filter`
+/// keeps, in log order.
+fn candidates_sql(filter: &str) -> String {
+    format!(
+        "SELECT u.block_number, u.log_index, u.salt, u.sender, u.value_wei::text AS value_wei, u.tx_hash, \
+                a.address, a.status, a.usd_cents \
+         FROM credits.usages u \
+         JOIN credits.authorizations a ON a.id = u.salt \
+         LEFT JOIN credits.usage_settlements s ON s.chain_id = u.chain_id AND s.block_number = u.block_number AND s.log_index = u.log_index \
+         WHERE u.chain_id = $1 AND u.contract = $2 AND s.chain_id IS NULL AND {filter} \
+         ORDER BY u.block_number, u.log_index"
+    )
+}
+
+/// What one fold settles.
+#[derive(Debug, Clone, Copy)]
+pub struct Fold<'a> {
+    /// The logs earlier folds left unsettled, in log order: those at or below
+    /// `since` are read by their key.
+    pub owed: &'a [LogKey],
+    /// Every log of `(since, through]`.
+    pub since: i64,
+    pub through: i64,
+    /// Whether the headroom earlier folds left unpaid is retried too.
+    pub headroom: bool,
+}
 
 /// Settles the logs of `(since, through]` not yet settled, in log order;
 /// every attempt is reported, a refused debit with `consumed: false`. The
 /// full pass (`since < 0`) then retries the headroom debits still unpaid
-/// ([`settle_unpaid_headroom`]), as every pass of the index does.
+/// ([`Pass::settle_unpaid_headroom`]), as every pass of the index does.
 pub async fn settle(
     credits: &Credits,
     chain_id: i64,
@@ -654,8 +681,13 @@ pub async fn settle(
     since: i64,
     through: i64,
 ) -> Result<Vec<CreditUsageDiff>, ApiError> {
-    let headroom = since < 0;
-    settle_fenced(credits, chain_id, contract, since, through, headroom, None)
+    let fold = Fold {
+        owed: &[],
+        since,
+        through,
+        headroom: since < 0,
+    };
+    settle_fenced(credits, chain_id, contract, fold, None)
         .await
         .map(|settled| settled.diffs)
 }
@@ -664,28 +696,29 @@ pub async fn settle(
 #[derive(Debug, Default)]
 pub struct Settled {
     pub diffs: Vec<CreditUsageDiff>,
-    /// The block of the first log left unsettled: refused, or behind one that
-    /// was.
-    pub unsettled_from: Option<i64>,
+    /// The logs it left unsettled, in log order: refused, or waiting behind
+    /// one that was.
+    pub unsettled: Vec<LogKey>,
 }
 
-/// [`settle`] for the usage index's leased pass, which asks for the unpaid
-/// `headroom` whatever its `since`: each log's transaction checks
+/// [`settle`] for the usage index's leased pass: each log's transaction checks
 /// `fence` before it commits, so a pass still running after another process
 /// took the lease settles nothing more and ends at its first refused log.
+///
+/// A wallet's debits are made in log order, its headroom last: once the
+/// balance refuses one, the later ones of that wallet wait for the next pass
+/// and cost this one no transaction.
 pub async fn settle_fenced(
     credits: &Credits,
     chain_id: i64,
     contract: &str,
-    since: i64,
-    through: i64,
-    headroom: bool,
+    fold: Fold<'_>,
     fence: Option<&crate::jobs::Fence>,
 ) -> Result<Settled, ApiError> {
     let mut out = Settled::default();
     // Only the headroom an earlier pass left unpaid is retried, not what this
     // pass's own logs are about to leave.
-    let started: Option<chrono::NaiveDateTime> = if headroom {
+    let started: Option<chrono::NaiveDateTime> = if fold.headroom {
         Some(
             sqlx::query_scalar("SELECT timezone('UTC', now())")
                 .fetch_one(&credits.pool)
@@ -694,50 +727,210 @@ pub async fn settle_fenced(
     } else {
         None
     };
-    let (mut after_block, mut after_log) = (-1i64, -1i32);
-    loop {
-        let rows = sqlx::query(CANDIDATES_SQL)
+    let mut pass = Pass {
+        credits,
+        chain_id,
+        contract,
+        owed: fold.owed,
+        fence,
+        short: HashSet::new(),
+        unsettled: HashSet::new(),
+    };
+    let below = fold.owed.partition_point(|(block, _)| *block <= fold.since);
+    let owed_sql = candidates_sql(
+        "(u.block_number, u.log_index) IN (SELECT * FROM unnest($3::bigint[], $4::int[]))",
+    );
+    for keys in fold.owed[..below].chunks(SETTLE_BATCH.into()) {
+        let (blocks, logs): (Vec<i64>, Vec<i32>) = keys.iter().copied().unzip();
+        let rows = sqlx::query(sqlx::AssertSqlSafe(owed_sql.as_str()))
             .bind(chain_id)
             .bind(contract)
-            .bind(since)
-            .bind(through)
-            .bind(after_block)
-            .bind(after_log)
-            .bind(SETTLE_BATCH)
+            .bind(blocks)
+            .bind(logs)
+            .fetch_all(&credits.pool)
+            .await?;
+        pass.settle_rows(rows, &mut out).await?;
+    }
+    let range_sql = candidates_sql(
+        "u.block_number > $3 AND u.block_number <= $4 AND (u.block_number, u.log_index) > ($5, $6)",
+    ) + " LIMIT $7";
+    let mut after: LogKey = (-1, -1);
+    loop {
+        let rows = sqlx::query(sqlx::AssertSqlSafe(range_sql.as_str()))
+            .bind(chain_id)
+            .bind(contract)
+            .bind(fold.since)
+            .bind(fold.through)
+            .bind(after.0)
+            .bind(after.1)
+            .bind(i64::from(SETTLE_BATCH))
             .fetch_all(&credits.pool)
             .await?;
         let n = rows.len();
-        for r in rows {
-            let candidate = Candidate {
-                block_number: r.get("block_number"),
-                log_index: r.get("log_index"),
-                salt: r.get("salt"),
-                sender: r.get("sender"),
-                value_wei: r.get("value_wei"),
-                tx_hash: r.get("tx_hash"),
-            };
-            after_block = candidate.block_number;
-            after_log = candidate.log_index;
-            let diff = credits
-                .settle_usage(chain_id, contract, &candidate, fence)
-                .await?;
-            if !diff.consumed {
-                out.unsettled_from.get_or_insert(candidate.block_number);
-            }
-            out.diffs.push(diff);
+        if let Some(last) = rows.last() {
+            after = (last.get("block_number"), last.get("log_index"));
         }
-        if i64::try_from(n).is_ok_and(|n| n < SETTLE_BATCH) {
+        pass.settle_rows(rows, &mut out).await?;
+        if n < usize::from(SETTLE_BATCH) {
             break;
         }
     }
     // The headroom of purchases already settled comes after the logs: a
     // purchase's charge comes before any headroom.
     if let Some(started) = started {
-        out.diffs.extend(
-            settle_unpaid_headroom(credits, chain_id, contract, through, started, fence).await?,
-        );
+        out.diffs
+            .extend(pass.settle_unpaid_headroom(fold.through, started).await?);
     }
     Ok(out)
+}
+
+/// One fold in progress.
+struct Pass<'a> {
+    credits: &'a Credits,
+    chain_id: i64,
+    contract: &'a str,
+    /// [`Fold::owed`].
+    owed: &'a [LogKey],
+    fence: Option<&'a crate::jobs::Fence>,
+    /// The wallets whose balance refused a debit.
+    short: HashSet<String>,
+    /// The credits with an unsettled log.
+    unsettled: HashSet<String>,
+}
+
+impl Pass<'_> {
+    async fn settle_rows(
+        &mut self,
+        rows: Vec<sqlx::postgres::PgRow>,
+        out: &mut Settled,
+    ) -> Result<(), ApiError> {
+        for row in rows {
+            let c = Candidate {
+                block_number: row.get("block_number"),
+                log_index: row.get("log_index"),
+                salt: row.get("salt"),
+                sender: row.get("sender"),
+                value_wei: row.get("value_wei"),
+                tx_hash: row.get("tx_hash"),
+                address: row.get("address"),
+                status: row.get("status"),
+                usd_cents: row.get("usd_cents"),
+            };
+            let diff = if self.short.contains(&c.address) {
+                self.wait(&c).await
+            } else {
+                self.credits
+                    .settle_usage(
+                        self.chain_id,
+                        self.contract,
+                        &c,
+                        self.fence,
+                        &mut self.short,
+                    )
+                    .await?
+            };
+            if !diff.consumed {
+                out.unsettled.push((c.block_number, c.log_index));
+                self.unsettled.insert(c.salt);
+            }
+            out.diffs.push(diff);
+        }
+        Ok(())
+    }
+
+    /// Leaves `c` behind the debit its wallet's balance refused. The first use
+    /// of a credit is told to the operator when it is found, as a refused one
+    /// is; a later use when its own debit is refused.
+    async fn wait(&self, c: &Candidate) -> CreditUsageDiff {
+        let first_use = c.status != "consumed" && !self.unsettled.contains(&c.salt);
+        if first_use
+            && self
+                .owed
+                .binary_search(&(c.block_number, c.log_index))
+                .is_err()
+        {
+            self.credits
+                .tell_unpaid(
+                    self.chain_id,
+                    c,
+                    &c.status,
+                    "purchase",
+                    &UsdCents::new(c.usd_cents).credits_ceil().to_string(),
+                    "an earlier debit of its wallet was refused",
+                )
+                .await;
+        }
+        CreditUsageDiff {
+            credit_id: c.salt.clone(),
+            address: c.address.clone(),
+            debited: "0".into(),
+            consumed: false,
+            replayed: false,
+            new_balance: String::new(),
+            kind: DEFERRED.to_string(),
+        }
+    }
+
+    /// Retries the headroom debits of purchases settled before `before` that
+    /// earlier passes left unpaid: each in its own transaction, with the
+    /// settlement row locked, under the key the first attempt used, so two
+    /// passes debit once. A debit that lands moves the row's `unpaid_credits`
+    /// into its `debited_credits`; one the wallet still cannot cover changes
+    /// nothing and is reported with `consumed: false`, as those behind it are.
+    async fn settle_unpaid_headroom(
+        &mut self,
+        through: i64,
+        before: chrono::NaiveDateTime,
+    ) -> Result<Vec<CreditUsageDiff>, ApiError> {
+        let mut out = Vec::new();
+        let (mut after_block, mut after_log) = (-1i64, -1i32);
+        loop {
+            let rows: Vec<(i64, i32, String, String, String)> = sqlx::query_as(UNPAID_HEADROOM_SQL)
+                .bind(self.chain_id)
+                .bind(self.contract)
+                .bind(through)
+                .bind(after_block)
+                .bind(after_log)
+                .bind(i64::from(SETTLE_BATCH))
+                .bind(before)
+                .fetch_all(&self.credits.pool)
+                .await?;
+            let n = rows.len();
+            for (block_number, log_index, salt, address, unpaid) in rows {
+                (after_block, after_log) = (block_number, log_index);
+                let diff = if self.short.contains(&address) {
+                    Some(unpaid_headroom(salt, address, unpaid))
+                } else {
+                    self.credits
+                        .settle_headroom(
+                            self.chain_id,
+                            block_number,
+                            log_index,
+                            self.fence,
+                            &mut self.short,
+                        )
+                        .await?
+                };
+                out.extend(diff);
+            }
+            if n < usize::from(SETTLE_BATCH) {
+                return Ok(out);
+            }
+        }
+    }
+}
+
+/// What a headroom debit that was not made reports.
+fn unpaid_headroom(credit_id: String, address: String, unpaid: String) -> CreditUsageDiff {
+    CreditUsageDiff {
+        credit_id,
+        address,
+        debited: unpaid,
+        consumed: false,
+        replayed: false,
+        new_balance: String::new(),
+        kind: HEADROOM.to_string(),
+    }
 }
 
 /// Whole credits a remainder of `value_wei` costs at the credit's oracle
@@ -849,7 +1042,7 @@ impl SignedCredit {
                 .excess(value_wei)
                 .zip(rest(later))
                 .zip(self.excess(later))
-                .map(|((own, rest), counted)| own + rest - counted),
+                .and_then(|((own, rest), counted)| own.checked_add(rest)?.checked_sub(counted)),
             _ => rest(value_wei),
         }
     }
@@ -892,7 +1085,7 @@ fn owed_sql() -> String {
 /// read, beyond what its live pledges hold for them: the next passes make
 /// them, so they are not the wallet's to spend. Priced as
 /// [`Credits::settle_usage`] debits them; one it cannot price costs nothing
-/// there either. 0 without an index.
+/// there either. 0 without an index, and never above `i64::MAX`.
 pub(super) async fn owed_cents(
     conn: &mut sqlx::PgConnection,
     chain: Option<i64>,
@@ -906,8 +1099,10 @@ pub(super) async fn owed_cents(
         .bind(chain)
         .fetch_all(conn)
         .await?;
-    let mut credits: i64 = rows.first().map_or(0, |row| row.get("headroom"));
-    let mut held = 0i64;
+    let mut credits = rows
+        .first()
+        .map_or(0, |row| i128::from(row.get::<i64, _>("headroom")));
+    let mut held = 0i128;
     let mut previous: Option<String> = None;
     for row in rows {
         let Some(id) = row.get::<Option<String>, _>("id") else {
@@ -923,17 +1118,18 @@ pub(super) async fn owed_cents(
                 .map(|later| (later, row.get("first_wei")))
         };
         credits += match settled {
-            Some(settled) => credit.remainder(&value, &settled).unwrap_or(0),
+            Some(settled) => i128::from(credit.remainder(&value, &settled).unwrap_or(0)),
             None => {
                 if row.get::<bool, _>("held") {
-                    held += credit.usd_cents;
+                    held += i128::from(credit.usd_cents);
                 }
-                credit.charge() + credit.excess(&value).unwrap_or(0)
+                i128::from(credit.charge()) + i128::from(credit.excess(&value).unwrap_or(0))
             }
         };
         previous = Some(id);
     }
-    Ok((credits * UsdCents::CENTS_PER_CREDIT - held).max(0))
+    let owed = (credits * i128::from(UsdCents::CENTS_PER_CREDIT) - held).max(0);
+    Ok(i64::try_from(owed).unwrap_or(i64::MAX))
 }
 
 /// The ledger key of the headroom a first use consumed, beside its
@@ -942,13 +1138,13 @@ fn headroom_key(tx_ref: &str) -> String {
     format!("{tx_ref}:headroom")
 }
 
-/// The kind a retried headroom debit reports ([`settle_unpaid_headroom`]).
+/// The kind a retried headroom debit reports ([`Pass::settle_unpaid_headroom`]).
 pub const HEADROOM: &str = "headroom";
 
 /// The purchases of `contract` at or below `through`, settled before `$7`,
 /// whose first use still owes headroom, in log order after `($4, $5)`: the
 /// partial `usage_settlements_unpaid_idx` holds only those rows.
-const UNPAID_HEADROOM_SQL: &str = "SELECT s.block_number, s.log_index \
+const UNPAID_HEADROOM_SQL: &str = "SELECT s.block_number, s.log_index, s.authorization_id, s.address, s.unpaid_credits::text AS unpaid \
      FROM credits.usage_settlements s \
      JOIN credits.usages u ON u.chain_id = s.chain_id AND u.block_number = s.block_number AND u.log_index = s.log_index \
      WHERE s.unpaid_credits IS NOT NULL AND s.chain_id = $1 AND u.contract = $2 AND s.block_number <= $3 \
@@ -956,51 +1152,9 @@ const UNPAID_HEADROOM_SQL: &str = "SELECT s.block_number, s.log_index \
      ORDER BY s.block_number, s.log_index \
      LIMIT $6";
 
-/// Retries the headroom debits of purchases settled before `before` that
-/// earlier passes left unpaid: each in its own
-/// transaction, with the settlement row locked, under the key the first
-/// attempt used, so two passes debit once. A debit that lands moves the
-/// row's `unpaid_credits` into its `debited_credits`; one the wallet still
-/// cannot cover changes nothing and is reported with `consumed: false`.
-pub async fn settle_unpaid_headroom(
-    credits: &Credits,
-    chain_id: i64,
-    contract: &str,
-    through: i64,
-    before: chrono::NaiveDateTime,
-    fence: Option<&crate::jobs::Fence>,
-) -> Result<Vec<CreditUsageDiff>, ApiError> {
-    let mut out = Vec::new();
-    let (mut after_block, mut after_log) = (-1i64, -1i32);
-    loop {
-        let rows: Vec<(i64, i32)> = sqlx::query_as(UNPAID_HEADROOM_SQL)
-            .bind(chain_id)
-            .bind(contract)
-            .bind(through)
-            .bind(after_block)
-            .bind(after_log)
-            .bind(SETTLE_BATCH)
-            .bind(before)
-            .fetch_all(&credits.pool)
-            .await?;
-        let n = rows.len();
-        for (block_number, log_index) in rows {
-            (after_block, after_log) = (block_number, log_index);
-            if let Some(diff) = credits
-                .settle_headroom(chain_id, block_number, log_index, fence)
-                .await?
-            {
-                out.push(diff);
-            }
-        }
-        if i64::try_from(n).is_ok_and(|n| n < SETTLE_BATCH) {
-            return Ok(out);
-        }
-    }
-}
-
-/// The kind of a log left for later: an earlier use of its credit is not
-/// settled yet, and the purchase must be the credit's first use.
+/// The kind of a log left for later: the balance refused an earlier debit of
+/// its wallet, or an earlier use of its credit, which has to be the purchase,
+/// is not settled yet.
 pub const DEFERRED: &str = "deferred";
 
 /// The kind of a credit spent through a NAME route that was not issued for
@@ -1149,6 +1303,7 @@ impl Credits {
         block_number: i64,
         log_index: i32,
         fence: Option<&crate::jobs::Fence>,
+        short: &mut HashSet<String>,
     ) -> Result<Option<CreditUsageDiff>, ApiError> {
         let mut tx = self.pool.begin().await?;
         let row: Option<(String, String, String, Option<String>)> = sqlx::query_as(
@@ -1175,15 +1330,10 @@ impl Credits {
                 tx.rollback().await?;
                 // The first refusal queued the alert and logged the error.
                 tracing::debug!(credit = %salt, %address, credits = %unpaid, error = %e, "credit-used headroom debit refused again: the wallet still cannot cover what its credit's first use consumed above the purchase");
-                return Ok(Some(CreditUsageDiff {
-                    credit_id: salt,
-                    address,
-                    debited: unpaid,
-                    consumed: false,
-                    replayed: false,
-                    new_balance: String::new(),
-                    kind: HEADROOM.to_string(),
-                }));
+                if matches!(e, ApiError::PaymentRequired(_)) {
+                    short.insert(address.clone());
+                }
+                return Ok(Some(unpaid_headroom(salt, address, unpaid)));
             }
         };
         sqlx::query(
@@ -1219,20 +1369,22 @@ impl Credits {
 
     /// One log's settlement in one transaction: the wallet row and then the
     /// authorization row are locked, in a reservation's order, the kind
-    /// decided from the settlements already recorded, the status flipped to
-    /// `consumed` (so its own pledge no longer counts as held against the
-    /// debit), the debit made under an idempotency key, the
+    /// decided from the settlements already recorded, the debit made under an
+    /// idempotency key, the status flipped to `consumed`, the
     /// settlement row inserted and the revocation queued. A concurrent
     /// pass loses on the settlement PK and moves nothing. A first use that
     /// consumed headroom debits it after the charge, behind a savepoint: a
     /// wallet that cannot cover it still pays and settles the purchase, and
-    /// the row keeps the part as `unpaid_credits`.
+    /// the row keeps the part as `unpaid_credits`. A charge the balance refuses
+    /// adds the wallet to `short` and writes nothing but the alert of the
+    /// first refusal.
     async fn settle_usage(
         &self,
         chain_id: i64,
         contract: &str,
         c: &Candidate,
         fence: Option<&crate::jobs::Fence>,
+        short: &mut HashSet<String>,
     ) -> Result<CreditUsageDiff, ApiError> {
         let mut tx = self.pool.begin().await?;
         // The settlement facts are read in their own statements once the locks
@@ -1409,15 +1561,6 @@ impl Credits {
         // A credit's first use pays with the price it held; a remainder, or a
         // use after the hold ended, holds nothing.
         let was_held = settled.is_none() && newly_consumed && !recovered;
-        // Out of the held set before the debit: the wallet's held sum counts
-        // `authorized` and `retired` pledges, and this credit's own pledge is
-        // the one being paid, not a hold against it. A refused debit rolls
-        // the status back with the transaction.
-        sqlx::query("UPDATE credits.authorizations SET status = 'consumed', consumed_at = COALESCE(consumed_at, $2) WHERE id = $1")
-            .bind(&c.salt)
-            .bind(now())
-            .execute(&mut *tx)
-            .await?;
         let spent = match self
             .settle_in_tx(&mut tx, &address, &amount, &key, Some(&key), was_held)
             .await
@@ -1426,33 +1569,11 @@ impl Credits {
             Err(ApiError::Database(e)) => return Err(ApiError::Database(e)),
             Err(e) => {
                 tx.rollback().await?;
-                // The alert and the error once per log, however often the fold
-                // retries it. A failed insert is logged and the pass goes on:
-                // the next fold retries the debit and queues the alert then.
-                let queued = async {
-                    alerts::queue(
-                        &mut *self.pool.acquire().await?,
-                        alerts::UNPAID_CONSUMPTION,
-                        &format!("{chain_id}:{}:{}", c.block_number, c.log_index),
-                        serde_json::json!({
-                            "salt": c.salt, "address": address, "status": status, "kind": kind,
-                            "debitedCredits": amount, "txHash": c.tx_hash, "valueWei": c.value_wei,
-                        }),
-                    )
-                    .await
+                if matches!(e, ApiError::PaymentRequired(_)) {
+                    short.insert(address.clone());
                 }
-                .await;
-                match queued {
-                    Ok(false) => {
-                        tracing::debug!(credit = %c.salt, %address, kind, error = %e, "credit-used debit refused again: the wallet still cannot cover it");
-                    }
-                    first => {
-                        tracing::error!(credit = %c.salt, %address, kind, error = %e, "credit-used debit FAILED: the credit was used on chain but the wallet cannot cover it; every later index pass retries it");
-                        if let Err(error) = first {
-                            tracing::error!(credit = %c.salt, %error, "queueing the unpaid-consumption alert failed; the next fold retries it");
-                        }
-                    }
-                }
+                self.tell_unpaid(chain_id, c, &status, kind, &amount, &e.to_string())
+                    .await;
                 return Ok(CreditUsageDiff {
                     credit_id: c.salt.clone(),
                     address,
@@ -1464,6 +1585,13 @@ impl Credits {
                 });
             }
         };
+        // Before the headroom's debit, which leaves the live pledges covered:
+        // this one has just been paid.
+        sqlx::query("UPDATE credits.authorizations SET status = 'consumed', consumed_at = COALESCE(consumed_at, $2) WHERE id = $1")
+            .bind(&c.salt)
+            .bind(now())
+            .execute(&mut *tx)
+            .await?;
         // The hold covered the charge alone, so the headroom is tried behind
         // a savepoint, as a debit without a hold (measured against the balance
         // net of the wallet's live pledges, whatever the charge was measured
@@ -1635,6 +1763,44 @@ impl Credits {
             new_balance: spent.available,
             kind: kind.to_string(),
         })
+    }
+
+    /// The alert and the error of a use whose debit was not made, once per log
+    /// however often the fold retries it. A failed insert is logged and the
+    /// pass goes on.
+    async fn tell_unpaid(
+        &self,
+        chain_id: i64,
+        c: &Candidate,
+        status: &str,
+        kind: &str,
+        credits: &str,
+        reason: &str,
+    ) {
+        let queued = async {
+            alerts::queue(
+                &mut *self.pool.acquire().await?,
+                alerts::UNPAID_CONSUMPTION,
+                &format!("{chain_id}:{}:{}", c.block_number, c.log_index),
+                serde_json::json!({
+                    "salt": c.salt, "address": c.address, "status": status, "kind": kind,
+                    "debitedCredits": credits, "txHash": c.tx_hash, "valueWei": c.value_wei,
+                }),
+            )
+            .await
+        }
+        .await;
+        match queued {
+            Ok(false) => {
+                tracing::debug!(credit = %c.salt, address = %c.address, kind, reason, "credit-used debit refused again: the wallet still cannot cover it");
+            }
+            first => {
+                tracing::error!(credit = %c.salt, address = %c.address, kind, reason, "credit-used debit FAILED: the credit was used on chain but the wallet cannot cover it; every later index pass retries it");
+                if let Err(error) = first {
+                    tracing::error!(credit = %c.salt, %error, "queueing the unpaid-consumption alert failed");
+                }
+            }
+        }
     }
 
     /// The lines of a group in request order (the batch echo, the history).

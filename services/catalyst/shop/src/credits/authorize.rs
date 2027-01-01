@@ -150,7 +150,19 @@ pub struct Spendable {
 
 impl Spendable {
     pub fn spendable_cents(self) -> i64 {
-        (self.balance_cents - self.held_cents - self.owed_cents).max(0)
+        self.balance_cents
+            .saturating_sub(self.held_cents)
+            .saturating_sub(self.owed_cents)
+            .max(0)
+    }
+
+    /// What the wallet has to add before the debits of its used credits can
+    /// all be made, `unused_cents` of its holds being for credits not used yet.
+    pub fn lacking_cents(self, unused_cents: i64) -> i64 {
+        self.owed_cents
+            .saturating_add(self.held_cents - unused_cents)
+            .saturating_sub(self.balance_cents)
+            .max(0)
     }
 }
 
@@ -231,8 +243,8 @@ impl Credits {
 
         // Read under the wallet's lock, which every debit takes: what is owed
         // here is still owed when the pledge commits.
-        let budget_cents =
-            balance_cents - settlement::owed_cents(&mut tx, self.usage_chain, g.address).await?;
+        let owed_cents = settlement::owed_cents(&mut tx, self.usage_chain, g.address).await?;
+        let budget_cents = (balance_cents - owed_cents).max(0);
         let row = sqlx::query(
             "WITH prior AS ( \
                  SELECT id, amount_wei::text AS amount_wei, usd_cents, expires_at, request_digest \

@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ShopHeldCredits } from './ShopHeldCredits'
+import { ShopHeldCredits, ShopOwedCredits } from './ShopHeldCredits'
 
 const held = (release: number | null) => (
   <ShopHeldCredits credits={12} purchaseCount={1} releasesAtSeconds={release}>
@@ -33,5 +33,21 @@ describe('ShopHeldCredits', () => {
     fireEvent.keyDown(trigger, { key: 'Escape' })
     expect(screen.queryByRole('tooltip')).toBeNull()
     expect(trigger).toHaveFocus()
+  })
+})
+
+describe('ShopOwedCredits', () => {
+  it('should say what the wallet has to add, and promise nothing back', () => {
+    render(<ShopOwedCredits credits={15}>15</ShopOwedCredits>)
+    fireEvent.focus(screen.getByRole('button', { name: '15 owed' }))
+    const help = screen.getByRole('tooltip')
+    expect(help).toHaveTextContent('15 Credits are owed')
+    expect(help).toHaveTextContent('Add 15 more')
+    expect(help).not.toHaveTextContent(/come back|nothing you need to do/)
+  })
+
+  it('should show nothing when nothing is owed', () => {
+    const { container } = render(<ShopOwedCredits credits={0}>0</ShopOwedCredits>)
+    expect(container).toBeEmptyDOMElement()
   })
 })

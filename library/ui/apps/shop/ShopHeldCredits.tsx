@@ -2,6 +2,15 @@ import { useEffect, useId, useRef, useState, type FocusEvent, type ReactNode } f
 
 import styles from './ShopHeldCredits.module.css'
 
+type CreditsNoteProps = {
+  label: string
+  /** The chip's amount. */
+  children: ReactNode
+  /** What the chip explains while it is pointed at or focused. */
+  note: ReactNode
+  testId: string
+}
+
 type ShopHeldCreditsProps = {
   credits: number
   purchaseCount: number
@@ -15,6 +24,48 @@ function formatRemaining(seconds: number): string {
   return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, '0')}`
 }
 
+function CreditsNote({ label, children, note, testId }: CreditsNoteProps) {
+  const panelId = useId()
+  const [open, setOpen] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [open])
+
+  const hideUnlessInside = (e: FocusEvent<HTMLElement>) => {
+    if (!rootRef.current?.contains(e.relatedTarget as Node | null)) setOpen(false)
+  }
+
+  return (
+    <div
+      className={styles.root}
+      ref={rootRef}
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={() => setOpen(false)}
+      data-testid={testId}
+    >
+      <button
+        type="button"
+        className={styles.trigger}
+        aria-describedby={open ? panelId : undefined}
+        onFocus={() => setOpen(true)}
+        onBlur={hideUnlessInside}
+      >
+        {children} <span>{label}</span>
+      </button>
+      {open ? (
+        <div className={styles.panel} id={panelId} role="tooltip">
+          {note}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 export function ShopHeldCredits({
   credits,
   purchaseCount,
@@ -22,11 +73,8 @@ export function ShopHeldCredits({
   now: fixedNow,
   children
 }: ShopHeldCreditsProps) {
-  const panelId = useId()
-  const [open, setOpen] = useState(false)
   const [liveNow, setLiveNow] = useState(() => Math.floor(Date.now() / 1000))
   const now = fixedNow === undefined ? liveNow : Math.floor(fixedNow / 1000)
-  const rootRef = useRef<HTMLDivElement>(null)
   const remaining = releasesAt === null ? 0 : releasesAt - now
   const unknown = releasesAt === null || remaining <= 0
 
@@ -38,38 +86,13 @@ export function ShopHeldCredits({
     return () => clearInterval(id)
   }, [credits, releasesAt, fixedNow])
 
-  useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [open])
-
   if (credits <= 0) return null
-  const hideUnlessInside = (e: FocusEvent<HTMLElement>) => {
-    if (!rootRef.current?.contains(e.relatedTarget as Node | null)) setOpen(false)
-  }
-
   return (
-    <div
-      className={styles.root}
-      ref={rootRef}
-      onMouseEnter={() => setOpen(true)}
-      onMouseLeave={() => setOpen(false)}
-      data-testid="held-credits"
-    >
-      <button
-        type="button"
-        className={styles.trigger}
-        aria-describedby={open ? panelId : undefined}
-        onFocus={() => setOpen(true)}
-        onBlur={hideUnlessInside}
-      >
-        {children}
-        <span>on hold</span>
-      </button>
-      {open ? (
-        <div className={styles.panel} id={panelId} role="tooltip">
+    <CreditsNote
+      label="on hold"
+      testId="held-credits"
+      note={
+        <>
           <p className={styles.title}>
             {credits} {credits === 1 ? 'Credit is' : 'Credits are'} on hold
           </p>
@@ -88,8 +111,33 @@ export function ShopHeldCredits({
             )}
           </p>
           <p className={styles.caveat}>Nothing is lost and there is nothing you need to do.</p>
-        </div>
-      ) : null}
-    </div>
+        </>
+      }
+    >
+      {children}
+    </CreditsNote>
+  )
+}
+
+/** Credits already used that the balance does not cover: what the wallet has to add before it can spend again. */
+export function ShopOwedCredits({ credits, children }: { credits: number; children: ReactNode }) {
+  if (credits <= 0) return null
+  return (
+    <CreditsNote
+      label="owed"
+      testId="owed-credits"
+      note={
+        <>
+          <p className={styles.title}>
+            {credits} {credits === 1 ? 'Credit is' : 'Credits are'} owed
+          </p>
+          <p>
+            You used more Credits than your balance covers. Add {credits} more: until then you can't spend any.
+          </p>
+        </>
+      }
+    >
+      {children}
+    </CreditsNote>
   )
 }

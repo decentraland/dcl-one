@@ -140,7 +140,9 @@ pub(crate) async fn queue(
 ) -> sqlx::Result<bool> {
     let added = sqlx::query(
         "INSERT INTO credits.alerts (kind, dedupe_key, payload, created_at, next_attempt_at) \
-         VALUES ($1, $2, $3, $4, $4) ON CONFLICT (kind, dedupe_key) DO NOTHING",
+         SELECT $1, $2, $3::jsonb, $4::timestamp, $4::timestamp \
+         WHERE NOT EXISTS (SELECT 1 FROM credits.alerts WHERE kind = $1 AND dedupe_key = $2) \
+         ON CONFLICT (kind, dedupe_key) DO NOTHING",
     )
     .bind(kind)
     .bind(dedupe_key)
@@ -1037,7 +1039,7 @@ pub(crate) fn render(kind: &str, payload: &Value, shop: &str) -> String {
             usd("usdCents"),
         ),
         UNPAID_CONSUMPTION if payload["headroom"] == true => format!(
-            ":rotating_light: Credits: credit {salt} was used on chain above its purchase's share, and wallet {address} cannot cover the {} credits that part costs; the purchase's {} credits were debited and the reconciler's full pass retries the rest. Tx {tx}.",
+            ":rotating_light: Credits: credit {salt} was used on chain above its purchase's share, and wallet {address} cannot cover the {} credits that part costs; the purchase's {} credits were debited and each settlement pass retries the rest. Tx {tx}.",
             text("debitedCredits"),
             text("chargedCredits"),
         ),
@@ -1722,6 +1724,15 @@ mod unit_tests {
         assert_eq!(
             repeated,
             ":warning: Credits: wallet 0x02 let 3 purchases of 0xc:7 expire unused within 30 minutes; its checkout may be failing."
+        );
+        let headroom = render(
+            UNPAID_CONSUMPTION,
+            &json!({ "salt": "0x01", "address": "0x02", "debitedCredits": "29", "chargedCredits": "60", "headroom": true, "txHash": "0x03" }),
+            SHOP,
+        );
+        assert_eq!(
+            headroom,
+            ":rotating_light: Credits: credit 0x01 was used on chain above its purchase's share, and wallet 0x02 cannot cover the 29 credits that part costs; the purchase's 60 credits were debited and each settlement pass retries the rest. Tx 0x03."
         );
         for kind in [
             RECOVERED_CONSUMPTION,

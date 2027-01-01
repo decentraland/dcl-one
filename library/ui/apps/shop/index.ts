@@ -6,7 +6,7 @@ export { fitsManaAction, ShopManaAction, type ShopManaActionProps } from './Shop
 export { ShopManaMark } from './ShopManaMark'
 export { ShopManaLine, ShopManaText } from './ShopManaText'
 export * from './ShopSearch'
-export { ShopHeldCredits } from './ShopHeldCredits'
+export { ShopHeldCredits, ShopOwedCredits } from './ShopHeldCredits'
 export * from './ShopCartDrawer'
 export { ShopBadgeSkeleton, ShopSkeletonCards } from './ShopLoading'
 export { ShopThumbnailImage } from './ShopThumbnailImage'

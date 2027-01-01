@@ -337,8 +337,9 @@ impl Credits {
         Ok(Gifts { total, items })
     }
 
-    /// The credits held by the wallet's live pledges, for the balance's
-    /// `usd.held` block: `None` when nothing is held.
+    /// The credits held by the wallet's live pledges that no use was read for,
+    /// for the balance's `usd.held` block: `None` when there are none. A used
+    /// one is debited, not released.
     pub async fn held(&self, address: &str) -> Result<Option<HeldOut>, ApiError> {
         Self::held_on(&self.pool, address).await
     }
@@ -351,9 +352,10 @@ impl Credits {
         let rows = sqlx::query(
             "SELECT a.id, a.usd_cents, a.expires_at, a.status, \
                     (SELECT contract_address FROM credits.authorization_lines l WHERE l.authorization_id = a.id ORDER BY position LIMIT 1) AS contract_address, \
-                    (SELECT item_id FROM credits.authorization_lines l WHERE l.authorization_id = a.id ORDER BY position LIMIT 1) AS item_id, \
-                    EXISTS (SELECT 1 FROM credits.usages u WHERE u.salt = a.id) AS used \
-             FROM credits.authorizations a WHERE a.address = $1 AND a.status IN ('authorized', 'retired') ORDER BY a.created_at DESC",
+                    (SELECT item_id FROM credits.authorization_lines l WHERE l.authorization_id = a.id ORDER BY position LIMIT 1) AS item_id \
+             FROM credits.authorizations a WHERE a.address = $1 AND a.status IN ('authorized', 'retired') \
+               AND NOT EXISTS (SELECT 1 FROM credits.usages u WHERE u.salt = a.id) \
+             ORDER BY a.created_at DESC",
         )
         .bind(address)
         .fetch_all(executor)
@@ -363,26 +365,26 @@ impl Credits {
         }
         let mut cents = 0i64;
         let mut purchases = Vec::new();
+        let mut latest: Option<i64> = None;
         for r in rows {
             let usd_cents: i64 = r.get("usd_cents");
             let expires_at: NaiveDateTime = r.get("expires_at");
+            let releases = releases_at_seconds(expires_at);
             cents += usd_cents;
+            latest = Some(latest.map_or(releases, |l: i64| l.max(releases)));
             purchases.push(HeldPurchaseOut {
                 salt: r.get("id"),
                 credits: UsdCents::new(usd_cents).credits_ceil(),
-                // A used credit is debited, not released.
-                releases_at_seconds: (!r.get::<bool, _>("used"))
-                    .then(|| releases_at_seconds(expires_at)),
+                releases_at_seconds: Some(releases),
                 contract_address: r.get("contract_address"),
                 item_id: r.get("item_id"),
                 status: intent_status(&r.get::<String, _>("status")),
             });
         }
-        let releases: Option<Vec<i64>> = purchases.iter().map(|p| p.releases_at_seconds).collect();
         Ok(Some(HeldOut {
             cents,
             credits: UsdCents::new(cents).credits_ceil(),
-            releases_at_seconds: releases.and_then(|all| all.into_iter().max()),
+            releases_at_seconds: latest,
             purchases,
         }))
     }
