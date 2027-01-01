@@ -50,10 +50,11 @@
 //! Consumers: `POST /credits/authorize` mints a pledge only while the index
 //! is ready (503 envelope naming this source otherwise), and the expiry
 //! sweep never expires a pledge whose `expires_at` is past the index's
-//! `folded_block_time` (the reservation holds until the chain has been read
-//! past the credit's expiry; a node without the index reads nothing, so it
-//! expires no pledge).
+//! `closed_block_time` (the reservation holds until the chain has been read
+//! past the credit's expiry and no pass reads that part again; a node without
+//! the index reads nothing, so it expires no pledge).
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -575,6 +576,23 @@ pub async fn block_at(rpc: &Rpc<'_>, number: u64) -> Result<BlockRef, IndexError
     block_ref(number, header.timestamp)
 }
 
+/// The chain times of `blocks`, and the requests they took.
+async fn block_times(
+    rpc: &Rpc<'_>,
+    blocks: impl Iterator<Item = i64>,
+) -> Result<(HashMap<i64, NaiveDateTime>, usize), IndexError> {
+    let blocks: Vec<u64> = blocks.filter_map(|block| block.try_into().ok()).collect();
+    let (headers, requests) = rpc.block_headers(&blocks).await?;
+    let times = headers
+        .into_values()
+        .map(|header| {
+            let time = block_ref(header.number, header.timestamp)?.time;
+            Ok((block_column(header.number)?, time))
+        })
+        .collect::<Result<_, IndexError>>()?;
+    Ok((times, requests))
+}
+
 /// The newest block that no pass reads again once the fold stands at `folded`
 /// ([`UsageIndex::reread`]).
 fn closed_block(folded: u64) -> u64 {
@@ -956,7 +974,8 @@ impl UsageIndex {
     }
 
     /// The usages and NAME executions of `[from, to]`, the block the answer
-    /// reached and the requests it took.
+    /// reached and the requests it took, those for the times its logs came
+    /// without included.
     async fn read_window(
         &self,
         rpc: &Rpc<'_>,
@@ -975,8 +994,60 @@ impl UsageIndex {
             )
         };
         let (logs, reached, used) = rpc.get_logs_matching(from, to, &addresses, &topics).await?;
-        let (usages, executions) = decode_window(&logs, contract, &self.name_executors)?;
-        Ok((usages, executions, reached, used))
+        let (mut usages, executions) = decode_window(&logs, contract, &self.name_executors)?;
+        let untimed = usages.iter().filter(|u| u.block_time.is_none());
+        let (times, asked) = block_times(rpc, untimed.map(|u| u.block_number)).await?;
+        for usage in &mut usages {
+            let time = times.get(&usage.block_number).copied();
+            usage.block_time = usage.block_time.or(time);
+        }
+        Ok((usages, executions, reached, used + asked))
+    }
+
+    /// Gives the uses stored without a time that are not settled yet the one
+    /// of their block, if their credit's share was raised: only then does the
+    /// time price them. Returns the requests it took.
+    pub(super) async fn time_stored_usages(
+        &self,
+        contract: &str,
+        ctx: Option<&JobContext>,
+    ) -> Result<usize, IndexError> {
+        let Some(url) = self.settings.rpc_url.as_deref() else {
+            return Ok(0);
+        };
+        let blocks: Vec<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT u.block_number FROM credits.superseded_purchase_shares raised \
+             JOIN credits.usages u ON u.salt = raised.authorization_id \
+             WHERE u.chain_id = $1 AND u.contract = $2 AND u.block_time IS NULL \
+               AND NOT EXISTS (SELECT 1 FROM credits.usage_settlements s \
+                               WHERE s.chain_id = u.chain_id AND s.block_number = u.block_number AND s.log_index = u.log_index)",
+        )
+        .bind(self.settings.chain_id)
+        .bind(contract)
+        .fetch_all(&self.pool)
+        .await?;
+        if blocks.is_empty() {
+            return Ok(0);
+        }
+        let (times, asked) = block_times(&Rpc::at(&self.http, url), blocks.into_iter()).await?;
+        let (blocks, times): (Vec<i64>, Vec<NaiveDateTime>) = times.into_iter().unzip();
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "UPDATE credits.usages u SET block_time = b.time \
+             FROM UNNEST($3::bigint[], $4::timestamp[]) AS b(number, time) \
+             WHERE u.chain_id = $1 AND u.contract = $2 AND u.block_number = b.number AND u.block_time IS NULL",
+        )
+        .bind(self.settings.chain_id)
+        .bind(contract)
+        .bind(blocks)
+        .bind(times)
+        .execute(&mut *tx)
+        .await?;
+        if let Some(ctx) = ctx {
+            ctx.check_fence(&mut tx).await?;
+        }
+        tx.commit().await?;
+        Ok(asked)
     }
 
     /// Reads the [`REREAD_BLOCKS`] up to the cursor again and adds what the
@@ -1230,6 +1301,10 @@ impl UsageIndex {
             }
             return Ok(outcome);
         }
+        outcome.requests += self
+            .time_stored_usages(contract, ctx)
+            .await
+            .context("the time of a use stored without one")?;
         let target_col = block_column(target)?;
         // `-1`, the full pass, only before a first fold.
         let since = row
@@ -1343,7 +1418,8 @@ pub(crate) fn expiry_bound_sql(now_param: &str, chain_param: &str) -> String {
 }
 
 /// The chain time of the newest block the CreditUsed index of `$chain` has
-/// folded and reads no more, for the
+/// folded and reads no more, while a fold stands (a build without that column
+/// leaves it behind when it starts a replay), for the
 /// manager in `contract_column` (a NULL column takes the index's own manager),
 /// never past `$now`, and `-infinity` while that index can't say: no cursor,
 /// a cursor of another manager, or no fold yet. The one bound every sweep that
@@ -1352,7 +1428,7 @@ pub(crate) fn expiry_bound_sql(now_param: &str, chain_param: &str) -> String {
 pub(crate) fn fold_bound_sql(now_param: &str, chain_param: &str, contract_column: &str) -> String {
     format!(
         "LEAST({now_param}, \
-         COALESCE((SELECT c.closed_block_time FROM credits.usage_index_cursor c WHERE c.chain_id = {chain_param}::bigint \
+         COALESCE((SELECT c.closed_block_time FROM credits.usage_index_cursor c WHERE c.chain_id = {chain_param}::bigint AND c.folded_block IS NOT NULL \
                    AND ({contract_column} IS NULL OR c.contract = {contract_column})), \
                   '-infinity'::timestamp))"
     )

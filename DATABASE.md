@@ -9152,7 +9152,8 @@ Step `0157_credits_closed_block_time` adds the column of the sweep's bound,
 NULL until the next published fold: no pledge expires before it. The object
 pass creates `credits.superseded_purchase_shares`, empty. A build that knows
 neither keeps working: it raises the share without a record, and its folds
-leave the bound where it was.
+leave the bound where it was. When it starts a replay the bound stays too, and
+counts for nothing until a fold is published again.
 Step `0099_credits_publication_fee_line` widens the two `CHECK`s of an applied
 database; it changes no row.
 
@@ -9178,9 +9179,15 @@ Facts and their writers:
   workload"). `credits.superseded_purchase_shares` then keeps the share it had
   and the time of the raise, one row per raise. A use whose `block_time` is
   before that time settles at the share it had then, so a retry never pays for
-  headroom already spent; a use without a time takes the current share. Each
-  settlement reads the table by its primary key. Only a publication signed
-  with headroom writes it, and its rows go with their authorization. The settlement therefore reads no setting, and a change of
+  headroom already spent. An endpoint can leave a log's time out: the index
+  then reads the block's header before it stores the use, and a pass that
+  cannot read it stores nothing. A use stored without a time gets it before it
+  settles, when its credit has a row here; each pass and the reconcile look
+  for those from this table through `usages_salt_idx`. Each settlement reads
+  the table by its primary key. Only a publication signed with headroom writes
+  it. It has no foreign key, whose creation would lock `authorizations` behind
+  the index cursor, against the expiry sweep's order; no authorization is
+  deleted. The settlement therefore reads no setting, and a change of
   `CREDITS_CAP_HEADROOM_PCT` or `CREDITS_ORACLE_BUFFER_BPS` moves no credit
   already signed.
 - `credits.usage_settlements.unpaid_credits`: on a credit's first settlement,

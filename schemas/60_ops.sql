@@ -940,15 +940,15 @@ CREATE INDEX authorizations_address_created_idx ON credits.authorizations (addre
 
 -- The purchase shares a credit had before a retry of its publication raised
 -- `authorizations.purchase_wei`, each with the time of the raise: a use mined
--- before it settles at the share of its time (src/credits/settlement.rs).
--- running build: credits.superseded_purchase_shares.superseded_purchase_shares_authorization_fkey it cascades on an authorization's delete, and an authorization's id is never updated
+-- before it settles at the share of its time (src/credits/settlement.rs). No
+-- foreign key: creating one locks `authorizations` while the object pass
+-- already holds the usage cursor, and the expiry sweep takes the two in the
+-- other order. An authorization is never deleted.
 CREATE TABLE credits.superseded_purchase_shares (
     authorization_id text NOT NULL,
     purchase_wei numeric(78,0) NOT NULL,
     superseded_at timestamp without time zone NOT NULL,
-    CONSTRAINT superseded_purchase_shares_pkey PRIMARY KEY (authorization_id, purchase_wei),
-    CONSTRAINT superseded_purchase_shares_authorization_fkey FOREIGN KEY (authorization_id)
-        REFERENCES credits.authorizations (id) ON DELETE CASCADE
+    CONSTRAINT superseded_purchase_shares_pkey PRIMARY KEY (authorization_id, purchase_wei)
 );
 
 -- The lines of one credit, in request order: what each line bought (the
@@ -1275,7 +1275,8 @@ CREATE INDEX admin_audit_actor_idx ON ops.admin_audit (actor, at DESC);
 -- value, uint256 expiresAt, bytes32 salt) _credit, uint256 _value)` logs,
 -- read with eth_getLogs over the collections chain (RPC_ENDPOINT_POLYGON)
 -- up to its finalized block, one row per log. Chain facts, append-only:
--- a log is never updated, and a replay re-inserts the same key.
+-- a replay re-inserts the same key, and a log is updated only to give a
+-- `block_time` to one stored without it.
 CREATE TABLE credits.usages (
     chain_id bigint NOT NULL,
     block_number bigint NOT NULL,
@@ -1309,8 +1310,8 @@ CREATE INDEX usages_salt_idx ON credits.usages (salt);
 -- `folded_block` the block the last published fold covered, with
 -- `folded_block_time` its chain time, `closed_block_time` the chain time of
 -- the newest block that no later pass reads again, 128 blocks behind the
--- fold (the bound of the authorization expiry sweep: a pledge is expired
--- only once no use of it can still be found), and `folded_at` the wall clock of that publish (readers trust
+-- fold (while a fold stands, the bound of the authorization expiry sweep: a
+-- pledge is expired only once no use of it can still be found), and `folded_at` the wall clock of that publish (readers trust
 -- the index while it is at most 10 minutes old, also while a later pass has
 -- read past `folded_block`: a purchase not settled yet keeps its pledge held).
 -- `contract` refuses a node reconfigured to another manager without a

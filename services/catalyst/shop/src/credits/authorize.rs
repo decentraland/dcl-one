@@ -432,7 +432,7 @@ impl Credits {
         };
         if in_flight {
             return Err(ApiError::conflict(
-                "A publication of this collection is already on its way to the chain. Wait for it to finish; if it does not, its credit frees itself when it expires.",
+                "A publication of this collection is already on its way to the chain. Wait for it to finish; if it does not, its credit frees itself after it expires unused.",
             ));
         }
         if !fits {

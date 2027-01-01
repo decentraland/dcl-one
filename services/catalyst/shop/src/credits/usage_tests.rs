@@ -45,6 +45,10 @@ struct ChainStub {
     /// The highest block the answering node has: it leaves out later logs
     /// and gives no error.
     behind: Option<u64>,
+    /// Whether its logs come without their `blockTimestamp`.
+    untimed: bool,
+    /// Whether it has no answer for a block asked by number.
+    no_blocks: bool,
     get_logs: usize,
     /// The `address` and `topics` of the last `eth_getLogs`.
     last_filter: Option<(Value, Value)>,
@@ -57,6 +61,14 @@ async fn chain_rpc(
     axum::Json(req): axum::Json<Value>,
 ) -> axum::Json<Value> {
     let mut c = chain.lock().unwrap();
+    axum::Json(match req.as_array() {
+        Some(batch) => batch.iter().map(|req| chain_answer(&mut c, req)).collect(),
+        None => chain_answer(&mut c, &req),
+    })
+}
+
+fn chain_answer(c: &mut ChainStub, req: &Value) -> Value {
+    let id = &req["id"];
     let hex = |n: u64| format!("0x{n:x}");
     let parse =
         |v: &Value| u64::from_str_radix(v.as_str().unwrap().trim_start_matches("0x"), 16).unwrap();
@@ -66,6 +78,7 @@ async fn chain_rpc(
             let n = match req["params"][0].as_str().unwrap() {
                 "finalized" => c.finalized,
                 "latest" => c.head,
+                _ if c.no_blocks => return json!({ "jsonrpc": "2.0", "id": id, "result": null }),
                 _ => parse(&req["params"][0]),
             };
             json!({ "number": hex(n), "hash": format!("0x{n:064x}"), "timestamp": hex((c.t_base + 2 * n as i64) as u64) })
@@ -77,9 +90,7 @@ async fn chain_rpc(
                 parse(&req["params"][0]["toBlock"]),
             );
             if to - from + 1 > c.limit {
-                return axum::Json(
-                    json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32602, "message": format!("range {} exceeds limit of {}", to - from + 1, c.limit) } }),
-                );
+                return json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": format!("range {} exceeds limit of {}", to - from + 1, c.limit) } });
             }
             let filter = &req["params"][0];
             c.last_filter = Some((filter["address"].clone(), filter["topics"].clone()));
@@ -93,12 +104,19 @@ async fn chain_rpc(
                         && c.behind.is_none_or(|has| parse(&l["blockNumber"]) <= has)
                         && (from..=to).contains(&parse(&l["blockNumber"])))
                     .cloned()
+                    .map(|mut l| {
+                        if !c.untimed {
+                            let time = c.t_base + 2 * parse(&l["blockNumber"]) as i64;
+                            l["blockTimestamp"] = json!(hex(time as u64));
+                        }
+                        l
+                    })
                     .collect::<Vec<_>>()
             )
         }
         other => panic!("unexpected {other}"),
     };
-    axum::Json(json!({ "jsonrpc": "2.0", "id": 1, "result": result }))
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
 
 fn word(n: u128) -> String {
@@ -450,6 +468,8 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
             ),
         ],
         behind: None,
+        untimed: false,
+        no_blocks: false,
         get_logs: 0,
         last_filter: None,
     }));
@@ -712,6 +732,14 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
             v["cursor"]["foldedBlock"].as_i64()
         ),
         (StatusCode::OK, Some(true), Some(9_990)),
+        "{v}"
+    );
+    let at = |field: &str| {
+        chrono::DateTime::parse_from_rfc3339(v["cursor"][field].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(
+        at("foldedBlockTime") - at("closedBlockTime"),
+        chrono::Duration::seconds(2 * 128),
         "{v}"
     );
     let report = state.reconcile_report().await.unwrap();
@@ -1179,6 +1207,12 @@ async fn only_a_published_fold_moves_the_expiry_bound() {
     .unwrap();
     assert_eq!(folded().await, None);
     assert_eq!(sweep().await, 0, "a replay holds every pledge");
+    // A build without the closed block starts its replay and leaves that time.
+    sqlx::query("UPDATE credits.usage_index_cursor SET closed_block_time = timezone('UTC', now())")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(sweep().await, 0, "no fold stands behind the bound");
     assert_eq!(auth_status(&pool, &unused).await, "authorized");
 
     let out = index.run_pass(None, true).await.unwrap();
@@ -1400,6 +1434,8 @@ async fn the_usage_pass_folds_and_publishes_only_while_the_switch_lets_it() {
             10u128.pow(19),
         )],
         behind: None,
+        untimed: false,
+        no_blocks: false,
         get_logs: 0,
         last_filter: None,
     }));
@@ -1519,6 +1555,8 @@ async fn used_credits_index(
             })
             .collect(),
         behind: None,
+        untimed: false,
+        no_blocks: false,
         get_logs: 0,
         last_filter: None,
     }));
@@ -2316,6 +2354,8 @@ async fn stub_index(
         t_base: chrono::Utc::now().timestamp() - 20_000,
         logs,
         behind: None,
+        untimed: false,
+        no_blocks: false,
         get_logs: 0,
         last_filter: None,
     }));
@@ -2331,6 +2371,125 @@ async fn stub_index(
         usage_settings(&rpc, chain_id, contract, 50),
     );
     (index, chain)
+}
+
+/// A creation that locks `credits.authorizations` too would meet the expiry
+/// sweep, which takes it and the index cursor in the other order.
+#[tokio::test]
+async fn the_superseded_shares_lock_no_other_table_when_created() {
+    let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+        return;
+    };
+    let parents: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_constraint \
+         WHERE contype = 'f' AND conrelid = 'credits.superseded_purchase_shares'::regclass",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(parents, 0);
+}
+
+/// A credit of 30.6 MANA, all used in block 1,500, before a retry raised its
+/// share from 20.4 to all of it. The log comes without its time, and is read
+/// by this pass or `stored` by an earlier one. Returns the credit, its index
+/// and the chain.
+async fn untimed_use(
+    pool: &PgPool,
+    stored: bool,
+) -> (String, super::usage::UsageIndex, SharedChain) {
+    let wallet = scratch_wallet().address;
+    seed_wallet(pool, &wallet, "0", "200").await;
+    let pledge = pledge_with_headroom(pool, &wallet, Some(SIGNED_WITH_HEADROOM)).await;
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let used = 306 * 10u128.pow(17);
+    let log = credit_used_log(&contract, 1_500, 0, &wallet, &pledge, used, used);
+    let (index, chain) = stub_index(pool, 137, &contract, vec![log]).await;
+    let mined = {
+        let mut chain = chain.lock().unwrap();
+        chain.untimed = true;
+        chrono::DateTime::from_timestamp(chain.t_base + 2 * 1_500, 0).unwrap()
+    };
+    sqlx::query("INSERT INTO credits.superseded_purchase_shares (authorization_id, purchase_wei, superseded_at) VALUES ($1, $2::numeric, $3)")
+        .bind(&pledge)
+        .bind(BUFFERED_SHARE)
+        .bind((mined + chrono::Duration::seconds(1)).naive_utc())
+        .execute(pool)
+        .await
+        .unwrap();
+    if stored {
+        used_at(pool, &contract, 1_500, &wallet, &pledge, used).await;
+    }
+    (pledge, index, chain)
+}
+
+/// What a use pays can depend on its time, so a log that comes without one
+/// gets its block's before it is stored, or before it settles when an earlier
+/// pass stored it. Without that block the pass fails and the use is not
+/// priced. 10.2 MANA above the share of its time are 3.06 USD, 31 credits.
+#[tokio::test]
+async fn a_log_without_a_time_gets_the_one_of_its_block_before_it_settles() {
+    for stored in [false, true] {
+        let Some(db) = OwnDatabase::create("usage_untimed").await else {
+            return;
+        };
+        let (pledge, index, chain) = untimed_use(&db.pool, stored).await;
+        let logs = async || -> (i64, i64) {
+            sqlx::query_as("SELECT count(*), count(block_time) FROM credits.usages")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap()
+        };
+        chain.lock().unwrap().no_blocks = true;
+        index.run_pass(None, true).await.unwrap_err();
+        assert_eq!(logs().await, (i64::from(stored), 0));
+        assert!(settled_rows(&db.pool, &pledge).await.is_empty());
+
+        chain.lock().unwrap().no_blocks = false;
+        let out = index.run_pass(None, true).await.unwrap();
+        assert!(out.published && out.consumed == 1, "{out:?}");
+        assert_eq!(logs().await, (1, 1));
+        let [(_, debited, unpaid)] = &settled_rows(&db.pool, &pledge).await[..] else {
+            panic!("one settlement");
+        };
+        assert_eq!((debited.parse::<f64>(), unpaid), (Ok(91.0), &None));
+        db.drop().await;
+    }
+}
+
+/// The reconcile settles what it finds too, so it reads the missing times.
+#[tokio::test]
+async fn the_reconcile_reads_the_time_of_a_use_stored_without_one() {
+    let Some(db) = OwnDatabase::create("usage_untimed_report").await else {
+        return;
+    };
+    let (pledge, index, _chain) = untimed_use(&db.pool, true).await;
+    let contract = index.settings.contract.clone().unwrap();
+    folded_through_block_1000(&db.pool, &contract).await;
+    sqlx::query("UPDATE credits.usage_index_cursor SET last_block = 1990")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let mut settings = Settings::parse(RawSettings {
+        writes_enabled: true,
+        ..RawSettings::default()
+    })
+    .unwrap();
+    settings.usage = index.settings.clone();
+    let state = State::with_sources(
+        db.pool.clone(),
+        Outbound::for_tests(),
+        settings,
+        Arc::new(super::tests::FakeMarket::default()),
+        None,
+    );
+    let report = state.reconcile_report().await.unwrap();
+    assert_eq!(report.credit_usages_reconciled.len(), 1);
+    let [(_, debited, _)] = &settled_rows(&db.pool, &pledge).await[..] else {
+        panic!("one settlement");
+    };
+    assert_eq!(debited.parse::<f64>(), Ok(91.0));
+    db.drop().await;
 }
 
 /// `log` in transaction `tx`.

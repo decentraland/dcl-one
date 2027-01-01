@@ -444,6 +444,7 @@ pub async fn usage_index_status(State(state): State<SharedState>) -> Result<Json
             "lastBlock": c.last_block,
             "foldedBlock": c.folded_block,
             "foldedBlockTime": ts(c.folded_block_time),
+            "closedBlockTime": ts(c.closed_block_time),
             "foldedAt": ts(c.folded_at),
             "fullReplayStarted": c.full_replay_started,
             "updatedAt": ts(Some(c.updated_at)),

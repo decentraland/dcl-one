@@ -767,7 +767,9 @@ pub fn first_use_excess_credits(
 
 /// The purchase's share of the authorization `a` at the time of its use `u`: a
 /// retry of the purchase can raise the share, and a use mined before that keeps
-/// the one it had. A use without a time takes the current one.
+/// the one it had. A use without a time takes the current one: the index gives
+/// every use whose share was raised its time first
+/// (`UsageIndex::time_stored_usages`).
 const SHARE_AT_USE_SQL: &str = "COALESCE((SELECT raised.purchase_wei FROM credits.superseded_purchase_shares raised \
       WHERE raised.authorization_id = a.id AND raised.superseded_at > u.block_time \
       ORDER BY raised.superseded_at LIMIT 1), a.purchase_wei)::text";

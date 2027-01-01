@@ -1231,6 +1231,12 @@ impl State {
         let Some(cursor) = usage::cursor(&self.credits.pool, settings.chain_id).await? else {
             return Ok(report);
         };
+        self.usage
+            .time_stored_usages(contract, None)
+            .await
+            .map_err(|e| {
+                ApiError::service_unavailable(format!("the time of a use stored without one: {e}"))
+            })?;
         let diffs = usage::fold(
             &self.credits,
             settings.chain_id,
