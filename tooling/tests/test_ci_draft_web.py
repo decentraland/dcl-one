@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -71,6 +72,36 @@ esac
             job['steps'].append(dict(name='Run provisioned auth stress',
                                      conclusion='success' if index == 1 else 'skipped'))
         return jobs
+
+    def test_shell_reuse_requires_both_single_linux_jobs_and_every_check(self):
+        smoke = 'smoke (ubuntu-26.04)'
+        tooling = 'Tooling tests (ubuntu-26.04)'
+        checks = {smoke: ['Evaluate supported systems', 'Start the API and web app without upstream data',
+                          'Run Sites end-to-end tests against the development stack'],
+                  tooling: ['Check configuration and PostgreSQL lifecycle']}
+        original = self.jobs.copy()
+        pair = [passed(name, *steps) for name, steps in checks.items()]
+        self.jobs = original + pair
+        self.assertEqual(self.invoke(), 'run=90\nshell=90\n')
+        self.env['GITHUB_SHA'] = 'c' * 40
+        self.assertEqual(self.invoke(), '')
+        self.env['GITHUB_SHA'] = 'a' * 40
+        self.previous['run_attempt'] = 2
+        self.assertEqual(self.invoke(), '')
+        covered = runpy.run_path(str(SCRIPT))['shell_covered']
+        for name, steps in checks.items():
+            other = [job for job in pair if job['name'] != name]
+            self.assertFalse(covered(other))
+            for step in steps:
+                for result in ('skipped', 'failure', 'cancelled', None):
+                    job = passed(name, *steps)
+                    job['steps'][steps.index(step)]['conclusion'] = result
+                    self.assertFalse(covered(other + [job]))
+                self.assertFalse(covered(other + [passed(name, *steps, step)]))
+                self.assertFalse(covered(other + [passed(name, *(s for s in steps if s != step))]))
+            self.assertFalse(covered(other + [dict(passed(name, *steps), conclusion='failure')]))
+            for extra in (name, name.replace('ubuntu-26.04', 'macos-15')):
+                self.assertFalse(covered(pair + [passed(extra, *steps)]))
 
     def test_reusing_clippy_requires_every_pass_on_the_exact_green_draft(self):
         steps = ['Rustfmt over the workspace', 'Clippy over every workspace target',
@@ -275,6 +306,34 @@ esac
         self.assertIn("(github.run_attempt != '1' || needs.changes.outputs.draft-web == '')", web)
         self.assertIn("DRAFT_WEB: ${{ needs.changes.outputs.draft-web }}", rest)
         self.assertEqual(workflow.count('needs.changes.outputs.draft-web'), 2)
+
+    def test_shell_reuse_requires_the_same_receipt_and_a_first_attempt(self):
+        workflow = (ROOT / '.github/workflows/development.yml').read_text()
+        self.assertIn('draft-shell: ${{ steps.draft-web.outputs.shell }}', workflow)
+        self.assertIn('DRAFT_SHELL: ${{ needs.changes.outputs.draft-shell }}', workflow)
+        self.assertIn('PLAN: ${{ needs.changes.outputs.run }}', workflow)
+        for name in ('smoke', 'tooling'):
+            job = workflow.split(f'\n  {name}:\n')[1].split('    strategy:')[0]
+            self.assertIn("(github.run_attempt != '1' || needs.changes.outputs.draft-shell == '')", job)
+        command = textwrap.dedent(workflow.split('\n  gate:\n')[1].split('        run: |\n')[1])
+        summary = self.root / 'summary'
+        env = dict(os.environ, GITHUB_EVENT_NAME='pull_request', GITHUB_STEP_SUMMARY=str(summary),
+                   GITHUB_SERVER_URL='https://github.com', GITHUB_REPOSITORY='org/project', CHANGES='success',
+                   RUST='success', CLIPPY='success', TOOLING='skipped', SMOKE='skipped', WEB='skipped',
+                   INDEX_REQUIRED='false', INDEX_RESULT='skipped', DRAFT_WEB='90', DRAFT_SHELL='90',
+                   GITHUB_RUN_ATTEMPT='1', PLAN='true')
+        for change, code, linked in [({}, 0, True), ({'TOOLING': 'success', 'SMOKE': 'success'}, 0, False),
+                                     ({'SMOKE': 'success'}, 1, False), ({'TOOLING': 'success'}, 1, False),
+                                     ({'SMOKE': 'failure'}, 1, False), ({'SMOKE': 'cancelled'}, 1, False),
+                                     ({'TOOLING': 'failure'}, 1, False), ({'TOOLING': 'cancelled'}, 1, False),
+                                     ({'DRAFT_SHELL': ''}, 1, False), ({'DRAFT_SHELL': '91'}, 1, False),
+                                     ({'DRAFT_WEB': 'x', 'DRAFT_SHELL': 'x'}, 1, False),
+                                     ({'GITHUB_RUN_ATTEMPT': '2'}, 1, False),
+                                     ({'PLAN': 'false', 'DRAFT_SHELL': ''}, 0, False)]:
+            summary.write_text('')
+            result = subprocess.run(['bash', '-e', '-c', command], env=dict(env, **change), capture_output=True)
+            self.assertEqual(result.returncode, code, change)
+            self.assertEqual('Smoke and Tooling passed' in summary.read_text(), linked, change)
 
     def test_gate_links_the_run_without_masking_failures(self):
         workflow = (ROOT / '.github/workflows/development.yml').read_text()

@@ -77,6 +77,7 @@ jobs:
       draft-web: ${{ steps.draft-web.outputs.run }}
       draft-rust: ${{ steps.draft-web.outputs.rust }}
       draft-clippy: ${{ steps.draft-web.outputs.clippy }}
+      draft-shell: ${{ steps.draft-web.outputs.shell }}
     steps:
       # A slow start is a reason to keep two Web jobs. Read only this attempt, before checkout.
       - name: Check the initial runner wait
@@ -126,7 +127,7 @@ jobs:
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 tooling/dev-ci.py
-      - name: Check Web and backend coverage from the draft
+      - name: Check Web, backend and dev shell coverage from the draft
         id: draft-web
         if: >-
           github.event_name == 'pull_request' && github.event.action == 'ready_for_review'
@@ -515,7 +516,7 @@ jobs:
           key: ${{ steps.lint-key.outputs.key }}
   smoke:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && (github.run_attempt != '1' || needs.changes.outputs.draft-shell == '') }}
     strategy:
       fail-fast: false
       matrix:
@@ -656,7 +657,7 @@ jobs:
   tooling:
     name: Tooling tests
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && (github.run_attempt != '1' || needs.changes.outputs.draft-shell == '') }}
     strategy:
       fail-fast: false
       matrix:
@@ -795,6 +796,8 @@ jobs:
           DRAFT_WEB: ${{ needs.changes.outputs.draft-web }}
           DRAFT_RUST: ${{ needs.changes.outputs.draft-rust }}
           DRAFT_CLIPPY: ${{ needs.changes.outputs.draft-clippy }}
+          DRAFT_SHELL: ${{ needs.changes.outputs.draft-shell }}
+          PLAN: ${{ needs.changes.outputs.run }}
           INDEX_REQUIRED: ${{ needs.changes.outputs.index }}
           INDEX_RESULT: ${{ needs.index-verification.result }}
         run: |
@@ -812,6 +815,14 @@ jobs:
           fi
           if [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$CLIPPY" == success && "$DRAFT_CLIPPY" =~ ^[0-9]+$ ]]; then
             echo "Both Clippy passes ran on this merge in [draft run $DRAFT_CLIPPY]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$DRAFT_CLIPPY)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ "$PLAN" == true && ( "$SMOKE" == skipped || "$TOOLING" == skipped ) ]]; then
+            if [[ "$GITHUB_RUN_ATTEMPT" != 1 || "$SMOKE" != skipped || "$TOOLING" != skipped ||
+                  ! "$DRAFT_SHELL" =~ ^[0-9]+$ || "$DRAFT_SHELL" != "$DRAFT_WEB" ]]; then
+              echo "::error::Missing draft coverage for Smoke and Tooling"
+              exit 1
+            fi
+            echo "Smoke and Tooling passed on this merge in [draft run $DRAFT_SHELL]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$DRAFT_SHELL)." >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "changes=$CHANGES rust=$RUST clippy=$CLIPPY smoke=$SMOKE tooling=$TOOLING web=$WEB"
           for result in "$CHANGES" "$RUST" "$CLIPPY" "$SMOKE" "$TOOLING" "$WEB"; do

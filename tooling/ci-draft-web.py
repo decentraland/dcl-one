@@ -1,4 +1,4 @@
-"""Find completed Web, backend and Clippy coverage for the exact merge just marked ready for review."""
+"""Find completed Web, backend, Clippy and dev shell coverage for the exact merge just marked ready for review."""
 from collections import Counter
 import json
 import os
@@ -67,6 +67,25 @@ def clippy_covered(jobs):
                for name in required)
 
 
+def shell_covered(jobs):
+    """Smoke and Tooling share one Linux-only plan. Require both complete suites."""
+    required = {
+        'smoke (ubuntu-26.04)': ['Evaluate supported systems', 'Start the API and web app without upstream data',
+                                'Run Sites end-to-end tests against the development stack'],
+        'Tooling tests (ubuntu-26.04)': ['Check configuration and PostgreSQL lifecycle'],
+    }
+    matches = [job for job in jobs if job['name'].startswith(('smoke', 'Tooling tests'))]
+    if sorted(job['name'] for job in matches) != sorted(required):
+        return False
+    for job in matches:
+        if job['conclusion'] != 'success':
+            return False
+        for name in required[job['name']]:
+            if [s['conclusion'] for s in job['steps'] if s['name'] == name] != ['success']:
+                return False
+    return True
+
+
 def draft_run():
     env = os.environ
     head = env['PR_HEAD_SHA']
@@ -99,7 +118,7 @@ def draft_run():
     if (any(j['name'] == 'CI gate' and j['conclusion'] == 'success' for j in jobs)
             and covered(jobs, env['WEB_UNITS'])):
         rust = env.get('RUST_PLAN') == 'true' and rust_covered(jobs)
-        return prior, rust, rust and clippy_covered(jobs)
+        return prior, rust, rust and clippy_covered(jobs), shell_covered(jobs)
 
 
 if __name__ == '__main__':
@@ -108,16 +127,20 @@ if __name__ == '__main__':
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
         proof = None
     if proof:
-        prior, rust, clippy = proof
+        prior, rust, clippy, shell = proof
         with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
             print(f'run={prior}', file=output)
             if rust:
                 print(f'rust={prior}', file=output)
             if clippy:
                 print(f'clippy={prior}', file=output)
+            if shell:
+                print(f'shell={prior}', file=output)
         suites = 'Web and backend' if rust else 'Web'
         if clippy:
             suites = 'Web, backend and Clippy'
+        if shell:
+            print(f'Smoke and Tooling coverage verified in draft run {prior}.')
         print(f'{suites} coverage verified in draft run {prior}.')
     else:
         print('No matching draft coverage verified. Running Web.')
