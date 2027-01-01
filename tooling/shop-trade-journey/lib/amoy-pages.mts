@@ -173,11 +173,11 @@ export async function onSomePage(list: Locator, row: Locator): Promise<boolean> 
   for (let page = 0; page < 100; page++) {
     if (await row.isVisible()) return true;
     if (!await next.count() || !await next.first().isEnabled()) return false;
-    // The rows of the page before stay until the new ones come.
-    const range = list.getByText(/^Showing [\d,]+/).first(), shown = await range.innerText();
+    // The rows of the page before stay until the new ones come, also when the line that counts them has already changed.
+    const rows = list.locator('a[href*="/shop/token/"]'), links = () => rows.evaluateAll((all) => all.map((a) => a.getAttribute("href")).join(" ")), shown = await links();
     await next.first().click();
     const end = Date.now() + 10_000;
-    while (await range.innerText() === shown) {
+    for (let now = shown; now === shown || !now; now = await links()) {
       if (Date.now() > end) return false;
       await list.page().waitForTimeout(100);
     }

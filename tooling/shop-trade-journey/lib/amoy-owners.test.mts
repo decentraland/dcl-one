@@ -3,12 +3,12 @@ import { test } from "node:test";
 import type { Locator } from "playwright-core";
 import { onSomePage } from "./amoy-pages.mts";
 
-/** A list of `pages`, whose rows change a few looks after its button is pressed. `stuck`: they never do. */
+/** A list of `pages`, whose rows change a few looks after its button is pressed: none at first, as while they load. `stuck`: they never do. */
 function pagedList(pages: string[][], stuck = false) {
   let at = 0, asked = 0, looks = 0, presses = 0;
   const next = { count: async () => 1, first: () => next, isEnabled: async () => asked < pages.length - 1, click: async () => { asked++; presses++; looks = 0; } };
-  const range = { first: () => range, innerText: async () => { if (!stuck && ++looks > 2) at = asked; return "Showing page " + at; } };
-  const list = { getByRole: () => next, getByText: () => range, page: () => ({ waitForTimeout: async () => {} }) } as unknown as Locator;
+  const rows = { evaluateAll: async () => { if (!stuck && ++looks > 3) at = asked; return !stuck && at !== asked && looks === 3 ? "" : pages[at]!.join(" "); } };
+  const list = { getByRole: () => next, locator: () => rows, page: () => ({ waitForTimeout: async () => {} }) } as unknown as Locator;
   const row = (name: string) => ({ isVisible: async () => pages[at]!.includes(name), waitFor: async () => {} }) as unknown as Locator;
   return { list, row, presses: () => presses };
 }

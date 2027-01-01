@@ -1,17 +1,18 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
-import { SEPOLIA_LAND, SEPOLIA_RENTALS } from "./contracts.mts";
+import { SEPOLIA_LAND, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
 import { Waiting } from "./evidence.mts";
-import { wearableForSale, previewFigures, takeDay, emailRentalPhase, netOfOne, onePurchase } from "./email-cases.mts";
+import { nameReview, wearableForSale, previewFigures, takeDay, emailRentalPhase, netOfOne, onePurchase } from "./email-cases.mts";
 import { checkMainnets, compareHoldings } from "./email-funds.mts";
 import { keccak256, encodeFunctionData, erc20Abi, parseEther, toHex, type Hex } from "viem";
 import { SEPOLIA, AMOY } from "./places.mts";
-import { letsSpendMana } from "./stops.mts";
+import { handsRecord, letsSpendMana } from "./stops.mts";
 import { testnetWallet } from "./wallet.mts";
 import { emailDiagnostics, protectEmail, checkedTransaction, requestKind, checkedAccount, noRedirect, guardEmail } from "./email-gate.mts";
 import { CASES } from "./cases.mts";
 import { onPaper } from "./scenarios.mts";
+import { payableEmail } from "./email-budget.mts";
 import { saleButton } from "./creator.mts";
 import { zeroFeeBalance } from "./land.mts";
 
@@ -481,6 +482,32 @@ it("holds the email purchase and keeps selling and transferring blocked on Sepol
     assert.ok(s.email && !s.sends && onPaper(s)[0]!.blocked);
     assert.match(s.blocked!, /mainnet/);
   }
+});
+
+describe("a NAME that an email account transfers", () => {
+  const name = { contract: SEPOLIA_NAMES, tokenId: "7" };
+  const to = SEPOLIA.mana;
+  const asked = (args: unknown[], over = {}) => ({ what: "to send it and pay the gas", by: { from, chain: SEPOLIA.chain.id }, contract: SEPOLIA_NAMES, call: { name: "reclaim", args }, ...over }) as never;
+  it("holds the handover of this NAME's record, to that address alone", () => {
+    handsRecord(name, to)(asked([7n, to]));
+    for (const wrong of [asked([8n, to]), asked([7n, from]), asked([7n, to], { contract: SEPOLIA.mana }), asked([7n, to], { call: { name: "transferFrom", args: [from, to, 7n] } })])
+      assert.throws(() => handsRecord(name, to)(wrong));
+  });
+  it("never sends, and stops once", () => {
+    const s = CASES.find(s => s.id === "UC-33d")!;
+    assert.ok(s.email && !s.sends && !s.blocked && !payableEmail("UC-33d"));
+    assert.equal(onPaper(s).filter(step => step.stops).length, 1);
+  });
+  it("may read prices in a run without gas alone", () => {
+    const url = new URL("https://shop.example/shop-api/v1/purchase-offers");
+    assert.equal(requestKind(url, url.origin, "POST", { lines: [] }, "UC-33d", "", true), "read");
+    assert.equal(requestKind(url, url.origin, "POST", { lines: [] }, "UC-33d"), "deny");
+  });
+  it("needs one fee for the two transactions", () => {
+    nameReview("Network fee for both\nabout 0.0001 ETH · up to 0.0002 ETH", "A NAME takes two transactions: first…");
+    assert.throws(() => nameReview("Network fee\nabout 0.0001 ETH · up to 0.0002 ETH", "A NAME takes two transactions"));
+    assert.throws(() => nameReview("Network fee for both\nabout 0.0001 ETH · up to 0.0002 ETH", ""));
+  });
 });
 
 it("selects only a live V3 resale from another account on Sepolia", async t => {

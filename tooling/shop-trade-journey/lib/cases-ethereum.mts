@@ -1,7 +1,7 @@
 // The catalogue's areas on Ethereum, so on Sepolia here: LAND and Estates, and NAMEs. Each goes as far as it can with the
 // site's own LAND and NAMEs, and what needs money or a LAND of ours on Sepolia waits.
 import { readJson } from "./response.mts";
-import { emailWearable, freeLands, emailLessor, emailRent, emailRentalListing, emailTransfer, emailAccept, emailListing, emailOffer, emailPurchase } from "./email-cases.mts";
+import { emailName, emailWearable, freeLands, emailLessor, emailRent, emailRentalListing, emailTransfer, emailAccept, emailListing, emailOffer, emailPurchase } from "./email-cases.mts";
 import { prepare } from "./timing.mts";
 import { LAGGING_LAND, cancelledWearable } from "./stale-buy.mts";
 import { avatarName } from "./profile.mts";
@@ -1474,7 +1474,7 @@ const NAMES = [
     },
     byEmail("b", "an email account buys one", `${INBOX}, the Shop selling used NAMEs to one, and that account's own MANA and ETH on Sepolia`, ["A signs in with the code from the email", "A buys a NAME that is on sale, from its own address", "A owns it on chain, and the NAME answers for A"], "buys the NAME with an email account"),
     { v: "c", title: "transfer it", roles: { a: "owns the NAME" }, ...ownName, steps: (c) => sendsOne(c, OWN_NAME) },
-    byEmail("d", "an email account transfers it", `${INBOX}, and that account's own NAME and ETH on Sepolia`, ["A signs in with the code from the email", "A transfers it, in two transactions", "The other account owns it on chain"], "owns the NAME"),
+    emailName,
     {
       v: "e", title: "change its price, and take it down", roles: { a: "owns the NAME" }, staged: STAGED_LISTING, ...ownName,
       steps(c) {
