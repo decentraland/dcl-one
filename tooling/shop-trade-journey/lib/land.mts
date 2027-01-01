@@ -11,7 +11,7 @@ import { holds, people, type Pages } from "./given.mts";
 import { SEPOLIA } from "./places.mts";
 import { duration } from "./report.mts";
 import { INDEXED_MS, landNotForSale, listedAt, lower, PAGE_MS, shownAsOwner, type Context, type Person, type Step } from "./scenarios.mts";
-import { appears, finishWith, idleToken, listToken, ready, sendOffer, shopApi, text, tokenRecord, tokenUrl, type Token } from "./shop.mts";
+import { appears, confirmedAt, finishWith, idleToken, listToken, ready, sendOffer, shopApi, text, tokenRecord, tokenUrl, type Token } from "./shop.mts";
 import { seesApproval, seesOnChain } from "./stage.mts";
 import { showRental, stagedRental, type StagedRental } from "./staged.mts";
 import { LAND_ACTIONS, rentPrice } from "./watch.mts";
@@ -215,8 +215,22 @@ export const heldFromSale = (c: Context, x: Person, land: () => Token): Step => 
     };
     // The page may be a moment behind the rental.
     await s.wait("its page to stop offering it for sale", async () => ((await offered()) ? undefined : true), INDEXED_MS);
-    const order = (await tokenRecord(c.sites, land()))?.order;
-    if (order) throw new Error("the page doesn't offer it, and the Shop's API still has it on sale");
+    // The page knows of the viewer's own rental at once. The Shop's API waits until the rental is indexed.
+    const what = "the Shop's API to stop having it on sale";
+    let onSale = false;
+    await s.wait(what, async () => {
+      const record = await tokenRecord(c.sites, land());
+      if (record) onSale = !!record.order;
+      return record && !onSale ? true : undefined;
+    }, INDEXED_MS).catch((e) => {
+      if (onSale && e instanceof Error && e.message === `Timed out: ${what}`) throw new Error("the page doesn't offer it, and the Shop's API still has it on sale");
+      throw e;
+    });
+    const since = confirmedAt.get(x.page);
+    if (since !== undefined) {
+      const took = Date.now() - since;
+      s.note(`The Shop's API no longer had it on sale ${Math.round(took / 1000)}s after the confirmation${took > PAGE_MS ? ": it was late" : ""}`);
+    }
     return "Neither its page nor the Shop's API has it on sale";
   },
 });

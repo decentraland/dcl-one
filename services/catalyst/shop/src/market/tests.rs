@@ -50,11 +50,11 @@ pub(crate) mod support {
     }
 
     pub fn state_without_db_settings(settings: Settings) -> SharedState {
-        Arc::new(MarketplaceState::new(
-            lazy_pool(),
-            crate::http::Outbound::for_tests(),
-            settings,
-        ))
+        state_without_db_http(settings, crate::http::Outbound::for_tests())
+    }
+
+    pub fn state_without_db_http(settings: Settings, http: crate::http::Outbound) -> SharedState {
+        Arc::new(MarketplaceState::new(lazy_pool(), http, settings))
     }
 
     /// `None` (skip) without CATALYST_TEST_DATABASE_URL; otherwise over the

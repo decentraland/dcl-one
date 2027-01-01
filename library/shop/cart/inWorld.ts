@@ -52,6 +52,10 @@ export interface InWorldCartLine {
   rarity: string;
   /** 'emote', or the wearable's category. */
   category?: string;
+  /** The catalogue's category of the item ('wearable', 'emote'). Absent on a line stored by an older build. */
+  itemCategory?: string;
+  /** Whether it is a smart wearable. Absent on a line stored by an older build. */
+  isSmart?: boolean;
   /** The creator's address. */
   creator: string;
   /** The card's whole credits per unit when it was added: shown, never charged. */
@@ -166,6 +170,8 @@ function isLine(v: unknown): v is InWorldCartLine {
     (l.thumbnail === undefined || typeof l.thumbnail === "string") &&
     typeof l.rarity === "string" &&
     (l.category === undefined || typeof l.category === "string") &&
+    (l.itemCategory === undefined || typeof l.itemCategory === "string") &&
+    (l.isSmart === undefined || typeof l.isSmart === "boolean") &&
     typeof l.creator === "string" &&
     typeof l.credits === "number" &&
     Number.isFinite(l.credits) &&
@@ -983,6 +989,8 @@ export function inWorldCartInputFor(item: CatalogItem, now: number = Date.now())
     thumbnail: item.thumbnail || undefined,
     rarity: item.rarity || "base",
     category: item.category === "emote" ? "emote" : (item.wearableCategory ?? item.category),
+    itemCategory: item.category,
+    isSmart: item.isSmart,
     creator: item.creator,
     credits: price.compareAt == null ? price.credits : creditsAt({ priceCredits: price.credits, compareAtCredits: price.compareAt, saleEndsAt: item.saleEndsAt }, now),
     available: item.available ?? null,
