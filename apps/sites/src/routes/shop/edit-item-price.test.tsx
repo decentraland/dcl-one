@@ -319,7 +319,8 @@ describe("a creator edits the price of their item", () => {
     expect(await screen.findByTestId("edit-price-unanswered")).toHaveTextContent("we couldn't tell whether the new price was published");
     expect(screen.queryByRole("button", { name: /sale|price/i })).toBeNull();
     expect(screen.queryByTestId("edit-price-down")).toBeNull();
-    expect(onUnsure).toHaveBeenCalled();
+    // The page is told in an effect, which can run after the text is on screen.
+    await waitFor(() => expect(onUnsure).toHaveBeenCalled());
     // The Shop can still answer with the listing that was taken down.
     await act(() => new Promise((done) => setTimeout(done, 100)));
     expect(screen.getByTestId("edit-price-unanswered")).toBeInTheDocument();

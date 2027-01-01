@@ -614,11 +614,11 @@ describe("an email account on a LAND for sale", () => {
       };
     };
 
-    it("transfers it from its page, from its own address, with no Manage", async () => {
+    it("transfers it from its page, from its own address, with no link to another page to manage it", async () => {
       capability.on = true;
       page(owned());
       expect(await screen.findByTestId("land-transfer")).toHaveAttribute("href", `/shop/token/${BOOK.land}/${BOUGHT}/transfer`);
-      expect(screen.queryByTestId("land-manage")).toBeNull();
+      expect(screen.queryByRole("link", { name: "Manage" })).toBeNull();
     });
 
     it.each([
@@ -681,7 +681,7 @@ describe("an email account on a LAND for sale", () => {
     expect(signIn).toHaveBeenCalledOnce();
   });
 
-  it("buys it from its own address where it can, and makes an offer, but still sees no rent nor manage", async () => {
+  it("buys it from its own address where it can, and makes an offer, but still sees no rent nor what its owner does", async () => {
     capability.on = true;
     listing = "trade";
     page();
@@ -689,7 +689,7 @@ describe("an email account on a LAND for sale", () => {
     expect(await screen.findByTestId("ethereum-pay")).toHaveTextContent(`${BOUGHT} for ${PRICE} | This LAND | LAND | null | undefined`);
     expect(screen.queryByTestId("order-buy")).toBeNull();
     expect(screen.getByTestId("make-offer")).toHaveAttribute("href", `/shop/token/${BOOK.land}/${BOUGHT}/bid`);
-    for (const id of ["land-rent", "land-manage"]) expect(screen.queryByTestId(id)).toBeNull();
+    for (const id of ["land-rent", "land-owner-actions"]) expect(screen.queryByTestId(id)).toBeNull();
   });
 
   it.each([
@@ -701,10 +701,10 @@ describe("an email account on a LAND for sale", () => {
     listing = kind;
     const own = parcel(BOUGHT);
     page({ ...own, nft: { ...own.nft, owner: BOOK.buyer } });
-    await screen.findByTestId("land-price");
-    if (shown) expect(await screen.findByTestId("land-remove")).toHaveAttribute("href", `/shop/token/${BOOK.land}/${BOUGHT}/cancel`);
+    await screen.findByTestId("land-owner-actions");
+    if (shown) expect(await screen.findByRole("link", { name: "Remove sale listing" })).toHaveAttribute("href", `/shop/token/${BOOK.land}/${BOUGHT}/cancel`);
     else expect(screen.queryByTestId("land-remove")).toBeNull();
-    expect(screen.queryByTestId("land-manage")).toBeNull();
+    expect(screen.queryByText(/wallet/i)).toBeNull();
   });
 
   it.each([
@@ -714,7 +714,7 @@ describe("an email account on a LAND for sale", () => {
     ["one already on sale", true, "keep", "", true],
     ["one the Rentals contract holds", true, null, "rented", true],
     ["an Estate with LAND", true, null, "estate", true],
-  ])("sends the owner to its manage page to put its LAND up for sale or for rent: %s", async (_, trading, order, where, shown) => {
+  ])("lets the owner put its LAND up for sale: %s", async (_, trading, order, where, shown) => {
     const rented = where === "rented";
     capability.on = true;
     onTestFinished(marketplaceOn());
@@ -726,17 +726,18 @@ describe("an email account on a LAND for sale", () => {
     const rental = rented ? rentalListing({ status: "executed", tenant: RESELLER, startedAt: Date.now(), rentedDays: 7, tokenId: BOUGHT, contractAddress: land, lessor: BOOK.buyer } as never) : null;
     page({ ...own, ...(order ? {} : { order: null }), rental, nft: { ...own.nft, contractAddress: land, owner: rented ? rentals : BOOK.buyer, ...as } } as never, land, [], trading === undefined ? undefined : { "dapps-shop-email-trading": trading });
     await screen.findByTestId("land-sale-box");
-    if (shown) expect(await screen.findByTestId("land-manage")).toHaveAttribute("href", `/shop/token/${land}/${BOUGHT}/manage`);
-    else expect(screen.queryByTestId("land-manage")).toBeNull();
-    // What sells it is there.
-    expect(screen.queryByRole("link", { name: "List for sale" })).toBeNull();
+    const actions = within(await screen.findByTestId("land-owner-actions"));
+    if (!shown) expect(actions.queryByText(/^(Sell|Remove sale listing)$/)).toBeNull();
+    else if (order) expect(actions.getByRole("link", { name: "Remove sale listing" })).toBeInTheDocument();
+    else if (rented) expect(actions.getByRole("button", { name: "Sell" })).toBeDisabled();
+    else expect(actions.getByRole("link", { name: "Sell" })).toHaveAttribute("href", `/shop/token/${land}/${BOUGHT}/sell`);
   });
 
   it.each([
     ["to put it up for sale or for rent", false, true, true],
     ["to claim it back", true, false, true],
     ["not with the email trading switch off and nothing rented", false, false, false],
-  ])("sends an owner whose signer isn't here to its manage page %s", async (_, lent, trading, shown) => {
+  ])("shows an owner whose signer isn't here what it can do: %s", async (_, lent, trading, shown) => {
     onTestFinished(marketplaceOn());
     const own = parcel(BOUGHT);
     const { land, rentals } = landNetwork(1);
@@ -744,8 +745,11 @@ describe("an email account on a LAND for sale", () => {
     const host = fixtureHost("web2", BOOK.buyer, { provider: null, signerAway: () => "managed" });
     page({ ...own, order: null, rental, nft: { ...own.nft, contractAddress: land, owner: lent ? rentals : BOOK.buyer } }, land, [], { "dapps-shop-ethereum-by-email": true, "dapps-shop-email-trading": trading }, host);
     await screen.findByTestId("land-sale-box");
-    if (shown) expect(await screen.findByTestId("land-manage")).toHaveAttribute("href", `/shop/token/${land}/${BOUGHT}/manage`);
-    else expect(screen.queryByTestId("land-manage")).toBeNull();
+    await screen.findByTestId("land-owner-actions");
+    if (lent) expect(screen.getByRole("button", { name: "Claim Parcel" })).toBeEnabled();
+    else if (shown) expect(screen.getByRole("link", { name: "Sell" })).toHaveAttribute("href", `/shop/token/${land}/${BOUGHT}/sell`);
+    else expect(screen.queryByText(/^(Sell|Claim Parcel)$/)).toBeNull();
+    expect(screen.queryByText(/wallet/i)).toBeNull();
   });
 
   it("whose signer isn't here isn't asked to sign in for an Estate with no parcels, which nobody can rent", async () => {
@@ -784,34 +788,22 @@ describe("an email account on a LAND for sale", () => {
   });
 
   it.each([
-    ["Remove listing", "land-remove", true],
-    ["Transfer", "land-transfer", false],
-  ])("draws Manage and %s, one over the other, each in its own look", async (_, other, onSale) => {
-    capability.on = true;
-    listing = "legacy order";
-    onTestFinished(marketplaceOn());
-    const own = parcel(BOUGHT);
-    const { land } = landNetwork(1);
-    page({ ...own, ...(onSale ? {} : { order: null }), nft: { ...own.nft, contractAddress: land, owner: BOOK.buyer } }, land, [], { "dapps-shop-email-trading": true });
-    const looks = [await screen.findByTestId("land-manage"), await screen.findByTestId(other)].map((button) => button.dataset.variant);
-    expect(looks).toEqual(["secondary", onSale ? "text" : "dark"]);
-  });
-
-  it.each([
     ["a listing to remove", { status: "open", nonces: ["0", "0", "0"] }, false, true, true],
     ["a LAND to claim back", { status: "executed", tenant: RESELLER, startedAt: Date.UTC(2026, 0, 1), rentedDays: 7 }, true, true, true],
     ["a rental still under way", { status: "executed", tenant: RESELLER, startedAt: Date.now(), rentedDays: 7 }, true, true, false],
     ["an ended listing", { status: "cancelled" }, false, true, false],
     ["a listing, while it can't send on Ethereum", { status: "open", nonces: ["0", "0", "0"] }, false, false, false],
-  ] as const)("sends the owner to its manage page for %s: %#", async (_, over, inContract, on, shown) => {
+  ] as const)("offers the owner to end its rental listing or claim the LAND back for %s: %#", async (_, over, inContract, on, shown) => {
     capability.on = on;
     listing = "trade";
     const own = parcel(BOUGHT);
     const rental = rentalListing({ ...over, tokenId: BOUGHT, contractAddress: BOOK.land, lessor: BOOK.buyer } as never);
     page({ ...own, nft: { ...own.nft, owner: inContract ? landNetwork(1).rentals : BOOK.buyer }, rental } as never);
     await screen.findByTestId("land-sale-box");
-    if (shown) expect(await screen.findByTestId("land-manage")).toHaveAttribute("href", `/shop/token/${BOOK.land}/${BOUGHT}/manage`);
-    else expect(screen.queryByTestId("land-manage")).toBeNull();
+    await screen.findByTestId("land-owner-actions");
+    const ends = screen.queryByRole("button", { name: inContract ? "Claim Parcel" : "Remove rent listing" });
+    if (shown) expect(ends).toBeEnabled();
+    else expect(ends).toBeNull();
   });
 
   it.each([

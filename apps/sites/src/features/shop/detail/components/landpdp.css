@@ -302,6 +302,11 @@
   gap: var(--dcl-space-12);
 }
 
+/* The owner's way to its scenes and permissions: a link under the buttons, not one of them. */
+.shop-landpdp__creator-hub {
+  align-self: center;
+}
+
 /* Explore Nearby LAND: Figma shop-carousel's header (heading, View all) over the cards, both flush with the
    land-preview's left edge (the arrows reach into the page's gutter), and its cards 305px wide (Figma's 305.8),
    five to a desktop row. */
@@ -465,4 +470,9 @@
   .shop-landpdp__attribute dt {
     width: 130px;
   }
+}
+
+/* An owner with nothing to do from this account: no gap where its buttons would be. */
+.shop-landpdp .shop-landtoken__sale-buttons:empty {
+  display: none;
 }

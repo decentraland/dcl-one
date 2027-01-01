@@ -2367,6 +2367,120 @@ describe("Discounts, issuance and the listing import", () => {
       expect(screen.getByRole("button", { name: "Issue" })).toBeEnabled();
     });
 
+    it("says that an earlier batch is the one in doubt when another one is issued, and issues that same one again", async () => {
+      const answers = [async () => Promise.reject(new TypeError("Failed to fetch")), busy];
+      const { wallet, relay } = await open(<IssueModal item={publishable} onClose={() => {}} />, () => answers.shift()!());
+      await issue();
+      await screen.findByRole("alert");
+      cleanup();
+      render(
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <MemoryRouter>
+            <StoryShell who="web3" wallet={wallet} host={{ walletKind: "web3", provider: () => wallet as never }}>
+              <IssueModal item={publishable} onClose={() => {}} />
+            </StoryShell>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "2" } });
+      await issue();
+      expect((await screen.findByRole("alert")).textContent).toBe(
+        "We couldn't confirm an earlier batch of copies from this collection, so nothing was sent now. It may still go through, so check if those copies arrived before you try again. For now, you can only send that same batch, with the same addresses and amounts.",
+      );
+      expect([wallet.signed.length, relay.posts]).toEqual([1, 1]);
+      fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "1" } });
+      await issue();
+      await waitFor(() => expect(relay.posts).toBe(2));
+      const [first, second] = wallet.signed.map((typed) => (typeof typed === "string" ? JSON.parse(typed) : typed).message);
+      expect(second).toEqual(first);
+      expect(wallet.sent).toHaveLength(0);
+    });
+
+    describe("opened again after a batch whose answer was lost", () => {
+      const reopen = (wallet: Awaited<ReturnType<typeof open>>["wallet"], item = publishable, initialRecipients?: string[]) => {
+        cleanup();
+        render(
+          <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+            <MemoryRouter>
+              <StoryShell who="web3" wallet={wallet} host={{ walletKind: "web3", provider: () => wallet as never }}>
+                <IssueModal item={item} initialRecipients={initialRecipients} onClose={() => {}} />
+              </StoryShell>
+            </MemoryRouter>
+          </QueryClientProvider>,
+        );
+      };
+      const filled = () => screen.getAllByRole("group", { name: /^Recipient / }).map((row) => [within(row).getByLabelText<HTMLInputElement>("Address").value.toLowerCase(), within(row).getByLabelText<HTMLInputElement>("Amount").value]);
+      const BATCH = [
+        [BOOK.reseller, "2"],
+        [BOOK.creator, "1"],
+      ].map(([address, amount]) => [address!.toLowerCase(), amount]);
+      /** Sends `BATCH`, whose answer is lost, and closes the dialog. */
+      async function lost() {
+        const answers = [async () => Promise.reject(new TypeError("Failed to fetch")), busy];
+        const opened = await open(<IssueModal item={publishable} initialRecipients={[BOOK.reseller, BOOK.creator]} onClose={() => {}} />, () => answers.shift()!());
+        fireEvent.change(screen.getAllByLabelText("Amount")[0]!, { target: { value: "2" } });
+        await press("Issue");
+        await screen.findByRole("alert");
+        return opened;
+      }
+
+      it("has that batch filled in, and sends that same one", async () => {
+        const { wallet, relay } = await lost();
+        reopen(wallet, publishable, [BOOK.creator]);
+        expect(filled()).toEqual(BATCH);
+        const notices = () => screen.getAllByText(/copies/i).filter((n) => /couldn't confirm/i.test(n.textContent!));
+        expect(notices().map((n) => n.textContent)).toEqual(["We couldn't confirm your last batch of copies, so it's filled in here. It may still go through, so check if those copies arrived before you send it again."]);
+        expect(screen.getByRole("button", { name: "Issue" })).toBeEnabled();
+        await press("Issue");
+        await waitFor(() => expect(relay.posts).toBe(2));
+        expect(screen.queryByText(/filled in here/)).toBeNull();
+        const [first, second] = wallet.signed.map((typed) => (typeof typed === "string" ? JSON.parse(typed) : typed).message);
+        expect(second).toEqual(first);
+        expect(wallet.sent).toHaveLength(0);
+      });
+
+      it("doesn't fill it in for another item of the collection", async () => {
+        const { wallet } = await lost();
+        reopen(wallet, { ...publishable, blockchainItemId: "7" });
+        expect(filled()).toEqual([["", "1"]]);
+        expect(screen.queryByText(/filled in here/)).toBeNull();
+      });
+
+      it("empties the form on the press that finds that batch over, so a second press can't issue it twice", async () => {
+        const { wallet, relay } = await lost();
+        reopen(wallet);
+        restoreChain!();
+        restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "items" ? ["epic", 1000n, 1n, 0n, BOOK.creator, "", ""] : 1n) } } });
+        await press("Issue");
+        await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/has finished, so nothing new was sent/));
+        expect(filled()).toEqual([["", "1"]]);
+        expect(screen.getByRole("button", { name: "Issue" })).toBeDisabled();
+        expect([wallet.signed.length, relay.posts]).toEqual([1, 1]);
+      });
+    });
+
+    it("sends nothing on the press that finds the earlier batch arrived, and says that it finished", async () => {
+      const answers = [async () => Promise.reject(new TypeError("Failed to fetch")), busy];
+      const { wallet, relay } = await open(<IssueModal item={publishable} onClose={() => {}} />, () => answers.shift()!());
+      await issue();
+      await screen.findByRole("alert");
+      cleanup();
+      render(
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <MemoryRouter>
+            <StoryShell who="web3" wallet={wallet} host={{ walletKind: "web3", provider: () => wallet as never }}>
+              <IssueModal item={publishable} onClose={() => {}} />
+            </StoryShell>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      restoreChain!();
+      restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "items" ? ["epic", 1000n, 1n, 0n, BOOK.creator, "", ""] : 1n) } } });
+      await issue();
+      await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/has finished, so nothing new was sent/));
+      expect([wallet.signed.length, relay.posts, wallet.sent.length]).toEqual([1, 1, 0]);
+    });
+
     it("never offers to pay for the copies while an earlier request may still go through", async () => {
       const answers = [async () => Promise.reject(new TypeError("Failed to fetch")), busy];
       const { wallet, relay } = await open(<IssueModal item={publishable} onClose={() => {}} />, () => answers.shift()!());

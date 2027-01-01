@@ -30,9 +30,12 @@ def candidates(arguments):
             continue
         for target in package["targets"]:
             required = target.get("required-features", [])
-            # Cargo also compiles examples during an unfiltered test build. Its package
-            # feature list does not describe required features of dependencies.
-            if target["kind"] == ["example"] or any("/" in feature for feature in required):
+            # Clippy checks ordinary examples with --all-targets. An example
+            # opted into tests still needs the ordinary Cargo build.
+            if target["kind"] == ["example"] and not target["test"]:
+                continue
+            # The package feature list does not describe dependency features.
+            if any("/" in feature for feature in required):
                 return None
             if not target["test"]:
                 if target["kind"] in (["bin"], ["lib"]):

@@ -66,7 +66,9 @@ pub async fn unsubscribe_all(
     verify(&state, &local)?;
     let address = parse_address(&address)?;
     state.store.unsubscribe_email(&address, None).await?;
-    let user_name = crate::rpc::profiles::Profiles::new(Some(state.store.pool().clone()))
+    let user_name = state
+        .store
+        .profiles
         .get_profile(address.as_str())
         .await
         .map(|p| p.name)

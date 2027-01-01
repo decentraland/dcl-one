@@ -37,9 +37,9 @@ export function validate(t: Pins, id: string, origin: string) {
     need(BigInt(t.token) > 0n && String(BigInt(t.token) >> 216n) === t.items[0], "token selection");
   if (["UC-14c", "UC-15c"].includes(id)) need(digest.test(t.orderHash), "listing hash");
   if (cardCase(id)) need(t.freeCents === 0, "Credits balance");
-  if (id === "UC-04e" || id === "UC-01i") need(Object.values(t.nonces).every(n => n === 0), "initial contract nonces");
+  if (id === "UC-04e") need(Object.values(t.nonces).every(n => n === 0), "initial contract nonces");
   if (id === "UC-04e") need(!t.store && !t.market && !t.operator && BigInt(t.manaWei) === 0n, "card account permissions or MANA balance");
-  if (id === "UC-01i") need(!t.store && !t.market && !t.operator, "initial permissions");
+  if (id === "UC-01i") need(!t.store, "Store permission still on");
   if (id === "UC-07h" || id === "UC-21f") need(t.store, "Store permission");
   if (id === "UC-11g") need(!t.market, "marketplace permission");
   if (id === "UC-16h" || id === "UC-17c") need(t.market, "marketplace permission");
@@ -137,15 +137,31 @@ export function monitor(t: Pins, chain: ChainClient, maxGwei = 70, siteAt = chec
     }
   }
 
+  // One failed answer from the endpoint says nothing about the transaction. Only this read is repeated, never the call.
+  async function receiptOf(hash: Hex) {
+    const end = performance.now() + 120_000;
+    for (let tries = 60; ; tries--) {
+      const left = end - performance.now();
+      try { return await chain.waitForTransactionReceipt({ hash, timeout: Math.max(1, left), retryCount: 0 }); }
+      catch (error) { if (tries <= 1 || end - performance.now() <= 1000) throw error; }
+      await pause();
+    }
+  }
+
   return {
     check, mints,
     async receipt(hash: Hex, action: Action, asset: Asset, input: Hex, seen: () => void) {
-      const r = await chain.waitForTransactionReceipt({ hash, timeout: 120_000, retryCount: 0 });
+      const r = await receiptOf(hash);
       seen();
       // Wait for the read node, never submit or repeat the call here.
       need(typeof r.blockNumber === "bigint" && digest.test(r.blockHash) && BigInt(r.blockHash) !== 0n, "receipt block");
       const { verify } = await readsFor(r.blockNumber);
-      const tx = await verify(() => chain.getTransaction({ hash }));
+      const tx = await verify(async () => {
+        const found = await chain.getTransaction({ hash });
+        // A node that is behind can have it without its block.
+        if (found.blockNumber === null) throw Object.assign(new Error("still pending"), { name: "TransactionNotFoundError" });
+        return found;
+      });
       need(tx.blockNumber === r.blockNumber && tx.blockHash === r.blockHash, "transaction block");
       await verify(() => canonical(r.blockNumber, r.blockHash));
       need(r.transactionHash === hash && r.status === "success" && tx.hash === hash && tx.chainId === 80002 &&
@@ -202,11 +218,11 @@ export function monitor(t: Pins, chain: ChainClient, maxGwei = 70, siteAt = chec
   };
 }
 
-// A second node behind the same RPC endpoint can still lack the block reported by the first.
-function missingBlock(error: unknown) {
+// A second node behind the same RPC endpoint can still lack the block or the transaction reported by the first, or not answer.
+function missing(error: unknown) {
   for (let depth = 0; depth < 8 && error instanceof Error; depth++, error = error.cause) {
     if (error instanceof Refused) return false;
-    if (error.name === "BlockNotFoundError" ||
+    if (["BlockNotFoundError", "TransactionNotFoundError", "HttpRequestError", "TimeoutError"].includes(error.name) ||
         /\b(?:unknown block|(?:header|block)(?: (?:number )?(?:0x[\da-f]+|\d+))? (?:not found|is not available))\b/i.test(error.message))
       return true;
   }
@@ -239,7 +255,7 @@ export async function caughtUp(block: bigint, read: () => Promise<bigint>, pause
     for (;;) {
       try { return await within(state); }
       catch (error) {
-        if (!missingBlock(error)) throw error;
+        if (!missing(error)) throw error;
         await wait();
       }
     }

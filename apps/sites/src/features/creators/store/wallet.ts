@@ -3,6 +3,7 @@ import { track } from '@/data/lib/creators/analytics'
 import { currentSession, subscribeSession, type Session } from '@/data/lib/creators/auth'
 import { setCurrentAddressReader } from '@/data/lib/creators/currentAddress'
 import { openSignIn } from '../../components/auth/signin-store'
+import { markCreatorsSignIn } from '../loginReport'
 
 type WalletState = {
   session: Session | null
@@ -27,6 +28,7 @@ export const useWallet = createStore<WalletState>((set, get) => {
     restored: false,
     signIn: () => {
       track('bd_sign_in_opened', {})
+      markCreatorsSignIn()
       openSignIn()
     },
     restore: () => {
