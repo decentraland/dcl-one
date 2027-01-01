@@ -473,7 +473,7 @@ async function tellsPlan(asked: Asked, scenarios: Scenario[], runs: string, simu
   for (const s of scenarios) {
     if (s === PREFLIGHT) throw new Error("--plan is for use cases");
     if (s.otherBuyer && scenarios.length > 1) {
-      skipped.push({ id: s.id, title: s.title, why: "its B is another wallet: plan it by itself" });
+      skipped.push({ id: s.id, title: s.title, why: "a batch does run it, and its cost isn't in these totals. Its B is another wallet: plan it by itself" });
       continue;
     }
     if (isJourney(s)) continue;

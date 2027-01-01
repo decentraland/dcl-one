@@ -35,7 +35,7 @@ export function relayFull(actors: Pick<Actor, "name" | "relay">[]): string | nul
  * next page that it opens, its browser has no wallet, and keeps the rest. */
 export type Actor = {
   relayReply?: (request: PageRequest) => (status: number, body: unknown) => void;
-  inTransferTab?: <T>(use: (tab: Page) => Promise<T>) => Promise<T>; drainPayments?: () => Promise<void>; finishEmail?: (() => Promise<void>) & { closing?(): void }; checkLogin?: () => void; name: string; wallet: TestnetWallet; context: BrowserContext; page: Page; relay: RelayAnswer[]; relayed: Promise<Relayed>[]; cut: string[]; filmedFrom: number; mail?: Mail; losesWallet?: () => Promise<void>; useWallet?: (next: TestnetWallet) => void };
+  inTransferTab?: <T>(use: (tab: Page) => Promise<T>) => Promise<T>; drainPayments?: () => Promise<void>; finishEmail?: (() => Promise<void>) & { closing?(): void }; checkLogin?: () => void; loginStatus?: () => number | undefined; name: string; wallet: TestnetWallet; context: BrowserContext; page: Page; relay: RelayAnswer[]; relayed: Promise<Relayed>[]; cut: string[]; filmedFrom: number; mail?: Mail; losesWallet?: () => Promise<void>; useWallet?: (next: TestnetWallet) => void };
 /** The transaction that the relay sent for a call, "none" when it said that it sent nothing, or null when nobody can tell. */
 type Relayed = Hex | "none" | null;
 
@@ -270,7 +270,7 @@ export async function openActor(
     };
     response.json().then(add, () => add(null));
   });
-  return { name, wallet, context, page, relay, relayed, relayReply, cut, inTransferTab, finishEmail, checkLogin, filmedFrom, useWallet, ...(mail ? { mail } : {}), ...(losesWallet ? { losesWallet } : {}) };
+  return { name, wallet, context, page, relay, relayed, relayReply, cut, inTransferTab, finishEmail, checkLogin, loginStatus: () => diagnostics?.loginStatus, filmedFrom, useWallet, ...(mail ? { mail } : {}), ...(losesWallet ? { losesWallet } : {}) };
 }
 
 /** A new page asks the wallet for its accounts again. Keep it locked across visits until the participant returns. */
@@ -373,7 +373,7 @@ export async function passLogin(a: Actor, see: Pick<StepTools, "shot" | "screen"
   }
   a.wallet.signsIn = true;
   try {
-    await (a.mail ? givesCode(a.page, { ...a.mail, checkLogin: a.checkLogin }, see) : metamask.first().click());
+    await (a.mail ? givesCode(a.page, { ...a.mail, checkLogin: a.checkLogin, loginStatus: a.loginStatus }, see) : metamask.first().click());
     await afterLogin(a, see);
   } finally {
     delete a.wallet.signsIn;

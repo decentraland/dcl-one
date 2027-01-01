@@ -13,7 +13,7 @@ import { SEPOLIA } from "./places.mts";
 import { answer, domainChain, type TestnetWallet } from "./wallet.mts";
 
 /** Where an account's codes are mailed, and how they are read. */
-export type Mail = { checkLogin?(): void; address: string; watch(): Promise<Watch>; turn?(): ReturnType<typeof codeTurn> };
+export type Mail = { checkLogin?(): void; /** What the login service answered last: 0 for nothing, undefined where nobody watches. */ loginStatus?(): number | undefined; address: string; watch(): Promise<Watch>; turn?(): ReturnType<typeof codeTurn> };
 export const mailFor = (inbox: Inbox, tag: string): Mail => {
   const address = taggedInbox(inbox.address, tag);
   return { address, watch: () => watchFor(inbox, address), turn: () => codeTurn(address) };
@@ -120,17 +120,20 @@ async function typesCode(page: Page, mail: Mail, see: Pick<StepTools, "shot">): 
   // From before it is asked for, so that no earlier code can be taken for this one.
   mail.checkLogin?.();
   const turn = await mail.turn?.();
-  const watch = await mail.watch();
+  let asked = false, watch: Watch | undefined;
   try {
+    watch = await mail.watch();
     mail.checkLogin?.();
     await page.getByTestId("email-input").fill(mail.address);
     await see.shot("the email address, before Continue");
+    asked = true;
     await page.getByTestId("email-submit-button").click();
     const dialog = page.getByTestId("email-login-modal");
     const refused = page.locator('form [role="alert"]');
     await dialog.or(refused).first().waitFor({ timeout: 30_000 });
     if (!(await dialog.isVisible())) {
-      turn?.refused();
+      // Any other failure leaves the count as it is, and the login can be tried again.
+      if ([undefined, 429].includes(mail.loginStatus?.())) await turn?.refused();
       throw new Error(`the page refuses the address: ${(await refused.innerText()).replaceAll(mail.address, "the address")}`);
     }
     await see.shot("the page asks for the code it mailed");
@@ -139,6 +142,7 @@ async function typesCode(page: Page, mail: Mail, see: Pick<StepTools, "shot">): 
     mail.checkLogin?.();
     await page.keyboard.type(code, { delay: 60 });
   } finally {
-    watch.close();
+    watch?.close();
+    if (!asked) await turn?.unused();
   }
 }
