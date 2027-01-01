@@ -2366,9 +2366,10 @@ pub struct Migrated {
     /// CONCURRENTLY`), the next run creates it.
     pub invalid_kept: Vec<Object>,
     /// When the first trigger created on a table that was there before the
-    /// run took its lock ([`create_trigger_bounded`]): the lock is held from
-    /// then until the commit, and the run logs that span.
-    pub trigger_lock_since: Option<std::time::Instant>,
+    /// run, or the first new table that references one, took its lock
+    /// ([`create_trigger_bounded`], [`create_table_bounded`]): the lock is held
+    /// from then until the commit, and the run logs that span.
+    pub write_lock_since: Option<std::time::Instant>,
     /// When the run took the up-front table locks of its pending steps
     /// ([`lock_up_front`]): they're held from then until the commit, and the
     /// run logs that span with the steps it ran under them.
@@ -2547,11 +2548,14 @@ async fn create_missing(
         match object {
             Object::Trigger { name, table } if !made.contains(&Object::Relation(table.clone())) => {
                 create_trigger_bounded(conn, name, table, sql).await?;
-                done.trigger_lock_since
+                done.write_lock_since
                     .get_or_insert_with(std::time::Instant::now);
             }
             Object::Relation(table) if !references_reservations(table) => {
-                create_table_bounded(conn, table, sql, made).await?;
+                if create_table_bounded(conn, table, sql, made).await? {
+                    done.write_lock_since
+                        .get_or_insert_with(std::time::Instant::now);
+                }
             }
             _ => {
                 sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
@@ -2605,18 +2609,18 @@ async fn create_trigger_bounded(
 
 /// Creates `table`. A foreign key to a table that was there before the run
 /// takes SHARE ROW EXCLUSIVE on it, as a trigger does, so the statement then
-/// runs in the same bounded attempts ([`create_trigger_bounded`]).
+/// runs in the same bounded attempts ([`create_trigger_bounded`]). Returns
+/// whether it took such a lock.
 async fn create_table_bounded(
     conn: &mut sqlx::PgConnection,
     table: &str,
     sql: &str,
     made: &HashSet<Object>,
-) -> Result<(), MigrateError> {
-    let words = words(sql);
-    let mut parents: Vec<&str> = words
-        .windows(2)
-        .filter(|w| upper(w[0]) == "REFERENCES")
-        .map(|w| w[1])
+) -> Result<bool, MigrateError> {
+    let referenced = referenced_tables(sql);
+    let mut parents: Vec<&str> = referenced
+        .iter()
+        .map(String::as_str)
         .filter(|parent| *parent != table && !made.contains(&Object::Relation((*parent).into())))
         .collect();
     parents.sort_unstable();
@@ -2625,10 +2629,10 @@ async fn create_table_bounded(
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
             .execute(conn)
             .await?;
-        return Ok(());
+        return Ok(false);
     }
     if run_bounded(conn, table, &parents, TableLock::ShareRowExclusive, sql).await? {
-        return Ok(());
+        return Ok(true);
     }
     Err(MigrateError::ReferenceLock {
         table: table.to_owned(),
@@ -3095,10 +3099,10 @@ async fn migrate_in_one(
             },
         );
     }
-    if let Some(since) = done.trigger_lock_since {
+    if let Some(since) = done.write_lock_since {
         tracing::info!(
             held_ms = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX),
-            "schema migrate: committed; writes to a table that took a trigger waited for the run at most this long"
+            "schema migrate: committed; writes to a table that took a trigger or that a new table references waited for the run at most this long"
         );
     }
     build_concurrently(pool, &deferred, &mut done)
@@ -5513,7 +5517,7 @@ mod tests {
             )
         );
         assert!(
-            done.trigger_lock_since.is_some(),
+            done.write_lock_since.is_some(),
             "the trigger went through create_trigger_bounded"
         );
         let read: (String, String, String, String) = sqlx::query_as(
@@ -6535,7 +6539,7 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
                 .any(|o| matches!(o, Object::Trigger { name, .. } if name == "t_queue")),
             "{done:?}"
         );
-        assert!(done.trigger_lock_since.is_some());
+        assert!(done.write_lock_since.is_some());
         assert_eq!(applied().await, (true, true));
         db.drop().await;
     }
@@ -6594,6 +6598,7 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
         writer.commit().await.unwrap();
         let done = migrating.await.unwrap().unwrap();
         assert_eq!(done.created.len(), 2, "{done:?}");
+        assert!(done.write_lock_since.is_some());
         db.drop().await;
     }
 
