@@ -607,11 +607,7 @@ impl TransactionComponent {
                 });
             }
         }
-        // The prefix keeps it apart from the locks other parts take on a wallet's address.
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('relay-quota:' || $1))")
-            .bind(user_address)
-            .execute(&mut *tx)
-            .await?;
+        super::replay::lock_wallet(&mut tx, user_address).await?;
         let row = sqlx::query(
             "WITH used AS (\
                SELECT COUNT(*) AS n FROM economy.transactions \
