@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { cleanRevision, verifyBuilds } from "./build-local.mts";
 import { startStore } from "./lib/stack-forks.mts";
-import { Lifetime, profile } from "./lib/stack-life.mts";
+import { Lifetime, localFailure, profile } from "./lib/stack-life.mts";
 import { endpoint, gateway } from "./lib/stack-gateway.mts";
 import { emailSession, localClient, localLabel, serverLock } from "./lib/stack-email.mts";
 import { visit } from "./lib/stack-browser.mts";
@@ -113,15 +113,7 @@ try {
   });
   console.log(process.argv[2] === "--prove-relay" ? "Relay proof passed" : process.argv[2] + (process.argv[2] === "UC-01i" ? " passed (" + localLabel + ")" : " passed"));
 } catch (error) {
-  // Never print page text, wallet details or a raw exception.
-  const reason = error instanceof Error && [
-    "Local Shop response too large", "Local Shop request timed out",
-    "sepolia pinned state unavailable", "amoy pinned state unavailable", "Wallet refused a request",
-    "This launcher requires macOS process isolation", "Browser stopped", "Unexpected external response", "Unexpected service worker", "Fork unavailable",
-    "amoy stopped", "sepolia stopped", "startup timed out after 90 seconds", "Stack shutdown failed", "Run directory replaced",
-    "Incomplete login", "Interrupted", "Shop stopped", "Sites stopped", "database stopped",
-  ].includes(error.message) ? error.message : error instanceof Error && error.name === "TimeoutError"
-    ? "timed out waiting for the page" : "check failed";
+  const reason = localFailure(error);
   console.error("Local stack stopped at " + stage + " (" + reason + ")");
   process.exitCode = 1;
 }

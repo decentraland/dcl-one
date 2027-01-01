@@ -254,3 +254,13 @@ for (const mode of ["SIGINT", "SIGTERM", "SIGHUP", "crash", "startup"]) test(mod
     s.close();
   }
 });
+
+test("the launcher prints only fixed local refusals and keeps raw errors private", async () => {
+  const { localFailure } = await import("./stack-life.mts");
+  for (const reason of ["Unexpected local request", "Unexpected socket", "Unexpected local read"]) {
+    assert.equal(localFailure(Error(reason)), reason);
+    assert.equal(localFailure(Error(reason + " with details")), "check failed");
+    assert.equal(localFailure(reason), "check failed");
+  }
+  assert.equal(localFailure(Error("unrecognized failure")), "check failed");
+});
