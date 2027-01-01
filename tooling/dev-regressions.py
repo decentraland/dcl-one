@@ -511,7 +511,7 @@ def validate_bevy_workflow(workflow):
     require(step == BEVY_STEP,
             "native Bevy runtime step must build and run the entire workspace and fail with it; update the guard's pinned step with the workflow")
     require(workflow.count("          " + BEVY + "\n") == 1, "native Bevy runtime invocation duplicated")
-    require(not re.search(r"^    continue-on-error:", job, re.M), "native Bevy test job must not tolerate failures")
+    require(not re.search(r"""^    ["']?continue-on-error["']?\s*:""", job, re.M), "native Bevy test job must not tolerate failures")
     require("    defaults:\n      run:\n        working-directory: rendering/bevy-explorer/source\n        shell: bash\n" in job,
             "native Bevy workspace or shell default changed")
 
