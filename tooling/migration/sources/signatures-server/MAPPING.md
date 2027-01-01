@@ -24,7 +24,9 @@ LAND/Estate rentals listings.
   indexed fill.
 - `status`, `started_at`, `rented_days` and `tenant` are upstream's
   rentals-subgraph sync. They seed the node, and the node's `rentals` chain
-  index (`shop.rental_event`) refolds them once it is published. Rows the sync
+  index (`shop.rental_event`) refolds them: each batch leaves a request in
+  `shop.worker_progress` (`rental_listing_import`), and the index's next fold
+  takes it and decides every listing from its log again. Rows the sync
   created (epoch `expiration`, zero nonces) are imported as `executed`. A row
   whose target `updated_at` is newer (a node fold) is not overwritten,
   including its listing tenant/lessor, with the one exception below. Periods

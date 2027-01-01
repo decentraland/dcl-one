@@ -12,6 +12,13 @@ class FinancialMigrationCases:
     def financial_step(self, source, name):
         return next(s for s in migrate.load_source(migrate.SOURCES / source).steps if s.name == name)
 
+    def signatures_schema(self):
+        """The listings' schema and the index's work table, where a rentals load leaves its request."""
+        shop = (ROOT / 'schemas/30_shop.sql').read_text()
+        table = shop[shop.index('CREATE TABLE shop.worker_progress ('):]
+        return ((ROOT / 'schemas/32_signatures.sql').read_text()
+                + 'CREATE SCHEMA IF NOT EXISTS shop;\n' + table[:table.index(');\n') + 3])
+
     def financial_stage(self, step):
         return 'CREATE TEMP TABLE stage (' + ', '.join(f'"{n}" {t}' for n, t in step.columns) + ');\n'
 
@@ -140,7 +147,7 @@ class FinancialMigrationCases:
 
     def test_rental_asset_import_resets_source_blocks_only_when_upstream_wins(self):
         db = self.fresh_db('rental_asset_membership')
-        self.sql(db, (ROOT / 'schemas/32_signatures.sql').read_text())
+        self.sql(db, self.signatures_schema())
         step = self.financial_step('signatures-server', 'rental_assets')
         stage = self.financial_stage(step)
         row = """INSERT INTO stage VALUES ('asset',1,'estate-1','ethereum',1,'estate','name',
@@ -157,7 +164,7 @@ class FinancialMigrationCases:
     def test_expired_node_offer_does_not_block_a_live_replacement(self):
         db = self.fresh_db('rental_replacement')
         folder = migrate.SOURCES / 'signatures-server'
-        self.sql(db, (ROOT / 'schemas/32_signatures.sql').read_text())
+        self.sql(db, self.signatures_schema())
         self.sql(db, '''
             INSERT INTO signatures.rental_assets(contract_address,token_id,nft_id,network,chain_id,
                 category,search_text,nft_created_at,nft_updated_at,fetched_at)
@@ -176,10 +183,25 @@ class FinancialMigrationCases:
         self.assertEqual(self.sql(db, "SELECT signature FROM signatures.rentals WHERE status='open'").strip(), 'second')
         self.assertEqual(self.sql(db, "SELECT cancel_reason FROM signatures.rentals WHERE signature='signature'").strip(), 'expired')
 
+    def test_a_rentals_load_asks_the_index_to_decide_the_listings_again(self):
+        db = self.fresh_db('rental_refold')
+        self.sql(db, self.signatures_schema())
+        stage = self.financial_stage(self.financial_step('signatures-server', 'rentals'))
+        load = (migrate.SOURCES / 'signatures-server/rentals.load.sql').read_text()
+        row = """INSERT INTO stage VALUES ('11111111-1111-1111-1111-111111111111','asset',1,'ethereum',1,
+            now() + interval '1 day',ARRAY['0','0','0'],'signature','contract','open','target',1,NULL,
+            '2026-01-01','2026-11-01',NULL,'lessor',NULL);"""
+        requests = "SELECT worker, scope FROM shop.worker_progress ORDER BY 1, 2"
+        self.sql(db, stage + load)
+        self.assertEqual(self.sql(db, requests).strip(), '')
+        for _ in range(2):
+            self.sql(db, stage + row + load)
+            self.assertEqual(self.sql(db, requests).strip(), 'rental_listing_import\t1')
+
     def test_when_rental_parent_is_newer_it_should_preserve_listing_and_periods(self):
         db = self.fresh_db('financial_fix_rentals')
         folder = migrate.SOURCES / 'signatures-server'
-        self.sql(db, (ROOT / 'schemas/32_signatures.sql').read_text())
+        self.sql(db, self.signatures_schema())
         self.sql(db, '''
             INSERT INTO signatures.rental_assets(contract_address,token_id,nft_id,network,chain_id,
                 category,search_text,nft_created_at,nft_updated_at,fetched_at)
@@ -734,7 +756,7 @@ class FinancialMigrationCases:
 
     def test_when_a_batch_cancels_a_listing_and_carries_its_open_replacement_it_should_land_both(self):
         db = self.fresh_db('financial_rental_replace')
-        self.sql(db, (ROOT / 'schemas/32_signatures.sql').read_text())
+        self.sql(db, self.signatures_schema())
         self.sql(db, '''INSERT INTO signatures.rental_assets(contract_address,token_id,nft_id,network,chain_id,
                 category,search_text,nft_created_at,nft_updated_at,fetched_at)
             VALUES ('asset',1,'asset','ethereum',1,'parcel','','2026-01-01','2026-01-01','2026-01-01');''')
@@ -755,7 +777,7 @@ class FinancialMigrationCases:
 
     def test_when_upstream_updates_a_node_cancellation_it_should_keep_or_clear_its_reason(self):
         db = self.fresh_db('financial_rental_cancel_reason')
-        self.sql(db, (ROOT / 'schemas/32_signatures.sql').read_text())
+        self.sql(db, self.signatures_schema())
         self.sql(db, '''INSERT INTO signatures.rental_assets(contract_address,token_id,nft_id,network,chain_id,
                 category,search_text,nft_created_at,nft_updated_at,fetched_at)
             VALUES ('asset',1,'asset','ethereum',1,'parcel','','2026-01-01','2026-01-01','2026-01-01');''')
@@ -777,7 +799,7 @@ class FinancialMigrationCases:
 
     def rental_override_fixture(self, name):
         db = self.fresh_db(name)
-        self.sql(db, (ROOT / 'schemas/32_signatures.sql').read_text())
+        self.sql(db, self.signatures_schema())
         self.sql(db, '''INSERT INTO signatures.rental_assets(contract_address,token_id,nft_id,network,chain_id,
                 category,search_text,nft_created_at,nft_updated_at,fetched_at)
             VALUES ('asset',1,'asset','ethereum',1,'parcel','','2026-01-01','2026-01-01','2026-01-01');''')
@@ -851,7 +873,7 @@ class FinancialMigrationCases:
 
     def test_when_a_batch_carries_two_open_listings_of_one_asset_it_should_land_the_latest(self):
         db = self.fresh_db('financial_rental_two_open')
-        self.sql(db, (ROOT / 'schemas/32_signatures.sql').read_text())
+        self.sql(db, self.signatures_schema())
         self.sql(db, '''INSERT INTO signatures.rental_assets(contract_address,token_id,nft_id,network,chain_id,
                 category,search_text,nft_created_at,nft_updated_at,fetched_at)
             VALUES ('asset',1,'asset','ethereum',1,'parcel','','2026-01-01','2026-01-01','2026-01-01');''')
@@ -873,7 +895,7 @@ class FinancialMigrationCases:
 
     def rental_duplicate_fixture(self, name):
         db = self.fresh_db(name)
-        self.sql(db, (ROOT / 'schemas/32_signatures.sql').read_text())
+        self.sql(db, self.signatures_schema())
         self.sql(db, """INSERT INTO signatures.rental_assets(contract_address,token_id,nft_id,network,chain_id,
                 category,search_text,nft_created_at,nft_updated_at,fetched_at)
             VALUES ('asset',1,'asset','ethereum',1,'parcel','','2026-01-01','2026-01-01','2026-01-01');""")

@@ -10108,7 +10108,13 @@ clients to the wallet rental endpoint.
 The `rentals` index fold (`shop/src/rentals/index.rs`, run by `catalyst index`
 after each pass over `shop.rental_event`) moves listings to `executed`,
 `claimed`, `cancelled` with `cancel_reason = 'nonce'`, or back to `open` on a
-rebuild. Shop computes expired offer status and update time on read with
+rebuild. The start, the days and the tenant are those of the rent the verdict
+names: a rebuild whose log holds another rent replaces them, and a listing
+without a rent keeps none of them. The chosen period stays only while the days
+are the same. An import writes listings with the status upstream gave them, so
+it leaves a `rental_listing_import` row in `shop.worker_progress` for their
+chain. The next fold takes that row in its own transaction and decides every
+listing again. Shop computes expired offer status and update time on read with
 `signatures.offer_status` and `signatures.offer_updated`. An expired offer
 can remain stored as open until replacement or reconciliation. Relisting
 and rewind close expired blockers transactionally. After a successful LAND

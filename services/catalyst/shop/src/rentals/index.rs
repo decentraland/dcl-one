@@ -396,7 +396,7 @@ listing AS (
     SELECT r.id, r.contract_address, r.token_id, lower(r.signature) AS signature, r.status::text AS status,
            r.cancel_reason,
            r.nonces[1]::numeric AS contract_nonce, r.nonces[2]::numeric AS signer_nonce, r.nonces[3]::numeric AS asset_nonce,
-           l.lessor, l.tenant
+           l.lessor, l.tenant, extract(epoch FROM r.started_at)::bigint AS started_at, r.rented_days
     FROM signatures.rentals r JOIN signatures.rental_listings l ON l.id = r.id
     LEFT JOIN new_rent nr ON nr.signature = lower(r.signature)
     WHERE upper(r.network) = 'ETHEREUM' AND r.rental_contract_address = $2 AND r.chain_id = $6
@@ -418,7 +418,8 @@ touched AS (
        OR EXISTS (SELECT 1 FROM visible_events e WHERE e.network = $4 AND e.rentals_address = $2 AND e.block_number > $1
                     AND e.kind = 'contract_index_updated')
 )
-SELECT t.id, t.status, t.cancel_reason, rented.block_time AS rented_at, rented.tenant AS rented_tenant, rented.rental_days,
+SELECT t.id, t.status, t.cancel_reason, t.tenant, t.started_at, t.rented_days,
+       rented.block_time AS rented_at, rented.tenant AS rented_tenant, rented.rental_days,
        (rented.block_number IS NOT NULL AND EXISTS (
             SELECT 1 FROM visible_events c WHERE c.network = $4 AND c.rentals_address = $2 AND c.kind = 'claimed'
               AND c.contract_address = t.contract_address AND c.token_id = t.token_id
@@ -473,8 +474,9 @@ pub fn fold_may_write(current: &str, cancel_reason: Option<&str>, status: &str) 
         && !(current == "cancelled" && cancel_reason != Some(CANCEL_NONCE) && status == "open")
 }
 
-/// The verdicts of the touched listings that differ from what is stored
-/// (only `listing`'s when set).
+/// The verdicts of the touched listings that differ from what is stored, in
+/// the status or, for a rented listing, in the rent (only `listing`'s when
+/// set).
 pub(super) async fn changed_verdicts(
     conn: &mut PgConnection,
     chain: RentalsChain,
@@ -500,7 +502,11 @@ pub(super) async fn changed_verdicts(
             let reason: Option<String> = r.get("cancel_reason");
             let tenant: Option<String> = r.get("rented_tenant");
             let rented_days: Option<i32> = r.get("rental_days");
-            fold_may_write(&current, reason.as_deref(), status).then(|| Verdict {
+            let another_rent = status == current
+                && matches!(status, "executed" | "claimed")
+                && (rented_at, &tenant, rented_days)
+                    != (r.get("started_at"), &r.get("tenant"), r.get("rented_days"));
+            (another_rent || fold_may_write(&current, reason.as_deref(), status)).then(|| Verdict {
                 id: r.get("id"),
                 status,
                 started_at: rented_at,
@@ -512,7 +518,9 @@ pub(super) async fn changed_verdicts(
 }
 
 /// Writes the verdicts: the rental's status and cancel reason, start and
-/// days, the listing's tenant; `now` stamps `updated_at`.
+/// days, the listing's tenant; `now` stamps `updated_at`. A listing without a
+/// rent keeps nothing of an earlier one, and one with a rent of other days
+/// drops the period chosen for it.
 ///
 /// The verdicts that close or execute a listing land first, then the
 /// reopenings (a rebuild after a reorg removed a nonce move or a rent). A
@@ -548,14 +556,21 @@ pub async fn apply_verdicts(
     let days: Vec<Option<i32>> = closing.iter().map(|v| v.rented_days).collect();
     let tenants: Vec<Option<String>> = closing.iter().map(|v| v.tenant.clone()).collect();
     let reasons: Vec<Option<&str>> = closing.iter().map(|v| v.cancel_reason()).collect();
-    let updated = sqlx::query(
-        "UPDATE signatures.rentals r SET status = u.status::signatures.rental_status,
-             cancel_reason = CASE WHEN u.status='cancelled' AND r.status='open' AND r.expiration < $6
-                                  THEN 'expired' ELSE u.reason END, \
-             started_at = COALESCE(to_timestamp(u.started_at) AT TIME ZONE 'UTC', r.started_at), \
-             rented_days = COALESCE(u.days, r.rented_days), updated_at = $6 \
-         FROM UNNEST($1::uuid[], $2::text[], $3::bigint[], $4::int[], $5::text[], $7::text[]) AS u(id, status, started_at, days, tenant, reason) \
-         WHERE r.id = u.id AND NOT (r.status = 'cancelled' AND u.status = 'cancelled')",
+    let updated: i64 = sqlx::query_scalar(
+        "WITH moved AS (
+             UPDATE signatures.rentals r SET status = u.status::signatures.rental_status,
+                 cancel_reason = CASE WHEN u.status='cancelled' AND r.status='open' AND r.expiration < $6
+                                      THEN 'expired' ELSE u.reason END,
+                 started_at = to_timestamp(u.started_at) AT TIME ZONE 'UTC', rented_days = u.days,
+                 period_chosen = CASE WHEN r.rented_days = u.days THEN r.period_chosen END, updated_at = $6
+             FROM UNNEST($1::uuid[], $2::text[], $3::bigint[], $4::int[], $5::text[], $7::text[]) AS u(id, status, started_at, days, tenant, reason)
+             WHERE r.id = u.id AND NOT (r.status = 'cancelled' AND u.status = 'cancelled')
+             RETURNING r.id, u.tenant
+         ), listed AS (
+             UPDATE signatures.rental_listings l SET tenant = m.tenant
+             FROM moved m WHERE l.id = m.id AND l.tenant IS DISTINCT FROM m.tenant
+         )
+         SELECT count(*) FROM moved",
     )
     .bind(&ids)
     .bind(&statuses)
@@ -564,17 +579,9 @@ pub async fn apply_verdicts(
     .bind(&tenants)
     .bind(now)
     .bind(&reasons)
-    .execute(&mut *conn)
-    .await?
-    .rows_affected();
-    sqlx::query(
-        "UPDATE signatures.rental_listings l SET tenant = u.tenant \
-         FROM UNNEST($1::uuid[], $2::text[]) AS u(id, tenant) WHERE l.id = u.id AND u.tenant IS NOT NULL",
-    )
-    .bind(&ids)
-    .bind(&tenants)
-    .execute(&mut *conn)
+    .fetch_one(&mut *conn)
     .await?;
+    let updated = u64::try_from(updated).unwrap_or(0);
     Ok(updated + reopen(conn, &opening, now).await?)
 }
 
@@ -594,6 +601,7 @@ async fn reopen(
     // A stale offer must not block restoration of a valid one after a rewind.
     sqlx::query(
         "UPDATE signatures.rentals r SET status='cancelled',cancel_reason='expired',
+                 started_at=NULL,rented_days=NULL,period_chosen=NULL,
                  updated_at=greatest(r.updated_at,r.expiration)
                  FROM signatures.rentals x WHERE x.id=ANY($1)
                  AND (r.contract_address,r.token_id)=(x.contract_address,x.token_id)
@@ -603,8 +611,9 @@ async fn reopen(
     .bind(now)
     .execute(&mut *conn)
     .await?;
-    Ok(sqlx::query(
-        "UPDATE signatures.rentals r SET status = 'open', cancel_reason = NULL, updated_at = $2 \
+    let reopened = sqlx::query(
+        "UPDATE signatures.rentals r SET status = 'open', cancel_reason = NULL, started_at = NULL, \
+             rented_days = NULL, period_chosen = NULL, updated_at = $2 \
          FROM (SELECT DISTINCT ON (x.contract_address, x.token_id) x.id \
                FROM signatures.rentals x \
                WHERE x.id = ANY($1) AND x.expiration >= $2 \
@@ -618,7 +627,15 @@ async fn reopen(
     .bind(now)
     .execute(&mut *conn)
     .await?
-    .rows_affected())
+    .rows_affected();
+    sqlx::query(
+        "UPDATE signatures.rental_listings l SET tenant = NULL FROM signatures.rentals r \
+         WHERE l.id = ANY($1) AND l.tenant IS NOT NULL AND r.id = l.id AND r.status IN ('open', 'cancelled')",
+    )
+    .bind(&ids)
+    .execute(&mut *conn)
+    .await?;
+    Ok(reopened)
 }
 
 /// Whether the venue's log holds an event past `since`. With `since >= 0`
@@ -660,10 +677,16 @@ async fn plan_for_values(conn: &mut PgConnection) -> sqlx::Result<()> {
     Ok(())
 }
 
+/// The `shop.worker_progress` row, at the chain's scope, with which an import of
+/// listings asks for a rebuild
+/// (`tooling/migration/sources/signatures-server/rentals.load.sql`).
+const IMPORTED: &str = "rental_listing_import";
+
 /// The fold: the touched listings' verdicts written in one transaction. An
 /// incremental fold with no event of the venue past `since` reads no
 /// listing; a rebuild (`since` < 0, including a Sepolia owner generation's
-/// first fold) always runs the verdict query.
+/// first fold and the first one after an import) always runs the verdict
+/// query.
 pub(super) async fn fold(
     pool: &PgPool,
     chain: RentalsChain,
@@ -692,8 +715,18 @@ pub(super) async fn fold(
     sqlx::query("SET LOCAL statement_timeout = '600s'")
         .execute(&mut *tx)
         .await?;
+    // An import wrote listings with the status they had elsewhere. Its request
+    // is taken before the listings, the order in which the import writes them.
+    let imported = sqlx::query("DELETE FROM shop.worker_progress WHERE worker = $1 AND scope = $2")
+        .bind(IMPORTED)
+        .bind(chain.id())
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+        > 0;
+    let since = since.filter(|_| !new_generation && !imported);
     let range = chain_walk::EventLog::Rentals
-        .prepare(&mut tx, if new_generation { None } else { since })
+        .prepare(&mut tx, since)
         .await?;
     let plan = range
         .plan(async |since| has_events_since(&mut tx, chain, venue, since).await)
@@ -1538,6 +1571,170 @@ pub(crate) mod tests {
             r.get("rented_days"),
             r.get("started"),
         )
+    }
+
+    /// A rebuild stores the rent its log holds: another tenant and other days
+    /// after a reorg, and none of them once the log holds no rent, whether the
+    /// listing is open or cancelled. A chosen period lasts as long as its days.
+    #[tokio::test]
+    async fn a_rebuild_stores_the_rent_of_its_log() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let addr = |n: u64| format!("0x{n:040x}");
+        let land = addr(1);
+        let sig = format!("0x{}", hex::encode([9u8; 65]));
+        let id = seed_listing(&pool, &land, "1", ["0"; 3], &sig, &addr(7), RENTALS_MAINNET).await;
+        let owner = chain_walk::test_owner(
+            &pool,
+            &RentalsIndex::mainnet(),
+            &chain_walk::IndexSettings::default(),
+        )
+        .await;
+        let rent = |tenant: u64, days: u64| {
+            rented_log(
+                &land,
+                U256::from(1u8),
+                &addr(7),
+                &addr(tenant),
+                days,
+                U256::from(1u8),
+                &[9; 65],
+                41,
+                0,
+            )
+        };
+        let rented =
+            |tenant: u64, days: i32| ("executed".to_string(), Some(addr(tenant)), Some(days), true);
+        let closed = |status: &str| (status.to_string(), None, None, false);
+        let bump = asset_index_log(&addr(7), &land, U256::from(1u8), 1, 42, 0);
+        for (log, expected, keeps_period) in [
+            (Some(rent(9, 7)), rented(9, 7), false),
+            (Some(rent(10, 7)), rented(10, 7), true),
+            (Some(rent(10, 3)), rented(10, 3), false),
+            (Some(bump), closed("cancelled"), false),
+            (Some(rent(9, 7)), rented(9, 7), false),
+            (None, closed("open"), false),
+        ] {
+            sqlx::query("DELETE FROM shop.rental_event")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let mut conn = pool.acquire().await.unwrap();
+            if let Some(log) = &log {
+                let event = decode_log(log, 1_700_000_000).unwrap().unwrap();
+                insert_events(&mut conn, RentalsChain::Mainnet, &[event])
+                    .await
+                    .unwrap();
+            }
+            drop(conn);
+            let refold = async || {
+                fold(
+                    &pool,
+                    RentalsChain::Mainnet,
+                    RENTALS_MAINNET,
+                    None,
+                    Utc::now(),
+                    &owner,
+                )
+                .await
+                .unwrap()
+            };
+            assert_eq!(refold().await, 1, "{expected:?}");
+            assert_eq!(status_of(&pool, id).await, expected);
+            assert_eq!(refold().await, 0, "the stored rent is the log's");
+            let period: bool = sqlx::query_scalar(
+                "SELECT period_chosen IS NOT NULL FROM signatures.rentals WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(period, keeps_period, "{expected:?}");
+            sqlx::query(
+                "UPDATE signatures.rentals r SET period_chosen = p.id FROM signatures.rental_periods p \
+                 WHERE p.rental_id = r.id AND r.status = 'executed'",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    }
+
+    /// A listing imported behind the fold's cursor takes its status from the
+    /// log in the next fold, which serves the import's request once.
+    #[tokio::test]
+    async fn the_fold_after_an_import_decides_every_listing_again() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let addr = |n: u64| format!("0x{n:040x}");
+        let sig = format!("0x{}", hex::encode([9u8; 65]));
+        let owner = chain_walk::test_owner(
+            &pool,
+            &RentalsIndex::mainnet(),
+            &chain_walk::IndexSettings::default(),
+        )
+        .await;
+        let log = rented_log(
+            &addr(1),
+            U256::from(1u8),
+            &addr(7),
+            &addr(9),
+            7,
+            U256::from(1u8),
+            &[9; 65],
+            41,
+            0,
+        );
+        let event = decode_log(&log, 1_700_000_000).unwrap().unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        insert_events(&mut conn, RentalsChain::Mainnet, &[event])
+            .await
+            .unwrap();
+        drop(conn);
+        let id = seed_listing(
+            &pool,
+            &addr(1),
+            "1",
+            ["0"; 3],
+            &sig,
+            &addr(7),
+            RENTALS_MAINNET,
+        )
+        .await;
+        let next = async || {
+            let written = fold(
+                &pool,
+                RentalsChain::Mainnet,
+                RENTALS_MAINNET,
+                Some(50),
+                Utc::now(),
+                &owner,
+            )
+            .await
+            .unwrap();
+            (written, status_of(&pool, id).await.0)
+        };
+        assert_eq!(next().await, (0, "open".to_string()));
+        for scope in [1_i64, 11_155_111] {
+            sqlx::query(
+                "INSERT INTO shop.worker_progress (worker, scope) VALUES ('rental_listing_import', $1)",
+            )
+            .bind(scope)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        assert_eq!(next().await, (1, "executed".to_string()));
+        let left: Vec<i64> = sqlx::query_scalar(
+            "SELECT scope FROM shop.worker_progress WHERE worker = 'rental_listing_import'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(left, [11_155_111], "another chain's request is its own");
+        assert_eq!(next().await, (0, "executed".to_string()));
     }
 
     /// Four listings of one venue: rented by its own signature (executed,

@@ -4,6 +4,15 @@
 -- previous step did not land, and a second open listing of an asset (the
 -- node's one-open-per-asset rule; within a batch the latest wins).
 
+-- The node's rentals index folds only the listings its log moves, so a listing
+-- imported after the index is published would keep upstream's status. This asks
+-- the next fold for a rebuild. It comes before the listings, the order in which
+-- the fold takes both, and an earlier request is updated, so a fold that takes
+-- it waits for this batch.
+INSERT INTO shop.worker_progress (worker, scope)
+SELECT DISTINCT 'rental_listing_import', chain_id::bigint FROM stage ORDER BY 2
+ON CONFLICT (worker, scope) DO UPDATE SET started_at = EXCLUDED.started_at;
+
 -- Rows the upstream sync made carry an epoch `expiration`. A rent wins over an
 -- `open` or `cancelled`: a row not rented takes the rent recorded for its
 -- signature by a sync-made row (the node's or the batch's) or by the node's
