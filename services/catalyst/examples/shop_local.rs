@@ -1,12 +1,7 @@
 //! Read-only Shop for the disposable browser fixture.
-#[cfg(not(feature = "test-support"))]
-fn main() {
-    panic!("build with test-support");
-}
-#[cfg(feature = "test-support")]
 #[tokio::main(worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
-    use anyhow::ensure;
+    use anyhow::{Context, ensure};
     use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
     let revision = std::env::var("SHOP_LOCAL_REVISION")?;
     ensure!(option_env!("SHOP_LOCAL_REVISION") == Some(revision.as_str()));
@@ -21,7 +16,12 @@ async fn main() -> anyhow::Result<()> {
         .max_connections(8)
         .connect_with(options)
         .await?;
-    ensure!(sqlx::query_scalar::<_,bool>("SELECT inet_server_addr() IS NULL AND current_database()='postgres' AND current_setting('data_directory')=$1").bind(root.join("pg").to_str().unwrap()).fetch_one(&pool).await?);
+    let data = root.join("pg");
+    let directory = data.to_str().context("non-UTF-8 database directory")?;
+    let local = sqlx::query_scalar::<_, bool>(
+        "SELECT inet_server_addr() IS NULL AND current_database()='postgres' AND current_setting('data_directory')=$1",
+    ).bind(directory).fetch_one(&pool).await?;
+    ensure!(local);
     catalyst_db::apply_schema(&pool).await?;
     catalyst_db::bootstrap(&pool).await?;
     use catalyst_shop::{
@@ -177,7 +177,13 @@ async fn main() -> anyhow::Result<()> {
             },
         ));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
-    println!("shop {}", listener.local_addr()?.port());
+    #[expect(
+        clippy::print_stdout,
+        reason = "The launcher reads the assigned port from stdout"
+    )]
+    {
+        println!("shop {}", listener.local_addr()?.port());
+    }
     axum::serve(listener, app).await?;
     Ok(())
 }

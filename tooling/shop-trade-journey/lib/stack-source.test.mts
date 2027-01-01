@@ -14,6 +14,20 @@ test("the fork source accepts only its exact loopback endpoint", () => {
   assert.throws(() => localEndpoint(local, 4124));
 });
 
+test("a missing storage read prints its public coordinates and no other fields", async t => {
+  const log = t.mock.method(console, "error", () => {});
+  const source = await forkSource("amoy", () => { throw Error("private provider error"); });
+  t.after(source.close);
+  const target = "0x" + "1".repeat(40);
+  const reply = await fetch(source.url, { method: "POST", body: JSON.stringify({
+    jsonrpc: "2.0", id: 2, method: "eth_getStorageAt", params: [target, "0x4", "latest"], extra: "private",
+  }) });
+  await reply.body?.cancel();
+  assert.equal(reply.status, 403);
+  assert.deepEqual(log.mock.calls[0].arguments, ["amoy", "cache miss", "eth_getStorageAt", target + " slot 0x4"]);
+  assert.throws(source.check);
+});
+
 test("the fork listener stops serving reads after a cache miss", async t => {
   for (const net of ["amoy", "sepolia"] as const) {
     const calls: string[] = [];

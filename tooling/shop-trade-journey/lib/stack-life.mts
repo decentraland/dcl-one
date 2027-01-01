@@ -1,4 +1,7 @@
 import { type ChildProcess } from "node:child_process";
+import { closeSync, fstatSync, lstatSync, mkdtempSync, openSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 // Each descendant inherits its parent's socket restrictions, including Chromium workers.
 export function profile(port?: number) {
@@ -15,6 +18,34 @@ export class Lifetime {
   abort!: (error: Error) => void;
   private failure = new Promise<never>((_, reject) => { this.abort = reject; });
   closing = false;
+  private directory?: { path: string; fd: number };
+
+  createRoot() {
+    if (this.directory || this.closing) throw Error("Run directory already allocated");
+    const path = mkdtempSync(join(realpathSync(tmpdir()), "shop-"));
+    this.directory = { path, fd: openSync(path, "r") };
+    return path;
+  }
+
+  private finish(passed: boolean) {
+    if (!this.directory) return;
+    const { path, fd } = this.directory;
+    let removed = false;
+    try {
+      if (!passed) return;
+      const { dev, ino } = fstatSync(fd, { bigint: true });
+      const current = lstatSync(path, { bigint: true });
+      const { dev: device } = current;
+      if (!current.isDirectory() || device !== dev || current.ino !== ino || realpathSync(path) !== path)
+        throw Error("Run directory replaced");
+      rmSync(path, { recursive: true });
+      removed = true;
+    } finally {
+      closeSync(fd);
+      if (!removed) console.error("Run directory kept at", path);
+    }
+  }
+
   own(stop: () => unknown) {
     if (this.closing) { void stop(); throw Error("Stack stopped"); }
     this.stops.push(stop);
@@ -33,12 +64,17 @@ export class Lifetime {
   async run(start: () => Promise<void>) {
     const interrupt = () => this.abort(Error("Interrupted"));
     process.on("SIGINT", interrupt).on("SIGTERM", interrupt);
+    let passed = false;
     try {
       await Promise.race([this.failure, start()]);
+      passed = true;
     } finally {
       this.closing = true;
-      await Promise.allSettled(this.stops.reverse().map(async stop => stop()));
+      const stopped = await Promise.allSettled(this.stops.reverse().map(async stop => stop()));
       process.off("SIGINT", interrupt).off("SIGTERM", interrupt);
+      const failed = stopped.some(result => result.status === "rejected");
+      this.finish(passed && !failed);
+      if (passed && failed) throw Error("Stack shutdown failed");
     }
   }
 }

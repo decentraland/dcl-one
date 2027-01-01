@@ -8,6 +8,18 @@ export function localEndpoint(url: string, port: number) {
   return url;
 }
 
+// Only log the public coordinates of a read. Never include a request body or a provider error.
+function reportMiss(net: Network, method: string, params: unknown[]) {
+  const hex = (value: unknown, length: number) => typeof value === "string" &&
+    /^0x[0-9a-f]{1,64}$/i.test(value) && (!length || value.length === length + 2) ? value : "?";
+  if (["eth_getCode", "eth_getBalance", "eth_getTransactionCount", "eth_getStorageAt"].includes(method)) {
+    const slot = method === "eth_getStorageAt" ? " slot " + hex(params[1], 0) : "";
+    console.error(net, "cache miss", method, hex(params[0], 40) + slot);
+  } else if (method === "eth_getBlockByNumber" || method === "eth_getBlockByHash") {
+    console.error(net, "cache miss", method, hex(params[0], 0));
+  }
+}
+
 /** One private read listener per fork. There is no upstream transport on a miss. */
 export async function forkSource(net: Network, lookup: ReturnType<typeof replay>) {
   let failed = false;
@@ -38,7 +50,13 @@ export async function forkSource(net: Network, lookup: ReturnType<typeof replay>
         return;
       }
       if (!Array.isArray(params)) throw Error();
-      const result = lookup(method, params);
+      let result;
+      try {
+        result = lookup(method, params);
+      } catch (error) {
+        reportMiss(net, method, params);
+        throw error;
+      }
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ jsonrpc, id, result }));
     } catch {

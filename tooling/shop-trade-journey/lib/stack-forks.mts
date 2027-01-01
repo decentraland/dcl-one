@@ -3,7 +3,6 @@ import { profile, type Lifetime } from "./stack-life.mts";
 import { once } from "node:events";
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { createConnection } from "node:net";
-import { tmpdir } from "node:os";
 import { cleanRevision } from "../build-local.mts";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -62,55 +61,44 @@ export async function proveNode(net: Network, rpc: Rpc) {
       chain !== hex(pin.chain) || block?.hash !== pin.hash || block.number !== hex(pin.block)) throw Error("Unexpected fork");
 }
 
-async function start(net: Network, root: string, lookup: ReturnType<typeof replay>, life?: Lifetime) {
+async function start(net: Network, root: string, lookup: ReturnType<typeof replay>, life: Lifetime) {
   const home = mkdtempSync(join(root, net + "-"));
   const ipc = join(home, "node.ipc");
   const source = await forkSource(net, lookup);
-  life?.own(source.close);
+  life.own(source.close);
   const args = anvilArgs(net, source.url, ipc);
-  const child = spawn(life ? "/usr/bin/sandbox-exec" : "anvil",
-    life ? ["-p", profile(Number(new URL(source.url).port)), "anvil", ...args] : args, {
+  const child = spawn("/usr/bin/sandbox-exec",
+    ["-p", profile(Number(new URL(source.url).port)), "anvil", ...args], {
     cwd: home, env: { HOME: home, PATH: process.env.PATH }, stdio: "ignore",
   });
-  life?.watch(child, net);
-  const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
-  async function close() {
-    source.close();
-    if (child.pid && child.exitCode === null && !child.signalCode) child.kill();
-    await closed;
+  life.watch(child, net);
+  await once(child, "spawn");
+  for (let i = 0; i < 300 && !existsSync(ipc) && child.exitCode === null; i++) {
+    source.check();
+    await sleep(50);
   }
-  try {
-    await once(child, "spawn");
-    for (let i = 0; i < 300 && !existsSync(ipc) && child.exitCode === null; i++) {
-      source.check();
-      await sleep(50);
-    }
-    const inode = lstatSync(ipc).ino;
-    function owned(stopping: boolean) {
-      if (!stopping) source.check();
-      const stat = lstatSync(ipc);
-      if (child.exitCode !== null || child.signalCode || !stat.isSocket() || realpathSync(ipc) !== ipc || stat.ino !== inode)
-        throw Error("Fork unavailable");
-    }
-    const rpc: Rpc = async (method, params) => {
-      // A missed read must not strand impersonation. Still require the original child and socket.
-      const stopping = method === "anvil_stopImpersonatingAccount";
-      owned(stopping);
-      const reply = await request(ipc, method, params);
-      owned(stopping);
-      return reply;
-    };
-    await proveNode(net, rpc);
-    const read = readOnly(async (method, params) => {
-      if (method === "eth_getBlockByNumber" && Object.hasOwn(anchors[net], String(params[0])))
-        return lookup(method, params);
-      return rpc(method, params);
-    });
-    return { close, read, rpc };
-  } catch (error) {
-    await close();
-    throw error;
+  const inode = lstatSync(ipc).ino;
+  function owned(stopping: boolean) {
+    if (!stopping) source.check();
+    const stat = lstatSync(ipc);
+    if (child.exitCode !== null || child.signalCode || !stat.isSocket() || realpathSync(ipc) !== ipc || stat.ino !== inode)
+      throw Error("Fork unavailable");
   }
+  const rpc: Rpc = async (method, params) => {
+    // A missed read must not strand impersonation. Still require the original child and socket.
+    const stopping = method === "anvil_stopImpersonatingAccount";
+    owned(stopping);
+    const reply = await request(ipc, method, params);
+    owned(stopping);
+    return reply;
+  };
+  await proveNode(net, rpc);
+  const read = readOnly(async (method, params) => {
+    if (method === "eth_getBlockByNumber" && Object.hasOwn(anchors[net], String(params[0])))
+      return lookup(method, params);
+    return rpc(method, params);
+  });
+  return { read, rpc };
 }
 
 export function laneAccounts(folder: string) {
@@ -130,45 +118,36 @@ export function laneAccounts(folder: string) {
 }
 
 type Options = { cache: string; exclusions: string; revision: string };
-export async function startStore(opts: Options, life?: Lifetime) {
+export async function startStore(opts: Options, life: Lifetime) {
   if (Object.keys(opts).sort().join() !== "cache,exclusions,revision") throw Error("Invalid stack options");
   if (!opts.revision || opts.revision !== cleanRevision()) throw Error("Wrong stack revision");
   const lane = laneAccounts(opts.exclusions);
   const creator = lane.actors.treasury.address;
   const fresh = [...lane.addresses, item(creator).collection];
-  const root = mkdtempSync(join(realpathSync(tmpdir()), "shop-"));
-  const stops: (() => Promise<void>)[] = [];
-  const close = async () => { await Promise.all(stops.map(stop => stop())); };
+  const root = life.createRoot();
   let setup = true;
-  try {
-    async function fork(net: Network) {
-      const pinned = replay(opts.cache, net);
-      const header = pinned("eth_getBlockByNumber", [hex(pins[net].block), false]) as { timestamp: string };
-      const node = await start(net, root, fixtureReads(net, fresh, pinned, Number(header.timestamp)), life);
-      stops.push(node.close);
-      return node;
-    }
-    const amoy = await fork("amoy");
-    const sepolia = await fork("sepolia");
-    const verify = async () => {
-      await proveNode("amoy", amoy.rpc);
-      await proveNode("sepolia", sepolia.rpc);
-    };
-    const change: Rpc = async (method, params) => {
-      if (!setup) throw Error("Setup is closed");
-      if (method !== "anvil_stopImpersonatingAccount") await verify();
-      return amoy.rpc(method, params);
-    };
-    await verify();
-    for (const node of [amoy, sepolia]) await node.rpc("anvil_setBlockTimestampInterval", [1]);
-    await sepolia.rpc("anvil_mine", ["0xc", "0x1"]);
-    const collection = await provision(amoy.read, change, creator, lane.actors.curator.address,
-      owners => disposableWallets(lane.env, owners));
-    setup = false;
-    await verify();
-    return { root, lane, collection, verify, close, amoy: amoy.read, sepolia: sepolia.read };
-  } catch (error) {
-    await close();
-    throw error;
+  async function fork(net: Network) {
+    const pinned = replay(opts.cache, net);
+    const header = pinned("eth_getBlockByNumber", [hex(pins[net].block), false]) as { timestamp: string };
+    return start(net, root, fixtureReads(net, fresh, pinned, Number(header.timestamp)), life);
   }
+  const amoy = await fork("amoy");
+  const sepolia = await fork("sepolia");
+  const verify = async () => {
+    await proveNode("amoy", amoy.rpc);
+    await proveNode("sepolia", sepolia.rpc);
+  };
+  const change: Rpc = async (method, params) => {
+    if (!setup) throw Error("Setup is closed");
+    if (method !== "anvil_stopImpersonatingAccount") await verify();
+    return amoy.rpc(method, params);
+  };
+  await verify();
+  for (const node of [amoy, sepolia]) await node.rpc("anvil_setBlockTimestampInterval", [1]);
+  await sepolia.rpc("anvil_mine", ["0xc", "0x1"]);
+  const collection = await provision(amoy.read, change, creator, lane.actors.curator.address,
+    owners => disposableWallets(lane.env, owners));
+  setup = false;
+  await verify();
+  return { root, lane, collection, verify, amoy: amoy.read, sepolia: sepolia.read };
 }

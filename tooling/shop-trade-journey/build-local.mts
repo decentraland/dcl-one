@@ -37,14 +37,22 @@ export function verifyBuilds(revision: string, cwd = root) {
     throw Error("Rebuild Sites and Shop for this commit");
 }
 
+export function buildEnvironment(cwd: string, revision: string, inherited = process.env) {
+  const tracked = execFileSync("git", ["ls-files", "-z", "--", ".env*"], { cwd, encoding: "utf8" }).split("\0");
+  if (readdirSync(cwd).some(name => /^\.env/i.test(name) && !tracked.includes(name)))
+    throw Error("Use a Sites checkout without untracked environment files");
+  const clean = Object.fromEntries(Object.entries(inherited).filter(([name]) => !/^VITE_/i.test(name)));
+  return { ...clean, VITE_CREATORS_ENV: "dev", VITE_SHOP_CHAIN_ID: "80002",
+    VITE_SHOP_ETHEREUM_CHAIN_ID: "11155111", SHOP_LOCAL_REVISION: revision };
+}
+
 if (import.meta.main) {
   const revision = cleanRevision();
-  const env = { ...process.env, VITE_CREATORS_ENV: "dev", VITE_SHOP_CHAIN_ID: "80002",
-    VITE_SHOP_ETHEREUM_CHAIN_ID: "11155111", SHOP_LOCAL_REVISION: revision };
+  const env = buildEnvironment(join(root, "apps/sites"), revision);
   execFileSync("pnpm", ["run", "build"], { cwd: join(root, "apps/sites"), env, stdio: "inherit" });
   if (cleanRevision() !== revision) throw Error("Checkout changed during the Sites build");
   execFileSync("cargo", ["build", "--locked", "--target-dir", "target", "-p", "catalyst",
-    "--example", "shop_local", "--features", "test-support"], { cwd: join(root, "services/catalyst"), env, stdio: "inherit" });
+    "--example", "shop_local"], { cwd: join(root, "services/catalyst"), env, stdio: "inherit" });
   const result = fingerprint(root, revision);
   if (cleanRevision() !== revision) throw Error("Checkout changed during the Shop build");
   writeFileSync(join(root, shop + ".build"), result);

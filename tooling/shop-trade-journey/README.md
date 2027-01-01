@@ -741,14 +741,29 @@ RPC URL on the first line of standard input, then a JSON array of reads.
 Keep the URL out of command arguments, history, logs and files. Only a
 loopback test server may use plain HTTP.
 
-```sh
-env -i "$(command -v node)" prepare-cache.mts amoy "$cache"
-env -i "$(command -v node)" prepare-cache.mts sepolia "$cache"
+Use RPCs that serve historical state at both pinned blocks and the block
+headers needed by the indexes. From `tooling/shop-trade-journey` with its
+pnpm dependencies installed, run the following in Bash. Set `CACHE` to an
+absolute directory outside the checkout. Its parent must exist. The example
+creates a new private directory by default. Enter one RPC URL per prompt.
+
+```bash
+export CACHE="${CACHE:-$(mktemp -d)}"
+(
+  set +x
+  set -e
+  node_bin="$(command -v node)"
+  for net in amoy sepolia; do
+    reads="$(env -i "$node_bin" uc-01h-reads.mts "$net")"
+    printf 'Private RPC URL for %s\n' "$net" >&2
+    read -rs rpc
+    printf '%s\n' "$rpc" "$reads" | env -i "$node_bin" prepare-cache.mts "$net" "$CACHE"
+    unset rpc
+  done
+)
 ```
 
-Each invocation needs its own pipe. Choose a new directory outside any
-checkout or an existing private directory you own. Its parent must exist.
-Use `[]` for just the chain and block. Each additional read has exactly
+For a custom cache, use `[]` for just the chain and block. Each additional read has exactly
 `method` and `params`. Use `eth_getCode`, `eth_getBalance` or
 `eth_getTransactionCount` with the account and pinned block number in hex.
 For `eth_getStorageAt`, put the slot between them. The block numbers and
@@ -767,16 +782,14 @@ Keep cache contents, runtime data and reports outside the repository.
 
 ### Local Store fixture for UC-01h
 
-The fork source also needs `eth_getBlockByNumber` with the pinned block
-number in hex and `true` for transactions. Include it once in the additional
-reads for each chain. Also include each height in `anchors` from
-`lib/stack-cache.mts` with `false` for transactions. These headers give
-the index its starting times. The signed-in header reads both MANA balances.
-For Sepolia include the pinned code, balance and transaction count for the
-MANA contract and the default call sender. Keep all responses in the private cache.
+The command above generates both complete request lists from `uc-01h-reads.mts`.
+They include the full pinned blocks, earlier headers for the index, system
+contracts, collection setup and both MANA balance reads. Preparation resolves
+`@committee-owner` from slot zero of the Amoy committee at the pin before
+reading that account. The lists contain no response values or wallet addresses.
+A missing state read reports its method, address and storage slot where applicable.
 
-`startStore` in `lib/stack-forks.mts` takes the cache directory, a private
-exclusions directory and the expected checkout revision. The exclusions
+Set `EXCLUSIONS` to the absolute path of a private exclusions directory. The exclusions
 directory holds `exclude` and `exclude.sha256`. Use sorted unique lowercase hex
 SHA-256 digests of lowercase account addresses, separated by newlines, and the SHA-256 digest
 of that text without a trailing newline. Keep both files outside Git.
@@ -795,7 +808,8 @@ node tooling/shop-trade-journey/local.mts UC-01h "$(git rev-parse HEAD)" "$CACHE
 `build-local.mts` compiles Sites and the Shop example, then saves the commit
 and a checksum of both outputs beside the example binary. It sets
 `VITE_CREATORS_ENV=dev`, `VITE_SHOP_CHAIN_ID=80002` and
-`VITE_SHOP_ETHEREUM_CHAIN_ID=11155111`. The launcher
+`VITE_SHOP_ETHEREUM_CHAIN_ID=11155111`. Inherited `VITE_*` settings are
+ignored and untracked `.env*` files in `apps/sites` stop the build. The launcher
 refuses local edits, a different commit, a missing build record or changed
 outputs before it starts a fork. Rebuild after changing commits.
 
@@ -816,5 +830,6 @@ The server and browser each have one permitted loopback destination. The
 gateway and server use a read-only RPC endpoint. The wallet can sign one
 login during the sign-in step. The case ends when the visitor is back on
 the item. No payment, Credits administration or trace recording is enabled.
-Interrupting the launcher stops its children. Temporary data stays private
-under the system temporary directory.
+After success the launcher stops the children and removes its own temporary
+directory. After failure or interruption it stops the children, keeps that
+directory for diagnosis and prints its path. Keep the contents private.

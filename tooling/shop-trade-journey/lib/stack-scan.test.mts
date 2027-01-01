@@ -33,3 +33,30 @@ test("the public scan sees untracked files and changes hidden by later edits wit
   writeFileSync(join(cwd, "capture.png"), "private");
   assert.equal(scan().status, 1);
 });
+
+for (const variant of ["always-on colour", "removed in a later commit", "BigInt", "leading ++ "]) {
+  test("the public scan refuses a fake key with " + variant, t => {
+    const cwd = mkdtempSync(join(tmpdir(), "history-"));
+    t.after(() => rmSync(cwd, { force: true, recursive: true }));
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test",
+      "-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd, encoding: "utf8" }).trim();
+    git("init", "--quiet");
+    git("commit", "--allow-empty", "-qm", "base");
+    const base = git("rev-parse", "HEAD");
+    const scan = () => spawnSync(process.execPath, [resolve("scan-stack.mts"), base], { cwd, encoding: "utf8" });
+    if (variant === "always-on colour") git("config", "color.ui", "always");
+    const fake = "0x" + "ab".repeat(32);
+    const path = join(cwd, "example.mts");
+    writeFileSync(path, (variant === "leading ++ " ? "++ " : "") + fake + (variant === "BigInt" ? "n" : "") + "\n");
+    git("add", "example.mts");
+    if (variant === "removed in a later commit") {
+      git("commit", "-qm", "add");
+      writeFileSync(path, "export {};\n");
+      git("commit", "-qam", "replace");
+    }
+    const result = scan();
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /example\.mts/);
+    assert.ok(!(result.stdout + result.stderr).includes(fake));
+  });
+}

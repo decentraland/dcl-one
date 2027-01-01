@@ -6,6 +6,8 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { committee } from "./stack-store.mts";
+import { readsFor } from "../uc-01h-reads.mts";
 
 const hash = "0xf0712cfb1323737839b1c362d1cf9ada932a54820e45087413e153f439ad8ed2";
 const height = "0x" + (56744096).toString(16);
@@ -41,6 +43,10 @@ test("the separate cache command checks the fork before publishing any read", as
         hash, transactionIndex: "0x0" }] });
       assert.deepEqual(params, [height, false]);
       return out({ number: height, hash: fault === "hash" ? "0x" + "0".repeat(64) : hash, transactions: [], withdrawals: [withdrawal], ...(fault === "field" ? { [token]: "0x7" } : {}) });
+    }
+    if (method === "eth_getStorageAt") {
+      assert.deepEqual(params, [committee.toLowerCase(), "0x0", height]);
+      return out("0x" + "0".repeat(24) + account.slice(2));
     }
     assert.equal(method, read.method);
     assert.deepEqual(params, read.params);
@@ -118,6 +124,25 @@ test("the separate cache command checks the fork before publishing any read", as
   for (const changed of [data.replace(hash, "0x" + "2".repeat(64)), data.replace("0x7", "0x8")]) {
     writeFileSync(file, changed);
     assert.throws(() => openCache(cache, "amoy"));
+  }
+  fault = "";
+  const slot = { method: "eth_getStorageAt", params: [committee.toLowerCase(), "0x0", height] };
+  const indirect = { method: read.method, params: ["@committee-owner", height] };
+  assert.notEqual(await run([indirect, slot]), 0);
+  assert.deepEqual(calls, []);
+  assert.notEqual(await run([slot, { ...indirect, method: "eth_sendTransaction" }]), 0);
+  assert.deepEqual(calls, []);
+  assert.equal(await run([slot, indirect]), 0);
+  assert.equal(openCache(cache, "amoy")(read), "0x7");
+});
+
+test("the public plans enumerate only pinned reads, with no cached results", () => {
+  for (const net of ["amoy", "sepolia"] as const) {
+    const plan = readsFor(net);
+    assert.equal(plan.length, net === "amoy" ? 214 : 42);
+    assert.equal(new Set(plan.map(r => JSON.stringify(r))).size, plan.length);
+    assert.equal(plan.filter(r => r.params[0] === "@committee-owner").length, net === "amoy" ? 3 : 0);
+    for (const read of plan) assert.deepEqual(Object.keys(read), ["method", "params"]);
   }
 });
 

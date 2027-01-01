@@ -33,7 +33,7 @@ try {
       });
       life.watch(child, name);
       return new Promise<number>((resolve, reject) => {
-        const timer = setTimeout(reject, 90_000).unref();
+        const timer = setTimeout(() => reject(Error("startup timed out after 90 seconds")), 90_000).unref();
         for (const input of [child.stdout, child.stderr])
           createInterface({ input }).on("line", line => {
             const match = ready.exec(line);
@@ -64,6 +64,7 @@ try {
   const reason = error instanceof Error && [
     "sepolia pinned state unavailable", "amoy pinned state unavailable", "Wallet refused a request",
     "Browser stopped", "Unexpected external response", "Unexpected service worker", "Fork unavailable",
+    "amoy stopped", "sepolia stopped", "startup timed out after 90 seconds", "Stack shutdown failed", "Run directory replaced",
     "Incomplete login", "Interrupted", "Shop stopped", "Sites stopped", "database stopped",
   ].includes(error.message) ? error.message : error instanceof Error && error.name === "TimeoutError"
     ? "timed out waiting for the page" : "check failed";

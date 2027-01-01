@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { digest, hex, pins } from "./stack-cache.mts";
+import { Lifetime } from "./stack-life.mts";
 import { laneAccounts, proveNode, startStore, readOnly, anvilArgs } from "./stack-forks.mts";
 
 const actor = (n: number) => ("0x" + n.toString(16).padStart(40, "0")) as `0x${string}`;
@@ -83,9 +84,9 @@ test("the private exclusions are required and no caller supplies any account", a
   assert.ok(laneAccounts(root).addresses.every(a => !first.addresses.includes(a)));
   const input = { exclusions: root, cache: root, revision: "" };
   for (const field of ["key", "walletFile", "envFile"]) {
-    await assert.rejects(startStore({ ...input, [field]: "offered" }), /Invalid stack options/);
+    await assert.rejects(startStore({ ...input, [field]: "offered" }, new Lifetime()), /Invalid stack options/);
   }
-  await assert.rejects(startStore(input), /revision/);
+  await assert.rejects(startStore(input, new Lifetime()), /revision/);
   const old = process.env.E2E_ENV_FILE;
   try {
     process.env.E2E_ENV_FILE = "refused";

@@ -1,19 +1,72 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawn, execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, renameSync, mkdirSync, mkdtempSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
 import { once } from "node:events";
 import { concat, keccak256, toHex } from "viem";
-import { cleanRevision, fingerprint, verifyBuilds } from "../build-local.mts";
+import { buildEnvironment, cleanRevision, fingerprint, verifyBuilds } from "../build-local.mts";
 import { anchors, checked, hex } from "./stack-cache.mts";
 import { loginOnly } from "./stack-browser.mts";
 import { endpoint } from "./stack-gateway.mts";
 import { Lifetime, profile } from "./stack-life.mts";
 import { SEPOLIA_MANA } from "./contracts.mts";
 import { fixtureReads, beaconRoots, word } from "./stack-store.mts";
+
+test("the local build ignores inherited Vite settings and refuses ignored environment files", t => {
+  const dir = mkdtempSync(join(tmpdir(), "build-env-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q"], { cwd: dir });
+  writeFileSync(join(dir, ".env.production"), "");
+  execFileSync("git", ["add", "-f", ".env.production"], { cwd: dir });
+  writeFileSync(join(dir, ".gitignore"), ".env*\n");
+  const env = { PATH: "bin", VITE_SHOP_CHAIN_ID: "137", VITE_OTHER: "unexpected" };
+  assert.deepEqual(buildEnvironment(dir, "test", env), { PATH: "bin", SHOP_LOCAL_REVISION: "test",
+    VITE_SHOP_CHAIN_ID: "80002", VITE_SHOP_ETHEREUM_CHAIN_ID: "11155111", VITE_CREATORS_ENV: "dev" });
+  for (const name of [".env", ".env.production" + ".local", ".env.other"]) {
+    writeFileSync(join(dir, name), "");
+    assert.throws(() => buildEnvironment(dir, "test", env), /untracked/);
+    rmSync(join(dir, name));
+  }
+});
+
+test("successful shutdown waits for the children before removing only its own folder", async t => {
+  const life = new Lifetime();
+  const other = mkdtempSync(join(tmpdir(), "shop-"));
+  t.after(() => rmSync(other, { recursive: true, force: true }));
+  let root = "";
+  await life.run(async () => {
+    root = life.createRoot();
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+    life.watch(child, "fork");
+    await once(child, "spawn");
+    life.own(async () => {
+      await once(child, "close");
+      assert.ok(existsSync(root));
+    });
+  });
+  assert.equal(existsSync(root), false);
+  assert.ok(existsSync(other));
+});
+
+for (const mode of ["startup", "replacement", "shutdown"]) test("keeps the run path after " + mode + " failure", async t => {
+  const log = t.mock.method(console, "error", () => {});
+  const life = new Lifetime();
+  const dir = life.createRoot();
+  t.after(() => { for (const path of [dir, dir + "-old"]) rmSync(path, { recursive: true, force: true }); });
+  await assert.rejects(life.run(async () => {
+    if (mode === "startup") throw Error("failed");
+    if (mode === "shutdown") life.own(() => { throw Error("failed"); });
+    if (mode === "replacement") {
+      renameSync(dir, dir + "-old");
+      mkdirSync(dir);
+    }
+  }));
+  assert.ok(existsSync(dir));
+  assert.deepEqual(log.mock.calls[0].arguments, ["Run directory kept at", dir]);
+});
 
 test("a local edit stops the checkout check, including an untracked or staged file", t => {
   const dir = mkdtempSync(join(tmpdir(), "checkout-"));
