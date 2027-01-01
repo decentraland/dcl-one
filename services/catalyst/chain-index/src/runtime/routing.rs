@@ -153,12 +153,13 @@ pub fn union(filters: &[&Filter]) -> Vec<LogGroup> {
         .collect()
 }
 
-/// The read of `groups` in as few requests of up to `chunk` addresses as
-/// their sizes allow: what is left of each group after its full requests goes
-/// into one group with the topics of them all, smallest first, while it fits
-/// one request. A read of any topic stays apart, since it would widen every
-/// address beside it. The packed group is read first: it is the one most
-/// likely to narrow the window, which cuts the answers read before it.
+/// The read of `groups` with at most one packed request: what is left of each
+/// group after its full requests of `chunk` addresses goes into it with the
+/// topics of them all, smallest first, while it fits. What does not fit stays
+/// apart, also where a second packed request would save one, and so does a
+/// read of any topic, since it would widen every address beside it. The
+/// packed group is read first: it is the one most likely to narrow the
+/// window, which cuts the answers read before it.
 ///
 /// The packed read also returns logs no member asked for, when a contract
 /// emits a topic another one is read for. A busy contract beside a common
