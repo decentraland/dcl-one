@@ -268,9 +268,21 @@ describe('in-world shop favourites', () => {
     const favourites = (): unknown[] => pending().slice(first).filter((event) => event.event.endsWith('Favorites'))
       .map((event) => [event.event, event.properties.source, event.properties.favorites_size, event.properties.platform])
     expect(favourites()).toEqual([['Shop Added To Favorites', 'item_detail', 2, 'explorer']])
-    // No item, price or account rides on it.
+    // The item as the panel holds it; no account rides on it.
     const sent = pending().slice(first).find((event) => event.event === 'Shop Added To Favorites')!
-    expect(Object.keys(sent.properties).sort()).toEqual(['favorites_size', 'platform', 'session_id', 'source'])
+    const { session_id: _session, ...properties } = sent.properties
+    expect(properties).toEqual({
+      item_id: '1',
+      contract_address: CONTRACT,
+      price_credits: 500,
+      price_usd: 50,
+      category: 'wearable',
+      is_smart: false,
+      is_primary: true,
+      source: 'item_detail',
+      favorites_size: 2,
+      platform: 'explorer'
+    })
   })
 
   it('reports a removal from the panel\'s heart', async () => {
@@ -284,6 +296,9 @@ describe('in-world shop favourites', () => {
     expect(pending().slice(first).filter((event) => event.event.endsWith('Favorites'))
       .map((event) => [event.event, event.properties.source, event.properties.favorites_size, event.properties.platform]))
       .toEqual([['Shop Removed From Favorites', 'item_detail', 0, 'explorer']])
+    const sent = pending().slice(first).find((event) => event.event === 'Shop Removed From Favorites')!
+    expect(Object.keys(sent.properties).sort()).toEqual(['favorites_size', 'item_id', 'platform', 'session_id', 'source'])
+    expect(sent.properties.item_id).toBe('1')
   })
 
   it('sends nothing for a login whose sign-in this browser does not hold, not even an unsigned read', async () => {

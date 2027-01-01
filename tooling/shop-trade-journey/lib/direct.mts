@@ -320,7 +320,7 @@ export async function cancelLeftOpen(c: Context, x: Person, note: (text: string)
       continue;
     }
     const previous = !first && made.find(({ to, input }) => to === trade.contract.toLowerCase() &&
-      terminal(input, cancellation, !trade.usageKey && trade.message.sent !== undefined));
+      terminal(input, cancellation, trade.message.sent !== undefined));
     if (previous) {
       if (previous.timeout) note(`The transaction named in the relay’s 504 already succeeded for ${x.name}’s signed order. No second cancellation was sent.`);
       continue;

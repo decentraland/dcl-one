@@ -1,4 +1,8 @@
 use super::{Event, Settings, alerts};
+use crate::types::ManaUsdRate;
+
+#[path = "sale_cards.rs"]
+mod sales;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::time::Duration;
@@ -173,7 +177,9 @@ fn manager(s: &Settings, address: &str) -> bool {
 
 fn parties(s: &Settings, e: &Event, lines: &[Value]) -> String {
     let who = person(s, e);
-    let Some(payer) = e.wallet() else { return who };
+    if e.wallet().is_none() {
+        return who;
+    }
     if !matches!(
         e.field("method"),
         "MANA" | "Credits" | "Credits + MANA" | "sharedCredits" | "sharedCreditsWithMana"
@@ -181,101 +187,17 @@ fn parties(s: &Settings, e: &Event, lines: &[Value]) -> String {
         return who;
     }
     let mut text = format!("Paid by {who}");
-    // The financial beneficiary ("recipient") need not receive the asset.
-    if let [line] = lines
-        && let Some(delivered) = line["deliveredTo"]
-            .as_str()
-            .and_then(super::super::usage::normalize_address)
-        && delivered != payer
-        && !manager(s, &delivered)
-    {
-        let to = account(s, &delivered, e.field("deliveryProfile"));
+    if let Some(to) = recipient(s, e, lines) {
         text.push_str(&format!("  ·  Received by {to}"));
     }
     text
 }
 
-fn sale(s: &Settings, e: &Event) -> (String, Value) {
-    let lines = e.data["lines"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let mut names = lines
-        .iter()
-        .take(3)
-        .map(|l| sale_item(s, e, l))
-        .collect::<Vec<_>>()
-        .join(", ");
-    if lines.len() > 3 {
-        names.push_str(&format!(" +{} more", lines.len() - 3))
-    }
-    let kind = if lines.len() == 1 {
-        lines[0]["label"].as_str().unwrap_or("Item")
-    } else {
-        "Bundle"
-    };
-    if names.is_empty() {
-        names = safe(kind, 24)
-    }
-    let network = if e.field("network") == "matic" {
-        "Polygon"
-    } else {
-        "Ethereum"
-    };
-    let price = safe(e.field("payment"), 100);
-    let emoji = match kind {
-        "NAME" => "🏷️",
-        "LAND" => "🌎",
-        "Emote" => "💃",
-        "Wearable" => "🧥",
-        _ => "🛍️",
-    };
-    let mut meta = safe(kind, 24);
-    let surface = safe(e.field("surface"), 24);
-    if !surface.is_empty() {
-        meta.push_str(&format!("  ·  {surface}"));
-    }
-    let mut image = None;
-    if let [line] = lines
-        && let Some(contract) = line["contract"]
-            .as_str()
-            .and_then(super::super::usage::normalize_address)
-    {
-        if let Some(collection) = line["collection"].as_str().filter(|v| !v.is_empty()) {
-            let label = safe(collection, 32);
-            meta.push_str(&format!(
-                "  ·  <{}/shop/collection/{contract}|{label}>",
-                s.site
-            ));
-        }
-        // Only a catalogue item identifies a thumbnail. A token id identifies a copy.
-        if e.field("network") == "matic"
-            && matches!(kind, "Emote" | "Wearable")
-            && let Some(id) = numeric_id(line, "item")
-        {
-            let url = format!(
-                "{}/lambdas/collections/contents/urn:decentraland:matic:collections-v2:{contract}:{id}/thumbnail",
-                s.site
-            );
-            image = Some(
-                json!({"type":"image","image_url":url,"alt_text":format!("{kind} thumbnail")}),
-            );
-        }
-    }
-    meta.push_str(origin(e));
-    let transaction = tx(e, &format!("{network} ↗"));
-    if transaction.is_empty() {
-        meta.push_str(&format!("  ·  {network}"));
-    } else {
-        meta.push_str(&transaction);
-    }
-    let people = parties(s, e, lines);
-    let text = format!("{emoji} {names}  ·  *{price}*\n{people}\n{meta}");
-    let mut block = json!({"type":"section","text":{"type":"mrkdwn","text":text,"verbatim":true}});
-    if let Some(image) = image {
-        block["accessory"] = image;
-    }
-    (text, block)
+fn recipient(s: &Settings, e: &Event, lines: &[Value]) -> Option<String> {
+    let [line] = lines else { return None };
+    let delivered = super::super::usage::normalize_address(line["deliveredTo"].as_str()?)?;
+    (delivered != e.wallet()? && !manager(s, &delivered))
+        .then(|| account(s, &delivered, e.field("deliveryProfile")))
 }
 
 fn details(s: &Settings, e: &Event) -> (String, String, String) {
@@ -292,38 +214,11 @@ fn details(s: &Settings, e: &Event) -> (String, String, String) {
         }
     };
     match e.kind.as_str() {
-        "collection" => {
-            let title = safe(e.field("name"), 64);
-            let name = if let Some(contract) =
-                super::super::usage::normalize_address(e.field("contract"))
-            {
-                format!("<{}/shop/collection/{contract}|{title}>", s.site)
-            } else {
-                title
-            };
-            let counts = if d["completeCounts"] == true {
-                format!(
-                    "*{} wearables*  ·  *{} emotes*",
-                    number("wearables"),
-                    number("emotes")
-                )
-            } else {
-                format!("*{} items*", number("count"))
-            };
-            (
-                "🎨 Collection published".into(),
-                format!("{name} by {who}\n{counts}"),
-                format!(
-                    "{}{}",
-                    if e.field("network") == "matic" {
-                        "Polygon"
-                    } else {
-                        "Ethereum"
-                    },
-                    tx(e, "View transaction")
-                ),
-            )
-        }
+        "activity_review" => (
+            "🔎 Shop activity review".into(),
+            e.field("review").into(),
+            "Times in UTC".into(),
+        ),
         "iap_credited" => (
             "📱 Credits purchased".into(),
             format!("*{} Credits* added to {who}", amount("credits")),
@@ -406,77 +301,251 @@ fn details(s: &Settings, e: &Event) -> (String, String, String) {
             ),
             "Polygon".into(),
         ),
-        _ => {
-            let items = d["items"].as_object().into_iter().flatten();
-            let total: u64 = items.clone().filter_map(|(_, n)| n.as_u64()).sum();
-            let items = items
-                .map(|(k, v)| format!("{v} {}", safe(k, 20)))
-                .collect::<Vec<_>>()
-                .join("  ·  ");
-            let mut context = if d["incomplete"] == true {
-                let gaps = d["coverageGaps"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(|name| safe(name, 32))
-                    .take(10)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let mut label = "⚠️ Incomplete chain coverage".to_string();
-                if !gaps.is_empty() {
-                    label.push_str(&format!(" ({gaps})"));
-                }
-                label
-            } else {
-                "Confirmed activity".to_string()
+        _ => (
+            "Shop activity".into(),
+            "Unrecognized notification".into(),
+            "Check the sender version".into(),
+        ),
+    }
+}
+
+fn collection(s: &Settings, e: &Event) -> String {
+    let title = safe(e.field("name"), 64);
+    let name = match super::super::usage::normalize_address(e.field("contract")) {
+        Some(contract) => format!("<{}/shop/collection/{contract}|{title}>", s.site),
+        None => title,
+    };
+    let counts = if e.data["completeCounts"] == true {
+        [("wearables", "wearable"), ("emotes", "emote")]
+            .into_iter()
+            .filter_map(|(key, label)| count(e.data[key].as_u64()?, label))
+            .collect::<Vec<_>>()
+            .join("  ·  ")
+    } else {
+        count(e.data["count"].as_u64().unwrap_or_default(), "item").unwrap_or_default()
+    };
+    let title = if e.wallet().is_some() {
+        format!("{} published {name}", person(s, e))
+    } else {
+        format!("{name} published")
+    };
+    let chain = if e.field("network") == "matic" {
+        "Polygon"
+    } else {
+        "Ethereum"
+    };
+    let total = if counts.is_empty() {
+        "Collection published"
+    } else {
+        &counts
+    };
+    format!("🎨 {title}\n{total}{}", tx(e, &format!("{chain} ↗")))
+}
+
+fn count(n: u64, label: &str) -> Option<String> {
+    (n > 0).then(|| {
+        format!(
+            "{n} {label}{}",
+            if n > 1 && label != "LAND" { "s" } else { "" }
+        )
+    })
+}
+
+fn recap(d: &Value) -> Vec<Value> {
+    let n = |key: &str| d[key].as_i64().unwrap_or_default();
+    let day = safe(d["day"].as_str().unwrap_or_default(), 10);
+    let date = chrono::NaiveDate::parse_from_str(&day, "%Y-%m-%d")
+        .map(|day| day.format("%b %-d, %Y").to_string())
+        .unwrap_or(day);
+    let items = d["items"].as_object().into_iter().flatten();
+    let total: u64 = items.clone().filter_map(|(_, n)| n.as_u64()).sum();
+    let items = items
+        .filter_map(|(kind, n)| {
+            let (emoji, name) = match kind.as_str() {
+                "Emote" => ("💃", "emote"),
+                "Wearable" => ("🧥", "wearable"),
+                "LAND" => ("🌎", "LAND"),
+                "NAME" => ("🏷️", "NAME"),
+                _ => ("🛍️", kind.as_str()),
             };
-            if number("unknownBuyers") > 0 {
-                context.push_str(&format!("  ·  Buyer unknown × {}", number("unknownBuyers")));
-            }
-            // Only link validated public transaction hashes. Several purchases
-            // can share a transaction and only a few examples fit on the card.
-            let links = d["unverified"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .take(3)
-                .filter_map(|pair| {
-                    let (id, name) = match pair[0].as_str()? {
-                        "matic" => (137, "Polygon"),
-                        "ethereum" => (1, "Ethereum"),
-                        _ => return None,
-                    };
-                    let hash = pair[1].as_str().filter(|v| v.len() == 66)?;
-                    alerts::tx_ref(Some(id), Some(hash))
-                        .map(|link| link.replace("|tx>", &format!("|{name} {} ↗>", &hash[..8])))
-                })
-                .collect::<Vec<_>>();
-            if !links.is_empty() {
-                context.push_str(&format!("\nReview  {}", links.join("  ·  ")));
-            }
-            (
-                format!("📊 Shop recap for {}", e.field("day")),
-                format!(
-                    "*{} purchases*  ·  *{total} items*  ·  {} known buyers  ·  {} collections\n*Items sold*  {}\n*Payments*  {} MANA only  ·  {} Credits only  ·  {} Credits + MANA  ·  {} other  ·  {} unclassified\n*Stripe*  {} packs sold  ·  {} USD gross\n*Reversals*  {}  ·  {} USD",
-                    number("sales"),
-                    number("buyers"),
-                    number("collections"),
-                    if items.is_empty() { "None" } else { &items },
-                    number("mana"),
-                    number("credits"),
-                    number("split"),
-                    number("other"),
-                    number("unknown"),
-                    number("packs"),
-                    cents(number("gross")),
-                    number("reversals"),
-                    cents(number("reversed"))
-                ),
-                context,
-            )
+            count(n.as_u64()?, &safe(name, 20)).map(|text| format!("{emoji} {text}"))
+        })
+        .collect::<Vec<_>>();
+    let payments = [
+        ("mana", "MANA only"),
+        ("credits", "Credits only"),
+        ("split", "Credits + MANA"),
+        ("other", "other"),
+        ("unknown", "unclassified"),
+    ]
+    .into_iter()
+    .filter(|(k, _)| n(k) > 0)
+    .map(|(k, l)| format!("{} {l}", n(k)))
+    .collect::<Vec<_>>();
+    let column = |name: &str, rows: Vec<String>| {
+        let lines = if rows.is_empty() {
+            "None".into()
+        } else {
+            rows.join("\n")
+        };
+        json!({"type":"mrkdwn","text":format!("*{name}*\n{lines}"),"verbatim":true})
+    };
+    let summary = format!(
+        "*{} purchases*  ·  {total} items  ·  {} known buyers  ·  {} collections published",
+        n("sales"),
+        n("buyers"),
+        n("collections")
+    );
+    let mut blocks = vec![
+        json!({"type":"header","text":{"type":"plain_text","text":format!("📊 Shop daily recap · {date}")}}),
+        json!({"type":"section","text":{"type":"mrkdwn","text":summary,"verbatim":true}}),
+        json!({"type":"section","fields":[column("Items sold",items),column("Payments",payments)]}),
+    ];
+    let mut notes = Vec::new();
+    if n("packs") > 0 || n("gross") > 0 {
+        notes.push(format!(
+            "Stripe  ·  {} packs sold  ·  {} USD gross",
+            n("packs"),
+            cents(n("gross"))
+        ));
+    }
+    if n("reversals") > 0 || n("reversed") > 0 {
+        notes.push(format!(
+            "Reversals  ·  {}  ·  {} USD",
+            n("reversals"),
+            cents(n("reversed"))
+        ));
+    }
+    if d["incomplete"] == true {
+        let gaps = gaps(d);
+        let source = if !gaps.is_empty() && gaps.iter().all(|g| g.starts_with("Ethereum ")) {
+            "Ethereum"
+        } else if !gaps.is_empty() && gaps.iter().all(|g| g.starts_with("Polygon ")) {
+            "Polygon"
+        } else {
+            "chain"
+        };
+        notes.push(format!("⚠️ Partial {source} data. Totals may change."));
+    }
+    if !notes.is_empty() {
+        blocks.push(
+            json!({"type":"context","elements":[{"type":"plain_text","text":notes.join("\n")}]}),
+        );
+    }
+    blocks
+}
+
+fn gaps(d: &Value) -> Vec<String> {
+    d["coverageGaps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|s| safe(s, 32))
+        .take(10)
+        .collect()
+}
+
+fn recap_review(d: &Value) -> Option<String> {
+    let number = |k: &str| d[k].as_i64().unwrap_or_default();
+    if d["incomplete"] != true && number("unknownBuyers") == 0 && number("unknown") == 0 {
+        return None;
+    }
+    let mut context = safe(d["day"].as_str()?, 10);
+    if d["incomplete"] == true {
+        context.push_str("  ·  Incomplete chain coverage");
+        let gaps = gaps(d);
+        if !gaps.is_empty() {
+            context.push_str(&format!(" ({})", gaps.join(", ")))
         }
     }
+    context.push_str(&format!(
+        "\n{} missing buyers  ·  {} unclassified payments",
+        number("unknownBuyers"),
+        number("unknown")
+    ));
+    // Only link validated public transaction hashes. Several purchases
+    // can share a transaction and only a few examples fit on the card.
+    let links = d["unverified"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(3)
+        .filter_map(|pair| {
+            let (id, name) = match pair[0].as_str()? {
+                "matic" => (137, "Polygon"),
+                "ethereum" => (1, "Ethereum"),
+                _ => return None,
+            };
+            let hash = pair[1].as_str().filter(|v| v.len() == 66)?;
+            alerts::tx_ref(Some(id), Some(hash))
+                .map(|link| link.replace("|tx>", &format!("|{name} {} ↗>", &hash[..8])))
+        })
+        .collect::<Vec<_>>();
+    if !links.is_empty() {
+        context.push_str(&format!("\nReview  {}", links.join("  ·  ")));
+    }
+
+    Some(context)
+}
+
+// A review describes a public post, not another purchase. Store neither payer
+// details nor the public message in this separate, private notification.
+pub(super) fn review(s: &Settings, rows: &[Event], now: i64) -> Option<Event> {
+    let head = rows.first()?;
+    let text = match head.kind.as_str() {
+        "daily_summary" => recap_review(&head.data)?,
+        "sale" => {
+            let mut notices = Vec::new();
+            for e in rows {
+                let mut issues = Vec::new();
+                if e.wallet().is_none() {
+                    issues.push("Missing buyer".into())
+                }
+                if matches!(e.field("method"), "" | "unknown") {
+                    issues.push("Missing payment".into())
+                }
+                if now - e.occurred >= super::FRESH {
+                    issues.push(format!("{} min after block", (now - e.occurred) / 60));
+                }
+                if issues.is_empty() {
+                    continue;
+                }
+                let name = e.data["lines"]
+                    .get(0)
+                    .map(|l| sale_item(s, e, l))
+                    .filter(|label| label.chars().count() <= 380)
+                    .unwrap_or_else(|| "Sale".into());
+                let chain = if e.field("network") == "matic" {
+                    "Polygon"
+                } else {
+                    "Ethereum"
+                };
+                let time = chrono::DateTime::from_timestamp(e.occurred, 0)?
+                    .format("%Y-%m-%d %H:%M:%S")
+                    .to_string();
+                notices.push(format!(
+                    "{}  ·  {}  ·  {time}{}",
+                    name,
+                    issues.join("  ·  "),
+                    tx(e, chain)
+                ));
+            }
+            if notices.is_empty() {
+                return None;
+            }
+            notices.join("\n")
+        }
+        _ => return None,
+    };
+    Some(Event {
+        kind: "activity_review".into(),
+        identity: format!("activity_review:{}", head.batch?),
+        occurred: now,
+        due: now,
+        data: json!({"review":text}),
+        batch: None,
+    })
 }
 
 pub(super) fn remove_thumbnails(body: &mut Value) -> bool {
@@ -500,20 +569,14 @@ pub(super) fn render(s: &Settings, rows: &[Event]) -> Value {
 
 pub(super) fn render_at(s: &Settings, rows: &[Event], now: i64) -> Value {
     let head = &rows[0];
-    let delayed = (head.lifetime() > super::FRESH && now - head.occurred >= super::FRESH)
-        .then(|| chrono::DateTime::from_timestamp(head.occurred, 0))
-        .flatten()
-        .map(|at| {
-            let time = at.format("%Y-%m-%d %H:%M:%S");
-            if head.sale() {
-                format!(
-                    "Delayed · {} min since block · {time} UTC",
-                    (now - head.occurred) / 60
-                )
-            } else {
+    let delayed =
+        (!head.sale() && head.lifetime() > super::FRESH && now - head.occurred >= super::FRESH)
+            .then(|| chrono::DateTime::from_timestamp(head.occurred, 0))
+            .flatten()
+            .map(|at| {
+                let time = at.format("%Y-%m-%d %H:%M:%S");
                 format!("Delayed · {time} UTC")
-            }
-        });
+            });
     if head.kind == "daily_financial" {
         let report = super::super::daily_summary::message(&head.data);
         let text = match delayed {
@@ -523,31 +586,45 @@ pub(super) fn render_at(s: &Settings, rows: &[Event], now: i64) -> Value {
         return json!({"channel":s.channels[1],"text":text,
             "unfurl_links":false,"unfurl_media":false,"parse":"none"});
     }
-    let mut blocks = Vec::new();
-    let mut fallback = String::new();
-    if let Some(label) = delayed {
-        blocks.push(json!({"type":"context","elements":[{"type":"plain_text","text":label}]}));
-        fallback.push_str(&label);
-        fallback.push('\n');
-    }
-    if head.sale() {
-        for e in rows {
-            let (text, block) = sale(s, e);
-            if !fallback.is_empty() && !fallback.ends_with('\n') {
-                fallback.push('\n');
-            }
-            fallback.push_str(&text);
-            blocks.push(block);
+    let mut blocks = match head.kind.as_str() {
+        "sale" => sales::blocks(
+            s,
+            rows,
+            crate::mana::feed_rate::current()
+                .and_then(Result::ok)
+                .map(|r| r.rate),
+        ),
+        "daily_summary" => recap(&head.data),
+        "collection" => vec![
+            json!({"type":"section","text":{"type":"mrkdwn","text":collection(s,head),"verbatim":true}}),
+        ],
+        _ => {
+            let (title, text, context) = details(s, head);
+            vec![
+                json!({"type":"header","text":{"type":"plain_text","text":title}}),
+                json!({"type":"section","text":{"type":"mrkdwn","text":text,"verbatim":true}}),
+                json!({"type":"context","elements":[{"type":"mrkdwn","text":context,"verbatim":true}]}),
+            ]
         }
-    } else {
-        let (title, text, context) = details(s, head);
-        blocks.push(json!({"type":"header","text":{"type":"plain_text","text":title}}));
-        blocks.push(json!({"type":"section","text":{"type":"mrkdwn","text":text,"verbatim":true}}));
-        blocks.push(
-            json!({"type":"context","elements":[{"type":"mrkdwn","text":context,"verbatim":true}]}),
+    };
+    if let Some(label) = delayed {
+        blocks.insert(
+            0,
+            json!({"type":"context","elements":[{"type":"plain_text","text":label}]}),
         );
-        fallback.push_str(&format!("{title}\n{text}\n{context}"));
     }
+    let fallback = blocks
+        .iter()
+        .flat_map(|b| {
+            std::iter::once(&b["text"]).chain(
+                ["fields", "elements"]
+                    .into_iter()
+                    .flat_map(|k| b[k].as_array().into_iter().flatten()),
+            )
+        })
+        .filter_map(|v| v["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     // Accessible fallback retains labels only, without rich-link targets.
     let mut plain = String::new();
     for (i, part) in fallback.split('<').enumerate() {
@@ -557,5 +634,6 @@ pub(super) fn render_at(s: &Settings, rows: &[Event], now: i64) -> Value {
             plain.push_str(&tail.replacen('>', "", 1))
         }
     }
+    let plain: String = plain.chars().take(4000).collect();
     json!({"channel":s.channels[usize::from(head.private())],"text":plain,"blocks":blocks,"unfurl_links":false,"unfurl_media":false,"parse":"none"})
 }

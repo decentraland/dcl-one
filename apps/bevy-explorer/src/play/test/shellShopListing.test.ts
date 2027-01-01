@@ -84,6 +84,12 @@ describe("the in-world cart's lines", () => {
     expect(inWorldCartInputFor(polygon)).toMatchObject({ contract: COLLECTION.toLowerCase(), itemId: ITEM_ID })
     expect(inWorldCartInputFor({ ...polygon, chainId: 1, network: 'ETHEREUM' })).toBeNull()
   })
+
+  it("keep the item's own category and whether it is smart, beside the slot the cart draws", () => {
+    const polygon = unifiedListingToItem(PRIMARY_WEARABLE, false)
+    expect(inWorldCartInputFor({ ...polygon, category: 'wearable', wearableCategory: 'upper_body', isSmart: true })).toMatchObject({ category: 'upper_body', itemCategory: 'wearable', isSmart: true })
+    expect(inWorldCartInputFor({ ...polygon, category: 'emote', isSmart: false })).toMatchObject({ category: 'emote', itemCategory: 'emote', isSmart: false })
+  })
 })
 
 describe('what an item bought in-world shows in the Backpack, from the feed row it was sold from', () => {

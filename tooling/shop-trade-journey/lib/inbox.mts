@@ -125,6 +125,7 @@ const overTls = (host: string) => new Promise<Duplex>((resolve, reject) => {
   socket.once("error", (e: NodeJS.ErrnoException) => reject(new Error(`the mail server didn't take the connection (${e.code ?? "no reason given"})`)));
 });
 
+const LATE_MS = 10_000;
 export type Watch = { code(timeoutMs?: number): Promise<{ code: string; ms: number }>; close(): void };
 
 /** Watches for the code mailed to `address` from now on: ask for it only once this is ready, then read it with `code`. */
@@ -149,7 +150,9 @@ export async function watchFor(inbox: Inbox, address: string, { open = overTls, 
             const mail = (await server.command(`UID FETCH ${id} (UID BODY.PEEK[])`, "reading the code's mail")).find((l) => l.text.includes(`UID ${id} `) || l.text.includes(`UID ${id})`))?.literals[0];
             if (!mail) continue;
             seen.add(id);
-            const code = sentTo(mail, address) ? codeIn(mail) : null;
+            // One asked for earlier can come late, and no longer be good. The sender's clock can differ by some seconds.
+            const sent = Date.parse(header(mail, "date"));
+            const code = sentTo(mail, address) && !(sent < from - LATE_MS) ? codeIn(mail) : null;
             if (code) return { code, ms: Date.now() - from };
           }
         }

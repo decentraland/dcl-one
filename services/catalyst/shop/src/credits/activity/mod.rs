@@ -285,7 +285,7 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,
             CASE WHEN $6::jsonb?'block' THEN jsonb_build_object('block',$6::jsonb->'block','index',$6::jsonb->'index','blockHash',$6::jsonb->'blockHash','generation',$6::jsonb->'generation','rawRevision',$6::jsonb->'rawRevision','sourceKind',$6::jsonb->'sourceKind','funding',$6::jsonb->'funding','blockTime',$4::bigint)
                 || CASE WHEN $6::jsonb->>'method' IN ('sharedCredits','sharedCreditsWithMana')
-                    THEN jsonb_build_object('shared',jsonb_build_array($6::jsonb->'method',$6::jsonb->'address',$6::jsonb->'payment'))
+                    THEN jsonb_build_object('shared',jsonb_build_array($6::jsonb->'method',$6::jsonb->'address',$6::jsonb->'payment',$6::jsonb->'paidWei'))
                     ELSE '{}'::jsonb END END,$4)
         ON CONFLICT (live,identity) DO UPDATE SET
           canonical_time=excluded.canonical_time,
@@ -310,9 +310,10 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
                     OR a.canonical->'blockHash' IS DISTINCT FROM excluded.canonical->'blockHash'
                     OR a.canonical->'funding' IS DISTINCT FROM excluded.canonical->'funding'
                     OR a.canonical->'shared' IS DISTINCT FROM excluded.canonical->'shared')
-             THEN (a.data - ARRAY['address','profile','deliveryProfile','method','payment','funding','source'])
+             THEN (a.data - ARRAY['address','profile','deliveryProfile','method','payment','paidWei','funding','source'])
                  || jsonb_strip_nulls(jsonb_build_object('address',excluded.data->'address',
-                    'method',excluded.data->'method','payment',excluded.data->'payment','funding',excluded.data->'funding'))
+                    'method',excluded.data->'method','payment',excluded.data->'payment',
+                    'paidWei',excluded.data->'paidWei','funding',excluded.data->'funding'))
              ELSE a.data END
              FROM (SELECT excluded.data->>'sourceKind'='raw'
                    AND a.canonical->>'sourceKind' IN ('sale','both')

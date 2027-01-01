@@ -1,4 +1,4 @@
-// What this browser saw confirmed of a token (put on sale, taken off it, given away, bought), for the token's page and My
+// What this browser saw confirmed of a token (put on sale, taken off it, given away, bought, rented), for the token's page and My
 // items: their reads can answer from before the change, and the pages show the change until they no longer do.
 
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
@@ -64,6 +64,18 @@ export type SentAway = Token & { account: string; chainId: number; at: number; s
 /** The public facts it takes to ask again after a reload. */
 const SENT_KEY = "dcl-shop-sent:v1";
 let sentAway: readonly SentAway[] | null = null;
+
+/**
+ * A LAND or Estate `account` rented here, seen confirmed. `listing`: the rental listing it took, and `days` those it took it for,
+ * when known. `standing`: `unchecked`, one kept from before a reload whose `until` passed: it shows nothing unless the chain says
+ * that the Rentals contract still holds the LAND.
+ */
+export type RentedHere = Token & { account: string; chainId: number; listing: string | null; days: number | null; sentAt: number; at: number; until: number; standing: "unchecked" | "done" };
+/** The public facts it takes to still say so after a reload. */
+const RENTED_KEY = "dcl-shop-rented:v1";
+/** A rental takes a day at least. One sent longer ago may be over. */
+const SHORTEST_RENTAL_MS = 24 * 60 * 60_000;
+let rentedHere: readonly RentedHere[] | null = null;
 
 /** An item its creator put on sale here, new copies of it, for My Store: its reads may not have it on sale yet. */
 export type ItemListed = { account: string; contractAddress: string; itemId: string; priceCredits: number; tradeId: string; at: number };
@@ -144,6 +156,55 @@ export const useSent = (): readonly SentAway[] => useSyncExternalStore(subscribe
 /** Whether `account` no longer has the token, whatever the reads say: it was seen leaving it here. */
 export const leftHere = (all: readonly SentAway[], token: Token & { chainId: number }, account: string | null | undefined): boolean =>
   !!account && all.some((s) => s.standing === "done" && s.account === account.toLowerCase() && isSent(s, token));
+
+const NONE_RENTED: readonly RentedHere[] = [];
+
+function readRented(): readonly RentedHere[] {
+  if (rentedHere) return rentedHere;
+  if (typeof window === "undefined") return NONE_RENTED;
+  const now = Date.now();
+  return (rentedHere = readKept(RENTED_KEY).flatMap((v): RentedHere[] =>
+    v && text(v.account) && text(v.contractAddress) && text(v.tokenId) && /^\d+$/.test(v.tokenId) && typeof v.chainId === "number" && (v.listing === null || text(v.listing)) && (v.days === null || typeof v.days === "number") &&
+    typeof v.sentAt === "number" && typeof v.at === "number" && typeof v.until === "number" && now - v.at < KEPT_FOR_MS
+      ? [{ account: v.account, contractAddress: v.contractAddress, tokenId: v.tokenId, chainId: v.chainId, listing: v.listing, days: v.days, sentAt: v.sentAt, at: v.at, until: v.until, standing: now < v.until ? "done" : "unchecked" }]
+      : [],
+  ));
+}
+
+function writeRented(next: readonly RentedHere[]): void {
+  rentedHere = next;
+  keep(RENTED_KEY, next.map(({ standing: _standing, ...facts }) => facts));
+  notify();
+}
+
+/** The chain confirmed that `account` rented the token. `at`: when that was known. */
+export function confirmRented(token: Token & { chainId: number }, rental: { listing: string | null; days: number | null; sentAt: number | null }, account: string, at = Date.now()): void {
+  const owner = account.toLowerCase();
+  const sentAt = rental.sentAt ?? at;
+  if ((holder !== undefined && holder !== owner) || Date.now() - sentAt >= SHORTEST_RENTAL_MS || Date.now() - at >= CONFIRMED_FOR_MS) return;
+  const { contractAddress, tokenId: its, chainId } = token;
+  // Told again by another of its pages: counted from the first time. A LAND isn't rented twice in a day.
+  const before = readRented().find((r) => r.account === owner && isRented(r, token));
+  writeRented([...readRented().filter((r) => r.account !== owner || !isRented(r, token)), { account: owner, contractAddress: contractAddress.toLowerCase(), tokenId: its, chainId, listing: rental.listing ?? before?.listing ?? null, days: rental.days, sentAt, at: before?.at ?? at, until: before?.until ?? at + CONFIRMED_FOR_MS, standing: before?.standing ?? "done" }]);
+}
+
+const isRented = (r: RentedHere, token: Token & { chainId: number }) => r.chainId === token.chainId && keyOf(r) === keyOf(token);
+
+/** The reads have the rental, or the chain no longer says that the Rentals contract holds the LAND. */
+export function forgetRented(rented: RentedHere): void {
+  if (readRented().includes(rented)) writeRented(readRented().filter((r) => r !== rented));
+}
+
+/** The chain says that the Rentals contract still holds the LAND, past what it was waited for. */
+export function rentedStands(rented: RentedHere): void {
+  if (readRented().includes(rented)) writeRented(readRented().map((r) => (r === rented ? { ...r, standing: "done", until: Date.now() + CONFIRMED_FOR_MS } : r)));
+}
+
+/** What `account` rented of that token here. */
+export function useRented(token: (Token & { chainId: number }) | null, account: string | null): RentedHere | null {
+  const all = useSyncExternalStore(subscribe, readRented, () => NONE_RENTED);
+  return (token && account && all.find((r) => r.account === account.toLowerCase() && isRented(r, token))) || null;
+}
 
 /** `id`: a signed listing's trade, or an on-chain order's own id. */
 export function confirmCancelled(id: string): void {
@@ -348,6 +409,7 @@ export function purchasesChangeHands(account: string | null, before: string | nu
   if (before && before.toLowerCase() !== holder) {
     forgetItemsListed(itemsListed.filter((i) => i.account === before.toLowerCase()));
     forgetSaleChanges();
+    if (readRented().length > 0) writeRented(readRented().filter((r) => r.account !== before.toLowerCase()));
     if (readEnded().length > 0) writeEnded(readEnded().filter((d) => d.account !== before.toLowerCase()));
   }
   if (before && before.toLowerCase() !== holder && readSent().length > 0) writeSent(readSent().filter((s) => s.account !== before.toLowerCase()));
@@ -475,6 +537,8 @@ export function resetConfirmedForTests(): void {
   purchases = null;
   writeSent([]);
   sentAway = null;
+  writeRented([]);
+  rentedHere = null;
   itemsListed = NO_ITEMS;
   writeEnded([]);
   discountsEnded = null;
