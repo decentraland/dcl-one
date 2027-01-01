@@ -12007,8 +12007,10 @@ folded.
 
 Invariants:
 
-- `folded_block` is the block a fold of the trade's own network reached, or
-  `-1`. The listing reads compare it with that network's cursor.
+- The `folded_block` of an open verdict is the block a fold of the trade's own
+  network reached, or `-1`. The listing reads compare it with that network's
+  cursor. A `sold` or `cancelled` verdict can keep a block of the other
+  network: its status still comes from its own network's events.
 - A digest in `trade_chain_state` recovers the trade's signer. A verified
   digest is never overwritten (`WHERE digest IS NULL`).
 - `digest_failed_at` is set only while `digest` is NULL (a CHECK). A database

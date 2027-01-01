@@ -2958,8 +2958,8 @@ ON CONFLICT (trade_id) DO UPDATE SET
         db.drop().await;
     }
 
-    /// The repair step queues the verdicts that hold the other network's block
-    /// for a refold, and no other verdict.
+    /// The repair step queues the open verdicts that hold the other network's
+    /// block for a refold, and no other verdict.
     #[tokio::test]
     async fn the_repair_refolds_the_verdicts_that_hold_the_other_networks_block() {
         let Some(db) = crate::market::tests::support::OwnDb::create("trade_fold_repair").await
@@ -2992,7 +2992,7 @@ ON CONFLICT (trade_id) DO UPDATE SET
             .await
             .unwrap();
         assert_eq!(verdicts(&mut conn).await, sound, "sound verdicts stay");
-        // One trade of each network with the other's block.
+        // One open trade of each network with the other's block.
         for (id, net, _) in trades.iter().step_by(2) {
             sqlx::query(
                 "UPDATE shop.trade_chain_state SET folded_block = $2 WHERE trade_id = $1::uuid",
@@ -3011,20 +3011,34 @@ ON CONFLICT (trade_id) DO UPDATE SET
             status_of(pool, &trades[0].0).await.unwrap(),
             TradeStatus::Unknown
         );
+        // A closed one, which stays closed whatever block it holds.
+        let closed = &trades[1].0;
+        sqlx::query(
+            "UPDATE shop.trade_chain_state SET status = 'sold', folded_block = 90000000 WHERE trade_id = $1::uuid",
+        )
+        .bind(closed)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
         sqlx::raw_sql(sqlx::AssertSqlSafe(step.sql))
             .execute(&mut *conn)
             .await
             .unwrap();
         let waiting: Vec<String> = sqlx::query_scalar(
-            "SELECT trade_id::text FROM shop.trade_chain_state WHERE folded_block = -1",
+            "SELECT trade_id::text FROM shop.trade_chain_state WHERE folded_block = -1 ORDER BY trade_id",
         )
         .fetch_all(&mut *conn)
         .await
         .unwrap();
-        assert_eq!(waiting.len(), 2, "{waiting:?}");
+        let mut open = vec![trades[0].0.clone(), trades[2].0.clone()];
+        open.sort();
+        assert_eq!(waiting, open);
         fold_and_publish(pool, e, 25_000_000, 25_000_000).await;
         fold_and_publish(pool, m, 90_000_000, 90_000_000).await;
-        assert_eq!(verdicts(&mut conn).await, sound);
+        let mut expected = sound;
+        let row = expected.iter_mut().find(|row| row.0 == *closed).unwrap();
+        (row.4, row.6) = ("sold".into(), 90_000_000);
+        assert_eq!(verdicts(&mut conn).await, expected);
         drop(conn);
         db.drop().await;
     }
