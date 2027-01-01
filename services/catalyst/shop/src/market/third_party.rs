@@ -2521,10 +2521,26 @@ mod tests {
 
     /// The first check waits for a silent endpoint, the next ones do not,
     /// unless their reader has no use for an item that was not checked.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_silent_endpoint_is_waited_for_once() {
         use axum::routing::post;
-        let mut state = state_with(crate::market::Settings::for_tests());
+        let silent = post(async || std::future::pending::<()>().await);
+        let rpc = serve(axum::Router::new().route("/", silent)).await;
+        // The paused clock can jump while the connection is still opening. With
+        // no connect limit, only the check's own wait ends the request.
+        let http = crate::http::Outbound::new(crate::http::HttpClientCfg {
+            connect_timeout: None,
+            ..Default::default()
+        })
+        .unwrap()
+        .allowing_private_hosts();
+        let state = crate::market::tests::support::state_without_db_http(
+            with_rpcs(&format!("80002={rpc}")),
+            http,
+        );
+        state
+            .test_allow_loopback
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         let (items, mappings) = linked_to(&[PLAIN_721]);
         let items: Vec<&LinkedItem> = items.iter().collect();
         for (unchecked, waits) in [
@@ -2532,31 +2548,9 @@ mod tests {
             (Unchecked::Shown, Duration::ZERO),
             (Unchecked::Refused, RPC_TIMEOUT),
         ] {
-            // An endpoint for each check: a late request of another one would
-            // stop the clock too early.
-            let arrived = Arc::new(tokio::sync::Notify::new());
-            let arrival = arrived.clone();
-            let silent = post(async move || {
-                arrival.notify_one();
-                std::future::pending::<()>().await
-            });
-            let rpc = serve(axum::Router::new().route("/", silent)).await;
-            Arc::get_mut(&mut state).unwrap().settings = with_rpcs(&format!("80002={rpc}"));
             let asked = tokio::time::Instant::now();
-            let mut check = std::pin::pin!(confirm_linked_items(
-                &state, OWNER, &items, &mappings, unchecked
-            ));
-            // The clock stops once the endpoint has the request: a stopped one
-            // can reach the connect timeout before the connection is open.
-            let (owned, unanswered) = tokio::select! {
-                answer = &mut check => answer,
-                () = arrived.notified() => {
-                    tokio::time::pause();
-                    let answer = check.await;
-                    tokio::time::resume();
-                    answer
-                }
-            };
+            let (owned, unanswered) =
+                confirm_linked_items(&state, OWNER, &items, &mappings, unchecked).await;
             assert_eq!(owned, [None]);
             assert!(unanswered.is_some());
             assert_eq!(asked.elapsed().as_secs(), waits.as_secs());

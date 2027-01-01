@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { BOOK } from "@shop/payment/fixtures";
 import { setShopClient } from "@shop/api/document-client";
 import { MANA } from "@/features/shop/market/fixtures";
-import { fakeShop, fakeWallet } from "@/features/shop/market/testing";
+import { fakeChain, fakeShop, fakeWallet } from "@/features/shop/market/testing";
 import { marketplaceOn } from "@/features/shop/market/testing-flags";
 import { EarlierMayRunError, TxPendingError, WalletAccountChangedError } from "@/features/shop/market/lib/tx";
 import ImportListings from "@/features/shop/seller/components/ImportListings";
@@ -133,6 +133,9 @@ describe("the listing import keeps its outcome until the creator closes it", () 
   });
 
   describe("when the relay doesn't cover a step", () => {
+    // The fee prompt reads Polygon before it enables the choice to pay.
+    beforeEach(() => onTestFinished(fakeChain({ fee: {} })));
+
     const busy = () => new MetaTransactionError("The relay answered 503", "high_congestion", 503, true, { error: "high_congestion" }, true, undefined, { chainId: 137, from: fakeWallet().address as Hex, to: BOOK.collection as Hex, data: "0x12" });
     const HIGH_FEES = "Network fees on Polygon are very high right now, so we can't cover this one. Nothing was sent.";
     const paid = () => vi.mocked(importListing).mock.calls.map(([, , opts]) => opts.paid);
@@ -442,6 +445,8 @@ describe("the listing import keeps its outcome until the creator closes it", () 
         expect(screen.queryByRole("button", { name: "Review and list" })).toBeNull();
       };
       await onlyEmpty();
+      // Both reads must be newer than the removal. Only the empty list can clear it.
+      vi.setSystemTime(Date.now() + 1);
       remount();
       await onlyEmpty();
       expect(localStorage).not.toHaveLength(0);

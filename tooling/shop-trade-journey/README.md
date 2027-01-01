@@ -732,3 +732,136 @@ mainnet.
 
 A failed step leaves a screenshot under `state/shop-trade-journey/`. The run ends with the Polygonscan
 link of every transaction it sent.
+
+### Prepare public fork reads
+
+Run the cache command separately for Amoy and Sepolia. It takes no wallet.
+Use an empty environment and a private input pipe. Pass the canonical HTTPS
+RPC URL on the first line of standard input, then a JSON array of reads.
+Keep the URL out of command arguments, history, logs and files. Only a
+loopback test server may use plain HTTP.
+
+Use RPCs that serve historical state at both pinned blocks and the block
+headers needed by the indexes. From `tooling/shop-trade-journey` with its
+pnpm dependencies installed, run the following in Bash. Set `CACHE` to an
+absolute directory outside the checkout. Its parent must exist. The example
+creates a new private directory by default. Enter one RPC URL per prompt.
+
+```bash
+export CACHE="${CACHE:-$(mktemp -d)}"
+(
+  set +x
+  set -e
+  node_bin="$(command -v node)"
+  for net in amoy sepolia; do
+    reads="$(env -i "$node_bin" uc-01h-reads.mts "$net")"
+    printf 'Private RPC URL for %s\n' "$net" >&2
+    read -rs rpc
+    printf '%s\n' "$rpc" "$reads" | env -i "$node_bin" prepare-cache.mts "$net" "$CACHE"
+    unset rpc
+  done
+)
+```
+
+For a custom cache, use `[]` for just the chain and block. Each additional read has exactly
+`method` and `params`. Use `eth_getCode`, `eth_getBalance` or
+`eth_getTransactionCount` with the account and pinned block number in hex.
+For `eth_getStorageAt`, put the slot between them. The block numbers and
+expected hashes are in `lib/stack-cache.mts`.
+
+The command checks the chain and block before replacing that network's
+file with the full requested set. A failed request leaves an earlier file
+intact. The offline reader checks the file checksum and pins. It trusts
+the chosen provider for state values. The checksum detects accidental
+changes and does not authenticate the provider. A missing read stops the
+listener. Preparing a header alone cannot provision a Shop case.
+
+Before pushing stack changes, run `node scan-stack.mts "$base"` here with
+the full base commit ID. Check names, paths and fixture data manually too.
+Keep cache contents, runtime data and reports outside the repository.
+
+### Local Store fixture for UC-01h
+
+The command above generates both complete request lists from `uc-01h-reads.mts`.
+They include the full pinned blocks, earlier headers for the index, system
+contracts, collection setup and both MANA balance reads. Preparation resolves
+`@committee-owner` from slot zero of the Amoy committee at the pin before
+reading that account. The lists contain no response values or wallet addresses.
+A missing state read reports its method, address and storage slot where applicable.
+
+Set `EXCLUSIONS` to the absolute path of a private exclusions directory. The exclusions
+directory holds `exclude` and `exclude.sha256`. Use sorted unique lowercase hex
+SHA-256 digests of lowercase account addresses, separated by newlines, and the SHA-256 digest
+of that text without a trailing newline. Keep both files outside Git.
+Run with no inherited journey settings and with Anvil on PATH.
+
+The launcher runs on macOS only. It needs sandbox-exec, PostgreSQL, OpenSSL,
+Anvil and Playwright Chromium. Install the Sites and journey dependencies
+with pnpm. With the private directories prepared, run these commands from
+the root of a clean checkout.
+
+```sh
+node tooling/shop-trade-journey/build-local.mts
+node tooling/shop-trade-journey/local.mts UC-01h "$(git rev-parse HEAD)" "$CACHE" "$EXCLUSIONS"
+```
+
+`build-local.mts` compiles Sites and the Shop example, then saves the commit
+and a checksum of both outputs beside the example binary. It sets
+`VITE_CREATORS_ENV=dev`, `VITE_SHOP_CHAIN_ID=80002` and
+`VITE_SHOP_ETHEREUM_CHAIN_ID=11155111`. Inherited `VITE_*` settings are
+ignored and untracked `.env*` files in `apps/sites` stop the build. The launcher
+refuses local edits, a different commit, a missing build record or changed
+outputs before it starts a fork. Rebuild after changing commits.
+
+Each invocation creates fresh accounts, a private database and two pinned forks.
+Setup sets balances for the senders and mines local blocks at one-second intervals.
+On the Amoy fork it sets the factory collection count in slot 4 to zero. This
+empties the list so the index sees only the new collection, without walking
+unrelated collections at the pin. The four calls create that collection, add
+a committee member, approve the collection and grant the Store minting rights.
+Impersonation ends after each call. The launcher checks one unissued item at
+1 MANA before starting the Shop. The Ethereum catalogue is empty.
+
+Anvil also listens on loopback TCP. Other programs on the same Mac can
+reach that port and change the local forks. This affects only the disposable
+forks. Run on a trusted machine.
+
+The server and browser each have one permitted loopback destination. The
+gateway and server use a read-only RPC endpoint. The wallet can sign one
+login during the sign-in step. The case ends when the visitor is back on
+the item. No payment, Credits administration or trace recording is enabled.
+After success the launcher stops the children and removes its own temporary
+directory. After failure or interruption it stops the children, keeps that
+directory for diagnosis and prints its path. Keep the contents private.
+
+### Local relay proof
+
+This checks the two transactions needed by UC-01a. It runs without a browser and does not count as a journey pass.
+Use the cache recipe above with `uc-01h-reads.mts "$net" --relay` in place of
+`uc-01h-reads.mts "$net"`. Build from a clean checkout and use the same private exclusions as UC-01h.
+From the repository root run
+
+```sh
+node tooling/shop-trade-journey/local.mts --prove-relay "$(git rev-parse HEAD)" "$CACHE" "$EXCLUSIONS"
+```
+
+B starts with 1 MANA and no POL on the local fork. B signs the Store's full MANA allowance,
+then the purchase of one copy of item 0 for 1 MANA. The local Shop relay pays both fees.
+The write listener accepts only the two matching raw transactions in order. A refusal or
+uncertain result ends the proof. There is no retry, fallback payment or revocation.
+The default UC-01h invocation still has no write listener.
+
+The first fork measurement sets the limits below. The per-gas ceiling is 1.25 gwei
+for both calls. The listener checks the maximum fee before submitting each call.
+
+| Call | Gas used | Gas requested | Gas ceiling | Requested maximum (wei per gas) |
+| --- | ---: | ---: | ---: | ---: |
+| Approval | 89,724 | 107,006 | 130,000 | 1,005,244,312 |
+| Purchase | 363,280 | 377,641 | 460,000 | 1,004,588,774 |
+
+These signatures are valid on the real chain 80002. They are harmless here because the
+buyer and relay use fresh accounts that are unfunded on the real network, and nothing
+leaves this machine. Never reuse or fund them. The relay key travels to the example
+only through an anonymous pipe. Wallet keys and signatures stay in memory. Only the
+transaction hashes are journaled inside the private run directory before submission.
+Keep any retained failure directory private. No capture, trace or report is produced.
