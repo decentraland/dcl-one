@@ -1885,6 +1885,8 @@ describe("the page of a LAND, for its owner", () => {
 });
 
 describe("/shop/token/:contract/:tokenId/rent", () => {
+  /** What the LAND's page is told of the rentals made here. */
+  const rentedKept = () => JSON.parse(sessionStorage.getItem("dcl-shop-rented:v1") ?? "null");
   const route = "/shop/token/:contractAddress/:tokenId/rent";
   const renting = () => parcelResult({ rental: rentalListing() });
   const renderRent = (session: SessionKind, result: ReturnType<typeof parcelResult>, opts: { wallet?: ReturnType<typeof fakeWallet>; extra?: Record<string, Answer>; account?: string; host?: Record<string, unknown>; reader?: ReturnType<typeof readerOf> } = {}) => {
@@ -2094,6 +2096,22 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     expect(wallet.sent.map((t) => t.fn)).toEqual(["acceptListing"]);
   });
 
+  it("tells the LAND's page of a rental once the network confirmed it, while the server doesn't have it yet", async () => {
+    const wallet = fakeWallet({
+      account: TENANT,
+      chainId: 1,
+      reads: [{ abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA }, { abi: erc20Abi, name: "allowance", answer: () => 100n * MANA }, ...rentableReads(rentalListing())],
+      writes: [rentalsAbi],
+    });
+    renderRent("web3", renting(), { wallet, extra: { "PATCH /shop-api/v1/rentals-listings/rental-1": "pending" } });
+    await throughConfirm("7 days", "14");
+    fireEvent.click(await enabledButton("Rent"));
+    await waitFor(() => expect(wallet.sent.map((t) => t.fn)).toEqual(["acceptListing"]));
+    // The server never answers.
+    expect(await screen.findByRole("dialog")).not.toHaveTextContent("rented!");
+    await waitFor(() => expect(rentedKept()).toEqual([expect.objectContaining({ account: TENANT.toLowerCase(), contractAddress: NET.land.toLowerCase(), tokenId: rentalListing().tokenId, chainId: 1, listing: "rental-1", days: 7 })]));
+  });
+
   it("recognizes the owner", async () => {
     renderRent("web3", renting(), { wallet: fakeWallet({ account: OWNER, chainId: 1 }), account: OWNER });
     expect(await screen.findByRole("link", { name: "Manage its rental listing" })).toBeInTheDocument();
@@ -2207,6 +2225,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       expect(wallet.sent.map((t) => t.fn)).toEqual(["acceptListing"]);
       // Slow is not failed.
       expect(reportShopFailure).not.toHaveBeenCalled();
+      expect(rentedKept()).toEqual([expect.objectContaining({ tokenId: rentalListing().tokenId, days: 7 })]);
     });
 
     it.each([
@@ -2219,6 +2238,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       vi.mocked(reportShopFailure).mockClear();
       await confirm(100n * MANA, 0);
       await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
+      expect(rentedKept()).toBeNull();
       expect(reported).toBe(false);
       expect(reportShopFailure).toHaveBeenCalledWith(expect.objectContaining({ flow: "rent_land", chainId: 1, account: "web3", error: expect.objectContaining({ name, txHash: `0x${"1".padStart(64, "0")}` }) }));
     });
@@ -2254,6 +2274,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       fireEvent.click(await enabledButton("Continue"));
       expect(await enabledButton("Rent")).toBeInTheDocument();
       expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
+      expect(rentedKept()).toBeNull();
       // By what it allows too, as the wallet may have sent it again under another hash.
       expect(lookAtApproval).toHaveBeenCalledWith(1, `0x${"1".padStart(64, "0")}`, expect.stringMatching(new RegExp(TENANT, "i")), NET.rentals, 14n * MANA);
     });

@@ -8471,7 +8471,32 @@ with absent or unrecognized methods counted as unclassified. The same
 day snapshot supplies the outstanding sources and up to three distinct
 public transaction links for missing payment or buyer evidence.
 The window defaults to 300 seconds (`SHOP_SLACK_WINDOW_SECS`) and each post
-holds at most five purchases. A partial index serves the next pending
+holds at most five purchases. Within that reservation, the sender can
+group single items by payer, window, network, sale type and checkout
+source. It keeps gifts and bundles separate. Grouping adds no wait or
+query and never changes the purchase count. Only the same catalogue
+item at the same price and payment terms can show a quantity and a unit
+price. Each transaction remains linked.
+
+For display, the sender takes one current Shop MANA/USD feed reading
+from memory per sale batch. The estimate uses the unrounded sum of
+proven wei at send time. An absent or stale rate leaves dollars out.
+Shared Credits record the proven source payment in `paidWei` for this
+display, since a bridged registration can receive a different amount.
+Neither the rate nor the display total participates in settlement.
+
+A public sale batch with missing evidence or a delay of at least 15
+minutes, or a recap with gaps, can queue one private `activity_review`.
+After acknowledgement, the sender spends at most 250 ms on a separate
+admission under the active epoch, keyed by batch in the same table.
+Shadow uses its own rows. Diagnostics follow all other due messages and share the sender
+cooldown and 15-minute expiry. An interrupted or failed admission can lose that
+diagnostic without reopening a public post. The review carries no debit,
+does not hold up a handoff, and contributes nothing to daily counts.
+The public recap flags incomplete coverage and omits empty Stripe lines.
+The private financial report remains independent.
+
+A partial index serves the next pending
 batch. The partial transition index on unprocessed live decisions
 finds financial claims interrupted before admission. Beyond 24 hours
 the node warns and records the deadline on the source alert even if
@@ -8512,8 +8537,8 @@ registrations, become due on finalized proof without waiting for the
 next grouping window. A scan that proves an immediately due purchase
 triggers another dispatch attempt in the same pass, subject to the same
 reservation and source checks. Ethereum sale notices expire 30 minutes
-after the block timestamp to allow for finality. A delayed notice shows the original UTC time
-from 15 minutes onward. Compare shadow observations, skips and dispatch ages by venue
+after the block timestamp to allow for finality. The private review includes the original UTC time
+for a delayed sale. Compare shadow observations, skips and dispatch ages by venue
 before enabling a deployment.
 
 Supply the HTTPS origin in `SHOP_SLACK_SITES_ORIGIN`, the chain endpoints

@@ -217,6 +217,28 @@ class ConfigurationTest(unittest.TestCase):
                 self.assertIn(f"location ^~ {page} {{\nproxy_pass http://sites;", text)
         self.assertEqual(text.count("location ^~ /cast/ {"), 1)
 
+    def test_the_log_keeps_the_route_of_a_cast_stream_link_only(self):
+        table = {"sites": ["/blog"], "internal": [], "node": [], "aliases": [], "deploy": []}
+        maps = nginx_map.parse(gateway.render(table, gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"}), "/mime.types"))
+        page = "https://gateway.example"
+        for request, referer, logged_request, logged_referer in [
+            ("GET /cast/s/example HTTP/2.0", "", "GET /cast/s/- HTTP/2.0", "-"),
+            ("GET /cast/stream-info/example?a=b HTTP/1.1", page + "/cast/s/example?a=b",
+             "GET /cast/stream-info/- HTTP/1.1", page + "/cast/s/-"),
+            ("GET /comms-gatekeeper/cast/stream-info/example%2Fkey/ HTTP/1.1", page + "/cast/s/example/",
+             "GET /comms-gatekeeper/cast/stream-info/- HTTP/1.1", page + "/cast/s/-"),
+            ("GET /page?next=%2Fcast%2Fs%2Fexample&a=b HTTP/2.0", page + "/page?next=%252Fcast%252fs%252Fexample",
+             "GET /page?next=%2Fcast%2Fs%2F- HTTP/2.0", page + "/page?next=%252Fcast%252fs%252F-"),
+            ("GET //cast//s//example HTTP/1.1", page + "/cast/s//example", "GET //cast//s//- HTTP/1.1",
+             page + "/cast/s//-"),
+            ("GET /cast/w/scene?a=b HTTP/2.0", page + "/cast/w/scene", "GET /cast/w/scene?a=b HTTP/2.0",
+             page + "/cast/w/scene"),
+        ]:
+            with self.subTest(request=request):
+                found = nginx_map.Request(maps, request=request, http_referer=referer)
+                self.assertEqual(found["logged_request"], logged_request)
+                self.assertEqual(found["logged_referer"], logged_referer)
+
     def test_worlds_host_deploys_get_the_deploy_body_cap(self):
         cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"})
         table = {"sites": [], "internal": ["/metrics"], "node": [], "aliases": [],

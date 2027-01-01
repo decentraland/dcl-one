@@ -334,8 +334,8 @@ describe("who runs short", () => {
   it("is nobody while they all hold enough", () => assert.deepEqual(shortOf(entries, NOW, { "the relay": holds(1), "the treasury": holds(1), A: holds(0.02) }), []));
   it("is the first one that goes under what it must keep, with what it lacks for all of it", () => {
     const [first, second, ...more] = shortOf(entries, NOW, { "the relay": holds(0.15), "the treasury": holds(1, 1) });
-    // The relay pays 0.038 twice, and 0.012: 0.088 in all, with 0.05 to spend.
-    assert.deepEqual([second!.who, second!.at, second!.gas.toFixed(3), more.length], ["the relay", "UC-01e", "0.038", 0]);
+    // The relay pays 0.038 twice, and the transfer on top: 0.094 in all, with 0.05 to spend.
+    assert.deepEqual([second!.who, second!.at, second!.gas.toFixed(3), more.length], ["the relay", "UC-01e", "0.044", 0]);
     assert.deepEqual([first!.who, first!.at, first!.gas, first!.mana], ["the treasury", "UC-01c", 0, 3]);
   });
   it("counts what the treasury gives as spent", () => {

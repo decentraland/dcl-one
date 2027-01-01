@@ -35,6 +35,7 @@ import { useSendsOnEthereum } from "../detail/lib/useEthereumPay";
 import { useShopAccountKind } from "../market/components/kit";
 import { lookAtReceipt, useTxWatch } from "../market/components/useTxWatch";
 import { useTradesAfterSignIn, useTradesOnEthereum } from "../market/emailTrading";
+import { useRented } from "../market/lib/confirmed-sales";
 import { reportShopFailure } from "../market/lib/failureReport";
 import { useEthereumAfterSignIn } from "../market/signerAway";
 import { epochMs, manaText, mediumDateText, periodDays } from "./format";
@@ -103,6 +104,8 @@ export function useLandOwner({ result, account, reported, outdated, reload, clie
   const wallet = useLandWallet();
   const { hash } = useLocation();
   const { nft } = result;
+  // Its tenant, before the reads have the rental.
+  const rentedHere = useRented(nft, account);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   // The one pressed while the wallet can't do it yet: it opens once the wallet can.
   const [blocked, setBlocked] = useState<Dialog | null>(null);
@@ -331,7 +334,7 @@ export function useLandOwner({ result, account, reported, outdated, reload, clie
           >
             Sign in to manage {nft.name}.
           </Alert>
-        ) : account && !rental && isHeldByRentals(asset) ? (
+        ) : account && !rental && isHeldByRentals(asset) && !rentedHere ? (
           // No rental says whose it is: one claimed back shows as claimed a moment before the LAND shows back in its account.
           <>
             {said}
