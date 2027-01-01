@@ -1,0 +1,74 @@
+import { execFileSync, spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { cleanRevision, verifyBuilds } from "./build-local.mts";
+import { startStore } from "./lib/stack-forks.mts";
+import { Lifetime, profile } from "./lib/stack-life.mts";
+import { endpoint, gateway } from "./lib/stack-gateway.mts";
+import { visit } from "./lib/stack-browser.mts";
+
+process.umask(0o077);
+const life = new Lifetime();
+let stage = "arguments";
+try {
+  await life.run(async () => {
+    const [id, revision, cache, exclusions] = process.argv.slice(2);
+    if (id !== "UC-01h" || !exclusions || process.argv.length !== 6) throw Error();
+    stage = "platform";
+    profile();
+    stage = "checkout (require a clean worktree at the requested commit)";
+    if (revision !== cleanRevision()) throw Error();
+    stage = "build verification (run build-local.mts)";
+    verifyBuilds(revision);
+    console.log("Verified Sites and Shop at", revision);
+    stage = "fork setup";
+    const store = await startStore({ revision, cache, exclusions }, life);
+    const reads = await endpoint(life, store);
+    const cwd = fileURLToPath(new URL("../../", import.meta.url));
+    const env = { HOME: store.root, PATH: process.env.PATH, LC_ALL: "C", POLYGON_CHAIN_ID: "80002", ETHEREUM_CHAIN_ID: "11155111" };
+    function start(name: string, args: string[], ready: RegExp, port?: number, dir = store.root) {
+      stage = name;
+      const child = spawn("/usr/bin/sandbox-exec", ["-p", profile(port), ...args], {
+        cwd: dir, env: { ...env, SHOP_LOCAL_REVISION: revision, PORT: "0", HOST: "127.0.0.1", READ_PORT: String(port ?? "") },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      life.watch(child, name);
+      return new Promise<number>((resolve, reject) => {
+        const timer = setTimeout(() => reject(Error("startup timed out after 90 seconds")), 90_000).unref();
+        for (const input of [child.stdout, child.stderr])
+          createInterface({ input }).on("line", line => {
+            const match = ready.exec(line);
+            if (match) { clearTimeout(timer); resolve(Number(match[1])); }
+          });
+      });
+    }
+    stage = "database setup";
+    const db = (cmd: string, ...args: string[]) => execFileSync("/usr/bin/sandbox-exec",
+      ["-p", profile(), cmd, ...args], { cwd: store.root, env, stdio: "ignore", timeout: 30_000 });
+    db("initdb", "-D", "pg", "-U", "forktest", "--auth-local=trust", "--auth-host=reject", "--encoding=UTF8");
+    await start("database", ["postgres", "-D", "pg", "-k", store.root, "-c", "listen_addresses="],
+      /database system is ready to accept connections/);
+    db("psql", "-X", "-U", "forktest", "-h", store.root, "-d", "postgres", "-v", "ON_ERROR_STOP=1",
+      "-c", 'CREATE COLLATION IF NOT EXISTS pg_catalog."en_US.utf8" (provider=libc, locale=\'en_US.UTF-8\')');
+    const api = await start("Shop", [cwd + "services/catalyst/target/debug/examples/shop_local"], /^shop (\d+)$/, reads);
+    const web = await start("Sites", [process.execPath, "scripts/serve/main.mts", "build/server/index.js"],
+      /^\[sites\] http:\/\/127\.0\.0\.1:(\d+)$/, undefined, cwd + "apps/sites");
+    stage = "gateway";
+    const port = await gateway(life, store.root, reads, api, web, revision);
+    stage = "UC-01h";
+    await visit(life, store, port, step => { stage = "UC-01h step " + step; });
+    await store.verify();
+  });
+  console.log("UC-01h passed");
+} catch (error) {
+  // Never print page text, wallet details or a raw exception.
+  const reason = error instanceof Error && [
+    "sepolia pinned state unavailable", "amoy pinned state unavailable", "Wallet refused a request",
+    "This launcher requires macOS process isolation", "Browser stopped", "Unexpected external response", "Unexpected service worker", "Fork unavailable",
+    "amoy stopped", "sepolia stopped", "startup timed out after 90 seconds", "Stack shutdown failed", "Run directory replaced",
+    "Incomplete login", "Interrupted", "Shop stopped", "Sites stopped", "database stopped",
+  ].includes(error.message) ? error.message : error instanceof Error && error.name === "TimeoutError"
+    ? "timed out waiting for the page" : "check failed";
+  console.error("Local stack stopped at " + stage + " (" + reason + ")");
+  process.exitCode = 1;
+}
