@@ -5,12 +5,14 @@ import type { GroupResult } from "@dcl/one-ui/apps/shop/checkout/purchase/execut
 import { groupInFlight } from "@shop/cart/machine";
 import { lineUnits } from "@shop/cart/partition";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
+import type { ReturningCredits } from "@shop/credits/endedCredits";
 import { chainLabel, isPolygon } from "@shop/model/chain";
 import { creditsFloor, formatMana } from "@shop/model/money";
 import type { CartLine, GroupProgress } from "@shop/model/purchase";
 import { partlyPaid, stoppedText } from "../stoppedText";
 import { unanswered, UNANSWERED_TEXT } from "../unanswered";
 import type { NotTaken, UnpaidGroup } from "../useCheckout";
+import { CreditsOnHoldText } from "./CreditsOnHold";
 import accessibility from "../../ShopAccessibility.module.css";
 
 /**
@@ -57,7 +59,7 @@ function itemsOf(payment: GroupProgress, names: Map<string, string>): string | n
  * What is left to pay: the payment as the checkout keeps it, whatever way to pay its items have in the cart now, and why
  * Resume can't take it when it can't. Without `priced`, its price can't be told. Without `items`, nothing is left to pay.
  */
-function NotPaidYet({ payment, items, priced, notTaken, canResume }: { payment: GroupProgress; items: string | null; priced: UnpaidGroup | undefined; notTaken: NotTaken | undefined; canResume: boolean }) {
+function NotPaidYet({ payment, items, priced, notTaken, canResume, wait }: { payment: GroupProgress; items: string | null; priced: UnpaidGroup | undefined; notTaken: NotTaken | undefined; canResume: boolean; /** The Credits missing are on hold, and come back on their own. */ wait: boolean }) {
   const { method, chainId } = payment.key;
   const total = priced?.total;
   if (items === null) return <>The {payment.lineIds.length > 1 ? "items" : "item"} you removed won't be charged.</>;
@@ -67,7 +69,7 @@ function NotPaidYet({ payment, items, priced, notTaken, canResume }: { payment: 
     : canResume && (!priced || priced.held)
       ? ` Resume leaves it out: it can't be paid in ${method === "credits" ? "Credits" : "MANA"} right now.`
       : priced?.held && method === "credits"
-        ? " You need more Credits to pay for it."
+        ? wait ? null : " You need more Credits to pay for it."
         : priced?.held || notTaken === "method"
           ? ` It can't be paid in ${method === "credits" ? "Credits" : "MANA"} right now.`
           : null;
@@ -93,7 +95,7 @@ function NotPaidYet({ payment, items, priced, notTaken, canResume }: { payment: 
   );
 }
 
-export default function UnfinishedPurchase({ titleId, payments, unpaid, notTaken, results, lines, canSendAgain, managed, canResume, signedIn, onCheckAgain, onResume, onDismiss }: {
+export default function UnfinishedPurchase({ titleId, payments, unpaid, notTaken, results, lines, canSendAgain, managed, canResume, signedIn, returning, onCheckAgain, onResume, onDismiss }: {
   /** On the title, which is also why the cart can't be paid meanwhile. */
   titleId: string;
   /** Every payment of the checkout, done or not. */
@@ -110,6 +112,8 @@ export default function UnfinishedPurchase({ titleId, payments, unpaid, notTaken
   managed: boolean;
   canResume: boolean;
   signedIn: boolean;
+  /** The buyer's Credits on hold from purchases that ended, which come back on their own. `enough`: with them, Resume can pay. */
+  returning?: (ReturningCredits & { enough: boolean }) | null;
   onCheckAgain(): void;
   onResume(): void;
   onDismiss(): void;
@@ -146,7 +150,7 @@ export default function UnfinishedPurchase({ titleId, payments, unpaid, notTaken
         {inFlight ? null : (
           <>
             {state.text === null ? null : " "}
-            <NotPaidYet payment={payment} items={items} priced={unpaid.find((g) => g.keyId === payment.keyId)} notTaken={notTaken[payment.keyId]} canResume={canResume} />
+            <NotPaidYet payment={payment} items={items} priced={unpaid.find((g) => g.keyId === payment.keyId)} notTaken={notTaken[payment.keyId]} canResume={canResume} wait={!!returning?.enough} />
           </>
         )}
         {transaction(payment)}
@@ -192,6 +196,12 @@ export default function UnfinishedPurchase({ titleId, payments, unpaid, notTaken
       ) : (
         left.map((one) => <span key={one.payment.keyId}>{became(one, false)}</span>)
       )}
+      {returning && !inFlight && unpaid.some((g) => g.held && g.key.method === "credits") ? (
+        <span data-testid="credits-on-hold">
+          {" "}
+          <CreditsOnHoldText {...returning} />
+        </span>
+      ) : null}
     </Alert>
   );
 }

@@ -72,7 +72,8 @@ import { clearNameResume, stashNameResume } from "./resume";
 import { noteSpentCredits } from "@shop/credits/spentCredits";
 import { pageLocalStorage } from "@web-core/pageStorage";
 import { useCardSwitch } from "../credits/cardSwitch";
-import { readCreditsAgain } from "../credits/hooks";
+import { readCreditsAgain, useReturningCredits } from "../credits/hooks";
+import { CreditsOnHoldNotice, CreditsOnHoldText } from "../checkout/components/CreditsOnHold";
 import { grantedPackArt } from "../credits/packArt";
 import { bindTopUpReturn, clearTopUpHandoffs, stashTopUpReturn } from "../credits/returns";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -205,6 +206,15 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
     credits.reload();
     readCreditsAgain(queries);
   };
+  // The shared balance is read again while Credits are on hold: once they are back, this dialog's own reads them too.
+  const returning = useReturningCredits(wallet.account);
+  const wasReturning = useRef(0);
+  const { reload: reloadCredits } = credits;
+  useEffect(() => {
+    const now = returning?.credits ?? 0;
+    if (now < wasReturning.current) reloadCredits();
+    wasReturning.current = now;
+  }, [returning, reloadCredits]);
   const ethMana = useResource<bigint>(
     wallet.session.kind === "web3" && wallet.account ? (signal) => readContract<bigint>(reader(ethChain), landNetwork(ethChain).mana, erc20Abi, "balanceOf", [wallet.account], signal) : null,
     [wallet.account, wallet.session.kind, ethChain],
@@ -262,6 +272,8 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const unchecked = balanceRead === "failed";
   const creditsState = closedCredits || unchecked ? ({ kind: "unavailable", missing: null } as const) : creditsOpt?.state;
   const shortBy = creditsState?.kind === "topUpRequired" ? creditsCeil(creditsState.short) : 0;
+  // The buyer's own Credits coming back are enough: there is nothing to buy but the wait.
+  const waitCovers = returning !== null && returning.credits >= shortBy;
 
   // The payment rows (`payment-option`): an offered rail that can't pay is a disabled row, and the dialog picks the
   // buyer's rail, else the primary one, else the first that can pay.
@@ -717,9 +729,14 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         >
           {stepDone ? <Alert tone="info">{STEP_CONFIRMED[firstStep]}</Alert> : null}
           {noFunds ? (
-            <Alert tone="warning">
-              Insufficient Funds. You will need to buy {shortBy.toLocaleString("en-US")} Credits to purchase this NAME.
-            </Alert>
+            waitCovers ? (
+              <CreditsOnHoldNotice />
+            ) : (
+              <Alert tone="warning">
+                Insufficient Funds. You will need to buy {shortBy.toLocaleString("en-US")} Credits to purchase this NAME.
+                {returning ? <> <CreditsOnHoldText {...returning} /></> : null}
+              </Alert>
+            )
           ) : null}
           {cartItem}
           <div className={styles.confirmBox}>
@@ -778,13 +795,14 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
 
       {phase === "packs" ? (
         <div className={styles.packsStep}>
-          <Alert tone="warning">
+          {waitCovers ? <CreditsOnHoldNotice /> : <Alert tone="warning">
             Insufficient Funds. You will need to buy {shortBy.toLocaleString("en-US")} Credits to purchase this NAME.{" "}
+            {returning ? <><CreditsOnHoldText {...returning} />{" "}</> : null}
             {/* In a new tab: the dialog, and the NAME it holds, stay as they are. */}
             <a className={styles.learnMore} href="/shop/credits" target="_blank" rel="noopener noreferrer">
               Learn more<span className={styles.txLinkHint}> (opens in a new tab)</span>
             </a>
-          </Alert>
+          </Alert>}
           {cardClosed ? (
             <Alert tone="info" data-testid="namebuy-card-closed">
               {CARD_CLOSED[cardClosed]}
@@ -910,7 +928,10 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
       {phase === "error" && error ? (
         <>
           {cartItem}
-          <Alert tone="error">{error.text}</Alert>
+          <Alert tone="error">
+            {error.text}
+            {returning && paidWith !== "mana" ? <> <CreditsOnHoldText {...returning} /></> : null}
+          </Alert>
         </>
       ) : null}
     </div>

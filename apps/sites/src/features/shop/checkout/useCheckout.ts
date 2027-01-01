@@ -466,7 +466,9 @@ export function useCheckout(
   const [results, setResults] = useState<Record<string, GroupResult>>({});
   const [running, setRunning] = useState(false);
   const [settling, setSettling] = useState(false);
-  const [topUp, setTopUp] = useState<{ shortCents: UsdCents } | null>(null);
+  const [topUp, setTopUp] = useState<{ shortCents: UsdCents; requiredCents: number; at: number } | null>(null);
+  // The node said the Credits fall short, and a balance read since covers it (those on hold came back): no longer short.
+  const toppedUpSince = topUp !== null && !!balance && balanceQuery.dataUpdatedAt > topUp.at && balance.balanceCents >= topUp.requiredCents;
   const [approval, setApproval] = useState<PendingApproval | null>(null);
   const [settlementIssues, setSettlementIssues] = useState<CheckoutView["settlementIssues"]>(null);
   const guard = useRef(createSpendGuard());
@@ -961,7 +963,7 @@ export function useCheckout(
         setResults((prev) => ({ ...prev, [group.keyId]: result }));
         if (result.status === "failed" && result.topUp) {
           const short = Math.max(0, result.topUp.requiredCents - result.topUp.balanceCents);
-          setTopUp({ shortCents: short as UsdCents });
+          setTopUp({ shortCents: short as UsdCents, requiredCents: result.topUp.requiredCents, at: Date.now() });
         }
       }, { whole });
       finish(runnable, next, resolved);
@@ -1188,7 +1190,7 @@ export function useCheckout(
     summary: checkout ? checkoutSummary(checkout) : null,
     results,
     settlementIssues,
-    topUp: topUp ?? (partition?.creditsShort ? { shortCents: partition.creditsShort } : null),
+    topUp: (toppedUpSince ? null : topUp) ?? (partition?.creditsShort ? { shortCents: partition.creditsShort } : null),
     approval,
     fee,
     running,

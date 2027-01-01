@@ -9,6 +9,7 @@
 import { assertReviewLive, type ReviewToken } from "../model/review";
 import { isShopApiError, type ShopApiError } from "../api/client";
 import { type ShopClient } from "../api/shop";
+import { noteEndedCredits } from "./endedCredits";
 import type { CreditAuthorization, CreditBatchAuthorization, CreditLineRequest } from "../api/types";
 import { creditsFloor, parseUsdCents, ZERO_CENTS, type UsdCents } from "../model/money";
 
@@ -425,6 +426,8 @@ export async function resumeCreditOrder(orderId: string, client: ShopClient): Pr
 export async function cancelUsdIntents(salts: string[], client: ShopClient): Promise<number> {
   const unique = [...new Set(salts)];
   if (unique.length === 0) return 0;
+  // Whatever the node answers: their purchase is over, and until they expire the node may still hold them.
+  noteEndedCredits(unique);
   const out = await client.authorizations.cancel({ salts: unique });
   return out?.released ?? 0;
 }

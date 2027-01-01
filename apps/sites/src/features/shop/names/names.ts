@@ -17,7 +17,7 @@
 // 100 MANA to DCLControllerV2 and calls `register(name, buyer)` on Ethereum, paying the gas itself.
 
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
-import { creditOrigin } from "@shop/credits/credits";
+import { cancelUsdIntents, creditOrigin } from "@shop/credits/credits";
 import { noteSpentCredits } from "@shop/credits/spentCredits";
 import { pageLocalStorage } from "@web-core/pageStorage";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
@@ -473,7 +473,7 @@ export async function registerNameWithUsdCredits(input: RegisterWithCreditsInput
     noteSpentCredits(pageLocalStorage(), buyer, [salt]);
     return { status: "registered", originTxHash, destinationTxHash: across.destinationTxHash };
   } catch (e) {
-    if (salt && origin === "unsent") await client.authorizations.cancel({ salts: [salt] }).catch(() => {});
+    if (salt && origin === "unsent") await cancelUsdIntents([salt], client).catch(() => {});
     throw e;
   }
 }
