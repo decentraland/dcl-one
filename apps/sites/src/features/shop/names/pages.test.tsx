@@ -1522,7 +1522,8 @@ describe("the NAME buy dialog", () => {
     act(() => void queries.setQueryData(creditsBalanceKey(BUYER), { balanceCents: 6_000, credits: 600 }));
     await waitFor(() => expect(within(dialog).queryByTestId("credits-on-hold")).toBeNull());
     await waitFor(() => expect(within(dialog).queryByRole("group", { name: "Choose a Credits pack" })).toBeNull());
-    expect(within(dialog).queryByText(/Insufficient Funds/)).toBeNull();
+    // The dialog reads its own balance after the shared one.
+    await waitFor(() => expect(within(dialog).queryByText(/Insufficient Funds/)).toBeNull());
     reenter(dialog, "Nacho");
     await waitFor(() => expect(within(dialog).getByRole("button", { name: "Buy" })).toBeEnabled());
   });
