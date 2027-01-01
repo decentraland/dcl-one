@@ -2590,22 +2590,17 @@ pub(crate) mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        for (since, one) in [(-1_i64, Some(listing)), (7_990, None)] {
-            let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "EXPLAIN (COSTS OFF) {VERDICT_SQL}"
-            )))
-            .bind(since)
-            .bind(venue)
-            .bind(one)
-            .bind(RentalsChain::Mainnet.event_network())
-            .bind(8_000_i64)
-            .bind(RentalsChain::Mainnet.id())
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-            let plan = plan.join("\n");
-            assert!(plan.contains("rental_event_contract_idx"), "{plan}");
-            assert!(!plan.contains("Seq Scan on rental_event"), "{plan}");
+        let scans = "SELECT pg_stat_get_xact_numscans('shop.rental_event'::regclass), \
+                     pg_stat_get_xact_numscans('shop.rental_event_contract_idx'::regclass)";
+        for (since, one) in [(-1, Some((listing, 8_000))), (7_990, None)] {
+            let mut tx = pool.begin().await.unwrap();
+            let before: (i64, i64) = sqlx::query_as(scans).fetch_one(&mut *tx).await.unwrap();
+            changed_verdicts(&mut tx, RentalsChain::Mainnet, venue, since, one)
+                .await
+                .unwrap();
+            let after: (i64, i64) = sqlx::query_as(scans).fetch_one(&mut *tx).await.unwrap();
+            assert_eq!(after.0, before.0, "the whole log was read: {since}");
+            assert!(after.1 > before.1, "the index was not used: {since}");
         }
     }
 }
