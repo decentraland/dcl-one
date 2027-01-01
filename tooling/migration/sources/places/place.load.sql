@@ -68,8 +68,8 @@ WHERE r.set_by = 'migration:places' AND r.overlay IS DISTINCT FROM EXCLUDED.over
 -- place_interaction_counts. A world or id this node already publishes in the
 -- local leg is left to it, and a row derived from this node's content
 -- (raw.source = 'content') is never overwritten, as the mirror does. Nor is a
--- place that a scene published here replaced (`overwritten`): Places does not
--- know of that scene.
+-- place that a scene published here replaced (raw.replaced_here): Places does
+-- not know of that scene.
 INSERT INTO explore.place AS p
     (id, base_position, title, description, creator_address, content_rating,
      categories, likes, dislikes, favorites, deployed_at, disabled, highlighted,
@@ -105,7 +105,7 @@ ON CONFLICT (id) DO UPDATE SET
     fetched_at      = EXCLUDED.fetched_at,
     origin          = 'local'
 WHERE p.raw->>'source' IS DISTINCT FROM 'content'
-  AND p.raw->>'disabled_reason' IS DISTINCT FROM 'overwritten'
+  AND NOT p.raw ? 'replaced_here'
   AND (p.base_position, p.title, p.description, p.creator_address, p.content_rating,
        p.categories, p.likes, p.dislikes, p.favorites, p.deployed_at, p.disabled,
        p.highlighted, p.raw, p.origin)
@@ -113,3 +113,21 @@ WHERE p.raw->>'source' IS DISTINCT FROM 'content'
       (EXCLUDED.base_position, EXCLUDED.title, EXCLUDED.description, EXCLUDED.creator_address,
        EXCLUDED.content_rating, EXCLUDED.categories, 0, 0, 0, EXCLUDED.deployed_at,
        EXCLUDED.disabled, EXCLUDED.highlighted, EXCLUDED.raw, 'local');
+
+-- A place that a scene published here continues (raw.continued) keeps the
+-- scene's row and takes the import's newest moderation, unless an operator of
+-- this node decided about the place.
+UPDATE explore.place p
+SET disabled = s.mod_disabled,
+    content_rating = COALESCE(s.mod_rating, p.content_rating),
+    raw = CASE WHEN s.mod_disabled
+               THEN p.raw || jsonb_build_object('disabled_at', s.raw->'disabled_at',
+                                                'disabled_reason', 'moderation')
+               ELSE p.raw - ARRAY['disabled_at', 'disabled_reason'] END
+FROM stage s
+WHERE p.id = s.id AND p.raw->>'source' = 'content' AND p.raw ? 'continued'
+  AND COALESCE(p.raw->>'disabled_reason', 'moderation') = 'moderation'
+  AND (p.disabled, p.content_rating)
+      IS DISTINCT FROM (s.mod_disabled, COALESCE(s.mod_rating, p.content_rating))
+  AND NOT EXISTS (SELECT 1 FROM explore.place_moderation m
+                  WHERE m.place_id = p.id AND m.set_by <> 'migration:places');

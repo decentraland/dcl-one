@@ -474,6 +474,49 @@ class WorldsMigrationCases:
         self.assertEqual(self.sql(db,"SELECT cardinality(admin_keys) FROM explore.place_removal_pending WHERE place_id='gone.eth';").strip(),'2')
         self.assertEqual(self.sql(db,"SELECT '99999999-9999-4999-8999-999999999999'=ANY(admin_keys) FROM explore.place_removal_pending WHERE place_id='gone.eth';").strip(),'f')
 
+    def test_a_places_reimport_moderates_a_continued_place_and_leaves_a_replaced_one(self):
+        from tooling.tests import migration_harness as harness
+        db = self.catalyst_db('places_continued')
+        self.sql(db, harness.migrate.CHECKPOINT_DDL)
+        self.sql(db, """
+            CREATE TABLE here (id text, source text, marker text, reason text, moderated boolean, rating text);
+            INSERT INTO here VALUES
+                ('moderated', 'content', 'continued', NULL, true, 'A'),
+                ('released', 'content', 'continued', 'moderation', false, NULL),
+                ('operator', 'content', 'continued', NULL, true, NULL),
+                ('unpublished', 'content', 'continued', 'undeployment', false, NULL),
+                ('derived', 'content', NULL, NULL, true, NULL),
+                ('replaced', 'places', 'replaced_here', 'overwritten', false, NULL),
+                ('back', 'places', NULL, 'overwritten', false, NULL);
+            INSERT INTO explore.place (id, base_position, content_rating, disabled, origin, raw)
+            SELECT id, '1,2', 'T', reason IS NOT NULL, 'local', jsonb_build_object('source', source)
+                || CASE WHEN marker IS NULL THEN '{}' ELSE jsonb_build_object(marker, true) END
+                || CASE WHEN reason IS NULL THEN '{}' ELSE jsonb_build_object('disabled_reason', reason) END
+            FROM here;
+            INSERT INTO explore.place_moderation (place_id, disabled, reason, set_by) VALUES
+                ('released', true, 'moderation', 'migration:places'), ('operator', false, NULL, 'operator');
+        """)
+        stage = """CREATE TEMP TABLE stage ON COMMIT DROP AS SELECT id, '1,2' AS base_position,
+            'Upstream' AS title, '' AS description, NULL::text AS creator_address, 'T' AS content_rating,
+            '{}'::text[] AS categories, current_timestamp AS deployed_at, moderated AS disabled,
+            false AS highlighted, jsonb_build_object('source', 'places', 'disabled_at', '2026-01-01') AS raw,
+            NULL::text AS world_name, moderated AS mod_disabled, rating AS mod_rating,
+            NULL::jsonb AS ranking_overlay FROM here;"""
+        for _ in range(2):
+            self.sql(db, 'BEGIN;\n' + stage + self.migration_sql('places', 'place', 'load') + '\nCOMMIT;')
+            self.assertEqual(self.sql(db, """
+                SELECT id, disabled, COALESCE(raw->>'disabled_reason', '-'), content_rating, COALESCE(title, '-')
+                FROM explore.place ORDER BY id COLLATE "C"
+            """).splitlines(), [
+                'back\tf\t-\tT\tUpstream',
+                'derived\tf\t-\tT\t-',
+                'moderated\tt\tmoderation\tA\t-',
+                'operator\tf\t-\tT\t-',
+                'released\tf\t-\tT\t-',
+                'replaced\tt\toverwritten\tT\t-',
+                'unpublished\tt\tundeployment\tT\t-',
+            ])
+
     def test_places_reimport_preserves_local_removal_admin_keys(self):
         from tooling.tests import migration_harness as harness
         db=self.catalyst_db('places_removal_keys')

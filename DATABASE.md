@@ -6467,7 +6467,7 @@ a refresh. Existing records keep their origin. See the [cutover checks](docs/adr
 
 - `place_source_fetched_idx ON explore.place ((raw->>'source'), fetched_at)`
   serves the statements that select the rows derived from this node's scenes
-  (`raw->>'source' = 'content'`): the derive's `PRUNE` and `PRUNE_RETURNING`,
+  (`raw->>'source' = 'content'`): the derive's `PRUNE` and `PRUNE_DEPARTED`,
   the places mirror's `RETIRE_DERIVED`, and the POI sync's `ADD`, `REMOVE` and
   `REMOVE_DERIVED`. Where derived rows are few, the derive's reads of a chunk
   of ids use it too.
@@ -15796,12 +15796,14 @@ pass in steady state; none on a pass that changes nothing.
   entity). The page upsert reads the previous value from a `prev` CTE over the
   page's ids. The local world upsert joins written ids to the pre-write rows
   in the statement snapshot. Both return the previous value and the result
-  of `xmax = 0`. An insert is new, another previous entity is an update, no
-  previous entity is a silent first stamp. The key is written whether or not
+  of `xmax = 0`. An insert is new, and so is a place the scene takes over from
+  the import or lists again after an unpublish. Another previous entity is an
+  update, no previous entity is a silent first stamp. The key is written whether or not
   `PLACES_INGESTION_WEBHOOK` is set, so enabling notices later does not report
   the whole catalogue.
-- Overwrites: with notices on, the prune returns the removed derived places
-  (`DELETE ... RETURNING`), and those whose `raw.positions` meet a parcel of a
+- Overwrites: the prune returns the derived places it removed or disabled (one
+  that continued an import keeps its row, `raw.continued`) and the imports the
+  pass replaced. With notices on, those whose `raw.positions` meet a parcel of a
   new or updated place of the same pass are listed in one notice, queued in the
   prune's transaction. A place removed with no such neighbour is an
   undeployment and has none.
@@ -15832,8 +15834,9 @@ pass in steady state; none on a pass that changes nothing.
   notice per hour; invalid metadata and scenes no place derives from notify
   only for deployments signed in the last 24 hours, at most 20 per pass, the
   rest on later passes. The places mirror's rows (`raw.source` other than
-  `content` or `worlds`) are never returned by the derive upserts and never
-  notify.
+  `content` or `worlds`, `origin = 'upstream'`) are never returned by the
+  derive upserts and never notify. An imported row is returned once, when a
+  scene published here takes it over.
 - Delivery: the existing `moderation-hook` handler, which runs when operator writes
   are on or the ingestion webhook is set; the moderation channels are only
   delivered with operator writes. A `places_ingestion` row is delivered only

@@ -11,8 +11,13 @@ The import makes this node the authority for the catalogue. A row looks like
 the node's own write paths' rows, not a mirror's:
 
 - `explore.place.origin = 'local'`, `raw.local = true`, `raw.source = 'places'`
-  (neither `'content'` nor `'worlds'`, so the derive pass neither prunes nor
-  rewrites it). The places mirror never sweeps it.
+  (neither `'content'` nor `'worlds'`, so the derive pass does not prune it).
+  The places mirror never sweeps it.
+- A scene published on the node takes over the row of the place it continues:
+  the row becomes `raw.source = 'content'` with `raw.continued`, and a later
+  import changes only its moderation. Any other import on the scene's parcels
+  is disabled as `overwritten` with `raw.replaced_here`, and a later import
+  leaves it so. Places does not know of that scene.
 - `likes`, `dislikes`, `favorites` are 0: the facts are imported into
   `user_likes`/`user_favorites` and counted in `place_interaction_counts`,
   which the reads add on top (upstream's counters are exactly these counts).
