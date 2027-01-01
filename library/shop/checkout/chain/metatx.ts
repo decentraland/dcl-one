@@ -307,6 +307,8 @@ export function createMetaTransactionRelay(configuredRelayer: () => string, tran
         if (provedNotSent(e) || e instanceof ReviewEndedError) record.refused();
         if (e instanceof GaslessUnavailableError) {
           e.call = isShared(functionData) ? { ...call, revision: revisionNow(call) } : call;
+          // What was chosen to go beside an earlier one can be paid for, as that one retry; anything else beside it can't.
+          e.call.exit = turn.exit?.();
           e.earlierOpen = turn.earlier;
         }
         throw e;

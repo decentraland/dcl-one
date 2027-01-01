@@ -95,6 +95,24 @@ describe.each(["body", "alert"] as const)("the choice to pay the fee, in a %s", 
     expect(screen.getByRole("button", { name: "Pay the fee yourself" })).toBeEnabled();
   });
 
+  it.each<[string, string, unknown, number]>([
+    ["moves to another account", "accountsChanged", [`0x${"e".repeat(40)}`], 1],
+    ["locks", "accountsChanged", [], 1],
+    ["disconnects", "disconnect", { code: 4900 }, 1],
+    ["says the same account", "accountsChanged", [call.from.toUpperCase().replace("0X", "0x")], 0],
+    ["reconnects on its own", "disconnect", { code: 1013 }, 0],
+  ])("is put away once the wallet %s, even if it is back since", async (_what, event, says, ends) => {
+    const listeners = new Map<string, (value: unknown) => void>();
+    Object.assign(session, { provider: { ...wallet(), on: (name: string, listener: (value: unknown) => void) => void listeners.set(name, listener), removeListener: () => {} } });
+    open("high_congestion", {}, kind);
+    await readyToPay();
+    act(() => listeners.get(event)!(says));
+    act(() => listeners.get("accountsChanged")!([call.from]));
+    expect(onEnds).toHaveBeenCalledTimes(ends);
+    expect(screen.queryAllByRole("button", { name: "Pay the fee yourself" })).toHaveLength(1 - ends);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("hands over a call that the network would reject, as the relay's word that it would", async () => {
     open("high_congestion", { fails: true }, kind);
     await waitFor(() => expect(onFails).toHaveBeenCalledTimes(1), { timeout: 4_500 });

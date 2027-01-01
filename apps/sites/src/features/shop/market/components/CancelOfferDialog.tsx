@@ -35,7 +35,7 @@ import { signedInAs } from "@/data/lib/auth/typed-data";
 import { MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
 import { onChainTrade, type Trade } from "../lib/trades";
 import { earlierUntold, declined, failureFor, isTxPending, isTxReverted, WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
-import { bidPrice, bidUsd, cancelBid, isBidExpired, isBidTrade, OFFER_UNCONFIRMED_TEXT, OfferChangedError, OfferClosedError, OfferMismatchError, prepareOfferCancel } from "../purchase/bids";
+import { bidPrice, bidUsd, cancelBid, isBidExpired, isBidTrade, OFFER_UNCONFIRMED_TEXT, OfferCancelledError, OfferChangedError, OfferClosedError, OfferMismatchError, prepareOfferCancel } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { markOfferCancelled, offerKey, reserveOfferCancel } from "../store/cancelledOffers";
 import { USD_OFFER_TEXT, usdPrice } from "./AssetTile";
@@ -57,7 +57,7 @@ type Phase =
   | { kind: "unknown"; wait?: string }
   /** `headline`: what is known of the offer, when the failure can't say that it is still there. */
   | { kind: "error"; headline?: string; message: ReactNode; retry: boolean; closeLabel?: string }
-  | { kind: "done"; txHash: string };
+  | { kind: "done" };
 
 /**
  * An email account's cancellation as its dialog prepares it: `off` for any other, `reading` its trade, `ready` matched
@@ -195,9 +195,13 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
       return;
     }
     setPhase({ kind: "working", answered: false });
+    const done = () => {
+      setPhase({ kind: "done" });
+      markOfferCancelled(offerKey(bid));
+      hold.sent();
+    };
     try {
       const onAnswered = () => setPhase({ kind: "working", answered: true });
-      let txHash: string;
       if (reviewed && openedAs) {
         const review = liveWhile(attempts.begin(exit), reviewed.signedIn);
         const { trade } = reviewed;
@@ -211,15 +215,15 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
           venue: venue.address,
           trade: onChainTrade(trade, openedAs.toLowerCase()) as unknown as OnChainTrade,
         });
-        txHash = await cancelBid({ provider: intentProvider(wallet, confirmed, () => review.live()), review, bid, reviewed: trade, mode, wait, onAnswered });
+        await cancelBid({ provider: intentProvider(wallet, confirmed, () => review.live()), review, bid, reviewed: trade, mode, wait, onAnswered });
       } else {
-        txHash = await cancelBid({ provider: wallet, review: attempts.begin(exit), bid, mode, wait, onAnswered });
+        await cancelBid({ provider: wallet, review: attempts.begin(exit), bid, mode, wait, onAnswered });
       }
-      setPhase({ kind: "done", txHash });
       void reportBidCancelled(bid);
-      markOfferCancelled(offerKey(bid));
-      hold.sent();
+      done();
     } catch (error) {
+      // Cancelled before, which the page hadn't heard: what its bidder wanted is done, and nothing was sent now.
+      if (error instanceof OfferCancelledError) return done();
       const ended = cancelFailure(error, bid, !managed, !inApp && !!openedAs && sameAddress(openedAs, bid.bidder), inApp);
       if (ended.kind === "pending" || ended.kind === "unknown") hold.sent();
       else hold.release();
@@ -245,7 +249,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
     onClose();
   };
 
-  const txUrl = phase.kind === "done" || phase.kind === "pending" ? explorerTxUrl(bid.chainId, phase.txHash) : null;
+  const txUrl = phase.kind === "pending" ? explorerTxUrl(bid.chainId, phase.txHash) : null;
   const viewTransaction = txUrl ? (
     <DialogLinkButton variant="secondary" href={txUrl} target="_blank" rel="noreferrer">
       View transaction

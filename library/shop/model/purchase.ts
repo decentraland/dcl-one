@@ -136,7 +136,7 @@ export type GroupFailure = {
    * transaction found the wallet on another network.
    */
   switchTo?: number;
-  /** With `switchTo`: the fee-free (relayed) way was tried first and couldn't run, so the wallet's own was its fallback. */
+  /** The way with no network fee couldn't run, nothing was sent, and nobody was offered to pay for it. */
   feeFreeUnavailable?: boolean;
   /** With `feeFreeUnavailable`: why the fee-free way couldn't run, as the buyer reads it, when the relay said why (its daily limits). */
   feeFreeNote?: string;

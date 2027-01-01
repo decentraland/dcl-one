@@ -28,7 +28,7 @@ import {
   type RefObject,
 } from "react";
 
-import { useBalance, useCreditPacks } from "../../credits/hooks";
+import { useBalance, useCreditPacks, useReturningCredits } from "../../credits/hooks";
 import { PacksFailed } from "../../credits/PacksFailed";
 import { CARD_CLOSED, cardPurchasesOf, cardRefusal } from "@shop/credits/credits";
 import { useCardSwitch } from "../../credits/cardSwitch";
@@ -38,6 +38,7 @@ import { MAX_OFFER_PACKS, offerablePacks } from "@shop/credits/packs";
 import { createPackCheckout } from "@dcl/one-ui/apps/shop/credits/payments";
 import { reportBuyCreditsPrompted, reportBuyCreditsStarted, reportRedirectedToStripe, sentBeforeLeaving } from "../../market/lib/funnelEvents";
 import { Alert, Button, CartItem, CreditsPack, CurrencyTip, DclLogo, ItemLabel, ItemThumb, Modal, ProgressBar, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, Skeleton, ShopManaText, cardRarity, shopCreditsCoinUrl, shopModalIllustrationErrorUrl, Spinner, useMediaQuery } from "@dcl/one-ui";
+import { CreditsOnHoldText } from "./CreditsOnHold";
 import { flapGlyph, useCartCreator } from "./itemRow";
 import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
@@ -371,10 +372,10 @@ export function DialogAsset({
   );
 }
 
-/** Several items, in a list that scrolls before the packs and buttons below it leave the screen. */
+/** Several items, one under the other; the dialog's body scrolls them. */
 export function DialogAssetList({ children }: { children: ReactNode }) {
   return (
-    <div className={styles.scroll} data-testid="dialog-lines">
+    <div className={styles.list} data-testid="dialog-lines">
       {children}
     </div>
   );
@@ -460,6 +461,9 @@ export function NoFundsBody(props: {
   const closed = card === "paused" ? card : null;
   const noPacks = iap || closed != null;
   const cardPending = card === undefined;
+  // Their own Credits coming back: enough of them, and there is nothing to buy but the wait.
+  const returning = useReturningCredits(account);
+  const waitCovers = returning !== null && returning.credits >= props.shortfall;
   const unread = packsFailed && !noPacks;
 
   async function buy() {
@@ -502,6 +506,10 @@ export function NoFundsBody(props: {
       {unread ? (
         // One notice at a time: until the packs are read, what the buyer lacks is not what stops them.
         <PacksFailed />
+      ) : waitCovers ? (
+        <Alert tone="info" data-testid="credits-on-hold">
+          <CreditsOnHoldText {...returning} />
+        </Alert>
       ) : (
         <Alert tone="warning" data-testid={`${props.testId}-insufficient`}>
           {TEXT.insufficient} {TEXT.needToBuy} {`${props.shortfall.toLocaleString("en-US")} Credits`} {props.units > 1 ? TEXT.toPurchaseMany : TEXT.toPurchaseOne}
@@ -515,6 +523,12 @@ export function NoFundsBody(props: {
                 {CARD_CLOSED[closed]}
               </span>
             </>
+          ) : null}
+          {returning ? (
+            <span data-testid="credits-on-hold">
+              {" "}
+              <CreditsOnHoldText {...returning} />
+            </span>
           ) : null}
         </Alert>
       )}
@@ -738,8 +752,8 @@ export function CompleteBody({ testId, lines, children, ctas }: { testId?: strin
  * this one, say).
  */
 /** `closeLabel`: what the button that closes the dialog says, "Cancel" unless the dialog names it otherwise. */
-/** `headline`: empty when it isn't known yet that it failed. */
-export function ErrorBody({ headline = TEXT.errorHeadline, message, closeLabel = TEXT.cancel, onClose, onRetry, link }: { headline?: string; message: ReactNode; closeLabel?: string; onClose(): void; onRetry?: () => void; link?: { href: string; label: string } }) {
+/** `headline`: empty when it isn't known yet that it failed. `notice`: what else the buyer should know, over the buttons. */
+export function ErrorBody({ headline = TEXT.errorHeadline, message, closeLabel = TEXT.cancel, onClose, onRetry, notice, link }: { headline?: string; message: ReactNode; closeLabel?: string; onClose(): void; onRetry?: () => void; notice?: ReactNode; link?: { href: string; label: string } }) {
   return (
     <DialogBody>
       <div className={styles.outcome} data-testid="buy-error">
@@ -754,6 +768,7 @@ export function ErrorBody({ headline = TEXT.errorHeadline, message, closeLabel =
           </Link>
         ) : null}
       </div>
+      {notice}
       <DialogCtas>
         <DialogButton variant="secondary" onClick={onClose}>
           {closeLabel}

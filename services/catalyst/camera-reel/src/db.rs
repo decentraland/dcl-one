@@ -207,6 +207,53 @@ async fn withhold(
     .await
 }
 
+/// [`Database::delete_image_owned`]'s work in the caller's transaction.
+pub(crate) async fn delete_image_on(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    id: Uuid,
+    owner: Option<&str>,
+    now: NaiveDateTime,
+) -> Result<Option<DeletedImage>, GcError> {
+    let row = sqlx::query_as::<_, (String, String, String, bool, i64)>(
+        "WITH target AS ( \
+             SELECT id, user_address, image_hash, thumbnail_hash FROM camera_reel.images WHERE id = $1 \
+         ), del AS ( \
+             DELETE FROM camera_reel.images \
+             WHERE id = $1 AND ($2::text IS NULL OR user_address = $2) \
+             RETURNING id \
+         ) \
+         SELECT t.user_address, t.image_hash, t.thumbnail_hash, \
+                EXISTS (SELECT 1 FROM del) AS deleted, \
+                (SELECT COUNT(*) FROM camera_reel.images o WHERE o.user_address = t.user_address) - 1 AS remaining \
+         FROM target t",
+    )
+    .bind(id)
+    .bind(owner.map(str::to_lowercase))
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((user_address, image_hash, thumbnail_hash, deleted, remaining)) = row else {
+        return Ok(None);
+    };
+    let mut withheld = Vec::new();
+    if deleted {
+        let mut hashes = hashes_of(&image_hash, &thumbnail_hash);
+        // Before the hash locks: a review of the same bytes does not wait for it.
+        let published = gc::pictures_among_on(tx, &hashes).await?;
+        hashes.retain(|hash| !published.contains(hash));
+        if !hashes.is_empty() {
+            withheld = withhold(tx, id, &hashes, WITHHELD_DELETED, now).await?;
+        }
+    }
+    Ok(Some(DeletedImage {
+        user_address,
+        image_hash,
+        thumbnail_hash,
+        deleted,
+        remaining: count_u64(remaining),
+        withheld,
+    }))
+}
+
 /// A moderator can clear a historical hold on a hash only when no live
 /// rejection of that image or thumbnail remains.
 async fn release(
@@ -224,6 +271,34 @@ async fn release(
     .bind(hashes)
     .fetch_all(&mut **tx)
     .await
+}
+
+/// The holds that deletes left on the files of a photo that is stored again. A rejection's stay.
+async fn release_deleted(
+    conn: &mut sqlx::PgConnection,
+    hashes: &[String],
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, String>(
+        "DELETE FROM camera_reel.withheld_blobs w \
+         WHERE w.hash = ANY($1) AND w.reason = 'deleted' \
+           AND NOT EXISTS (SELECT 1 FROM camera_reel.images i \
+                           WHERE (i.image_hash=w.hash OR i.thumbnail_hash=w.hash) AND i.review_status = 'rejected') \
+         RETURNING w.hash",
+    )
+    .bind(hashes)
+    .fetch_all(conn)
+    .await
+}
+
+/// [`release_deleted`] for a photo the import just wrote on `conn`.
+pub(crate) async fn release_deleted_on(
+    conn: &mut sqlx::PgConnection,
+    image_hash: &str,
+    thumbnail_hash: &str,
+) -> Result<(), sqlx::Error> {
+    let hashes = hashes_of(image_hash, thumbnail_hash);
+    lock_verdict(conn, &hashes).await?;
+    release_deleted(conn, &hashes).await.map(drop)
 }
 
 /// A keyset position: the last row of the previous page in `(created_at
@@ -600,13 +675,7 @@ impl Database {
         if !self.publish_ranking_on(conn, image.id).await? {
             return Err(sqlx::Error::RowNotFound);
         }
-        let released = sqlx::query_scalar::<_, String>(
-            "DELETE FROM camera_reel.withheld_blobs w \
-             WHERE w.hash = ANY($1) AND w.reason = 'deleted' \
-               AND NOT EXISTS (SELECT 1 FROM camera_reel.images i \
-                               WHERE (i.image_hash=w.hash OR i.thumbnail_hash=w.hash) AND i.review_status = 'rejected') \
-             RETURNING w.hash",
-        ).bind(&hashes).fetch_all(conn).await?;
+        let released = release_deleted(conn, &hashes).await?;
         Ok(BlobVerdict {
             withheld: Vec::new(),
             released,
@@ -714,45 +783,9 @@ impl Database {
             return Ok(None);
         };
         let mut tx = self.pool.begin().await?;
-        let row = sqlx::query_as::<_, (String, String, String, bool, i64)>(
-            "WITH target AS ( \
-                 SELECT id, user_address, image_hash, thumbnail_hash FROM camera_reel.images WHERE id = $1 \
-             ), del AS ( \
-                 DELETE FROM camera_reel.images \
-                 WHERE id = $1 AND ($2::text IS NULL OR user_address = $2) \
-                 RETURNING id \
-             ) \
-             SELECT t.user_address, t.image_hash, t.thumbnail_hash, \
-                    EXISTS (SELECT 1 FROM del) AS deleted, \
-                    (SELECT COUNT(*) FROM camera_reel.images o WHERE o.user_address = t.user_address) - 1 AS remaining \
-             FROM target t",
-        )
-        .bind(id)
-        .bind(owner.map(str::to_lowercase))
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some((user_address, image_hash, thumbnail_hash, deleted, remaining)) = row else {
-            return Ok(None);
-        };
-        let mut withheld = Vec::new();
-        if deleted {
-            let mut hashes = hashes_of(&image_hash, &thumbnail_hash);
-            // Before the hash locks: a review of the same bytes does not wait for it.
-            let published = gc::pictures_among_on(&mut tx, &hashes).await?;
-            hashes.retain(|hash| !published.contains(hash));
-            if !hashes.is_empty() {
-                withheld = withhold(&mut tx, id, &hashes, WITHHELD_DELETED, now).await?;
-            }
-        }
+        let deleted = delete_image_on(&mut tx, id, owner, now).await?;
         tx.commit().await?;
-        Ok(Some(DeletedImage {
-            user_address,
-            image_hash,
-            thumbnail_hash,
-            deleted,
-            remaining: count_u64(remaining),
-            withheld,
-        }))
+        Ok(deleted)
     }
 
     /// A hash is served only while a non-rejected row names it as image or

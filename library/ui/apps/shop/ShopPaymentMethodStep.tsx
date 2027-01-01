@@ -114,6 +114,8 @@ export type ShopPaymentMethodStepProps = {
   onClose(): void
   /** Something to read before confirming, above Buy: a price that changed, what Buy waits for. */
   notice?: ReactNode
+  /** What the buyer should know with nothing to do about it, said only while `notice` has nothing to say. */
+  info?: ReactNode
   /**
    * `false` inside a dialog whose own header holds the title, the balance and the close button (the web Shop's purchase
    * modal, Figma `shop-purchase-modal` item-mana): the step draws no heading or close button of its own, and the dialog
@@ -302,7 +304,7 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
         />
       </div>
 
-      {props.notice ? <Alert tone="warning">{props.notice}</Alert> : null}
+      {props.notice ? <Alert tone="warning">{props.notice}</Alert> : props.info ? <Alert tone="info">{props.info}</Alert> : null}
       {alone ? (
         <Alert tone="warning" data-testid="payment-method-alone">
           {alone}

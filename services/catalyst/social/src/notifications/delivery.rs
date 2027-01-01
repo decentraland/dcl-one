@@ -24,6 +24,7 @@ use super::email::{EmailSender, SendFailure};
 use super::first_wear::creator_profile_name;
 use super::store::{community_opt_out, details_flag, uuid_or_null};
 use super::templates;
+use crate::content::Denylist;
 use crate::shared::notifications::{KEY_REFUSED, MAX_UNANSWERED_ATTEMPTS};
 use crate::shared::now_utc;
 
@@ -352,13 +353,13 @@ pub struct PassSummary {
 
 /// The old processor's render-time names, never persisted: `userName` is the
 /// recipient's profile name and a tip's `senderUsername` the sender's, else
-/// `Unknown`.
-async fn enrich_names(pool: &PgPool, row: &mut Claimed) -> anyhow::Result<()> {
+/// `Unknown`, as for a profile on the denylists.
+async fn enrich_names(pool: &PgPool, denylist: &Denylist, row: &mut Claimed) -> anyhow::Result<()> {
     let name = |n: Option<String>| Json::String(n.unwrap_or_else(|| "Unknown".into()));
-    let user = creator_profile_name(pool, &row.address.to_lowercase()).await?;
+    let user = creator_profile_name(pool, denylist, &row.address.to_lowercase()).await?;
     let sender = match row.metadata.get("senderAddress").and_then(Json::as_str) {
         Some(s) if row.kind == "tip_received" => {
-            Some(creator_profile_name(pool, &s.to_lowercase()).await?)
+            Some(creator_profile_name(pool, denylist, &s.to_lowercase()).await?)
         }
         _ => None,
     };
@@ -467,6 +468,7 @@ pub async fn expire(
 /// [`DEFAULT_MAX_AGE`] with expiry disabled. A refused key ends the pass.
 pub async fn run_pass(
     pool: &PgPool,
+    denylist: &Denylist,
     channel: &dyn EmailChannel,
     configured: bool,
     max_age: Option<Duration>,
@@ -508,7 +510,7 @@ pub async fn run_pass(
             }
             Some(to) => {
                 let mut row = row.clone();
-                let enriched = enrich_names(pool, &mut row).await;
+                let enriched = enrich_names(pool, denylist, &mut row).await;
                 // The sends of a batch can outlast the claim's lease: a row
                 // another pass claimed meanwhile is that pass's to send.
                 if !still_claimed(pool, &row).await? {
@@ -837,6 +839,16 @@ mod pg_tests {
     use crate::notifications::store::test_support::*;
     use crate::notifications::store::{NewNotification, insert_notifications_without_wake};
     use parking_lot::Mutex;
+
+    /// A pass of a node that denies nothing.
+    async fn run_pass(
+        pool: &PgPool,
+        channel: &dyn EmailChannel,
+        configured: bool,
+        max_age: Option<Duration>,
+    ) -> anyhow::Result<PassSummary> {
+        super::run_pass(pool, &Denylist::default(), channel, configured, max_age).await
+    }
 
     struct Recorder {
         sent: Mutex<Vec<(String, Uuid)>>,
@@ -1318,8 +1330,19 @@ mod pg_tests {
         )
         .await;
         let anon = pending_for(&pool, &fresh_address()).await;
+        let denied = fresh_address();
+        deploy_profile(&pool, denied.as_str(), "Denied").await;
+        let entity: String =
+            sqlx::query_scalar("SELECT entity_id FROM content.active_pointers WHERE pointer = $1")
+                .bind(&denied)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let denylist = Denylist::default();
+        denylist.set_remote("remote", [entity]);
+        let unnamed = pending_for(&pool, &denied).await;
         let recorder = Recorder::new();
-        run_pass(&pool, &recorder, true, Some(DEFAULT_MAX_AGE))
+        super::run_pass(&pool, &denylist, &recorder, true, Some(DEFAULT_MAX_AGE))
             .await
             .unwrap();
         let seen: std::collections::HashMap<Uuid, Json> =
@@ -1328,6 +1351,7 @@ mod pg_tests {
         assert_eq!(seen[&tip[0].id]["senderUsername"], "Tipper");
         assert_eq!(seen[&anon[0].id]["userName"], "Unknown");
         assert!(seen[&anon[0].id].get("senderUsername").is_none());
+        assert_eq!(seen[&unnamed[0].id]["userName"], "Unknown");
         let stored: Json =
             sqlx::query_scalar("SELECT metadata FROM social.notifications WHERE id = $1")
                 .bind(tip[0].id)

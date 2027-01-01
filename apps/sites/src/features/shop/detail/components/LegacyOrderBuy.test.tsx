@@ -16,7 +16,7 @@ import * as confirmedSales from "../../market/lib/confirmed-sales";
 import { MetaTransactionError } from "../../market/lib/metaTx";
 import { fakeChain } from "../../market/testing";
 import { ReportedTokenError } from "../../market/lib/reported";
-import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, EarlierMayRunError, OutcomeUnknownError, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, SellerPermissionOffError, SellerPermissionUnreadError, TxPendingError, TxRevertedError } from "../../market/lib/tx";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, EarlierMayRunError, ListingEndedError, OutcomeUnknownError, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, SellerPermissionOffError, SellerPermissionUnreadError, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { executeLegacyOrder, type OrderPhase } from "../../market/purchase/executeOrder";
 import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import type { ManaWei } from "@shop/model/money";
@@ -376,7 +376,7 @@ function held<T>() {
   return { promise, settle };
 }
 
-/** Where the page is: what My items navigates to. */
+/** Where the page is: what My Items navigates to. */
 let here = "";
 function LocationProbe() {
   const location = useLocation();
@@ -414,7 +414,7 @@ function open({ display, walletChainId, quoted = null, mana, chainId = ORDER.cha
     <DemoShell demo={demo} path={`/shop/token/${BOOK.collection}/42`} routes={{ "/shop/my-items": <LocationProbe /> }}>
       <QueryProbe />
       <button type="button">Page action</button>
-      <LegacyOrderBuy name="Vintage Jacket" display={display} contractAddress={BOOK.collection} tokenId="42" order={{ ...ORDER, chainId }} quoted={quoted as ManaWei | null} onClose={() => {}} />
+      <LegacyOrderBuy name="Vintage Jacket" display={display} contractAddress={BOOK.collection} tokenId="42" order={{ ...ORDER, chainId }} quoted={quoted as ManaWei | null} onClose={() => {}} watchMs={5} />
     </DemoShell>,
   );
   return screen.getByRole("dialog", { name: "Buy Item — Vintage Jacket" });
@@ -530,8 +530,8 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
   });
 
   it.each<[string, OrderPhase, boolean, string, string]>([
-    ["the purchase, by the relay", "confirming", true, "Check My items", "We couldn't tell whether you bought Vintage Jacket. Wait a few minutes and check My items before you try again."],
-    ["the purchase, by the wallet", "confirming", false, "Check your wallet", "We couldn't tell whether you bought Vintage Jacket. Check your wallet's activity and My items before you try again."],
+    ["the purchase, by the relay", "confirming", true, "Check My Items", "We couldn't tell whether you bought Vintage Jacket. Wait a few minutes and check My Items before you try again."],
+    ["the purchase, by the wallet", "confirming", false, "Check your wallet", "We couldn't tell whether you bought Vintage Jacket. Check your wallet's activity and My Items before you try again."],
     ["the authorization, by the relay", "approving", true, "Authorization not confirmed", "We couldn't tell whether the authorization went out, so nothing was bought. Wait a few minutes before you try again."],
   ])("only closes when it can't tell how %s ended", async (_, phase, relayed, title, says) => {
     vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
@@ -588,15 +588,150 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
     expect(asks.mock.calls.filter(([{ method }]) => /^eth_sign|^eth_send/.test(method))).toEqual([]);
   });
 
-  it("never offers to buy again while an earlier purchase may still run", async () => {
-    vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
-      opts.onStep?.("sale");
-      throw new EarlierMayRunError(undefined, false, async () => true, { call: "0x1", open: ["1"], revision: "r" });
+  describe("when an earlier purchase of the same listing may still go through", () => {
+    const exit = (call: string) => ({ call, open: ["1"], revision: "r" });
+    const held = (step: "approval" | "sale", of: ReturnType<typeof exit>) => async (opts: Parameters<typeof executeLegacyOrder>[0]) => {
+      opts.onStep?.(step);
+      throw new EarlierMayRunError(undefined, false, async () => true, of);
+    };
+    const press = (name: string) => act(async () => fireEvent.click(screen.getByRole("button", { name })));
+    const chosen = () => vi.mocked(executeLegacyOrder).mock.calls.map(([opts]) => [opts.paid, opts.review.exit?.call, opts.again?.call]);
+
+    it("warns first, and buys once more only for whoever chooses to", async () => {
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(held("sale", exit("buy")));
+      open();
+      await act(async () => fireEvent.click(await buyButton()));
+      expect(await screen.findByTestId("order-warned")).toHaveTextContent("We couldn't confirm your last try. It may still go through, so wait a few minutes before you try again. If it's pending in your wallet, cancel it there first.");
+      expect(screen.getByRole("dialog", { name: "Check your last try — Vintage Jacket" })).toBeInTheDocument();
+      expect(executeLegacyOrder).toHaveBeenCalledTimes(1);
+      await press("Try again");
+      expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+      expect(chosen()).toEqual([[undefined, undefined, undefined], [undefined, undefined, "buy"]]);
     });
-    open();
-    await act(async () => fireEvent.click(await buyButton()));
-    expect(await screen.findByTestId("order-unknown")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+
+    it("offers the fee to pay once the relay sends nothing of the retry, says that it may be paid twice, and pays for that one", async () => {
+      const refused = refusal("high_congestion");
+      refused.call!.exit = exit("pay");
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(held("sale", exit("buy"))).mockImplementationOnce(async (opts) => {
+        opts.onStep?.("sale");
+        throw refused;
+      });
+      open();
+      await act(async () => fireEvent.click(await buyButton()));
+      await screen.findByTestId("order-warned");
+      await press("Try again");
+      const pay = await screen.findByRole("button", { name: "Pay the fee yourself" });
+      expect(screen.getByRole("dialog")).toHaveTextContent("If your last try also goes through, you may pay the network fee twice.");
+      await vi.waitFor(() => expect(pay).toBeEnabled());
+      await act(async () => fireEvent.click(pay));
+      await screen.findByTestId("order-complete");
+      expect(chosen().at(-1)).toEqual(["sale", undefined, "pay"]);
+    });
+
+    it("keeps that choice while the approval before it is warned of too", async () => {
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(held("sale", exit("buy"))).mockImplementationOnce(held("approval", exit("allow")));
+      open();
+      await act(async () => fireEvent.click(await buyButton()));
+      await screen.findByTestId("order-warned");
+      await press("Try again");
+      await screen.findByTestId("order-warned");
+      await press("Try again");
+      await screen.findByTestId("order-complete");
+      expect(chosen().at(-1)).toEqual([undefined, "allow", "buy"]);
+    });
+
+    it("sends to My Items when the listing is gone, under the warning and after Try again", async () => {
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(held("sale", exit("buy"))).mockRejectedValueOnce(new ListingEndedError());
+      open();
+      await act(async () => fireEvent.click(await buyButton()));
+      await screen.findByTestId("order-warned");
+      await press("Try again");
+      expect(await screen.findByText("This listing is no longer available. Check My Items to see if you bought it.")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(executeLegacyOrder).toHaveBeenCalledTimes(2);
+    });
+
+    const MAY_BE_BOUGHT = "This listing is no longer available. Check My Items to see if you bought it.";
+    /** Warned, and tried again: `then` is what becomes of that one. */
+    const retried = async (then: (opts: Parameters<typeof executeLegacyOrder>[0]) => Promise<string>) => {
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(held("sale", exit("buy"))).mockImplementationOnce(then);
+      open();
+      await act(async () => fireEvent.click(await buyButton()));
+      await screen.findByTestId("order-warned");
+      const read = vi.spyOn(pageQueries!, "invalidateQueries");
+      await press("Try again");
+      return { read };
+    };
+    /** The relay sent nothing of the retry, whose fee its owner may pay. */
+    const offered = async (opts: Parameters<typeof executeLegacyOrder>[0]): Promise<string> => {
+      opts.onStep?.("sale");
+      const refused = refusal("high_congestion");
+      refused.call!.exit = exit("pay");
+      throw refused;
+    };
+    const saysCheck = async (read: { mock: { calls: unknown[] } }) => {
+      expect(await screen.findByText(MAY_BE_BOUGHT, undefined, { timeout: 4_500 })).toBeInTheDocument();
+      expect(screen.getByRole("dialog")).not.toHaveTextContent("Nothing was bought");
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(read.mock.calls.length).toBeGreaterThan(0);
+    };
+
+    it("sends to My Items when the relay says that the retry would fail", async () => {
+      const { read } = await retried(async (opts) => {
+        opts.onStep?.("sale");
+        throw refusal("invalid_transaction", 400);
+      });
+      await saysCheck(read);
+    });
+
+    it("sends to My Items when the retry would fail while its fee is being chosen", async () => {
+      onTestFinished(fakeChain({ fee: { fails: true } }));
+      const { read } = await retried(offered);
+      await saysCheck(read);
+    });
+
+    it.each(["fails on chain", "is still confirming, then fails on chain"])("sends to My Items when the retry whose fee was paid %s", async (how) => {
+      vi.mocked(lookAtPurchase).mockReset().mockResolvedValue("reverted");
+      const { read } = await retried(offered);
+      const pay = await screen.findByRole("button", { name: "Pay the fee yourself" });
+      await vi.waitFor(() => expect(pay).toBeEnabled());
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
+        opts.onStep?.("sale");
+        opts.onSubmitted?.(`0x${"5".repeat(64)}`);
+        throw how === "fails on chain" ? new TxRevertedError(`0x${"5".repeat(64)}`) : new TxPendingError(`0x${"5".repeat(64)}`, "The purchase");
+      });
+      await act(async () => fireEvent.click(pay));
+      await saysCheck(read);
+    });
+
+    it.each<[string, () => Error, string]>([
+      ["the relay takes no more", () => refusal("rate_limited", 429), "Too many fee-free requests."],
+      ["the relay doesn't answer that nothing was sent", () => refusal("relayer_unavailable", 503, false), "Buying with no network fee isn't available right now."],
+      ["the wallet has no POL", () => Object.assign(new Error("insufficient funds for gas * price + value"), { code: -32000 }), "You don't have enough POL for the network fee."],
+      ["the buyer says no in the wallet", () => Object.assign(new Error("User rejected the request."), { code: 4001 }), "The request was cancelled."],
+      ["the authorization before it fails", () => new TxRevertedError(`0x${"6".repeat(64)}`), "Your MANA authorization failed on-chain"],
+    ])("says only that nothing new was bought when %s, and sends to My Items once the listing is gone", async (_, error, why) => {
+      await retried(async () => {
+        throw error();
+      });
+      const says = await screen.findByText((text) => text.includes(why));
+      expect(says).toHaveTextContent(/nothing new was bought/i);
+      expect(screen.getByRole("dialog")).not.toHaveTextContent(/nothing was bought/i);
+      vi.mocked(orderSellerPermission).mockResolvedValue("moved");
+      await press("Try again");
+      await waitFor(() => expect(screen.getByTestId("seller-permission")).toHaveTextContent(MAY_BE_BOUGHT));
+      expect(screen.queryByTestId("order-buy")).toBeNull();
+    });
+
+    it("doesn't say that nothing was bought when the retry was replaced in the wallet", async () => {
+      vi.mocked(lookAtPurchase).mockReset().mockResolvedValue("dropped");
+      await retried(async (opts) => {
+        opts.onStep?.("sale");
+        opts.onSubmitted?.(`0x${"5".repeat(64)}`);
+        throw new TxPendingError(`0x${"5".repeat(64)}`, "The purchase");
+      });
+      expect(await screen.findByTestId("order-unknown", undefined, { timeout: 4_500 })).toHaveTextContent("We couldn't tell whether you bought Vintage Jacket. Check your wallet's activity and My Items before you try again.");
+    });
   });
 
   it("checks an earlier purchase again with nothing sent, and goes back to the review once it is over", async () => {
@@ -619,19 +754,19 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
     vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new EarlierMayRunError(undefined, relayed, async () => true));
     open();
     await act(async () => fireEvent.click(await buyButton()));
-    expect(await screen.findByTestId("order-unknown")).toHaveTextContent("Your last try to buy Vintage Jacket may still go through, so you can't buy it again yet. Look in My items, or check again later. Other listings aren't affected.");
+    expect(await screen.findByTestId("order-unknown")).toHaveTextContent("Your last try to buy Vintage Jacket may still go through, so you can't buy it again yet. Look in My Items, or check again later. Other listings aren't affected.");
     expect(screen.getByRole("dialog", { name: "Check your last try — Vintage Jacket" })).not.toHaveTextContent(/your wallet/i);
     expect(within(screen.getByTestId("order-unknown")).getAllByRole("button").map((button) => button.textContent)).toEqual(["Close", "Check again"]);
   });
 
-  it("sends to My items when the listing is gone once the earlier purchase is over", async () => {
+  it("sends to My Items when the listing is gone once the earlier purchase is over", async () => {
     vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new EarlierMayRunError(undefined, false, async () => false));
     open();
     await act(async () => fireEvent.click(await buyButton()));
     const again = await screen.findByRole("button", { name: "Check again" });
     vi.mocked(orderSellerPermission).mockResolvedValue("moved");
     await act(async () => fireEvent.click(again));
-    await waitFor(() => expect(screen.getByTestId("seller-permission")).toHaveTextContent(/^This listing is no longer available\. Check My items to see if you bought it\.$/));
+    await waitFor(() => expect(screen.getByTestId("seller-permission")).toHaveTextContent(/^This listing is no longer available\. Check My Items to see if you bought it\.$/));
     expect(screen.queryByTestId("order-buy")).toBeNull();
     expect(executeLegacyOrder).toHaveBeenCalledTimes(1);
   });
@@ -658,7 +793,7 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
     expect((await screen.findByRole("alert")).textContent!.trim()).toBe("Another request for this is still open, here or in another tab. Nothing new was sent.");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await act(async () => fireEvent.click(await buyButton()));
-    expect(await screen.findByTestId("order-unknown")).toHaveTextContent("We couldn't tell whether you bought Vintage Jacket. Wait a few minutes and check My items");
+    expect(await screen.findByTestId("order-unknown")).toHaveTextContent("We couldn't tell whether you bought Vintage Jacket. Wait a few minutes and check My Items");
   });
 });
 
@@ -1040,7 +1175,7 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     expect(readProfile).not.toHaveBeenCalled();
   });
 
-  it("My items after a LAND bought on an order opens the LAND shelf; a wearable's, the wearables", async () => {
+  it("My Items after a LAND bought on an order opens the LAND shelf; a wearable's, the wearables", async () => {
     for (const [category, section] of [
       ["parcel", "land"],
       ["estate", "land"],

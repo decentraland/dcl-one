@@ -3,11 +3,12 @@ import "../../test-setup";
 // The purchase's two steps, over a grant the test answers: what the press starts, what each failure says, and what follows
 // once the wallet answers. The real purchases run them in CartPage.test, BuyModal.test and CombinedBuy.test.
 
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AuthorizationKind, GrantCancelledError, GrantInProgressElsewhereError, GrantReviewError, type ShopAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
 import { requireContracts } from "@dcl/one-ui/apps/shop/checkout/chain/contracts";
+import { GaslessUnavailableError } from "@dcl/one-ui/apps/shop/checkout/chain/metatx";
 import { TxPendingError } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
 import type { CartGroup } from "@shop/cart/partition";
 import { AttemptOpenError, type Exit } from "@shop/checkout/chain/attempts";
@@ -114,6 +115,8 @@ describe("a purchase that has to authorize its MANA", () => {
     ["one the page ended", new GrantCancelledError("Another purchase holds it."), "Another purchase holds it."],
     ["one the page's own guard stopped", refusedBeforeWallet(new Error("Not from here.")), "Not from here."],
     ["a wallet on another network", new WrongNetworkError(CHAIN.ETHEREUM, CHAIN.POLYGON), "Your wallet is on Ethereum, but this runs on Polygon. Switch networks in your wallet and try again."],
+    ["one whose answer from the relay was lost", new GaslessUnavailableError("Failed to fetch", "relayer-unreachable"), "We couldn't confirm whether the transaction went through. It may still complete, so check before trying again."],
+    ["one that the relay says it didn't send", new GaslessUnavailableError("execution reverted", "relayer-rejected", { error: "invalid_transaction" }), "The authorization didn't go through. Try again."],
     ["anything else", new Error("0xdeadbeef execution reverted at 12"), "The authorization didn't go through. Try again."],
   ])("says what happened and takes another press: %s", async (_case, failure, said) => {
     const { grant, refuse } = heldGrant();
@@ -123,7 +126,7 @@ describe("a purchase that has to authorize its MANA", () => {
     await refuse(failure);
     expect(screen.getByRole("alert")).toHaveTextContent(said);
     // One still confirming may go through yet: it is no failure.
-    expect(screen.getByRole("alert")).toHaveAttribute("data-tone", failure instanceof TxPendingError || failure instanceof GrantInProgressElsewhereError ? "warning" : "error");
+    expect(screen.getByRole("alert")).toHaveAttribute("data-tone", failure instanceof TxPendingError || failure instanceof GrantInProgressElsewhereError || said.startsWith("We couldn't confirm") ? "warning" : "error");
     expect(authorized).not.toHaveBeenCalled();
     await press();
     expect(grant).toHaveBeenCalledTimes(2);
@@ -247,6 +250,17 @@ describe("what a checkout asks to be authorized", () => {
   it("is exactly what the contract takes where the wallet allows no more", () => {
     render(<Dialog asked={authorizationOf(approval({ direct: { usdPegged: false } }), [group()], names)} />);
     expect(screen.getByText("Only what this purchase needs").parentElement!.parentElement).toHaveTextContent("Up to 5 MANA");
+  });
+
+  it("says what it covers in a box, and as text once a failed request has a message of its own", async () => {
+    const grant = async () => Promise.reject(new Error("no answer"));
+    render(<Dialog asked={authorizationOf({ ...approval(), grant }, [group()], names)} />);
+    const step = screen.getByRole("group", { name: "Authorize MANA" });
+    expect(within(step).getByRole("status")).toHaveTextContent("Only the first time for this contractThis purchase takes 12 MANA.");
+    await act(async () => fireEvent.click(screen.getByTestId("authorize-step-action")));
+    expect(await screen.findByTestId("authorize-step-error")).toBeTruthy();
+    expect(within(step).queryByRole("status")).toBeNull();
+    expect(step).toHaveTextContent("Only the first time for this contract. This purchase takes 12 MANA.");
   });
 
   it("says which contract it is, of the ones the payment needs", () => {
