@@ -38,7 +38,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::chain_index::runtime::walker::BlockEvidence;
 use crate::chain_index::runtime::{Budget, ScanRange};
-use alloy_primitives::{Address, B256, Bloom, BloomInput, U256};
+use alloy_primitives::{Address, B256, Bloom, BloomInput};
 use anyhow::{Context, bail};
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
 use serde_json::json;
@@ -46,12 +46,12 @@ use sqlx::{PgConnection, PgPool};
 
 use super::events::{
     ALL_TOPICS, AuthzEvent, DecodeError, EstateDataEvent, TOPIC_TRANSFER_3, TOPIC_TRANSFER_5,
-    TOPIC_TRANSFER_6, decode_estate_data, decode_log, is_data_topic, kind_topics,
+    TOPIC_TRANSFER_6, decode_estate_data, decode_log, is_data_topic,
 };
 use super::{KIND_ADD_LAND, KIND_REMOVE_LAND, KIND_TRANSFER, LandAuthzState, Settings};
 use crate::jobs::JobContext;
 
-use crate::chain_index::logs::keeps_logs;
+use crate::chain_index::logs::{accrue, block_logs, keeps_logs};
 use crate::chain_index::rpc::{BlockHeader, HEADER_BATCH, RpcLog, hex_to_i64};
 use crate::chain_index::rpc::{Rpc, RpcCost, RpcError};
 use crate::shared::casts::{RowCount, len_i64, saturating_i64};
@@ -922,61 +922,39 @@ async fn holds_events(pool: &PgPool, (from, to): (i64, i64)) -> Result<bool, sql
 struct Unanswered {
     block_number: i64,
     log_index: i32,
-    token_address: String,
     kind: String,
-    token_id: Option<String>,
-    estate_id: Option<String>,
-    account: Option<String>,
-    operator: Option<String>,
-    from_address: Option<String>,
-}
-
-impl Unanswered {
-    /// Whether its block's `bloom` shows that the chain has no such log: none
-    /// of its registry and kind or, when the answer holds logs of the
-    /// registry in the block (`served`), none with its topics. Alone, its
-    /// topics prove nothing: the stored values may be the wrong ones.
-    fn ruled_out(&self, bloom: &Bloom, served: bool) -> bool {
-        let holds = |bytes: &[u8]| bloom.contains_input(BloomInput::Raw(bytes));
-        let Ok(registry) = self.token_address.parse::<Address>() else {
-            return false;
-        };
-        let signed = kind_topics(&self.kind)
-            .iter()
-            .filter_map(|topic| topic.parse::<B256>().ok())
-            .any(|topic| holds(topic.as_slice()));
-        if !holds(registry.as_slice()) || !signed {
-            return true;
-        }
-        let ids = [&self.token_id, &self.estate_id].into_iter().flatten();
-        let accounts = [&self.account, &self.operator, &self.from_address];
-        served
-            && ids
-                .filter_map(|id| U256::from_str_radix(id, 10).ok().map(B256::from))
-                .chain(
-                    accounts
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|account| Some(account.parse::<Address>().ok()?.into_word())),
-                )
-                .any(|topic| !holds(topic.as_slice()))
-    }
 }
 
 const UNANSWERED_SQL: &str = "
-SELECT block_number, log_index, token_address, kind, token_id::text AS token_id, estate_id::text AS estate_id,
-       account, operator, from_address
-FROM (
-    SELECT block_number, log_index, token_address, kind, token_id, estate_id, account, operator, from_address
-    FROM land_authz.authz_event WHERE token_address IN ($1, $2)
+SELECT block_number, log_index, kind FROM (
+    SELECT block_number, log_index, kind FROM land_authz.authz_event WHERE token_address IN ($1, $2)
     UNION ALL
-    SELECT block_number, log_index, token_address, 'estate_data', NULL, estate_id, NULL, NULL, NULL
-    FROM land_authz.estate_data_event WHERE token_address = $2
+    SELECT block_number, log_index, 'estate_data' FROM land_authz.estate_data_event WHERE token_address = $2
 ) stored
 WHERE block_number BETWEEN $3 AND $6 AND (block_number, log_index, kind) > ($3, $4, $5)
   AND NOT EXISTS (
       SELECT 1 FROM UNNEST($7::bigint[], $8::int[]) AS log(b, i) WHERE log.b = block_number AND log.i = log_index)
 ORDER BY block_number, log_index, kind LIMIT $9";
+
+/// Whether a block of this `bloom` can hold a log the walk reads: one of a
+/// registry of `settings` and one of the walked topics are in it.
+fn may_hold_walked_log(bloom: &Bloom, settings: &Settings) -> bool {
+    let holds = |bytes: &[u8]| bloom.contains_input(BloomInput::Raw(bytes));
+    let registry = |address: &String| {
+        address
+            .parse::<Address>()
+            .map_or(true, |address| holds(address.as_slice()))
+    };
+    let signed = |topic: &&str| {
+        topic
+            .parse::<B256>()
+            .map_or(true, |topic| holds(topic.as_slice()))
+    };
+    [&settings.land_registry, &settings.estate_registry]
+        .into_iter()
+        .any(registry)
+        && ALL_TOPICS.iter().any(signed)
+}
 
 /// Every log of the block of `header`, asked for by its hash, or `None` for an
 /// answer that is not all of them: a block's logs are numbered from zero and
@@ -986,37 +964,25 @@ async fn whole_block(
     header: &BlockHeader,
     bloom: &Bloom,
 ) -> Result<Option<Vec<RpcLog>>, RpcError> {
-    let filter = json!([{ "blockHash": header.hash }]);
-    let mut answer = rpc.call("eth_getLogs", filter).await?;
-    let Ok(mut logs) = serde_json::from_value::<Vec<RpcLog>>(answer["result"].take()) else {
+    let Some((mut logs, held)) = block_logs(rpc, header).await? else {
         return Ok(None);
     };
     logs.sort_by_key(|log| hex_to_i64(&log.log_index));
-    let mut held = Bloom::ZERO;
-    for (index, log) in (0..).zip(&logs) {
-        let of_block = log
-            .block_hash
-            .as_ref()
-            .is_some_and(|hash| hash.eq_ignore_ascii_case(&header.hash));
-        let topics: Result<Vec<B256>, _> = log.topics.iter().map(|t| t.parse()).collect();
-        let (Ok(address), Ok(topics)) = (log.address.parse::<Address>(), topics) else {
-            return Ok(None);
-        };
-        if !of_block || hex_to_i64(&log.log_index) != Some(index) {
-            return Ok(None);
-        }
-        held.accrue_raw_log(address, &topics);
-    }
-    Ok((held == *bloom).then_some(logs))
+    let numbered = (0..)
+        .zip(&logs)
+        .all(|(index, log)| hex_to_i64(&log.log_index) == Some(index));
+    Ok((numbered && held == *bloom).then_some(logs))
 }
 
 /// Checks the stored events of blocks `[from, end]` that `logs`, the answer
 /// for them, has no log for. An endpoint may leave out logs it no longer
 /// keeps, so a missing log alone is no reason to drop an event: its block's
-/// header has to rule it out ([`Unanswered::ruled_out`]), and where that one
-/// cannot, every log of the block ([`whole_block`]). The header of `end`
-/// comes in the same batch, which one node answers, and must be the one the
-/// range was verified with. An event that is not ruled out is an error that
+/// header has to show that the block holds no walked log
+/// ([`may_hold_walked_log`]), and where it may, every log of the block decides
+/// ([`whole_block`]). The header of `end` comes in the same batch, which one
+/// node answers, and must be the one the range was verified with. An endpoint
+/// that refuses a batch, or answers a part of it, is asked for a smaller one,
+/// down to two headers. An event that is not ruled out is an error that
 /// names it. Requests past `allowance` are not sent: the block to end a
 /// smaller range at is answered instead. The first block of the range is
 /// checked whatever it takes, or a small allowance would never pass it.
@@ -1030,13 +996,13 @@ async fn check_unanswered(
     requests: &mut usize,
 ) -> Result<Option<u64>, IndexError> {
     let settings = &state.settings;
-    let (mut blocks, mut indexes, mut served) = (Vec::new(), Vec::new(), HashSet::new());
+    let (mut blocks, mut indexes, mut served) = (Vec::new(), Vec::new(), HashMap::new());
     for log in logs {
         let index = hex_to_i64(&log.log_index).and_then(|i| i32::try_from(i).ok());
         if let (Some(block), Some(index)) = (hex_to_i64(&log.block_number), index) {
             blocks.push(block);
             indexes.push(index);
-            served.insert((block, log.address.to_ascii_lowercase()));
+            accrue(served.entry(block).or_insert(Bloom::ZERO), log);
         }
     }
     let walked = |log: &RpcLog| {
@@ -1050,7 +1016,7 @@ async fn check_unanswered(
             && kept_log(log, &settings.estate_registry)
     };
     // A page and the header of `end` fill one batch.
-    let page = HEADER_BATCH - 1;
+    let mut page = HEADER_BATCH - 1;
     let mut after = (row_block(from), -1, String::new());
     // The last block whose logs were read whole.
     let mut whole = None;
@@ -1083,9 +1049,17 @@ async fn check_unanswered(
         numbers.dedup();
         allowance = allowance.saturating_sub(1);
         *requests += 1;
-        let headers: HashMap<i64, (BlockHeader, Option<String>)> = rpc
-            .block_bloom_batch(&numbers)
-            .await?
+        let read = rpc.block_bloom_batch(&numbers).await;
+        let whole_batch = read.as_ref().is_ok_and(|headers| {
+            headers
+                .iter()
+                .any(|(header, _)| header.number == end.number)
+        });
+        if !whole_batch && page > 1 {
+            page = page.div_ceil(10);
+            continue;
+        }
+        let headers: HashMap<i64, (BlockHeader, Option<String>)> = read?
             .into_iter()
             .map(|read| (row_block(read.0.number), read))
             .collect();
@@ -1106,15 +1080,20 @@ async fn check_unanswered(
             let unanswered = format!(
                 "the endpoint answered no log for the stored {kind} at block {block} index {index}"
             );
-            let Some((header, bloom)) = headers.get(&block).and_then(|(header, bloom)| {
-                Some((header, bloom.as_deref()?.parse::<Bloom>().ok()?))
-            }) else {
+            let held = served.get(&block).copied().unwrap_or(Bloom::ZERO);
+            let Some((header, bloom)) = headers
+                .get(&block)
+                .and_then(|(header, bloom)| {
+                    Some((header, bloom.as_deref()?.parse::<Bloom>().ok()?))
+                })
+                .filter(|(_, bloom)| bloom.contains(&held))
+            else {
                 return Err(IndexError::Rpc(format!(
-                    "{unanswered}, nor a header of that block with a readable logsBloom; \
-                     nothing was replaced. The next pass asks for them again"
+                    "{unanswered}, nor a header of that block with a readable logsBloom that \
+                     holds its logs; nothing was replaced. The next pass asks for them again"
                 )));
             };
-            if row.ruled_out(&bloom, served.contains(&(block, row.token_address.clone()))) {
+            if !may_hold_walked_log(&bloom, settings) {
                 continue;
             }
             if allowance == 0 && header.number > from {

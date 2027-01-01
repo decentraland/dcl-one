@@ -3555,6 +3555,100 @@ async fn a_replay_drops_nothing_on_a_part_of_a_blocks_logs() {
     db.drop().await;
 }
 
+/// A wrong event whose kind its block's bloom lacks can stand where the chain
+/// has another log, which the range's answer left out.
+#[tokio::test]
+async fn a_replay_finds_the_log_that_a_wrong_event_hides() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let (chain, state) = published_index(&db, &ctx).await;
+    let sound = stored_index(&db.pool).await;
+    sqlx::query(
+        "UPDATE land_authz.authz_event SET kind = 'approval', from_address = NULL WHERE block_number = $1",
+    )
+    .bind(START as i64 + 10)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let wrong = stored_index(&db.pool).await;
+    *chain.left_out.lock() = Some((false, START + 10, 0));
+    let replay = state(Some(START));
+    let error = refused(&replay, &ctx).await;
+    assert!(
+        error.contains("left out the log at index 0 of that block"),
+        "{error}"
+    );
+    assert_eq!(stored_index(&db.pool).await, wrong);
+    *chain.left_out.lock() = None;
+    publish(&replay, &ctx).await;
+    assert_eq!(stored_index(&db.pool).await, sound);
+    db.drop().await;
+}
+
+/// A bloom that lacks a log the range answered for its block proves nothing.
+#[tokio::test]
+async fn a_replay_trusts_no_bloom_that_lacks_an_answered_log() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let (chain, state) = published_index(&db, &ctx).await;
+    let sound = stored_index(&db.pool).await;
+    sqlx::query(
+        "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account, from_address) \
+         VALUES ($1, 9, 1, $2, 'transfer', 5, $3, $4)",
+    )
+    .bind(START as i64 + 100)
+    .bind(LAND)
+    .bind(CARL)
+    .bind(BOB)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let planted = stored_index(&db.pool).await;
+    *chain.bloom.lock() = Some(json!(Bloom::ZERO));
+    let replay = state(Some(START));
+    let error = refused(&replay, &ctx).await;
+    let named = format!("at block {} index 9, nor a header", START + 100);
+    assert!(error.contains(&named), "{error}");
+    assert_eq!(stored_index(&db.pool).await, planted);
+    *chain.bloom.lock() = None;
+    publish(&replay, &ctx).await;
+    assert_eq!(stored_index(&db.pool).await, sound);
+    db.drop().await;
+}
+
+/// An endpoint that answers only the first headers of a batch is asked for
+/// fewer. Two are the least: the event's block and the range's end.
+#[tokio::test]
+async fn a_replay_asks_for_fewer_headers_when_a_batch_is_cut() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let (chain, state) = published_index(&db, &ctx).await;
+    let sound = stored_index(&db.pool).await;
+    for limit in [3, 2] {
+        plant_strays(&db.pool).await;
+        chain.batch_limit.store(limit, Ordering::SeqCst);
+        publish(&state(Some(START)), &ctx).await;
+        assert_eq!(stored_index(&db.pool).await, sound, "{limit} headers");
+    }
+    plant_strays(&db.pool).await;
+    let planted = stored_index(&db.pool).await;
+    chain.batch_limit.store(1, Ordering::SeqCst);
+    let replay = state(Some(START));
+    let error = refused(&replay, &ctx).await;
+    assert!(error.contains("was not answered"), "{error}");
+    assert_eq!(stored_index(&db.pool).await, planted);
+    chain.batch_limit.store(usize::MAX, Ordering::SeqCst);
+    publish(&replay, &ctx).await;
+    assert_eq!(stored_index(&db.pool).await, sound);
+    db.drop().await;
+}
+
 /// The header reads count in the allowance, a pass that runs out of it asks
 /// for less, and a replay with nothing to drop reads no header for it.
 #[tokio::test]

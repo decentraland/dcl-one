@@ -15112,9 +15112,12 @@ That replay re-reads both registries from there and replaces the stored
 events that differ from the chain's; until it publishes,
 readers use the subgraph fallbacks and Genesis collaborator grants fail
 closed. A replay keeps the events an endpoint leaves out. A stored event
-with no log at its position is deleted only when its block rules it out: by
-its `logsBloom`, or else by all its logs, read with one `eth_getLogs` for the
-block's hash. That answer counts only when its logs are numbered from zero
+with no log at its position is deleted only when its block rules it out: by a
+`logsBloom` that lacks both registries or every walked topic, or else by all
+the block's logs, read with one `eth_getLogs` for its hash. A bloom that lacks
+a log the range answered for the block proves nothing. An endpoint that cuts
+or refuses a batch of headers is asked for smaller ones, of two at the least.
+The answer for a block's hash counts only when its logs are numbered from zero
 without a gap, make up the header's `logsBloom` and hold no walked log that
 the range's answer left out. Otherwise the pass writes nothing and fails with
 an error that names the event, and the replay goes on once the endpoint serves
@@ -15127,7 +15130,8 @@ its old logs answers a range with none and no error. So a pass that starts
 there, 100 blocks or more behind the head, first checks the endpoint: the logs
 it answers for the oldest of the next 100 blocks with a log must make up that
 block's `logsBloom`. Otherwise the pass fails and indexes nothing. These two
-requests are outside the allowance. Completeness check: `SELECT
+requests, more with an endpoint that limits its batches, are outside the
+allowance. Completeness check: `SELECT
 min(block_number) FROM land_authz.estate_data_event` is at or below the
 first `CreateEstate` block.
 

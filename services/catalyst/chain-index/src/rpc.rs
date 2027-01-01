@@ -685,11 +685,21 @@ impl<'a> Rpc<'a> {
         &self,
         chunk: &[u64],
     ) -> Result<Vec<(BlockHeader, Option<String>)>, RpcError> {
-        self.numbered_batch(chunk, |block, number| {
-            let bloom = block["logsBloom"].as_str().map(str::to_owned);
-            Some((numbered_header(block, number)?, bloom))
-        })
-        .await
+        self.numbered_batch(chunk, bloom_header).await
+    }
+
+    /// [`Rpc::block_bloom_batch`] for one block, without a batch.
+    pub async fn block_bloom(
+        &self,
+        number: u64,
+    ) -> Result<(BlockHeader, Option<String>), RpcError> {
+        let params = json!([format!("0x{number:x}"), false]);
+        let answer = self
+            .with_strict_status()
+            .call("eth_getBlockByNumber", params)
+            .await?;
+        bloom_header(&answer["result"], number)
+            .ok_or_else(|| RpcError::Malformed(format!("no header of block {number}")))
     }
 
     async fn numbered_batch<T>(
@@ -978,6 +988,12 @@ impl<'a> Rpc<'a> {
 }
 
 /// Numbered reads require the same witness whether sent alone or in a batch.
+/// [`numbered_header`] with the block's `logsBloom` as it was sent.
+fn bloom_header(block: &Value, number: u64) -> Option<(BlockHeader, Option<String>)> {
+    let bloom = block["logsBloom"].as_str().map(str::to_owned);
+    Some((numbered_header(block, number)?, bloom))
+}
+
 fn numbered_header(block: &Value, number: u64) -> Option<BlockHeader> {
     let quantity = |key: &str| {
         let digits = block[key].as_str()?.strip_prefix("0x")?;
