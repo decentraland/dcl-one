@@ -5099,21 +5099,38 @@ mod tests {
                                         "{q:?}, lessor {lessor}, legs {legs}, floor {since:?}, total for window {window}"
                                     );
                                 }
-                                for large in [false, true] {
+                                // list_page_at only asks about the owner's size for
+                                // order sorts that can include unlisted tokens. Check
+                                // that the other pages have identical SQL for both sizes.
+                                let reads_large = matches!(sort, "recently_listed" | "cheapest")
+                                    && on_sale != Some("true");
+                                assert_eq!(reads_large, sorts_on_orders(&f) && !on_sale_only(&f));
+                                let sizes: &[bool] = if reads_large {
+                                    &[false, true]
+                                } else {
+                                    &[false]
+                                };
+                                for &large in sizes {
                                     let mut read = async |gated: bool| {
                                         let _gate = owner_gate::gated(gated);
-                                        let (page, args) = build_nfts_page(
-                                            &f,
-                                            s,
-                                            land,
-                                            first,
-                                            skip,
-                                            now,
-                                            since,
-                                            large,
-                                            LastSale::default(),
-                                            None,
-                                        );
+                                        let build = |size| {
+                                            build_nfts_page(
+                                                &f,
+                                                s,
+                                                land,
+                                                first,
+                                                skip,
+                                                now,
+                                                since,
+                                                size,
+                                                LastSale::default(),
+                                                None,
+                                            )
+                                        };
+                                        let (page, args) = build(large);
+                                        if !reads_large {
+                                            assert_eq!(page, build(true).0, "{q:?}");
+                                        }
                                         let gate = page.contains(OWNER_V3_CTE);
                                         let rows =
                                             sqlx::query_with(sqlx::AssertSqlSafe(page), args)
