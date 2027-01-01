@@ -6,9 +6,6 @@ name: SDK / Release
 on:
   push:
     branches: [main, auth-server]
-    paths:
-      - library/js-sdk-toolchain/**
-      - library/protocol/**
   workflow_dispatch:
     inputs:
       version:
@@ -34,6 +31,8 @@ jobs:
     name: Check the release version
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     timeout-minutes: 5
+    outputs:
+      release: ${{ steps.changes.outputs.release }}
     steps:
       - name: The release version is valid and new
         if: github.event_name == 'workflow_dispatch'
@@ -54,8 +53,26 @@ jobs:
             echo "@dcl/sdk@$VERSION already exists; pick a new version" >&2
             exit 1
           fi
+      - name: The push changed the SDK or the protocol
+        id: changes
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != push ] || [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git init -q "$RUNNER_TEMP/changes"
+          cd "$RUNNER_TEMP/changes"
+          if git fetch -q --depth=1 --filter=blob:none "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$BEFORE" "$GITHUB_SHA" \
+             && git diff --quiet "$BEFORE" "$GITHUB_SHA" -- library/js-sdk-toolchain library/protocol; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
   build:
     needs: check
+    if: needs.check.outputs.release == 'true'
     uses: ./.github/workflows/sdk.yml
     with:
       version: ${{ inputs.version }}
