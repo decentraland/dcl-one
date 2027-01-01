@@ -101,6 +101,13 @@
   justify-content: center;
 }
 
+/* Several items (Figma `shop-purchase-modal`): 8px apart, as the in-world dialog stacks them. */
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-8);
+}
+
 /* The item is the design system's CartItem (Figma `cart-item`); its item-card (ItemThumb) fills the row's 137px slot to
    the row's height, in the card's radius/lg, and the name gives way to the units. */
 .thumb {

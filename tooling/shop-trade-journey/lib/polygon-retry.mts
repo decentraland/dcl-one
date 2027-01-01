@@ -34,7 +34,7 @@ const oldRemoval = (id: Id) => id === "15i" || id === "15j";
 const walletAdvice = " If it's pending in your wallet, cancel it there first.";
 export const doubleFee = "If your last try also goes through, you may pay the network fee twice.";
 export const earlierOrder = (name: string) =>
-  `Your last try to buy ${name} may still go through, so you can't buy it again yet. Look in My items, or check again later. Other listings aren't affected.`;
+  `Your last try to buy ${name} may still go through, so you can't buy it again yet. Look in My Items, or check again later. Other listings aren't affected.`;
 
 export function warning(id: Id) {
   if (id === "15j") return "We couldn't confirm an earlier try to remove another listing of this item. It may still go through and remove this one too. Check My items first. If this listing is still for sale, you can try again.";

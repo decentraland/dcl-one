@@ -21,6 +21,16 @@ export type MiscEvents = {
     utm_source?: string;
     utm_term?: string;
   };
+  "Delete Account Failure": {
+    error: string;
+  };
+  "Delete Account Request": Record<string, never>;
+  "Delete Account Success": Record<string, never>;
+  Login: {
+    providerType?: string;
+    restoreSession: boolean;
+  };
+  "Open BUY MANA modal": Record<string, never>;
   "Section Viewed": {
     mobile: boolean;
     section_viewed: "Creators Blog" | "Creators Connect" | "Creators Create" | "Creators Faqs" | "Creators Learn" | "Creators Live Scenes" | "Creators Why";
@@ -28,6 +38,7 @@ export type MiscEvents = {
     track_deferred: boolean;
     track_delivered_at: number;
   };
+  "Subscribe Newsletter": Record<string, never>;
   catalyst_schema_drift: {
     issues_count: number;
     kind: string;
@@ -42,6 +53,28 @@ export type MiscEvents = {
     error_stack: string;
     ua: string;
     url: string;
+  };
+  download_started: {
+    arch: "amd64" | "arm64";
+    auth_state: "anonymous" | "authenticated";
+    click_id?: string;
+    download_target: "desktop_installer";
+    href: string;
+    mac_arch?: "apple_silicon" | "intel" | "unknown";
+    ms_since_click?: number;
+    os: "Windows" | "macOS";
+    place?: "download-success-footer";
+    revisit: number;
+    started_at: number;
+    track_called_at: number;
+    track_deferred: boolean;
+    track_delivered_at: number;
+    utm_campaign?: string;
+    utm_content?: string;
+    utm_medium?: string;
+    utm_org?: string;
+    utm_source?: string;
+    utm_term?: string;
   };
   ffw_shop_landing: {
     item_id: string;

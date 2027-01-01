@@ -10,6 +10,7 @@ import { ai, aiSharing, settings as settingsPreload } from '#preload';
 import * as api from '../../../lib/aiSharingApi';
 import { AuthServerProvider } from '../../../lib/auth';
 import { createTestStore, type TestStore } from '../../../../tests/utils/testStore';
+import { accountChanged } from '../account';
 import { actions as aiActions } from '../ai';
 import { FeatureFlag } from '../featureFlags/types';
 import {
@@ -255,7 +256,9 @@ describe('when the chat sends a turn', () => {
       vi.mocked(api.eraseConversation).mockResolvedValue(ok({ deleted: 1 }));
       const store = newChat();
       const { sessionId } = await sendIn(store);
-      store.dispatch(aiActions.applyEvent({ kind: 'started', turnId: 't1' }));
+      store.dispatch(
+        aiActions.applyEvent({ kind: 'started', turnId: 't1', sessionId: sessionId ?? '' }),
+      );
       store.dispatch(
         aiActions.applyEvent({
           kind: 'done',
@@ -972,6 +975,53 @@ describe('when looking at what was shared', () => {
   });
 });
 
+describe('when another account signs in after the lists were shown', () => {
+  const summary = { conversationId: 'conv-a', goal: 'a door', frictions: [], createdAt: NOW };
+  const page = { records: [{ recordId: 'a' }], next: 'c1' };
+  const digestPage = { digests: [summary], next: 'c1' };
+
+  it('should show none of what the account before had shared', async () => {
+    vi.mocked(api.listTurns).mockResolvedValue(ok(page) as never);
+    vi.mocked(api.listDigests).mockResolvedValue(ok(digestPage) as never);
+    const store = setup({ consent: granted });
+    await store.dispatch(actions.loadSharedTurns({ reset: true }));
+    await store.dispatch(actions.loadDigests({ reset: true }));
+
+    store.dispatch(accountChanged());
+
+    const { shared, digests } = store.getState().aiSharing;
+    expect(shared).toMatchObject({ status: 'idle', turns: [], next: null });
+    expect(digests).toMatchObject({ status: 'idle', digests: [], next: null });
+  });
+
+  it.each([
+    ['arrives', ok(page), ok(digestPage)],
+    ['fails', fail(503), fail(503)],
+  ])(
+    'should drop an answer for the account before that %s late',
+    async (_, turnsAnswer, digestsAnswer) => {
+      let answerTurns: (value: unknown) => void = () => {};
+      let answerDigests: (value: unknown) => void = () => {};
+      vi.mocked(api.listTurns).mockReturnValue(new Promise(r => (answerTurns = r)) as never);
+      vi.mocked(api.listDigests).mockReturnValue(new Promise(r => (answerDigests = r)) as never);
+      const store = setup({ consent: granted });
+      const loading = [
+        store.dispatch(actions.loadSharedTurns({ reset: true })),
+        store.dispatch(actions.loadDigests({ reset: true })),
+      ];
+
+      store.dispatch(accountChanged());
+      answerTurns(turnsAnswer);
+      answerDigests(digestsAnswer);
+      await Promise.all(loading);
+
+      const { shared, digests } = store.getState().aiSharing;
+      expect(shared).toMatchObject({ status: 'idle', turns: [] });
+      expect(digests).toMatchObject({ status: 'idle', digests: [] });
+    },
+  );
+});
+
 describe('when the first reply was stopped', () => {
   it('should not count it as a finished reply for the consent card', () => {
     const store = setup({
@@ -1052,6 +1102,20 @@ describe('when a page of shared turns arrives late', () => {
     await loading;
 
     expect(store.getState().aiSharing.shared.turns).toEqual([]);
+  });
+
+  it('should say that it failed if both the page and the deletion do', async () => {
+    let answer: (value: unknown) => void = () => {};
+    vi.mocked(api.listTurns).mockReturnValue(new Promise(r => (answer = r)) as never);
+    vi.mocked(api.eraseAll).mockResolvedValue(fail(503));
+    const store = setup({ consent: granted });
+
+    const loading = store.dispatch(actions.loadSharedTurns({ reset: true }));
+    await store.dispatch(actions.deleteEverything());
+    answer(fail(503));
+    await loading;
+
+    expect(store.getState().aiSharing.shared.status).toBe('failed');
   });
 });
 

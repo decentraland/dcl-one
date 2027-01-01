@@ -1,6 +1,6 @@
 // What a page asks a wallet to sign or send, read from the request itself: in words for the report, and decoded, so a
 // scenario can check that the wallet would sign what the screen says.
-import { decodeAbiParameters, decodeFunctionData, formatEther, parseAbi, type Hex } from "viem";
+import { decodeAbiParameters, decodeFunctionData, encodeFunctionData, formatEther, parseAbi, type Hex } from "viem";
 import { AMOY_COLLECTION_MANAGER, AMOY_COUPON_MANAGER, AMOY_CREDITS_MANAGER, AMOY_MANA, AMOY_TRADE_CONTRACTS, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MARKETPLACES, SEPOLIA_MASKS, SEPOLIA_NAME_SALES, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
 import type { Issued } from "./credits.mts";
 import { placeOf, type Place } from "./places.mts";
@@ -11,6 +11,7 @@ export type Asset = { kind: "MANA" | "dollars" | "token" | "item" | "other"; con
 /** The wallet that is asked, and the chain that the request is for. */
 export type By = { from: string; chain: number };
 export type Asked = {
+  relayedAcceptance?: true;
   /** Completes "the wallet is asked …". */
   what: string;
   /** Not of a message, which is for no chain. */
@@ -29,7 +30,7 @@ export type Asked = {
   /** A creator's discount, on every item of the collections that `root` stands for. `off`: parts of a million. */
   discount?: { names: string; kind: bigint; off: bigint; root: string; uses: number; starts: number; expires: number; conditions: number; reserved: boolean };
 };
-export type TypedData = { domain: { name?: unknown; verifyingContract?: unknown; chainId?: unknown; salt?: unknown }; types: Record<string, unknown>; primaryType: string; message: Record<string, unknown> };
+export type TypedData = { domain: { name?: unknown; version?: unknown; verifyingContract?: unknown; chainId?: unknown; salt?: unknown }; types: Record<string, unknown>; primaryType: string; message: Record<string, unknown> };
 
 /** `value`, a `type` of `types`, as its signature covers it: a signature says nothing of a field that no type declares, so
  * nobody may be told of one. */
@@ -61,6 +62,8 @@ export const CALLS = parseAbi([
   "function cancelBid(address nft, uint256 tokenId)",
   "function executeOrder(address nft, uint256 tokenId, uint256 price)",
   "function accept(Trade[] trades)",
+  "struct Coupon { bytes signature; Checks checks; address couponAddress; bytes data; bytes callerData; }",
+  "function acceptWithCoupon(Trade[] trades, Coupon[] coupons)",
   "function cancelSignature(Trade[] trades)",
   "function buy(ItemToBuy[] items)",
   "function useCredits(UseCreditsArgs args)",
@@ -72,6 +75,7 @@ export const CALLS = parseAbi([
   "function bumpAssetIndex(address _contractAddress, uint256 _tokenId)",
   "function claim(address[] _contractAddresses, uint256[] _tokenIds)",
   "function register(string _name, address _beneficiary)",
+  "function reclaim(uint256 tokenId, address owner)",
 ]);
 
 /** Another contract's, of the same name as one of the marketplace's: `callIn` calls it `endDiscounts`. */
@@ -181,13 +185,15 @@ function callWords(contract: unknown, call: Asked["call"], at: Place): string {
       return `to claim back ${(second as bigint[]).map((id, n) => tokenWords((first as string[])[n], id)).join(" and ")}`;
     case "register":
       return `to register the NAME “${first}”`;
+    case "reclaim":
+      return `to hand over the record of ${tokenWords(contract, first as bigint)}`;
     default:
       return `to call ${contractName(contract)}`;
   }
 }
 
 /** A typed-data signature: a listing or an offer, or a call the relay makes and pays for. */
-export function askedToSign({ domain, primaryType, message }: TypedData, by: By): Asked {
+export function askedToSign({ domain, primaryType, message, types }: TypedData, by: By): Asked {
   const contract = domain.verifyingContract === undefined ? undefined : String(domain.verifyingContract).toLowerCase();
   const at = { by, ...(contract ? { contract } : {}) };
   const place = placeOf(by.chain);
@@ -211,7 +217,13 @@ export function askedToSign({ domain, primaryType, message }: TypedData, by: By)
   }
   if (primaryType === "MetaTransaction") {
     const call = callIn(message.functionSignature ?? message.functionData);
-    return { what: `${callWords(contract, call, place)}, with a signature`, ...at, ...(call ? { call } : {}) };
+    const fields = types.MetaTransaction as { name: string; type: string }[] | undefined;
+    const relayedAcceptance = call?.name === "accept" && Array.isArray(fields) &&
+      fields.map(f => `${f.name}:${f.type}`).join(",") === "nonce:uint256,from:address,functionData:bytes" &&
+      domain.name === place.signsAs && domain.version === "1.0.0" &&
+      String(message.from).toLowerCase() === by.from.toLowerCase() && message.functionSignature === undefined &&
+      encodeFunctionData({ abi: CALLS, functionName: "accept", args: call.args } as never).toLowerCase() === String(message.functionData).toLowerCase();
+    return { what: `${callWords(contract, call, place)}, with a signature`, ...at, ...(call ? { call } : {}), ...(relayedAcceptance ? { relayedAcceptance: true as const } : {}) };
   }
   if (primaryType === "Listing" && contract === SEPOLIA_RENTALS) {
     const { contractAddress, tokenId, expiration, pricePerDay, maxDays, minDays, target } = message as { contractAddress: string; tokenId: string; expiration: string; pricePerDay: string[]; maxDays: string[]; minDays: string[]; target: string };

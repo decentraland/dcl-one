@@ -171,10 +171,7 @@ impl IpfsType {
                 // a url resolves as itself even when the scene's content map is not registered:
                 // a far LOD (`scene_lod`) names its mesh under the scene's hash alone, so the
                 // download ranks under it
-                let collection = context
-                    .entities
-                    .get(scene_hash)
-                    .map(|entity| &entity.collection);
+                let collection = context.content_map(scene_hash);
                 collection
                     .and_then(|collection| collection.hash(file_path))
                     .map(|hash| format!("{base_url}{hash}"))
@@ -211,9 +208,8 @@ impl IpfsType {
                 content_hash: scene_hash,
                 file_path,
             } => context
-                .entities
-                .get(scene_hash)
-                .is_some_and(|entity| entity.collection.hash(file_path).is_some()),
+                .content_map(scene_hash)
+                .is_some_and(|map| map.hash(file_path).is_some()),
             IpfsType::Entity { .. } | IpfsType::SceneContent { .. } => true,
             IpfsType::UrlCached { .. }
             | IpfsType::UrlUncached { .. }
@@ -228,9 +224,8 @@ impl IpfsType {
                 file_path,
                 ..
             } => context
-                .entities
-                .get(scene_hash)
-                .and_then(|entity| entity.collection.hash(file_path))
+                .content_map(scene_hash)
+                .and_then(|map| map.hash(file_path))
                 .or_else(|| {
                     // not in the content map, or no content map registered: only a url can still
                     // be fetched (see `url_target`)

@@ -1,5 +1,5 @@
 import { readJson } from "./response.mts";
-import { forwarding as trackForward } from "./actor.mts";
+import { forwarding as trackForward, RELAY_MS } from "./actor.mts";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { decodeFunctionData, encodeFunctionData, erc20Abi, erc721Abi, parseAbi, maxUint256, verifyTypedData, isAddress, parseEther, toHex, zeroHash, type Hex } from "viem";
@@ -348,8 +348,10 @@ export async function protectPurchase(b: Person, run: LocalRun) {
         state.posted = true;
         state.answer = "no reply confirmed";
         const received = trackForward(b);
-        const response = await route.fetch({ postData: JSON.stringify(body), maxRedirects: 0, maxRetries: 0, timeout: 60_000 });
+        const response = await route.fetch({ postData: JSON.stringify(body), maxRedirects: 0, maxRetries: 0, timeout: RELAY_MS })
+          .catch((error: unknown) => { received(0, undefined); throw error; });
         const status = response.status();
+        if (status >= 300 && status < 400) received(0, undefined);
         requireLocal(status < 300 || status >= 400);
         const result = await response.json().catch(() => null);
         received(status, result);

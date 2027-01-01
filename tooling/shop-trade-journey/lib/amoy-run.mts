@@ -51,13 +51,16 @@ export async function rehearsal(acting: Promise<void>, gate: AmoyGuard) {
 
 type Login = (mail: Mail, check: (address: Hex, session: string) => Promise<void>) => Promise<EmailAccount>;
 
+// What a run reaches outside this file. The tests replace it, with their own folder for the claims.
+const outside = { launch: launchWithGraphics, mainnets: amoyMainnets, inspectBook, monitor, act, claims: undefined as string | undefined };
+
 // Keep private inputs and browser errors out of the steps, the report and the log.
-export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string, nodes: Nodes, runs: string, maxGwei: number, login: Login, dry = false) {
+export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string, nodes: Nodes, runs: string, maxGwei: number, login: Login, dry = false, parts = outside) {
   const inbox = inboxFrom(env);
   need(inbox);
   const mail = mailFor(inbox, tagFor(id));
   if (dry) noPending();
-  const attempt = dry ? undefined : claimAmoy(id, mail.address);
+  const attempt = dry ? undefined : claimAmoy(id, mail.address, parts.claims);
   const history = amoyReport(newFolder(join(runs, runFolder(id, new Date()))), id, origin, dry);
   const actions: Partial<Record<Action, Parameters<RecordAction>[1]>> = {};
   const views: Partial<Record<Action, { own?: number; visitor?: number | string }>> = {};
@@ -92,15 +95,15 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
     counterparty(t, env);
     if (!dry) {
       report.phase = "mainnet balances";
-      await amoyMainnets(t.account, env);
+      await parts.mainnets(t.account, env);
     }
-    const chain = monitor(t, nodes.Amoy.chain, maxGwei, undefined, undefined, {
+    const chain = parts.monitor(t, nodes.Amoy.chain, maxGwei, undefined, undefined, {
       dry, gas: price => {
         if (dry) history.steps.get("start")!.notes.push("Gas price " + formatGwei(price) + " gwei (rehearsal)");
       },
     });
     report.phase = "listing, offers and stock";
-    await inspectBook(t, track);
+    await parts.inspectBook(t, track);
     report.phase = "site, chain, nonces, balances and permissions";
     await chain.check();
     report.phase = "isolated email login";
@@ -118,7 +121,7 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
       console.log(id + " rehearsal stopped at preflight");
       return true;
     }
-    const browser = await launchWithGraphics();
+    const browser = await parts.launch();
     const close: (() => Promise<void>)[] = [];
     const observations = new Map<Action, Promise<number>>();
     let page: Page, observer: Page;
@@ -210,7 +213,7 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
         save();
       };
       let stage: PageStage = "opening the Shop";
-      const acting = act(page, t, gate, own, photo, ready, name => { stage = name; });
+      const acting = parts.act(page, t, gate, own, photo, ready, name => { stage = name; });
       if (dry) {
         try { await rehearsal(acting, gate); }
         catch (error) {
@@ -229,7 +232,11 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
         await gate.drain();
       }
     } finally {
-      try { await Promise.all(close.map(finish => finish())); }
+      try {
+        // Closing the windows would lose the hash of a call that the relay is still sending.
+        if (!dry) await gate.close();
+        await Promise.all(close.map(finish => finish()));
+      }
       finally { await browser.close(); }
     }
     if (dry) {

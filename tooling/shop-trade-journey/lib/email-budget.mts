@@ -31,7 +31,19 @@ const caps = new Map([
   ["UC-43h", 1_600_000_000_000_000n],
   ["UC-27c", 1_600_000_000_000_000n],
   ["UC-31c", 2_200_000_000_000_000n],
+  ["UC-25j", 2_200_000_000_000_000n],
 ]);
+/** The paid cases that send one transaction and sign nothing else, and the calls that it can be. */
+const SINGLE = new Map([
+  ["UC-31c", ["transferFrom", "safeTransferFrom"]],
+  ["UC-25j", ["accept"]],
+]);
+export const singleCall = (id: string, method: string) => !!SINGLE.get(id)?.includes(method);
+/** What B may do in a paid case that buys from it: sign one listing, and send its permission and that listing's cancellation. */
+const SELLS = new Map([["UC-25j", { bound: 1, sent: 2 }]]);
+export const sellsToEmail = (id: string) => SELLS.get(id) ?? { bound: 0, sent: 0 };
+/** Whether the other wallet of an email case signs and sends nothing: always, but where the case buys from it with gas. */
+export const heldBesideEmail = (id: string, gas: boolean) => !(gas && SELLS.has(id));
 export const payableEmail = (id: string) => caps.has(id);
 
 function configured(value: string | undefined, max: bigint) {
@@ -52,7 +64,7 @@ export function emailBudget(selected: Scenario[], names: string[], single?: stri
   const s = emailCase(selected, names);
   if (!s) return;
   const limit = configured(single, caps.get(s.id)!);
-  if (configured(batch, 5_400_000_000_000_000n) < limit || (s.id !== "UC-31c" && limit < cancellation + approveGas * ceiling))
+  if (configured(batch, 5_400_000_000_000_000n) < limit || (!SINGLE.has(s.id) && limit < cancellation + approveGas * ceiling))
     throw new Error("email-budget-insufficient");
   return limit;
 }

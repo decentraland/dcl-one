@@ -970,6 +970,17 @@ describe("a MANA payment whose answer was lost", () => {
         expect(b.nonce()).toBe(1n);
       });
 
+      it("ended and paid for again by another tab, isn't written back from this one's copy", async () => {
+        const b = await revertedTwice();
+        const stale = b.tab();
+        b.evidence.execute(b.venue, BOOK.buyer, "0xbeef", `0x${"a2".repeat(32)}`);
+        expect(await b.checkAgain()).toMatchObject({ status: "failed" });
+        b.store.removeLines(b.group().lineIds);
+        b.store.replaceCheckout(null);
+        expect(await stale.checkAgain()).toEqual({ status: "skipped", reason: CHANGED_ELSEWHERE });
+        expect(b.tab().store.getSnapshot()).toMatchObject({ lines: [], checkout: null });
+      });
+
       it.each<[string, (b: Awaited<ReturnType<typeof revertedTwice>>) => void]>([
         ["the nonce can't be read", (b) => void (b.chain.call = async () => Promise.reject(new Error("RPC down")))],
         ["the relay only says to wait", (b) => void (b.relay.fate = "throttle")],
@@ -1055,6 +1066,7 @@ describe("a MANA payment whose answer was lost", () => {
     it("sent by the buyer's own wallet, stays pending and sends nothing, whatever spent the nonce", async () => {
       const b = await browser({ session: web3() });
       b.relay.fate = "refuse";
+      b.deps.ctx.payFee = async () => b.wallet;
       const paid = await b.pay();
       expect(b.wallet.sent).toHaveLength(1);
       expect(paid).toEqual({ status: "pending", txHash: expect.stringMatching(/^0x/) });
@@ -1106,8 +1118,9 @@ describe("a MANA payment whose answer was lost", () => {
         expect(await b.pay()).toMatchObject({ status: "confirmed" });
         b.store.removeLines(b.group().lineIds);
         b.store.replaceCheckout(null);
-        await stale.checkAgain();
-        expect(await b.pay(stale)).toEqual({ status: "skipped", reason: CHANGED_ELSEWHERE });
+        expect(await stale.checkAgain()).toEqual({ status: "skipped", reason: CHANGED_ELSEWHERE });
+        expect(b.tab().store.getSnapshot()).toMatchObject({ lines: [], checkout: null });
+        expect(await b.pay(stale)).toMatchObject({ status: "skipped" });
         expect(b.relay.posts).toHaveLength(2);
         expect(b.signatures()).toBe(2);
       });
@@ -1128,6 +1141,46 @@ describe("a MANA payment whose answer was lost", () => {
         expect(await b.checkAgain()).toMatchObject({ status: "pending", txHash: hashOf(1) });
         expect(b.relay.posts).toHaveLength(2);
         expect(b.tab().store.getSnapshot()).toMatchObject({ lines: [], checkout: null });
+      });
+
+      describe("confirmed by its receipt", () => {
+        it("is told by both tabs, though one closed it first: each shows its receipt", async () => {
+          const b = await unconfirmed();
+          const other = b.tab();
+          b.relay.mine(1);
+          expect(await b.checkAgain()).toEqual({ status: "confirmed", txHash: hashOf(1) });
+          b.store.removeLines(b.group().lineIds);
+          b.store.replaceCheckout(null);
+          expect(await other.checkAgain()).toEqual({ status: "confirmed", txHash: hashOf(1) });
+          expect(other.group()).toMatchObject({ status: "confirmed" });
+        });
+
+        it("leaves the other tab's later checkout, which may have been sent too", async () => {
+          const b = await unconfirmed();
+          const stale = b.tab();
+          b.relay.mine(1);
+          await b.checkAgain();
+          const { keyId } = b.store.startCheckout(b.groups).groups[0]!;
+          b.store.dispatch(keyId, { type: "authorize" });
+          b.store.dispatch(keyId, { type: "failed", failure: { kind: "rejected", message: "refused", maybeSent: true } });
+          const later = b.store.getSnapshot().checkout;
+          expect(await stale.checkAgain()).toMatchObject({ status: "skipped" });
+          expect(b.tab().store.getSnapshot().checkout).toEqual(later);
+        });
+
+        it("is kept by a page that couldn't save it, whose storage holds an older copy", async () => {
+          const storage = memoryStorage();
+          const b = await unconfirmed({ storage });
+          const { setItem } = storage;
+          storage.setItem = () => {
+            throw new DOMException("full", "QuotaExceededError");
+          };
+          b.relay.mine(1);
+          expect(await b.checkAgain()).toEqual({ status: "confirmed", txHash: hashOf(1) });
+          storage.setItem = setItem;
+          b.store.takeMoved();
+          expect(b.group()).toMatchObject({ status: "confirmed" });
+        });
       });
 
       it("ended by the other tab, isn't sent again from this one's copy", async () => {
@@ -1161,6 +1214,7 @@ describe("a MANA payment whose answer was lost", () => {
   it("a web3 wallet that sends its own transaction instead lets the relayed payment go first, so it can't be sent again", async () => {
     const b = await browser({ session: web3() });
     b.relay.fate = "refuse";
+    b.deps.ctx.payFee = async () => b.wallet;
     let kept: unknown = "unread";
     const asked = b.wallet.request.bind(b.wallet);
     b.wallet.request = async (args) => {

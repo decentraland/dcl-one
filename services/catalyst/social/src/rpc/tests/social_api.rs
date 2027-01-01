@@ -120,6 +120,55 @@ fn error(status: &str, message: &str) -> Value {
     json!({ "error": status, "message": message })
 }
 
+/// A repeat of the request answers a conflict, so its notice is written
+/// although the request ended before the answer.
+#[tokio::test]
+async fn a_friendship_request_that_ends_early_still_tells_the_other_player() {
+    let Some(rig) = Rig::new().await else {
+        return;
+    };
+    let ((me, mine), (_, other)) = (wallet(), wallet());
+    seed_profile(&rig.pool, &mine, "Alice").await;
+    seed_profile(&rig.pool, &other, "Bob").await;
+    let mut held = rig.pool.begin().await.unwrap();
+    crate::rpc::db::lock_friendship_pair(&mut held, &mine, &other)
+        .await
+        .unwrap();
+    let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *held)
+        .await
+        .unwrap();
+    let waits = crate::shared::test_wait::until(async || {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(holder)
+        .fetch_one(&rig.pool)
+        .await
+        .unwrap()
+    });
+    {
+        let body = json!({ "address": other });
+        let mut request =
+            Box::pin(rig.call("POST", "/v1/friendship-requests", Some(&me), Some(body)));
+        tokio::select! {
+            answer = &mut request => panic!("answered while the pair was held: {answer:?}"),
+            waits = waits => assert!(waits),
+        }
+    }
+    held.rollback().await.unwrap();
+    let told = crate::shared::test_wait::until(async || {
+        let kinds: Vec<String> =
+            sqlx::query_scalar("SELECT type FROM social.notifications WHERE address = $1")
+                .bind(&other)
+                .fetch_all(&rig.pool)
+                .await
+                .unwrap();
+        kinds == ["social_service_friendship_request"]
+    });
+    assert!(told.await, "the other player hears of the request");
+}
+
 #[tokio::test]
 async fn every_route_requires_a_signed_fetch_over_its_own_path() {
     let Some(rig) = Rig::new().await else {

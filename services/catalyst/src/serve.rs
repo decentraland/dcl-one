@@ -1649,7 +1649,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         ),
     ));
     presence.spawn_jobs(&jobs);
-    social.notifications.spawn_jobs(&jobs);
+    social
+        .notifications
+        .spawn_jobs(&jobs, storage.denylist().clone());
     comms_stage.gatekeeper.spawn_jobs(&jobs);
     authority::observe(&jobs, &comms_stage.gatekeeper, stage5.scene_host.clone());
     social.media.spawn_jobs(&jobs);

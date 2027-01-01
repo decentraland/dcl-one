@@ -23,6 +23,7 @@ use catalyst::shared::signed_fetch::{
     AUTH_CHAIN_HEADER_PREFIX, AUTH_METADATA_HEADER, AUTH_TIMESTAMP_HEADER, build_payload_v6,
 };
 use catalyst::social::notifications::{Settings, State, router};
+use catalyst::social::rpc::profiles::Profiles;
 
 use crate::db;
 
@@ -138,6 +139,7 @@ async fn the_notification_fixtures_replay_against_the_mounted_router() {
     };
     let state = Arc::new(State::new(
         scratch.pool.clone(),
+        Profiles::new(Some(scratch.pool.clone())),
         Settings {
             admin_token: Some(ADMIN.to_string()),
             ..Settings::default()
@@ -303,6 +305,7 @@ fn inbox_router(pool: &sqlx::PgPool) -> Router {
         "/notifications",
         router(Arc::new(State::new(
             pool.clone(),
+            Profiles::new(None),
             Settings::default(),
             Outbound::for_tests(),
             None,

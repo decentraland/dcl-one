@@ -28,6 +28,7 @@ test("the relay stand-in refuses alternate origins, paths, methods, parameters a
 
 test("every tab and reload shares the same stand-in, including a refused second post", async () => {
   const { isolateRelay, envelope } = await import("./polygon-relay.mts");
+  const { RELAY_MS } = await import("./actor.mts");
   const { AMOY, SEPOLIA } = await import("./places.mts");
   const site = "https://shop.example";
   const address = SEPOLIA.mana;
@@ -68,7 +69,7 @@ test("every tab and reload shares the same stand-in, including a refused second 
       fulfill: async (body: unknown) => { assert.deepEqual(body, relayAnswer("high")); },
       fetch: async (args: unknown) => {
         fetches++;
-        assert.deepEqual(args, { postData: JSON.stringify(route.request().postDataJSON()), maxRedirects: 0, maxRetries: 0, timeout: 60_000 });
+        assert.deepEqual(args, { postData: JSON.stringify(route.request().postDataJSON()), maxRedirects: 0, maxRetries: 0, timeout: RELAY_MS });
         return { status: () => 200, ok: () => true, json: async () => ({ ok: true, txHash: "0x" + "12".repeat(32) }) };
       },
     };

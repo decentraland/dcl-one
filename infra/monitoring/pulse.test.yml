@@ -1,0 +1,62 @@
+rule_files: [pulse.rules.yml]
+evaluation_interval: 1m
+tests:
+  - name: closed admission alerts at once, and a restart clears it
+    interval: 1m
+    input_series:
+      - series: 'pulse_admission_closed{cluster="one",job="catalyst-pulse",instance="a"}'
+        values: '0x4 1x9 0x5'
+      - series: 'pulse_admission_closed{cluster="one",job="catalyst-pulse",instance="b"}'
+        values: '0x20'
+      - series: 'pulse_replay_journal_wait_seconds{cluster="one",job="catalyst-pulse",instance="a"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CatalystPulseAdmissionClosed
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: CatalystPulseAdmissionClosed
+        exp_alerts:
+          - exp_labels: {cluster: one, job: catalyst-pulse, instance: a, team: operators, severity: critical}
+            exp_annotations:
+              summary: 'Pulse on a refuses every new player until it restarts'
+              description: 'A write to its replay journal failed. Fix the volume, then restart Pulse; every player reconnects.'
+      - eval_time: 14m
+        alertname: CatalystPulseAdmissionClosed
+        exp_alerts:
+          - exp_labels: {cluster: one, job: catalyst-pulse, instance: a, team: operators, severity: critical}
+            exp_annotations:
+              summary: 'Pulse on a refuses every new player until it restarts'
+              description: 'A write to its replay journal failed. Fix the volume, then restart Pulse; every player reconnects.'
+      - eval_time: 15m
+        alertname: CatalystPulseAdmissionClosed
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: CatalystPulseReplayJournalStalled
+        exp_alerts: []
+
+  - name: a hung write alerts after a minute, a slow one does not
+    interval: 1m
+    input_series:
+      # Hangs from 3 min and finishes before 9 min.
+      - series: 'pulse_replay_journal_wait_seconds{cluster="one",job="catalyst-pulse",instance="a"}'
+        values: '0x3 60+60x4 0x5'
+      # Ten seconds exactly, and one slow write between two scrapes.
+      - series: 'pulse_replay_journal_wait_seconds{cluster="one",job="catalyst-pulse",instance="b"}'
+        values: '10x14'
+      - series: 'pulse_replay_journal_wait_seconds{cluster="one",job="catalyst-pulse",instance="c"}'
+        values: '0x3 15 0x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CatalystPulseReplayJournalStalled
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: CatalystPulseReplayJournalStalled
+        exp_alerts:
+          - exp_labels: {cluster: one, job: catalyst-pulse, instance: a, team: operators, severity: critical}
+            exp_annotations:
+              summary: 'New players on a wait for a replay journal write that does not finish'
+              description: 'Check the volume that holds the replay journal. Admission resumes when the write finishes.'
+      - eval_time: 9m
+        alertname: CatalystPulseReplayJournalStalled
+        exp_alerts: []

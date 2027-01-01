@@ -115,9 +115,10 @@ test("a refusal still stops other POSTs, sends, frames, navigations and wallet r
   }
 });
 
-test("the Shop's own direct preview frame is aborted without loading it", async () => {
+test("the Shop's direct preview frames are aborted without loading it", async () => {
   const preview = origin + "/avatar-preview/?mode=wearable";
-  for (const dry of [true, false]) {
+  const fallback = "https://wearable-preview.decentraland.zone/?contract=0x1&item=0";
+  for (const dry of [true, false]) for (const preview of [origin + "/avatar-preview/?mode=wearable", fallback]) {
     const h = await setup(dry);
     await h.visit(preview, "GET", undefined, "document", 200, true);
     assert.deepEqual(h.stopped, [preview]);
@@ -126,6 +127,8 @@ test("the Shop's own direct preview frame is aborted without loading it", async 
     assert.deepEqual(h.diagnostics.aborted, dry ? ["avatar-preview"] : []);
   }
   for (const [url, top, child, method, type] of [
+    [fallback, overview, false], [fallback, origin + "/auth/login", true], [fallback, overview, true, "POST"], [fallback, overview, true, "GET", "fetch"],
+    [fallback.replace("https", "http"), overview, true], [fallback.replace("zone/", "zone.other.example/"), overview, true],
     [preview, overview, false], [preview.replace(origin, "https://other.example"), overview, true],
     [preview, origin + "/auth/login", true], [preview, "https://other.example/shop", true],
     [preview + "x", overview, true, "POST"], [preview, overview, true, "GET", "fetch"],
