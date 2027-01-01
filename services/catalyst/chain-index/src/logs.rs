@@ -24,7 +24,9 @@
 //! - every request a window sends counts, as it goes out: those that narrow
 //!   its range and an address-count refusal after them included.
 
+mod kept;
 mod timestamps;
+pub use kept::keeps_logs;
 pub(crate) use timestamps::Outcome as TimestampOutcome;
 pub use timestamps::TimestampFlights;
 

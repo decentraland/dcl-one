@@ -2653,7 +2653,10 @@ async fn the_indexer_catches_up_under_a_budget_resumes_after_a_kill_and_publishe
         "{out:?}"
     );
     assert_eq!(out.rpc_sends, chain.requests.load(Ordering::SeqCst));
-    assert_eq!(out.rpc_sends, 6, "head, two log attempts and three headers");
+    assert_eq!(
+        out.rpc_sends, 8,
+        "head, the two reads that check the old logs, two log attempts and three headers"
+    );
     let row = cursor(&db.pool, NETWORK_MAINNET).await.unwrap().unwrap();
     assert_eq!(row.last_block, out.indexed_to);
     assert!(
@@ -3391,6 +3394,50 @@ async fn a_replay_deletes_an_unanswered_event_only_on_a_readable_header_of_its_b
     // The blooms rule all three out.
     publish(&replay, &ctx).await;
     assert_eq!(stored_index(&db.pool).await, sound);
+    db.drop().await;
+}
+
+/// An endpoint that dropped its old logs answers their blocks with none. An
+/// index that reads its history from the start, here after a rewind with no
+/// checkpoint to go back to, waits for an endpoint that has them.
+#[tokio::test]
+async fn a_rewound_index_is_not_published_from_an_endpoint_without_old_logs() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let (chain, state) = published_index(&db, &ctx).await;
+    let owned = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM land_authz.token_right WHERE owner IS NOT NULL",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    };
+    let before = owned().await;
+    sqlx::query(
+        "UPDATE land_authz.index_cursor SET checkpoint_block = NULL, checkpoint_hash = NULL, last_block_hash = '0xdead'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    chain.pruned_below.store(START + 480, Ordering::SeqCst);
+    let state = state(None);
+    let rewound = indexer::run_pass(&state, &ctx).await.unwrap();
+    assert!(rewound.reorg_rewound_to.is_some());
+    for _ in 0..2 {
+        let refused = indexer::run_pass(&state, &ctx).await.unwrap_err();
+        assert!(
+            refused.to_string().contains("does not serve the logs"),
+            "{refused:#}"
+        );
+        assert!(state.ready_snapshot().await.is_none());
+    }
+    chain.pruned_below.store(0, Ordering::SeqCst);
+    indexer::run_pass(&state, &ctx).await.unwrap();
+    assert!(state.ready_snapshot().await.is_some());
+    assert_eq!(owned().await, before);
     db.drop().await;
 }
 

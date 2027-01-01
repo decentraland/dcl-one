@@ -15120,7 +15120,14 @@ the range's answer left out. Otherwise the pass writes nothing and fails with
 an error that names the event, and the replay goes on once the endpoint serves
 the logs of that block. These requests count in
 `LAND_AUTHZ_INDEX_REQUESTS_PER_PASS`; the first block of a range is checked
-even when they are spent. Its duration is not measured. Completeness check: `SELECT
+even when they are spent. Its duration is not measured.
+An index that holds no event from its next block on, as at first or after a
+rewind, has nothing to compare an answer with, and an endpoint that dropped
+its old logs answers a range with none and no error. So a pass that starts
+there, 100 blocks or more behind the head, first checks the endpoint: the logs
+it answers for the oldest of the next 100 blocks with a log must make up that
+block's `logsBloom`. Otherwise the pass fails and indexes nothing. These two
+requests are outside the allowance. Completeness check: `SELECT
 min(block_number) FROM land_authz.estate_data_event` is at or below the
 first `CreateEstate` block.
 

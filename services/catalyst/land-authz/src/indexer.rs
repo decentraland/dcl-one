@@ -51,6 +51,7 @@ use super::events::{
 use super::{KIND_ADD_LAND, KIND_REMOVE_LAND, KIND_TRANSFER, LandAuthzState, Settings};
 use crate::jobs::JobContext;
 
+use crate::chain_index::logs::keeps_logs;
 use crate::chain_index::rpc::{BlockHeader, HEADER_BATCH, RpcLog, hex_to_i64};
 use crate::chain_index::rpc::{Rpc, RpcCost, RpcError};
 use crate::shared::casts::{RowCount, len_i64, saturating_i64};
@@ -2868,6 +2869,22 @@ async fn run_pass_to_publication(
     let from = u64::try_from(row.last_block + 1)
         .with_context(|| format!("cursor block {} is below the start", row.last_block))?;
     if from <= target {
+        // An endpoint without the old logs answers their blocks with none. A
+        // stored event shows it ([`check_unanswered`]), so this asks only when
+        // none is stored from here on, and not near the head. The requests are
+        // not the walk's, so they never use up a small allowance.
+        let behind = usize::try_from(target - from).is_ok_and(|blocks| blocks >= HEADER_BATCH);
+        if behind && !holds_events(pool, (row_block(from), row_block(target))).await? {
+            let kept = keeps_logs(&rpc, from, target)
+                .await
+                .context("checking that the endpoint keeps old logs")?;
+            if !kept.value {
+                bail!(
+                    "the endpoint does not serve the logs from block {from}; nothing was indexed. \
+                     Set ETH_RPC_URL to one that does"
+                );
+            }
+        }
         sync_range(
             state,
             &rpc,

@@ -1843,6 +1843,7 @@ dependencies = [
 name = "catalyst-chain-index"
 version = "0.1.0"
 dependencies = [
+ "alloy-primitives",
  "anyhow",
  "async-trait",
  "axum",
