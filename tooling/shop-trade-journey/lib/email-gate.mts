@@ -69,7 +69,7 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
   /** The calls sent in this run, in order. */
   const calls: string[] = [];
   let trade: { terms: ReturnType<typeof offerTerms>; step: TestnetWallet["allows"]; signature: Hex; posted: boolean } | undefined;
-  const reservations: { hash: Hex; cost: bigint }[] = limits.audit?.attempts ?? [];
+  const reservations: { hash: Hex; cost: bigint; gas?: bigint }[] = limits.audit?.attempts ?? [];
   const ready = () => !closed && !signing && !trading && limits.clear?.() !== false;
   async function settled() {
     if (wallet.lost || reservations.length !== wallet.sent.length || wallet.submissions !== reservations.length) throw new Error("email-submission-missing");
@@ -177,7 +177,7 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
         if (!ready() || wallet.holds || wallet.chainId() !== SEPOLIA.chain.id) throw new Error("email-release-refused");
         approved = undefined;
         wallet.onDispatched?.(expected.hash, "wallet");
-        reservations.push({ hash: expected.hash, cost: expected.tx.gas * expected.tx.maxFeePerGas });
+        reservations.push({ hash: expected.hash, cost: expected.tx.gas * expected.tx.maxFeePerGas, gas: expected.tx.gas });
         calls.push(decodeFunctionData({ abi: CALLS, data: expected.tx.data }).functionName);
         wallet.submissions++;
         nonce++;

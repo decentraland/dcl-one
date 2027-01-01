@@ -66,7 +66,7 @@ export type SignedTrade = { usageKey?: Hex; what: string; contract: Hex; signatu
 
 /** The first line of the message a sign-in signs. It binds nothing on a chain, and only a sign-in may ask for it. */
 const LOGIN = "Decentraland Login";
-/** The most gas that one transaction may have, over twice what the dearest of the Shop's takes. */
+/** The most gas that one transaction may ask for. The dearest of the Shop's, the rent of a LAND, uses about 1,085,000. */
 const MOST_GAS = 2_000_000n;
 export const cappedGas = (gas: bigint): bigint => {
   if (gas > MOST_GAS) throw new WalletRefusal(`refused: a transaction that may take ${gas} gas, over the most that one of the Shop's needs`);
