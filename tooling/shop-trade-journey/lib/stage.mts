@@ -1,19 +1,23 @@
 // The problems a scenario stages: one answer of the site replaced in one window, before the page reads it. None of
 // it reaches the site, but for what an account by email signs, which the site signs for it.
 import type { Page, Route } from "playwright-core";
-import { encodeFunctionData, erc20Abi, erc721Abi, pad, toHex, type Hex } from "viem";
+import { concatHex, encodeFunctionData, erc20Abi, erc721Abi, keccak256, pad, parseAbi, toHex, type Hex } from "viem";
 import { armSimulation } from "./relay-access.mts";
 import { guarded } from "./browser.mts";
 import { AMOY_CREDITS_MANAGER } from "./contracts.mts";
 import { CREDIT, issued } from "./credits.mts";
+import type { ChainClient } from "./funding.mts";
 import { AMOY, type Place } from "./places.mts";
 import { untraced } from "./evidence.mts";
-import type { Person } from "./scenarios.mts";
+import type { Context, Person } from "./scenarios.mts";
 import type { Item, Token } from "./shop.mts";
 
 type Json = Record<string, unknown>;
 /** Where a page asks for the price and the stock of what it sells. */
 export const OFFERS = /\/v1\/purchase-offers$/;
+
+/** The token that a page was last told somebody holds: see `seesOwner`. */
+const HELD = new WeakMap<Page, { token: Token; owner: string }>();
 
 /**
  * Replaces the answers to the page's requests to `path` with what `change` makes of the real ones, until the function it
@@ -24,6 +28,12 @@ export async function stage(page: Page, path: RegExp | ((url: URL) => boolean), 
   const matches = (url: URL) => (typeof path === "function" ? path(url) : path.test(url.pathname));
   const handler = guarded(async (route: Route) => {
     if (typeof change !== "function") return route.fulfill({ status: change.status, json: { ok: false, message: "staged by the test" } });
+    // A page that was told who holds a token is still told so here: this answers instead of what told it.
+    const held = HELD.get(page);
+    if (held && /\/v1\/nfts$/.test(new URL(route.request().url()).pathname)) {
+      const body = await nftsAsHeld(route, held.token, held.owner);
+      return body ? route.fulfill({ status: 200, json: change(body) }) : route.abort();
+    }
     const real = await route.fetch();
     const body = (await real.json().catch(() => null)) as Json | null;
     return real.ok() && body ? route.fulfill({ status: 200, json: change(body) }) : route.fulfill({ response: real });
@@ -119,6 +129,7 @@ export async function nftsAsHeld(route: Route, token: Token, owner: string): Pro
 }
 /** The page of `x` sees that `owner` holds `token`, whoever does. */
 export async function seesOwner(x: Person, at: Place, token: Token, owner: Hex): Promise<void> {
+  HELD.set(x.page, { token, owner });
   await x.page.route((url) => /\/v1\/nfts$/.test(url.pathname), guarded(async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
     const body = await nftsAsHeld(route, token, owner);
@@ -126,6 +137,56 @@ export async function seesOwner(x: Person, at: Place, token: Token, owner: Hex):
   }));
   const asked = encodeFunctionData({ abi: erc721Abi, functionName: "ownerOf", args: [BigInt(token.tokenId)] }).toLowerCase();
   await seesOnChain(x, at, (to, data) => (to === token.contract.toLowerCase() && data.toLowerCase() === asked ? pad(owner, { size: 32 }) : null));
+}
+const RECORDS = parseAbi(["function registry() view returns (address)", "function domainNameHash() view returns (bytes32)", "function owner(bytes32 node) view returns (address)", "function reclaim(uint256 tokenId, address owner)"]);
+/** What handing over a NAME's record and the NAME take, near enough for a review that nobody pays. */
+const NAME_GAS = { record: 60_000n, transfer: 120_000n };
+/** After `seesOwner`: the page of `x` also sees that it controls the NAME's ENS record, and gets an answer where it asks what
+ * the two calls that give the NAME to `to` would take. The node refuses both for an account that doesn't hold it. */
+export async function seesNameRecord(x: Person, at: Place, name: Token, to: Hex, chain: ChainClient): Promise<void> {
+  const contract = name.contract.toLowerCase() as Hex;
+  const id = BigInt(name.tokenId);
+  const [registry, domain] = await Promise.all([
+    chain.readContract({ address: contract, abi: RECORDS, functionName: "registry" }),
+    chain.readContract({ address: contract, abi: RECORDS, functionName: "domainNameHash" }),
+  ]);
+  const node = keccak256(concatHex([domain, toHex(id, { size: 32 })]));
+  const asked = encodeFunctionData({ abi: RECORDS, functionName: "owner", args: [node] }).toLowerCase();
+  await seesOnChain(x, at, (where, data) => (where === registry.toLowerCase() && data.toLowerCase() === asked ? pad(x.address, { size: 32 }) : null));
+  const gas = new Map([
+    [encodeFunctionData({ abi: RECORDS, functionName: "reclaim", args: [id, to] }).toLowerCase(), NAME_GAS.record],
+    [encodeFunctionData({ abi: erc721Abi, functionName: "safeTransferFrom", args: [x.address, to, id] }).toLowerCase(), NAME_GAS.transfer],
+  ]);
+  await x.page.route((url) => at.rpc.test(url.origin + url.pathname), guarded((route) => {
+    const call = route.request().method() === "POST" ? route.request().postDataJSON() as { id?: unknown; method?: string; params?: { from?: string; to?: string; data?: string }[] } | null : null;
+    const tx = call?.method === "eth_estimateGas" ? call.params?.[0] : undefined;
+    const takes = tx?.from?.toLowerCase() === x.address.toLowerCase() && tx.to?.toLowerCase() === contract ? gas.get(tx.data?.toLowerCase() ?? "") : undefined;
+    return takes ? route.fulfill({ json: { jsonrpc: "2.0", id: call!.id, result: toHex(takes) } }) : route.fallback();
+  }));
+}
+/** What My store reads of a creator, and the parameter that names it. */
+const BY_CREATOR: Record<string, string> = { "/shop-api/v1/collections": "creator", "/shop-api/v3/catalog/items": "creator", "/shop-api/v1/coupons": "signer" };
+/** The page of `x` sees what `creator` made as its own: its collections, their items and its discounts. `reads`: what the
+ * Builder tells that creator alone, which My store's buttons come from. */
+export async function seesAsCreator(x: Person, creator: Hex, reads: NonNullable<Context["creatorReads"]>): Promise<void> {
+  if (!x.wallet.holds) throw new Error("who made a collection is only staged in a run that sends nothing");
+  const [own, real] = [x.address.toLowerCase(), creator.toLowerCase()];
+  const asOwn = (body: string) => body.replace(new RegExp(real, "gi"), own);
+  const builder = (url: URL) => /^\/builder-api\/v1\/(0x[\da-f]{40})\/(items|collections)$/i.exec(url.pathname);
+  await x.page.route((url) => builder(url)?.[1]!.toLowerCase() === own, guarded(async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const url = new URL(route.request().url());
+    return route.fulfill({ status: 200, contentType: "application/json", body: asOwn(JSON.stringify(await reads(builder(url)![2] as "items" | "collections", url.search))) });
+  }));
+  const asks = (url: URL) => Object.hasOwn(BY_CREATOR, url.pathname) && url.searchParams.get(BY_CREATOR[url.pathname]!)?.toLowerCase() === own;
+  await x.page.route(asks, guarded(async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const url = new URL(route.request().url());
+    url.searchParams.set(BY_CREATOR[url.pathname]!, real);
+    const answer = await route.fetch({ url: url.href });
+    if (!answer.ok()) return route.fulfill({ response: answer });
+    return route.fulfill({ status: 200, contentType: "application/json", body: asOwn(await answer.text()) });
+  }));
 }
 /** Only this account's fee balance, in a window that cannot send. */
 export async function seesGasBalance(x: Person, at: Place, wei: bigint) {
