@@ -79,7 +79,7 @@ class BevyTestBinTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'missing on disk'):
             mod.resolve_lib_test(self.log, 'common')
 
-    def parallel_run(self, script, avatar_status=0, *, backtrace=None):
+    def parallel_run(self, script, avatar_status=0, *, backtrace=None, stdout=subprocess.PIPE):
         self.write_messages(self.artifact(name='avatar'))
         if avatar_status:
             with self.bin.open('a') as f:
@@ -91,7 +91,7 @@ class BevyTestBinTests(unittest.TestCase):
         return subprocess.run(
             [sys.executable, str(ROOT / 'tooling/bevy-test-bin.py'), '--parallel-avatar', str(self.log),
              'bash', '-ec', 'runner="$CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"\n' + script],
-            capture_output=True, text=True, timeout=15, env=env,
+            stdout=stdout, stderr=subprocess.PIPE, text=True, timeout=15, env=env,
         )
 
     @unittest.skipUnless(os.name == 'posix', 'Bash runner')
@@ -149,21 +149,17 @@ class BevyTestBinTests(unittest.TestCase):
         result = self.parallel_run('"$runner" "$AVATAR_TEST" --test-threads=1\nsleep 1\necho workspace done')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertLess(result.stdout.index('workspace done'), result.stdout.index('Avatar library tests'))
-        self.assertIn('avatar stderr', result.stdout)
+        self.assertLess(result.stdout.index('Avatar library tests'), result.stdout.index('avatar stderr'))
 
     @unittest.skipUnless(os.name == 'posix', 'Bash runner')
     def test_parallel_avatar_prints_failure_while_cargo_still_runs(self):
-        self.write_messages(self.artifact(name='avatar'))
-        with self.bin.open('a') as f:
-            f.write('raise SystemExit(23)\n')
         out = self.root / 'out'
         # The workspace succeeds only after it sees the avatar report in the helper's own output.
-        script = f'''"$CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER" "$AVATAR_TEST" --test-threads=1
-            for _ in {{1..100}}; do grep -q 'Avatar library tests' "{out}" && exit 0; sleep .1; done; exit 9'''
         with out.open('w') as stdout:
-            result = subprocess.run([sys.executable, str(ROOT / 'tooling/bevy-test-bin.py'), '--parallel-avatar',
-                                     str(self.log), 'bash', '-ec', script], stdout=stdout, stderr=subprocess.PIPE,
-                                    text=True, timeout=15)
+            result = self.parallel_run(f'''
+                "$runner" "$AVATAR_TEST" --test-threads=1
+                for _ in {{1..100}}; do grep -q 'Avatar library tests' "{out}" && exit 0; sleep .1; done; exit 9
+            ''', avatar_status=23, stdout=stdout)
         self.assertEqual(result.returncode, 23, result.stderr)
 
     def test_parallel_avatar_requires_a_command_and_the_manifest_dir(self):
