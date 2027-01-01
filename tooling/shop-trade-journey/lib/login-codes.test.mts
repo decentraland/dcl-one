@@ -29,7 +29,7 @@ test("a fourth code waits until the first is out of the count, whatever the tag"
 test("after a refusal the next one waits for the oldest that is known", () => inFolder(async (ask, at) => {
   await ask();
   at.now += 60_000;
-  (await ask()).refused();
+  await (await ask()).refused();
   at.now += 20_000;
   await ask();
   assert.equal(at.now, 1_000_000 + WINDOW);
@@ -40,9 +40,27 @@ test("after a refusal the next one waits for the oldest that is known", () => in
 test("a refusal still waits, and ends, when the count was removed meanwhile", () => inFolder(async (ask, at, dir) => {
   const turn = await ask();
   rmSync(join(dir, readdirSync(dir)[0]!));
-  turn.refused();
+  await turn.refused();
   await ask();
   assert.equal(at.now, 1_000_000 + WINDOW);
+}));
+
+test("a code that was never asked for leaves the count", () => inFolder(async (ask, at) => {
+  await ask(); await ask();
+  await (await ask()).unused();
+  await ask();
+  assert.equal(at.now, 1_000_000);
+  await ask();
+  assert.equal(at.now, 1_000_000 + WINDOW);
+}));
+
+test("runs that ask together are all counted, and a lock left behind is named", () => inFolder(async (ask, at, dir) => {
+  await Promise.all([ask(), ask(), ask()]);
+  const file = readdirSync(dir)[0]!;
+  assert.equal(JSON.parse(readFileSync(join(dir, file), "utf8")).asked.length, 3);
+  assert.deepEqual(readdirSync(dir), [file]);
+  writeFileSync(join(dir, file + ".lock"), "");
+  await assert.rejects(ask(), /remove the .lock file/);
 }));
 
 test("a count that can't be read stops the login", () => inFolder(async (ask, _, dir) => {

@@ -37,9 +37,9 @@ export function validate(t: Pins, id: string, origin: string) {
     need(BigInt(t.token) > 0n && String(BigInt(t.token) >> 216n) === t.items[0], "token selection");
   if (["UC-14c", "UC-15c"].includes(id)) need(digest.test(t.orderHash), "listing hash");
   if (cardCase(id)) need(t.freeCents === 0, "Credits balance");
-  if (id === "UC-04e" || id === "UC-01i") need(Object.values(t.nonces).every(n => n === 0), "initial contract nonces");
+  if (id === "UC-04e") need(Object.values(t.nonces).every(n => n === 0), "initial contract nonces");
   if (id === "UC-04e") need(!t.store && !t.market && !t.operator && BigInt(t.manaWei) === 0n, "card account permissions or MANA balance");
-  if (id === "UC-01i") need(!t.store && !t.market && !t.operator, "initial permissions");
+  if (id === "UC-01i") need(!t.store, "Store permission still on");
   if (id === "UC-07h" || id === "UC-21f") need(t.store, "Store permission");
   if (id === "UC-11g") need(!t.market, "marketplace permission");
   if (id === "UC-16h" || id === "UC-17c") need(t.market, "marketplace permission");

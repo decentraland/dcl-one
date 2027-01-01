@@ -1782,3 +1782,9 @@ test("a visitor who isn't signed in finds what buys under its own name", async (
   assert.ok(await sees(["detail-not-for-sale"], "", "remove"));
   assert.ok(!await sees(["detail-not-for-sale"], "", "list"));
 });
+
+test("UC-01i starts again on an account that was used, while the Store grant is off", () => {
+  const used = { ...pins(), nonces: { mana: 2, market: 3, collection: 2, store: 2, credits: 2 }, operator: true, market: true, marketWei: String(2n ** 256n - 1n) };
+  assert.ok(validate(used, "UC-01i", origin));
+  assert.throws(() => validate({ ...used, store: true, storeWei: String(2n ** 256n - 1n) }, "UC-01i", origin), /Store permission/);
+});
