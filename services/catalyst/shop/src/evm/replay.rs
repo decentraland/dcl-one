@@ -67,6 +67,16 @@ fn checkout_retry(chain: u64, tx: &TransactionData) -> Option<i32> {
     sale.then_some(15 * 60)
 }
 
+/// Serialize a wallet's admissions and reservations until the transaction ends.
+/// The prefix keeps it apart from the locks other parts take on its address.
+pub(super) async fn lock_wallet(conn: &mut sqlx::PgConnection, wallet: &str) -> sqlx::Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('relay-quota:' || $1))")
+        .bind(wallet)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 impl SignedCall {
     /// Serialize admission on the quota wallet, before any mutable check can
     /// answer not_sent while another replica is still validating this call.
@@ -87,10 +97,7 @@ impl SignedCall {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             .execute(&mut *db)
             .await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
-            .bind(tx.from.to_ascii_lowercase())
-            .execute(&mut *db)
-            .await?;
+        lock_wallet(&mut db, &tx.from.to_ascii_lowercase()).await?;
         let prior: Option<(Option<String>, bool)> = sqlx::query_as(
             "SELECT CASE WHEN r.accepted THEN t.tx_hash END,
                     COALESCE(r.retry_after <= timezone('UTC',statement_timestamp()),false)

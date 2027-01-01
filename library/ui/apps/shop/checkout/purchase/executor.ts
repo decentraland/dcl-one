@@ -28,6 +28,7 @@ import type { CartStore } from "@shop/cart/store";
 import type { GroupFailure, GroupProgress, PurchaseState, SignedPayment } from "@shop/model/purchase";
 import { isIapMode } from "../../iap";
 import { authorizeUsdCreditGroup, creditOrigin, cancelUsdIntents, type NamedAuthorization, type SignedSession } from "@shop/credits/credits";
+import { noteEndedCredits } from "@shop/credits/endedCredits";
 import { gaslessEnabled } from "../chain/config";
 import { deadline, type ManaEvidence } from "../chain/manaEvidence";
 import { GaslessUnavailableError, isGaslessUnavailable, isSignatureDeclined, provedNotSent, readMetaTxNonce, relaySignedMetaTransaction, type SignedCall } from "../chain/metatx";
@@ -292,10 +293,13 @@ const walletMayHaveSent = (e: unknown): boolean => !isWalletRefusal(e) && !wasRe
 /** The wallet's words for a transaction it didn't send, with no code to prove it: enough for what the buyer reads. */
 const walletSaysUnsent = (e: unknown): boolean => /insufficient funds|user (rejected|denied)/i.test((e as { message?: string } | null)?.message ?? "");
 
-async function release(deps: CheckoutDeps, salts: string[]): Promise<string[]> {
+/** `mayStillBuy`: nobody knows that nothing was sent, or will be: the credit isn't said to come back (credits/endedCredits). */
+async function release(deps: CheckoutDeps, salts: string[], mayStillBuy = false): Promise<string[]> {
   const guard = deps.guard;
   const free = guard ? salts.filter((s) => !guard.mayBeConsumed(s) && !guard.isInFlight(s)) : salts;
   if (free.length === 0) return [];
+  // Whatever the node answers: until they expire it may still hold them.
+  if (!mayStillBuy) noteEndedCredits(free);
   try {
     await cancelUsdIntents(free, deps.ctx.client);
     return free;
@@ -577,7 +581,8 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
   if (!checkpoint(() => deps.onAuthorized?.({ id: creditId, expiresAt: Math.floor(Number(auth.credit.expiresAt)) }))) {
     const failure: GroupFailure = { kind: "refused", message: "This browser couldn't keep a record of this purchase, so it wasn't sent. Nothing was charged." };
     dispatchSafe(store, keyId, { type: "failed", failure });
-    return { status: "failed", failure, released: await release(deps, [creditId]) };
+    // Its request is still remembered: another try is given this same credit.
+    return { status: "failed", failure, released: await release(deps, [creditId], true) };
   }
   dispatchSafe(store, keyId, authorized);
   // From here the credit may be spent or given back, and the node would still answer its id with it.
@@ -728,10 +733,11 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
     // answered may be some other transaction's, while this purchase's own can still land. Nothing is released here.
     if ((split || kept) && isRevertedTxError(e) && txHash) return { status: "pending", txHash };
     if (isRevertedTxError(e) && txHash) {
+      // A relayed call that reverted spent no nonce, and can still run until its credit expires; the wallet's own can't.
       guard.reverted(txHash);
       const failure: GroupFailure = { kind: "reverted", message: "The transaction failed on-chain and nothing was bought. The Credits held for it are released once the authorization expires and that is confirmed on chain." };
       dispatchSafe(store, keyId, { type: "failed", failure });
-      return { status: "failed", failure, released: await release(deps, [creditId]) };
+      return { status: "failed", failure, released: await release(deps, [creditId], !walletHandedOff) };
     }
     if (isSettlementPending(e) || isPendingTxError(e) || isMetaTxPending(e)) return { status: "pending", txHash };
     if (isGaslessUnavailable(e) && e.reason === "relayer-unreachable" && handedOff) {
@@ -757,7 +763,9 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
     const limit = isGaslessUnavailable(e) && provedNotSent(e) ? relayLimitText(e) : null;
     if (limit || payable(e)) Object.assign(failure, { feeFreeUnavailable: true, ...(limit ? { feeFreeNote: limit } : {}) });
     dispatchSafe(store, keyId, { type: "failed", failure });
-    return { status: "failed", failure, ...leftForLater(e), released: await release(deps, [creditId]) };
+    // Once handed over, only an answer that proves it wasn't sent says that it can't buy any more.
+    const ended = !handedOff || isWalletRefusal(e) || wasRefusedBeforeWallet(e) || provedNotSent(e);
+    return { status: "failed", failure, ...leftForLater(e), released: await release(deps, [creditId], !ended) };
   }
 }
 
@@ -1153,7 +1161,8 @@ async function endReverted(deps: CheckoutDeps, progress: GroupProgress): Promise
     if (moved) return moved;
     const failure: GroupFailure = { kind: "reverted", message: REVERTED };
     dispatchSafe(store, keyId, { type: "failed", failure });
-    const released = progress.key.method === "credits" ? await release(deps, progress.creditIds) : [];
+    // What is kept doesn't say who sent it, and a relayed call that reverted can still run.
+    const released = progress.key.method === "credits" ? await release(deps, progress.creditIds, true) : [];
     return { status: "failed", failure, released };
   } finally {
     if (lock?.kind === "held") lock.release();
@@ -1412,7 +1421,8 @@ async function creditStillHeld({ store, manaEvidence }: CheckoutDeps, progress: 
  */
 export async function releaseAuthorizing(deps: CheckoutDeps, state: PurchaseState): Promise<PurchaseState> {
   const plan = resumePlan(state);
-  if (plan.release.length) await release(deps, plan.release);
+  // Another tab may be asking the wallet to sign one of them.
+  if (plan.release.length) await release(deps, plan.release, true);
   const next = prepareResume(state);
   deps.store.replaceCheckout(next);
   return next;

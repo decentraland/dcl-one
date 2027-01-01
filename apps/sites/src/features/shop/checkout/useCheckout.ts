@@ -18,6 +18,7 @@ import { presentPayment, presentUnpriced, shownRule, type PaymentPresentation } 
 import { ruleFor } from "@shop/payment/rule";
 import { assetKindOf } from "@shop/discovery/cardPrice";
 import { subscribeWallet, TRANSIENT_DISCONNECT_CODE } from "@web-core/auth/wallet-events";
+import { creditsBalanceKey } from "@shop/credits/balance-query";
 import { cancelUsdIntents, type UsdBalance } from "@shop/credits/credits";
 import { manaRelayed, readCreditsAgain, shownManaBalance, useBalance, useManaBalance } from "../credits/hooks";
 import { bindTopUpReturn, stashCartTopUp, takePressedCart } from "../credits/returns";
@@ -466,7 +467,11 @@ export function useCheckout(
   const [results, setResults] = useState<Record<string, GroupResult>>({});
   const [running, setRunning] = useState(false);
   const [settling, setSettling] = useState(false);
-  const [topUp, setTopUp] = useState<{ shortCents: UsdCents } | null>(null);
+  // How many times the balance was read, whatever the clock says (`dataUpdatedAt` below draws this again at each read).
+  const balanceReads = () => qc.getQueryState(creditsBalanceKey(account))?.dataUpdateCount ?? 0;
+  const [topUp, setTopUp] = useState<{ shortCents: UsdCents; requiredCents: number; reads: number } | null>(null);
+  // The node said the Credits fall short, and a balance read since covers it (those on hold came back): no longer short.
+  const toppedUpSince = topUp !== null && !!balance && balanceQuery.dataUpdatedAt > 0 && balanceReads() > topUp.reads && balance.balanceCents >= topUp.requiredCents;
   const [approval, setApproval] = useState<PendingApproval | null>(null);
   const [settlementIssues, setSettlementIssues] = useState<CheckoutView["settlementIssues"]>(null);
   const guard = useRef(createSpendGuard());
@@ -961,7 +966,7 @@ export function useCheckout(
         setResults((prev) => ({ ...prev, [group.keyId]: result }));
         if (result.status === "failed" && result.topUp) {
           const short = Math.max(0, result.topUp.requiredCents - result.topUp.balanceCents);
-          setTopUp({ shortCents: short as UsdCents });
+          setTopUp({ shortCents: short as UsdCents, requiredCents: result.topUp.requiredCents, reads: balanceReads() });
         }
       }, { whole });
       finish(runnable, next, resolved);
@@ -1188,7 +1193,7 @@ export function useCheckout(
     summary: checkout ? checkoutSummary(checkout) : null,
     results,
     settlementIssues,
-    topUp: topUp ?? (partition?.creditsShort ? { shortCents: partition.creditsShort } : null),
+    topUp: (toppedUpSince ? null : topUp) ?? (partition?.creditsShort ? { shortCents: partition.creditsShort } : null),
     approval,
     fee,
     running,

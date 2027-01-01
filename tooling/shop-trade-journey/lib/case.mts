@@ -6,6 +6,7 @@ import type { StepTools } from "./evidence.mts";
 import { isSet, permit, type Permission } from "./direct.mts";
 import { AMOY } from "./places.mts";
 import { inMyItems, PAGE_MS, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
+import { seenByShop } from "./shop-node.mts";
 import { appears, catalogue, text, type Item, type ItemRow, type Token } from "./shop.mts";
 import { seesAllowance, seesMana, seesOnChain } from "./stage.mts";
 
@@ -22,6 +23,7 @@ export const DOLLARS = "dollar prices, which can't be checked on this site";
 export async function startsWith(c: Context, x: Person, p: Permission, on: boolean): Promise<string> {
   const changed = c.gas && (await permit(c, x, p, on));
   if (!c.gas && !(await isSet(c, x, p, on))) throw new Error(`the permission isn't fully ${on ? "on" : "off"}`);
+  if (changed) await seenByShop(c.chain, `${x.name}'s permission`, (chain) => isSet({ ...c, chain }, x, p, on));
   return `The permission is ${on ? "on" : "off"}${changed ? ", which it wasn't before" : ""}`;
 }
 /** `x` starts with, or without, the permission for a contract to spend its MANA. */

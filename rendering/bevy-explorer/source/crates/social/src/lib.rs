@@ -523,12 +523,12 @@ fn init_social_client(
         // Drop the old handler (and its event channels) before opening a new
         // connection so the old async task observes its channels closed and tears
         // down its WS, rather than overlapping with the new one.
-        // the same account keeps its blocks across the rebuild
+        // the same account keeps its blocks, requests and DM privacy across the rebuild
         let carried = social
             .0
             .take()
             .filter(|_| !wallet.is_changed())
-            .map(|old| (old.blocked, old.blocked_by, old.has_snapshot));
+            .map(SocialClientHandler::into_carried);
         *friends = None;
         *connectivity = None;
         *block_updates = None;
@@ -570,10 +570,8 @@ fn init_social_client(
             },
         );
         social.0 = client;
-        if let (Some(client), Some((blocked, blocked_by, has_snapshot))) =
-            (social.0.as_mut(), carried)
-        {
-            client.carry_blocks(blocked, blocked_by, has_snapshot);
+        if let (Some(client), Some(carried)) = (social.0.as_mut(), carried) {
+            client.carry(carried);
         }
         *friends = Some(f_rx);
         *connectivity = Some(conn_rx);
@@ -1136,7 +1134,7 @@ fn handle_social_requests(mut events: EventReader<SystemApi>, mut social: ResMut
                         IoTaskPool::get()
                             .spawn(async move {
                                 let result = match rx.await {
-                                    Ok(Ok(profiles)) => profiles
+                                    Ok(Ok(profiles)) => Ok(profiles
                                         .iter()
                                         .map(|profile| BlockedUserData {
                                             address: profile.address.clone(),
@@ -1147,21 +1145,22 @@ fn handle_social_requests(mut events: EventReader<SystemApi>, mut social: ResMut
                                                 .clone(),
                                             name_color: convert_name_color(&profile.name_color),
                                         })
-                                        .collect(),
-                                    _ => Vec::new(),
+                                        .collect()),
+                                    Ok(Err(e)) => Err(e),
+                                    Err(_) => Err("channel closed".to_string()),
                                 };
                                 sx.send(result);
                             })
                             .detach();
                     }
                     None => {
-                        sx.send(Vec::new());
+                        sx.send(Err("social not initialized".to_string()));
                     }
                 }
             }
             #[cfg(not(feature = "social"))]
             SystemApi::GetBlockedUsers(sx) => {
-                sx.send(Vec::new());
+                sx.send(Err("social not available".to_string()));
             }
             #[cfg(feature = "social")]
             SystemApi::GetBlockingStatus(sx) => {
@@ -1467,7 +1466,8 @@ pub struct ConnectivityEvent {
     pub status: i32,
 }
 
-/// Someone blocked / unblocked the local user.
+/// Someone blocked / unblocked the local user, or a block in either direction changed while the
+/// client was disconnected. `is_blocked` tells whether they block the local user now.
 #[derive(Event, Clone)]
 pub struct BlockUpdateEvent {
     pub address: String,

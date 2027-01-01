@@ -49,6 +49,7 @@ use sqlx::PgPool;
 use crate::auth::eip1654::Eip1654Validator;
 use crate::http::Outbound;
 use crate::jobs::{Jobs, PeriodicCfg};
+use crate::rpc::profiles::Profiles;
 use crate::shared::notifications::KEY_REFUSED;
 
 pub use email::EmailConfig;
@@ -165,14 +166,17 @@ pub struct State {
 pub type SharedState = Arc<State>;
 
 impl State {
+    /// `profiles` is the reader the communities use: what it reads is kept where their lists look.
     pub fn new(
         pool: PgPool,
+        profiles: Profiles,
         settings: Settings,
         http: Outbound,
         eip1654: Option<Arc<dyn Eip1654Validator>>,
     ) -> Self {
         Self {
             store: NotificationsStore::new(pool.clone())
+                .with_profiles(profiles)
                 .with_broadcast_horizon(settings.broadcast_horizon),
             email: email::EmailSender::new(settings.email.clone(), http.clone())
                 .with_domain_cache(pool)
@@ -389,6 +393,7 @@ mod delivery_registration_tests {
         for broadcast_horizon in [None, Some(Duration::from_secs(86400))] {
             let state = Arc::new(State::new(
                 PgPool::connect_lazy("postgres://localhost/unused").unwrap(),
+                Profiles::new(None),
                 Settings {
                     broadcast_horizon,
                     ..Default::default()
@@ -415,6 +420,7 @@ mod delivery_registration_tests {
     async fn unconfigured_email_still_registers_the_inbox_handler_for_retention() {
         let state = Arc::new(State::new(
             PgPool::connect_lazy("postgres://localhost/unused").unwrap(),
+            Profiles::new(None),
             Settings::default(),
             Outbound::for_tests(),
             None,

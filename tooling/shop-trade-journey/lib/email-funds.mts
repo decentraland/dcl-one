@@ -2,6 +2,7 @@
 // Other assets are outside this check. Signing has its own Sepolia restriction.
 import { formatEther, encodeFunctionData, erc20Abi, erc721Abi, toHex, type Hex } from "viem";
 import { SEPOLIA_LAND, ETHEREUM_ASSETS, POLYGON_MANA } from "./contracts.mts";
+import { sellsToEmail } from "./email-budget.mts";
 import type { ChainClient } from "./funding.mts";
 import { SEPOLIA } from "./places.mts";
 import { tokensOf } from "./shop.mts";
@@ -103,11 +104,15 @@ export async function reconcileEmail(run: RunRecord, a: Actor, others: Actor[], 
     failures.push("email-cancellation-unconfirmed");
     run.emailOffer = { until: new Date(audit.expires * 1000).toISOString(), published: !!audit.published };
   }
+  const may = sellsToEmail(run.uc);
+  const theirs = new Set<string>();
   for (const x of others) {
-    if (x.wallet.sent.length || x.wallet.submissions || x.wallet.bound.length || x.cut.length) failures.push("email-other-actor");
+    for (const hash of x.wallet.sent) theirs.add(hash);
+    if (x.wallet.sent.length > may.sent || x.wallet.submissions !== x.wallet.sent.length || x.wallet.lost || x.wallet.bound.length > may.bound || x.cut.length)
+      failures.push("email-other-actor");
   }
   const limits = new Map(audit.attempts.map(t => [t.hash, t.cost]));
-  const txs = run.steps.flatMap(step => step.tx);
+  const txs = run.steps.flatMap(step => step.tx).filter(t => !theirs.has(t.hash));
   const hashes = new Set([...limits.keys(), ...wallet.sent, ...txs.map(t => t.hash)]);
   if (wallet.lost || wallet.submissions !== wallet.sent.length || limits.size !== wallet.submissions ||
       hashes.size !== limits.size || wallet.sent.some(hash => !limits.has(hash))) failures.push("email-submission");

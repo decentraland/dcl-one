@@ -15,7 +15,7 @@ import { fundsOf } from "./funding.mts";
 import { allowsMarketplace, canBuy, cantBuy, holds, noGas, offered, onSale, listedByOwner, otherThan, sale, sellPermission } from "./given.mts";
 import { aboutNow, accepted, CHAIN_MS, givenBy, holdsOffer, INDEXED_MS, listedAt, lower, noOffersLeft, notForSale, notified, offerNotice, ownedAfter, PAGE_MS, topBar, turnOff, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
-import { acceptOffer, appears, buyButton, buyTokenWithMana, cancelOffer, confirmCancelling, finishCancelling, finishListing, finishRemoving, finishSending, itemUrl, listingWarning, listToken, makeOffer, offersOn, ownerAction, removeListing, reviewListing, sendTo, resales, text, tokenRecord, tokenUrl, type ItemRow, type ResaleRow, type Token } from "./shop.mts";
+import { acceptOffer, appears, buyButton, buyTokenWithMana, cancelOffer, choosesToPayFee, confirmCancelling, finishCancelling, finishListing, finishRemoving, finishSending, itemUrl, listingWarning, listToken, makeOffer, offersOn, ownerAction, removeListing, reviewListing, sendTo, resales, text, tokenRecord, tokenUrl, type ItemRow, type ResaleRow, type Token } from "./shop.mts";
 import { fakeRelay, seesAllowance, seesApproval, seesOwner, stage, watchMana } from "./stage.mts";
 import { lastOf, listsUntil, onlyOf, previewListing, showStaged, stagedTrade, type Staged } from "./staged.mts";
 import { accepts, cancels, either, inAnyOrder, letsSell, letsSpendMana, MARKETPLACE, payment, relayedOffer, signs, stopsMana, STORE, transfers, whenRelayIsDown } from "./stops.mts";
@@ -155,7 +155,7 @@ const RESALE = variants("UC-11", "Buy another account's item", (() => {
     },
     needsGas({ v: "e", title: "right after giving the permission, only the relay pays the gas", roles: { a: buys }, sends: "both", steps: (c: Context) => first(c, true) }, WHO_PAID),
     {
-      v: "f", title: "the relay refuses, so the wallet sends it and pays the gas", roles: { b: buys }, note: STAGED_RELAY, staged: STAGED_LISTING, sends: "both",
+      v: "f", title: "the relay refuses, so the buyer chooses to pay the fee", roles: { b: buys }, note: STAGED_RELAY, staged: STAGED_LISTING, sends: "both",
       steps(c: Context) {
         let token!: Token;
         return [
@@ -163,12 +163,12 @@ const RESALE = variants("UC-11", "Buy another account's item", (() => {
           ...onSale(c, c.a, () => token, c.price),
           allowsMarketplace(c, c.b, true),
           ...sale(c, { from: c.a, to: c.b }, () => token, {
-            name: "B buys it, and the relay refuses to send it", by: c.b,
+            name: "B buys it, the relay refuses, and B chooses to pay the fee", by: c.b,
             stops: (asked) => onlyOf(c.a, token, accepts("listing", [{ asset: token, price: c.price }], true))(asked),
             asks: whenRelayIsDown((gas) => (asked) => onlyOf(c.a, token, accepts("listing", [{ asset: token, price: c.price }], gas))(asked)),
             async run(s) {
               await fakeRelay(c.b, "refuses");
-              await buyTokenWithMana(c.b.page, c.sites, token, c.price, s);
+              await choosesToPayFee(c.b.page, s, () => c.b.wallet.sent.length, () => buyTokenWithMana(c.b.page, c.sites, token, c.price, s));
             },
           }),
         ];

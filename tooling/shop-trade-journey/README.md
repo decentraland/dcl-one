@@ -218,7 +218,8 @@ option too.
 A use case about a wearable or an emote runs on Amoy, and one about a LAND, an Estate or a NAME on Sepolia, where the site
 sells them (`lib/places.mts`). Each reads, pays and checks on its own testnet alone, and the report says which one it was.
 On Sepolia no relay pays: a wallet pays for each of its transactions in ETH. A owns a LAND, sells it and rents it out, and B
-buys it, makes offers on it and rents it.
+buys it, makes offers on it and rents it. UC-33d, where an email account transfers a NAME, sends nothing. It
+needs a free NAME that B holds on Sepolia, and A's page alone sees that A holds it and has ETH for the fee.
 
 ### Without sending
 
@@ -246,8 +247,9 @@ stopped before sending, or that it wasn't reached.
   simulation and before each simulated relay signature. UC-18n forwards one checked acceptance to the local relay
   and drops its reply.
 - A purchase with Credits ends at the same place as one with MANA. The credit it would spend is staged, with no signature
-  that a contract takes, since the site puts a real one on hold for minutes. A wallet with few Credits gets
-  some from the site's mock card first, at no charge.
+  that a contract takes, since the site puts a real one on hold for minutes. Only UC-02j asks for a real one, once
+  (`holdsOnce` in `lib/stage.mts`), and its wallet says no. A wallet with few Credits gets some from the site's mock card
+  first, at no charge.
 - The use cases that pay by card do it whole, on Stripe's own page, with the cards that Stripe publishes for its test mode
   (`lib/card.mts`). They charge nobody. A window opens the test page of the one order that the site gave it. A request
   for any other page to pay on is cut, also in a frame or a new window. A redirect to one can't be cut: it ends the visit at
@@ -256,6 +258,7 @@ stopped before sending, or that it wasn't reached.
   around that. The site mails their receipts, so they need `E2E_INBOX_ADDRESS`.
 - A run without gas still leaves some things behind: the new accounts of some cases, the Credits of the mock card, and, for
   the use cases that pay by card, their orders in Stripe's test mode, the Credits that they bought and their receipts.
+  UC-02j leaves up to 5 Credits on hold, also when it is stopped halfway. They come back by themselves after some minutes.
 - The signatures of staged listings, offers and relayed calls are real, so no trace is kept of a window with one. The report says so in
   every case that stages something.
 - For the use cases about an account that can't sign, the wallet locks, moves to another account or is taken out of the
@@ -297,7 +300,7 @@ request's method and public route labels in the JSON record. Unknown labels and 
 In UC-43h and UC-27c without gas, only the page sees a simulated permission for 1 MANA. The runner
 checks the entire offer before refusing the signature.
 
-UC-02h and UC-16i run only without gas. UC-02h stages the Credits and MANA reads and stops at review.
+UC-02h, UC-02j and UC-16i run only without gas. UC-02h stages the Credits and MANA reads and stops at review.
 UC-16i stages the balance and allowance and switches accounts during the final balance read. Both
 `+buyer` and `+other` must reach the same test inbox and sign in to distinct accounts. The case fails
 if the Shop requests an offer signature or the open offers change.
@@ -377,20 +380,26 @@ a known ID. Check the account's listings and offers even if the recorded list is
 
 The step report and `run.json` include masked Shop pictures. Private screens such as sign-in,
 My items, Settings and hosted checkout are excluded. There are no traces or videos. The isolated
-email login permits its usual session challenge. All payment and trade signatures must be for Amoy.
+email login permits its usual session challenge. A failed login is tried once more after 20 seconds,
+and the report says why it failed. A check of the account or the
+chain that refuses ends the run. One that gets no answer counts as a failed login.
+When the other person lists or offers, the run waits up to 60 seconds for the Shop to answer with
+that trade before it opens the page. All payment and trade signatures must be for Amoy.
 
 The record includes known open trade IDs, receipt times and first observed results in the acting
 window and on a fresh signed-out page in epoch milliseconds. Settings has no public view.
 The page receives a successful relay answer once its hash is saved. Every later submission waits
-for the receipt and chain checks. Waiting for the node to catch up and repeating state reads
-when that block is unavailable share one 30-second limit. A mismatch stops the case immediately.
+for the receipt and chain checks. If the endpoint doesn't answer, the read of the receipt is repeated
+for up to 2 minutes. Only the read is repeated, never the call. Waiting for the node to catch up
+and repeating state reads share one 30-second limit. They are repeated when that block or the
+transaction is missing, or when the endpoint doesn't answer. A mismatch stops the case immediately.
 A changed site version prevents the next signature or publication. A missing visitor result after
 payment is confirmed is reported separately from an unknown payment. Both stop the batch.
 
 #### Paid Sepolia cases
 
 With `--spend-gas` an email run accepts only a single case by its exact ID. Set `E2E_MAX_ETH` explicitly
-to at most 0.0016 for UC-43h or UC-27c, or 0.0022 for UC-31c. Set `E2E_MAX_BATCH_ETH` to at least
+to at most 0.0016 for UC-43h or UC-27c, or 0.0022 for UC-31c or UC-25j. Set `E2E_MAX_BATCH_ETH` to at least
 the case limit and at most 0.0054. A file named for the case in the user's `.shop-journey-paid`
 directory reserves the entire case once, even if it fails or stops before signing. A retry is refused.
 Before claiming a case, the runner locks the email login in the same directory for the paid run.
@@ -403,7 +412,15 @@ Offers require at least 0.00146 ETH of budget, with a ceiling of 4 gwei, 165,000
 check My offers and cancel any open 1 MANA offer manually when fees permit.
 The case checks the cancellation receipt and the Marketplace's record for that offer.
 
-Only the email account can send. There are no top-ups or permission resets. UC-31c takes a free LAND's
+Only the email account can send, except in UC-25j. There are no top-ups or permission resets.
+
+In UC-25j the email account buys a LAND from B for 1 MANA, in one transaction. It has to allow the marketplace
+exactly 1 MANA already: the case asks for no permission, and a try without it uses up the case. B needs a free LAND
+and ETH for up to two transactions: letting the marketplace sell its LAND, which stays on, and cancelling the listing
+if nobody bought it. If that cancellation fails, the report says so and anyone can buy the LAND for 1 MANA until the
+listing expires: take it down by hand in B's My items.
+
+UC-31c takes a free LAND's
 decimal token ID in `E2E_EMAIL_BOUGHT_LAND`. The parcel stays with B. B signs in to check My items and the bell.
 
 ### Timing the Shop
@@ -513,7 +530,7 @@ wallet of the creator's own. It takes the same settings, and these two:
 
 | Variable | |
 | --- | --- |
-| `E2E_CREATOR_KEY` | A separate testnet wallet, distinct from the seller, buyer and treasury. It publishes the collections, plays A in creator cases and plays C in the three-wallet cases below. |
+| `E2E_CREATOR_KEY` | A separate testnet wallet, distinct from the seller, buyer and treasury. It publishes the collections, plays A in creator cases and plays C in the three-wallet cases below. In UC-22d and UC-24c A is the email account. There this key only signs the reads of the creator's own lists, and the collection needs the same two listings as the other creator cases. |
 | `E2E_INBOX_ADDRESS` | The tests' email address. The site asks who publishes for a contact, and gets it with the tag `+creator`. The item notification form uses `+notify`. |
 
 ```sh

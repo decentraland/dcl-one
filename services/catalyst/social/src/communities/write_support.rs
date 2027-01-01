@@ -102,7 +102,7 @@ pub(super) async fn acquire_membership(
 
 /// Runs a write and its effects in a task of its own and waits for it, so a
 /// request that ends early leaves neither half done.
-pub(super) async fn finish_in_task<T: Send + 'static>(
+pub(crate) async fn finish_in_task<T: Send + 'static>(
     work: impl Future<Output = T> + Send + 'static,
 ) -> T {
     match crate::shared::task::finish(work).await {

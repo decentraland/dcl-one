@@ -693,7 +693,7 @@ describe("AcceptOfferDialog", () => {
       await waitFor(() => expect(go).not.toBeNull());
       show(dialog(BOOK.reseller));
       go!();
-      expect((await screen.findByRole("alert")).textContent).toBe("The offer wasn't accepted. Neon Jacket isn't in this account anymore.");
+      expect((await screen.findByRole("alert")).textContent).toBe("Neon Jacket isn't in this account anymore.");
       expect(permissionNote()).toBe(stays);
       expect(buttons()).toEqual(["Close", "Close"]);
       expect([posts, wallet.signed.length, wallet.sent.length]).toEqual([sent, sent, 0]);
@@ -1414,8 +1414,8 @@ describe("AcceptOfferDialog", () => {
       fireEvent.click(screen.getByRole("button", { name: "Accept offer" }));
       await screen.findByTestId("shop-accept-blocked");
       listings = () => [];
-      fireEvent.focus(window);
-      await screen.findByTestId("shop-accept-confirm");
+      const looking = setInterval(() => fireEvent.focus(window), 20);
+      await screen.findByTestId("shop-accept-confirm").finally(() => clearInterval(looking));
       wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("User rejected the request."), { code: 4001 }));
       await accept();
       expect((await screen.findByRole("alert")).textContent).toBe("The offer wasn't accepted. The request was cancelled.");

@@ -4,7 +4,7 @@ import { formatEther, parseEther } from "viem";
 import { passLogin, switchAccount } from "./actor.mts";
 import { fundsOf } from "./funding.mts";
 import { asItem, byEmail, CREATOR, DOLLARS, errorSaid, fromStore, manaPermission, mustSay, needsGas, owned, pick, seesFunds, seesPermission, signsInByEmail, STAGED_FUNDS, STAGED_PERMISSION, variants, waits, WHO_PAID } from "./case.mts";
-import { appears, buyButton, catalogue, followPurchase, itemUrl, payButton, resales, reviewItem, text, type Item, type ItemRow, type Token } from "./shop.mts";
+import { appears, buyButton, catalogue, choosesToPayFee, followPurchase, itemUrl, payButton, resales, reviewItem, text, type Item, type ItemRow, type Token } from "./shop.mts";
 import { cardsPaused, ITEM_BY_CARD } from "./cases-card.mts";
 import { WITH_BOTH, WITH_CREDITS } from "./cases-credits.mts";
 import { COVER_EMAIL } from "./create.mts";
@@ -79,20 +79,20 @@ const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
   }, WHO_PAID),
   { v: "c", title: "already authorized", roles: { a: one }, missing: CREATOR_NOTICE, sends: "alone", steps: (c) => AGAIN(c, () => c.item) },
   {
-    v: "d", title: "the relay refuses, so the wallet sends it and pays the gas", roles: { a: one }, sends: "alone",
+    v: "d", title: "the relay refuses, so the buyer chooses to pay the fee", roles: { a: one }, sends: "alone",
     note: "Staged: the relay's answer. The site's own relay is never asked.",
     steps: (c) => {
       let token!: Token;
       return [
         manaPermission(c, c.a, STORE, "the Collection Store", true),
         {
-          name: "A buys a new item, and the relay refuses to send it", part: "when",
+          name: "A buys a new item, the relay refuses, and A chooses to pay the fee", part: "when",
           actor: "A",
           stops: buysNew(c.a.address, [{ item: c.item, price: c.price }], true),
           asks: whenRelayIsDown((gas) => buysNew(c.a.address, [{ item: c.item, price: c.price }], gas)),
           async run(s) {
             await fakeRelay(c.a, "refuses");
-            const bought = await buyOne(c, s, "mana");
+            const bought = await buyOne(c, s, "mana", (buy) => choosesToPayFee(c.a.page, s, () => c.a.wallet.sent.length, buy));
             token = bought.token;
             return bought.detail;
           },

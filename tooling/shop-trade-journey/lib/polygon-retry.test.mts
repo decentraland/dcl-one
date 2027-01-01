@@ -112,5 +112,5 @@ test("warnings distinguish an item, a permission, and removing a new or old list
   assert.match(warning("15i"), /could remove a newer listing/);
   assert.match(warning("15j"), /another listing.*remove this one too/);
   assert.match(doubleFee, /you may pay the network fee twice\./);
-  assert.equal(earlierOrder("Hat"), "Your last try to buy Hat may still go through, so you can't buy it again yet. Look in My items, or check again later. Other listings aren't affected.");
+  assert.equal(earlierOrder("Hat"), "Your last try to buy Hat may still go through, so you can't buy it again yet. Look in My Items, or check again later. Other listings aren't affected.");
 });

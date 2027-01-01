@@ -355,6 +355,22 @@ describe("an email account's rent on Ethereum", () => {
     expect(within(rented).getByRole("link", { name: "View transaction" })).toHaveAttribute("href", "https://etherscan.io/tx/0xb");
   });
 
+  it("should tell the LAND's page of a rent that went through, and of none that didn't", async () => {
+    const kept = () => JSON.parse(sessionStorage.getItem("dcl-shop-rented:v1") ?? "null");
+    show({ review: null, send: SENDING_KEPT, mustStayOpen: true });
+    const { rerender } = open();
+    await rent();
+    for (const send of [SENDING_KEPT, { kind: "unconfirmed" }, { kind: "failed", reason: "reverted", steps: [{ step: "rent", state: "failed", fee: 1n }] }] as const) {
+      show({ review: null, send } as never);
+      rerender();
+      expect(kept()).toBeNull();
+    }
+    show({ review: null, done: { kind: "rented", steps: [] }, txUrl: null });
+    rerender();
+    await screen.findByRole("dialog", { name: "LAND rented!" });
+    expect(kept()).toEqual([expect.objectContaining({ account: TENANT.toLowerCase(), contractAddress: NET.land.toLowerCase(), tokenId: rentalListing().tokenId, chainId: 1, listing: "rental-1", days: 30 })]);
+  });
+
   it("should not open on a rent the account put away, nor on one that ended", async () => {
     const records = memoryRecords();
     const rental = rentalListing();

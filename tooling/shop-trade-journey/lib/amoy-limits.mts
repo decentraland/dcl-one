@@ -11,7 +11,7 @@ function limit(mana: number, credits: number, ...actions: Action[]) {
   const calls = actions.filter(a => !["list", "reprice", "offer"].includes(a)).length;
   const gas = actions.reduce((sum, action) => sum + ({
     store: gasUnits("allow MANA"), market: gasUnits("allow MANA"), collection: gasUnits("allow items"),
-    buy: gasUnits(mana === 2 ? "buy two new" : "buy new"), credits: credits === 8 ? 893_000 : 677_000,
+    buy: gasUnits(mana === 2 ? "buy two new" : "buy new"), credits: gasUnits(credits === 8 ? "pay for two with Credits" : "pay with Credits"),
     resale: gasUnits("buy a token"), list: 0, reprice: 0, remove: gasUnits("cancel"), offer: 0,
     withdraw: gasUnits("cancel"), accept: gasUnits("buy a token"), transfer: gasUnits("transfer"), revoke: gasUnits("disallow"),
   })[action], 0);

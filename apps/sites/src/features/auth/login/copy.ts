@@ -2,7 +2,8 @@
 //       connection_layout, mobile_auth)
 // decentraland/auth is Apache-2.0.
 // The sign-in page's English copy, word for word, under the upstream keys. The mobile handoff's confirmation and
-// failure lines, which upstream doesn't have, are this site's own, under `mobile_handoff`.
+// failure lines, which upstream doesn't have, are this site's own, under `mobile_handoff`, and so is
+// `login.errors.too_many_codes`.
 
 const COPY = {
   "common.try_again": "Try Again",
@@ -38,6 +39,7 @@ const COPY = {
   "email_login_modal.network_error": "Unable to connect. Please check your internet connection and try again.",
   "login.errors.network_error": "Unable to connect. Please check your internet connection and try again.",
   "login.errors.failed_send_code": "Failed to send verification code. Please try again.",
+  "login.errors.too_many_codes": "You've asked for too many codes. Wait 5 minutes and try again.",
   "login.errors.invalid_email": "The email address is invalid. Please check and try again.",
   "connection_layout.error":
     "You did not confirm this action in your digital wallet extension. To continue, please try again.",
