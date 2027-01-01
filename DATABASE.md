@@ -2780,9 +2780,10 @@ against the real transport.
 Selected room ownership uses the existing `social.archipelago_v4_assignments`
 realm primary key and global connection-epoch sequence on the shared pool. Signaling
 registration writes no owner row. Expected work is one candidate allocation per
-changed eligible legacy transport, indexed single-wallet ownership reads, and
-conditional claim, renewal and assignment publication for the positively selected
-Pulse identity. Steady owned renewal is due after 30 seconds; the lease lapses after
+changed eligible legacy transport, indexed single-wallet ownership reads, one read
+every two seconds for all settled sockets (1,000 wallets in a statement, by the same
+primary key), and conditional claim, renewal and assignment publication for the
+positively selected Pulse identity. Steady owned renewal is due after 30 seconds; the lease lapses after
 90 seconds. Native selection requires no signaling socket. Maintenance retries unknown,
 borrowed, conflicting or unfinished targets after five seconds; healthy exact owned
 targets become due 30 seconds after a confirmed local renewal. Each attempt can perform

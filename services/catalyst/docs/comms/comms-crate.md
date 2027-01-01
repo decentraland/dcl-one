@@ -350,7 +350,8 @@ handshake success and latency, upgrade 429 and 503 responses, and pending-handsh
   `dcl_connector_legacy_assignment_reads_total` counts successful reads
   including missing rows. A gap between those rates can include failures,
   timeouts or in-flight queries. These series exclude complete checks and the
-  shared read, so both stay near zero while sockets are settled.
+  shared read. A settled socket still makes its own read when its complete check
+  is due, about once every 30 seconds.
 - One read every two seconds (`archipelago-settled-sockets`) answers for the
   sockets a poll found settled, 1,000 in a statement. It returns those whose
   assignment or registered Pulse is another, is gone or is no longer renewed,
