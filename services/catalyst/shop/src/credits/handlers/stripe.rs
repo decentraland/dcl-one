@@ -192,10 +192,11 @@ pub async fn webhook(
         }
         "charge.dispute.closed" => {
             // Lost: the reversal stands, and an order that credited nothing ends
-            // with it. A closed inquiry revoked nothing.
+            // once its whole charge is gone. A closed inquiry revoked nothing.
             if object.get("status").and_then(JsonValue::as_str) == Some("lost")
                 && let Some(pi_id) = object.get("payment_intent").and_then(JsonValue::as_str)
-                && Credits::end_uncredited_refund_in_tx(&mut tx, pi_id).await?
+                && let Ok(lost) = charge(&object, "amount", "dispute")
+                && Credits::end_uncredited_dispute_in_tx(&mut tx, pi_id, lost).await?
             {
                 let outcome = ReversalOutcome::OrderEnded;
                 log_reversal(&outcome, &event_id, pi_id, "dispute lost", &mut facts);

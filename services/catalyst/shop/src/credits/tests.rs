@@ -4536,38 +4536,52 @@ async fn an_order_ends_once_a_charge_that_credited_nothing_went_back() {
     delete_events(&pool, "evt_gone_back").await;
 }
 
-/// The order of such a charge also ends once its dispute is lost, and not when it is opened or won.
+/// The order of such a charge also ends once a dispute of all that was not
+/// refunded is lost, and not when it is opened, won or about a part.
 #[tokio::test]
 async fn an_order_ends_once_the_dispute_of_a_charge_that_credited_nothing_is_lost() {
     let Some(pool) = pool().await else { return };
     let state = webhook_state(&pool);
     let app = app(state.clone());
-    for (closed, expected) in [("won", "pending"), ("lost", "failed")] {
+    let lost = Some("its dispute was lost before it was credited");
+    for (closed, refunded, disputed, currency, status, reason) in [
+        ("won", 0, 400, "usd", "pending", None),
+        ("lost", 0, 300, "usd", "pending", None),
+        ("lost", 0, 400, "eur", "pending", None),
+        ("lost", 100, 300, "usd", "failed", lost),
+        ("lost", 0, 400, "usd", "failed", lost),
+    ] {
         let w = scratch_wallet();
         let (_, session) = session_order_fixture(&state, &w.address).await;
-        let paid = session_event(
-            &unique("evt_dispute_end"),
-            "checkout.session.completed",
-            &session,
-            Some("paid"),
-            400,
-            "usd",
-        );
-        deliver(&app, &paid).await;
+        let settled = |amount: i64| {
+            let (event, kind) = (unique("evt_dispute_end"), "checkout.session.completed");
+            session_event(&event, kind, &session, Some("paid"), amount, "usd")
+        };
+        deliver(&app, &settled(400)).await;
         let pi = session_order_row(&pool, &session).await.2.unwrap();
         let dispute = unique("dp_dispute_end");
-        for (kind, status) in [
-            ("charge.dispute.created", "needs_response"),
-            ("charge.dispute.closed", closed),
+        let about = |status: &str| json!({ "id": dispute, "payment_intent": pi, "status": status, "amount": disputed, "currency": currency });
+        for (kind, object) in [
+            (
+                "charge.refunded",
+                json!({ "payment_intent": pi, "amount_refunded": refunded, "refunded": false }),
+            ),
+            ("charge.dispute.created", about("needs_response")),
+            ("charge.dispute.closed", about(closed)),
         ] {
             assert_eq!(session_order_row(&pool, &session).await.0, "pending");
-            let event = json!({ "id": unique("evt_dispute_end"), "type": kind, "data": { "object": {
-                "id": dispute, "payment_intent": pi, "status": status, "amount": 400, "currency": "usd",
-            } } });
+            let event = json!({ "id": unique("evt_dispute_end"), "type": kind, "data": { "object": object } });
             let (answer, _) = deliver(&app, &event.to_string()).await;
             assert_eq!(answer, StatusCode::OK);
         }
-        assert_eq!(session_order_row(&pool, &session).await.0, expected);
+        let case = format!("{closed} {refunded} {disputed} {currency}");
+        let (now, why, _) = session_order_row(&pool, &session).await;
+        assert_eq!((now.as_str(), why.as_deref()), (status, reason), "{case}");
+        // An ended order takes no later payment.
+        if reason.is_some() {
+            deliver(&app, &settled(500)).await;
+            assert_eq!(session_order_row(&pool, &session).await.0, "failed");
+        }
         assert_eq!(purchase_grants(&pool, &w.address).await, 0);
 
         cleanup(&pool, &w.address).await;
