@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { lazy, type ReactElement, type ReactNode } from "react";
 import { useLocation, useNavigate, type NavigateFunction } from "react-router";
 import { decodeFunctionData, maxUint256, type Hex } from "viem";
+import { subscribeEndedCredits } from "@shop/credits/endedCredits";
 import { manaPaymentLock } from "@shop/checkout/persistenceKeys";
 import { ERC20_ABI, MARKETPLACE_ABI } from "@shop/checkout/chain/abi";
 
@@ -3464,6 +3465,16 @@ describe("the cart page", () => {
     expect(document.body).not.toHaveTextContent(/your wallet|this wallet/i);
     fireEvent.click(within(screen.getByText("Sign in again to continue").closest<HTMLElement>("[role=alert]")!).getByRole("button", { name: "Sign in" }));
     expect(signIn).toHaveBeenCalledOnce();
+  });
+
+  it("Dismiss gives back a credit left authorizing, without saying it comes back: another tab may still sign it", async () => {
+    const ended = vi.fn();
+    onTestFinished(subscribeEndedCredits(ended));
+    const { demo } = renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }], checkout: seeded("authorizing", ["0xold"]) });
+    await clickWhenEnabled(() => screen.getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(demo.cart.getSnapshot().checkout).toBeNull());
+    expect(demo.shop.log.filter((l) => l.name === "cancelCreditAuthorizations")).toHaveLength(1);
+    expect(ended).not.toHaveBeenCalled();
   });
 
   it("confirming over a group left authorizing cancels its reserved credit before authorizing a new one", async () => {

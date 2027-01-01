@@ -212,6 +212,10 @@ the data and its operations.
      run tries again. A write waits one attempt at most, never the whole of a
      long writer (an anti-wraparound vacuum, a bulk load).
 
+   A new table with a foreign key to a table that is already there takes the
+   same lock on it, in the same bounded attempts, and holds it until the commit
+   too.
+
    A view that is already there is replaced only when its definition changed.
    `migrate` creates the layout's text under another name, rolls that back and
    compares PostgreSQL's own text of the two, so a column a step added under a

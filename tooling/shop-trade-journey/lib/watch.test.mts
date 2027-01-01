@@ -9,7 +9,7 @@ import { SEPOLIA } from "./places.mts";
 import { rents } from "./stops.mts";
 import { emailRentNotice, rentChoices } from "./land.mts";
 import { confirmedAt } from "./shop.mts";
-import { checkOwner, checkRentPrice, checkRentTerms, justListedForRent, landOffSale, landSalePrice, afterSending, observe, optionsCome, REMOVAL_MS, rentalPage, renterPage, sighting, soldAgain, watchAndReload, type OwnerView } from "./watch.mts";
+import { checkOwner, checkRentPrice, checkRentTerms, justListedForRent, landOffSale, landSalePrice, afterSending, atRentPrice, observe, optionsCome, REMOVAL_MS, rentalPage, renterPage, sighting, soldAgain, watchAndReload, type OwnerView } from "./watch.mts";
 
 const listed: OwnerView = { view: "token", ready: true, price: "1.5", actions: ["Edit price", "Remove from sale"] };
 const off = { ...listed, price: "", actions: ["Transfer", "Resell item"] };
@@ -101,6 +101,10 @@ describe("what the renter sees", () => {
     }
     await assert.rejects(visit([manage], notice, "land-rent", { tenants: [null] }), /still offered/);
     await assert.rejects(visit([manage], notice, "land-rent", { goneAt: 45_000, tenants: [null, "0x" + "c".repeat(40)] }), /somebody else rents it/);
+  });
+  it("doesn't take a tenth of the price for the price", () => {
+    for (const [shown, right] of [["1 MANA / day", true], ["◈1 MANA", true], ["0.1 MANA", false], ["0,1 MANA", false], ["21 MANA", false], ["1.5 MANA", false]] as const) assert.equal(atRentPrice(shown, "1"), right, shown);
+    assert.equal(atRentPrice("0.5 MANA", "0.5"), true);
   });
   it("gives a Buy five seconds to go", async () => {
     await visit([manage], notice, "land-buy", { goneAt: 33_000 });
@@ -757,6 +761,19 @@ describe("a page after a transaction on Ethereum", () => {
     const { failures } = await watch((at) => at < 12_000 ? { ok: false, shown: "1 MANA" } : offers);
     assert.match(failures[0]!, /still offers “Accept” 5s after it was first seen/);
     assert.deepEqual((await watch((at) => at < 4_000 ? offers : { ok: true, shown: "Sell" })).failures, []);
+  });
+  it("judges what is still offered before it opens the page again", async () => {
+    // First seen 28s after the page was opened again, and read slowly: its five seconds end after the next time to reload.
+    let now = 0, loaded = 0, reloads = 0;
+    const page = { reload: async () => void (loaded = now, reloads++) }, time = { now: () => now, pause: async (ms: number) => void (now += ms) };
+    const late = afterSending(page as never, { contract: SEPOLIA_LAND, tokenId: "1" }, true, time);
+    const read = async () => {
+      if (!reloads) return { ok: true, shown: "Sell" };
+      now += 2_600;
+      return reloads === 1 && now - loaded >= 28_000 ? { ok: false, shown: "1 MANA, Accept", again: "Accept" } : { ok: reloads > 1, shown: "1 MANA" };
+    };
+    const failures = await watchAndReload(page, read, { note: () => {}, shot: async () => {} }, "land", time, late.options);
+    assert.match(failures[0] ?? "", /still offers “Accept” \S+ after it was first seen/);
   });
   it("fails at once when it offers it again after it had gone, and a blink doesn't start the five seconds again", async () => {
     const offers = { ok: false, shown: "1 MANA, Accept", again: "Accept" }, gone = { ok: true, shown: "Sell" };
