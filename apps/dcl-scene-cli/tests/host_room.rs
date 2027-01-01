@@ -81,7 +81,7 @@ fn node_bin() -> Option<PathBuf> {
 async fn build_flagged_scene() -> PathBuf {
     for key in ["DCL_PRIVATE_KEY", "RUST_LOG", "NO_COLOR"] {
         // SAFETY: the only test here that reads the environment writes it
-        // before it starts a task; the other test reads none.
+        // before it starts a task; the other tests read none.
         unsafe { std::env::remove_var(key) };
     }
     let root = Path::new(env!("CARGO_TARGET_TMPDIR"))

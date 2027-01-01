@@ -242,7 +242,7 @@ fn query_value_encode(value: &str) -> String {
 /// Said under the links that name a LAN address. The Bevy Explorer takes a
 /// plain `http://` or `ws://` room address on loopback only, and this preview
 /// names its rooms at the address the client reached it by.
-const LAN_COMMS_NOTE: &str = "  ! the Bevy Explorer, native or web, takes plain http/ws room addresses on its\n    own machine only: joined at this address it does not connect to this\n    preview's rooms, so the scene's server and voice are out of reach. For\n    those, join through the ssh forward below, --tunnel or --public-url\n    https://<your domain>.\n";
+const LAN_COMMS_NOTE: &str = "  ! the Bevy Explorer, native or web, takes plain http/ws room addresses on its\n    own machine only: joined at this address it does not connect to this\n    preview's rooms, so the scene's server and voice are out of reach. To reach\n    the rooms, join through the ssh forward below, --tunnel or --public-url\n    https://<your domain>. Voice also needs --livekit-url wss://<server>, and is\n    off while the scene has a server.\n";
 
 /// Why a browser will refuse this player on this realm, when it will: a page
 /// served over https may fetch plain http from this machine's loopback and
