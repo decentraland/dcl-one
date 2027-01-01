@@ -21,7 +21,8 @@ export type GroupEvent =
   | { type: "authorized"; creditIds: string[]; expiresAt?: number }
   /** Its credit was first seen expired unspent, its expiry proven by the chain. */
   | { type: "creditOver" }
-  | { type: "submit" }
+  /** `sentBy`: who is handed the payment, the relay or the buyer's wallet. */
+  | { type: "submit"; sentBy?: "relay" | "wallet" }
   /** The relayed payment about to be sent, or none: the wallet sends its own transaction instead. */
   | { type: "signed"; payment: SignedPayment | null }
   | { type: "hash"; txHash: string }
@@ -88,13 +89,13 @@ export function transition(group: GroupProgress, event: GroupEvent, now: number 
   const base = { ...group, updatedAt: changedAt(group, now) };
   switch (event.type) {
     case "authorize":
-      return { ...base, status: "authorizing", failure: null, txHash: null, creditIds: [], creditExpiresAt: undefined, creditOverAt: undefined, attempts: group.attempts + 1, attemptId: newAttemptId(), payment: undefined };
+      return { ...base, status: "authorizing", failure: null, txHash: null, creditIds: [], creditExpiresAt: undefined, creditOverAt: undefined, attempts: group.attempts + 1, attemptId: newAttemptId(), payment: undefined, sentBy: undefined };
     case "authorized":
       return { ...base, creditIds: [...event.creditIds], creditExpiresAt: event.expiresAt };
     case "creditOver":
       return { ...base, creditOverAt: now };
     case "submit":
-      return { ...base, status: "submitted" };
+      return { ...base, status: "submitted", sentBy: event.sentBy };
     case "signed":
       return { ...base, payment: event.payment ?? undefined };
     case "hash":

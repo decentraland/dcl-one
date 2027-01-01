@@ -2280,6 +2280,10 @@
           ],
           "optional": false
         },
+        "no_crypto_step": {
+          "kind": "unknown",
+          "optional": true
+        },
         "outfit_ids": {
           "kind": "unknown",
           "optional": false

@@ -574,6 +574,16 @@ describe("running a credits group through the state machine", () => {
     expect(h.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(false);
   });
 
+  it("says who sent a Credits payment, in its result and on its stored group: the relay, or the buyer's wallet", async () => {
+    for (const gasless of [true, false]) {
+      const h = await harness();
+      const result = await runGroup({ ...h.deps, ctx: { ...h.deps.ctx, gasless } }, h.group, h.resolved);
+      // The wallet's own transaction is still confirming when the run returns: its stored group says who sent it.
+      expect(result).toMatchObject(gasless ? { status: "confirmed", sentBy: "relay" } : { status: "pending" });
+      expect(statusOf(h)).toMatchObject({ sentBy: gasless ? "relay" : "wallet" });
+    }
+  });
+
   it("hands the group's credit and useCredits as built to the caller before signing, on the relay and the wallet alike", async () => {
     for (const gasless of [true, false]) {
       const h = await harness();

@@ -457,6 +457,25 @@ describe("when a purchase is reported", () => {
     expect(body.properties).toMatchObject({ value_credits: 50, value_usd: 5, value_mana: null, partial: false, settlement: null });
   });
 
+  it.each([
+    ["the relay sent it", true, true],
+    ["the buyer's wallet sent it", false, false],
+    ["who sent it is not known", undefined, null],
+  ])("should send no_crypto_step on a purchase paid with Credits when %s", async (_case, noCryptoStep, sent) => {
+    const body = await sentProperties(() => events.reportPurchaseCompleted({ checkoutId: "checkout-1", lines: [line()], paymentType: "credits", transactionHash: "0xhash", noCryptoStep }, session));
+    expect(body.properties.no_crypto_step).toBe(sent);
+    expect(validateEventAgainst(generatedContract as unknown as TelemetryContract, "Shop Completed Purchase", body.properties)).toEqual([]);
+  });
+
+  it("should send no no_crypto_step on a purchase that MANA paid, in whole or in part", async () => {
+    for (const paymentType of ["mana", "credits_and_mana"] as const) {
+      fetchMock.mockClear();
+      const body = await sentProperties(() => events.reportPurchaseCompleted({ checkoutId: "checkout-1", lines: [line()], paymentType, transactionHash: "0xhash", noCryptoStep: true }, session));
+      expect(body.properties).not.toHaveProperty("no_crypto_step");
+      expect(validateEventAgainst(generatedContract as unknown as TelemetryContract, "Shop Completed Purchase", body.properties)).toEqual([]);
+    }
+  });
+
   it("should price a cart line at the quote its payment settled", () => {
     const cartLine = { asset: { chainId: 137, contract: CONTRACT, token: { kind: "token" as const, tokenId: "99" } }, listing: {}, display: { name: "Jacket" }, provenance: {}, quantity: 1, seen: null };
     expect(events.soldLineOf(cartLine as never, { method: "mana", amount: 2_300n * 10n ** 15n, usdCents: 115 } as never)).toMatchObject({ priceCredits: null, priceMana: 2.3, priceUsd: 1.15 });

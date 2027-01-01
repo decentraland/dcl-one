@@ -330,6 +330,8 @@ export type PurchaseReport = {
   valueCredits?: number | null;
   valueUsd?: number | null;
   settlement?: "registered" | "pending";
+  /** A Credits payment the relay sent, so the buyer sent no transaction: false when their wallet sent it, null when not known. */
+  noCryptoStep?: boolean | null;
 };
 
 export function reportPurchaseCompleted(report: PurchaseReport, session: Session = lookupSession): Promise<void> {
@@ -364,6 +366,7 @@ export function reportPurchaseCompleted(report: PurchaseReport, session: Session
         outfit_ids: outfitIds.length ? outfitIds : null,
         units_from_outfit: units.filter((unit) => !!unit.outfitId).length,
         payment_type: report.paymentType,
+        ...(report.paymentType === "credits" ? { no_crypto_step: report.noCryptoStep ?? null } : {}),
         transaction_hash: report.transactionHash,
         partial: !!report.partial,
         settlement: report.settlement ?? null,

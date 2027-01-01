@@ -183,6 +183,8 @@ export type GroupProgress = {
   attemptId?: string;
   /** Names the confirmation that started it (random), the same on each group of it. Absent on a group stored by an older build. */
   checkoutId?: string;
+  /** Who was handed its payment last: the relay, or the buyer's wallet. Absent before a hand-off, and on a group stored by an older build. */
+  sentBy?: "relay" | "wallet";
   /** The relayed MANA payment the group sent, kept until it ends. */
   payment?: SignedPayment;
 };

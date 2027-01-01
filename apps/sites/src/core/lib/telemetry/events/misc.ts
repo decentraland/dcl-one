@@ -487,6 +487,7 @@ export type MiscEvents = {
     is_signed_in: boolean;
     items: Record<string, unknown>[];
     network: "amoy" | "polygon";
+    no_crypto_step?: boolean | null;
     outfit_ids: null | string[];
     partial: boolean;
     payment_type: "credits" | "credits_and_mana" | "mana";

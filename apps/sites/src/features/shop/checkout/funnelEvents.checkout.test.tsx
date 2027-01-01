@@ -65,7 +65,7 @@ describe("when a buyer pays for the cart on the website's Shop", () => {
     await act(async () => {});
     await waitFor(() => expect(events.map((e) => e.event)).toEqual(["Shop Started Checkout", "Shop Completed Purchase"]));
     expect(events[0]).toMatchObject({ type: "track", writeKey: "shop-key-example", anonymousId: "sid-example", properties: { checkout_source: "cart", cart_size: 1, cart_value_credits: 12, cart_value_usd: 1.2, has_sufficient_credits: true } });
-    expect(events[1]).toMatchObject({ type: "track", writeKey: "shop-key-example", properties: { items: [{ item_id: "7", token_id: null, price_usd: 1.2 }], value_credits: 12, value_usd: 1.2, purchase_type: "item", is_primary: true, payment_type: "credits", transaction_hash: expect.stringMatching(/^0x/) } });
+    expect(events[1]).toMatchObject({ type: "track", writeKey: "shop-key-example", properties: { items: [{ item_id: "7", token_id: null, price_usd: 1.2 }], value_credits: 12, value_usd: 1.2, purchase_type: "item", is_primary: true, payment_type: "credits", no_crypto_step: true, transaction_hash: expect.stringMatching(/^0x/) } });
   });
 
   const ORDER_LINE: DemoLine = { offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Boots" };
@@ -155,6 +155,7 @@ describe("when a buyer pays for the cart on the website's Shop", () => {
     await waitFor(() => expect(purchases(events)).toHaveLength(1), { timeout: 5000 });
     const [sale] = purchases(events);
     expect(sale).toMatchObject({ payment_type: "mana", partial: false });
+    expect(sale).not.toHaveProperty("no_crypto_step");
     expect(sale!.value_mana).toBeGreaterThan(0);
     expect(sale!.items[0].price_mana).toBe(sale!.value_mana);
     expect(sale!.value_usd).not.toBe(0);

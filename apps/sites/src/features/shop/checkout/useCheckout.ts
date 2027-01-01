@@ -800,7 +800,10 @@ export function useCheckout(
         const sale = `${stored?.id ?? ""}|${keyId}|${hash ?? ""}`;
         if (reportedSales.current.has(sale)) continue;
         reportedSales.current.add(sale);
-        void reportPurchaseCompleted({ checkoutId: stored?.groups.find((g) => g.keyId === keyId)?.checkoutId ?? unnamed, lines: paid.lines, paymentType: paid.method, transactionHash: hash, partial });
+        const group = stored?.groups.find((g) => g.keyId === keyId);
+        // Who sent it, as the payment's record kept it, else as this run's result says; not known for an older build's.
+        const sentBy = group?.sentBy ?? (r?.status === "confirmed" ? r.sentBy : undefined);
+        void reportPurchaseCompleted({ checkoutId: group?.checkoutId ?? unnamed, lines: paid.lines, paymentType: paid.method, transactionHash: hash, partial, noCryptoStep: sentBy ? sentBy === "relay" : null });
       }
       services.cart.removeLines(purchased.map((p) => p.lineId));
       if (allDone) {
