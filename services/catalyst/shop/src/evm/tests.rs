@@ -1087,6 +1087,31 @@ async fn reserve_then_confirm_promotes_and_is_user_visible() {
     cleanup_user(&pool, &addr).await;
 }
 
+/// The quota's lock is its own: a reservation does not wait for another lock on
+/// the wallet's address.
+#[tokio::test]
+async fn a_reservation_does_not_wait_for_another_lock_on_the_wallet() {
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let tc = component(pool.clone());
+    let addr = unique_address();
+    let mut other = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(&addr)
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    let (wallet, session) = (sender(&addr), Uuid::new_v4().to_string());
+    let reserved = tc.reserve_quota(3, &wallet, &session, 137, COLLECTION, now());
+    tokio::time::timeout(Duration::from_secs(10), reserved)
+        .await
+        .expect("it does not wait")
+        .expect("reserve within budget");
+    other.rollback().await.unwrap();
+    cleanup_user(&pool, &addr).await;
+}
+
 #[tokio::test]
 async fn reserve_enforces_daily_limit_and_release_refunds_a_slot() {
     let Some(pool) = scratch_pool().await else {
