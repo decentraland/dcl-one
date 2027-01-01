@@ -20,6 +20,7 @@ const MIRROR: AiMirrorState = {
   model: 'default',
   messages: [],
   busy: false,
+  busyElsewhere: false,
   detecting: false,
   selection: [],
   assetMentions: [],

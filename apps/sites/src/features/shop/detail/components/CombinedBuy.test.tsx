@@ -5,6 +5,9 @@ import "../../test-setup";
 // whole price for the credits leg, the MANA gap checked against what was shown, and a declined signature releasing the
 // credit. The hook is drawn by a plain harness (Split, below); Buy now's own screens for it are BuyModal.test's.
 
+import { FeeChoiceBody } from "../../checkout/feeChoice";
+import { fakeChain } from "../../market/testing";
+import { payTheFee } from "../../market/components/payFee.testing";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
@@ -69,6 +72,7 @@ function Split({ line, offer, mixed, changed = false }: { line: CartAddInput; of
       </>
     );
   }
+  if (run.fee) return <FeeChoiceBody choice={run.fee}>{null}</FeeChoiceBody>;
   const sent = phase.kind === "pending" || (run.remembered && phase.kind === "review");
   return (
     <div data-testid="combined-buy" data-phase={phase.kind} data-busy={String(run.busy)}>
@@ -177,6 +181,12 @@ beforeEach(() => {
   undoSplit = setSplitPaymentForTests(true);
 });
 afterEach(() => undoSplit());
+
+/** The relay turned it down for its fees: the buyer chooses to pay them. */
+const payFee = async () => {
+  onTestFinished(fakeChain({}));
+  await payTheFee(await screen.findByTestId("purchase-pays", undefined, { timeout: 5000 }));
+};
 
 describe("buying with Credits and MANA", () => {
   it("approves the Credits manager exactly the MANA shown, authorizes one credit at the whole price for the credits leg, and relays one useCredits", async () => {
@@ -512,14 +522,17 @@ describe("buying with Credits and MANA", () => {
     expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
   });
 
-  it("a declined signature releases the credit and says nothing was charged", async () => {
+  it("a declined signature releases the credit, says nothing was charged and has the page read its Credits again", async () => {
     const { demo } = setup();
+    const balance = [SHOP_QUERY_KEYS.balance, BOOK.buyer.toLowerCase()];
+    act(() => void pageQueries!.setQueryData(balance, { balanceCents: 50, credits: 5 }));
     const manager = requireContracts(CHAIN.POLYGON).creditsManager!.address.toLowerCase();
     demo.chain.allowances.set(`${CHAIN.POLYGON}:${BOOK.buyer.toLowerCase()}:${manager}`, 10n ** 21n);
     demo.wallet.next = "reject";
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
     expect(await screen.findByText("The request was cancelled. Nothing was charged.", {}, { timeout: 5000 })).toBeTruthy();
     expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
+    expect(pageQueries!.getQueryState(balance)?.isInvalidated).toBe(true);
   });
 
   it("refuses a credit signed for a manager the Shop does not know, before approving or relaying anything", async () => {
@@ -626,10 +639,46 @@ describe("a split whose outcome is not known", () => {
     expect(demo.shop.log.filter((r) => r.name === "cancelCreditAuthorizations")).toHaveLength(1);
   });
 
+  it("the wallet moving to another account with the choice of the fee open: nothing is sent, and nothing stays held", async () => {
+    const { demo, line } = setup();
+    demo.chain.allowances.set(managerKey(), 10n ** 21n);
+    Object.assign(demo.relay.state, { mode: "refuse", refuseStatus: 503 });
+    onTestFinished(fakeChain({}));
+    await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
+    await screen.findByTestId("purchase-pays", undefined, { timeout: 5000 });
+    await act(async () => demo.wallet.emit("accountsChanged", [`0x${"e".repeat(40)}`]));
+    await waitFor(() => expect(demo.shop.log.filter((r) => r.name === "cancelCreditAuthorizations")).toHaveLength(1));
+    await waitFor(() => expect(readSplitHoldRecord(BOOK.buyer, splitHoldLine(line.asset))).toBeNull());
+    expect(screen.queryByTestId("purchase-pays")).toBeNull();
+    expect((demo.services.locks as ReturnType<typeof createFakeLocks>).held.size).toBe(0);
+    expect(demo.wallet.requests.filter((r) => r.method === "eth_sendTransaction")).toEqual([]);
+  });
+
+  it("the fee chosen once the Credits held for it expired: the wallet isn't asked, nothing stays held and the buyer is told", async () => {
+    const { demo, line } = setup();
+    demo.chain.allowances.set(managerKey(), 10n ** 21n);
+    Object.assign(demo.relay.state, { mode: "refuse", refuseStatus: 503 });
+    onTestFinished(fakeChain({}));
+    await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
+    const pay = await within(await screen.findByTestId("purchase-pays", undefined, { timeout: 5000 })).findByRole("button", { name: "Pay the fee yourself" });
+    await waitFor(() => expect(pay).toBeEnabled());
+    // Past the 15 minutes the fake node holds a credit for.
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
+    try {
+      await act(async () => fireEvent.click(pay));
+      expect(await screen.findByText("The Credits held for this purchase expired before it was sent, so nothing was bought. Try again.", undefined, { timeout: 5000 })).toBeTruthy();
+    } finally {
+      clock.mockRestore();
+    }
+    expect(demo.wallet.requests.filter((r) => r.method === "eth_sendTransaction")).toEqual([]);
+    expect(demo.shop.log.filter((r) => r.name === "cancelCreditAuthorizations")).toHaveLength(1);
+    expect(readSplitHoldRecord(BOOK.buyer, splitHoldLine(line.asset))).toBeNull();
+  });
+
   it("after a refusal the relay marked as not sent, a direct sale whose wallet lost its answer (4900) is held: its credit is kept", async () => {
     const { demo, line } = setup();
     demo.chain.allowances.set(managerKey(), 10n ** 21n);
-    demo.relay.state.mode = "refuse";
+    Object.assign(demo.relay.state, { mode: "refuse", refuseStatus: 503 });
     demo.wallet.next = "lost";
     // What the record holds the moment the wallet is handed the sale.
     const seen: { record: SplitHold | null } = { record: null };
@@ -639,6 +688,7 @@ describe("a split whose outcome is not known", () => {
       return request(args);
     }) as typeof demo.wallet.request;
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
+    await payFee();
     expect(await screen.findByTestId("combined-sent", {}, { timeout: 5000 })).toBeTruthy();
     expect(demo.wallet.sent).toHaveLength(1);
     expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(false);
@@ -660,9 +710,10 @@ describe("a split whose outcome is not known", () => {
       }),
     });
     demo.chain.allowances.set(managerKey(), 10n ** 21n);
-    demo.relay.state.mode = "refuse";
+    Object.assign(demo.relay.state, { mode: "refuse", refuseStatus: 503 });
     demo.wallet.next = "lost";
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
+    await payFee();
     expect(await screen.findByTestId("combined-sent", {}, { timeout: 5000 })).toBeTruthy();
     expect(readSplitHold(BOOK.buyer, splitHoldLine(line.asset))).toMatchObject({ txHash: null, sale: expect.objectContaining({ creditId: credit }) });
     // The wallet's own transaction, mined: the node lists the credit SETTLED by it.

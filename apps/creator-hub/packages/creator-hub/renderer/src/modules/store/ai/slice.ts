@@ -31,12 +31,15 @@ import type {
   AiMessage,
   AiPromptData,
   AiRating,
+  AiSceneChat,
   AiSessionMeta,
   AiState,
   DraftPromptMode,
 } from './types';
 
 const initialState: AiState = {
+  scenePath: '',
+  aside: null,
   providers: [],
   provider: 'claude',
   providerPinned: false,
@@ -47,6 +50,7 @@ const initialState: AiState = {
   selection: [],
   assetMentions: [],
   recording: null,
+  unsentRecording: null,
   recorder: {
     status: 'idle',
     startedAt: null,
@@ -107,11 +111,16 @@ export const send = createAsyncThunk<
   const path = state.editor.project?.path;
   if (path === undefined || path === '')
     throw new Error('Open a scene before using the assistant.');
-  const { provider, model, busy, selection, assetMentions, recording } = state.ai;
+  const { provider, model, busy, aside, selection, assetMentions, recording } = state.ai;
   if (busy) return;
   const trimmed = text.trim();
   const files = attachments ?? [];
   if (trimmed === '' && files.length === 0 && recording === null) return;
+  if (aside !== null) {
+    // One turn at a time. The composer holds a message back meanwhile; this one left it just before.
+    dispatch(actions.setDraftPrompt({ text: trimmed, mode: 'replace' }));
+    return;
+  }
   dispatch(actions.setBusy(true));
   if (await ai.isBusy()) {
     dispatch(actions.setDraftPrompt({ text: trimmed, mode: 'replace' }));
@@ -122,6 +131,7 @@ export const send = createAsyncThunk<
     sessionId = crypto.randomUUID();
     dispatch(
       actions.setSessionState({
+        scenePath: path,
         sessions: [{ id: sessionId, title: '', updatedAt: Date.now() }],
         currentSessionId: sessionId,
         messages: [],
@@ -129,11 +139,14 @@ export const send = createAsyncThunk<
     );
   }
   const timelines = await recordingTimelines(recording);
+  // Another scene was opened meanwhile: the chat on screen is not the one it was written in.
+  if (getState().ai.currentSessionId !== sessionId) return;
   const attachmentMeta: AiAttachmentMeta[] = files.map(f => ({ name: f.name, kind: f.kind }));
   if (recording && recordingLabel !== undefined) {
     attachmentMeta.unshift({ name: recordingLabel, kind: 'audio' });
   }
   dispatch(actions.pushUserMessage({ text: trimmed, attachments: attachmentMeta }));
+  const messageId = getState().ai.messages.at(-1)?.id;
   const context = editorContext(selection, assetMentions, timelines);
   dispatch(actions.clearAssetMentions());
   dispatch(actions.setRecording(null));
@@ -148,7 +161,7 @@ export const send = createAsyncThunk<
       }
     : undefined;
   try {
-    await ai.send(path, {
+    const { stopped } = await ai.send(path, {
       provider,
       model,
       text: trimmed,
@@ -158,14 +171,35 @@ export const send = createAsyncThunk<
       sessionId,
       share,
     });
+    const { aside: waiting, currentSessionId: open } = getState().ai;
+    // No event will end it: its chat is saved here, and no longer waits if it was put aside.
+    if (stopped === true && [waiting?.currentSessionId, open].includes(sessionId)) {
+      void dispatch(persistConversation(messageId));
+    }
   } catch (error) {
-    if (recording !== null) {
+    if (recording !== null && getState().ai.scenePath !== path) {
+      // Its scene is not the one on screen: it waits for that one.
+      dispatch(actions.setUnsentRecording({ scenePath: path, recording }));
+    } else if (recording !== null) {
       const arrivedMeanwhile = getState().ai.recording?.sessions ?? [];
       dispatch(actions.setRecording(null));
       for (const one of [...recording.sessions, ...arrivedMeanwhile]) {
         dispatch(actions.addRecording(one));
       }
     }
+    const chats = getState().ai;
+    if (chats.aside?.currentSessionId === sessionId) {
+      // Another scene was opened meanwhile: the failure goes to the chat the message is in.
+      const turnId = `err-${crypto.randomUUID()}`;
+      const message = error instanceof Error ? error.message : String(error);
+      dispatch(actions.applyEvent({ kind: 'started', turnId, sessionId }));
+      dispatch(actions.applyEvent({ kind: 'error', turnId, message }));
+      dispatch(actions.applyEvent({ kind: 'done', turnId, ok: false }));
+      void dispatch(persistConversation(turnId));
+      return;
+    }
+    // Stopped before it started, and its chat closed since: nothing to report in the one on screen.
+    if (chats.currentSessionId !== sessionId) return;
     if (trimmed !== '') dispatch(actions.setDraftPrompt({ text: trimmed, mode: 'append' }));
     throw error;
   }
@@ -296,16 +330,16 @@ export const newChat = createAsyncThunk('ai/newChat', (_: void, { getState, disp
 
 // Load a scene's saved sessions into the panel (called when the panel opens / the project
 // changes). Restores the last-active session's transcript, or starts a fresh session if the
-// scene has none. Skips while a turn is running so it can't clobber an in-flight conversation.
+// scene has none. A running turn keeps its chat: see `openSceneChat`.
 export const loadConversation = createAsyncThunk<void, string>(
   'ai/loadConversation',
-  (path, { getState, dispatch }) => {
-    if (getState().ai.busy) return;
+  (path, { dispatch }) => {
     const { current, sessions } = readSessionIndex(path);
     if (sessions.length === 0) {
       const id = crypto.randomUUID();
       dispatch(
-        actions.setSessionState({
+        actions.openSceneChat({
+          scenePath: path,
           sessions: [{ id, title: '', updatedAt: Date.now() }],
           currentSessionId: id,
           messages: [],
@@ -314,7 +348,8 @@ export const loadConversation = createAsyncThunk<void, string>(
     } else {
       const activeId = sessions.some(s => s.id === current) ? current : sessions[0].id;
       dispatch(
-        actions.setSessionState({
+        actions.openSceneChat({
+          scenePath: path,
           sessions,
           currentSessionId: activeId,
           messages: readSessionMessages(path, activeId),
@@ -349,29 +384,28 @@ export const deleteSession = createAsyncThunk<void, string>(
   'ai/deleteSession',
   async (id, { getState, dispatch }) => {
     const { ai: aiState, editor } = getState();
-    const path = editor.project?.path;
-    if (path !== undefined && path !== '') {
-      deleteSessionStorage(path, id);
-      await ai.deleteSession(path, id);
-    }
-    let sessions = savedSessions(aiState.sessions).filter(s => s.id !== id);
+    const path = editor.project?.path ?? '';
+    let sessions = aiState.sessions.filter(s => s.id !== id);
     let currentSessionId = aiState.currentSessionId;
-    let messages = aiState.messages;
-    if (currentSessionId === id) {
+    if (currentSessionId !== id) {
+      // The chat on screen stays as it is, with the turn that may be running in it.
+      dispatch(actions.setSessions({ sessions, currentSessionId }));
+    } else {
+      sessions = savedSessions(sessions);
+      let messages: AiMessage[] = [];
       if (sessions.length > 0) {
         currentSessionId = sessions[0].id;
-        messages =
-          path !== undefined && path !== '' ? readSessionMessages(path, currentSessionId) : [];
+        if (path !== '') messages = readSessionMessages(path, currentSessionId);
       } else {
         currentSessionId = crypto.randomUUID();
         sessions = [{ id: currentSessionId, title: '', updatedAt: Date.now() }];
-        messages = [];
       }
+      dispatch(actions.setSessionState({ sessions, currentSessionId, messages }));
     }
-    dispatch(actions.setSessionState({ sessions, currentSessionId, messages }));
-    if (path !== undefined && path !== '') {
-      writeSessionIndex(path, { current: currentSessionId, sessions: savedSessions(sessions) });
-    }
+    if (path === '') return;
+    deleteSessionStorage(path, id);
+    writeSessionIndex(path, { current: currentSessionId, sessions: savedSessions(sessions) });
+    await ai.deleteSession(path, id);
   },
 );
 
@@ -440,24 +474,26 @@ export const dismissBilling = createAsyncThunk(
 // Save the active session's transcript (called when a turn completes) so it survives a
 // restart, and update the scene's index: title from the first prompt, moved to the front,
 // capped history. Reflects the new title/order back into the store for the history picker.
-export const persistConversation = createAsyncThunk(
+// With the id of a turn that ended in the chat put aside, saves that chat instead.
+export const persistConversation = createAsyncThunk<void, string | undefined>(
   'ai/persistConversation',
-  (_: void, { getState, dispatch }) => {
-    const { ai: aiState, editor } = getState();
-    const path = editor.project?.path;
-    const current = aiState.currentSessionId;
-    if (path === undefined || path === '' || current === '') return;
-    writeSessionMessages(path, current, aiState.messages);
-    const existing = aiState.sessions.find(s => s.id === current);
+  (turnId, { getState, dispatch }) => {
+    const { ai: aiState } = getState();
+    const ended = aiState.aside?.messages.some(m => m.id === turnId) ? aiState.aside : null;
+    const { scenePath, currentSessionId: current, messages, ...chat } = ended ?? aiState;
+    if (scenePath === '' || current === '') return;
+    writeSessionMessages(scenePath, current, messages);
+    const existing = chat.sessions.find(s => s.id === current);
     const meta: AiSessionMeta = {
       id: current,
-      title: existing?.title || sessionTitle(aiState.messages),
+      title: existing?.title || sessionTitle(messages),
       updatedAt: Date.now(),
       ...(existing?.shareExcluded === true ? { shareExcluded: true } : {}),
     };
-    const sessions = [meta, ...savedSessions(aiState.sessions).filter(s => s.id !== current)];
-    writeSessionIndex(path, { current, sessions });
-    dispatch(actions.setSessions({ sessions, currentSessionId: current }));
+    const sessions = [meta, ...savedSessions(chat.sessions).filter(s => s.id !== current)];
+    writeSessionIndex(scenePath, { current, sessions });
+    if (ended !== null) dispatch(actions.dropAside());
+    else dispatch(actions.setSessions({ sessions, currentSessionId: current }));
   },
 );
 
@@ -475,11 +511,12 @@ export const revertTurn = createAsyncThunk<
   dispatch(actions.markReverted(id));
   // Any other failure leaves it marked: some steps may have been undone, and a retry could
   // then undo the user's own edits.
-  if ((await ai.revertTurn(count)) === 'blocked') {
-    // An outside agent edited the scene since the turn started, so the turn's undo steps are
-    // no longer on top. Nothing was undone (the snackbar says why).
+  const result = await ai.revertTurn(count);
+  if (result === 'blocked' || result === 'scene_closed') {
+    // The turn's undo steps are no longer on top: an outside agent edited the scene since, or
+    // the scene was closed. Nothing was undone (the snackbar says why).
     dispatch(actions.unmarkReverted(id));
-    return rejectWithValue('blocked');
+    return rejectWithValue(result);
   }
 });
 
@@ -536,6 +573,9 @@ const slice = createSlice({
         }),
       };
     },
+    setUnsentRecording: (state, { payload }: PayloadAction<AiState['unsentRecording']>) => {
+      state.unsentRecording = payload;
+    },
     setRecorderState: (state, { payload }: PayloadAction<AiRecorderState>) => {
       state.recorder = payload;
     },
@@ -578,15 +618,25 @@ const slice = createSlice({
       };
       state.messages.push(msg);
     },
-    // Fold one streamed turn event into the transcript.
+    // Fold one streamed turn event into the transcript of its chat: the one on screen, or the
+    // one put aside.
     applyEvent: (state, { payload }: PayloadAction<AiEvent>) => {
-      const find = () => state.messages.find(m => m.id === payload.turnId);
+      const isTurn = (m: AiMessage) => m.id === payload.turnId;
+      const find = () => state.messages.find(isTurn) ?? state.aside?.messages.find(isTurn);
       switch (payload.kind) {
         case 'started': {
+          const aside = state.aside?.currentSessionId === payload.sessionId ? state.aside : null;
+          // Stopped before it started, and its chat closed since: it is not the open chat's.
+          if (aside === null && state.currentSessionId !== payload.sessionId) break;
           if (find() === undefined) {
-            state.messages.push({ id: payload.turnId, role: 'assistant', parts: [], done: false });
+            (aside ?? state).messages.push({
+              id: payload.turnId,
+              role: 'assistant',
+              parts: [],
+              done: false,
+            });
           }
-          state.busy = true;
+          if (aside === null) state.busy = true;
           break;
         }
         case 'text': {
@@ -640,7 +690,7 @@ const slice = createSlice({
             if (payload.cancelled === true) msg.cancelled = true;
             if (payload.recordId !== undefined) msg.recordId = payload.recordId;
           }
-          if (!finalizedAlready) state.busy = false;
+          if (!finalizedAlready) state.busy = state.messages.some(m => !m.done);
           break;
         }
         default: {
@@ -676,19 +726,50 @@ const slice = createSlice({
         }
       }
     },
+    // Show a scene's chat. The one it replaces is put aside while its turn runs, and comes back
+    // as it is, instead of as it was saved, when its scene is opened again. One turn runs at a
+    // time: `send` starts none while a chat is aside, so the one on screen has none of its own.
+    openSceneChat: (state, { payload }: PayloadAction<AiSceneChat>) => {
+      const { scenePath, sessions, currentSessionId, messages } = state;
+      // Busy with nothing sent or streaming is a message that waits for a turn sent elsewhere.
+      const last = messages.at(-1);
+      const hasTurn = state.busy && (last?.role === 'user' || last?.done === false);
+      const running =
+        hasTurn && state.aside === null
+          ? { scenePath, sessions, currentSessionId, messages }
+          : state.aside;
+      const isBack = running?.scenePath === payload.scenePath;
+      Object.assign(state, isBack ? running : payload);
+      state.aside = isBack ? null : running;
+      state.busy = isBack;
+      // The recording of a message that failed comes back with its scene, and stays out of another one.
+      if (state.recording !== null && scenePath !== '' && scenePath !== payload.scenePath) {
+        state.unsentRecording = { scenePath, recording: state.recording };
+        state.recording = null;
+      }
+      if (state.unsentRecording?.scenePath === payload.scenePath) {
+        state.recording = state.unsentRecording.recording;
+        state.unsentRecording = null;
+      }
+    },
+    dropAside: state => {
+      state.aside = null;
+    },
     // Replace the whole session view: the scene's session list, the active id and its
-    // transcript (on load / new chat / switch / delete). Selection isn't restored — it's
+    // transcript (on new chat / switch / delete). Selection isn't restored — it's
     // re-polled live from the editor.
     setSessionState: (
       state,
       {
         payload,
       }: PayloadAction<{
+        scenePath?: string;
         sessions: AiSessionMeta[];
         currentSessionId: string;
         messages: AiMessage[];
       }>,
     ) => {
+      if (payload.scenePath !== undefined) state.scenePath = payload.scenePath;
       state.sessions = payload.sessions;
       state.currentSessionId = payload.currentSessionId;
       state.messages = payload.messages;
@@ -737,7 +818,7 @@ const slice = createSlice({
     // Main stopped waiting for a prompt (its timeout passed): mark it like a prompt of a stopped
     // turn, so the block is disabled instead of taking an answer nothing is waiting for.
     expirePrompt: (state, { payload }: PayloadAction<string>) => {
-      for (const msg of state.messages) {
+      for (const msg of [...state.messages, ...(state.aside?.messages ?? [])]) {
         const part = msg.parts.find(p => p.kind === 'prompt' && p.prompt.id === payload);
         if (part?.kind === 'prompt' && part.prompt.answer === undefined) {
           part.prompt.dismissed = true;

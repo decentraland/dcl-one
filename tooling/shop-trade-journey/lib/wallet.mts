@@ -93,6 +93,7 @@ export type TestnetWallet = {
   trackPublicListing?: boolean;
   beforePayment?: () => Promise<void>;
   beforeOffer?: () => Promise<void>;
+  beforeReplacement?: () => Promise<void>;
   dropNextReply?: boolean;
   /** Submissions without a traceable hash. Locally signed sends retain their hash in sent. */
   lost: number;
@@ -227,6 +228,10 @@ export function testnetWallet(opts: {
     if (judged && (checkHeld || no || !binds || !wallet.holds)) {
       try {
         allows?.(asked);
+        if (asked.trade && wallet.beforeReplacement && binds && !wallet.holds && !no) {
+          await wallet.beforeReplacement();
+          if (wallet.allows !== allows) throw new Error("The replacement step has ended");
+        }
       } catch (e) {
         one.why = (e as Error).message;
       }

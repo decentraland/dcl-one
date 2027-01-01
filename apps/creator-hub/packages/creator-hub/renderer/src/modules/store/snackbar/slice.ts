@@ -185,7 +185,9 @@ export const slice = createSlice({
         const message =
           action.payload === 'blocked'
             ? t('editor.ai.revert_blocked')
-            : t('editor.ai.revert_failed');
+            : action.payload === 'scene_closed'
+              ? t('editor.ai.revert_scene_closed')
+              : t('editor.ai.revert_failed');
         state.notifications.push(createGenericNotification('error', message));
       })
       .addCase(workspaceActions.getAvailable.rejected, (state, payload) => {

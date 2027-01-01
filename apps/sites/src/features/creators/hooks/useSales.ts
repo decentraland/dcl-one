@@ -49,6 +49,7 @@ import {
   type SalePrice
 } from '@/data/lib/creators/sales'
 import { createTrade, fetchSignatureIndexes, fetchTrade, tradeSigner, type UnsignedTrade } from '@/data/lib/creators/trades'
+import { saleChanged, saleOf } from '@/data/lib/shop/sale-changes'
 
 // Collections whose sales this tab enabled: the builder reports minters from its chain copy, which
 // lags the transaction by a while, so a refetch in between must not bring the Enable Sales step back.
@@ -210,6 +211,7 @@ export function useSellItem(session: Session | null) {
     onSuccess: (listing, { collection, item, price }) => {
       track(LISTING_EVENT, { ...listingProps(collection, item, price), is_update: false })
       setListing(queryClient, collection, listing)
+      tellMyStore(session, collection, listing.itemId, listing)
     },
     onError: (error, { collection, item, price }) =>
       track(LISTING_FAILURE_EVENT, {
@@ -232,6 +234,12 @@ function listingProps(collection: Collection, item: Item, price: SalePrice) {
     price_kind: price.kind,
     is_giveaway: price.kind === 'free'
   }
+}
+
+/** Tells My Store, in another tab, how the item is on sale now. */
+function tellMyStore(session: Session | null, collection: Collection, itemId: string, listing: ItemListing | null) {
+  if (!session || !collection.contractAddress) return
+  saleChanged(session.address, collection.contractAddress, itemId, saleOf(listing && { tradeId: listing.tradeId, manaWei: listing.currency === 'mana' ? listing.manaWei : undefined }))
 }
 
 function setListing(queryClient: ReturnType<typeof useQueryClient>, collection: Collection, listing: ItemListing) {
@@ -286,6 +294,7 @@ export function useRemoveListing(session: Session | null) {
     onSuccess: (_, { collection, item, listing }) => {
       track('bd_item_listing_removed', { collection_id: collection.id, item_id: item.id })
       removeListingFromCache(queryClient, collection, listing.itemId)
+      tellMyStore(session, collection, listing.itemId, null)
     },
     onError: (error, { collection, item }) =>
       track('bd_item_listing_remove_failed', {
@@ -327,6 +336,7 @@ export function useUpdatePrice(session: Session | null) {
           onCancelled: terms => {
             // The old order is gone even if the new one never lands.
             removeListingFromCache(queryClient, variables.collection, variables.item.tokenId!)
+            tellMyStore(session, variables.collection, variables.item.tokenId!, null)
             onCancelled?.(terms)
           }
         },
@@ -336,6 +346,7 @@ export function useUpdatePrice(session: Session | null) {
     onSuccess: (listing, { collection, item, price }) => {
       track(LISTING_EVENT, { ...listingProps(collection, item, price), is_update: true })
       setListing(queryClient, collection, listing)
+      tellMyStore(session, collection, listing.itemId, listing)
     },
     onError: (error, { collection, item, price }) =>
       track(LISTING_FAILURE_EVENT, {

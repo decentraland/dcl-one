@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -77,6 +78,18 @@ class AuthStressTests(unittest.TestCase):
         compile.assert_called_once_with(guard.SELECTION.split(), ROOT / 'services/catalyst',
                                         selected={'dcl_auth'}, kind='lib')
         execute.assert_called_once_with('fixture', guard.AUTH_STRESS, show_output=True)
+
+    def test_sharded_auth_stress_requests_only_auth_from_the_target_planner(self):
+        with mock.patch.dict(os.environ, {"CATALYST_TEST_SHARD": "2/3"}), \
+                mock.patch.object(guard, "run", return_value="--exclude\ncatalyst-worlds\n") as plan, \
+                mock.patch.object(guard, "compiled_targets", return_value={"dcl_auth": "fixture"}) as build, \
+                mock.patch.object(guard, "run_external") as execute:
+            guard.check_auth_stress()
+        command = plan.call_args.args[0]
+        self.assertEqual(command[command.index("--") + 1:], ["lib/dcl_auth"])
+        build.assert_called_once_with([*guard.SELECTION.split(), "--exclude", "catalyst-worlds"],
+                                      ROOT / "services/catalyst", selected={"dcl_auth"}, kind="lib")
+        execute.assert_called_once_with("fixture", guard.AUTH_STRESS, show_output=True)
 
     def test_auth_stress_never_displaces_ordinary_controls(self):
         name = 'rpc_validator::tests::controlled_rpc_workload_measures_latest_and_fallback_at_the_verification_envelope'
@@ -1125,6 +1138,17 @@ class InventoryTests(unittest.TestCase):
             build.assert_called_once_with(guard.SELECTION.split(), ROOT / "services/catalyst",
                                           selected={"required"}, kind="test")
 
+    def test_provisioned_prepare_only_compiles_the_final_selection(self):
+        with mock.patch.object(guard, "provisioned_selection", return_value=["--workspace"]), \
+                mock.patch.object(guard, "run") as cargo, \
+                mock.patch.object(guard.sys, "argv", ["dev-regressions.py", "--build-archipelago"]):
+            guard.main()
+        filters = [argument for name, kind in sorted(guard.external_targets()) if kind != "lib"
+                   for argument in (f"--{kind}", name)]
+        cargo.assert_called_once_with(
+            ["cargo", "test", "--locked", "--workspace", "--lib", *filters, "--no-run",
+             "--message-format=json-render-diagnostics"], ROOT / "services/catalyst")
+
     def test_provisioned_build_keeps_every_required_target(self):
         with mock.patch.dict(os.environ, {"CATALYST_TEST_SHARD": "2/3"}), \
                 mock.patch.object(guard, "run", return_value="--exclude\ncatalyst-social\n") as planner:
@@ -1379,8 +1403,10 @@ echo "$FIXTURE_KERNEL"''')
             executable("python3", '''echo "python:$*" >> "$CALLS"
 [ "$SCENARIO" != guard-fail ]
 if [ "$*" = "tooling/dev-regressions.py --archipelago-external" ]; then
-  # Outlasts the broad run, which must not stop the stack before it ends.
-  sleep 1
+  # Only the three cleanup checks need a slow external process.
+  case "$SCENARIO" in
+    slow-external|broad-fail|external-fail) sleep 1 ;;
+  esac
   echo "provisioned fixture output"
   echo external-done >> "$CALLS"
   if [ "$SCENARIO" = external-fail ]; then exit 8; fi
@@ -1449,11 +1475,12 @@ export -f ulimit
             self.assertEqual(calls.count("python:tooling/archipelago-fixtures.py check"), 1, calls)
 
     def test_the_provisioned_tests_start_after_the_broad_run_has_finished(self):
-        result, calls = self.run_fixture()
+        result, calls = self.run_fixture("slow-external")
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = calls.splitlines()
         self.assertLess(lines.index("verified-exports"),
                         lines.index("python:tooling/dev-regressions.py --archipelago-external"), calls)
+        self.assertLess(lines.index("external-done"), lines.index("foundation:down"), calls)
 
     def test_external_failure_fails_the_step_after_the_broad_runtime(self):
         result, calls = self.run_fixture("external-fail")
@@ -1493,6 +1520,52 @@ export -f ulimit
                 self.assertNotIn("make:", calls)
                 self.assertNotIn("cargo:", calls)
                 self.assertEqual(calls.count("foundation:down"), 1, calls)
+
+
+def load_tests(loader, tests, pattern):
+    """Share this suite across the three required Linux Rust jobs on the first attempt."""
+    shards = ("1/3", "2/3", "3/3")
+    shard = os.environ.get("CATALYST_TEST_SHARD")
+    if (pattern != "test_dev_regressions.py" or os.environ.get("GITHUB_ACTIONS") != "true"
+            or os.environ.get("GITHUB_JOB") != "rust" or os.environ.get("RUNNER_OS") != "Linux"
+            or os.environ.get("GITHUB_RUN_ATTEMPT") != "1" or shard not in shards):
+        return tests
+
+    # unittest discovers classes and their methods in name order on each job.
+    cases = [case for group in tests for case in group]
+    return loader.suiteClass(cases[shards.index(shard)::len(shards)])
+
+
+class SelfTestShardTests(unittest.TestCase):
+    def test_rust_matrix_covers_the_complete_suite_once(self):
+        def names(suite):
+            for item in suite:
+                if isinstance(item, unittest.TestSuite):
+                    yield from names(item)
+                else:
+                    yield item.id()
+
+        def discover(**overrides):
+            env = dict(GITHUB_ACTIONS="true", GITHUB_JOB="rust", GITHUB_RUN_ATTEMPT="1",
+                       RUNNER_OS="Linux", CATALYST_TEST_SHARD="1/3")
+            env.update(overrides)
+            with mock.patch.dict(os.environ, env, clear=True):
+                suite = unittest.TestLoader().loadTestsFromModule(
+                    sys.modules[__name__], pattern="test_dev_regressions.py")
+            return list(names(suite))
+
+        full = discover(GITHUB_ACTIONS="")
+        self.assertIn(self.id(), full)
+        shards = [discover(CATALYST_TEST_SHARD=f"{i}/3") for i in (1, 2, 3)]
+        self.assertCountEqual([name for shard in shards for name in shard], full)
+        for index, shard in enumerate(shards):
+            self.assertTrue(shard)
+            self.assertEqual(shard, full[index::3])
+        for override in (dict(GITHUB_JOB="tooling"), dict(GITHUB_RUN_ATTEMPT="2"),
+                         dict(RUNNER_OS="macOS"), dict(CATALYST_TEST_SHARD=""),
+                         dict(CATALYST_TEST_SHARD="1/2"), dict(CATALYST_TEST_SHARD="4/3")):
+            with self.subTest(override=override):
+                self.assertEqual(discover(**override), full)
 
 
 if __name__ == "__main__":

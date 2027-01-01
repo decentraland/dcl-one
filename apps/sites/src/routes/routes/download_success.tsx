@@ -10,9 +10,11 @@ import {
   saveSitesLocale,
   sitesLanguage,
 } from "@dcl/one-ui";
+import { useAnalyticsSid, useAnalyticsUserId } from "@/core/lib/telemetry/page-view";
 import { parseCookies } from "@/core/lib/telemetry/session";
 import { clearDownloadReferrer, parseReferrer, withReferrer } from "@/core/lib/referrer";
 import { installerUrl } from "@/data/lib/download/installers";
+import { countDownloadVisit, trackDownloadStarted } from "@/features/download/download-started";
 import { installerSelection } from "@/features/download/installers";
 import { useDownloadReferrer } from "@/features/download/useDownloadReferrer";
 import {
@@ -64,13 +66,16 @@ export function loader({ request }: Route.LoaderArgs) {
 export default function DownloadSuccessRoute({
   loaderData,
 }: Route.ComponentProps) {
-  const { os, url: href, locale, year, queryReferrer } = loaderData;
+  const { os, arch, url: href, locale, year, queryReferrer } = loaderData;
   const copy = successCopy[locale];
   const success = copy.success;
   const footer = sitesFooterCopy[locale];
   const navigate = useNavigate();
   const preference = useContext(SitesLocaleContext);
   const started = useRef<string | null>(null);
+  const sid = useAnalyticsSid();
+  const userId = useAnalyticsUserId();
+  const revisit = useRef(0);
   const [browser, setBrowser] = useState<DownloadBrowser>("chrome");
   useEffect(() => {
     setBrowser(
@@ -85,6 +90,10 @@ export default function DownloadSuccessRoute({
     const visit = href;
     if (started.current === visit) return;
     started.current = visit;
+    if (sid) {
+      revisit.current = countDownloadVisit(os, arch);
+      trackDownloadStarted({ href, os, arch, revisit: revisit.current }, { sid, userId });
+    }
     const link = document.createElement("a");
     link.href = installer;
     link.hidden = true;
@@ -92,7 +101,7 @@ export default function DownloadSuccessRoute({
     link.click();
     link.remove();
     clearDownloadReferrer();
-  }, [href, installer, ready]);
+  }, [href, installer, ready, os, arch, sid, userId]);
   const steps = success.steps[os === "windows" ? "windows" : "macOS"];
   return (
     <>
@@ -108,7 +117,15 @@ export default function DownloadSuccessRoute({
         footerLines={[
           {
             text: (link) => linkText(success.footer_retry, link),
-            link: { label: success.footer_retry_link, href: installer },
+            link: {
+              label: success.footer_retry_link,
+              href: installer,
+              onClick: () =>
+                trackDownloadStarted(
+                  { href, os, arch, revisit: revisit.current, place: "download-success-footer" },
+                  { sid, userId },
+                ),
+            },
           },
           {
             text: (link) => linkText(success.footer_help, link),

@@ -100,6 +100,11 @@ export class WalletAccountChangedError extends RefusedBeforeWallet {
   }
 }
 
+/** The token isn't the account's any more. */
+export class TokenMovedError extends Error {
+  override name = "TokenMovedError";
+}
+
 /**
  * The listing was sold, repriced or taken down, or it ran out: the purchase wasn't signed or sent. `approvalSent` as for
  * another account.

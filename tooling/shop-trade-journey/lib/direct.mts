@@ -4,7 +4,7 @@ import { decodeFunctionData, encodeFunctionData, erc20Abi, erc721Abi, maxUint256
 import { allSent } from "./actor.mts";
 import { CALLS, contractName, COUPON_CALLS } from "./asked.mts";
 import { SEPOLIA_RENTALS } from "./contracts.mts";
-import { placeOf, SEPOLIA } from "./places.mts";
+import { AMOY, placeOf, SEPOLIA } from "./places.mts";
 import { plainError } from "./report.mts";
 import type { StepTools } from "./evidence.mts";
 import type { Context, Person } from "./scenarios.mts";
@@ -250,18 +250,63 @@ async function callsMade(c: Context, note: (text: string) => void) {
   return made.flat();
 }
 
-/** The only send in these store cases is the cancellation. Cleanup can take over until a submission is possible. */
-const storeCancellations = new WeakSet<Person>();
-export function oneStoreCancellation(x: Person) { storeCancellations.add(x); }
+type Reprice = { chain: Context["chain"]; envelope: () => Hex | undefined };
+
+async function minedRemoval(x: Person, original: SignedTrade, { chain, envelope }: Reprice) {
+  const reply = x.relay[0];
+  // A 504 can name the cancellation. It is only a candidate for the checks below.
+  const relayed = reply?.hash ?? reply?.unconfirmed;
+  const hash = relayed ?? (reply?.notSent ? x.wallet.sent[0] : undefined);
+  const market = AMOY.marketplace.toLowerCase();
+  const input = envelope();
+  if (!hash || !/^0x[\da-f]{64}$/i.test(hash) || !input || x.cut.length || x.relayed.length !== 1 || x.relay.length !== 1 ||
+      x.wallet.submissions !== (relayed ? 0 : 1) || x.wallet.sent.length !== x.wallet.submissions ||
+      original.contract.toLowerCase() !== market || chain.chain.id !== AMOY.chain.id || await chain.getChainId() !== AMOY.chain.id)
+    return false;
+  // The relay can answer before the call is in a block. A longer read costs nothing.
+  const receipt = await chain.waitForTransactionReceipt({ hash, timeout: MINED_MS });
+  if (receipt.status !== "success" || receipt.transactionHash !== hash || receipt.to?.toLowerCase() !== market ||
+      !/^0x[\da-f]{64}$/i.test(receipt.blockHash) || typeof receipt.blockNumber !== "bigint") return false;
+  const tx = await chain.getTransaction({ hash });
+  if (tx.hash !== hash || tx.chainId !== AMOY.chain.id || tx.value !== 0n || tx.to?.toLowerCase() !== market ||
+      tx.blockHash !== receipt.blockHash || tx.blockNumber !== receipt.blockNumber ||
+      tx.from.toLowerCase() !== receipt.from.toLowerCase()) return false;
+  if (relayed ? tx.input.toLowerCase() !== input.toLowerCase() : tx.from.toLowerCase() !== x.address.toLowerCase()) return false;
+  const actual = relayed ? innerCall(tx.input) : tx.input;
+  const expected = cancelCall(x.address, original);
+  return actual.slice(0, 10) === expected.slice(0, 10) && terminal(actual, expected, true);
+}
+
+/** Signing and cleanup share a single verdict, including a failed or timed-out read. */
+const storeCancellations = new WeakMap<Person, { original?: Hex; confirmed?: () => Promise<boolean>; replacementAttempted?: boolean }>();
+export function oneStoreCancellation(x: Person, reprice?: Reprice) {
+  if (!reprice) {
+    storeCancellations.set(x, {});
+    return;
+  }
+  const original = x.wallet.signed[0]!;
+  let result: Promise<boolean> | undefined;
+  const confirmed = () => result ??= minedRemoval(x, original, reprice).catch(() => false);
+  storeCancellations.set(x, { original: original.signature, confirmed });
+  let asked = false;
+  x.wallet.beforeReplacement = async () => {
+    if (asked) throw new Error("Only one replacement listing is allowed");
+    asked = true;
+    if (!await confirmed() || x.cut.length || x.relayed.length !== 1)
+      throw new Error("Reconcile the first listing's cancellation before signing a replacement");
+  };
+}
 
 /** Cancels each listing, offer and discount that `x` signed in the run and that nobody took or cancelled in it, whether or not the
  * Shop has it. A listing of a token that moved is no longer shown, and would be good again if the token came back. `left`:
  * the ones it couldn't cancel. */
 export async function cancelLeftOpen(c: Context, x: Person, note: (text: string) => void = () => {}): Promise<{ cancelled: number; left: string[] }> {
   const open = [...x.wallet.signed.map((t) => ({ ...t, ends: () => cancelCall(x.address, t) })), ...x.wallet.discounts.map((t) => ({ ...t, ends: () => endCall(t) }))];
-  const made = open.length ? await callsMade(c, note) : [];
+  const store = storeCancellations.get(x);
+  const made = open.length && (!store?.confirmed || store.replacementAttempted) ? await callsMade(c, note) : [];
   const left: string[] = [];
   let cancelled = 0;
+  let originalClosed = false;
   for (const trade of open) {
     let cancellation: Hex;
     try { cancellation = trade.ends(); }
@@ -269,14 +314,23 @@ export async function cancelLeftOpen(c: Context, x: Person, note: (text: string)
       left.push(`The signed terms for ${x.name} could not be checked and may still be open`);
       continue;
     }
-    const previous = made.find(({ to, input }) => to === trade.contract.toLowerCase() &&
-      terminal(input, cancellation, !trade.usageKey && trade.message.sent !== undefined));
+    const first = store?.original === trade.signature && store.confirmed;
+    if (first && await first()) {
+      originalClosed = true;
+      continue;
+    }
+    const previous = !first && made.find(({ to, input }) => to === trade.contract.toLowerCase() &&
+      terminal(input, cancellation, trade.message.sent !== undefined));
     if (previous) {
       if (previous.timeout) note(`The transaction named in the relay’s 504 already succeeded for ${x.name}’s signed order. No second cancellation was sent.`);
       continue;
     }
+    // A verified cancellation of the first listing does not spend the replacement's cleanup attempt.
     // A definite RPC refusal retracts the hash, but still consumes the single direct attempt.
-    if (storeCancellations.has(x) && (x.wallet.submissions || (await allSent(x, 0)).length)) {
+    if (store && originalClosed && !store.replacementAttempted && x.wallet.signed.length === 2 &&
+        trade.signature === x.wallet.signed[1]!.signature && trade.signature !== store.original) {
+      store.replacementAttempted = true;
+    } else if (store && (x.wallet.submissions || (await allSent(x, 0)).length)) {
       left.push("Reconcile " + x.name + "’s store cancellation before trying again. It may still be open. No second payment was requested.");
       continue;
     }

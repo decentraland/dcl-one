@@ -13,11 +13,15 @@ export function cardState(cards: { matches: boolean; bought: boolean }[]) {
 
 type Visit = {
   measure: boolean;
+  /** My items must show the purchase, and the token's page must get to what its owner can do. */
+  settles?: boolean;
   onToken?: boolean;
   opened?: number;
   first?: number;
   published?: number;
   alreadyPublished?: boolean;
+  /** Why My items couldn't be looked at, which says nothing about what it shows. */
+  unseen?: string;
 };
 export const buyingTabs = new WeakMap<Page, Visit>();
 
@@ -48,9 +52,15 @@ async function inventory(page: Page, path: string, land: boolean) {
   return cardState(rows);
 }
 
+/** My items opens on the wearables: what is in another section is only there. */
+const SECTIONS = { land: /^Lands$/i, names: /^Names$/i };
+export type Section = keyof typeof SECTIONS;
+
 /** Leave this tab on the list only for a short observation. The token check then loads its own URL again. */
-export async function visitShelf(page: Page, path: string, land: boolean, visit: Visit, s: StepTools) {
+export async function visitShelf(page: Page, path: string, section: Section | undefined, visit: Visit, s: Pick<StepTools, "note" | "shot">) {
   const opts = { timeout: 6000 };
+  const land = section === "land";
+  let looked = false;
   visit.onToken = false;
   try {
     const link = page.locator('a[href="/shop/my-items"]:visible').first();
@@ -59,21 +69,22 @@ export async function visitShelf(page: Page, path: string, land: boolean, visit:
     visit.opened = Date.now();
     await link.click(opts);
     await page.waitForURL(u => u.pathname === "/shop/my-items", opts);
-    if (land) {
-      await page.getByRole("button", { name: /^Lands$/i }).first().click(opts);
-      await page.waitForURL(u => u.searchParams.get("section") === "land", opts);
+    if (section) {
+      await page.getByRole("button", { name: SECTIONS[section] }).first().click(opts);
+      await page.waitForURL(u => u.searchParams.get("section") === section, opts);
     }
     const until = Date.now() + 8000;
     let last = "";
     while (Date.now() < until) {
       const row = await inventory(page, path, land);
+      looked = true;
       if (row === "first") visit.first ??= Date.now();
       if (row === "published" && (visit.first || !last || last === "missing")) {
         visit.alreadyPublished = !visit.first;
         visit.published ??= Date.now();
       }
       if (row !== last) {
-        s.note("My items in the buying tab after " + (land ? "Lands" : "My items") + " — " + ({
+        s.note("My items in the buying tab after " + (land ? "Lands" : section ? "Names" : "My items") + " — " + ({
           first: "Just bought in first place", later: "Just bought below the first card", missing: "item not shown",
           duplicate: "the item appears twice", published: "the server's card without Just bought",
         })[row]);
@@ -83,7 +94,8 @@ export async function visitShelf(page: Page, path: string, land: boolean, visit:
       if (row === "published") break;
       await page.waitForTimeout(400);
     }
-  } catch {
+  } catch (e) {
     s.note("Could not measure My items in the buying tab");
+    if (!looked) visit.unseen = (e instanceof Error ? e.message : String(e)).split("\n")[0]!;
   }
 }

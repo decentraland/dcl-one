@@ -34,6 +34,7 @@ pub(crate) use item_listings::{get_item_listings, get_token_resale};
 mod queries;
 use queries::ReferenceItem;
 pub(crate) use queries::coupon_pairings;
+pub(crate) use queries::leave_out_replaced;
 #[cfg(test)]
 pub(crate) use queries::trades_read_by;
 pub use queries::{

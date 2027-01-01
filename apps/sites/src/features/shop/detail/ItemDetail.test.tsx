@@ -14,7 +14,7 @@ import { reserveOfferAccept, resetCancelledOffersForTests, tokenKey } from "../m
 
 import { GeneralMana, GeneralPolygonMana } from "@dcl/one-ui";
 import { shopCart } from "@dcl/one-ui/apps/shop/wallet-account";
-import { invalidateShopQueries, peekShopQuery } from "@shop/discovery/queryCache";
+import { invalidateShopQueries, peekShopQuery, primeShopQuery } from "@shop/discovery/queryCache";
 import { landNetwork } from "@shop/land/contracts";
 import { COLLECTION, COLLECTION_META, CREATOR, ITEM_ID, ITEM_META, L1_MINT, PRIMARY_WEARABLE, RESALE_WEARABLE, tokenNft, RESELLER, STORE_EMOTE, ShopHarness, TOKEN_ID, catalogClient, catalogTransport, catalogRow, defaultAnswers, fixtureHost, type CatalogAnswers, type CatalogScenario, type SessionKind } from "../discovery/fixtures";
 import { cartLineId } from "@shop/cart/store";
@@ -39,7 +39,7 @@ import { ERC20_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken } from
 import { TRADE_ASSET } from "../market/lib/trades";
 import { fakeChain, fakeWallet, heldBy, orderedBy } from "../market/testing";
 import { marketplaceOn } from "../market/testing-flags";
-import { confirmBought, confirmMinted, startBuying, purchasesChangeHands, resetConfirmedForTests } from "../market/lib/confirmed-sales";
+import { confirmBought, confirmItemListed, confirmMinted, startBuying, purchasesChangeHands, resetConfirmedForTests } from "../market/lib/confirmed-sales";
 import { decodeTokenId } from "@shop/detail/lib/token-id";
 import { markListingCancelled } from "../market/lib/dead-listings";
 import { patchManageCaches } from "../seller/lib/manage-cache";
@@ -568,6 +568,205 @@ describe("the item route (a collection item, sold by its creator)", () => {
     await waitFor(() => expect(dialog.querySelector("[data-phase]")?.getAttribute("data-phase")).not.toBe("loading"));
     return dialog;
   }
+
+  describe("opened by the item's creator", () => {
+    const BUYS = ["cta-buy-now", "cta-buy", "cta-add-to-cart", "cta-top-up", "cta-connect", "cta-sign-in", "buy-bar", "cta-make-offer"];
+    const nothingToBuy = () => BUYS.forEach((id) => expect(screen.queryByTestId(id), id).toBeNull());
+    const actions = () => screen.getByTestId("own-item-actions");
+    /** The Builder's record of the item, `minted` of its 1,000 copies made. */
+    const record = (minted: number, up = () => true) =>
+      vi.stubGlobal("fetch", async (url: string) => {
+        const { pathname } = new URL(String(url), "http://x");
+        if (!pathname.includes("/builder-api/v1/")) return Response.json([]);
+        if (!up()) return new Response("busy", { status: 503 });
+        if (pathname.endsWith("/collections")) return Response.json({ data: [{ id: "col-1", name: "Nacho Collection", contract_address: COLLECTION, is_published: true, is_approved: true }] });
+        return Response.json({ data: [{ id: "i7", collection_id: "col-1", blockchain_item_id: ITEM_ID, name: "Nacho Hat", rarity: "epic", total_supply: minted, is_published: true, is_approved: true }] });
+      });
+    const reads = (row: () => object | null): CatalogAnswers => ({ "/v3/catalog/unified": () => (row() ? { data: [row()], total: 1 } : { data: [], total: 0 }) });
+    afterEach(() => act(() => resetConfirmedForTests()));
+
+    it.each(["web2", "web3"] as const)("should show its price and stock, and take it off sale or issue copies in place of buying: %s", async (session) => {
+      record(990);
+      itemPage({ offers: { kind: "storeMint" }, host: fixtureHost(session, CREATOR) });
+      expect(await screen.findByTestId("own-item-issue")).toHaveTextContent("Issue copies");
+      expect(within(actions()).getAllByRole("button").map((b) => b.textContent)).toEqual(["Edit price", "Remove from sale", "Issue copies"]);
+      expect(screen.getByTestId("item-price")).toHaveTextContent(/\d/);
+      expect(screen.getByTestId("detail-stock")).toHaveTextContent("Stock 10/1,000");
+      expect(screen.queryByRole("radio")).toBeNull();
+      expect(screen.queryByTestId("payment-outage")).toBeNull();
+      nothingToBuy();
+      fireEvent.click(screen.getByTestId("own-item-remove"));
+      expect(await screen.findByTestId("remove-item")).toHaveAccessibleName(/^Remove from sale\?/);
+    });
+
+    it("should edit its price from the one on the page, and only once its record is read", async () => {
+      let up = false;
+      record(990, () => up);
+      const wallet = { request: async () => [CREATOR] } as never;
+      itemPage({ offers: { kind: "storeMint" }, host: { ...fixtureHost("web3", CREATOR), provider: () => wallet } });
+      expect(await screen.findByTestId("own-item-edit")).toBeDisabled();
+      expect(screen.getByTestId("own-item-remove")).toBeEnabled();
+      up = true;
+      fireEvent.click(await within(actions()).findByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(screen.getByTestId("own-item-edit")).toBeEnabled());
+      expect(screen.getByTestId("item-price")).toHaveTextContent("12");
+      // The dialog shows the price while it still reads the listing.
+      setShopClient({ market: { trade: () => new Promise(() => {}) } } as never);
+      onTestFinished(() => setShopClient(null));
+      fireEvent.click(screen.getByTestId("own-item-edit"));
+      expect(await screen.findByRole("dialog", { name: "Edit price" })).toBeInTheDocument();
+      expect(screen.getByLabelText("Price")).toHaveValue("12");
+    });
+
+    it("should edit the listing's own price while a discount runs, not the discounted one", async () => {
+      record(990);
+      const row = { ...PRIMARY_WEARABLE, priceCredits: 80, compareAtCredits: 100, saleEndsAt: Math.floor(Date.now() / 1000) + 86_400 };
+      const wallet = { request: async () => [CREATOR] } as never;
+      itemPage({ overrides: { ...reads(() => row), [`/v1/trades/${row.tradeId}`]: () => new Promise(() => {}) }, host: { ...fixtureHost("web3", CREATOR), provider: () => wallet }, remoteFlags: { "dapps-shop-creator-sales": true } });
+      await waitFor(() => expect(screen.getByTestId("own-item-edit")).toBeEnabled());
+      expect(screen.getByTestId("item-price")).toHaveTextContent("80");
+      fireEvent.click(screen.getByTestId("own-item-edit"));
+      await screen.findByRole("dialog", { name: "Edit price" });
+      expect(screen.getByLabelText("Price")).toHaveValue("100");
+    });
+
+    it.each([["answers", false], ["never answered", true]])("should keep an open dialog when its listing is taken down and the reads that would name the item fail: its record %s", async (_, unnamed) => {
+      record(990);
+      let down = false;
+      const row = { ...PRIMARY_WEARABLE };
+      const listings = vi.fn(() => {
+        if (down) throw new Error("listings down");
+        return row;
+      });
+      const wallet = { request: async () => [CREATOR] } as never;
+      const itemRecord = unnamed ? { "/v1/items": () => { throw new Error("items down"); } } : {};
+      itemPage({ overrides: { ...reads(listings), ...itemRecord, [`/v1/trades/${row.tradeId}`]: () => new Promise(() => {}) }, host: { ...fixtureHost("web3", CREATOR), provider: () => wallet } });
+      await screen.findByTestId("own-item-edit");
+      await waitFor(() => expect(screen.getByTestId("own-item-edit")).toBeEnabled());
+      fireEvent.click(screen.getByTestId("own-item-edit"));
+      const dialog = await screen.findByRole("dialog", { name: "Edit price" });
+      fireEvent.change(screen.getByLabelText("Price"), { target: { value: "30" } });
+      // The page reads its listing again, and can't.
+      down = true;
+      listings.mockClear();
+      act(() => primeShopQuery(["another read"], null));
+      await waitFor(() => expect(listings).toHaveBeenCalled());
+      act(() => markListingCancelled(new QueryClient(), row.tradeId!));
+      await waitFor(() => expect(screen.getByTestId("item-price")).toHaveTextContent("—"));
+      expect(dialog).toBeInTheDocument();
+      expect(screen.getByLabelText("Price")).toHaveValue("30");
+      // Closed, the page is back to what its reads say.
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByTestId("own-item-actions")).toBeNull());
+    });
+
+    it("should put it up for sale when it isn't, once its record is read", async () => {
+      let up = false;
+      record(990, () => up);
+      itemPage({ overrides: reads(() => null), host: fixtureHost("web3", CREATOR) });
+      expect(await screen.findByTestId("own-item-list")).toHaveTextContent("Put up for sale");
+      expect(screen.getByTestId("own-item-list")).toBeDisabled();
+      expect(screen.getByTestId("detail-not-for-sale")).toBeInTheDocument();
+      up = true;
+      fireEvent.click(await within(actions()).findByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(screen.getByTestId("own-item-list")).toBeEnabled());
+      nothingToBuy();
+      fireEvent.click(screen.getByTestId("own-item-list"));
+      expect(await screen.findByRole("dialog", { name: /^Publish “Nacho Hat”/ })).toBeInTheDocument();
+    });
+
+    it("should still take it off sale with no copies left, and issue none", async () => {
+      record(1000);
+      const row = { ...PRIMARY_WEARABLE, available: 0 };
+      itemPage({ overrides: { ...reads(() => row), "/v1/items": () => ({ data: [{ ...ITEM_META, available: "0" }], total: 1 }) }, host: fixtureHost("web3", CREATOR) });
+      expect(await screen.findByTestId("own-item-remove")).toBeEnabled();
+      await act(async () => {});
+      expect(screen.queryByTestId("own-item-issue")).toBeNull();
+      expect(screen.getByTestId("item-price")).toHaveTextContent("12");
+      expect(screen.getByTestId("detail-stock")).toHaveTextContent("Stock 0/1,000Out of stock");
+      expect(screen.queryByTestId("detail-not-for-sale")).toBeNull();
+      nothingToBuy();
+    });
+
+    it.each([
+      ["MANA", { source: "legacy", manaWei: "4000000000000000000" }],
+      ["an old store price", { source: "legacy", acquisition: "store", tradeId: null, manaWei: "4000000000000000000" }],
+    ])("should send a sale in %s to its collection, not manage it here", async (_, sold) => {
+      record(990);
+      itemPage({ overrides: reads(() => ({ ...PRIMARY_WEARABLE, ...sold })), host: fixtureHost("web3", CREATOR) });
+      await waitFor(() => expect(screen.getByTestId("own-item-manage")).toHaveAttribute("href", "/create/collections/col-1"));
+      expect(within(actions()).getAllByRole("button").map((b) => b.textContent)).toEqual(["Issue copies"]);
+      nothingToBuy();
+    });
+
+    it("should still sell them another person's resale of it, with their own actions under it", async () => {
+      onTestFinished(marketplaceOn());
+      record(990);
+      itemPage({ offers: { kind: "resale" }, overrides: reads(() => ({ ...RESALE_WEARABLE, itemId: ITEM_ID })), host: fixtureHost("web3", CREATOR) });
+      expect(await screen.findByTestId("cta-buy")).toHaveTextContent("Buy with MANA");
+      expect(await screen.findByTestId("own-item-list")).toHaveTextContent("Put up for sale");
+    });
+
+    it("should show the sale just made, and the one just taken off, before the Shop's reads have them", async () => {
+      record(990);
+      let row: object | null = null;
+      itemPage({ overrides: reads(() => row), host: fixtureHost("web3", CREATOR) });
+      await screen.findByTestId("own-item-list");
+      act(() => confirmItemListed({ account: CREATOR, contractAddress: COLLECTION, itemId: ITEM_ID, priceCredits: 25, tradeId: "trade-new" }));
+      expect(await screen.findByTestId("own-item-remove")).toBeInTheDocument();
+      expect(screen.getByTestId("item-price")).toHaveTextContent("25");
+      row = { ...PRIMARY_WEARABLE, tradeId: "trade-new", priceCredits: 25 };
+      act(() => markListingCancelled(new QueryClient(), "trade-new"));
+      expect(await screen.findByTestId("own-item-list")).toBeInTheDocument();
+      expect(screen.queryByTestId("own-item-remove")).toBeNull();
+      nothingToBuy();
+    });
+
+    it("should read a sale just made again until the Shop has it", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+      onTestFinished(() => void vi.useRealTimers());
+      record(990);
+      let row: object | null = null;
+      const answered = vi.fn(() => row);
+      itemPage({ overrides: { ...reads(answered), "/v1/trades/trade-new": () => ({ ok: true, data: { id: "trade-new", status: "open" } }) }, host: fixtureHost("web3", CREATOR) });
+      await screen.findByTestId("own-item-list");
+      act(() => confirmItemListed({ account: CREATOR, contractAddress: COLLECTION, itemId: ITEM_ID, priceCredits: 25, tradeId: "trade-new" }));
+      await screen.findByTestId("own-item-remove");
+      row = { ...PRIMARY_WEARABLE, tradeId: "trade-new", priceCredits: 26 };
+      await act(() => vi.advanceTimersByTimeAsync(3_500));
+      await waitFor(() => expect(screen.getByTestId("item-price")).toHaveTextContent("26"));
+      const settled = answered.mock.calls.length;
+      await act(() => vi.advanceTimersByTimeAsync(40_000));
+      expect(answered.mock.calls.length).toBe(settled);
+    });
+
+    it("should offer nothing to buy while the session is still being read, then what fits who it is", async () => {
+      record(990);
+      const page = (host: ReturnType<typeof fixtureHost>) => (
+        <ShopHarness path="/shop/item/:contractAddress/:itemId" entry={`/shop/item/${COLLECTION}/${ITEM_ID}`} offers={fixtureOfferSource({ kind: "storeMint" })}>
+          <ShopWalletProvider host={host}>
+            <ItemDetailRoute />
+          </ShopWalletProvider>
+        </ShopHarness>
+      );
+      const view = render(page({ ...fixtureHost("signedOut"), resolving: true }));
+      expect(await screen.findByTestId("payment-loading")).toBeInTheDocument();
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      nothingToBuy();
+      expect(screen.queryByTestId("own-item-actions")).toBeNull();
+      view.rerender(page(fixtureHost("web3", CREATOR)));
+      fireEvent.click(await screen.findByTestId("own-item-remove"));
+      expect(await screen.findByTestId("remove-item")).toBeInTheDocument();
+      nothingToBuy();
+      // Another account: its own page, with the creator's dialog gone.
+      view.rerender(page(fixtureHost("web3")));
+      expect(await screen.findByTestId("cta-buy-now")).toBeInTheDocument();
+      expect(screen.queryByTestId("own-item-actions")).toBeNull();
+      expect(screen.queryByTestId("remove-item")).toBeNull();
+    });
+  });
 
   it("Buy now's dialog shows the MANA balance the page read, without reading it again", async () => {
     const chain = createFakeChain();
@@ -2364,10 +2563,18 @@ describe("the token route (one existing copy)", () => {
         return answers["/v1/items"]!(url);
       },
     });
+    const photosOf: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const key = /\/api\/wearables\/([^/]+)\/images/.exec(String(input))?.[1];
+      if (key) photosOf.push(key);
+      return Response.json({ images: [] });
+    });
+    onTestFinished(() => void vi.unstubAllGlobals());
     const named = tokenPage({ tokenId: "42", session: "web2", client: catalogClient("ok", reads(ITEM_ID)) });
     await screen.findByRole("heading", { level: 1 });
     await waitFor(() => expect(itemReads).toContain(ITEM_ID));
     expect(itemReads).not.toContain("0");
+    await waitFor(() => expect(photosOf).toEqual([`${COLLECTION}-${ITEM_ID}`]));
     named.unmount();
 
     invalidateShopQueries();
@@ -2378,6 +2585,7 @@ describe("the token route (one existing copy)", () => {
       await new Promise((r) => setTimeout(r, 50));
     });
     expect(itemReads).toEqual([]);
+    expect(photosOf).toHaveLength(1);
   });
 
   /** Ethereum token 42 at the collection's address, whose NFT row names no catalogue item, and the rail's reads. */
