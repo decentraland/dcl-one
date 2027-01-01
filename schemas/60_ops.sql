@@ -941,6 +941,7 @@ CREATE INDEX authorizations_address_created_idx ON credits.authorizations (addre
 -- The purchase shares a credit had before a retry of its publication raised
 -- `authorizations.purchase_wei`, each with the time of the raise: a use mined
 -- before it settles at the share of its time (src/credits/settlement.rs).
+-- running build: credits.superseded_purchase_shares.superseded_purchase_shares_authorization_fkey it cascades on an authorization's delete, and an authorization's id is never updated
 CREATE TABLE credits.superseded_purchase_shares (
     authorization_id text NOT NULL,
     purchase_wei numeric(78,0) NOT NULL,
