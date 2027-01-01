@@ -12,7 +12,7 @@ import { centsOf, creditsOf, creditsOff, endOf, heldOrSpent, purchasesOf, releas
 import { Waiting, type Stops } from "./evidence.mts";
 import { buyOne, CREATOR_NOTICE, creditsDown, hasCredits, PAGE_MS, purchase, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { appears, buyButton, choosesToPayFee, figure, followPurchase, itemUrl, payButton, priceIn, reviewItem, text, type Token } from "./shop.mts";
-import { fakeCredits, fakeRelay, seesCredits, watchMana } from "./stage.mts";
+import { fakeCredits, fakeRelay, holdsOnce, seesCredits, watchMana } from "./stage.mts";
 import { buysWithCredits, whenRelayIsDown } from "./stops.mts";
 
 export const STAGED_CREDIT = "Staged: the site's answer when the page asks it for the Credits, so none are held.";
@@ -205,6 +205,50 @@ export const WITH_CREDITS = variants("UC-02", "Buy a new item with Credits", [
     },
   },
   EMAIL_CANCELLED,
+  {
+    v: "j", title: "A says no in the wallet, and the Credits come back", roles: { a: one }, pending: creditsOff,
+    note: "Nothing is paid. The site really puts the Credits on hold, for about five minutes.",
+    steps(c) {
+      let price = NaN;
+      let before: Cents;
+      let heldAt = 0;
+      const now = () => centsOf(c.a.key, c.a.address, c.sites);
+      const notice = () => c.a.page.getByTestId("credits-on-hold");
+      return [
+        hasCredits(c, c.a),
+        {
+          name: "A presses Buy and says no in the wallet. The Shop says that the Credits are on hold and come back", part: "when", actor: "A",
+          asks: [pays(c, () => price)(false)],
+          async run(s) {
+            if (c.gas) throw new Error("This case needs a wallet that signs nothing");
+            ({ before } = await s.wait("no Credits of A's to be on hold", () => startsFrom(now, () => creditsOf(c.a.key, c.a.address, c.sites)), HELD_MS));
+            price = priceIn(await reviewItem(c.a.page, c.sites, c.item, "credits", s));
+            if (!(price > 0 && price <= 5)) throw new Waiting("an item of at most 5 Credits");
+            const reached = await holdsOnce(c.a, c.sites, c.item, () => price);
+            c.a.wallet.refuses = true;
+            await payButton(c.a.page).click({ timeout: PAGE_MS });
+            await appears(c.a.page, s, notice());
+            if (reached() !== 1) throw new Error(`the site was asked ${reached()} times for the Credits`);
+            heldAt = Date.now();
+            await s.shot("what the Shop says after the no");
+            const said = (await notice().innerText()).replace(/\s+/g, " ").trim();
+            mustSay(said, new RegExp(`^${price.toLocaleString("en-US")} of your Credits (is|are) on hold from a purchase that didn't finish`));
+            return `“${said}” ${heldOrSpent(before, await now(), price, false)}`;
+          },
+        },
+        {
+          name: "The Credits come back, and the notice goes away without reloading", part: "then", actor: "A",
+          async run(s) {
+            await s.wait("the site to give the Credits back", async () => released(before, await now(), price, false) || undefined, HELD_MS);
+            const back = Date.now();
+            await s.wait("the notice to go away", async () => await notice().count() ? undefined : true, 2 * 60_000);
+            await s.shot("the same window, once the Credits are back");
+            return `Back ${Math.round((back - heldAt) / 1000)} s after the notice, which went away ${Math.round((Date.now() - back) / 1000)} s later`;
+          },
+        },
+      ];
+    },
+  },
 ]);
 
 /** A has a part of the price, which only shows what these cases are about when that isn't all of it. */
