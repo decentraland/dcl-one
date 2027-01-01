@@ -301,12 +301,12 @@ async fn the_step_names_the_histories_that_predate_the_column() {
     db.drop().await;
 }
 
-/// The first SQL statement after `heading` in DATABASE.md, for `index`.
+/// The first change of a cursor after `heading` in DATABASE.md, for `index`.
 fn documented(heading: &str, index: &dyn ChainIndex) -> String {
     let docs = include_str!(concat!(env!("DCL_ONE_ROOT"), "/DATABASE.md"));
     let (_, section) = docs.split_once(heading).expect(heading);
-    let (_, statement) = section.split_once("```sql\n").unwrap();
-    let (statement, _) = statement.split_once("```").unwrap();
+    let start = section.find("UPDATE shop.chain_cursor").unwrap();
+    let (statement, _) = section[start..].split_once("```").unwrap();
     statement
         .replace("<indexer>", index.indexer())
         .replace("<network>", index.net().db_name())
