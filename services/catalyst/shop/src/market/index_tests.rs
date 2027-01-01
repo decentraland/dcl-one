@@ -14244,7 +14244,14 @@ mod supervisor {
             })
             .await;
         }
-        for round in 1..=3u64 {
+        // The two walk together only when neither is busy as the other comes
+        // due, so go on until a whole round follows a refused shared read.
+        let mut round = 0;
+        let mut shared_read_refused = false;
+        while round < 3 || !shared_read_refused {
+            assert!(round < 30, "the shared read was never tried");
+            round += 1;
+            shared_read_refused = chain.refused.load(Ordering::SeqCst) > 0;
             let block = s + 500 + round * 1_000;
             {
                 let mut logs = chain.logs.lock();
@@ -14265,10 +14272,6 @@ mod supervisor {
                 .await;
             }
         }
-        assert!(
-            chain.refused.load(Ordering::SeqCst) > 0,
-            "the shared read was tried"
-        );
         assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
         db.drop().await;
     }
