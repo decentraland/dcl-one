@@ -83,6 +83,66 @@ fn a_loop_closure_keeps_its_own_iteration() {
     );
 }
 
+/// On a server a scene's functions keep no text (`quickjs-function-text.patch`). A script that
+/// asks for it gets what it gets for a function that is not a script's, and a function is
+/// otherwise the same: its name, its length, what it does and where its errors come from.
+#[test]
+#[ignore = "needs the guest built: see scene-runtime/README.md"]
+fn only_a_client_keeps_the_text_of_a_scene_s_functions() {
+    let script = r#"
+        function sum(a, b) { return a + b; }
+        const twice = (x) => x * 2;
+        class Counter { count() { return 1; } }
+        class Empty extends Counter {}
+        async function later() { return 3; }
+        function fails() { throw new Error('here'); }
+        async function run() {
+            for (const f of [sum, twice, Counter, Empty, new Counter().count, later]) {
+                console.log(`text ${f.name} ${String(f).replace(/\s+/g, ' ')}`);
+            }
+            console.log(`works ${sum(1, 2)} ${twice(2)} ${new Empty().count()} ${await later()}`);
+            console.log(`lengths ${sum.length} ${twice.length} ${Counter.length}`);
+            try { fails(); } catch (error) { console.log(`stack ${error.stack}`); }
+        }
+    "#;
+    // what the script logged: the texts of its functions, and the rest
+    let run = |is_server| {
+        let engine = Engine {
+            is_server,
+            ..Default::default()
+        };
+        let logs = run_script(script, engine, None, 6);
+        assert_logged(&logs, &["works 3 4 1 3", "lengths 2 1 0"]);
+        let (texts, rest): (Vec<_>, Vec<_>) = logs
+            .iter()
+            .map(|line| line.trim_start_matches("LOG ").trim_matches('"').to_owned())
+            .partition(|line| line.starts_with("text "));
+        assert!(
+            rest.iter().any(|line| line.contains("at fails (")),
+            "{rest:#?}"
+        );
+        (texts, rest)
+    };
+    let (client, server) = (run(false), run(true));
+    assert_eq!(
+        client.0,
+        [
+            "text sum function sum(a, b) { return a + b; }",
+            "text twice (x) => x * 2",
+            "text Counter class Counter { count() { return 1; } }",
+            "text Empty class Empty extends Counter {}",
+            "text count count() { return 1; }",
+            "text later async function later() { return 3; }",
+        ]
+    );
+    assert_eq!(
+        server.0,
+        ["sum", "twice", "Counter", "Empty", "count", "later"]
+            .map(|name| format!("text {name} function {name}() {{ [native code] }}"))
+    );
+    assert_eq!(server.1, client.1);
+}
+
 /// A scene has a `FormData`, an empty class, and no `global`. A library that makes its own
 /// `FormData` where there is none writes it to `global` (colyseus.js, in Poker DCL), which
 /// would end the scene. And with a `global` to find, an SDK 6 scene's module loader puts

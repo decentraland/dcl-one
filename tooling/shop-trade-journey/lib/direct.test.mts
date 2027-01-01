@@ -214,6 +214,20 @@ describe("cancelLeftOpen", () => {
       assert.equal(calls.length, uses ? 0 : 1);
     }
   });
+  it("takes the run's own purchase of a public listing as its end, whatever the marketplace answers", async () => {
+    for (const change of [false, true]) {
+      const { c, x, calls } = chain();
+      Object.assign(c.chain, { chain: sepolia, readContract: async () => { if (change) return 0n; throw new Error("unavailable"); } });
+      const listing = { ...signed("ab"), contract: SEPOLIA.marketplace as Hex, usageKey: ZEROS as Hex };
+      x.wallet.signed.push(listing);
+      const decoded = decodeFunctionData({ abi: CALLS, data: cancelCall(SIGNER, listing) });
+      assert.equal(decoded.functionName, "cancelSignature");
+      const trade = decoded.args[0][0]!, sent = trade.sent.map(s => ({ ...s, beneficiary: ITEMS as Hex, value: s.value + BigInt(change) }));
+      calls.push({ to: SEPOLIA.marketplace, data: encodeFunctionData({ abi: CALLS, functionName: "accept", args: [[{ ...trade, sent }]] }) });
+      x.relay.push({ status: 200, hash: ("0x" + "1".padStart(64, "0")) as Hex });
+      assert.equal((await cancelLeftOpen(c, x)).cancelled, Number(change));
+    }
+  });
   it("cancels what nobody took or cancelled in the run, once", async () => {
     const { c, x, calls, wallet } = chain();
     const [closed, open] = [signed("ab"), signed("cd")];
@@ -358,6 +372,26 @@ describe("the LAND that B sells to an email account", () => {
       await run();
       assert.equal(calls.length, sends);
       if (sends) assert.equal(decodeFunctionData({ abi: CALLS, data: calls[0]!.data }).functionName, "cancelSignature");
+    }
+  });
+  it("is known to be sold by what the marketplace says, even when nobody has the purchase's hash", async (t) => {
+    const trade = { ...asked("ab"), domain: { ...asked("ab").domain, verifyingContract: SEPOLIA.marketplace, salt: `0x${sepolia.id.toString(16).padStart(64, "0")}` } };
+    t.mock.method(globalThis, "fetch", async (url: string) => Response.json(String(url).includes("/bids?") ? { data: { results: [] } } : { data: [{ nft: { tokenId: "7", owner: SIGNER } }], total: 1 }));
+    for (const sold of [true, false]) {
+      const wallet = testnetWallet({ key: KEY, chainId: sepolia.id, allowedTo: [SEPOLIA.marketplace, SEPOLIA_LAND] });
+      const sent: string[] = [];
+      wallet.sendOwn = async ({ to }) => {
+        sent.push(to);
+        return ZEROS;
+      };
+      const b = { name: "B", address: SIGNER, wallet, relay: [] };
+      const readContract = async ({ functionName }: { functionName: string }) => functionName === "ownerOf" ? SIGNER : functionName === "allowance" ? 10n ** 18n : BigInt(sold);
+      const c = { chain: { chain: sepolia, readContract, waitForTransactionReceipt: async () => ({ status: "success" }) }, sites: "https://testnet.example.com", price: "1", gas: true, a: { name: "A", address: ITEMS, wallet: { sent: [] }, relay: [] }, b } as unknown as Context;
+      const steps = emailPurchase(false).steps(c);
+      await steps[0]!.run({} as never);
+      await wallet.request({ method: "eth_signTypedData_v4", params: [SIGNER, JSON.stringify(trade)] });
+      await steps.find((s) => s.always)!.run({ note() {} } as never);
+      assert.deepEqual(sent, sold ? [] : [SEPOLIA.marketplace]);
     }
   });
   it("is reported when it can't be taken down", async () => {

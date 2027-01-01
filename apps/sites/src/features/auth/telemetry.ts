@@ -20,17 +20,17 @@ import type { ConnectionOption } from "./login/options";
 /** Upstream's `ConnectionType`: a browser or phone wallet is web3, an email or social account web2. */
 export type LoginType = "web3" | "web2";
 
-/** Where a sign-in failed: the page's own names for its steps. */
+/** Where a sign-in failed: the page's own names for its steps, and upstream's for asking for an email code. */
 export type LoginErrorContext =
   | "Social sign-in"
   | "Social sign-in return"
   | "Browser wallet sign-in"
   | "WalletConnect sign-in"
-  | "Email code request"
-  | "Email code resend"
   | "Email code verification"
   | "Email code sign-in"
-  | "App handoff";
+  | "App handoff"
+  | "Error sending verification code"
+  | "Error resending OTP";
 
 /**
  * What a failure is reported as: one of a few categories, with `unknown` for the rest. A provider's own text (an OTP
@@ -51,16 +51,25 @@ export type AuthErrorCategory =
 
 /** The category of a sign-in failure, read from its code, its name and its text, here in the page. */
 export function authErrorCategory(error: unknown): AuthErrorCategory {
-  const failure = (error && typeof error === "object" ? error : {}) as { code?: unknown; name?: unknown; message?: unknown };
+  const failure = (error && typeof error === "object" ? error : {}) as {
+    code?: unknown;
+    name?: unknown;
+    message?: unknown;
+    status?: unknown;
+    unreachable?: unknown;
+  };
   // -32003 is JSON-RPC's "transaction rejected", which the request page tells the app for a declined request.
   if (failure.code === 4001 || failure.code === -32003 || failure.code === "ACTION_REJECTED") return "user_rejected";
   if (failure.code === -32002) return "pending_request";
   if (failure.code === 4200 || failure.code === -32601) return "signature_unsupported";
   if (failure.name === "ErrorUnlockingWallet") return "wallet_locked";
   if (failure.name === "TimeoutError") return "timeout";
+  // thirdweb's own text for too many codes doesn't say so.
+  if (failure.name === "ThirdwebError" && failure.status === 429) return "rate_limited";
+  if (failure.unreachable === true) return "network";
   const text = (typeof error === "string" ? error : typeof failure.message === "string" ? failure.message : "").toLowerCase();
   if (/user (rejected|denied|cancell?ed)|rejected the request|access_denied/.test(text)) return "user_rejected";
-  if (/failed to fetch|network|offline|internet connection/.test(text)) return "network";
+  if (/failed to fetch|load failed|network|offline|internet connection/.test(text)) return "network";
   if (/timed? ?out/.test(text)) return "timeout";
   if (/too many|rate limit/.test(text)) return "rate_limited";
   if (/expired/.test(text)) return "expired";

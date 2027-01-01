@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ThirdwebError, ThirdwebUnreachableError } from "@/data/lib/auth/thirdweb/api";
+
 import { authTracker, reportUnexpectedFailure, requestTracker } from "./telemetry";
+
 
 const ACCOUNT = "0x4E9C4A2502FDF71E93ED8ED6CA9DDBD891D6F295";
 
@@ -99,6 +102,26 @@ describe("authTracker", () => {
     expect(raw).not.toContain(ACCOUNT.slice(2).toLowerCase());
   });
 
+  it.each(["Error sending verification code", "Error resending OTP"] as const)("sends '%s' with its category only", (context) => {
+    const tracker = authTracker("sid-1");
+    tracker.loginError(new ThirdwebError("Failed to send OTP to jane.doe@example.com", 429), context);
+    for (const wording of ["Failed to fetch", "Load failed", "NetworkError when attempting to fetch resource."]) {
+      tracker.loginError(new ThirdwebUnreachableError(`thirdweb request failed: ${wording}`), context);
+    }
+    tracker.loginError(new ThirdwebUnreachableError("thirdweb request failed: worded some other way"), context);
+    tracker.loginError(new ThirdwebError("Sign-in is temporarily unavailable (no thirdweb client id configured).", 0), context);
+    tracker.loginError(new ThirdwebError("Failed to send OTP", 500), context);
+    expect(tracks()).toEqual([
+      ["Login Error", { error: "rate_limited", context }],
+      ...Array.from({ length: 4 }, () => ["Login Error", { error: "network", context }]),
+      ["Login Error", { error: "unknown", context }],
+      ["Login Error", { error: "unknown", context }],
+    ]);
+    const raw = JSON.stringify(bodies);
+    expect(raw).not.toContain("jane.doe");
+    expect(raw).not.toContain("Failed to");
+  });
+
   it("sends a new account's accepted terms and saved avatar without its name, e-mail or wallet", () => {
     const tracker = authTracker("sid-1");
     tracker.termsAccepted();
@@ -138,13 +161,13 @@ describe("authTracker", () => {
 
   it("counts the sign-ins that never reached the provider or the app, and the app's handoff", () => {
     const tracker = authTracker("sid-1");
-    tracker.loginError(new Error("Failed to fetch"), "Email code request");
-    tracker.loginError(new Error("Too many requests"), "Email code resend");
+    tracker.loginError(new Error("Failed to fetch"), "Error sending verification code");
+    tracker.loginError(new Error("Too many requests"), "Error resending OTP");
     tracker.loginError(new Error("boom"), "App handoff");
     tracker.handoffSucceeded();
     expect(tracks()).toEqual([
-      ["Login Error", { error: "network", context: "Email code request" }],
-      ["Login Error", { error: "rate_limited", context: "Email code resend" }],
+      ["Login Error", { error: "network", context: "Error sending verification code" }],
+      ["Login Error", { error: "rate_limited", context: "Error resending OTP" }],
       ["Login Error", { error: "unknown", context: "App handoff" }],
       ["Deep link auth success", { type: "success" }],
     ]);

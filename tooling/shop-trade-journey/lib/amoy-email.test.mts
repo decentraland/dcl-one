@@ -30,6 +30,7 @@ test("only one explicitly named Amoy email case can claim a paid attempt", () =>
 
 import { TYPES } from "./staged.mts";
 import { decodeFunctionData, hashTypedData, encodeAbiParameters, encodeEventTopics, erc20Abi, erc721Abi, encodeFunctionData, keccak256, maxUint256, toHex, zeroAddress, zeroHash, type Hex } from "viem";
+import { setupTrade, shownByShop } from "./amoy-book.mts";
 import { amoyGuard, relayReply, reservation, routes } from "./amoy-guard.mts";
 import { contracts, draft, envelope, exactCall, judge, one, relayData, storeCall } from "./amoy-intent.mts";
 import { monitor, validate, type Pins } from "./amoy-chain.mts";
@@ -77,9 +78,14 @@ test("all paid plans bound relay calls and quote the 70 gwei cost", () => {
     assert.equal(cap.forecast, BigInt(cap.gas) * 70_000_000_000n);
     assert.equal(amoyPlan(id).testPacks, Number(["UC-04e", "UC-07k"].includes(id)));
   }
-  assert.equal(amoyPlan("UC-02b").gas, 677000);
-  assert.equal(amoyPlan("UC-07k").gas, 893000);
-  assert.equal(amoyPlan("UC-07k").polAt70Gwei, "0.06251");
+  assert.equal(amoyPlan("UC-02b").gas, 780_000);
+  assert.equal(amoyPlan("UC-07k").gas, 1_000_000);
+  assert.equal(amoyPlan("UC-07k").polAt70Gwei, "0.07");
+});
+
+test("no forecast falls short of the gas that relayed calls took", () => {
+  const took = { "UC-04e": 553_378, "UC-07h": 593_990, "UC-13f": 112_465, "UC-14c": 113_195, "UC-15c": 95_255, "UC-18c": 466_793, "UC-20e": 173_278, "UC-21f": 60_420 };
+  for (const [id, gas] of Object.entries(took)) assert.ok(limits[id].gas >= gas && limits[id].gas < gas * 1.45, id);
 });
 
 test("rejects a wrong chain, account, contract, spender, permission, method, nonce or session before calling the signer", async () => {
@@ -285,19 +291,23 @@ test("preflight checks the node, site, nonce, bytecode, funds, gas and permissio
 });
 
 test("receipt reconciliation requires the exact confirmed call, payer, nonce and permissions", async () => {
-  const check = async (tx = {}, receipt = {}, advance = true) => {
+  const check = async (tx = {}, receipt = {}, advance = true, unanswered = 0) => {
     const t = pins();
     const seen: string[] = [];
-    let head = 6n, nonceReads = 0;
+    let head = 6n, nonceReads = 0, asked = 0, looked = 0;
     const chain = {
       getBlockNumber: async () => head++, getBlock: async () => ({ number: 7n, hash: code }),
       chain: { id: 80002 }, getChainId: async () => 80002, getBalance: async () => 0n,
       getGasPrice: async () => 1n, getTransactionCount: async () => 0,
       getCode: async ({ address }: { address: Hex }) => address === account ? undefined : "0x12",
-      waitForTransactionReceipt: async () => ({
-        blockNumber: 7n, blockHash: code, status: "success", gasUsed: 2n, effectiveGasPrice: 3n, transactionHash: hash, logs: [], from: t.relay, to: AMOY.mana, ...receipt,
-      }),
-      getTransaction: async () => ({ blockNumber: 7n, blockHash: code, from: t.relay, to: AMOY.mana, hash, input: "0x12", value: 0n, chainId: 80002, ...tx }),
+      waitForTransactionReceipt: async () => {
+        if (asked++ < unanswered) throw Object.assign(new Error("502"), { name: "HttpRequestError" });
+        return { blockNumber: 7n, blockHash: code, status: "success", gasUsed: 2n, effectiveGasPrice: 3n, transactionHash: hash, logs: [], from: t.relay, to: AMOY.mana, ...receipt };
+      },
+      getTransaction: async () => {
+        if (looked++ < unanswered) throw Object.assign(new Error("no answer"), { name: ["TransactionNotFoundError", "HttpRequestError", "TimeoutError"][(looked - 1) % 3] });
+        return { blockNumber: 7n, blockHash: code, from: t.relay, to: AMOY.mana, hash, input: "0x12", value: 0n, chainId: 80002, ...tx };
+      },
       readContract: async ({ functionName, address, args, blockNumber }: { functionName: string; address: Hex; args: Hex[]; blockNumber: bigint }) => {
         assert.equal(blockNumber, 7n);
         if (functionName === "getNonce" && address === AMOY.mana && advance) {
@@ -317,8 +327,12 @@ test("receipt reconciliation requires the exact confirmed call, payer, nonce and
     assert.equal(proof.costWei, "6");
     assert.equal(proof.nonces.mana, 1);
     assert.equal(nonceReads, 2);
+    assert.deepEqual([asked, looked], [unanswered + 1, unanswered + 1]);
   };
   await check();
+  // A read that the endpoint doesn't answer is asked again. One that never answers ends the run, and a wrong answer isn't asked twice.
+  await check({}, {}, true, 3);
+  await assert.rejects(check({}, {}, true, 1000), { name: "HttpRequestError" });
   for (const change of [{ blockHash: undefined }, { blockHash: hash }, { blockNumber: null }, { from: account }, { input: "0x13" }, { to: other }, { value: 1n }, { chainId: 1 }])
     await assert.rejects(check(change));
   for (const change of [{ blockHash: undefined }, { blockHash: hash }, { transactionHash: zeroHash }, { status: "reverted" }, { gasUsed: 0n }])
@@ -1606,6 +1620,10 @@ test("a paid run releases its lock only when it settled or sent nothing", async 
       ["passes", true, false, "passed"],
       ["gas", false, false, "blocked — gas price"],
       ["login", false, false, "blocked — isolated email login"],
+      ["gas at login", false, false, "blocked — gas price"],
+      ["login of another account", false, false, "blocked — login account"],
+      ["login once", true, false, "passed"],
+      ["chain silent at login", true, false, "passed"],
       ["lost reply", false, true, "reconcile — no relay reply for revoke"],
       ["wrong balance", false, true, "reconcile"],
       ["stopped while the relay sends", false, true, "reconcile — unexpected request"],
@@ -1619,7 +1637,8 @@ test("a paid run releases its lock only when it settled or sent nothing", async 
           mints: [], receipt: async () => ({ status: "success", gas: "1", costWei: "2", manaSpentWei: "0", nonces: pins().nonces, tokensMoved: 0 }),
           check: async (start = true) => {
             const { Refused } = await import("./amoy-limits.mts");
-            if (start && mode === "gas") throw new Refused("gas price");
+            if (start && (mode === "gas" || mode === "gas at login" && logins)) throw new Refused("gas price");
+            if (start && mode === "chain silent at login" && logins === 1) throw Object.assign(new Error("502"), { name: "HttpRequestError" });
             if (!start && mode === "wrong balance") throw new Refused("MANA balance");
           },
         };
@@ -1631,7 +1650,7 @@ test("a paid run releases its lock only when it settled or sent nothing", async 
         let closed = false;
         const parts = {
           launch: async () => ({ newContext: async () => page(), close: async () => { closed = true; } }),
-          mainnets: async () => {}, inspectBook: async () => {}, monitor: () => chain, claims: claimed,
+          mainnets: async () => {}, inspectBook: async () => {}, monitor: () => chain, claims: claimed, pause: async () => {},
           act: async (_page: unknown, t: Pins, gate: ReturnType<typeof amoyGuard>, observed: (action: "revoke") => Promise<void>, _photo: unknown, ready: () => Promise<void>) => {
             await ready();
             gate.arm();
@@ -1654,9 +1673,12 @@ test("a paid run releases its lock only when it settled or sent nothing", async 
             await observed("revoke");
           },
         };
+        let logins = 0;
         const login = async (_mail: unknown, check: (address: Hex, session: string) => Promise<void>) => {
-          if (mode === "login") throw new Error("no code");
-          await check(from, "session");
+          logins++;
+          if (mode === "login" || mode === "login once" && logins === 1) throw new Error("no code 123456 for tests+amoy@example.com");
+          // The browser hides why a request was cut.
+          await check(mode === "login of another account" ? zeroAddress : from, "session").catch(() => { throw new Error("the page never got an answer"); });
           return { address: from, storage: undefined };
         };
         const env = { E2E_AMOY_CASE: file, E2E_INBOX_ADDRESS: "tests@example.com", E2E_INBOX_USER: "tests", E2E_INBOX_PASSWORD: "example", E2E_INBOX_HOST: "mail.example.com" };
@@ -1668,7 +1690,12 @@ test("a paid run releases its lock only when it settled or sent nothing", async 
         assert.ok(String(last.error ?? last.notes.at(-1) + " passed").includes(says), mode + ": " + (last.error ?? last.notes.at(-1)));
         assert.equal(existsSync(join(claimed, "amoy-pending")), locked, mode);
         if (mode === "stopped while the relay sends") assert.equal(report.actions.revoke.hash, hash);
-        assert.equal(closed, !["gas", "login"].includes(mode), mode);
+        assert.equal(closed, !mode.startsWith("gas") && !["login", "login of another account"].includes(mode), mode);
+        // A failed login is tried once more, and says why without the address or the code. A failed check ends the run.
+        assert.equal(logins, mode === "gas" ? 0 : ["login", "login once", "chain silent at login"].includes(mode) ? 2 : 1, mode);
+        assert.equal(JSON.stringify(report).split("Login failed: another error, Error").length - 1, mode === "login" ? 2 : mode === "login once" ? 1 : 0, mode);
+        assert.equal(JSON.stringify(report).split("Login failed: the check of the account and the chain got no answer").length - 1, Number(mode === "chain silent at login"), mode);
+        assert.ok(!/123456|@example/.test(JSON.stringify(report)), mode);
         // Neither a pass nor a block makes the attempt available again.
         await assert.rejects(run(), mode);
       } finally { rmSync(dir, { recursive: true }); }
@@ -1676,4 +1703,73 @@ test("a paid run releases its lock only when it settled or sent nothing", async 
   } finally {
     for (const [name, value] of debug) if (value !== undefined) process.env[name] = value;
   }
+});
+
+test("the other person's trade is shown by the Shop before its page is opened", async (t) => {
+  const id = "00000000-0000-4000-8000-000000000001", pins = { origin: "https://testnet.example.com", collection: zeroAddress, token: "7" } as unknown as Pins;
+  const wait = async (listing: boolean, answers: (string | null)[]) => {
+    let now = 0, reads = 0;
+    const fetched = t.mock.method(globalThis, "fetch", async (url: string) => {
+      assert.match(String(url), listing ? /\/v1\/nfts\?/ : /\/v1\/bids\?.*status=open/);
+      const shown = answers[Math.min(reads++, answers.length - 1)];
+      if (shown === null) return new Response(null, { status: 503 });
+      return Response.json({ data: listing ? [{ order: shown ? { tradeId: shown } : undefined }] : { results: shown ? [{ tradeId: shown }] : [] } });
+    });
+    try { await shownByShop(pins, listing, id, { now: () => now, pause: async ms => void (now += ms) }); }
+    finally { fetched.mock.restore(); }
+    return reads;
+  };
+  for (const listing of [true, false]) {
+    assert.equal(await wait(listing, [id]), 3);
+    // Not there yet, an unanswered read, and a server that is behind another each start the count again.
+    assert.equal(await wait(listing, ["", id, null, id, "", id]), 8);
+    await assert.rejects(wait(listing, ["another"]), /not shown by the Shop/);
+  }
+});
+
+test("the other person's trade isn't done until the Shop shows it", async (t) => {
+  const key = toHex(1, { size: 32 }), trade = "00000000-0000-4000-8000-000000000001";
+  t.mock.method(globalThis, "setTimeout", (done: () => void) => void queueMicrotask(done));
+  for (const id of ["UC-11g", "UC-18c"] as const) {
+    let reads = 0;
+    const tracked: string[] = [];
+    const fetched = t.mock.method(globalThis, "fetch", async (_url: string, init?: RequestInit) => {
+      if (init?.method === "POST") return Response.json({ ok: true, data: { id: trade } }, { status: 201 });
+      const shown = reads++ > 1;
+      return Response.json({ data: id === "UC-11g" ? [{ order: shown ? { tradeId: trade } : undefined }] : { results: shown ? [{ tradeId: trade }] : [] } });
+    });
+    await setupTrade({ ...pins(id), other: privateKeyToAccount(key).address }, { E2E_SELLER_KEY: key, E2E_BUYER_KEY: key }, async () => {}, trade => void tracked.push(trade))();
+    fetched.mock.restore();
+    assert.deepEqual([tracked, reads], [[trade], 5], id);
+  }
+});
+
+test("a failed login is named without what the browser quotes", async () => {
+  const { loginFailure } = await import("./amoy-run.mts");
+  const late = Object.assign(new Error("waiting for tests@example.com 123456"), { name: "TimeoutError" });
+  assert.deepEqual([new Error("no code came to the inbox in 120 s"), new Error("email-login-refused"), new Error("the page refuses the address: tests@example.com"), late, "text"].map(loginFailure),
+    ["the sign-in code did not arrive", "email-login-refused", "the login page refused the address", "a page took too long", "another error, Error"]);
+});
+
+test("a visitor who isn't signed in finds what buys under its own name", async () => {
+  const { visitor } = await import("./amoy-pages.mts");
+  const sees = (shown: string[], price: string, action: "list" | "reprice" | "remove") => {
+    const at = (ids: string[]) => ({
+      ids, first() { return this; }, or: (other: { ids: string[] }) => at([...ids, ...other.ids]),
+      waitFor: async () => { if (!ids.some(id => shown.includes(id))) throw new Error("timeout"); },
+      isVisible: async () => ids.some(id => shown.includes(id)), innerText: async () => price,
+    });
+    let turns = 0;
+    const page = { goto: async () => {}, setDefaultTimeout() {}, waitForTimeout: async () => {}, getByTestId: (id: string) => at([id]),
+      locator: (css: string) => at([...css.matchAll(/data-testid="([^"]+)"/g)].map(m => m[1]!)) };
+    return visitor(page as never, pins("UC-14c"), action, [], { active: () => turns++ < 2 } as never).then(() => true, () => false);
+  };
+  for (const buy of ["cta-sign-in", "cta-buy", "cta-buy-now"]) {
+    assert.ok(await sees([buy], "1 MANA", "list"), buy);
+    assert.ok(await sees([buy], "1.5 MANA", "reprice"), buy);
+    assert.ok(!await sees([buy], "1 MANA", "reprice"), buy);
+    assert.ok(!await sees([buy, "detail-not-for-sale"], "", "remove"), buy);
+  }
+  assert.ok(await sees(["detail-not-for-sale"], "", "remove"));
+  assert.ok(!await sees(["detail-not-for-sale"], "", "list"));
 });

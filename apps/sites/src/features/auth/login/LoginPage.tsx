@@ -39,7 +39,7 @@ import metamaskIcon from "./assets/metamask.svg?url";
 import walletConnectIcon from "./assets/wallet-connect.png?url";
 import xIcon from "./assets/x.svg?url";
 import { t } from "./copy";
-import { failureState, hasMetaMask, signInWithBrowserWallet, walletFor, type ConnectionState } from "./flow";
+import { failureState, hasMetaMask, isCodeLimit, isLostConnection, signInWithBrowserWallet, walletFor, type ConnectionState } from "./flow";
 import { ClockSyncModal, ConnectionModal, EmailLoginModal, type PairingCode } from "./LoginModals";
 import { rememberEmail, SESSION_MS, startMagicSignIn } from "./magic";
 import styles from "./LoginPage.module.css";
@@ -565,6 +565,19 @@ export default function LoginPage({
     setPending(null);
   }, []);
 
+  /** Asks thirdweb for a code. A failure is reported here, so that a test account's code, the BFF's, isn't counted. */
+  const requestCode = useCallback(
+    async (email: string, context: "Error sending verification code" | "Error resending OTP") => {
+      try {
+        await auth.startEmailSignIn(email);
+      } catch (err) {
+        tracker.loginError(err, context);
+        throw err;
+      }
+    },
+    [auth, tracker],
+  );
+
   const sendCode = useCallback(
     async (email: string) => {
       if (redirect.current) return;
@@ -575,20 +588,20 @@ export default function LoginPage({
         // A test account of the mobile app gets its code from the mobile BFF, unless the BFF refuses the address.
         const viaTestAuth =
           !!handoff?.testAuth && isTestAuthEmail(email, handoff.testAuth) && (await sendTestAuthCode(email, handoff.testAuth));
-        if (!viaTestAuth) await auth.startEmailSignIn(email);
+        if (!viaTestAuth) await requestCode(email, "Error sending verification code");
         setTestAuthEmail(viaTestAuth);
         setOtpEmail(email);
       } catch (err) {
-        tracker.loginError(err, "Email code request");
         const message = err instanceof Error ? err.message : "";
-        if (message === "Failed to fetch" || message.toLowerCase().includes("network")) setEmailError(t("login.errors.network_error"));
+        if (isCodeLimit(err)) setEmailError(t("login.errors.too_many_codes"));
+        else if (isLostConnection(err)) setEmailError(t("login.errors.network_error"));
         else if (message.toLowerCase().includes("invalid email")) setEmailError(t("login.errors.invalid_email"));
         else setEmailError(message || t("login.errors.failed_send_code"));
       } finally {
         setEmailBusy(false);
       }
     },
-    [auth, handoff, tracker],
+    [handoff, requestCode, tracker],
   );
 
   const verifyCode = useCallback(
@@ -643,18 +656,13 @@ export default function LoginPage({
 
   const resendCode = useCallback(async () => {
     if (!otpEmail) return;
-    try {
-      // A test account's code comes from the BFF, which is also what checks it.
-      if (testAuthEmail && handoff?.testAuth) {
-        if (!(await sendTestAuthCode(otpEmail, handoff.testAuth))) throw new Error(t("email_login_modal.failed_resend"));
-        return;
-      }
-      await auth.startEmailSignIn(otpEmail);
-    } catch (err) {
-      tracker.loginError(err, "Email code resend");
-      throw err;
+    // A test account's code comes from the BFF, which is also what checks it.
+    if (testAuthEmail && handoff?.testAuth) {
+      if (!(await sendTestAuthCode(otpEmail, handoff.testAuth))) throw new Error(t("email_login_modal.failed_resend"));
+      return;
     }
-  }, [auth, handoff, otpEmail, testAuthEmail, tracker]);
+    await requestCode(otpEmail, "Error resending OTP");
+  }, [handoff, otpEmail, requestCode, testAuthEmail]);
 
   const busy = pending !== null && modal !== null;
 
