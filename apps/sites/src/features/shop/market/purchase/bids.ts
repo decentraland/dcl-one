@@ -484,10 +484,16 @@ async function sellToOffer(opts: Parameters<typeof acceptBid>[0], permissionOnly
     // The owner's confirmation, under the sign-in it was given with: another one since signs and relays nothing of it.
     const { review, closing } = whileOpen(liveWhile(opts.review, signedIn), closed, expired);
     // Nor does the index know yet of a bidder who withdrew it. Beside the relay neither is asked: it tries the call before it sends it.
-    const refuseEnded = async () => {
-      if (await offerEnd(trade)) throw expired();
+    // One that was accepted took the token with it, maybe from another device of its owner: that the token left is said first.
+    const stillThere = async () => {
+      const kept = refuseMoved();
+      const refuseEnded = async () => {
+        const end = await offerEnd(trade);
+        if (end === "over") await kept;
+        if (end) throw expired();
+      };
+      await Promise.all([kept, refuseEnded()]);
     };
-    const stillThere = async () => void (await Promise.all([refuseEnded(), refuseMoved()]));
     let askedForPermission = false;
     const ask = () => {
       if (closed()) throw expired();
@@ -496,15 +502,17 @@ async function sellToOffer(opts: Parameters<typeof acceptBid>[0], permissionOnly
     };
     // Before the permission is asked for, or shown to be: the offer may run out while these are read.
     const beforeAsk = async () => {
-      // Beside the others, which may take longer than it does.
-      await Promise.all([
-        relayed ? null : stillThere(),
-        (async () => {
-          await refuseReported(token);
-          await checkToken();
-          await checkPays(marketplace.address);
-        })(),
-      ]);
+      const others = async () => {
+        await refuseReported(token);
+        await checkToken();
+        await checkPays(marketplace.address);
+      };
+      if (relayed) await others();
+      else {
+        // Side by side, and what ended goes before what the others refuse: a bidder whose offer was accepted may be short of MANA.
+        const there = stillThere();
+        await Promise.all([there, others().catch((e) => there.then(() => Promise.reject(e)))]);
+      }
       if (closed()) throw expired();
     };
     // A permission still confirming, or one whose outcome is unknown, is the permission's step, whether this attempt asked
@@ -525,7 +533,12 @@ async function sellToOffer(opts: Parameters<typeof acceptBid>[0], permissionOnly
     await closing(checkToken());
     if (closed()) throw expired();
     if (permissionOnly) return "";
-    await closing(checkPays(marketplace.address));
+    await closing(
+      checkPays(marketplace.address).catch(async (e) => {
+        if (!relayed) await stillThere();
+        throw e;
+      }),
+    );
     if (closed()) throw expired();
     // `sendCall` asks this of whatever the wallet sends; the relayed one is asked here.
     if (relayed) await closing(refuseReported(token));

@@ -36,7 +36,7 @@ const TO = `0x${"d4".repeat(20)}`;
 const UNREAD = "not an address";
 
 /** What the chain says at each read. `later`: how long after this device's clock its own is, in seconds. `owners`: one answer a read, the last one from then on. `down`: no node answers the check. */
-type Chain = { cancelled: boolean; uses: bigint; signerIndex: bigint; later: number; approved: boolean; owners: unknown[]; down: boolean };
+type Chain = { cancelled: boolean; uses: bigint; signerIndex: bigint; later: number; approved: boolean; owners: unknown[]; down: boolean; short: boolean };
 let chain: Chain;
 let calls: { chainId: ChainId; method: string; params: unknown[] }[];
 let trade: Trade | null;
@@ -53,7 +53,7 @@ beforeEach(() => {
 });
 
 function listen(chainId: ChainId, owner: string, over: Partial<Chain> = {}, more: Parameters<typeof fakeChain>[0]["contracts"] = {}) {
-  chain = { cancelled: false, uses: 0n, signerIndex: 0n, later: 0, approved: true, owners: [owner], down: false, ...over };
+  chain = { cancelled: false, uses: 0n, signerIndex: 0n, later: 0, approved: true, owners: [owner], down: false, short: false, ...over };
   const token = {
     abi: ERC721_ABI,
     answer: (fn: string) => {
@@ -83,7 +83,7 @@ function listen(chainId: ChainId, owner: string, over: Partial<Chain> = {}, more
         },
         [BOOK.collection]: token,
         [BOOK.registrar.contract]: token,
-        [manaToken(chainId).address]: manaStub(),
+        [manaToken(chainId).address]: manaStub(() => (chain.short ? 0n : 10n ** 24n)),
         ...more,
       },
     }),
@@ -173,7 +173,7 @@ describe("cancelling an offer the wallet pays the fee for", () => {
 });
 
 describe("accepting an offer the wallet pays the fee for", () => {
-  async function accept(over: Partial<Chain> = {}, chainId: ChainId = CHAIN.ETHEREUM, legacy = false) {
+  async function accept(over: Partial<Chain> = {}, chainId: ChainId = CHAIN.ETHEREUM, legacy = false, short = false) {
     const wallet = fakeWallet({ chainId });
     const row: Bid = { ...LEGACY_BID_ROW, chainId, bidAddress: LEGACY_BID[chainId]?.address, tokenId: "105312", seller: wallet.address, expiresAt: Date.now() + 86_400_000, price: MANA(8) };
     listen(chainId, wallet.address, over, legacy ? legacyBidStub(row) : {});
@@ -181,11 +181,14 @@ describe("accepting an offer the wallet pays the fee for", () => {
     const token = { ...toMyAsset(nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address })), chainId, owner: wallet.address };
     mount(wallet, <AcceptOfferDialog token={token} bid={legacy ? row : signed} onClose={vi.fn()} wait={noWait} />);
     fireEvent.change(await screen.findByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: "8" } });
-    fireEvent.click(screen.getByRole("button", { name: "Accept offer" }));
+    const button = screen.getByRole("button", { name: "Accept offer" });
+    // Opened while the bidder could still pay: one who can't by then is told apart before the button shows.
+    chain.short = short;
+    fireEvent.click(button);
     return { wallet, locked: () => isOfferAcceptLocked(tokenKey(token)) };
   }
   const WITHDRAWN = "It expired or was withdrawn before you confirmed. No wallet request was sent.";
-  const LEFT = /The offer wasn't accepted\. Neon Jacket.* isn't in this account anymore\./;
+  const LEFT = /^Neon Jacket.* isn't in this account anymore\.$/;
 
   it.each([["already has the permission", true], ["has no permission yet", false]])("should ask nothing for one its bidder withdrew when the marketplace %s", async (_, approved) => {
     const { wallet, locked } = await accept({ cancelled: true, approved });
@@ -195,6 +198,7 @@ describe("accepting an offer the wallet pays the fee for", () => {
 
   it.each<[string, () => void, () => Promise<void>]>([
     ["its bidder withdrew it", () => void (chain.cancelled = true), async () => void expect(await screen.findByTestId("shop-accept-gone")).toHaveTextContent("The offer ended before it could be accepted.")],
+    ["it was accepted from another device", () => void Object.assign(chain, { uses: 1n, owners: [NEXT], short: true }), async () => void expect(await screen.findByRole("alert")).toHaveTextContent(LEFT)],
     ["the token left", () => void (chain.owners = [NEXT]), async () => void expect(await screen.findByRole("alert")).toHaveTextContent(LEFT)],
   ])("should send no acceptance when %s once the permission was given", async (_, ends, says) => {
     const { wallet } = await accept({ approved: false });
@@ -216,6 +220,13 @@ describe("accepting an offer the wallet pays the fee for", () => {
     const { wallet, locked } = await accept({ owners: [NEXT], approved }, CHAIN.ETHEREUM, legacy);
     expect(await screen.findByRole("alert")).toHaveTextContent(LEFT);
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect([wallet.sent.length, locked()]).toEqual([0, false]);
+  });
+
+  // What the bidder holds went to the owner: that they are short now isn't why.
+  it.each([["already has the permission", true, false], ["has no permission yet", false, false], ["already has it, and its bidder is out of MANA", true, true], ["has none yet, and its bidder is out of MANA", false, true]])("should say that the token left, not that the offer was withdrawn, for one accepted from another device when the marketplace %s", async (_, approved, short) => {
+    const { wallet, locked } = await accept({ uses: 1n, owners: [NEXT], approved }, CHAIN.ETHEREUM, false, short);
+    expect(await screen.findByRole("alert")).toHaveTextContent(LEFT);
     expect([wallet.sent.length, locked()]).toEqual([0, false]);
   });
 
