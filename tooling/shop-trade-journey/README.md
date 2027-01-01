@@ -732,3 +732,35 @@ mainnet.
 
 A failed step leaves a screenshot under `state/shop-trade-journey/`. The run ends with the Polygonscan
 link of every transaction it sent.
+
+### Prepare public fork reads
+
+Run the cache command separately for Amoy and Sepolia. It takes no wallet.
+Use an empty environment and a private input pipe. Pass the canonical HTTPS
+RPC URL on the first line of standard input, then a JSON array of reads.
+Keep the URL out of command arguments, history, logs and files. Only a
+loopback test server may use plain HTTP.
+
+```sh
+env -i "$(command -v node)" prepare-cache.mts amoy "$cache"
+env -i "$(command -v node)" prepare-cache.mts sepolia "$cache"
+```
+
+Each invocation needs its own pipe. Choose a new directory outside any
+checkout or an existing private directory you own. Its parent must exist.
+Use `[]` for just the chain and block. Each additional read has exactly
+`method` and `params`. Use `eth_getCode`, `eth_getBalance` or
+`eth_getTransactionCount` with the account and pinned block number in hex.
+For `eth_getStorageAt`, put the slot between them. The block numbers and
+expected hashes are in `lib/stack-cache.mts`.
+
+The command checks the chain and block before replacing that network's
+file with the full requested set. A failed request leaves an earlier file
+intact. The offline reader checks the file checksum and pins. It trusts
+the chosen provider for state values. The checksum detects accidental
+changes and does not authenticate the provider. A missing read stops the
+listener. Preparing a header alone cannot provision a Shop case.
+
+Before pushing stack changes, run `node scan-stack.mts "$base"` here with
+the full base commit ID. Check names, paths and fixture data manually too.
+Keep cache contents, runtime data and reports outside the repository.
