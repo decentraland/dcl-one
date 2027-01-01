@@ -18,7 +18,9 @@ const attached = new WeakSet<Page>();
 const records = new WeakMap<Context, { report: RunRecord; local: boolean; previous?: Window; visitor?: Promise<void>; deadline?: number; saveVisitor?: () => void }>();
 export function measureRun(c: Context, report: RunRecord, enabled: boolean, local: boolean) {
   report.measuring = enabled && c.gas && !c.a.mail && !c.b.mail;
-  if (freshBuyer(report.scenario, "buy") && c.b?.page) buyingTabs.set(c.b.page, { measure: !!report.measuring });
+  const fresh = freshBuyer(report.scenario, "buy");
+  const settles = !fresh && c.gas && c.chain?.chain.id === SEPOLIA.chain.id;
+  if ((fresh || settles) && c.b?.page) buyingTabs.set(c.b.page, { measure: fresh && !!report.measuring, settles });
   if (!report.measuring) return;
   report.measurements = [];
   records.set(c, { report, local });
@@ -102,11 +104,11 @@ export async function prepare(c: Context, operation: Operation, actor: Person, t
     }));
     const fresh = freshBuyer(report.scenario, operation);
     const tokenPage = fresh && now.find(p => p.how === actor.name + " token")?.page;
-    // The receipt notice can precede Sell or Manage. Keep the original action timing independent.
+    // The receipt notice can precede what its owner can do. Keep the original action timing independent.
     const arrival: Probe[] = tokenPage ? [{
       name: "purchase visible", how: actor.name + " token notice or owner controls", page: tokenPage,
       visibility: now.find(p => p.page === tokenPage)?.visibility,
-      read: () => tokenPage.locator('[data-testid="token-bought"]:visible, [data-testid="owner-resell"]:visible, [data-testid="land-manage"]:visible').first().isVisible(),
+      read: () => tokenPage.locator('[data-testid="token-bought"]:visible, [data-testid="owner-resell"]:visible, [data-testid="land-owner-actions"]:visible').first().isVisible(),
     }] : [];
     const buying = fresh ? buyingProbes(page, "/shop/token/" + token.contract.toLowerCase() + "/" + token.tokenId, report.scenario === "UC-25a") : [];
     if (fresh) for (const p of [...now, ...arrival]) {

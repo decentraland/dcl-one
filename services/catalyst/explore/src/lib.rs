@@ -386,6 +386,11 @@ impl ExploreState {
         self
     }
 
+    /// The denylists the content store keeps.
+    pub(crate) fn denylist(&self) -> Option<&crate::storage::Denylist> {
+        self.storage.as_ref().map(|storage| &**storage.denylist())
+    }
+
     /// The content read-through event profiles fall back to.
     pub fn with_read_through(
         mut self,

@@ -3813,7 +3813,7 @@ pub(super) async fn session_order_fixture(state: &SharedState, address: &str) ->
     (order_id, session)
 }
 
-async fn session_order_row(
+pub(super) async fn session_order_row(
     pool: &PgPool,
     session: &str,
 ) -> (String, Option<String>, Option<String>) {
@@ -4481,6 +4481,59 @@ async fn processing_order(app: &Router, state: &SharedState, addr: &str, tag: &s
     .await;
     assert_eq!(out["detail"], "processed");
     session
+}
+
+/// A session charged another amount credits nothing. Once all of that charge went back, its order ends, and nothing credits it.
+#[tokio::test]
+async fn an_order_ends_once_a_charge_that_credited_nothing_went_back() {
+    let Some(pool) = pool().await else { return };
+    let state = webhook_state(&pool);
+    let app = app(state.clone());
+    let w = scratch_wallet();
+    let settled = |session: &str, amount: i64| {
+        let (event, kind) = (unique("evt_gone_back"), "checkout.session.completed");
+        session_event(&event, kind, session, Some("paid"), amount, "usd")
+    };
+    let refund = |pi: &str, cents: i64| {
+        json!({ "id": unique("evt_gone_back"), "type": "charge.refunded", "data": { "object": {
+            "payment_intent": pi, "amount_refunded": cents, "refunded": cents == 400,
+        } } })
+        .to_string()
+    };
+    let (_, session) = session_order_fixture(&state, &w.address).await;
+    deliver(&app, &settled(&session, 400)).await;
+    let (status, _, pi) = session_order_row(&pool, &session).await;
+    let pi = pi.expect("the payment is recorded");
+    assert_eq!(status, "pending");
+
+    deliver(&app, &refund(&pi, 100)).await;
+    assert_eq!(session_order_row(&pool, &session).await.0, "pending");
+
+    let whole = refund(&pi, 400);
+    deliver(&app, &whole).await;
+    let event: Value = serde_json::from_str(&whole).unwrap();
+    let key = format!("stripe:{}:{pi}", event["id"].as_str().unwrap());
+    let told: Value =
+        sqlx::query_scalar("DELETE FROM credits.alerts WHERE dedupe_key = $1 RETURNING payload")
+            .bind(&key)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(told["orderEnded"], true, "{told}");
+    let (status, reason, _) = session_order_row(&pool, &session).await;
+    assert_eq!(status, "failed");
+    assert_eq!(reason.as_deref(), Some("refunded before it was credited"));
+    let path = format!("/credits/users/{}/credit-orders", w.address);
+    let (_, out) = call(&app, &w, "get", &path, &[], None).await;
+    assert_eq!(out["orders"][0]["status"], "failed", "{out}");
+
+    deliver(&app, &settled(&session, 500)).await;
+    assert_eq!(session_order_row(&pool, &session).await.0, "failed");
+    assert_eq!(purchase_grants(&pool, &w.address).await, 0);
+
+    cleanup(&pool, &w.address).await;
+    delete_reversals(&pool, &[pi]).await;
+    delete_events(&pool, "evt_gone_back").await;
 }
 
 /// Only a Checkout order with no payment recorded is one the buyer can go back to.

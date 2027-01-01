@@ -124,6 +124,15 @@ describe('when fetching DCL names', () => {
     expect(name.ensAddressRecord).toBe(RECORD_ADDRESS);
   });
 
+  it('should leave out a banned name, whatever its case', async () => {
+    fetchMock.mockResolvedValue({ ok: true, json: async () => ({ data: ['BANNED'] }) });
+    fetchNamesMock.mockResolvedValue(['Name.dcl.eth', 'Banned.dcl.eth']);
+
+    const names = await store.dispatch(fetchDCLNames({ address: OWNER })).unwrap();
+
+    expect(names.map(({ subdomain }) => subdomain)).toEqual(['name.dcl.eth']);
+  });
+
   it("should not read the address record from a hardcoded resolver, only the name's current one", async () => {
     await store.dispatch(fetchDCLNames({ address: OWNER })).unwrap();
 

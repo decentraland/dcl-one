@@ -22,10 +22,10 @@ export function declineText(words: string) {
   if (!/cancel|reject|declin/i.test(words)) throw new Error("The Shop didn't explain the refusal. " + words);
 }
 
-export async function searchBackpack(hud: Frame, name: string, kind: "Wearables" | "Emotes", alreadyOpen = false) {
+export async function searchBackpack(hud: Frame, name: string, kind: "Wearables" | "Emotes") {
   const pack = hud.getByRole("dialog", { name: /^Backpack$/i });
   const button = pack.getByRole("button", { name: kind, exact: true });
-  if (!alreadyOpen) await button.click(wait);
+  await button.click(wait);
   await button.and(hud.locator('[aria-current="true"]')).waitFor(wait);
   await pack.getByPlaceholder("Search", { exact: true }).fill(name, wait);
   if (kind === "Wearables")

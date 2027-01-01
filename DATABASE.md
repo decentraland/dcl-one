@@ -2263,7 +2263,8 @@ admitted under advisory locks (deployer, world, node budget); the per-world
 count and byte sums read `pending_scenes (world_name, created_at)`. The blob
 collector keeps every file a pending row names, and a leased job reclaims
 expired uploads under the exclusive store lock, unlinking only files a
-batch of that upload wrote (`pending_scene_files.written`), in further holds
+batch of that upload wrote (`pending_scene_files.written`) and no row names,
+whatever their age, in further holds
 for up to a minute a run when one doesn't reach them all; a hold that leaves
 files clears `written` on those it settled, so the next starts from the rest.
 Local content
@@ -2292,7 +2293,8 @@ eviction finds the lock busy, its process leaves that entity's file for 5
 minutes. So neither removes a valid entity
 file of a deployment another process committed, and a sync leader that buffered
 the entity stores it again in its flush. So the unlinks that skip the age
-floor never remove a file a content deployment commits: the history prune
+floor never remove a file a content deployment commits: the Worlds reclaim
+above, the history prune
 and content's partial-upload cleanup, which deletes up to 20 expired
 uploads' `content.pending_deployments` rows and unlinks the files they wrote
 (`pending_deployment_files.written`) that no reference names in one
@@ -5540,8 +5542,9 @@ database connection.
 For a standard collection's creator name, builder reads, never writes,
 `content.active_pointers` (`pointer`, `entity_id`) and `content.deployments`
 (`entity_id`, `entity_type`, `entity_metadata`): the active profile's first
-avatar supplies a nonempty claimed name; otherwise the address is shortened.
-The pointer key and deployment entity index serve this bounded lookup.
+avatar supplies a nonempty claimed name; otherwise, and for a profile the
+process's denylist projection names, the address is shortened. The pointer
+key and deployment entity index serve this bounded lookup.
 
 ## Builder validation requests workload
 
@@ -6595,7 +6598,21 @@ aliases, including duplicates admitted by the pinned source registry.
 
 Each successful write retains the minimal public profile for 600 seconds, measured
 by the database clock. Reads ignore expired rows even if cleanup is delayed.
-Missing or invalid profiles are not cached. Accepted content updates do not
+Missing or invalid profiles are not cached. A miss asks the process's denylist
+projection (the operator's list and the remote ones) for the entity: a listed
+profile is retained as its wallet's address, with no picture or claimed name. An
+entity listed later is shown until its row expires, up to 600 seconds.
+`hasClaimedName` is kept only for a wallet that holds the NAME, asked of the
+node's display NAME source: the index in one read a page, however old its
+publication (the profile's own rule), a subgraph in one query a wallet, eight at a
+time. A node without a source answers the flag as deployed, where its lambdas claim no
+name. Of a source that fails or takes more than two seconds, what it told by then
+counts; the other flags are answered as deployed, their profiles are not cached, and it
+is not asked again for 30 seconds. The flag is only ever cleared: a profile
+deployed without it is not asked about, so a NAME bought later shows here once the
+profile is deployed again. The confirmation email and the unsubscribe page name a
+wallet through the same reader.
+Accepted content updates do not
 invalidate these facts; the source retains its previous value until expiry. The
 six V1 profile-enriched community reads (community listing, members, bans,
 community requests, member requests and posts) propagate cache-read failures to
@@ -7476,7 +7493,9 @@ wake either schedule and coalesce into one permit. A valid hint for a world
 absent from the host's room map skips the local snapshot and wake. Passes are
 spaced by at least 250 ms after completion.
 Each World decision adds two indexed revision reads to
-its existing policy reads. The host keeps existing clients when authority is
+its existing policy reads, the last of which is the World's own row: a World
+that is unknown, on the name deny list or blocked admits nobody and lets go of
+its clients as passes reach them. The host keeps existing clients when authority is
 unknown and removes a denied client only by its exact local connection ID.
 Complete-pass latency grows with connected clients and authority latency; the
 wake interval is not a propagation guarantee. Source snapshots use O(clients)
@@ -8238,7 +8257,8 @@ operator must hear about (`shop/src/credits/alerts.rs`), one row per
     clawed credits back (with any shortfall already spent), in the webhook's
     transaction;
   - `reversal_unmatched`, keyed the same: a reversal that matched no paid
-    purchase yet, recorded and applied if the purchase is credited later;
+    purchase yet, recorded and applied if the purchase is credited later, or
+    a full refund that ended the order it matched (`orderEnded`);
   - `purchase_settled`, keyed by salt: a credit's first use settled (not a
     replayed debit), in the settlement's transaction, with its lines from
     `authorization_lines` (the primary key's prefix).
@@ -8409,7 +8429,8 @@ The optional profile lookup seeks the active pointer and deployment for
 the event wallet and, on a single-item sale, the asset recipient. Both
 lookups share one statement and a 150 ms deadline. It updates the pending,
 unbatched row only when a name changes and the payer and asset lines still
-match. A missing profile leaves that wallet masked and linked. The payment
+match. A missing profile, or one on the operator's list (`content.denylist.id`),
+leaves that wallet masked and linked. The payment
 beneficiary does not identify the recipient of the item. NAME registration
 lines link valid labels to their registrar tokens without inferring an
 asset recipient. For shared Credits the card apportions the rounded MANA
@@ -9883,23 +9904,29 @@ signature alongside the replacement.
 
 ### Item detail after an Ethereum price change
 
-The item listing page and a token's resale price can see both signatures
-during the confirmation window. A replacement of a single-use Ethereum
-NFT order can record up to four pairs in `shop.trade_replacement` in the
+The item listing page, a token's resale price and the seller's own book of
+a token can see both signatures during the confirmation window. A
+replacement of a single-use Ethereum NFT order can record up to four pairs in `shop.trade_replacement` in the
 listing transaction. Only previous signatures checked at their own venue
 and still present under the second lock qualify. The optional write uses
 a savepoint and a short lock timeout. The previous timeout is restored
 before commit, including for deferred triggers. An error confined to the
 savepoint leaves the listing intact. A failure of the transaction still aborts both.
 
-The item and token queries exclude a previous trade before pricing,
-counting and paging only when the exact signature hash still matches
+The item and token queries, and `/v1/orders` when the request names the
+Ethereum network, an owner, a contract and a token, exclude a previous trade
+before pricing, counting and paging only when the exact signature hash still
+matches
 and the same snapshot independently lists its strictly newer replacement
 for that seller and token. Publication removes a cancelled trade from the
 eligible set. A reversal can leave an older live price hidden for at most
 ten minutes from the first check. Another price change can update the
 replacement without extending that deadline. Ties and missing or inactive
-replacements leave the usual results. No other reader uses this hint.
+replacements leave the usual results. No other reader uses this hint, nor
+does any other `/v1/orders` request. Publishing a listing checks the open
+ones without it. The three reads share one statement builder
+(`shop::queries::leave_out_replaced`), which looks up the hint and its trade
+by primary key for each listing found.
 
 The previous trade's primary key limits storage to one hint per order.
 Deleting that trade removes its hint. Deleting a replacement clears its
@@ -10331,10 +10358,12 @@ source table read in pages of `--batch` rows (default 500) by its
 most `--concurrency` (default 8) at once. The source has no index on that
 order, so each page sorts the table's matching rows; this is a cost on the old
 database during the copy window, unmeasured. Per page, one primary-key read
-of the local rows (`id = ANY`) decides what is new; a photo already here is
-not fetched again. Writes: per new photo, its blobs in the store, then one
+of the local rows and the import's own (`id = ANY`) decides what is new; a
+photo already here is not fetched again, nor is one imported before and
+deleted here. Writes: per new photo, its blobs in the store, then one
 transaction inserting the `images` row and its `camera_reel.imported_images`
-row; per changed imported photo, one `UPDATE` of `is_public` and `metadata`
+row, which also removes the holds a delete left on its files in
+`withheld_blobs`, as an upload does; per changed imported photo, one `UPDATE` of `is_public` and `metadata`
 guarded by `review_status = 'ok'` and the provenance row. No
 `photo_events` row is written and `ranking_published` is true, so the
 community photo counts and the ranking repair never see an imported photo.
@@ -10344,15 +10373,18 @@ the source may change or `--prune` may delete. The `tooling/migration`
 camera-reel step writes it too, for each row it tracks in
 `dcl_migration.camera_reel_image_loaded`, in the batch that loads the row. It is a separate relation and
 not a column of `images`: it is a fact about the copy, read only by the
-import by primary key, and the gallery rows stay as they are. Its foreign key
-cascades from `images` (same schema, same lifecycle), so a delete of the
-photo removes it. `--prune` collects the ids of one complete pass in memory
-(16 bytes each) and deletes each imported row the pass did not read through
+import by primary key, and the gallery rows stay as they are. It has no
+foreign key: a delete of the photo leaves the row, which is how a re-run knows
+the photo was deleted here (one deleted before migration step 0155 lost its
+row and is imported again). `--prune` collects the ids of one complete pass in memory
+(16 bytes each) and deletes each imported photo the pass did not read, its
+provenance row in the same transaction, through
 the owner-delete statement, which records in `withheld_blobs` the blobs nothing
 else publishes. A running `serve` loads that relation at boot, so those bytes are
 withheld on `/contents/{hash}` after its next start; its reel route answers 404
 for the photo within the servable memo's minute. The bootstrap defines the table; an
-existing database gains it from the object pass, so no step exists.
+existing database gains it from the object pass, and step 0155 drops the
+foreign key it had.
 
 ## Profile snapshot repair workload
 
@@ -10918,7 +10950,9 @@ one signed later and every tie past a page edge. Its first pass starts at the
 head. A batch seeds baselines and claims first wears (`social.worn_history`)
 and stores their notification obligations in `social.first_wear_outbox`
 in the transaction that advances the cursor. The queue retains the wearer
-name and URN independently of deployment retention. Its batch is
+name and URN independently of deployment retention; a profile the process's
+denylist projection names is stored without a name, and an item creator's is
+read as none, so both show as shortened addresses. Its batch is
 `BADGES_PROCESSOR_BATCH_SIZE` deployments, its gap grace the id cursors'
 (600 s), and it publishes the same lag and gap gauges under its source. A profile the
 node stored more than 24 hours after its entity timestamp is history a

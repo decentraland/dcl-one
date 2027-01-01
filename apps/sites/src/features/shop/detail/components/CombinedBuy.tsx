@@ -24,6 +24,7 @@ import { ShopManaText } from "@dcl/one-ui";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { authorizeUsdCredit, cancelUsdIntents } from "@shop/credits/credits";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
+import { readCreditsAgain } from "../../credits/hooks";
 import { noteSpentCredits } from "@shop/credits/spentCredits";
 import { pageLocalStorage } from "@web-core/pageStorage";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
@@ -88,6 +89,8 @@ import type { MixedPayment } from "@shop/payment/present";
 import { subscribeWallet } from "@web-core/auth/wallet-events";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { AuthorizationAsked } from "../../checkout/components/PurchaseSteps";
+import { useFeeChoice, type FeeChoice } from "../../checkout/feeChoice";
+import { CreditExpiredError, FeeDeclinedError } from "@dcl/one-ui/apps/shop/checkout/purchase/payFee";
 import { stoppedText } from "../../checkout/stoppedText";
 import { manaNetworkOf } from "../../market/components/kit";
 import { findMinted, lookOf } from "../../market/lib/arrivals";
@@ -204,6 +207,8 @@ class SplitNotRecorded extends Error {}
 /** What paying with Credits and MANA is doing, and what the screen drawing it can do next. */
 type CombinedBuyRun = {
   phase: CombinedPhase;
+  /** The relay didn't carry the sale: its buyer pays the fee or leaves it for later. */
+  fee: FeeChoice | null;
   busy: boolean;
   /** The split the buyer confirmed with `start`, which the purchase pays: what an approval asks for, not a re-poll. */
   agreed: MixedPayment | null;
@@ -431,6 +436,7 @@ export function useCombinedBuy({
   const blocked = !provider || !wallet.account ? noWallet : wallet.accountMismatch ? otherWallet : wallet.walletUnread ? CHECKING_ACCOUNT : null;
 
   /** The rail context of the confirmation `review`: the press's own signs only what it confirmed. */
+  const { choice: fee, ask: askFee } = useFeeChoice();
   function context(review: ReviewToken): RailContext | null {
     if (!provider || !wallet.account) return null;
     const intent = review === confirmed.current ? confirmedPurchase.current : null;
@@ -446,6 +452,7 @@ export function useCombinedBuy({
       gasless: services.gasless,
       wait: services.wait,
       locks: services.locks,
+      payFee: askFee,
     };
   }
 
@@ -649,6 +656,7 @@ export function useCombinedBuy({
     // The sale's terms, kept with the hold before it may leave: what tells its execution apart (purchase/splitEvidence.ts).
     // A holder, since the callbacks below set it: read after them, it is whatever they last wrote.
     const kept: { sale: SplitSale | null; reverted: string | null } = { sale: null, reverted: null };
+    let bought = false;
     // Set once the sale itself goes to the relay or the wallet: before it, a failure is the MANA approval's, and no sale left.
     let dispatched = false;
     // Kept with each record, so a purchase of another item this one holds back can say which item to check.
@@ -680,6 +688,7 @@ export function useCombinedBuy({
       }
       setSent(null);
       if (settled.kind === "spent") {
+        bought = true;
         setPhase({ kind: "success", txHash: settled.txHash });
         finished(ctx.buyer, settled.txHash, record.creditId);
       } else setPhase({ kind: "error", message: SPENT_ELSEWHERE });
@@ -801,7 +810,7 @@ export function useCombinedBuy({
           ? NOT_RECORDED
           : e instanceof SellerStoppedError
             ? stoppedText(e)
-          : e instanceof SaleCancelledError
+          : e instanceof SaleCancelledError || e instanceof FeeDeclinedError || e instanceof CreditExpiredError
             ? e.message
             : e instanceof GrantNotRecordedError ||
                 e instanceof ExactGrantUnavailableError ||
@@ -827,6 +836,8 @@ export function useCombinedBuy({
         return;
       }
       setPhase({ kind: "error", message, final: overFor(e) });
+    } finally {
+      if (!bought) readCreditsAgain(qc);
     }
   }
 
@@ -892,6 +903,7 @@ export function useCombinedBuy({
 
   return {
     phase,
+    fee,
     busy,
     agreed,
     blocked,

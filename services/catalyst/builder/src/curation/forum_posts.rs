@@ -211,17 +211,18 @@ async fn claim(state: &State, asker: Asker<'_>) -> Result<Claimed, ApiError> {
 }
 
 async fn claimed_name(state: &State, address: &str) -> Result<Option<String>, ApiError> {
-    let avatar: Option<Value> = sqlx::query_scalar(
-        "SELECT COALESCE(d.entity_metadata::jsonb -> 'v', d.entity_metadata::jsonb) #> '{avatars,0}' \
+    let profile: Option<(String, Option<Value>)> = sqlx::query_as(
+        "SELECT d.entity_id, \
+           COALESCE(d.entity_metadata::jsonb -> 'v', d.entity_metadata::jsonb) #> '{avatars,0}' \
          FROM content.active_pointers ap JOIN content.deployments d ON d.entity_id = ap.entity_id \
          WHERE ap.pointer = $1 AND d.entity_type = 'profile'",
     )
     .bind(address.to_ascii_lowercase())
     .fetch_optional(state.items.pool())
-    .await?
-    .flatten();
-    Ok(avatar.and_then(|avatar| {
-        (avatar["hasClaimedName"] == true)
+    .await?;
+    Ok(profile.and_then(|(entity, avatar)| {
+        let avatar = avatar?;
+        (avatar["hasClaimedName"] == true && !state.denylist.contains(&entity))
             .then(|| avatar["name"].as_str().map(str::to_string))
             .flatten()
             .filter(|name| !name.is_empty())

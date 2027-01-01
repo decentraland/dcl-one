@@ -1,15 +1,17 @@
 // The catalogue's purchases with Credits: a new item, alone or with MANA for the rest. The cart takes its own from here.
 import { EMAIL_CANCELLED } from "./email-cancelled.mts";
 import { matchedMint } from "./actor.mts";
+import { asCreator, FOR_DISCOUNTS } from "./creator.mts";
+import { buysDiscounted } from "./creator-credits.mts";
 import { copyPage } from "./watch.mts";
 import { formatEther, parseEther } from "viem";
-import { byEmail, CREATOR, mustSay, needsGas, owned, seesFunds, seesPermission, variants, waits } from "./case.mts";
+import { byEmail, mustSay, needsGas, owned, seesFunds, seesPermission, variants } from "./case.mts";
 import { mintsAfter } from "./chain.mts";
 import { AMOY_CREDITS_MANAGER } from "./contracts.mts";
 import { centsOf, creditsOf, creditsOff, endOf, heldOrSpent, purchasesOf, released, settledOrBack, SPLIT_OFF, splitOff, startsFrom, type Cents } from "./credits.mts";
 import { Waiting, type Stops } from "./evidence.mts";
 import { buyOne, CREATOR_NOTICE, creditsDown, hasCredits, PAGE_MS, purchase, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
-import { appears, buyButton, figure, followPurchase, itemUrl, payButton, priceIn, reviewItem, text, type Token } from "./shop.mts";
+import { appears, buyButton, choosesToPayFee, figure, followPurchase, itemUrl, payButton, priceIn, reviewItem, text, type Token } from "./shop.mts";
 import { fakeCredits, fakeRelay, seesCredits, watchMana } from "./stage.mts";
 import { buysWithCredits, whenRelayIsDown } from "./stops.mts";
 
@@ -37,14 +39,14 @@ const buys = (c: Context, has: (got: (credits: number) => void) => Step, relayIs
   return [
     has((credits) => (had = credits)),
     {
-      name: `A buys the item with Credits${relayIsDown ? ", and the relay refuses to send it" : ""}`, part: "when",
+      name: `A buys the item with Credits${relayIsDown ? ", the relay refuses, and A chooses to pay the fee" : ""}`, part: "when",
       actor: "A",
       stops: paid(relayIsDown),
       asks: relayIsDown ? whenRelayIsDown(paid) : [paid(false)],
       async run(s) {
         await asksForCredits(c, c.a);
         if (relayIsDown) await fakeRelay(c.a, "refuses");
-        const bought = await buyOne(c, s, "credits", undefined, undefined, undefined, (amount) => (price = priceIn(amount)));
+        const bought = await buyOne(c, s, "credits", relayIsDown ? (buy) => choosesToPayFee(c.a.page, s, () => c.a.wallet.sent.length, buy) : undefined, undefined, undefined, (amount) => (price = priceIn(amount)));
         token = bought.token;
         return bought.detail;
       },
@@ -151,11 +153,15 @@ export const WITH_CREDITS = variants("UC-02", "Buy a new item with Credits", [
     },
   }, "a pass that spends gas: the site holds Credits only for a purchase that is really signed"),
   {
-    v: "e", title: "the relay refuses, so the wallet sends it and pays", roles: { a: one }, missing: CREATOR_NOTICE, sends: "alone", pending: creditsOff,
+    v: "e", title: "the relay refuses, so the buyer chooses to pay the fee", roles: { a: one }, missing: CREATOR_NOTICE, sends: "alone", pending: creditsOff,
     note: "Staged: the relay's answer. The site's own relay is never asked.", staged: STAGED_CREDIT,
     steps: (c) => buys(c, (got) => hasCredits(c, c.a, got), true),
   },
-  waits("f", "with a creator's discount", CREATOR, "The creator has a discount on the item", "A buys it with Credits", "A paid the discounted price"),
+  {
+    v: "f", title: "with a creator's discount", roles: { a: "sells the item, with a discount", b: "buys it" }, ...asCreator(FOR_DISCOUNTS!),
+    pending: async (sites, run) => await creditsOff(sites) ?? await asCreator(FOR_DISCOUNTS!).pending!(sites, run),
+    steps: buysDiscounted,
+  },
   byEmail("g", "a social account", "a social account the tests can use", ["A signs in with Google", "A buys the item with Credits", "A owns it, and its Credits went down by the price"]),
   {
     v: "h", title: "a web2 account with no MANA", email: true, roles: { a: "reviews a purchase with an email account" },

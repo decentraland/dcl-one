@@ -210,9 +210,20 @@ export function useArrivals(account: string | null, only: Token | null = null, o
   };
 }
 
+/** Whether a list on screen still has a token as `account`'s. */
+function stillListed(qc: QueryClient, account: string, token: Token): boolean {
+  const { items, land } = listsOf(account);
+  const lists = qc.getQueryCache().findAll({ type: "active", predicate: (query) => items(query) || (land(query) && query.queryKey[4] === "owned" && sameAddress(String(query.queryKey[1]), account)) });
+  return lists.some(({ state }) => {
+    const page = state.data as { items?: Token[]; results?: NftResult[] } | undefined;
+    return (page?.items ?? page?.results?.map(({ nft }) => nft) ?? []).some((one) => tokenKey(one) === tokenKey(token));
+  });
+}
+
 /**
  * Whether a token, by what the reads say `account`'s, was seen leaving it here. Its owner is asked for, more and more apart: one
- * that is the account's again is shown again. Once the server has let it go the lists are read again and it is forgotten.
+ * that is the account's again is shown again, so one that is hidden is asked for as long as it is. Once the server has let it go the
+ * lists are read again and it is forgotten.
  * A page of `only` that token reads itself instead (`reread`), and has no `account` to ask for once it names another owner.
  */
 export function useSentAway(account: string | null, only: Token | null = null, reread?: () => Promise<void>): Left {
@@ -231,23 +242,28 @@ export function useSentAway(account: string | null, only: Token | null = null, r
       timer = setTimeout(async () => {
         if (document.hidden) return next(FIRST_READ_MS);
         const open = latest.current.mine;
+        let hidden = false;
         const left = await Promise.all(
           open.map(async (sent) => {
             const [owner, listed] = await Promise.all([said(ownerNow(sent)), key === null ? said(arrival({ kind: "token", ...sent }).then((row) => ({ row }))) : null]);
-            if (!live || owner === null) return false;
-            if (!sameAddress(owner, account)) sentStands(sent);
+            if (!live) return false;
+            const theirs = owner !== null && sameAddress(owner, account);
+            if (owner !== null && !theirs) sentStands(sent);
             // A node still behind its block names the account too.
-            else if (Date.now() - sent.at > NODES_AGREE_MS) forgetSent(sent);
-            else return false;
-            return !!listed && !listed.row;
+            else if (theirs && sent.standing === "done" && Date.now() - sent.stood > NODES_AGREE_MS) {
+              forgetSent(sent);
+              return false;
+            }
+            hidden ||= sent.standing === "done" || (owner !== null && !theirs);
+            return owner !== null && !theirs && !!listed && !listed.row;
           }),
         );
         if (!live) return;
         const gone = open.filter((_, i) => left[i]);
         // Not before what is on screen has let it go too: it would show again.
-        if (gone.length > 0 && (await said(readLists(qc, account).then(() => true)))) gone.forEach(forgetSent);
-        else if (key !== null) await said(Promise.resolve(latest.current.reread?.()));
-        if (live && open.some((s) => Date.now() < s.at + CONFIRMED_FOR_MS)) next(Math.min(Math.max(wait, FIRST_READ_MS / 2) * 2, LAST_READ_MS));
+        if (gone.length > 0 && (await said(readLists(qc, account).then(() => true)))) for (const sent of gone) if (!stillListed(qc, account, sent)) forgetSent(sent);
+        if (key !== null) await said(Promise.resolve(latest.current.reread?.()));
+        if (live && (hidden || open.some((s) => Date.now() < s.at + CONFIRMED_FOR_MS))) next(Math.min(Math.max(wait, FIRST_READ_MS / 2) * 2, LAST_READ_MS));
       }, wait);
     };
     next(latest.current.mine.some((s) => s.standing === "unchecked") ? 0 : FIRST_READ_MS);

@@ -136,7 +136,7 @@ impl Credits {
 
     /// The processing orders opened before `after` ago. Only their payment's
     /// outcome moves them (`async_payment_succeeded` or `_failed`, or a
-    /// `payment_intent.succeeded`), so one this old has most likely lost
+    /// `payment_intent.succeeded`) or its full refund, so one this old has most likely lost
     /// that event: past Stripe's retries, the endpoint not subscribed to it,
     /// or a settled amount that did not match. They are reported, never
     /// moved: whether the money arrived is a question for Stripe.

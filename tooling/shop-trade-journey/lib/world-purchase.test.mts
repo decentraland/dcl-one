@@ -48,6 +48,15 @@ test("the signature must take the selected listing for A with the same credit an
         externalCall: { target: AMOY.marketplace, selector: data.slice(0, 10), data: "0x" + data.slice(10) } }] } };
   };
   checkPurchase(make(), buyer, sold);
+  const again = make();
+  again.credits.push({ ...again.credits[0]! });
+  checkPurchase(again, buyer, sold);
+  for (const changed of [{ salt: toHex(3, { size: 32 }) }, { signature: toHex(3, { size: 65 }) }]) {
+    const two = make();
+    two.credits.push({ ...two.credits[0]!, ...changed });
+    assert.throws(() => checkPurchase(two, buyer, sold));
+  }
+  assert.throws(() => checkPurchase({ ...make(), credits: [] }, buyer, sold));
   const { checkCredits } = await import("./world-settlement.mts");
   const full = make(buyer, parseEther("0.3"));
   const capped = { ...sold, credits: 3, price: "0.3" };

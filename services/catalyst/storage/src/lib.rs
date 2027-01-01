@@ -389,6 +389,8 @@ async fn classify_absence(
         return Ok(None);
     };
 
+    // Asked before looking for the directory: a writer can make it, and record it, right after.
+    let seen_before = known.parent_known(path);
     match tokio::fs::metadata(dir).await {
         Ok(meta) if meta.is_dir() => {
             known.remember(dir);
@@ -399,7 +401,7 @@ async fn classify_absence(
             Err(err.into())
         }
         Err(probe) if probe.kind() == std::io::ErrorKind::NotFound => {
-            if known.parent_known(path) {
+            if seen_before {
                 warn!(path = %path.display(), "refusing to report absence: the shard directory was removed underneath us");
                 return Err(err.into());
             }

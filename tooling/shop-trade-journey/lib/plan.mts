@@ -583,13 +583,13 @@ export const SENDS: Record<string, (p: Pages) => void> = {
   "UC-17b": offeredBy("B", (p) => p.cancels("B", { what: "its offer", relay: false })),
   "UC-18a": offeredBy("B", (p) => {
     p.given("A", "items", true);
-    p.send("use case", "A", "Accepts B's offer of 1 MANA", "take a listing or an offer");
+    p.relayed("A", "Accepts B's offer of 1 MANA", "relayed: buy a token", `Only B's offer for this token. ${ONCE}`);
     p.sold("A");
   }),
   "UC-18b": offeredBy("A", (p) => {
     p.given("B", "items", false);
     p.allows("B", "items");
-    p.send("use case", "B", "Accepts A's offer of 1 MANA", "take a listing or an offer");
+    p.relayed("B", "Accepts A's offer of 1 MANA", "relayed: buy a token", `Only A's offer for this token. ${ONCE}`);
     p.sold("B");
   }),
   "UC-19a": offeredBy("B", listedBy("A", undefined, "2")),
@@ -652,6 +652,17 @@ export const SENDS: Record<string, (p: Pages) => void> = {
     makerLists(p, ["the item"]);
     p.relayed(MAKER, "Removes the listing in Manage", "relayed: cancel", "Only the listing just signed.", "cancel");
     p.entry.cancels.push("The creator cancels once if the page did not submit the removal.");
+  },
+  "UC-02f": (p) => {
+    discounts(p);
+    p.buysWithCredits("B", { sure: false });
+    p.send("cleanup", MAKER, "Ends its discount", "end a discount");
+    p.entry.cancels.push(`${MAKER} ends its discount`);
+    p.entry.stays.push("The copy that B bought. The creator's listing stays open for the copies left.");
+  },
+  "UC-22c": (p) => {
+    p.buysWithCredits("B", { sure: false });
+    p.entry.stays.push("The copy that B bought. The creator's listing stays open for the copies left.");
   },
   "UC-22e": (p) => {
     p.relayed(MAKER, "Issues two copies to B", "relayed: issue", `Gives B those copies. ${ONCE}`);

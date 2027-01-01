@@ -43,6 +43,7 @@ import { EmailPermissionNote } from "./EmailPermissionNote";
 import { manaNetworkOf, useRelaysOnly, useShopProvider } from "./kit";
 import { PayFeeBody, payOffer, type PayOffer } from "./payFee";
 import { retryOf, TryAgainBody } from "./tryAgain";
+import { mayLeave } from "../lib/confirmed-sales";
 import { forgetSold, OfferReview, useOwnListing } from "./offerReview";
 import { salePermission, StillMoves, TokenMovedError } from "./saleAuthorization";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
@@ -372,7 +373,11 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
         permissionGiven = false;
         setStays(false);
       };
-      const onSubmitted = () => setPhase({ kind: "working", step: "accept", sent: true, at });
+      const onSubmitted = () => {
+        // From here the pages of the token ask who has it, whether this dialog sees it confirm or not.
+        mayLeave(token, openedAs);
+        setPhase({ kind: "working", step: "accept", sent: true, at });
+      };
       let txHash: string;
       if (reviewed) {
         const pressed = liveWhile(attempts.begin(exit), reviewed.signedIn);
@@ -454,6 +459,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       // An acceptance that went out, or may have, is never sent again from this page. A permission alone sends no acceptance.
       if ((ended.kind === "pending" || ended.kind === "unknown") && ended.step === "accept") hold.sent();
       else hold.release();
+      if (ended.kind === "unknown" && ended.step === "accept") mayLeave(token, openedAs);
       // Once it was authorized, another try is the sale's step, which reads the permission again: authorizing isn't asked for twice.
       // Found missing since, it starts at the first step again. What changed since it was opened is reviewed again.
       setPhase(ended.kind === "error" || ended.kind === "pays" || ended.kind === "warned" ? { ...ended, at: error instanceof AttemptStaleError ? undefined : at && (permissionGiven ? "action" : "authorize") } : ended);

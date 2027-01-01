@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { RefusedBeforeWallet, walletRefused } from "./wallet-network";
+import { ERROR_COPY, friendlyError } from "../lib/errors";
+import { noFundsForFee, RefusedBeforeWallet, walletRefused } from "./wallet-network";
 
 const error = (message: string, more: object = {}) => Object.assign(new Error(message), more);
 
@@ -23,4 +24,16 @@ describe("a wallet's answer that says nothing went out", () => {
     ["still has a request open", error("User denied: request already pending", { code: -32002 })],
     ["couldn't be reached", error("user rejected", { code: "NETWORK_ERROR" })],
   ])("isn't of one that %s, whatever else it says", (_, e) => expect(walletRefused(e)).toBe(false));
+});
+
+describe("a relay that can't pay for what it was asked to send", () => {
+  const says = (name: string) => Object.assign(new Error("Error simulating transaction: insufficient funds for gas"), { name });
+  it.each(["GaslessUnavailableError", "MetaTransactionError"])("%s says nothing of the buyer's own funds", (name) => {
+    expect(noFundsForFee(says(name))).toBe(false);
+    expect(friendlyError(says(name), "It didn't go through.", { sale: true })).toBe("It didn't go through.");
+  });
+  it("the wallet's own answer still does", () => {
+    expect(noFundsForFee(says("Error"))).toBe(true);
+    expect(friendlyError(says("Error"), "It didn't go through.", { sale: true })).toBe(ERROR_COPY.noFundsForFee);
+  });
 });

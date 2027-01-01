@@ -38,3 +38,14 @@ export function buildIssueArgs(entries: IssueEntry[], itemId: string): { benefic
   }
   return { beneficiaries, itemIds };
 }
+
+/** The rows that make `beneficiaries`, in its order: one per run of the same address. */
+export function batchRows(beneficiaries: readonly string[]): IssueEntry[] {
+  const rows: IssueEntry[] = [];
+  for (const address of beneficiaries) {
+    const last = rows.at(-1);
+    if (last?.address === address) last.amount += 1;
+    else rows.push({ address, amount: 1 });
+  }
+  return rows;
+}

@@ -23,6 +23,7 @@ import { useShopWallet, type ShopWalletState } from "@dcl/one-ui/apps/shop/walle
 import { marketplaceSession } from "@shop/market/access-rule";
 import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
+import { isShopApiError } from "@shop/api/client";
 import { dataUnavailable } from "@shop/market/lib/api";
 import { declined, failureFor, isTxPending, isTxReverted, noFundsForFee, OutcomeUnknownError, WalletAccountChangedError } from "../lib/tx";
 import { reportShopFailure, type ShopAccountKind, type ShopFlow } from "../lib/failureReport";
@@ -230,16 +231,19 @@ export type WriteState = { kind: "idle" } | { kind: "working"; label: string } |
 
 /** Whether a write without an answer went out, or may have: it isn't known to have failed. */
 const unanswered = (error: unknown): error is OutcomeUnknownError | MetaTransactionError => error instanceof OutcomeUnknownError || (error instanceof MetaTransactionError && !error.notSent);
-const mayStillComplete = (error: unknown): boolean => unanswered(error) || isTxPending(error) || isTxPending((error as { cause?: unknown } | null)?.cause);
+export const mayStillComplete = (error: unknown): boolean => unanswered(error) || isTxPending(error) || isTxPending((error as { cause?: unknown } | null)?.cause);
 
 /** The relay sent nothing, for reasons of its own. */
 const NOT_COVERED = NOT_DONE;
+
+/** Said of what was sent, or may have been, with no answer since. `wait`: how long the relay asks to wait. */
+export const unconfirmedText = (wait?: string): string => ["We couldn't confirm whether the transaction went through. It may still complete, so check before trying again.", wait].filter(Boolean).join(" ");
 
 /** What a failed write means to its owner: declined, still pending, reverted, wrong network, or an error. `relaysOnly`: an email account's. */
 export function writeFailureText(thrown: unknown, relaysOnly = false): string {
   const error = failureFor(thrown, relaysOnly);
   if (unanswered(error)) {
-    return ["We couldn't confirm whether the transaction went through. It may still complete, so check before trying again.", error instanceof OutcomeUnknownError ? error.wait : relayWaitText(error)].filter(Boolean).join(" ");
+    return unconfirmedText(error instanceof OutcomeUnknownError ? error.wait : relayWaitText(error));
   }
   const limit = relayLimitText(error);
   if (limit) return limit;
@@ -252,6 +256,12 @@ export function writeFailureText(thrown: unknown, relaysOnly = false): string {
   if (isWrongNetworkError(error)) return (error as Error).message;
   if (noFundsForFee(error)) return "Your wallet doesn't have enough funds for the network fee. Nothing was sent.";
   return (error as Error)?.message || "Something went wrong.";
+}
+
+/** `writeFailureText`, only when it tells its owner what to do before another try: null for any other failure. */
+export function nextStepText(error: unknown, relaysOnly = false): string | null {
+  const says = !!relayLimitText(error) || isWrongNetworkError(error) || noFundsForFee(error) || (isShopApiError(error) && error.code === "signInRequired");
+  return says ? writeFailureText(error, relaysOnly) : null;
 }
 
 export function WriteStatus({ state }: { state: WriteState }) {

@@ -170,6 +170,40 @@ promtool check rules reads.rules.yml
 promtool test rules reads.test.yml
 ```
 
+## Pulse admission alerts
+
+Scrape `catalyst pulse` on `PULSE_METRICS_BIND`, `127.0.0.1:5005` by default,
+every minute with the Prometheus job name `catalyst-pulse`, from a collector in
+the same network namespace or through a private scrape proxy. Keep the scrape
+target's `job`, `instance` and, when present, `cluster` labels: every node
+reports the loopback default as its `instance`, so `cluster` is what tells which
+node an alert is about. Load `pulse.rules.yml` through `rule_files` and add this
+child route beside the others.
+
+```yaml
+- matchers: ['job="catalyst-pulse"', 'team="operators"']
+  receiver: operators
+```
+
+Both alerts are critical: new players cannot join, while connected ones keep
+playing. [Pulse replay state](../../services/catalyst/docs/comms/pulse-replay-state.md#a-write-fails-while-pulse-runs)
+describes both states and what to do.
+
+- `CatalystPulseAdmissionClosed` fires on the first scrape after a write to the
+  replay journal failed. Only a restart of Pulse clears it.
+- `CatalystPulseReplayJournalStalled` fires when the journal has finished no
+  write for more than 10 s while records wait, for one minute. A write that hangs
+  reports no error, so the first alert stays quiet. It clears when the write
+  finishes. After startup, which writes a record itself, it needs a new player to
+  notice: without one, no record waits.
+
+A stopped Pulse exports neither series. Alert on the scrape target for that.
+
+```sh
+promtool check rules pulse.rules.yml
+promtool test rules pulse.test.yml
+```
+
 ## Camera upload failures
 
 Load `camera.rules.yml` through `rule_files` before rolling out Camera writers.
