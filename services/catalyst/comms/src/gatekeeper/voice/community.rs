@@ -115,7 +115,7 @@ pub async fn community_voice_credentials_for(
         .as_deref()
         .unwrap_or(CLAIMED_ROLE_WHEN_OMITTED)
         .to_lowercase();
-    refuse_deny_listed(state, std::slice::from_ref(&claimed_wallet)).await?;
+    refuse_listed(state, std::slice::from_ref(&claimed_wallet)).await?;
     state
         .moderation
         .platform_ban_decision(std::slice::from_ref(&claimed_wallet))
