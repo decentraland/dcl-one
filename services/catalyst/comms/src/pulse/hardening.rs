@@ -605,6 +605,8 @@ struct ReplayJournal {
     writer: Option<std::thread::JoinHandle<()>>,
     issued: u64,
     records: usize,
+    /// While records wait: `durable_through` when [`Self::wait`] last saw it move, and when.
+    waiting: Option<(u64, tokio::time::Instant)>,
 }
 
 impl ReplayJournal {
@@ -624,6 +626,7 @@ impl ReplayJournal {
             writer: Some(writer),
             issued: 0,
             records,
+            waiting: None,
         })
     }
 
@@ -660,6 +663,23 @@ impl ReplayJournal {
         // The writer stops only on a failed write or when this side is dropped.
         progress.failed |= self.progress.has_changed().is_err();
         progress
+    }
+
+    fn wait(&mut self) -> std::time::Duration {
+        let progress = self.progress();
+        if progress.failed || progress.durable_through == self.issued {
+            self.waiting = None;
+            return std::time::Duration::ZERO;
+        }
+        match self.waiting {
+            Some((durable_through, since)) if durable_through == progress.durable_through => {
+                since.elapsed()
+            }
+            _ => {
+                self.waiting = Some((progress.durable_through, tokio::time::Instant::now()));
+                std::time::Duration::ZERO
+            }
+        }
     }
 }
 
@@ -948,6 +968,14 @@ impl HandshakeReplayPolicy {
         self.journal
             .as_ref()
             .map_or_else(JournalProgress::default, ReplayJournal::progress)
+    }
+
+    /// How long records have waited without the journal writer finishing a batch, measured between
+    /// calls; zero while none waits, after a failure and without a journal.
+    pub fn journal_wait(&mut self) -> std::time::Duration {
+        self.journal
+            .as_mut()
+            .map_or(std::time::Duration::ZERO, ReplayJournal::wait)
     }
 
     /// Resolves when the journal writer reports progress, including its last report after it
@@ -1313,21 +1341,30 @@ pub const SCENE_CONTENT_RATE_PER_SEC: u32 = 20;
 
 pub const SCENE_CONTENT_BURST: u32 = 64;
 
+/// Resync requests a peer may send at once: one for every other player the default player limit
+/// lets into view, as a client asks after a stall. One over the budget is dropped, and a client
+/// asks again a second or more later.
+pub const RESYNC_BURST: u32 = 4096;
+
+/// Resync requests a peer may keep sending each second: a loss of 5 % in a crowd of a thousand
+/// players who all move.
+pub const RESYNC_RATE_PER_SEC: u32 = 500;
+
 #[derive(Debug, Clone, Copy, Default)]
 struct GameplayBucket {
-    tokens: u8,
+    tokens: u16,
     last_refill_ms: u32,
 }
 
 struct BucketParams {
-    burst: u8,
+    burst: u16,
     refill_interval_ms: u32,
 }
 
 impl BucketParams {
     fn new(rate_per_sec: u32, burst: u32) -> Self {
         Self {
-            burst: u8::try_from(burst).unwrap_or(u8::MAX),
+            burst: u16::try_from(burst).unwrap_or(u16::MAX),
             refill_interval_ms: 1000u32
                 .checked_div(rate_per_sec)
                 .map(|v| v.max(1))
@@ -1364,12 +1401,14 @@ struct PeerBuckets {
     input_overflow: Option<OverflowStreak>,
     discrete: GameplayBucket,
     registration: GameplayBucket,
+    resync: GameplayBucket,
 }
 
 pub struct GameplayRateLimiter {
     input: BucketParams,
     discrete: BucketParams,
     registration: BucketParams,
+    resync: BucketParams,
     peers: std::collections::HashMap<u32, PeerBuckets>,
 }
 
@@ -1384,6 +1423,7 @@ impl GameplayRateLimiter {
             input: BucketParams::new(input_max_hz, input_burst),
             discrete: BucketParams::new(discrete_rate_per_sec, discrete_burst),
             registration: BucketParams::new(SCENE_CONTENT_RATE_PER_SEC, SCENE_CONTENT_BURST),
+            resync: BucketParams::new(RESYNC_RATE_PER_SEC, RESYNC_BURST),
             peers: std::collections::HashMap::new(),
         }
     }
@@ -1430,6 +1470,11 @@ impl GameplayRateLimiter {
         Self::charge(bucket, &self.registration, now_ms)
     }
 
+    pub fn try_accept_resync(&mut self, peer: u32, now_ms: u32) -> bool {
+        let bucket = &mut self.peers.entry(peer).or_default().resync;
+        Self::charge(bucket, &self.resync, now_ms)
+    }
+
     pub fn release(&mut self, peer: u32) {
         self.peers.remove(&peer);
     }
@@ -1445,7 +1490,7 @@ impl GameplayRateLimiter {
         } else {
             let refills = now_ms.wrapping_sub(bucket.last_refill_ms) / interval;
             if refills > 0 {
-                bucket.tokens = u8::try_from(u32::from(bucket.tokens).saturating_add(refills))
+                bucket.tokens = u16::try_from(u32::from(bucket.tokens).saturating_add(refills))
                     .map_or(cap, |t| t.min(cap));
                 bucket.last_refill_ms = bucket.last_refill_ms.wrapping_add(refills * interval);
             }

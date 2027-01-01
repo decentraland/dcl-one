@@ -42,6 +42,8 @@ type ShopDiscoveryEvent =
   | 'shop_cart_opened'
   | 'Shop Added To Cart'
   | 'Shop Removed From Cart'
+  | 'Shop Added To Favorites'
+  | 'Shop Removed From Favorites'
 
 export type ShellCommerceAnalytics = (account: string, event: ShellEvent, properties: Record<string, unknown>) => void
 

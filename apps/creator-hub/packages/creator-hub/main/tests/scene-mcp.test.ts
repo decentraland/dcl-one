@@ -50,10 +50,10 @@ import {
   ensureSceneMcpServer,
   getExternalMcpInfo,
   getTurnMutations,
-  resetTurnMutations,
   resolveSceneOp,
   setExternalMcpAccess,
   setSceneMcpProject,
+  startSceneTurn,
   stopSceneMcpServer,
   type SceneMcpInfo,
 } from '../src/modules/scene-mcp';
@@ -100,6 +100,7 @@ beforeAll(async () => {
     JSON.stringify({ name: 'test', dependencies: {} }),
   );
   setSceneMcpProject(projectDir);
+  startSceneTurn(projectDir);
   info = await ensureSceneMcpServer();
 });
 
@@ -296,7 +297,7 @@ describe('scene-mcp data-layer gate', () => {
 
   beforeEach(async () => {
     clearAllRealmDown();
-    resetTurnMutations();
+    startSceneTurn(projectDir);
     client = await open(info.token);
   });
 

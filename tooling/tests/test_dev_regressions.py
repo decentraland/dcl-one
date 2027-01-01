@@ -1125,6 +1125,17 @@ class InventoryTests(unittest.TestCase):
             build.assert_called_once_with(guard.SELECTION.split(), ROOT / "services/catalyst",
                                           selected={"required"}, kind="test")
 
+    def test_provisioned_prepare_only_compiles_the_final_selection(self):
+        with mock.patch.object(guard, "provisioned_selection", return_value=["--workspace"]), \
+                mock.patch.object(guard, "run") as cargo, \
+                mock.patch.object(guard.sys, "argv", ["dev-regressions.py", "--build-archipelago"]):
+            guard.main()
+        filters = [argument for name, kind in sorted(guard.external_targets()) if kind != "lib"
+                   for argument in (f"--{kind}", name)]
+        cargo.assert_called_once_with(
+            ["cargo", "test", "--locked", "--workspace", "--lib", *filters, "--no-run",
+             "--message-format=json-render-diagnostics"], ROOT / "services/catalyst")
+
     def test_provisioned_build_keeps_every_required_target(self):
         with mock.patch.dict(os.environ, {"CATALYST_TEST_SHARD": "2/3"}), \
                 mock.patch.object(guard, "run", return_value="--exclude\ncatalyst-social\n") as planner:
@@ -1379,8 +1390,10 @@ echo "$FIXTURE_KERNEL"''')
             executable("python3", '''echo "python:$*" >> "$CALLS"
 [ "$SCENARIO" != guard-fail ]
 if [ "$*" = "tooling/dev-regressions.py --archipelago-external" ]; then
-  # Outlasts the broad run, which must not stop the stack before it ends.
-  sleep 1
+  # Only the three cleanup checks need a slow external process.
+  case "$SCENARIO" in
+    slow-external|broad-fail|external-fail) sleep 1 ;;
+  esac
   echo "provisioned fixture output"
   echo external-done >> "$CALLS"
   if [ "$SCENARIO" = external-fail ]; then exit 8; fi
@@ -1449,11 +1462,12 @@ export -f ulimit
             self.assertEqual(calls.count("python:tooling/archipelago-fixtures.py check"), 1, calls)
 
     def test_the_provisioned_tests_start_after_the_broad_run_has_finished(self):
-        result, calls = self.run_fixture()
+        result, calls = self.run_fixture("slow-external")
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = calls.splitlines()
         self.assertLess(lines.index("verified-exports"),
                         lines.index("python:tooling/dev-regressions.py --archipelago-external"), calls)
+        self.assertLess(lines.index("external-done"), lines.index("foundation:down"), calls)
 
     def test_external_failure_fails_the_step_after_the_broad_runtime(self):
         result, calls = self.run_fixture("external-fail")

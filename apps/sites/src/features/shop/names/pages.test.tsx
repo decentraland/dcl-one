@@ -28,6 +28,9 @@ import NamesHub from "./NamesHub";
 import NamesPage from "./NamesPage";
 import { interimNameOffer, NameAlreadyRegisteredError } from "./offer";
 import { RESUME_NAME_KEY } from "./resume";
+import { creditsBalanceKey } from "@shop/credits/balance-query";
+import { ENDED_CREDITS_KEY } from "@shop/checkout/persistenceKeys";
+import { spentCredits } from "@shop/credits/spentCredits";
 import { takeTopUpReturn } from "../credits/returns";
 import type { EvmAddress } from "@shop/model/address";
 import type { PurchaseOffer } from "@shop/model/purchase";
@@ -889,6 +892,11 @@ describe("the NAME buy dialog", () => {
     });
 
     it("says neither paid nor cancelled for a Credits payment replaced in the wallet, and offers no second try", async () => {
+      // An earlier try's, still on hold: said beside this one, it would be read as this purchase's.
+      const salt = `0x${"c6".repeat(32)}`;
+      localStorage.setItem(ENDED_CREDITS_KEY, JSON.stringify([salt]));
+      onTestFinished(() => localStorage.removeItem(ENDED_CREDITS_KEY));
+      const held = { cents: 5_000, credits: 500, releasesAtSeconds: null, purchases: [{ salt, credits: 500, releasesAtSeconds: null, contractAddress: null, itemId: null }] };
       const { chain, buy } = waiting("credits");
       chain.mined = 0;
       await buy();
@@ -896,6 +904,10 @@ describe("the NAME buy dialog", () => {
       chain.mined = 1;
       const failed = await screen.findByRole("dialog", { name: "Something went wrong" });
       expect(failed).toHaveTextContent("We couldn't confirm whether the purchase went through.");
+      await act(async () => void queries.setQueryData(creditsBalanceKey(BUYER), { balanceCents: 100_000, credits: 10_000, held }));
+      // The dialog hears of it, and what the failure started ends before the test does.
+      await new Promise((settled) => setTimeout(settled, 50));
+      expect(failed).not.toHaveTextContent("on hold");
       expect(within(failed).queryByRole("button", { name: "Try again" })).toBeNull();
     });
 
@@ -1499,6 +1511,32 @@ describe("the NAME buy dialog", () => {
     expect(within(dialog).getByRole("button", { name: "Buy" })).toBeDisabled();
   });
 
+  it.each([["on the first step", false], ["while a pack is being chosen", true]])("Credits coming back from a purchase that didn't finish cover it: says so instead of what to buy, until they are back %s", async (_, choosing) => {
+    const salt = `0x${"c5".repeat(32)}`;
+    localStorage.setItem(ENDED_CREDITS_KEY, JSON.stringify([salt]));
+    onTestFinished(() => localStorage.removeItem(ENDED_CREDITS_KEY));
+    let back = false;
+    // The balance the header shares; the dialog reads its own.
+    const held = { cents: 5_000, credits: 500, releasesAtSeconds: null, purchases: [{ salt, credits: 500, releasesAtSeconds: null, contractAddress: null, itemId: null }] };
+    queries.setQueryData(creditsBalanceKey(BUYER), { balanceCents: 1_000, credits: 100, held });
+    setup({ session: "web2", extra: { "GET /shop-api/v1/users/0x0000000000000000000000000000000000000b0b/credits": async () => balance(back ? 6_000 : 1_000) } });
+    const dialog = await open();
+    const ON_HOLD = "500 of your Credits are on hold from a purchase that didn't finish. They come back on their own in a few minutes.";
+    expect(await within(dialog).findByTestId("credits-on-hold")).toHaveTextContent(ON_HOLD);
+    expect(within(dialog).queryByText(/Insufficient Funds/)).toBeNull();
+    await toPacks(dialog);
+    expect(within(dialog).getAllByTestId("credits-on-hold")).toHaveLength(1);
+    if (!choosing) fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    back = true;
+    act(() => void queries.setQueryData(creditsBalanceKey(BUYER), { balanceCents: 6_000, credits: 600 }));
+    await waitFor(() => expect(within(dialog).queryByTestId("credits-on-hold")).toBeNull());
+    await waitFor(() => expect(within(dialog).queryByRole("group", { name: "Choose a Credits pack" })).toBeNull());
+    // The dialog reads its own balance after the shared one.
+    await waitFor(() => expect(within(dialog).queryByText(/Insufficient Funds/)).toBeNull());
+    reenter(dialog, "Nacho");
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Buy" })).toBeEnabled());
+  });
+
   it("an unavailable credits price disables the Credits row with the reason; MANA is the choice for web3", async () => {
     setup({ session: "web3", creditsQuote: null });
     const dialog = await open();
@@ -1677,6 +1715,79 @@ describe("the NAME buy dialog", () => {
     expect(waiting).not.toHaveTextContent(/went through|being registered/);
     expect(within(waiting).getByRole("link", { name: TX_LINK }).getAttribute("href")).toMatch(/^https:\/\/polygonscan\.com\/tx\//);
     expect(wallet.sent.map((t) => t.fn)).toEqual(["useCredits"]);
+  });
+
+  it("a refused Credits purchase has the header and the dialog read the balance again, and can be tried again if that read fails", async () => {
+    let refused = false;
+    const { wallet } = setup({
+      session: "web3",
+      chainId: 137,
+      extra: {
+        ...creditRoute().extra,
+        "GET /shop-api/v1/users/0x0000000000000000000000000000000000000b0b/credits": async () => (refused ? { status: 503, body: { error: "unavailable" } } : balance(10_000)),
+      },
+    });
+    const header = creditsBalanceKey(BUYER);
+    queries.setQueryData(header, { balanceCents: 10_000, credits: 1_000 });
+    const ask = wallet.request.bind(wallet);
+    wallet.request = async (req) => {
+      if (req.method !== "eth_sendTransaction" || refused) return ask(req);
+      refused = true;
+      throw Object.assign(new Error("User rejected the request."), { code: 4001 });
+    };
+    const dialog = await open();
+    reenter(dialog, "Nacho");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("The request was declined. Nothing was charged.");
+    expect(queries.getQueryState(header)?.isInvalidated).toBe(true);
+    await waitFor(() => expect(dialog).not.toHaveTextContent("My Credits Balance:"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Buy" }));
+    expect(await screen.findByRole("dialog", { name: "Purchase complete!" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["the wallet refused", { code: 4001 }, true],
+    ["the wallet may have sent", { code: 4900 }, false],
+    ["was sent and reverted", "reverted", false],
+  ] as const)("beside a Credits purchase that %s, an earlier one's Credits are said to come back only if it can't still buy", async (_, how, said) => {
+    const salt = `0x${"c7".repeat(32)}`;
+    localStorage.setItem(ENDED_CREDITS_KEY, JSON.stringify([salt]));
+    onTestFinished(() => localStorage.removeItem(ENDED_CREDITS_KEY));
+    const { wallet } = setup({ session: "web3", chainId: 137, extra: creditRoute().extra });
+    const ask = wallet.request.bind(wallet);
+    wallet.request = async (req) => {
+      if (how === "reverted") return req.method === "eth_getTransactionReceipt" ? { status: "0x0", blockNumber: "0x1" } : ask(req);
+      if (req.method === "eth_sendTransaction") throw Object.assign(new Error("no"), how);
+      return ask(req);
+    };
+    const dialog = await open();
+    reenter(dialog, "Nacho");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    const failed = await screen.findByRole("dialog", { name: "Something went wrong" });
+    const held = { cents: 5_000, credits: 500, releasesAtSeconds: null, purchases: [{ salt, credits: 500, releasesAtSeconds: null, contractAddress: null, itemId: null }] };
+    await act(async () => void queries.setQueryData(creditsBalanceKey(BUYER), { balanceCents: 100_000, credits: 10_000, held }));
+    // The dialog hears of it, and what the failure started ends before the test does.
+    await new Promise((settled) => setTimeout(settled, 50));
+    if (said) expect(failed).toHaveTextContent("500 of your Credits are on hold");
+    else expect(failed).not.toHaveTextContent("on hold");
+  });
+
+  it("a Credits purchase found done while it waited no longer has its Credits on hold", async () => {
+    localStorage.clear();
+    const { wallet } = setup({ session: "web3", chainId: 137, timing: { ...timing, watchMs: 5 }, extra: creditRoute().extra });
+    const ask = wallet.request.bind(wallet);
+    let mined = false;
+    wallet.request = async (req) => (req.method === "eth_getTransactionReceipt" && !mined ? null : ask(req));
+    const dialog = await open();
+    reenter(dialog, "Nacho");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    await screen.findByRole("dialog", { name: "Waiting for confirmation" });
+    expect(JSON.parse(spentCredits(localStorage, BUYER))).toEqual([]);
+    mined = true;
+    onTestFinished(setRpcTransport(async (_chain, method) => (method === "eth_getTransactionReceipt" ? { status: "0x1", blockNumber: "0x1" } : null)));
+    await screen.findByRole("dialog", { name: "Your NAME is being registered" });
+    expect(JSON.parse(spentCredits(localStorage, BUYER))).toHaveLength(1);
   });
 
   it("a Credits registration still crossing links its Polygon transaction, though the new balance leaves only MANA able to pay", async () => {

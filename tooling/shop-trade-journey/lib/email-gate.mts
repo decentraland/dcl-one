@@ -3,7 +3,7 @@
 import { readJson } from "./response.mts";
 import { erc20Abi, parseEther, verifyTypedData, decodeFunctionData, encodeFunctionData, isAddress, keccak256, parseGwei, parseTransaction, recoverTransactionAddress, serializeTransaction, toHex, type Hex } from "viem";
 import type { APIResponse, BrowserContext, Page, Request, Route } from "playwright-core";
-import { cancellation, offerBudget, payableEmail, receiptCost } from "./email-budget.mts";
+import { cancellation, offerBudget, payableEmail, receiptCost, singleCall } from "./email-budget.mts";
 import { offerTerms } from "./email-offer.mts";
 import { askedOfWallet } from "./email.mts";
 import type { EmailAudit } from "./email-funds.mts";
@@ -14,6 +14,8 @@ import { SEPOLIA } from "./places.mts";
 import { cappedGas, DEFAULT_RPC, READS, type TestnetWallet } from "./wallet.mts";
 import { initiate, complete, loginExchange } from "./email-login.mts";
 import { guarded } from "./browser.mts";
+
+export const PREVIEW = "https://wearable-preview.decentraland.zone";
 
 type Fields = Record<string, unknown>;
 function fields(value: unknown): value is Fields {
@@ -130,7 +132,7 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
         if (!wallet.holds && limits.caseId) {
           const method = decodeFunctionData({ abi: CALLS, data: tx.data }).functionName;
           if (!payableEmail(limits.caseId) || cancelling || (cancel ? method !== "cancelSignature" :
-              reservations.length || (offer ? method !== "approve" : !["transferFrom", "safeTransferFrom"].includes(method))))
+              reservations.length || (offer ? method !== "approve" : !singleCall(limits.caseId, method))))
             throw new Error("email-call-unexpected");
           await settled();
         }
@@ -274,7 +276,7 @@ export function requestKind(url: URL, origin: string, method: string, body: unkn
   if (node && batch.length && batch.every(q => rpc(q) && [...READS, "eth_chainId", "net_version"].includes(q.method))) return "read";
   if (!login && node && rpc(body) && body.method === "eth_sendRawTransaction" && body.params.length === 1 && SEPOLIA.rpc.test(url.origin + url.pathname)) return "broadcast";
   if (same && url.href === origin + url.pathname && fields(body) && !("method" in body) && !("jsonrpc" in body)) {
-    const quotes = id === "amoy-relay" || QUOTES.includes(id) || (dry && id === "UC-43f");
+    const quotes = id === "amoy-relay" || QUOTES.includes(id) || (dry && ["UC-33d", "UC-43f"].includes(id));
     if ((login || quotes) && url.pathname === "/content/entities/active" && Array.isArray(body.pointers)) return "read";
     if (quotes && url.pathname === "/shop-api/v1/purchase-offers" && Array.isArray(body.lines)) return "read";
     if ((OFFERS.includes(id) || SALES.includes(id)) && url.pathname === "/shop-api/v1/trades") return "trade";
@@ -401,9 +403,10 @@ export async function protectEmail(context: BrowserContext, page: Page, sites: s
         if (await check) return aborted("sdk-frame");
         throw new Error();
       }
-      if (url.pathname === "/avatar-preview/") {
+      // The 3D preview, and the one that the page falls back to without it. Neither ever loads.
+      if (url.origin === PREVIEW || url.pathname === "/avatar-preview/") {
         const top = new URL(page.url());
-        if (closed || method !== "GET" || url.origin !== origin || url.username || url.password ||
+        if (closed || method !== "GET" || (url.origin !== origin && url.origin !== PREVIEW) || url.username || url.password ||
             top.origin !== origin || !/^\/shop(?:\/|$)/.test(top.pathname) || req.resourceType() !== "document" ||
             !req.isNavigationRequest() || req.frame() === page.mainFrame() || req.frame().parentFrame() !== page.mainFrame()) throw new Error();
         if (dry) limits.diagnostics?.aborted.push("avatar-preview");

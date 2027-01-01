@@ -8,6 +8,7 @@ import { Toasts } from './components/Toasts'
 import { useFailureReports } from './hooks/useFailureReports'
 import { useHelpChat } from './hooks/useHelpChat'
 import { useFeatureFlag } from './hooks/useFeatureFlag'
+import { useLoginReport } from './loginReport'
 import { useWallet } from './store/wallet'
 import { setTrackContext } from '@/data/lib/creators/analytics'
 import { nodeEnvUnknown } from '@/data/lib/creators/config'
@@ -60,6 +61,7 @@ export default function CreatorsShell({ page, sid }: { page: CreatorsPage; sid: 
   useFailureReports()
   const restore = useWallet(state => state.restore)
   useEffect(() => restore(), [restore])
+  useLoginReport(useWallet(state => state.session))
   // A layout effect, so the page's own effects already report under its story.
   useLayoutEffect(() => {
     setTrackContext({ sid, story: STORIES[page] })
