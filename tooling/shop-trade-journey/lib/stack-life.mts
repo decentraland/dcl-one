@@ -63,7 +63,7 @@ export class Lifetime {
   }
   async run(start: () => Promise<void>) {
     const interrupt = () => this.abort(Error("Interrupted"));
-    process.on("SIGINT", interrupt).on("SIGTERM", interrupt);
+    process.on("SIGINT", interrupt).on("SIGTERM", interrupt).on("SIGHUP", interrupt);
     let passed = false;
     try {
       await Promise.race([this.failure, start()]);
@@ -71,7 +71,7 @@ export class Lifetime {
     } finally {
       this.closing = true;
       const stopped = await Promise.allSettled(this.stops.reverse().map(async stop => stop()));
-      process.off("SIGINT", interrupt).off("SIGTERM", interrupt);
+      process.off("SIGINT", interrupt).off("SIGTERM", interrupt).off("SIGHUP", interrupt);
       const failed = stopped.some(result => result.status === "rejected");
       this.finish(passed && !failed);
       if (passed && failed) throw Error("Stack shutdown failed");

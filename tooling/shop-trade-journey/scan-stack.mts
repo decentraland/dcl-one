@@ -29,7 +29,8 @@ function refuse(file: string, line?: number): never {
 }
 
 function check(file: string, lines: string[]) {
-  if (!/\.(?:mts|rs|md|toml)$/.test(file) || file.startsWith(".github/")) refuse(file);
+  const planner = file === "tooling/catalyst-test-targets.py" || file === "tooling/tests/test_catalyst_test_targets.py";
+  if ((!planner && !/\.(?:mts|rs|md|toml)$/.test(file)) || file.startsWith(".github/")) refuse(file);
   for (const [i, line] of [file, ...lines].entries()) {
     let value = line.replace(pins.amoy.hash, "").replace(pins.sepolia.hash, "");
     if (file === "tooling/shop-trade-journey/lib/stack-cache.mts")
@@ -47,22 +48,28 @@ try {
   process.chdir(git("rev-parse", "--show-toplevel").trim());
   const base = process.argv[2];
   if (!base || !/^[a-f0-9]{40}$/.test(base)) throw Error();
-  const ranges = [["--cached", base], []];
+  const ranges = [{ flags: ["--cached", base], parents: 1 }, { flags: [], parents: 1 }];
   if (git("cat-file", "-t", base).trim() === "commit") {
-    ranges.push(["--cached", "HEAD"]);
+    ranges.push({ flags: ["--cached", "HEAD"], parents: 1 });
     for (const row of git("rev-list", "--parents", base + "..HEAD").trim().split("\n").filter(Boolean)) {
-      const [commit, parent] = row.split(" ");
-      ranges.push([parent ?? git("hash-object", "-t", "tree", "--stdin").trim(), commit]);
+      const [commit, ...parents] = row.split(" ");
+      if (parents.length > 1) {
+        ranges.push({ flags: ["--no-commit-id", "--cc", "-r", commit], parents: parents.length });
+      } else {
+        ranges.push({ flags: [parents[0] ?? git("hash-object", "-t", "tree", "--stdin").trim(), commit], parents: 1 });
+      }
     }
   }
-  for (const flags of ranges) {
-    const diff = (...args: string[]) => git("diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", ...flags, ...args);
+  for (const { flags, parents } of ranges) {
+    const diff = (...args: string[]) => git(parents > 1 ? "diff-tree" : "diff",
+      "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", ...flags, ...args);
     for (const file of diff("--name-only", "-z").split("\0").filter(Boolean)) {
       const patch = diff("-U0", "--", file);
       if (/^Binary files|^new file mode (?!100644)/m.test(patch)) refuse(file);
       const lines = patch.split("\n");
-      const first = lines.findIndex(line => line.startsWith("@@ "));
-      check(file, first < 0 ? [] : lines.slice(first).filter(line => line.startsWith("+")));
+      // A combined patch has one column per parent. Only all-plus lines are new to every parent.
+      const first = lines.findIndex(line => line.startsWith("@".repeat(parents + 1) + " "));
+      check(file, first < 0 ? [] : lines.slice(first).filter(line => line.startsWith("+".repeat(parents))));
     }
   }
   for (const file of git("ls-files", "-z", "--others", "--exclude-standard").split("\0").filter(Boolean)) {

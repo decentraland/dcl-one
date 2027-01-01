@@ -34,13 +34,18 @@ test("the public scan sees untracked files and changes hidden by later edits wit
   assert.equal(scan().status, 1);
 });
 
+function history(t: import("node:test").TestContext) {
+  const cwd = mkdtempSync(join(tmpdir(), "history-"));
+  t.after(() => rmSync(cwd, { force: true, recursive: true }));
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test",
+    "-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd, encoding: "utf8" }).trim();
+  git("init", "--quiet", "-b", "base");
+  return { cwd, git };
+}
+
 for (const variant of ["always-on colour", "removed in a later commit", "BigInt", "leading ++ "]) {
   test("the public scan refuses a fake key with " + variant, t => {
-    const cwd = mkdtempSync(join(tmpdir(), "history-"));
-    t.after(() => rmSync(cwd, { force: true, recursive: true }));
-    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test",
-      "-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd, encoding: "utf8" }).trim();
-    git("init", "--quiet");
+    const { cwd, git } = history(t);
     git("commit", "--allow-empty", "-qm", "base");
     const base = git("rev-parse", "HEAD");
     const scan = () => spawnSync(process.execPath, [resolve("scan-stack.mts"), base], { cwd, encoding: "utf8" });
@@ -57,6 +62,39 @@ for (const variant of ["always-on colour", "removed in a later commit", "BigInt"
     const result = scan();
     assert.equal(result.status, 1);
     assert.match(result.stderr, /example\.mts/);
+    assert.ok(!(result.stdout + result.stderr).includes(fake));
+  });
+}
+
+for (const conflict of [false, true]) {
+  test(conflict ? "the scan refuses a fake key added only in a merge resolution" :
+    "the scan skips files inherited from the base in a clean merge", t => {
+    const { cwd, git } = history(t);
+    const path = join(cwd, "example.mts");
+    writeFileSync(path, "export const n = 0;\n");
+    git("add", "example.mts");
+    git("commit", "-qm", "start");
+    git("switch", "-qc", "topic");
+    writeFileSync(path, "export const n = 1;\n");
+    git("commit", "-qam", "topic");
+    git("switch", "-q", "base");
+    if (conflict) writeFileSync(path, "export const n = 2;\n");
+    writeFileSync(join(cwd, "other.json"), "{}\n");
+    git("add", ".");
+    git("commit", "-qm", "upstream");
+    const base = git("rev-parse", "HEAD");
+    git("switch", "-q", "topic");
+    const fake = "0x" + "cd".repeat(32);
+    if (conflict) {
+      assert.throws(() => git("merge", "--no-edit", "base"));
+      writeFileSync(path, fake + "\n");
+      git("commit", "-qam", "resolve");
+      writeFileSync(path, "export const n = 3;\n");
+      git("commit", "-qam", "replace");
+    } else git("merge", "--no-edit", "base");
+    const result = spawnSync(process.execPath, [resolve("scan-stack.mts"), base], { cwd, encoding: "utf8" });
+    assert.equal(result.status, conflict ? 1 : 0);
+    if (conflict) assert.match(result.stderr, /example\.mts/);
     assert.ok(!(result.stdout + result.stderr).includes(fake));
   });
 }

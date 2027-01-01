@@ -14,6 +14,7 @@ try {
   await life.run(async () => {
     const [id, revision, cache, exclusions] = process.argv.slice(2);
     if (id !== "UC-01h" || !exclusions || process.argv.length !== 6) throw Error();
+    stage = "platform";
     profile();
     stage = "checkout (require a clean worktree at the requested commit)";
     if (revision !== cleanRevision()) throw Error();
@@ -63,7 +64,7 @@ try {
   // Never print page text, wallet details or a raw exception.
   const reason = error instanceof Error && [
     "sepolia pinned state unavailable", "amoy pinned state unavailable", "Wallet refused a request",
-    "Browser stopped", "Unexpected external response", "Unexpected service worker", "Fork unavailable",
+    "This launcher requires macOS process isolation", "Browser stopped", "Unexpected external response", "Unexpected service worker", "Fork unavailable",
     "amoy stopped", "sepolia stopped", "startup timed out after 90 seconds", "Stack shutdown failed", "Run directory replaced",
     "Incomplete login", "Interrupted", "Shop stopped", "Sites stopped", "database stopped",
   ].includes(error.message) ? error.message : error instanceof Error && error.name === "TimeoutError"

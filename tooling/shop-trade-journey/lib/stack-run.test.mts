@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { existsSync, renameSync, mkdirSync, mkdtempSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -211,7 +211,16 @@ test("a server or browser process can only reach the assigned listener", { skip:
   }
 });
 
-for (const mode of ["SIGINT", "SIGTERM", "crash", "startup"]) test(mode + " leaves no children or listeners", async () => {
+test("the launcher explains the macOS requirement on Linux", () => {
+  const script = 'Object.defineProperty(process, "platform", { value: "linux" }); await import("./local.mts");';
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script, "local.mts",
+    "UC-01h", "revision", "cache", "exclusions"], { encoding: "utf8" });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /requires macOS/);
+  assert.doesNotMatch(result.stderr, /check failed/);
+});
+
+for (const mode of ["SIGINT", "SIGTERM", "SIGHUP", "crash", "startup"]) test(mode + " leaves no children or listeners", async () => {
   const script = 'import {Lifetime} from ' + JSON.stringify(new URL("./stack-life.mts", import.meta.url)) + ';' +
     'import {spawn} from "node:child_process"; import {createServer} from "node:net";' +
     'const life=new Lifetime(); await life.run(async()=>{' +
@@ -224,7 +233,7 @@ for (const mode of ["SIGINT", "SIGTERM", "crash", "startup"]) test(mode + " leav
   const runner = spawn(process.execPath, ["--input-type=module", "-e", script]);
   const exit = once(runner, "exit");
   const [pids, ports] = JSON.parse(String((await once(runner.stdout, "data"))[0]));
-  if (mode === "SIGINT" || mode === "SIGTERM") runner.kill(mode);
+  if (mode === "SIGINT" || mode === "SIGTERM" || mode === "SIGHUP") runner.kill(mode);
   assert.equal((await exit)[0], 1);
   for (const pid of pids) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   for (const port of ports) {
