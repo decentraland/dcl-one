@@ -46,9 +46,6 @@ import {
 } from './state';
 import type { Shared } from './shared';
 
-/** Orphaned chunk files are deleted once per editor load: by then no undo step can need them. */
-let orphansSwept = false;
-
 /** The terrain session's reading the terrain from the scene, and the counts and lists the panel shows. */
 export function installLoad(shared: Shared): void {
   const { ctx } = shared;
@@ -409,7 +406,10 @@ export function installLoad(shared: Shared): void {
     const layout = await ctx.scene.layout();
     const baked = await readBaked();
     shared.knownFiles.clear();
-    for (const path of await ctx.files.list(TERRAIN_DIR)) {
+    const listed = await ctx.files.list(TERRAIN_DIR);
+    // An undo or redo deletes files too. An empty list may be a failed one.
+    if (listed.length > 0) shared.keptFiles.clear();
+    for (const path of listed) {
       shared.knownFiles.add(path);
       shared.keptFiles.add(path);
     }
@@ -523,13 +523,22 @@ export function installLoad(shared: Shared): void {
     );
   };
 
+  /**
+   * Delete the baked files nothing shows. An edit deletes the ones it replaces itself; these are
+   * left by earlier versions of the tool, by entities deleted in the scene tree and by edits too
+   * large for one undo step. The editor skips it while an undo step could need one, so each
+   * opening of the tool tries again.
+   */
   const sweepOrphans = async () => {
-    if (orphansSwept) return;
-    orphansSwept = true;
     const referenced = new Set((await ctx.scene.query<GltfValue>(GLTF)).map(e => e.value.src));
     const files = await ctx.files.list(CHUNK_DIR);
-    const orphans = files.filter(path => isBakedPath(path) && !referenced.has(path));
+    const orphans = files.filter(
+      path => isBakedPath(path) && !referenced.has(path) && !shared.previewFiles.has(path),
+    );
+    if (orphans.length === 0) return;
     await ctx.files.removeUntracked(orphans);
+    const left = new Set(await ctx.files.list(CHUNK_DIR));
+    if (left.size > 0) shared.forgetFiles(orphans.filter(path => !left.has(path)));
   };
 
   Object.assign(shared, {

@@ -9,6 +9,8 @@ import {
   raycastGroundHole,
 } from '../logic/ground';
 import { markOwnWrite } from '../logic/own-writes';
+import { getParentPath } from '../data-layer/host/fs-utils';
+import { DEFAULT_UNDO_MAX_SIZE } from '../data-layer/host/utils/undo-redo-array';
 import type { Operations } from '../sdk/operations';
 import { canHoldChildren, canRearrange } from '../sdk/levels';
 import { EditorComponentNames } from '../sdk/components';
@@ -31,12 +33,21 @@ import type { EcsEdit, EntityRef, ToolCatalog, ToolCommit, ToolContext } from '.
 /** The slice of the data layer a tool context needs; every host has these methods. */
 export type ToolDataLayer = {
   getFile(req: { path: string }): Promise<{ content: Uint8Array }>;
-  getFilesSizes(req: { path: string; ignore: string[] }): Promise<{ files: { path: string }[] }>;
+  getFilesSizes(req: {
+    path: string;
+    ignore: string[];
+  }): Promise<{ files: { path: string; size?: number }[] }>;
   importAsset(req: {
     content: Map<string, Uint8Array>;
     basePath: string;
     assetPackageName: string;
+    editFollows?: boolean;
   }): Promise<unknown>;
+  /**
+   * Deletes files in the undo step of the `importAsset` just before it and the scene change
+   * that follows. Resolves with the ones deleted: none on a host that can't join them.
+   */
+  removeReplaced(req: { filePaths: string[] }): Promise<{ removed: string[] }>;
   /** Housekeeping deletes; a host may skip them when an undo step could need the file. */
   removeFiles(req: { filePaths: string[] }): Promise<unknown>;
   /** Deletes files no undo step knows (written with `saveFile`), on every host. */
@@ -45,6 +56,14 @@ export type ToolDataLayer = {
 };
 
 type AnyComponent = LastWriteWinElementSetComponentDefinition<any>;
+
+/**
+ * Most bytes the files of one commit, written and deleted, may come to. The host keeps both in
+ * the undo step and drops a step at its size cap, which would leave the edit with no undo.
+ */
+const MAX_STEP_BYTES = DEFAULT_UNDO_MAX_SIZE * 0.9;
+/** A commit that writes little and deletes no more files than this is not measured. */
+const FEW_FILES = 16;
 
 const TRANSFORM = TransformEngine.componentName;
 const SCENE_METADATA = 'inspector::SceneMetadata';
@@ -119,7 +138,9 @@ export function createToolContext(options: {
   };
 
   const validate = (commit: ToolCommit) => {
-    for (const path of Object.keys(commit.files ?? {})) assertFileAllowed(manifest, path);
+    for (const path of [...Object.keys(commit.files ?? {}), ...(commit.remove ?? [])]) {
+      assertFileAllowed(manifest, path);
+    }
     const refs = new Set<string>();
     for (const edit of commit.ecs ?? []) {
       if (edit.op === 'createEntity') {
@@ -209,6 +230,23 @@ export function createToolContext(options: {
       systemName,
     );
     return () => void engine.removeSystem(systemName);
+  };
+
+  /** The files of `paths` whose bytes fit in one undo step beside the ones written. */
+  const fitInStep = async (paths: string[], written: number): Promise<string[]> => {
+    if (paths.length <= FEW_FILES && written < MAX_STEP_BYTES / 2) return paths;
+    const sizes = new Map<string, number>();
+    for (const folder of new Set(paths.map(getParentPath))) {
+      const { files } = await dataLayer.getFilesSizes({ path: folder, ignore: [] });
+      for (const { path, size } of files) sizes.set(path, size ?? 0);
+    }
+    let total = written;
+    return paths.filter(path => {
+      const size = sizes.get(path) ?? 0;
+      if (total + size > MAX_STEP_BYTES) return false;
+      total += size;
+      return true;
+    });
   };
 
   const Selection = engine.getComponentOrNull(EditorComponentNames.Selection) as AnyComponent;
@@ -315,6 +353,14 @@ export function createToolContext(options: {
       const files = Object.entries(commit.files ?? {});
       // A file saved here is in the undo history from now on.
       for (const [path] of files) writtenUntracked.delete(assertFileAllowed(manifest, path));
+      const replaced = (commit.remove ?? []).map(path => assertFileAllowed(manifest, path));
+      // Measured before the write: the host waits only a moment for what belongs to its step.
+      const remove = replaced.length
+        ? await fitInStep(
+            replaced,
+            files.reduce((total, [, bytes]) => total + bytes.length, 0),
+          ).catch(() => [])
+        : [];
       if (files.length > 0) {
         await dataLayer.importAsset({
           content: new Map(
@@ -322,17 +368,21 @@ export function createToolContext(options: {
           ),
           basePath: '',
           assetPackageName: '',
+          ...(remove.length > 0 ? { editFollows: true } : {}),
         });
       }
+      // Before the scene changes, which close the undo step. One that fails only leaves a file.
+      const { removed } = remove.length
+        ? await dataLayer.removeReplaced({ filePaths: remove }).catch(() => ({ removed: [] }))
+        : { removed: [] };
       if (commit.ecs && commit.ecs.length > 0) {
         applyEcs(commit.ecs);
-        // A model file the commit stopped using stays on disk: undo may point back at it. The
-        // host files this commit's file and scene changes as one undo step only when the scene
-        // changes arrive within 100 ms of the last file change, so a deletion here could end up
-        // in a step of its own and one undo would show a deleted model. The next load's sweep
-        // deletes what nothing uses once no undo step is left.
+        // A model file the commit stopped using and doesn't name in `remove` stays on disk, as
+        // undo may point back at it. Don't delete one after this: it would get an undo step of
+        // its own, and one undo would show a deleted model.
         await operations.dispatch();
       }
+      return { removed };
     },
   };
 }

@@ -458,6 +458,13 @@ export function installCore(shared: Shared): void {
   /** Chunk files on disk or saved by this session: an undo step may point at any of them. */
   shared.keptFiles = new Set<string>();
 
+  shared.forgetFiles = paths => {
+    for (const path of paths) {
+      shared.knownFiles.delete(path);
+      shared.keptFiles.delete(path);
+    }
+  };
+
   /** Chunk files written only for a preview, deleted once the stroke is saved. */
   shared.previewFiles = new Set<string>();
 

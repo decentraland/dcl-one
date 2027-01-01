@@ -149,6 +149,7 @@ describe('createToolContext', () => {
         ],
       })),
       importAsset: vi.fn(async () => ({})),
+      removeReplaced: vi.fn(async ({ filePaths }) => ({ removed: filePaths })),
       removeFiles: vi.fn(async () => ({})),
       discardFiles: vi.fn(async () => ({})),
       saveFile: vi.fn(async () => ({})),
@@ -380,7 +381,46 @@ describe('createToolContext', () => {
   describe('when a commit stops using model files', () => {
     const model = (src: string) => ({ 'core::GltfContainer': { src } });
 
-    it('should keep the replaced model files, which an undo step may point back at', async () => {
+    it('should delete the ones it names between the write and the scene change', async () => {
+      const order: string[] = [];
+      dataLayer.importAsset.mockImplementation(async () => order.push('write'));
+      dataLayer.removeReplaced.mockImplementation(async ({ filePaths }) => {
+        order.push('delete');
+        return { removed: filePaths };
+      });
+      dispatch.mockImplementation(async () => void order.push('scene'));
+
+      const result = await build().commit({
+        files: { 'assets/test/a2.glb': new Uint8Array([1]) },
+        ecs: [{ op: 'createEntity', ref: 'a', name: 'A', components: model('assets/test/a2.glb') }],
+        remove: ['assets/test/a.glb'],
+      });
+
+      expect(order).toEqual(['write', 'delete', 'scene']);
+      expect(result.removed).toEqual(['assets/test/a.glb']);
+    });
+
+    it('should refuse to delete a file outside the manifest', async () => {
+      await expect(build().commit({ remove: ['assets/other/a.glb'] })).rejects.toThrow();
+      expect(dataLayer.removeReplaced).not.toHaveBeenCalled();
+    });
+
+    it('should leave the ones that would make the undo step too large to keep', async () => {
+      const MB = 1024 * 1024;
+      const paths = Array.from({ length: 20 }, (_, i) => `assets/test/${i}.glb`);
+      dataLayer.getFilesSizes.mockResolvedValue({
+        files: paths.map(path => ({ path, size: 10 * MB })),
+      });
+
+      const { removed } = await build().commit({
+        files: { 'assets/test/new.glb': new Uint8Array(25 * MB) },
+        remove: paths,
+      });
+
+      expect(removed).toHaveLength(6);
+    });
+
+    it('should keep the ones it does not name, which an undo step may point back at', async () => {
       const ctx = build();
       await ctx.commit({
         ecs: [{ op: 'createEntity', ref: 'a', name: 'A', components: model('assets/test/a.glb') }],
