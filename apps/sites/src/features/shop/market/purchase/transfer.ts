@@ -12,6 +12,7 @@ import { isPolygon, type ChainId } from "@shop/model/chain";
 import { collectionV2, ERC721_ABI } from "@shop/market/lib/contracts";
 import { sendMetaTransaction } from "../lib/metaTx";
 import { sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
+import { refuseMovedToken } from "./listingEnded";
 import { OutcomeUnknownError, relayRefused, watchSends } from "./outcome";
 import { readRecipient } from "./recipient";
 
@@ -103,7 +104,7 @@ export async function transferItem(opts: {
   const watched = watchSends(opts.provider);
   let hash: string;
   try {
-    hash = await sendCall(watched.provider, { review: opts.review, chainId: opts.chainId, to: opts.contractAddress, abi: ERC721_ABI, functionName: "safeTransferFrom", args, account: from });
+    hash = await sendCall(watched.provider, { review: opts.review, chainId: opts.chainId, to: opts.contractAddress, abi: ERC721_ABI, functionName: "safeTransferFrom", args, account: from, check: () => refuseMovedToken(opts, from, opts.wait) });
   } catch (e) {
     throw watched.outcome(e);
   }

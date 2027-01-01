@@ -58,7 +58,7 @@ import { EnsureQueryClient, formatDate, ManaAmount, manaNetworkOf, useRelaysOnly
 import { PayFeeBody, payOffer, type PayOffer } from "../../market/components/payFee";
 import { retryOf, TryAgainBody } from "../../market/components/tryAgain";
 import { manaInUsd, tomorrow } from "../../market/components/OfferDialog";
-import { salePermission, StillMoves, TokenMovedError } from "../../market/components/saleAuthorization";
+import { salePermission, StillMoves } from "../../market/components/saleAuthorization";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
 import { EstateCheckError, useOfferedEstate } from "../../market/components/useOfferedEstate";
 import { BlockedBody, CancelRejectedText, DialogHint, OthersWriteDialog, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useEthereumScreen, useKeptScreen, useOwnWrite, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
@@ -68,7 +68,7 @@ import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
 import { callRejected, CANT_COMPLETE, MetaTransactionError, relayRejectsCall } from "../../market/lib/metaTx";
 import { refuseReported } from "../../market/lib/reported";
 import { ApprovalNotShownError, cancelTrade, createManaListing, ensureApproval, hasApproval, onChainTrade, priceAmount, tradePrice } from "../../market/lib/trades";
-import { earlierUntold, declined, failureFor, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
+import { earlierUntold, declined, failureFor, isTxPending, isTxReverted, TokenMovedError, type WaitOptions } from "../../market/lib/tx";
 import { dateAfterToday, dateInputMs, dateInputValue, dateProblem, dateRefused, lastDateInput } from "../../market/pages/tokenActionUi";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
 import { RemoveListing } from "../components/RemoveListingModal";

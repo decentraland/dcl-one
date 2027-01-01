@@ -35,7 +35,7 @@ import { emailTradingStopped, inAppFailureText, useEmailTrading } from "../email
 import { CANT_COMPLETE, MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
 import { ReportedTokenError } from "../lib/reported";
 import { ApprovalNotShownError, hasApproval } from "../lib/trades";
-import { earlierUntold, declined, failureFor, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
+import { earlierUntold, declined, failureFor, isTxPending, isTxReverted, TokenMovedError, type WaitOptions } from "../lib/tx";
 import { BidderShortError, acceptablePrice, acceptBid, acceptPreparedOffer, authorizeAcceptance, isBidTrade, OfferChangedError, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, offerPayment, OfferUnsupportedError, readBidderShort, TokenListedError, type AcceptStep, type BidderShort } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { reserveOfferAccept, tokenKey } from "../store/cancelledOffers";
@@ -45,7 +45,7 @@ import { PayFeeBody, payOffer, type PayOffer } from "./payFee";
 import { retryOf, TryAgainBody } from "./tryAgain";
 import { mayLeave } from "../lib/confirmed-sales";
 import { forgetSold, OfferReview, useOwnListing } from "./offerReview";
-import { salePermission, StillMoves, TokenMovedError } from "./saleAuthorization";
+import { salePermission, StillMoves } from "./saleAuthorization";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
 import { BlockedBody, DialogHint, DialogLead, OthersWriteDialog, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useOwnWrite, useSignerBlock, type Block } from "./tokenDialog";
 import { usePreparedOffer } from "./usePreparedOffer";

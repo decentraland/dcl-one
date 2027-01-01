@@ -8,16 +8,19 @@ import { sameAddress } from "@shop/model/address";
 import type { ChainId } from "@shop/model/chain";
 import { ERC721_ABI, LEGACY_MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
+import { SIGNATURES_ABI, tradeSignatureKeys } from "@shop/market/lib/signatureKeys";
 import { parseAbi, type Hex } from "viem";
 import { readContract, rpc } from "../lib/rpc";
 import { onChainTrade, TRADE_ASSET, type Trade } from "../lib/trades";
-import { bounded, ListingEndedError } from "../lib/tx";
+import { bounded, ListingEndedError, TokenMovedError, type WaitOptions } from "../lib/tx";
 import { reader } from "./sellerPermission";
 
 /** How long the chain has to answer: past it, the purchase goes on. */
 const ANSWER_MS = 4_000;
 
 const FINGERPRINT_ABI = parseAbi(["function verifyFingerprint(uint256 estateId, bytes fingerprint) view returns (bool)"]);
+
+const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
 /** A read's answer, or null when it fails or doesn't come in time: then it proves nothing, and the contract has the last word. */
 const said = <T>(read: Promise<unknown>, ms: number): Promise<T | null> => bounded(read as Promise<T>, ms).catch(() => null);
@@ -77,4 +80,36 @@ export async function refuseEndedTrade(trade: Trade, buyer: string, ms = ANSWER_
     token && parcels !== null ? said<boolean>(sameParcels(chainId, token, parcels), ms) : null,
   ]);
   if (ended || same === false || (owner !== null && !sameAddress(owner, trade.signer))) throw new ListingEndedError();
+}
+
+/**
+ * What the chain proves of a signed offer that can't be accepted any more: `cancelled` by its bidder, or `over` for any other
+ * reason (accepted, run out, or cancelled with everything its bidder had signed). Null while it doesn't say.
+ */
+export async function offerEnd(trade: Trade, ms = ANSWER_MS): Promise<"cancelled" | "over" | null> {
+  const { chainId, contract } = trade;
+  const signed = onChainTrade(trade, trade.signer) as unknown as OnChainTrade;
+  if (!(await signedSaleEnded(chainId, { marketplace: contract, trades: [signed] }, reader, ms))) return null;
+  const cancelled = await Promise.all(
+    tradeSignatureKeys(signed, contract, chainId).map((key) => said<boolean>(readContract({ chainId, address: contract, abi: SIGNATURES_ABI, functionName: "cancelledSignatures", args: [key] }), ms)),
+  );
+  return cancelled.includes(true) ? "cancelled" : "over";
+}
+
+/** Between two reads of a token's owner: another node behind the same address may answer the second one. */
+const OWNER_AGAIN_MS = 1_500;
+
+/**
+ * Throws once the chain says that `token` isn't `account`'s: the network would reject what it sends after its fee is paid. An
+ * owner changes back and forth, and a node that lags still names the last one of a token just received: only two reads in a
+ * row that name somebody else prove it, both within `ms`.
+ */
+export async function refuseMovedToken(token: { chainId: ChainId; contractAddress: string; tokenId: string }, account: string, wait?: WaitOptions, ms = ANSWER_MS): Promise<void> {
+  const elsewhere = async () => !sameAddress((await ownerOf(token.chainId, token)) as string, account);
+  const moved = async () => {
+    if (!(await elsewhere())) return false;
+    await (wait?.sleep ?? pause)(OWNER_AGAIN_MS);
+    return elsewhere();
+  };
+  if (await said<boolean>(moved(), ms)) throw new TokenMovedError();
 }
