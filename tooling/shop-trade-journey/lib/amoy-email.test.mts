@@ -83,6 +83,11 @@ test("all paid plans bound relay calls and quote the 70 gwei cost", () => {
   assert.equal(amoyPlan("UC-07k").polAt70Gwei, "0.06251");
 });
 
+test("no forecast falls short of the gas that relayed calls took", () => {
+  const took = { "UC-04e": 553_378, "UC-07h": 593_990, "UC-13f": 112_465, "UC-14c": 113_195, "UC-15c": 95_255, "UC-18c": 466_793, "UC-20e": 173_278, "UC-21f": 60_420 };
+  for (const [id, gas] of Object.entries(took)) assert.ok(limits[id].gas >= gas && limits[id].gas < gas * 1.3, id);
+});
+
 test("rejects a wrong chain, account, contract, spender, permission, method, nonce or session before calling the signer", async () => {
   const t = pins();
   const data = await approval(t);
