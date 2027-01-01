@@ -55,6 +55,7 @@ mod referral_slack;
 mod requests;
 pub(crate) mod voice;
 mod write_support;
+pub(crate) use write_support::finish_in_task;
 
 #[cfg(test)]
 pub(crate) mod test_names;
@@ -381,11 +382,12 @@ impl State {
             http.clone(),
             settings.referral.clone(),
         ));
-        Self::with_referral(pool, storage, settings, eip1654, explore, referral)
+        Self::with_referral(pool, storage, settings, eip1654, explore, referral, None)
     }
 
     /// As [`State::new`] over the process's one `referral`, which comms also
-    /// credits logins to.
+    /// credits logins to. `display_names` tells who holds a NAME for what a list shows; what grants a
+    /// right asks [`State::set_name_authority`]'s source.
     pub fn with_referral(
         pool: PgPool,
         storage: Arc<Storage>,
@@ -393,8 +395,14 @@ impl State {
         eip1654: Option<Arc<dyn Eip1654Validator>>,
         explore: crate::explore::SharedState,
         referral: Arc<referral::Referral>,
+        display_names: Option<Arc<dyn crate::chain_index::names::NameAuthority>>,
     ) -> Self {
-        let profiles = ProfilesCache::new(pool.clone(), settings.faces.clone());
+        let profiles = ProfilesCache::new(
+            pool.clone(),
+            settings.faces.clone(),
+            storage.denylist().clone(),
+            display_names,
+        );
         let dm_limiter = FleetLimiter::new(
             "social.dm_sends",
             DM_SENDS_PER_MINUTE,

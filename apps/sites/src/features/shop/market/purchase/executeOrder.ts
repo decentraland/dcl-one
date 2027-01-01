@@ -8,7 +8,9 @@
 // accepts the signed trade, or executes the legacy on-chain order.
 
 import { encodeFunctionData } from "viem";
+import type { Exit } from "@shop/checkout/chain/attempts";
 import { whileFree } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
+import { tryingAgain } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
@@ -174,6 +176,8 @@ export async function executeLegacyOrder(opts: {
    * which throws a `MetaTransactionError` when it sent nothing, and an `OutcomeUnknownError` when it can't tell.
    */
   paid?: "approval" | "sale";
+  /** On Polygon, the retry of the purchase its buyer chose after reading that an earlier one may still go through: `review` is the approval's. */
+  again?: Exit;
   wait?: WaitOptions;
 }): Promise<string> {
   const chainId = opts.order.chainId as ChainId;
@@ -202,6 +206,9 @@ export async function executeLegacyOrder(opts: {
     : { abi: LEGACY_MARKETPLACE_ABI, functionName: "executeOrder", args: [contractAddress, assetId, price] };
   const data = encodeFunctionData(call as never);
   const purchase = { chainId, from: buyer, to: venue, data };
+  const saleReview = tryingAgain(opts.review, opts.again);
+  // Its marketplace's own id, whichever told it: the call names only the token and the price.
+  const orderId = () => orderIdOf(opts.order.id) ?? found.id;
   const allow = (to: { provider: Eip1193Provider; onPosted?: () => void }) =>
     ensureManaAllowance({
       ...to,
@@ -213,13 +220,14 @@ export async function executeLegacyOrder(opts: {
       owner: buyer,
       paid: opts.paid === "approval",
       beforeAsk: mayBuy,
-      // An earlier purchase that may still run would spend an approval given for this one, so none is asked for beside it.
+      // An earlier purchase that may still run would spend an approval given for this one, so none is asked for beside it
+      // unless its buyer chose to try that same purchase again.
       ...(relays && {
         during: <T,>(ask: () => Promise<T>) =>
-          whileFree(purchase, attemptReads(purchase), opts.review, () => {
+          whileFree(purchase, attemptReads(purchase), saleReview, () => {
             opts.onStep?.("approval");
             return ask();
-          }).catch(asEarlier),
+          }, orderId()).catch(asEarlier),
       }),
       onStep: (step) => opts.onPhase?.(APPROVAL_PHASE[step]),
     });
@@ -227,13 +235,13 @@ export async function executeLegacyOrder(opts: {
   if (relays) opts.onStep?.("sale");
   // The sale goes from the buyer the approval was made for, or not at all.
   // Read again by the send itself, after its network and account reads: the approval may have waited on the wallet.
-  const bound = { account: buyer, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS, review: opts.review, tellsUnread: approval !== null, check: refuseEnded, onAsk: () => opts.onPhase?.("confirming") };
+  const bound = { account: buyer, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS, review: saleReview, tellsUnread: approval !== null, check: refuseEnded, onAsk: () => opts.onPhase?.("confirming") };
   let hash: string;
   try {
     // The relay takes no sale this low. Its approval, which the sale needs, went first.
     const tooLow = price < MIN_RELAYED_SALE_WEI;
     if (relays && opts.paid !== "sale" && tooLow) opts.onPhase?.("checking");
-    const pay = (provider: Eip1193Provider) => sendCall(provider, { chainId, to: venue, ...call, ...bound });
+    const pay = (provider: Eip1193Provider) => sendCall(provider, { chainId, to: venue, ...call, ...bound, reviewed: orderId() });
     const relay = (to: { provider: Eip1193Provider; onPosted: () => void }) =>
       sendMetaTransaction({
         provider: to.provider,
@@ -242,7 +250,8 @@ export async function executeLegacyOrder(opts: {
         functionData: data,
         account: buyer,
         readTimeoutMs: bound.readTimeoutMs,
-        review: opts.review,
+        review: saleReview,
+        reviewed: orderId(),
         tooLow,
         beforeSign: async () => {
           await mayBuy();

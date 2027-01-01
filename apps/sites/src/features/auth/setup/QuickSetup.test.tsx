@@ -14,6 +14,8 @@ vi.hoisted(() => {
     $RefreshSig$: () => (type: unknown) => type,
   });
 });
+const tracker = vi.hoisted(() => ({ termsAccepted: vi.fn(), avatarSaved: vi.fn() }));
+vi.mock("../telemetry", () => ({ useAuthTracker: () => tracker }));
 vi.mock("@/data/lib/auth/session", () => ({ getIdentity: vi.fn() }));
 vi.mock("@web-core/newsletter", () => ({ subscribeSiteNewsletter: vi.fn() }));
 vi.mock("@/data/lib/catalyst/initial-profile", async original => ({
@@ -93,6 +95,21 @@ it("requires a valid name and consent before publishing once", async () => {
   expect(saveInitialProfile).toHaveBeenCalledExactlyOnceWith(identity, null, starter, "Ada123");
   expect(subscribeSiteNewsletter).not.toHaveBeenCalled();
   expect(replace).toHaveBeenCalledWith(target);
+});
+
+it("reports the accepted terms and the saved avatar once the profile is saved, and neither when it is not", async () => {
+  vi.mocked(saveInitialProfile).mockRejectedValueOnce(new Error("timeout"));
+  render(<QuickSetup target={target} />);
+  fireEvent.change(await screen.findByLabelText("Display name"), { target: { value: "Ada" } });
+  fireEvent.click(screen.getByLabelText(/I agree/));
+  fireEvent.click(screen.getByText("Create profile"));
+  fireEvent.click(await screen.findByText("Check again"));
+  expect(tracker.termsAccepted).not.toHaveBeenCalled();
+  expect(tracker.avatarSaved).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByText("Create profile"));
+  await waitFor(() => expect(replace).toHaveBeenCalledWith(target));
+  expect(tracker.termsAccepted).toHaveBeenCalledOnce();
+  expect(tracker.avatarSaved).toHaveBeenCalledExactlyOnceWith(starter.avatar);
 });
 
 it("keeps the name across a failed publish and separates newsletter failure from profile success", async () => {

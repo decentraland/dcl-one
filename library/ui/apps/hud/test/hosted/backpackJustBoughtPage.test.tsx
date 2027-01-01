@@ -9,8 +9,8 @@ import type { BackpackState, EmotesState } from '../../features/session/useEngin
 import { SessionProvider } from '../../features/session/SessionContext'
 import { fakeProfileState, fakeSession } from '../harness'
 
-// An item bought here shows in the Backpack before the server lists it: first, marked as just bought, with nothing to
-// equip, and gives way to the server's card, still selected, once listed.
+// An item bought here shows in the Backpack before the server lists it: first, marked as just bought, with an EQUIP whose
+// press is kept until the item is listed, and gives way to the server's card, still selected, once listed.
 const HAT = `0x${'c3'.repeat(20)}`
 const BOW = `0x${'d4'.repeat(20)}`
 const HAT_URN = `urn:decentraland:amoy:collections-v2:${HAT}:7`
@@ -40,15 +40,21 @@ function renderBackpack(over: Partial<BackpackState>, emoteList: Emote[] = [WAVE
 const grid = () => screen.getByRole('region', { name: 'Catalog' })
 const cardNames = () => within(grid()).getAllByRole('button').filter((b) => b.hasAttribute('aria-pressed') && b.hasAttribute('aria-label')).map((b) => b.getAttribute('aria-label'))
 const details = () => screen.getByRole('complementary', { name: 'Item details' })
+/** A card's EQUIP: 'ready', 'busy' (pressed on a card bought here, kept until the server lists the item) or 'none'. */
+const equipOf = (card: HTMLElement): 'ready' | 'busy' | 'none' => {
+  const label = within(card).queryByText('EQUIP')
+  if (label == null) return 'none'
+  return (label.closest('[role="button"]') ?? label).getAttribute('aria-busy') === 'true' ? 'busy' : 'ready'
+}
 
 describe('the Backpack with a wearable just bought', () => {
-  it('shows it first, marked, offering no equip, and a double click equips nothing', async () => {
+  it('shows it first, marked, with EQUIP, and a double click equips nothing', async () => {
     const { backpack } = renderBackpack({ list: [wearable(1)], total: 1, justBought: [hatBought] })
     expect(cardNames()).toEqual(['Top Hat', 'Item 1'])
     const card = screen.getByRole('button', { name: 'Top Hat' })
     expect(within(card).getByText('NEW')).toBeInTheDocument()
-    expect(within(card).queryByText('EQUIP')).toBeNull()
-    expect(within(screen.getByRole('button', { name: 'Item 1' })).getByText('EQUIP')).toBeInTheDocument()
+    expect(equipOf(card)).toBe('ready')
+    expect(equipOf(screen.getByRole('button', { name: 'Item 1' }))).toBe('ready')
     await userEvent.dblClick(card)
     expect(backpack.equip).not.toHaveBeenCalled()
     // It can be looked at: the details say its name, and nothing of a description it doesn't know.
@@ -64,7 +70,7 @@ describe('the Backpack with a wearable just bought', () => {
     expect(cardNames()).toEqual(['Top Hat', 'Item 1'])
     const card = screen.getByRole('button', { name: 'Top Hat' })
     expect(card).toHaveAttribute('aria-pressed', 'true')
-    expect(within(card).getByText('EQUIP')).toBeInTheDocument()
+    expect(equipOf(card)).toBe('ready')
     expect(within(card).queryByText('NEW')).toBeNull()
     expect(within(details()).getByText('Top Hat')).toBeInTheDocument()
   })
@@ -93,7 +99,7 @@ describe('the Backpack with a wearable just bought', () => {
     expect(within(grid()).getByRole('button', { name: 'Bought 17' }).parentElement!.className).toMatch(/gridScroll/)
   })
 
-  it('keeps a selected item that the server lists last on a full page while another one waits, with Equip there and not on the other', async () => {
+  it('keeps a selected item that the server lists last on a full page while another one waits', async () => {
     const A = `0x${'a5'.repeat(20)}`
     const aBought: JustBought = { key: `${A}:3`, count: 1, at: 0, item: { urn: `urn:decentraland:amoy:collections-v2:${A}:3`, name: 'Scarf', category: 'neck', rarity: 'epic', smart: false } }
     const list = Array.from({ length: 16 }, (_, i) => wearable(i + 1))
@@ -107,8 +113,8 @@ describe('the Backpack with a wearable just bought', () => {
     expect(cardNames()).toHaveLength(16)
     const scarf = screen.getByRole('button', { name: 'Scarf' })
     expect(scarf).toHaveAttribute('aria-pressed', 'true')
-    expect(within(scarf).getByText('EQUIP')).toBeInTheDocument()
-    expect(within(screen.getByRole('button', { name: 'Top Hat' })).queryByText('EQUIP')).toBeNull()
+    expect(equipOf(scarf)).toBe('ready')
+    expect(equipOf(screen.getByRole('button', { name: 'Top Hat' }))).toBe('ready')
   })
 
   it('shows only under the filters it meets', async () => {
@@ -134,7 +140,7 @@ describe('the Backpack with a wearable just bought', () => {
     expect(cardNames()).toEqual(['Top Hat'])
     const card = screen.getByRole('button', { name: 'Top Hat' })
     expect(within(card).getByText('NEW')).toBeInTheDocument()
-    expect(within(card).getByText('EQUIP')).toBeInTheDocument()
+    expect(equipOf(card)).toBe('ready')
     rerender({ list: [{ ...owned, amount: 2 }], justBought: [{ ...hatBought, count: 3 }] })
     expect(within(screen.getByRole('button', { name: 'Top Hat' })).getByText('x2')).toBeInTheDocument()
     expect(within(screen.getByRole('button', { name: 'Top Hat' })).getByText('NEW')).toBeInTheDocument()
@@ -160,12 +166,12 @@ describe('the Backpack with a wearable just bought', () => {
 })
 
 describe('the Backpack with an emote just bought', () => {
-  it('shows it first, offering no equip; neither a double click nor a numeral key puts it in the wheel', async () => {
+  it('shows it first, with EQUIP; neither a double click nor a numeral key puts it in the wheel', async () => {
     const { emotes } = renderBackpack({ justBought: [bowBought] }, [WAVE], 'emotes')
     expect(screen.getAllByRole('button', { pressed: false }).map((b) => b.getAttribute('aria-label')).filter((n) => n === 'Bow' || n === 'Wave')).toEqual(['Bow', 'Wave'])
     const card = screen.getByRole('button', { name: 'Bow' })
     expect(within(card).getByText('NEW')).toBeInTheDocument()
-    expect(within(card).queryByText('EQUIP')).toBeNull()
+    expect(equipOf(card)).toBe('ready')
     await userEvent.dblClick(card)
     fireEvent.mouseEnter(card)
     fireEvent.keyDown(window, { key: '3' })
@@ -178,7 +184,7 @@ describe('the Backpack with an emote just bought', () => {
     rerender({ justBought: [] }, { list: [WAVE, { urn: `${BOW_URN}:5`, name: 'Bow', rarity: 'epic' }] })
     const card = screen.getByRole('button', { name: 'Bow' })
     expect(card).toHaveAttribute('aria-pressed', 'true')
-    expect(within(card).getByText('EQUIP')).toBeInTheDocument()
+    expect(equipOf(card)).toBe('ready')
     expect(within(details()).getByText('Bow')).toBeInTheDocument()
   })
 })
@@ -222,7 +228,7 @@ describe('NEW for a day after the newest copy came', () => {
     expect(marked('Top Hat')).toBe(true)
     rerender({ list: [listed, wearable(1)], total: 2, justBought: [] })
     expect(marked('Top Hat')).toBe(true)
-    expect(within(screen.getByRole('button', { name: 'Top Hat' })).getByText('EQUIP')).toBeInTheDocument()
+    expect(equipOf(screen.getByRole('button', { name: 'Top Hat' }))).toBe('ready')
   })
 })
 
@@ -242,7 +248,7 @@ describe('the Backpack with something just bought, under another sort', () => {
     expect(cardNames()).toHaveLength(16)
   })
 
-  it('buy, change the sort, the item listed on page 2: every owned item shows once, and the card with no Equip goes, its selection too', async () => {
+  it('buy, change the sort, the item listed on page 2: every owned item shows once, and the card bought here goes, its selection too', async () => {
     const page1 = Array.from({ length: 16 }, (_, i) => wearable(i + 1))
     const { rerender } = renderBackpack({ list: page1, total: 16, justBought: [hatBought] })
     await userEvent.click(screen.getByRole('button', { name: 'Top Hat' }))
@@ -256,7 +262,7 @@ describe('the Backpack with something just bought, under another sort', () => {
     const hat = wearable(99, { urn: `${HAT_URN}:42`, name: 'Top Hat', category: 'hat', rarity: 'rare' })
     rerender({ list: [hat], total: 17, justBought: [hatBought] })
     expect(cardNames()).toEqual(['Top Hat'])
-    expect(within(screen.getByRole('button', { name: 'Top Hat' })).getByText('EQUIP')).toBeInTheDocument()
+    expect(equipOf(screen.getByRole('button', { name: 'Top Hat' }))).toBe('ready')
   })
 
   it('leaves nothing selected when a selected wearable bought here stops being drawn: another category, another page', async () => {
@@ -329,5 +335,243 @@ describe('the Backpack with something just bought, when a read is under way or f
     act(() => answer({ list: [...page1, wearable(99, { urn: `${HAT_URN}:42`, name: 'Top Hat', category: 'hat', rarity: 'rare' })], total: 5 }))
     expect(screen.getByRole('button', { name: 'Top Hat' })).toHaveAttribute('aria-pressed', 'true')
     expect(within(details()).getByText('Top Hat')).toBeInTheDocument()
+  })
+})
+
+// A press on EQUIP of a card bought here is kept, its pill busy, until the server lists the item, and then puts the item on
+// with the token that list holds. The player's later choice wins over it; closing the Backpack, another account or ten
+// minutes unlisted drop it.
+const HAT_TOKEN = `${HAT_URN}:42`
+const BOW_TOKEN = `${BOW_URN}:5`
+const hatListed = (over: Partial<Wearable> = {}): Wearable => wearable(9, { urn: HAT_TOKEN, name: 'Top Hat', category: 'hat', rarity: 'rare', ...over })
+const bowListed: Emote = { urn: BOW_TOKEN, name: 'Bow', rarity: 'epic' }
+const card = (name: string) => screen.getByRole('button', { name })
+const press = (name: string) => userEvent.click(within(card(name)).getByText('EQUIP'))
+
+describe('a press on EQUIP of a wearable bought here', () => {
+  it('is kept, its pill busy, and once the server lists the item puts it on with the token the list holds, never the purchase\'s urn', async () => {
+    const { backpack, rerender } = renderBackpack({ list: [wearable(1)], total: 1, equipped: [], justBought: [hatBought] })
+    await press('Top Hat')
+    expect(equipOf(card('Top Hat'))).toBe('busy')
+    expect(within(card('Top Hat')).getByText('NEW')).toBeInTheDocument()
+    expect(backpack.equip).not.toHaveBeenCalled()
+    rerender({ list: [hatListed(), wearable(1)], total: 2, justBought: [] })
+    expect(backpack.equip).toHaveBeenCalledTimes(1)
+    expect(backpack.equip).toHaveBeenCalledWith([HAT_TOKEN])
+    expect(vi.mocked(backpack.equip).mock.calls.flat(2)).not.toContain(HAT_URN)
+  })
+
+  it('is cancelled by a second press on the busy pill: EQUIP again, and nothing goes on once listed', async () => {
+    const { backpack, rerender } = renderBackpack({ list: [wearable(1)], total: 1, equipped: [], justBought: [hatBought] })
+    await press('Top Hat')
+    await press('Top Hat')
+    expect(equipOf(card('Top Hat'))).toBe('ready')
+    rerender({ list: [hatListed(), wearable(1)], total: 2, justBought: [] })
+    expect(backpack.equip).not.toHaveBeenCalled()
+  })
+
+  it('puts an item already listed on at once, as before', async () => {
+    const { backpack } = renderBackpack({ list: [hatListed(), wearable(1)], total: 2, equipped: [] })
+    await press('Top Hat')
+    expect(backpack.equip).toHaveBeenCalledWith([HAT_TOKEN])
+  })
+})
+
+describe("the player's later choice wins over a kept press", () => {
+  const otherHat = wearable(5, { urn: 'urn:other-hat', name: 'Cap', category: 'hat', equipped: true })
+  it.each([
+    ['an equip in that category', { equipped: [] as Wearable[] }, { equipped: [otherHat] }],
+    ['an unequip in that category', { equipped: [otherHat] }, { equipped: [] as Wearable[] }],
+    ['another body shape', { equipped: [] as Wearable[], bodyShape: 'urn:decentraland:off-chain:base-avatars:BaseMale' }, { bodyShape: 'urn:decentraland:off-chain:base-avatars:BaseFemale' }]
+  ])('%s drops it: EQUIP again, and nothing goes on once listed', async (_name, before, after) => {
+    const { backpack, rerender } = renderBackpack({ list: [wearable(1)], total: 1, justBought: [hatBought], ...before })
+    await press('Top Hat')
+    rerender(after)
+    expect(equipOf(card('Top Hat'))).toBe('ready')
+    rerender({ ...after, list: [hatListed(), wearable(1)], total: 2, justBought: [] })
+    expect(backpack.equip).not.toHaveBeenCalled()
+  })
+
+  it('drops it when one update both changes that category and lists the item', async () => {
+    const otherHat = wearable(5, { urn: 'urn:other-hat', name: 'Cap', category: 'hat', equipped: true })
+    const { backpack, rerender } = renderBackpack({ list: [wearable(1)], total: 1, equipped: [], justBought: [hatBought] })
+    await press('Top Hat')
+    rerender({ equipped: [otherHat], list: [hatListed(), wearable(1)], total: 2, justBought: [] })
+    expect(backpack.equip).not.toHaveBeenCalled()
+  })
+
+  describe('when the purchase named only a generic category and the item lists in its own', () => {
+    const genericHat: JustBought = { ...hatBought, item: { ...hatBought.item!, category: 'wearable' } }
+    const otherHat = wearable(5, { urn: 'urn:other-hat', name: 'Cap', category: 'hat', equipped: true })
+
+    it('drops it, leaving the listed card its plain EQUIP: the look it kept was not of that category', async () => {
+      const { backpack, rerender } = renderBackpack({ list: [wearable(1)], total: 1, equipped: [], justBought: [genericHat] })
+      await press('Top Hat')
+      rerender({ list: [hatListed(), wearable(1)], total: 2, justBought: [] })
+      expect(backpack.equip).not.toHaveBeenCalled()
+      expect(equipOf(card('Top Hat'))).toBe('ready')
+    })
+
+    it('keeps the hat chosen after the press', async () => {
+      const { backpack, rerender } = renderBackpack({ list: [wearable(1)], total: 1, equipped: [], justBought: [genericHat] })
+      await press('Top Hat')
+      rerender({ equipped: [otherHat] })
+      rerender({ equipped: [otherHat], list: [hatListed(), wearable(1)], total: 2, justBought: [] })
+      expect(backpack.equip).not.toHaveBeenCalled()
+    })
+
+    it('keeps it too when the later choice and the listing come in one update', async () => {
+      const { backpack, rerender } = renderBackpack({ list: [wearable(1)], total: 1, equipped: [], justBought: [genericHat] })
+      await press('Top Hat')
+      rerender({ equipped: [otherHat], list: [hatListed(), wearable(1)], total: 2, justBought: [] })
+      expect(backpack.equip).not.toHaveBeenCalled()
+    })
+  })
+
+  it('an outfit put on drops it', async () => {
+    const grey = { r: 0.5, g: 0.5, b: 0.5, a: 1 }
+    const outfit = { bodyShape: '', eyes: { color: grey }, hair: { color: grey }, skin: { color: grey }, wearables: ['urn:item:1'], forceRender: [] }
+    const { backpack, rerender } = renderBackpack({ list: [wearable(1)], total: 1, equipped: [], justBought: [hatBought], outfits: [{ slot: 1, outfit }] })
+    await press('Top Hat')
+    await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
+    const outfitEquip = screen.getAllByRole('button', { name: 'EQUIP' }).filter((b) => b.closest('[aria-label="Catalog"]') == null)
+    await userEvent.click(outfitEquip[0])
+    expect(backpack.equipOutfit).toHaveBeenCalledWith(1)
+    await userEvent.click(screen.getByRole('tab', { name: /categories/i }))
+    expect(equipOf(card('Top Hat'))).toBe('ready')
+    rerender({ list: [hatListed(), wearable(1)], total: 2, justBought: [] })
+    expect(backpack.equip).not.toHaveBeenCalled()
+  })
+
+  it('an outfit previewed drops it: the previewed look is not the one to put the item on', async () => {
+    const grey = { r: 0.5, g: 0.5, b: 0.5, a: 1 }
+    const outfit = { bodyShape: '', eyes: { color: grey }, hair: { color: grey }, skin: { color: grey }, wearables: ['urn:item:1'], forceRender: [] }
+    const { backpack, rerender } = renderBackpack({ list: [wearable(1)], total: 1, equipped: [], justBought: [hatBought], outfits: [{ slot: 0, outfit }] })
+    await press('Top Hat')
+    await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Outfit 1' }))
+    expect(backpack.previewOutfit).toHaveBeenCalledWith(0)
+    await userEvent.click(screen.getByRole('tab', { name: /categories/i }))
+    expect(equipOf(card('Top Hat'))).toBe('ready')
+    rerender({ list: [hatListed(), wearable(1)], total: 2, justBought: [] })
+    expect(backpack.equip).not.toHaveBeenCalled()
+  })
+
+  it('a change in another category keeps it, and it goes on with that change', async () => {
+    const shirt = wearable(3, { urn: 'urn:shirt', name: 'Shirt', category: 'upper_body', equipped: true })
+    const { backpack, rerender } = renderBackpack({ list: [wearable(1)], total: 1, equipped: [], justBought: [hatBought] })
+    await press('Top Hat')
+    rerender({ equipped: [shirt] })
+    expect(equipOf(card('Top Hat'))).toBe('busy')
+    rerender({ equipped: [shirt], list: [hatListed(), wearable(1)], total: 2, justBought: [] })
+    expect(backpack.equip).toHaveBeenCalledWith(['urn:shirt', HAT_TOKEN])
+  })
+})
+
+describe('a press on EQUIP of an emote bought here', () => {
+  it('goes into the wheel slot selected when pressed, over the emote there then, once listed', async () => {
+    const { emotes, rerender } = renderBackpack({ justBought: [bowBought] }, [WAVE], 'emotes')
+    await press('Bow')
+    expect(equipOf(card('Bow'))).toBe('busy')
+    expect(emotes.equip).not.toHaveBeenCalled()
+    rerender({ justBought: [] }, { list: [WAVE, bowListed] })
+    expect(emotes.equip).toHaveBeenCalledTimes(1)
+    expect(emotes.equip).toHaveBeenCalledWith(1, BOW_TOKEN)
+  })
+
+  it('goes into the wheel without playing on the avatar when it lands after the player left the Emotes tab', async () => {
+    const { backpack, emotes, rerender } = renderBackpack({ justBought: [bowBought] }, [WAVE], 'emotes')
+    await press('Bow')
+    vi.mocked(backpack.emote).mockClear()
+    await userEvent.click(screen.getByRole('button', { name: 'Wearables' }))
+    rerender({ justBought: [] }, { list: [WAVE, bowListed] })
+    expect(emotes.equip).toHaveBeenCalledWith(1, BOW_TOKEN)
+    expect(backpack.emote).not.toHaveBeenCalledWith(BOW_TOKEN)
+  })
+
+  it('is dropped when another slot is selected: it never picks one by itself', async () => {
+    const { emotes, rerender } = renderBackpack({ justBought: [bowBought] }, [WAVE], 'emotes')
+    await press('Bow')
+    await userEvent.click(screen.getByRole('button', { name: '3 None' }))
+    expect(equipOf(card('Bow'))).toBe('ready')
+    rerender({ justBought: [] }, { list: [WAVE, bowListed] })
+    expect(emotes.equip).not.toHaveBeenCalled()
+  })
+
+  it('is dropped when one answer both changes the wheel and lists the emote', async () => {
+    const { emotes, rerender } = renderBackpack({ justBought: [bowBought] }, [WAVE], 'emotes')
+    await press('Bow')
+    rerender({ justBought: [] }, { list: [{ ...WAVE, slot: undefined }, bowListed] })
+    expect(emotes.equip).not.toHaveBeenCalled()
+  })
+
+  it('is dropped by any change to the wheel: it never overwrites one by itself', async () => {
+    const { emotes, rerender } = renderBackpack({ justBought: [bowBought] }, [WAVE], 'emotes')
+    await press('Bow')
+    rerender({}, { list: [{ ...WAVE, slot: undefined }] })
+    expect(equipOf(card('Bow'))).toBe('ready')
+    rerender({ justBought: [] }, { list: [{ ...WAVE, slot: undefined }, bowListed] })
+    expect(emotes.equip).not.toHaveBeenCalled()
+  })
+})
+
+describe('two cards bought here, both pressed', () => {
+  const SCARF = `0x${'a5'.repeat(20)}`
+  const CAP = `0x${'e6'.repeat(20)}`
+  const scarfBought: JustBought = { key: `${SCARF}:3`, count: 1, at: 0, item: { urn: `urn:decentraland:amoy:collections-v2:${SCARF}:3`, name: 'Scarf', category: 'neck', rarity: 'epic', smart: false } }
+  const capBought: JustBought = { key: `${CAP}:1`, count: 1, at: 0, item: { urn: `urn:decentraland:amoy:collections-v2:${CAP}:1`, name: 'Cap', category: 'hat', rarity: 'rare', smart: false } }
+  const scarfToken = `urn:decentraland:amoy:collections-v2:${SCARF}:3:8`
+  const capToken = `urn:decentraland:amoy:collections-v2:${CAP}:1:9`
+
+  it('of different categories: both go on, in one look', async () => {
+    const { backpack, rerender } = renderBackpack({ list: [], total: 0, equipped: [], justBought: [hatBought, scarfBought] })
+    await press('Top Hat')
+    await press('Scarf')
+    rerender({ list: [hatListed(), wearable(8, { urn: scarfToken, name: 'Scarf', category: 'neck' })], total: 2, justBought: [] })
+    expect(backpack.equip).toHaveBeenCalledTimes(1)
+    expect(backpack.equip).toHaveBeenCalledWith([HAT_TOKEN, scarfToken])
+  })
+
+  it('of the same category: the last press wins', async () => {
+    const { backpack, rerender } = renderBackpack({ list: [], total: 0, equipped: [], justBought: [hatBought, capBought] })
+    await press('Top Hat')
+    await press('Cap')
+    expect(equipOf(card('Top Hat'))).toBe('ready')
+    expect(equipOf(card('Cap'))).toBe('busy')
+    rerender({ list: [hatListed(), wearable(7, { urn: capToken, name: 'Cap', category: 'hat' })], total: 2, justBought: [] })
+    expect(backpack.equip).toHaveBeenCalledTimes(1)
+    expect(backpack.equip).toHaveBeenCalledWith([capToken])
+  })
+})
+
+describe('a kept press dropped', () => {
+  it('when its ten minutes pass unlisted: quietly, with nothing put on and nothing said', async () => {
+    const { backpack, rerender } = renderBackpack({ list: [wearable(1)], total: 1, equipped: [], justBought: [hatBought] })
+    await press('Top Hat')
+    rerender({ justBought: [] })
+    expect(cardNames()).toEqual(['Item 1'])
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+    rerender({ justBought: [], list: [hatListed(), wearable(1)], total: 2 })
+    expect(backpack.equip).not.toHaveBeenCalled()
+  })
+
+  it('when the Backpack closes: reopened, the card shows EQUIP again, and nothing goes on once listed', async () => {
+    const { backpack, rerender } = renderBackpack({ list: [wearable(1)], total: 1, equipped: [], justBought: [hatBought] })
+    await press('Top Hat')
+    rerender({ open: false })
+    rerender({ open: true })
+    expect(equipOf(card('Top Hat'))).toBe('ready')
+    rerender({ list: [hatListed(), wearable(1)], total: 2, justBought: [] })
+    expect(backpack.equip).not.toHaveBeenCalled()
+  })
+
+  it('when another account signs in: nothing goes on, even when that account holds the item', async () => {
+    const { backpack, rerender } = renderBackpack({ list: [wearable(1)], total: 1, equipped: [], justBought: [hatBought] })
+    await press('Top Hat')
+    // The session forgets what was awaited and the page shown.
+    rerender({ list: [], total: 0, justBought: [] })
+    rerender({ list: [hatListed()], total: 1, justBought: [] })
+    expect(backpack.equip).not.toHaveBeenCalled()
   })
 })

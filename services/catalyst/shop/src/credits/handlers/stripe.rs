@@ -191,7 +191,19 @@ pub async fn webhook(
             restore_won_dispute(&state, &mut tx, &object, &event_id, &mut facts).await?;
         }
         "charge.dispute.closed" => {
-            // Lost: the reversal stands. A closed inquiry revoked nothing.
+            // Lost: the reversal stands, and an order that credited nothing ends
+            // once its whole charge is gone. A closed inquiry revoked nothing.
+            if object.get("status").and_then(JsonValue::as_str) == Some("lost")
+                && let Some(pi_id) = object.get("payment_intent").and_then(JsonValue::as_str)
+                && let Ok(lost) = charge(&object, "amount", "dispute")
+                && Credits::end_uncredited_dispute_in_tx(&mut tx, pi_id, lost).await?
+            {
+                let outcome = ReversalOutcome::OrderEnded;
+                log_reversal(&outcome, &event_id, pi_id, "dispute lost", &mut facts);
+                facts.alert_queued |=
+                    alerts::record_reversal(&mut tx, &outcome, &event_id, pi_id, "chargeback")
+                        .await?;
+            }
             tracing::info!(event_id = %event_id, status = object.get("status").and_then(|v| v.as_str()).unwrap_or(""), "dispute closed without a win; nothing restored");
         }
         _ => {}

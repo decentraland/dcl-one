@@ -223,8 +223,8 @@ fn maintain_gltf_name_cache(
 }
 
 /// Without a renderer the names a scene is told are the only thing read from a glTF's source, so
-/// they are cached as soon as it loads and the document released. Otherwise a model
-/// the scene only preloads (`AssetLoad`) keeps the document for as long as it stays loaded.
+/// they are cached as soon as it loads and the document released. Otherwise a model keeps the
+/// document until its container is processed.
 fn release_gltf_sources(
     mut events: EventReader<AssetEvent<Gltf>>,
     mut cache: ResMut<GltfNameCache>,

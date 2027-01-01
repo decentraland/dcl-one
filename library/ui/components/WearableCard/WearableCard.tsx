@@ -1,6 +1,7 @@
 import { useState, type CSSProperties, type ReactNode } from 'react'
 import rarityStyles from './rarity.module.css'
 import { ItemLabel } from '../ItemLabel/ItemLabel'
+import { Spinner } from '../Spinner/Spinner'
 import styles from './WearableCard.module.css'
 
 /** The rarities the foundations colour, and `base` for an item with none. */
@@ -60,9 +61,10 @@ export type WearableCardProps = {
   incompatible?: boolean
   /** False for an item that cannot be taken off: equipped, it offers no action. */
   unequippable?: boolean
-  /** Offers no action under the hovered card, with no cover or note (an item that can't be equipped yet); the card is
-   *  still pressed and selected. */
-  noAction?: boolean
+  /** Shows the EQUIP action in its place as busy, on hover like the action: the library's Spinner over its hidden text,
+   *  `aria-busy`. It still takes a press, which calls `onEquip` (the host decides what a press on a busy action does,
+   *  such as cancel), and keeps its size when it becomes the action again. */
+  actionLoading?: boolean
   /** The glyph in the top-left flap, e.g. the wearable category's. */
   categoryIcon?: ReactNode
   /** A number shown top-right, e.g. the emote wheel slot the item is in. */
@@ -114,7 +116,7 @@ export function WearableCard({
   isSmart = false,
   incompatible = false,
   unequippable = true,
-  noAction = false,
+  actionLoading = false,
   categoryIcon,
   slotNumber,
   onClick,
@@ -132,7 +134,7 @@ export function WearableCard({
   const covered = coverNote != null
   const text = { ...LABELS, ...labels }
   const action =
-    pick || covered || noAction
+    pick || covered
     ? null
     : incompatible && !equipped
       ? null
@@ -141,6 +143,8 @@ export function WearableCard({
           ? text.unequip
           : null
         : text.equip
+  // The EQUIP action, busy until the item can be equipped (never an UNEQUIP: an equipped item can be taken off).
+  const busy = actionLoading && !equipped && action != null
   // An equipped card that the selected ring marks shows that ring alone: the design draws no state with both.
   const ringed = pick ? selected : equipped && !(selectedRing && selected)
   const hostArt = {
@@ -218,9 +222,10 @@ export function WearableCard({
       />
       {action != null && (
         <span
-          className={`${styles.action} ${equipped ? styles.unequip : styles.equip}`}
+          className={[styles.action, equipped ? styles.unequip : styles.equip].join(' ')}
           role="button"
-          data-ui-sound={equipped ? 'unequip' : 'equip'}
+          aria-busy={busy || undefined}
+          data-ui-sound={busy ? undefined : equipped ? 'unequip' : 'equip'}
           onClick={(event) => {
             event.stopPropagation()
             onEquip?.()
@@ -228,7 +233,14 @@ export function WearableCard({
           // The card's own double press is not this action's.
           onDoubleClick={(event) => event.stopPropagation()}
         >
-          {action}
+          {busy ? (
+            <>
+              <span className={styles.busyLabel}>{action}</span>
+              <Spinner variant="thin" size={20} className={styles.spinner} aria-hidden="true" />
+            </>
+          ) : (
+            action
+          )}
         </span>
       )}
     </button>

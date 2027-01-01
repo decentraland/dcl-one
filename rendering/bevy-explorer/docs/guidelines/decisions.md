@@ -462,7 +462,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     left (or moved to another stream) is ended with `EndCommunityVoiceChat`.
   - Don't hold a hung-up private call in an ending state. One whose id is known ends at once,
     and `EndPrivateVoiceChat` is sent behind it. With the social link down the request waits for
-    the reconnect (up to 30 s of backoff), and an ending state would keep the nearby mic off and
+    the reconnect (up to 36 s of backoff), and an ending state would keep the nearby mic off and
     refuse new calls all that time. That request is not retried if it fails. A call whose start
     is still in flight at sign-out is not ended by the client either: its reply comes back after
     the account's link is gone, so the end goes out on the next account's link, where the server
@@ -820,7 +820,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `IUserBlockingCache`, `ApplicationBlocklistGuard` and `RoomMetadataCurrentScene` apart. A
   blocked pair is blocked in either direction, as there. The last block sets stand across a
   social reconnect until the next snapshot (unity-explorer also resets only on the next
-  `GetBlockingStatus`). The platform ban is read from the gatekeeper's public, unsigned
+  `GetBlockingStatus`). A connection that cannot read the sets ends and is tried again.
+  The platform ban is read from the gatekeeper's public, unsigned
   `GET /users/{address}/bans` (unity-explorer signs the same request, which the endpoint does
   not need), on sign-in, on a realm change, on `/ban_block_refresh`, when the HUD asks
   (`SystemApi::CheckPlatformBan`, answered with the status once a check started after the
@@ -3223,6 +3224,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   a slice plus the avatar work); the commands `process_avatar` queues, which are applied after
   it; wearables much heavier than the base set; a target above 60 fps (the slice is 1.7 ms at
   144 fps); and the native client.
+- **Without a renderer, `AssetLoad` loads nothing.** A scene server and a synthetic client report a
+  listed file `Finished` when the scene's content has it and `NotFound` when it does not, and load a
+  model only when the scene places it. A preloaded model stays loaded for as long as its
+  `AssetLoad`, and here nothing uses it until it is placed: with a scene that lists 46 files and
+  places 17 other models, a server's engine settles at about 80 MiB instead of about 130 MiB.
+  `Finished` therefore says that the file is deployed, not that it loads. A damaged file reports
+  `Finished` too, and its error comes from `GltfContainerLoadingState` once it is placed. The cost
+  is time: a listed model placed after the scene has started, and its colliders, are ready later
+  than with a preload. Loading early only the models that abgen's near LOD descriptor places was
+  tried and removed: it showed no clear gain in time, and models placed late were read twice.
 - **`shouldReset` restarts a playing clip on every Animator write.** The protocol's comment says
   the state is restored when it goes from stopped to playing. Scenes restart a clip that is
   already playing by writing it again with `playing` and `shouldReset`

@@ -241,6 +241,8 @@ export interface ManaAttempt {
   close(): void
 }
 
+const CANCELLED = 'This purchase was cancelled, so nothing more was sent for it.'
+
 /** What a request that can't go answers, as the relay answers a refusal that sent nothing. */
 const notSent = (message: string): Response =>
   new Response(JSON.stringify({ ok: false, not_sent: true, message }), { status: 409, headers: { 'content-type': 'application/json' } })
@@ -294,6 +296,8 @@ export function createManaAttempt(
     from?: ManaAttemptRecord
     load?: () => ManaAttemptRecord | undefined
     onDispatch?: () => void
+    /** Whether the purchase is still its buyer's: read last before each request leaves. */
+    held?: () => boolean
     sendMs?: number
     /** How long after the latest relay request a retry may be handed off (ms). */
     retryAfterMs?: number
@@ -387,7 +391,8 @@ export function createManaAttempt(
     relay(post) {
       return (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
         if (methodOf(input, init) !== 'POST') return post(input, init)
-        if (closed) return notSent('This purchase was cancelled, so nothing more was sent for it.')
+        const over = (): boolean => closed || opts.held?.() === false
+        if (over()) return notSent(CANCELLED)
         const request = relayRequest(input, init)
         if (request?.target === mana) return authorizing > 0 ? post(input, init) : notSent('MANA is approved only when you authorize it, so nothing was sent.')
         if (request?.target !== read().venue) return notSent('The Shop sends only this purchase, so nothing was sent.')
@@ -409,6 +414,8 @@ export function createManaAttempt(
             return notSent("This purchase couldn't be checked on chain, so it wasn't sent.")
           }
         }
+        // The checkpoint waited on the chain: what was signed goes only if the purchase still stands.
+        if (over()) return notSent(CANCELLED)
         const now = read()
         const at = now.sends.findIndex((x) => x.id === id)
         const sentAt = opts.now()

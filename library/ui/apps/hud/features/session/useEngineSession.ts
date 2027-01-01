@@ -86,7 +86,7 @@ import { eventAnalytics } from '../events/eventFormat'
 import { useEventsData, type EventsData } from '../events/useEventsData'
 import { communityEvents as communityEventsOf } from '../events/eventsStore'
 import { donatePlaceOf, donateSceneKey } from '@explorer-core/features/donate/place'
-import { useBoughtRefresh, type JustBought } from '../backpack/boughtRefresh'
+import { useBoughtRefresh, type BoughtKind, type JustBought } from '../backpack/boughtRefresh'
 import type { DonatePlace } from '@explorer-core/hostContract'
 import type {
   AvatarColorTarget,
@@ -248,6 +248,17 @@ const SKYBOX_SETTLE_MS = 300
 export const SAVE_FAILED_MESSAGE = 'There was an error updating your avatar profile. Please try again.'
 
 const NO_OUTFITS: OutfitsMetadata = { outfits: [], namesForExtraSlots: [] }
+
+const NO_FRIENDS: {
+  available: boolean
+  friends: Friend[]
+  received: FriendRequest[]
+  sent: FriendRequest[]
+  blocked: string[]
+  blockedUsers: BlockedUser[]
+  blockedBy: string[]
+  loading: boolean
+} = { available: false, friends: [], received: [], sent: [], blocked: [], blockedUsers: [], blockedBy: [], loading: false }
 
 export const OUTFIT_FAILED_MESSAGE = {
   save: "Couldn't save this outfit. Try again.",
@@ -2040,16 +2051,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // The HideUi cycle: everything shown → Explorer HUD hidden → scene UI hidden too → shown.
   const [uiHidden, setUiHiddenState] = useState<UiHidden>('none')
   const uiHiddenRef = useRef<UiHidden>('none')
-  const [friendsData, setFriendsData] = useState<{
-    available: boolean
-    friends: Friend[]
-    received: FriendRequest[]
-    sent: FriendRequest[]
-    blocked: string[]
-    blockedUsers: BlockedUser[]
-    blockedBy: string[]
-    loading: boolean
-  }>({ available: false, friends: [], received: [], sent: [], blocked: [], blockedUsers: [], blockedBy: [], loading: false })
+  const [friendsData, setFriendsData] = useState(NO_FRIENDS)
   const [friendsOpen, setFriendsOpen] = useState(false)
   // In-flight friend actions as `op:address`, so their buttons disable until the service answers.
   const [friendPending, setFriendPending] = useState<ReadonlySet<string>>(new Set())
@@ -2127,6 +2129,15 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // many reads in a row failed, each read counted once.
   const quietRead = useRef({ running: false, page: 0, emotes: 0, failed: false, at: 0, failures: 0 })
   const quietEmotesReqId = useRef(0)
+  // The read again of one kind for an awaited purchase (rereadKind), one at a time per kind: its request, and how to end it
+  // (true once answered, false when it failed or ran out of time).
+  const kindReads = useRef(new Map<BoughtKind, { id: number; end: (ok: boolean) => void }>())
+  const endKindRead = (kind: BoughtKind, id: number | undefined, ok: boolean): void => {
+    const read = kindReads.current.get(kind)
+    if (read == null || (id !== undefined && read.id !== id)) return
+    kindReads.current.delete(kind)
+    read.end(ok)
+  }
   // A quiet read whose parts are all answered counts once: failed if any part failed.
   const settleQuietRead = (): void => {
     const read = quietRead.current
@@ -2801,7 +2812,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         case 'friends':
           // While social reconnects the lists arrive empty: community members lists keep the last known.
-          if (msg.available) setKnownBlocks({ blocked: msg.blocked, blockedBy: msg.blockedBy ?? [] })
+          if (msg.available || msg.sessionEnded === true) setKnownBlocks({ blocked: msg.blocked, blockedBy: msg.blockedBy ?? [] })
           setFriendsData({
             available: msg.available,
             friends: msg.friends,
@@ -2948,6 +2959,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             if (msg.failed === true || msg.stale === true) quietRead.current.failed = true
             settleQuietRead()
           }
+          if (msg.requestId !== undefined) endKindRead('emotes', msg.requestId, msg.failed !== true && msg.stale !== true)
           // The same list again changes nothing on screen. A list read is the session's: the wheel won't ask again.
           setEmotes((shown) => (sameJson(shown, msg.emotes) ? shown : msg.emotes))
           if (!msg.failed) fetchedRef.current.add('getEmotes')
@@ -3027,6 +3039,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             quietRead.current.page = 0
             if (msg.failed) quietRead.current.failed = true
             settleQuietRead()
+          }
+          // A newer page answered ends it too: it brings the newest list anyway.
+          if (msg.catalog === 'wearables') {
+            const read = kindReads.current.get('wearables')
+            if (read != null && msg.requestId >= read.id) endKindRead('wearables', read.id, !msg.failed)
           }
           // A quiet read again that failed keeps the page shown, and one that brings nothing new changes nothing on screen.
           if (msg.catalog === 'wearables' && msg.requestId === catalogReqId.current && !(msg.failed && msg.requestId === quietCatalogReqId.current)) {
@@ -5402,11 +5419,33 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     const now = Date.now()
     expireQuietRead(now)
     const read = quietRead.current
-    if (read.running) return false
+    // One quiet read at a time: none while a purchase's read of one kind (rereadKind) is unanswered either.
+    if (read.running || kindReads.current.size > 0) return false
     quietEmotesReqId.current += 1
     quietRead.current = { running: true, page: refreshCatalog(), emotes: quietEmotesReqId.current, failed: false, at: now, failures: read.failures }
     driverRef.current?.send({ kind: 'getEmotes', fresh: true, requestId: quietEmotesReqId.current })
     return true
+  }, [refreshCatalog, expireQuietRead])
+  // One kind read again for an awaited purchase (../backpack/boughtRefresh), quietly as above: the page shown, or the
+  // emotes. Null while that kind's last read, or the read of both above, is unanswered; one unanswered for the time a
+  // bridge call has failed.
+  const rereadKind = useCallback((kind: BoughtKind): Promise<boolean> | null => {
+    expireQuietRead(Date.now())
+    if (quietRead.current.running || kindReads.current.has(kind)) return null
+    let id: number
+    if (kind === 'wearables') {
+      id = refreshCatalog()
+      if (id === 0) return null
+    } else {
+      quietEmotesReqId.current += 1
+      id = quietEmotesReqId.current
+    }
+    const answered = new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => endKindRead(kind, id, false), BRIDGE_CALL_TIMEOUT_MS)
+      kindReads.current.set(kind, { id, end: (ok) => { clearTimeout(timer); resolve(ok) } })
+    })
+    if (kind === 'emotes') driverRef.current?.send({ kind: 'getEmotes', fresh: true, requestId: id })
+    return answered
   }, [refreshCatalog, expireQuietRead])
   // Counted with a read that ran out of time, so the next wait already includes it.
   const quietReadFailures = useCallback((): number => {
@@ -5419,6 +5458,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     wearables: catalogItems,
     emotes,
     reread: rereadBackpack,
+    rereadKind,
     failures: quietReadFailures,
     // The desktop HUD's window can't tell the page that the player came back (/play's tab can).
     poll: host.pageAlwaysVisible === true
@@ -5981,6 +6021,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     lastCatalogQuery.current = null
     catalogAsked.current = false
     quietRead.current = { running: false, page: 0, emotes: 0, failed: false, at: 0, failures: 0 }
+    for (const kind of [...kindReads.current.keys()]) endKindRead(kind, undefined, false)
     setCatalogLoading(false)
     setCatalogFailed(false)
     setCatalogItems([])
@@ -6042,6 +6083,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setNearbyUnread(0)
     // the next account's community members lists don't follow this one's blocks
     setKnownBlocks({ blocked: [], blockedBy: [] })
+    setFriendsData(NO_FRIENDS)
     setPortables([])
     portableStates.current = null
     portableToasts.current = false

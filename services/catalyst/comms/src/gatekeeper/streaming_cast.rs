@@ -1984,8 +1984,9 @@ pub(in crate::gatekeeper) async fn refuse_on_join(
 }
 
 /// Removes a wallet that `/get-scene-adapter` would refuse now in a Genesis
-/// scene room, or one without a seat in its community voice room. One whose
-/// role changed since its token gets the stored role there.
+/// scene room, one that is refused a voice token now in a voice room, and one
+/// without a seat in its community voice room. One whose role changed since
+/// its token gets the stored role there.
 /// `revocation::sweep` covers the rooms of a World.
 async fn refuse_player(state: &CommsState, joined: &ParticipantEvent) -> Result<bool, ApiError> {
     let (room, identity) = (joined.room.as_str(), joined.identity.as_str());
@@ -2009,7 +2010,11 @@ async fn refuse_player(state: &CommsState, joined: &ParticipantEvent) -> Result<
                     .await?
                     .is_some()
         }
+        _ if crate::rooms::is_private_voice_chat_room(room) => {
+            super::barred(state, &wallet, None).await?.is_some()
+        }
         _ => match crate::rooms::community_room_parts(room) {
+            Some(_) if super::barred(state, &wallet, None).await?.is_some() => true,
             // Credentials are answered only once the seat is stored.
             Some((community, generation)) => {
                 let seat = state
