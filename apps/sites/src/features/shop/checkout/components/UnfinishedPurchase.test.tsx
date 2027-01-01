@@ -78,6 +78,19 @@ describe("the notice of a purchase with one payment", () => {
     expect(shown.message).toBe(message);
   });
 
+  it.each<[string, "credits" | "mana", boolean]>([
+    ["a MANA payment that may still buy, which holds no Credits", "mana", true],
+    ["another Credits payment that may still buy", "credits", false],
+  ])("beside %s: a cancelled Credits payment says what it waits for", (_, method, onHold) => {
+    const other = payment("failed", { lineIds: ["line-1"], failure: { kind: "reverted", message: "Reverted." } }, method);
+    const mine = payment("failed", cancelled);
+    const { notice } = show([other, mine], { unpaid: [priced(other), { ...priced(mine), key: mine.key, held: true }], canResume: false, returning: { credits: 12, purchases: 1, enough: true } });
+    const said = ["12 of your Credits are on hold from a purchase that didn't finish. They come back on their own in a few minutes.", "You need more Credits to pay for it."];
+    const [shown, hidden] = onHold ? said : [...said].reverse();
+    expect(notice).toHaveTextContent(shown!);
+    expect(notice).not.toHaveTextContent(hidden!);
+  });
+
   it.each<[string, "credits" | "mana", number, string]>([
     ["Credits", "credits", 137, "Not paid yet: Black Sun Glasses, to be paid in Credits."],
     ["MANA on Polygon", "mana", 137, "Not paid yet: Black Sun Glasses, to be paid in MANA on Polygon."],

@@ -120,8 +120,8 @@ export default function UnfinishedPurchase({ titleId, payments, unpaid, notTaken
 }) {
   const inFlight = payments.some(groupInFlight);
   const partly = partlyPaid(payments, results);
-  // Not said beside a payment that may still buy; what Resume lacks is said instead.
-  const back = payments.some((p) => mayStillBuy(p.failure)) ? null : returning;
+  // Not said beside a payment in Credits that may still buy; what Resume lacks is said instead.
+  const back = payments.some((p) => p.key.method === "credits" && mayStillBuy(p.failure)) ? null : returning;
   const names = new Map(lines.map((l) => [l.id, lineUnits(l) > 1 ? `${l.display.name} × ${lineUnits(l)}` : l.display.name]));
   const left = payments
     .filter((p) => p.status !== "confirmed")
