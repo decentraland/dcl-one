@@ -110,17 +110,21 @@ impl DenyList {
                 return Err(e).context("deny list malformed body");
             }
         };
-        match doc.users {
-            Some(users) => Ok(users
-                .into_iter()
-                .filter_map(|u| u.wallet)
-                .filter_map(|w| normalize_eth_address(&w))
-                .collect()),
-            None => {
-                tracing::warn!("deny list missing 'users' field, keeping last known list");
-                anyhow::bail!("deny list missing 'users' field")
-            }
+        let Some(users) = doc.users else {
+            tracing::warn!("deny list missing 'users' field, keeping last known list");
+            anyhow::bail!("deny list missing 'users' field")
+        };
+        let has_entries = !users.is_empty();
+        let wallets: HashSet<String> = users
+            .into_iter()
+            .filter_map(|u| u.wallet)
+            .filter_map(|w| normalize_eth_address(&w))
+            .collect();
+        if has_entries && wallets.is_empty() {
+            tracing::warn!("deny list names no wallet, keeping last known list");
+            anyhow::bail!("deny list names no wallet")
         }
+        Ok(wallets)
     }
 }
 
@@ -272,7 +276,8 @@ mod tests {
         server.abort();
     }
 
-    /// A document without the list is a failed fetch; an empty list is a list.
+    /// A document whose list is missing, or names no wallet in its entries, is a
+    /// failed fetch; an empty list is a list.
     #[tokio::test]
     async fn a_document_without_users_keeps_the_last_list() {
         let wallet = "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd";
@@ -287,8 +292,13 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let deny = DenyList::with_ttl(Some(url), http(), Duration::ZERO);
         assert!(deny.is_denied(wallet).await);
-        *served.lock().await = serde_json::json!({"error":"unavailable"});
-        assert!(deny.is_denied(wallet).await);
+        for unread in [
+            serde_json::json!({"error":"unavailable"}),
+            serde_json::json!({"users":[{"address":wallet},{"wallet":"not-an-address"}]}),
+        ] {
+            *served.lock().await = unread;
+            assert!(deny.is_denied(wallet).await);
+        }
         *served.lock().await = serde_json::json!({"users":[]});
         assert!(!deny.is_denied(wallet).await);
         server.abort();
