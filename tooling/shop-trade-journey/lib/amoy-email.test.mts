@@ -1607,6 +1607,8 @@ test("a paid run releases its lock only when it settled or sent nothing", async 
       ["passes", true, false, "passed"],
       ["gas", false, false, "blocked — gas price"],
       ["login", false, false, "blocked — isolated email login"],
+      ["gas at login", false, false, "blocked — gas price"],
+      ["login once", true, false, "passed"],
       ["lost reply", false, true, "reconcile — no relay reply for revoke"],
       ["wrong balance", false, true, "reconcile"],
       ["stopped while the relay sends", false, true, "reconcile — unexpected request"],
@@ -1620,7 +1622,7 @@ test("a paid run releases its lock only when it settled or sent nothing", async 
           mints: [], receipt: async () => ({ status: "success", gas: "1", costWei: "2", manaSpentWei: "0", nonces: pins().nonces, tokensMoved: 0 }),
           check: async (start = true) => {
             const { Refused } = await import("./amoy-limits.mts");
-            if (start && mode === "gas") throw new Refused("gas price");
+            if (start && (mode === "gas" || mode === "gas at login" && logins)) throw new Refused("gas price");
             if (!start && mode === "wrong balance") throw new Refused("MANA balance");
           },
         };
@@ -1632,7 +1634,7 @@ test("a paid run releases its lock only when it settled or sent nothing", async 
         let closed = false;
         const parts = {
           launch: async () => ({ newContext: async () => page(), close: async () => { closed = true; } }),
-          mainnets: async () => {}, inspectBook: async () => {}, monitor: () => chain, claims: claimed,
+          mainnets: async () => {}, inspectBook: async () => {}, monitor: () => chain, claims: claimed, pause: async () => {},
           act: async (_page: unknown, t: Pins, gate: ReturnType<typeof amoyGuard>, observed: (action: "revoke") => Promise<void>, _photo: unknown, ready: () => Promise<void>) => {
             await ready();
             gate.arm();
@@ -1655,8 +1657,10 @@ test("a paid run releases its lock only when it settled or sent nothing", async 
             await observed("revoke");
           },
         };
+        let logins = 0;
         const login = async (_mail: unknown, check: (address: Hex, session: string) => Promise<void>) => {
-          if (mode === "login") throw new Error("no code");
+          logins++;
+          if (mode === "login" || mode === "login once" && logins === 1) throw new Error("no code 123456 for tests+amoy@example.com");
           await check(from, "session");
           return { address: from, storage: undefined };
         };
@@ -1669,7 +1673,11 @@ test("a paid run releases its lock only when it settled or sent nothing", async 
         assert.ok(String(last.error ?? last.notes.at(-1) + " passed").includes(says), mode + ": " + (last.error ?? last.notes.at(-1)));
         assert.equal(existsSync(join(claimed, "amoy-pending")), locked, mode);
         if (mode === "stopped while the relay sends") assert.equal(report.actions.revoke.hash, hash);
-        assert.equal(closed, !["gas", "login"].includes(mode), mode);
+        assert.equal(closed, !["gas", "gas at login", "login"].includes(mode), mode);
+        // A failed login is tried once more, and says why without the address or the code. A failed check ends the run.
+        assert.equal(logins, mode === "gas" ? 0 : mode.startsWith("login") ? 2 : 1, mode);
+        assert.equal(JSON.stringify(report).split("Login failed: another error, Error").length - 1, mode === "login" ? 2 : mode === "login once" ? 1 : 0, mode);
+        assert.ok(!/123456|@example/.test(JSON.stringify(report)), mode);
         // Neither a pass nor a block makes the attempt available again.
         await assert.rejects(run(), mode);
       } finally { rmSync(dir, { recursive: true }); }
@@ -1699,4 +1707,11 @@ test("the other person's trade is shown by the Shop before its page is opened", 
     assert.equal(await wait(listing, ["", id, null, id, "", id]), 8);
     await assert.rejects(wait(listing, ["another"]), /not shown by the Shop/);
   }
+});
+
+test("a failed login is named without what the browser quotes", async () => {
+  const { loginFailure } = await import("./amoy-run.mts");
+  const late = Object.assign(new Error("waiting for tests@example.com 123456"), { name: "TimeoutError" });
+  assert.deepEqual([new Error("email-login-refused"), new Error("the page refuses the address: tests@example.com"), late, "text"].map(loginFailure),
+    ["email-login-refused", "the login page refused the address", "a page or the code took too long", "another error, Error"]);
 });
