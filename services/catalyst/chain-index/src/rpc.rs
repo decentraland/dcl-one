@@ -677,6 +677,26 @@ impl<'a> Rpc<'a> {
     /// different replies to one ID make the response ambiguous, regardless of
     /// which came first. An exact repeat adds nothing.
     pub async fn block_header_batch(&self, chunk: &[u64]) -> Result<Vec<BlockHeader>, RpcError> {
+        self.numbered_batch(chunk, numbered_header).await
+    }
+
+    /// [`Rpc::block_header_batch`] with each block's `logsBloom` as it was sent.
+    pub async fn block_bloom_batch(
+        &self,
+        chunk: &[u64],
+    ) -> Result<Vec<(BlockHeader, Option<String>)>, RpcError> {
+        self.numbered_batch(chunk, |block, number| {
+            let bloom = block["logsBloom"].as_str().map(str::to_owned);
+            Some((numbered_header(block, number)?, bloom))
+        })
+        .await
+    }
+
+    async fn numbered_batch<T>(
+        &self,
+        chunk: &[u64],
+        read: impl Fn(&Value, u64) -> Option<T>,
+    ) -> Result<Vec<T>, RpcError> {
         if chunk.is_empty() {
             return Ok(Vec::new());
         }
@@ -719,7 +739,7 @@ impl<'a> Rpc<'a> {
             }
             if item["jsonrpc"] == "2.0"
                 && item["error"].is_null()
-                && let Some(header) = numbered_header(&item["result"], chunk[id])
+                && let Some(header) = read(&item["result"], chunk[id])
             {
                 headers.push(header);
             }

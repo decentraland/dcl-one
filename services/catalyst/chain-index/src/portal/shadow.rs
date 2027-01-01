@@ -336,6 +336,10 @@ impl<S: LogSource> LogSource for Shadowed<'_, S> {
         self.inner.window(from, to, groups, chunk).await
     }
 
+    async fn keeps_logs(&self, from: u64, to: u64) -> Result<Read<bool>, RpcError> {
+        self.inner.keeps_logs(from, to).await
+    }
+
     async fn archive_window(
         &self,
         from: u64,

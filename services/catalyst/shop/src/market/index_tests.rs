@@ -154,6 +154,8 @@ struct FakeChain {
     strip_timestamps: std::sync::atomic::AtomicBool,
     /// Logs without their `blockHash`, as an endpoint that omits it.
     strip_block_hash: std::sync::atomic::AtomicBool,
+    /// The logs of the blocks below it are answered as if there were none.
+    pruned_below: std::sync::atomic::AtomicU64,
     /// `eth_chainId` answers an error.
     fail_chain_id: std::sync::atomic::AtomicBool,
     /// Refuse every call with HTTP 401/403 or answer HTTP 200 with HTML.
@@ -311,6 +313,7 @@ impl FakeChain {
             get_logs: AtomicUsize::new(0),
             strip_timestamps: std::sync::atomic::AtomicBool::new(false),
             strip_block_hash: std::sync::atomic::AtomicBool::new(false),
+            pruned_below: std::sync::atomic::AtomicU64::new(0),
             fail_chain_id: std::sync::atomic::AtomicBool::new(false),
             invalid_http_response: AtomicUsize::new(0),
             echo: Mutex::new(String::new()),
@@ -362,6 +365,25 @@ impl FakeChain {
             Some((from, salt)) if block >= from => format!("0x{salt:02x}{block:062x}"),
             _ => format!("0x{:064x}", block),
         }
+    }
+
+    /// The `logsBloom` of the logs the chain holds at `block`.
+    fn bloom_of(&self, block: u64) -> alloy_primitives::Bloom {
+        let mut bloom = alloy_primitives::Bloom::ZERO;
+        for log in self.logs.lock().iter() {
+            if hex_u64(&log["blockNumber"]) == block {
+                // A malformed topic is left out, as no real block has one.
+                let topics: Vec<alloy_primitives::B256> = log["topics"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|topic| topic.as_str()?.parse().ok())
+                    .collect();
+                let address = log["address"].as_str().unwrap().parse().unwrap();
+                bloom.accrue_raw_log(address, &topics);
+            }
+        }
+        bloom
     }
 
     /// The chain reorganizes from `from` on: every block from there has
@@ -693,7 +715,7 @@ fn answer(chain: &FakeChain, body: &Value) -> Value {
                 .cloned()
                 .unwrap_or_else(|| chain.hash_of(n.saturating_sub(1)));
             let answered = reply(
-                json!({ "number": format!("0x{n:x}"), "hash": chain.first_header_hash.lock().remove(&n).unwrap_or_else(||chain.hash_of(n)), "parentHash": parent, "timestamp": format!("0x{:x}", chain.first_header_time.lock().remove(&n).unwrap_or_else(|| time_of(n))) }),
+                json!({ "number": format!("0x{n:x}"), "hash": chain.first_header_hash.lock().remove(&n).unwrap_or_else(||chain.hash_of(n)), "parentHash": parent, "timestamp": format!("0x{:x}", chain.first_header_time.lock().remove(&n).unwrap_or_else(|| time_of(n))), "logsBloom": chain.bloom_of(n) }),
             );
             let mut gating = chain.gate_after.lock();
             if let Some(g) = gating.as_mut()
@@ -805,11 +827,13 @@ fn answer(chain: &FakeChain, body: &Value) -> Value {
                 return json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": "internal error: this filter is refused by the test" } });
             }
             let logs = chain.logs.lock();
+            let kept = from.max(chain.pruned_below.load(Ordering::SeqCst));
             let hits: Vec<Value> = logs
                 .iter()
-                .filter(|l| (from..=to).contains(&hex_u64(&l["blockNumber"])))
+                .filter(|l| (kept..=to).contains(&hex_u64(&l["blockNumber"])))
                 .filter(|l| {
-                    addresses.contains(&l["address"].as_str().unwrap().to_ascii_lowercase())
+                    f["address"].is_null()
+                        || addresses.contains(&l["address"].as_str().unwrap().to_ascii_lowercase())
                 })
                 .filter(|l| {
                     topics.as_ref().is_none_or(|t| {

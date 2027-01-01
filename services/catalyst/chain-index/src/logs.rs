@@ -24,7 +24,9 @@
 //! - every request a window sends counts, as it goes out: those that narrow
 //!   its range and an address-count refusal after them included.
 
+mod kept;
 mod timestamps;
+pub use kept::keeps_logs;
 pub(crate) use timestamps::Outcome as TimestampOutcome;
 pub use timestamps::TimestampFlights;
 
@@ -149,6 +151,14 @@ pub trait LogSource: Send + Sync {
             requests: 0,
         })
     }
+    /// Whether the source has the logs of the blocks from `from` to `to`, not
+    /// only their headers ([`keeps_logs`]). By default it does not say so.
+    async fn keeps_logs(&self, _from: u64, _to: u64) -> Result<Read<bool>, RpcError> {
+        Ok(Read {
+            value: false,
+            requests: 0,
+        })
+    }
     /// The block time of every log's block.
     async fn block_times(&self, logs: &[RpcLog]) -> Result<Read<HashMap<i64, i64>>, RpcError>;
     /// A window the walk accepted: its bracket and predecessor check
@@ -239,6 +249,10 @@ impl LogSource for RpcSource<'_> {
         sent: &AtomicUsize,
     ) -> Result<Window, RpcError> {
         fetch_window(&self.rpc, from, to, groups, chunk, sent, usize::MAX).await
+    }
+
+    async fn keeps_logs(&self, from: u64, to: u64) -> Result<Read<bool>, RpcError> {
+        keeps_logs(&self.rpc, from, to).await
     }
 
     async fn archive_window(

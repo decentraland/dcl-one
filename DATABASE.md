@@ -11326,6 +11326,11 @@ Using spare log budget after publication, each pass reads one window of
 The `nft_estate_creations` row in `shop.worker_progress` records the last
 repaired block, its hash, and the original cursor height. Each archive window
 is checked against the published cursor and the hashes of its creation logs.
+An endpoint that dropped its old logs answers a window with none, and no error.
+So each window also reads the headers of its first 100 blocks: the logs the
+endpoint answers for the oldest one with a log must make up its `logsBloom`.
+Otherwise the window fails and the marker stays, until an endpoint that keeps
+those logs answers.
 The marker also records the forward NFT checkpoint and the cursor's rewind
 count. In its worker_progress arrays, key_ceiling[1] and [2] hold the
 forward block and hash; key_position[1] and [2] hold the archive predecessor
