@@ -330,6 +330,8 @@ pub struct ExploreState {
     pub read_through: Option<Arc<content::read_through::ReadThrough>>,
     /// The last answer of `GET /federation/places/snapshot`.
     pub fed_snapshot: fed::SnapshotCache,
+    /// The live events as an unsigned caller lists them.
+    pub live_events: crate::shared::cache::TtlMap<(), Vec<events::EventRecord>>,
 }
 
 pub type SharedState = Arc<ExploreState>;
@@ -377,6 +379,7 @@ impl ExploreState {
             cors: Arc::new(cors::Policy::upstream()),
             read_through: None,
             fed_snapshot: fed::SnapshotCache::new(fed::SNAPSHOT_MAX_AGE),
+            live_events: crate::shared::cache::TtlMap::new(events::LIVE_LIST_MAX_AGE),
         }
     }
 
