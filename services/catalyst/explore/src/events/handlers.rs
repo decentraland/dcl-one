@@ -550,8 +550,13 @@ async fn list_as(
         ..Default::default()
     };
     if anonymous && !access.bearer && !envelope_with_total && *q == live_for_anyone {
-        let read = async || Ok::<_, ApiError>(state.events.query(&filters, false).await?.0);
-        let events = state.live_events.get_or_fetch((), read).await?;
+        let read = async || match state.events.query(&filters, false).await {
+            Ok((events, _)) => Ok(events),
+            Err(error) => Err(std::sync::Arc::new(error)),
+        };
+        // Callers that wait together share the answer, or the failure.
+        let shared = state.live_events.get_or_fetch_shared((), read).await;
+        let events = shared.map_err(|e| ApiError::internal(format!("live events: {e}")))?;
         return Ok(Json(ApiData::ok(EventListData::Events(events))));
     }
     let (mut events, total) = state.events.query(&filters, envelope_with_total).await?;
