@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { freshReview } from "../fresh-review";
 import { decodeFunctionData, encodeAbiParameters, keccak256, maxUint256, type Hex } from "viem";
+import { subscribeEndedCredits } from "@shop/credits/endedCredits";
 import { ReviewEndedError } from "@shop/model/review";
 import { CREDITS_MANAGER_ABI, MARKETPLACE_ABI, OFFCHAIN_META_TX_ABI } from "@shop/checkout/chain/abi";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -1505,7 +1506,11 @@ describe("process death between boundaries, then resume", () => {
     const persisted = reloaded.getSnapshot().checkout!;
     expect(persisted.groups[0]).toMatchObject({ status: "authorizing", creditIds: ["0xdead"] });
     const deps = { ...h.deps, store: reloaded };
+    const ended = vi.fn();
+    onTestFinished(subscribeEndedCredits(ended));
     const results = await resumeCheckout(deps, persisted, [h.group], h.resolved);
+    // Another tab may still have been asking the wallet to sign it.
+    expect(ended).not.toHaveBeenCalled();
     expect(h.shop.log.find((r) => r.name === "cancelCreditAuthorizations")?.body).toEqual({ salts: ["0xdead"] });
     expect(results[h.group.keyId]).toMatchObject({ status: "confirmed" });
     expect(reloaded.getSnapshot().checkout!.groups[0]!.attempts).toBe(2);
@@ -2391,6 +2396,15 @@ describe("a listing that ended after an earlier try the wallet may have sent", (
       expect((await tried(opts, "lost")).first).toMatchObject({ status: "failed", failure: { kind: "rejected", message: LOST, maybeSent: true } });
     }
     expect((await tried({}, "lost")).first).toMatchObject({ status: "failed", failure: { message: `${LOST} Any Credits it held come back on their own.`, maybeSent: true } });
+  });
+
+  it("notes its credit as ended only when the wallet refused it, never when its answer was lost", async () => {
+    const ended: string[] = [];
+    onTestFinished(subscribeEndedCredits((ids) => void ended.push(...ids)));
+    await tried({}, "lost");
+    expect(ended).toEqual([]);
+    await tried({}, "reject");
+    expect(ended).toHaveLength(1);
   });
 
   it("has an email account's signer send nothing itself while the relay is off", async () => {

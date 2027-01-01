@@ -2,6 +2,7 @@
 import "../test-setup";
 import { toFunctionSelector, type Abi, type AbiFunction } from "viem";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { subscribeEndedCredits } from "@shop/credits/endedCredits";
 import { spentCredits, subscribeSpentCredits } from "@shop/credits/spentCredits";
 
 import { isIapMode, resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
@@ -248,6 +249,18 @@ describe("CLAIM_NAME_WITH_CREDITS: register with credits", () => {
     const client = creditsServer();
     await expect(registerNameWithUsdCredits({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, creditsCents: usdCents(5000), quotedCents: usdCents(5000), provider: wallet, client })).rejects.toMatchObject({ code: 4001 });
     expect(client.requests.some((r) => r.url.endsWith("/credit-authorizations/cancel"))).toBe(true);
+  });
+
+  it.each([
+    ["the wallet refused it", { code: 4001 }, true],
+    ["the wallet disconnected, and may have sent it", { code: 4900 }, false],
+  ])("says that its Credits come back only when that is known: %s", async (_, code, comesBack) => {
+    const ended = vi.fn();
+    onTestFinished(subscribeEndedCredits(ended));
+    const wallet = fakeWallet({ account: BUYER, chainId: CHAIN.POLYGON, writes: [useCreditsAbi] });
+    const submit = () => Promise.reject(Object.assign(new Error("no"), code));
+    await expect(registerNameWithUsdCredits({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, creditsCents: usdCents(5000), quotedCents: usdCents(5000), provider: wallet, client: creditsServer(), submit })).rejects.toMatchObject(code);
+    expect(ended.mock.calls).toEqual(comesBack ? [[[CREDIT.id]]] : []);
   });
 
   it("keeps the reservation and reports unconfirmed when the origin transaction has no receipt yet", async () => {

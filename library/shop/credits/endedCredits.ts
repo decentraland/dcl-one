@@ -1,17 +1,15 @@
-// The credits whose purchase this browser ended without buying: it gave them back (credits/credits `cancelUsdIntents`), and
-// the node keeps them on hold until they expire. What the node lists as on hold doesn't say which those are: a purchase sent
-// and still confirming is listed the same way. For display only, and always against the node's own list.
+// The credits whose purchase this browser saw end without buying, and gave back: the node keeps them on hold until they
+// expire. What the node lists as on hold doesn't say which those are: a purchase sent and still confirming is listed the same
+// way. Giving a credit back is not enough to note it: that is also done for one whose answer the wallet lost, or that another
+// tab may still be signing, which may yet buy. For display only, and always against the node's own list.
 
 import type { HeldCredits } from "./credits";
 
-const ended = new Set<string>();
 const listeners = new Set<(ids: readonly string[]) => void>();
 
-/** Takes note that the purchases paid with these credits ended here. Never throws, whatever a listener does. */
+/** Takes note that the purchases paid with these credits ended, known to have sent nothing that can still buy. Never throws. */
 export function noteEndedCredits(creditIds: readonly string[]): void {
-  const added = creditIds.map((id) => id.toLowerCase()).filter((id) => !ended.has(id));
-  if (added.length === 0) return;
-  for (const id of added) ended.add(id);
+  const added = creditIds.map((id) => id.toLowerCase());
   for (const listener of listeners) {
     try {
       listener(added);

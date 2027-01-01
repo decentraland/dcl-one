@@ -17,7 +17,8 @@
 // 100 MANA to DCLControllerV2 and calls `register(name, buyer)` on Ethereum, paying the gas itself.
 
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
-import { cancelUsdIntents, creditOrigin } from "@shop/credits/credits";
+import { creditOrigin } from "@shop/credits/credits";
+import { noteEndedCredits } from "@shop/credits/endedCredits";
 import { noteSpentCredits } from "@shop/credits/spentCredits";
 import { pageLocalStorage } from "@web-core/pageStorage";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
@@ -29,9 +30,10 @@ import { type ShopClient } from "@shop/api/shop";
 import type { AuthorizedCredit, CreditAuthorization } from "@shop/api/types";
 import { CHAIN, type ChainId } from "@shop/model/chain";
 import { manaUsdCentsCeil, type ManaUsdRate, type ManaWei, type UsdCents } from "@shop/model/money";
-import { requireChain } from "@shop/checkout/chain/wallet-network";
+import { requireChain, wasRefusedBeforeWallet } from "@shop/checkout/chain/wallet-network";
+import { isWalletRefusal } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
-import { isGaslessUnavailable } from "@shop/checkout/chain/metatx";
+import { isGaslessUnavailable, isSignatureDeclined, provedNotSent } from "@shop/checkout/chain/metatx";
 import { relayMetaTransaction } from "@/data/lib/shop/checkout/chain/metatx";
 import { shopChainReader, type ChainReader as ShopChainReader } from "@/data/lib/shop/checkout/chain/rpc";
 import { landChainId } from "@/data/lib/shop/land-chain";
@@ -412,6 +414,7 @@ export async function registerNameWithUsdCredits(input: RegisterWithCreditsInput
   if (input.creditsCents <= 0) throw new Error("A NAME is paid with at least one Credit.");
   let salt: string | null = null;
   let origin: "unsent" | "sent" | "unobservable" = "unsent";
+  let asked = false;
   progress("preparing");
   try {
     assertReviewLive(input.review);
@@ -444,6 +447,7 @@ export async function registerNameWithUsdCredits(input: RegisterWithCreditsInput
     const args = buildNameUseCreditsArgs(credit, route);
     const submit = input.submit ?? walletUseCreditsSubmitter(input.provider);
     let originTxHash: string;
+    asked = true;
     try {
       originTxHash = await submit({ chainId, manager: authorized.credit.contract, buyer, args, review: input.review });
     } catch (e) {
@@ -473,7 +477,11 @@ export async function registerNameWithUsdCredits(input: RegisterWithCreditsInput
     noteSpentCredits(pageLocalStorage(), buyer, [salt]);
     return { status: "registered", originTxHash, destinationTxHash: across.destinationTxHash };
   } catch (e) {
-    if (salt && origin === "unsent") await cancelUsdIntents([salt], client).catch(() => {});
+    if (salt && origin === "unsent") {
+      // Once the wallet was asked, only an answer that proves it wasn't sent says that it can't buy any more.
+      if (!asked || isWalletRefusal(e) || isSignatureDeclined(e) || wasRefusedBeforeWallet(e) || provedNotSent(e)) noteEndedCredits([salt]);
+      await client.authorizations.cancel({ salts: [salt] }).catch(() => {});
+    }
     throw e;
   }
 }

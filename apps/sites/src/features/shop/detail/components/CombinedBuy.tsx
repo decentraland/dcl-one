@@ -25,6 +25,7 @@ import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { authorizeUsdCredit, cancelUsdIntents } from "@shop/credits/credits";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { readCreditsAgain } from "../../credits/hooks";
+import { noteEndedCredits } from "@shop/credits/endedCredits";
 import { noteSpentCredits } from "@shop/credits/spentCredits";
 import { pageLocalStorage } from "@web-core/pageStorage";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
@@ -804,7 +805,10 @@ export function useCombinedBuy({
         holdConfirming({ at: Date.now(), attempt, txHash: sentHash, chainId: sentChain, creditId, creditExpiresAt, sale: kept.sale, itemName });
         return;
       }
-      if (creditId && !guard.current.mayBeConsumed(creditId)) await cancelUsdIntents([creditId], ctx.client).catch(() => 0);
+      if (creditId && !guard.current.mayBeConsumed(creditId)) {
+        noteEndedCredits([creditId]);
+        await cancelUsdIntents([creditId], ctx.client).catch(() => 0);
+      }
       const message =
         e instanceof SplitNotRecorded
           ? NOT_RECORDED
