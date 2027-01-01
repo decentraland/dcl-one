@@ -198,7 +198,7 @@ it("a hold this browser didn't end, such as a purchase still confirming elsewher
   expect(notice()).toBeNull();
 }, 20_000);
 
-it("with the balance unread, a refused try shows no amount", async () => {
+it("once the balance can't be read again, no amount is said", async () => {
   const node = holdingNode(400);
   let down = false;
   const read = node.handlers.userCredits!;
@@ -206,9 +206,29 @@ it("with the balance unread, a refused try shows no amount", async () => {
   const { demo, buy } = shops["an item's page"](node);
   await waitFor(() => expect(balance()).toBe("40"));
   demo.wallet.next = "reject";
-  down = true;
   await press(buy);
   await refused();
-  await act(async () => {});
-  expect(notice()).toBeNull();
+  await waitFor(() => expect(notice()).toHaveTextContent(ON_HOLD));
+  down = true;
+  await act(() => poll());
+  await waitFor(() => expect(notice()).toBeNull());
+  expect(screen.getByTestId("buy-error")).toBeInTheDocument();
+}, 20_000);
+
+it("a shortage the node answered while paying goes away once the balance covers it", async () => {
+  const node = holdingNode(150);
+  const { buy } = shops["an item's page"](node);
+  await waitFor(() => expect(balance()).toBe("15"));
+  // Another tab's purchase holds them after this page read the balance.
+  node.holds.push({ salt: `0x${"8".repeat(64)}`, cents: 120 });
+  await press(buy);
+  expect(await screen.findByTestId("topup-total", undefined, { timeout: 5000 })).toBeInTheDocument();
+  await act(() => poll());
+  await waitFor(() => expect(balance()).toBe("3"));
+  expect(screen.getByTestId("topup-total")).toBeInTheDocument();
+  node.release();
+  await act(() => poll());
+  await waitFor(() => expect(screen.queryByTestId("topup-total")).toBeNull());
+  await press(buy);
+  await bought();
 }, 20_000);

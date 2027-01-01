@@ -29,6 +29,7 @@ import NamesPage from "./NamesPage";
 import { interimNameOffer, NameAlreadyRegisteredError } from "./offer";
 import { RESUME_NAME_KEY } from "./resume";
 import { creditsBalanceKey } from "@shop/credits/balance-query";
+import { ENDED_CREDITS_KEY } from "@shop/checkout/persistenceKeys";
 import { spentCredits } from "@shop/credits/spentCredits";
 import { takeTopUpReturn } from "../credits/returns";
 import type { EvmAddress } from "@shop/model/address";
@@ -1499,6 +1500,29 @@ describe("the NAME buy dialog", () => {
     expect(await within(dialog).findByText(/Insufficient Funds/)).toHaveTextContent("You will need to buy 400 Credits");
     expect(within(dialog).queryByRole("button", { name: "Buy Credits" })).toBeNull();
     expect(within(dialog).getByRole("button", { name: "Buy" })).toBeDisabled();
+  });
+
+  it("Credits coming back from a purchase that didn't finish cover it: says so instead of what to buy, until they are back", async () => {
+    const salt = `0x${"c5".repeat(32)}`;
+    localStorage.setItem(ENDED_CREDITS_KEY, JSON.stringify([salt]));
+    onTestFinished(() => localStorage.removeItem(ENDED_CREDITS_KEY));
+    let back = false;
+    // The balance the header shares; the dialog reads its own.
+    const held = { cents: 5_000, credits: 500, releasesAtSeconds: null, purchases: [{ salt, credits: 500, releasesAtSeconds: null, contractAddress: null, itemId: null }] };
+    queries.setQueryData(creditsBalanceKey(BUYER), { balanceCents: 1_000, credits: 100, held });
+    setup({ session: "web2", extra: { "GET /shop-api/v1/users/0x0000000000000000000000000000000000000b0b/credits": async () => balance(back ? 6_000 : 1_000) } });
+    const dialog = await open();
+    const ON_HOLD = "500 of your Credits are on hold from a purchase that didn't finish. They come back on their own in a few minutes.";
+    expect(await within(dialog).findByTestId("credits-on-hold")).toHaveTextContent(ON_HOLD);
+    expect(within(dialog).queryByText(/Insufficient Funds/)).toBeNull();
+    await toPacks(dialog);
+    expect(within(dialog).getAllByTestId("credits-on-hold")).toHaveLength(1);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    back = true;
+    act(() => void queries.setQueryData(creditsBalanceKey(BUYER), { balanceCents: 6_000, credits: 600 }));
+    await waitFor(() => expect(within(dialog).queryByTestId("credits-on-hold")).toBeNull());
+    reenter(dialog, "Nacho");
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Buy" })).toBeEnabled());
   });
 
   it("an unavailable credits price disables the Credits row with the reason; MANA is the choice for web3", async () => {
