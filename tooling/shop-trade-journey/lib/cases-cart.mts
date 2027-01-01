@@ -15,7 +15,7 @@ import { creditsOf, creditsOff, grantsOf, mockCardProblem } from "./credits.mts"
 import { fundsOf } from "./funding.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 import { signedGet, signedPost } from "./signed.mts";
-import { OFFERS, restage, stage, stagePrice } from "./stage.mts";
+import { OFFERS, restage, seesNoCredits, stage, stagePrice } from "./stage.mts";
 import { accepts, buysNew, buysWithCredits, either, inAnyOrder, letsSpendMana, MARKETPLACE, once, payment, STORE } from "./stops.mts";
 
 const TWO = "Two items and not three: a run that sends nothing can't top the wallets up, and theirs covers no more.";
@@ -167,24 +167,28 @@ async function gotEach(c: Context, x: Person, s: StepTools, sent: () => Hex[], i
 }
 
 const fillsAndPays = "fills the cart and pays";
+const STAGED_IF_FREE = "Without gas, staged: enough MANA to pay. Only this run's window sees it.";
+/** The MANA that the cart takes, whatever `x` holds: a run that sends nothing may find less. */
+const canPay = (c: Context, x: Person): Step[] => (c.gas ? [] : [seesFunds(c, x, String(5 * Math.max(1, Number(c.price))))]);
 const CART = variants("UC-07", "Pay for several items at once", [
   {
-    v: "a", title: "with MANA, first time", roles: { b: fillsAndPays }, missing: CREATOR_NOTICE, note: TWO, sends: "alone",
+    v: "a", title: "with MANA, first time", roles: { b: fillsAndPays }, missing: CREATOR_NOTICE, note: TWO, sends: "alone", staged: STAGED_IF_FREE,
     steps(c) {
       let items!: Item[];
-      return [manaPermission(c, c.b, STORE, "the Collection Store", false), filled(c, c.b, (i) => (items = i)), ...paysAll(c, c.b, () => items, true)];
+      return [...canPay(c, c.b), manaPermission(c, c.b, STORE, "the Collection Store", false), filled(c, c.b, (i) => (items = i)), ...paysAll(c, c.b, () => items, true)];
     },
   },
   {
-    v: "b", title: "with MANA, already authorized", roles: { a: fillsAndPays }, missing: CREATOR_NOTICE, note: TWO, sends: "alone",
+    v: "b", title: "with MANA, already authorized", roles: { a: fillsAndPays }, missing: CREATOR_NOTICE, note: TWO, sends: "alone", staged: STAGED_IF_FREE,
     steps(c) {
       let items!: Item[];
-      return [manaPermission(c, c.a, STORE, "the Collection Store", true), filled(c, c.a, (i) => (items = i)), ...paysAll(c, c.a, () => items, false)];
+      return [...canPay(c, c.a), manaPermission(c, c.a, STORE, "the Collection Store", true), filled(c, c.a, (i) => (items = i)), ...paysAll(c, c.a, () => items, false)];
     },
   },
   {
-    v: "c", title: "two copies of one item", roles: { a: fillsAndPays }, missing: CREATOR_NOTICE, sends: "alone",
+    v: "c", title: "two copies of one item", roles: { a: fillsAndPays }, missing: CREATOR_NOTICE, sends: "alone", staged: STAGED_IF_FREE,
     steps: (c) => [
+      ...canPay(c, c.a),
       manaPermission(c, c.a, STORE, "the Collection Store", true),
       {
         name: "A puts an item in the cart, and asks for one more", part: "given",
@@ -200,7 +204,7 @@ const CART = variants("UC-07", "Pay for several items at once", [
     ],
   },
   {
-    v: "d", title: "items sold in two ways, so two payments", roles: { a: fillsAndPays }, missing: CREATOR_NOTICE, sends: "alone",
+    v: "d", title: "items sold in two ways, so two payments", roles: { a: fillsAndPays }, missing: CREATOR_NOTICE, sends: "alone", staged: STAGED_IF_FREE,
     note: "One item is sold by the Collection Store and the other by a listing that its creator signed.",
     steps(c) {
       let listed!: ItemRow;
@@ -210,6 +214,7 @@ const CART = variants("UC-07", "Pay for several items at once", [
       const [fromStore, permission, listing]: Stops[] = [buysNew(c.a.address, [{ item: c.item, price: c.price }]), letsSpendMana(MARKETPLACE, c.price), listedFor(false)];
       const byItself = once(listedFor(true));
       return [
+        ...canPay(c, c.a),
         manaPermission(c, c.a, STORE, "the Collection Store", true),
         ...(c.gas ? [manaPermission(c, c.a, MARKETPLACE, "the marketplace", false)] : []),
         {
@@ -259,10 +264,16 @@ const CART = variants("UC-07", "Pay for several items at once", [
   },
   cartByCard("f", "short of Credits", (c, got) => filled(c, c.a, got)),
   {
-    v: "g", title: "signed out, so it asks to sign in and goes on", roles: { a: fillsAndPays }, signedOut: ["a"], missing: CREATOR_NOTICE, note: TWO, sends: "alone",
+    v: "g", title: "signed out, so it asks to sign in and goes on", roles: { a: fillsAndPays }, signedOut: ["a"], missing: CREATOR_NOTICE, note: TWO, sends: "alone", staged: STAGED_IF_FREE + " It sees no Credits either.",
     steps(c) {
       let items!: Item[];
       return [
+        ...canPay(c, c.a),
+        // The checkout goes on to hold Credits as soon as A is back, unless it knows by then that A has none.
+        ...(c.gas ? [] : [{
+          name: "A has no Credits", part: "given", actor: "Staged",
+          run: async () => seesNoCredits(c.a, await signedGet<object>(c.a.key, `${c.sites}/shop-api/v1/users/${lower(c.a.address)}/credits`)),
+        } satisfies Step]),
         manaPermission(c, c.a, STORE, "the Collection Store", true),
         filled(c, c.a, (i) => (items = i)),
         {

@@ -212,6 +212,10 @@ the data and its operations.
      run tries again. A write waits one attempt at most, never the whole of a
      long writer (an anti-wraparound vacuum, a bulk load).
 
+   A new table with a foreign key to a table that is already there takes the
+   same lock on it, in the same bounded attempts, and holds it until the commit
+   too.
+
    A view that is already there is replaced only when its definition changed.
    `migrate` creates the layout's text under another name, rolls that back and
    compares PostgreSQL's own text of the two, so a column a step added under a
@@ -8258,7 +8262,8 @@ operator must hear about (`shop/src/credits/alerts.rs`), one row per
     transaction;
   - `reversal_unmatched`, keyed the same: a reversal that matched no paid
     purchase yet, recorded and applied if the purchase is credited later, or
-    a full refund that ended the order it matched (`orderEnded`);
+    a full refund, or a lost dispute of the whole charge, that ended the
+    order it matched (`orderEnded`);
   - `purchase_settled`, keyed by salt: a credit's first use settled (not a
     replayed debit), in the settlement's transaction, with its lines from
     `authorization_lines` (the primary key's prefix).

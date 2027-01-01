@@ -1079,6 +1079,14 @@ pub(crate) fn render(kind: &str, payload: &Value, shop: &str) -> String {
                 text("reason"),
             )
         }
+        REVERSAL_UNMATCHED
+            if payload["orderEnded"] == true && payload["reason"] == "chargeback" =>
+        {
+            format!(
+                ":warning: *Dispute lost before it was credited* — PaymentIntent `{}` went back in full; its order ended, and nothing credits it",
+                text("paymentIntent").replace('`', "'"),
+            )
+        }
         REVERSAL_UNMATCHED if payload["orderEnded"] == true => format!(
             ":warning: *Refunded before it was credited* — PaymentIntent `{}` went back in full; its order ended, and nothing credits it",
             text("paymentIntent").replace('`', "'"),
@@ -1593,6 +1601,15 @@ mod unit_tests {
         assert_eq!(
             ended,
             ":warning: *Refunded before it was credited* — PaymentIntent `pi_1` went back in full; its order ended, and nothing credits it"
+        );
+        let lost = render(
+            REVERSAL_UNMATCHED,
+            &json!({ "paymentIntent": "pi_1", "reason": "chargeback", "orderEnded": true }),
+            SHOP,
+        );
+        assert_eq!(
+            lost,
+            ":warning: *Dispute lost before it was credited* — PaymentIntent `pi_1` went back in full; its order ended, and nothing credits it"
         );
     }
 

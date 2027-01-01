@@ -55,6 +55,7 @@ mod referral_slack;
 mod requests;
 pub(crate) mod voice;
 mod write_support;
+pub(crate) use write_support::finish_in_task;
 
 #[cfg(test)]
 pub(crate) mod test_names;
