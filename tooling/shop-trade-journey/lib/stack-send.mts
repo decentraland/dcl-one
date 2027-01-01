@@ -146,23 +146,35 @@ export function relayOrigin(origin: string, port: number) {
 // Direct TLS to the newly built gateway, no proxy, redirects, retries or browser.
 async function exchange(port: number, ca: Buffer, body?: unknown) {
   const origin = relayOrigin("https://127.0.0.1:" + port, port);
+  let timer: NodeJS.Timeout;
   return new Promise<Record<string, unknown>>((resolve, reject) => {
     const fail = () => reject(Error("Local Shop did not confirm the request"));
     const req = request(origin + (body ? relayPath : "/contracts/addresses.json"), {
       ca, agent: false, rejectUnauthorized: true, method: body ? "POST" : "GET",
       headers: { "content-type": "application/json" },
     }, res => {
-      let text = "";
-      res.setEncoding("utf8").on("data", chunk => {
-        text += chunk;
-        if (text.length > 256_000) res.destroy();
+      let size = 0;
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > 256_000) {
+          reject(Error("Local Shop response too large"));
+          res.destroy();
+          return;
+        }
+        chunks.push(chunk);
       }).on("error", fail).on("end", () => {
         if (res.statusCode !== 200 || !res.complete) return fail();
-        try { resolve(JSON.parse(text)); } catch { fail(); }
+        try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))); } catch { fail(); }
       });
     });
-    req.on("error", fail).setTimeout(40_000, () => req.destroy()).end(body ? JSON.stringify(body) : undefined);
-  });
+    // One deadline, including an incomplete or continuously streaming response.
+    timer = setTimeout(() => {
+      reject(Error("Local Shop request timed out"));
+      req.destroy();
+    }, 40_000);
+    req.on("error", fail).end(body ? JSON.stringify(body) : undefined);
+  }).finally(() => clearTimeout(timer));
 }
 
 export async function writeGate(life: Lifetime, lane: Lane) {
