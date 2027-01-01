@@ -11766,10 +11766,10 @@ pass claims the projection again and acts.
 
   A pass that stops, or loses its lease, does not stop the statement that it
   sent, while its process keeps the connection. PostgreSQL can go on with it
-  for up to 3,600 s, and for NFT and sales the cursor row stays locked. The
-  next owner cannot claim the projection then: its passes log "claiming the
-  projection on the lease's session" with a lock timeout. Find the session
-  that holds the row:
+  for up to 3,600 s, with its locks. For NFT and sales these include the
+  cursor row, so the next owner cannot claim the projection: its passes log
+  "claiming the projection on the lease's session" with a lock timeout. Find
+  the session that holds the row:
 
   ```sql
   SELECT a.pid, a.client_addr, now() - a.xact_start AS age, a.state, left(a.query, 80) AS query
@@ -11777,11 +11777,26 @@ pass claims the projection again and acts.
    WHERE c.indexer = '<indexer>' AND c.network = '<network>';
   ```
 
-  Only the holder of the lease claims. If its claims keep failing and the
-  same `pid` stays, the owner of that session is gone. Cancel the statement
-  with `SELECT pg_cancel_backend(<pid>);`, as the same role or as one with
-  `pg_signal_backend`. PostgreSQL rolls the whole cleanup back and the rebuild
-  request stays, so the new owner's next pass starts the cleanup again.
+  The other indexes delete before they lock that row, so the next owner
+  claims. Its own cleanup then waits for the old one and fails after 60 s.
+  Its passes log "the projection's cleanup for its rebuild", or "undoing the
+  reorged range" in a recovery, with a lock timeout. While such a pass waits,
+  find the session it waits for:
+
+  ```sql
+  SELECT left(w.query, 60) AS waiting, b.pid, b.client_addr, now() - b.xact_start AS age,
+         b.state, left(b.query, 80) AS query
+    FROM pg_stat_activity w CROSS JOIN LATERAL unnest(pg_blocking_pids(w.pid)) AS blocker(pid)
+    JOIN pg_stat_activity b ON b.pid = blocker.pid
+   WHERE w.datname = current_database() AND w.wait_event_type = 'Lock';
+  ```
+
+  Only the holder of the lease claims and cleans up. If its passes keep
+  failing and the same `pid` stays, the owner of that session is gone. Cancel
+  the statement with `SELECT pg_cancel_backend(<pid>);`, as the same role or
+  as one with `pg_signal_backend`. PostgreSQL rolls the whole cleanup back and
+  the rebuild request stays, so the new owner's next pass starts the cleanup
+  again.
 
   After the cleanup, the index walks and folds again; the other network and
   the other projections are untouched. Trade events also drop their derived verdict
