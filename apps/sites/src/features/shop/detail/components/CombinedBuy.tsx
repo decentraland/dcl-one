@@ -25,6 +25,7 @@ import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { authorizeUsdCredit, cancelUsdIntents } from "@shop/credits/credits";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { readCreditsAgain } from "../../credits/hooks";
+import { noteEndedCredits } from "@shop/credits/endedCredits";
 import { noteSpentCredits } from "@shop/credits/spentCredits";
 import { pageLocalStorage } from "@web-core/pageStorage";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
@@ -103,7 +104,7 @@ type CombinedPhase =
   | { kind: "success"; txHash: string | null }
   | { kind: "pending" }
   /** `final`: trying again now meets the same (the listing ended), so only closing is offered. */
-  | { kind: "error"; message: string; held?: HeldItem; final?: boolean };
+  | { kind: "error"; message: string; held?: HeldItem; final?: boolean; /** A run of this dialog that ended with nothing sent. */ tried?: true };
 
 /** Another item whose purchase holds this one back, as its record names it, and its page, where it can be checked again. */
 export type HeldItem = { name: string; href: string };
@@ -804,7 +805,10 @@ export function useCombinedBuy({
         holdConfirming({ at: Date.now(), attempt, txHash: sentHash, chainId: sentChain, creditId, creditExpiresAt, sale: kept.sale, itemName });
         return;
       }
-      if (creditId && !guard.current.mayBeConsumed(creditId)) await cancelUsdIntents([creditId], ctx.client).catch(() => 0);
+      if (creditId && !guard.current.mayBeConsumed(creditId)) {
+        noteEndedCredits([creditId]);
+        await cancelUsdIntents([creditId], ctx.client).catch(() => 0);
+      }
       const message =
         e instanceof SplitNotRecorded
           ? NOT_RECORDED
@@ -835,7 +839,7 @@ export function useCombinedBuy({
         setPhase({ kind: "pending" });
         return;
       }
-      setPhase({ kind: "error", message, final: overFor(e) });
+      setPhase({ kind: "error", message, final: overFor(e), tried: true });
     } finally {
       if (!bought) readCreditsAgain(qc);
     }
@@ -869,7 +873,7 @@ export function useCombinedBuy({
       setUnsent(null);
       if (cleared === "replaced") return;
       setSent(null);
-      setPhase({ kind: "error", message: unsent.message });
+      setPhase({ kind: "error", message: unsent.message, tried: true });
       return;
     }
     const settled = await settleSplitHold(record, { account, reader: services.reader, client: services.client, finalizedTime });
