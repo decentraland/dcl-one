@@ -2144,7 +2144,8 @@ pub async fn sync_range(
 
 /// Compares the cursor block's recorded hash with the chain's. A cursor
 /// without one (a row from before the hash was kept, or just rewound to
-/// the start block) records the chain's. On a match, a missing or stale
+/// the start block) records the chain's, once a second read repeats it: the
+/// next passes judge a reorg by it. On a match, a missing or stale
 /// checkpoint moves to [`CHECKPOINT_DEPTH_BLOCKS`] below the cursor: that
 /// block's chain hash, read between two reads of the cursor block that
 /// both still answer the recorded hash, so it is the ancestor of what was
@@ -2184,6 +2185,19 @@ async fn check_cursor_block(
         return Ok(None);
     };
     let header = rpc.block_header(last_height).await?;
+    if stored
+        .as_ref()
+        .is_none_or(|stored| !stored.eq_ignore_ascii_case(&header.hash))
+    {
+        // One read on another hash may come from another node.
+        let again = rpc.block_header(last_height).await?;
+        if !again.hash.eq_ignore_ascii_case(&header.hash) {
+            return Err(IndexError::Rpc(format!(
+                "block {last_height} answered two hashes, {} and {}; nothing was written",
+                header.hash, again.hash
+            )));
+        }
+    }
     match stored {
         None => {
             sqlx::query(
@@ -2231,14 +2245,6 @@ async fn check_cursor_block(
             Ok(None)
         }
         Some(stored) => {
-            // One read on another hash may come from another node.
-            let again = rpc.block_header(last_height).await?;
-            if !again.hash.eq_ignore_ascii_case(&header.hash) {
-                return Err(IndexError::Rpc(format!(
-                    "block {last_height} answered two hashes, {} and {}; nothing was rewound",
-                    header.hash, again.hash
-                )));
-            }
             let mut to = (row_block(settings.start_block) - 1, None);
             if let (Some(block), Some(hash)) = (checkpoint_block, checkpoint_hash)
                 && block < last_block

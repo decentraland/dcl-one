@@ -454,8 +454,8 @@ is safe only when the guarded cursor update is sufficient.
 without changing rights. Each pass first requires the endpoint's chain ID to
 match the configured network, before a replay, a rewind or any other write.
 Another chain's block hashes would otherwise look like a deep reorg.
-A cursor block with another hash is read again, and only two equal answers
-start a rewind. Two different ones fail the pass.
+A cursor block with another hash, or with none stored yet, is read again. Only
+two equal answers start a rewind or are stored. Two different ones fail the pass.
 LAND verifies registry identity, history, branch,
 coverage and freshness according to the consumer. The [reader contracts](../../services/catalyst/land-authz/src/lib.rs)
 allow ten minutes for public queries and 330 seconds for scene rewards.

@@ -2722,6 +2722,41 @@ async fn one_stray_header_of_the_cursor_block_leaves_the_index_untouched() {
     db.drop().await;
 }
 
+/// A replay leaves its first cursor block without a stored hash. Stored from
+/// one node on another branch, it would make the chain's own hash a reorg.
+#[tokio::test]
+async fn one_stray_header_at_the_start_of_a_replay_deletes_nothing() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (chain, total_logs) = fixture_chain();
+    let url = serve(chain.clone()).await;
+    let state = |replay_from_block| {
+        let settings = Settings {
+            rpc_url: Some(url.clone()),
+            index_enabled: true,
+            requests_per_pass: 1_000,
+            replay_from_block,
+            ..Settings::for_tests()
+        };
+        state_over(db.pool.clone(), settings)
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let published = indexer::run_pass(&state(None), &ctx).await.unwrap();
+    assert!(published.published);
+    let replay = state(Some(START + 600));
+    *chain.stray_hashes.lock() = vec![forked_hash(START + 599)];
+    let first = indexer::run_pass(&replay, &ctx).await;
+    assert!(chain.stray_hashes.lock().is_empty(), "the stray was read");
+    let second = indexer::run_pass(&replay, &ctx).await.unwrap();
+    assert!(second.reorg_rewound_to.is_none(), "{second:?}");
+    assert!(second.published, "{second:?}");
+    assert_eq!(event_count(&db.pool).await, total_logs as i64);
+    let error = format!("{:#}", first.unwrap_err());
+    assert!(error.contains("two hashes"), "{error}");
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn the_indexer_catches_up_under_a_budget_resumes_after_a_kill_and_publishes_within_the_head_lag()
  {
