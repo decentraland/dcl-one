@@ -1414,8 +1414,8 @@ describe("AcceptOfferDialog", () => {
       fireEvent.click(screen.getByRole("button", { name: "Accept offer" }));
       await screen.findByTestId("shop-accept-blocked");
       listings = () => [];
-      fireEvent.focus(window);
-      await screen.findByTestId("shop-accept-confirm");
+      const looking = setInterval(() => fireEvent.focus(window), 20);
+      await screen.findByTestId("shop-accept-confirm").finally(() => clearInterval(looking));
       wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("User rejected the request."), { code: 4001 }));
       await accept();
       expect((await screen.findByRole("alert")).textContent).toBe("The offer wasn't accepted. The request was cancelled.");
