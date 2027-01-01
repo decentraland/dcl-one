@@ -11579,8 +11579,9 @@ A pass commits its windows before it folds and publishes them, so
 the publication (`published_sql_on`, `fresh_fold_on`) in the snapshot it reads
 its rows in, and says what the walk's later events mean for it:
 - a history bounds its rows by `folded_block`;
-- what a payment acts on (a trade's verdict, a legacy order) is withheld while
-  the log holds a later event that could change it;
+- what a payment acts on (a trade's open verdict, a legacy order) is withheld
+  while the log holds a later event that could change it. An open verdict that
+  waits for a refold (`folded_block = -1`) is withheld too;
 - an ownership check or a display reads the folded rows, which can be as old as
   the publication.
 

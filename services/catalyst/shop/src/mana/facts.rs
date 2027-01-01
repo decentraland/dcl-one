@@ -427,10 +427,12 @@ pub async fn load_trade(
 }
 
 /// The trade-events verdict of a stored trade, when its network is published
-/// on `chain_id` (the settlement book's chain). While the walk is ahead of
-/// the publication a trade over for good stays so, and any other verdict
-/// needs no unfolded event that could change it
-/// ([`trade_events::listable_on_chain_sql`]): else no verdict.
+/// on `chain_id` (the settlement book's chain). A closed verdict stands: a
+/// trade signed ahead of an index can read `cancelled` until the raise it
+/// waits for is folded. An open one that waits for a refold is withheld, and
+/// so is one that an unfolded event could change
+/// ([`trade_events::listable_on_chain_sql`]). A trade with no verdict row
+/// reads open once every event is folded.
 pub async fn trade_verdict(
     pool: &PgPool,
     net: ChainNet,
@@ -444,9 +446,9 @@ pub async fn trade_verdict(
                      WHEN s.status = 'open' AND s.digest_failed_at IS NOT NULL THEN 'unverifiable' \
                      ELSE s.status END, COALESCE(s.executions, 0) \
          FROM shop.chain_cursor c \
-         LEFT JOIN shop.trade_chain_state s ON s.trade_id = $1::uuid AND s.folded_block >= 0 \
+         LEFT JOIN shop.trade_chain_state s ON s.trade_id = $1::uuid \
          WHERE c.indexer = '{indexer}' AND c.network = $2 AND {published} \
-           AND (s.status <> 'open' OR {caught_up} \
+           AND (s.status <> 'open' OR (COALESCE(s.folded_block, 0) >= 0 AND {caught_up}) \
                 OR EXISTS (SELECT 1 FROM shop.trades t WHERE t.id = $1::uuid AND {listable}))",
         indexer = chain_walk::INDEXER_TRADE_EVENTS,
         published = published_sql_on("c", "$3", chain_id, chain_id),

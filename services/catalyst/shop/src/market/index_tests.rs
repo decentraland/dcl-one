@@ -11121,6 +11121,63 @@ async fn a_quoted_trade_keeps_its_verdict_until_an_unfolded_event_touches_it() {
     db.drop().await;
 }
 
+/// An open verdict that waits for a refold is withheld: its cancellation may
+/// already be in the log. A closed one stays closed, and a trade with no
+/// verdict yet reads open.
+#[tokio::test]
+async fn a_quoted_trade_waiting_for_a_refold_has_no_open_verdict() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let market = trade_events::marketplaces(ChainNet::Matic)[2].0;
+    let (id, _) = seed_trade(
+        &db.pool,
+        "public_nft_order",
+        ALICE,
+        market,
+        1,
+        0,
+        (3, "0x00000000000000000000000000000000000000c1", "1"),
+        (1, ZERO, "1"),
+    )
+    .await;
+    trade_events::tests::publish_cursors(&db.pool).await;
+    for (row, expected) in [
+        (None, Some("open")),
+        (Some(("open", 0, false)), Some("open")),
+        (Some(("open", 0, true)), Some("unverifiable")),
+        (Some(("open", -1, false)), None),
+        (Some(("open", -1, true)), None),
+        (Some(("sold", -1, false)), Some("sold")),
+        (Some(("cancelled", -1, false)), Some("cancelled")),
+    ] {
+        sqlx::raw_sql("DELETE FROM shop.trade_chain_state")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        if let Some((status, block, failed)) = row {
+            sqlx::query(
+                "INSERT INTO shop.trade_chain_state (trade_id, network, status, folded_block, digest_failed_at) \
+                 VALUES ($1::uuid, 'matic', $2, $3, CASE WHEN $4 THEN timezone('UTC', now()) END)",
+            )
+            .bind(&id)
+            .bind(status)
+            .bind(block)
+            .bind(failed)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        }
+        let (verdict, ready) =
+            crate::mana::facts::trade_verdict(&db.pool, ChainNet::Matic, 137, &id)
+                .await
+                .unwrap();
+        assert_eq!(ready, expected.is_some(), "{row:?}");
+        assert_eq!(verdict.map(|v| v.0).as_deref(), expected, "{row:?}");
+    }
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn enabled_roles_register_market_dispatchers() {
     let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default());
