@@ -1,3 +1,4 @@
+import Debt
 import Wallet
 import WalletPasses
 open Wallet
@@ -31,32 +32,61 @@ private def pledges : IO Unit := do
             else if maxLive ≤ live s then s!"live {left}" else s!"insufficient {left}"
           IO.println s!"pledge\t{balance} {list (holds.map toString)} {debt} {charge}\t{answer}"
 
--- Whether the sweep ends a hold: the credit's expiry, the fold's time, the
--- clock, the manager it was signed for, its state and whether a use is read.
+-- Whether the sweep ends a hold: the credit's expiry, the time of the block that
+-- the fold closes, the clock, the manager it was signed for, its state and whether a
+-- use is read. `unfolded` is a closed block whose fold a replay took back.
 private def sweeps : IO Unit := do
-  let row (folded : Option Nat) (now : Nat) (manager : String) (status : Status)
+  let row (closed : Option Nat) (now : Nat) (manager : String) (status : Status)
       (withheld used : Bool) : IO Unit := do
     let c : Credit := { charge := 10, expires := 100, withheld, status,
                         uses := if used then [readUse 0] else [] }
     -- fold_bound_sql: a credit that names no manager is of the cursor's
-    let bound := if manager = "own" ∨ manager = "none" then folded else none
-    let after := if lapses rules bound now c then lapsed c else status
-    IO.println s!"sweep\t{c.expires} {opt folded} {now} {manager} {name status} {yes withheld} {yes used}\t{name after}"
-  for folded in [none, some 99, some 100, some 101] do
+    let folded := if manager = "own" ∨ manager = "none" then closed.map (· + reread) else none
+    let after := if lapses rules folded now c then lapsed c else status
+    IO.println s!"sweep\t{c.expires} {opt closed} {now} {manager} {name status} {yes withheld} {yes used}\t{name after}"
+  for closed in [none, some 99, some 100, some 101] do
     for now in [99, 100, 101] do
       for status in [Status.authorized, .retired] do
         for manager in ["own", "none", "other"] do
           for withheld in [false, true] do
-            row folded now manager status withheld false
-        row folded now "own" status false true
+            row closed now manager status withheld false
+        row closed now "own" status false true
   for status in [Status.authorized, .retired] do
-    row (some 101) 101 "unindexed" status false false
-    row (some 101) 101 "unindexed" status true false
+    for manager in ["unindexed", "unfolded"] do
+      row (some 101) 101 manager status false false
+      row (some 101) 101 manager status true false
   for status in [Status.consumed, .expired, .released] do
     row (some 101) 101 "own" status false false
 
+private def debtStatus : Status → Debt.Status
+  | .authorized => .authorized
+  | .retired => .retired
+  | .consumed => .consumed
+  | .expired => .expired
+  | .released => .released
+
+-- The same settlement in `Debt`, at 1 USD per MANA: what is debited, what stays
+-- unpaid and the balance, none when it is refused.
+private def inDebt (balance : Int) (others : Nat) (status : Status) (above : Nat) :
+    Option (Nat × Nat × Int) :=
+  let wei (cents : Nat) : Int := cents * 10^16
+  let terms (cents : Nat) : Price.Terms :=
+    { cents, amount := wei 100000, rate := some (10^18), decimals := some 18 }
+  let later := status = .consumed
+  let spent (cents : Nat) : Price.Spent := ⟨wei cents, some (wei 100)⟩
+  let c : Debt.Credit := {
+    terms := terms 100, status := debtStatus status, unpaid := 0
+    rows := if later then [(0, some (spent 100))] else []
+    keys := if later then [.purchase] else []
+    pending := [⟨1, spent (if later then above else 100 + above)⟩] }
+  let other : Debt.Credit := ⟨terms others, .authorized, [], 0, [], []⟩
+  let w : Debt.Wallet := ⟨balance, if others = 0 then [c] else [c, other]⟩
+  (Debt.settle? w (.use 0 1)).bind fun v => v.credits.head?.map fun d =>
+    ((balance - v.balance).toNat, d.unpaid * 10, v.balance)
+
 -- What settling one use does: the balance, what other credits hold, the credit's
 -- state, its charge, and the headroom of a first use or the price of a later one.
+-- `Wallet` and `Debt` have to agree on it.
 private def settlements : IO Unit := do
   for status in [Status.authorized, .retired, .expired, .released, .consumed] do
     for others in [0, 50] do
@@ -70,14 +100,19 @@ private def settlements : IO Unit := do
           let k := if later then 1 else 0
           let s := settle { balance, credits := [c, { charge := others, expires := 9 }] } 0 k
           for d in s.credits.take 1 do
+            let own := if d.uses[k]?.any (·.phase = .settled) then
+              some (d.paid - c.paid, d.unpaid, s.balance) else none
+            if own ≠ inDebt balance others status above then
+              throw <| IO.userError s!"Debt differs: {balance} {others} {name status} {above}"
             let answer :=
               if d.uses[k]?.any (·.phase = .settled) then s!"{d.paid - c.paid} {d.unpaid}" else "refused"
             IO.println s!"settle\t{balance} {others} {name status} {c.charge} {above}\t{answer} {name d.status} {s.balance}"
 
 -- The logs each pass finds unpaid: uses of empty wallets, and passes of two
--- processes up to a finalized block. A process starts again (`r`), a pass runs
--- with writes off (`o`), or a log left out before is found (`+`). Then every
--- wallet can pay, and process 1 settles what is left in one pass.
+-- processes up to a finalized block. A pass of the other process takes the lease
+-- first. A process starts again (`r`), a pass runs with writes off (`o`), or a log
+-- left out before is found (`+`). Then every wallet can pay, and process 1 settles
+-- what is left in one pass.
 private inductive Turn where
   | pass (p : Nat) (target : Int)
   | off (target : Int)
@@ -92,19 +127,20 @@ private def Turn.show : Turn → String
 
 private def turns (blocks : List Int) (ts : List Turn) : List Nat × Nat :=
   let logs := blocks.map fun b => (⟨b, 0⟩ : WalletPasses.Log)
+  let fold := fun s p target pays =>
+    let s := if p = s.holder then s else WalletPasses.step s (.lease p)
+    let s := WalletPasses.step s (.window target logs)
+    (s, WalletPasses.step s (.fold p target pays WalletPasses.all true true))
   let go := fun (s, seen) (t : Turn) => match t with
     | .restart p => (WalletPasses.step s (.restart p), seen)
     | .found b => (WalletPasses.step s (.found ⟨b, 1⟩), seen)
     | .off target => (WalletPasses.step s (.window target logs), seen)
     | .pass p target =>
-      let s := WalletPasses.step s (.window target logs)
-      let tried := (s.owed.filter (WalletPasses.tries s p target)).length
-      let s := WalletPasses.step s (.fold p target (fun _ => false) WalletPasses.all true)
-      (WalletPasses.step s (.publish target), seen ++ [tried])
-  let (s, seen) := ts.foldl go (({ last := 999 } : WalletPasses.Index), [])
-  let s := WalletPasses.step s (.window 4100 logs)
-  let t := WalletPasses.step s (.fold 1 4100 (fun _ => true) WalletPasses.all true)
-  (seen, s.owed.length - t.owed.length)
+      let (before, after) := fold s p target WalletPasses.none'
+      (after, seen ++ [(before.owed.filter (WalletPasses.tries before p target)).length])
+  let (s, seen) := ts.foldl go (({} : WalletPasses.Index), [])
+  let (before, after) := fold s 1 4100 WalletPasses.all
+  (seen, before.owed.length - after.owed.length)
 
 private def passes : IO Unit := do
   let sequences : List (List Turn) := [
@@ -114,8 +150,9 @@ private def passes : IO Unit := do
     [.pass 0 2000, .off 2100, .pass 0 4000],
     [.off 2000, .pass 0 2100, .off 4000, .pass 0 4000],
     [.pass 0 2000, .pass 0 1950, .pass 0 2100],
-    [.pass 0 2000, .pass 1 1700, .pass 0 2100, .pass 1 2100],
+    [.pass 0 2000, .pass 1 1880, .pass 0 2100, .pass 1 2100],
     [.pass 0 2000, .found 1950, .pass 0 2100, .pass 0 4000],
+    [.pass 0 2000, .pass 0 1880, .pass 0 2100, .restart 0, .pass 0 2100],
     [.pass 0 2000, .pass 1 2000, .found 1873, .pass 1 2100, .pass 0 4000]]
   for blocks in ([[1000], [1872], [1000, 1872, 1873], [1999, 2000, 2001], [1900, 3999]] :
       List (List Int)) do
@@ -134,6 +171,7 @@ private inductive Call where
   | use (i block v : Nat)
   | late (i block v first : Nat)
   | fold (block : Nat)
+  | replay
   | sweep (now : Nat)
   | settle
 
@@ -144,19 +182,25 @@ private def Call.show : Call → String
   | .cancel i => s!"cancel:{i}"
   | .use i b v | .late i b v _ => s!"use:{i}:{b}:{v}"
   | .fold b => s!"fold:{b}"
+  | .replay => "replay"
   | .sweep n => s!"sweep:{n}"
   | .settle => "settle"
 
 private def head (v : Nat) := (v - 10) * 10
 
 -- settle_fenced: the unsettled uses in the order of the chain, then the headroom
--- that earlier passes left unpaid.
-private def pass (s : State) : List Event :=
-  let uses := s.credits.zipIdx.flatMap fun (c, i) => c.uses.zipIdx.map fun (u, k) => (c, u, i, k)
-  let sorted := uses.mergeSort fun (_, a, _) (_, b, _) => decide (a.block ≤ b.block)
-  (sorted.filter fun (_, u, _) => u.phase = .read).map (fun (_, _, i, k) => .settle i k) ++
-    (sorted.filter fun (c, u, _) => u.phase = .settled ∧ 0 < c.unpaid).map
-      fun (_, _, i, k) => .settle i k
+-- that earlier passes left unpaid. Once the balance refuses one, the rest waits.
+private def pass (s : State) : State :=
+  let uses := s.credits.zipIdx.flatMap fun (c, i) => c.uses.zipIdx.map fun (u, k) => (u, i, k)
+  let unpaid := s.credits.zipIdx.flatMap fun (c, i) =>
+    if c.unpaid = 0 then [] else (c.uses.zipIdx.filter (·.1.phase = .settled)).take 1 |>.map
+      fun (u, k) => (u, i, k)
+  let sort (l : List (Use × Nat × Nat)) := l.mergeSort fun (a, _) (b, _) => a.block ≤ b.block
+  let attempts := sort (uses.filter (·.1.phase = .read)) ++ sort unpaid
+  (attempts.foldl (fun (s, short) (_, i, k) =>
+    if short then (s, short) else
+      let after := settle s i k
+      (after, decide (after = s))) (s, false)).1
 
 private def run' (s : State) (events : List Event) : State := events.foldl (step rules) s
 
@@ -173,8 +217,9 @@ private def call (s : State) : Call → State
     let u : Use := { block, above := head v + first * 10 - head first, phase := .read }
     onCredit s i (fun _ => true) fun c => { c with uses := u :: c.uses }
   | .fold block => step rules s (.publish block)
+  | .replay => step rules s .replay
   | .sweep now => (List.range s.credits.length).foldl (fun s i => step rules s (.sweep i now)) s
-  | .settle => run' s (pass s)
+  | .settle => pass s
 
 private def wallets : IO Unit := do
   let row (calls : List Call) : IO Unit := do
@@ -193,13 +238,26 @@ private def wallets : IO Unit := do
                   (if reversed then [.chargeBack 100] else []) ++
                   (if early then [.settle] else []) ++ [.reserve 50 90] ++
                   (if again then [.use 0 30 3] else []) ++
-                  [.fold 60, .sweep 60, .settle, .topUp 100, .settle]
+                  [.fold 200, .sweep 200, .settle, .topUp 100, .settle]
   for (first, v) in [(5, 5), (13, 5), (13, 12), (5, 13)] do
     for more in [0, 100] do
       row [.topUp 100, .reserve 100 50, .use 0 30 first, .settle, .topUp more, .late 0 20 v first,
         .reserve 50 90, .settle]
       row [.topUp 100, .reserve 100 50, .use 0 30 first, .settle, .late 0 20 v first,
         .use 0 40 2, .topUp more, .settle, .reserve 10 90]
+
+  -- Two credits, and a balance that covers the debit of the later one alone.
+  for (first, second) in [(20, 30), (30, 20)] do
+    for back in [50, 100, 150] do
+      for v in [5, 13] do
+        let calls := [.topUp 150, .reserve 100 50, .reserve 50 90, .use 0 first v, .use 1 second 5,
+          .chargeBack back, .settle]
+        row calls
+        row (calls ++ [.topUp 50, .settle])
+        row (calls ++ [.topUp 150, .settle])
+  -- A hold past its expiry, by the block that the fold closes.
+  for calls in ([[.fold 177], [.fold 178], [.fold 178, .replay]] : List (List Call)) do
+    row ([.topUp 100, .reserve 100 50] ++ calls ++ [.sweep 200])
 
 def main : IO Unit := do
   pledges

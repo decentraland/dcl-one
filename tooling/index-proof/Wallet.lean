@@ -13,14 +13,17 @@ One Credits wallet, its credits and their uses on the chain.
   although their hold had ended. `short` is exactly what the uses cost above the
   charges and is not debited (`Good.exact`): the headroom left unpaid and every
   use not settled.
-* `withinToppedUp`: given that the fold has read every use up to its block, that
-  last part is zero, and `short` is at most each credit's signed value and one
+* `withinToppedUp`: given that no use is found below the last `reread` blocks of a
+  published fold, that last part is zero, and `short` is at most each credit's signed value and one
   credit for each of its uses. So with every use settled and no headroom unpaid,
   the uses cost at most what was topped up. `Debt.pays` is about getting there: a
   wallet that can pay is debited for each use and each headroom left unpaid.
-* `pastExpiry`: given that the fold has read every use up to its block, the sweep
-  ends the hold of a credit that was handed out only past its expiry: no use of
-  it exists, read or not, and no later block accepts one.
+* `pastExpiry`: given the same, the sweep ends the hold of a credit that was handed
+  out only past its expiry: no use of it exists, read or not, and no later block
+  accepts one. `foldTime` is why the time of the fold itself is too late a bound.
+
+Waiting for #6384: what a wallet owes, and the hold that a use keeps.
+Waiting for #6414: the sweep's bound, `closed_block_time`; `main` takes the fold's time.
 
 Also assumed: block times never go back; the chain adds no use at or below a
 published block, nor of a signature still withheld; the contract keeps a credit's
@@ -126,22 +129,28 @@ def owes (s : State) : Nat := total owed s.credits
 def live (s : State) : Nat := s.credits.countP (·.status.live)
 def spendable (s : State) : Int := s.balance - held s - owes s
 
-/-- The chain's block times, and the guards. Each `false` takes one away, for the
-counterexamples. -/
+-- REREAD_BLOCKS: a pass reads the last blocks again for uses that it missed
+def reread : Nat := 128
+
+/-- The chain's block times, and the guards. Each `false`, and a `margin` of 0, takes
+one away, for the counterexamples. -/
 structure Rules where
   time : Nat → Nat
   -- fold_bound_sql: the sweep waits for the index, not for the clock alone
   waits : Bool := true
+  -- closed_block: the sweep's bound is that far below the fold
+  margin : Nat := reread
   -- expiry_ctes: a credit with a use in `credits.usages` keeps its hold
   keeps : Bool := true
   -- owed_cents: what the wallet owes is not spendable
   debts : Bool := true
-  -- a published fold has read every use up to its block
+  -- a published fold has read every use but some of the last `reread` blocks
   complete : Bool := true
 
 structure Rules.Sound (r : Rules) : Prop where
   ordered : ∀ a b, a ≤ b → r.time a ≤ r.time b
   waits : r.waits = true
+  margin : r.margin = reread
   keeps : r.keeps = true
   complete : r.complete = true
 
@@ -152,11 +161,11 @@ def grants (r : Rules) (s : State) (charge : Nat) : Bool :=
   !s.blocked && decide (live s < maxLive) &&
     decide ((charge : Int) ≤ s.balance - held s - if r.debts then owes s else 0)
 
--- expiry_ctes: `expires_at <= LEAST(now, folded_block_time)`, and by the clock for
+-- expiry_ctes: `expires_at <= LEAST(now, closed_block_time)`, and by the clock for
 -- a signature that never left. No fold, or another manager's, is `-infinity`.
 def lapses (r : Rules) (folded : Option Nat) (now : Nat) (c : Credit) : Bool :=
   c.status.live && decide (c.expires ≤ now) &&
-    (c.withheld || !r.waits || folded.any fun b => decide (c.expires ≤ r.time b)) &&
+    (c.withheld || !r.waits || folded.any fun b => decide (c.expires ≤ r.time (b - r.margin))) &&
     (!r.keeps || c.uses.all (·.phase == .mined))
 
 def lapsed (c : Credit) : Status :=
@@ -214,6 +223,8 @@ inductive Event where
   /-- The index stores the use. -/
   | read (i k : Nat)
   | publish (block : Nat)
+  /-- A replay takes the fold back and keeps the uses read. -/
+  | replay
   | sweep (i now : Nat)
   | settle (i k : Nat)
 
@@ -247,8 +258,9 @@ def step (r : Rules) (s : State) : Event → State
       { c with uses := mark .read k c.uses }
   | .publish block =>
     if !r.complete || s.credits.all fun c => c.uses.all fun u =>
-        u.phase != .mined || decide (block < u.block)
+        u.phase != .mined || decide (block - reread < u.block)
     then { s with folded := some block, final := max s.final block } else s
+  | .replay => { s with folded := none }
   | .sweep i now => onCredit s i (lapses r s.folded now) fun c => { c with status := lapsed c }
   | .settle i k => settle s i k
 
@@ -262,7 +274,8 @@ structure Good (r : Rules) (final : Nat) (folded : Option Nat) (c : Credit) : Pr
   capped : extra c ≤ c.cap + 10 * c.uses.length
   secret : c.withheld = true → c.uses = []
   early : ∀ u ∈ c.uses, r.time u.block < c.expires
-  known : r.Sound → ∀ b, folded = some b → ∀ u ∈ c.uses, u.phase = .mined → b < u.block
+  known : r.Sound → ∀ b, folded = some b → ∀ u ∈ c.uses, u.phase = .mined →
+    b - reread < u.block
   ended : r.Sound → c.status.ended = true →
     c.uses = [] ∧ (c.withheld = true ∨ c.expires ≤ r.time final)
 
@@ -342,20 +355,21 @@ theorem Good.turn (h : Good r final folded c) {status : Status} (on : c.status.l
     h.early, h.known, ends⟩, rfl, ?_⟩
   simp only [hold, on, ite_true]; split <;> omega
 
-/-- Before the sweep ends a hold, the fold's time has reached the expiry: no use
-is left, and no later block accepts one. -/
+/-- Before the sweep ends a hold, the newest block that no pass reads again has
+reached the expiry: no use is left, and no later block accepts one. -/
 theorem Good.past (h : Good r final folded c) (sound : r.Sound) (shown : c.withheld = false)
     {now : Nat} (ends : lapses r folded now c = true) :
-    c.uses = [] ∧ ∃ b, folded = some b ∧ ∀ block, b ≤ block → c.expires ≤ r.time block := by
-  simp only [lapses, shown, sound.waits, sound.keeps, Bool.and_eq_true, Bool.or_eq_true,
+    c.uses = [] ∧ ∃ b, folded = some b ∧
+      ∀ block, b - reread ≤ block → c.expires ≤ r.time block := by
+  simp only [lapses, shown, sound.waits, sound.margin, sound.keeps, Bool.and_eq_true, Bool.or_eq_true,
     Bool.not_true, Bool.false_eq_true, false_or, Option.any_eq_true, decide_eq_true_eq,
     List.all_eq_true, beq_iff_eq] at ends
   obtain ⟨⟨_, b, at', past⟩, unread⟩ := ends
   refine ⟨List.eq_nil_iff_forall_not_mem.mpr fun u hu => ?_, b, at', fun block le => ?_⟩
-  · have := sound.ordered b u.block (Nat.le_of_lt (h.known sound b at' u hu (unread u hu)))
+  · have := sound.ordered (b - reread) u.block (Nat.le_of_lt (h.known sound b at' u hu (unread u hu)))
     have := h.early u hu
     omega
-  · exact Nat.le_trans past (sound.ordered b block le)
+  · exact Nat.le_trans past (sound.ordered (b - reread) block le)
 
 theorem settled (h : Kept r s) (i k : Nat) : Kept r (settle s i k) := by
   unfold settle
@@ -400,6 +414,10 @@ theorem keptStep (h : Kept r s) (e : Event) : Kept r (step r s e) := by
     exact ⟨by simp only [step]; omega, by simp only [step]; omega,
       by simp only [step, held] at *; omega, h4, h5⟩
   | unblock => exact ⟨h.1, h.2, h.3, h.4, h.5⟩
+  | replay =>
+    exact ⟨h.1, h.2, h.3, by simp [step], fun c hc =>
+      have g := h.good c hc
+      ⟨g.exact, g.bought, g.capped, g.secret, g.early, by simp [step], g.ended⟩⟩
   | reserve charge cap expires withheld =>
     simp only [step]
     split
@@ -436,7 +454,7 @@ theorem keptStep (h : Kept r s) (e : Event) : Kept r (step r s e) := by
       exact hu.elim (g.early u) fun e => by subst e; exact early
     · simp at hu
       exact hu.elim (g.known sound b hb u · m) fun e => by
-        subst e; exact Nat.lt_of_le_of_lt (h.fold b hb) late
+        subst e; have := h.fold b hb; simp only; omega
     · have := sound.ordered s.final block (by omega)
       have := (g.ended sound e).2.resolve_left (by simp [shown])
       omega
@@ -467,7 +485,7 @@ theorem keptStep (h : Kept r s) (e : Event) : Kept r (step r s e) := by
       fun sound _ => ?_
     cases w : c.withheld
     · obtain ⟨none, b, at', past⟩ := g.past sound w ok
-      exact ⟨none, .inr (past _ (h.fold b at'))⟩
+      exact ⟨none, .inr (past _ (by have := h.fold b at'; omega))⟩
     · exact ⟨g.secret w, .inl rfl⟩
   | settle i k => exact settled h i k
 
@@ -540,7 +558,8 @@ expiry. -/
 theorem pastExpiry (r : Rules) (sound : r.Sound) (events : List Event) (now : Nat) :
     let s := run r events
     ∀ c ∈ s.credits, c.withheld = false → lapses r s.folded now c = true →
-      c.uses = [] ∧ ∃ b, s.folded = some b ∧ ∀ block, b ≤ block → c.expires ≤ r.time block :=
+      c.uses = [] ∧ ∃ b, s.folded = some b ∧
+        ∀ block, b - reread ≤ block → c.expires ≤ r.time block :=
   fun c hc shown ends => ((kept r events).good c hc).past sound shown ends
 
 /-! ## Each guard is needed
@@ -559,27 +578,37 @@ theorem headroomExceeds :
       (15, 5, [.authorized]) := by decide
 
 -- The index has not read block 3 when the sweep goes by the clock alone, or when
--- a fold is published at 8 without it.
+-- a fold is published at 136, which closes block 8, without it.
 def unread : List Event :=
-  [.topUp 10, .reserve 10 20 5 false, .mine 0 3 0, .publish 8, .sweep 0 9, .reserve 10 20 20 false,
-    .mine 1 9 0]
+  [.topUp 10, .reserve 10 20 5 false, .mine 0 3 0, .publish 136, .sweep 0 999,
+    .reserve 10 20 999 false, .mine 1 137 0]
 
 theorem holdEndedEarly :
     outcome { rules with waits := false } unread = (20, 0, [.expired, .authorized]) ∧
     outcome { rules with complete := false } unread = (20, 0, [.expired, .authorized]) ∧
     outcome rules unread = (10, 0, [.authorized]) := by decide
 
--- Block 5 is earlier than block 4.
+-- A fold published at 8 can lack block 3, which the next pass reads again. Its own
+-- time would end the hold.
+def recent : List Event :=
+  [.topUp 10, .reserve 10 20 5 false, .mine 0 3 0, .publish 8, .sweep 0 999,
+    .reserve 10 20 999 false, .mine 1 9 0]
+
+theorem foldTime :
+    outcome { rules with margin := 0 } recent = (20, 0, [.expired, .authorized]) ∧
+    outcome rules recent = (10, 0, [.authorized]) := by decide
+
+-- Block 133 is earlier than block 4.
 theorem unorderedTimes :
-    outcome { time := fun b => if b = 4 then 9 else b }
-      [.topUp 10, .reserve 10 20 6 false, .publish 4, .sweep 0 9, .reserve 10 20 20 false,
-        .mine 0 5 0, .mine 1 6 0] = (20, 0, [.expired, .authorized]) := by decide
+    outcome { time := fun b => if b = 4 then 9 else if b = 133 then 5 else b }
+      [.topUp 10, .reserve 10 20 6 false, .publish 132, .sweep 0 999, .reserve 10 20 999 false,
+        .mine 0 133 0, .mine 1 134 0] = (20, 0, [.expired, .authorized]) := by decide
 
 -- The use is read and not debited when the sweep runs. Its hold and its debt each
 -- keep the 10 from being pledged again; without both they are.
 def undebited : List Event :=
-  [.topUp 10, .reserve 10 20 5 false, .mine 0 3 0, .read 0 0, .publish 8, .sweep 0 9,
-    .reserve 10 20 20 false, .mine 1 9 0]
+  [.topUp 10, .reserve 10 20 5 false, .mine 0 3 0, .read 0 0, .publish 136, .sweep 0 999,
+    .reserve 10 20 999 false, .mine 1 137 0]
 
 theorem usedHoldDropped :
     outcome { rules with keeps := false, debts := false } undebited =
@@ -604,6 +633,7 @@ end Wallet
 #print axioms Wallet.pastExpiry
 #print axioms Wallet.headroomExceeds
 #print axioms Wallet.holdEndedEarly
+#print axioms Wallet.foldTime
 #print axioms Wallet.unorderedTimes
 #print axioms Wallet.usedHoldDropped
 #print axioms Wallet.debtIgnored

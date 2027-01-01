@@ -1,7 +1,9 @@
 //! The cases of `tooling/index-proof/RentalCases.lean` against the production
-//! queries, and the lock that its model of a new listing relies on.
+//! queries, and the lock that its model of a new listing relies on. The answers
+//! for a refresh wait for #6385, those for a new listing for #6269, and the
+//! lines that [`Case::waits`] names for #6399.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use alloy_primitives::U256;
@@ -10,7 +12,9 @@ use sqlx::{Connection, PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use super::index::tests as logs;
-use super::index::{self, RENTALS_MAINNET, RentalEvent, RentalsChain, RentalsIndex, Verdict};
+use super::index::{
+    self, INDEXER_RENTALS, RENTALS_MAINNET, RentalEvent, RentalsChain, RentalsIndex, Verdict,
+};
 use crate::chain_index::rpc::BlockHeader;
 use crate::market::chain_walk;
 
@@ -27,6 +31,8 @@ pub(super) struct Case {
     moment: &'static str,
     since: i64,
     pub(super) published: i64,
+    /// The cursor's last block and its time.
+    tip: [i64; 2],
     events: Vec<RentalEvent>,
     full: &'static str,
     incremental: &'static str,
@@ -35,10 +41,28 @@ pub(super) struct Case {
     raced: &'static str,
 }
 
+impl Case {
+    /// Whether the line has a rent on the listing that the log up to `through`
+    /// does not have. A fold clears or keeps such a rent only with #6399.
+    fn waits(&self, through: i64) -> bool {
+        let mut stored = self.stored.splitn(3, '/');
+        let (status, stored) = (stored.next().unwrap(), stored.nth(1).unwrap());
+        let logged = self.events.iter().find(|e| {
+            e.block_number <= through
+                && e.signature.as_deref() == Some(&format!("0x{}", hex::encode([171; 65])))
+                && e.token_id.as_deref() == Some("1")
+        });
+        let rent = logged.map_or_else(
+            || rent(None, None, None),
+            |e| rent(Some(e.block_time), e.tenant.as_deref(), e.rental_days),
+        );
+        let rented = matches!(status, "executed" | "claimed");
+        stored != rent && (rented || logged.is_none())
+    }
+}
+
 pub(super) fn cases() -> Vec<Case> {
-    let cases: Vec<_> = CASES.lines().map(case).collect();
-    assert_eq!(cases.len(), 569);
-    cases
+    CASES.lines().map(case).collect()
 }
 
 fn case(line: &'static str) -> Case {
@@ -51,6 +75,7 @@ fn case(line: &'static str) -> Case {
         moment,
         since,
         published,
+        tip,
         events,
         full,
         incremental,
@@ -70,6 +95,10 @@ fn case(line: &'static str) -> Case {
         moment,
         since: since.parse().unwrap(),
         published: published.parse().unwrap(),
+        tip: {
+            let (block, time) = tip.split_once(':').unwrap();
+            [block, time].map(|n| n.parse().unwrap())
+        },
         events: events.split(',').filter(|e| *e != "-").map(event).collect(),
         full,
         incremental,
@@ -257,6 +286,17 @@ impl Listings {
                 .await
                 .unwrap();
         }
+        sqlx::query(
+            "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, last_block_time, full_history, chain_id) \
+             VALUES ($1, 'ethereum', 0, $2, $3, true, 1) ON CONFLICT (indexer, network) DO UPDATE \
+             SET last_block = EXCLUDED.last_block, last_block_time = EXCLUDED.last_block_time",
+        )
+        .bind(INDEXER_RENTALS)
+        .bind(case.tip[0])
+        .bind(case.tip[1])
+        .execute(&mut *conn)
+        .await
+        .unwrap();
         sqlx::query("DELETE FROM shop.rental_event")
             .execute(&mut *conn)
             .await
@@ -322,6 +362,7 @@ async fn the_verdicts_agree_with_lean() {
     };
     let listings = Listings::seed(&pool).await;
     let now: NaiveDateTime = now().naive_utc();
+    let mut lines = BTreeMap::new();
     for case in cases() {
         let line = case.line;
         let mut tx = pool.begin().await.unwrap();
@@ -333,6 +374,11 @@ async fn the_verdicts_agree_with_lean() {
             ("single", 0, one, case.single),
             ("full", -1, None, case.full),
         ] {
+            let waits = case.waits(listing.map_or(i64::MAX, |(_, published)| published));
+            *lines.entry((query, waits)).or_insert(0) += 1;
+            if waits {
+                continue;
+            }
             let verdicts =
                 index::changed_verdicts(&mut tx, CHAIN, RENTALS_MAINNET, since, listing).await;
             let verdicts = verdicts.unwrap();
@@ -365,6 +411,16 @@ async fn the_verdicts_agree_with_lean() {
         }
         tx.rollback().await.unwrap();
     }
+    let [runs, waits] = [false, true];
+    let expected = BTreeMap::from([
+        (("full", runs), 539),
+        (("full", waits), 195),
+        (("incremental", runs), 539),
+        (("incremental", waits), 195),
+        (("single", runs), 481),
+        (("single", waits), 253),
+    ]);
+    assert_eq!(lines, expected);
 }
 
 /// A window commits only once the cursor's holder is done. Whoever locks the

@@ -2,7 +2,10 @@
 //! describes, on PostgreSQL: each line of `wallet_cases.txt` (kind, inputs,
 //! answer) is a wallet set up by its inputs, and the answer the production
 //! statement must give. Here: whether a pledge is granted, whether the sweep
-//! ends a hold, and what settling one use debits.
+//! ends a hold, and what settling one use debits. [`waits_for`] names the lines
+//! that describe code of an open pull request.
+
+use std::collections::BTreeMap;
 
 use chrono::{DateTime, Duration, NaiveDateTime};
 use sqlx::PgPool;
@@ -13,27 +16,63 @@ use super::tests::{OwnDatabase, scratch_wallet};
 use super::usage_tests::{auth_status, authorization, salt};
 
 const TABLE: &str = include_str!("wallet_cases.txt");
-const KINDS: [&str; 5] = ["pledge", "sweep", "settle", "pass", "wallet"];
 /// The chain of every index row here.
 pub(super) const CHAIN: i64 = 137;
 /// MANA wei of one cent at the rate [`rated`] stores (1 USD per MANA).
 pub(super) const WEI_PER_CENT: i64 = 10_000_000_000_000_000;
 
-/// The inputs and the answer of each line of `kind`.
-pub(super) fn cases(kind: &str) -> Vec<(Vec<&'static str>, &'static str)> {
-    assert_eq!(TABLE.lines().count(), 613);
-    let rows: Vec<_> = TABLE
-        .lines()
-        .filter_map(|line| {
-            let [of, inputs, answer] = line.split('\t').collect::<Vec<_>>()[..] else {
-                panic!("not a case: {line}");
-            };
-            assert!(KINDS.contains(&of), "unknown kind: {line}");
-            (of == kind).then(|| (inputs.split(' ').collect(), answer))
-        })
+/// The pull request with the code that a line describes, while it is not merged.
+fn waits_for(kind: &str, inputs: &[&str]) -> Option<&'static str> {
+    match (kind, inputs) {
+        // A wallet that owes a debit.
+        ("pledge", [_, _, owed, _]) if *owed != "0" => Some("#6384"),
+        // The hold of a credit with a use read.
+        ("sweep", [.., "yes"]) => Some("#6384"),
+        // A closed block whose fold a replay took back.
+        ("sweep", [_, _, _, "unfolded", _, "no", _]) => Some("#6414"),
+        ("pass" | "wallet", _) => Some("#6384"),
+        _ => None,
+    }
+}
+
+/// The kind, the inputs and the answer of each line.
+fn lines() -> impl Iterator<Item = (&'static str, Vec<&'static str>, &'static str)> {
+    TABLE.lines().map(|line| {
+        let [kind, inputs, answer] = line.split('\t').collect::<Vec<_>>()[..] else {
+            panic!("not a case: {line}");
+        };
+        (kind, inputs.split(' ').collect(), answer)
+    })
+}
+
+/// The inputs and the answer of each line of `kind` that does not wait, which
+/// are `runs`.
+pub(super) fn cases(kind: &str, runs: usize) -> Vec<(Vec<&'static str>, &'static str)> {
+    let rows: Vec<_> = lines()
+        .filter(|(of, inputs, _)| *of == kind && waits_for(of, inputs).is_none())
+        .map(|(_, inputs, answer)| (inputs, answer))
         .collect();
-    assert!(!rows.is_empty(), "no {kind} case");
+    assert_eq!(rows.len(), runs, "{kind} cases");
     rows
+}
+
+#[test]
+fn every_line_runs_or_waits_for_a_pull_request() {
+    let mut counts = BTreeMap::new();
+    for (kind, inputs, _) in lines() {
+        *counts.entry((kind, waits_for(kind, &inputs))).or_insert(0) += 1;
+    }
+    let expected = BTreeMap::from([
+        (("pledge", None), 37),
+        (("pledge", Some("#6384")), 70),
+        (("sweep", None), 153),
+        (("sweep", Some("#6384")), 24),
+        (("sweep", Some("#6414")), 2),
+        (("settle", None), 190),
+        (("pass", Some("#6384")), 50),
+        (("wallet", Some("#6384")), 135),
+    ]);
+    assert_eq!(counts, expected);
 }
 
 /// A database of the test's own, which the proof checks require.
@@ -86,16 +125,24 @@ pub(super) async fn balance_cents(pool: &PgPool, address: &str) -> i64 {
     .unwrap()
 }
 
-/// The one cursor row of [`CHAIN`], folded at `folded`.
-pub(super) async fn cursor_at(pool: &PgPool, manager: &str, folded: Option<NaiveDateTime>) {
+/// The one cursor row of [`CHAIN`], whose fold bounds the sweep at `bound` and,
+/// unless a replay took it back, stands.
+pub(super) async fn cursor_at(
+    pool: &PgPool,
+    manager: &str,
+    bound: Option<NaiveDateTime>,
+    stands: bool,
+) {
     sqlx::query(
-        "INSERT INTO credits.usage_index_cursor (chain_id, contract, last_block, folded_block_time) \
-         VALUES ($1, $2, 1, $3) \
-         ON CONFLICT (chain_id) DO UPDATE SET contract = EXCLUDED.contract, folded_block_time = EXCLUDED.folded_block_time",
+        "INSERT INTO credits.usage_index_cursor (chain_id, contract, last_block, folded_block, folded_block_time) \
+         VALUES ($1, $2, 1, $3, $4) \
+         ON CONFLICT (chain_id) DO UPDATE SET contract = EXCLUDED.contract, folded_block = EXCLUDED.folded_block, \
+             folded_block_time = EXCLUDED.folded_block_time",
     )
     .bind(CHAIN)
     .bind(manager)
-    .bind(folded)
+    .bind((stands && bound.is_some()).then_some(1i64))
+    .bind(bound)
     .execute(pool)
     .await
     .unwrap();
@@ -129,26 +176,24 @@ pub(super) async fn used(
     assert_eq!(written, 1);
 }
 
-/// The `pledge` lines, those of a wallet that owes a debit when `owing`: what
-/// `would_refuse` answers before the reservation and what the reservation does.
-pub(super) async fn check_pledges(label: &str, owing: bool) {
-    let Some(db) = database(label).await else {
+/// What `would_refuse` answers before the reservation and what the reservation
+/// does.
+#[tokio::test]
+async fn a_pledge_is_granted_when_the_balance_covers_it_beside_what_the_wallet_holds_and_owes() {
+    let Some(db) = database("wallet_pledges").await else {
         return;
     };
     let pool = &db.pool;
     let manager = scratch_wallet().address;
-    cursor_at(pool, &manager, None).await;
+    cursor_at(pool, &manager, None, false).await;
     let credits = Credits::new(pool.clone()).with_usage_index(CHAIN);
     let later = now() + Duration::minutes(10);
     let mut block = 0;
-    for (inputs, want) in cases("pledge") {
+    for (inputs, want) in cases("pledge", 37) {
         let [balance, holds, owed, charge] = inputs[..] else {
             panic!("{inputs:?}");
         };
         let (owed, charge) = (int(owed), int(charge));
-        if (owed > 0) != owing {
-            continue;
-        }
         let address = wallet_of(pool, int(balance)).await;
         for (cents, status) in ints(holds)
             .iter()
@@ -189,10 +234,10 @@ pub(super) async fn check_pledges(label: &str, owing: bool) {
     db.drop().await;
 }
 
-/// The `sweep` lines, those of a credit with a use read when `read`: the
-/// status the maintenance tick's sweep leaves at a given clock and fold.
-pub(super) async fn check_sweeps(label: &str, read: bool) {
-    let Some(db) = database(label).await else {
+/// The status the maintenance tick's sweep leaves at a given clock and fold.
+#[tokio::test]
+async fn the_sweep_ends_a_hold_only_past_the_fold_and_the_clock() {
+    let Some(db) = database("wallet_sweeps").await else {
         return;
     };
     let pool = &db.pool;
@@ -203,24 +248,12 @@ pub(super) async fn check_sweeps(label: &str, read: bool) {
         super::alerts::expiry_ctes("$1", "$2")
     );
     let mut block = 0;
-    for (inputs, want) in cases("sweep") {
-        let [
-            expires,
-            folded,
-            clock,
-            signed_for,
-            status,
-            withheld,
-            is_read,
-        ] = inputs[..]
-        else {
+    for (inputs, want) in cases("sweep", 153) {
+        let [expires, closed, clock, signed_for, status, withheld, read] = inputs[..] else {
             panic!("{inputs:?}");
         };
-        if (is_read == "yes") != read {
-            continue;
-        }
-        let folded = (folded != "-").then(|| at(int(folded)));
-        cursor_at(pool, &manager, folded).await;
+        let closed = (closed != "-").then(|| at(int(closed)));
+        cursor_at(pool, &manager, closed, signed_for != "unfolded").await;
         let credit = salt();
         authorization(pool, &credit, &address, 100, status, at(int(expires))).await;
         let contract = match signed_for {
@@ -235,7 +268,7 @@ pub(super) async fn check_sweeps(label: &str, read: bool) {
             .execute(pool)
             .await
             .unwrap();
-        if read {
+        if read == "yes" {
             block += 1;
             used(pool, (CHAIN, &manager), (block, 0), &credit, 1).await;
         }
@@ -256,16 +289,6 @@ pub(super) async fn check_sweeps(label: &str, read: bool) {
         }
     }
     db.drop().await;
-}
-
-#[tokio::test]
-async fn a_pledge_is_granted_when_the_balance_covers_it_beside_the_open_ones() {
-    check_pledges("wallet_pledges", false).await;
-}
-
-#[tokio::test]
-async fn the_sweep_ends_a_hold_only_past_the_fold_and_the_clock() {
-    check_sweeps("wallet_sweeps", false).await;
 }
 
 /// The oracle rate of 1 USD per MANA on `credit`, signed for far more than
@@ -291,7 +314,7 @@ async fn settling_a_use_debits_what_the_model_says() {
     let pool = &db.pool;
     let credits = Credits::new(pool.clone()).with_usage_index(CHAIN);
     let later = now() + Duration::minutes(10);
-    for (n, (inputs, want)) in (1..).zip(cases("settle")) {
+    for (n, (inputs, want)) in (1..).zip(cases("settle", 190)) {
         let [balance, others, status, charge, above] = inputs[..] else {
             panic!("{inputs:?}");
         };

@@ -2,20 +2,27 @@ import Std
 
 /-!
 The passes of the CreditUsed index (`UsageIndex::run_pass`) over the uses read
-and not settled. Any process may run any pass; a pass may settle any part of what
+and not settled. A pass runs under the job's lease; it may settle any part of what
 it reaches, and may stop at any use.
 
-* `noneSkipped`: after any passes, the next one of any process starts below every
-  use read and not settled.
+* `noneSkipped`: after any passes, the next one of the process that holds the lease
+  tries every use read and not settled, up to its block.
 * `nextFold`: a pass settles each use it reaches that can be paid, keeps the rest
   for the next pass, and leaves the cursor where it is. A use that never can be
-  paid is tried by every pass and holds back no other credit's. A later use of
-  the same credit waits behind it, so `pays` is false for that one too.
+  paid is tried by every pass. A later debit of the same wallet waits behind it, so
+  `pays` is false for that one too; it holds back no other wallet's.
+* `otherLease`, `keysNeeded`, `marginNeeded`, `behindTheFold`: what is skipped when
+  a pass trusts what it remembers from another lease, forgets the uses left below
+  the fold, starts at the fold itself, or folds to a block far below it.
+
+Waiting for #6384: the keys a pass remembers and the lease they belong to.
 
 Assumed: a use the first read left out is stored only from the last `reread`
-blocks up to the cursor (the guard of `Event.found`); a replay, which moves the
-cursor back, comes with a restart of every process. Only a use `CANDIDATES_SQL`
-returns is one here: of the cursor's manager and of a credit this node signed.
+blocks up to the cursor (the guard of `Event.found`); no fold goes to a block more
+than `reread` below the published one (the guard of `Event.fold`), which an
+endpoint whose finalized block goes back that far would break. Only a use
+`candidates_sql` returns is one here: of the cursor's manager and of a credit this
+node signed.
 -/
 namespace WalletPasses
 
@@ -24,30 +31,31 @@ structure Log where
   index : Nat
   deriving DecidableEq
 
-/-- `last` and `folded` are `last_block` and `folded_block` of the cursor's row,
-`mark p` is `settled_through` in the memory of process `p`. -/
+/-- `last` and `folded` are `last_block` and `folded_block` of the cursor's row, and
+`owed` the uses read and not settled. Process `holder` has the lease, for the
+`generation`th time it was taken. `known p` is `UsageIndex::owed` in the memory of
+process `p`: the lease of its last fold and the uses that one left. -/
 structure Index where
   last : Int := -1
   folded : Option Int := none
   owed : List Log := []
-  mark : Nat → Int := fun _ => -1
+  generation : Nat := 0
+  holder : Nat := 0
+  known : Nat → Option (Nat × List Log) := fun _ => none
 
 -- REREAD_BLOCKS
 def reread : Int := 128
 
--- `since`, the block a fold starts after
-def start (folded : Option Int) (mark target : Int) : Int :=
-  max (-1) (min target (match folded with
-    | none => -1
-    | some block => min (block - reread) mark))
-
--- `settled_through` when a fold returns: below the first use left
-def next (target : Int) : List Log → Int
-  | [] => target - reread
-  | l :: left => min (l.block - 1) (next target left)
+-- The uses a fold reads by their keys, and the block after which it reads all.
+def reads (s : Index) (p : Nat) (target : Int) : List Log × Int :=
+  match s.known p, s.folded with
+  | some (generation, left), some folded =>
+    if generation = s.generation then (left, max (-1) (min (folded - reread) target)) else ([], -1)
+  | _, _ => ([], -1)
 
 def tries (s : Index) (p : Nat) (target : Int) (l : Log) : Bool :=
-  decide (start s.folded (s.mark p) target < l.block ∧ l.block ≤ target)
+  let (left, since) := reads s p target
+  decide (l.block ≤ target) && (decide (since < l.block) || left.contains l)
 
 inductive Event where
   /-- New blocks, stored with the cursor's advance. -/
@@ -55,10 +63,11 @@ inductive Event where
   /-- A use found when the last blocks are read again. -/
   | found (log : Log)
   /-- The fold of process `p`, over the uses it `reaches`. One that stops at an
-  error, or loses its lease, keeps what it settled and does not return. -/
-  | fold (p : Nat) (target : Int) (pays reaches : Log → Bool) (returns : Bool)
-  -- mark_folded
-  | publish (target : Int)
+  error, or loses its lease, keeps what it settled and does not return. One that
+  returns can publish (`mark_folded`). -/
+  | fold (p : Nat) (target : Int) (pays reaches : Log → Bool) (returns publishes : Bool)
+  /-- Process `p` takes the lease. -/
+  | lease (p : Nat)
   | restart (p : Nat)
   -- begin_replay
   | replay (start : Int)
@@ -73,104 +82,124 @@ def step (s : Index) : Event → Index
     if s.last - reread < l.block ∧ 0 ≤ l.block ∧ l.block ≤ s.last then
       { s with owed := s.owed ++ [l] }
     else s
-  | .fold p target pays reaches returns =>
-    if -1 ≤ target ∧ target ≤ s.last then
-      let reached := s.owed.filter fun l => tries s p target l && reaches l
-      -- the mark comes from what the pass reached, so only one that returned,
-      -- and so reached all it tries, may store it
+  | .fold p target pays reaches returns publishes =>
+    if p = s.holder ∧ target ≤ s.last ∧ s.folded.all fun block => block - reread ≤ target then
+      let left := s.owed.filter fun l => !(tries s p target l && reaches l && pays l)
       let whole := returns && s.owed.all fun l => !tries s p target l || reaches l
       { s with
-        owed := s.owed.filter fun l => !(tries s p target l && reaches l && pays l)
-        mark := fun q =>
-          if q = p ∧ whole then next target (reached.filter (!pays ·)) else s.mark q }
+        owed := left
+        known := fun q =>
+          if q = p ∧ whole then some (s.generation, left.filter (tries s p target)) else s.known q
+        folded := if whole && publishes && target = s.last then some target else s.folded }
     else s
-  | .publish target => if target = s.last then { s with folded := some target } else s
-  | .restart p => { s with mark := fun q => if q = p then -1 else s.mark q }
+  | .lease p => { s with holder := p, generation := s.generation + 1 }
+  | .restart p => { s with known := fun q => if q = p then none else s.known q }
   | .replay start =>
-    if 0 ≤ start then
-      { s with last := min s.last (start - 1), folded := none, mark := fun _ => -1 }
-    else s
+    if 0 ≤ start then { s with last := min s.last (start - 1), folded := none } else s
 
 def run (events : List Event) : Index := events.foldl step {}
 
-theorem nextBelow (target : Int) (left : List Log) :
-    next target left ≤ target - reread ∧ ∀ l ∈ left, next target left < l.block := by
-  induction left with
-  | nil => simp [next]
-  | cons a as ih =>
-    refine ⟨by simp only [next]; omega, fun l hl => ?_⟩
-    simp only [next]
-    rcases List.mem_cons.mp hl with rfl | hl
-    · omega
-    · have := ih.2 l hl; omega
-
-theorem startBelow {folded : Option Int} {mark target block : Int} (chain : 0 ≤ block)
-    (below : mark < block) : start folded mark target < block := by
-  unfold start
-  split <;> omega
-
-/-- What a process remembers is below every use not settled, whichever process
-read it, and below the blocks that can still gain one. -/
+/-- What a process remembers from the lease in force has every use not settled in
+the blocks that its next fold does not read whole. -/
 structure Kept (s : Index) : Prop where
-  cursor : -1 ≤ s.last
-  owed : ∀ l ∈ s.owed, 0 ≤ l.block ∧ ∀ p, s.mark p < l.block
-  recent : ∀ p, s.mark p ≤ -1 ∨ s.mark p ≤ s.last - reread
+  cursor : -1 ≤ s.last ∧ ∀ block, s.folded = some block → block ≤ s.last
+  chain : ∀ l ∈ s.owed, 0 ≤ l.block
+  leases : ∀ p generation left, s.known p = some (generation, left) →
+    generation ≤ s.generation ∧ (generation = s.generation → p = s.holder)
+  remembered : ∀ p left block, s.known p = some (s.generation, left) → s.folded = some block →
+    ∀ l ∈ s.owed, l.block ≤ block - reread → l ∈ left
+
+theorem Kept.tries {s : Index} (h : Kept s) {l : Log} (mem : l ∈ s.owed) {target : Int}
+    (below : l.block ≤ target) (p : Nat) : tries s p target l = true := by
+  have chain := h.chain l mem
+  have early : (-1 : Int) < l.block := by omega
+  cases hk : s.known p with
+  | none => simp [WalletPasses.tries, reads, hk, below, early]
+  | some k =>
+    obtain ⟨generation, left⟩ := k
+    cases hf : s.folded with
+    | none => simp [WalletPasses.tries, reads, hk, hf, below, early]
+    | some block =>
+      by_cases same : generation = s.generation
+      · subst same
+        have := h.remembered p left block hk hf l mem
+        by_cases old : l.block ≤ block - reread
+        · simp [WalletPasses.tries, reads, hk, hf, below, this old]
+        · simp only [WalletPasses.tries, reads, hk, hf, ite_true, below, decide_true,
+            Bool.true_and, Bool.or_eq_true, decide_eq_true_eq]
+          omega
+      · simp [WalletPasses.tries, reads, hk, hf, same, below, early]
 
 theorem keptStep {s : Index} (h : Kept s) (e : Event) : Kept (step s e) := by
-  obtain ⟨cursor, owed, recent⟩ := h
   have wide : (0 : Int) ≤ reread := by decide
-  cases e <;> simp only [step] <;> (try split) <;> try exact ⟨cursor, owed, recent⟩
+  have all := @h.tries
+  obtain ⟨cursor, chain, leases, remembered⟩ := h
+  cases e <;> simp only [step] <;> (try split) <;> try exact ⟨cursor, chain, leases, remembered⟩
   case window upto logs _ =>
-    refine ⟨by simp only; omega, fun l hl => ?_, fun p => ?_⟩
+    refine ⟨⟨by simp only; omega, fun b hb => ?_⟩, fun l hl => ?_, leases,
+      fun p left b hk hb l hl old => ?_⟩
+    · have := cursor.2 b hb; simp only; omega
     · simp at hl
-      rcases hl with hl | hl
-      · exact owed l hl
-      · exact ⟨by omega, fun p => by have := recent p; simp only; omega⟩
-    · have := recent p; simp only; omega
+      exact hl.elim (chain l) fun _ => by omega
+    · have := cursor.2 b hb
+      simp at hl
+      exact hl.elim (remembered p left b hk hb l · old) fun _ => by omega
   case found l _ =>
-    refine ⟨cursor, fun m hm => ?_, recent⟩
-    simp at hm
-    rcases hm with hm | rfl
-    · exact owed m hm
-    · exact ⟨by omega, fun p => by have := recent p; simp only; omega⟩
-  case fold p target pays reaches returns _ =>
-    have fresh := nextBelow target
-      ((s.owed.filter fun l => tries s p target l && reaches l).filter (!pays ·))
-    refine ⟨cursor, fun l hl => ?_, fun q => ?_⟩
-    · obtain ⟨mem, left⟩ := List.mem_filter.mp hl
-      refine ⟨(owed l mem).1, fun q => ?_⟩
-      simp only
-      split
-      · rename_i on
-        by_cases tried : tries s p target l = true
-        · have all := on.2
-          simp only [Bool.and_eq_true, List.all_eq_true] at all
-          have got := all.2 l mem
-          simp only [tried, Bool.not_true, Bool.false_or] at got
-          exact fresh.2 l (by simp [mem, tried, got] at left ⊢; exact left)
-        · have := startBelow (folded := s.folded) (target := target) (owed l mem).1
-            ((owed l mem).2 p)
-          simp [tries, this] at tried
-          omega
-      · exact (owed l mem).2 q
-    · simp only
-      split
-      · omega
-      · exact recent q
+    refine ⟨cursor, fun m hm => ?_, leases, fun p left b hk hb m hm old => ?_⟩
+    · simp at hm
+      exact hm.elim (chain m) fun e => by subst e; omega
+    · have := cursor.2 b hb
+      simp at hm
+      exact hm.elim (remembered p left b hk hb m · old) fun e => by subst e; omega
+  case fold p target pays reaches returns publishes on =>
+    obtain ⟨holds, read, near⟩ := on
+    have kept : ∀ l ∈ s.owed.filter (fun l => !(tries s p target l && reaches l && pays l)),
+        l ∈ s.owed := fun l hl => (List.mem_filter.mp hl).1
+    refine ⟨⟨cursor.1, fun b hb => ?_⟩, fun l hl => chain l (kept l hl), fun q g left hk => ?_,
+      fun q left b hk hb l hl old => ?_⟩
+    · simp only at hb
+      split at hb
+      · simp at hb; simp only; omega
+      · exact cursor.2 b hb
+    · simp only at hk
+      split at hk
+      · rename_i yes
+        simp at hk
+        exact ⟨by simp only; omega, fun _ => yes.1.trans holds⟩
+      · exact leases q g left hk
+    · simp only at hk hb hl
+      have below : l.block ≤ target := by
+        split at hb
+        · simp at hb; omega
+        · simp only [hb, Option.all_some, decide_eq_true_eq] at near; omega
+      split at hk
+      · simp at hk
+        subst hk
+        have tried := all (kept l hl) below p
+        grind
+      · rename_i no
+        have holder := (leases q _ left hk).2 rfl
+        have part : ¬ (returns && s.owed.all fun l => !tries s p target l || reaches l) = true :=
+          fun w => no ⟨holder.trans holds.symm, w⟩
+        rw [ite_eq_right (by simp only [Bool.and_eq_true]; exact fun w => part (by
+          simpa using w.1.1))] at hb
+        exact remembered q left b hk hb l (kept l hl) old
+  case lease p =>
+    refine ⟨cursor, chain, fun q g left hk => ?_, fun q left b hk => ?_⟩
+    · have := (leases q g left hk).1
+      exact ⟨by simp only; omega, fun e => by simp only at e; omega⟩
+    · have := (leases q _ left hk).1; simp only at this; omega
   case restart p =>
-    refine ⟨cursor, fun l hl => ⟨(owed l hl).1, fun q => ?_⟩, fun q => ?_⟩ <;> simp only <;> split
-    · have := (owed l hl).1; omega
-    · exact (owed l hl).2 q
-    · omega
-    · exact recent q
+    have same : ∀ q k, (if q = p then none else s.known q) = some k → s.known q = some k := by
+      intro q k hk; split at hk <;> simp_all
+    exact ⟨cursor, chain, fun q g left hk => leases q g left (same q _ hk),
+      fun q left b hk => remembered q left b (same q _ hk)⟩
   case replay start _ =>
-    exact ⟨by simp only; omega, fun l hl =>
-      ⟨(owed l hl).1, fun _ => by have := (owed l hl).1; simp only; omega⟩,
-      fun _ => by simp⟩
+    exact ⟨⟨by simp only; omega, by simp⟩, chain, leases, by simp⟩
 
 theorem kept (events : List Event) : Kept (run events) := by
   unfold run
-  have base : Kept {} := ⟨by decide, by simp, by simp⟩
+  have base : Kept {} := ⟨⟨by decide, by simp⟩, by simp, by simp, by simp⟩
   generalize ({} : Index) = s at base ⊢
   induction events generalizing s with
   | nil => exact base
@@ -178,45 +207,61 @@ theorem kept (events : List Event) : Kept (run events) := by
 
 theorem noneSkipped (events : List Event) (p : Nat) (target : Int) :
     let s := run events
-    ∀ l ∈ s.owed, start s.folded (s.mark p) target < l.block :=
-  fun l hl => startBelow ((kept events).owed l hl).1 (((kept events).owed l hl).2 p)
+    ∀ l ∈ s.owed, l.block ≤ target → tries s p target l = true :=
+  fun _ hl below => (kept events).tries hl below p
 
-theorem nextFold (events : List Event) (p : Nat) (target : Int) (pays reaches : Log → Bool)
-    (returns : Bool) (read : target ≤ (run events).last) :
+theorem nextFold (events : List Event) (target : Int) (pays reaches : Log → Bool)
+    (returns publishes : Bool) :
     let s := run events
-    let t := step s (.fold p target pays reaches returns)
-    t.last = s.last ∧ ∀ l ∈ s.owed, l.block ≤ target → reaches l = true →
-      (l ∈ t.owed ↔ pays l = false) := by
-  intro s t
+    let t := step s (.fold s.holder target pays reaches returns publishes)
+    target ≤ s.last → (∀ block, s.folded = some block → block - reread ≤ target) →
+      t.last = s.last ∧ ∀ l ∈ s.owed, l.block ≤ target → reaches l = true →
+        (l ∈ t.owed ↔ pays l = false) := by
+  intro s t read near
+  have near : (s.folded.all fun block => block - reread ≤ target) = true := by
+    cases hf : s.folded with
+    | none => rfl
+    | some block => simpa using near block hf
   refine ⟨by simp only [t, step]; split <;> rfl, fun l hl below reached => ?_⟩
-  have start := noneSkipped events p target l hl
-  have chain := ((kept events).owed l hl).1
-  have fits : -1 ≤ target ∧ target ≤ s.last := ⟨by omega, read⟩
-  have tried : tries s p target l = true := by simp [tries, below, s, start]
-  simp [t, step, fits, hl, tried, reached]
+  have tried : tries s s.holder target l = true := noneSkipped events s.holder target l hl below
+  simp [t, step, read, near, hl, reached, tried]
 
-/-! ## The rule before `settled_through`, and a mark without its margin -/
+/-! ## What is skipped without each rule -/
 
 def all : Log → Bool := fun _ => true
+def none' : Log → Bool := fun _ => false
 
--- A debit refused in block 1,000, and the fold published at 2,000.
-theorem publishedRuleSkips :
-    let s := run [.window 2000 [⟨1000, 0⟩], .fold 0 2000 (fun _ => false) all true, .publish 2000]
-    s.owed = [⟨1000, 0⟩] ∧ max (2000 - reread) 0 = 1872 ∧
-      start s.folded (s.mark 0) 2010 = 999 := by decide
+-- A debit refused in block 1,000, and its fold published at 2,000.
+theorem keysNeeded :
+    let s := run [.window 2000 [⟨1000, 0⟩], .fold 0 2000 none' all true true]
+    s.owed = [⟨1000, 0⟩] ∧ reads s 0 2010 = ([⟨1000, 0⟩], 1872) := by decide
 
--- A use in block 1,990 found after process 0 folded at 2,000, and refused in the
--- fold that process 1 publishes at 2,200. Process 0 still starts below it; with
--- 2,000 itself as its mark it would not.
+-- Process 1 replays, finds a use of block 1,500 and cannot debit it. Process 0
+-- then folds again, and would skip it if what it remembers were of this lease.
+theorem otherLease :
+    let s := run [.window 2000 [], .fold 0 2000 all all true true, .lease 1, .replay 1000,
+      .window 2100 [⟨1500, 0⟩], .fold 1 2100 none' all true true, .lease 0]
+    s.owed = [⟨1500, 0⟩] ∧ tries s 0 2110 ⟨1500, 0⟩ = true ∧
+      tries { s with generation := 0 } 0 2110 ⟨1500, 0⟩ = false := by decide
+
+-- A use of block 1,990 that the pass at 2,000 missed: the next fold starts below
+-- it, and would not at 2,000 itself.
 theorem marginNeeded :
-    let s := run [.window 2000 [], .fold 0 2000 (fun _ => true) all true, .publish 2000,
-      .found ⟨1990, 0⟩, .window 2200 [], .fold 1 2200 (fun _ => false) all true, .publish 2200]
-    s.owed = [⟨1990, 0⟩] ∧ start s.folded (s.mark 0) 2210 = 1872 ∧
-      start s.folded 2000 2210 = 2000 := by decide
+    let s := run [.window 2000 [], .fold 0 2000 all all true true, .found ⟨1990, 0⟩]
+    s.owed = [⟨1990, 0⟩] ∧ reads s 0 2010 = ([], 1872) := by decide
+
+-- A fold to 1,700, after one published at 2,000, does not try the use of block
+-- 1,800. It would forget that one, and the next fold would skip it.
+theorem behindTheFold :
+    let s := run [.window 2000 [⟨1800, 0⟩], .fold 0 2000 none' all true true]
+    let forgot := { s with known := fun _ => some (s.generation, s.owed.filter (tries s 0 1700)) }
+    tries s 0 2100 ⟨1800, 0⟩ = true ∧ tries forgot 0 2100 ⟨1800, 0⟩ = false := by decide
 
 end WalletPasses
 
 #print axioms WalletPasses.noneSkipped
 #print axioms WalletPasses.nextFold
-#print axioms WalletPasses.publishedRuleSkips
+#print axioms WalletPasses.keysNeeded
+#print axioms WalletPasses.otherLease
 #print axioms WalletPasses.marginNeeded
+#print axioms WalletPasses.behindTheFold

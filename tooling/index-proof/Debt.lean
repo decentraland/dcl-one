@@ -28,12 +28,15 @@ Mirrors `owed_sql`, `owed_cents`, `settle_usage` and `settle_headroom` of
 `credits/settlement.rs`, `settle_in_tx` of `credits/wallet.rs`, and `Spendable`,
 `LIVE_STATUSES` and the reservation of `credits/authorize.rs`.
 
+Waiting for #6384: `owed_sql`, `owed_cents` and the late use; `main` debits without them.
+Waiting for #6414: the share of each use.
+
 Taken as given: every read of a wallet sees one state (its row lock or one
-snapshot), a credit's terms do not change once a use of it is read, a
-transaction or savepoint that rolls back leaves no row, sums of cents fit an
-`i64`, and what `Sound` says of each credit. The balance is
-`floor(available * 10)`: debits are whole credits, so what is below a cent
-never moves.
+snapshot), the terms of a credit and the share of each use stay as they are
+(`Price.shareKept`), a transaction or savepoint that rolls back leaves no row,
+what is owed is below the `i64` the code caps it at, and what `Sound` says of each credit.
+The balance is `floor(available * 10)`: debits are whole credits, so what is
+below a cent never moves.
 -/
 namespace Debt
 open Price
@@ -61,9 +64,9 @@ inductive Key | purchase | headroom | use (pos : Nat)
 structure Credit where
   terms : Terms
   status : Status
-  -- Its settlement rows, the last one settled first: the position, and the
-  -- MANA of the log if it is there.
-  rows : List (Nat × Option Int)
+  -- Its settlement rows, the last one settled first: the position, and
+  -- what its log spent if it is there.
+  rows : List (Nat × Option Spent)
   -- `unpaid_credits` of the purchase's row, 0 for NULL. No other row has any.
   unpaid : Nat
   keys : List Key
@@ -80,7 +83,7 @@ def hold (c : Credit) : Int := if live c.status then c.terms.cents else 0
 def held (w : Wallet) : Int := total hold w.credits
 
 -- `ORDER BY s.block_number, s.log_index LIMIT 1`.
-def first : List (Nat × Option Int) → Option (Nat × Option Int)
+def first : List (Nat × Option Spent) → Option (Nat × Option Spent)
   | [] => none
   | r :: rs => match first rs with
     | none => some r
@@ -106,15 +109,15 @@ def settleCredit (balance others : Int) (c : Credit) (pos : Nat) : Option (Int �
   | some u =>
     if c.pending.any (fun e => decide (e.pos < u.pos)) then none
     else
-      let done := { c with status := .consumed, rows := (u.pos, some u.value) :: c.rows,
+      let done := { c with status := .consumed, rows := (u.pos, some u.spent) :: c.rows,
                            pending := c.pending.filter (fun e => e.pos != u.pos) }
       match first c.rows with
       | some f =>
-        let amount := (remainder c.terms u.value (decide (u.pos < f.1), f.2)).getD 0
+        let amount := (remainder c.terms u.spent (decide (u.pos < f.1), f.2)).getD 0
         (debit balance others amount (c.keys.contains (.use u.pos)) false).map fun left =>
           (left, { done with keys := .use u.pos :: c.keys })
       | none =>
-        let over := (excess c.terms u.value).getD 0
+        let over := (excess c.terms u.spent).getD 0
         (debit balance others (charge c.terms) (c.keys.contains .purchase)
             (pledged c.status)).map fun left =>
           -- The savepoint: refused, only the headroom's own debit is undone.
@@ -159,11 +162,11 @@ def run (w : Wallet) (as : List Attempt) : Wallet := as.foldl settle w
 -- remainder by the settlement recorded first.
 def next (c : Credit) (u : Use) : Int :=
   match first c.rows with
-  | none => (charge c.terms : Int) + ((excess c.terms u.value).getD 0 : Nat)
-  | some f => (remainder c.terms u.value (decide (u.pos < f.1), f.2)).getD 0
+  | none => (charge c.terms : Int) + ((excess c.terms u.spent).getD 0 : Nat)
+  | some f => (remainder c.terms u.spent (decide (u.pos < f.1), f.2)).getD 0
 
 def behind (t : Terms) (later : List Use) : Int :=
-  total (fun v => (remainder t v.value (false, none)).getD 0) later
+  total (fun v => (remainder t v.spent (false, none)).getD 0) later
 
 -- The credits of one credit's uses not settled, as `owed_cents` prices them:
 -- those behind the next one as remainders.
@@ -186,7 +189,7 @@ def net (w : Wallet) : Int := w.balance - held w - owed w
 -- What the database keeps true of a credit, each kept by `settle` as well: the
 -- CHECK on its cents, one row per position, a use not settled is one without a
 -- row, and a settlement writes its row, the status and its keys in one
--- transaction. `fits` is about the values alone.
+-- transaction.
 structure Sound (c : Credit) : Prop where
   cents : 0 < c.terms.cents
   order : c.pending.Pairwise (fun a b => a.pos < b.pos)
@@ -195,8 +198,6 @@ structure Sound (c : Credit) : Prop where
   headroom : .headroom ∈ c.keys → c.unpaid = 0
   use : ∀ p, .use p ∈ c.keys → ∃ r ∈ c.rows, r.1 = p
   apart : ∀ u ∈ c.pending, ∀ r ∈ c.rows, r.1 ≠ u.pos
-  fitsPending : ∀ u ∈ c.pending, Fits c.terms u.value
-  fitsRows : ∀ r ∈ c.rows, ∀ v, r.2 = some v → Fits c.terms v
 
 def Good (w : Wallet) : Prop := ∀ c ∈ w.credits, Sound c
 
@@ -225,37 +226,37 @@ theorem total_rest {f g : α → Int} {l : List α} (h : ∀ x ∈ l, 0 ≤ f x 
     have := total_le f g l fun y hy => (h y (by simp [hy])).2
     cases i <;> simp_all [total] <;> grind
 
-theorem first_none {rows : List (Nat × Option Int)} : first rows = none ↔ rows = [] := by
+theorem first_none {rows : List (Nat × Option Spent)} : first rows = none ↔ rows = [] := by
   cases rows <;> grind [first]
 
-theorem first_mem {rows : List (Nat × Option Int)} {f} (h : first rows = some f) : f ∈ rows := by
+theorem first_mem {rows : List (Nat × Option Spent)} {f} (h : first rows = some f) : f ∈ rows := by
   induction rows generalizing f <;> grind [first]
 
-theorem first_cons (r : Nat × Option Int) (rs) :
+theorem first_cons (r : Nat × Option Spent) (rs) :
     ∃ f, first (r :: rs) = some f ∧ f.1 ≤ r.1 := by
   grind [first]
 
-theorem next_nonneg {c : Credit} (ok : Sound c) (u : Use) : 0 ≤ next c u := by
+theorem next_nonneg (c : Credit) (u : Use) : 0 ≤ next c u := by
   unfold next
   split
   · exact Int.add_nonneg (Int.natCast_nonneg _) (Int.natCast_nonneg _)
   · rename_i f hf
-    cases hr : remainder c.terms u.value (decide (u.pos < f.1), f.2) with
+    cases hr : remainder c.terms u.spent (decide (u.pos < f.1), f.2) with
     | none => simp
     | some p =>
-      exact notNegative (fun later h => ok.fitsRows f (first_mem hf) later (by simp_all)) hr
+      exact notNegative hr
 
 theorem behind_nonneg (t : Terms) (later : List Use) : 0 ≤ behind t later :=
   total_nonneg _ _ (fun v _ => by rw [remainder_rest]; exact Int.natCast_nonneg _)
 
-theorem load_hold {c : Credit} (ok : Sound c) :
+theorem load_hold (c : Credit) :
     0 ≤ hold c ∧ hold c + 10 * (owing c : Int) ≤ load c := by
   refine ⟨by unfold hold; split <;> omega, ?_⟩
   unfold load dues covered
   cases hp : c.pending with
   | nil => simp
   | cons u later =>
-    have h1 := next_nonneg ok u
+    have h1 := next_nonneg c u
     have h2 := behind_nonneg c.terms later
     dsimp only
     split
@@ -267,13 +268,13 @@ theorem load_hold {c : Credit} (ok : Sound c) :
       omega
     · omega
 
-theorem net_load {w : Wallet} (ok : Good w) : net w = w.balance - total load w.credits := by
+theorem net_load (w : Wallet) : net w = w.balance - total load w.credits := by
   have sums : ∀ l, total load l = total hold l +
       10 * (total (fun c => (owing c : Int)) l + total dues l) - total covered l := by
     intro l
     induction l <;> grind [total, load]
-  have := total_le hold load w.credits (fun c hc => by
-    have := load_hold (ok c hc)
+  have := total_le hold load w.credits (fun c _ => by
+    have := load_hold c
     omega)
   rw [sums] at this
   unfold net owed held
@@ -307,7 +308,7 @@ theorem others_eq (hc : w.credits[i]? = some c) :
 
 -- What settling `u` makes of its credit.
 def used (c : Credit) (u : Use) (later : List Use) (keys : List Key) (unpaid : Nat) : Credit :=
-  ⟨c.terms, .consumed, (u.pos, some u.value) :: c.rows, unpaid, keys, later⟩
+  ⟨c.terms, .consumed, (u.pos, some u.spent) :: c.rows, unpaid, keys, later⟩
 
 theorem next_find (ok : Sound c) (hp : c.pending = u :: later) :
     c.pending.find? (fun e => e.pos == u.pos) = some u ∧
@@ -354,7 +355,7 @@ theorem useLater (ok : Good w) (hc : w.credits[i]? = some c) (hp : c.pending = u
 theorem useFirst (ok : Good w) (hc : w.credits[i]? = some c) (hp : c.pending = u :: later)
     (rows : c.rows = []) : settle? w (.use i u.pos) =
       (debit w.balance (others w c) (charge c.terms) false (live c.status)).map fun left =>
-        let over := (excess c.terms u.value).getD 0
+        let over := (excess c.terms u.spent).getD 0
         if over = 0 then ⟨left, w.credits.set i (used c u later [.purchase] 0)⟩
         else match debit left (others w c) over false false with
           | some less => ⟨less, w.credits.set i (used c u later [.headroom, .purchase] 0)⟩
@@ -398,7 +399,7 @@ theorem load_used (ok : Sound c) (hp : c.pending = u :: later) (keys : List Key)
   intro d
   have order := ok.order
   rw [hp] at order
-  obtain ⟨f, hf, le⟩ := first_cons (u.pos, some u.value) c.rows
+  obtain ⟨f, hf, le⟩ := first_cons (u.pos, some u.spent) c.rows
   have : dues d = behind c.terms later := by
     unfold dues
     cases later with
@@ -430,15 +431,13 @@ theorem useStep (good : Good w) (hc : w.credits[i]? = some c) (hp : c.pending = 
   refine ⟨i, c, _, hc, rfl, by simp only [load_next ok hp, load_used ok hp]; omega, ?_,
     fun e => ?_, fun h => by
       rw [held_set hc]; simpa [hold, live, used] using free (h _ rfl)⟩
-  · obtain ⟨h1, h2, _, _, _, h7, h8, h9, h10⟩ := ok
-    rw [hp] at h2 h8 h9
+  · obtain ⟨h1, h2, _, _, _, h7, h8⟩ := ok
+    rw [hp] at h2 h8
     obtain ⟨lt, h2⟩ := List.pairwise_cons.mp h2
-    refine ⟨h1, h2, fun _ => rfl, by simp [used], zero, ?_, ?_,
-      fun v hv => h9 v (by simp_all [used]), ?_⟩ <;> simp only [used]
+    refine ⟨h1, h2, fun _ => rfl, by simp [used], zero, ?_, ?_⟩ <;> simp only [used]
     · intro p k
       have := h7 p
       rcases known _ k with e | e | e | k <;> simp_all
-    · grind
     · grind
   · have := congrArg (fun c => c.pending.length) e
     simp [used, hp] at this
@@ -449,7 +448,7 @@ theorem granted (ok : Good w) {a : Attempt} (h : settle? w a = some v) : Step w 
     obtain ⟨c, u, later, hc, hp, rfl⟩ := opened ok h
     have sound := ok c (List.mem_of_getElem? hc)
     by_cases rows : c.rows = []
-    · have price : next c u = (charge c.terms : Int) + ((excess c.terms u.value).getD 0 : Nat) := by
+    · have price : next c u = (charge c.terms : Int) + ((excess c.terms u.spent).getD 0 : Nat) := by
         simp [next, first_none.mpr rows]
       have none' : owing c = 0 ∧ ∀ keys unpaid, owing (used c u later keys unpaid) = unpaid := by
         simp [owing, used, rows]
@@ -482,8 +481,8 @@ theorem granted (ok : Good w) {a : Attempt} (h : settle? w a = some v) : Step w 
     obtain ⟨left, hd, rfl⟩ := Option.map_eq_some_iff.mp h
     have one := debit_some hd
     refine ⟨i, c, _, hc, rfl, ?_, ⟨sound.cents, sound.order, sound.consumed,
-      fun e => absurd e rows, fun _ => rfl, by simpa using sound.use, sound.apart,
-      sound.fitsPending, sound.fitsRows⟩, fun e => owes (e ▸ zero _), fun _ => ?_⟩
+      fun e => absurd e rows, fun _ => rfl, by simpa using sound.use, sound.apart⟩,
+      fun e => owes (e ▸ zero _), fun _ => ?_⟩
     · simp only [load, same, zero, hold, covered]
       omega
     · rw [held_set hc]
@@ -496,7 +495,7 @@ theorem conserved (ok : Good w) (a : Attempt) : net (settle w a) = net w ∧ Goo
     obtain ⟨i, c, d, hc, hv, eq, hd, _⟩ := granted ok h
     have good : Good v := fun x hx =>
       (List.mem_or_eq_of_mem_set (hv ▸ hx)).elim (ok x) (fun e => e ▸ hd)
-    rw [show settle w a = v by simp [settle, h], net_load good, net_load ok, hv,
+    rw [show settle w a = v by simp [settle, h], net_load, net_load, hv,
       total_set load _ _ _ _ hc]
     exact ⟨by omega, good⟩
 
@@ -547,7 +546,7 @@ theorem remainderRefused (ok : Good w) (hc : w.credits[i]? = some c) (hp : c.pen
     (rows : c.rows ≠ []) : settle w (.use i u.pos) = w ↔
       next c u ≠ 0 ∧ w.balance < others w c + 10 * next c u := by
   rw [stays ok, useLater ok hc hp rows, Option.map_eq_none_iff,
-    debit_none (next_nonneg (ok c (List.mem_of_getElem? hc)) u)]
+    debit_none (next_nonneg c u)]
   simp
 
 theorem headroomRefused (ok : Good w) (hc : w.credits[i]? = some c) : settle w (.headroom i) = w ↔
@@ -559,11 +558,11 @@ theorem headroomRefused (ok : Good w) (hc : w.credits[i]? = some c) : settle w (
 
 -- The charge is covered and the headroom is not: the purchase is settled.
 theorem chargeOnly (ok : Good w) (hc : w.credits[i]? = some c) (hp : c.pending = u :: later)
-    (rows : c.rows = []) {over : Nat} (some' : over ≠ 0) (he : excess c.terms u.value = some over)
+    (rows : c.rows = []) {over : Nat} (some' : over ≠ 0) (he : excess c.terms u.spent = some over)
     (paid : (if live c.status then 0 else others w c) + 10 * (charge c.terms : Int) ≤ w.balance)
     (short : w.balance - 10 * (charge c.terms : Int) < others w c + 10 * (over : Int)) :
     settle w (.use i u.pos) = ⟨w.balance - 10 * (charge c.terms : Int), w.credits.set i
-      ⟨c.terms, .consumed, [(u.pos, some u.value)], over, [.purchase], later⟩⟩ := by
+      ⟨c.terms, .consumed, [(u.pos, some u.spent)], over, [.purchase], later⟩⟩ := by
   have h1 : debit w.balance (others w c) (charge c.terms) false (live c.status) =
       some (w.balance - 10 * (charge c.terms : Int)) := by grind [debit]
   have h2 : debit (w.balance - 10 * (charge c.terms : Int)) (others w c) over false false = none :=
@@ -609,11 +608,11 @@ theorem debit_pays {balance held amount : Int} (wasHeld : Bool) (h0 : 0 ≤ amou
   grind [debit]
 
 -- What the balance has beside the other credits' holds covers this one's load.
-theorem room (ok : Good w) (enough : 0 ≤ net w) (hc : w.credits[i]? = some c) :
+theorem room (enough : 0 ≤ net w) (hc : w.credits[i]? = some c) :
     0 ≤ others w c ∧ others w c + load c ≤ w.balance := by
-  rw [net_load ok] at enough
+  rw [net_load] at enough
   have := total_rest (f := hold) (g := load) (fun x hx => by
-    have := load_hold (ok x hx)
+    have := load_hold x
     omega) hc
   simp only [others, held]
   omega
@@ -624,8 +623,8 @@ theorem pays (ok : Good w) (enough : 0 ≤ net w) (hc : w.credits[i]? = some c) 
     (owing c ≠ 0 → ∃ left d, settle? w (.headroom i) =
       some ⟨left, w.credits.set i d⟩ ∧ d.pending = c.pending ∧ d.unpaid = 0) := by
   have sound := ok c (List.mem_of_getElem? hc)
-  have small := load_hold sound
-  obtain ⟨free, fit⟩ := room ok enough hc
+  have small := load_hold c
+  obtain ⟨free, fit⟩ := room enough hc
   constructor
   · intro u later hp
     have cost := load_next sound hp
@@ -635,10 +634,10 @@ theorem pays (ok : Good w) (enough : 0 ≤ net w) (hc : w.credits[i]? = some c) 
       have h1 := debit_pays (balance := w.balance) (amount := charge c.terms) (live c.status)
         (by omega) free (by omega)
       have h2 := debit_pays (balance := w.balance - 10 * (charge c.terms : Int))
-        (amount := ((excess c.terms u.value).getD 0 : Nat)) false (by omega) free (by omega)
+        (amount := ((excess c.terms u.spent).getD 0 : Nat)) false (by omega) free (by omega)
       simp only [useFirst ok hc hp rows, h1, h2, Option.map_some, (sound.fresh rows).2]
       split <;> exact ⟨_, _, rfl, rfl, rfl⟩
-    · have h1 := debit_pays (balance := w.balance) false (next_nonneg sound u) free (by omega)
+    · have h1 := debit_pays (balance := w.balance) false (next_nonneg c u) free (by omega)
       rw [useLater ok hc hp rows, h1]
       exact ⟨_, _, rfl, rfl, rfl⟩
   · intro owes
@@ -651,8 +650,8 @@ theorem pays (ok : Good w) (enough : 0 ≤ net w) (hc : w.credits[i]? = some c) 
 
 -- A purchase settled at 14, and two uses before it read since.
 def twoLate : Wallet :=
-  ⟨2000, [⟨sixDollars, .consumed, [(14, some (mana 204))], 0, [.purchase],
-    [⟨12, mana 102⟩, ⟨13, mana 102⟩]⟩]⟩
+  ⟨2000, [⟨sixDollars, .consumed, [(14, some (spent (mana 204)))], 0, [.purchase],
+    [⟨12, spent (mana 102)⟩, ⟨13, spent (mana 102)⟩]⟩]⟩
 
 -- Pricing every unread use by the settled one, as if none came before it.
 def eachBySettled (c : Credit) : Int := total (next c) c.pending
@@ -672,7 +671,7 @@ def reserve (w : Wallet) (t : Terms) (debts : Int) : Option Wallet :=
 
 -- A live purchase whose first use consumed 29 credits of headroom, not
 -- settled yet, in a wallet of 100 credits.
-def indebted : Wallet := ⟨1000, [⟨sixDollars, .authorized, [], 0, [], [⟨1, mana 300⟩]⟩]⟩
+def indebted : Wallet := ⟨1000, [⟨sixDollars, .authorized, [], 0, [], [⟨1, spent (mana 300)⟩]⟩]⟩
 
 -- Taking only the holds from the balance lends out what the next pass has to
 -- debit, and that debit is refused for as long as the pledge holds.
