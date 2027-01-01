@@ -47,6 +47,8 @@ struct ChainStub {
     behind: Option<u64>,
     /// The next `eth_getLogs` answered with an error that names no limit.
     failing: usize,
+    /// Whether those answer a window of one block.
+    serves_one: bool,
     get_logs: usize,
     /// The `address` and `topics` of the last `eth_getLogs`.
     last_filter: Option<(Value, Value)>,
@@ -74,7 +76,8 @@ async fn chain_rpc(
         }
         "eth_getLogs" => {
             c.get_logs += 1;
-            if c.failing > 0 {
+            let one = req["params"][0]["fromBlock"] == req["params"][0]["toBlock"];
+            if c.failing > 0 && !(c.serves_one && one) {
                 c.failing -= 1;
                 return axum::Json(
                     json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32000, "message": "try again" } }),
@@ -459,6 +462,7 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
         ],
         behind: None,
         failing: 0,
+        serves_one: false,
         get_logs: 0,
         last_filter: None,
     }));
@@ -1350,6 +1354,7 @@ async fn the_usage_pass_folds_and_publishes_only_while_the_switch_lets_it() {
         )],
         behind: None,
         failing: 0,
+        serves_one: false,
         get_logs: 0,
         last_filter: None,
     }));
@@ -1470,6 +1475,7 @@ async fn used_credits_index(
             .collect(),
         behind: None,
         failing: 0,
+        serves_one: false,
         get_logs: 0,
         last_filter: None,
     }));
@@ -1669,6 +1675,29 @@ async fn a_probe_that_ends_the_budget_does_not_leave_one_block_windows() {
         assert_eq!((second.requests, second.indexed_to), (budget, second_end));
         db.drop().await;
     }
+}
+
+/// A window can be answered for one block alone with requests to spare, when
+/// the trouble, or the read's deadline, outlasts the narrowing. The windows
+/// after it are an eighth of the refused one, not single blocks.
+#[tokio::test]
+async fn a_window_answered_for_one_block_does_not_leave_one_block_windows() {
+    let Some(db) = OwnDatabase::create("usage_one_block").await else {
+        return;
+    };
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let (index, chain) = stub_index(&db.pool, 137, &contract, vec![]).await;
+    {
+        // 991 blocks: three refusals, the probe, and seven refusals more down
+        // to one block.
+        let mut chain = chain.lock().unwrap();
+        (chain.failing, chain.serves_one) = (10, true);
+    }
+    let out = index.run_pass(None, true).await.unwrap();
+    assert!(out.published, "{out:?}");
+    // Then four windows of 123 blocks, and wider ones.
+    assert!(out.requests <= 11 + 8, "{out:?}");
+    db.drop().await;
 }
 
 /// 20.4 MANA: the purchase's share of [`pledge_with_headroom`]'s credit.
@@ -2342,6 +2371,7 @@ async fn stub_index(
         logs,
         behind: None,
         failing: 0,
+        serves_one: false,
         get_logs: 0,
         last_filter: None,
     }));

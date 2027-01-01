@@ -1004,11 +1004,9 @@ impl UsageIndex {
             .await;
         let asked = to - from + 1;
         let got = match &read {
-            // The last request was the client's probe of one block, sent after
-            // three halvings: one block says nothing about the width.
-            Ok((_, reached, used)) if *reached == from && *used >= budget => {
-                Some((asked / 8).max(1))
-            }
+            // The client's probe of one block, sent after three halvings, can
+            // answer alone: one block says nothing about the width.
+            Ok((_, reached, _)) if *reached == from => Some((asked / 8).max(1)),
             Ok((_, reached, _)) | Err(RpcError::Budget { upper: reached, .. }) => {
                 Some(reached - from + 1)
             }
