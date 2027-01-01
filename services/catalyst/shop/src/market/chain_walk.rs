@@ -899,15 +899,16 @@ impl Owner {
 /// `start_block - 1` and bound to `chain_id`, the chain the source proved.
 /// Returns too the filter the history was read with ([`filter_id`]), `None`
 /// when nothing recorded it. A row that has read no block takes `filter`,
-/// unless it starts after this index does; a history keeps its own. Run it on
-/// the session that holds the job's lease ([`Holdings::owner`]), so the grant
-/// belongs to the lease the job holds.
+/// unless it starts after `start_block`, and its history is full when it starts
+/// no later than `first_block`, where the index begins; a history keeps its
+/// own. Run it on the session that holds the job's lease ([`Holdings::owner`]),
+/// so the grant belongs to the lease the job holds.
 pub async fn claim(
     conn: &mut PgConnection,
     indexer: &str,
     net: ChainNet,
     start_block: u64,
-    full_history: bool,
+    first_block: u64,
     chain_id: i64,
     filter: &str,
 ) -> sqlx::Result<(i64, Option<String>)> {
@@ -921,8 +922,10 @@ pub async fn claim(
         .await?;
     let claimed: (i64, Option<String>) = sqlx::query_as(
         "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, full_history, chain_id, owner_generation, sepolia_trade_v1, filter) \
-         VALUES ($1, $2, $3, $3 - 1, $4, $5, 1, $1 = 'trade_events' AND $5 = 11155111, $6) \
+         VALUES ($1, $2, $3, $3 - 1, $3 <= $4, $5, 1, $1 = 'trade_events' AND $5 = 11155111, $6) \
          ON CONFLICT (indexer, network) DO UPDATE SET owner_generation = shop.chain_cursor.owner_generation + 1, \
+             full_history = CASE WHEN shop.chain_cursor.last_block < shop.chain_cursor.start_block \
+                                 THEN shop.chain_cursor.start_block <= $4 ELSE shop.chain_cursor.full_history END, \
              filter = CASE WHEN shop.chain_cursor.last_block < shop.chain_cursor.start_block \
                             AND shop.chain_cursor.start_block <= EXCLUDED.start_block \
                            THEN EXCLUDED.filter ELSE shop.chain_cursor.filter END \
@@ -931,7 +934,7 @@ pub async fn claim(
     .bind(indexer)
     .bind(net.db_name())
     .bind(casts::to_i64(start_block)?)
-    .bind(full_history)
+    .bind(casts::to_i64(first_block)?)
     .bind(chain_id)
     .bind(filter)
     .fetch_one(&mut *tx)
@@ -973,7 +976,7 @@ impl Holdings {
             Some((at, generation, started)) if at == acquisition => (generation, started),
             _ => {
                 let start = settings.start_override(net).unwrap_or(ix.start_block());
-                let full_history = start <= ix.start_block();
+                let first = ix.start_block();
                 let filter = filter_id(ix);
                 let (generation, stored) = match lease {
                     Some(lease) => {
@@ -981,16 +984,7 @@ impl Holdings {
                         lease
                             .with_connection(move |conn| {
                                 Box::pin(async move {
-                                    claim(
-                                        conn,
-                                        indexer,
-                                        net,
-                                        start,
-                                        full_history,
-                                        chain_id,
-                                        &filter,
-                                    )
-                                    .await
+                                    claim(conn, indexer, net, start, first, chain_id, &filter).await
                                 })
                             })
                             .await
@@ -998,16 +992,7 @@ impl Holdings {
                     }
                     None => {
                         let mut conn = pool.acquire().await?;
-                        claim(
-                            &mut conn,
-                            indexer,
-                            net,
-                            start,
-                            full_history,
-                            chain_id,
-                            &filter,
-                        )
-                        .await?
+                        claim(&mut conn, indexer, net, start, first, chain_id, &filter).await?
                     }
                 };
                 if stored.as_ref() != Some(&filter) {

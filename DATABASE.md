@@ -11742,7 +11742,9 @@ pass claims the projection again and acts.
 - *A changed filter*. `filter` names the contracts and topics that the
   history was read with (`chain_walk::filter_id`). The index writes it when
   it starts to read from the first block: for a cursor that has read nothing,
-  in a rebuild, and in a reorg recovery that goes back to the start. Step
+  in a rebuild, and in a reorg recovery that goes back to the start. Each
+  claim of a cursor that has read nothing also sets `full_history`: whether it
+  starts no later than the first block of the running index. Step
   `0153_shop_chain_cursor_filter` named the histories that existed before the
   column. Nothing else writes it. When the index asks for others, or a
   history has no name, `CatalystIndexFilterChanged` fires and the index goes

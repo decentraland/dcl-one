@@ -17690,6 +17690,66 @@ mod recovery {
         db.drop().await;
     }
 
+    /// A cursor that read nothing says whether it covers the index that takes
+    /// it: a later release can begin at an older block than the cursor does.
+    #[tokio::test]
+    async fn an_unread_cursor_has_a_full_history_only_from_the_first_block() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let mut conn = db.pool.acquire().await.unwrap();
+        // Each claim: the job's start, the index's first block, and the row
+        // it leaves: its start, whether that is the whole history, its filter.
+        for (start, first, filter, expected) in [
+            (300, 300, "from 300", (300_i64, true, "from 300")),
+            (300, 100, "from 100", (300, false, "from 100")),
+            (100, 100, "all of 100", (300, false, "from 100")),
+            (300, 300, "from 300", (300, true, "from 300")),
+        ] {
+            chain_walk::claim(
+                &mut conn,
+                "mana_transfers",
+                ChainNet::Matic,
+                start,
+                first,
+                137,
+                filter,
+            )
+            .await
+            .unwrap();
+            let row: (i64, bool, String) =
+                sqlx::query_as("SELECT start_block, full_history, filter FROM shop.chain_cursor")
+                    .fetch_one(&mut *conn)
+                    .await
+                    .unwrap();
+            assert_eq!((row.0, row.1, row.2.as_str()), expected);
+        }
+        // A history that was read keeps what it recorded.
+        sqlx::query("UPDATE shop.chain_cursor SET last_block = 400")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        chain_walk::claim(
+            &mut conn,
+            "mana_transfers",
+            ChainNet::Matic,
+            300,
+            100,
+            137,
+            "from 100",
+        )
+        .await
+        .unwrap();
+        let kept: (bool, String) =
+            sqlx::query_as("SELECT full_history, filter FROM shop.chain_cursor")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        assert_eq!(kept, (true, "from 300".to_owned()));
+        drop(conn);
+        db.drop().await;
+    }
+
     /// A recovery that keeps a point keeps the filter its history was read
     /// with. One that keeps none reads it all again, with the current one.
     #[tokio::test]
@@ -17723,7 +17783,8 @@ mod recovery {
                 .await
                 .unwrap();
             assert_eq!(&named, expected, "rewound to {to}");
-            assert!(publish(&st, &url, &MANA).await.published);
+            // A cursor left with no history of its own start publishes nothing.
+            assert_eq!(publish(&st, &url, &MANA).await.published, start == 0);
         }
         db.drop().await;
     }
