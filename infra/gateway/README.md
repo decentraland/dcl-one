@@ -550,6 +550,8 @@ Both servers log each request to stdout in nginx's `combined` format followed by
 `$upstream_response_time` (seconds; `-` when no upstream was asked, a comma-separated list after a retry,
 and with active readiness the API's time and the file server's separated by ` : ` for a file download).
 The scene storage server logs the connection's address and `-` for the referrer and the user agent.
+The public server logs the route of a Cast link only: a `-` stands for what follows `/cast/s/` and
+`/cast/stream-info/`, the query string included, in the request and in the referrer.
 With active readiness enabled the public log appends `request_id=<id>`. Match this field
 to the private `gateway dispatch` line to identify the API replica that handled a write.
 The gateway generates the ID, replaces any client-supplied `X-Gateway-Dispatch-Id`

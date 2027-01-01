@@ -376,12 +376,13 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
     real_ip = "\n".join(f"set_real_ip_from {net};" for net in cfg["trusted"])
     blocked = "|".join(re.escape(path.lstrip("/")) for path in table["internal"])
     active = cfg.get("active", False)
-    # Of a Cast link the log keeps the route only.
+    # Of a Cast link the log keeps the route only, also where the link is a parameter of another.
+    slash = "(?:/|%(?:25)*2F)"
     public_log = "".join(f"""    map ${source} ${name} {{
         volatile;
         default ${source};
         "" "-";
-        "~*^(?<{name}_route>.*?/cast/(s|stream-info)/)[^ ]*(?<{name}_rest>.*)$" "${name}_route-${name}_rest";
+        "~*^(?<{name}_route>.*?{slash}cast{slash}+(?:s|stream-info){slash}+)[^ ]*(?<{name}_rest>.*)$" "${name}_route-${name}_rest";
     }}
 """ for source, name in (("request", "logged_request"), ("http_referer", "logged_referer")))
     public_log += access_log("$remote_addr", "$logged_request", "$logged_referer", "$http_user_agent", active=active)

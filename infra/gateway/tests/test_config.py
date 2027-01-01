@@ -227,6 +227,10 @@ class ConfigurationTest(unittest.TestCase):
              "GET /cast/stream-info/- HTTP/1.1", page + "/cast/s/-"),
             ("GET /comms-gatekeeper/cast/stream-info/example%2Fkey/ HTTP/1.1", page + "/cast/s/example/",
              "GET /comms-gatekeeper/cast/stream-info/- HTTP/1.1", page + "/cast/s/-"),
+            ("GET /page?next=%2Fcast%2Fs%2Fexample&a=b HTTP/2.0", page + "/page?next=%252Fcast%252fs%252Fexample",
+             "GET /page?next=%2Fcast%2Fs%2F- HTTP/2.0", page + "/page?next=%252Fcast%252fs%252F-"),
+            ("GET //cast//s//example HTTP/1.1", page + "/cast/s//example", "GET //cast//s//- HTTP/1.1",
+             page + "/cast/s//-"),
             ("GET /cast/w/scene?a=b HTTP/2.0", page + "/cast/w/scene", "GET /cast/w/scene?a=b HTTP/2.0",
              page + "/cast/w/scene"),
         ]:
