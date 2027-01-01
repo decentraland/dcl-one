@@ -95,6 +95,12 @@ pub fn invalid_land_log_coverage() {
     REFUSALS.handle(["land_log_coverage"]).increment(1);
 }
 
+/// Count a pass whose requested LAND replay waits, because the endpoint did
+/// not show that it keeps the old logs.
+pub fn waiting_land_replay() {
+    REFUSALS.handle(["land_replay"]).increment(1);
+}
+
 /// Count one refusal per window, regardless of the number of conflicting logs.
 pub(crate) fn log_conflict(block: i64, index: i64) -> RpcError {
     REFUSALS.handle(["log_conflict"]).increment(1);
@@ -344,6 +350,23 @@ impl BlockHeader {
             && self.timestamp == other.timestamp
             && self.hash.eq_ignore_ascii_case(&other.hash)
     }
+}
+
+/// What the endpoint said in an answer without a result.
+pub(crate) fn refusal(answer: &Value) -> RpcError {
+    let error = answer.get("error").filter(|error| !error.is_null());
+    RpcError::Rpc(match error {
+        None => "no result and no error".into(),
+        Some(error) => error["message"]
+            .as_str()
+            .map_or_else(|| error.to_string(), str::to_owned),
+    })
+}
+
+/// [`numbered_header`] with the block's `logsBloom` as it was sent.
+fn bloom_header(block: &Value, number: u64) -> Option<(BlockHeader, Option<String>)> {
+    let bloom = block["logsBloom"].as_str().map(str::to_owned);
+    Some((numbered_header(block, number)?, bloom))
 }
 
 /// Ethereum logs and headers over the shared outbound client.
@@ -698,6 +721,9 @@ impl<'a> Rpc<'a> {
             .with_strict_status()
             .call("eth_getBlockByNumber", params)
             .await?;
+        if answer.get("error").is_some_and(|error| !error.is_null()) {
+            return Err(refusal(&answer));
+        }
         bloom_header(&answer["result"], number)
             .ok_or_else(|| RpcError::Malformed(format!("no header of block {number}")))
     }
@@ -988,12 +1014,6 @@ impl<'a> Rpc<'a> {
 }
 
 /// Numbered reads require the same witness whether sent alone or in a batch.
-/// [`numbered_header`] with the block's `logsBloom` as it was sent.
-fn bloom_header(block: &Value, number: u64) -> Option<(BlockHeader, Option<String>)> {
-    let bloom = block["logsBloom"].as_str().map(str::to_owned);
-    Some((numbered_header(block, number)?, bloom))
-}
-
 fn numbered_header(block: &Value, number: u64) -> Option<BlockHeader> {
     let quantity = |key: &str| {
         let digits = block[key].as_str()?.strip_prefix("0x")?;
