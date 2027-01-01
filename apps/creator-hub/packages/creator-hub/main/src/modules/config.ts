@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import log from 'electron-log/main';
 
+import { IS_NON_PRODUCTION_BUILD } from '/shared/build-mode';
 import { FileSystemStorage, type IFileSystemStorage } from '/shared/types/storage';
 import {
   SETTINGS_DIRECTORY,
@@ -12,6 +13,7 @@ import {
 import {
   DEFAULT_CONFIG,
   dropCompressAssetsSettings,
+  dropDclOneEnvSetting,
   dropExperimentalSetting,
   dropGuiEditorSetting,
   mergeConfig,
@@ -63,6 +65,7 @@ export async function getConfigStorage(): Promise<IFileSystemStorage<Config>> {
     dropGuiEditorSetting(mergedConfig.settings);
     dropExperimentalSetting(mergedConfig.settings);
     dropCompressAssetsSettings(mergedConfig.settings);
+    if (!IS_NON_PRODUCTION_BUILD) dropDclOneEnvSetting(mergedConfig.settings);
     promoteAiAssistantSetting(mergedConfig.settings);
     promoteDebugConsoleSetting(mergedConfig.settings);
     promoteBevyRenderer(mergedConfig.settings);

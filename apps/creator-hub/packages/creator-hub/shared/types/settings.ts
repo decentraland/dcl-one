@@ -101,8 +101,10 @@ export type AppSettings = {
   // opens (decentraland.org/bevy-web). Shown and honored only in non-production builds, like
   // `useDevAssetCatalog`. Not in DEFAULT_CONFIG: absent reads as off.
   useDclDevPlay?: boolean;
-  // Run the app against dcl.dev (the `dcl-one` environment) instead of production, as
-  // `--env=dcl-one` does. Read once at startup (`applyEnvSetting`), so a change needs a restart;
+  // Dev/QA only: run the app against dcl.dev (the `dcl-one` environment) instead of production, as
+  // `--env=dcl-one` does, publishing included. Shown only in non-production builds; a production
+  // release removes a saved value at startup (`dropDclOneEnvSetting`), as it has no switch for it.
+  // Read once at startup (`applyEnvSetting`), so a change needs a restart;
   // an `--env` launch argument wins over it. Not in DEFAULT_CONFIG: absent reads as off.
   useDclOneEnv?: boolean;
   // Opt-in sharing of AI assistant conversations, per wallet. Deliberately NOT in

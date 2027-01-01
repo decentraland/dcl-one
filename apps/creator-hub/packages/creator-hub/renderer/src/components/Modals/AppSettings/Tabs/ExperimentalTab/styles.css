@@ -1,5 +1,4 @@
 .ExperimentalRestart {
-  display: flex;
   align-items: center;
-  gap: 12px;
+  max-width: 538px;
 }
