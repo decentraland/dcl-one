@@ -54,6 +54,15 @@ export function nextCall(id: string, sent: readonly string[], method: string) {
   }
   return true;
 }
+/** The most gas that the Shop may ask for in each payment, which its permission has to leave in the budget. An accepted offer
+ * uses about 650,000 and a rent about 1,085,000, and an email account's transaction asks for some 30% more than it uses. */
+const PAYMENT_GAS = new Map([["accept", 1_000_000n], ["acceptListing", 1_600_000n]]);
+export const paymentGas = (method: string) => PAYMENT_GAS.get(method) ?? 0n;
+/** What has to be left after `method`: the whole payment at the same fee, if that call only gives the permission for it. */
+export function leftForPayment(id: string, method: string, maxFeePerGas: bigint) {
+  const places = SENDS.get(id) ?? [];
+  return places.slice(0, -1).some(calls => calls.includes(method)) ? paymentGas(places.at(-1)![0]!) * maxFeePerGas : 0n;
+}
 /** What B may do in a paid case that trades with it: sign one listing or offer, and send its permission and that signature's cancellation. */
 const SELLS = new Map(["UC-25j", "UC-27d", "UC-29f"].map(id => [id, { bound: 1, sent: 2 }]));
 export const sellsToEmail = (id: string) => SELLS.get(id) ?? { bound: 0, sent: 0 };

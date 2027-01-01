@@ -13,7 +13,7 @@ import { testnetWallet } from "./wallet.mts";
 import { emailDiagnostics, protectEmail, checkedTransaction, requestKind, checkedAccount, noRedirect, guardEmail } from "./email-gate.mts";
 import { CASES } from "./cases.mts";
 import { onPaper } from "./scenarios.mts";
-import { payableEmail } from "./email-budget.mts";
+import { paymentGas, payableEmail } from "./email-budget.mts";
 import { saleButton } from "./creator.mts";
 import { zeroFeeBalance } from "./land.mts";
 
@@ -383,12 +383,12 @@ describe("what the email account can send", () => {
     const call = (to: string, functionName: string, args: readonly unknown[], nonce = 3) => ({ transactionPayload: { ...tx, nonce: toHex(nonce), to, data: encodeFunctionData({ abi: CALLS, functionName, args } as never) } });
     const allows = (nonce?: number) => call(SEPOLIA_LAND, "setApprovalForAll", [SEPOLIA.marketplace, true], nonce);
     const accept = (nonce?: number) => call(SEPOLIA.marketplace, "accept", [[]], nonce);
-    const start = (receipts = "success") => {
+    const start = (receipts = "success", most = budget * 3n) => {
       const wallet = testnetWallet({ chainId: SEPOLIA.chain.id, address: account.address, allowedTo: [SEPOLIA.mana, SEPOLIA.marketplace, SEPOLIA_LAND], holds: false });
       wallet.allows = () => null;
       let nonce = 3;
       const receipt = async ({ hash }: { hash: Hex }) => ({ status: receipts, transactionHash: hash, from: account.address, gasUsed: 1n, effectiveGasPrice: 1n });
-      const gate = guardEmail(wallet, { caseId: "UC-27d", nonce: 3, budget: budget * 3n, pending: async () => nonce, mainnets: async () => {}, chain: { getTransactionReceipt: receipt } as never });
+      const gate = guardEmail(wallet, { caseId: "UC-27d", nonce: 3, budget: most, pending: async () => nonce, mainnets: async () => {}, chain: { getTransactionReceipt: receipt } as never });
       const sends = async (body: ReturnType<typeof call>) => {
         let raw: Hex | undefined;
         await gate.sign(body, async () => raw = await account.signTransaction(checkedTransaction(body, nonce, budget)));
@@ -406,6 +406,21 @@ describe("what the email account can send", () => {
     const alone = start();
     await alone.sends(accept());
     await assert.rejects(alone.sends(allows(4)), /email-call-unexpected/);
+    // The permission needs its own cost and the whole payment at the same fee. Short of that by 1 wei, nothing is signed.
+    const fee = BigInt(tx.maxFeePerGas);
+    const needed = (BigInt(tx.gas) + paymentGas("accept")) * fee;
+    const short = start("success", needed - 1n);
+    await assert.rejects(short.sends(allows()), /email-payment-budget/);
+    await short.gate.finish();
+    const enough = start("success", needed);
+    const payment = (gas: bigint) => ({ transactionPayload: { ...accept(4).transactionPayload, gas: toHex(gas) } });
+    await enough.sends(allows());
+    await assert.rejects(enough.sends(payment(paymentGas("accept") + 1n)), /email-payment-gas|outside the gas budget/);
+    await enough.sends(payment(paymentGas("accept")));
+    await enough.gate.finish();
+    const roomy = start();
+    await roomy.sends(allows());
+    await assert.rejects(roomy.sends(payment(paymentGas("accept") + 1n)), /email-payment-gas/);
     const reverted = start("reverted");
     await reverted.sends(allows());
     await assert.rejects(reverted.sends(accept(4)), /email-receipt-invalid/);

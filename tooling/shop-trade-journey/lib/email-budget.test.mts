@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { parseEther } from "viem";
 import { emailFailure } from "./email-failure.mts";
 import { CASES } from "./cases.mts";
-import { emailBudget, heldBesideEmail, nextCall, payableEmail, sellsToEmail, claimCase, claimSelection, receiptCost, cancellation } from "./email-budget.mts";
+import { emailBudget, heldBesideEmail, leftForPayment, nextCall, paymentGas, payableEmail, sellsToEmail, claimCase, claimSelection, receiptCost, cancellation } from "./email-budget.mts";
 import { SEPOLIA } from "./places.mts";
 
 test("one paid email case per invocation and one durable claim per case, including retries", () => {
@@ -124,4 +124,13 @@ test("a paid case sends its calls in order, once each, and only its permission m
   assert.ok(nextCall("UC-31c", [], "safeTransferFrom") && nextCall("UC-25j", [], "accept"));
   assert.equal(nextCall("UC-31c", ["transferFrom"], "safeTransferFrom"), false);
   for (const id of ["UC-43h", "UC-27c", "UC-26d", "UC-01a"]) for (const call of [...sell, ...rent]) assert.equal(nextCall(id, [], call), false);
+});
+
+test("only a permission has to leave its payment in the budget", () => {
+  for (const [id, allows, pays] of [["UC-27d", "setApprovalForAll", "accept"], ["UC-29f", "approve", "acceptListing"]] as const) {
+    assert.ok(paymentGas(pays) > 0n);
+    assert.equal(leftForPayment(id, allows, 7n), paymentGas(pays) * 7n);
+    assert.equal(leftForPayment(id, pays, 7n), 0n);
+  }
+  for (const [id, call] of [["UC-31c", "transferFrom"], ["UC-25j", "accept"], ["UC-43h", "approve"]] as const) assert.equal(leftForPayment(id, call, 7n), 0n);
 });

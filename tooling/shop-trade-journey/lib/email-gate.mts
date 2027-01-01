@@ -3,7 +3,7 @@
 import { readJson } from "./response.mts";
 import { erc20Abi, parseEther, verifyTypedData, decodeFunctionData, encodeFunctionData, isAddress, keccak256, parseGwei, parseTransaction, recoverTransactionAddress, serializeTransaction, toHex, type Hex } from "viem";
 import type { APIResponse, BrowserContext, Page, Request, Route } from "playwright-core";
-import { cancellation, offerBudget, payableEmail, nextCall, receiptCost } from "./email-budget.mts";
+import { cancellation, offerBudget, payableEmail, leftForPayment, nextCall, paymentGas, receiptCost } from "./email-budget.mts";
 import { offerTerms } from "./email-offer.mts";
 import { askedOfWallet } from "./email.mts";
 import type { EmailAudit } from "./email-funds.mts";
@@ -136,6 +136,10 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
           if (!payableEmail(limits.caseId) || cancelling || (cancel ? method !== "cancelSignature" :
               (offer ? reservations.length || method !== "approve" : reservations.length !== calls.length || !nextCall(limits.caseId, calls, method))))
             throw new Error("email-call-unexpected");
+          // A permission is given only if its payment still fits: a case that stops between the two uses up its one try.
+          const left = offer ? 0n : leftForPayment(limits.caseId, method, tx.maxFeePerGas);
+          if (budget - tx.gas * tx.maxFeePerGas < left) throw new Error("email-payment-budget");
+          if (calls.length && !offer && tx.gas > paymentGas(method)) throw new Error("email-payment-gas");
           await settled();
         }
         if (await limits.pending() !== nonce || wallet.allows !== step) throw new Error("the nonce or the step changed");

@@ -426,7 +426,8 @@ if nobody bought it. If that cancellation fails, the report says so and anyone c
 listing expires: take it down by hand in B's My items.
 
 In UC-27d and UC-29f the email account sends up to two transactions, in order: its permission, if it is missing, and then
-the sale or the rent. B can send its own permission and one cancellation, and signs one offer or one rental listing.
+the sale or the rent. It gives the permission only if the budget left still covers the most gas that payment may ask for, at
+the same fee (1,000,000 for the sale and 1,600,000 for the rent); otherwise it signs nothing. B can send its own permission and one cancellation, and signs one offer or one rental listing.
 
 - **UC-27d:** the email account accepts B's offer of 1 MANA for the LAND whose decimal token ID is in `E2E_EMAIL_LAND`.
   B keeps the LAND. Both permissions for the marketplace stay on: B's MANA and the email account's LAND.
