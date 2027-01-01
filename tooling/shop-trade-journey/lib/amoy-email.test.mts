@@ -1715,3 +1715,26 @@ test("a failed login is named without what the browser quotes", async () => {
   assert.deepEqual([new Error("email-login-refused"), new Error("the page refuses the address: tests@example.com"), late, "text"].map(loginFailure),
     ["email-login-refused", "the login page refused the address", "a page or the code took too long", "another error, Error"]);
 });
+
+test("a visitor who isn't signed in finds what buys under its own name", async () => {
+  const { visitor } = await import("./amoy-pages.mts");
+  const sees = (shown: string[], price: string, action: "list" | "reprice" | "remove") => {
+    const at = (ids: string[]) => ({
+      ids, first() { return this; }, or: (other: { ids: string[] }) => at([...ids, ...other.ids]),
+      waitFor: async () => { if (!ids.some(id => shown.includes(id))) throw new Error("timeout"); },
+      isVisible: async () => ids.some(id => shown.includes(id)), innerText: async () => price,
+    });
+    let turns = 0;
+    const page = { goto: async () => {}, setDefaultTimeout() {}, waitForTimeout: async () => {}, getByTestId: (id: string) => at([id]),
+      locator: (css: string) => at([...css.matchAll(/data-testid="([^"]+)"/g)].map(m => m[1]!)) };
+    return visitor(page as never, pins("UC-14c"), action, [], { active: () => turns++ < 2 } as never).then(() => true, () => false);
+  };
+  for (const buy of ["cta-sign-in", "cta-buy", "cta-buy-now"]) {
+    assert.ok(await sees([buy], "1 MANA", "list"), buy);
+    assert.ok(await sees([buy], "1.5 MANA", "reprice"), buy);
+    assert.ok(!await sees([buy], "1 MANA", "reprice"), buy);
+    assert.ok(!await sees([buy, "detail-not-for-sale"], "", "remove"), buy);
+  }
+  assert.ok(await sees(["detail-not-for-sale"], "", "remove"));
+  assert.ok(!await sees(["detail-not-for-sale"], "", "list"));
+});
