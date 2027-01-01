@@ -49,6 +49,7 @@ const offSale = async () => {};
 const lower = (args: readonly unknown[] | undefined) => (args ?? []).map((a) => (typeof a === "string" ? a.toLowerCase() : a));
 /** Who lists what these tests buy. */
 const SELLER = fakeWallet({ key: `0x${"7".repeat(64)}` }).address;
+const OTHER_SELLER = fakeWallet({ key: `0x${"6".repeat(64)}` }).address;
 const MANA_POLYGON = manaToken(CHAIN.POLYGON).address;
 let restore: (() => void) | null = null;
 const originalFetch = globalThis.fetch;
@@ -86,7 +87,7 @@ afterEach(() => {
 });
 
 /** The Bid contract holding a legacy bid, and the collection that hands it the token. */
-const oldBidChain = (row: Parameters<typeof legacyBidStub>[0]) => ({ ...legacyBidStub(row), [row.contractAddress]: heldBy(SELLER) });
+const oldBidChain = (row: Parameters<typeof legacyBidStub>[0], owner = SELLER) => ({ ...legacyBidStub(row), [row.contractAddress]: heldBy(owner) });
 
 describe("bids are MANA only", () => {
   type Page = { results: unknown[]; total: unknown };
@@ -1060,7 +1061,7 @@ describe("bids are MANA only", () => {
     ["the wallet its owner pays from", true],
   ])("sends nothing of a legacy bid through %s for a token reported as stolen", async (_, paid) => {
     const wallet = fakeWallet();
-    restore = fakeChain({ contracts: oldBidChain(LEGACY_BID_ROW) });
+    restore = fakeChain({ contracts: oldBidChain(LEGACY_BID_ROW, wallet.address) });
     const { setShopClient } = await import("@play/shop/api");
     const { fakeShop } = await import("../testing");
     setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/reported-tokens\//, reply: () => ({ body: { ok: true, data: { reported: true } } }) }]).client);
@@ -1143,7 +1144,7 @@ describe("bids are MANA only", () => {
 
   it("says that a bid ran out, not that it may have been accepted, when it does as the wallet its owner pays from says its account", async () => {
     const wallet = fakeWallet();
-    restore = fakeChain({ contracts: oldBidChain(LEGACY_BID_ROW) });
+    restore = fakeChain({ contracts: oldBidChain(LEGACY_BID_ROW, wallet.address) });
     onTestFinished(() => void vi.restoreAllMocks());
     const provider = readBeforeSend(wallet, 1, () => void vi.spyOn(Date, "now").mockReturnValue(LEGACY_BID_ROW.expiresAt + 1_000));
     await expect(acceptBid({ review: freshReview(), checkToken: offSale, approvalShown: true, paid: true, provider, account: wallet.address, bid: { ...LEGACY_BID_ROW, seller: wallet.address }, token: TOKEN, wait: noWait })).rejects.toBeInstanceOf(OfferClosedError);
@@ -2185,12 +2186,161 @@ describe("a MANA approval still confirming", () => {
     };
     const [ONE, OTHER] = [`0x${"0a".repeat(32)}`, `0x${"0b".repeat(32)}`] as [Hex, Hex];
 
-    it("a lost purchase never goes again, even for the same order, nor is an approval asked for another one meanwhile", async () => {
+    const chosen = (error: unknown) => {
+      const { exit } = error as EarlierMayRunError;
+      expect(exit).toBeDefined();
+      return exit!;
+    };
+    /** Buys the order that its buyer reviewed, by its own id. */
+    const buyOne = (wallet: FakeWallet, more: Parameters<typeof buy>[1] = {}) => buy(wallet, { order: { ...order(), id: ONE }, found: { id: ONE, seller: getAddress(SELLER) }, ...more });
+    const wentOut = (wallet: FakeWallet) => [wallet.signed.length, relayed.length, wallet.sent.length];
+    const lostByWallet = () => Object.assign(new Error("Disconnected."), { code: 4900 });
+
+    it("buys the same order once more after a lost answer only once its buyer chose to, at the nonce of the first", async () => {
+      book(ONE);
+      loses(1);
+      const wallet = fakeWallet();
+      await buyOne(wallet);
+      const { error } = await buyOne(wallet);
+      expect(wentOut(wallet)).toEqual([1, 1, 0]);
+      expect((await buyOne(wallet, { again: chosen(error) })).error).toBeUndefined();
+      expect(wentOut(wallet)).toEqual([2, 2, 0]);
+      const nonces = wallet.signed.map((typed) => (typeof typed === "string" ? JSON.parse(typed) : typed).message.nonce);
+      expect(nonces[1]).toBe(nonces[0]);
+    });
+
+    /** The first try's answer is lost by the relay, and then the relay refuses the retry: what its buyer may pay for. */
+    const refusedRetry = async (wallet: FakeWallet) => {
+      book(ONE);
+      loses(1);
+      await buyOne(wallet);
+      const again = chosen((await buyOne(wallet)).error);
+      refuses(1, "high_congestion", 503);
+      const refused = (await buyOne(wallet, { again })).error as MetaTransactionError;
+      expect(refused).toMatchObject({ name: "MetaTransactionError", notSent: true });
+      return { again, paying: refused.call!.exit! };
+    };
+
+    it("is paid for once while the relay may still run the first one, only after the relay said that it sent nothing", async () => {
+      const wallet = fakeWallet();
+      const { again, paying } = await refusedRetry(wallet);
+      expect((await buyOne(wallet, { again, paid: "sale" })).error).toBeInstanceOf(EarlierMayRunError);
+      expect(wallet.sent).toEqual([]);
+      expect((await buyOne(wallet, { again: paying, paid: "sale" })).error).toBeUndefined();
+      expect(wallet.sent.map((tx) => calls(LEGACY_MARKETPLACE_ABI, tx.data))).toEqual([["executeOrder", [BOOK.collection.toLowerCase(), 42n, AMOUNT]]]);
+      expect((await buyOne(wallet, { again: paying, paid: "sale" })).error).toBeDefined();
+      expect(wallet.sent).toHaveLength(1);
+    });
+
+    it("is offered again after each refusal while the relay keeps refusing", async () => {
+      const wallet = fakeWallet();
+      const { paying } = await refusedRetry(wallet);
+      refuses(1, "quota_reached", 503);
+      const next = (await buyOne(wallet, { again: paying })).error as MetaTransactionError;
+      expect(next).toMatchObject({ name: "MetaTransactionError", notSent: true });
+      expect((await buyOne(wallet, { again: next.call!.exit, paid: "sale" })).error).toBeUndefined();
+      expect(wallet.sent).toHaveLength(1);
+    });
+
+    it("can be tried as often as its buyer wants, and never paid for, while the relay doesn't answer", async () => {
+      book(ONE);
+      const wallet = fakeWallet();
+      loses(1);
+      await buyOne(wallet);
+      const nonces = new Set<unknown>();
+      for (let n = 0; n < 3; n++) {
+        const again = chosen((await buyOne(wallet)).error);
+        expect((await buyOne(wallet, { again, paid: "sale" })).error).toBeInstanceOf(EarlierMayRunError);
+        loses(1);
+        const { error } = await buyOne(wallet, { again });
+        expect(error).toBeInstanceOf(OutcomeUnknownError);
+        expect(error).not.toBeInstanceOf(MetaTransactionError);
+      }
+      for (const typed of wallet.signed) nonces.add((typeof typed === "string" ? JSON.parse(typed) : typed).message.nonce);
+      expect([wallet.signed.length, nonces.size, wallet.sent.length]).toEqual([4, 1, 0]);
+    });
+
+    it.each<[string, () => ReturnType<typeof orderedBy>]>([
+      ["another order", () => orderedBy(SELLER, AMOUNT, OTHER)],
+      ["another price", () => orderedBy(SELLER, AMOUNT + 1n, ONE)],
+      ["another seller", () => orderedBy(OTHER_SELLER, AMOUNT, ONE)],
+      ["an order it can't read", () => ({ ...orderedBy(SELLER, AMOUNT, ONE), answer: () => { throw new Error("no answer"); } })],
+    ])("sends nothing for whoever chose to pay when the chain then has %s", async (_, now) => {
+      const wallet = fakeWallet();
+      const { paying } = await refusedRetry(wallet);
+      restore?.();
+      restore = fakeChain({ contracts: { [VENUE]: now(), [BOOK.collection]: heldBy(SELLER, VENUE), [MANA_POLYGON]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "allowance" ? AMOUNT : 0n) } } });
+      expect((await buyOne(wallet, { again: paying, paid: "sale" })).error).toBeDefined();
+      expect(wallet.sent).toEqual([]);
+    });
+
+    it("is paid for once more after the wallet lost the first one and the relay refused, with its order read again before each", async () => {
+      book(ONE);
+      const wallet = fakeWallet();
+      wallet.failNext("eth_sendTransaction", lostByWallet());
+      await buyOne(wallet, { paid: "sale" });
+      const again = chosen((await buyOne(wallet)).error);
+      refuses(1, "high_congestion", 503);
+      const refused = (await buyOne(wallet, { again })).error as MetaTransactionError;
+      expect(refused).toMatchObject({ name: "MetaTransactionError", notSent: true });
+      // The first one's choice is spent: only the one that the refusal carries pays.
+      expect((await buyOne(wallet, { again, paid: "sale" })).error).toBeInstanceOf(EarlierMayRunError);
+      expect(wallet.sent).toEqual([]);
+      expect((await buyOne(wallet, { again: refused.call!.exit, paid: "sale" })).error).toBeUndefined();
+      expect(wallet.sent).toHaveLength(1);
+    });
+
+    it.each<[string, () => void]>([
+      ["another order, at the same price", () => book(OTHER)],
+      ["the same one at another price", () => {
+        restore?.();
+        restore = fakeChain({ contracts: { [VENUE]: orderedBy(SELLER, AMOUNT + 1n, ONE), [BOOK.collection]: heldBy(SELLER, VENUE), [MANA_POLYGON]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "allowance" ? AMOUNT : 0n) } } });
+      }],
+      ["another seller's", () => {
+        restore?.();
+        restore = fakeChain({ contracts: { [VENUE]: orderedBy(OTHER_SELLER, AMOUNT, ONE), [BOOK.collection]: heldBy(OTHER_SELLER, VENUE), [MANA_POLYGON]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "allowance" ? AMOUNT : 0n) } } });
+      }],
+      ["none: it was bought", () => {
+        restore?.();
+        restore = fakeChain({ contracts: { [VENUE]: orderedBy(SELLER, 0n, `0x${"00".repeat(32)}`), [BOOK.collection]: heldBy(SELLER, VENUE), [MANA_POLYGON]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "allowance" ? AMOUNT : 0n) } } });
+      }],
+    ])("sends nothing when Try again finds %s", async (_, now) => {
+      book(ONE);
+      const wallet = fakeWallet();
+      wallet.failNext("eth_sendTransaction", lostByWallet());
+      await buyOne(wallet, { paid: "sale" });
+      const again = chosen((await buyOne(wallet)).error);
+      const before = wentOut(wallet);
+      now();
+      expect((await buyOne(wallet, { again })).error).toMatchObject({ name: "ListingEndedError" });
+      expect(wentOut(wallet)).toEqual(before);
+    });
+
+    it("asks for the approval its retry needs, and pays for it, without losing the choice to buy again", async () => {
+      let given = 0n;
+      restore?.();
+      restore = fakeChain({ contracts: { [VENUE]: orderedBy(SELLER, AMOUNT, ONE), [BOOK.collection]: heldBy(SELLER, VENUE), [MANA_POLYGON]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "allowance" ? given : 0n) } } });
+      const wallet = fakeWallet();
+      given = AMOUNT;
+      wallet.failNext("eth_sendTransaction", lostByWallet());
+      await buyOne(wallet, { paid: "sale" });
+      given = 0n;
+      const { error } = await buyOne(wallet);
+      expect(error).toBeInstanceOf(EarlierMayRunError);
+      const again = chosen(error);
+      refuses(1, "high_congestion", 503);
+      expect((await buyOne(wallet, { again })).error).toMatchObject({ name: "MetaTransactionError", notSent: true });
+      expect((await buyOne(wallet, { again, paid: "approval" })).error).toBeUndefined();
+      expect(wallet.sent.map((tx) => tx.to.toLowerCase())).toEqual([MANA_POLYGON.toLowerCase()]);
+      expect(relayed.map((tx) => tx.params[0].toLowerCase())).toEqual([VENUE.toLowerCase()]);
+    });
+
+    it("a lost purchase never goes again unasked, nor for another order, and no approval is asked for that one meanwhile", async () => {
       book(ONE);
       loses(1);
       const wallet = fakeWallet();
       expect((await buy(wallet)).error).toBeInstanceOf(OutcomeUnknownError);
-      expect((await buy(wallet)).error).toMatchObject({ exit: undefined });
+      expect((await buy(wallet)).error).toBeInstanceOf(EarlierMayRunError);
       expect((await buy(wallet, { paid: "sale" })).error).toBeInstanceOf(EarlierMayRunError);
       // Another order of the same token, at the same price, whose approval would serve the first one too.
       book(OTHER, 0n);

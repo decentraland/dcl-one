@@ -1,5 +1,5 @@
 import type { APIResponse, Page, Request, Route } from "playwright-core";
-import { emailHandlers, noRedirect, refusedReadOnly, requestKind, sdkFrame } from "./email-gate.mts";
+import { emailHandlers, noRedirect, PREVIEW, refusedReadOnly, requestKind, sdkFrame } from "./email-gate.mts";
 import { RELAY_MS } from "./actor.mts";
 import { bindTestOrder, chargesNobody } from "./card.mts";
 import { ClosingWindows, routes, type AmoyGuard } from "./amoy-guard.mts";
@@ -137,7 +137,9 @@ export async function protectAmoy(page: Page, t: Pins, gate: AmoyGuard, visitor 
       need(await sdkFrame(req, page, origin));
       return abort();
     }
-    if (method === "GET" && !top && url.origin === origin && url.pathname === "/avatar-preview/") return abort();
+    // The 3D preview, and the one that the page falls back to without it. Neither is needed here, and neither loads.
+    if (method === "GET" && !top && (url.origin === origin && url.pathname === "/avatar-preview/"
+      || nav && here.origin === origin && url.origin === PREVIEW)) return abort();
     if (url.href === "https://c.thirdweb.com/event") return abort();
     need(top && (here.origin === origin || back || here.href === "about:blank" && nav && url.origin === origin));
     if (method === "GET" && !nav && thumbnail(url))

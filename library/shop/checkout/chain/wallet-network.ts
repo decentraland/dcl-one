@@ -136,7 +136,11 @@ export function declined(e: unknown): boolean {
   return /user (rejected|denied)/i.test((e as { message?: string } | null)?.message ?? "");
 }
 
-export const noFundsForFee = (e: unknown): boolean => /insufficient funds/i.test((e as { message?: string } | null)?.message ?? "");
+/** An answer of the relay's, whichever client asked it: its words are about the relay's own wallet, never the buyer's. */
+export const isRelayError = (e: unknown): boolean => ["GaslessUnavailableError", "MetaTransactionError"].includes((e as { name?: string } | null)?.name ?? "");
+
+/** The wallet that was to send it can't pay the network fee. */
+export const noFundsForFee = (e: unknown): boolean => !isRelayError(e) && /insufficient funds/i.test((e as { message?: string } | null)?.message ?? "");
 
 /** Codes that say the wallet, or the way to it, was lost or didn't answer (EIP-1193's, and ethers'): it may have sent it. */
 const LOST = new Set<unknown>([4900, 4901, -32002, "NETWORK_ERROR", "SERVER_ERROR", "TIMEOUT", "UNKNOWN_ERROR"]);

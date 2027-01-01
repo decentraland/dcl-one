@@ -694,7 +694,7 @@ describe("AcceptOfferDialog", () => {
       await waitFor(() => expect(go).not.toBeNull());
       show(dialog(BOOK.reseller));
       go!();
-      expect((await screen.findByRole("alert")).textContent).toBe("The offer wasn't accepted. Neon Jacket isn't in this account anymore.");
+      expect((await screen.findByRole("alert")).textContent).toBe("Neon Jacket isn't in this account anymore.");
       expect(permissionNote()).toBe(stays);
       expect(buttons()).toEqual(["Close", "Close"]);
       expect([posts, wallet.signed.length, wallet.sent.length]).toEqual([sent, sent, 0]);

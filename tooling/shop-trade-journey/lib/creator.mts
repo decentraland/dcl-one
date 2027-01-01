@@ -70,7 +70,7 @@ export const finds = (c: Context, name: string, got: (i: Made) => void, collecti
 const MINTERS = parseAbi(["function globalMinters(address) view returns (bool)", "function name() view returns (string)", "function creator() view returns (address)"]);
 export const sellsIn = (c: Pick<Context, "chain">, collection: string): Promise<boolean> =>
   c.chain.readContract({ address: collection as Hex, abi: MINTERS, functionName: "globalMinters", args: [AMOY.marketplace] });
-export const usesHats = (id: string) => ["UC-02f", "UC-05c", "UC-05f", "UC-22b", "UC-22c", "UC-22e", "UC-22f", "UC-23a", "UC-23b", "UC-24a", "UC-24b"].includes(id);
+export const usesHats = (id: string) => ["UC-02f", "UC-05c", "UC-05f", "UC-22b", "UC-22c", "UC-22d", "UC-22e", "UC-22f", "UC-23a", "UC-23b", "UC-24a", "UC-24b", "UC-24c"].includes(id);
 export const PREPARE = "prepare-hats";
 export type HatsState = { enabled: boolean; discount: boolean; own: boolean };
 
@@ -167,7 +167,7 @@ export function withHats(scenario: Scenario): Scenario {
       name: "The marketplace can sell E2E Hats. Hat on sale is listed at 1 Credit and Hat for discounts at 10 Credits",
       actor: "Chain", part: "given", blocked: steps[0]?.blocked,
       async run() {
-        const why = await hatsBlocked(scenario.id, c.sites, c.a.address, c.chain);
+        const why = await hatsBlocked(scenario.id, c.sites, scenario.email ? c.creatorAddress : c.a.address, c.chain);
         if (why) throw new Waiting(why);
         return "Both listings stay open";
       },
