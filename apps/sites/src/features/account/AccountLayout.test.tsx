@@ -15,6 +15,8 @@ vi.hoisted(() => {
 const state = vi.hoisted(() => ({ auth: { identity: null as unknown, status: "anonymous" }, openSignIn: vi.fn() }));
 vi.mock("@/data/lib/auth/index", () => ({ useAuth: () => state.auth }));
 vi.mock("../components/auth/signin-store", () => ({ openSignIn: state.openSignIn }));
+const walletReport = vi.hoisted(() => vi.fn());
+vi.mock("./accountEvents", () => ({ useWalletConnectedReport: walletReport }));
 vi.mock("../components/chrome/SitesLayout", () => ({ default: ({ children }: { children: ReactNode }) => <>{children}</> }));
 
 import { ChromeAuthContext, type ChromeAuth } from "@dcl/one-ui";
@@ -366,5 +368,18 @@ describe("AccountLayout", () => {
         expect(screen.queryByRole("navigation", { name: "Account Settings" })).toBeNull();
       });
     });
+  });
+});
+
+describe("AccountLayout's wallet report", () => {
+  it("should name the signed-in wallet", () => {
+    state.auth = { identity, status: "connected" };
+    show();
+    expect(walletReport).toHaveBeenLastCalledWith(identity.signer);
+  });
+
+  it("should name no wallet while nobody is signed in", () => {
+    show();
+    expect(walletReport).toHaveBeenLastCalledWith(null);
   });
 });

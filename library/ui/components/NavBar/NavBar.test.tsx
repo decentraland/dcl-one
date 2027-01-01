@@ -461,15 +461,17 @@ describe('NavBar', () => {
 
   describe('when the account menu is opened', () => {
     let onSignOut: Mock<() => void>
+    let onFollow: Mock<() => void>
     let trigger: HTMLElement
     beforeEach(async () => {
       onSignOut = vi.fn<() => void>()
+      onFollow = vi.fn<() => void>()
       render(
         <NavBar
           sections={sections}
           account={account}
           accountActions={[
-            { label: 'My profile', href: '/profile' },
+            { label: 'My profile', href: '/profile', onFollow },
             { label: 'Sign out', onSelect: onSignOut }
           ]}
         />
@@ -486,9 +488,33 @@ describe('NavBar', () => {
       expect(screen.getByRole('link', { name: 'My profile' })).toHaveAttribute('href', '/profile')
     })
 
+    describe('and a link is followed', () => {
+      beforeEach(() => {
+        const link = screen.getByRole('link', { name: 'My profile' })
+        link.addEventListener('click', (event) => event.preventDefault())
+        fireEvent.click(link)
+      })
+
+      it('should tell its action once', () => {
+        expect(onFollow).toHaveBeenCalledOnce()
+      })
+
+      it('should close the menu', () => {
+        expect(trigger).toHaveAttribute('aria-expanded', 'false')
+      })
+
+      it('should not run the other action', () => {
+        expect(onSignOut).not.toHaveBeenCalled()
+      })
+    })
+
     describe('and an action is selected', () => {
       beforeEach(async () => {
         await user.click(screen.getByRole('button', { name: 'Sign out' }))
+      })
+
+      it('should not tell the link it was followed', () => {
+        expect(onFollow).not.toHaveBeenCalled()
       })
 
       it('should run the action', () => {

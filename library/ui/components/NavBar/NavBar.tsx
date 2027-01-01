@@ -71,7 +71,13 @@ export type NavBarBalances = {
 }
 
 export type NavBarAccountAction = { label: string; icon?: ReactNode; separated?: boolean } & (
-  { href: string; onSelect?: undefined } | { onSelect: () => void; href?: undefined }
+  | {
+      href: string
+      /** Runs when the link is followed; the link still navigates. */
+      onFollow?: () => void
+      onSelect?: undefined
+    }
+  | { onSelect: () => void; href?: undefined; onFollow?: undefined }
 )
 
 /** The Sign in action: a link or a callback. */
@@ -591,7 +597,12 @@ function AccountActionList({
             renderLink({
               href: action.href,
               className: itemClassName,
-              onClick: onDone,
+              onClick: action.onFollow
+                ? () => {
+                    onDone()
+                    action.onFollow?.()
+                  }
+                : onDone,
               children: (
                 <>
                   {action.icon}

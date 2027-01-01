@@ -196,11 +196,13 @@ export type MiscEvents = {
     transaction_type: string;
   };
   "Connect Wallet": {
-    app_env: "dev" | "prod";
-    is_signed_in: boolean;
-    network: "amoy" | "polygon";
+    app_env?: "dev" | "prod";
+    chainId?: number;
+    is_signed_in?: boolean;
+    network?: "amoy" | "polygon";
     providerType?: string;
-    session_id: string;
+    session_id?: string;
+    walletName?: string;
   };
   "Create List": {
     app_env: "dev" | "prod";
@@ -324,24 +326,48 @@ export type MiscEvents = {
     session_id: string;
     tokenId: string;
   };
-  "Purchase Complete": {
+  "Purchase Cancelled": {
     amount: null | number;
-    app_env: "dev" | "prod";
     gateway: string;
     id: string;
-    is_signed_in: boolean;
+    network: "ETHEREUM" | "MATIC";
+    status: "cancelled";
+    txHash: null | string;
+  };
+  "Purchase Complete": {
+    amount: null | number;
+    app_env?: "dev" | "prod";
+    gateway: string;
+    id: string;
+    is_signed_in?: boolean;
     network: string;
-    session_id: string;
+    session_id?: string;
     status: "complete";
     txHash: null | string;
   };
-  "Purchase Started": {
-    app_env: "dev" | "prod";
+  "Purchase Failed": {
+    amount: null | number;
     gateway: string;
     id: string;
-    is_signed_in: boolean;
+    network: "ETHEREUM" | "MATIC";
+    status: "failed";
+    txHash: null | string;
+  };
+  "Purchase Refunded": {
+    amount: null | number;
+    gateway: string;
+    id: string;
+    network: "ETHEREUM" | "MATIC";
+    status: "refunded";
+    txHash: null | string;
+  };
+  "Purchase Started": {
+    app_env?: "dev" | "prod";
+    gateway: string;
+    id: string;
+    is_signed_in?: boolean;
     network: string;
-    session_id: string;
+    session_id?: string;
     status: "pending";
   };
   "Search Result": {
@@ -795,17 +821,22 @@ export type MiscEvents = {
     session_id: string;
   };
   "Unified Dropdown Menu Balance Click": {
-    app_env: "dev" | "prod";
-    is_signed_in: boolean;
+    app_env?: "dev" | "prod";
+    is_signed_in?: boolean;
     network: string;
-    session_id: string;
+    session_id?: string;
   };
   "Unified Dropdown Menu Display": {
-    app_env: "dev" | "prod";
-    is_signed_in: boolean;
-    network: "amoy" | "polygon";
-    session_id: string;
+    app_env?: "dev" | "prod";
+    is_signed_in?: boolean;
+    network?: "amoy" | "polygon";
+    session_id?: string;
     track_uuid: string;
+  };
+  "Unified Dropdown Menu Item Click": {
+    track_uuid?: string;
+    type: string;
+    url?: string;
   };
   "Unified Dropdown Menu Sign In": {
     app_env: "dev" | "prod";
@@ -814,10 +845,11 @@ export type MiscEvents = {
     session_id: string;
   };
   "Unified Dropdown Menu Sign Out": {
-    app_env: "dev" | "prod";
-    is_signed_in: boolean;
-    network: "amoy" | "polygon";
-    session_id: string;
+    app_env?: "dev" | "prod";
+    is_signed_in?: boolean;
+    network?: "amoy" | "polygon";
+    session_id?: string;
+    track_uuid?: string;
   };
   "Unpick Item": {
     app_env: "dev" | "prod";

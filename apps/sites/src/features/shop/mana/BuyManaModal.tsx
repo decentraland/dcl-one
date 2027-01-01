@@ -25,6 +25,7 @@ import { shopChainEnvironment } from "@web-core/shop-chain-env";
 import { sitesShopClient } from "@/data/lib/auth/shop-client";
 import { invalidateAfterManaDelivered } from "@/data/lib/shop/transak";
 
+import { reportManaPurchaseEnded, reportManaPurchaseStarted } from "../../account/accountEvents";
 import { reportBuyManaOpened, reportManaCardPurchase, reportManaCardPurchaseStarted } from "../market/lib/funnelEvents";
 import { followOutcome, followTransakOrder, manaLandedOn, mergeRead, type TransakFollowHint, type TransakOrderRead } from "./followTransakOrder";
 import {
@@ -227,6 +228,7 @@ export default function BuyManaModal({
       const read = mergeRead(now.read, order);
       if (outcome !== "pending" && now.order) clearPendingManaOrder(account, now.order.id, currency);
       if (outcome === "completed" && currency === "MANA" && now.order) void reportManaCardPurchase({ id: now.order.id, amount: read.cryptoAmount ?? null, network: manaLandedOn(read, now.network, now.order.network), txHash: read.transactionHash ?? null });
+      if (currency === "MANA" && now.order) void reportManaPurchaseEnded(outcome, { id: now.order.id, amount: read.cryptoAmount ?? null, network: manaLandedOn(read, now.network, now.order.network), txHash: read.transactionHash ?? null });
       if (outcome === "completed" && queryClient && currency === "MANA") {
         invalidateAfterManaDelivered(queryClient, account, manaLandedOn(read, now.network, now.order?.network));
       }
@@ -273,7 +275,10 @@ export default function BuyManaModal({
       }
       const order = read.order ? mergeOrder(orderRef.current, read.order) : orderRef.current;
       orderRef.current = order;
-      if (order && currency === "MANA") void reportManaCardPurchaseStarted({ id: order.id, network: opened });
+      if (order && currency === "MANA") {
+        void reportManaCardPurchaseStarted({ id: order.id, network: opened });
+        void reportManaPurchaseStarted({ id: order.id, network: opened });
+      }
       if (read.kind === "order-created") return;
       // Success, failure and cancellation alike are hints: an order the widget named is followed, and the node's read
       // ends it. A failure or cancellation is kept, so a read that still awaits payment ends on it (see the follow).

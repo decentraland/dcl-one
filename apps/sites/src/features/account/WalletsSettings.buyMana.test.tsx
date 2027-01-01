@@ -18,8 +18,8 @@ vi.mock("@/data/lib/account/wallet", async (original) => ({
   ownWalletOf: api.ownWalletOf,
 }));
 vi.mock("../shop/mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => "on" }));
-const report = vi.hoisted(() => ({ buyManaOpened: vi.fn() }));
-vi.mock("./accountEvents", () => ({ reportBuyManaOpened: report.buyManaOpened }));
+const report = vi.hoisted(() => ({ buyManaOpened: vi.fn(), purchaseStarted: vi.fn(), purchaseEnded: vi.fn() }));
+vi.mock("./accountEvents", () => ({ reportBuyManaOpened: report.buyManaOpened, reportManaPurchaseStarted: report.purchaseStarted, reportManaPurchaseEnded: report.purchaseEnded }));
 
 import type { AuthIdentity } from "@/data/lib/auth/types";
 
@@ -87,6 +87,39 @@ describe("WalletsSettings buying MANA by card", () => {
       fireEvent.click(screen.getByRole("button", { name: "Buy Polygon MANA" }));
       await screen.findByRole("button", { name: "Continue to Transak" });
       expect(report.buyManaOpened).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe("when a card order starts and ends", () => {
+    /** The ends reported, without the reads that said the order was still on its way. */
+    const ends = () => report.purchaseEnded.mock.calls.filter(([outcome]) => outcome !== "pending");
+
+    it("reports the order once the widget names it, and how it ended in the card's dialog", async () => {
+      const node = transakNode();
+      clients.signed = node.client;
+      show();
+      await buyFromCard("Buy Polygon MANA");
+      expect(report.purchaseStarted).not.toHaveBeenCalled();
+      widgetSays("TRANSAK_ORDER_SUCCESSFUL", { id: "o-1", status: "PROCESSING" });
+      expect(report.purchaseStarted).toHaveBeenCalledWith({ id: "o-1", network: "polygon" });
+      await waitFor(() => expect(node.reads("o-1")).toBe(1));
+      expect(ends()).toEqual([]);
+      node.answer((id) => nodeOrder({ id, status: "COMPLETED", cryptoAmount: 40, network: "polygon" }));
+      await screen.findByRole("heading", { name: "You're all set!" });
+      expect(new Set(ends().map((call) => JSON.stringify(call)))).toEqual(new Set([JSON.stringify(["completed", { id: "o-1", amount: 40, network: "polygon", txHash: null }])]));
+    });
+
+    it.each([
+      ["FAILED", "failed"],
+      ["CANCELLED", "cancelled"],
+      ["REFUNDED", "refunded"],
+    ])("reports an order the page's notice sees end as %s", async (status, outcome) => {
+      const node = transakNode((id) => nodeOrder({ id, status }));
+      clients.signed = node.client;
+      writePendingManaOrder(SIGNER, record({ network: "ethereum" }));
+      show();
+      await waitFor(() => expect(ends()).toHaveLength(1));
+      expect(ends()[0]).toEqual([outcome, { id: "o-1", amount: null, network: "ethereum", txHash: null }]);
     });
   });
 
