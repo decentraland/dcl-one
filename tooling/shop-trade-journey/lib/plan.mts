@@ -366,7 +366,6 @@ const emailBuys = (p: Pages, renew: boolean) => {
   if (renew) emailBid(p, false);
   p.given("B", "items", true);
   p.sign("B", "Lists its own free LAND at 1 MANA", "The buyer may take it for 1 MANA until cancellation or expiry.");
-  if (!renew) p.send("use case", "email account", "Allows exactly 1 MANA if needed", "allow MANA");
   p.send("use case", "email account", "Buys B's LAND", "take a LAND's listing or offer");
   p.entry.moves.push({ from: "email account", to: "B and the marketplace", mana: 1 });
   if (renew) {

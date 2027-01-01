@@ -17,7 +17,7 @@ test("one paid email case per invocation and one durable claim per case, includi
       const offer = ["UC-43h", "UC-27c"].includes(s.id);
       const limit = offer ? "0.0016" : "0.0022";
       const plan = (one = limit, batch = "0.0054") => emailBudget([s], [s.id], one, batch);
-      if (!offer && s.id !== "UC-31c") {
+      if (!offer && !["UC-31c", "UC-25j"].includes(s.id)) {
         assert.throws(() => plan());
         continue;
       }
@@ -36,7 +36,7 @@ test("one paid email case per invocation and one durable claim per case, includi
       claimCase(s.id, plan()!, dir);
       assert.throws(() => claimCase(s.id, plan()!, dir));
     }
-    assert.equal(total, parseEther("0.0054"));
+    assert.equal(total, parseEther("0.0076"));
     assert.equal(cancellation, parseEther("0.0008"));
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -1,5 +1,5 @@
 // The problems a scenario stages: one answer of the site replaced in one window, before the page reads it. None of
-// it reaches the site, but for what an account by email signs, which the site signs for it.
+// it reaches the site, but for what an account by email signs, which the site signs for it, and the one request of `holdsOnce`.
 import type { Page, Route } from "playwright-core";
 import { concatHex, encodeFunctionData, erc20Abi, erc721Abi, keccak256, pad, parseAbi, toHex, type Hex } from "viem";
 import { armSimulation } from "./relay-access.mts";
@@ -95,6 +95,20 @@ export async function seesOnChain(x: Person, at: Place, says: (to: string, data:
 export const seesAllowance = (x: Person, spender: string, wei: bigint, at: Place, of: Person = x): Promise<void> => {
   const asked = encodeFunctionData({ abi: erc20Abi, functionName: "allowance", args: [of.address, spender as Hex] }).toLowerCase();
   return seesOnChain(x, at, (to, data) => (to === at.mana && data.toLowerCase() === asked ? toHex(wei, { size: 32 }) : null));
+};
+/** What a first permission to spend Ethereum's MANA takes on Sepolia, near enough for a review that nobody pays. */
+const PERMISSION_GAS = 130_000n;
+/** After `seesAllowance` at zero: the page of `x` gets an answer where it asks what allowing `wei` would take. The node
+ * refuses it while the chain still has another permission there, which MANA on Ethereum doesn't change in one go. */
+export const seesPermissionGas = async (x: Person, spender: string, wei: bigint, at: Place): Promise<void> => {
+  if (!x.wallet.holds) throw new Error("what a permission takes is only staged in a run that sends nothing");
+  const asked = encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [spender as Hex, wei] }).toLowerCase();
+  await x.page.route((url) => at.rpc.test(url.origin + url.pathname), guarded((route) => {
+    const call = route.request().method() === "POST" ? route.request().postDataJSON() as { id?: unknown; method?: string; params?: { from?: string; to?: string; data?: string }[] } | null : null;
+    const tx = call?.method === "eth_estimateGas" ? call.params?.[0] : undefined;
+    return tx?.from?.toLowerCase() === x.address.toLowerCase() && tx.to?.toLowerCase() === at.mana && tx.data?.toLowerCase() === asked
+      ? route.fulfill({ json: { jsonrpc: "2.0", id: call!.id, result: toHex(PERMISSION_GAS) } }) : route.fallback();
+  }));
 };
 /** The page of `x` sees that `owner` lets `operator` move its tokens of `contract`. */
 export const seesApproval = (x: Person, at: Place, { contract, owner, operator }: { contract: string; owner: Hex; operator: string }): Promise<void> => {

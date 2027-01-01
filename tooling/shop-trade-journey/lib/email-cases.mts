@@ -13,7 +13,7 @@ import { ownerPage, rentalPage, renterPage } from "./watch.mts";
 import { shownAsOwner, type Scenario, accepted, checkSale, landReceived, notified, ownedAfter, holdsOffer, INDEXED_MS, listedAt, PAGE_MS, type Context, type Step } from "./scenarios.mts";
 import { finishSending, sendTo, shopApi, tokenUrl, appears, finishListing, finishWith, freeToken, idleTokens, removeListing, makeOffer, offersOn, openOffers, ready, tokenRecord, type Token } from "./shop.mts";
 import { onlyOf, previewLandSale } from "./staged.mts";
-import { seesAllowance, seesApproval, seesGasBalance, seesNameRecord } from "./stage.mts";
+import { seesAllowance, seesApproval, seesGasBalance, seesNameRecord, seesPermissionGas } from "./stage.mts";
 import { claimsBack, handsRecord, rents, rentsOut, stopsRenting, transfers, type Period, accepts, cancels, either, letsSell, letsSpendMana, signs } from "./stops.mts";
 
 async function target(c: Context, wearable: boolean): Promise<Token> {
@@ -119,12 +119,15 @@ function dryPurchase(c: Context, renew: boolean): Step[] {
       if (c.gas || !c.a.wallet.holds || !c.b.wallet.holds || c.chain.chain.id !== SEPOLIA.chain.id)
         throw new Error("The preview needs both wallets held on Sepolia");
       const [land, other] = await freeLands(c, renew ? 2 : 1);
+      const allows = await allowance(c);
       await seesAllowance(c.a, SEPOLIA.marketplace, 0n, SEPOLIA);
+      if (allows) await seesPermissionGas(c.a, SEPOLIA.marketplace, parseEther("1"), SEPOLIA);
       await seesApproval(c.a, SEPOLIA, { contract: SEPOLIA_LAND, owner: c.b.address, operator: SEPOLIA.marketplace });
       if (renew) sawOffer = await previewOpenOffer(c, other!);
       await previewLandSale(c, land!);
       await opensLand(c, c.a, land!);
-      return "Only this page sees B's sale and permission to sell and A's allowance at zero. No sale or offer is signed.";
+      return "Only this page sees B's sale and permission to sell and A's allowance at zero. No sale or offer is signed." +
+        (allows ? ` A really allows ${formatEther(allows)} MANA, so the gas of a first permission is ours too.` : "");
     },
   }, {
     name: "A opens Buy with MANA, presses Continue and checks the price and the network fee" + (renew ? " and the warning about open offers" : ""),
@@ -337,6 +340,8 @@ export function emailPurchase(renew: boolean): Variant {
             land = free[0]!;
             offered = free[1]!;
             const left = await allowance(c);
+            // The guard of a paid purchase lets one transaction through: the purchase.
+            if (!renew && left !== price) throw new Waiting("A needs to allow the marketplace exactly 1 MANA already");
             if (left !== 0n && left !== price) throw new Waiting("A needs either no marketplace allowance or exactly 1 MANA");
           },
         },

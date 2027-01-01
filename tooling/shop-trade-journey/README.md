@@ -247,8 +247,9 @@ stopped before sending, or that it wasn't reached.
   simulation and before each simulated relay signature. UC-18n forwards one checked acceptance to the local relay
   and drops its reply.
 - A purchase with Credits ends at the same place as one with MANA. The credit it would spend is staged, with no signature
-  that a contract takes, since the site puts a real one on hold for minutes. A wallet with few Credits gets
-  some from the site's mock card first, at no charge.
+  that a contract takes, since the site puts a real one on hold for minutes. Only UC-02j asks for a real one, once
+  (`holdsOnce` in `lib/stage.mts`), and its wallet says no. A wallet with few Credits gets some from the site's mock card
+  first, at no charge.
 - The use cases that pay by card do it whole, on Stripe's own page, with the cards that Stripe publishes for its test mode
   (`lib/card.mts`). They charge nobody. A window opens the test page of the one order that the site gave it. A request
   for any other page to pay on is cut, also in a frame or a new window. A redirect to one can't be cut: it ends the visit at
@@ -257,6 +258,7 @@ stopped before sending, or that it wasn't reached.
   around that. The site mails their receipts, so they need `E2E_INBOX_ADDRESS`.
 - A run without gas still leaves some things behind: the new accounts of some cases, the Credits of the mock card, and, for
   the use cases that pay by card, their orders in Stripe's test mode, the Credits that they bought and their receipts.
+  UC-02j leaves up to 5 Credits on hold, also when it is stopped halfway. They come back by themselves after some minutes.
 - The signatures of staged listings, offers and relayed calls are real, so no trace is kept of a window with one. The report says so in
   every case that stages something.
 - For the use cases about an account that can't sign, the wallet locks, moves to another account or is taken out of the
@@ -298,7 +300,7 @@ request's method and public route labels in the JSON record. Unknown labels and 
 In UC-43h and UC-27c without gas, only the page sees a simulated permission for 1 MANA. The runner
 checks the entire offer before refusing the signature.
 
-UC-02h and UC-16i run only without gas. UC-02h stages the Credits and MANA reads and stops at review.
+UC-02h, UC-02j and UC-16i run only without gas. UC-02h stages the Credits and MANA reads and stops at review.
 UC-16i stages the balance and allowance and switches accounts during the final balance read. Both
 `+buyer` and `+other` must reach the same test inbox and sign in to distinct accounts. The case fails
 if the Shop requests an offer signature or the open offers change.

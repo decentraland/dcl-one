@@ -89,6 +89,9 @@ type FinalChecks = Pick<Awaited<ReturnType<typeof emailFunds>>, "audit" | "expec
   receipt(hash: Hex): Promise<{ transactionHash: Hex; from: Hex; gasUsed: bigint; effectiveGasPrice: bigint; status: string }>;
 };
 
+/** What B may do in a paid purchase from it: sign one listing, allow the marketplace on its LAND, and take the listing down. */
+const SELLS: Record<string, { bound: number; sent: number }> = { "UC-25j": { bound: 1, sent: 2 } };
+
 // Never let one failure prevent the other end reads. Only fixed codes and confirmed costs reach the report.
 export async function reconcileEmail(run: RunRecord, a: Actor, others: Actor[], check: FinalChecks) {
   const failures: string[] = [];
@@ -103,11 +106,15 @@ export async function reconcileEmail(run: RunRecord, a: Actor, others: Actor[], 
     failures.push("email-cancellation-unconfirmed");
     run.emailOffer = { until: new Date(audit.expires * 1000).toISOString(), published: !!audit.published };
   }
+  const may = SELLS[run.uc] ?? { bound: 0, sent: 0 };
+  const theirs = new Set<string>();
   for (const x of others) {
-    if (x.wallet.sent.length || x.wallet.submissions || x.wallet.bound.length || x.cut.length) failures.push("email-other-actor");
+    for (const hash of x.wallet.sent) theirs.add(hash);
+    if (x.wallet.sent.length > may.sent || x.wallet.submissions !== x.wallet.sent.length || x.wallet.lost || x.wallet.bound.length > may.bound || x.cut.length)
+      failures.push("email-other-actor");
   }
   const limits = new Map(audit.attempts.map(t => [t.hash, t.cost]));
-  const txs = run.steps.flatMap(step => step.tx);
+  const txs = run.steps.flatMap(step => step.tx).filter(t => !theirs.has(t.hash));
   const hashes = new Set([...limits.keys(), ...wallet.sent, ...txs.map(t => t.hash)]);
   if (wallet.lost || wallet.submissions !== wallet.sent.length || limits.size !== wallet.submissions ||
       hashes.size !== limits.size || wallet.sent.some(hash => !limits.has(hash))) failures.push("email-submission");
