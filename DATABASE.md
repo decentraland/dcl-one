@@ -11381,6 +11381,8 @@ logs can still answer the window with none. Use one whose every node keeps the
 full history. A finished repair does not open again by itself. To repeat one,
 give the indexer such an endpoint and delete the repair's row in
 `shop.worker_progress`: the next published pass starts it from the first block.
+Until a repeated bid history is complete, reads of Ethereum bids answer the
+`sales-index` envelope. The estate repair stops no read.
 The marker also records the forward NFT checkpoint and the cursor's rewind
 count. In its worker_progress arrays, key_ceiling[1] and [2] hold the
 forward block and hash; key_position[1] and [2] hold the archive predecessor
