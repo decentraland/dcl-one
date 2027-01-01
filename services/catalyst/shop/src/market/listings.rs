@@ -702,14 +702,18 @@ pub async fn owner_of(
         ));
     }
     let call = json!([{ "to": contract_address, "data": owner_of_calldata(token_id)? }, "latest"]);
-    let result = crate::http::jsonrpc::Rpc::new(&state.http, url)
+    let answer = crate::http::jsonrpc::Rpc::new(&state.http, url)
         .with_timeout(std::time::Duration::from_secs(15))
         .with_body_cap(64 * 1024)
-        .call_strict_status("eth_call", call)
+        .envelope_strict_status("eth_call", call)
         .await
         .map_err(|e| OwnershipError::Rpc(e.to_string()))?;
-    let result = result
-        .as_str()
+    if let Some(error) = answer.get("error").filter(|error| !error.is_null()) {
+        return Err(OwnershipError::Rpc(error.to_string()));
+    }
+    let result = answer
+        .get("result")
+        .and_then(|result| result.as_str())
         .ok_or_else(|| OwnershipError::Rpc("rpc response carried no result".to_string()))?;
     let owner = address_from_word(result)?;
     if owner == Address::ZERO {

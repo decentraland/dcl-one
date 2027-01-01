@@ -1,7 +1,8 @@
 //! JSON-RPC calls over the shared client (`crate::http::jsonrpc`), with the
-//! relay's two kinds of failure and one answer per read of a request: the endpoint is an operator-configured URL that
-//! may carry a gateway key in its path, so it is never echoed in an error or
-//! a log line, and every request passes the SSRF guard and the body cap.
+//! relay's two kinds of failure and one answer per read of a request. The
+//! endpoint is an operator-configured URL that may carry a gateway key in its
+//! path, so it is never echoed in an error or a log line, and every request
+//! passes the SSRF guard and the body cap.
 
 use std::collections::HashMap;
 use std::sync::Arc;

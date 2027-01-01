@@ -851,12 +851,9 @@ async fn rpc_batch(
             })
             .collect();
         let items = node
-            .batch_strict_status(&body)
+            .whole_batch(&body)
             .await
-            .map_err(|e| format!("JSON-RPC batch failed: {e}"))?;
-        if items.is_empty() {
-            return Err("JSON-RPC batch: the answer is no batch".to_string());
-        }
+            .map_err(|e| format!("JSON-RPC batch failed: {}", clipped(&e.to_string())))?;
         for item in &items {
             let Some(idx) = item
                 .get("id")
@@ -2370,6 +2367,18 @@ mod tests {
         let state = state_with(with_rpcs(&format!("80002={down}")));
         let holdings = owned_via_rpc(&state, &owner, &candidates).await;
         assert!(holdings.owned.is_empty());
+        assert_eq!(holdings.failed.len(), 2, "{:?}", holdings.failed);
+
+        // One that refuses the whole batch says why.
+        let refusal = r#"{"error":{"code":-32005,"message":"rate limit exceeded"}}"#;
+        let busy =
+            serve(axum::Router::new().route("/", post(move || async move { refusal }))).await;
+        let state = state_with(with_rpcs(&format!("80002={busy}")));
+        let holdings = owned_via_rpc(&state, &owner, &candidates).await;
+        assert!(holdings.owned.is_empty());
+        for failed in &holdings.failed {
+            assert!(failed.contains("rate limit exceeded"), "{failed}");
+        }
         assert_eq!(holdings.failed.len(), 2, "{:?}", holdings.failed);
     }
 
