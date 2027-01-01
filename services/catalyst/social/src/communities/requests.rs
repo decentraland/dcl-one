@@ -23,7 +23,8 @@ use super::http::{
 use super::profiles::enrich_with_profiles;
 use super::standing::load_standing_from_database as load_standing;
 use super::write_support::{
-    Refusal, acquire_membership, finish_in_task, load_client_standing, map_db, parse_community_id,
+    MembershipGuard, Refusal, acquire_membership, finish_in_task, load_client_standing, map_db,
+    parse_community_id,
 };
 use super::{SharedState, queries, signed_path};
 use crate::notifications::community::Audience;
@@ -431,8 +432,15 @@ pub async fn create_request(
         .fetch_all(&state.pool)
         .await
     ));
+    // Retain the source's observed request identity across a concurrent
+    // cancellation, then recheck the community and the ban under the mutation
+    // lock: it may have become public and accepted its requests. Moving the
+    // pending read after this wait would turn a cancelled opposite request
+    // into a fresh invitation instead of refusing the stale acceptance.
+    let guard = try_resp!(map_db(acquire_membership(&state.pool, community_id).await));
     finish_in_task(store_request(
         state,
+        guard,
         id,
         community_id,
         member_address,
@@ -445,18 +453,13 @@ pub async fn create_request(
 /// Stores the request unless one of `pending` answers it, and tells who it concerns.
 async fn store_request(
     state: SharedState,
+    mut guard: MembershipGuard,
     id: String,
     community_id: CommunityId,
     member_address: Address,
     kind: &'static str,
     pending: Vec<(Uuid, String)>,
 ) -> Response {
-    // Retain the source's observed request identity across a concurrent
-    // cancellation, then recheck the community and the ban under the mutation
-    // lock: it may have become public and accepted its requests. Moving the
-    // pending read after this wait would turn a cancelled opposite request
-    // into a fresh invitation instead of refusing the stale acceptance.
-    let mut guard = try_resp!(map_db(acquire_membership(&state.pool, community_id).await));
     let now: Option<(bool, bool)> = try_resp!(map_db(
         sqlx::query_as(
             "SELECT c.private, EXISTS (SELECT 1 FROM social.community_bans b \
@@ -663,9 +666,10 @@ pub async fn update_request_status(
     {
         return refused;
     }
+    let guard = try_resp!(map_db(acquire_membership(&state.pool, uuid).await));
     finish_in_task(store_answer(
         state,
-        uuid,
+        (uuid, guard),
         (req_uuid, request_id),
         member_address,
         kind,
@@ -677,14 +681,13 @@ pub async fn update_request_status(
 
 async fn store_answer(
     state: SharedState,
-    uuid: CommunityId,
+    (uuid, mut guard): (CommunityId, MembershipGuard),
     (req_uuid, request_id): (Uuid, String),
     member_address: Address,
     kind: String,
     status: &'static str,
     signer: Address,
 ) -> Response {
-    let mut guard = try_resp!(map_db(acquire_membership(&state.pool, uuid).await));
     if status == "accepted" {
         let banned: Option<bool> = try_resp!(map_db(
             sqlx::query_scalar("SELECT active FROM social.community_bans WHERE community_id = $1 AND banned_address = $2")

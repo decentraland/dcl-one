@@ -608,16 +608,17 @@ pub async fn add_member(
         Err(r) => return r,
     };
     let uuid = try_resp!(parse_community_id(&id));
-    finish_in_task(store_join(state, id, uuid, signer)).await
+    let guard = try_resp!(map_db(acquire_membership(&state.pool, uuid).await));
+    finish_in_task(store_join(state, guard, id, uuid, signer)).await
 }
 
 async fn store_join(
     state: SharedState,
+    mut guard: MembershipGuard,
     id: String,
     uuid: CommunityId,
     signer: Address,
 ) -> Response {
-    let mut guard = try_resp!(map_db(acquire_membership(&state.pool, uuid).await));
     let mut tx = try_resp!(map_db(guard.begin().await));
     try_resp!(map_db(
         sqlx::query("SELECT id FROM social.communities WHERE id = $1 FOR UPDATE")
@@ -946,8 +947,10 @@ async fn transfer_ownership(
         return CommError::bad_request(format!("The user {target} doesn't have any names"))
             .into_response();
     }
+    let guard = try_resp!(map_db(acquire_membership(&state.pool, uuid).await));
     finish_in_task(store_transfer(
         state.clone(),
+        guard,
         uuid,
         signer.clone(),
         target.clone(),
@@ -957,12 +960,12 @@ async fn transfer_ownership(
 
 async fn store_transfer(
     state: SharedState,
+    mut guard: MembershipGuard,
     uuid: CommunityId,
     signer: Address,
     target: Address,
 ) -> Response {
     let (signer, target) = (&signer, &target);
-    let mut guard = try_resp!(map_db(acquire_membership(&state.pool, uuid).await));
     let mut tx = try_resp!(map_db(guard.begin().await));
     let old_owner: Address = try_resp!(map_db(
         sqlx::query_scalar("SELECT owner_address FROM social.communities WHERE id = $1 FOR UPDATE")
