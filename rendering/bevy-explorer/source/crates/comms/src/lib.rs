@@ -1162,8 +1162,8 @@ mod scene_connection_tests {
         // cleartext off loopback is refused, as a room address there is
         assert_eq!(
             realm_gatekeeper_url(&preview_realm(
-                "http://192.168.0.10:8000/about",
-                Some("http://192.168.0.10:8000/get-scene-adapter")
+                "http://192.0.2.10:8000/about",
+                Some("http://192.0.2.10:8000/get-scene-adapter")
             )),
             None
         );
