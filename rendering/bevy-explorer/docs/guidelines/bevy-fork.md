@@ -105,16 +105,19 @@ across workers:
   buffer and both layouts stay the same. The first downsample pass binds the
   current scene texture separately each frame. Drop this patch on upgrade and
   keep the mip view reuse above.
-- An image whose size, mip levels or data wgpu can't take is dropped with one logged error that
-  names its asset id (`PrepareAssetError::InvalidAsset`), whichever loader made it. Stock bevy
-  panics on one with less data than its size and mip levels need. An empty side, too many mip
-  levels, a compressed size that isn't whole blocks, a size over the device's limits, pixel data
-  for a format that takes none (24 and 32 bit depth), and a format or compressed volume that the
-  device doesn't have are wgpu errors, which end a native process.
-  `GpuImage` checks each upload once (`Image::check_upload`, then the device's limits and
-  features) and reads no pixels. A scene material that uses a dropped image keeps its loading
-  stand-in; other materials don't draw. After a refused re-upload, `RenderAssets::get` still
-  returns the previous texture.
+- An image whose size, mip levels, format or data wgpu can't take is dropped with one logged
+  warning that names its asset id (`PrepareAssetError::InvalidAsset`), whichever loader made it,
+  once it reaches `GpuImage`. Its texture view isn't checked, and a loader can still panic before
+  there is an image. Stock bevy panics on one with less data than its size and mip levels need. An
+  empty side, too many mip levels, a compressed size that isn't whole blocks, a size over the
+  device's limits, pixel data for a format that takes none (24 and 32 bit depth), and a format or
+  compressed volume that the device doesn't have are wgpu errors, which end a native process.
+  `GpuImage` checks each upload once (`Image::check_upload`, then the device's limits and features,
+  which it reads from the device only once) and reads no pixels. A scene material that uses a
+  dropped image keeps its loading stand-in; other materials don't draw. After a refused re-upload,
+  `RenderAssets::get` still returns the previous texture. A refused image kept only for rendering
+  (`RenderAssetUsages::RENDER_WORLD`) has already given up its data: if it changes again with no
+  previous texture, it uploads as a blank one.
   Explorer CI runs the upload tests on Linux, on Mesa's software Vulkan driver ("Test texture
   uploads in the patched Bevy"). On a machine with a GPU, run `cargo test --manifest-path
   ../bevy/Cargo.toml -p bevy_render --lib -- --include-ignored texture::gpu_image::tests::`;

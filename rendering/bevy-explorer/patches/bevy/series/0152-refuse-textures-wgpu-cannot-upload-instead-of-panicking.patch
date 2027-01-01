@@ -513,14 +513,23 @@ index eb9754243dcb08a66d21a02c282f1b51973b4839..4da3b62214b1485c33fb9575284f8aaa
 +    }
  }
 diff --git a/crates/bevy_render/src/render_asset.rs b/crates/bevy_render/src/render_asset.rs
-index 1106d131298767e60464a30233118e9aa8979e77..2ab674c5d59574eecf935a8416d1851f680c331a 100644
+index 1106d131298767e60464a30233118e9aa8979e77..a2de9893e536dc9ffeef9c04ed4c7b6cf0979333 100644
 --- a/crates/bevy_render/src/render_asset.rs
 +++ b/crates/bevy_render/src/render_asset.rs
+@@ -17,7 +17,7 @@ use bevy_platform::collections::{HashMap, HashSet};
+ use core::marker::PhantomData;
+ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+ use thiserror::Error;
+-use tracing::{debug, error};
++use tracing::{debug, error, warn};
+ 
+ #[derive(Debug, Error)]
+ pub enum PrepareAssetError<E: Send + Sync + 'static> {
 @@ -25,6 +25,9 @@ pub enum PrepareAssetError<E: Send + Sync + 'static> {
      RetryNextUpdate(E),
      #[error("Failed to build bind group: {0}")]
      AsBindGroupError(AsBindGroupError),
-+    /// The asset can never be prepared. It is dropped with a logged error, not tried again.
++    /// The asset can never be prepared. It is dropped with a logged warning, not tried again.
 +    #[error("Invalid asset: {0}")]
 +    InvalidAsset(String),
  }
@@ -531,7 +540,7 @@ index 1106d131298767e60464a30233118e9aa8979e77..2ab674c5d59574eecf935a8416d1851f
                  );
              }
 +            Err(PrepareAssetError::InvalidAsset(reason)) => {
-+                error!("{} {id} dropped: {reason}", core::any::type_name::<A>());
++                warn!("{} {id} dropped: {reason}", core::any::type_name::<A>());
 +            }
          }
      }
@@ -541,20 +550,22 @@ index 1106d131298767e60464a30233118e9aa8979e77..2ab674c5d59574eecf935a8416d1851f
                  );
              }
 +            Err(PrepareAssetError::InvalidAsset(reason)) => {
-+                error!("{} {id} dropped: {reason}", core::any::type_name::<A>());
++                warn!("{} {id} dropped: {reason}", core::any::type_name::<A>());
 +            }
          }
      }
  
 diff --git a/crates/bevy_render/src/texture/gpu_image.rs b/crates/bevy_render/src/texture/gpu_image.rs
-index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..34a7f97b16574c9e676e54b39d56975e498307f1 100644
+index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..cc8a47b3e2c07d44af057d2f108c0443fa9f0917 100644
 --- a/crates/bevy_render/src/texture/gpu_image.rs
 +++ b/crates/bevy_render/src/texture/gpu_image.rs
-@@ -5,9 +5,12 @@ use crate::{
+@@ -4,10 +4,13 @@ use crate::{
+     renderer::{RenderDevice, RenderQueue},
  };
  use bevy_asset::{AssetId, RenderAssetTransferPriority};
- use bevy_ecs::system::{lifetimeless::SRes, SystemParamItem};
+-use bevy_ecs::system::{lifetimeless::SRes, SystemParamItem};
 -use bevy_image::{Image, ImageSampler};
++use bevy_ecs::system::{lifetimeless::SRes, Local, SystemParamItem};
 +use bevy_image::{Image, ImageSampler, TextureError};
  use bevy_math::{AspectRatio, UVec2};
 -use wgpu::{Extent3d, TexelCopyBufferLayout, TextureFormat, TextureUsages};
@@ -565,21 +576,38 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..34a7f97b16574c9e676e54b39d56975e
  use wgpu_types::{TextureDescriptor, TextureViewDescriptor};
  
  /// The GPU-representation of an [`Image`].
-@@ -66,6 +69,8 @@ impl RenderAsset for GpuImage {
-         (render_device, render_queue, default_sampler): &mut SystemParamItem<Self::Param>,
+@@ -31,6 +34,8 @@ impl RenderAsset for GpuImage {
+         SRes<RenderDevice>,
+         SRes<RenderQueue>,
+         SRes<DefaultImageSampler>,
++        // what the device takes, read once: on the web each call asks the browser
++        Local<'static, Option<(Limits, Features)>>,
+     );
+ 
+     #[inline]
+@@ -63,9 +68,15 @@ impl RenderAsset for GpuImage {
+     fn prepare_asset(
+         image: Self::SourceAsset,
+         _id: AssetId<Self::SourceAsset>,
+-        (render_device, render_queue, default_sampler): &mut SystemParamItem<Self::Param>,
++        (render_device, render_queue, default_sampler, device_takes): &mut SystemParamItem<
++            Self::Param,
++        >,
          previous_gpu_asset: Option<&Self>,
      ) -> Result<Self, PrepareAssetError<Self::SourceAsset>> {
-+        check_upload(&image, &render_device.limits(), render_device.features())
++        let (limits, features) =
++            device_takes.get_or_insert_with(|| (render_device.limits(), render_device.features()));
++        check_upload(&image, limits, *features)
 +            .map_err(|error| PrepareAssetError::InvalidAsset(error.to_string()))?;
          let had_data = image.data.is_some();
          let texture = if let Some(prev) = previous_gpu_asset
              && prev.texture_descriptor == image.texture_descriptor
-@@ -146,6 +151,57 @@ impl RenderAsset for GpuImage {
+@@ -146,6 +157,57 @@ impl RenderAsset for GpuImage {
      }
  }
  
 +/// Finds what wgpu would panic on or refuse, both of which end a native process, whichever
-+/// loader made the image. Runs once per upload and reads no pixels.
++/// loader made the image. Leaves the texture view out. Runs once per upload and reads no pixels.
 +fn check_upload(image: &Image, limits: &Limits, features: Features) -> Result<(), TextureError> {
 +    image.check_upload()?;
 +    let desc = &image.texture_descriptor;
@@ -632,7 +660,7 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..34a7f97b16574c9e676e54b39d56975e
  impl GpuImage {
      /// Returns the aspect ratio (width / height) of a 2D image.
      #[inline]
-@@ -168,3 +224,228 @@ impl GpuImage {
+@@ -168,3 +230,230 @@ impl GpuImage {
          )
      }
  }
@@ -782,6 +810,8 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..34a7f97b16574c9e676e54b39d56975e
 +        assert!(prepare(&mut world, id, whole));
 +        let short = image(Rgba8Unorm, D2, [64, 64, 1], 1, 64 * 64 * 2);
 +        assert!(!prepare(&mut world, id, short));
++        // the previous texture stays
++        assert!(world.resource::<RenderAssets<GpuImage>>().get(id).is_some());
 +    }
 +
 +    #[test]
