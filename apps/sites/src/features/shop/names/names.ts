@@ -21,7 +21,7 @@ import { creditOrigin } from "@shop/credits/credits";
 import { noteEndedCredits } from "@shop/credits/endedCredits";
 import { noteSpentCredits } from "@shop/credits/spentCredits";
 import { pageLocalStorage } from "@web-core/pageStorage";
-import { assertReviewLive, type ReviewToken } from "@shop/model/review";
+import { assertReviewLive, ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import type { Hex } from "viem";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
@@ -30,7 +30,7 @@ import { type ShopClient } from "@shop/api/shop";
 import type { AuthorizedCredit, CreditAuthorization } from "@shop/api/types";
 import { CHAIN, type ChainId } from "@shop/model/chain";
 import { manaUsdCentsCeil, type ManaUsdRate, type ManaWei, type UsdCents } from "@shop/model/money";
-import { requireChain, wasRefusedBeforeWallet } from "@shop/checkout/chain/wallet-network";
+import { requireChain, wasRefusedBeforeWallet, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { isWalletRefusal } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { isGaslessUnavailable, isSignatureDeclined, provedNotSent } from "@shop/checkout/chain/metatx";
@@ -39,6 +39,7 @@ import { shopChainReader, type ChainReader as ShopChainReader } from "@/data/lib
 import { landChainId } from "@/data/lib/shop/land-chain";
 import { landNetwork } from "@shop/land/contracts";
 import {
+  AccountChangedError,
   encodeCall,
   ensureAllowance,
   hasEnded,
@@ -479,7 +480,8 @@ export async function registerNameWithUsdCredits(input: RegisterWithCreditsInput
   } catch (e) {
     if (salt && origin === "unsent") {
       // Once the wallet was asked, only an answer that proves it wasn't sent says that it can't buy any more.
-      if (!asked || isWalletRefusal(e) || isSignatureDeclined(e) || wasRefusedBeforeWallet(e) || provedNotSent(e)) noteEndedCredits([salt]);
+      const unasked = !asked || e instanceof WrongNetworkError || e instanceof AccountChangedError || e instanceof ReviewEndedError || wasRefusedBeforeWallet(e);
+      if (unasked || isWalletRefusal(e) || isSignatureDeclined(e) || provedNotSent(e)) noteEndedCredits([salt]);
       await client.authorizations.cancel({ salts: [salt] }).catch(() => {});
     }
     throw e;

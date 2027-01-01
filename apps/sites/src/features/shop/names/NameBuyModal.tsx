@@ -281,6 +281,11 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const canPay = (r: Rail) => (r === "credits" ? creditsState?.kind === "ready" : r === "mana" ? manaOpt?.state.kind === "ready" : false);
   const fallback: Rail = canPay(view.primary) ? view.primary : (offered.find(canPay) ?? view.primary);
   const rail: Rail = chosen !== null && offered.includes(chosen) && canPay(chosen) ? chosen : fallback;
+  // The Credits arrived while a pack was being chosen (the ones on hold came back): there is none to buy any more.
+  const creditsPay = canPay("credits");
+  useEffect(() => {
+    if (phase === "packs" && creditsPay) setPhase("confirm");
+  }, [phase, creditsPay]);
   // Nothing can pay and the Credits are short: the step is Not enough funds, whose action buys Credits.
   const noFunds = creditsState?.kind === "topUpRequired" && !offered.some(canPay);
   const showRows = offered.length > 1 && !noFunds;

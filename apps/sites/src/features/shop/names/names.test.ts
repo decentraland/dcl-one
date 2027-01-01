@@ -32,6 +32,7 @@ import {
   pollAcrossNameStatus,
   registerNameWithEthereumMana,
   registerNameWithUsdCredits,
+  walletUseCreditsSubmitter,
   registrarAbi,
   resetNameApprovalsForTests,
   routeCredit,
@@ -261,6 +262,18 @@ describe("CLAIM_NAME_WITH_CREDITS: register with credits", () => {
     const submit = () => Promise.reject(Object.assign(new Error("no"), code));
     await expect(registerNameWithUsdCredits({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, creditsCents: usdCents(5000), quotedCents: usdCents(5000), provider: wallet, client: creditsServer(), submit })).rejects.toMatchObject(code);
     expect(ended.mock.calls).toEqual(comesBack ? [[[CREDIT.id]]] : []);
+  });
+
+  it.each([
+    ["network", { chainId: CHAIN.ETHEREUM, account: BUYER }, "WrongNetworkError"],
+    ["account", { chainId: CHAIN.POLYGON, account: `0x${"9".repeat(40)}` }, "AccountChangedError"],
+  ])("says that its Credits come back when the wallet is on another %s, which is found before it is asked", async (_, at, name) => {
+    const ended = vi.fn();
+    onTestFinished(subscribeEndedCredits(ended));
+    const wallet = fakeWallet({ ...at, writes: [useCreditsAbi] });
+    await expect(registerNameWithUsdCredits({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, creditsCents: usdCents(5000), quotedCents: usdCents(5000), provider: wallet, client: creditsServer(), submit: walletUseCreditsSubmitter(wallet) })).rejects.toMatchObject({ name });
+    expect(wallet.sent).toEqual([]);
+    expect(ended.mock.calls).toEqual([[[CREDIT.id]]]);
   });
 
   it("keeps the reservation and reports unconfirmed when the origin transaction has no receipt yet", async () => {

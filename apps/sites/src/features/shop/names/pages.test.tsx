@@ -1502,7 +1502,7 @@ describe("the NAME buy dialog", () => {
     expect(within(dialog).getByRole("button", { name: "Buy" })).toBeDisabled();
   });
 
-  it("Credits coming back from a purchase that didn't finish cover it: says so instead of what to buy, until they are back", async () => {
+  it.each([["on the first step", false], ["while a pack is being chosen", true]])("Credits coming back from a purchase that didn't finish cover it: says so instead of what to buy, until they are back %s", async (_, choosing) => {
     const salt = `0x${"c5".repeat(32)}`;
     localStorage.setItem(ENDED_CREDITS_KEY, JSON.stringify([salt]));
     onTestFinished(() => localStorage.removeItem(ENDED_CREDITS_KEY));
@@ -1517,10 +1517,12 @@ describe("the NAME buy dialog", () => {
     expect(within(dialog).queryByText(/Insufficient Funds/)).toBeNull();
     await toPacks(dialog);
     expect(within(dialog).getAllByTestId("credits-on-hold")).toHaveLength(1);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    if (!choosing) fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     back = true;
     act(() => void queries.setQueryData(creditsBalanceKey(BUYER), { balanceCents: 6_000, credits: 600 }));
     await waitFor(() => expect(within(dialog).queryByTestId("credits-on-hold")).toBeNull());
+    await waitFor(() => expect(within(dialog).queryByRole("group", { name: "Choose a Credits pack" })).toBeNull());
+    expect(within(dialog).queryByText(/Insufficient Funds/)).toBeNull();
     reenter(dialog, "Nacho");
     await waitFor(() => expect(within(dialog).getByRole("button", { name: "Buy" })).toBeEnabled());
   });
