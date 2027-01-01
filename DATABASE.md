@@ -10218,6 +10218,13 @@ Invariants:
   can choose another join. A rebuild and the refresh route never read that set. The refresh
   route, which folds one listing over every block, makes one
   `rental_event_signature_idx` probe for that listing's signature instead.
+- The contract's index is the highest `contract_index_updated` row of the
+  venue, which `rental_event_contract_idx` holds alone. A contract raises it
+  rarely, so the index stays at a few pages. With 20,000 events and 3,000
+  listings on a local PostgreSQL 18, the one-listing fold reads 10 pages with
+  it and 1,061 without, and an incremental fold 271 and 1,323. `schema
+  migrate` builds it non-concurrently under a SHARE lock on
+  `shop.rental_event`, held until the migration commits.
 - An incremental fold first asks whether the venue's log holds a row past
   its block (`EXISTS` on `shop.rental_event`'s primary key range,
   `network, block_number > since`, the venue as a filter). Every listing the

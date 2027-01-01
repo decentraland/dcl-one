@@ -2552,4 +2552,60 @@ pub(crate) mod tests {
         );
         assert_eq!(status_of(&pool, listing).await.0, "cancelled");
     }
+
+    /// The contract's index is read from its own rows, not from the whole log
+    /// of the venue, for one listing and for an incremental fold.
+    #[tokio::test]
+    async fn a_verdict_does_not_read_the_whole_log_for_the_contract_index() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let land = "0xf87e31492faf9a91b02ee0deaad50d51d56d5d4d";
+        let venue = "0x3a1469499d0be105d4f77045ca403a5f6dc2f3f5";
+        let lessor = "0x00000000000000000000000000000000000000a1";
+        let listing = seed_listing(
+            &pool,
+            land,
+            "1",
+            ["0", "0", "0"],
+            &format!("0x{:0130}", 1),
+            lessor,
+            venue,
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO shop.rental_event (network, block_number, log_index, block_time, rentals_address, kind, \
+                 contract_address, token_id, signer, new_index, tx_hash) \
+             SELECT 'ethereum', n, 0, n, $1, CASE WHEN n = 4000 THEN 'contract_index_updated' ELSE 'asset_index_updated' END, \
+                 CASE WHEN n <> 4000 THEN $2 END, CASE WHEN n <> 4000 THEN 1 + n % 1000 END, \
+                 CASE WHEN n <> 4000 THEN $3 END, 1, '0x' FROM generate_series(1, 8000) n",
+        )
+        .bind(venue)
+        .bind(land)
+        .bind(lessor)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::raw_sql("ANALYZE shop.rental_event; ANALYZE signatures.rentals")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (since, one) in [(-1_i64, Some(listing)), (7_990, None)] {
+            let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN (COSTS OFF) {VERDICT_SQL}"
+            )))
+            .bind(since)
+            .bind(venue)
+            .bind(one)
+            .bind(RentalsChain::Mainnet.event_network())
+            .bind(8_000_i64)
+            .bind(RentalsChain::Mainnet.id())
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            let plan = plan.join("\n");
+            assert!(plan.contains("rental_event_contract_idx"), "{plan}");
+            assert!(!plan.contains("Seq Scan on rental_event"), "{plan}");
+        }
+    }
 }

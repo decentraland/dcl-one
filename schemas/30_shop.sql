@@ -17342,6 +17342,8 @@ CREATE INDEX rental_event_tenant_idx ON shop.rental_event (network, rentals_addr
 CREATE INDEX rental_event_signature_idx ON shop.rental_event (signature) WHERE kind = 'rented';
 -- The lessor's signer index: WHERE kind = 'signer_index_updated' AND signer = l.lessor.
 CREATE INDEX rental_event_signer_idx ON shop.rental_event (signer, new_index) WHERE kind = 'signer_index_updated';
+-- The venue's contract index: WHERE kind = 'contract_index_updated' AND network, rentals_address = ...
+CREATE INDEX rental_event_contract_idx ON shop.rental_event (network, rentals_address, new_index) WHERE kind = 'contract_index_updated';
 
 -- The chain notification producers' progress (shop/src/rentals/notices.rs,
 -- shop/src/market/{transfer,sale,royalty,bid}_notices.rs), one row each (names in
