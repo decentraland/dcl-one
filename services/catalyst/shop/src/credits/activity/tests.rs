@@ -5630,7 +5630,7 @@ async fn handoff_routes_delayed_webhooks_expiries_and_usage_by_transition() {
     };
     let pool = &db.pool;
     let credits = super::super::Credits::new(pool.clone()).with_usage_index(137);
-    sqlx::query("INSERT INTO credits.usage_index_cursor (chain_id,contract,last_block,folded_block,folded_block_time,folded_at,full_replay_started)
+    sqlx::query("INSERT INTO credits.usage_index_cursor (chain_id,contract,last_block,folded_block,closed_block_time,folded_at,full_replay_started)
          VALUES(137,$1,100,100,timezone('UTC', now()),timezone('UTC', now()),true)")
          .bind(ADDRESS).execute(pool).await.unwrap();
     let now = Utc::now().timestamp();

@@ -994,7 +994,7 @@ async fn an_expired_route_is_not_relayed_and_the_tick_purges_it_a_day_later() {
     );
 
     // The index has read up to now: a route goes a day past its expiry.
-    sqlx::query("UPDATE credits.usage_index_cursor SET folded_block_time = timezone('UTC', now())")
+    sqlx::query("UPDATE credits.usage_index_cursor SET closed_block_time = timezone('UTC', now())")
         .execute(&lane.pool)
         .await
         .unwrap();
@@ -2117,7 +2117,7 @@ async fn a_withheld_credit_is_released_at_expiry_and_never_alerted_or_stamped() 
         .execute(&lane.pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE credits.usage_index_cursor SET folded_block_time = timezone('UTC', now()) - interval '1 day'")
+    sqlx::query("UPDATE credits.usage_index_cursor SET closed_block_time = timezone('UTC', now()) - interval '1 day'")
         .execute(&lane.pool)
         .await
         .unwrap();

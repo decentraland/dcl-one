@@ -865,7 +865,7 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
     };
     sqlx::query(
         "UPDATE credits.usage_index_cursor SET contract = $2, last_block = 2000, \
-         folded_block = NULL, folded_block_time = NULL, folded_at = NULL WHERE chain_id = $1",
+         folded_block = NULL, folded_block_time = NULL, closed_block_time = NULL, folded_at = NULL WHERE chain_id = $1",
     )
     .bind(chain_id)
     .bind(&contract)
@@ -923,7 +923,7 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
     // old one: it could have been used on a chain nothing reads any more.
     sqlx::query(
         "UPDATE credits.usage_index_cursor SET folded_block = last_block, \
-         folded_block_time = timezone('UTC', now()), folded_at = timezone('UTC', now()) WHERE chain_id = $1",
+         closed_block_time = timezone('UTC', now()), folded_at = timezone('UTC', now()) WHERE chain_id = $1",
     )
     .bind(chain_id)
     .execute(&pool)
@@ -968,9 +968,9 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
 pub(super) async fn index_folded_past_now(pool: &PgPool) {
     sqlx::query(
         "INSERT INTO credits.usage_index_cursor \
-             (chain_id, contract, last_block, folded_block, folded_block_time, folded_at, full_replay_started) \
+             (chain_id, contract, last_block, folded_block, closed_block_time, folded_at, full_replay_started) \
          VALUES (137, $1, 100, 100, timezone('UTC', now()) + interval '1 hour', timezone('UTC', now()), true) \
-         ON CONFLICT (chain_id) DO UPDATE SET folded_block_time = EXCLUDED.folded_block_time",
+         ON CONFLICT (chain_id) DO UPDATE SET closed_block_time = EXCLUDED.closed_block_time",
     )
     .bind(format!("0x{}", "c".repeat(40)))
     .execute(pool)
@@ -984,8 +984,8 @@ pub(super) async fn index_folded_past_now(pool: &PgPool) {
 async fn folded_through_block_1000(pool: &PgPool, contract: &str) {
     sqlx::query(
         "INSERT INTO credits.usage_index_cursor \
-             (chain_id, contract, last_block, folded_block, folded_block_time, folded_at, full_replay_started) \
-         VALUES (137, $1, 1000, 1000, $2, $2, true)",
+             (chain_id, contract, last_block, folded_block, folded_block_time, closed_block_time, folded_at, full_replay_started) \
+         VALUES (137, $1, 1000, 1000, $2, $2, $2, true)",
     )
     .bind(contract)
     .bind(super::store::now() - chrono::Duration::seconds(18_000))
@@ -1043,6 +1043,67 @@ async fn a_pledge_signed_under_the_index_stays_held_while_the_node_runs_without_
         .await
         .unwrap();
     assert_eq!(unpaid, 0);
+    db.drop().await;
+}
+
+/// A pass reads the last blocks again, so a use mined just before its credit's
+/// expiry can still be found after the fold is past that expiry. The credit is
+/// held until then, and pays for the use.
+#[tokio::test]
+async fn a_credit_is_held_while_a_late_log_of_its_use_can_still_be_found() {
+    let Some(db) = OwnDatabase::create("usage_late_log").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let buyer = scratch_wallet();
+    seed_wallet(&pool, &buyer.address, "0", "150").await;
+    let (late, closed) = (salt(), salt());
+    // The fold ends at block 1,990 and the next pass reads again from 1,863 on.
+    let expiry = |block: i64| super::store::now() - chrono::Duration::seconds(20_000 - 2 * block);
+    authorization(
+        &pool,
+        &late,
+        &buyer.address,
+        1_000,
+        "authorized",
+        expiry(1_880),
+    )
+    .await;
+    authorization(
+        &pool,
+        &closed,
+        &buyer.address,
+        500,
+        "authorized",
+        expiry(1_850),
+    )
+    .await;
+    let index = one_used_credit_index(&pool, &buyer.address, &salt()).await;
+    folded_through_block_1000(&pool, index.settings.contract.as_deref().unwrap()).await;
+    let sweep = || async {
+        Credits::new(pool.clone())
+            .with_usage_index(137)
+            .expire_stale_authorizations()
+            .await
+            .unwrap()
+    };
+
+    assert!(index.run_pass(None, true).await.unwrap().published);
+    assert_eq!(sweep().await, 1);
+    assert_eq!(auth_status(&pool, &closed).await, "expired");
+    assert_eq!(auth_status(&pool, &late).await, "authorized");
+
+    let manager = index.settings.contract.as_deref().unwrap();
+    used_at(&pool, manager, 1_870, &buyer.address, &late, 1).await;
+    let out = index.run_pass(None, true).await.unwrap();
+    assert_eq!((out.consumed, out.failed), (1, 0), "{out:?}");
+    assert_eq!(auth_status(&pool, &late).await, "consumed");
+    let recovered: i64 = sqlx::query_scalar("SELECT count(*) FROM credits.alerts WHERE kind = $1")
+        .bind(super::alerts::RECOVERED_CONSUMPTION)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(recovered, 0, "its hold was still there");
     db.drop().await;
 }
 
@@ -3155,7 +3216,7 @@ async fn the_tick_keeps_a_route_the_index_has_not_read_past() {
     );
 
     // A cursor of another manager speaks for nothing here: nothing is purged.
-    sqlx::query("UPDATE credits.usage_index_cursor SET contract = '0x00000000000000000000000000000000000000ff', folded_block_time = timezone('UTC', now())")
+    sqlx::query("UPDATE credits.usage_index_cursor SET contract = '0x00000000000000000000000000000000000000ff', closed_block_time = timezone('UTC', now())")
         .execute(&pool)
         .await
         .unwrap();
@@ -3167,7 +3228,7 @@ async fn the_tick_keeps_a_route_the_index_has_not_read_past() {
     );
 
     // Once its own index has read past it, the route goes.
-    sqlx::query("UPDATE credits.usage_index_cursor SET contract = $1, folded_block_time = timezone('UTC', now())")
+    sqlx::query("UPDATE credits.usage_index_cursor SET contract = $1, closed_block_time = timezone('UTC', now())")
         .bind(&contract)
         .execute(&pool)
         .await

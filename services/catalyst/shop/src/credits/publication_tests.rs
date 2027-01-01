@@ -560,6 +560,7 @@ async fn two_first_requests_for_one_draft_hold_the_fee_once() {
 
 /// A request for a draft whose pledge is being settled and that settlement
 /// lock the wallet and then the pledge, whichever comes first: both complete.
+/// The request is refused until the settlement ends, then gets a new credit.
 #[tokio::test]
 async fn a_repeated_request_and_the_settlement_of_its_pledge_both_complete() {
     for request_first in [true, false] {
@@ -600,11 +601,15 @@ async fn a_repeated_request_and_the_settlement_of_its_pledge_both_complete() {
         };
         let ((status, v), settled, ()) = tokio::join!(request, settlement, release);
 
-        assert_eq!(status, StatusCode::OK, "{request_first} {v}");
-        assert_eq!(
-            v["credit"]["id"] == held,
-            request_first,
-            "a settled pledge is not taken again: {v}"
+        let wanted = if request_first {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::OK
+        };
+        assert_eq!(status, wanted, "{request_first} {v}");
+        assert_ne!(
+            v["credit"]["id"], held,
+            "a used pledge is not taken again: {v}"
         );
         let settled = settled.unwrap();
         assert_eq!(settled.len(), 1, "{settled:?}");
@@ -1038,6 +1043,74 @@ async fn a_publication_above_its_buffered_quote_is_debited_its_fee_alone() {
         ),
         "the fee, with nothing on top"
     );
+}
+
+/// A retry raises the share for the uses mined after it. One mined before it,
+/// which the index has not read yet, still pays for the headroom it took: 45
+/// MANA are 4.098 above the share of 40.902, 2.049 USD, 21 credits. Once the
+/// index has read a use, the credit is not handed out again.
+#[tokio::test]
+async fn a_use_mined_before_a_retry_pays_for_the_headroom_it_took() {
+    for (after, extra) in [(-60, 21), (60, 0)] {
+        let Some(lane) = lane(Without {
+            headroom_pct: Some(150),
+            ..Without::default()
+        })
+        .await
+        else {
+            return;
+        };
+        let publish = |salt: &'static str| {
+            call(
+                &lane.app,
+                &lane.creator,
+                "post",
+                CANONICAL,
+                &[],
+                Some(with(
+                    body(&lane.creator.address),
+                    &["externalCall", "salt"],
+                    json!(format!("0x{}", salt.repeat(32))),
+                )),
+            )
+        };
+        let (status, first) = publish("0a").await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        let id = first["credit"]["id"].as_str().unwrap().to_string();
+        *lane.quotes.settles.lock().unwrap() = "45000000000000000000".to_string();
+        let (status, again) = publish("0b").await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        assert_eq!(again["credit"]["id"], first["credit"]["id"]);
+
+        sqlx::query(
+            "INSERT INTO credits.usages (chain_id, block_number, log_index, contract, tx_hash, block_time, sender, credit_id, salt, \
+                 credit_value, credit_expires_at, value_wei) \
+             VALUES (137, 50, 0, $1, $2, timezone('UTC', now()) + make_interval(secs => $5), $3, $4, $4, 1, 0, 45000000000000000000)",
+        )
+        .bind(manager())
+        .bind(format!("0x{}", "5a".repeat(32)))
+        .bind(&lane.creator.address)
+        .bind(&id)
+        .bind(f64::from(after))
+        .execute(&lane.pool)
+        .await
+        .unwrap();
+        let (status, refused) = publish("0c").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+
+        super::settlement::settle(&lane.state.credits, 137, &manager(), -1, 100)
+            .await
+            .unwrap();
+        let owed: String = sqlx::query_scalar(
+            "SELECT trim_scale(debited_credits + COALESCE(unpaid_credits, 0))::text \
+             FROM credits.usage_settlements WHERE authorization_id = $1",
+        )
+        .bind(&id)
+        .fetch_one(&lane.pool)
+        .await
+        .unwrap();
+        assert_eq!(owed, (CHARGED_CENTS / 10 + extra).to_string(), "{after}");
+    }
 }
 
 /// A publication that costs more MANA than its quote allows a credit to

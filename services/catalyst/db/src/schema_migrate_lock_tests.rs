@@ -2322,4 +2322,5 @@ const MAIN_STEP_LOCKS: &str = r#"
 0152 ops.imposter_bakes constraint imposter_bakes_realm_check
 0152 ops.imposter_bakes ACCESS EXCLUSIVE
 0155 camera_reel.imported_images constraint imported_images_id_fkey
+0157 credits.usage_index_cursor ACCESS EXCLUSIVE
 "#;

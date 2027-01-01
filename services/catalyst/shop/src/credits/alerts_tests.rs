@@ -242,7 +242,7 @@ async fn an_expired_credit_the_shop_submitted_is_alerted() {
     );
     // With it, the sweep expires what the index read past.
     sqlx::query(
-        "INSERT INTO credits.usage_index_cursor (chain_id, contract, last_block, folded_block, folded_block_time) \
+        "INSERT INTO credits.usage_index_cursor (chain_id, contract, last_block, folded_block, closed_block_time) \
          VALUES (137, $1, 100, 100, $2)",
     )
     .bind(format!("0x{}", "c".repeat(40)))

@@ -390,8 +390,10 @@ impl Credits {
 
 /// Upstream's grace on top of a credit's expiry before its pledge rejoins the
 /// balance (`USD_INTENT_EXPIRY_GRACE_SECONDS`): here the estimate of how far
-/// the CreditUsed index lags the chain. The sweep itself waits for the index.
-pub const RELEASE_GRACE_SECONDS: i64 = 60;
+/// the sweep's bound (`usage::expiry_bound_sql`) is behind the chain, a minute
+/// of lag and 128 blocks of about two seconds. The sweep itself waits for the
+/// index.
+pub const RELEASE_GRACE_SECONDS: i64 = 320;
 
 pub fn releases_at_seconds(expires_at: NaiveDateTime) -> i64 {
     expires_at.and_utc().timestamp() + RELEASE_GRACE_SECONDS

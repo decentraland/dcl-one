@@ -575,6 +575,12 @@ pub async fn block_at(rpc: &Rpc<'_>, number: u64) -> Result<BlockRef, IndexError
     block_ref(number, header.timestamp)
 }
 
+/// The newest block that no pass reads again once the fold stands at `folded`
+/// ([`UsageIndex::reread`]).
+fn closed_block(folded: u64) -> u64 {
+    folded.saturating_sub(REREAD_BLOCKS.unsigned_abs())
+}
+
 /// `credits.usage_index_cursor`, one row per chain.
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub struct Cursor {
@@ -583,13 +589,14 @@ pub struct Cursor {
     pub last_block: i64,
     pub folded_block: Option<i64>,
     pub folded_block_time: Option<NaiveDateTime>,
+    pub closed_block_time: Option<NaiveDateTime>,
     pub folded_at: Option<NaiveDateTime>,
     pub full_replay_started: bool,
     pub handover_block: Option<i64>,
     pub updated_at: NaiveDateTime,
 }
 
-const CURSOR_COLUMNS: &str = "chain_id, contract, last_block, folded_block, folded_block_time, folded_at, full_replay_started, handover_block, updated_at";
+const CURSOR_COLUMNS: &str = "chain_id, contract, last_block, folded_block, folded_block_time, closed_block_time, folded_at, full_replay_started, handover_block, updated_at";
 
 pub async fn cursor(pool: &PgPool, chain_id: i64) -> Result<Option<Cursor>, sqlx::Error> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -695,7 +702,7 @@ pub async fn begin_replay(
          ON CONFLICT (chain_id) DO UPDATE SET \
              last_block = CASE WHEN c.contract = EXCLUDED.contract \
                  THEN LEAST(c.last_block, EXCLUDED.last_block) ELSE EXCLUDED.last_block END, \
-             folded_block = NULL, folded_block_time = NULL, folded_at = NULL, \
+             folded_block = NULL, folded_block_time = NULL, closed_block_time = NULL, folded_at = NULL, \
              full_replay_started = c.full_replay_started OR EXCLUDED.full_replay_started, \
              contract = EXCLUDED.contract, \
              updated_at = timezone('UTC', now()) \
@@ -713,16 +720,18 @@ pub async fn begin_replay(
 }
 
 /// Publishes a completed fold on the row whose `last_block` is the block
-/// the fold covered and whose history was replayed in full.
+/// the fold covered and whose history was replayed in full. `closed` is the
+/// newest block that no later pass reads again ([`closed_block`]).
 pub async fn mark_folded<'e>(
     pool: impl sqlx::PgExecutor<'e>,
     chain_id: i64,
     contract: &str,
     through: BlockRef,
+    closed: BlockRef,
     now: DateTime<Utc>,
 ) -> Result<bool, sqlx::Error> {
     let updated = sqlx::query(
-        "UPDATE credits.usage_index_cursor SET folded_block = last_block, folded_block_time = $3, folded_at = $4 \
+        "UPDATE credits.usage_index_cursor SET folded_block = last_block, folded_block_time = $3, closed_block_time = $6, folded_at = $4 \
          WHERE chain_id = $1 AND last_block = $2 AND full_replay_started AND contract = $5",
     )
     .bind(chain_id)
@@ -730,6 +739,7 @@ pub async fn mark_folded<'e>(
     .bind(through.time)
     .bind(now.naive_utc())
     .bind(contract)
+    .bind(closed.time)
     .execute(pool)
     .await?;
     Ok(updated.rows_affected() == 1)
@@ -1270,12 +1280,22 @@ impl UsageIndex {
         } else {
             block_at(&rpc, target).await.context("the target block")?
         };
+        let closed = block_at(&rpc, closed_block(target))
+            .await
+            .context("the newest block not read again")?;
         // The publication commits under the fence too: a pass that lost its
         // lease does not open the authorize lane on its own reading.
         outcome.published = async {
             let mut tx = self.pool.begin().await?;
-            let published =
-                mark_folded(&mut *tx, settings.chain_id, contract, through, Utc::now()).await?;
+            let published = mark_folded(
+                &mut *tx,
+                settings.chain_id,
+                contract,
+                through,
+                closed,
+                Utc::now(),
+            )
+            .await?;
             if let Some(ctx) = ctx {
                 ctx.check_fence(&mut tx).await?;
             }
@@ -1301,13 +1321,14 @@ impl UsageIndex {
     }
 }
 
-/// The expiry bound of `credits.authorizations`: the chain time the
-/// CreditUsed index of `$chain` has folded through, never past `$now`.
-/// Spliced into the sweep statements.
+/// The expiry bound of `credits.authorizations`: the chain time up to which
+/// the CreditUsed index of `$chain` is folded and closed to late logs, never
+/// past `$now`. Spliced into the sweep statements.
 ///
 /// A signed credit can be used on chain until its expiry whatever this
-/// database says, so a pledge stays held until the index has read past that
-/// expiry. Nothing else stands in for that reading: the bound is `-infinity`
+/// database says, and a pass can still find a log that an earlier one missed
+/// ([`REREAD_BLOCKS`]), so a pledge stays held until no pass reads again the
+/// blocks up to that expiry. Nothing else stands in for that reading: the bound is `-infinity`
 /// before a first fold, while a replay rebuilds the fold, and on a node with
 /// no index configured (`$chain` NULL), so no pledge is ever released by the
 /// clock alone. It is released once an index folds past it.
@@ -1321,7 +1342,8 @@ pub(crate) fn expiry_bound_sql(now_param: &str, chain_param: &str) -> String {
     fold_bound_sql(now_param, chain_param, "credits.authorizations.contract")
 }
 
-/// The chain time the CreditUsed index of `$chain` has folded through for the
+/// The chain time of the newest block the CreditUsed index of `$chain` has
+/// folded and reads no more, for the
 /// manager in `contract_column` (a NULL column takes the index's own manager),
 /// never past `$now`, and `-infinity` while that index can't say: no cursor,
 /// a cursor of another manager, or no fold yet. The one bound every sweep that
@@ -1330,7 +1352,7 @@ pub(crate) fn expiry_bound_sql(now_param: &str, chain_param: &str) -> String {
 pub(crate) fn fold_bound_sql(now_param: &str, chain_param: &str, contract_column: &str) -> String {
     format!(
         "LEAST({now_param}, \
-         COALESCE((SELECT c.folded_block_time FROM credits.usage_index_cursor c WHERE c.chain_id = {chain_param}::bigint \
+         COALESCE((SELECT c.closed_block_time FROM credits.usage_index_cursor c WHERE c.chain_id = {chain_param}::bigint \
                    AND ({contract_column} IS NULL OR c.contract = {contract_column})), \
                   '-infinity'::timestamp))"
     )
@@ -1529,6 +1551,7 @@ mod unit_tests {
             last_block: last,
             folded_block: folded,
             folded_block_time: at.map(|t| t.naive_utc()),
+            closed_block_time: at.map(|t| t.naive_utc()),
             folded_at: at.map(|t| t.naive_utc()),
             full_replay_started: true,
             handover_block: None,

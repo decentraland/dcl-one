@@ -94,9 +94,10 @@ pub struct NewGroup<'a> {
 /// co-signs; one that does not is retired and a fresh pledge reserved. Taking
 /// it binds it to `request_digest`, so the relay carries the call the client
 /// holds now, and raises its purchase's share to `purchase_wei`, this call's,
-/// when that is higher (never above its signed value); a request that already has a pledge of its own is answered
-/// before this, and a request whose pledge is already in flight is refused
-/// rather than given a second credit.
+/// when that is higher (never above its signed value), for the uses mined from
+/// then on; a request that already has a pledge of its own is answered
+/// before this, and a request whose pledge is already in flight, or used on
+/// chain, is refused rather than given a second credit.
 pub struct PledgeReuse<'a> {
     pub sale_kind: &'a str,
     pub asset_contract: &'a str,
@@ -410,7 +411,7 @@ impl Credits {
         let open: Option<OpenPledge> = sqlx::query_as(
             "SELECT a.id, a.amount_wei::text, a.usd_cents, a.expires_at, \
                     a.usd_cents = $4::bigint AND a.amount_wei >= $7::numeric AND a.expires_at > $5 AS fits, \
-                    a.submitted_tx_hash IS NOT NULL AS in_flight \
+                    (a.submitted_tx_hash IS NOT NULL OR EXISTS (SELECT 1 FROM credits.usages u WHERE u.salt = a.id)) AS in_flight \
              FROM credits.authorizations a \
              JOIN credits.authorization_lines l ON l.authorization_id = a.id \
              WHERE a.address = $1 AND a.status = 'authorized' AND a.expires_at > $6 \
@@ -446,8 +447,13 @@ impl Credits {
             return Ok(None);
         }
         // A row without a share keeps none: its first use settles at the charge.
+        // A use mined before the raise settles at the share it had then.
         let bound = sqlx::query(
-            "UPDATE credits.authorizations SET request_digest = $2, \
+            "WITH superseded AS ( \
+                 INSERT INTO credits.superseded_purchase_shares (authorization_id, purchase_wei, superseded_at) \
+                 SELECT id, purchase_wei, $4 FROM credits.authorizations \
+                 WHERE id = $1 AND purchase_wei < LEAST(amount_wei, $3::numeric)) \
+             UPDATE credits.authorizations SET request_digest = $2, \
                     purchase_wei = CASE WHEN purchase_wei IS NULL THEN NULL \
                                         ELSE GREATEST(purchase_wei, LEAST(amount_wei, $3::numeric)) END \
              WHERE id = $1 AND status = 'authorized' AND submitted_tx_hash IS NULL",
@@ -455,6 +461,7 @@ impl Credits {
         .bind(&id)
         .bind(reuse.request_digest)
         .bind(reuse.purchase_wei)
+        .bind(now())
         .execute(&mut **tx)
         .await?
         .rows_affected();

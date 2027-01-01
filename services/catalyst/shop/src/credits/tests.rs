@@ -2541,7 +2541,7 @@ async fn a_usd_pegged_credit_is_sized_at_its_listed_marketplaces_feed_within_the
         "the clock alone never releases a credit"
     );
     // Once the index has folded a block past the expiry, it is released.
-    sqlx::query("UPDATE credits.usage_index_cursor SET folded_block_time = timezone('UTC', now()) WHERE chain_id = 137")
+    sqlx::query("UPDATE credits.usage_index_cursor SET closed_block_time = timezone('UTC', now()) WHERE chain_id = 137")
         .execute(&pool)
         .await
         .unwrap();
