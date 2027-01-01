@@ -39,7 +39,7 @@ const caps = new Map([
  * One before the last may be missing, when its permission is already there. */
 const SENDS = new Map([
   ["UC-31c", [["transferFrom", "safeTransferFrom"]]],
-  ["UC-25j", [["accept"]]],
+  ["UC-25j", [["approve"], ["accept"]]],
   ["UC-27d", [["setApprovalForAll"], ["accept"]]],
   ["UC-29f", [["approve"], ["acceptListing"]]],
 ]);

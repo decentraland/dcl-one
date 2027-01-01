@@ -369,7 +369,7 @@ describe("what the email account can send", () => {
       };
       return { gate, signs, mined: () => nonce++ };
     };
-    for (const other of [call(SEPOLIA.mana, "approve", [SEPOLIA.marketplace, 1n]), call(SEPOLIA_LAND, "setApprovalForAll", [SEPOLIA.marketplace, true]),
+    for (const other of [call(SEPOLIA_LAND, "setApprovalForAll", [SEPOLIA.marketplace, true]),
       call(SEPOLIA_LAND, "transferFrom", [account.address, from, 1n])])
       await assert.rejects(start("UC-25j").signs(other), /email-call-unexpected/);
     await assert.rejects(start("UC-31c").signs(accept()), /email-call-unexpected/);

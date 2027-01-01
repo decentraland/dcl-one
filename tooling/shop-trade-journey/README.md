@@ -419,8 +419,8 @@ The case checks the cancellation receipt and the Marketplace's record for that o
 
 Only the email account can send, except in UC-25j, UC-27d and UC-29f. There are no top-ups or permission resets.
 
-In UC-25j the email account buys a LAND from B for 1 MANA, in one transaction. It has to allow the marketplace
-exactly 1 MANA already: the case asks for no permission, and a try without it uses up the case. B needs a free LAND
+In UC-25j the email account buys a LAND from B for 1 MANA, in up to two transactions, in order: its permission for
+exactly 1 MANA, if it is missing, and then the purchase. The budget rule below applies to that permission too. B needs a free LAND
 and ETH for up to two transactions: letting the marketplace sell its LAND, which stays on, and cancelling the listing
 if nobody bought it. If that cancellation fails, the report says so and anyone can buy the LAND for 1 MANA until the
 listing expires: take it down by hand in B's My items.

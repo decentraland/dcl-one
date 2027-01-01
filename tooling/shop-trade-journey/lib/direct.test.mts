@@ -442,14 +442,14 @@ describe("the LAND that B sells to an email account", () => {
     await assert.rejects(context(["113"], [88, 100, 112, 124]).run(), /Timed out/);
     for (const starts of [[], ["113", "114"], [undefined], ["0"], ["soon"]]) await assert.rejects(context(starts, [88, 200, 212]).run(), /one listing with a start time/);
   });
-  it("is bought with a permission of exactly its price, in a single transaction", async (t) => {
+  it("is bought with a permission of exactly its price, which goes first only if it is missing", async (t) => {
     t.mock.method(globalThis, "fetch", async (url: string) => Response.json(String(url).includes("/bids?") ? { data: { results: [] } } : { data: [{ nft: { tokenId: "7", owner: SIGNER } }], total: 1 }));
-    const buys = async (name: RegExp, allowed: bigint, sends: number) => {
+    const buys = async (name: RegExp, atStart: bigint, allowed: bigint, sends: number) => {
       const sent: Hex[] = [];
-      let pressed = "", now = 10n ** 18n;
+      let pressed = "", now = atStart;
       const any: unknown = new Proxy(() => any, { get: (_, key) => key === "then" ? undefined
         : key === "isVisible" ? async () => true : key === "count" ? async () => 1
-        : key === "click" ? async () => { if (pressed === "Buy") for (let i = 0; i < sends; i++) sent.push(ZEROS); }
+        : key === "click" ? async () => { if (pressed === (atStart ? "Buy" : "Authorize and buy")) for (let i = 0; i < sends; i++) sent.push(ZEROS); }
         : key === "url" ? () => `https://testnet.example.com/shop/token/${SEPOLIA_LAND.toLowerCase()}/7`
         : key === "getByRole" ? (_role: string, { name: label }: { name?: unknown } = {}) => { pressed = String(label); return any; } : any });
       const c = { chain: { chain: sepolia, readContract: async ({ functionName }: { functionName: string }) => functionName === "ownerOf" ? SIGNER : functionName === "allowance" ? now : 0n }, sites: "https://testnet.example.com", price: "1", gas: true, expected: { mana: 10n ** 19n, lands: [] }, parcels: {},
@@ -461,11 +461,15 @@ describe("the LAND that B sells to an email account", () => {
       await step.run({ note() {}, shot: async () => {}, screen: async () => {}, wait: async () => { throw new Error("looks for the sale on chain"); } } as never);
     };
     const one = 10n ** 18n;
-    await buys(/reviews B's listing/, one, 0);
-    for (const allowed of [0n, 2n * one]) await assert.rejects(buys(/reviews B's listing/, allowed, 0), /A doesn't allow the marketplace exactly 1 MANA/);
-    // One transaction passes the check, and only then is the sale looked for on chain.
-    await assert.rejects(buys(/buys B's LAND/, one, 1), /looks for the sale on chain/);
-    for (const sends of [0, 2]) await assert.rejects(buys(/buys B's LAND/, one, sends), /wrong number of transactions/);
+    for (const left of [0n, one]) {
+      await buys(/reviews B's listing/, left, left, 0);
+      for (const changed of [one - left, 2n * one]) await assert.rejects(buys(/reviews B's listing/, left, changed, 0), /permission for the marketplace changed since the case started/);
+      // The right number of transactions passes the check, and only then is the sale looked for on chain.
+      const right = left ? 1 : 2;
+      await assert.rejects(buys(/buys B's LAND/, left, left, right), /looks for the sale on chain/);
+      for (const sends of [0, right - 1, right + 1]) await assert.rejects(buys(/buys B's LAND/, left, left, sends), /wrong number of transactions/);
+    }
+    await assert.rejects(buys(/reviews B's listing/, 2n * one, 2n * one, 0), /either no marketplace allowance or exactly 1 MANA/);
   });
   it("is reported when it can't be taken down", async () => {
     const { run, notes } = closing(false, true);

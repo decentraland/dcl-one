@@ -115,11 +115,11 @@ test("the other wallet of an email case is released only where it trades in a pa
 
 test("a paid case sends its calls in order, once each, and only its permission may be missing", () => {
   const sell = ["setApprovalForAll", "accept"], rent = ["approve", "acceptListing"];
-  for (const [id, [allows, pays]] of [["UC-27d", sell], ["UC-29f", rent]] as const) {
+  for (const [id, [allows, pays]] of [["UC-27d", sell], ["UC-29f", rent], ["UC-25j", ["approve", "accept"]]] as const) {
     assert.ok(nextCall(id, [], allows!) && nextCall(id, [], pays!) && nextCall(id, [allows!], pays!));
     for (const [sent, next] of [[[allows], allows], [[pays], pays], [[pays], allows], [[allows, pays], pays], [[allows, pays], allows]] as [string[], string][])
       assert.equal(nextCall(id, sent, next), false, `${id}: ${next} after ${sent}`);
-    for (const other of ["transferFrom", "cancelSignature", "claim", ...(id === "UC-27d" ? rent : sell)]) assert.equal(nextCall(id, [], other), false);
+    for (const other of ["transferFrom", "cancelSignature", "claim", ...(id === "UC-27d" ? rent : id === "UC-29f" ? sell : ["setApprovalForAll", "acceptListing"])]) assert.equal(nextCall(id, [], other), false);
   }
   assert.ok(nextCall("UC-31c", [], "safeTransferFrom") && nextCall("UC-25j", [], "accept"));
   assert.equal(nextCall("UC-31c", ["transferFrom"], "safeTransferFrom"), false);
@@ -127,10 +127,10 @@ test("a paid case sends its calls in order, once each, and only its permission m
 });
 
 test("only a permission has to leave its payment in the budget", () => {
-  for (const [id, allows, pays] of [["UC-27d", "setApprovalForAll", "accept"], ["UC-29f", "approve", "acceptListing"]] as const) {
+  for (const [id, allows, pays] of [["UC-27d", "setApprovalForAll", "accept"], ["UC-29f", "approve", "acceptListing"], ["UC-25j", "approve", "accept"]] as const) {
     assert.ok(paymentGas(pays) > 0n);
     assert.equal(leftForPayment(id, allows, 7n), paymentGas(pays) * 7n);
     assert.equal(leftForPayment(id, pays, 7n), 0n);
   }
-  for (const [id, call] of [["UC-31c", "transferFrom"], ["UC-25j", "accept"], ["UC-43h", "approve"]] as const) assert.equal(leftForPayment(id, call, 7n), 0n);
+  for (const [id, call] of [["UC-31c", "transferFrom"], ["UC-43h", "approve"]] as const) assert.equal(leftForPayment(id, call, 7n), 0n);
 });

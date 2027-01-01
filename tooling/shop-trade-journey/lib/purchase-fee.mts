@@ -36,7 +36,8 @@ export async function checkNewFee(c: Context, shown: string, expected: number, c
   return maximum;
 }
 
-export async function finishEmailPurchase(c: Context, s: StepTools, expected: number) {
+/** `before`: what it had sent when Buy was pressed. `permissions`: how many it may send ahead of the purchase. */
+export async function finishEmailPurchase(c: Context, s: StepTools, before: number, permissions = 0) {
   const { page, wallet } = c.a;
   const send = page.getByTestId("ethereum-send");
   const complete = page.locator('[data-testid="ethereum-send"][data-state="complete"]');
@@ -50,6 +51,8 @@ export async function finishEmailPurchase(c: Context, s: StepTools, expected: nu
     await s.shot("The network fee went up");
     const now = send.locator("dt").filter({ hasText: /^Network fee now$/ }).locator("..").locator("dd");
     const shown = await now.innerText({ timeout: PAGE_MS });
+    const expected = wallet.sent.length;
+    if (expected < before || expected > before + permissions) throw new Error("The new fee came after an unexpected number of transactions");
     const maximum = await checkNewFee(c, shown, expected, confirmed);
     if (!await confirm.isEnabled() || wallet.sent.length !== expected || wallet.submissions !== expected || wallet.lost ||
         await now.innerText({ timeout: PAGE_MS }) !== shown) throw new Error("The new fee or the purchase changed before confirmation");

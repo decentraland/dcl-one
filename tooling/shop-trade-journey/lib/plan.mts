@@ -367,10 +367,10 @@ const emailBuys = (p: Pages, renew: boolean) => {
   if (renew) emailBid(p, false);
   p.given("B", "items", true);
   p.sign("B", "Lists its own free LAND at 1 MANA", "The buyer may take it for 1 MANA until cancellation or expiry.");
+  if (!renew) p.send("use case", "email account", "Authorizes exactly 1 MANA if needed", "allow MANA");
   p.send("use case", "email account", "Buys B's LAND", "take a LAND's listing or offer");
   p.entry.moves.push({ from: "email account", to: "B and the marketplace", mana: 1 });
   p.entry.stays.push("B cancels its listing if the LAND wasn't bought, and pays the gas. If that fails, anyone can buy it for 1 MANA until it expires.");
-  if (!renew) p.entry.stays.push("It starts only if the email account already allows the marketplace exactly 1 MANA. A try without that uses up the case.");
   p.entry.stays.push("The marketplace keeps B's permission to sell its LAND.");
   if (renew) {
     p.send("use case", "email account", "Authorizes its open offer again", "allow MANA");

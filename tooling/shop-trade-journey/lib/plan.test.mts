@@ -155,8 +155,8 @@ describe("the plan", () => {
   it("says what a paid LAND purchase by email needs and leaves behind", () => {
     const [entry, ...rest] = plan("UC-25j", both());
     assert.deepEqual(rest, []);
-    assert.deepEqual(entry!.sends.map(t => t.by), ["B", "email account"]);
-    assert.match(entry!.stays.join(" "), /B cancels its listing if the LAND wasn't bought.*already allows the marketplace exactly 1 MANA.*keeps B's permission/);
+    assert.deepEqual(entry!.sends.map(t => [t.by, t.gas]), [["B", "allow items"], ["email account", "allow MANA"], ["email account", "take a LAND's listing or offer"]]);
+    assert.match(entry!.stays.join(" "), /B cancels its listing if the LAND wasn't bought.*keeps B's permission/);
   });
   it("gives a passive recipient with zero gas no funds or calls in UC-31c", () => {
     const rows = plan("UC-31c", both({}, { gas: 0, mana: 0, tokens: 0 }));
