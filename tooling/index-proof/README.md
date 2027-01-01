@@ -324,7 +324,7 @@ and the last column here names the pull request, until `main` has its code.
 | [Price.lean](Price.lean) | The price of each use of a signed credit at the share its terms had then, and that the total does not depend on the order in which uses are found when each has a price | #6384, #6414 |
 | [Debt.lean](Debt.lean) | A settlement keeps `balance - held - owed`, so what a wallet owes is what later passes debit | #6384, #6414 |
 | [Wallet.lean](Wallet.lean) | A pledge is granted only within the balance less holds and debts, and the balance never goes below zero. Once the index has read every use up to its block, every use is settled and no headroom is unpaid, the uses cost at most what was topped up, money charged back later included | #6384, #6414 |
-| [WalletPasses.lean](WalletPasses.lean) | Every pass of the usage index starts below every unsettled use, if a use found late is within the last 128 blocks up to the cursor and no pass ends more than 128 blocks below the last fold | #6384 |
+| [WalletPasses.lean](WalletPasses.lean) | Every pass of the usage index tries every unsettled use up to its block, if a use found late is within the last 128 blocks up to the cursor | #6384 |
 | [Rentals.lean](Rentals.lean) | For a listing whose status agrees with the log before a window, the fold of the window writes what a full fold writes, and a refresh leaves that status alone. A rent that the index has yet to reach stays. A listing created during a fold is refused or followed | #6269, #6385, #6399 |
 | [Land.lean](Land.lean) | Incremental and full folds agree with the registries' rule. A replay that no rewind interrupts refuses an answer that leaves out a stored event of the chain. It returns no token to an earlier owner if the stored log outside the replayed blocks matches the chain | #6253 |
 | [Sources.lean](Sources.lean) | A cursor moves only past blocks whose matching logs are stored. A published full history holds every log of the filter its row names, if no release with a smaller filter wrote to it since | #6252, #6271 |
@@ -336,7 +336,7 @@ of an open pull request.
 | Table | Rows | Run | Waiting |
 |---|---|---|---|
 | [price_cases.txt](../../services/catalyst/shop/src/credits/price_cases.txt) | 340 | 337 | 3 for #6414 |
-| [wallet_cases.txt](../../services/catalyst/shop/src/credits/wallet_cases.txt), for Wallet, Debt and WalletPasses | 661 | 380 | 279 for #6384, 2 for #6414 |
+| [wallet_cases.txt](../../services/catalyst/shop/src/credits/wallet_cases.txt), for Wallet, Debt and WalletPasses | 671 | 380 | 289 for #6384, 2 for #6414 |
 | [verdict_cases.txt](../../services/catalyst/shop/src/rentals/verdict_cases.txt), full and incremental folds | 734 | 539 | 195 for #6399 |
 | The same, the log of one listing | 734 | 481 | 253 for #6399 |
 | The same, a refresh, and a new listing | 734 | 0 | 734 for #6385 and for #6269 |

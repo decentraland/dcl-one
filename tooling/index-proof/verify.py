@@ -222,7 +222,7 @@ def models():
         ("PayoutCases", MARKET / "sale_fold/payout_cases.txt", 504, 5, None),
         ("QuantityCases", CHAIN / "quantity_cases.txt", 21, 1, "\t"),
         ("PriceCases", CREDITS / "price_cases.txt", 340, 5, " "),
-        ("WalletCases", CREDITS / "wallet_cases.txt", 661, 2, "\t"),
+        ("WalletCases", CREDITS / "wallet_cases.txt", 671, 2, "\t"),
         ("RentalCases", RENTALS / "verdict_cases.txt", 734, 9, " "),
         ("MarkerCases", MARKET / "archive_marker_cases.txt", 137, 4, " "),
         ("LandCases", LAND / "tests/land_cases.txt", 311, 3, "\t"),

@@ -69,7 +69,7 @@ fn every_line_runs_or_waits_for_a_pull_request() {
         (("sweep", Some("#6384")), 24),
         (("sweep", Some("#6414")), 2),
         (("settle", None), 190),
-        (("pass", Some("#6384")), 50),
+        (("pass", Some("#6384")), 60),
         (("wallet", Some("#6384")), 135),
     ]);
     assert_eq!(counts, expected);

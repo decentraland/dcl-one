@@ -153,7 +153,10 @@ private def passes : IO Unit := do
     [.pass 0 2000, .pass 1 1880, .pass 0 2100, .pass 1 2100],
     [.pass 0 2000, .found 1950, .pass 0 2100, .pass 0 4000],
     [.pass 0 2000, .pass 0 1880, .pass 0 2100, .restart 0, .pass 0 2100],
-    [.pass 0 2000, .pass 1 2000, .found 1873, .pass 1 2100, .pass 0 4000]]
+    [.pass 0 2000, .pass 1 2000, .found 1873, .pass 1 2100, .pass 0 4000],
+    -- One block too far below the fold to remember what it left.
+    [.pass 0 2000, .pass 0 1871, .pass 0 2100],
+    [.pass 0 2000, .pass 1 1871, .pass 1 2100]]
   for blocks in ([[1000], [1872], [1000, 1872, 1873], [1999, 2000, 2001], [1900, 3999]] :
       List (List Int)) do
     for ts in sequences do
