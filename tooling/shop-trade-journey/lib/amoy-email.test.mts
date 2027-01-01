@@ -286,19 +286,23 @@ test("preflight checks the node, site, nonce, bytecode, funds, gas and permissio
 });
 
 test("receipt reconciliation requires the exact confirmed call, payer, nonce and permissions", async () => {
-  const check = async (tx = {}, receipt = {}, advance = true) => {
+  const check = async (tx = {}, receipt = {}, advance = true, unanswered = 0) => {
     const t = pins();
     const seen: string[] = [];
-    let head = 6n, nonceReads = 0;
+    let head = 6n, nonceReads = 0, asked = 0, looked = 0;
     const chain = {
       getBlockNumber: async () => head++, getBlock: async () => ({ number: 7n, hash: code }),
       chain: { id: 80002 }, getChainId: async () => 80002, getBalance: async () => 0n,
       getGasPrice: async () => 1n, getTransactionCount: async () => 0,
       getCode: async ({ address }: { address: Hex }) => address === account ? undefined : "0x12",
-      waitForTransactionReceipt: async () => ({
-        blockNumber: 7n, blockHash: code, status: "success", gasUsed: 2n, effectiveGasPrice: 3n, transactionHash: hash, logs: [], from: t.relay, to: AMOY.mana, ...receipt,
-      }),
-      getTransaction: async () => ({ blockNumber: 7n, blockHash: code, from: t.relay, to: AMOY.mana, hash, input: "0x12", value: 0n, chainId: 80002, ...tx }),
+      waitForTransactionReceipt: async () => {
+        if (asked++ < unanswered) throw Object.assign(new Error("502"), { name: "HttpRequestError" });
+        return { blockNumber: 7n, blockHash: code, status: "success", gasUsed: 2n, effectiveGasPrice: 3n, transactionHash: hash, logs: [], from: t.relay, to: AMOY.mana, ...receipt };
+      },
+      getTransaction: async () => {
+        if (looked++ < unanswered) throw Object.assign(new Error("not found"), { name: "TransactionNotFoundError" });
+        return { blockNumber: 7n, blockHash: code, from: t.relay, to: AMOY.mana, hash, input: "0x12", value: 0n, chainId: 80002, ...tx };
+      },
       readContract: async ({ functionName, address, args, blockNumber }: { functionName: string; address: Hex; args: Hex[]; blockNumber: bigint }) => {
         assert.equal(blockNumber, 7n);
         if (functionName === "getNonce" && address === AMOY.mana && advance) {
@@ -318,8 +322,12 @@ test("receipt reconciliation requires the exact confirmed call, payer, nonce and
     assert.equal(proof.costWei, "6");
     assert.equal(proof.nonces.mana, 1);
     assert.equal(nonceReads, 2);
+    assert.deepEqual([asked, looked], [unanswered + 1, unanswered + 1]);
   };
   await check();
+  // A read that the endpoint doesn't answer is asked again. One that never answers ends the run, and a wrong answer isn't asked twice.
+  await check({}, {}, true, 2);
+  await assert.rejects(check({}, {}, true, 1000), { name: "HttpRequestError" });
   for (const change of [{ blockHash: undefined }, { blockHash: hash }, { blockNumber: null }, { from: account }, { input: "0x13" }, { to: other }, { value: 1n }, { chainId: 1 }])
     await assert.rejects(check(change));
   for (const change of [{ blockHash: undefined }, { blockHash: hash }, { transactionHash: zeroHash }, { status: "reverted" }, { gasUsed: 0n }])
