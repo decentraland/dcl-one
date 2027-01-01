@@ -5,7 +5,7 @@ use bevy::{
 
 use common::{
     partition::{point_partition, scene_partition, LoadPriority, Tier},
-    structs::{CameraOverride, PrimaryCamera, PrimaryUser, SceneUpdateLimit},
+    structs::{CameraView, PrimaryCamera, PrimaryUser, SceneUpdateLimit},
 };
 use ipfs::IpfsResource;
 
@@ -77,9 +77,7 @@ pub(crate) fn max_tick_key(level: SceneUpdateLimit) -> f32 {
 /// whether it frames a photo: without one (the headless server) nothing is limited, and the photo
 /// camera and a scene's cinematic camera may frame scenes far from the player.
 pub(crate) fn tick_limit_lifted(camera: Option<(&PrimaryCamera, bool)>) -> bool {
-    camera.is_none_or(|(primary, photo_mode)| {
-        photo_mode || matches!(primary.scene_override, Some(CameraOverride::Cinematic(_)))
-    })
+    camera.is_none_or(|(primary, photo_mode)| photo_mode || primary.view() == CameraView::Cinematic)
 }
 
 /// Where partitions are measured from: distance from the player, facing from the rendering

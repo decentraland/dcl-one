@@ -6,7 +6,7 @@ use bevy::{
     render::{mesh::ZeroScaleCull, render_resource::PrimitiveTopology},
 };
 use bevy_console::ConsoleCommand;
-use common::structs::PrimaryUser;
+use common::structs::{AppConfig, PrimaryUser};
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 use scene_material::SceneMaterial;
 use serde_json::{json, Value};
@@ -27,7 +27,7 @@ use crate::{
         mesh_collider::SceneColliderData,
     },
     util::settle::SceneWaits,
-    vec3_to_parcel, ContainerEntity, ContainingScene,
+    vec3_to_parcel, ContainerEntity, ContainingScene, SceneUpdates,
 };
 
 /// Native scene WebSocket counters; browser scene workers use the browser's sockets.
@@ -57,6 +57,7 @@ impl Plugin for SceneDebugPanelPlugin {
             .add_console_command::<SceneListState, _>(scene_list_state)
             .add_console_command::<PermissionsInForceState, _>(permissions_in_force_state)
             .add_console_command::<TextureState, _>(texture_state)
+            .add_console_command::<SceneUpdateLimitState, _>(scene_update_limit_state)
             .add_debug_section(DebugSection {
                 title: "Current Scene",
                 query: "/current_scene_state",
@@ -203,6 +204,16 @@ impl Plugin for SceneDebugPanelPlugin {
                     ("Commands waiting for a scene to settle", "settleWaits"),
                 ],
                 actions: &[("Reload current parcel scene", "/reload --current")],
+                inputs: &[],
+            })
+            .add_debug_section(DebugSection {
+                title: "Scene Update Limit",
+                query: "/scene_update_limit_state",
+                fields: &[
+                    ("Level (Performance settings)", "level"),
+                    ("Scene-frames held since startup", "held"),
+                ],
+                actions: &[],
                 inputs: &[],
             })
             .add_debug_section(DebugSection {
@@ -655,6 +666,24 @@ fn permissions_in_force_state(
     }
 }
 
+/// The Scene Update Limit, as JSON: its `level` and the scene-frames it has `held` since startup.
+#[derive(clap::Parser, ConsoleCommand)]
+#[command(name = "/scene_update_limit_state")]
+struct SceneUpdateLimitState;
+
+fn scene_update_limit_state(
+    mut input: ConsoleCommand<SceneUpdateLimitState>,
+    config: Res<AppConfig>,
+    updates: Res<SceneUpdates>,
+) {
+    if let Some(Ok(_)) = input.take() {
+        input.reply_ok(
+            json!({"level": config.scene_update_limit, "held": updates.held_scene_frames})
+                .to_string(),
+        );
+    }
+}
+
 /// How scene loading stands, as JSON: the parcel scene under the player (`playerParcel`,
 /// `outOfWorld`, `sceneHash`, its `stage`, its lifecycle `state`, what it is `blockedBy` and
 /// whether it `isReady`, the scene readiness `/teleport --wait` and `/reload --wait` wait for),
@@ -848,7 +877,7 @@ mod tests {
     };
     use bevy::render::mesh::{skinning::SkinnedMesh, RenderZeroScaleMesh};
     use bevy_console::{ConsoleCommandEntered, ConsoleResponder};
-    use common::structs::OutOfWorld;
+    use common::structs::{OutOfWorld, SceneUpdateLimit};
     use common::sync::MutexExt;
     use dcl_component::{DclReader, SceneComponentId, SceneCrdtTimestamp, SceneEntityId};
     use dcl_types::interface::{CrdtStore, CrdtType};
@@ -946,6 +975,25 @@ mod tests {
                 urn: None,
             },
         );
+    }
+
+    #[test]
+    fn scene_update_limit_state_reports_the_level_and_the_held_scene_frames() {
+        let mut app = scene_state_app();
+        app.init_resource::<AppConfig>()
+            .insert_resource(crate::scene_spawn_slice::tests::scene_updates(None))
+            .add_console_command::<SceneUpdateLimitState, _>(scene_update_limit_state);
+        let report = read(&mut app, "/scene_update_limit_state");
+        assert_eq!(report, json!({"level": "Off", "held": 0}));
+
+        app.world_mut()
+            .resource_mut::<AppConfig>()
+            .scene_update_limit = SceneUpdateLimit::High;
+        app.world_mut()
+            .resource_mut::<SceneUpdates>()
+            .held_scene_frames = 3;
+        let report = read(&mut app, "/scene_update_limit_state");
+        assert_eq!(report, json!({"level": "High", "held": 3}));
     }
 
     /// The check that the lists of what each view draws leave a mesh out by.
