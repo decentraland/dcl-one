@@ -646,8 +646,7 @@ jobs:
           grep -Fx 'test gateway::gateway_tests::gateway_routes_match_deployment ... ok' "$RUNNER_TEMP/explorer-gateway-routes.log"
       - name: Test the web driver
         # The web driver against the runner's Chrome: real input through the DevTools pipe into the
-        # HUD's test commands, with the app frame out of and in the page's process. (A comment
-        # between steps would extend the native test step as tooling/dev-regressions.py reads it.)
+        # HUD's test commands, with the app frame out of and in the page's process.
         env:
           DCL_WEB_DRIVER_REQUIRE_CHROME: '1'
         run: node --test local-harness/web-driver/driver.test.mjs
