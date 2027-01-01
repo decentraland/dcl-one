@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
+import { CALLS } from "./asked.mts";
 import { SEPOLIA_LAND, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
 import { Waiting } from "./evidence.mts";
 import { nameReview, wearableForSale, previewFigures, takeDay, emailRentalPhase, netOfOne, onePurchase } from "./email-cases.mts";
@@ -352,6 +353,32 @@ describe("what the email account can send", () => {
     return wallet;
   };
   const gateFor = (pending = async () => 3, wallet = walletFor()) => guardEmail(wallet, { nonce: 3, budget, pending });
+  it("lets a paid purchase send its purchase alone, and only once", async () => {
+    const call = (to: string, functionName: string, args: readonly unknown[], nonce = 3) => ({ transactionPayload: { ...tx, nonce: toHex(nonce), to, data: encodeFunctionData({ abi: CALLS, functionName, args } as never) } });
+    const accept = (nonce?: number) => call(SEPOLIA.marketplace, "accept", [[]], nonce);
+    const start = (id: string) => {
+      const wallet = testnetWallet({ chainId: SEPOLIA.chain.id, address: account.address, allowedTo: [SEPOLIA.mana, SEPOLIA.marketplace, SEPOLIA_LAND], holds: false });
+      wallet.allows = () => null;
+      let nonce = 3;
+      const receipt = async ({ hash }: { hash: Hex }) => ({ status: "success", transactionHash: hash, from: account.address, gasUsed: 1n, effectiveGasPrice: 1n });
+      const gate = guardEmail(wallet, { caseId: id, nonce: 3, budget, pending: async () => nonce, mainnets: async () => {}, chain: { getTransactionReceipt: receipt } as never });
+      const signs = async (body: ReturnType<typeof call>) => {
+        let raw: Hex | undefined;
+        await gate.sign(body, async () => raw = await account.signTransaction(checkedTransaction(body, nonce, budget)));
+        return raw!;
+      };
+      return { gate, signs, mined: () => nonce++ };
+    };
+    for (const other of [call(SEPOLIA.mana, "approve", [SEPOLIA.marketplace, 1n]), call(SEPOLIA_LAND, "setApprovalForAll", [SEPOLIA.marketplace, true]),
+      call(SEPOLIA_LAND, "transferFrom", [account.address, from, 1n])])
+      await assert.rejects(start("UC-25j").signs(other), /email-call-unexpected/);
+    await assert.rejects(start("UC-31c").signs(accept()), /email-call-unexpected/);
+    const paid = start("UC-25j");
+    await paid.gate.release(await paid.signs(accept()), async raw => keccak256(raw));
+    paid.mined();
+    await assert.rejects(paid.signs(accept(4)), /email-call-unexpected/);
+    await paid.gate.finish();
+  });
   it("fails closed on a lost response and on a signature the page never submitted", async () => {
     const gate = gateFor();
     await assert.rejects(gate.sign({ transactionPayload: tx }, async () => { throw new Error(); }));

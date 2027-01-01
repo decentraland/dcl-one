@@ -151,7 +151,7 @@ export const WITH_CREDITS = variants("UC-02", "Buy a new item with Credits", [
         },
       ];
     },
-  }, "a pass that spends gas: the site holds Credits only for a purchase that is really signed"),
+  }, "a pass that spends gas: this case follows Credits on hold through a purchase that is really signed"),
   {
     v: "e", title: "the relay refuses, so the buyer chooses to pay the fee", roles: { a: one }, missing: CREATOR_NOTICE, sends: "alone", pending: creditsOff,
     note: "Staged: the relay's answer. The site's own relay is never asked.", staged: STAGED_CREDIT,

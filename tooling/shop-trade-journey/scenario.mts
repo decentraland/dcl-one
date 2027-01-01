@@ -18,7 +18,7 @@ import { amoyCase, rehearse } from "./lib/amoy-limits.mts";
 import { amoyPlan, runAmoy } from "./lib/amoy-run.mts";
 import { emailRentalPhase, onePurchase, type Parcels } from "./lib/email-cases.mts";
 import { purchaseBudget } from "./lib/purchase-fee.mts";
-import { claimSelection, emailCase, payableEmail } from "./lib/email-budget.mts";
+import { claimSelection, emailCase, heldBesideEmail, payableEmail } from "./lib/email-budget.mts";
 import { emailDiagnostics } from "./lib/email-gate.mts";
 import { emailFunds, reconcileEmail, type Mainnets } from "./lib/email-funds.mts";
 import { mailFor, type EmailAccount, type Mail } from "./lib/email.mts";
@@ -269,7 +269,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
       const [name, key, address] = [x.toUpperCase(), keys[x], addresses[x]];
       if (!names.includes(x)) return { name, key, address } as Person;
       const by = x === "a" && email ? { ...email, emailGuard, signedIn: !scenario.signedOut?.includes(x) } : { key };
-      const window = await openActor(browser, { name, ...by, transport: walletTransport(o.at), chainId, allowedTo: allowedTo(o.item.contract, o.gas, x === "a" ? its : [], !!o.maskGas && x === "a"), sites: origin, ...(scenario.unfilmed || email ? {} : { videoDir: dir }), initScript: COVER_ADDRESSES, singlePage: isolated || scenario.id === "UC-18n", originalPageOnly: store || simulated, transferCase: simulated ? scenario.id : undefined, privateWindow: isolated || simulated || store || !!email || !!scenario.polygonFirst || !!scenario.inWorld, inWorld: scenario.inWorld, holds: isolated || !!scenario.polygonFirst || o.holds || (!!email && x !== "a") });
+      const window = await openActor(browser, { name, ...by, transport: walletTransport(o.at), chainId, allowedTo: allowedTo(o.item.contract, o.gas, x === "a" ? its : [], !!o.maskGas && x === "a"), sites: origin, ...(scenario.unfilmed || email ? {} : { videoDir: dir }), initScript: COVER_ADDRESSES, singlePage: isolated || scenario.id === "UC-18n", originalPageOnly: store || simulated, transferCase: simulated ? scenario.id : undefined, privateWindow: isolated || simulated || store || !!email || !!scenario.polygonFirst || !!scenario.inWorld, inWorld: scenario.inWorld, holds: isolated || !!scenario.polygonFirst || o.holds || (!!email && x !== "a" && heldBesideEmail(scenario.id, o.gas)) });
       if (scenario.polygonFirst || scenario.id === "UC-22e") {
         window.wallet.beforeSwitch = () => {
           window.cut.push("Network switch before choosing payment");

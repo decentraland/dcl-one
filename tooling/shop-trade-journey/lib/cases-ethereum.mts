@@ -1474,7 +1474,8 @@ const NAMES = [
     },
     byEmail("b", "an email account buys one", `${INBOX}, the Shop selling used NAMEs to one, and that account's own MANA and ETH on Sepolia`, ["A signs in with the code from the email", "A buys a NAME that is on sale, from its own address", "A owns it on chain, and the NAME answers for A"], "buys the NAME with an email account"),
     { v: "c", title: "transfer it", roles: { a: "owns the NAME" }, ...ownName, steps: (c) => sendsOne(c, OWN_NAME) },
-    { ...emailName, pending: OWN_NAME.owned.pending },
+    // The run's page shows B's NAME as the email account's, so only one of B's will do.
+    { ...emailName, pending: async (sites, { b }) => ((await idleToken(sites, SEPOLIA_NAMES, b)) ? null : "a NAME that B holds on Sepolia, and that isn't on sale") },
     {
       v: "e", title: "change its price, and take it down", roles: { a: "owns the NAME" }, staged: STAGED_LISTING, ...ownName,
       steps(c) {

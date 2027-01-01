@@ -1,5 +1,5 @@
 // The problems a scenario stages: one answer of the site replaced in one window, before the page reads it. None of
-// it reaches the site, but for what an account by email signs, which the site signs for it.
+// it reaches the site, but for what an account by email signs, which the site signs for it, and the one request of `holdsOnce`.
 import type { Page, Route } from "playwright-core";
 import { concatHex, encodeFunctionData, erc20Abi, erc721Abi, keccak256, pad, parseAbi, toHex, type Hex } from "viem";
 import { armSimulation } from "./relay-access.mts";
@@ -96,6 +96,24 @@ export const seesAllowance = (x: Person, spender: string, wei: bigint, at: Place
   const asked = encodeFunctionData({ abi: erc20Abi, functionName: "allowance", args: [of.address, spender as Hex] }).toLowerCase();
   return seesOnChain(x, at, (to, data) => (to === at.mana && data.toLowerCase() === asked ? toHex(wei, { size: 32 }) : null));
 };
+/** The page of `x` gets the gas that `takes` says where it asks what a call of its own to `contract` would take. */
+async function seesGas(x: Person, at: Place, contract: string, takes: (data: string) => bigint | undefined): Promise<void> {
+  if (!x.wallet.holds) throw new Error("what a call takes is only staged in a run that sends nothing");
+  await x.page.route((url) => at.rpc.test(url.origin + url.pathname), guarded((route) => {
+    const call = route.request().method() === "POST" ? route.request().postDataJSON() as { id?: unknown; method?: string; params?: { from?: string; to?: string; data?: string }[] } | null : null;
+    const tx = call?.method === "eth_estimateGas" ? call.params?.[0] : undefined;
+    const gas = tx?.from?.toLowerCase() === x.address.toLowerCase() && tx.to?.toLowerCase() === contract.toLowerCase() ? takes(tx.data?.toLowerCase() ?? "") : undefined;
+    return gas ? route.fulfill({ json: { jsonrpc: "2.0", id: call!.id, result: toHex(gas) } }) : route.fallback();
+  }));
+}
+/** What a first permission to spend Ethereum's MANA takes on Sepolia, near enough for a review that nobody pays. */
+const PERMISSION_GAS = 130_000n;
+/** After `seesAllowance` at zero: the page of `x` gets an answer where it asks what allowing `wei` would take. The node
+ * refuses it while the chain still has another permission there, which MANA on Ethereum doesn't change in one go. */
+export const seesPermissionGas = (x: Person, spender: string, wei: bigint, at: Place): Promise<void> => {
+  const asked = encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [spender as Hex, wei] }).toLowerCase();
+  return seesGas(x, at, at.mana, (data) => (data === asked ? PERMISSION_GAS : undefined));
+};
 /** The page of `x` sees that `owner` lets `operator` move its tokens of `contract`. */
 export const seesApproval = (x: Person, at: Place, { contract, owner, operator }: { contract: string; owner: Hex; operator: string }): Promise<void> => {
   const asked = encodeFunctionData({ abi: erc721Abi, functionName: "isApprovedForAll", args: [owner, operator as Hex] }).toLowerCase();
@@ -157,12 +175,7 @@ export async function seesNameRecord(x: Person, at: Place, name: Token, to: Hex,
     [encodeFunctionData({ abi: RECORDS, functionName: "reclaim", args: [id, to] }).toLowerCase(), NAME_GAS.record],
     [encodeFunctionData({ abi: erc721Abi, functionName: "safeTransferFrom", args: [x.address, to, id] }).toLowerCase(), NAME_GAS.transfer],
   ]);
-  await x.page.route((url) => at.rpc.test(url.origin + url.pathname), guarded((route) => {
-    const call = route.request().method() === "POST" ? route.request().postDataJSON() as { id?: unknown; method?: string; params?: { from?: string; to?: string; data?: string }[] } | null : null;
-    const tx = call?.method === "eth_estimateGas" ? call.params?.[0] : undefined;
-    const takes = tx?.from?.toLowerCase() === x.address.toLowerCase() && tx.to?.toLowerCase() === contract ? gas.get(tx.data?.toLowerCase() ?? "") : undefined;
-    return takes ? route.fulfill({ json: { jsonrpc: "2.0", id: call!.id, result: toHex(takes) } }) : route.fallback();
-  }));
+  await seesGas(x, at, contract, (data) => gas.get(data));
 }
 /** What My store reads of a creator, and the parameter that names it. */
 const BY_CREATOR: Record<string, string> = { "/shop-api/v1/collections": "creator", "/shop-api/v3/catalog/items": "creator", "/shop-api/v1/coupons": "signer" };
@@ -226,6 +239,11 @@ export async function watchMana(x: Person, wei: bigint, read: () => Promise<"bal
   return () => x.page.unroute(matches, handler);
 }
 
+/** The page of `x` sees that it has no Credits, in place of the balance that the site gave it earlier. It is told at once, so
+ * nothing that it does by itself comes before its balance. */
+export const seesNoCredits = (x: Person, real: object): Promise<void> =>
+  x.page.route((url) => url.pathname.toLowerCase().endsWith(`/users/${x.address.toLowerCase()}/credits`), guarded((route) =>
+    (route.request().method() === "GET" ? route.fulfill({ json: { ...real, usd: { balanceCents: 0 } } }) : route.fallback()))).then(() => {});
 /** The page of `x` sees that it has this many Credits, whatever it has. `grows`: and what it gets from then on. */
 export async function seesCredits(x: Person, credits: number, grows = false): Promise<void> {
   let hidden: number | undefined;

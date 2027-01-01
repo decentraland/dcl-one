@@ -6,7 +6,7 @@ import { polygonAmoy, sepolia } from "viem/chains";
 import { CASES } from "./cases.mts";
 import type { Context, Person } from "./scenarios.mts";
 import { untraced } from "./evidence.mts";
-import { fakeCredits, fakeRelay, holdsOnce, realRelay, restage, seesAsCreator, seesCredits, seesOwner, stage, stagePrice } from "./stage.mts";
+import { fakeCredits, fakeRelay, holdsOnce, realRelay, restage, seesAsCreator, seesCredits, seesNoCredits, seesOwner, stage, stagePrice } from "./stage.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 import { AMOY_CREDITS_MANAGER, AMOY_MANA, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MARKETPLACES } from "./contracts.mts";
 import { lastOf, listsUntil, previewListing, showRental, showStaged, stagedTrade, TYPES } from "./staged.mts";
@@ -399,6 +399,12 @@ describe("Credits that only the run's window sees", () => {
     assert.deepEqual(await ask(`/shop-api/v1/users/0x0b/credits`), { usd: { balanceCents: 700 }, more: 1 });
     has = 1200;
     assert.deepEqual(await ask(own), { usd: { balanceCents: 530 }, more: 1 }, "and what it gets later");
+  });
+  it("are none at once, without waiting for the site", async () => {
+    const { x: a, ask } = window();
+    await seesNoCredits(a, { usd: { balanceCents: 900 }, more: 2 });
+    assert.deepEqual(await ask(`/shop-api/v1/users/${x.address.toLowerCase()}/credits`), { usd: { balanceCents: 0 }, more: 2 });
+    assert.deepEqual(await ask(`/shop-api/v1/users/0x0b/credits`), { usd: { balanceCents: has }, more: 1 });
   });
   it("stay the same whatever the account gets, unless they are to grow", async () => {
     const { x: a, ask } = window();
