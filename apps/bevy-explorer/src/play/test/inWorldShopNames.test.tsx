@@ -64,7 +64,7 @@ function serve(routes: Routes = {}): ReturnType<typeof vi.fn> {
   const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input instanceof Request ? input.url : input), location.href)
     const path = url.pathname
-    if (path.endsWith('/dapps.json')) return Response.json({ flags: routes.flags ?? {}, variants: {} })
+    if (path === '/internal/feature-flags') return Response.json({ flags: routes.flags ?? {}, variants: {} })
     if (path.endsWith('/dcl-lists/banned-names')) {
       await routes.bannedAfter
       if (routes.bannedDown) return new Response('', { status: 503 })
@@ -299,7 +299,7 @@ describe('the in-world Shop’s Names', () => {
     expect(webNameUrl('Carolo')).toMatch(/\/shop\/names\?name=Carolo&utm_source=/)
   })
 
-  it('says a taken NAME is taken, and MAKE OFFER opens its bid page on the web Marketplace, listed or not', async () => {
+  it('says a taken NAME is taken, and MAKE AN OFFER opens its bid page on the web Marketplace, listed or not', async () => {
     serve({ taken: ['mojito'], flags: MARKETPLACE_ON })
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
     renderShop()
@@ -308,9 +308,9 @@ describe('the in-world Shop’s Names', () => {
     expect(await screen.findByText(/This NAME is taken/)).toBeInTheDocument()
     expect(field).toHaveAttribute('aria-invalid', 'true')
     expect(claim()).toBeDisabled()
-    // MAKE OFFER leaves for the web, and its arrow says so
-    expect(screen.getByRole('button', { name: 'MAKE OFFER' })).toHaveAttribute('data-external')
-    await userEvent.click(screen.getByRole('button', { name: 'MAKE OFFER' }))
+    // MAKE AN OFFER leaves for the web, and its arrow says so
+    expect(screen.getByRole('button', { name: 'MAKE AN OFFER' })).toHaveAttribute('data-external')
+    await userEvent.click(screen.getByRole('button', { name: 'MAKE AN OFFER' }))
     await continueTo('You will be redirected to the web Marketplace')
     // The registrar's token for the NAME (keccak of its lowercase label): an offer to its owner, which needs
     // no listing (the resale browse only shows NAMEs on sale).
@@ -320,25 +320,25 @@ describe('the in-world Shop’s Names', () => {
     expect(url.searchParams.has('section')).toBe(false)
   })
 
-  it('without the Marketplace’s rollout a taken NAME is only taken: no MAKE OFFER and no RESALE NAME', async () => {
+  it('without the Marketplace’s rollout a taken NAME is only taken: no MAKE AN OFFER and no RESALE NAME', async () => {
     const f = serve({ taken: ['mojito'] })
     renderShop()
     const field = await openNames()
     await userEvent.type(field, 'Mojito')
     expect(await screen.findByText('This NAME is taken. Choose another NAME.')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'MAKE OFFER' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'MAKE AN OFFER' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Resale name' })).toBeNull()
     // Nor is the resale feed read.
     expect(f.mock.calls.some(([input]) => new URL(String(input), location.href).pathname.endsWith('/shop-api/v1/nfts'))).toBe(false)
   })
 
-  it('a guest gets no MAKE OFFER and no RESALE NAME even with the rollout on: there is no account to hold a wallet', async () => {
+  it('a guest gets no MAKE AN OFFER and no RESALE NAME even with the rollout on: there is no account to hold a wallet', async () => {
     serve({ taken: ['mojito'], flags: MARKETPLACE_ON })
     renderShop({ profile: fakeProfileState({ data: { ...ME, isGuest: true, hasClaimedName: false } }) })
     const field = await openNames()
     await userEvent.type(field, 'Mojito')
     expect(await screen.findByText('This NAME is taken. Choose another NAME.')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'MAKE OFFER' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'MAKE AN OFFER' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Resale name' })).toBeNull()
   })
 

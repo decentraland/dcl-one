@@ -1,15 +1,16 @@
 import { StrictMode } from 'react'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { StoreCollection, StoreItem, StoreStats } from '../../../../shop/market/storeStats'
 import type { SaleRow } from '../../../../shop/market/sales'
 import { resolveRange } from '../../../../shop/market/storeRange'
+import { StoreAudienceTiles, StoreRoyalties } from './StoreAudience'
 import { StoreCollectionsPanel, StoreSparkline } from './StoreCollections'
 import { StoreDiscountsPanel, StoreEndConfirm, type StoreDiscountRow } from './StoreDiscounts'
-import { StoreCurrencyContext, StoreDelta } from './StoreFigures'
+import { StoreAmount, StoreCurrencyContext, StoreDelta } from './StoreFigures'
 import { StoreCurrencySwitch, StoreTabsBar } from './StoreHeader'
-import { StoreRecentSales } from './StoreOverview'
+import { StoreBestSellers, StoreRecentSales } from './StoreOverview'
 import { StoreSalesPanel } from './StoreSalesPanel'
 import { tRich } from './format'
 import { CurrencyTips } from '../../../components/CurrencyTip/CurrencyTip'
@@ -161,6 +162,98 @@ describe('StoreCurrencySwitch', () => {
   })
 })
 
+const marks = (el: HTMLElement) => [...el.querySelectorAll('[data-network]')].map(mark => mark.getAttribute('data-network'))
+
+describe("the network each of the store's amounts is paid on", () => {
+  it('should take Ethereum for a total, which adds up both networks', () => {
+    const { container } = render(
+      <>
+        <StoreAmount wei={3n * MANA} usd={null} />
+        <StoreCurrencySwitch currency="mana" onChange={() => {}} />
+      </>
+    )
+    expect(marks(container)).toEqual(['ethereum', 'ethereum'])
+  })
+
+  it.each([
+    ['nothing for a total', undefined, []],
+    ["Polygon for a sale's", 'polygon' as const, ['MANA on Polygon']]
+  ])('should name %s on hover', async (_, network, named) => {
+    const { container } = render(
+      <CurrencyTips>
+        <StoreAmount wei={3n * MANA} usd={null} network={network} />
+      </CurrencyTips>
+    )
+    await userEvent.setup().hover(container.querySelector('svg')!)
+    expect(screen.queryAllByRole('tooltip').map(tip => tip.textContent)).toEqual(named)
+  })
+
+  it.each([
+    ['ETHEREUM', 'ethereum'],
+    ['MATIC', 'polygon'],
+    [undefined, 'polygon']
+  ])("should take a collection's own network (%s) for what it earned and what its items cost", (network, mark) => {
+    const priced = item(1, { state: 'classic', priceCredits: null, manaWei: String(2n * MANA) })
+    render(
+      <StoreCollectionsPanel stats={stats([collection(1, { network, items: [priced] })])} currency="mana" windowDays={30} discountFor={() => null} savesByKey={new Map()} hrefs={hrefs} />
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Collection 1/ }))
+    expect(marks(screen.getByTestId('store-collection-earned'))).toEqual([mark])
+    expect(marks(screen.getByTestId('store-collection-stats'))).toEqual([mark])
+    expect(marks(screen.getByTestId('store-item'))).toEqual([mark])
+  })
+
+  it("should take each best seller's own network", () => {
+    render(
+      <StoreBestSellers
+        stats={stats([collection(1, { network: 'MATIC' }), collection(2, { network: 'ETHEREUM' })])}
+        period="30d"
+        currency="mana"
+        itemUsd={new Map()}
+        itemHref={() => '#'}
+      />
+    )
+    expect(screen.getAllByTestId('store-best').map(row => [within(row).getByTestId('store-best-item').textContent, marks(row)])).toEqual([
+      ['Item 2', ['ethereum']],
+      ['Item 1', ['polygon']]
+    ])
+  })
+
+  it('should take the network of the resale for its price and its royalty', () => {
+    const resale = (id: string, network: string) => ({
+      id,
+      timestamp: 1,
+      contractAddress: '0xc',
+      itemId: null,
+      tokenId: '1',
+      priceWei: String(2n * MANA),
+      royaltyWei: String(MANA),
+      collector: null,
+      buyer: '0xb',
+      seller: '0xs',
+      network
+    })
+    render(
+      <StoreRoyalties
+        read={{ data: [resale('a', 'ETHEREUM'), resale('b', 'MATIC')], total: 2, royaltiesWei: String(2n * MANA) }}
+        failed={false}
+        page={0}
+        pages={1}
+        onPage={() => {}}
+        itemsByKey={new Map()}
+        profiles={undefined}
+        rateBook={new Map()}
+        itemHref={() => '#'}
+        accountHref={() => '#'}
+      />
+    )
+    expect(screen.getAllByTestId('store-royalty').map(marks)).toEqual([
+      ['ethereum', 'ethereum'],
+      ['polygon', 'polygon']
+    ])
+  })
+})
+
 describe('StoreCollectionsPanel', () => {
   const store = stats([collection(1), collection(3, { items: [item(3), item(4, { state: 'unlisted', priceCredits: null })] })])
 
@@ -173,6 +266,26 @@ describe('StoreCollectionsPanel', () => {
       expect(names()).toEqual(['Collection 3', 'Collection 1'])
       fireEvent.click(screen.getByTestId('store-sort-collections-name'))
       expect(names()).toEqual(['Collection 1', 'Collection 3'])
+    })
+  })
+
+  describe('when the sales could not be read', () => {
+    it('should go by name, with no order or header that goes by sales', () => {
+      const unread = [2, 1].map(n => collection(n, { sold: null, earningsWei: null, trend: null, items: [item(n, { sold: null, earnedWei: null })] }))
+      render(
+        <StoreCollectionsPanel
+          stats={{ ...stats(unread), sold: null, mints: null, resales: null, earningsWei: null, fetched: null }}
+          currency="mana"
+          windowDays={30}
+          discountFor={() => null}
+          savesByKey={new Map()}
+          hrefs={hrefs}
+        />
+      )
+      expect(screen.getAllByTestId('store-collection-name').map(name => name.textContent)).toEqual(['Collection 1', 'Collection 2'])
+      expect(screen.getByTestId('store-sort-collections-name')).toBeInTheDocument()
+      for (const column of ['earnings', 'sold']) expect(screen.queryByTestId(`store-sort-collections-${column}`)).toBeNull()
+      expect(screen.getByText('Earnings')).toBeInTheDocument()
     })
   })
 
@@ -326,8 +439,68 @@ describe('StoreSalesPanel', () => {
       expect(screen.getByTestId('store-chart-previous')).toHaveTextContent('+200')
       fireEvent.click(screen.getByTestId('store-chart-metric-earnings'))
       expect(screen.getByTestId('store-chart-total')).toHaveTextContent('20')
+      expect(marks(screen.getByTestId('store-chart-panel'))).toContain('ethereum')
+      expect(marks(screen.getByTestId('store-chart-panel'))).not.toContain('polygon')
       expect(screen.getByTestId('store-chart-previous')).toHaveTextContent('-50')
     })
+  })
+})
+
+describe("the marks of the store's totals, which add up both networks", () => {
+  const now = new Date(2026, 11, 4, 12).getTime()
+  const range = resolveRange({ key: '7d' }, now)
+  // A tile's own explanation is a tooltip too.
+  const networkTips = () => screen.queryAllByRole('tooltip').filter(tip => tip.textContent?.startsWith('MANA on'))
+
+  it('should name no network on hover in the volume of the resales', async () => {
+    render(
+      <CurrencyTips>
+        <StoreAudienceTiles
+          stats={{ ...stats([]), royalties: { resales: 7, volumeWei: 900n * MANA, paidWei: 2n * MANA } }}
+          collectors={{ total: 0, repeat: 0, repeatPct: 0, top: [], topSharePct: 0 }}
+          royaltiesDelta={null}
+          period="30d"
+          royaltiesOpen={false}
+          onToggleRoyalties={() => {}}
+        />
+      </CurrencyTips>
+    )
+    const tile = screen.getByTestId('store-tile-royalties')
+    expect(marks(tile)).toEqual(['ethereum', 'ethereum'])
+    const user = userEvent.setup()
+    for (const mark of tile.querySelectorAll('[data-network]')) {
+      await user.hover(mark)
+      expect(networkTips()).toEqual([])
+    }
+  })
+
+  it("should name no network on hover in the chart's earnings", async () => {
+    render(
+      <CurrencyTips>
+        <StoreCurrencyContext.Provider value="mana">
+          <StoreSalesPanel
+            range={range}
+            rows={[]}
+            truncated={false}
+            fetching={false}
+            collections={[]}
+            compare="previous"
+            onCompare={() => {}}
+            comparison={{ rows: [], truncated: false, isFetching: false }}
+            currency="mana"
+            rateBook={new Map()}
+          />
+        </StoreCurrencyContext.Provider>
+      </CurrencyTips>
+    )
+    fireEvent.click(screen.getByTestId('store-chart-metric-earnings'))
+    const found = screen.getByTestId('store-chart-panel').querySelectorAll('[data-network]')
+    expect(found.length).toBeGreaterThan(0)
+    const user = userEvent.setup()
+    for (const mark of found) {
+      await user.hover(mark)
+      expect(networkTips()).toEqual([])
+    }
   })
 })
 
@@ -340,8 +513,39 @@ describe('StoreEndConfirm', () => {
         </StrictMode>
       )
       fireEvent.click(screen.getByTestId('creator-sale-end-confirm'))
-      expect(await screen.findByTestId('creator-sale-end-error')).toBeInTheDocument()
+      expect(await screen.findByTestId('creator-sale-end-error')).toHaveTextContent('Couldn’t end the discount. Please try again.')
       expect(screen.getByTestId('creator-sale-end-confirm')).not.toBeDisabled()
+      // A line of its own in the discount, not squeezed beside the buttons.
+      expect(screen.getByTestId('creator-sale-end-confirm').parentElement).not.toContainElement(screen.getByTestId('creator-sale-end-error'))
+    })
+  })
+
+  describe('when an earlier try may still end it', () => {
+    it('should warn, and take only a press made once it has been read', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      onTestFinished(() => void vi.useRealTimers())
+      const confirm = vi.fn(async () => {}).mockRejectedValueOnce(new Error('open'))
+      const ended = vi.fn()
+      render(<StoreEndConfirm onConfirm={confirm} errorText={() => ({ mayRun: 'It may still go through.' })} onKeep={() => {}} onEnded={ended} />)
+      fireEvent.click(screen.getByTestId('creator-sale-end-confirm'))
+      expect(await screen.findByRole('alert')).toHaveTextContent('It may still go through.')
+      expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      expect(confirm).toHaveBeenCalledTimes(1)
+      vi.setSystemTime(Date.now() + 600)
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      await waitFor(() => expect(ended).toHaveBeenCalledTimes(1))
+      expect(confirm).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  describe('when the page knows why it failed', () => {
+    it('should say that instead', async () => {
+      render(
+        <StoreEndConfirm onConfirm={() => Promise.reject(new Error('moved'))} errorText={(error) => `Why: ${(error as Error).message}`} onKeep={() => {}} onEnded={() => {}} />
+      )
+      fireEvent.click(screen.getByTestId('creator-sale-end-confirm'))
+      expect(await screen.findByTestId('creator-sale-end-error')).toHaveTextContent(/^Why: moved$/)
     })
   })
 })
@@ -376,6 +580,25 @@ describe('StoreRecentSales', () => {
       expect(screen.queryByText('No sales in this period yet.')).toBeNull()
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
       expect(onRetry).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('when sales were paid on both networks', () => {
+    it("should give each one its own network's mark", () => {
+      const sale = (id: string, network: string): SaleRow => ({
+        id,
+        itemId: '1',
+        contractAddress: '0xc',
+        buyer: '0xb',
+        seller: '0xs',
+        price: String(MANA),
+        timestamp: 1,
+        type: 'mint',
+        network,
+        tokenId: null
+      })
+      const { container } = render(<StoreRecentSales {...props} rows={[sale('a', 'MATIC'), sale('b', 'ETHEREUM')]} pages={1} status="ready" />)
+      expect(marks(container)).toEqual(['polygon', 'ethereum'])
     })
   })
 

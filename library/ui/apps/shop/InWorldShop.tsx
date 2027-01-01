@@ -14,7 +14,7 @@
 // CLAIM NAME opens that rehearsal instead, and its PREVIEW ON AVATAR shows the NAME over the avatar here,
 // saving nothing to the profile.
 
-import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import { defaultWorn, wornUrns } from '@shop/discovery/lib/outfit'
@@ -41,13 +41,14 @@ import emptySearchArt from '@hud/assets/backpack/empty-search.webp'
 import cartIcon from './assets/cart.svg'
 import namesIcon from './assets/names/names-tab.svg'
 import { cartRequestLines, cartUnits, inWorldCart, inWorldCartInputFor, useInWorldCart } from './cartStore'
-import { CATALOGUE_SORTS, categoriesFor, defaultFilters, pageCount, statusOf, useShopCatalogue, type CatalogueFilters, type CatalogueKind } from './catalogueQuery'
+import { CATALOGUE_SORTS, categoriesFor, defaultFilters, networkOf, pageCount, statusOf, useShopCatalogue, type CatalogueFilters, type CatalogueKind } from './catalogueQuery'
 import { useShopFlag } from './flagsQuery'
-import { homeQueries, useActiveCampaign, useCampaignRail, useNewest, useShopOutfits, useTrending, type OutfitSummary } from './homeQuery'
+import { homeQueries, outfitKey, useActiveCampaign, useCampaignRail, useNewest, useShopOutfits, useTrending, type OutfitSummary } from './homeQuery'
 import { campaignArt, campaignContracts, campaignText } from '@shop/model/campaign'
 import { tryOnUrn, webNameOfferUrl, webNameUrl, webOutfitUrl, webShopUrl, webTokenUrl } from './itemLinks'
 import { DEFAULT_NAME_RESALE_FILTERS, NAME_RESALES_KEY, resalePageCount, useNameCheck, useNameResales, type NameResale, type NameResaleFilters } from './namesQuery'
 import { ObservedNamePurchases, nameFallbackStatus, purchaseQueries, useBuyCredits, useCreditsBalance, useEthereumManaBalance, useManaBalance, useManaHeld, useShopPurchase } from './purchaseQuery'
+import type { ShopBackpackTab } from './shopProtocol'
 import { categoryGlyph, CreatorName, LandCard, SelectedItemPanel, ShopCard } from './ShopItems'
 import { isSaved, useFavoriteIds, useFavoritePage, useToggleFavorite } from './favoritesQuery'
 import { DEFAULT_LANDS_FILTERS, LANDS_KEY, landPageCount, useLands, type LandsFilters, type ShopLand } from './landsQuery'
@@ -56,7 +57,7 @@ import { InWorldSearch } from './InWorldSearch'
 import { listingKey, priceTerms, sameListing, samePrice } from './listingKey'
 import { suggestedItemWithSale } from './searchSuggestions'
 import { ClosedWidth, useCardColumns, useClosedWidth, type CardColumns } from './cardColumns'
-import { Button, CampaignBanner, EmptyState, GeneralFavorites, GeneralMapPin, MaskIcon, ScrollThumb, ShopCardSkeleton, Spinner, Switch } from '@dcl/one-ui'
+import { Button, CampaignBanner, EmptyState, GeneralFavorites, GeneralMapPin, MaskIcon, ScrollThumb, ShopCardSkeleton, ShopManaLine, Spinner, Switch } from '@dcl/one-ui'
 import { CreditsPill, EmoteControls, LandFilterMenu, ManaPill, NameFilterMenu, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopConfirm, ShopFilters, ShopHome, ShopItemPanel, ShopNameCard, ShopNames, ShopNameTile, pressedWith, type PressedWith, type ShopConfirmChoice, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
 import { HolidayLights } from './holiday/HolidayLights'
 import { Snowfall } from './holiday/Snowfall'
@@ -99,7 +100,8 @@ type Rect = { x: number; y: number; width: number; height: number }
 export interface InWorldShopProps {
   shop: ShopState
   profile: ProfileState
-  onNavigate: (page: string) => void
+  /** Opens another page of the menu; the Backpack on the tab a purchase's Go to backpack names. */
+  onNavigate: (page: string, backpackTab?: ShopBackpackTab) => void
   setEngineViewport: (region: EngineViewportRegion, rect: { x: number; y: number; width: number; height: number } | null) => void
   /** The look the avatar wears now (empty until the engine has sent it): try-on swaps one category of it. */
   equipped: Wearable[]
@@ -416,6 +418,15 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const favouritesShown = Math.min(favouritesPage, favouritesPages - 1)
   const favourites = useFavoritePage(loginAddress, favouriteIds.data, favouritesShown, creatorSales, shop.open && section === 'favourites' && flagsKnown)
   const toggleFavourite = useToggleFavorite(loginAddress, () => showToast("Your favourites couldn't be updated. Try again in a moment.", { tone: 'error' }))
+  // A heart's press, reported as it is made with the size the list takes: a save the server then refuses still counts.
+  const pressFavourite = (item: Parameters<typeof toggleFavourite>[0], saved: boolean, source: 'item_detail' | 'cart'): (() => void) | undefined => {
+    const press = toggleFavourite(item, saved)
+    const size = favouriteIds.data?.length ?? 0
+    return press && (() => {
+      press()
+      trackShop(saved ? 'Shop Removed From Favorites' : 'Shop Added To Favorites', { source, favorites_size: saved ? Math.max(0, size - 1) : size + 1 })
+    })
+  }
   useEffect(() => {
     if (favouritesScroller.current) favouritesScroller.current.scrollTop = 0
   }, [favouritesShown])
@@ -463,6 +474,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       min_price_credits: filters.minCredits,
       max_price_credits: filters.maxCredits,
       status: statusOf(filters),
+      network: networkOf(filters),
       smart: filters.smart,
       deals: filters.deals,
       sort: filters.sort
@@ -471,7 +483,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     const previous = reportedFilters.current
     reportedFilters.current = { kind: filters.kind, criteria }
     const changed = filters.category !== 'all' || fields.rarities.length > 0 || fields.min_price_credits != null ||
-      fields.max_price_credits != null || filters.status != null || fields.smart || fields.deals || fields.sort !== 'newest' ||
+      fields.max_price_credits != null || filters.status != null || fields.network !== 'all' || fields.smart || fields.deals || fields.sort !== 'newest' ||
       'campaign' in scope
     if (previous?.criteria !== criteria && (changed || previous?.kind === filters.kind)) {
       trackShop('Shop Applied Filter', { filters: fields, result_count: grid.data.total, ...scope })
@@ -512,8 +524,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }, [resaleTotal, resalePage, filters.search, nameFilters, queryClient, setResalePage])
   const onHome = shop.open && section === 'all'
   const outfits = useShopOutfits(onHome)
-  // Each outfit's items, for its tile's price (wearing it reads the same query).
-  const outfitReads = useQueries({ queries: (onHome ? (outfits.data ?? []) : []).map((o) => homeQueries.outfitItems(o)) })
+  // Every outfit's items, for the tiles' prices and to wear one.
+  const outfitItems = useQuery({ ...homeQueries.outfitItems(outfits.data ?? []), enabled: onHome && outfits.data != null && outfits.data.length > 0 })
+  const itemsOf = (outfit: OutfitSummary): CatalogItem[] | undefined => outfitItems.data?.[outfitKey(outfit)]
   const trending = useTrending({ creatorSales, marketplace: marketplaceFlag }, onHome && flagsKnown)
   const newest = useNewest({ creatorSales, marketplace: marketplaceFlag }, onHome && flagsKnown)
   const campaignRail = useCampaignRail(campaign, creatorSales, onHome && flagsKnown)
@@ -541,7 +554,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     setNameDraft(name)
     showToast('Preview only: your profile’s name hasn’t changed.')
   }, [])
-  const purchase = useShopPurchase(() => onNavigate('backpack'), {
+  const purchase = useShopPurchase((tab) => onNavigate('backpack', tab), {
     onPreviewName: previewName,
     observed: observedNames,
     // The buyer picked Credits in a mainnet NAME's Choose your payment method: only for the claim that opened it, for its
@@ -835,11 +848,13 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     const ticket = ++previewTicket.current
     let items: CatalogItem[]
     try {
-      items = await queryClient.fetchQuery(homeQueries.outfitItems(outfit))
+      items = itemsOf(outfit) ?? (await queryClient.fetchQuery(homeQueries.outfitItems([outfit])))[outfitKey(outfit)]!
     } catch {
       // The outfit's items didn't load: the avatar keeps what it wears.
       return
     }
+    // The catalogue answers again: so may the read of them all, for the tiles' prices.
+    if (outfitItems.isError) void outfitItems.refetch()
     // Closed, taken off or replaced by another preview meanwhile.
     if (ticket !== previewTicket.current) return
     const body = equipped.find((w) => w.category === 'body_shape')?.urn ?? null
@@ -914,8 +929,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // that names no item or a network's twin it can't tell apart), each one a Polygon sale in credits.
   const outfitOffer = (outfit: OutfitSummary): ShopHomeOutfitOffer => {
     if (outfit.items.length === 0) return { items: 0 }
-    const read = outfitReads[outfits.data?.indexOf(outfit) ?? -1]
-    const items = read?.data
+    const items = itemsOf(outfit)
     const inputs = (items ?? []).map((item) => inWorldCartInputFor(item))
     const lines = inputs.flatMap((i) => (i == null ? [] : [{ contract: i.contract, itemId: i.itemId, quantity: 1 }]))
     const priced = items != null && items.length === outfit.items.length && lines.length === items.length
@@ -930,7 +944,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         ? () => onWeb()
         : priced
           ? (input) => void purchase.buyAll(lines, input).then((opening) => (opening === 'unavailable' ? onWeb(false) : undefined))
-          : read?.isPending === false
+          : !outfitItems.isPending && !outfitItems.isPlaceholderData
             ? () => onWeb()
             : undefined
     }
@@ -1111,18 +1125,16 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       return
     }
     const url = webNameUrl(name)
+    // It opens after the NAME's checks, with no click behind it, so it offers no "Don't show this again".
     const choice = await askShop(
       'You will be redirected to the web Shop',
-      <>
-        Your earlier Ethereum checkout of this NAME is still followed in the Explorer. Continuing will open the link in your browser.
-        <br />
-        <span className={styles.link}>{url.split('?')[0]}</span>
-      </>,
+      'Your earlier Ethereum checkout of this NAME is still followed in the Explorer. Continuing will open the link in your browser.',
       [
         { id: 'cancel', label: 'CANCEL' },
         { id: 'check', label: 'CHECK EARLIER REQUEST' },
         { id: 'confirm', label: 'CONTINUE' }
-      ]
+      ],
+      { link: url.split('?')[0] }
     )
     if (choice === 'check') void purchase.buyName(name, 'live', input, { operation: earlier })
     else if (choice === 'confirm' && await clear()) window.open(url, '_blank', 'noopener')
@@ -1173,7 +1185,13 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     openWebShop(webTokenUrl(land.contract, land.tokenId), 'Shop', undefined, {
       title: 'You’ll Be Redirected to Your Browser',
       // LAND with no open sale order (listed For Rent, not for sale) is only viewed there
-      body: land.priceWei != null ? 'LAND purchases require MANA and can only be completed in the web Shop.' : 'This LAND opens on its page in the web Shop.'
+      body:
+        land.priceWei != null ? (
+          // LAND is paid in MANA on Ethereum: its mark before the MANA it names.
+          <ShopManaLine network="ethereum">LAND purchases require MANA and can only be completed in the web Shop.</ShopManaLine>
+        ) : (
+          'This LAND opens on its page in the web Shop.'
+        )
     })
   // JUMP IN on a LAND card: the player goes to its parcel and the Shop closes behind them. Over the lobby the pick closes
   // every page itself ('lobby'), and a refused one leaves the Shop open (the lobby says why).
@@ -1195,7 +1213,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // Only a narrowed feed has somewhere wider to go. The status counts as it reads: "On sale" picked by hand
   // is the default, not a narrowing (exploring would land on the same page).
   const narrowed =
-    JSON.stringify({ ...filters, sort: 'newest', status: statusOf(filters) }) !== JSON.stringify({ ...defaultFilters(kind), status: statusOf(defaultFilters(kind)) })
+    JSON.stringify({ ...filters, sort: 'newest', status: statusOf(filters), network: networkOf(filters) }) !== JSON.stringify({ ...defaultFilters(kind), status: statusOf(defaultFilters(kind)) })
   const categories = categoriesFor(kind)
   // The selected item's panel, in whichever section listed it. Its heart waits for the saved ids, so it never turns the
   // wrong way.
@@ -1211,7 +1229,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         onBuy={pricing === listingKey(shown) ? undefined : (input) => buy(shown, input)}
         onAddToCart={pricing === listingKey(shown) ? undefined : addToCart(shown)}
         saved={shownSaved}
-        onSave={favouriteIds.data != null ? toggleFavourite(shown, shownSaved) : undefined}
+        onSave={favouriteIds.data != null ? pressFavourite(shown, shownSaved, 'item_detail') : undefined}
+        resales={marketplaceFlag}
       />
     ) : null
   // The picked NAME on resale, beside its grid as an item's panel: its art, its Ethereum MANA price, and BUY RESALE to
@@ -1288,7 +1307,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                     <ChevronDown size={18} className={styles.toolChevron} />
                   </Button>
                   {menu === 'filters' && (
-                    <ShopFilters className={styles.menu} filters={{ ...filters, status: statusOf(filters) }} onChange={patch} onClose={() => setMenu(null)} showDeals={creatorSales} showSmart={kind === 'wearable'} showStatus={filters.contracts.length === 0} />
+                    <ShopFilters className={styles.menu} filters={{ ...filters, status: statusOf(filters), network: networkOf(filters) }} onChange={patch} onClose={() => setMenu(null)} showDeals={creatorSales} showSmart={kind === 'wearable'} showStatus={filters.contracts.length === 0} showNetwork={filters.contracts.length === 0} />
                   )}
                 </div>
                 <div className={`${styles.menuWrap} ${styles.sortWrap}`}>
@@ -1398,7 +1417,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                       canIncrement: inWorldCart.canAdd(l),
                       saved,
                       // As the item panel's: it waits for the saved ids.
-                      onSave: favouriteIds.data != null ? toggleFavourite(item, saved) : undefined
+                      onSave: favouriteIds.data != null ? pressFavourite(item, saved, 'cart') : undefined
                     }
                   })}
                   total={cart.reduce((n, l) => n + l.credits * l.quantity, 0)}
@@ -1414,6 +1433,11 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                     })
                   }}
                   onCheckout={checkout}
+                  // As Favourites' error: without the saved ids the hearts are off, and the cart says why. A read with no
+                  // data clears the query's error while it is out (pending again), so the notice keys on whether this
+                  // account's read has ever failed, and holds through Retry's read, its button busy.
+                  onRetryFavourites={favouriteIds.data == null && favouriteIds.errorUpdateCount > 0 ? () => void favouriteIds.refetch() : undefined}
+                  retryingFavourites={favouriteIds.isFetching}
                 />
               )}
             </div>
@@ -1535,6 +1559,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                         onOpenOnWeb={() => void openOnWeb(item)}
                         onBuy={(input) => buy(item, input)}
                         emoteTryOn={emoteTryOn}
+                        resales={marketplaceFlag}
                       />
                     )}
                   />
@@ -1635,6 +1660,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                               onOpenOnWeb={() => void openOnWeb(item)}
                               onBuy={(input) => buy(item, input)}
                               emoteTryOn={emoteTryOn}
+                              resales={marketplaceFlag}
                             />
                           ))}
                         </CardGrid>
@@ -1703,6 +1729,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                         onOpenOnWeb={() => void openOnWeb(item)}
                         onBuy={(input) => buy(item, input)}
                         emoteTryOn={emoteTryOn}
+                        resales={marketplaceFlag}
                       />
                     ))}
                   </CardGrid>

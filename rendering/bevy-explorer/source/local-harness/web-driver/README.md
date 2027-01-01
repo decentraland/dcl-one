@@ -11,7 +11,7 @@ and CEF input give it:
   document is replaced or closed before it answers (a click that loads the page again) rejects at
   once with the exported `APP_GONE` message; the next command runs in the new document once it is
   ready.
-- **Trusted input.** `/hud_click`, `/hud_fill`, `/press_key` and `/click_at` (page side:
+- **Trusted input.** `/hud_click`, `/hud_fill`, `/press_key`, `/click_at` and `/drag_at` (page side:
   `library/explorer-core/lib/hudAutomation.ts`) ask the runner for real input instead of dispatching DOM
   events, so the page sees `isTrusted` events.
 
@@ -25,7 +25,8 @@ node local-harness/web-driver/driver.mjs --url http://localhost:5173/ '/hud_clic
 ```
 
 ```
-node driver.mjs --url <url> [--chrome <path>] [--headed] [--arg <flag>]... [command ...]
+node driver.mjs --url <url> [--chrome <path>] [--headed] [--window-size <w,h>]
+                [--window-position <x,y>] [--start-screen] [--arg <flag>]... [command ...]
 ```
 
 One JSON line per command, `{"command", "ok", "output"}` or `{"command", "ok": false, "error"}`,
@@ -33,7 +34,11 @@ with the credentials of a `/login_identity` or `/hud_login` line (an identity va
 by its shape wherever the line puts it: base64 of its JSON, every one on the line, or the JSON
 itself) replaced by `<redacted>` wherever they appear;
 without commands it reads them from stdin, one per line. Exit code 1 if a command failed, 2 for
-a bad command line. On Git Bash for Windows, pass commands on stdin: it rewrites an argument that
+a bad command line. `--start-screen` runs the page's own commands before the engine has started, so
+`/hud_click` can press the launch gate's and the start page's buttons. A stdin line that is a JSON
+object, `{"id", "command", "timeout"}` (`timeout` in ms, optional), runs beside other such requests
+instead of after them, and its answer carries the `id`: a caller that holds keys while it reads a
+long reply needs that. A plain line is run to its end before the next line is read. On Git Bash for Windows, pass commands on stdin: it rewrites an argument that
 starts with `/`.
 
 From a script:
@@ -86,6 +91,7 @@ JSON is `{"id", "op", ...}`:
 | `op` | fields |
 | --- | --- |
 | `click` | `x`, `y` (CSS pixels in the calling frame's viewport), `button`: `left`, `right` or `middle` |
+| `mouse` | `type`: `down` (move there, then press), `move` (move there with the button held) or `up` (release there); `x`, `y` and `button` as for `click` |
 | `key` | `code`, `key`, `keyCode` (Windows virtual key code), `text` (optional), `location` (0, 1 left, 2 right), `state` (optional, `down` or `up`; absent presses and releases) |
 | `insertText` | `text` |
 

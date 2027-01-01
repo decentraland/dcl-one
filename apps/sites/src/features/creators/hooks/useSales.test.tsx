@@ -60,7 +60,7 @@ beforeEach(() => {
 describe('when a creator re-prices a listing', () => {
   it('should require the old order to be provably theirs only when the in-app wallet signs the new one', async () => {
     sales.updatePrice.mockResolvedValue({ itemId: '3', tradeId: 'trade-2' })
-    const review = { live: () => true }
+    const review = { live: () => true, seen: undefined }
     for (const [session, signsWithoutAsking, prepared] of [
       [managed, true, { order, review }],
       [web3, false, undefined]
@@ -260,5 +260,48 @@ describe("when an email account's listing is about to be taken down or re-priced
     rerender({ shown: { ...listing, credits: 60 }, again: 1 })
     await waitFor(() => expect(result.current.kind).toBe('ready'))
     expect(sales.prepareOrderCancel).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe("when what an item is on sale for changes", () => {
+  const told = () => (JSON.parse(localStorage.getItem('dcl-shop-sale-changes:v1') ?? '[]') as { sale: string }[]).map(c => c.sale)
+  beforeEach(() => localStorage.clear())
+  const sell = () => renderHook(() => useSellItem(web3), { wrapper }).result.current.mutateAsync({ collection, item, price: { kind: 'credits', credits: 50 }, beneficiary: ADDRESS, expiresAt: 0 })
+  const remove = () => renderHook(() => useRemoveListing(web3), { wrapper }).result.current.mutateAsync({ collection, item, listing })
+  const reprice = () => renderHook(() => useUpdatePrice(web3), { wrapper }).result.current.mutateAsync({ collection, item, tradeId: 'trade-1', price: { kind: 'mana', manaWei: 7n } })
+
+  it('should tell My Store in other tabs, only once it is confirmed, and with the last change of each item', async () => {
+    sales.sellItem.mockRejectedValue(new Error('refused'))
+    sales.removeListing.mockRejectedValue(new Error('reverted'))
+    await expect(sell()).rejects.toThrow()
+    await expect(remove()).rejects.toThrow()
+    expect(told()).toEqual([])
+    sales.sellItem.mockResolvedValue(listing)
+    await sell()
+    expect(told()).toEqual(['credits:trade-1'])
+    sales.updatePrice.mockResolvedValue({ itemId: '3', tradeId: 'trade-2', currency: 'mana', manaWei: 7n })
+    await reprice()
+    expect(told()).toEqual(['mana:7'])
+    sales.removeListing.mockResolvedValue(undefined)
+    await remove()
+    expect(told()).toEqual(['off'])
+  })
+
+  it('should tell that it is off sale when the old price was taken down and the new one failed', async () => {
+    sales.updatePrice.mockImplementation(async (_params: unknown, deps: { onCancelled: (terms: unknown) => void }) => {
+      deps.onCancelled({})
+      throw new Error('refused')
+    })
+    await expect(reprice()).rejects.toThrow()
+    expect(told()).toEqual(['off'])
+  })
+
+  it('should end well with a storage that takes nothing', async () => {
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('full')
+    })
+    sales.removeListing.mockResolvedValue(undefined)
+    await expect(remove()).resolves.toBeUndefined()
+    full.mockRestore()
   })
 })

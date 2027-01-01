@@ -1187,8 +1187,15 @@ impl PulseServer {
                     Some(self.ignore(peer, IgnoredReason::SceneContentRate))
                 }
             }
+            // Dropped, not refused: a stall can cost a client every subject it observes at once.
+            client_message::Message::Resync(_) => {
+                if self.gameplay_limiter.try_accept_resync(peer, now) {
+                    None
+                } else {
+                    Some(self.ignore(peer, IgnoredReason::ResyncRate))
+                }
+            }
             client_message::Message::ProfileAnnouncement(_)
-            | client_message::Message::Resync(_)
             | client_message::Message::Handshake(_)
             | client_message::Message::SceneListenerHandshake(_)
             | client_message::Message::SceneListenerUpdate(_)
@@ -1315,7 +1322,10 @@ impl PulseServer {
                 Action::Applied
             }
             client_message::Message::Resync(r) => {
-                if let Some(state) = self.peers.get_mut(&peer) {
+                // The tick answers for a subject the peer observes and for no other.
+                if self.simulation.observes(peer, r.subject_id)
+                    && let Some(state) = self.peers.get_mut(&peer)
+                {
                     state.request_resync(r.subject_id, r.known_seq);
                 }
                 Action::Applied
@@ -1661,6 +1671,11 @@ impl PulseServer {
         if !self.avatar_departures.is_empty() {
             let departed = std::mem::take(&mut self.avatar_departures);
             self.flush(transports, departed).await?;
+        }
+        self.simulation.join_budget = transports.join_budget();
+        for (peer, state) in &mut self.peers {
+            state.queued_bytes = transports.queued_for(*peer);
+            state.link_behind = transports.link_behind(*peer);
         }
         let outbox = self.simulate(now);
         self.flush(transports, outbox).await?;
@@ -2420,6 +2435,8 @@ impl PulseServer {
         for transport in Transport::ALL {
             lifecycle::connections(transport, self.open_connections[transport.index()]);
         }
+        lifecycle::admission_closed(self.replay_policy.journal_progress().failed);
+        lifecycle::journal_wait(self.replay_policy.journal_wait());
         self.hardening.flush(transports.wt_metrics());
         let enet = transports.take_enet_traffic();
         self.traffic.flush(enet, transports.wt_metrics());

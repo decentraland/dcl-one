@@ -887,28 +887,46 @@ pub fn plan(sql: &str) -> Result<Vec<Planned>, LayoutError> {
         .collect()
 }
 
-async fn exists(pool: &mut sqlx::PgConnection, object: &Object) -> sqlx::Result<bool> {
-    match object {
-        Object::Schema(s) => sqlx::query_scalar("SELECT to_regnamespace($1) IS NOT NULL").bind(s).fetch_one(pool).await,
-        Object::Relation(r) => sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL").bind(r).fetch_one(pool).await,
-        // An invalid index (a failed or interrupted concurrent build) is missing.
-        Object::Index(r) => sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_index WHERE indexrelid = to_regclass($1) AND indisvalid)").bind(r).fetch_one(pool).await,
-        Object::Type(t) => sqlx::query_scalar("SELECT to_regtype($1) IS NOT NULL").bind(t).fetch_one(pool).await,
-        Object::Function { schema, name } => {
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = $2)")
-                .bind(schema)
-                .bind(name)
-                .fetch_one(pool)
-                .await
-        }
-        Object::Trigger { name, table } => {
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger WHERE tgname = $1 AND tgrelid = to_regclass($2))")
-                .bind(name)
-                .bind(table)
-                .fetch_one(pool)
-                .await
-        }
-    }
+/// Which of `objects` the database lacks, in their order and in one read. An
+/// invalid index (a failed or interrupted concurrent build) is missing.
+async fn missing(conn: &mut sqlx::PgConnection, objects: &[&Object]) -> sqlx::Result<Vec<Object>> {
+    let parts: Vec<(&str, &str, &str)> = objects
+        .iter()
+        .map(|object| match object {
+            Object::Schema(name) => ("schema", name.as_str(), ""),
+            Object::Relation(name) => ("relation", name.as_str(), ""),
+            Object::Index(name) => ("index", name.as_str(), ""),
+            Object::Type(name) => ("type", name.as_str(), ""),
+            Object::Function { schema, name } => ("function", name.as_str(), schema.as_str()),
+            Object::Trigger { name, table } => ("trigger", name.as_str(), table.as_str()),
+        })
+        .collect();
+    let absent: Vec<i64> = sqlx::query_scalar(
+        "SELECT o.at FROM unnest($1::text[], $2::text[], $3::text[]) WITH ORDINALITY AS o(kind, name, owner, at)
+          WHERE NOT CASE o.kind
+            WHEN 'schema' THEN to_regnamespace(o.name) IS NOT NULL
+            WHEN 'relation' THEN to_regclass(o.name) IS NOT NULL
+            WHEN 'index' THEN EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indexrelid = to_regclass(o.name) AND i.indisvalid)
+            WHEN 'type' THEN to_regtype(o.name) IS NOT NULL
+            WHEN 'function' THEN EXISTS (SELECT 1 FROM pg_catalog.pg_proc p WHERE p.pronamespace = to_regnamespace(o.owner) AND p.proname = o.name)
+            ELSE EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t WHERE t.tgname = o.name AND t.tgrelid = to_regclass(o.owner))
+          END
+          ORDER BY o.at",
+    )
+    .bind(parts.iter().map(|p| p.0).collect::<Vec<_>>())
+    .bind(parts.iter().map(|p| p.1).collect::<Vec<_>>())
+    .bind(parts.iter().map(|p| p.2).collect::<Vec<_>>())
+    .fetch_all(conn)
+    .await?;
+    Ok(absent
+        .into_iter()
+        .filter_map(|at| objects.get(usize::try_from(at).ok()? - 1))
+        .map(|object| (*object).clone())
+        .collect())
+}
+
+async fn exists(conn: &mut sqlx::PgConnection, object: &Object) -> sqlx::Result<bool> {
+    Ok(missing(conn, &[object]).await?.is_empty())
 }
 
 async fn constraint_exists(
@@ -959,7 +977,8 @@ async fn nothing_to_add(
     if !present {
         return Ok(if_exists);
     }
-    Ok(missing_columns(conn, table, columns).await?.is_empty())
+    let columns: Vec<_> = columns.iter().map(|c| (table, c.as_str())).collect();
+    Ok(missing_columns(conn, &columns).await?.is_empty())
 }
 
 /// Runs `stmt`, a step statement other than an `UPDATE`, waiting at most
@@ -986,18 +1005,21 @@ async fn run_exclusive(conn: &mut sqlx::PgConnection, stmt: &str) -> sqlx::Resul
     Ok(())
 }
 
+/// Which of `columns`, each a table and a column of it, the database lacks, as
+/// `table.column` and in one read. Every column of an absent table is.
 async fn missing_columns(
     conn: &mut sqlx::PgConnection,
-    table: &str,
-    columns: &[String],
+    columns: &[(&str, &str)],
 ) -> sqlx::Result<Vec<String>> {
     sqlx::query_scalar(
-        "SELECT c FROM unnest($2::text[]) AS c WHERE NOT EXISTS (
+        "SELECT c.owner || '.' || c.name FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS c(owner, name, at)
+          WHERE NOT EXISTS (
              SELECT 1 FROM pg_catalog.pg_attribute a
-              WHERE a.attrelid = to_regclass($1) AND a.attname = c AND a.attnum > 0 AND NOT a.attisdropped)",
+              WHERE a.attrelid = to_regclass(c.owner) AND a.attname = c.name AND a.attnum > 0 AND NOT a.attisdropped)
+          ORDER BY c.at",
     )
-    .bind(table)
-    .bind(columns)
+    .bind(columns.iter().map(|c| c.0).collect::<Vec<_>>())
+    .bind(columns.iter().map(|c| c.1).collect::<Vec<_>>())
     .fetch_all(conn)
     .await
 }
@@ -2106,24 +2128,30 @@ pub async fn gaps(pool: &PgPool, sql: &str) -> Result<Gaps, LayoutError> {
 }
 
 async fn gaps_on(conn: &mut sqlx::PgConnection, plan: &[Planned]) -> sqlx::Result<Gaps> {
-    let mut out = Gaps {
+    let created: Vec<(&Object, &[String])> = plan
+        .iter()
+        .filter_map(|p| match &p.step {
+            Step::Create { object, columns } => Some((object, columns.as_slice())),
+            _ => None,
+        })
+        .collect();
+    let objects = missing(conn, &created.iter().map(|(o, _)| *o).collect::<Vec<_>>()).await?;
+    let absent: HashSet<&Object> = objects.iter().collect();
+    let columns: Vec<(&str, &str)> = created
+        .iter()
+        .filter(|(object, _)| !absent.contains(object))
+        .filter_map(|(object, columns)| match object {
+            Object::Relation(table) => Some((table, columns)),
+            _ => None,
+        })
+        .flat_map(|(table, columns)| columns.iter().map(|c| (table.as_str(), c.as_str())))
+        .collect();
+    let columns = missing_columns(conn, &columns).await?;
+    Ok(Gaps {
+        objects,
+        columns,
         retired: retired_voice_objects(conn).await?,
-        ..Default::default()
-    };
-    for p in plan {
-        if let Step::Create { object, columns } = &p.step {
-            if !exists(&mut *conn, object).await? {
-                out.objects.push(object.clone());
-            } else if let Object::Relation(table) = object
-                && !columns.is_empty()
-            {
-                for c in missing_columns(&mut *conn, table, columns).await? {
-                    out.columns.push(format!("{table}.{c}"));
-                }
-            }
-        }
-    }
-    Ok(out)
+    })
 }
 
 const LEDGER: &str = "meta.schema_steps";
@@ -2299,6 +2327,14 @@ pub enum MigrateError {
         attempts: u32,
     },
     #[error(
+        "table {table}: the locks on the tables it references ({parents}) were not granted in {attempts} attempts (a write or a vacuum held one each time; the log names the sessions). Nothing was applied; the next run tries again."
+    )]
+    ReferenceLock {
+        table: String,
+        parents: String,
+        attempts: u32,
+    },
+    #[error(
         "view {view}: the locks to compare and replace it were not granted in {attempts} attempts (a session read it, or altered a table it reads, each time; the log names the sessions). Nothing was applied; the next run tries again."
     )]
     ViewLock { view: String, attempts: u32 },
@@ -2330,9 +2366,10 @@ pub struct Migrated {
     /// CONCURRENTLY`), the next run creates it.
     pub invalid_kept: Vec<Object>,
     /// When the first trigger created on a table that was there before the
-    /// run took its lock ([`create_trigger_bounded`]): the lock is held from
-    /// then until the commit, and the run logs that span.
-    pub trigger_lock_since: Option<std::time::Instant>,
+    /// run, or the first new table that references one, took its lock
+    /// ([`create_trigger_bounded`], [`create_table_bounded`]): the lock is held
+    /// from then until the commit, and the run logs that span.
+    pub write_lock_since: Option<std::time::Instant>,
     /// When the run took the up-front table locks of its pending steps
     /// ([`lock_up_front`]): they're held from then until the commit, and the
     /// run logs that span with the steps it ran under them.
@@ -2511,8 +2548,14 @@ async fn create_missing(
         match object {
             Object::Trigger { name, table } if !made.contains(&Object::Relation(table.clone())) => {
                 create_trigger_bounded(conn, name, table, sql).await?;
-                done.trigger_lock_since
+                done.write_lock_since
                     .get_or_insert_with(std::time::Instant::now);
+            }
+            Object::Relation(table) if !references_reservations(table) => {
+                if create_table_bounded(conn, table, sql, made).await? {
+                    done.write_lock_since
+                        .get_or_insert_with(std::time::Instant::now);
+                }
             }
             _ => {
                 sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
@@ -2526,9 +2569,10 @@ async fn create_missing(
     Ok(())
 }
 
-/// How long one attempt at a trigger on a table, or at a view, that was there
-/// before the run waits for its lock, how many attempts a run makes, and how
-/// long the other sessions go on between two attempts ([`run_bounded`]).
+/// How long one attempt at a trigger on a table, at a foreign key to one, or at
+/// a view, that was there before the run waits for its lock, how many attempts
+/// a run makes, and how long the other sessions go on between two attempts
+/// ([`run_bounded`]).
 const TRIGGER_LOCK_TIMEOUT: &str = if cfg!(test) { "300ms" } else { "5s" };
 const TRIGGER_LOCK_ATTEMPTS: u32 = 6;
 const TRIGGER_LOCK_PAUSE: std::time::Duration = if cfg!(test) {
@@ -2559,6 +2603,40 @@ async fn create_trigger_bounded(
     Err(MigrateError::TriggerLock {
         trigger: name.to_owned(),
         table: table.to_owned(),
+        attempts: TRIGGER_LOCK_ATTEMPTS,
+    })
+}
+
+/// Creates `table`. A foreign key to a table that was there before the run
+/// takes SHARE ROW EXCLUSIVE on it, as a trigger does, so the statement then
+/// runs in the same bounded attempts ([`create_trigger_bounded`]). Returns
+/// whether it took such a lock.
+async fn create_table_bounded(
+    conn: &mut sqlx::PgConnection,
+    table: &str,
+    sql: &str,
+    made: &HashSet<Object>,
+) -> Result<bool, MigrateError> {
+    let referenced = referenced_tables(sql);
+    let mut parents: Vec<&str> = referenced
+        .iter()
+        .map(String::as_str)
+        .filter(|parent| *parent != table && !made.contains(&Object::Relation((*parent).into())))
+        .collect();
+    parents.sort_unstable();
+    parents.dedup();
+    if parents.is_empty() {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(conn)
+            .await?;
+        return Ok(false);
+    }
+    if run_bounded(conn, table, &parents, TableLock::ShareRowExclusive, sql).await? {
+        return Ok(true);
+    }
+    Err(MigrateError::ReferenceLock {
+        table: table.to_owned(),
+        parents: parents.join(", "),
         attempts: TRIGGER_LOCK_ATTEMPTS,
     })
 }
@@ -2944,6 +3022,7 @@ async fn migrate_in_one(
     if !left.columns.is_empty() {
         return Err(MigrateError::Drift(left.columns.join(", ")));
     }
+    let absent: HashSet<Object> = left.objects.into_iter().collect();
 
     // 3. the remaining objects, sharing accounting with any prerequisites.
     //    A listed index of a table that was there before this run is checked,
@@ -2964,19 +3043,18 @@ async fn migrate_in_one(
                     deferred.push((name.clone(), p.sql.clone()));
                     continue;
                 }
-                if let Some(last) = views.iter().rposition(|(view, _)| p.sql.contains(view))
-                    && !exists(&mut tx, object).await?
-                {
+                if !absent.contains(object) {
+                    if let Object::Relation(view) = object
+                        && view_replacement(&p.sql).is_some()
+                    {
+                        views.push((view, &p.sql));
+                    }
+                    continue;
+                }
+                if let Some(last) = views.iter().rposition(|(view, _)| p.sql.contains(view)) {
                     for (view, sql) in views.drain(..=last) {
                         update_view(&mut tx, view, sql, &mut done).await?;
                     }
-                }
-                if let Object::Relation(view) = object
-                    && view_replacement(&p.sql).is_some()
-                    && exists(&mut tx, object).await?
-                {
-                    views.push((view, &p.sql));
-                    continue;
                 }
                 create_missing(&mut tx, object, &p.sql, &mut made, &mut done).await?;
             }
@@ -3021,10 +3099,10 @@ async fn migrate_in_one(
             },
         );
     }
-    if let Some(since) = done.trigger_lock_since {
+    if let Some(since) = done.write_lock_since {
         tracing::info!(
             held_ms = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX),
-            "schema migrate: committed; writes to a table that took a trigger waited for the run at most this long"
+            "schema migrate: committed; writes to a table that took a trigger or that a new table references waited for the run at most this long"
         );
     }
     build_concurrently(pool, &deferred, &mut done)
@@ -3103,17 +3181,25 @@ pub const CONCURRENT_INDEXES: &[&str] = &[
     "economy.relay_recovery_due_idx",
     "economy.relay_requests_call_idx",
     "economy.relay_requests_expiry_idx",
+    "land_authz.account_right_operator_idx",
     "shop.broker_activity_released_idx",
     "shop.broker_activity_buy_idx",
     "shop.legacy_order_polygon_item_expiry_idx",
     "shop.nft_owner_items_idx",
     "shop.nft_named_owner_idx",
+    "shop.picks_list_id_idx",
     "shop.trade_listing_legs_offer_item",
     "explore.place_source_fetched_idx",
     "explore.place_visit_base_idx",
     "explore.place_local_upstream_idx",
+    "explore.place_feed_idx",
+    "explore.place_sdk7_idx",
+    "explore.place_world_local_feed_idx",
     "social.livekit_webhook_events_recovery_idx",
     "social.livekit_webhook_events_room_sid_idx",
+    "social.profile_images_blob_cid_idx",
+    "worlds.world_scenes_file_hashes_idx",
+    "worlds.retired_world_scenes_file_hashes_idx",
 ];
 
 /// The session advisory lock two migrations' concurrent builds share.
@@ -5431,7 +5517,7 @@ mod tests {
             )
         );
         assert!(
-            done.trigger_lock_since.is_some(),
+            done.write_lock_since.is_some(),
             "the trigger went through create_trigger_bounded"
         );
         let read: (String, String, String, String) = sqlx::query_as(
@@ -5739,6 +5825,112 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
             );
             assert_eq!(valid_index(pool, name).await, Some(true));
         }
+        let again = migrate().await.unwrap();
+        assert!(again.is_empty(), "{again:?}");
+        db.drop().await;
+    }
+
+    /// A database that holds a scene gets the indexes a deleted photo's files are looked up by,
+    /// and the next run keeps them.
+    #[tokio::test]
+    async fn the_file_hash_indexes_are_added_to_a_database_with_scenes_once() {
+        let Some(db) =
+            crate::scratch::OwnedDatabase::new("file-hashes", crate::scratch::Schema::Full, 4)
+                .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let names = [
+            "worlds.world_scenes_file_hashes_idx",
+            "worlds.retired_world_scenes_file_hashes_idx",
+            "social.profile_images_blob_cid_idx",
+        ];
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO worlds.worlds (name) VALUES ('files.dcl.eth');
+             INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size)
+             VALUES ('files.dcl.eth', 'scene', '[]', '{{\"content\":[{{\"file\":\"a\",\"hash\":\"b\"}}]}}', '0x1', '{{\"0,0\"}}', 1);
+             DROP INDEX {}",
+            names.join(", ")
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+        let migrate = || {
+            migrate_in_one(
+                pool,
+                crate::SCHEMA_SQL,
+                crate::MIGRATIONS_SQL,
+                None,
+                CONCURRENT_INDEXES,
+            )
+        };
+        let built = migrate().await.unwrap().built_concurrently;
+        assert_eq!(built.len(), names.len(), "{built:?}");
+        for name in names {
+            assert!(built.contains(&Object::Index(name.into())), "{built:?}");
+            assert_eq!(valid_index(pool, name).await, Some(true));
+        }
+        let again = migrate().await.unwrap();
+        assert!(again.is_empty(), "{again:?}");
+        db.drop().await;
+    }
+
+    /// A database that holds places gets the function of the feed's content
+    /// check with the transaction and its indexes after it, as a fresh one
+    /// has them, and the next run keeps them.
+    #[tokio::test]
+    async fn the_places_feed_indexes_are_added_to_a_database_with_places_once() {
+        let Some(db) =
+            crate::scratch::OwnedDatabase::new("places-feed", crate::scratch::Schema::Full, 4)
+                .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let names = [
+            "explore.place_feed_idx",
+            "explore.place_sdk7_idx",
+            "explore.place_world_local_feed_idx",
+        ];
+        let definitions = || async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT pg_get_indexdef(to_regclass(name)) FROM unnest($1::text[]) name
+                 UNION ALL
+                 SELECT pg_get_functiondef(oid) FROM pg_proc
+                 WHERE pronamespace = 'explore'::regnamespace AND proname LIKE 'feed_content_ok_%'
+                 ORDER BY 1",
+            )
+            .bind(&names[..])
+            .fetch_all(pool)
+            .await
+            .unwrap()
+        };
+        let fresh = definitions().await;
+        assert_eq!(fresh.len(), names.len() + 1, "{fresh:?}");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO explore.place (id, base_position, title, raw)
+             VALUES ('a', '1,1', 'Harbour', '{{\"image\": \"a\", \"owner\": \"b\", \"sdk\": \"7\"}}');
+             DROP INDEX {};
+             DO $$ BEGIN EXECUTE (SELECT 'DROP FUNCTION ' || oid::regprocedure FROM pg_proc
+                                  WHERE pronamespace = 'explore'::regnamespace AND proname LIKE 'feed_content_ok_%'); END $$;",
+            names.join(", ")
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+        let migrate = || {
+            migrate_in_one(
+                pool,
+                crate::SCHEMA_SQL,
+                crate::MIGRATIONS_SQL,
+                None,
+                CONCURRENT_INDEXES,
+            )
+        };
+        let built = migrate().await.unwrap().built_concurrently;
+        assert_eq!(built, names.map(|name| Object::Index(name.into())));
+        assert_eq!(definitions().await, fresh);
         let again = migrate().await.unwrap();
         assert!(again.is_empty(), "{again:?}");
         db.drop().await;
@@ -6347,8 +6539,104 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
                 .any(|o| matches!(o, Object::Trigger { name, .. } if name == "t_queue")),
             "{done:?}"
         );
-        assert!(done.trigger_lock_since.is_some());
+        assert!(done.write_lock_since.is_some());
         assert_eq!(applied().await, (true, true));
+        db.drop().await;
+    }
+
+    /// A new table that references one that was there before the run takes that
+    /// one's lock in the same bounded attempts: behind an open write a run gives
+    /// up and applies nothing, and a writer after it is held for one attempt.
+    #[tokio::test]
+    async fn a_reference_to_a_table_in_use_waits_a_bounded_time_per_attempt() {
+        let objects = "CREATE TABLE cx.other (id int PRIMARY KEY);\n\
+            CREATE TABLE cx.child (id int PRIMARY KEY REFERENCES cx.t (id), other int REFERENCES cx.other)";
+        let Some((db, layout)) = concurrent_fixture("cx-reference", objects).await else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let mut writer = pool.begin().await.unwrap();
+        sqlx::raw_sql(
+            "SET LOCAL idle_in_transaction_session_timeout = 0; \
+             INSERT INTO cx.t VALUES (1001, 1001)",
+        )
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+        let failed = tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &[]),
+        )
+        .await
+        .expect("the run gives up after its attempts")
+        .unwrap_err();
+        assert!(
+            matches!(&failed, MigrateError::ReferenceLock { parents, .. } if parents == "cx.t"),
+            "{failed}"
+        );
+        let absent: bool = sqlx::query_scalar("SELECT to_regclass('cx.other') IS NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(absent, "nothing was applied");
+
+        let migrating = tokio::spawn({
+            let (pool, layout) = (pool.clone(), layout.clone());
+            async move { migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &[]).await }
+        });
+        lock_waiter(&pool, "CREATE TABLE cx.child%").await;
+        let held = std::time::Instant::now();
+        sqlx::raw_sql("SET lock_timeout = '5s'; INSERT INTO cx.t VALUES (1002, 1002)")
+            .execute(&pool)
+            .await
+            .expect("a writer behind the run gets its lock");
+        assert!(
+            held.elapsed() < std::time::Duration::from_secs(1),
+            "a writer was held {:?}, more than one attempt",
+            held.elapsed()
+        );
+        writer.commit().await.unwrap();
+        let done = migrating.await.unwrap().unwrap();
+        assert_eq!(done.created.len(), 2, "{done:?}");
+        assert!(done.write_lock_since.is_some());
+        db.drop().await;
+    }
+
+    /// Counts the statements sqlx logs on this thread.
+    struct Statements(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Statements {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if event.metadata().target() == "sqlx::query" {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The objects of the layout are read together, not one by one: a run holds the locks of its steps meanwhile.
+    #[tokio::test]
+    async fn a_run_reads_the_objects_of_the_layout_together() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+        let Some(db) =
+            crate::scratch::OwnedDatabase::new("one-read", crate::scratch::Schema::Full, 2).await
+        else {
+            return;
+        };
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = tracing_subscriber::registry().with(Statements(count.clone()));
+        let second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let counting = tracing::subscriber::set_default(counted);
+        let done = migrate(&db.pool, crate::SCHEMA_SQL, crate::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+        drop((counting, second));
+        assert!(done.is_empty(), "{done:?}");
+        let sent = count.load(std::sync::atomic::Ordering::Relaxed);
+        assert!((1..500).contains(&sent), "{sent} statements");
         db.drop().await;
     }
 

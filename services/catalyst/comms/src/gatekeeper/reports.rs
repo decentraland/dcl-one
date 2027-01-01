@@ -50,6 +50,7 @@ use super::moderation::handlers::moderator_creds;
 use super::{CommsState, SharedState};
 use crate::shared::fleet_limit::{FleetLimiter, FleetReceipt};
 use crate::shared::identity::is_valid_eth_address;
+use crate::shared::image_type::image_type;
 use crate::shared::signed_fetch::SignedPath;
 use crate::shared::{cors, nul_guard};
 
@@ -309,10 +310,9 @@ fn parse_report_id(raw: &str) -> Result<Uuid, ApiError> {
 /// another kind of file.
 fn starts_as(content_type: &str, bytes: &[u8]) -> bool {
     match content_type {
-        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-        "image/jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
-        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
-        "image/webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(&b"WEBP"[..]),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" => {
+            image_type(bytes) == Some(content_type)
+        }
         "video/mp4" => bytes.get(4..8) == Some(&b"ftyp"[..]),
         "video/webm" => bytes.starts_with(b"\x1a\x45\xdf\xa3"),
         "application/pdf" => bytes.starts_with(b"%PDF-"),
@@ -890,9 +890,10 @@ async fn clear_unfiled_claim(
     tx.commit().await
 }
 
-/// Only the caller that claimed the slot writes its body, in a task that
-/// survives a client disconnect. A failure before local storage frees the
-/// unfiled slot. Once stored, the claim and byte spend stand even if a reader lags.
+/// Only the caller that claimed the slot writes its body. The claim and the
+/// write run in one task that survives a client disconnect, so none leaves a
+/// claim without its file. A failure before local storage frees the unfiled
+/// slot. Once stored, the claim and byte spend stand even if a reader lags.
 /// Another request may already have filed the report using those bytes.
 async fn store_once(
     state: Shared,
@@ -903,11 +904,12 @@ async fn store_once(
 ) -> Result<EvidencePublication, ApiError> {
     let internal = || ApiError::internal("Internal Server Error");
     let write_tree = state.write_tree()?;
-    let (claimed, slot_tree) = claim_slot(&state.comms.pool, id, &key, &hash, write_tree).await?;
-    if !claimed {
-        return Ok(EvidencePublication::Reused { slot_tree, hash });
-    }
     crate::shared::task::spawn_with(async move {
+        let (claimed, slot_tree) =
+            claim_slot(&state.comms.pool, id, &key, &hash, write_tree).await?;
+        if !claimed {
+            return Ok(EvidencePublication::Reused { slot_tree, hash });
+        }
         let refused = match state.tree_of(&slot_tree) {
             Ok(tree) => match tree.store(&hash, body).await {
                 Ok(()) => return Ok(EvidencePublication::Visible),
@@ -2042,6 +2044,74 @@ mod tests {
         assert_eq!(
             moderator_get(&app, &report_id, &slot).await,
             (StatusCode::OK, PNG.to_vec())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The connection ends while the claim commits: the file is stored all the
+    /// same, and the same upload again finds it.
+    #[tokio::test]
+    async fn an_upload_cut_while_it_claims_its_slot_still_stores_the_file() {
+        let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+            eprintln!("SKIP: player reports need CATALYST_TEST_DATABASE_URL");
+            return;
+        };
+        let dir = scratch_dir("evidence-cut");
+        let storage = restricted_store(&dir).await;
+        let app = app_on(pool.clone(), storage.clone());
+        let key = random_key();
+        let (report_id, _, path) = presign_one(&app, &key).await;
+        sqlx::raw_sql(
+            "CREATE FUNCTION social.wait_at_commit() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN PERFORM pg_advisory_xact_lock(7); RETURN NULL; END $$; \
+             CREATE CONSTRAINT TRIGGER wait_at_commit AFTER UPDATE ON social.player_report_evidence \
+             DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION social.wait_at_commit()",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut gate = pool.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(7)")
+            .execute(&mut *gate)
+            .await
+            .unwrap();
+        let cut = tokio::spawn({
+            let (app, key, path) = (app.clone(), key.clone(), path.clone());
+            async move { put_from(&app, &key, &path, "203.0.113.1", PNG).await }
+        });
+        let within = std::time::Duration::from_secs(10);
+        let pause = std::time::Duration::from_millis(20);
+        tokio::time::timeout(within, async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            {
+                tokio::time::sleep(pause).await;
+            }
+        })
+        .await
+        .expect("the claim reaches its commit");
+        cut.abort();
+        assert!(cut.await.unwrap_err().is_cancelled());
+        gate.rollback().await.unwrap();
+
+        let hash = crate::auth::hash_bytes_v1(PNG);
+        let restricted = storage.report_evidence().unwrap();
+        tokio::time::timeout(within, async {
+            while !restricted.exist(&hash).await.unwrap() {
+                tokio::time::sleep(pause).await;
+            }
+        })
+        .await
+        .expect("the claimed file is stored");
+        assert_eq!(content_hash_of(&pool, &report_id).await, Some(hash));
+        assert_eq!(
+            put_from(&app, &key, &path, "203.0.113.1", PNG).await,
+            StatusCode::OK
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

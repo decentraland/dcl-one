@@ -2,16 +2,17 @@
 // lost says neither, and a write like that is never offered again as if it had failed.
 
 import { relayWaitText } from "@shop/checkout/lib/errors";
+import { wasRefusedBeforeWallet } from "@shop/checkout/chain/wallet-network";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { MetaTransactionError } from "../lib/metaTx";
 import { GaslessCancelFailedError } from "../lib/trades";
-import { isTxPending, isTxReverted, OutcomeUnknownError, walletRefused } from "../lib/tx";
+import { EarlierMayRunError, isTxPending, isTxReverted, OutcomeUnknownError, walletRefused } from "../lib/tx";
 
 export { noFundsForFee, OutcomeUnknownError } from "../lib/tx";
 
 /** The relay's word that it broadcast nothing. A refusal without it, or any other answer, may have sent the write. */
 export function relayRefused(e: unknown): boolean {
-  return e instanceof MetaTransactionError && e.notSent;
+  return e instanceof EarlierMayRunError || (e instanceof MetaTransactionError && e.notSent);
 }
 
 /**
@@ -24,10 +25,16 @@ export function watchSends(provider: Eip1193Provider, onAnswered?: () => void): 
   return {
     provider: {
       request: async (request) => {
-        if (request.method === "eth_sendTransaction") asked = true;
-        const answer = await provider.request(request);
-        if (request.method === "eth_sendTransaction") answered = true;
-        if (request.method === "eth_sendTransaction" || request.method === "eth_signTypedData_v4") onAnswered?.();
+        const sends = request.method === "eth_sendTransaction";
+        const askedBefore = asked;
+        if (sends) asked = true;
+        const answer = await provider.request(request).catch((e: unknown) => {
+          // Refused by this page before the wallet got it, whatever its caller then makes of that error.
+          if (sends && wasRefusedBeforeWallet(e)) asked = askedBefore;
+          throw e;
+        });
+        if (sends) answered = true;
+        if (sends || request.method === "eth_signTypedData_v4") onAnswered?.();
         return answer;
       },
     },
@@ -49,7 +56,7 @@ export async function guardStep<T>(provider: Eip1193Provider, run: (step: { prov
   } catch (thrown) {
     const error = thrown instanceof GaslessCancelFailedError ? thrown.original : thrown;
     if (isTxPending(error) || isTxReverted(error)) throw error;
-    if (posted) throw relayRefused(error) ? error : new OutcomeUnknownError(relayWaitText(error));
+    if (posted) throw relayRefused(error) ? error : new OutcomeUnknownError(relayWaitText(error), true);
     throw watched.outcome(error);
   }
 }

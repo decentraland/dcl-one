@@ -1,12 +1,11 @@
 //! Bind an exact signed execution to a validation lease, then to its quota
 //! reservation. No database connection is held across the RPC checks.
-use super::abi::{approveCall, buyCall, offchain};
+use super::abi::{DecodeCall, approveCall, buyCall, offchain};
 use super::transaction::{TransactionData, meta_tx_inner_call};
 use crate::policy_entry::{credits_managers, manager_routes};
 use crate::shared::auth_relays;
 use crate::types::ChainId;
 use alloy_primitives::{Address, U256};
-use alloy_sol_types::SolCall;
 use sqlx::PgPool;
 
 pub(super) struct SignedCall {
@@ -33,7 +32,7 @@ fn checkout_retry(chain: u64, tx: &TransactionData) -> Option<i32> {
     let target = tx.params[0].parse::<Address>().ok()?;
     let inner = meta_tx_inner_call(&tx.params[1])?;
     if target == routes.mana {
-        let grant = approveCall::abi_decode(&inner).ok()?;
+        let grant = approveCall::decode_call(&inner).ok()?;
         return (grant.amount > U256::ZERO
             && (grant.spender == routes.collection_store
                 || grant.spender == routes.legacy_marketplace
@@ -43,16 +42,16 @@ fn checkout_retry(chain: u64, tx: &TransactionData) -> Option<i32> {
     }
     let buyer = tx.from.parse::<Address>().ok()?;
     let sale = if target == routes.collection_store {
-        let buy = buyCall::abi_decode(&inner).ok()?;
+        let buy = buyCall::decode_call(&inner).ok()?;
         !buy.itemsToBuy.is_empty()
             && buy.itemsToBuy.iter().all(|item| {
                 item.ids.len() == 1 && item.prices.len() == 1 && item.beneficiaries == [buyer]
             })
     } else if routes.marketplaces.contains(&target) {
-        let trades = if let Ok(sale) = offchain::acceptCall::abi_decode(&inner) {
+        let trades = if let Ok(sale) = offchain::acceptCall::decode_call(&inner) {
             sale._trades
         } else {
-            offchain::acceptWithCouponCall::abi_decode(&inner)
+            offchain::acceptWithCouponCall::decode_call(&inner)
                 .ok()?
                 ._trades
         };
@@ -66,6 +65,16 @@ fn checkout_retry(chain: u64, tx: &TransactionData) -> Option<i32> {
         false
     };
     sale.then_some(15 * 60)
+}
+
+/// Serialize a wallet's admissions and reservations until the transaction ends.
+/// The prefix keeps it apart from the locks other parts take on its address.
+pub(super) async fn lock_wallet(conn: &mut sqlx::PgConnection, wallet: &str) -> sqlx::Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('relay-quota:' || $1))")
+        .bind(wallet)
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 impl SignedCall {
@@ -88,10 +97,7 @@ impl SignedCall {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             .execute(&mut *db)
             .await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
-            .bind(tx.from.to_ascii_lowercase())
-            .execute(&mut *db)
-            .await?;
+        lock_wallet(&mut db, &tx.from.to_ascii_lowercase()).await?;
         let prior: Option<(Option<String>, bool)> = sqlx::query_as(
             "SELECT CASE WHEN r.accepted THEN t.tx_hash END,
                     COALESCE(r.retry_after <= timezone('UTC',statement_timestamp()),false)

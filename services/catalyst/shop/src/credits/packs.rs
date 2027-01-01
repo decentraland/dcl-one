@@ -72,7 +72,15 @@ pub enum MarkPaidOutcome {
     NotSettleable {
         status: String,
     },
+    /// The whole charge went back before this event, which ended the order
+    /// ([`Credits::end_uncredited_refund_in_tx`], [`Credits::end_uncredited_dispute_in_tx`]).
+    AlreadyRefunded,
 }
+
+/// The `failure_reason` of an order that [`Credits::end_uncredited_refund_in_tx`] ended.
+const REFUNDED_UNCREDITED: &str = "refunded before it was credited";
+/// The `failure_reason` of an order that [`Credits::end_uncredited_dispute_in_tx`] ended.
+const DISPUTED_UNCREDITED: &str = "its dispute was lost before it was credited";
 
 /// A reversal returns the buyer's money, so our side must REMOVE the credits
 /// that purchase granted. This used to be modelled as a "refund" and executed
@@ -97,6 +105,8 @@ pub enum ReversalOutcome {
     },
     NothingToReverse,
     NoPaidPurchase,
+    /// The whole charge went back before it credited anything, and its order ended.
+    OrderEnded,
 }
 
 /// What a won dispute's closure did ([`Credits::record_dispute_won_in_tx`]).
@@ -373,75 +383,7 @@ impl Credits {
         self.packs.clear();
     }
 
-    pub async fn insert_pending_purchase(
-        &self,
-        address: &str,
-        pack: &PackRow,
-        payment_intent_id: &str,
-    ) -> Result<i64, ApiError> {
-        let row = sqlx::query(
-            "INSERT INTO credits.purchases \
-                 (address, sku, credits, amount_cents, currency, stripe_payment_intent, method, status) \
-             VALUES ($1, $2, $3::numeric, $4, $5, $6, 'card', 'pending') \
-             RETURNING id",
-        )
-        .bind(address)
-        .bind(&pack.sku)
-        .bind(&pack.credits)
-        .bind(pack.price_cents)
-        .bind(&pack.currency)
-        .bind(payment_intent_id)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(row.get::<i64, _>("id"))
-    }
-
-    pub async fn insert_pending_order(
-        &self,
-        order_id: &str,
-        address: &str,
-        order: &PackOrder<'_>,
-        checkout_session_id: &str,
-    ) -> Result<(), ApiError> {
-        sqlx::query(
-            "INSERT INTO credits.purchases \
-                 (order_id, address, sku, credits, amount_cents, quantity, source, currency, stripe_checkout_session, method, status) \
-             VALUES ($1, $2, $3, $4::numeric, $5, $6, $7, $8, $9, 'card', 'pending')",
-        )
-        .bind(order_id)
-        .bind(address)
-        .bind(&order.pack.sku)
-        .bind(&order.credits)
-        .bind(order.amount_cents)
-        .bind(
-            i32::try_from(order.quantity)
-                .map_err(|_| ApiError::Internal(format!("pack quantity {} is past i32", order.quantity)))?,
-        )
-        .bind(order.source)
-        .bind(&order.pack.currency)
-        .bind(checkout_session_id)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    pub async fn get_order(
-        &self,
-        order_id: &str,
-        address: &str,
-    ) -> Result<Option<OrderRow>, ApiError> {
-        let row = sqlx::query(
-            "SELECT order_id, address, sku, credits::text AS credits, amount_cents, status, failure_reason \
-             FROM credits.purchases WHERE order_id = $1 AND address = $2",
-        )
-        .bind(order_id)
-        .bind(address)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(map_order))
-    }
-
-    /// [`Self::get_order`] plus the signer's balance in whole credits (its
+    /// The signer's order plus their balance in whole credits (its
     /// floor; 0 without a wallet row), decided in NUMERIC.
     pub async fn get_order_with_balance(
         &self,
@@ -542,10 +484,11 @@ impl Credits {
     }
 
     /// The session completed but its payment is still processing (a bank
-    /// debit takes days): the order records the session's payment intent,
+    /// debit takes days), or was not what the order asks: the order records the session's payment intent,
     /// which marks it as awaiting that payment's outcome, and stays (or, if
     /// a sweep or cancel retired it meanwhile, is again) `pending`, shown as
-    /// `processing`. Nothing but the outcome moves it from there.
+    /// `processing`. Nothing but the outcome, a full refund or a lost dispute of
+    /// the whole charge moves it from there.
     pub(crate) async fn mark_order_processing_by_session_in_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         session_id: &str,
@@ -561,6 +504,58 @@ impl Credits {
         .bind(session_id)
         .bind(payment_intent)
         .bind(&SETTLEABLE_STATUSES[..])
+        .execute(&mut **tx)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// A Checkout order whose whole charge went back to the buyer before it
+    /// credited anything ends as `failed`, so nothing credits it later. Not
+    /// as `refunded`, which says that Credits were granted.
+    pub(crate) async fn end_uncredited_refund_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        payment_intent: &str,
+    ) -> Result<bool, ApiError> {
+        let res = sqlx::query(
+            "UPDATE credits.purchases \
+             SET status = 'failed', failure_reason = $2, \
+                 updated_at = timezone('UTC', now()) \
+             WHERE stripe_payment_intent = $1 AND status = 'pending' \
+               AND stripe_checkout_session IS NOT NULL",
+        )
+        .bind(payment_intent)
+        .bind(REFUNDED_UNCREDITED)
+        .execute(&mut **tx)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// [`Self::end_uncredited_refund_in_tx`] for a lost dispute of `lost`. With
+    /// what was refunded it has to cover what the order's session charged, as
+    /// Stripe reported it: otherwise part of the buyer's money is still held.
+    pub(crate) async fn end_uncredited_dispute_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        payment_intent: &str,
+        lost: Charge<'_>,
+    ) -> Result<bool, ApiError> {
+        let res = sqlx::query(
+            "UPDATE credits.purchases p \
+             SET status = 'failed', failure_reason = $2, \
+                 updated_at = timezone('UTC', now()) \
+             WHERE p.stripe_payment_intent = $1 AND p.status = 'pending' \
+               AND p.stripe_checkout_session IS NOT NULL \
+               AND (SELECT max((e.payload#>>'{data,object,amount_total}')::bigint) \
+                    FROM credits.stripe_events e \
+                    WHERE e.type IN ('checkout.session.completed', 'checkout.session.async_payment_succeeded') \
+                      AND e.payload#>>'{data,object,id}' = p.stripe_checkout_session \
+                      AND lower(e.payload#>>'{data,object,currency}') = lower($4)) \
+                   <= $3 + COALESCE((SELECT r.refunded_cents FROM credits.payment_reversals r \
+                                     WHERE r.payment_intent = p.stripe_payment_intent), 0)",
+        )
+        .bind(payment_intent)
+        .bind(DISPUTED_UNCREDITED)
+        .bind(lost.cents)
+        .bind(lost.currency)
         .execute(&mut **tx)
         .await?;
         Ok(res.rows_affected() > 0)
@@ -650,6 +645,15 @@ impl Credits {
             }));
         }
         if !SETTLEABLE_STATUSES.contains(&status.as_str()) {
+            let reason: Option<String> = row.get("failure_reason");
+            if status == "failed"
+                && matches!(
+                    reason.as_deref(),
+                    Some(REFUNDED_UNCREDITED | DISPUTED_UNCREDITED)
+                )
+            {
+                return Ok(MarkPaidOutcome::AlreadyRefunded);
+            }
             return Ok(MarkPaidOutcome::NotSettleable { status });
         }
         if !currency.eq_ignore_ascii_case(charged.currency) {
@@ -1133,7 +1137,7 @@ macro_rules! mark_paid_sql {
     ($column:literal) => {
         concat!(
             "WITH cur AS ( \
-                 SELECT id, address, credits::text AS credits, amount_cents, quantity, currency, status, stripe_event_id, \
+                 SELECT id, address, credits::text AS credits, amount_cents, quantity, currency, status, failure_reason, stripe_event_id, \
                         sku, order_id, stripe_checkout_session, stripe_payment_intent \
                  FROM credits.purchases WHERE ",
             $column,
@@ -1146,7 +1150,7 @@ macro_rules! mark_paid_sql {
                      AND cur.amount_cents = $3 AND lower(cur.currency) = lower($5::text) \
                  RETURNING p.id \
              ) \
-             SELECT cur.id, cur.address, cur.credits, cur.amount_cents, cur.quantity, cur.currency, cur.status, cur.stripe_event_id, \
+             SELECT cur.id, cur.address, cur.credits, cur.amount_cents, cur.quantity, cur.currency, cur.status, cur.failure_reason, cur.stripe_event_id, \
                     cur.sku, cur.order_id, cur.stripe_checkout_session, \
                     COALESCE(cur.stripe_payment_intent, $4::text) AS payment_intent, \
                     EXISTS (SELECT 1 FROM upd) AS updated \

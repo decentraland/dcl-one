@@ -3,7 +3,7 @@
 // full as before; the CreditsManager a credits + MANA split pays through is approved exactly the gap, or nothing when its
 // allowance already covers it; and the split encodes the credit's value and the gap apart.
 
-import { reviewAttempt } from "@shop/model/review";
+import { freshReview } from "../fresh-review";
 import { decodeFunctionData, maxUint256, type Hex } from "viem";
 import { describe, expect, it } from "vitest";
 
@@ -40,7 +40,7 @@ function rail() {
     reader: chain,
     client: shop.client,
     walletKind: "web3",
-    review: reviewAttempt(),
+    review: freshReview(),
     relayerUrl: "https://node.test/transactions-api/v1",
     fetchImpl: relay.fetchImpl,
     // One browser's Web Locks: an exact grant runs under its own.
@@ -88,7 +88,7 @@ describe("a split's dispatch, and the bytes it leaves as", () => {
       return r.relay.fetchImpl(...args);
     }) as typeof fetch;
     const done = buyMintWithCreditsAndMana(
-      { ...r.ctx, provider: wallet, fetchImpl, ...over },
+      { ...r.ctx, provider: wallet, payFee: async () => wallet, fetchImpl, ...over },
       {
         mint,
         credits: [credit],
@@ -133,7 +133,7 @@ describe("a split's dispatch, and the bytes it leaves as", () => {
   });
 
   it("a purchase no longer its caller's once its allowance is in place (its terms changed, say) is neither kept, signed nor sent", async () => {
-    const { relay, seen, outcome, asked } = await split({ review: { live: () => false } });
+    const { relay, seen, outcome, asked } = await split({ review: freshReview(() => false) });
     expect(outcome).toBeInstanceOf(SaleCancelledError);
     expect(seen.order).toEqual([]);
     expect(asked("eth_signTypedData_v4") + asked("eth_sendTransaction")).toBe(0);
@@ -147,12 +147,12 @@ describe("a split's dispatch, and the bytes it leaves as", () => {
       let calls = 0;
       return () => calls++ < 2;
     };
-    const relayed = await split({ review: { live: liveOnce() } });
+    const relayed = await split({ review: { live: liveOnce(), seen: undefined } });
     expect(relayed.outcome).toBeInstanceOf(SaleCancelledError);
     expect(relayed.seen.order).toEqual(["dispatch"]);
     expect(relayed.asked("eth_signTypedData_v4")).toBe(1);
     expect(relayed.relay.posts).toHaveLength(0);
-    const direct = await split({ gasless: false, review: { live: liveOnce() } });
+    const direct = await split({ gasless: false, review: { live: liveOnce(), seen: undefined } });
     expect(direct.outcome).toBeInstanceOf(SaleCancelledError);
     expect(direct.asked("eth_sendTransaction")).toBe(0);
   });
@@ -244,7 +244,7 @@ describe("the MANA a rail lets a contract pull", () => {
     expect(relay.posts).toHaveLength(0);
   });
 
-  it("control: the same refusal on an ordinary rail approves from the wallet, in full", async () => {
+  it("control: the same refusal on an ordinary rail approves from the wallet, in full, once its owner chose to pay the fee", async () => {
     const { ctx, chain, relay } = rail();
     relay.state.mode = "refuse";
     let n = 0;
@@ -255,7 +255,10 @@ describe("the MANA a rail lets a contract pull", () => {
         return hash;
       },
     });
+    relay.state.refuseStatus = 503;
     await buyMintWithMana({ ...ctx, provider: wallet }, { mint }).catch(() => null);
+    expect(wallet.sent).toEqual([]);
+    await buyMintWithMana({ ...ctx, provider: wallet, payFee: async () => wallet }, { mint }).catch(() => null);
     expect(wallet.sent.map((tx) => tx.to.toLowerCase())).toContain(requireContracts(CHAIN.POLYGON).mana.address.toLowerCase());
   });
 

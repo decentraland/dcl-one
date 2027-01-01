@@ -145,6 +145,48 @@ describe("the item page's SSR data", () => {
     expect(data.queries.map(([key]) => key[0])).toContain("token");
     expect(data.seo).toMatchObject({ title: "Pirate Hat #5", image: "https://img.test/5.png", canonical: `https://sites.test/shop/token/${C}/5` });
   });
+
+  it("a token page on Ethereum describes the item its row names, never the one its ID would shift to", async () => {
+    const ethereumToken = (itemId: string | null) => ({ path: "/shop-api/v1/nfts", body: { data: [{ nft: { id: `${C}-1712`, contractAddress: C, tokenId: "1712", itemId, name: "Green Cap", image: "", category: "wearable", network: "ETHEREUM", chainId: 1, owner: "0x2", data: {} }, order: null }], total: 1 } });
+    const load = (itemId: string | null) => loadShopPage("tokenDetail", { request: request(`/shop/token/${C}/1712`), params: { contractAddress: C, tokenId: "1712" }, client: node([...ITEM_ROUTES, ethereumToken(itemId)]).client, now, env: {} });
+    const metaKeys = (page: Awaited<ReturnType<typeof load>>) => page.data.queries.filter(([key]) => key[0] === "item-meta").map(([key]) => key);
+
+    const named = await load("2");
+    expect(metaKeys(named)).toEqual([["item-meta", C, "2"]]);
+    expect(named.data.seo).toMatchObject({ title: "Green Cap", description: "A hat for pirates." });
+
+    const unnamed = await load(null);
+    expect(metaKeys(unnamed)).toEqual([]);
+    expect(unnamed.data.seo).toMatchObject({ title: "Green Cap", description: "Green Cap from Sea Things in the Decentraland Shop." });
+  });
+
+  it("a token page on Ethereum keeps the token's read and its item's to one read's budget between them", async () => {
+    const deadlines: AbortController[] = [];
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+      const controller = new AbortController();
+      deadlines.push(controller);
+      return controller.signal;
+    });
+    onTestFinished(() => timeout.mockRestore());
+    const itemAsked = deferred();
+    const token = { nft: { id: `${C}-1712`, contractAddress: C, tokenId: "1712", itemId: "2", name: "Green Cap", image: "", category: "wearable", network: "ETHEREUM", chainId: 1, owner: "0x2", data: {} }, order: null };
+    // Only the token's read answers: its item's starts without waiting for the collection's.
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/shop-api/v1/nfts") return Response.json({ data: [token], total: 1 });
+      if (url.searchParams.get("itemId") === "2") itemAsked.resolve();
+      return new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason as Error)));
+    }) as typeof fetch;
+    const client = createShopClient({ base: "http://node.test", mode: "canonical", signer: null, transport: fetchTransport(fetchImpl) });
+    const load = loadShopPage("tokenDetail", { request: request(`/shop/token/${C}/1712`), params: { contractAddress: C, tokenId: "1712" }, client, now, env: {} });
+    await itemAsked.promise;
+    // The item's own deadline, the last one made, is still running.
+    for (const deadline of deadlines.slice(0, -1)) deadline.abort(new DOMException("Request deadline exceeded", "TimeoutError"));
+    const { data, status } = await load;
+    expect(status).toBe(200);
+    expect(data.queries.map(([key]) => key[0])).toEqual(["token"]);
+    expect(data.seo).toMatchObject({ title: "Green Cap" });
+  });
 });
 
 describe("the page's flags, read by the server", () => {
@@ -509,6 +551,34 @@ describe("the other pages", () => {
     expect(asked.at(-1)).toContain("first=48");
   });
 
+  it("primes the network in the URL, and leaves Ethereum, whose sales show by the visitor's session, to the browser", async () => {
+    const { asked, client } = node([{ path: "/shop-api/v3/catalog/unified", body: { data: [], total: 0 } }]);
+    const polygon = await loadShopPage("items", { request: request("/shop/items?network=polygon"), params: {}, client, now, env: {} });
+    expect(own(polygon.data.queries)[0]![0]).toMatchObject(["shop-items", { network: "MATIC" }]);
+    expect(asked.at(-1)).toContain("network=MATIC");
+    // A range in MANA is for Ethereum's resales: here it asks for nothing.
+    const ranged = await loadShopPage("items", { request: request("/shop/items?network=polygon&manaMin=50&manaMax=80"), params: {}, client, now, env: {} });
+    expect(own(ranged.data.queries)[0]![0]).toEqual(own(polygon.data.queries)[0]![0]);
+    expect(asked.at(-1)).not.toContain("Price");
+    for (const query of ["network=ethereum", "network=ethereum&status=on_sale", "network=ethereum&status=all", "status=not_for_sale"]) {
+      const before = asked.length;
+      const ethereum = await loadShopPage("items", { request: request(`/shop/items?${query}`), params: {}, client, now, env: {} });
+      expect(own(ethereum.data.queries), query).toEqual([]);
+      expect(asked.slice(before).filter((url) => url.includes("/catalog/")), query).toEqual([]);
+    }
+  });
+
+  it("primes the emotes whatever their network or status: none is on Ethereum", async () => {
+    const { client } = node([
+      { path: "/shop-api/v3/catalog/unified", body: { data: [], total: 0 } },
+      { path: "/shop-api/v3/catalog/items", body: { data: [], total: 0 } },
+    ]);
+    for (const [query, key] of [["network=ethereum", ["shop-items", { category: "emote" }]], ["status=not_for_sale", ["catalog-items", { category: "emote", isOnSale: false }]]] as const) {
+      const emotes = await loadShopPage("items", { request: request(`/shop/items?category=emote&${query}`), params: {}, client, now, env: {} });
+      expect(own(emotes.data.queries)[0]?.[0], query).toMatchObject(key);
+    }
+  });
+
   it("primes the direct Collectibles page under an offset-specific hydration key", async () => {
     const { asked, client } = node([{ path: "/shop-api/v3/catalog/items", body: { data: [], total: 120 } }]);
     const page = await loadShopPage("items", { request: request("/shop/items?q=hat&page=3"), params: {}, client, now, env: {} });
@@ -663,7 +733,7 @@ describe("the cards of the pages people share", () => {
       name: "Night Garden", published: true, thumbnailHash: HASH, updatedAt: 1795806953419, ...over,
     },
   });
-  /** `GET /v1/lists/{id}` as the node serializes `ListOut` (shop/src/market/lists.rs): no `isDefaultList`. */
+  /** `GET /v1/lists/{id}` as the node serializes `ListOut` (services/catalyst/shop/src/market/lists.rs): no `isDefaultList`. */
   const listRow = (over: object = {}) => ({
     ok: true,
     data: {

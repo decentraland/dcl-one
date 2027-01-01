@@ -30,7 +30,10 @@ export type TradeChecksWire = {
   externalChecks?: { contractAddress: string; selector: string; value: string; required: boolean }[];
 };
 
-/** `GET /v1/trades/{id}`: a signed listing, exactly what the marketplace verifies. */
+/** What the chain made of a trade since it was signed; `unknown` while the node's index can't tell. */
+export type TradeStatus = "open" | "cancelled" | "sold" | "unknown";
+
+/** `GET /v1/trades/{id}`: a signed listing, exactly what the marketplace verifies, and its status now. */
 export type SignedTrade = {
   id: string;
   chainId: number;
@@ -44,7 +47,14 @@ export type SignedTrade = {
   checks: TradeChecksWire;
   sent: TradeAssetWire[];
   received: TradeAssetWire[];
+  /** Absent from an older node. */
+  status?: TradeStatus;
 };
+
+/** Its signer took it down, or it was bought: the marketplace takes it no more. One the node can't tell about hasn't ended. */
+export function tradeEnded(trade: Pick<SignedTrade, "status">): boolean {
+  return trade.status === "cancelled" || trade.status === "sold";
+}
 
 /** A creator's rate coupon with the Merkle proof for this listing's collection (the catalogue row). */
 export type ListingCoupon = ShopCoupon;

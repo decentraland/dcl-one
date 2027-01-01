@@ -2026,6 +2026,11 @@ mod tests {
             assert_eq!(result.request.unwrap().unwrap(), asked);
             assert_eq!(schedule.update_delay, 2 * POLL_INTERVAL);
             held.rollback().await.unwrap();
+            // The error can arrive before the refresh's transaction lets go of the mark.
+            sqlx::query("SELECT 1 FROM explore.world_place_updates FOR UPDATE")
+                .execute(pool)
+                .await
+                .unwrap();
             assert_eq!(derive_control::queued_worlds(pool).await.unwrap(), 1);
             let retry = poll_both(&mut schedule, pool).await;
             assert_eq!(retry.refreshed.unwrap().unwrap(), 1);
@@ -4918,6 +4923,58 @@ mod tests {
         db.drop().await;
     }
 
+    /// Rows store absolute images, so a node that changes domain rewrites them
+    /// although neither the scene nor the World was deployed again.
+    #[tokio::test]
+    async fn a_pass_under_a_new_public_url_moves_the_images_of_unchanged_deployments() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "image_domain",
+            crate::db::scratch::Schema::Full,
+            2,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let id = scene(pool, "thumbnailed", "1,1", &["1,1"], None).await;
+        sqlx::query(
+            r#"UPDATE content.deployments SET entity_metadata = jsonb_set(entity_metadata::jsonb,
+                '{v,display,navmapThumbnail}', '"thumb.png"')::json WHERE id = $1"#,
+        )
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO content.content_files (deployment, key, content_hash)
+             VALUES ($1, 'thumb.png', 'scenethumb')",
+        )
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+        world(pool, "world.dcl.eth", None, "unrestricted").await;
+        for url in ["https://old.example/content", "https://new.example/content"] {
+            run_once(pool, DeriveScope::All, url).await.unwrap();
+            let images: Vec<String> = sqlx::query_scalar(
+                "SELECT image_url FROM explore.place UNION ALL
+                 SELECT image_url FROM explore.place_world_local ORDER BY 1",
+            )
+            .fetch_all(pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                images,
+                [
+                    format!("{url}/contents/bafythumb"),
+                    format!("{url}/contents/scenethumb")
+                ]
+            );
+        }
+        db.drop().await;
+    }
+
     /// The moderation flag is a projected column outside raw. An unchanged
     /// entity must not hide a change to that column or trigger a redeploy notice.
     #[tokio::test]
@@ -5056,6 +5113,14 @@ mod tests {
                 error.as_database_error().unwrap().code().as_deref(),
                 Some("55P03")
             );
+            // The error can arrive before the refused transaction lets go of the mark.
+            sqlx::query(
+                "SELECT 1 FROM explore.world_place_updates WHERE world_name = $1 FOR UPDATE",
+            )
+            .bind(new)
+            .execute(pool)
+            .await
+            .unwrap();
         };
         expect_timeout().await;
         upsert.rollback().await.unwrap();

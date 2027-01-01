@@ -220,3 +220,46 @@ fn cliffs_culled_beyond_distance() {
     // the longest distance builds no farther than CLIFF_RANGE
     assert_eq!(cliff_range(LandscapeDistance::MAX), CLIFF_RANGE);
 }
+
+/// Every cliff in reach of the player spawns in the frame the coast appears.
+#[test]
+fn nearby_cliffs_spawn_in_the_first_frame() {
+    use scene_runner::initialize_scene::ScenePointers;
+
+    let mut pointers = ScenePointers::default();
+    // wide enough that most of the coast is out of the player's reach
+    pointers.set_realm(IVec2::ZERO, IVec2::splat(150));
+
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        AssetPlugin::default(),
+        ImagePlugin::default(),
+    ))
+    .init_asset::<Shader>()
+    .init_asset::<Mesh>()
+    .init_asset::<StandardMaterial>()
+    .insert_resource(pointers)
+    .add_plugins((
+        crate::landscape_textures::LandscapeTexturesPlugin,
+        CoastPlugin,
+    ));
+    crate::terrain::add_surface_systems(&mut app);
+    app.world_mut()
+        .spawn((PrimaryUser::default(), GlobalTransform::default()));
+    app.world_mut()
+        .spawn((PrimaryCamera::default(), GlobalTransform::default()));
+    app.update();
+
+    let coast = app.world().resource::<TerrainSurface>().coast().unwrap();
+    let range = cliff_range(app.world().resource::<LandscapeDistance>().0);
+    let player = parcel_to_vec3(IVec2::ZERO);
+    let near: HashSet<_> = near_chunks(coast, player, range).into_iter().collect();
+    let whole: i32 = (0..4).map(|side| chunks(coast, side)).sum();
+    assert!(!near.is_empty() && near.len() < whole as usize);
+    let mut cliffs = app
+        .world_mut()
+        .query_filtered::<&Cliff, (With<Mesh3d>, With<MeshMaterial3d<CliffMaterial>>)>();
+    let spawned: HashSet<_> = cliffs.iter(app.world()).map(|cliff| cliff.key).collect();
+    assert_eq!(spawned, near);
+}

@@ -88,6 +88,18 @@ describe("measureDownlinkMbps", () => {
     expect(await measureDownlinkMbps()).toBeCloseTo((4 * CHUNK * 8) / 1e6 / 0.35, 5);
   });
 
+  it("treats a tiny final read as unknown when nearly the whole probe arrived together", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(PROBE_BYTES - 414));
+        controller.enqueue(new Uint8Array(414));
+        controller.close();
+      },
+    });
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response(body))));
+    expect(await measureDownlinkMbps()).toBeNull();
+  });
+
   it("reads a timed-out probe as a slow link, whether before or part-way through the body", async () => {
     vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new DOMException("timed out", "TimeoutError"))));
     expect(await measureDownlinkMbps()).toBe(0);

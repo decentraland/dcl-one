@@ -509,19 +509,24 @@ fn cid(tag: &str) -> String {
     format!("bafk{tag}{}", "q".repeat(56 - tag.len()))
 }
 
+fn failure() -> Vec<u8> {
+    br#"{"version":"v49","files":[],"exitCode":1}"#.to_vec()
+}
+
 fn manifest(files: &[&str]) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({ "version": "v49", "files": files, "exitCode": 0 }))
         .unwrap()
 }
 
-/// A live content deployment of `entity`; `deleted` marks it overwritten.
+/// A live content deployment of `entity`; `deleted` marks it overwritten
+/// by a deployment that is gone too.
 async fn deploy(pool: &PgPool, entity: &str, deleted: bool) {
     sqlx::query(
         "INSERT INTO content.deployments \
            (id, deployer_address, version, entity_type, entity_id, entity_timestamp, \
             entity_pointers, local_timestamp, auth_chain, deleter_deployment) \
          SELECT n, '0xaa', 'v3', 'scene', $1, now(), ARRAY['0,0'], now(), '[]', \
-                CASE WHEN $2 THEN n ELSE NULL END \
+                CASE WHEN $2 THEN -1 ELSE NULL END \
          FROM (SELECT coalesce(max(id), 0) + 1 AS n FROM content.deployments) next",
     )
     .bind(entity)
@@ -652,6 +657,39 @@ async fn a_held_entity_published_on_one_replica_is_served_by_the_other_from_the_
     assert_eq!(status, StatusCode::OK, "a range is not honoured");
     assert_eq!(got, b"bundle a");
     assert!(headers.get(header::CONTENT_RANGE).is_none());
+    f.teardown().await;
+}
+
+/// The manifest of an entity with nothing to convert lists no files. A request
+/// stores it, another replica serves it with the sources failing, and a later
+/// conversion that has files replaces it.
+#[tokio::test]
+async fn a_manifest_without_files_is_stored_and_served_until_a_conversion_has_some() {
+    let Some(f) = Fleet::start().await else {
+        return;
+    };
+    let entity = cid("nothing");
+    deploy(&f.db.pool, &entity, false).await;
+    let key = format!("manifest/{entity}_mac.json");
+    let body = manifest(&[]);
+    f.upstream.body(&key, &body);
+    assert_eq!(f.a.get(&key).await.0, StatusCode::OK);
+    f.settled().await;
+    f.assert_stored(&key, &body).await;
+
+    f.upstream.set(&key, Answer::Status(500));
+    let (status, headers, got) = f.b.get(&key).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(got, body);
+    assert_eq!(headers["x-ab-cdn-source"], "published");
+
+    let converted = manifest(&["laterbundle_mac"]);
+    f.upstream.body(&key, &converted);
+    f.upstream.body("v49/assets/laterbundle_mac", b"later");
+    f.expire(&key);
+    assert_eq!(f.a.get(&key).await.2, converted);
+    f.settled().await;
+    f.assert_stored(&key, &converted).await;
     f.teardown().await;
 }
 
@@ -791,6 +829,70 @@ async fn a_manifest_past_its_lifetime_asks_both_sources_and_a_404_retires_nothin
         generation,
         "neither retired nor rewritten"
     );
+    f.teardown().await;
+}
+
+/// A failed manifest upstream hides neither the good one of the conversion
+/// results, which is served and stored, nor the stored row once the results
+/// fail too. With neither, the failure itself is served and nothing stored,
+/// until the results have a success, one with no files included.
+#[tokio::test]
+async fn a_failed_manifest_upstream_hides_no_good_one() {
+    let Some(f) = Fleet::start().await else {
+        return;
+    };
+    let (entity, lone) = (cid("retried"), cid("lone"));
+    deploy(&f.db.pool, &entity, false).await;
+    deploy(&f.db.pool, &lone, false).await;
+    let key = format!("manifest/{entity}_mac.json");
+    let body = manifest(&["retried_mac"]);
+    f.upstream.body(&key, &failure());
+    f.results.body(&key, &body);
+    f.results.body("v49/assets/retried_mac", b"retried");
+    let (status, headers, got) = f.a.get(&key).await;
+    assert_eq!((status, got), (StatusCode::OK, body.clone()));
+    assert_eq!(headers["x-ab-cdn-source"], "upstream");
+    f.settled().await;
+    f.assert_stored(&key, &body).await;
+    f.assert_published("v49/assets/retried_mac", b"retried")
+        .await;
+
+    // The results fail, lose the manifest, or hold a failure as well.
+    for answer in [
+        Answer::Status(500),
+        Answer::Status(404),
+        Answer::Body(failure()),
+    ] {
+        f.results.set(&key, answer);
+        for pod in [&f.a, &f.b] {
+            f.expire(&key);
+            let (status, headers, got) = pod.get(&key).await;
+            assert_eq!((status, got), (StatusCode::OK, body.clone()));
+            assert_eq!(headers["x-ab-cdn-source"], "published");
+        }
+    }
+    f.settled().await;
+    f.assert_stored(&key, &body).await;
+
+    let key = format!("manifest/{lone}_mac.json");
+    f.upstream.body(&key, &failure());
+    for status in [404, 500] {
+        f.results.set(&key, Answer::Status(status));
+        f.expire(&key);
+        let (status, headers, got) = f.a.get(&key).await;
+        assert_eq!((status, got), (StatusCode::OK, failure()));
+        assert_eq!(headers["x-ab-cdn-source"], "upstream");
+    }
+    let asked = f.results.hits(&key);
+    assert_eq!(f.a.get(&key).await.2, failure());
+    assert_eq!(f.results.hits(&key), asked, "kept in memory meanwhile");
+    f.settled().await;
+    assert!(f.manifest_row(&key).await.is_none());
+    f.results.body(&key, &manifest(&[]));
+    f.expire(&key);
+    assert_eq!(f.a.get(&key).await.2, manifest(&[]));
+    f.settled().await;
+    f.assert_stored(&key, &manifest(&[])).await;
     f.teardown().await;
 }
 
@@ -1194,7 +1296,7 @@ async fn the_holding_sweep_retires_what_the_node_stopped_holding_and_a_source_40
         }
     }
 
-    sqlx::query("UPDATE content.deployments SET deleter_deployment = id WHERE entity_id = $1")
+    sqlx::query("UPDATE content.deployments SET deleter_deployment = -1 WHERE entity_id = $1")
         .bind(&left)
         .execute(&f.db.pool)
         .await
@@ -1522,5 +1624,97 @@ async fn a_replica_with_the_cdn_disabled_answers_404() {
     assert_eq!(body, b"asset-bundle CDN disabled on this node");
     assert_eq!(f.upstream.hits(&key), 0);
     drop(off);
+    f.teardown().await;
+}
+
+/// The job that stores active entities' manifests finds the ones no request
+/// asked for, a scene of the content catalogue and one of a world held here
+/// as its own, whose manifests upstream are of a failed conversion, and one
+/// whose conversion made no files; a file no source has yet is tried again by
+/// the next pass, and what is stored, unconverted, replaced or denied is left.
+#[tokio::test]
+async fn the_store_job_completes_the_active_entities_nobody_asked_for() {
+    use super::ab_cdn::store_active::testing::{missing, passes};
+    let Some(f) = Fleet::start().await else {
+        return;
+    };
+    let entities: Vec<String> = [
+        "scene", "world", "later", "never", "old", "denied", "nothing",
+    ]
+    .map(cid)
+    .into();
+    for (i, entity) in entities.iter().enumerate() {
+        if i == 1 {
+            world_scene(&f.db.pool, "held.dcl.eth", false, entity).await;
+        } else {
+            deploy(&f.db.pool, entity, i == 4).await;
+        }
+        if i != 4 {
+            sqlx::query("INSERT INTO content.active_pointers (pointer, entity_id) VALUES ($1, $1)")
+                .bind(entity)
+                .execute(&f.db.pool)
+                .await
+                .unwrap();
+        }
+        if i == 3 {
+            continue;
+        }
+        for platform in ["mac", "windows"] {
+            let key = format!("manifest/{entity}_{platform}.json");
+            if i == 6 {
+                f.upstream.body(&key, &manifest(&[]));
+                continue;
+            }
+            let file = format!("{entity}_{platform}");
+            if i == 1 {
+                f.upstream.body(&key, &failure());
+                f.results.body(&key, &manifest(&[&file]));
+            } else {
+                f.upstream.body(&key, &manifest(&[&file]));
+            }
+            if i != 2 {
+                f.upstream.body(&format!("v49/assets/{file}"), b"bundle");
+            }
+        }
+    }
+    world_scene(&f.db.pool, "blocked.dcl.eth", true, &cid("blocked")).await;
+    sqlx::query("INSERT INTO content.denylist (id, added_by) VALUES ($1, 'test')")
+        .bind(&entities[5])
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let mut before = missing(&f.a.state).await;
+    before.sort();
+    let mut expected = entities[..4].to_vec();
+    expected.push(entities[6].clone());
+    expected.sort();
+    assert_eq!(before, expected);
+
+    assert_eq!(passes(&f.a.state, 1).await, (6, 0));
+    let mut left = missing(&f.a.state).await;
+    left.sort();
+    let mut expected = entities[2..4].to_vec();
+    expected.sort();
+    assert_eq!(left, expected);
+    for platform in ["mac", "windows"] {
+        let key = format!("v49/assets/{}_{platform}", entities[2]);
+        f.upstream.body(&key, b"bundle");
+    }
+    assert_eq!(passes(&f.b.state, 1).await, (2, 0));
+    assert_eq!(missing(&f.a.state).await, entities[3..4]);
+
+    // Entities that arrived long ago are the walk's.
+    sqlx::query("DELETE FROM ops.asset_bundle_manifests")
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    for sql in [
+        "UPDATE content.deployments SET local_timestamp = now() - interval '9 days'",
+        "UPDATE worlds.world_scenes SET created_at = now() - interval '9 days'",
+    ] {
+        sqlx::query(sql).execute(&f.db.pool).await.unwrap();
+    }
+    assert!(missing(&f.a.state).await.is_empty());
+    assert_eq!(passes(&f.a.state, 1).await, (0, 8));
     f.teardown().await;
 }

@@ -601,6 +601,9 @@ impl GeneratedCache {
             if p.extension().and_then(|e| e.to_str()) == Some("composite") {
                 return true;
             }
+            if p.file_name().is_some_and(|name| name == "level.json") {
+                return true;
+            }
             if p.file_name()
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| matches!(n, "package.json" | "scene.json"))

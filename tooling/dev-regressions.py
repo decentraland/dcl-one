@@ -16,10 +16,12 @@ SELECTION = "--workspace --exclude dcl-scene-cli --exclude dcl-scene-authoring -
 BROAD = "tooling/catalyst-test.sh " + SELECTION
 VENDOR = "cargo test --locked --manifest-path library/vendor/rusty_enet/Cargo.toml --lib"
 VENDOR_CHECK = "cargo check --locked --manifest-path library/vendor/rusty_enet/Cargo.toml --all-features --all-targets"
-BEVY = 'cargo test --all "${runtime_features[@]}" --profile ci-test --locked -- --test-threads=1'
+BEVY = '"${test_runner[@]}" cargo test --all "${runtime_features[@]}" --profile ci-test --locked -- --test-threads=1'
 BEVY_RUNTIME_FEATURES = (
+    "          test_runner=()\n"
     "          runtime_features=()\n"
     '          if [ "$RUNNER_OS" = Linux ]; then\n'
+    '            test_runner=(python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" --parallel-avatar target/cargo-messages/native-tests.jsonl)\n'
     "            runtime_features=(--features dcl_deno_ipc/embed-scene-runtime)\n"
     "          fi\n"
 )
@@ -353,11 +355,15 @@ TEST_SCRIPT = [
 BINARY_SCRIPT = [
     'deadline="${CATALYST_TEST_BINARY_TIMEOUT:-900}"',
     "*[!0-9]*) echo \"catalyst-test: CATALYST_TEST_BINARY_TIMEOUT must be whole seconds, not '$deadline'\" >&2; exit 1 ;;",
+    """[ -z "$watchdog" ] || { kill -9 "$watchdog" "$nap" 2>/dev/null; wait "$watchdog" "$nap" 2>/dev/null; } || true""",
+    'kill -9 "$running" 2>/dev/null || true',
+    "trap interrupted INT TERM",
     '"$binary" > "$log" 2>&1 &',
     'selected = sorted(names)[part - 1 :: total]',
     'os.execv(binary, [binary, "--exact", *selected])',
-    """(nap=; trap 'kill "$nap" 2>/dev/null; exit 0' TERM; sleep "$deadline" & nap=$!; wait "$nap"; : > "$overdue"; kill -9 "$running" 2>/dev/null) >/dev/null 2>&1 &""",
-    """trap '[ -z "$watchdog" ] || kill "$watchdog" 2>/dev/null; kill -9 "$running" 2>/dev/null; exit 130' INT TERM""",
+    'sleep "$deadline" > "$alarm" 2>/dev/null &',
+    '(read -r _ < "$alarm" || :; : > "$overdue"; kill -9 "$running" 2>/dev/null) >/dev/null 2>&1 &',
+    '[ -z "$stop" ] || interrupted',
     'wait "$running" || status=$?',
     'sed -n "s|^test result|$label|p" "$log"',
     'cat "$log"',
@@ -500,6 +506,7 @@ def validate_bevy_workflow(workflow):
     before, found, after = step.partition(BEVY_RUNTIME_FEATURES)
     feature_use = 'cargo test --all "${runtime_features[@]}" --profile ci-test --locked'
     require(found and "runtime_features" not in before
+            and "test_runner" not in before and after.count("test_runner") == 1
             and after.count("runtime_features") == after.count(feature_use) == 3,
             "native Bevy must build and run the entire workspace with the embedded runtime on Linux")
     require("        working-directory: rendering/bevy-explorer/source\n" in job, "native Bevy workspace default changed")
@@ -610,6 +617,17 @@ def external_targets():
     return set(MANDATORY_ARCHIPELAGO) | {(target, kind) for target, kind, _ in EXTERNAL}
 
 
+def build_external():
+    # Preserve the broad runner's feature graph; choose targets from this exact build.
+    selected = external_targets()
+    filters = ["--lib"]
+    for name, kind in sorted(selected):
+        if kind != "lib":
+            filters.extend([f"--{kind}", name])
+    return run(["cargo", "test", "--locked", *provisioned_selection(), *filters, "--no-run",
+                "--message-format=json-render-diagnostics"], ROOT / "services/catalyst")
+
+
 def provisioned_selection():
     arguments = SELECTION.split()
     if (os.environ.get("CATALYST_TEST_SHARD") or "1/1") != "1/1":
@@ -627,14 +645,8 @@ def check_external():
     version = subprocess.run([binary, "--version"], text=True, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, check=True, timeout=10)
     print(version.stdout, flush=True)
-    # Preserve the broad runner's feature graph; choose targets from this exact build.
     selected = external_targets()
-    filters = ["--lib"]
-    for name, kind in sorted(selected):
-        if kind != "lib":
-            filters.extend([f"--{kind}", name])
-    output = run(["cargo", "test", "--locked", *provisioned_selection(), *filters, "--no-run",
-                  "--message-format=json-render-diagnostics"], ROOT / "services/catalyst")
+    output = build_external()
     targets = {kind: artifact_targets(output, {target for target, selected_kind in selected
                                               if selected_kind == kind}, kind=kind)
                for kind in {kind for _, kind in selected}}
@@ -731,13 +743,17 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bevy-artifacts", type=Path)
     parser.add_argument("--archipelago-external", action="store_true")
+    parser.add_argument("--build-archipelago", action="store_true")
     parser.add_argument("--auth-stress", action="store_true")
     args = parser.parse_args()
-    require(sum([bool(args.bevy_artifacts), args.archipelago_external, args.auth_stress]) <= 1,
+    require(sum([bool(args.bevy_artifacts), args.archipelago_external, args.build_archipelago, args.auth_stress]) <= 1,
             "select only one regression mode")
     validate_auth_stress_workflow((ROOT / ".github/workflows/development.yml").read_text())
     if args.auth_stress:
         check_auth_stress()
+        return
+    if args.build_archipelago:
+        build_external()
         return
     if args.archipelago_external:
         check_external()

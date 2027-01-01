@@ -10,19 +10,23 @@
 // read as the dialog opens and matched to exactly the row shown (`prepareOfferCancel`), Cancel offer waiting until it is.
 // That frozen trade is the confirmed intent, under the sign-in it was read with.
 
+import { AttemptEndedError, type Exit } from "@shop/checkout/chain/attempts";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { ShopManaLine } from "@dcl/one-ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { friendlyError, relayLimitText, relayThrottleText } from "@shop/checkout/lib/errors";
 import type { Bid } from "@shop/market/lib/api";
 import { marketplaceForTrade } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
+import { sameAddress } from "@shop/model/address";
 import { chainLabel, gasTokenSymbol, isPolygon, type ChainId } from "@shop/model/chain";
 import { liveWhile } from "@shop/model/review";
 import { shopPath } from "@shop/route-pages";
@@ -30,23 +34,29 @@ import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, Di
 import { signedInAs } from "@/data/lib/auth/typed-data";
 import { MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
 import { onChainTrade, type Trade } from "../lib/trades";
-import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
-import { bidPrice, cancelBid, isBidExpired, isBidTrade, OfferChangedError, OfferClosedError, OfferMismatchError, prepareOfferCancel } from "../purchase/bids";
+import { earlierUntold, declined, failureFor, isTxPending, isTxReverted, WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
+import { bidPrice, bidUsd, cancelBid, isBidExpired, isBidTrade, OFFER_UNCONFIRMED_TEXT, OfferCancelledError, OfferChangedError, OfferClosedError, OfferMismatchError, prepareOfferCancel } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { markOfferCancelled, offerKey, reserveOfferCancel } from "../store/cancelledOffers";
+import { USD_OFFER_TEXT, usdPrice } from "./AssetTile";
 import { formatDate, ManaAmount, manaNetworkOf, useShopProvider, useSignsInApp } from "./kit";
-import { BlockedBody, DialogHint, FeeRow, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block, type DialogAsset } from "./tokenDialog";
+import { PayFeeBody, payOffer, type PayOffer } from "./payFee";
+import { retryOf, TryAgainBody } from "./tryAgain";
+import { BlockedBody, DialogHint, FeeRow, OthersWriteDialog, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useOwnWrite, useSignerBlock, type Block, type DialogAsset } from "./tokenDialog";
 
 type Phase =
   | { kind: "review" }
   /** `answered`: the wallet signed or sent it, and the network has to take it. */
   | { kind: "working"; answered: boolean }
   /** The relay sent nothing: the bidder's wallet may send it and pay the fee. */
-  | { kind: "pays" }
+  | { kind: "pays"; offer: PayOffer }
+  /** An earlier one may still run: this one goes only if its owner chooses to try again. */
+  | { kind: "warned"; exit: Exit }
   | { kind: "pending"; txHash: string }
   | { kind: "unknown"; wait?: string }
-  | { kind: "error"; message: ReactNode; retry: boolean; closeLabel?: string }
-  | { kind: "done"; txHash: string };
+  /** `headline`: what is known of the offer, when the failure can't say that it is still there. */
+  | { kind: "error"; headline?: string; message: ReactNode; retry: boolean; closeLabel?: string }
+  | { kind: "done" };
 
 /**
  * An email account's cancellation as its dialog prepares it: `off` for any other, `reading` its trade, `ready` matched
@@ -92,24 +102,42 @@ function usePreparedCancel(on: boolean, bid: Bid, account: string | null, again:
   return prepared;
 }
 
-/** How a cancellation that threw ended. `web3`: the wallet can send it itself. */
-function cancelFailure(error: unknown, bid: Bid, web3: boolean): Phase {
+const NOT_CANCELLED = "Your offer wasn't cancelled.";
+const NOT_THE_BIDDER_TEXT = "This account isn't the one that made the offer.";
+/** An earlier cancellation, from before a reload, may have gone out, or the offer may be taken: it doesn't say that the offer stands. */
+const COULD_NOT_CANCEL = "We couldn't cancel this offer.";
+
+/** How a cancellation that threw ended. `web3`: the wallet can send it itself. `switches`: the offer is the signed-in account's, and its own wallet can go back to that account. `inApp`: an email account's signer signed it, with no wallet to unlock. */
+function cancelFailure(thrown: unknown, bid: Bid, web3: boolean, switches: boolean, inApp: boolean): Phase {
+  const error = failureFor(thrown, !web3);
   if (isTxPending(error)) return { kind: "pending", txHash: error.txHash };
+  const exit = retryOf(error);
+  if (exit) return { kind: "warned", exit };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait };
+  // The earlier one may have cancelled it; with one still being made, it isn't known yet that it failed.
+  if (error instanceof AttemptEndedError) return { kind: "unknown" };
+  if (earlierUntold(error)) return { kind: "error", retry: true, headline: "", message: error.message };
+  /** Nothing is left to try: the only way on is to close. */
+  const over = (headline: string, message: string, closeLabel = "Close"): Phase => ({ kind: "error", retry: false, headline, message, closeLabel });
   const throttle = relayThrottleText(error);
   if (throttle) return { kind: "error", retry: true, message: throttle };
   // Paying for a call the network would reject would lose the fee.
   if (error instanceof MetaTransactionError && relayRejectsCall(error))
-    return { kind: "error", retry: false, closeLabel: "Close", message: "The relay rejected the request, so nothing was sent." };
-  if (error instanceof MetaTransactionError && web3) return { kind: "pays" };
-  if (error instanceof OfferMismatchError || error instanceof OfferClosedError) return { kind: "error", retry: false, message: error.message };
+    return over(COULD_NOT_CANCEL, "The relay rejected the request, so nothing was sent. Your offer may have been accepted or cancelled already.");
+  const offer = web3 ? payOffer(error) : null;
+  if (offer) return { kind: "pays", offer };
+  if (error instanceof OfferClosedError) return over("This offer isn't open any more.", "There's nothing left to cancel.");
+  // Closing it reads the offers again. An older offer, checked on its own contract, would be read the same.
+  if (error instanceof OfferMismatchError)
+    return isBidTrade(bid) ? over("We couldn't check this offer.", OFFER_UNCONFIRMED_TEXT, "Refresh") : over("We couldn't check this offer.", "It can't be cancelled from here.");
+  if (error instanceof WalletAccountChangedError) return { kind: "error", retry: true, headline: COULD_NOT_CANCEL, message: switches ? WALLET_ON_ANOTHER_ACCOUNT : NOT_THE_BIDDER_TEXT };
   const failed = (message: string): Phase => ({ kind: "error", retry: true, message });
   if (error instanceof MetaTransactionError) return failed(relayLimitText(error) ?? "Cancelling with no network fee isn't available right now.");
-  if (declined(error)) return failed("You cancelled the request in your wallet.");
+  if (declined(error)) return failed("The request was cancelled.");
   if (noFundsForFee(error)) return failed(`You don't have enough ${gasTokenSymbol(bid.chainId as ChainId)} for the network fee.`);
   // What a contract rejects is most often an offer already taken or cancelled: paying for another try would lose the fee.
-  if (isTxReverted(error)) return { kind: "error", retry: false, message: "The network rejected it. Your offer may have been accepted or cancelled already." };
-  return failed(friendlyError(error, "We couldn't cancel it. Try again in a moment."));
+  if (isTxReverted(error)) return over(COULD_NOT_CANCEL, "The network rejected it. Your offer may have been accepted or cancelled already.");
+  return { kind: "error", retry: true, headline: COULD_NOT_CANCEL, message: friendlyError(error, "Try again in a moment.", { inApp }) };
 }
 
 /** `managed`: an email account's in-app signer signs it, and sends nothing itself. */
@@ -124,26 +152,30 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
   const [phase, setPhase] = useState<Phase>({ kind: "review" });
   /** The last cancellation went through the relay alone, and never shows in the wallet's activity. */
   const [viaRelay, setViaRelay] = useState(false);
-  const relayed = isBidTrade(bid) && isPolygon(bid.chainId);
+  const relayed = isPolygon(bid.chainId);
   // The in-app wallet signs only what this dialog prepared; a browser wallet asks its user, as before.
   const inApp = useSignsInApp();
   const [again, setAgain] = useState(0);
-  const prepared = usePreparedCancel(inApp && relayed && !moved, bid, openedAs, again);
-  const pays = phase.kind === "pays" || !relayed;
-  const signer = useSignerBlock({ what: "Cancelling an offer", managed, sendsOn: pays ? (bid.chainId as ChainId) : null });
-  const block: Block | null = account && moved ? { text: "This account isn't the one that made the offer." } : signer;
+  const prepared = usePreparedCancel(inApp && relayed && isBidTrade(bid) && !moved, bid, openedAs, again);
+  const signer = useSignerBlock({ what: "Cancelling an offer", managed, sendsOn: relayed ? null : (bid.chainId as ChainId) });
+  const block: Block | null = account && moved ? { text: NOT_THE_BIDDER_TEXT } : signer;
   const price = bidPrice(bid);
+  const usd = bidUsd(bid);
   const network = chainLabel(bid.chainId);
   const named = <TokenNameText token={asset} />;
   const busy = phase.kind === "working";
   useLeaveHold(busy);
+  const own = useOwnWrite();
+  const others = !own.mine && phase.kind !== "review" && phase.kind !== "pays" && phase.kind !== "warned";
+  if (others && !busy && !block) setPhase({ kind: "review" });
   if (typeof document === "undefined") return null;
 
   // Confirming it locks the offer in the offers store before anything is asked, even once this dialog closes: its rows stop
   // offering Cancel, so a second fee is never asked for it. The lock stays when it went out, or may have, and ends when
   // nothing was sent, a relay's refusal included: paying for it is confirmed again.
-  async function cancel(mode: "gasless-only" | "direct") {
-    if (!provider || block || busy) return;
+  async function cancel(mode: "gasless-only" | "direct", paying?: Eip1193Provider, exit?: Exit) {
+    const wallet = paying ?? provider;
+    if (!wallet || block || busy) return;
     // Signed in anew since it was read, even as the same account: it is read again under this sign-in, and only a later
     // press, once that read is done, cancels anything.
     if (prepared.kind === "ready" && !prepared.signedIn()) {
@@ -153,6 +185,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
     // An email account cancels the trade it confirmed, and only once it is prepared, under the sign-in it was read with.
     const reviewed = prepared.kind === "ready" ? prepared : null;
     if (prepared.kind !== "off" && (!reviewed || !openedAs)) return;
+    own.press();
     setViaRelay(relayed && mode === "gasless-only");
     // Another cancellation of this offer is on its way from this page, or may have gone out: this one is never sent.
     const hold = reserveOfferCancel(offerKey(bid));
@@ -161,11 +194,15 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
       return;
     }
     setPhase({ kind: "working", answered: false });
+    const done = () => {
+      setPhase({ kind: "done" });
+      markOfferCancelled(offerKey(bid));
+      hold.sent();
+    };
     try {
       const onAnswered = () => setPhase({ kind: "working", answered: true });
-      let txHash: string;
       if (reviewed && openedAs) {
-        const review = liveWhile(attempts.begin(), reviewed.signedIn);
+        const review = liveWhile(attempts.begin(exit), reviewed.signedIn);
         const { trade } = reviewed;
         const venue = marketplaceForTrade({ contract: trade.contract, chainId: trade.chainId });
         if (!venue) throw new OfferMismatchError();
@@ -177,15 +214,15 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
           venue: venue.address,
           trade: onChainTrade(trade, openedAs.toLowerCase()) as unknown as OnChainTrade,
         });
-        txHash = await cancelBid({ provider: intentProvider(provider, confirmed, () => review.live()), review, bid, reviewed: trade, mode, wait, onAnswered });
+        await cancelBid({ provider: intentProvider(wallet, confirmed, () => review.live()), review, bid, reviewed: trade, mode, wait, onAnswered });
       } else {
-        txHash = await cancelBid({ provider, review: attempts.begin(), bid, mode, wait, onAnswered });
+        await cancelBid({ provider: wallet, review: attempts.begin(exit), bid, mode, wait, onAnswered });
       }
-      setPhase({ kind: "done", txHash });
-      markOfferCancelled(offerKey(bid));
-      hold.sent();
+      done();
     } catch (error) {
-      const ended = cancelFailure(error, bid, !managed);
+      // Cancelled before, which the page hadn't heard: what its bidder wanted is done, and nothing was sent now.
+      if (error instanceof OfferCancelledError) return done();
+      const ended = cancelFailure(error, bid, !managed, !inApp && !!openedAs && sameAddress(openedAs, bid.bidder), inApp);
       if (ended.kind === "pending" || ended.kind === "unknown") hold.sent();
       else hold.release();
       setPhase(ended);
@@ -197,11 +234,11 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
     navigate(`${shopPath("myItems")}?section=bids`);
   };
   const readOffersAgain = () => {
-    for (const key of ["bids-by-asset", "bids-by-address", "open-offers"]) void qc.invalidateQueries({ queryKey: [key] });
+    for (const key of ["bids-by-asset", "bids-by-address", "open-offers", "offer-terms"]) void qc.invalidateQueries({ queryKey: [key] });
   };
   /** The pages read their offers again as it closes: sooner, this would go with the row that opened it. */
   const close = () => {
-    if (phase.kind !== "review" && phase.kind !== "pays") readOffersAgain();
+    if (phase.kind !== "review" && phase.kind !== "pays" && phase.kind !== "warned") readOffersAgain();
     onClose();
   };
   /** An offer that changed: the pages read it again, and it shows as it is now. */
@@ -210,7 +247,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
     onClose();
   };
 
-  const txUrl = phase.kind === "done" || phase.kind === "pending" ? explorerTxUrl(bid.chainId, phase.txHash) : null;
+  const txUrl = phase.kind === "pending" ? explorerTxUrl(bid.chainId, phase.txHash) : null;
   const viewTransaction = txUrl ? (
     <DialogLinkButton variant="secondary" href={txUrl} target="_blank" rel="noreferrer">
       View transaction
@@ -220,6 +257,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
     review: "Cancel offer",
     working: "Cancel offer",
     pays: "Cancel offer",
+    warned: "Check your last try",
     pending: "Still confirming",
     unknown: viaRelay ? "Check your offer" : "Check your wallet",
     error: "Oops! Something went wrong",
@@ -232,7 +270,8 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
     unknown: "We couldn't tell whether the cancellation went out.",
     done: "Your offer was cancelled.",
   };
-  const row = <TokenAsset token={asset} price={price === null ? null : <ManaAmount wei={price} network={manaNetworkOf(bid.chainId)} />} />;
+  const row = <TokenAsset token={asset} price={usd !== null ? usdPrice(usd) : price === null ? null : <ManaAmount wei={price} network={manaNetworkOf(bid.chainId)} />} />;
+  const inDollars = usd === null ? null : <DialogHint testId="shop-cancel-offer-in-usd"><ShopManaLine network={manaNetworkOf(bid.chainId)}>{USD_OFFER_TEXT}</ShopManaLine></DialogHint>;
   // Doing nothing is free while the offer is open: it ends by itself.
   const avoid = isBidExpired(bid) ? null : <DialogHint>You can avoid the network fee by letting your offer expire on {formatDate(bid.expiresAt)}.</DialogHint>;
   const fee = <FeeRow label="Network fee" value={`Paid in ${gasTokenSymbol(bid.chainId as ChainId)} from your wallet`} testId="shop-cancel-offer-fee" />;
@@ -242,11 +281,12 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
         Keep offer
       </DialogButton>
       <DialogButton variant="primary" disabled={prepared.kind === "reading"} onClick={() => void cancel(paid ? "direct" : "gasless-only")}>
-        {phase.kind === "pays" ? "Pay the fee and cancel" : "Cancel offer"}
+        Cancel offer
       </DialogButton>
     </DialogCtas>
   );
 
+  if (others) return createPortal(<OthersWriteDialog title="Cancel offer" titled subject={tokenName(asset)} testId="shop-cancel-offer" busy={busy} asset={row} block={block} onClose={close} />, document.body);
   return createPortal(
     <DialogShell
       title={title[phase.kind]}
@@ -259,11 +299,12 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
       phase={phase.kind}
       status={status[phase.kind] ?? ""}
     >
-      {(phase.kind === "review" || phase.kind === "pays") && block ? <BlockedBody asset={row} block={block} onClose={close} testId="shop-cancel-offer-blocked" /> : null}
+      {(phase.kind === "review" || phase.kind === "pays" || phase.kind === "warned") && block ? <BlockedBody asset={row} block={block} onClose={close} testId="shop-cancel-offer-blocked" /> : null}
 
       {phase.kind === "review" && !block ? (
         <DialogBody testId="shop-cancel-offer-confirm">
           {row}
+          {inDollars}
           {relayed ? <FeeRow label="Network fee" value="No fee" testId="shop-cancel-offer-fee" /> : fee}
           {relayed ? null : avoid}
           {prepared.kind === "reading" ? <p role="status">Checking your offer…</p> : null}
@@ -296,13 +337,28 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
       {phase.kind === "working" ? <ProcessingBody text={working} /> : null}
 
       {phase.kind === "pays" && !block ? (
-        <DialogBody testId="shop-cancel-offer-pays">
+        <PayFeeBody
+          testId="shop-cancel-offer-pays"
+          chainId={bid.chainId as ChainId}
+          offer={phase.offer}
+          unavailable="Cancelling with no network fee isn't available right now, and nothing was sent."
+          onLater={close}
+          onFails={(error) => setPhase(cancelFailure(error, bid, !managed, false, inApp))}
+          readTimeoutMs={wait?.readTimeoutMs}
+          onEnds={() => setPhase({ kind: "review" })}
+          send={(from) => void cancel("direct", from, phase.offer.call.exit)}
+          after={avoid}
+        >
           {row}
-          <DialogWarning alert>Cancelling with no network fee isn&apos;t available right now, and nothing was sent. You can send it from your wallet and pay the fee on {network}.</DialogWarning>
-          {fee}
-          {avoid}
-          {ctas(true)}
-        </DialogBody>
+          {inDollars}
+        </PayFeeBody>
+      ) : null}
+
+      {phase.kind === "warned" && !block ? (
+        <TryAgainBody testId="shop-cancel-offer-warned" check={isBidTrade(bid) ? "items" : "offer"} exit={phase.exit} chainId={bid.chainId as ChainId} onClose={close} onRetry={() => void cancel(relayed ? "gasless-only" : "direct", undefined, phase.exit)} onEnds={() => setPhase({ kind: "review" })}>
+          {row}
+          {inDollars}
+        </TryAgainBody>
       ) : null}
 
       {phase.kind === "pending" ? (
@@ -334,7 +390,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
         </PendingBody>
       ) : null}
 
-      {phase.kind === "error" ? <ErrorBody headline="Your offer wasn't cancelled." message={phase.message} closeLabel={phase.closeLabel} onClose={close} onRetry={phase.retry ? () => setPhase({ kind: "review" }) : undefined} /> : null}
+      {phase.kind === "error" ? <ErrorBody headline={phase.headline ?? NOT_CANCELLED} message={phase.message} closeLabel={phase.closeLabel} onClose={close} onRetry={phase.retry ? () => setPhase({ kind: "review" }) : undefined} /> : null}
 
       {phase.kind === "done" ? (
         <TokenDoneBody testId="shop-cancel-offer-done" text="Your offer is no longer active. Your MANA stays in your account.">

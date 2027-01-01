@@ -40,10 +40,10 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 
 use super::chain_walk::{self, ChainNet, Cursor, INDEXER_NFT, INDEXER_SALES};
-use super::graph;
+use super::moderation::{Asset, Position, shown};
 use super::owned_items;
 use super::readers::{
-    self, GraphPage, Ttl, index_read_error as read_error, index_source_error, seconds_to_ms,
+    self, GraphPage, index_read_error as read_error, index_source_error, seconds_to_ms,
 };
 use super::wire::{
     ApiError, ChainId, InvalidParameterError, Network, Params, get_pagination_params,
@@ -83,7 +83,12 @@ pub struct BidFilters {
 pub struct Bid {
     pub id: String,
     pub bidder: String,
+    /// In wei: of MANA, or of dollars when `price_in_usd`.
     pub price: String,
+    /// Set on a stored bid priced in dollars (a new one is refused).
+    #[serde(rename = "priceInUsd", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub price_in_usd: Option<bool>,
     #[serde(rename = "createdAt")]
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub created_at: i64,
@@ -201,22 +206,26 @@ pub fn parse_filters(pairs: &[(String, String)]) -> Result<BidFilters, InvalidPa
     })
 }
 
-/// Mirror bids with their status at `$1` (now); the received asset is the
+/// Mirror bids with their status at `$1` (now): the chain's, before a
+/// cancellation this node holds or an expiry; the received asset is the
 /// nft or item bid on, the sent erc20 the price. A bid is read only as the
 /// shape its creation requires (`listings::validate_structure`): those two
-/// assets and no other, priced in MANA (`MANA_PRICE`).
+/// assets and no other, priced in MANA (`MANA_PRICE`, which also reads a
+/// stored bid in USD-pegged MANA, a price a bid posted to this node can't
+/// have). Only a read by bidder keeps such a bid ([`trades_rows`]).
 const TRADES_BIDS_SQL: &str = "SELECT t.id::text AS id, t.contract AS trade_contract_address, t.signer AS bidder, \
         (EXTRACT(EPOCH FROM t.created_at) * 1000)::bigint AS created_at, (EXTRACT(EPOCH FROM t.expires_at) * 1000)::bigint AS expires_at, \
-        upper(t.network) AS network, t.chain_id::bigint AS chain_id, sent_erc20.amount::text AS price, recv_erc721.token_id, \
-        COALESCE(recv_item.item_id, div(TOKEN_NUM, SHIFT::numeric)::text) AS item_id, \
+        upper(t.network) AS network, t.chain_id::bigint AS chain_id, sent_erc20.amount::text AS price, sent.asset_type = 2 AS price_in_usd, recv_erc721.token_id, \
+        COALESCE(recv_item.item_id, ITEM_OF_COPY::text) AS item_id, \
         recv.contract_address, COALESCE(recv.extra, '') AS fingerprint, \
         (recv_erc721.token_id IS NOT NULL AND NOT LAND_CONTRACT) AS uses_nft_owner, \
         (recv_erc721.token_id IS NOT NULL AND LAND_CONTRACT) AS uses_land_owner, \
         CASE WHEN recv_erc721.token_id IS NULL THEN COALESCE(i.creator, '') \
              WHEN LAND_CONTRACT THEN COALESCE(tr.owner, '') ELSE COALESCE(n.owner, '') END AS seller, \
-        CASE WHEN EXISTS (SELECT 1 FROM shop.trade_cancellations c WHERE c.target_hashed_signature = t.hashed_signature) THEN 'cancelled' \
-             WHEN CHAIN_STATUS IS NOT NULL THEN CHAIN_STATUS \
-             WHEN t.expires_at < $1 THEN 'cancelled' ELSE 'open' END AS status \
+        COALESCE(CHAIN_STATUS, \
+             CASE WHEN t.expires_at < $1 \
+                    OR EXISTS (SELECT 1 FROM shop.trade_cancellations c WHERE c.target_hashed_signature = t.hashed_signature) \
+                  THEN 'cancelled' ELSE 'open' END) AS status \
  FROM shop.trades t \
  JOIN shop.trade_assets sent ON sent.trade_id = t.id AND sent.direction = 'sent' AND sent.asset_type IN (1, 2) \
  JOIN shop.trade_assets_erc20 sent_erc20 ON sent_erc20.asset_id = sent.id \
@@ -224,7 +233,7 @@ const TRADES_BIDS_SQL: &str = "SELECT t.id::text AS id, t.contract AS trade_cont
  LEFT JOIN shop.trade_assets_erc721 recv_erc721 ON recv_erc721.asset_id = recv.id \
  LEFT JOIN shop.trade_assets_item recv_item ON recv_item.asset_id = recv.id \
  LEFT JOIN shop.items i ON i.contract_address = recv.contract_address AND i.network = lower(t.network) \
-      AND i.item_id = COALESCE(ITEM_NUM, div(TOKEN_NUM, SHIFT::numeric)) \
+      AND i.item_id = ITEM_NUM \
       AND i.chain_id = t.chain_id AND (t.chain_id IN (1, 137) OR i.testnet_verified) \
  LEFT JOIN shop.nft n ON recv_erc721.token_id IS NOT NULL AND NOT LAND_CONTRACT AND n.network = lower(t.network) AND n.contract_address = recv.contract_address \
       AND n.token_id = TOKEN_NUM \
@@ -264,7 +273,14 @@ fn trades_bids_scope(extra: &str) -> String {
         )
         .replace("COUNTED", &super::trades::counted_sql("t.", "$2"))
         .replace("SERVED_CHAIN", &super::catalog::served_chain_sql("t"))
-        .replace("SHIFT", super::catalog::ITEM_ID_SHIFT)
+        .replace(
+            "ITEM_OF_COPY",
+            &super::catalogue::item_of_copy_sql(
+                "lower(t.network)",
+                "recv.contract_address",
+                "TOKEN_NUM",
+            ),
+        )
         .replace(
             "TOKEN_NUM",
             &super::catalog::uint_or_null("recv_erc721.token_id"),
@@ -285,7 +301,14 @@ fn trades_bids_scope(extra: &str) -> String {
                 super::trade_events::unverifiable_sql("t")
             ),
         );
-    format!("SELECT * FROM ({sql}) b WHERE TRUE{extra}")
+    let shown = Asset::token_or_item(
+        "lower(b.network)",
+        "b.contract_address",
+        &super::catalog::uint_or_null("b.token_id"),
+        &super::catalog::uint_or_null("b.item_id"),
+    )
+    .and_shown_unless("b.status <> 'open'");
+    format!("SELECT * FROM ({sql}) b WHERE TRUE{shown}{extra}")
 }
 
 /// The mirror's bids of `f` at `now`, on `conn`.
@@ -308,6 +331,9 @@ pub(super) async fn trades_rows(
     if let Some(v) = &f.bidder {
         let p = next(&mut binds, v.to_lowercase());
         extra.push_str(&format!(" AND lower(b.bidder) = {p}"));
+    } else {
+        // This Shop accepts no bid priced in dollars, so only its bidder reads it, to cancel it.
+        extra.push_str(" AND NOT b.price_in_usd");
     }
     if let Some(v) = &f.contract_address {
         let p = next(&mut binds, v.to_lowercase());
@@ -317,9 +343,10 @@ pub(super) async fn trades_rows(
         let p = next(&mut binds, v.to_lowercase());
         extra.push_str(&format!(" AND lower(b.token_id) = {p}"));
     }
+    let mut item = None;
     if let Some(v) = &f.item_id {
         let p = next(&mut binds, v.to_lowercase());
-        extra.push_str(&format!(" AND lower(b.item_id) = {p}"));
+        item = Some(format!("lower(b.item_id) = {p}"));
     }
     if let Some(v) = &f.status {
         let p = next(&mut binds, v.clone());
@@ -344,6 +371,7 @@ pub(super) async fn trades_rows(
         let scope = trades_bids_scope(&format!("{extra} AND {ownership_filter}"));
         query(format!("SELECT EXISTS ({scope}) AS affected"), &binds)
     };
+    let asked = item.as_deref().unwrap_or("TRUE");
     let (ethereum, matic) = super::catalog::served_chains();
     if owned_items::walks_here(state) {
         for net in ChainNet::ALL {
@@ -360,8 +388,14 @@ pub(super) async fn trades_rows(
             if checked.is_some_and(|bounds| bounds.nft_rows_published) {
                 continue;
             }
+            // An Ethereum copy without a row has no item yet: it may be of the
+            // one asked. A Polygon token names its item.
+            let unknown = match net {
+                ChainNet::Ethereum => "b.item_id IS NULL AND b.seller = ''",
+                ChainNet::Matic => "FALSE",
+            };
             if !affected(&format!(
-                "lower(b.network) = '{}' AND b.uses_nft_owner",
+                "lower(b.network) = '{}' AND b.uses_nft_owner AND ({asked} OR ({unknown}))",
                 net.db_name()
             ))
             .fetch_one(&mut *conn)
@@ -395,13 +429,16 @@ pub(super) async fn trades_rows(
         && !books
             .iter()
             .any(|book| book.net == ChainNet::Ethereum && book.chain == ethereum)
-        && affected("b.uses_land_owner")
+        && affected(&format!("b.uses_land_owner AND {asked}"))
             .fetch_one(&mut *conn)
             .await
             .map_err(read_error)?
             .get::<bool, _>("affected")
     {
         readers::require_land_on(&mut *conn, state, ethereum).await?;
+    }
+    if let Some(item) = item {
+        extra.push_str(&format!(" AND {item}"));
     }
     if let Some(v) = &f.seller {
         let p = next(&mut binds, v.to_lowercase());
@@ -423,6 +460,7 @@ pub(super) async fn trades_rows(
                 id: r.get("id"),
                 bidder: r.get("bidder"),
                 price: r.get("price"),
+                price_in_usd: r.get::<bool, _>("price_in_usd").then_some(true),
                 created_at,
                 updated_at: created_at,
                 fingerprint: r.get("fingerprint"),
@@ -489,6 +527,7 @@ fn bid_from_graph(b: &Value, network: Network, chain_id: ChainId) -> Bid {
         id: readers::str_of(b, "id"),
         bidder: readers::str_of(b, "bidder"),
         price: readers::str_of(b, "price"),
+        price_in_usd: None,
         created_at: ms("createdAt"),
         updated_at: ms("updatedAt"),
         fingerprint: readers::str_of(b, "fingerprint"),
@@ -508,59 +547,56 @@ fn bid_from_graph(b: &Value, network: Network, chain_id: ChainId) -> Bid {
     }
 }
 
-async fn legacy_leg(
-    state: &MarketplaceState,
-    f: &BidFilters,
-    window: i64,
-    now_ms: i64,
-) -> Result<(Vec<Bid>, i64), Response> {
-    let networks = match f.network {
-        Some(n) => vec![n.graph()],
-        None => vec![graph::Network::Ethereum, graph::Network::Matic],
-    };
-    graph_leg(state, f, window, networks, now_ms).await
-}
-
 /// Native legacy bids refer to NFTs, and the unsupported networks have
 /// no bid rows on either legacy source.
 fn legacy_bids_possible(f: &BidFilters) -> bool {
     f.item_id.is_none() && !f.network_db_filter.as_ref().is_some_and(|n| n.is_empty())
 }
 
-/// The subgraph reader's legacy bids of `networks` unexpired at `now_ms`
-/// over the merged window and their capped total (a node that does not walk
-/// the indexes).
-async fn graph_leg(
+/// The subgraph reader's legacy bids unexpired at `now_ms` over the merged
+/// window and their capped total, as `orders::legacy_leg` (a node that does
+/// not walk the indexes).
+async fn legacy_leg(
     state: &MarketplaceState,
     f: &BidFilters,
     window: i64,
-    networks: Vec<graph::Network>,
     now_ms: i64,
 ) -> Result<(Vec<Bid>, i64), Response> {
     if !legacy_bids_possible(f) {
         return Ok((Vec::new(), 0));
     }
+    let sources = readers::require_networks(state, f.network.map(|n| n.graph()))?;
     let where_ = legacy_where(f, now_ms);
     let (order_by, direction) = legacy_order(f.sort_by);
-    let mut rows = Vec::new();
+    let page = GraphPage {
+        entity: "bids",
+        filter_type: "Bid_filter",
+        fields: BID_FIELDS,
+        where_: where_.clone(),
+        order_by,
+        direction,
+        first: 0,
+        skip: 0,
+    };
+    // A walking node reads its bids from the book; this leg labels the
+    // network's own chain.
+    let read = |network, row: &Value| {
+        let wire = Network::from(network);
+        let bid = bid_from_graph(row, wire, wire.chain_id());
+        readers::unexpired_at(bid.expires_at, now_ms).then_some(bid)
+    };
+    let open = |bid: &Bid| {
+        (bid.status == "open").then_some(())?;
+        Some((
+            bid.network.db_name(),
+            bid.contract_address.to_lowercase(),
+            bid.token_id.clone()?,
+        ))
+    };
+    let (rows, hidden) =
+        readers::shown_rows(state, "/v1/bids", &sources, &page, window, read, open).await?;
     let mut total = 0;
-    for network in networks {
-        let Some(url) = network.url(&state.index) else {
-            continue;
-        };
-        let page = GraphPage {
-            entity: "bids",
-            filter_type: "Bid_filter",
-            fields: BID_FIELDS,
-            where_: where_.clone(),
-            order_by,
-            direction,
-            first: 0,
-            skip: 0,
-        };
-        let got = readers::top_rows(state, network, url, Ttl::S30, &page, window)
-            .await
-            .map_err(|e| readers::upstream_failed("/v1/bids", &e))?;
+    for (network, url) in sources {
         total += readers::count_to(
             state,
             network,
@@ -572,16 +608,9 @@ async fn graph_leg(
         )
         .await
         .map_err(|e| readers::upstream_failed("/v1/bids", &e))?;
-        let wire = Network::from(network);
-        // A walking node reads its bids from the book; this leg labels the
-        // network's own chain.
-        rows.extend(
-            got.iter()
-                .map(|b| bid_from_graph(b, wire, wire.chain_id()))
-                .filter(|bid| readers::unexpired_at(bid.expires_at, now_ms)),
-        );
     }
-    Ok((rows, total))
+    let held = super::casts::len_i64(rows.len());
+    Ok((rows, held.max(total - hidden)))
 }
 
 /// Whether this node serves its legacy bids from the sales index: it walks
@@ -1145,8 +1174,9 @@ async fn book_rows(
     let seller_now = book.seller_now(bounds, &stored_seller_stands);
     // A bid can lack a seller if the fold stored none, a rewind requires a
     // recheck, or its creation lies beyond the shared branch.
+    let bids = shown(Position::Bid);
     let unknown = format!(
-        "SELECT (SELECT {} FROM shop.nft_bid b WHERE {scope} AND {} \
+        "SELECT (SELECT {} FROM {bids} b WHERE {scope} AND {} \
            AND (b.seller IS NULL OR NOT {stored_seller_stands}) AND {seller_now} IS NULL LIMIT 1) AS waits_on",
         book.waits_on(),
         book.catalogued(true),
@@ -1177,7 +1207,7 @@ async fn book_rows(
         "SELECT b.contract_address || '-' || b.token_id::text || '-' || b.bidder AS id, b.bidder, b.price, \
                 b.created_at, b.updated_at, b.status, {seller_now} AS seller, b.contract_address, b.expires_at, \
                 b.token_id::text AS token_id, b.bid_id, b.updated_block, {fingerprint} AS fingerprint \
-         FROM shop.nft_bid b WHERE {scope} AND {}",
+         FROM {bids} b WHERE {scope} AND {}",
         book.catalogued(false)
     );
     let rows = bind_all(
@@ -1210,6 +1240,7 @@ async fn book_rows(
                 id: r.get("id"),
                 bidder: r.get("bidder"),
                 price: r.get("price"),
+                price_in_usd: None,
                 created_at: seconds_to_ms(r.get("created_at")),
                 updated_at: seconds_to_ms(r.get("updated_at")),
                 fingerprint: r.get("fingerprint"),
@@ -1357,6 +1388,7 @@ mod tests {
             id: "7f7b021a-9207-4868-9543-722fbc674787".to_string(),
             bidder: "0x57d1721f6223eb434e20f5b4a88e494008ea0542".to_string(),
             price: "200000000000000000000".to_string(),
+            price_in_usd: None,
             created_at: 1_782_326_697_937,
             updated_at: 1_782_326_697_937,
             fingerprint: "".to_string(),
@@ -1383,6 +1415,7 @@ mod tests {
             id: "legacy-1".to_string(),
             bidder: "0xabc".to_string(),
             price: "1".to_string(),
+            price_in_usd: None,
             created_at: 1,
             updated_at: 2,
             fingerprint: "0xf".to_string(),

@@ -406,7 +406,8 @@ export function initializeWorkspace(services: Services) {
   }
 
   /**
-   * Duplicates a project directory, creating a copy with a modified title.
+   * Duplicates a project directory, creating a copy with a modified title, and adds the copy
+   * to the user's workspace configuration.
    *
    * @param _path - The path of the directory to be duplicated.
    * @returns A Promise that resolves to the duplicated Project.
@@ -423,6 +424,14 @@ export function initializeWorkspace(services: Services) {
     await copyInfo.setAll(info as ProjectInfo);
     scene.display = { ...scene.display, title: available.name };
     await fs.writeFile(path.join(available.path, 'scene.json'), JSON.stringify(scene, null, 2));
+
+    await config.setConfig(config => {
+      // Still stored when an earlier copy's folder was deleted outside the app.
+      if (!config.workspace.paths.includes(available.path)) {
+        config.workspace.paths.push(available.path);
+      }
+    });
+
     const project = await getProject({ path: available.path });
     return project;
   }

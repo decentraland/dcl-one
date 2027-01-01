@@ -2115,7 +2115,7 @@ async fn world_lobby_successful_churn_keeps_no_address_history() {
     for _ in 0..1000 {
         state
             .moderation
-            .remove_admin("scene", &target, Some(room))
+            .remove_admin("scene", &target, Some(room), None)
             .await
             .unwrap();
         state
@@ -2126,7 +2126,7 @@ async fn world_lobby_successful_churn_keeps_no_address_history() {
     }
     state
         .moderation
-        .remove_admin("scene", &target, Some(room))
+        .remove_admin("scene", &target, Some(room), None)
         .await
         .unwrap();
     super::super::room_metadata::project(&state, room, None)

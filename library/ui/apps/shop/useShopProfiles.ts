@@ -3,6 +3,7 @@
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
+import { batched } from "../../../web-core/batched";
 import { fetchCommunityProfiles, type MemberProfile } from "../../../web-core/catalyst/memberProfiles";
 import { shortAddress } from "../../../shop/model/address";
 import { isSaleActive, saleTimeLeft, type SaleInfo } from "../../../shop/discovery/lib/sale";
@@ -62,31 +63,12 @@ export function useProfile(address: string | null | undefined): CreatorProfile |
   return address ? (profiles[address.toLowerCase()] ?? null) : null;
 }
 
-const PROFILE_BATCH_MS = 10;
-let profileQueue: Map<string, Array<{ resolve: (p: CreatorProfile | null) => void; reject: (e: unknown) => void }>> = new Map();
-let profileFlush: ReturnType<typeof setTimeout> | null = null;
-
-function batchedProfile(address: string): Promise<CreatorProfile | null> {
-  return new Promise((resolve, reject) => {
-    const waiters = profileQueue.get(address) ?? [];
-    waiters.push({ resolve, reject });
-    profileQueue.set(address, waiters);
-    profileFlush ??= setTimeout(() => {
-      profileFlush = null;
-      const batch = profileQueue;
-      profileQueue = new Map();
-      fetchCommunityProfiles([...batch.keys()]).then(
-        (profiles) => {
-          rememberProfiles([...batch.keys()], profiles);
-          for (const [addr, ws] of batch) for (const w of ws) w.resolve(profiles[addr] ?? null);
-        },
-        (error) => {
-          for (const ws of batch.values()) for (const w of ws) w.reject(error);
-        },
-      );
-    }, PROFILE_BATCH_MS);
-  });
-}
+/** One account's profile: a page's cards each ask for their own, and one read answers them. */
+const batchedProfile = batched(async (addresses) => {
+  const profiles = await fetchCommunityProfiles(addresses);
+  rememberProfiles(addresses, profiles);
+  return new Map(Object.entries(profiles));
+});
 
 const creatorAddress = (address: string | null | undefined) => (address && /^0x[0-9a-fA-F]{40}$/.test(address) ? address.toLowerCase() : null);
 

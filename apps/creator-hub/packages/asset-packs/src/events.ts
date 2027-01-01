@@ -7,6 +7,13 @@ const triggers = new Map<Entity, Emitter<Record<TriggerType, void>>>();
 
 const actions = new Map<Entity, Emitter<Record<string, ActionPayload<ActionType>>>>();
 
+export const hasEvents = (entity: Entity) => triggers.has(entity) || actions.has(entity);
+
+export function forgetEvents(entity: Entity) {
+  triggers.delete(entity);
+  actions.delete(entity);
+}
+
 export function getTriggerEvents(entity: Entity) {
   if (!triggers.has(entity)) {
     triggers.set(entity, createEmitter());

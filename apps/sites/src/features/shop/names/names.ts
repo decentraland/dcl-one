@@ -18,7 +18,10 @@
 
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { creditOrigin } from "@shop/credits/credits";
-import { assertReviewLive, type ReviewToken } from "@shop/model/review";
+import { noteEndedCredits } from "@shop/credits/endedCredits";
+import { noteSpentCredits } from "@shop/credits/spentCredits";
+import { pageLocalStorage } from "@web-core/pageStorage";
+import { assertReviewLive, ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import type { Hex } from "viem";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
@@ -27,14 +30,16 @@ import { type ShopClient } from "@shop/api/shop";
 import type { AuthorizedCredit, CreditAuthorization } from "@shop/api/types";
 import { CHAIN, type ChainId } from "@shop/model/chain";
 import { manaUsdCentsCeil, type ManaUsdRate, type ManaWei, type UsdCents } from "@shop/model/money";
-import { requireChain } from "@shop/checkout/chain/wallet-network";
+import { requireChain, wasRefusedBeforeWallet, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
+import { isWalletRefusal } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
-import { isGaslessUnavailable } from "@shop/checkout/chain/metatx";
+import { isGaslessUnavailable, isSignatureDeclined, provedNotSent } from "@shop/checkout/chain/metatx";
 import { relayMetaTransaction } from "@/data/lib/shop/checkout/chain/metatx";
 import { shopChainReader, type ChainReader as ShopChainReader } from "@/data/lib/shop/checkout/chain/rpc";
 import { landChainId } from "@/data/lib/shop/land-chain";
 import { landNetwork } from "@shop/land/contracts";
 import {
+  AccountChangedError,
   encodeCall,
   ensureAllowance,
   hasEnded,
@@ -123,6 +128,11 @@ export class NameSettlementUnknownError extends Error {
     super("We couldn't confirm whether the purchase went through.");
   }
 }
+
+/** What purchases with Credits failed with while they may still go through. */
+const undecided = new WeakSet<object>();
+/** Whether the purchase with Credits that failed with `e` may still go through, or spent them: nobody knows they come back. */
+export const creditsUndecided = (e: unknown): boolean => typeof e === "object" && e !== null && undecided.has(e);
 
 /** The Polygon chain the credits of an Ethereum NAME network settle on. */
 export function creditsChainFor(ethereumChainId: ChainId): ChainId {
@@ -303,7 +313,23 @@ export type NameRegistrationStage = "preparing" | "awaiting-confirmation" | "con
  */
 export type NameRegistrationResult =
   | { status: "registered"; originTxHash: string; destinationTxHash: string | null }
-  | { status: "unconfirmed" | "pending"; originTxHash: string };
+  /** `creditId`: the credit it was paid with, for whoever finds it done later. */
+  | { status: "unconfirmed" | "pending"; originTxHash: string; creditId: string };
+
+/** The credit names another Credits manager than the Shop's on its chain. Nothing was asked of the wallet. */
+export class CreditsManagerMismatchError extends Error {
+  override name = "CreditsManagerMismatchError";
+  constructor() {
+    super("This credit names a Credits manager the Shop does not know, so nothing was sent. Refresh the page and review it again.");
+  }
+}
+
+/** The Shop's Credits manager on `chainId`, when `manager` is that contract; any other address is refused. */
+function knownCreditsManager(chainId: ChainId, manager: string) {
+  const known = requireContracts(chainId).creditsManager;
+  if (!known || known.address.toLowerCase() !== manager.toLowerCase()) throw new CreditsManagerMismatchError();
+  return known;
+}
 
 /** Submits the useCredits call; the default is the buyer's own wallet on Polygon (the buyer pays gas). */
 export type UseCreditsSubmitter = (req: { chainId: ChainId; manager: string; buyer: string; args: NameUseCreditsArgs; review: ReviewToken }) => Promise<string>;
@@ -322,8 +348,7 @@ export function relayedUseCreditsSubmitter(
   opts: { reader?: ShopChainReader; relayerUrl?: string; fetchImpl?: typeof fetch } = {},
 ): UseCreditsSubmitter {
   return async ({ chainId, manager, buyer, args, review }) => {
-    const known = requireContracts(chainId).creditsManager;
-    if (!known || known.address.toLowerCase() !== manager.toLowerCase()) throw new Error("This credit names a Credits manager the Shop does not know.");
+    const known = knownCreditsManager(chainId, manager);
     try {
       const { txHash } = await relayMetaTransaction({
         provider,
@@ -395,6 +420,7 @@ export async function registerNameWithUsdCredits(input: RegisterWithCreditsInput
   if (input.creditsCents <= 0) throw new Error("A NAME is paid with at least one Credit.");
   let salt: string | null = null;
   let origin: "unsent" | "sent" | "unobservable" = "unsent";
+  let asked = false;
   progress("preparing");
   try {
     assertReviewLive(input.review);
@@ -404,6 +430,8 @@ export async function registerNameWithUsdCredits(input: RegisterWithCreditsInput
     const route = await fetchNameCreditRoute(input.name, { chainId, provider: input.route ?? "across", creditId: salt, client });
     // The credit is signed only with its route: it comes back with it, and must be the one authorized above.
     const credit = routeCredit(authorized.credit, route);
+    // Whoever submits it, the wallet approves MANA to, and calls, only the Shop's own manager on this chain.
+    knownCreditsManager(chainId, credit.contract);
     if (!payingWithMana && BigInt(authorized.maxCreditedValue) < NAME_PRICE_WEI) throw new Error("Credit under-sized for the name price");
     if (payingWithMana) {
       const gap = NAME_PRICE_WEI - BigInt(authorized.credit.availableAmount);
@@ -425,6 +453,7 @@ export async function registerNameWithUsdCredits(input: RegisterWithCreditsInput
     const args = buildNameUseCreditsArgs(credit, route);
     const submit = input.submit ?? walletUseCreditsSubmitter(input.provider);
     let originTxHash: string;
+    asked = true;
     try {
       originTxHash = await submit({ chainId, manager: authorized.credit.contract, buyer, args, review: input.review });
     } catch (e) {
@@ -442,18 +471,27 @@ export async function registerNameWithUsdCredits(input: RegisterWithCreditsInput
     try {
       await waitForReceipt(input.provider, originTxHash, input.wait);
     } catch (e) {
-      if (e instanceof TxPendingError) return { status: "unconfirmed", originTxHash };
+      if (e instanceof TxPendingError) return { status: "unconfirmed", originTxHash, creditId: salt };
       throw e;
     }
-    if ((input.route ?? "across") !== "across") return { status: "pending", originTxHash };
+    if ((input.route ?? "across") !== "across") return { status: "pending", originTxHash, creditId: salt };
     progress("registering");
     const across = await pollAcrossNameStatus(originTxHash, { ...input.acrossPoll, originChainId: chainId });
-    if (across.status === "pending") return { status: "pending", originTxHash };
-    if (across.status === "filled" && across.actionsSucceeded === null) return { status: "pending", originTxHash };
+    if (across.status === "pending") return { status: "pending", originTxHash, creditId: salt };
+    if (across.status === "filled" && across.actionsSucceeded === null) return { status: "pending", originTxHash, creditId: salt };
     if (across.status !== "filled" || across.actionsSucceeded !== true) throw new NameNotRegisteredError();
+    noteSpentCredits(pageLocalStorage(), buyer, [salt]);
     return { status: "registered", originTxHash, destinationTxHash: across.destinationTxHash };
   } catch (e) {
-    if (salt && origin === "unsent") await client.authorizations.cancel({ salts: [salt] }).catch(() => {});
+    let ended = !salt;
+    if (salt && origin === "unsent") {
+      // Once the wallet was asked, only an answer that proves it wasn't sent says that it can't buy any more.
+      const unasked = !asked || e instanceof WrongNetworkError || e instanceof AccountChangedError || e instanceof ReviewEndedError || wasRefusedBeforeWallet(e);
+      ended = unasked || isWalletRefusal(e) || isSignatureDeclined(e) || provedNotSent(e);
+      if (ended) noteEndedCredits([salt]);
+      await client.authorizations.cancel({ salts: [salt] }).catch(() => {});
+    }
+    if (!ended && typeof e === "object" && e !== null) undecided.add(e);
     throw e;
   }
 }

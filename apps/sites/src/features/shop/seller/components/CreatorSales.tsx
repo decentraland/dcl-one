@@ -8,11 +8,14 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
 
-import { Button, Chip, EmptyState, FieldError, GeneralVerified, InputWebCreatorTools, Modal, WebSelect } from "@dcl/one-ui";
+import { Alert, Button, Chip, EmptyState, FieldError, GeneralVerified, InputWebCreatorTools, Modal, WebSelect } from "@dcl/one-ui";
+import { answersWarning } from "@shop/checkout/lib/last-try";
 import type { ChainId } from "@shop/model/chain";
 import { CENTS_PER_CREDIT, COUPON_PPM, creditsCeil, discountedCents, usdCents } from "@shop/model/money";
 import { dataUnavailable } from "@shop/market/lib/api";
+import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { formatDate, LoadFailure, Loading, useShopProvider, useSignsInApp, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
+import { retryOf, warningText } from "../../market/components/tryAgain";
 import { useCreatorSales } from "../hooks";
 import {
   createCollectionSale,
@@ -83,6 +86,7 @@ export function SellerDiscountModal({
   const [pct, setPct] = useState(20);
   const [days, setDays] = useState(7);
   const [cap, setCap] = useState("");
+  const { account } = useShopWallet();
   const write = useWrite(false, { flow: "creator_discount", chainId });
   // The review belongs to the collection (and chain) it was made for: a page that swaps or loses the collection, even
   // for a moment, sends the creator back to the form, and a review never comes back for a collection that returns.
@@ -166,7 +170,7 @@ export function SellerDiscountModal({
     const sale = shown;
     setSubmitted(sale);
     void write.run(inApp ? "Signing the discount…" : "Sign the discount in your wallet…", "Discount started.", async (progress, review) => {
-      const payload = await createCollectionSale({ provider, review, chainId, collections: [sale.contractAddress], discountPct: sale.pct, endsAtMs: sale.endsAtMs, uses: sale.cap ? Number(sale.cap) : undefined });
+      const payload = await createCollectionSale({ provider, review, account: account ?? undefined, chainId, collections: [sale.contractAddress], discountPct: sale.pct, endsAtMs: sale.endsAtMs, uses: sale.cap ? Number(sale.cap) : undefined });
       progress("Publishing the discount…");
       try {
         const published = await postCoupon(payload, review);
@@ -174,7 +178,7 @@ export function SellerDiscountModal({
         return published.id;
       } catch (e) {
         const outage = dataUnavailable(e);
-        if (outage) throw new Error("Discounts are not available on this node yet: its coupons index is still being built. Nothing was published.", { cause: e });
+        if (outage) throw new Error("Discounts are not available right now. Nothing was published.", { cause: e });
         throw e;
       }
     });
@@ -238,8 +242,8 @@ export function SellerDiscountModal({
                 {example !== null && !problem ? (
                   <p className={styles.note} data-testid="shop-sale-preview">
                     {salePrice(example, pct) < example
-                      ? `Example: an item priced ${example} credits sells for ${salePrice(example, pct)} credits while the discount runs.`
-                      : `An item priced ${example} credits would still sell for the same price: prices are whole Credits, so pick a bigger discount.`}
+                      ? `Example: an item priced ${t("assetCard.credits", { count: example })} sells for ${t("assetCard.credits", { count: salePrice(example, pct) })} while the discount runs.`
+                      : `An item priced ${t("assetCard.credits", { count: example })} would still sell for the same price: prices are whole Credits, so pick a bigger discount.`}
                   </p>
                 ) : null}
                 {problem ? <FieldError>{PROBLEM_TEXT[problem]}</FieldError> : null}
@@ -276,9 +280,14 @@ export function SellerDiscountModal({
 function SaleRow({ sale, names }: { sale: CreatorSale; names: Record<string, string> }) {
   const qc = useQueryClient();
   const provider = useShopProvider();
+  // An email account can't end one yet: it isn't shown a button that does nothing.
+  const byEmail = useShopWallet().session.kind === "web2";
   const write = useWrite(false, { flow: "end_sale", chainId: sale.chainId });
   const status = liveSaleStatus(sale);
   const live = status === "active" || status === "scheduled";
+  // An earlier try to end it may still go through: the row says so, and only then may it be pressed again.
+  const exit = write.state.kind === "failed" ? retryOf(write.state.error) : null;
+  const warnedAt = useMemo(() => (exit ? Date.now() : 0), [exit]);
   return (
     <li className="mk-row" data-testid="shop-creator-sale" data-collections={sale.collections.map((c) => c.toLowerCase()).join(",")} data-status={status}>
       <div className="mk-row__main">
@@ -291,25 +300,32 @@ function SaleRow({ sale, names }: { sale: CreatorSale; names: Record<string, str
         </span>
       </div>
       <span className="mk-badge">{status}</span>
-      {live ? (
+      {live && !byEmail ? (
         <Button
           size="sm"
           variant="secondary"
           disabled={!provider || write.busy || write.state.kind === "done"}
           onClick={() =>
+            answersWarning(warnedAt) &&
             void write.run("Confirm in your wallet…", "Ended.", async (_progress, review) => {
               const hash = await endSale({ provider: provider!, review, sale });
               await qc.invalidateQueries({ queryKey: ["creator-sales"] });
               return hash;
-            })
+            }, exit ?? undefined)
           }
         >
-          End now
+          {exit ? "Try again" : "End now"}
         </Button>
       ) : (
         <span />
       )}
-      <WriteStatus state={write.state} />
+      {exit ? (
+        <Alert className="mk-write" tone="warning" role="alert">
+          {warningText(exit, false, "fee")}
+        </Alert>
+      ) : (
+        <WriteStatus state={write.state} />
+      )}
     </li>
   );
 }

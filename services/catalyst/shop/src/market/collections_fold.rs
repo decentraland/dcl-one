@@ -32,7 +32,6 @@ use super::collections_index::{
     KIND_SET_APPROVED, KIND_SET_EDITABLE, KIND_SET_GLOBAL_MANAGER, KIND_SET_GLOBAL_MINTER,
     KIND_SET_ITEM_MINTER, KIND_UPDATE_ITEM_DATA, Seed,
 };
-use super::sales_index::STORE_MATIC;
 
 pub const WEARABLE_V2: &str = "wearable_v2";
 pub const SMART_WEARABLE_V1: &str = "smart_wearable_v1";
@@ -317,6 +316,28 @@ fn decimal(v: &Option<String>) -> Option<U256> {
 
 /// The mainnet catalogue's base of an item's thumbnail, as the subgraph writes it.
 pub const IMAGE_BASE: &str = "https://peer.decentraland.org/lambdas/collections/contents";
+/// The same base of the Amoy catalogue.
+pub const IMAGE_BASE_AMOY: &str = "https://peer.decentraland.zone/lambdas/collections/contents";
+
+/// An item's picture as this node answers it: the thumbnail the catalogue
+/// stored under [`IMAGE_BASE`] or [`IMAGE_BASE_AMOY`] on the configured
+/// catalyst (`SHOP_ITEM_IMAGE_BASE_URL`), at the same path. Any other
+/// address, and every one without that setting, comes back as it is.
+pub fn item_image_url(base: Option<&str>, image: String) -> String {
+    let item = |peer: &str| {
+        let pointer = image
+            .strip_prefix(peer)?
+            .strip_prefix('/')?
+            .strip_suffix("/thumbnail")?;
+        (!pointer.is_empty() && !pointer.contains(['/', '?', '#'])).then_some(pointer)
+    };
+    match (base, item(IMAGE_BASE).or_else(|| item(IMAGE_BASE_AMOY))) {
+        (Some(base), Some(pointer)) => {
+            format!("{base}/lambdas/collections/contents/{pointer}/thumbnail")
+        }
+        _ => image,
+    }
+}
 
 impl CollectionState {
     fn item(&mut self, id: Option<U256>) -> Result<Option<&mut ItemState>, NeedsReplay> {
@@ -332,7 +353,7 @@ impl CollectionState {
         let id = decimal(&e.item_id);
         let position = (e.block_number, e.log_index);
         let t = e.block_time;
-        let store = STORE_MATIC;
+        let store = self.factories.store;
         match e.kind {
             KIND_ADD_ITEM => {
                 let Some(id) = id else { return Ok(()) };
@@ -471,7 +492,7 @@ impl CollectionState {
     fn rows(self) -> (CollectionRow, Vec<ItemRow>) {
         let factories = self.factories;
         let urn = factories.collection_urn(&self.contract);
-        let store = STORE_MATIC;
+        let store = factories.store;
         let (creator, approved, store_global) =
             (self.creator.clone(), self.approved, self.store_global);
         let items = self
@@ -707,6 +728,7 @@ mod tests {
     )]
 
     use super::super::collections_index::{AMOY, POLYGON};
+    use super::super::sales_index::STORE_MATIC;
     use super::*;
     use crate::chain_index::rpc::RpcLog;
 
@@ -1069,6 +1091,28 @@ mod tests {
         let (c, _) = folded(events);
         assert_eq!(c.minters, [MINTER, OTHER], "in address order");
         assert_eq!(c.managers, [OTHER]);
+    }
+
+    /// A chain's rows follow its own store, and no other chain's.
+    #[test]
+    fn the_store_is_the_folded_chains() {
+        let mut events = created(10);
+        events.extend([
+            add(11, 0, HAT),
+            item_minter(
+                12,
+                0,
+                "0xe36abc9ec616c83caaa386541380829106149d68",
+                U256::MAX,
+            ),
+        ]);
+        for (factories, on_sale) in [(AMOY, true), (POLYGON, false)] {
+            let read = seed(1);
+            let (_, items) =
+                fold(factories, C, &events, Some(&read), &HashMap::new(), 1_000).unwrap();
+            assert_eq!(items[0].search_is_store_minter, on_sale);
+            assert_eq!(items[0].first_listed_at, on_sale.then_some(1_012));
+        }
     }
 
     /// Intended difference: the store sells an item while it is a global
@@ -1462,6 +1506,34 @@ mod tests {
                 .unwrap(),
             );
             named(resume(factories, c, items, &[issue(5, 3, MINTER)]).unwrap());
+        }
+    }
+
+    #[test]
+    fn only_a_stored_item_thumbnail_moves_to_the_configured_catalyst() {
+        let node = Some("https://node.example.org");
+        let urn = "urn:decentraland:amoy:collections-v2:0xaaa:1";
+        for peer in [IMAGE_BASE, IMAGE_BASE_AMOY] {
+            let stored = format!("{peer}/{urn}/thumbnail");
+            assert_eq!(item_image_url(None, stored.clone()), stored);
+            assert_eq!(
+                item_image_url(node, stored),
+                format!("https://node.example.org/lambdas/collections/contents/{urn}/thumbnail")
+            );
+        }
+        let path = format!("lambdas/collections/contents/{urn}/thumbnail");
+        for other in [
+            String::new(),
+            "/v1/parcels/1/2/map.png".to_string(),
+            format!("https://peer.example/{path}"),
+            format!("https://peer.decentraland.org.example/{path}"),
+            format!("{IMAGE_BASE}/{urn}/image"),
+            format!("{IMAGE_BASE}/{urn}/thumbnail?width=80"),
+            format!("{IMAGE_BASE}/a/{urn}/thumbnail"),
+            format!("{IMAGE_BASE}//thumbnail"),
+            "https://peer.decentraland.org/content/contents/bafy".to_string(),
+        ] {
+            assert_eq!(item_image_url(node, other.clone()), other);
         }
     }
 }

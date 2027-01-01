@@ -209,6 +209,25 @@ describe('resolveWritableWithin', () => {
     },
   );
 
+  it('should resolve the unsaved edits of a level, but not a link to another file', async () => {
+    await fs.mkdir(path.join(base, '.editor', 'levels'), { recursive: true });
+    await fs.writeFile(path.join(base, '.editor', 'project.json'), '{}');
+    await fs.symlink(
+      path.join(base, '.editor', 'project.json'),
+      path.join(base, '.editor', 'levels', 'gate.json'),
+    );
+
+    await expect(resolveWritableWithin(base, '.editor/levels/door.json')).resolves.toBe(
+      path.join(base, '.editor', 'levels', 'door.json'),
+    );
+    await expect(resolveWritableWithin(base, '.editor/levels/gate.json')).rejects.toThrow(
+      /cannot modify/,
+    );
+    await expect(resolveWritableWithin(base, '.editor/project.json')).rejects.toThrow(
+      /cannot modify/,
+    );
+  });
+
   it('should refuse a file reached through a link inside the project', async () => {
     await fs.symlink(path.join(base, 'package.json'), path.join(base, 'assets', 'config.json'));
     await fs.symlink(path.join(base, 'node_modules'), path.join(base, 'assets', 'deps'));

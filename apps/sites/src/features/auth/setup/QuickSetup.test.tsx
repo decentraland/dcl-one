@@ -14,6 +14,8 @@ vi.hoisted(() => {
     $RefreshSig$: () => (type: unknown) => type,
   });
 });
+const tracker = vi.hoisted(() => ({ termsAccepted: vi.fn(), avatarSaved: vi.fn() }));
+vi.mock("../telemetry", () => ({ useAuthTracker: () => tracker }));
 vi.mock("@/data/lib/auth/session", () => ({ getIdentity: vi.fn() }));
 vi.mock("@web-core/newsletter", () => ({ subscribeSiteNewsletter: vi.fn() }));
 vi.mock("@/data/lib/catalyst/initial-profile", async original => ({
@@ -67,6 +69,18 @@ it("recovers a failed read without writing over an existing profile", async () =
   expect(saveInitialProfile).not.toHaveBeenCalled();
 });
 
+it("names each body type and shows an avatar of the chosen one", async () => {
+  vi.mocked(starterAvatars).mockResolvedValue([starter, { ...starter, body: "BaseFemale", image: "/feminine.png" }]);
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  render(<QuickSetup target={target} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Body type A" }));
+  expect(screen.getByRole("menuitemradio", { name: "Body type A" }).getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "Body type B" }));
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Body type B" }));
+  expect(screen.getByAltText("Your avatar").getAttribute("src")).toBe("/feminine.png");
+});
+
 it("requires a valid name and consent before publishing once", async () => {
   render(<QuickSetup target={target} />);
   const field = await screen.findByLabelText("Display name");
@@ -81,6 +95,21 @@ it("requires a valid name and consent before publishing once", async () => {
   expect(saveInitialProfile).toHaveBeenCalledExactlyOnceWith(identity, null, starter, "Ada123");
   expect(subscribeSiteNewsletter).not.toHaveBeenCalled();
   expect(replace).toHaveBeenCalledWith(target);
+});
+
+it("reports the accepted terms and the saved avatar once the profile is saved, and neither when it is not", async () => {
+  vi.mocked(saveInitialProfile).mockRejectedValueOnce(new Error("timeout"));
+  render(<QuickSetup target={target} />);
+  fireEvent.change(await screen.findByLabelText("Display name"), { target: { value: "Ada" } });
+  fireEvent.click(screen.getByLabelText(/I agree/));
+  fireEvent.click(screen.getByText("Create profile"));
+  fireEvent.click(await screen.findByText("Check again"));
+  expect(tracker.termsAccepted).not.toHaveBeenCalled();
+  expect(tracker.avatarSaved).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByText("Create profile"));
+  await waitFor(() => expect(replace).toHaveBeenCalledWith(target));
+  expect(tracker.termsAccepted).toHaveBeenCalledOnce();
+  expect(tracker.avatarSaved).toHaveBeenCalledExactlyOnceWith(starter.avatar);
 });
 
 it("keeps the name across a failed publish and separates newsletter failure from profile success", async () => {

@@ -790,6 +790,28 @@ describe('ChatView draft prompt', () => {
 
       expect(onSend).toHaveBeenCalledExactlyOnceWith('add a door', undefined);
     });
+
+    it('should wait for a turn in another scene, keep the message and say why', () => {
+      const onSend = vi.fn();
+      const { update } = renderChat({ onSend, busyElsewhere: true, recording: pending });
+
+      fireEvent.change(composer(), { target: { value: 'add a door' } });
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+
+      expect(onSend).not.toHaveBeenCalled();
+      expect(composer().value).toBe('add a door');
+      expect(screen.getByRole('status').textContent).toContain(en.editor.ai.busy_elsewhere);
+      expect(screen.queryByRole('button', { name: en.editor.ai.stop })).toBeNull();
+      expect(screen.getByRole('button', { name: en.editor.ai.send })).toHaveProperty(
+        'disabled',
+        true,
+      );
+
+      update({ onSend, recording: pending });
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+
+      expect(onSend).toHaveBeenCalledExactlyOnceWith('add a door', undefined);
+    });
   });
 
   describe('when React double-invokes the effect', () => {
@@ -832,6 +854,19 @@ describe('ChatView retry after a failed send', () => {
 
       expect(onSend).toHaveBeenCalledExactlyOnceWith('make it blue');
       expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('');
+    });
+  });
+
+  describe('when a turn is running, here or in another scene', () => {
+    it.each([{ busy: true }, { busyElsewhere: true }])('should not send it (%o)', running => {
+      const onSend = vi.fn();
+      renderChat({ messages: failedTurn, onSend, ...running });
+
+      const retry = screen.getByRole('button', { name: 'Retry' });
+      fireEvent.click(retry);
+
+      expect(retry).toHaveProperty('disabled', true);
+      expect(onSend).not.toHaveBeenCalled();
     });
   });
 
@@ -1006,4 +1041,47 @@ describe('ChatView reply links', () => {
       expect(aiPreload.openProjectFile).not.toHaveBeenCalled();
     });
   });
+});
+
+describe('ChatView header tooltips', () => {
+  const TIP = { width: 160, height: 26 };
+  const BUTTON = 18;
+
+  beforeAll(() => {
+    setCurrentLocale('en', flatten(en));
+  });
+
+  // The test DOM has no layout: put every trigger at the window's right edge, as in the docked panel.
+  beforeEach(() => {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element,
+    ) {
+      return this.getAttribute('role') === 'tooltip'
+        ? new DOMRect(0, 0, TIP.width, TIP.height)
+        : new DOMRect(window.innerWidth - 10 - BUTTON, 9, BUTTON, BUTTON);
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    { button: en.editor.ai.pop_out, detached: false },
+    { button: en.editor.ai.close, detached: false },
+    { button: en.editor.ai.close, detached: true },
+  ])(
+    'should keep the "$button" tooltip inside the window (detached: $detached)',
+    ({ button, detached }) => {
+      renderChat({ detached, onPopOut: () => {} });
+
+      fireEvent.mouseEnter(screen.getByRole('button', { name: button }).parentElement!);
+
+      const tip = screen.getByRole('tooltip');
+      expect(tip.textContent).toBe(button);
+      expect(tip.style.transform).toBe('none');
+      expect(parseFloat(tip.style.left) + TIP.width).toBeLessThanOrEqual(window.innerWidth);
+    },
+  );
 });

@@ -21,9 +21,12 @@ mkdir -p "$logs"
 failures="$logs/failures"
 : > "$failures"
 phase="building the test binaries"
+prepare=
 report() {
   status=$?
   [ "$status" -ne 0 ] || return 0
+  # The error path can leave the ordinary tests before the compiler barrier.
+  if [ -n "${prepare:-}" ]; then wait "$prepare" 2>/dev/null || true; fi
   echo "catalyst-test: failed with status $status while $phase"
   if [ -s "$failures" ]; then
     cat "$failures"
@@ -178,6 +181,11 @@ if [ "$planned" = true ]; then
   mv "$logs/executables" "$logs/shard"
 fi
 if [ -n "$inventory" ]; then exit 0; fi
+# Keep the planner and its coverage independent of the storage available on each runner.
+if [ "${CATALYST_TEST_BATCHES:-}" = 1 ]; then
+  python3 "$root/tooling/catalyst-test-targets.py" batches < "$logs/shard" > "$logs/batches"
+  mv "$logs/batches" "$logs/shard"
+fi
 cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)
 jobs="${CATALYST_TEST_JOBS:-$(( cores < 16 ? cores : 16 ))}"
 [ "$jobs" -ge 1 ] || { echo "catalyst-test: CATALYST_TEST_JOBS must be at least 1" >&2; exit 1; }
@@ -198,8 +206,30 @@ run() {
   # Preserve the tab before slice= on BSD xargs.
   tr '\n' '\0' | xargs -0 -P "$1" -I{} "$root/tooling/catalyst-test-binary.sh" {} "$logs" "$group_threads" "$socket_threads"
 }
+# Avoid another Cargo invocation on an existing test build. The final
+# check still asks Cargo to validate freshness, even for a snapshot hit.
+worlds_built() {
+  local binary
+  for binary in "${CARGO_TARGET_DIR:-target}"/debug/deps/catalyst_worlds-*; do
+    if [ -f "$binary" ] && [ -x "$binary" ]; then return 0; fi
+  done
+  return 1
+}
+# The third Linux shard normally builds the Worlds test harness only in
+# the final provisioned check. Warm that build with spare CPU during the
+# ordinary tests. Keep the timed sockets alone and the final check intact.
+if [ "${GITHUB_ACTIONS:-}" = true ] && [ "$shard" = 3/3 ] &&
+   [ "${CATALYST_TEST_BATCHES:-}" = 1 ] && [ "$jobs" = 3 ] && ! worlds_built; then
+  CARGO_BUILD_JOBS=1 nice -n 19 python3 "$root/tooling/dev-regressions.py" --build-archipelago &
+  prepare=$!
+fi
 phase="running the test binaries"
 run "$jobs" < "$logs/others"
+if [ -n "$prepare" ]; then
+  phase="preparing the provisioned test build"
+  wait "$prepare"
+  prepare=
+fi
 phase="running the socket test binaries"
 run "$socket_jobs" < "$logs/sockets"
 phase="running the doc-tests"

@@ -1,4 +1,4 @@
-use std::{f32::consts::TAU, sync::Arc};
+use std::{f32::consts::TAU, sync::Arc, time::Duration};
 
 use alloy_core::primitives::Address;
 use bevy::{
@@ -13,8 +13,8 @@ use common::{
     rpc::{PeerMessage, RpcCall, RpcCallEvent, RpcEventSender, RpcOrigin, RpcStreamSender},
     structs::{
         AudioDecoderError, EmoteCommand, EmoteLifecycle, EmoteLifecycleEvent, EmoteLifecycleSource,
-        EmoteMask, GlobalCrdtStateUpdate, HeadSync, MoveKind, PlayerAddress, PlayerLanguage,
-        PlayerModifiers, PointAtSync, SceneDrivenAnimationRequest, TimeOfDay,
+        EmoteMask, GlobalCrdtMessage, GlobalCrdtStateUpdate, HeadSync, MoveKind, PlayerAddress,
+        PlayerLanguage, PlayerModifiers, PointAtSync, SceneDrivenAnimationRequest, TimeOfDay,
         EMOTE_TRANSITION_SECONDS,
     },
     util::{AsH160, ModifyComponentExt},
@@ -83,6 +83,18 @@ impl PlayerIdAllocator {
             .push(SceneEntityId::new(id.id, id.generation.wrapping_add(1)));
     }
 
+    /// The delete of the last player each free id had.
+    fn left(&self) -> Vec<GlobalCrdtMessage> {
+        let left = self.free.iter().filter_map(|next| {
+            let generation = next.generation.checked_sub(1)?;
+            Some(GlobalCrdtMessage {
+                data: delete_entity(&SceneEntityId::new(next.id, generation)),
+                localizer: Localizer::None,
+            })
+        });
+        left.collect()
+    }
+
     /// How many ids are held: issued and not freed.
     fn in_use(&self) -> usize {
         usize::from(self.next_fresh) - self.free.len()
@@ -129,6 +141,13 @@ impl Plugin for GlobalCrdtPlugin {
         app.init_resource::<VoiceMessageStreams>();
 
         app.add_event::<EmoteLifecycleEvent>();
+        app.add_event::<SceneMissedGlobalUpdates>();
+        app.add_systems(
+            Update,
+            send_missed_updates
+                .run_if(on_event::<SceneMissedGlobalUpdates>)
+                .in_set(common::sets::SceneSets::Input),
+        );
         app.add_systems(
             Update,
             (
@@ -157,7 +176,9 @@ impl Plugin for GlobalCrdtPlugin {
             .get_resource::<common::structs::NoRenderApp>()
             .is_none()
         {
-            app.add_systems(Update, handle_foreign_audio);
+            // the app's saved settings when inserted first, hearing on otherwise
+            app.init_resource::<common::structs::AudioSettings>()
+                .add_systems(Update, handle_foreign_audio);
         }
         app.add_systems(
             Update,
@@ -173,6 +194,38 @@ impl Plugin for GlobalCrdtPlugin {
         app.add_event::<ProfileEvent>();
         app.add_event::<ChatEvent>();
         app.add_event::<ReactionEvent>();
+    }
+}
+
+/// The scene with this hash lost updates of its crdt context.
+#[derive(Event)]
+pub struct SceneMissedGlobalUpdates(pub Arc<str>);
+
+/// A context sends no two snapshots closer than this, however many of its scenes ask. Shorter than
+/// the second a scene waits before it asks again, so that one is answered.
+const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Answers the scenes that lost updates, once for each context: every scene of a context reads
+/// the same channel.
+fn send_missed_updates(
+    mut missed: EventReader<SceneMissedGlobalUpdates>,
+    contexts: Res<CrdtContexts>,
+    time: Res<Time>,
+    mut states: Query<&mut GlobalCrdtState>,
+) {
+    let missed: HashSet<Entity> = missed
+        .read()
+        .filter_map(|SceneMissedGlobalUpdates(hash)| contexts.try_for_scene_hash(hash))
+        .collect();
+    let now = time.elapsed();
+    let mut states = states.iter_many_mut(missed);
+    while let Some(mut state) = states.fetch_next() {
+        let sent = state.snapshot_sent;
+        if sent.is_none_or(|sent| now.saturating_sub(sent) >= SNAPSHOT_INTERVAL) {
+            state.snapshot_sent = Some(now);
+            debug!("a scene missed updates: sending its context a snapshot");
+            state.send_snapshot();
+        }
     }
 }
 
@@ -344,6 +397,8 @@ pub struct GlobalCrdtState {
     /// Whether refusing a player past [`MAX_PLAYERS_WITHOUT_SCENE_SLOT`] was logged since no
     /// player last waited for a slot.
     player_cap_reported: bool,
+    /// When the last snapshot was sent.
+    snapshot_sent: Option<Duration>,
     store: CrdtStore,
     lookup: BiMap<Address, Entity>,
     pub(crate) realm_bounds: (IVec2, IVec2),
@@ -364,6 +419,7 @@ impl GlobalCrdtState {
             next_arrival: 0,
             slots_exhaustion_reported: false,
             player_cap_reported: false,
+            snapshot_sent: None,
             store: Default::default(),
             lookup: Default::default(),
             realm_bounds: (IVec2::MAX, IVec2::MIN),
@@ -497,6 +553,26 @@ impl GlobalCrdtState {
         }
 
         (store, self.int_sender.subscribe())
+    }
+
+    /// Send who left and all that the context holds, in its place among the updates. It names who
+    /// left, so a scene that reads it late, or again, loses no one who came since.
+    fn send_snapshot(&self) {
+        let mut messages = self.allocator.left();
+        for (component_id, state) in &self.store.lww {
+            let localizer = self
+                .localizers
+                .get(component_id)
+                .unwrap_or(&Localizer::None);
+            messages.extend(state.last_write.iter().map(|(id, entry)| {
+                let value = entry.is_some.then_some(entry.data.as_slice());
+                GlobalCrdtMessage {
+                    data: put_component(id, component_id, &entry.timestamp, value),
+                    localizer: localizer.clone(),
+                }
+            }));
+        }
+        self.send_update(GlobalCrdtStateUpdate::Snapshot(messages), "snapshot");
     }
 
     pub fn set_bounds(&mut self, min: IVec2, max: IVec2) {
@@ -753,6 +829,18 @@ impl LocalAudioSource {
     }
 }
 
+/// What a sender's movement says of its avatar's fall, of what the fall turns into and of the
+/// landing that ends it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SentFall {
+    /// How far the slide down a steep face has taken over the fall's pose, 0 to 1.
+    pub slide_blend: f32,
+    pub falling: bool,
+    pub long_fall: bool,
+    /// The hard landing holds the avatar in place.
+    pub stunned: bool,
+}
+
 /// A positional update for a foreign player from the Pulse-decoded movement stream, with the
 /// scene-driven animation it brought.
 #[derive(Event, Clone)]
@@ -777,6 +865,7 @@ pub struct PlayerPositionEvent {
     pub glide_state: rfc4::movement::GlideState,
     /// `is_jumping` or `is_long_jump`. Pulse sends no `is_jumping`.
     pub jumping: bool,
+    pub fall: SentFall,
     /// The sender's `movement_blend_value`: 0 to 3 over idle, walk, jog and run (see `gait`).
     /// On Pulse, a delta that leaves it out leaves it unchanged.
     pub movement_blend: f32,
@@ -1045,6 +1134,12 @@ pub fn position_event(
         jump_count: m.jump_count.max(0) as u32,
         glide_state: m.glide_state(),
         jumping: m.is_jumping || m.is_long_jump,
+        fall: SentFall {
+            slide_blend: m.slide_blend_value,
+            falling: m.is_falling,
+            long_fall: m.is_long_fall,
+            stunned: m.is_stunned,
+        },
         movement_blend: m.movement_blend_value,
         teleport,
         precision,
@@ -1676,7 +1771,7 @@ fn resolve_remote_anim(
 }
 
 /// The URN a scene clip plays under.
-fn scene_anim_urn(scene_hash: &str, content_hash: &str) -> String {
+pub fn scene_anim_urn(scene_hash: &str, content_hash: &str) -> String {
     format!("urn:decentraland:off-chain:scene-emote:{scene_hash}-{content_hash}-false")
 }
 
@@ -1957,6 +2052,7 @@ fn remove_transport_from_foreign_audio_source(
 }
 
 fn handle_foreign_audio(
+    audio: Res<common::structs::AudioSettings>,
     transports: Query<(Entity, &Transport)>,
     mut q: Query<(
         &mut ForeignAudioSource,
@@ -2013,12 +2109,22 @@ fn handle_foreign_audio(
         });
         #[cfg(not(feature = "livekit"))]
         let in_call_with = false;
-        if in_call_with || blocked_or_banned {
-            if let Some(current) = source.current_transport.take() {
-                if let Some(control) = transports.get(&current) {
-                    let _ = control.try_send(ChannelControl::VoiceUnsubscribe(player.address));
+        // With Hear others off nobody nearby is heard: their tracks are released, not just
+        // silenced, and taken back once it is on. Their streams stay known meanwhile.
+        if in_call_with || blocked_or_banned || !audio.hear_nearby_voice {
+            if let Some(current) = source.current_transport {
+                // A full control channel keeps the track, and the stream it asked for, until the
+                // release is sent again next frame: hearing back on meanwhile keeps the voice.
+                let released = transports.get(&current).is_none_or(|control| {
+                    !matches!(
+                        control.try_send(ChannelControl::VoiceUnsubscribe(player.address)),
+                        Err(mpsc::error::TrySendError::Full(_))
+                    )
+                });
+                if released {
+                    source.current_transport = None;
+                    source.audio_receiver = None;
                 }
-                source.audio_receiver = None;
             }
         } else if source.current_transport.is_none() {
             // request a new source
@@ -2077,6 +2183,38 @@ pub fn acceptable_emote_urn(urn: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_movements_fall_reaches_the_playback_as_sent() {
+        let fall =
+            |m: rfc4::Movement| position_event(&m, Entity::PLACEHOLDER, 0.0, false, None).fall;
+        assert_eq!(fall(rfc4::Movement::default()), SentFall::default());
+        assert_eq!(
+            fall(rfc4::Movement {
+                slide_blend_value: 0.75,
+                is_falling: true,
+                is_long_fall: true,
+                ..Default::default()
+            }),
+            SentFall {
+                slide_blend: 0.75,
+                falling: true,
+                long_fall: true,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            fall(rfc4::Movement {
+                is_grounded: true,
+                is_stunned: true,
+                ..Default::default()
+            }),
+            SentFall {
+                stunned: true,
+                ..Default::default()
+            }
+        );
+    }
 
     /// A speaker fully to one side is placed at three quarters of the way, not the edge, by
     /// default, and a full-strength setting still reaches the edge.
@@ -3032,6 +3170,78 @@ mod tests {
         assert!(foreign_players(&mut app).is_empty());
     }
 
+    // Both scenes read the one channel of their context, so one snapshot answers both, and one
+    // that asks again at once waits for the next.
+    #[test]
+    fn scenes_that_missed_updates_are_sent_who_left_and_what_their_context_holds() {
+        let mut app = App::new();
+        app.add_event::<SceneMissedGlobalUpdates>()
+            .init_resource::<Time>()
+            .add_systems(Update, send_missed_updates);
+        let mut state = GlobalCrdtState::new(None);
+        let [gone, player] = [(); 2].map(|()| state.allocator.alloc().unwrap());
+        for id in [gone, player] {
+            state.write_player_identity(id, Address::ZERO, false);
+        }
+        let pose = DclTransformAndParent {
+            parent: SceneEntityId::WORLD_ORIGIN,
+            ..Default::default()
+        };
+        state.update_crdt(
+            SceneComponentId::TRANSFORM,
+            CrdtType::LWW_ANY,
+            player,
+            &pose,
+        );
+        state.delete_entity(gone);
+        state.allocator.free(gone);
+        let mut updates = state.subscribe(Vec3::ZERO).1;
+        let context = app.world_mut().spawn(state).id();
+        app.insert_resource(CrdtContexts(HashMap::from_iter([
+            ("a".to_owned(), context),
+            ("b".to_owned(), context),
+        ])));
+
+        let ask = |app: &mut App, after: Duration| {
+            app.world_mut().resource_mut::<Time>().advance_by(after);
+            for hash in ["a", "b"] {
+                app.world_mut()
+                    .send_event(SceneMissedGlobalUpdates(hash.into()));
+            }
+            app.update();
+        };
+        ask(&mut app, Duration::ZERO);
+
+        let Ok(GlobalCrdtStateUpdate::Snapshot(messages)) = updates.try_recv() else {
+            panic!("expected a snapshot");
+        };
+        assert!(updates.try_recv().is_err(), "one for the context");
+        ask(&mut app, SNAPSHOT_INTERVAL / 2);
+        assert!(updates.try_recv().is_err(), "none so soon");
+        ask(&mut app, SNAPSHOT_INTERVAL / 2);
+        assert!(updates.try_recv().is_ok(), "asked again later");
+
+        assert_eq!(messages[0].data, delete_entity(&gone));
+        let mut held: Vec<_> = messages[1..]
+            .iter()
+            .map(|message| {
+                let mut header = DclReader::new(&message.data[8..16]);
+                let id: SceneEntityId = header.read().unwrap();
+                let component: SceneComponentId = header.read().unwrap();
+                let localized = matches!(message.localizer, Localizer::Transform);
+                (component.0, id, localized)
+            })
+            .collect();
+        held.sort_by_key(|(component, ..)| *component);
+        assert_eq!(
+            held,
+            [
+                (SceneComponentId::TRANSFORM.0, player, true),
+                (SceneComponentId::PLAYER_IDENTITY_DATA.0, player, false),
+            ]
+        );
+    }
+
     /// The addresses scenes know players by: the `PlayerIdentityData` of every scene entity
     /// the context holds.
     fn scene_identities(app: &App, context: Entity) -> HashMap<SceneEntityId, String> {
@@ -3691,7 +3901,8 @@ mod tests {
 
     fn voice_app() -> (App, Entity, Entity, mpsc::Receiver<ChannelControl>) {
         let mut app = App::new();
-        app.add_systems(Update, handle_foreign_audio);
+        app.init_resource::<common::structs::AudioSettings>()
+            .add_systems(Update, handle_foreign_audio);
         let context = app.world_mut().spawn(GlobalCrdtState::new(None)).id();
         let (sender, _) = mpsc::channel(1);
         let (control, control_rx) = mpsc::channel(8);
@@ -3773,6 +3984,109 @@ mod tests {
             .remove::<crate::BlockedOrBanned>();
         app.update();
         assert_eq!(voice_controls(&mut controls), ["subscribe"]);
+    }
+
+    fn set_hear_others(app: &mut App, on: bool) {
+        app.world_mut()
+            .resource_mut::<common::structs::AudioSettings>()
+            .hear_nearby_voice = on;
+    }
+
+    #[test]
+    fn hear_others_off_releases_nearby_tracks_and_on_takes_them_back() {
+        let (mut app, _, transport, mut controls) = voice_app();
+        app.update();
+        assert_eq!(voice_controls(&mut controls), ["subscribe"]);
+
+        set_hear_others(&mut app, false);
+        app.update();
+        app.update();
+        assert_eq!(voice_controls(&mut controls), ["unsubscribe"]);
+        let mut sources = app.world_mut().query::<&ForeignAudioSource>();
+        let source = sources.single(app.world()).unwrap();
+        assert!(source.current_transport.is_none() && source.audio_receiver.is_none());
+        // the stream stays known, so turning hearing back on needs no rejoin
+        assert!(source.available_transports.contains(&transport));
+
+        set_hear_others(&mut app, true);
+        app.update();
+        assert_eq!(voice_controls(&mut controls), ["subscribe"]);
+    }
+
+    #[test]
+    fn a_release_that_finds_the_control_channel_full_is_sent_again() {
+        let (mut app, _, transport, mut controls) = voice_app();
+        app.update();
+        assert_eq!(voice_controls(&mut controls), ["subscribe"]);
+        let control = app
+            .world()
+            .get::<Transport>(transport)
+            .unwrap()
+            .control
+            .clone()
+            .unwrap();
+        while control
+            .try_send(ChannelControl::VoiceUnsubscribe(Address::ZERO))
+            .is_ok()
+        {}
+
+        set_hear_others(&mut app, false);
+        app.update();
+        let mut sources = app.world_mut().query::<&ForeignAudioSource>();
+        assert_eq!(
+            sources.single(app.world()).unwrap().current_transport,
+            Some(transport)
+        );
+
+        let peer = Address::repeat_byte(0xab);
+        let drained = std::iter::from_fn(|| controls.try_recv().ok())
+            .filter(|control| matches!(control, ChannelControl::VoiceUnsubscribe(a) if *a == peer))
+            .count();
+        assert_eq!(drained, 0);
+        app.update();
+        assert_eq!(voice_controls(&mut controls), ["unsubscribe"]);
+        assert!(sources
+            .single(app.world())
+            .unwrap()
+            .current_transport
+            .is_none());
+    }
+
+    #[test]
+    fn hearing_back_on_before_a_full_release_goes_out_keeps_the_voice() {
+        let (mut app, _, transport, mut controls) = voice_app();
+        app.update();
+        assert_eq!(voice_controls(&mut controls), ["subscribe"]);
+        let control = app
+            .world()
+            .get::<Transport>(transport)
+            .unwrap()
+            .control
+            .clone()
+            .unwrap();
+        while control
+            .try_send(ChannelControl::VoiceUnsubscribe(Address::ZERO))
+            .is_ok()
+        {}
+
+        set_hear_others(&mut app, false);
+        app.update();
+        set_hear_others(&mut app, true);
+        app.update();
+
+        let mut sources = app.world_mut().query::<&ForeignAudioSource>();
+        let source = sources.single(app.world()).unwrap();
+        assert_eq!(source.current_transport, Some(transport));
+        // the stream it asked for still arrives: the voice was never released
+        assert!(source.audio_receiver.is_some());
+    }
+
+    #[test]
+    fn a_player_is_not_subscribed_while_hear_others_is_off() {
+        let (mut app, _, _, mut controls) = voice_app();
+        set_hear_others(&mut app, false);
+        app.update();
+        assert!(voice_controls(&mut controls).is_empty());
     }
 
     #[test]

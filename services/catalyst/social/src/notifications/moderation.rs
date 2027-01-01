@@ -611,6 +611,68 @@ mod tests {
         );
     }
 
+    /// A second admin bans a player who is already banned from the scene: the
+    /// ban and the pending removal take the new time, the player hears nothing.
+    #[tokio::test]
+    async fn a_repeated_scene_ban_renews_the_removal_and_sends_no_second_notice() {
+        let Some(pool) = pool().await else { return };
+        let moderation = Moderation::with_social(
+            pool.clone(),
+            Arc::new(crate::comms_directory::Directory::new(pool.clone())),
+        );
+        let recipient = wallet();
+        let (first, second) = (wallet(), wallet());
+        let scene = Uuid::new_v4().to_string();
+        let mut bans = Vec::new();
+        for admin in [&first, &second] {
+            moderation
+                .scene_ban(&scene, &recipient, admin, &[], "Scene", None)
+                .await
+                .unwrap();
+            let ban: (String, chrono::NaiveDateTime, chrono::NaiveDateTime) = sqlx::query_as(
+                "SELECT b.banned_by, b.banned_at, r.scene_version FROM social.scene_bans b \
+                 JOIN social.livekit_removal_intents r ON r.place_id=b.place_id AND r.wallet=b.banned_address \
+                 WHERE b.place_id=$1 AND b.banned_address=$2",
+            )
+            .bind(&scene)
+            .bind(&recipient)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(ban.0, admin.as_str());
+            assert_eq!(ban.1, ban.2, "the removal belongs to this ban");
+            bans.push(ban.1);
+        }
+        assert!(bans[1] > bans[0], "{bans:?}");
+        let notices = || async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT type FROM social.notifications WHERE address=$1 ORDER BY type",
+            )
+            .bind(&recipient)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        };
+        assert_eq!(notices().await, ["user_banned_from_scene"]);
+        moderation
+            .scene_unban(&scene, &recipient, "Scene", None)
+            .await
+            .unwrap();
+        moderation
+            .scene_ban(&scene, &recipient, &first, &[], "Scene", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            notices().await,
+            [
+                "user_banned_from_scene",
+                "user_banned_from_scene",
+                "user_unbanned_from_scene"
+            ],
+            "a ban after an unban is a new one"
+        );
+    }
+
     #[tokio::test]
     async fn notification_failure_rolls_back_bans_warnings_lifts_and_removal_intent() {
         let Some(pool) = pool().await else { return };

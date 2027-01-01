@@ -12,7 +12,7 @@ import { setShopClient } from "@shop/api/document-client";
 import { MANA } from "@/features/shop/market/fixtures";
 import { fakeShop, fakeWallet } from "@/features/shop/market/testing";
 import { marketplaceOn } from "@/features/shop/market/testing-flags";
-import { TxPendingError } from "@/features/shop/market/lib/tx";
+import { EarlierMayRunError, TxPendingError, WalletAccountChangedError } from "@/features/shop/market/lib/tx";
 import ImportListings from "@/features/shop/seller/components/ImportListings";
 import { importListing, OLD_LISTING_CHANGED_MESSAGE, OldListingChangedError, prepareImportRow, RelistFailedError } from "@/features/shop/seller/lib/import";
 import type { Trade } from "@/features/shop/market/lib/trades";
@@ -25,6 +25,7 @@ import { GaslessCancelFailedError } from "@/features/shop/market/lib/trades";
 import { cancellationMayBeSent, forgetSettled, movingListings, oldListingDown, type OldListing } from "@/features/shop/seller/lib/movingListings";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { StoryShell, testIdentity } from "./market-test-harness";
+import { payTheFee } from "@/features/shop/market/components/payFee.testing";
 
 // The import itself (wallet prompts, the relay) is outside these tests: each one says how an item's import ends.
 vi.mock("@/features/shop/seller/lib/import", async (importOriginal) => {
@@ -88,14 +89,16 @@ afterEach(() => {
 
 /** The import under a signed-in account the test can sign out or switch, as the host page does. */
 function mountAccounts() {
-  const wallets = { a: fakeWallet(), b: fakeWallet({ key: `0x${"22".repeat(32)}` as Hex }) };
+  const a = fakeWallet();
+  // `mail`: an email account's sign-in, at the address of `a`.
+  const wallets = { a, b: fakeWallet({ key: `0x${"22".repeat(32)}` as Hex }), mail: a };
   let sign: (who: keyof typeof wallets | null) => void = () => {};
   function Host() {
     const [who, setWho] = useState<keyof typeof wallets | null>("a");
     sign = setWho;
     const wallet = who ? wallets[who] : null;
     return (
-      <ShopWalletProvider host={{ identity: wallet ? testIdentity(wallet.address, 86_400_000) : null, walletKind: wallet ? "web3" : null, provider: wallet ? () => wallet : null }}>
+      <ShopWalletProvider host={{ identity: wallet ? testIdentity(wallet.address, 86_400_000) : null, walletKind: wallet ? (who === "mail" ? "managed" : "web3") : null, provider: wallet ? () => wallet : null }}>
         <ImportListings />
       </ShopWalletProvider>
     );
@@ -127,6 +130,126 @@ describe("the listing import keeps its outcome until the creator closes it", () 
     expect(screen.queryByRole("dialog")).toBeNull();
     await act(async () => {});
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  describe("when the relay doesn't cover a step", () => {
+    const busy = () => new MetaTransactionError("The relay answered 503", "high_congestion", 503, true, { error: "high_congestion" }, true, undefined, { chainId: 137, from: fakeWallet().address as Hex, to: BOOK.collection as Hex, data: "0x12" });
+    const HIGH_FEES = "Network fees on Polygon are very high right now, so we can't cover this one. Nothing was sent.";
+    const paid = () => vi.mocked(importListing).mock.calls.map(([, , opts]) => opts.paid);
+    const list = async (who: "web3" | "web2" = "web3") => {
+      const dialog = await mount(who);
+      await waitFor(() => expect(within(dialog).getByRole("button", { name: "List 1 item" })).toBeEnabled());
+      fireEvent.click(within(dialog).getByRole("button", { name: "List 1 item" }));
+      return dialog;
+    };
+
+    it("asks before the creator pays to remove the old listing, and does that row again with it paid", async () => {
+      importable([listing("o1", "Neon Jacket")]);
+      vi.mocked(importListing).mockRejectedValueOnce(new GaslessCancelFailedError(busy())).mockResolvedValueOnce(undefined as never);
+      const dialog = await list();
+      const pays = await within(dialog).findByTestId("shop-import-pays");
+      expect(pays).toHaveTextContent(HIGH_FEES);
+      expect(paid()).toEqual([undefined]);
+      await payTheFee(pays);
+      expect(await within(dialog).findByText("Listed in the Shop")).toBeInTheDocument();
+      expect(paid()).toEqual([undefined, "cancellation"]);
+    });
+
+    it("asks for the collection's approval on its own once the old listing is down, and never removes that again", async () => {
+      importable([listing("o1", "Neon Jacket")]);
+      vi.mocked(importListing).mockRejectedValueOnce(new RelistFailedError(busy())).mockResolvedValueOnce(undefined as never);
+      const dialog = await list();
+      const pays = await within(dialog).findByTestId("shop-import-pays");
+      expect(pays).toHaveTextContent(`Its old listing was removed. ${HIGH_FEES}`);
+      await payTheFee(pays);
+      await within(dialog).findByText("Listed in the Shop");
+      expect(vi.mocked(importListing).mock.calls[1]![2]).toMatchObject({ paid: "approval", cancelOld: false });
+    });
+
+    it("leaves the row as it is when the creator tries again later", async () => {
+      importable([listing("o1", "Neon Jacket")]);
+      vi.mocked(importListing).mockRejectedValueOnce(new GaslessCancelFailedError(busy()));
+      const dialog = await list();
+      const later = await within(dialog).findByRole("button", { name: "Try again later" });
+      // One choice at a time: listing waits for this row's.
+      expect(within(dialog).queryByRole("button", { name: "List 1 item" })).toBeNull();
+      expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeEnabled();
+      fireEvent.click(later);
+      expect(within(dialog).getByRole("button", { name: "List 1 item" })).toBeInTheDocument();
+      expect(within(dialog).queryByTestId("shop-import-pays")).toBeNull();
+      expect(within(dialog).getByRole("alert")).toHaveTextContent("We couldn't remove its old listing right now, so nothing changed. Try again in a moment.");
+      expect(importListing).toHaveBeenCalledTimes(1);
+    });
+
+    it("warns in the row of a try its wallet never answered, and does that row again only from its own button", async () => {
+      importable([listing("o1", "Neon Jacket"), listing("o2", "Cyber Boots")]);
+      const exit = { call: "0x1", open: ["a"], revision: "1", other: false, pays: false };
+      vi.mocked(importListing)
+        .mockRejectedValueOnce(new GaslessCancelFailedError(new EarlierMayRunError(undefined, true, undefined, exit)))
+        .mockResolvedValue(undefined as never);
+      const dialog = await mount();
+      await waitFor(() => expect(within(dialog).getByRole("button", { name: "List 2 items" })).toBeEnabled());
+      fireEvent.click(within(dialog).getByRole("button", { name: "List 2 items" }));
+      const again = await within(dialog).findByRole("button", { name: "Try again" });
+      expect(within(dialog).getByRole("alert")).toHaveTextContent("We couldn't confirm your last try. It may still go through, so wait a few minutes before you try again. If it's pending in your wallet, cancel it there first.");
+      await waitFor(() => expect(again).toBeEnabled());
+      const before = vi.mocked(importListing).mock.calls.length;
+      fireEvent.click(again);
+      expect(importListing).toHaveBeenCalledTimes(before);
+      await act(async () => void (await new Promise((r) => setTimeout(r, 600))));
+      fireEvent.click(again);
+      await waitFor(() => expect(importListing).toHaveBeenCalledTimes(before + 1));
+      const [item, , opts] = vi.mocked(importListing).mock.calls.at(-1)!;
+      expect([item.oldTradeId, opts.review.exit]).toEqual(["o1", exit]);
+      expect(vi.mocked(importListing).mock.calls.slice(0, before).every(([, , o]) => o.review.exit === undefined)).toBe(true);
+    });
+
+    it("leaves a warned row out of List, which sends only the others", async () => {
+      importable([listing("o1", "Neon Jacket"), listing("o2", "Cyber Boots")]);
+      const exit = { call: "0x1", open: ["a"], revision: "1", other: false, pays: false };
+      vi.mocked(importListing)
+        .mockRejectedValueOnce(new GaslessCancelFailedError(new EarlierMayRunError(undefined, true, undefined, exit)))
+        .mockRejectedValueOnce(new Error("rejected"))
+        .mockResolvedValue(undefined as never);
+      const dialog = await mount();
+      await waitFor(() => expect(within(dialog).getByRole("button", { name: "List 2 items" })).toBeEnabled());
+      fireEvent.click(within(dialog).getByRole("button", { name: "List 2 items" }));
+      const list = await within(dialog).findByRole("button", { name: "List 1 item" });
+      const row = within(dialog).getByRole("checkbox", { name: "Include Neon Jacket" });
+      expect(row).not.toBeChecked();
+      expect(row).toBeDisabled();
+      expect(within(dialog).getByRole("checkbox", { name: "Include Cyber Boots" })).toBeChecked();
+      await waitFor(() => expect(list).toBeEnabled());
+      const before = vi.mocked(importListing).mock.calls.length;
+      fireEvent.click(list);
+      await waitFor(() => expect(importListing).toHaveBeenCalledTimes(before + 1));
+      expect(vi.mocked(importListing).mock.calls.at(-1)![0].oldTradeId).toBe("o2");
+      expect(await within(dialog).findByRole("button", { name: "Try again" })).toBeInTheDocument();
+    });
+
+    it("never offers it once an earlier try may have removed the old listing", async () => {
+      importable([listing("o1", "Neon Jacket")]);
+      vi.mocked(importListing)
+        .mockImplementationOnce(async (_item, _price, opts) => {
+          opts.onCancellation?.("may-be-sent");
+          throw new GaslessCancelFailedError(new TypeError("Failed to fetch"));
+        })
+        .mockRejectedValueOnce(new GaslessCancelFailedError(busy()));
+      const dialog = await list();
+      await within(dialog).findByRole("alert");
+      fireEvent.click(within(dialog).getByRole("button", { name: "List 1 item" }));
+      await waitFor(() => expect(importListing).toHaveBeenCalledTimes(2));
+      await within(dialog).findByRole("alert");
+      expect(within(dialog).queryByTestId("shop-import-pays")).toBeNull();
+    });
+  });
+
+  it("tells the import which account confirmed it", async () => {
+    importable([listing("o1", "Neon Jacket")]);
+    vi.mocked(importListing).mockResolvedValueOnce(undefined as never);
+    fireEvent.click(within(await mount()).getByRole("button", { name: "List 1 item" }));
+    await waitFor(() => expect(importListing).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(importListing).mock.calls[0]![2]).toMatchObject({ account: fakeWallet().address });
   });
 
   it("keeps a failed row and a listed one when the refresh drops the failed row and another remains", async () => {
@@ -184,6 +307,59 @@ describe("the listing import keeps its outcome until the creator closes it", () 
         expect(within(again).getByRole("checkbox", { name: "Include Neon Jacket" })).toBeEnabled();
       });
     }
+  });
+
+  describe("a warning of an earlier try, once an email account signs in at the same address", () => {
+    const exit = { call: "0x1", open: ["a"], revision: "1", other: false, pays: false };
+    const mayRun = () => new RelistFailedError(new EarlierMayRunError(undefined, true, undefined, exit));
+    const open = async () => {
+      fireEvent.click(await screen.findByRole("button", { name: "Review and list" }));
+      return screen.getByRole("dialog", { name: "Bring your listings into the Shop" });
+    };
+    const start = async () => {
+      importable([listing("o1", "Neon Jacket")]);
+      vi.mocked(prepareImportRow).mockImplementation(() => new Promise(() => {}));
+      const sign = mountAccounts();
+      fireEvent.click(within(await open()).getByRole("button", { name: "List 1 item" }));
+      return sign;
+    };
+    /** Nothing of it is left to the email account, nor to the wallet's owner once back. */
+    const gone = async (sign: Awaited<ReturnType<typeof start>>) => {
+      const nothing = async () => {
+        await act(async () => {});
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+        expect(document.body.textContent).not.toMatch(/last try/);
+      };
+      await nothing();
+      expect(document.body.textContent).not.toMatch(/wallet/);
+      sign("a");
+      await nothing();
+      expect(importListing).toHaveBeenCalledTimes(1);
+      const list = within(await open()).getByRole("button", { name: "List 1 item" });
+      vi.mocked(importListing).mockResolvedValueOnce(undefined as never);
+      await waitFor(() => expect(list).toBeEnabled());
+      fireEvent.click(list);
+      await waitFor(() => expect(importListing).toHaveBeenCalledTimes(2));
+      expect(vi.mocked(importListing).mock.calls[1]![2].review.exit).toBeUndefined();
+    };
+
+    it("goes with the wallet's sign-in", async () => {
+      vi.mocked(importListing).mockRejectedValueOnce(mayRun());
+      const sign = await start();
+      expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+      sign("mail");
+      await gone(sign);
+    });
+
+    it("isn't shown when it comes after the change", async () => {
+      let fail!: (e: unknown) => void;
+      vi.mocked(importListing).mockReturnValueOnce(new Promise<never>((_, reject) => (fail = reject)));
+      const sign = await start();
+      sign("mail");
+      await act(async () => fail(mayRun()));
+      await gone(sign);
+    });
   });
 
   describe("an import that stops after its old listing started coming down", () => {
@@ -445,6 +621,15 @@ describe("the listing import keeps its outcome until the creator closes it", () 
     });
   });
 
+  it("says that the wallet is on another account, and names no purchase", async () => {
+    importable([listing("o1", "Neon Jacket")]);
+    vi.mocked(importListing).mockRejectedValueOnce(new WalletAccountChangedError());
+    const dialog = await mount();
+    fireEvent.click(within(dialog).getByRole("button", { name: "List 1 item" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toBe("Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it.");
+    expect(within(dialog).getByRole("button", { name: "List 1 item" })).toBeEnabled();
+  });
+
   describe("an email account's import", () => {
     /** An old listing as read for a row: the import cancels only that one. */
     const read = (id: string): Trade => ({
@@ -607,10 +792,13 @@ describe("the listing import keeps its outcome until the creator closes it", () 
       expect(importListing).toHaveBeenCalledTimes(1);
     });
 
-    it("says the sign-in changed, in a listing's words, when that ends a row before its turn", async () => {
+    it.each([
+      ["that ends a row before its turn", new ReviewEndedError()],
+      ["its in-app wallet answers as another account", new WalletAccountChangedError()],
+    ])("says the sign-in changed, in a listing's words, when %s", async (_what, ended) => {
       importable([listing("o1", "Neon Jacket")]);
       vi.mocked(prepareImportRow).mockImplementation(async (item) => read(item.oldTradeId));
-      vi.mocked(importListing).mockRejectedValueOnce(new GaslessCancelFailedError(new ReviewEndedError()));
+      vi.mocked(importListing).mockRejectedValueOnce(new GaslessCancelFailedError(ended));
       const dialog = await mount("web2");
       await waitFor(() => expect(listButton(dialog, 1)).toBeEnabled());
       fireEvent.click(listButton(dialog, 1));
@@ -633,6 +821,8 @@ describe("the listing import keeps its outcome until the creator closes it", () 
       await waitFor(() => expect(listButton(dialog, 1)).toBeEnabled());
       fireEvent.click(listButton(dialog, 1));
       expect(await within(dialog).findByText(why)).toBeInTheDocument();
+      // It only tries again: an email account never pays a fee.
+      expect(within(dialog).queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
       expect(movingListings(fakeWallet().address)).toEqual([]);
       await waitFor(() => expect(listButton(dialog, 1)).toBeEnabled());
       fireEvent.click(listButton(dialog, 1));

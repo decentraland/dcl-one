@@ -43,6 +43,7 @@
   }
   /* A header that is only a title (My Items): nothing to press. */
   .head[data-fixed] {
+    margin: 0;
     cursor: default;
   }
   .head[data-fixed]:hover {

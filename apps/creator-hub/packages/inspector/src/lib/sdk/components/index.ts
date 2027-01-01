@@ -102,6 +102,17 @@ export type SmartItemComponent = {
   version: number;
 };
 
+export type LevelOverride = { part: number; component: string; path: string[] };
+
+export type LevelInstanceComponent = {
+  /** The id of the level. */
+  level: string;
+  /** What the level's contents were when this copy was last brought up to date. */
+  revision: string;
+  parts: { part: number; entity: Entity }[];
+  overrides: LevelOverride[];
+};
+
 export type EditorComponentsTypes = {
   Selection: { gizmo: GizmoType };
   Scene: SceneComponent;
@@ -120,6 +131,7 @@ export type EditorComponentsTypes = {
   Tile: TileComponent;
   CustomAsset: CustomAssetComponent;
   SmartItem: SmartItemComponent;
+  LevelInstance: LevelInstanceComponent;
   AdminTools: AdminTools;
   VideoScreen: VideoScreen;
   Rewards: Rewards;
@@ -148,6 +160,7 @@ export type EditorComponents = {
   Tile: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['Tile']>;
   CustomAsset: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['CustomAsset']>;
   SmartItem: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['SmartItem']>;
+  LevelInstance: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['LevelInstance']>;
   AdminTools: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['AdminTools']>;
   VideoScreen: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['VideoScreen']>;
   Rewards: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['Rewards']>;
@@ -307,6 +320,7 @@ export function createEditorComponents(engine: IEngine): EditorComponents {
     Tile: inspectorComponents['inspector::Tile'],
     CustomAsset: inspectorComponents['inspector::CustomAsset'],
     SmartItem: inspectorComponents['inspector::SmartItem'],
+    LevelInstance: inspectorComponents['inspector::LevelInstance'],
     ActionTypes: ActionTypes as unknown as LastWriteWinElementSetComponentDefinition<
       EditorComponentsTypes['ActionTypes']
     >,

@@ -4,9 +4,11 @@
 // standing nudge for listings still priced in MANA, which a discount cannot re-price.
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Alert } from '../../../components/Alert/Alert'
 import { Button } from '../../../components/Button/Button'
 import { CloseButton } from '../../../components/CloseButton/CloseButton'
 import { GeneralSync } from '../../../foundations/icons/general'
+import { answersWarning } from '../../../../shop/checkout/lib/last-try'
 import { t } from '../../../../shop/discovery/intl'
 import { ShopCollectionMosaic } from '../ShopCollection'
 import { ShopManaMark } from '../ShopManaMark'
@@ -69,16 +71,20 @@ export function StoreEndConfirm({
   onConfirm,
   onKeep,
   onEnded,
+  errorText,
   onTrack
 }: {
   /** Ends the discount; resolves once it is signed. */
   onConfirm: () => Promise<void>
   onKeep: () => void
   onEnded: () => void
+  /** What to say of a failure another try can't fix; nothing keeps the default. `mayRun`: an earlier try may still end it, and the next press chooses to try once more. */
+  errorText?: (error: unknown) => string | { mayRun: string } | undefined
   onTrack?: () => void
 }) {
   const [ending, setEnding] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const [failure, setFailure] = useState<string | { mayRun: string; since: number } | null>(null)
+  const warned = typeof failure === 'object' ? failure : null
   // Set in the effect itself, not only at creation: StrictMode runs setup, cleanup and setup again on a mount.
   const mounted = useRef(false)
   useEffect(() => {
@@ -88,33 +94,37 @@ export function StoreEndConfirm({
     }
   }, [])
   async function confirm() {
+    if (warned && !answersWarning(warned.since)) return
     onTrack?.()
     setEnding(true)
-    setFailed(false)
+    setFailure(null)
     try {
       await onConfirm()
       if (mounted.current) onEnded()
-    } catch {
+    } catch (error) {
       // The wallet refused, the chain did, or the confirmation was withdrawn: the row stays live and says so.
-      if (mounted.current) setFailed(true)
+      const said = errorText?.(error) ?? t('creatorSale.endError')
+      if (mounted.current) setFailure(typeof said === 'string' ? said : { ...said, since: Date.now() })
     } finally {
       if (mounted.current) setEnding(false)
     }
   }
   return (
-    <span className={styles.discountActions}>
+    <>
+    <div className={styles.discountActions}>
       <Button size="sm" disabled={ending} onClick={() => void confirm()} data-testid="creator-sale-end-confirm">
-        {ending ? t('creatorSale.ending') : t('creatorSale.confirmEnd')}
+        {ending ? t('creatorSale.ending') : warned ? t('myStore.retry') : t('creatorSale.confirmEnd')}
       </Button>
       <Button size="sm" variant="text" disabled={ending} onClick={onKeep}>
-        {t('creatorSale.keepSale')}
+        {warned ? t('creatorSale.close') : t('creatorSale.keepSale')}
       </Button>
-      {failed ? (
-        <span className={styles.note} role="alert" data-testid="creator-sale-end-error">
-          {t('creatorSale.endError')}
-        </span>
-      ) : null}
-    </span>
+    </div>
+    {failure ? (
+      <Alert tone={warned ? 'warning' : 'error'} role="alert" className={styles.discountFailure} data-testid="creator-sale-end-error">
+        {typeof failure === 'string' ? failure : failure.mayRun}
+      </Alert>
+    ) : null}
+    </>
   )
 }
 

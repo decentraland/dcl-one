@@ -132,6 +132,7 @@
       "send": "Enviar",
       "stop": "Detener",
       "thinking": "Pensando…",
+      "busy_elsewhere": "El asistente sigue trabajando en otra escena.",
       "open_file_failed": "No se pudo abrir este archivo. Puede que no esté en la escena.",
       "empty": "¡Hola! Estoy aquí para ayudarte. Haz preguntas sobre tu escena, pide ayuda con el scripting o dime qué te gustaría construir o cambiar. Puedo inspeccionar tu escena y escribir el código necesario para dar vida a tus ideas.",
       "billing_title": "Sobre el uso de la IA",
@@ -157,6 +158,7 @@
       "retry": "Reintentar",
       "revert": "Deshacer los cambios de la IA",
       "revert_blocked": "No se pudo deshacer: otra app de IA cambió la escena después, y deshacer ahora también quitaría sus cambios. Usa Deshacer en el editor.",
+      "revert_scene_closed": "No se pudo deshacer: la escena se cerró después, así que el editor ya no tiene esos pasos.",
       "revert_failed": "No se pudieron deshacer los cambios de la IA. Usa Deshacer en el editor.",
       "selection": "Selección: {names}",
       "selection_clear": "Limpiar",
@@ -756,6 +758,14 @@
           "toggle": "Herramienta de terreno",
           "help": "Agrega un botón Terreno a la barra del editor de escenas para esculpir el suelo de tu escena. El terreno se guarda como modelos comunes, así que se ve en todos los clientes de Decentraland. Las escenas abiertas se recargan al cambiar esto."
         },
+        "experimental_levels": {
+          "toggle": "Niveles",
+          "help": "Agrega niveles al editor de escenas: agrupa una sala, un enemigo o una puerta una vez y colócalo muchas veces. Cuando cambias el nivel, todas las copias lo siguen. Las copias se guardan como entidades comunes, así que se ven en todos los clientes de Decentraland. Tus elementos personalizados aparecen ahí como niveles, en «My levels», en todas tus escenas. Las escenas abiertas se recargan al cambiar esto."
+        },
+        "experimental_blocks": {
+          "toggle": "Herramienta de bloques",
+          "help": "Agrega un botón Bloques a la barra del editor de escenas, para dibujar cajas, rampas y escaleras y darles forma tirando de sus caras. Los bloques se guardan como modelos comunes, así que se ven en todos los clientes de Decentraland. Las escenas abiertas se recargan al cambiar esta opción."
+        },
         "dcl_dev_play": {
           "toggle": "Usar dcl.dev/play para la vista previa web",
           "help": "Abre la vista previa Web (Bevy) en dcl.dev/play en lugar de la versión anterior de decentraland.org. Se aplica la próxima vez que presiones Jugar. Si el navegador pide acceder a las aplicaciones de tu dispositivo, permítelo para que la escena pueda cargar. Solo en compilaciones de desarrollo."
@@ -990,6 +1000,8 @@
       "unpublish_world_scene_failed": "Error al despublicar la escena del mundo. Por favor, inténtalo de nuevo.",
       "unpublish_world_failed": "Error al despublicar el mundo. Por favor, inténtalo de nuevo.",
       "update_permissions_failed": "Error al actualizar los permisos del mundo. Por favor, inténtalo de nuevo.",
+      "update_invites_failed": "No se pudieron guardar todos los cambios de las invitaciones. Es posible que algunos se hayan guardado; inténtalo de nuevo.",
+      "invites_refused": "El mundo no aceptó {count, plural, one {esta invitación} other {# invitaciones}}: {invites}{reason}",
       "add_permission_failed": "Error al agregar el permiso de dirección. Por favor, inténtalo de nuevo.",
       "remove_permission_failed": "Error al eliminar el permiso de dirección. Por favor, inténtalo de nuevo.",
       "fetch_parcels_permission_failed": "Error al cargar los permisos de parcela. Por favor, inténtalo de nuevo.",
@@ -1427,7 +1439,9 @@
     "details": {
       "name": "Nombre del Mundo",
       "description_placeholder": "Escribe algo sobre tu Mundo aquí",
-      "thumbnail_hint": "PNG o JPG | 1920x1080 (16:9)",
+      "length": "Usa entre {min} y {max} caracteres.",
+      "thumbnail_hint": "PNG o JPG | 1920x1080 (16:9) | hasta 1 MB",
+      "thumbnail_too_large": "Esta imagen pesa más de 1 MB. Elige una más pequeña.",
       "change_thumbnail": "Cambiar miniatura",
       "saved": "Cambios guardados",
       "categories": "Categorías",
@@ -1452,7 +1466,7 @@
       "parcels_shape": "{w}×{h} Parcelas",
       "used": "{size} usados",
       "manage_storage": "Gestionar almacenamiento",
-      "last_scene": "Esta es la última escena de {world}. Al despublicarla, el Mundo queda fuera de línea y se eliminan su título, descripción, miniatura y configuración.",
+      "last_scene": "Esta es la última escena de {world}. Al despublicarla, el Mundo queda fuera de línea y se borra su coordenada de aparición. Su título, descripción, miniatura y demás configuración se conservan.",
       "empty": "No hay escenas publicadas en este Mundo.",
       "empty_filtered": "Aún no hay escenas en tus parcelas.",
       "multi_scene_info": "Acerca del Mundo multiescena",

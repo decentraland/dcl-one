@@ -9,6 +9,8 @@ import type { ShopClient } from "@shop/api/shop";
 import type { WalletKind } from "../../session";
 import type { ChainReader } from "../chain/rpc";
 import type { ReviewToken } from "@shop/model/review";
+import type { FeeRequest } from "./payFee";
+import type { AlreadySent } from "./sellerCheck";
 
 export type RailContext = {
   /** Lowercase buyer address: the signed session's account, which is also the beneficiary. */
@@ -26,6 +28,18 @@ export type RailContext = {
    * answer is lost can be retried with the same meta-transaction nonce and land at most once.
    */
   relayOnly?: boolean;
+  /**
+   * Asks the buyer whether to pay the network fee of a call on the relay's chain that the relay won't carry: the wallet that
+   * sends that call and nothing else, or null to leave it for later. Absent, nothing there is ever paid for.
+   */
+  payFee?: (request: FeeRequest) => Promise<Eip1193Provider | null>;
+  /** The sale is priced below what the relay takes: its fee is asked for at once, with nothing signed for the relay. */
+  tooLow?: boolean;
+  /**
+   * A relayed MANA sale whose allowance reads short right before it sets none of its own: the approval is the one of the
+   * step before it, which ran for this sale (`asked`) or found enough (`unasked`).
+   */
+  approvedOnly?: "asked" | "unasked";
   /** The browser's Web Locks an exact MANA grant runs under (the page's by default; null: none). */
   locks?: LockManager | null;
   /** The caller already holds the exact grant's lock (`exactGrantLock`): a credits + MANA sale takes it before its item's. */
@@ -36,6 +50,8 @@ export type RailContext = {
    * after every wait on the wallet; once it has ended, nothing more is signed for or sent.
    */
   review: ReviewToken;
+  /** What the sale needs of its listings (`sellerCheck`, or `listingCheck` when Credits pay), awaited before each of its requests. */
+  check?: (sent?: AlreadySent) => Promise<void>;
   /** Receipt/nonce wait tuning, for tests. */
   wait?: ReceiptWaitOptions;
 };

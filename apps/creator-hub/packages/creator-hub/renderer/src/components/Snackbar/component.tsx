@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import { Toast, ToastHost } from '/@/atoms/Toast';
+import { Toast, ToastHost, type ToastCloseReason } from '/@/atoms/Toast';
 
 import type { Notification } from '/@/modules/store/snackbar/types';
 import { useSnackbar } from '/@/hooks/useSnackbar';
@@ -14,6 +14,7 @@ import { Deploy } from './Deploy';
 import { ExternalAgentAccess } from './ExternalAgentAccess';
 import { RealmServerStopped } from './RealmServerStopped';
 import { BevyUnsupportedSdk } from './BevyUnsupportedSdk';
+import { getUpdateNotice, trackUpdateNotice } from './update-notice';
 
 import styles from './component.module.css';
 
@@ -21,7 +22,7 @@ const DEFAULT_DURATION_IN_MS = 5_000;
 
 export function SnackbarComponent() {
   const { notifications, close, dismiss, hold } = useSnackbar();
-  const { isInstallingProject: isInstallingDependencies } = useEditor();
+  const { project, isInstallingProject: isInstallingDependencies } = useEditor();
   // Mounted once for the whole app, like this component; its only output is a notice here.
   useExternalAgentAccess();
 
@@ -37,7 +38,12 @@ export function SnackbarComponent() {
       case 'missing-scenes':
         return <MissingScenes onClose={close(notification.id)} />;
       case 'new-dependency-version':
-        return <NewDependencyVersion onClose={close(notification.id)} />;
+        return (
+          <NewDependencyVersion
+            onClose={close(notification.id)}
+            updates={notification.project.dependencyAvailableUpdates}
+          />
+        );
       case 'sdk-skills':
         return (
           <SdkSkills
@@ -87,6 +93,16 @@ export function SnackbarComponent() {
     return duration || DEFAULT_DURATION_IN_MS;
   }, []);
 
+  const handleToastClose =
+    (notification: Notification, idx: number) => (reason: ToastCloseReason) => {
+      const notice = getUpdateNotice(notification);
+      // `dismiss` closes only the first notice on Escape.
+      if (notice && reason === 'escape' && idx === 0) {
+        trackUpdateNotice(notice, 'dismiss', project?.id);
+      }
+      dismiss(notification.id, idx)(reason);
+    };
+
   return (
     <>
       {isInstallingDependencies && (
@@ -112,7 +128,7 @@ export function SnackbarComponent() {
                 // duration again.
                 holdOnWindowBlur
                 resumeDuration={duration === null ? undefined : duration / 2}
-                onClose={dismiss(notification.id, idx)}
+                onClose={handleToastClose(notification, idx)}
               >
                 {getComponent(notification)}
               </Toast>

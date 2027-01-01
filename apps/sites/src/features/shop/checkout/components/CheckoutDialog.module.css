@@ -67,8 +67,14 @@
   width: 12px;
   height: 12px;
 }
-.balanceValue {
+.balanceValue,
+.balanceMark {
   color: var(--dcl-text-primary);
+}
+/* Under the web modal's title the line is body/md, and its figure stays body/sm-strong, as the offer dialogs draw it. */
+.titled .balanceValue {
+  font-size: var(--dcl-font-size-body-sm-strong);
+  font-weight: 600;
 }
 /* A Credits balance is the shared amount (ShopCatalogueCreditsAmount): its coin sits 4px from the figure, in the line's
    own weight. */
@@ -93,6 +99,13 @@
   flex: 1;
   align-items: center;
   justify-content: center;
+}
+
+/* Several items (Figma `shop-purchase-modal`): 8px apart, as the in-world dialog stacks them. */
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-8);
 }
 
 /* The item is the design system's CartItem (Figma `cart-item`); its item-card (ItemThumb) fills the row's 137px slot to
@@ -147,6 +160,33 @@
   margin: 0;
   padding: 0;
   border: 0;
+}
+/* A pack and the total's two figures while the packs are read, each at its final size. The Skeleton's own purple is the
+   dialog's surface, so a hairline keeps each one in sight between sweeps, and with reduced motion. */
+.packWait::before,
+.totalWait::before {
+  position: absolute;
+  z-index: 1; /* over the sheen */
+  inset: 0;
+  border: 1px solid var(--dcl-transparencies-white-20);
+  border-radius: inherit;
+  content: "";
+}
+.packWait {
+  width: auto;
+  height: 84px;
+  border-radius: var(--dcl-radius-lg);
+}
+/* `CreditsPack`'s own phone width. */
+@media (max-width: 599.95px) {
+  .packWait {
+    height: 64px;
+  }
+}
+.totalWait {
+  width: 88px;
+  height: 26px;
+  border-radius: var(--dcl-radius-sm);
 }
 .total {
   display: flex;

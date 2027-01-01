@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { BOOK, storeMint, wearableResale, web2 } from "../payment/fixtures";
+import { BOOK, SIGNED_OUT, storeMint, wearableResale, web2, web3 } from "../payment/fixtures";
+import { offerQuote } from "../model/purchase";
 import { prepareResume } from "./machine";
 import { partitionCart } from "./partition";
 import { createCartStore, type CartStorage, type CartStore } from "./store";
@@ -80,6 +81,36 @@ describe("one cart in two tabs", () => {
     expect(tab(storage).getSnapshot().checkout!.groups).toMatchObject([{ status: "failed" }]);
   });
 
+  it("a checkout the other started since is taken, and one it closed is left to this page", () => {
+    const storage = memoryStorage();
+    const a = tab(storage);
+    add(a);
+    startCheckout(a);
+    const b = tab(storage);
+    const own = b.getSnapshot().checkout;
+    a.replaceCheckout(null);
+    b.takeMoved();
+    expect(b.getSnapshot().checkout).toBe(own);
+    a.dispatch(startCheckout(a), { type: "authorize" });
+    b.takeMoved();
+    expect(b.getSnapshot().checkout).toEqual(a.getSnapshot().checkout);
+    expect(b.getSnapshot().checkout).not.toEqual(own);
+  });
+
+  it("a checkout this page couldn't save isn't taken for another's change", () => {
+    const storage = memoryStorage();
+    const a = tab(storage);
+    add(a);
+    const keyId = startCheckout(a);
+    storage.setItem = () => {
+      throw new DOMException("full", "QuotaExceededError");
+    };
+    a.dispatch(keyId, { type: "authorize" });
+    const mine = a.getSnapshot().checkout;
+    a.takeMoved();
+    expect(a.getSnapshot().checkout).toBe(mine);
+  });
+
   it("a group in flight stays this page's own in the new checkout that keeps it", () => {
     const storage = memoryStorage();
     const a = tab(storage);
@@ -93,6 +124,36 @@ describe("one cart in two tabs", () => {
     expect(a.syncCheckout()).toBe(false);
     expect(tab(storage).getSnapshot().checkout).toMatchObject({ id: "another", groups: [{ keyId, status: "submitted" }] });
   });
+});
+
+it("a line both carts hold keeps the account's quantity and way to pay, and the price the visitor saw, never as a recent one", () => {
+  const storage = memoryStorage();
+  const store = createCartStore({ storage: () => storage });
+  const offer = storeMint(web2());
+  const saved = { asset: offer.asset, display: { name: "Line" }, seen: null };
+  store.scopeTo(BOOK.buyer);
+  const { id } = store.add({ ...saved, quantity: 2 });
+  store.setMethod(id, "mana");
+  store.scopeTo(null);
+  store.add({ ...saved, seen: offer });
+  store.scopeTo(BOOK.buyer);
+  expect(store.getSnapshot().lines).toMatchObject([{ id, quantity: 2, method: "mana", seen: { ...offer, quotedAt: 0 } }]);
+});
+
+it("a line saved to pay in MANA keeps the MANA price it was saved at when the visitor was shown none", () => {
+  const storage = memoryStorage();
+  const store = createCartStore({ storage: () => storage });
+  const own = storeMint(web3());
+  const visitor = storeMint(SIGNED_OUT);
+  expect([offerQuote(own, "mana"), offerQuote(visitor, "mana")]).toEqual([expect.anything(), null]);
+  const line = { asset: own.asset, display: { name: "Line" } };
+  store.scopeTo(BOOK.buyer);
+  const { id } = store.add({ ...line, seen: own });
+  store.setMethod(id, "mana");
+  store.scopeTo(null);
+  store.add({ ...line, seen: visitor });
+  store.scopeTo(BOOK.buyer);
+  expect(store.getSnapshot().lines).toMatchObject([{ id, method: "mana", seen: own }]);
 });
 
 it("a cart that can't be stored still works, and no other page is taken to have changed it", () => {

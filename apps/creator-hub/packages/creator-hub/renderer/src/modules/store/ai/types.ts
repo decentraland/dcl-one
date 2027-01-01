@@ -58,7 +58,15 @@ export interface AiSessionMeta {
  */
 export type DraftPromptMode = 'append' | 'replace' | 'quick_action';
 
+/** The chat of one scene: its saved conversations, and the open one with its transcript. */
+export type AiSceneChat = Pick<AiState, 'scenePath' | 'sessions' | 'currentSessionId' | 'messages'>;
+
 export interface AiState {
+  // The scene the chat on screen belongs to; empty before one is loaded.
+  scenePath: string;
+  // The chat of another scene whose turn is still running: put aside when this scene was opened,
+  // shown again when that one is, and saved when its turn ends.
+  aside: AiSceneChat | null;
   // Backends reported by main (Claude/Codex), with availability + reason.
   providers: AiProviderInfo[];
   // The selected backend and model. Resets the conversation when changed.
@@ -91,6 +99,9 @@ export interface AiState {
   // A session recording (Record button) to attach to the next turn, then cleared. Shown as a
   // composer chip; the transcript is seeded into the input separately.
   recording: AiPendingRecording | null;
+  // The recording of a message that could not be sent, while its scene is not the one open: it
+  // goes back to the composer when that scene is opened again.
+  unsentRecording: { scenePath: string; recording: AiPendingRecording } | null;
   // The Record button's live state, owned by the editor's recorder (useSessionRecorder) and
   // shown in the assistant panel and the detached window.
   recorder: AiRecorderState;

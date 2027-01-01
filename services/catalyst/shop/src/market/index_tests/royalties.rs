@@ -1,3 +1,5 @@
+use sqlx::Row;
+
 use super::*;
 use crate::market::{market_router, sale_fold, sale_history};
 
@@ -27,7 +29,13 @@ async fn royalty_pages_use_proven_resale_payouts_and_keep_totals_outside_the_pag
             .await
             .unwrap();
     }
-    let state = state_over(pool.clone(), "http://127.0.0.1", settings, false);
+    // One connection, which keeps the statement the route prepared.
+    let one = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let state = state_over(one.clone(), "http://127.0.0.1", settings, false);
     let app = market_router(state);
     sqlx::query(
         "INSERT INTO shop.mirror_state(mirror,network,source_url,last_complete_pass_at)
@@ -72,7 +80,7 @@ async fn royalty_pages_use_proven_resale_payouts_and_keep_totals_outside_the_pag
     .await
     .unwrap();
     sqlx::query("WITH samples(network,log_index,token_id,item_id,currency,venue_kind,asset_kind,time,unpublished) AS (
-        VALUES ('ethereum',1,7,NULL,$4::text,'order','order',10,0),
+        VALUES ('ethereum',1,7,4,$4::text,'order','order',10,0),
                ('matic',2,8,1,$5,'trade','bid',20,0),
                ('matic',3,9,1,$5,'order','order',30,0),
                ('matic',4,10,1,$5,'store','mint',40,0),
@@ -141,6 +149,7 @@ async fn royalty_pages_use_proven_resale_payouts_and_keep_totals_outside_the_pag
     assert_eq!(split["total"], 1);
     let (status, old) = get_json(&app, &format!("{base}&to=10000")).await;
     assert_eq!(status, StatusCode::OK, "{old}");
+    // Its Issue log names the item, whatever number its sale carries.
     assert_eq!(old["data"][0]["itemId"], "9");
     assert_eq!(old["data"][0]["royaltyWei"], "0");
     assert_eq!(old["data"][0]["collector"], Value::Null);
@@ -172,6 +181,11 @@ async fn royalty_pages_use_proven_resale_payouts_and_keep_totals_outside_the_pag
             "{query}"
         );
     }
+    assert_eq!(
+        token_scans_of_the_resales(&one).await,
+        1,
+        "the resales read the creator's v1 tokens to find their sales, and for nothing else"
+    );
     sqlx::query("UPDATE shop.sale_payment SET settled=false WHERE log_index=2")
         .execute(pool)
         .await
@@ -187,4 +201,52 @@ async fn royalty_pages_use_proven_resale_payouts_and_keep_totals_outside_the_pag
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{withdrawn}");
     assert_eq!(withdrawn["source"], "sales-index");
     db.drop().await;
+}
+
+/// How often the resales of the report that `one`'s connection prepared scan
+/// the creator's v1 tokens. The planner takes these for one row, so another
+/// scan is one per resale.
+async fn token_scans_of_the_resales(one: &PgPool) -> usize {
+    let mut conn = one.acquire().await.unwrap();
+    let (name, params): (String, i32) = sqlx::query_as(
+        "SELECT name, cardinality(parameter_types) FROM pg_prepared_statements
+         WHERE statement LIKE 'WITH %, resales AS MATERIALIZED (%'",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::query("SET plan_cache_mode = force_generic_plan")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let plan: Value = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (FORMAT JSON) EXECUTE {name}({})",
+        vec!["NULL"; params as usize].join(", ")
+    )))
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap()
+    .get(0);
+    sqlx::query("SET plan_cache_mode = auto")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    // Each node, and whether it is part of the resales.
+    let mut nodes = vec![(&plan[0]["Plan"], false)];
+    let mut scans = 0;
+    while let Some((node, within)) = nodes.pop() {
+        let within = match node["Subplan Name"].as_str() {
+            Some(cte) if cte.starts_with("CTE ") => cte == "CTE resales",
+            _ => within,
+        };
+        scans += usize::from(within && node["CTE Name"] == "ethereum_tokens");
+        nodes.extend(
+            node["Plans"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|n| (n, within)),
+        );
+    }
+    scans
 }

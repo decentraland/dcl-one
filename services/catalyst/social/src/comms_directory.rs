@@ -3,6 +3,7 @@ use crate::comms::interfaces::{
     ModerationNotification, SocialDirectory, StreamingNotification, UserNotification,
     UserNotificationPersistence,
 };
+use crate::shared::notifications::DEFAULT_JUMP_IN_SITE_URL;
 use crate::{Address, CommunityId};
 use chrono::NaiveDateTime;
 use sqlx::PgPool;
@@ -14,17 +15,28 @@ const STREAMING_NS: uuid::Uuid = uuid::Uuid::from_bytes([
 pub struct Directory {
     pool: PgPool,
     notifications_cdn_url: String,
+    jump_in_site_url: String,
 }
 impl Directory {
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool,
             notifications_cdn_url: crate::notifications::DEFAULT_CDN_URL.into(),
+            jump_in_site_url: DEFAULT_JUMP_IN_SITE_URL.into(),
         }
     }
 
     pub fn with_notifications_cdn_url(mut self, base: String) -> Self {
         self.notifications_cdn_url = base;
+        self
+    }
+
+    /// Keeps the default when `base` is no HTTP(S) URL: an email links nothing else.
+    pub fn with_jump_in_site_url(mut self, base: &str) -> Self {
+        let base = base.trim().trim_end_matches('/');
+        if crate::notifications::email::is_http_link(base) {
+            self.jump_in_site_url = base.to_owned();
+        }
         self
     }
 }
@@ -76,6 +88,15 @@ impl SocialDirectory for Directory {
     async fn community_members(&self, community: CommunityId) -> Result<Vec<Address>, sqlx::Error> {
         sqlx::query_scalar("SELECT member_address FROM social.community_members WHERE community_id = $1 ORDER BY member_address").bind(community).fetch_all(&self.pool).await
     }
+    async fn community_role(
+        &self,
+        community: CommunityId,
+        wallet: &Address,
+    ) -> Result<String, sqlx::Error> {
+        let standing = crate::communities::standing::load_standing_from_database;
+        let standing = standing(&self.pool, community, wallet).await?;
+        Ok(standing.stored_role_or_none().to_owned())
+    }
     async fn private_messages_privacy(&self, address: &Address) -> Result<String, sqlx::Error> {
         sqlx::query_scalar("SELECT COALESCE((SELECT private_messages_privacy FROM social.user_settings WHERE address = $1), $2)").bind(address).bind(crate::rpc::db::ABSENT_PRIVATE_MESSAGES_PRIVACY).fetch_one(&self.pool).await
     }
@@ -115,9 +136,14 @@ impl SocialDirectory for Directory {
         &self,
         notification: &StreamingNotification,
     ) -> Result<(), sqlx::Error> {
-        // A cleanup retry can carry metadata saved before the node changed its icon base.
+        // A cleanup retry can carry metadata saved before the node changed its icon base or jump-in site.
         let mut metadata = notification.metadata.clone();
         crate::notifications::assets::resolve_icon(&mut metadata, &self.notifications_cdn_url);
+        if let Some(serde_json::Value::String(url)) = metadata.get_mut("url")
+            && let Some(rest) = url.strip_prefix(DEFAULT_JUMP_IN_SITE_URL)
+        {
+            *url = format!("{}{rest}", self.jump_in_site_url);
+        }
         let notice = crate::notifications::store::NewNotification {
             id: uuid::Uuid::new_v5(
                 &STREAMING_NS,
@@ -200,6 +226,50 @@ mod tests {
             deliveries, 1,
             "streaming notices enter the email outbox once"
         );
+    }
+
+    #[tokio::test]
+    async fn a_stream_notice_links_to_the_nodes_own_jump_in_site() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        for (site, link) in [
+            (None, "https://decentraland.org/jump/?position=5,6"),
+            (
+                Some("/custom-jump"),
+                "https://decentraland.org/jump/?position=5,6",
+            ),
+            (
+                Some("https://node.example.org/jump/"),
+                "https://node.example.org/jump/?position=5,6",
+            ),
+        ] {
+            let mut directory = Directory::new(pool.clone());
+            if let Some(site) = site {
+                directory = directory.with_jump_in_site_url(site);
+            }
+            let recipient =
+                Address::parse(&format!("0x00000000{}", uuid::Uuid::new_v4().simple())).unwrap();
+            let notice = StreamingNotification {
+                event_key: format!("test-{}", uuid::Uuid::new_v4()),
+                recipient: recipient.clone(),
+                kind: StreamingNotificationKind::KeyReset,
+                metadata: serde_json::json!({"url":"https://decentraland.org/jump/?position=5,6"}),
+                occurred_at: chrono::Utc::now().naive_utc(),
+            };
+            directory
+                .notify_streaming_notification(&notice)
+                .await
+                .unwrap();
+            let stored: String = sqlx::query_scalar(
+                "SELECT metadata->>'url' FROM social.notifications WHERE address = $1",
+            )
+            .bind(&recipient)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(stored, link);
+        }
     }
 
     #[tokio::test]
@@ -286,6 +356,45 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(streams, 1, "a replayed key ranks once");
+    }
+
+    #[tokio::test]
+    async fn a_community_role_is_the_stored_one_of_a_member_of_an_active_community() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let directory = Directory::new(pool.clone());
+        let community = CommunityId::from_uuid(uuid::Uuid::new_v4());
+        let wallet =
+            || Address::parse(&format!("0x00000000{}", uuid::Uuid::new_v4().simple())).unwrap();
+        let (owner, member, guest) = (wallet(), wallet(), wallet());
+        sqlx::query("INSERT INTO social.communities(id,name,owner_address) VALUES($1,'roles',$2)")
+            .bind(community)
+            .bind(&owner)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (address, role) in [(&owner, "owner"), (&member, "moderator")] {
+            sqlx::query("INSERT INTO social.community_members(community_id,member_address,role) VALUES($1,$2,$3)")
+                .bind(community)
+                .bind(address)
+                .bind(role)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        for active in [true, false] {
+            sqlx::query("UPDATE social.communities SET active=$2 WHERE id=$1")
+                .bind(community)
+                .bind(active)
+                .execute(&pool)
+                .await
+                .unwrap();
+            for (address, role) in [(&owner, "owner"), (&member, "moderator"), (&guest, "none")] {
+                let stored = directory.community_role(community, address).await.unwrap();
+                assert_eq!(stored, if active { role } else { "none" }, "{role}");
+            }
+        }
     }
 
     #[tokio::test]

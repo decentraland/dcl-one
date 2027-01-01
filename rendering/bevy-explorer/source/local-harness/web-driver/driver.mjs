@@ -4,7 +4,7 @@
 //   - Console commands. `console(line)` runs `await window.engine_console_command(line)` in the
 //     app frame.
 //   - Trusted input. The page (library/explorer-core/lib/hudAutomation.ts) calls
-//     `window.__dclTrustedInput(json)` for a click, a key or text to insert instead of
+//     `window.__dclTrustedInput(json)` for a click, a step of a drag, a key or text to insert instead of
 //     dispatching DOM events. The runner installs that function in every frame with
 //     `Runtime.addBinding` and answers each request with `Input.dispatchMouseEvent`,
 //     `dispatchKeyEvent` or `insertText` on the top-level page, so the page sees `isTrusted`
@@ -20,7 +20,8 @@
 // Input goes to the top-level page in the main frame's viewport pixels, so a frame-local click
 // position is offset by where the frame's content box sits in that viewport.
 //
-//   node driver.mjs --url <url> [--chrome <path>] [--headed] [--arg <flag>]... [command ...]
+//   node driver.mjs --url <url> [--chrome <path>] [--headed] [--window-size <w,h>]
+//     [--window-position <x,y>] [--start-screen] [--arg <flag>]... [command ...]
 
 import { spawn, spawnSync } from 'node:child_process';
 import { realpathSync, statSync } from 'node:fs';
@@ -741,6 +742,8 @@ class Driver {
     switch (request.op) {
       case 'click':
         return this.#click(context, request);
+      case 'mouse':
+        return this.#mouse(context, request);
       case 'key':
         return this.#key(request);
       case 'insertText':
@@ -777,7 +780,31 @@ class Driver {
   }
 
   async #click(context, { x, y, button }) {
-    if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('a trusted click needs numeric "x" and "y"');
+    const { bit, mouse } = await this.#mouseAt(context, 'click', { x, y, button });
+    await mouse('mouseMoved', { buttons: 0 });
+    await mouse('mousePressed', { button, buttons: bit, clickCount: 1 });
+    await mouse('mouseReleased', { button, buttons: 0, clickCount: 1 });
+  }
+
+  // One step of a drag: `down` moves there and presses, `move` moves there with the button held,
+  // `up` releases there.
+  async #mouse(context, { type, x, y, button }) {
+    if (type !== 'down' && type !== 'move' && type !== 'up') throw new Error(`unknown mouse type \`${type}\`: use down, move or up`);
+    const { bit, mouse } = await this.#mouseAt(context, 'mouse', { x, y, button });
+    if (type === 'down') {
+      await mouse('mouseMoved', { buttons: 0 });
+      await mouse('mousePressed', { button, buttons: bit, clickCount: 1 });
+    } else if (type === 'move') {
+      await mouse('mouseMoved', { button, buttons: bit });
+    } else {
+      await mouse('mouseReleased', { button, buttons: 0, clickCount: 1 });
+    }
+  }
+
+  // Checks a mouse request, waits for its document's first frame and returns the button's bit and
+  // a sender of mouse events at the point, offset into the top-level page.
+  async #mouseAt(context, op, { x, y, button }) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error(`a trusted ${op} needs numeric "x" and "y"`);
     const bit = MOUSE_BUTTONS[button];
     if (bit == null) throw new Error(`unknown button \`${button}\`: use left, right or middle`);
     // settled already for a document `ready()` has seen; a call from another waits here, for less
@@ -789,9 +816,7 @@ class Driver {
     const offset = await this.#frameOffset(context);
     const at = { x: offset.x + x, y: offset.y + y, modifiers: this.#modifiers };
     const mouse = (type, extra) => this.#send('Input.dispatchMouseEvent', { type, ...at, ...extra }, this.#page);
-    await mouse('mouseMoved', { buttons: 0 });
-    await mouse('mousePressed', { button, buttons: bit, clickCount: 1 });
-    await mouse('mouseReleased', { button, buttons: 0, clickCount: 1 });
+    return { bit, mouse };
   }
 
   async #key({ code, key, keyCode, text, location = 0, state }) {
@@ -940,14 +965,33 @@ export async function launch({ url, chrome, headless = true, args = [], windowSi
 
 // --- the command line ---
 
-const USAGE = `usage: node driver.mjs --url <url> [--chrome <path>] [--headed] [--arg <flag>]... [command ...]
+const USAGE = `usage: node driver.mjs --url <url> [--chrome <path>] [--headed] [--window-size <w,h>]
+       [--window-position <x,y>] [--start-screen] [--arg <flag>]... [command ...]
 
 Opens <url> in Chrome, waits for the page's console, and runs each command, printing one JSON
 line {"command", "ok", "output" | "error"} per command. Without commands it reads them from
-stdin, one per line. Exits 1 if any command failed.`;
+stdin, one per line. With --start-screen the page's own commands, such as /hud_click, run before
+the engine has started. A line {"id", "command", "timeout"} runs beside other such lines, and its
+answer carries the id. Exits 1 if any command failed.`;
 
-function parseArguments(argv) {
-  const options = { url: null, chrome: undefined, headless: true, args: [], commands: [] };
+/** Two whole numbers, as `--window-size` and `--window-position` take them. */
+function pair(flag, text, least) {
+  const numbers = /^(-?\d+),(-?\d+)$/.exec(text)?.slice(1).map(Number);
+  if (!numbers || numbers.some((n) => n < least)) throw new Error(`${flag} takes two whole numbers, as in ${flag} 800,600: got ${text}`);
+  return numbers;
+}
+
+/** A line of stdin: a console command, or a JSON request that runs beside other requests. */
+export function parseLine(line) {
+  if (!line.startsWith('{')) return { command: line };
+  const { id, command, timeout } = JSON.parse(line);
+  if (!Number.isSafeInteger(id) || typeof command !== 'string' || command.trim() === '') throw new Error('a request needs a whole number "id" and a "command"');
+  if (timeout !== undefined && !(Number.isFinite(timeout) && timeout > 0)) throw new Error('"timeout" is in milliseconds, above 0');
+  return { id, command: command.trim(), timeout };
+}
+
+export function parseArguments(argv) {
+  const options = { url: null, chrome: undefined, headless: true, args: [], windowSize: undefined, startScreen: false, commands: [] };
   for (let i = 0; i < argv.length; i++) {
     // `--flag value` or `--flag=value`; anything else is a command
     const [flag, inline] = argv[i].startsWith('--') ? argv[i].split(/=(.*)/s, 2) : [argv[i]];
@@ -968,6 +1012,16 @@ function parseArguments(argv) {
         break;
       case '--headed':
         options.headless = false;
+        break;
+      case '--window-size':
+        options.windowSize = pair(flag, value(), 1);
+        break;
+      case '--window-position':
+        // a screen left of or above the main one has negative coordinates
+        options.args.push(`--window-position=${pair(flag, value(), -Infinity)}`);
+        break;
+      case '--start-screen':
+        options.startScreen = true;
         break;
       case '--help':
       case '-h':
@@ -1009,23 +1063,43 @@ async function main(argv) {
   // every later write fails too, so this stays subscribed
   process.stdout.on('error', () => stop('its output was closed', 1));
   try {
-    driver = await launch({ url: options.url, chrome: options.chrome, headless: options.headless, args: options.args });
-    await driver.ready();
-    const run = async (command) => {
+    const { startScreen } = options;
+    driver = await launch({ url: options.url, chrome: options.chrome, headless: options.headless, args: options.args, windowSize: options.windowSize });
+    await driver.ready({ startScreen });
+    const run = async (command, { id, timeout } = {}) => {
+      const said = { id, command: redact(command, command) };
       try {
-        const output = await driver.console(command);
-        console.log(JSON.stringify({ command: redact(command, command), ok: true, output: redact(command, output) }));
+        const output = await driver.console(command, { timeout, startScreen });
+        console.log(JSON.stringify({ ...said, ok: true, output: redact(command, output) }));
       } catch (error) {
         failed = true;
-        console.log(JSON.stringify({ command: redact(command, command), ok: false, error: redact(command, error.message) }));
+        console.log(JSON.stringify({ ...said, ok: false, error: redact(command, error.message) }));
       }
     };
     if (options.commands.length > 0) {
       for (const command of options.commands) await run(command);
     } else {
+      const beside = new Set();
       for await (const line of readline.createInterface({ input: process.stdin })) {
-        if (line.trim() !== '') await run(line.trim());
+        if (line.trim() === '') continue;
+        let request;
+        try {
+          request = parseLine(line.trim());
+        } catch (error) {
+          failed = true;
+          // not the line: it may hold a credential
+          console.log(JSON.stringify({ ok: false, error: `unreadable request: ${error instanceof SyntaxError ? 'not JSON' : error.message}` }));
+          continue;
+        }
+        const running = run(request.command, request);
+        if (request.id === undefined) {
+          await running;
+        } else {
+          beside.add(running);
+          void running.finally(() => beside.delete(running));
+        }
       }
+      await Promise.all(beside);
     }
   } catch (error) {
     console.error(`web-driver: ${error.message}`);

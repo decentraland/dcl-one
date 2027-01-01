@@ -5,7 +5,8 @@
 -- Workload: one row per replaced/undeployed local scene (the catalogue holds
 -- ~2.5k active scenes; retirements are a few per publish, a few hundred a
 -- week expected, unmeasured). Rows are a few KB (the entity document). Reads:
--- the blob collector (every row, per run), the comms resolver's fallback by
+-- the blob collector (every row, per run), a deleted photo's hashes against the
+-- scenes' files (by index), the comms resolver's fallback by
 -- (world_name, entity_id) PK when the entity is no longer active, and the
 -- eviction sweep by retired_at.
 --
@@ -32,3 +33,8 @@ CREATE TABLE worlds.retired_world_scenes (
 -- The eviction sweep selects a bounded batch ordered by retirement time.
 CREATE INDEX retired_world_scenes_retired_at_idx
     ON worlds.retired_world_scenes (retired_at);
+
+-- As world_scenes_file_hashes_idx: a retired scene's files stay published.
+CREATE INDEX retired_world_scenes_file_hashes_idx ON worlds.retired_world_scenes
+    USING gin (jsonb_path_query_array(entity, '$.content[*].hash') jsonb_path_ops)
+    WITH (fastupdate = off);

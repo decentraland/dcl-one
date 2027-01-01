@@ -18,6 +18,7 @@
 //! expiry apply to these world-name lookups.
 
 use crate::shared::casts::{count_u64, len_i64, saturating_i64};
+use crate::storage::gc::{self, GcError};
 use std::time::Duration;
 
 use chrono::NaiveDateTime;
@@ -173,8 +174,10 @@ async fn lock_verdict(conn: &mut sqlx::PgConnection, hashes: &[String]) -> sqlx:
 /// Inside the write's transaction, after the row is rejected or gone:
 /// records `hashes` as withheld. A rejection withholds whatever else names
 /// them; a deletion skips those a non-rejected row, a content file or a
-/// builder upload still names. Returns the hashes it recorded. A qualifying rejection promotes an older
-/// deletion record; deletion can never downgrade a durable rejection.
+/// builder upload still names, and its caller leaves out the ones
+/// [`gc::pictures_among_on`] finds. Returns the hashes it recorded. A
+/// qualifying rejection promotes an older deletion record; deletion can
+/// never downgrade a durable rejection.
 async fn withhold(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     image_id: Uuid,
@@ -204,6 +207,53 @@ async fn withhold(
     .await
 }
 
+/// [`Database::delete_image_owned`]'s work in the caller's transaction.
+pub(crate) async fn delete_image_on(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    id: Uuid,
+    owner: Option<&str>,
+    now: NaiveDateTime,
+) -> Result<Option<DeletedImage>, GcError> {
+    let row = sqlx::query_as::<_, (String, String, String, bool, i64)>(
+        "WITH target AS ( \
+             SELECT id, user_address, image_hash, thumbnail_hash FROM camera_reel.images WHERE id = $1 \
+         ), del AS ( \
+             DELETE FROM camera_reel.images \
+             WHERE id = $1 AND ($2::text IS NULL OR user_address = $2) \
+             RETURNING id \
+         ) \
+         SELECT t.user_address, t.image_hash, t.thumbnail_hash, \
+                EXISTS (SELECT 1 FROM del) AS deleted, \
+                (SELECT COUNT(*) FROM camera_reel.images o WHERE o.user_address = t.user_address) - 1 AS remaining \
+         FROM target t",
+    )
+    .bind(id)
+    .bind(owner.map(str::to_lowercase))
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((user_address, image_hash, thumbnail_hash, deleted, remaining)) = row else {
+        return Ok(None);
+    };
+    let mut withheld = Vec::new();
+    if deleted {
+        let mut hashes = hashes_of(&image_hash, &thumbnail_hash);
+        // Before the hash locks: a review of the same bytes does not wait for it.
+        let published = gc::pictures_among_on(tx, &hashes).await?;
+        hashes.retain(|hash| !published.contains(hash));
+        if !hashes.is_empty() {
+            withheld = withhold(tx, id, &hashes, WITHHELD_DELETED, now).await?;
+        }
+    }
+    Ok(Some(DeletedImage {
+        user_address,
+        image_hash,
+        thumbnail_hash,
+        deleted,
+        remaining: count_u64(remaining),
+        withheld,
+    }))
+}
+
 /// A moderator can clear a historical hold on a hash only when no live
 /// rejection of that image or thumbnail remains.
 async fn release(
@@ -221,6 +271,34 @@ async fn release(
     .bind(hashes)
     .fetch_all(&mut **tx)
     .await
+}
+
+/// The holds that deletes left on the files of a photo that is stored again. A rejection's stay.
+async fn release_deleted(
+    conn: &mut sqlx::PgConnection,
+    hashes: &[String],
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, String>(
+        "DELETE FROM camera_reel.withheld_blobs w \
+         WHERE w.hash = ANY($1) AND w.reason = 'deleted' \
+           AND NOT EXISTS (SELECT 1 FROM camera_reel.images i \
+                           WHERE (i.image_hash=w.hash OR i.thumbnail_hash=w.hash) AND i.review_status = 'rejected') \
+         RETURNING w.hash",
+    )
+    .bind(hashes)
+    .fetch_all(conn)
+    .await
+}
+
+/// [`release_deleted`] for a photo the import just wrote on `conn`.
+pub(crate) async fn release_deleted_on(
+    conn: &mut sqlx::PgConnection,
+    image_hash: &str,
+    thumbnail_hash: &str,
+) -> Result<(), sqlx::Error> {
+    let hashes = hashes_of(image_hash, thumbnail_hash);
+    lock_verdict(conn, &hashes).await?;
+    release_deleted(conn, &hashes).await.map(drop)
 }
 
 /// A keyset position: the last row of the previous page in `(created_at
@@ -268,19 +346,8 @@ pub struct ImagePage {
     pub next: Option<Option<Cursor>>,
 }
 
-/// An optional consumer that commits its receipt with a newly published photo.
-/// Arguments after the connection are the photo, event, normalized owner and event time.
-pub type PhotoReceipt = fn(
-    &mut sqlx::PgConnection,
-    Uuid,
-    i64,
-    String,
-    NaiveDateTime,
-) -> futures::future::BoxFuture<'_, Result<(), sqlx::Error>>;
-
 #[derive(Clone)]
 pub struct Database {
-    photo_receipt: Option<PhotoReceipt>,
     pool: PgPool,
     api_url: String,
     world_places: Cache<String, Vec<String>>,
@@ -308,25 +375,11 @@ impl Database {
     ) -> Self {
         Self {
             pool,
-            photo_receipt: None,
             api_url: api_url.into(),
             world_places: Cache::builder()
                 .max_capacity(places_cache_max_size)
                 .time_to_live(Duration::from_secs(places_cache_ttl_seconds))
                 .build(),
-        }
-    }
-
-    /// Install before starting either uploads or ranking repair.
-    pub fn attach_photo_receipt(&mut self, receipt: PhotoReceipt) {
-        self.photo_receipt = Some(receipt);
-    }
-
-    /// Trial publication has already recorded a terminal receipt. Other uploads
-    /// can prompt a pass after commit. Lost hints are covered by the scan.
-    pub(crate) fn wake_photo_goals(&self) {
-        if self.photo_receipt.is_none() {
-            crate::jobs::hint(&self.pool, crate::shared::notifications::wake::PHOTO_GOALS);
         }
     }
 
@@ -576,7 +629,8 @@ impl Database {
         image_content_type: Option<&str>,
     ) -> Result<Option<u64>, sqlx::Error> {
         let user = image.metadata.user_address.to_lowercase();
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        // Its own prefix: other areas lock the wallet's bare hash.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('camera-reel:' || $1))")
             .bind(&user)
             .execute(&mut *tx)
             .await?;
@@ -621,20 +675,14 @@ impl Database {
         if !self.publish_ranking_on(conn, image.id).await? {
             return Err(sqlx::Error::RowNotFound);
         }
-        let released = sqlx::query_scalar::<_, String>(
-            "DELETE FROM camera_reel.withheld_blobs w \
-             WHERE w.hash = ANY($1) AND w.reason = 'deleted' \
-               AND NOT EXISTS (SELECT 1 FROM camera_reel.images i \
-                               WHERE (i.image_hash=w.hash OR i.thumbnail_hash=w.hash) AND i.review_status = 'rejected') \
-             RETURNING w.hash",
-        ).bind(&hashes).fetch_all(conn).await?;
+        let released = release_deleted(conn, &hashes).await?;
         Ok(BlobVerdict {
             withheld: Vec::new(),
             released,
         })
     }
 
-    /// Blob I/O finishes before this transaction. The marker, local receipt,
+    /// Blob I/O finishes before this transaction. The marker,
     /// all attached communities' counters and the `photo-taken` event
     /// ([`crate::events`]) either commit together or remain due.
     pub async fn publish_ranking(&self, id: Uuid) -> Result<(), sqlx::Error> {
@@ -693,12 +741,8 @@ impl Database {
                 &metadata,
                 occurred_at.and_utc().timestamp(),
             );
-            let (event, created, address) =
-                crate::events::record(&mut *conn, crate::events::PHOTO_TAKEN, id, &owner, &payload)
-                    .await?;
-            if let Some(receipt) = self.photo_receipt {
-                receipt(conn, id, event, address, created.naive_utc()).await?;
-            }
+            crate::events::record(&mut *conn, crate::events::PHOTO_TAKEN, id, &owner, &payload)
+                .await?;
             return Ok(true);
         }
         Ok(false)
@@ -724,61 +768,24 @@ impl Database {
     /// One transaction: deletes the row (only the owner's when `owner` is
     /// given) and reports, from the same snapshot, the hashes it named and
     /// how many images the owner has left, then records the hashes nothing
-    /// else names in `withheld_blobs` (`WITHHELD_DELETED`). `None` is "no
+    /// else publishes in `withheld_blobs` (`WITHHELD_DELETED`). `None` is "no
     /// such image"; `deleted == false` is an ownership mismatch, with nothing
-    /// removed. The blobs are never unlinked: the store is shared (module
-    /// docs); the withheld record is what keeps them off every route.
+    /// removed. No blob is unlinked here: the store is shared (module docs).
+    /// The withheld record keeps them off every route, and the collector
+    /// removes those nothing names.
     pub async fn delete_image_owned(
         &self,
         id: &str,
         owner: Option<&str>,
         now: NaiveDateTime,
-    ) -> Result<Option<DeletedImage>, sqlx::Error> {
+    ) -> Result<Option<DeletedImage>, GcError> {
         let Ok(id) = Uuid::parse_str(id) else {
             return Ok(None);
         };
         let mut tx = self.pool.begin().await?;
-        let row = sqlx::query_as::<_, (String, String, String, bool, i64)>(
-            "WITH target AS ( \
-                 SELECT id, user_address, image_hash, thumbnail_hash FROM camera_reel.images WHERE id = $1 \
-             ), del AS ( \
-                 DELETE FROM camera_reel.images \
-                 WHERE id = $1 AND ($2::text IS NULL OR user_address = $2) \
-                 RETURNING id \
-             ) \
-             SELECT t.user_address, t.image_hash, t.thumbnail_hash, \
-                    EXISTS (SELECT 1 FROM del) AS deleted, \
-                    (SELECT COUNT(*) FROM camera_reel.images o WHERE o.user_address = t.user_address) - 1 AS remaining \
-             FROM target t",
-        )
-        .bind(id)
-        .bind(owner.map(str::to_lowercase))
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some((user_address, image_hash, thumbnail_hash, deleted, remaining)) = row else {
-            return Ok(None);
-        };
-        let withheld = if deleted {
-            withhold(
-                &mut tx,
-                id,
-                &hashes_of(&image_hash, &thumbnail_hash),
-                WITHHELD_DELETED,
-                now,
-            )
-            .await?
-        } else {
-            Vec::new()
-        };
+        let deleted = delete_image_on(&mut tx, id, owner, now).await?;
         tx.commit().await?;
-        Ok(Some(DeletedImage {
-            user_address,
-            image_hash,
-            thumbnail_hash,
-            deleted,
-            remaining: count_u64(remaining),
-            withheld,
-        }))
+        Ok(deleted)
     }
 
     /// A hash is served only while a non-rejected row names it as image or
@@ -945,7 +952,10 @@ impl Database {
     /// of listing visibility, memoised with the configured TTL. Durable scene
     /// identities govern eligibility through their live deployment binding;
     /// eligible catalogue aliases retain their original spelling. The world's
-    /// aggregate catalogue row is not a scene.
+    /// aggregate catalogue row is not a scene, but Places gives its id, the
+    /// name, to the clients that ask for a world, and they store it as a
+    /// photo's place. So the name joins the ids while the world has an enabled
+    /// scene. A disabled or blocked world has no ids at all.
     pub async fn world_place_ids(&self, world_name: &str) -> Result<Vec<String>, sqlx::Error> {
         // Cache identity follows the exact request, independently of the
         // case-insensitive catalogue lookup.
@@ -962,6 +972,12 @@ impl Database {
                 FROM explore.place_indexed c
                 LEFT JOIN explore.place_moderation m ON m.place_id = c.id
                 WHERE c.world IS TRUE AND lower(c.world_name) = $1
+            ), unavailable_world AS (
+                SELECT 1 FROM catalogue c WHERE c.disabled AND c.id = $1
+                UNION ALL
+                SELECT 1 FROM explore.place_moderation m WHERE m.disabled AND m.place_id = $1
+                UNION ALL
+                SELECT 1 FROM worlds.worlds w WHERE w.blocked_since IS NOT NULL AND w.name = $1
             ), eligible_scenes AS (
                 SELECT p.identity
                 FROM explore.world_scene_place p
@@ -969,26 +985,32 @@ impl Database {
                   ON s.world_name = p.world_name AND s.entity_id = p.entity_id
                 JOIN worlds.worlds w ON w.name = p.world_name
                 LEFT JOIN explore.place_moderation m ON m.place_id = p.identity::text
-                LEFT JOIN explore.place_moderation wm ON wm.place_id = w.name
-                WHERE p.world_name = $1 AND p.active AND w.blocked_since IS NULL
-                  AND NOT COALESCE(m.disabled, false) AND NOT COALESCE(wm.disabled, false)
+                WHERE p.world_name = $1 AND p.active
+                  AND NOT COALESCE(m.disabled, false)
                   AND NOT EXISTS (
                       SELECT 1 FROM catalogue c
-                      WHERE c.disabled AND (c.id = $1 OR c.identity = p.identity)
+                      WHERE c.disabled AND c.identity = p.identity
                   )
+            ), scenes AS (
+                SELECT c.id FROM catalogue c
+                WHERE NOT c.disabled AND c.id <> $1
+                  AND (
+                      NOT EXISTS (
+                          SELECT 1 FROM explore.world_scene_place p WHERE p.identity = c.identity
+                      )
+                      OR EXISTS (
+                          SELECT 1 FROM eligible_scenes e WHERE e.identity = c.identity
+                      )
+                  )
+                UNION
+                SELECT identity::text AS id FROM eligible_scenes
             )
-            SELECT c.id FROM catalogue c
-            WHERE NOT c.disabled AND c.id <> $1
-              AND (
-                  NOT EXISTS (
-                      SELECT 1 FROM explore.world_scene_place p WHERE p.identity = c.identity
-                  )
-                  OR EXISTS (
-                      SELECT 1 FROM eligible_scenes e WHERE e.identity = c.identity
-                  )
-              )
+            SELECT id FROM scenes
+            WHERE NOT EXISTS (SELECT 1 FROM unavailable_world)
             UNION
-            SELECT identity::text AS id FROM eligible_scenes
+            SELECT $1::text AS id
+            WHERE EXISTS (SELECT 1 FROM scenes)
+              AND NOT EXISTS (SELECT 1 FROM unavailable_world)
             ORDER BY id"#,
         )
         .bind(world_name.to_lowercase())

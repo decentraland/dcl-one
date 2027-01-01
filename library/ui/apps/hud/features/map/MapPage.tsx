@@ -308,6 +308,7 @@ export function MapPage({
               onHover={(place, hovered) => nav.hoverResult(place, hovered)}
               onPick={(place) => nav.clickResult(place)}
               onPage={(delta) => nav.turnPage(delta)}
+              onRetry={() => nav.retrySearch()}
             />
           )}
           {snap.section === 'place' && snap.place != null && (

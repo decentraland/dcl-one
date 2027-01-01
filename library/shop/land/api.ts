@@ -10,6 +10,8 @@ import type { NftsResponseBody } from "@catalyst-api/market/NftsResponseBody";
 import { isShopApiError } from "../api/client";
 import { readPages, type PagesOptions } from "../api/pages";
 import { type ShopClient } from "../api/shop";
+import { fetchWalletRentals } from "./rentalListings";
+import { DAY_MS, isHeldByRentals, isRentalCancelled, isRentalExecuted, rentalEndDate, type RentalListing } from "./rentalTerms";
 
 export type { NftResult };
 
@@ -196,16 +198,53 @@ export async function fetchLandNfts(
 }
 
 /**
- * One LAND, estate or NAME token with its open order and rental (upstream `fetchOne`). The rental is the newest one open or
- * taken: the node answers only an open one unless it is asked, and an ended one is how its lessor claims the LAND back.
+ * One LAND, estate or NAME token with its open order and rental (upstream `fetchOne`). The rental is the newest one: the
+ * node answers only an open one unless it is asked. An ended one is how its lessor claims the LAND back, and so is one
+ * listed again after it and taken down or expired, but only while the Rentals contract holds the LAND. One already claimed
+ * is asked for so that no older one stands in for it, and is never answered.
  */
 export async function fetchNftResult(
   contractAddress: string,
   tokenId: string,
   { client, signal }: { client: ShopClient; signal?: AbortSignal },
 ): Promise<NftResult | null> {
-  const body = await client.market.nfts<NftsResponseBody>({ contractAddress: contractAddress.toLowerCase(), tokenId, first: 1, rentalStatus: ["open", "executed"] }, { signal });
-  return body?.data?.[0] ?? null;
+  const read = async (rentalStatus: string[]) => {
+    const body = await client.market.nfts<NftsResponseBody>({ contractAddress: contractAddress.toLowerCase(), tokenId, first: 1, rentalStatus }, { signal });
+    return body?.data?.[0] ?? null;
+  };
+  const result = await read(["open", "executed", "cancelled", "claimed"]);
+  const rental = result?.rental;
+  if (!rental) return result;
+  if (isRentalExecuted(rental)) return { ...result, rental: await wholeRental(rental, { client, signal }) };
+  if (rental.status === "claimed" || (isRentalCancelled(rental) && !isHeldByRentals(result.nft))) return { ...result, rental: null };
+  if (!isRentalCancelled(rental)) return result;
+  // Its lessor listed it again and took that listing down: the rental from before may still run.
+  const before = (await read(["executed"]))?.rental;
+  const started = before && isRentalExecuted(before) ? await wholeRental(before, { client, signal }) : null;
+  const end = started && rentalEndDate(started);
+  return end && end.getTime() > Date.now() ? { ...result, rental: started } : result;
+}
+
+/**
+ * A started rental with the tenant, the start and the days of its whole period. Its tenant can extend it by taking another
+ * listing, whose days follow the end of the running one, and a listing knows only its own. Without that answer, its own stay.
+ */
+async function wholeRental(rental: RentalListing, { client, signal }: { client: ShopClient; signal?: AbortSignal }): Promise<RentalListing> {
+  if (!rental.lessor) return rental;
+  try {
+    const { lessorRentals } = await fetchWalletRentals(rental.lessor, rental.chainId, { client, signal });
+    const whole = lessorRentals.find((r) => r.tokenId === rental.tokenId && r.contractAddress.toLowerCase() === rental.contractAddress.toLowerCase());
+    return whole ? { ...rental, tenant: whole.tenant, startedAt: whole.startedAt * 1000, rentedDays: ((whole.endsAt - whole.startedAt) * 1000) / DAY_MS } : rental;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return rental;
+  }
+}
+
+/** A page of the account's own LAND, parcels and estates together, the newest first. */
+export async function fetchOwnedLandPage(owner: string, page: { first: number; skip: number }, { client, signal }: { client: ShopClient; signal?: AbortSignal }): Promise<{ results: NftResult[]; total: number }> {
+  const body = await client.market.nfts<NftsResponseBody>({ owner: owner.toLowerCase(), isLand: true, sortBy: "newest", ...page }, { signal });
+  return { results: body?.data ?? [], total: body?.total ?? 0 };
 }
 
 /** The account's own LAND, parcels and estates, for the map's "Owned by me" layer. */

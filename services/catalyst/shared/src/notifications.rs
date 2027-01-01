@@ -25,8 +25,6 @@ pub mod wake {
     pub const MODERATION: &str = "moderation_hook";
     /// A static hint only. No approval payload or request ID crosses the channel.
     pub const AUTH_OUTCOMES: &str = "auth-api-socket-push";
-    pub const PHOTO_GOALS: &str = "photo_taken";
-    pub const ROOM_EVENT: &str = "credits-room-event";
     pub const RECEIPTS: &str = "credits-receipts";
     pub const ALERTS: &str = "credits-alerts";
     pub const AVAILABILITY: &str = "shop-availability-delivery";
@@ -139,6 +137,8 @@ with_emailable_kinds!(emailable_consts);
 
 /// The public mount stored in notices. Inbox and email readers resolve the node's origin.
 pub const DEFAULT_CDN_URL: &str = "/notifications/assets";
+/// The jump-in site a node links to unless `JUMP_IN_SITE_URL` names another.
+pub const DEFAULT_JUMP_IN_SITE_URL: &str = "https://decentraland.org/jump";
 
 /// `path` under the notification icons' CDN `base` (upstream `${CDN_URL}<path>`).
 pub fn cdn_asset(base: &str, path: &str) -> String {

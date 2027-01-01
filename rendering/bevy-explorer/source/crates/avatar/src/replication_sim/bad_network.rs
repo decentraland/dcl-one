@@ -260,8 +260,11 @@ mod tests {
             pos,
             yaw: 0.0,
             selection: None,
+            clip_speed: 0.0,
             t_play: None,
             playback: None,
+            ground: None,
+            pair: None,
         }
     }
 

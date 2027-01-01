@@ -1,13 +1,13 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import IconButton from '/@/atoms/IconButton';
 
 import { SceneCategory, type WorldSettings } from '/@/lib/worlds';
 import { t } from '/@/modules/store/translation/utils';
 
 import { EditIcon } from '../../Icons';
-import { DESCRIPTION_MAX, NAME_MAX } from '../../LandDetailPage/DetailsTab/details';
+import type { FieldError } from '../../LandDetailPage/DetailsTab/details';
 import { DetailsField } from '../../LandDetailPage/DetailsTab/DetailsField';
-import { Field, FieldTitle } from '../../LandDetailPage/DetailsTab/DetailsTab.styled';
+import { ErrorText, Field, FieldTitle } from '../../LandDetailPage/DetailsTab/DetailsTab.styled';
 import { Loader } from '../../Loader';
 import { FieldSelect, OptionCheck, SelectOption } from '../FieldSelect';
 import { useWorldSettings } from '../useWorldSettings';
@@ -15,6 +15,10 @@ import { useWorldSettingsDraft } from '../useWorldSettingsDraft';
 
 import styles from './DetailsTab.module.css';
 
+// What the worlds content server accepts for each text and for the thumbnail.
+const TITLE_LIMITS = { min: 3, max: 100 };
+const DESCRIPTION_LIMITS = { min: 3, max: 1000 };
+const MAX_THUMBNAIL_BYTES = 1024 * 1024;
 const MAX_CATEGORIES = 3;
 const CATEGORIES = Object.values(SceneCategory);
 
@@ -34,9 +38,6 @@ const toDraft = (settings: WorldSettings): Draft => ({
 const categoryLabel = (category: SceneCategory) =>
   t(`world_detail.details.categories_options.${category}`);
 
-const tooLong = (value: string, max: number) =>
-  value.length > max ? { key: 'land_detail.details.too_long' as const, max } : null;
-
 function changesOf(draft: Draft, saved: WorldSettings): Partial<WorldSettings> {
   const changes: Partial<WorldSettings> = {};
   if (draft.title !== (saved.title ?? '')) changes.title = draft.title;
@@ -47,28 +48,52 @@ function changesOf(draft: Draft, saved: WorldSettings): Partial<WorldSettings> {
   return changes;
 }
 
+/** The length the server counts: form data sends each line break as two characters. */
+const sentLength = (value: string) => value.replace(/\r?\n/g, '\r\n').length;
+
+function lengthError(
+  changed: string | undefined,
+  limits: { min: number; max: number },
+): FieldError {
+  if (changed === undefined) return null;
+  const length = sentLength(changed);
+  return length < limits.min || length > limits.max
+    ? { key: 'world_detail.details.length', ...limits }
+    : null;
+}
+
+/** The errors of the texts a save would send: one left as it is stored has none. */
+function errorsOf(draft: Draft, saved: WorldSettings) {
+  const { title, description } = changesOf(draft, saved);
+  return {
+    name: lengthError(title, TITLE_LIMITS),
+    description: lengthError(description, DESCRIPTION_LIMITS),
+  };
+}
+
 function DetailsForm({ worldName, saved }: { worldName: string; saved: WorldSettings }) {
   const fileInput = useRef<HTMLInputElement>(null);
+  const [thumbnailTooLarge, setThumbnailTooLarge] = useState(false);
   const [draft, setDraft] = useWorldSettingsDraft({
     worldName,
     saved,
     toDraft,
     changesOf,
-    valid: current =>
-      !tooLong(current.title, NAME_MAX) && !tooLong(current.description, DESCRIPTION_MAX),
+    valid: current => Object.values(errorsOf(current, saved)).every(error => !error),
+    onLeave: () => setThumbnailTooLarge(false),
   });
-  const errors = {
-    name: tooLong(draft.title, NAME_MAX),
-    description: tooLong(draft.description, DESCRIPTION_MAX),
-  };
+  const errors = errorsOf(draft, saved);
 
   const pickThumbnail = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
+    event.target.value = '';
+    const tooLarge = file.size > MAX_THUMBNAIL_BYTES;
+    setThumbnailTooLarge(tooLarge);
+    if (tooLarge) return;
     const reader = new FileReader();
     reader.onload = () => setDraft(current => ({ ...current, thumbnail: reader.result as string }));
     reader.readAsDataURL(file);
-    event.target.value = '';
   };
 
   const thumbnail = draft.thumbnail ?? saved.thumbnail;
@@ -79,7 +104,7 @@ function DetailsForm({ worldName, saved }: { worldName: string; saved: WorldSett
         <DetailsField
           label={t('world_detail.details.name')}
           value={draft.title}
-          max={NAME_MAX}
+          max={TITLE_LIMITS.max}
           error={errors.name}
           placeholder={t('land_detail.details.name_placeholder')}
           multiline="single"
@@ -88,7 +113,8 @@ function DetailsForm({ worldName, saved }: { worldName: string; saved: WorldSett
         <DetailsField
           label={t('world_detail.details.description')}
           value={draft.description}
-          max={DESCRIPTION_MAX}
+          length={sentLength(draft.description)}
+          max={DESCRIPTION_LIMITS.max}
           error={errors.description}
           placeholder={t('world_detail.details.description_placeholder')}
           multiline="multi"
@@ -123,6 +149,9 @@ function DetailsForm({ worldName, saved }: { worldName: string; saved: WorldSett
       <div className={styles.thumbnailColumn}>
         <h3 className={styles.thumbnailTitle}>{t('world_detail.details.thumbnail')}</h3>
         <p className={styles.thumbnailHint}>{t('world_detail.details.thumbnail_hint')}</p>
+        {thumbnailTooLarge && (
+          <ErrorText role="alert">{t('world_detail.details.thumbnail_too_large')}</ErrorText>
+        )}
         <div className={styles.thumbnailBox}>
           {thumbnail ? (
             <img

@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
+import { freshReview } from "@dcl/one-ui/apps/shop/checkout/fresh-review";
 import "../../test-setup";
 import { decodeFunctionData, encodeFunctionResult, parseAbi, type Hex } from "viem";
-import { reviewAttempt } from "@shop/model/review";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CHAIN } from "@shop/model/chain";
-import { ALLOWANCE_UNREAD } from "@shop/market/lib/allowance";
+import { AuthorizationUnreadError } from "@shop/market/lib/allowance";
 import { ERC20_ABI, latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
 import { resetSentForTests } from "@shop/market/lib/sent";
 import { fakeWallet } from "../testing";
@@ -135,7 +135,7 @@ function chain(opts: { lag?: number; catchUpAfter?: number } = {}) {
         throw new Error(`unexpected ${method}`);
     }
   });
-  const ask = (amount = PRICE, w: WaitOptions = wait, queueTimeoutMs?: number) => ensureManaAllowance({ review: reviewAttempt(), provider, chainId: CHAIN.ETHEREUM, spender: SPENDER, amount, wait: w, owner: wallet.address, queueTimeoutMs });
+  const ask = (amount = PRICE, w: WaitOptions = wait, queueTimeoutMs?: number, onStep?: (step: "clear" | "approve") => void) => ensureManaAllowance({ review: freshReview(), provider, chainId: CHAIN.ETHEREUM, spender: SPENDER, amount, wait: w, owner: wallet.address, queueTimeoutMs, onStep });
   return { state, ask, mine, wallet };
 }
 
@@ -173,9 +173,19 @@ describe("an allowance read once an approval this page sent confirmed", () => {
     state.lag = 1n;
     state.heads = 0;
 
-    await expect(ask()).rejects.toThrow(ALLOWANCE_UNREAD);
+    await expect(ask()).rejects.toThrow(new AuthorizationUnreadError(true));
     expect(state.heads).toBe(5);
     expect(wallet.sent).toHaveLength(1);
+  });
+
+  it("doesn't say that nothing was sent once an earlier one was cleared and the wallet declined the new one", async () => {
+    const { state, ask, mine, wallet } = chain();
+    mine(PRICE / 2n);
+    const declines = Object.assign(new Error("User rejected the request."), { code: 4001 });
+    await expect(ask(PRICE, wait, undefined, (step) => step === "approve" && wallet.failNext("eth_sendTransaction", declines))).rejects.toMatchObject({ name: "AllowanceClearedError" });
+    state.lag = 5n;
+    await expect(ask()).rejects.toThrow("We couldn't read your MANA authorization, so nothing else was sent. Try again in a moment.");
+    expect(state.approved).toEqual([0n]);
   });
 
   it("gives up within two read limits in all, unsent, when the node stops answering", async () => {
@@ -187,7 +197,7 @@ describe("an allowance read once an approval this page sent confirmed", () => {
     // On a fake clock each read waits exactly its limit (200 ms here), whatever else the machine is doing.
     vi.useFakeTimers();
     try {
-      const unread = expect(ask()).rejects.toThrow(ALLOWANCE_UNREAD);
+      const unread = expect(ask()).rejects.toThrow(new AuthorizationUnreadError(true));
       await vi.advanceTimersByTimeAsync(1_000);
       await unread;
     } finally {
@@ -227,7 +237,7 @@ describe("an allowance read once an approval this page sent confirmed", () => {
 
     vi.useFakeTimers();
     try {
-      const unread = expect(ask(PRICE, { ...wait, sleep: async (ms) => void gaps.push(ms) })).rejects.toThrow(ALLOWANCE_UNREAD);
+      const unread = expect(ask(PRICE, { ...wait, sleep: async (ms) => void gaps.push(ms) })).rejects.toThrow(new AuthorizationUnreadError(true));
       await vi.advanceTimersByTimeAsync(1_000);
       await unread;
     } finally {
@@ -351,7 +361,7 @@ describe("an allowance read once a relayed Polygon approval's meta-transaction n
       globalThis.fetch = originalFetch;
     };
     const ask = () =>
-      ensureManaAllowance({ review: reviewAttempt(), provider: wallet, chainId: CHAIN.POLYGON, spender: latestOffChainMarketplace(CHAIN.POLYGON).address, amount: PRICE, wait: { ...wait, timeoutMs: 0 }, owner: wallet.address });
+      ensureManaAllowance({ review: freshReview(), provider: wallet, chainId: CHAIN.POLYGON, spender: latestOffChainMarketplace(CHAIN.POLYGON).address, amount: PRICE, wait: { ...wait, timeoutMs: 0 }, owner: wallet.address });
     return { state, ask };
   }
 
@@ -370,7 +380,7 @@ describe("an allowance read once a relayed Polygon approval's meta-transaction n
 
     expect(await ask()).toBeNull();
     expect(state.posts).toBe(1);
-    expect(state.calls).toEqual([`getNonce@${hex(101n)}`, `allowance@${hex(101n)}`]);
+    expect(state.calls).toEqual([`getNonce@${hex(101n)}`, "getNonce@latest", `allowance@${hex(101n)}`]);
   });
 
   it("keeps the approval pending, with nothing posted again, when its nonce read as of the newest block fails", async () => {

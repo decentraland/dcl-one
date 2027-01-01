@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parseEther } from "viem";
+import { emailFailure } from "./email-failure.mts";
+import { CASES } from "./cases.mts";
+import { emailBudget, heldBesideEmail, payableEmail, sellsToEmail, claimCase, claimSelection, receiptCost, cancellation } from "./email-budget.mts";
+import { SEPOLIA } from "./places.mts";
+
+test("one paid email case per invocation and one durable claim per case, including retries", () => {
+  const dir = mkdtempSync(join(tmpdir(), "scenario-"));
+  try {
+    let total = 0n;
+    for (const s of CASES.filter(s => s.email)) {
+      const offer = ["UC-43h", "UC-27c"].includes(s.id);
+      const limit = offer ? "0.0016" : "0.0022";
+      const plan = (one = limit, batch = "0.0054") => emailBudget([s], [s.id], one, batch);
+      if (!offer && !["UC-31c", "UC-25j"].includes(s.id)) {
+        assert.throws(() => plan());
+        continue;
+      }
+      assert.equal(plan(), parseEther(limit));
+      total += plan()!;
+      assert.throws(() => emailBudget([s], [s.id], undefined, "0.0054"));
+      assert.throws(() => emailBudget([s], [s.id], limit, undefined));
+      assert.throws(() => plan("0.002200000000000001"));
+      assert.throws(() => plan(limit, "0.005400000000000001"));
+      assert.throws(() => emailBudget([s, s], [s.id], limit, limit));
+      assert.throws(() => emailBudget([s], ["all"], limit, limit));
+      if (offer) {
+        assert.equal(plan("0.00146"), parseEther("0.00146"));
+        assert.throws(() => plan("0.001459999999999999"));
+      }
+      claimCase(s.id, plan()!, dir);
+      assert.throws(() => claimCase(s.id, plan()!, dir));
+    }
+    assert.equal(total, parseEther("0.0076"));
+    assert.equal(cancellation, parseEther("0.0008"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+test("an unavailable site consumes the attempt before setup", () => {
+  const dir = mkdtempSync(join(tmpdir(), "scenario-"));
+  const one = CASES.find(s => s.id === "UC-31c")!;
+  const start = () => {
+    using claim = claimSelection([one], [one.id], "buyer@example.com", "0.0022", "0.0054", dir);
+    assert.equal(claim?.limit, parseEther("0.0022"));
+    throw new Error("site unavailable");
+  };
+  try {
+    assert.throws(start, /site unavailable/);
+    assert.throws(start, /email-claim-unavailable/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("different paid cases cannot use the same email account concurrently or consume the blocked attempt", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "scenario-"));
+  const start = (id: string, login = "buyer@example.com") =>
+    claimSelection([CASES.find(s => s.id === id)!], [id], login, "0.0016", "0.0054", dir);
+  try {
+    {
+      using first = start("UC-43h");
+      assert.ok(first);
+      await Promise.resolve();
+      assert.throws(() => start("UC-27c", "Buyer@EXAMPLE.COM"), /email-account-locked/);
+      assert.ok(!readdirSync(dir).includes("UC-27c"));
+      assert.ok(readdirSync(dir).every(name => !/buyer|@/.test(name)));
+      using other = start("UC-31c", "other@example.com");
+      assert.ok(other);
+    }
+    assert.throws(() => start("UC-43h"), /email-claim-unavailable/);
+    using next = start("UC-27c");
+    assert.ok(next);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a lock left by an interrupted email run stays in place and the report explains why", () => {
+  const dir = mkdtempSync(join(tmpdir(), "scenario-"));
+  const start = (id: string) => claimSelection([CASES.find(s => s.id === id)!], [id], "buyer@example.com", "0.0016", "0.0054", dir);
+  try {
+    start("UC-43h");
+    const before = readdirSync(dir);
+    for (let n = 0; n < 2; n++) assert.throws(() => start("UC-27c"), error => {
+      assert.match(emailFailure(error), /lock.*interrupted/i);
+      return true;
+    });
+    assert.deepEqual(readdirSync(dir), before);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a missing report fee cannot free a reservation and a failed receipt cannot settle one", () => {
+  const hash = "0x01";
+  const from = SEPOLIA.mana;
+  const receipt = { from, transactionHash: hash, status: "success", gasUsed: 2n, effectiveGasPrice: 3n };
+  assert.equal(receiptCost(receipt, hash, from, 6n), 6n);
+  assert.throws(() => receiptCost(receipt, hash, from, 5n));
+  for (const change of [{ status: "reverted" }, { from: "" }, { transactionHash: "" }, { gasUsed: 0n }])
+    assert.throws(() => receiptCost({ ...receipt, ...change }, hash, from, 6n));
+});
+
+test("the other wallet of an email case is released only where it sells in a paid run", () => {
+  const released = CASES.filter(s => s.email && !heldBesideEmail(s.id, true)).map(s => s.id);
+  assert.deepEqual(released, ["UC-25j"]);
+  for (const s of CASES.filter(s => s.email)) {
+    assert.equal(heldBesideEmail(s.id, false), true);
+    const { bound, sent } = sellsToEmail(s.id);
+    assert.equal(bound + sent > 0, released.includes(s.id));
+    if (released.includes(s.id)) assert.ok(payableEmail(s.id) && s.roles.b);
+  }
+});

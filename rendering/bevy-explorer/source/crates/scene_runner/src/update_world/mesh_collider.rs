@@ -992,6 +992,7 @@ impl SceneColliderData {
             skip_inside,
             include_sensors,
             skip,
+            None,
         )
     }
 
@@ -1015,6 +1016,29 @@ impl SceneColliderData {
             skip_inside,
             include_sensors,
             specific_collider,
+            None,
+        )
+    }
+
+    /// [`Self::cast_ray_nearest_flushed`] that passes through the colliders of every entity but
+    /// `only`, sensors and those it starts inside.
+    pub(crate) fn cast_ray_nearest_of_flushed(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        distance: f32,
+        collision_mask: impl Into<ColliderLayers>,
+        only: &HashSet<SceneEntityId>,
+    ) -> Option<RaycastResult> {
+        self.cast_ray_nearest_skipping(
+            origin,
+            direction,
+            distance,
+            collision_mask.into(),
+            true,
+            false,
+            None,
+            Some(only),
         )
     }
 
@@ -1028,6 +1052,7 @@ impl SceneColliderData {
         skip_inside: bool,
         include_sensors: bool,
         exclude: impl IntoIterator<Item = &'a ColliderId>,
+        only: Option<&HashSet<SceneEntityId>>,
     ) -> Option<RaycastResult> {
         let ray = Ray {
             origin: origin.as_dvec3().into(),
@@ -1049,8 +1074,11 @@ impl SceneColliderData {
                 .filter_map(|id| self.get_collider_handle(id)),
         );
 
-        let predicate =
-            move |h: ColliderHandle, c: &Collider| !skip.contains(&h) && self.meets(layers, h, c);
+        let wanted =
+            |h| only.is_none_or(|only| self.get_id(h).is_some_and(|id| only.contains(&id.entity)));
+        let predicate = move |h: ColliderHandle, c: &Collider| {
+            !skip.contains(&h) && self.meets(layers, h, c) && wanted(h)
+        };
         let filter = QueryFilter::default()
             .groups(layers.groups())
             .predicate(&predicate);

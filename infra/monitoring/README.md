@@ -61,13 +61,31 @@ The threshold includes the index's confirmation depth and publication
 allowance. Rules use the most recent valid lag from the last four minutes, so a single
 missing comparison preserves lag, stall and unpublished warning timers. A walk held at its configured stop block, or in quarantine, is
 excluded from both. A stationary block alerts while an active walk exceeds
-its lag threshold. A quarantine alerts even if the RPC is down. The published
-fold has its own height and age. Readers require a publication within
-30 minutes. A publication two hours old triggers the stale-publication
-warning. A full walk that stays near the head for
-30 minutes without a publication also alerts. The persisted full-history
-or replay flag determines whether a cursor can publish. Mirror age
-measures seconds since the last complete pass, using the freshness budget
+its lag threshold. A quarantine alerts even if the RPC is down. Publication warnings apply to full history outside a
+configured stop and quarantine. They describe the published state of each
+source and network. Check which consumers are enabled before inferring impact.
+
+- `CatalystIndexPublicationStale` warns for Shop at 25 minutes. Readers
+  requiring freshness can refuse the publication once it exceeds 30 minutes.
+  LAND warns after 330 seconds, the scene reward role limit. Public LAND
+  reads allow 10 minutes and general rights allow 30. A single warning stays
+  active across these limits until renewal or withdrawal. The evaluation
+  interval is one minute. Check the last successful fold and closing RPC
+  calls even if the cursor is current or the head comparison is unavailable.
+- `CatalystIndexPublicationLost` warns after two minutes without a previously
+  observed publication. Both its block and age must be present. Check for
+  a rewind, an expired backfill hold or missing metrics.
+  Each one-minute evaluation remembers whether the target has published
+  since it became eligible. This record survives changes in lag, loss of
+  the head comparison and missed scrapes for less than five minutes. An
+  explicit stop or quarantine clears it immediately. After a missed scrape
+  the two-minute timer starts again when the target returns. A new target
+  or a gap in evaluation history
+  can leave the prior publication unknown. In that case the first-load
+  rule, `CatalystIndexUnpublished`, warns after 30 minutes near the chain
+  head without a publication. Check lag and source alerts during catch-up.
+
+Mirror age measures seconds since the last complete pass, using the freshness budget
 of the mirror's readers.
 
 `CatalystIndexSalesReceiptsDeferred` warns when the ten-minute rate of
@@ -145,6 +163,40 @@ promtool check rules reads.rules.yml
 promtool test rules reads.test.yml
 ```
 
+## Pulse admission alerts
+
+Scrape `catalyst pulse` on `PULSE_METRICS_BIND`, `127.0.0.1:5005` by default,
+every minute with the Prometheus job name `catalyst-pulse`, from a collector in
+the same network namespace or through a private scrape proxy. Keep the scrape
+target's `job`, `instance` and, when present, `cluster` labels: every node
+reports the loopback default as its `instance`, so `cluster` is what tells which
+node an alert is about. Load `pulse.rules.yml` through `rule_files` and add this
+child route beside the others.
+
+```yaml
+- matchers: ['job="catalyst-pulse"', 'team="operators"']
+  receiver: operators
+```
+
+Both alerts are critical: new players cannot join, while connected ones keep
+playing. [Pulse replay state](../../services/catalyst/docs/comms/pulse-replay-state.md#a-write-fails-while-pulse-runs)
+describes both states and what to do.
+
+- `CatalystPulseAdmissionClosed` fires on the first scrape after a write to the
+  replay journal failed. Only a restart of Pulse clears it.
+- `CatalystPulseReplayJournalStalled` fires when the journal has finished no
+  write for more than 10 s while records wait, for one minute. A write that hangs
+  reports no error, so the first alert stays quiet. It clears when the write
+  finishes. After startup, which writes a record itself, it needs a new player to
+  notice: without one, no record waits.
+
+A stopped Pulse exports neither series. Alert on the scrape target for that.
+
+```sh
+promtool check rules pulse.rules.yml
+promtool test rules pulse.test.yml
+```
+
 ## Camera upload failures
 
 Load `camera.rules.yml` through `rule_files` before rolling out Camera writers.
@@ -171,7 +223,7 @@ collection and database lock waits during moderation. Clients may stop
 retrying even when the response includes `Retry-After`.
 
 Pause the rollout and inspect upload errors. Check storage failures, ranking
-writes and Credits trial receipt errors. A 500 alone cannot identify the
+writes and photo event errors. A 500 alone cannot identify the
 failing dependency. Confirm both routes accept a new photo and its event
 commits before resuming.
 

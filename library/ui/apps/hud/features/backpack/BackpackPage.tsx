@@ -29,6 +29,7 @@ import { COLOR_LABEL, COLOR_PRESETS, COLOR_TARGET } from '@explorer-core/feature
 import { isCompatible } from '@explorer-core/engine/bodyShape'
 import { FREE_SLOTS } from '@explorer-core/engine/outfitDeletion'
 import { hiddenBy } from '@explorer-core/engine/avatarHides'
+import { isWornItem } from '@explorer-core/engine/wornItem'
 import { previewFocusFor } from '@explorer-core/features/backpack/previewFocus'
 import { isEditableTarget } from '../../lib/bindingLabels'
 import { catalystThumbUrl } from '@explorer-core/lib/identity'
@@ -43,6 +44,7 @@ import { MainMenuShell } from '../menu/MainMenuShell'
 import { BackpackModal } from './BackpackModal'
 import { OutfitSlotCard } from './OutfitSlotCard'
 import { orderEmotes } from './emoteOrder'
+import { boughtKey, type BoughtItem, type JustBought } from './boughtRefresh'
 import type { AvatarColorTarget, EngineViewportRegion, Emote, Outfit, Wearable } from '@explorer-core/engine/protocol'
 import type { BackpackState, EmotesState, OutfitHistory, ProfileState } from '../session/useEngineSession'
 import styles from './BackpackPage.module.css'
@@ -62,6 +64,41 @@ const BACKPACK_TABS: TitleBarSection[] = [
 ]
 
 const PAGE_SIZE = 16
+
+// An item bought here that the server doesn't list yet (./boughtRefresh): a card drawn from what its purchase said, its
+// picture the catalyst's for its urn, marked NEW (the card's own mark for a new item), with its EQUIP: a press on it is
+// kept until the server lists the item (see `pressBought`), since nothing is equipped before its token is held.
+const NO_BOUGHT: readonly JustBought[] = []
+// A press on a card bought here, kept until the item is listed. A wearable's, with its category of the look and the body
+// shape as they were then; an emote's, with the wheel slot selected then and the wheel as it was.
+type WearablePress = { key: string; category: string; look: string }
+type EmotePress = { key: string; slot: number; wheel: string }
+const NO_PRESSES: ReadonlyMap<string, WearablePress> = new Map()
+const itemKey = (urn: string): string => boughtKey(urn) ?? urn
+const categoryLook = (equipped: readonly Wearable[], category: string, bodyShape: string | undefined): string =>
+  JSON.stringify([bodyShape ?? '', equipped.filter((w) => w.category === category).map((w) => itemKey(w.urn)).sort()])
+const wheelOf = (list: readonly Emote[]): string =>
+  JSON.stringify(list.filter((e) => e.slot != null).map((e) => `${e.slot}:${itemKey(e.urn)}`).sort())
+type Bought<T> = T & { justBought: true }
+const isBought = (item: Wearable | Emote): boolean => 'justBought' in item
+const boughtWearable = ({ urn, name, rarity, category, smart }: BoughtItem, count: number): Bought<Wearable> => ({ urn, name, rarity, category, thumbnail: catalystThumbUrl(urn), equipped: false, isSmart: smart, amount: count, justBought: true })
+const boughtEmote = ({ urn, name, rarity }: BoughtItem, count: number): Bought<Emote> => ({ urn, name, rarity, thumbnail: catalystThumbUrl(urn), amount: count, justBought: true })
+/** How long a card stays NEW after its newest copy came to the player (a purchase, a gift, a transfer), in seconds. */
+const NEW_FOR_S = 24 * 60 * 60
+/** How far past this clock a copy's transfer may be dated and still count: a clock a little behind the chain's. */
+const CLOCK_AHEAD_S = 60
+/**
+ * Whether a card listed by the server is marked NEW: while the copies bought here aren't all listed yet, or for a day after
+ * its newest copy came. A copy with no date, or one dated past this clock, makes nothing NEW; a body shape never is. The mark
+ * goes at the next read or page that renders it: nothing waits for the day to end.
+ */
+const markedNew = (awaited: ReadonlySet<string>, item: Wearable | Emote, nowS: number): boolean => {
+  const key = boughtKey(item.urn)
+  if (key != null && awaited.has(key)) return true
+  const at = item.lastAcquiredAt
+  if ('category' in item && item.category === 'body_shape') return false
+  return at != null && Number.isFinite(at) && at > 0 && at <= nowS + CLOCK_AHEAD_S && nowS - at <= NEW_FOR_S
+}
 
 type SortKey = 'newest' | 'oldest' | 'rarest' | 'lessRare' | 'nameAZ' | 'nameZA'
 const SORTS: { id: SortKey; label: string; orderBy: 'date' | 'rarity' | 'name'; direction: 'asc' | 'desc' }[] = [
@@ -204,6 +241,29 @@ function EmptyResults({ kind, search }: { kind: 'wearable' | 'emote'; search: bo
   )
 }
 
+/** In place of a list whose read failed, which is not known to be empty. */
+function FailedList({ kind, onRetry }: { kind: 'wearables' | 'emotes' | 'outfits'; onRetry?: () => void }): React.JSX.Element {
+  return (
+    <EmptyState
+      className={styles.emptyState}
+      variant="inline"
+      tone="error"
+      title={`Couldn't load your ${kind}`}
+      subtitle="Please try again in a moment."
+      actions={[{ label: 'Retry', onClick: () => onRetry?.() }]}
+    />
+  )
+}
+
+/** One skeleton tile for each slot of a page. */
+function SkeletonGrid(): React.JSX.Element {
+  return (
+    <div className={styles.grid} aria-busy="true">
+      {Array.from({ length: PAGE_SIZE }, (_, i) => <Skeleton tone="sweep" key={i} className={styles.skeleton} />)}
+    </div>
+  )
+}
+
 // A rarity's maximum supply, which a Polygon collectible's issue numbers count up to.
 const MAX_SUPPLY: Readonly<Record<string, number>> = {
   common: 100000,
@@ -269,10 +329,15 @@ function DetailPanel({ item }: { item: Wearable | Emote | null }): React.JSX.Ele
           <RarityTag rarity={asRarity(rarity)} label={rarity} count={mintedCount(item)} />
         </div>
         <CreatorRow urn={item.urn} />
-        <div className={styles.detailDescLabel}>DESCRIPTION</div>
-        <div className={styles.detailDesc}>
-          {description !== '' ? description : `This ${category === 'emote' ? 'emote' : 'wearable'} does not have a description set.`}
-        </div>
+        {/* An item bought here and not listed yet: its description isn't known. */}
+        {!isBought(item) && (
+          <>
+            <div className={styles.detailDescLabel}>DESCRIPTION</div>
+            <div className={styles.detailDesc}>
+              {description !== '' ? description : `This ${category === 'emote' ? 'emote' : 'wearable'} does not have a description set.`}
+            </div>
+          </>
+        )}
         {'hides' in item && item.hides != null && item.hides.length > 0 && (
           <>
             <div className={styles.detailHidesLabel}>
@@ -446,6 +511,8 @@ export function BackpackPage({
     if (!backpack.open || tab !== 'emotes' || hoveredEmote == null) return
     const onKey = (e: KeyboardEvent): void => {
       if (!/^[0-9]$/.test(e.key) || isEditableTarget(e.target)) return
+      // A card a read took away (the emote sent away) is no longer there to put in the wheel, pointer or not.
+      if (!emotes.list.some((x) => x.urn === hoveredEmote)) return
       e.preventDefault()
       // a held key is one press
       if (e.repeat) return
@@ -528,15 +595,146 @@ export function BackpackPage({
   const pageCount = Math.max(1, Math.ceil(backpack.total / PAGE_SIZE))
   const safePage = Math.min(page, pageCount - 1)
   const pageItems = backpack.list
+  // A read that left the page past the end (its last items left the account) goes back to the last page there is.
+  useEffect(() => {
+    if (tab === 'wearables' && !backpack.loading && backpack.total > 0 && pageItems.length === 0 && page > pageCount - 1) setPage(pageCount - 1)
+  }, [tab, backpack.loading, backpack.total, pageItems.length, page, pageCount])
 
   // Emotes share the same search / sort / collectibles filter as wearables (no category — emotes
   // aren't grouped by body part). The wheel slot list on the left is unaffected.
   const emoteItems = useMemo(
-    () => orderEmotes(emotes.list.filter((e) => (!query || (e.name ?? '').toLowerCase().includes(query.toLowerCase())) && (!collectiblesOnly || (e.rarity ?? 'base') !== 'base')), sortBy, sortDir),
-    [emotes.list, query, collectiblesOnly, sortBy, sortDir]
+    () => orderEmotes((emotes.loading ? [] : emotes.list).filter((e) => (!query || (e.name ?? '').toLowerCase().includes(query.toLowerCase())) && (!collectiblesOnly || (e.rarity ?? 'base') !== 'base')), sortBy, sortDir),
+    [emotes.list, emotes.loading, query, collectiblesOnly, sortBy, sortDir]
   )
-  const emotePageCount = Math.max(1, Math.ceil(emoteItems.length / PAGE_SIZE))
+
+  // What was bought here and isn't listed yet goes first, where the list shown has no card for it and it meets the filters:
+  // before the emotes, which count it in their pages, and on the wearables' first page under Newest only, where the server
+  // lists the purchase first. Under another sort nothing bought here is drawn among the wearables, whose pages stay the
+  // server's, whole: the item shows once listed, where that sort puts it. Under Newest the page count stays the server's, so
+  // for those seconds the first page's last server cards wait for the next read, which lists the purchase first and moves
+  // them on; but never a card selected or still waited for (the one just listed and selected, one already owned that was
+  // bought again). Where those and the cards bought don't fit the page, the grid scrolls.
+  const justBought = backpack.justBought ?? NO_BOUGHT
+  const awaited = useMemo(() => new Set(justBought.map((b) => b.key)), [justBought])
+  // Read at each render: a card's day as NEW ends at the next read or page that draws it.
+  const nowS = Date.now() / 1000
+  const wearableRows = useMemo((): Wearable[] => {
+    if (sortKey !== 'newest') return []
+    const listed = new Set(pageItems.map((w) => boughtKey(w.urn)))
+    const search = searchDebounced.toLowerCase()
+    return justBought.flatMap(({ key, count, item }) =>
+      item != null && item.category !== 'emote' && !listed.has(key) && (cat === 'all' || item.category === cat) && item.name.toLowerCase().includes(search) && (!smartOnly || item.smart)
+        ? [boughtWearable(item, count)]
+        : []
+    )
+  }, [sortKey, justBought, pageItems, searchDebounced, cat, smartOnly])
+  // The selected item, by its key: the card bought here and the server's card for it are the same item.
+  const selectedKey = selected != null ? (boughtKey(selected.urn) ?? selected.urn) : null
+  const gridItems = useMemo((): Wearable[] => {
+    if (page !== 0 || wearableRows.length === 0) return pageItems
+    let over = wearableRows.length + pageItems.length - PAGE_SIZE
+    const kept: Wearable[] = []
+    for (let i = pageItems.length - 1; i >= 0; i--) {
+      const w = pageItems[i]
+      const key = boughtKey(w.urn)
+      if (over > 0 && (key ?? w.urn) !== selectedKey && (key == null || !awaited.has(key))) over--
+      else kept.unshift(w)
+    }
+    return [...wearableRows, ...kept]
+  }, [page, wearableRows, pageItems, selectedKey, awaited])
+  const emoteGrid = useMemo((): Emote[] => {
+    if (emotes.loading) return emoteItems
+    const listed = new Set(emotes.list.map((e) => boughtKey(e.urn)))
+    const rows = justBought.flatMap(({ key, count, item }) =>
+      item != null && item.category === 'emote' && !listed.has(key) && item.name.toLowerCase().includes(query.toLowerCase()) ? [boughtEmote(item, count)] : []
+    )
+    return rows.length === 0 ? emoteItems : [...rows, ...emoteItems]
+  }, [emotes.loading, emotes.list, emoteItems, justBought, query])
+  // A failed read still brings the base emotes, which everyone has: the page then says that the others are missing, beside
+  // what it can draw (the base emotes, an emote bought here). Only with nothing to draw does it say so alone.
+  const noEmotesRead = emotes.failed && emoteGrid.length === 0
+  const emotePageCount = Math.max(1, Math.ceil(emoteGrid.length / PAGE_SIZE))
   const safeEmotePage = Math.min(emotePage, emotePageCount - 1)
+  // The emotes the grid draws on the page shown.
+  const emotePageItems = useMemo(() => emoteGrid.slice(safeEmotePage * PAGE_SIZE, (safeEmotePage + 1) * PAGE_SIZE), [emoteGrid, safeEmotePage])
+
+  // A selected card bought here gives way to the server's card for it once listed, still selected; one no longer drawn
+  // unlisted (its ten minutes over, another account, another sort, page or filter) leaves nothing selected. While its list
+  // is being read again (for wearables, from the render that asks for another sort, page or filter until its answer), what
+  // is drawn says nothing: the selection waits for the answer.
+  useEffect(() => {
+    if (selected == null || !isBought(selected)) return
+    const key = boughtKey(selected.urn)
+    const wearable = 'category' in selected
+    const listed = wearable ? backpack.list.find((w) => boughtKey(w.urn) === key) : emotes.list.find((e) => boughtKey(e.urn) === key)
+    if (listed != null) {
+      setSelected(listed)
+      return
+    }
+    if (!awaited.has(key ?? '')) {
+      setSelected(null)
+      return
+    }
+    if (wearable ? catalogBusy : emotes.loading) return
+    if (!(wearable ? gridItems : emotePageItems).some((item) => isBought(item) && item.urn === selected.urn)) setSelected(null)
+  }, [selected, backpack.list, catalogBusy, emotes.list, emotes.loading, awaited, gridItems, emotePageItems])
+
+  // A press on the EQUIP of a card bought here (pressBought), kept while the Backpack stays open until the server lists the
+  // item, then done with the token that list holds, never the purchase's: a wearable's put on, an emote's put in the slot
+  // it was pressed for. Each wearable category keeps one (another press there replaces it), the emotes one. The player's
+  // later choice wins: a change to that category of the look or to the body shape (an equip or unequip there, an outfit,
+  // whoever made it), or for an emote another slot selected or any change to the wheel, drops it, and so do ten minutes
+  // unlisted and another account (nothing awaited any more, nothing listed). The pill shows it busy; a second press on it
+  // cancels it.
+  const [wearablePresses, setWearablePresses] = useState<ReadonlyMap<string, WearablePress>>(NO_PRESSES)
+  const [emotePress, setEmotePress] = useState<EmotePress | null>(null)
+  useEffect(() => {
+    setWearablePresses((presses) => {
+      const kept = [...presses].filter(([category, press]) => press.look === categoryLook(backpack.equipped, category, backpack.bodyShape))
+      return kept.length === presses.size ? presses : new Map(kept)
+    })
+  }, [backpack.equipped, backpack.bodyShape])
+  useEffect(() => {
+    setEmotePress((press) => (press != null && (press.slot !== emoteSlot || press.wheel !== wheelOf(emotes.list)) ? null : press))
+  }, [emotes.list, emoteSlot])
+  useEffect(() => {
+    if (!backpack.open) return
+    // The drops above take effect at the next render: a press whose conditions changed in the same update that lists its
+    // item is checked here again, and dropped. So is one kept under another category than the item lists in (a purchase
+    // that named only a generic one): the look it kept is not the one the item would change.
+    // Every press listed now goes on in one look: one by one, each would start from the look before the others.
+    let look: readonly Wearable[] | null = null
+    for (const [category, press] of wearablePresses) {
+      const listed = backpack.list.find((w) => itemKey(w.urn) === press.key)
+      if (listed == null && awaited.has(press.key)) continue
+      setWearablePresses((presses) => {
+        if (presses.get(category) !== press) return presses
+        const next = new Map(presses)
+        next.delete(category)
+        return next
+      })
+      const unchanged = listed?.category === category && press.look === categoryLook(backpack.equipped, category, backpack.bodyShape)
+      if (listed != null && unchanged && !listed.equipped && isCompatible(listed, backpack.bodyShape)) {
+        look = [...(look ?? backpack.equipped).filter((x) => x.category !== listed.category), listed]
+      }
+    }
+    if (look != null) {
+      backpack.equip(look.map((x) => x.urn))
+      backpack.preview(null)
+    }
+    if (emotePress != null) {
+      const listed = emotes.list.find((e) => itemKey(e.urn) === emotePress.key)
+      if (listed != null || !awaited.has(emotePress.key)) {
+        setEmotePress((press) => (press === emotePress ? null : press))
+        const unchanged = emotePress.slot === emoteSlot && emotePress.wheel === wheelOf(emotes.list)
+        if (listed != null && unchanged && listed.slot == null) {
+          // Played on the avatar only while the emotes are shown: elsewhere nothing would stop it.
+          if (tab === 'emotes') equipEmote(emotePress.slot, listed.urn)
+          else emotes.equip(emotePress.slot, listed.urn)
+        }
+      }
+    }
+  }, [backpack.open, backpack.list, backpack.equipped, backpack.bodyShape, backpack.equip, backpack.preview, emotes.list, emotes.equip, emoteSlot, tab, awaited, wearablePresses, emotePress, equipEmote])
 
   // The preview camera follows the selected category; emotes and outfits show the whole avatar.
   useEffect(() => {
@@ -565,6 +763,8 @@ export function BackpackPage({
     if (!backpack.open) {
       setSelected(null)
       backpack.preview(null)
+      setWearablePresses(NO_PRESSES)
+      setEmotePress(null)
     }
   }, [backpack.open, backpack.preview])
 
@@ -580,11 +780,13 @@ export function BackpackPage({
   useEffect(() => {
     if (!showingOutfits) backpack.dismissOutfitError()
   }, [showingOutfits, backpack.dismissOutfitError])
+  // again once a Retry asks for them, for the pictures of the outfits it brings
+  const picturingOutfits = showingOutfits && !backpack.outfitsFailed
   useEffect(() => {
-    if (!showingOutfits) return
+    if (!picturingOutfits) return
     backpack.showOutfits(true)
     return () => backpack.showOutfits(false)
-  }, [showingOutfits, backpack.showOutfits])
+  }, [picturingOutfits, backpack.showOutfits])
   // An outfit shown but not equipped leaves the avatar with the Saved Outfits.
   const outfitsWereShown = useRef(false)
   useEffect(() => {
@@ -608,10 +810,39 @@ export function BackpackPage({
   const toggleEquip = (w: Wearable): void => {
     if (w.equipped && REQUIRED_CATEGORIES.has(w.category)) return
     const next = w.equipped
-      ? backpack.equipped.filter((x) => x.urn !== w.urn).map((x) => x.urn)
+      ? backpack.equipped.filter((x) => !isWornItem(x.urn, w.urn)).map((x) => x.urn)
       : equipSetWith(w)
     backpack.equip(next)
     backpack.preview(null)
+  }
+  // EQUIP on a card bought here: done at once when the server already lists the item (with its token), else kept until it
+  // does (the presses above); on a kept press, it cancels it.
+  const pressBought = (item: Wearable | Emote): void => {
+    const key = boughtKey(item.urn)
+    if (key == null) return
+    if ('category' in item) {
+      if (wearablePresses.get(item.category)?.key === key) {
+        setWearablePresses((presses) => new Map([...presses].filter(([category]) => category !== item.category)))
+        return
+      }
+      const listed = backpack.list.find((w) => itemKey(w.urn) === key)
+      if (listed != null) {
+        if (!listed.equipped && isCompatible(listed, backpack.bodyShape)) toggleEquip(listed)
+        return
+      }
+      setWearablePresses((presses) => new Map(presses).set(item.category, { key, category: item.category, look: categoryLook(backpack.equipped, item.category, backpack.bodyShape) }))
+      return
+    }
+    if (emotePress?.key === key) {
+      setEmotePress(null)
+      return
+    }
+    const listed = emotes.list.find((e) => itemKey(e.urn) === key)
+    if (listed != null) {
+      if (listed.slot == null) equipEmote(emoteSlot, listed.urn)
+      return
+    }
+    setEmotePress({ key, slot: emoteSlot, wheel: wheelOf(emotes.list) })
   }
   const selectEmote = (e: Emote): void => {
     setSelected(e)
@@ -630,11 +861,11 @@ export function BackpackPage({
   }
   // An outfit matches the current look when its wearable set equals the equipped set. The equipped
   // set holds bare item urns; an outfit may carry token/deployed urns, so compare with the same
-  // item-urn matcher used for equipping (u === urn or u startsWith `${urn}:`).
+  // item-urn matcher used for equipping.
   const outfitMatchesEquipped = (outfit: Outfit): boolean => {
     const eq = backpack.equipped
     if (eq.length === 0 || outfit.wearables.length !== eq.length) return false
-    return eq.every((w) => outfit.wearables.some((u) => u === w.urn || u.startsWith(`${w.urn}:`)))
+    return eq.every((w) => outfit.wearables.some((u) => isWornItem(u, w.urn)))
   }
 
   const confirmDeleteOutfit = (slot: number): void => {
@@ -747,14 +978,15 @@ export function BackpackPage({
                   className={`${styles.outfits} ${styles.slideFromRight}`}
                   role="region"
                   aria-label="Saved outfits"
-                  aria-busy={!backpack.outfitsLoaded}
+                  aria-busy={!backpack.outfitsLoaded && !backpack.outfitsFailed}
                 >
                   {backpack.warnAboutClearingExtraOutfits && (
                     <p className={styles.outfitNotice}>
                       Without a NAME, deleting any outfit in the second row clears the entire row.
                     </p>
                   )}
-                  {[0, 1].map((row) => (
+                  {backpack.outfitsFailed && <FailedList kind="outfits" onRetry={backpack.retryOutfits} />}
+                  {!backpack.outfitsFailed && [0, 1].map((row) => (
                     row === 1 && backpack.outfitSlots <= FREE_SLOTS ? <NameBanner key="banner" /> : (
                       <div key={row} className={styles.outfitRow}>
                         {Array.from({ length: FREE_SLOTS }, (_, k) => {
@@ -776,8 +1008,16 @@ export function BackpackPage({
                               equipping={backpack.outfitEquipping === i}
                               inert={outfitWorkSlot != null && outfitWorkSlot !== i}
                               onSave={() => backpack.saveOutfit(i)}
-                              onPreview={() => backpack.previewOutfit(i)}
-                              onEquip={() => backpack.equipOutfit(i)}
+                              onPreview={() => {
+                                // A previewed outfit is the look until it is put back: a press landing on it would mix the two.
+                                setWearablePresses(NO_PRESSES)
+                                backpack.previewOutfit(i)
+                              }}
+                              onEquip={() => {
+                                // An outfit put on is the player's later choice: it drops every wearable press.
+                                setWearablePresses(NO_PRESSES)
+                                backpack.equipOutfit(i)
+                              }}
                               onDelete={() => confirmDeleteOutfit(i)}
                             />
                           )
@@ -842,49 +1082,60 @@ export function BackpackPage({
                     )}
                   </div>}
                   {backpack.loading ? (
-                    <div className={styles.grid} aria-busy="true">
-                      {Array.from({ length: PAGE_SIZE }, (_, i) => <Skeleton tone="sweep" key={i} className={styles.skeleton} />)}
-                    </div>
+                    <SkeletonGrid />
                   ) : backpack.failed ? (
-                    <EmptyState
-                      className={styles.emptyState}
-                      variant="inline"
-                      tone="error"
-                      title="Couldn't load your wearables"
-                      subtitle="Please try again in a moment."
-                      actions={[{ label: 'Retry', onClick: backpack.retry }]}
-                    />
-                  ) : pageItems.length === 0 ? (
+                    <FailedList kind="wearables" onRetry={backpack.retry} />
+                  ) : gridItems.length === 0 ? (
                     <EmptyResults kind="wearable" search={searchDebounced !== ''} />
                   ) : (
-                    <div className={styles.grid}>
-                      {pageItems.map((w) => (
-                        <WearableCard
-                          key={w.urn}
-                          thumbnail={w.thumbnail}
-                          name={w.name}
-                          rarity={asRarity(w.rarity)}
-                          equipped={w.equipped}
-                          isSmart={w.isSmart}
-                          count={w.amount}
-                          selected={selected != null && 'urn' in selected && selected.urn === w.urn}
-                          selectedRing
-                          size={120}
-                          incompatible={!isCompatible(w, backpack.bodyShape)}
-                          unequippable={!REQUIRED_CATEGORIES.has(w.category)}
-                          categoryIcon={<CategoryIcon category={w.category} size={16} />}
-                          onClick={() => select(w)}
-                          onDoubleClick={() => {
-                            if (w.equipped || !isCompatible(w, backpack.bodyShape)) return
-                            toggleEquip(w)
-                            playSound?.('backpackEquip')
-                          }}
-                          onEquip={() => toggleEquip(w)}
-                        />
-                      ))}
+                    <div className={`${styles.grid} ${gridItems.length > PAGE_SIZE ? styles.gridScroll : ''}`.trim()}>
+                      {gridItems.map((w) =>
+                        isBought(w) ? (
+                          <WearableCard
+                            key={`bought:${w.urn}`}
+                            thumbnail={w.thumbnail}
+                            name={w.name}
+                            rarity={asRarity(w.rarity)}
+                            isSmart={w.isSmart}
+                            count={w.amount}
+                            isNew
+                            actionLoading={wearablePresses.get(w.category)?.key === boughtKey(w.urn)}
+                            selected={selected != null && selected.urn === w.urn}
+                            selectedRing
+                            size={120}
+                            categoryIcon={<CategoryIcon category={w.category} size={16} />}
+                            onClick={() => select(w)}
+                            onEquip={() => pressBought(w)}
+                          />
+                        ) : (
+                          <WearableCard
+                            key={w.urn}
+                            thumbnail={w.thumbnail}
+                            name={w.name}
+                            rarity={asRarity(w.rarity)}
+                            equipped={w.equipped}
+                            isSmart={w.isSmart}
+                            count={w.amount}
+                            isNew={markedNew(awaited, w, nowS)}
+                            selected={selected != null && 'urn' in selected && selected.urn === w.urn}
+                            selectedRing
+                            size={120}
+                            incompatible={!isCompatible(w, backpack.bodyShape)}
+                            unequippable={!REQUIRED_CATEGORIES.has(w.category)}
+                            categoryIcon={<CategoryIcon category={w.category} size={16} />}
+                            onClick={() => select(w)}
+                            onDoubleClick={() => {
+                              if (w.equipped || !isCompatible(w, backpack.bodyShape)) return
+                              toggleEquip(w)
+                              playSound?.('backpackEquip')
+                            }}
+                            onEquip={() => toggleEquip(w)}
+                          />
+                        )
+                      )}
                     </div>
                   )}
-                  {!backpack.loading && pageItems.length > 0 && <Pager className={styles.pager} page={safePage} count={pageCount} onChange={setPage} />}
+                  {!backpack.loading && gridItems.length > 0 && <Pager className={styles.pager} page={safePage} count={pageCount} onChange={setPage} />}
                 </div>
               </div>
               )}
@@ -919,7 +1170,7 @@ export function BackpackPage({
                   })}
                 </div>
                 <div className={`${styles.gridArea} ${styles.gridAreaEmotes}`}>
-                  <div className={styles.breadcrumb}>
+                  {!noEmotesRead && <div className={styles.breadcrumb}>
                     <Chip
                       label={`Emote ${emoteSlot}`}
                       icon={<span className={styles.chipDeck} style={{ backgroundImage: `url(${emotesDeck})` }}>{emoteSlot}</span>}
@@ -932,43 +1183,75 @@ export function BackpackPage({
                         <Chip label={query} selected onClear={() => setQuery('')} clearLabel={`Clear "${query}"`} />
                       </>
                     )}
-                  </div>
-                  {emoteItems.length === 0 ? (
+                  </div>}
+                  {emotes.loading ? (
+                    <SkeletonGrid />
+                  ) : noEmotesRead ? (
+                    <FailedList kind="emotes" onRetry={emotes.retry} />
+                  ) : emoteGrid.length === 0 ? (
                     <EmptyResults kind="emote" search={emotes.list.length > 0} />
                   ) : (
                     <div className={styles.grid}>
-                      {emoteItems.slice(safeEmotePage * PAGE_SIZE, (safeEmotePage + 1) * PAGE_SIZE).map((e) => (
-                        <WearableCard
-                          key={e.urn}
-                          thumbnail={e.thumbnail ?? catalystThumbUrl(e.urn)}
-                          name={e.name}
-                          rarity={asRarity(e.rarity)}
-                          equipped={e.slot != null}
-                          slotNumber={e.slot ?? undefined}
-                          count={e.amount}
-                          selected={selected != null && 'urn' in selected && selected.urn === e.urn}
-                          selectedRing
-                          size={120}
-                          categoryIcon={<MaskIcon src={emotesIcon} size={16} />}
-                          onClick={() => selectEmote(e)}
-                          onDoubleClick={() => {
-                            if (e.slot != null) return
-                            equipEmote(emoteSlot, e.urn)
-                            playSound?.('backpackEquip')
-                          }}
-                          onEquip={() => (e.slot != null ? emotes.equip(e.slot, '') : equipEmote(emoteSlot, e.urn))}
-                          onHoverChange={(on) => setHoveredEmote((h) => (on ? e.urn : h === e.urn ? null : h))}
-                        />
-                      ))}
+                      {emotePageItems.map((e) =>
+                        isBought(e) ? (
+                          <WearableCard
+                            key={`bought:${e.urn}`}
+                            thumbnail={e.thumbnail}
+                            name={e.name}
+                            rarity={asRarity(e.rarity)}
+                            count={e.amount}
+                            isNew
+                            actionLoading={emotePress?.key === boughtKey(e.urn)}
+                            selected={selected != null && selected.urn === e.urn}
+                            selectedRing
+                            size={120}
+                            categoryIcon={<MaskIcon src={emotesIcon} size={16} />}
+                            onClick={() => setSelected(e)}
+                            onEquip={() => pressBought(e)}
+                          />
+                        ) : (
+                          <WearableCard
+                            key={e.urn}
+                            thumbnail={e.thumbnail ?? catalystThumbUrl(e.urn)}
+                            name={e.name}
+                            rarity={asRarity(e.rarity)}
+                            equipped={e.slot != null}
+                            slotNumber={e.slot ?? undefined}
+                            count={e.amount}
+                            isNew={markedNew(awaited, e, nowS)}
+                            selected={selected != null && 'urn' in selected && selected.urn === e.urn}
+                            selectedRing
+                            size={120}
+                            categoryIcon={<MaskIcon src={emotesIcon} size={16} />}
+                            onClick={() => selectEmote(e)}
+                            onDoubleClick={() => {
+                              if (e.slot != null) return
+                              equipEmote(emoteSlot, e.urn)
+                              playSound?.('backpackEquip')
+                            }}
+                            onEquip={() => (e.slot != null ? emotes.equip(e.slot, '') : equipEmote(emoteSlot, e.urn))}
+                            onHoverChange={(on) => setHoveredEmote((h) => (on ? e.urn : h === e.urn ? null : h))}
+                          />
+                        )
+                      )}
                     </div>
                   )}
-                  <Pager className={styles.pager} page={safeEmotePage} count={emotePageCount} onChange={setEmotePage} />
+                  {emotes.failed && !noEmotesRead ? (
+                    <div className={`${styles.pager} ${styles.restFailed}`} role="alert">
+                      <span>Couldn't load your other emotes</span>
+                      <Button variant="secondaryDark" size="md" onClick={() => emotes.retry?.()}>
+                        Retry
+                      </Button>
+                    </div>
+                  ) : (
+                    !emotes.loading && <Pager className={styles.pager} page={safeEmotePage} count={emotePageCount} onChange={setEmotePage} />
+                  )}
                 </div>
               </div>
             )}
 
           {/* Right: the selected wearable/emote. Not in the lobby's modal, which has no room for it, nor in Saved Outfits, nor beside an empty grid. */}
-          {!modal && !inOutfits && !(tab === 'wearables' && !backpack.loading && pageItems.length === 0) && !(tab === 'emotes' && emoteItems.length === 0) && <DetailPanel item={selected} />}
+          {!modal && !inOutfits && !(tab === 'wearables' && !backpack.loading && gridItems.length === 0) && !(tab === 'emotes' && emoteGrid.length === 0) && <DetailPanel item={selected} />}
           </section>
           </div>
         </div>

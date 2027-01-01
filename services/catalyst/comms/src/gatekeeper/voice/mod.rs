@@ -37,7 +37,7 @@ use crate::{Address, AuthorityNotEstablished, CommunityId};
 use super::auth::{EXPLORER_SIGNER, device_identifier, get_request_ip, verify_signed_fetch};
 use super::errors::{ApiError, forbidden, service_unavailable};
 use super::livekit::{AccessToken, KICK_CONCURRENCY, build_adapter_url, join_grants};
-use super::moderation::store::UpsertPlayerConnection;
+use super::moderation::store::{PLATFORM_BANNED_MSG, UpsertPlayerConnection};
 use super::{CommsState, SharedState};
 #[cfg(any(test, feature = "test-support"))]
 use crate::rooms::private_voice_chat_room_name;
@@ -87,11 +87,15 @@ fn mint(
 
 pub const DENY_LISTED_MSG: &str = "Access denied, deny-listed wallet.";
 
-/// Voice mints refuse a deny-listed participant like the other mint paths.
-async fn refuse_deny_listed(state: &CommsState, addresses: &[Address]) -> Result<(), ApiError> {
+/// Voice mints refuse a participant that the deny list or the operator's block
+/// list holds, like the other mint paths.
+async fn refuse_listed(state: &CommsState, addresses: &[Address]) -> Result<(), ApiError> {
     for address in addresses {
         if state.deny_list.is_denied(address.as_str()).await {
             return Err(super::errors::unauthorized(DENY_LISTED_MSG));
+        }
+        if state.policy.is_blocked(address).await? {
+            return Err(forbidden(PLATFORM_BANNED_MSG));
         }
     }
     Ok(())
@@ -114,14 +118,17 @@ use community::community_status;
 pub(super) use community::community_voice_action;
 pub use community::{
     BulkCommunityStatusBody, CommunityVoiceChatBody, CommunityVoiceChatStatusResponse,
-    EndCommunityVoiceChatBody, MuteSpeakerBody, check_user_community_status,
+    EndCommunityVoiceChatBody, MuteSpeakerBody, RoleChange, check_user_community_status,
     community_demote_speaker, community_kick_player, community_mute_speaker,
     community_promote_speaker, community_reject_speak_request, community_request_to_speak,
     community_voice_chat_active, community_voice_chat_bulk_status,
     community_voice_chat_create_or_join, community_voice_chat_end, community_voice_chat_status,
-    community_voice_credentials_for, kick_from_community_room,
+    community_voice_credentials_for, kick_from_community_room, repeat_community_kick,
+    set_community_role,
 };
-pub(super) use community::{merge_metadata, patch, set_speaker};
+pub(super) use community::{
+    claimed_role_grants_speaker_rights, follow_stored_role, merge_metadata, patch, set_speaker,
+};
 mod lifecycle;
 pub(super) use lifecycle::destroy_community_voice_chat;
 #[cfg(any(test, feature = "test-support"))]
@@ -139,8 +146,7 @@ pub use lifecycle::{
 
 #[cfg(test)]
 use community::{
-    claimed_role_grants_speaker_rights, community_and_claimed_target, community_join_metadata,
-    validate_bulk_community_ids,
+    community_and_claimed_target, community_join_metadata, validate_bulk_community_ids,
 };
 #[cfg(test)]
 use lifecycle::{community_streaming_ended_event, is_stale_leave};
