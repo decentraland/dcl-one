@@ -963,10 +963,11 @@ module.exports.social = {
       return await Deno.core.ops.op_get_blocking_status();
   },
 
-  // get block updates as a stream (someone blocked / unblocked the local user)
+  // get block updates as a stream: someone blocked / unblocked the local user, or a block in
+  // either direction changed while the client was disconnected (once per user)
   // type BlockUpdateData = {
   //   address: string,
-  //   isBlocked: bool,
+  //   isBlocked: bool, // whether that user blocks the local user now
   // }
   getBlockUpdateStream: async function() {
     const rid = await Deno.core.ops.op_get_block_update_stream();

@@ -833,7 +833,9 @@ pub struct BlockingStatusData {
     pub blocked_by_users: Vec<String>,
 }
 
-/// Emitted when another user blocks / unblocks the local user.
+/// Emitted when another user blocks / unblocks the local user, and once for each user whose block
+/// changed in either direction while the client was disconnected. `is_blocked` tells whether that
+/// user blocks the local user now.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(ts_rs::TS)]
