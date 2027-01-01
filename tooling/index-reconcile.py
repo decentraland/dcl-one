@@ -305,7 +305,10 @@ def fetch(index, provider, cursor, stored, report):
                                  for n, (method, params) in calls.items()])
         require(isinstance(replies, list) and len(replies) == len(calls), "rpc_response")
         replies = {r.get("id"): r for r in replies if isinstance(r, dict)}
-        block, logs = result(replies.get(0), 0), result(replies.get(i), i)
+        block = result(replies.get(0), 0)
+        # Before the logs: a backend behind the block can refuse them too.
+        require(block is not None, "reference_behind")
+        logs = result(replies.get(i), i)
         require(logs is not None, "rpc_response")
         return block, logs
 
@@ -332,7 +335,6 @@ def fetch(index, provider, cursor, stored, report):
     def events():
         block, logs = logs_with_header(hex(tip), dict(
             fromBlock=hex(lo), toBlock=hex(hi), address=list(index.addresses), topics=[list(index.topics)]))
-        require(block is not None, "reference_behind")
         require(read_header(hex(tip), block) == anchor, "branch_mismatch")
         require(isinstance(logs, list), "invalid_logs")
         require(len(logs) <= MAX_ROWS, "rpc_row_limit")

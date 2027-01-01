@@ -171,6 +171,17 @@ class Reconcile(unittest.TestCase):
                 self.assertEqual((report["outcome"], report["reason"], report["rpc_requests"]),
                                  ("incomplete", why, 4))
 
+    def test_a_backend_without_the_branch_block_is_behind_also_when_it_refuses_the_logs(self):
+        def behind(reply):
+            if reply["id"] == 0:
+                return reply | dict(result=None)
+            if reply["id"] == 4:
+                return dict(jsonrpc="2.0", id=4, error=dict(code=-32602, message="past the head"))
+            return reply
+        report = self.sample(modify=behind)
+        self.assertEqual((report["outcome"], report["reason"], report["rpc_requests"]),
+                         ("incomplete", "reference_behind", 4))
+
     def test_one_connection_serves_the_run_and_a_closed_one_is_replaced(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         from threading import Thread
