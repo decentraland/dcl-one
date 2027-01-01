@@ -58,6 +58,7 @@ import { NOTIFICATION_PAGE_LIMIT } from "@/data/lib/chrome";
 import { useChromeNotifications } from "./useChromeNotifications";
 import styles from "./SitesTopBar.module.css";
 import { reportAccountMenuOpened, reportBalanceClicked, reportNetworkSwitchRequested, reportTopBarSignIn } from "../../shop/market/lib/funnelEvents";
+import * as accountEvents from "../../account/accountEvents";
 
 function inboxDescription(row: Notification) {
   const body = notificationBody(row);
@@ -281,7 +282,10 @@ export default function SitesTopBar({
             label={shown}
             tooltip={tip}
             aria-label={`${shown} ${tip}`}
-            onClick={() => void reportBalanceClicked(network)}
+            onClick={() => {
+              void reportBalanceClicked(network);
+              void accountEvents.reportMenuBalanceClicked(network);
+            }}
             data-testid={`navbar-mana-${network}`}
           />
         );
@@ -293,27 +297,31 @@ export default function SitesTopBar({
         label: actionLabels.viewProfile,
         icon: <GeneralPlayers size={20} aria-hidden="true" />,
         href: `/profile/${encodeURIComponent(address.toLowerCase())}`,
+        onFollow: () => void accountEvents.reportMenuOptionClicked("profile", "/profile"),
       },
       {
         label: actionLabels.myAssets,
         href: "/shop/my-items",
+        onFollow: () => void accountEvents.reportMenuOptionClicked("my_assets", "/shop/my-items"),
         icon: <GeneralSecondaryBarWearables size={20} aria-hidden="true" />,
       },
       {
         label: actionLabels.accountSettings,
         href: "/account",
+        onFollow: () => void accountEvents.reportMenuOptionClicked("account", "/account"),
         icon: <GeneralSecondaryBarSettingsOutline size={20} aria-hidden="true" />,
       },
       {
         label: actionLabels.shopAuthorizations,
         href: "/shop/settings",
+        onFollow: () => void accountEvents.reportMenuOptionClicked("marketplace_authorizations", "/shop/settings"),
         icon: <GeneralMarketplace size={20} aria-hidden="true" />,
       },
       ...(signOut
         ? [
             {
               label: actionLabels.logout,
-              onSelect: signOut,
+              onSelect: () => accountEvents.reportMenuSignOutThen(signOut),
               icon: <MenusLeave size={20} aria-hidden="true" />,
               separated: true,
             },
@@ -405,7 +413,7 @@ export default function SitesTopBar({
                   : {}),
               },
             }
-          : { signIn: signIn ? { onSelect: () => (void reportTopBarSignIn(), signIn()) } : { href: signInHref } })}
+          : { signIn: signIn ? { onSelect: () => (void reportTopBarSignIn(), void accountEvents.reportMenuSignIn(), signIn()) } : { href: signInHref } })}
         balanceAction={
           isIn ? (
             <div className={styles.balances}>
@@ -422,7 +430,10 @@ export default function SitesTopBar({
         ) : undefined}
         onAccountMenuOpenChange={(open) => {
           setProfileOpen(open);
-          if (open) void reportAccountMenuOpened();
+          if (open) {
+            void reportAccountMenuOpened();
+            void accountEvents.reportMenuOpened();
+          }
         }}
         labels={rows?.length === NOTIFICATION_PAGE_LIMIT
           ? { ...labels, unreadNotifications: (count) => `Notifications, ${count} unread in the latest ${NOTIFICATION_PAGE_LIMIT}` }

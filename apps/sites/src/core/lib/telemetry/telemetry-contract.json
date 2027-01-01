@@ -949,11 +949,11 @@
             "dev",
             "prod"
           ],
-          "optional": false
+          "optional": true
         },
         "is_signed_in": {
           "kind": "boolean",
-          "optional": false
+          "optional": true
         },
         "network": {
           "kind": "enum-string",
@@ -961,7 +961,7 @@
             "amoy",
             "polygon"
           ],
-          "optional": false
+          "optional": true
         },
         "providerType": {
           "kind": "string",
@@ -969,7 +969,7 @@
         },
         "session_id": {
           "kind": "string",
-          "optional": false
+          "optional": true
         }
       }
     },
@@ -1533,6 +1533,42 @@
         }
       }
     },
+    "Purchase Cancelled": {
+      "loose": false,
+      "props": {
+        "amount": {
+          "kind": "unknown",
+          "optional": false
+        },
+        "gateway": {
+          "kind": "string",
+          "optional": false
+        },
+        "id": {
+          "kind": "string",
+          "optional": false
+        },
+        "network": {
+          "kind": "enum-string",
+          "values": [
+            "ETHEREUM",
+            "MATIC"
+          ],
+          "optional": false
+        },
+        "status": {
+          "kind": "enum-string",
+          "values": [
+            "cancelled"
+          ],
+          "optional": false
+        },
+        "txHash": {
+          "kind": "unknown",
+          "optional": false
+        }
+      }
+    },
     "Purchase Complete": {
       "loose": false,
       "props": {
@@ -1546,7 +1582,7 @@
             "dev",
             "prod"
           ],
-          "optional": false
+          "optional": true
         },
         "gateway": {
           "kind": "string",
@@ -1558,7 +1594,7 @@
         },
         "is_signed_in": {
           "kind": "boolean",
-          "optional": false
+          "optional": true
         },
         "network": {
           "kind": "string",
@@ -1566,12 +1602,84 @@
         },
         "session_id": {
           "kind": "string",
-          "optional": false
+          "optional": true
         },
         "status": {
           "kind": "enum-string",
           "values": [
             "complete"
+          ],
+          "optional": false
+        },
+        "txHash": {
+          "kind": "unknown",
+          "optional": false
+        }
+      }
+    },
+    "Purchase Failed": {
+      "loose": false,
+      "props": {
+        "amount": {
+          "kind": "unknown",
+          "optional": false
+        },
+        "gateway": {
+          "kind": "string",
+          "optional": false
+        },
+        "id": {
+          "kind": "string",
+          "optional": false
+        },
+        "network": {
+          "kind": "enum-string",
+          "values": [
+            "ETHEREUM",
+            "MATIC"
+          ],
+          "optional": false
+        },
+        "status": {
+          "kind": "enum-string",
+          "values": [
+            "failed"
+          ],
+          "optional": false
+        },
+        "txHash": {
+          "kind": "unknown",
+          "optional": false
+        }
+      }
+    },
+    "Purchase Refunded": {
+      "loose": false,
+      "props": {
+        "amount": {
+          "kind": "unknown",
+          "optional": false
+        },
+        "gateway": {
+          "kind": "string",
+          "optional": false
+        },
+        "id": {
+          "kind": "string",
+          "optional": false
+        },
+        "network": {
+          "kind": "enum-string",
+          "values": [
+            "ETHEREUM",
+            "MATIC"
+          ],
+          "optional": false
+        },
+        "status": {
+          "kind": "enum-string",
+          "values": [
+            "refunded"
           ],
           "optional": false
         },
@@ -1590,7 +1698,7 @@
             "dev",
             "prod"
           ],
-          "optional": false
+          "optional": true
         },
         "gateway": {
           "kind": "string",
@@ -1602,7 +1710,7 @@
         },
         "is_signed_in": {
           "kind": "boolean",
-          "optional": false
+          "optional": true
         },
         "network": {
           "kind": "string",
@@ -1610,7 +1718,7 @@
         },
         "session_id": {
           "kind": "string",
-          "optional": false
+          "optional": true
         },
         "status": {
           "kind": "enum-string",
@@ -3701,11 +3809,11 @@
             "dev",
             "prod"
           ],
-          "optional": false
+          "optional": true
         },
         "is_signed_in": {
           "kind": "boolean",
-          "optional": false
+          "optional": true
         },
         "network": {
           "kind": "string",
@@ -3713,7 +3821,7 @@
         },
         "session_id": {
           "kind": "string",
-          "optional": false
+          "optional": true
         }
       }
     },
@@ -3726,11 +3834,11 @@
             "dev",
             "prod"
           ],
-          "optional": false
+          "optional": true
         },
         "is_signed_in": {
           "kind": "boolean",
-          "optional": false
+          "optional": true
         },
         "network": {
           "kind": "enum-string",
@@ -3738,15 +3846,32 @@
             "amoy",
             "polygon"
           ],
-          "optional": false
+          "optional": true
         },
         "session_id": {
           "kind": "string",
-          "optional": false
+          "optional": true
         },
         "track_uuid": {
           "kind": "string",
           "optional": false
+        }
+      }
+    },
+    "Unified Dropdown Menu Item Click": {
+      "loose": false,
+      "props": {
+        "track_uuid": {
+          "kind": "string",
+          "optional": true
+        },
+        "type": {
+          "kind": "string",
+          "optional": false
+        },
+        "url": {
+          "kind": "string",
+          "optional": true
         }
       }
     },
@@ -3788,11 +3913,11 @@
             "dev",
             "prod"
           ],
-          "optional": false
+          "optional": true
         },
         "is_signed_in": {
           "kind": "boolean",
-          "optional": false
+          "optional": true
         },
         "network": {
           "kind": "enum-string",
@@ -3800,11 +3925,15 @@
             "amoy",
             "polygon"
           ],
-          "optional": false
+          "optional": true
         },
         "session_id": {
           "kind": "string",
-          "optional": false
+          "optional": true
+        },
+        "track_uuid": {
+          "kind": "string",
+          "optional": true
         }
       }
     },
@@ -3936,6 +4065,15 @@
         "session_id": {
           "kind": "string",
           "optional": false
+        }
+      }
+    },
+    "balance": {
+      "loose": false,
+      "props": {
+        "trackingId": {
+          "kind": "string",
+          "optional": true
         }
       }
     },
@@ -7437,6 +7575,19 @@
         }
       }
     },
+    "my_assets": {
+      "loose": false,
+      "props": {
+        "trackingId": {
+          "kind": "string",
+          "optional": true
+        },
+        "url": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
     "page_not_found": {
       "loose": false,
       "props": {
@@ -7480,6 +7631,19 @@
         },
         "search": {
           "kind": "unknown",
+          "optional": false
+        }
+      }
+    },
+    "profile": {
+      "loose": false,
+      "props": {
+        "trackingId": {
+          "kind": "string",
+          "optional": true
+        },
+        "url": {
+          "kind": "string",
           "optional": false
         }
       }
@@ -7655,6 +7819,37 @@
         }
       }
     },
+    "settings": {
+      "loose": false,
+      "props": {
+        "trackingId": {
+          "kind": "string",
+          "optional": true
+        },
+        "url": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
+    "sign_in": {
+      "loose": false,
+      "props": {
+        "trackingId": {
+          "kind": "string",
+          "optional": true
+        }
+      }
+    },
+    "sign_out": {
+      "loose": false,
+      "props": {
+        "trackingId": {
+          "kind": "string",
+          "optional": true
+        }
+      }
+    },
     "signing_intent_mismatch": {
       "loose": false,
       "props": {
@@ -7723,6 +7918,19 @@
             "trade",
             "transfer"
           ],
+          "optional": false
+        }
+      }
+    },
+    "wallet": {
+      "loose": false,
+      "props": {
+        "trackingId": {
+          "kind": "string",
+          "optional": true
+        },
+        "url": {
+          "kind": "string",
           "optional": false
         }
       }

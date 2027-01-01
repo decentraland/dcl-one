@@ -9,6 +9,7 @@ import type { AuthIdentity } from "@/data/lib/auth/types";
 import { openSignIn } from "../components/auth/signin-store";
 
 import styles from "./AccountLayout.module.css";
+import { useWalletConnectedReport } from "./accountEvents";
 import { AccountSidebar, type AccountSection } from "./AccountSidebar";
 import { ACCOUNT_COPY } from "./copy";
 import { useAccountIdentity } from "./useAccountIdentity";
@@ -64,6 +65,7 @@ function useAccountEntry(): { linkState: AccountLinkState; close: () => void } {
 export function AccountLayout({ active, children }: AccountLayoutProps) {
   const account = useAccountIdentity();
   const { linkState, close } = useAccountEntry();
+  useWalletConnectedReport(account.identity?.signer ?? null);
 
   return (
     <SitesLayout active="play" overlayNav>

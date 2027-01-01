@@ -196,11 +196,11 @@ export type MiscEvents = {
     transaction_type: string;
   };
   "Connect Wallet": {
-    app_env: "dev" | "prod";
-    is_signed_in: boolean;
-    network: "amoy" | "polygon";
+    app_env?: "dev" | "prod";
+    is_signed_in?: boolean;
+    network?: "amoy" | "polygon";
     providerType?: string;
-    session_id: string;
+    session_id?: string;
   };
   "Create List": {
     app_env: "dev" | "prod";
@@ -324,24 +324,48 @@ export type MiscEvents = {
     session_id: string;
     tokenId: string;
   };
-  "Purchase Complete": {
+  "Purchase Cancelled": {
     amount: null | number;
-    app_env: "dev" | "prod";
     gateway: string;
     id: string;
-    is_signed_in: boolean;
+    network: "ETHEREUM" | "MATIC";
+    status: "cancelled";
+    txHash: null | string;
+  };
+  "Purchase Complete": {
+    amount: null | number;
+    app_env?: "dev" | "prod";
+    gateway: string;
+    id: string;
+    is_signed_in?: boolean;
     network: string;
-    session_id: string;
+    session_id?: string;
     status: "complete";
     txHash: null | string;
   };
-  "Purchase Started": {
-    app_env: "dev" | "prod";
+  "Purchase Failed": {
+    amount: null | number;
     gateway: string;
     id: string;
-    is_signed_in: boolean;
+    network: "ETHEREUM" | "MATIC";
+    status: "failed";
+    txHash: null | string;
+  };
+  "Purchase Refunded": {
+    amount: null | number;
+    gateway: string;
+    id: string;
+    network: "ETHEREUM" | "MATIC";
+    status: "refunded";
+    txHash: null | string;
+  };
+  "Purchase Started": {
+    app_env?: "dev" | "prod";
+    gateway: string;
+    id: string;
+    is_signed_in?: boolean;
     network: string;
-    session_id: string;
+    session_id?: string;
     status: "pending";
   };
   "Search Result": {
@@ -789,17 +813,22 @@ export type MiscEvents = {
     session_id: string;
   };
   "Unified Dropdown Menu Balance Click": {
-    app_env: "dev" | "prod";
-    is_signed_in: boolean;
+    app_env?: "dev" | "prod";
+    is_signed_in?: boolean;
     network: string;
-    session_id: string;
+    session_id?: string;
   };
   "Unified Dropdown Menu Display": {
-    app_env: "dev" | "prod";
-    is_signed_in: boolean;
-    network: "amoy" | "polygon";
-    session_id: string;
+    app_env?: "dev" | "prod";
+    is_signed_in?: boolean;
+    network?: "amoy" | "polygon";
+    session_id?: string;
     track_uuid: string;
+  };
+  "Unified Dropdown Menu Item Click": {
+    track_uuid?: string;
+    type: string;
+    url?: string;
   };
   "Unified Dropdown Menu Sign In": {
     app_env: "dev" | "prod";
@@ -808,10 +837,11 @@ export type MiscEvents = {
     session_id: string;
   };
   "Unified Dropdown Menu Sign Out": {
-    app_env: "dev" | "prod";
-    is_signed_in: boolean;
-    network: "amoy" | "polygon";
-    session_id: string;
+    app_env?: "dev" | "prod";
+    is_signed_in?: boolean;
+    network?: "amoy" | "polygon";
+    session_id?: string;
+    track_uuid?: string;
   };
   "Unpick Item": {
     app_env: "dev" | "prod";
@@ -839,6 +869,9 @@ export type MiscEvents = {
     pricePerDay: string;
     rentalId: string;
     session_id: string;
+  };
+  balance: {
+    trackingId?: string;
   };
   catalyst_schema_drift: {
     issues_count: number;
@@ -882,6 +915,10 @@ export type MiscEvents = {
     nid: string;
     on_sale: boolean;
   };
+  my_assets: {
+    trackingId?: string;
+    url: string;
+  };
   page_not_found: {
     path: string;
     referrer: string;
@@ -896,6 +933,10 @@ export type MiscEvents = {
     count: number;
     search: null | string;
   };
+  profile: {
+    trackingId?: string;
+    url: string;
+  };
   profile_communities_load_failed: {
     address: string;
   };
@@ -908,9 +949,23 @@ export type MiscEvents = {
     own: boolean;
     source: "fallback" | "live";
   };
+  settings: {
+    trackingId?: string;
+    url: string;
+  };
+  sign_in: {
+    trackingId?: string;
+  };
+  sign_out: {
+    trackingId?: string;
+  };
   signing_intent_mismatch: {
     intent_kind: "bid" | "ethereumPurchase" | "listing" | "name" | "offerAccept" | "operatorGrant" | "orderCancel" | "purchase" | "rentalListing" | "tradeCancel" | "transfer" | "unknown";
     reason: "account" | "allowedRoot" | "approve" | "call" | "chain" | "checks" | "contract" | "credits" | "domain" | "expiration" | "externalChecks" | "fee" | "fields" | "from" | "intent" | "kind" | "message" | "received" | "sent" | "spent" | "step" | "to" | "types" | "unconfirmed" | "units" | "uses" | "value" | "venue";
     typed_kind: "cancel" | "grant" | "legacy" | "orderCancel" | "purchase" | "rental" | "send" | "trade" | "transfer";
+  };
+  wallet: {
+    trackingId?: string;
+    url: string;
   };
 };

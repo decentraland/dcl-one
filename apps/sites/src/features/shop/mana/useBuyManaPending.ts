@@ -11,6 +11,7 @@ import { TRANSAK_FOLLOW_MS, type TransakCurrency } from "@shop/checkout/lib/tran
 import { invalidateAfterManaDelivered } from "@/data/lib/shop/transak";
 
 import type { BuyManaResume } from "./BuyManaModal";
+import { reportManaPurchaseEnded } from "../../account/accountEvents";
 import { reportManaCardPurchase } from "../market/lib/funnelEvents";
 import { followTransakOrder, manaLandedOn, mergeRead, type FollowBackoff } from "./followTransakOrder";
 import {
@@ -123,6 +124,7 @@ export function useBuyManaPending(
         if (outcome === "none") return;
         const known = mergeRead({}, read);
         if (outcome === "completed" && currency === "MANA") void reportManaCardPurchase({ id: order.orderId, amount: known.cryptoAmount ?? null, network: manaLandedOn(known, order.network), txHash: known.transactionHash ?? null });
+        if (currency === "MANA") void reportManaPurchaseEnded(outcome, { id: order.orderId, amount: known.cryptoAmount ?? null, network: manaLandedOn(known, order.network), txHash: known.transactionHash ?? null });
         if (outcome === "completed" && queryClient && currency === "MANA") invalidateAfterManaDelivered(queryClient, account, manaLandedOn(known, order.network));
         setHeld({ account, dialog: { ...order, end: { outcome, read: known, reason: read.errorMessage ?? null } } });
       },
