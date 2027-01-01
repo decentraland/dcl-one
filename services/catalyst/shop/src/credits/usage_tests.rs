@@ -3933,3 +3933,29 @@ fn a_failing_index_is_retried_within_a_minute() {
         assert!(cfg.wait_after_failure(failures) <= std::time::Duration::from_secs(60));
     }
 }
+
+/// A pass whose node is more than 128 blocks behind the last fold. Afterwards
+/// the wallet can pay, and the next pass should debit it.
+#[tokio::test]
+async fn a_pass_far_behind_the_fold_keeps_the_debts_between() {
+    let Some(db) = OwnDatabase::create("usage_behind").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let wallet = scratch_wallet().address;
+    seed_wallet(&pool, &wallet, "0", "10").await;
+    let pledge = pledge_with_headroom(&pool, &wallet, None).await;
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let mana = 10u128.pow(18);
+    let log = credit_used_log(&contract, 2_800, 0, &wallet, &pledge, 30 * mana, 20 * mana);
+    let (index, chain) = stub_index(&pool, 137, &contract, vec![log]).await;
+    let out = pass_at(&index, &chain, 3_000).await;
+    assert_eq!((out.consumed, out.failed), (0, 1));
+    chain.lock().unwrap().finalized = 2_700;
+    let out = index.run_pass(None, true).await.unwrap();
+    assert_eq!((out.consumed, out.failed, out.published), (0, 0, false));
+    top_up(&pool, &wallet, "50").await;
+    let out = pass_at(&index, &chain, 3_100).await;
+    assert_eq!((out.consumed, out.failed), (1, 0), "the debt was forgotten");
+    db.drop().await;
+}

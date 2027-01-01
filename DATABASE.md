@@ -9192,10 +9192,12 @@ its `unpaid_consumption` alert when it is found.
 Each pass of the index retries the logs still owed. The process remembers their
 keys and reads them by primary key, then the logs of the last 128 blocks and
 the new ones. What it remembers is valid for one lease: its first pass after
-taking the lease reads the log from the start. With no debt a pass reads the
-last 128 blocks (0.2 ms); each 200 owed logs add 3 ms and 2,200 buffers,
-however old they are; the read from the start takes 1.05 s and 627,000 buffers
-for 400,000 logs, half of them this node's (PostgreSQL 18, one core).
+taking the lease reads the log from the start. So does the pass after one that
+ended more than 128 blocks below the published fold (an endpoint far behind),
+which may have missed a debt. With no debt a pass reads the last 128 blocks
+(0.2 ms); each 200 owed logs add 3 ms and 2,200 buffers, however old they are;
+the read from the start takes 1.05 s and 627,000 buffers for 400,000 logs, half
+of them this node's (PostgreSQL 18, one core).
 
 What a wallet owes is not spendable before its debit (`settlement::owed_cents`):
 the `unpaid_credits` of its purchases, and each indexed use not settled yet of

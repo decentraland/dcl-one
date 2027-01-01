@@ -1247,7 +1247,12 @@ impl UsageIndex {
         )
         .await
         .map_err(|e| anyhow::anyhow!("folding the usages: {e}"))?;
-        *self.owed.lock() = Some(Owed {
+        // A pass that ends below the last 128 blocks of the fold may have missed a
+        // debt: remember nothing, so the next pass reads the log from the start.
+        let complete = row
+            .folded_block
+            .is_none_or(|folded| target_col >= folded - REREAD_BLOCKS);
+        *self.owed.lock() = complete.then_some(Owed {
             generation,
             logs: settled.unsettled,
         });
