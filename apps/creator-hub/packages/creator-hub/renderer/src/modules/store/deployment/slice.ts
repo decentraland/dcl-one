@@ -377,7 +377,12 @@ export const executeDeployment = createAsyncThunk(
         dispatch(actions.updateDeploymentStatus({ path, deploymentId, componentsStatus }));
       };
 
-      const currentStatus = getInitialDeploymentStatus();
+      // The server took the scene: show the upload done even while the registry has no status.
+      const currentStatus: DeploymentComponentsStatus = {
+        catalyst: 'complete',
+        assetBundle: 'pending',
+      };
+      onStatusChange(currentStatus);
       const componentsStatus = await checkDeploymentStatus(
         maxRetries,
         retryDelayInMs,

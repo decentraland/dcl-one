@@ -501,6 +501,34 @@ describe('Deploy step', () => {
     });
   });
 
+  describe.each(['CONVERSION_UNCONFIRMED', 'REGISTRY_UNREACHABLE', 'MAX_RETRIES'] as const)(
+    'when the scene is published and its conversion ends as %s',
+    name => {
+      beforeEach(() => {
+        hooks.deployment = createDeployment({
+          status: 'failed',
+          componentsStatus: { catalyst: 'complete', assetBundle: 'idle' },
+          error: { name, message: 'Published, not confirmed' },
+        });
+        mount();
+      });
+
+      it('should not say that publishing failed', () => {
+        expect(screen.getByText('modal.publish_project.deploy.deploying.unconfirmed')).toBeTruthy();
+        expect(screen.queryByText('modal.publish_project.deploy.deploying.failed')).toBeNull();
+      });
+
+      it('should offer to jump in instead of publishing again', () => {
+        vi.mocked(misc.openDeepLink).mockResolvedValue(true);
+        expect(screen.queryByTestId('publish-modal-deploy-error-retry')).toBeNull();
+        fireEvent.click(
+          screen.getByRole('button', { name: 'modal.publish_project.deploy.success.jump_in' }),
+        );
+        expect(misc.openDeepLink).toHaveBeenCalled();
+      });
+    },
+  );
+
   describe('when the publish server cannot be read, as when the connection drops on Review', () => {
     beforeEach(() => {
       const arg = {

@@ -192,12 +192,12 @@ export const retryDelayInMs = seconds(10);
 // Estimated time as of 5/12/2024 for a full deployment is around 60 minutes.
 export const maxRetries = minutes(60) / retryDelayInMs; // Total number of retries calculated based on a X-minute retry window
 /**
- * Polls in a row the registry may leave unanswered (offline, timed out or a 5xx) before the
- * publish reports it. Each poll waits `retryDelayInMs` before the next, so that is at least
- * 10 minutes: a dropped connection that comes back sooner keeps the publish tracked. A 404
- * is an answer: the registry has not seen the deployment yet.
+ * Polls in a row that may bring no status before the publish stops waiting: the registry did not
+ * answer (offline, timed out or a 5xx), or answered without one (a 404 while it has not seen the
+ * deployment). Each poll waits `retryDelayInMs` before the next, so that is at least 10 minutes:
+ * a dropped connection or a late registry that recovers sooner keeps the publish tracked.
  */
-export const maxUnansweredPolls = minutes(10) / retryDelayInMs;
+export const maxPollsWithoutStatus = minutes(10) / retryDelayInMs;
 
 /**
  * Validates a status string against known values.
@@ -336,7 +336,8 @@ export async function fetchDeploymentStatus(
  * @param abort - A function that returns `true` if the status check should be aborted.
  * @param initialStatus - The initial deployment status to start with (defaults to 'idle' for every step).
  * @returns A promise resolving to the deployment status.
- * @throws {DeploymentError} Throws an error if the maximum retries are reached without success.
+ * @throws {DeploymentError} Throws an error if the maximum retries are reached without success, or
+ * if `maxPollsWithoutStatus` polls in a row bring no status.
  */
 export async function checkDeploymentStatus(
   maxRetries: number,
@@ -348,7 +349,7 @@ export async function checkDeploymentStatus(
 ): Promise<DeploymentComponentsStatus> {
   let currentStatus = initialStatus;
   let retries = 0;
-  let unanswered = 0;
+  let withoutStatus = 0;
   let error: Error | undefined = undefined;
 
   function _onChange(status: DeploymentComponentsStatus) {
@@ -363,14 +364,18 @@ export async function checkDeploymentStatus(
         return currentStatus;
       }
       const status = await fetchStatus();
-      unanswered = 0;
+      withoutStatus = 0;
       if (!equal(currentStatus, status)) _onChange(status);
     } catch (e: any) {
-      unanswered = e instanceof RegistryUnansweredError ? unanswered + 1 : 0;
-      if (unanswered >= maxUnansweredPolls) {
-        // The registry has been silent for at least 10 minutes: report it rather than keep
-        // the dialog waiting on it for the rest of the hour.
-        throw new DeploymentError('REGISTRY_UNREACHABLE', currentStatus, e);
+      withoutStatus++;
+      if (withoutStatus >= maxPollsWithoutStatus) {
+        // No status for at least 10 minutes: report it rather than keep the dialog waiting for
+        // the rest of the hour.
+        throw new DeploymentError(
+          e instanceof RegistryUnansweredError ? 'REGISTRY_UNREACHABLE' : 'CONVERSION_UNCONFIRMED',
+          currentStatus,
+          e,
+        );
       }
       error = new DeploymentError('FETCH_STATUS', currentStatus, e);
       console.error(error);
@@ -463,6 +468,8 @@ export function translateError(error: SerializedError, files: File[] = []) {
       return t('modal.publish_project.deploy.deploying.errors.deploy_request_timeout');
     case 'REGISTRY_UNREACHABLE':
       return t('modal.publish_project.deploy.deploying.errors.registry_unreachable');
+    case 'CONVERSION_UNCONFIRMED':
+      return t('modal.publish_project.deploy.deploying.errors.conversion_unconfirmed');
     default:
       return t('modal.publish_project.deploy.deploying.errors.unknown');
   }

@@ -9,12 +9,14 @@ import { createTestStore } from '../../../../tests/utils/testStore';
 import { config } from '/@/config';
 import { DeploymentError } from '../../../lib/deploy';
 import { accountChanged } from '../account';
+import type * as Utils from './utils';
 import {
   actions,
   cancelDeployment,
   executeDeployment,
   initializeDeployment,
   statusRegistryPolled,
+  type Deployment,
 } from './slice';
 
 const TEST_PATH = '/test/path';
@@ -599,6 +601,43 @@ describe('deployment slice', () => {
             registry: config.get('ASSET_BUNDLE_REGISTRY_ABGEN_URL'),
           },
         ]);
+      });
+    });
+
+    describe('when the registry never knows the deployed scene', () => {
+      let whilePolling: Deployment | undefined;
+
+      beforeEach(async () => {
+        const actual = await vi.importActual<typeof Utils>('./utils');
+        store = await initDeploymentStore();
+        mockDeploySuccess();
+        vi.mocked(fetchDeploymentStatus).mockImplementation(async () => {
+          whilePolling = store.getState().deployment.deployments[TEST_PATH];
+          throw new Error('Error fetching deployment status: 404');
+        });
+        vi.mocked(checkDeploymentStatus).mockImplementation((max, _delay, ...rest) =>
+          actual.checkDeploymentStatus(max, 0, ...rest),
+        );
+        await store.dispatch(executeDeployment(TEST_PATH));
+      });
+
+      afterEach(() => {
+        vi.mocked(fetchDeploymentStatus).mockResolvedValue({} as never);
+      });
+
+      it('should show the upload done and the conversion in process while it waits', () => {
+        expect(whilePolling?.status).toBe('pending');
+        expect(whilePolling?.componentsStatus).toEqual({
+          catalyst: 'complete',
+          assetBundle: 'pending',
+        });
+      });
+
+      it('should end saying the scene is published, with the upload still done', () => {
+        const deployment = store.getState().deployment.deployments[TEST_PATH];
+        expect(deployment?.error?.name).toBe('CONVERSION_UNCONFIRMED');
+        expect(deployment?.error?.message).toContain('Your scene is published');
+        expect(deployment?.componentsStatus).toEqual({ catalyst: 'complete', assetBundle: 'idle' });
       });
     });
 

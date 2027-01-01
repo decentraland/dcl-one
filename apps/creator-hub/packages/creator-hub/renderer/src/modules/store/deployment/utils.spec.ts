@@ -55,7 +55,7 @@ const {
   checkDeploymentStatus,
   deploy,
   fetchDeploymentStatus,
-  maxUnansweredPolls,
+  maxPollsWithoutStatus,
   RegistryUnansweredError,
   retryDelayInMs,
   fetchWorldSceneSizeLimit,
@@ -275,12 +275,12 @@ describe('checkDeploymentStatus', () => {
 
   const poll = (
     fetchStatus: () => Promise<DeploymentComponentsStatus>,
-    maxRetries = maxUnansweredPolls * 3,
+    maxRetries = maxPollsWithoutStatus * 3,
   ) => checkDeploymentStatus(maxRetries, 0, fetchStatus, vi.fn(), () => false);
 
   describe('when the registry stops answering', () => {
     it('should give it at least 10 minutes before reporting it', () => {
-      expect(maxUnansweredPolls * retryDelayInMs).toBeGreaterThanOrEqual(minutes(10));
+      expect(maxPollsWithoutStatus * retryDelayInMs).toBeGreaterThanOrEqual(minutes(10));
     });
   });
 
@@ -302,7 +302,7 @@ describe('checkDeploymentStatus', () => {
     });
   });
 
-  describe(`when the registry leaves ${maxUnansweredPolls} polls in a row unanswered`, () => {
+  describe(`when the registry leaves ${maxPollsWithoutStatus} polls in a row unanswered`, () => {
     let fetchStatus: ReturnType<typeof vi.fn>;
     let error: unknown;
 
@@ -312,7 +312,7 @@ describe('checkDeploymentStatus', () => {
     });
 
     it('should stop polling', () => {
-      expect(fetchStatus).toHaveBeenCalledTimes(maxUnansweredPolls);
+      expect(fetchStatus).toHaveBeenCalledTimes(maxPollsWithoutStatus);
     });
 
     it('should report the registry as unreachable', () => {
@@ -324,10 +324,10 @@ describe('checkDeploymentStatus', () => {
   describe('when an answer comes between unanswered polls', () => {
     it('should start counting again and keep polling', async () => {
       const fetchStatus = vi.fn();
-      for (let i = 0; i < maxUnansweredPolls - 1; i++)
+      for (let i = 0; i < maxPollsWithoutStatus - 1; i++)
         fetchStatus.mockRejectedValueOnce(unanswered());
       fetchStatus.mockResolvedValueOnce(PENDING);
-      for (let i = 0; i < maxUnansweredPolls - 1; i++)
+      for (let i = 0; i < maxPollsWithoutStatus - 1; i++)
         fetchStatus.mockRejectedValueOnce(unanswered());
       fetchStatus.mockResolvedValueOnce(COMPLETE);
 
@@ -335,13 +335,45 @@ describe('checkDeploymentStatus', () => {
     });
   });
 
-  describe('when the registry keeps answering that it does not know the deployment yet', () => {
-    it('should keep polling until the retries run out', async () => {
+  describe('when the registry keeps answering that it does not know the deployment', () => {
+    it('should stop after the same 10 minutes and say the conversion is unconfirmed', async () => {
       const fetchStatus = vi.fn().mockRejectedValue(notFound());
 
-      const error = await poll(fetchStatus, maxUnansweredPolls + 2).catch(e => e);
+      const error = await poll(fetchStatus).catch(e => e);
 
-      expect(fetchStatus).toHaveBeenCalledTimes(maxUnansweredPolls + 2);
+      expect(fetchStatus).toHaveBeenCalledTimes(maxPollsWithoutStatus);
+      expect(error.name).toBe('CONVERSION_UNCONFIRMED');
+    });
+
+    it('should keep tracking the publish when the registry learns of it sooner', async () => {
+      const fetchStatus = vi.fn();
+      for (let i = 0; i < maxPollsWithoutStatus - 1; i++)
+        fetchStatus.mockRejectedValueOnce(notFound());
+      fetchStatus.mockResolvedValueOnce(PENDING).mockResolvedValueOnce(COMPLETE);
+
+      await expect(poll(fetchStatus)).resolves.toEqual(COMPLETE);
+    });
+  });
+
+  describe('when "not found" answers and unanswered polls alternate', () => {
+    it('should count them together', async () => {
+      let polls = 0;
+      const fetchStatus = vi.fn(async () => {
+        throw polls++ % 2 ? notFound() : unanswered();
+      });
+
+      await expect(poll(fetchStatus)).rejects.toBeInstanceOf(DeploymentError);
+      expect(fetchStatus).toHaveBeenCalledTimes(maxPollsWithoutStatus);
+    });
+  });
+
+  describe('when the conversion stays pending', () => {
+    it('should keep polling until the retries run out', async () => {
+      const fetchStatus = vi.fn().mockResolvedValue(PENDING);
+
+      const error = await poll(fetchStatus, maxPollsWithoutStatus + 2).catch(e => e);
+
+      expect(fetchStatus).toHaveBeenCalledTimes(maxPollsWithoutStatus + 2);
       expect(error.name).toBe('MAX_RETRIES');
     });
   });
