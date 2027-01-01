@@ -353,7 +353,7 @@ The index process increments `catalyst_index_fold_holds_total` by indexer, netwo
 
 The index process increments `catalyst_index_sales_repair_failures_total` by indexer and network when a historical sales repair fails. The error log includes the starting block and requests spent. The cursor keeps its last verified boundary.
 
-It increments `catalyst_index_published_repair_failures_total` by indexer and network when a repair that runs after a publication fails: the estate names, the Ethereum bids or the registry reviews. The publication stays, and the repair runs again after the next one. A registry review repair that fails logs its starting block and its requests, which count in the pass. A count that rises with every publication means the repair is stuck at that block.
+It increments `catalyst_index_published_repair_failures_total` by indexer and network when a repair that runs after a publication fails: the estate names, the Ethereum bids or the registry reviews. The publication stays, and the repair runs again after the next one. A registry review repair that fails logs the first block of its range, its requests, which count in the pass, and the first stored event that the archive does not match. After a slow read the next run asks for a narrower range, so a few failures in a row can still be progress. A count that keeps rising with every publication means the repair is stuck in that range.
 
 ### Recovery after an accounting input changes
 

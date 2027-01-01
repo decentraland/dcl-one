@@ -836,8 +836,9 @@ mod tests {
         forked_block: Option<u64>,
         tip_reads: std::sync::atomic::AtomicUsize,
         /// The most blocks a log read answers for. A wider one ends after two
-        /// requests, at a quarter of its width.
+        /// requests, at a quarter of its width, or never if the archive stalls.
         widest: u64,
+        stalls: bool,
         /// The width and the budget of each log read.
         asked: std::sync::Mutex<Vec<(u64, usize)>>,
         /// Whether the publication around the repair reads the heads.
@@ -919,6 +920,9 @@ mod tests {
             assert!(budget >= 1);
             let width = to - from + 1;
             self.asked.lock().unwrap().push((width, budget));
+            if width > self.widest && self.stalls {
+                return std::future::pending().await;
+            }
             if width > self.widest {
                 return Err(RpcError::Budget {
                     upper: from + (width / 4).max(1) - 1,
@@ -1071,6 +1075,7 @@ mod tests {
             forked_block: None,
             tip_reads: 0.into(),
             widest: u64::MAX,
+            stalls: false,
             asked: Default::default(),
             heads: false,
         };
@@ -1079,7 +1084,7 @@ mod tests {
         for (source, expected) in [
             (
                 archive(vec![logs[0].clone(), logs[2].clone()], None),
-                "does not match an indexed event",
+                "does not match the indexed event at block 26860701, log 0",
             ),
             (
                 archive(wrong_branch, None),
@@ -1117,7 +1122,8 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            format!("{error:#}").contains("does not match an indexed event"),
+            format!("{error:#}")
+                .contains("does not match the indexed event at block 26860701, log 0"),
             "{error:#}"
         );
         assert_eq!(flags().await.unwrap(), pending);
@@ -1246,6 +1252,7 @@ mod tests {
                 forked_block: None,
                 tip_reads: 0.into(),
                 widest,
+                stalls: false,
                 asked: Default::default(),
                 heads,
             }
@@ -1275,7 +1282,7 @@ mod tests {
         let logged = crate::market::tests::support::Logs::capture();
         let tip = PendingReviews::TIP;
         // The log read spends the two requests it may.
-        let source = pending.archive(25, true);
+        let source = pending.archive(0, true);
         for failures in 1..=2 {
             let mut out = PassOutcome {
                 indexed_to: tip,
@@ -1310,33 +1317,42 @@ mod tests {
             let metrics = metrics.render();
             assert!(metrics.lines().any(|line| line == count), "{metrics}");
         }
-        assert_eq!(*source.asked.lock().unwrap(), [(100, 2), (100, 2)]);
+        assert_eq!(*source.asked.lock().unwrap(), [(100, 2), (25, 2)]);
         pending.db.drop().await;
     }
 
-    /// A slow endpoint ends a log read before it answers.
+    /// A slow endpoint ends a log read before it answers, or the run's deadline
+    /// cuts it. Either way the next run asks for less, so the repair goes on.
     #[tokio::test]
-    async fn a_review_repair_asks_again_for_the_range_a_slow_read_narrowed_to() {
-        let Some(pending) = PendingReviews::create("registry_repair_slow").await else {
-            return;
-        };
-        let run = async |source: &RepairArchive| {
-            POLYGON
-                .after_publish(&pending.db.pool, source, &pending.owner, 100, 20)
-                .await
-        };
-        let source = pending.archive(0, false);
-        run(&source).await.unwrap_err();
-        let asked = [(100, 17), (25, 15), (6, 13)];
-        assert_eq!(*source.asked.lock().unwrap(), asked);
-        assert_eq!(pending.flags().await, [None, None]);
-
-        let source = pending.archive(25, false);
-        // The tip, the slow read's two, the answer, one event block, the tip.
-        assert_eq!(run(&source).await.unwrap(), 6);
-        assert_eq!(*source.asked.lock().unwrap(), asked[..2]);
-        assert_eq!(pending.flags().await, [Some(true), None]);
-        pending.db.drop().await;
+    async fn a_cut_review_repair_asks_for_less_in_the_next_run() {
+        for (stalls, asked, spent) in [
+            (false, &[(100, 17), (25, 17)][..], 3),
+            (true, &[(100, 17), (50, 17), (25, 17)], 1),
+        ] {
+            let Some(pending) = PendingReviews::create("registry_repair_slow").await else {
+                return;
+            };
+            let source = RepairArchive {
+                stalls,
+                ..pending.archive(25, false)
+            };
+            let run = || {
+                let (pool, owner) = (&pending.db.pool, &pending.owner);
+                POLYGON.after_publish(pool, &source, owner, 100, 20)
+            };
+            for _ in 1..asked.len() {
+                let error = format!("{:#}", run().await.unwrap_err());
+                let place = format!("starting at block {START} after {spent} requests");
+                assert!(error.contains(&place), "{error}");
+                assert_eq!(error.contains("timed out"), stalls, "{error}");
+                assert_eq!(pending.flags().await, [None, None]);
+            }
+            // The tip, the answer, one event block, the tip.
+            assert_eq!(run().await.unwrap(), 4);
+            assert_eq!(*source.asked.lock().unwrap(), asked);
+            assert_eq!(pending.flags().await, [Some(true), None]);
+            pending.db.drop().await;
+        }
     }
 
     async fn assert_registry_unavailable(state: &SharedState, path: &str, message: &str) {

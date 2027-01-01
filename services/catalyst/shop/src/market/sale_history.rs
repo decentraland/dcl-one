@@ -245,7 +245,8 @@ fn groups(owner: &Owner) -> Vec<LogGroup> {
 
 // A provider may narrow the interval repeatedly before the request budget
 // ends. Keep its last upper bound for the next pass, including after restart.
-async fn remember_upper(
+// A bound that is not narrower halves the interval.
+pub(super) async fn remember_upper(
     pool: &PgPool,
     owner: &Owner,
     from: u64,
