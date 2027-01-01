@@ -210,6 +210,32 @@ def ensure_commit(sha):
                        cwd=ROOT, check=True, timeout=60)
 
 
+def frontend_patterns(head):
+    for root in FRONTEND_ROOTS:
+        kind = subprocess.check_output(['git', 'cat-file', '-t', f'{head}:{root}'],
+                                       cwd=ROOT, text=True, timeout=60).strip()
+        if kind != 'tree':
+            raise ValueError(f'Frontend source root unavailable: {root}')
+    return [f':(glob){root}/**/*.{extension}'
+            for root in FRONTEND_ROOTS for extension in SOURCE_EXTENSIONS]
+
+
+# These three files only run or check the Rust test harness. A mixed diff keeps
+# full Web, even if the other file would qualify for a different shortcut.
+RUST_RUNNER = {'tooling/catalyst-test.sh', 'tooling/dev-regressions.py',
+               'tooling/tests/test_dev_regressions.py'}
+
+
+def frontend_reads_rust_runner(head):
+    # Keep Web on file names, directory reads and computed paths into tooling.
+    # Only a successful search with no matches (exit 1) can narrow the plan.
+    pattern = r"""catalyst-test|dev-regressions|test_dev_regressions|(^|[/"'`])tooling(["'`]|$)|tooling/(tests|[^a-zA-Z0-9]|$)"""
+    return subprocess.run(
+        ['git', 'grep', '-a', '-q', '-E', pattern, head, '--', *frontend_patterns(head)],
+        cwd=ROOT, timeout=60,
+    ).returncode != 1
+
+
 def frontend_backend_references(head):
     """Inspect committed frontend sources and helpers, including source-reading tests.
 
@@ -217,13 +243,7 @@ def frontend_backend_references(head):
     comments) count, directory references cover their subtree, and recognizable
     computed/split paths refuse the optimization rather than guessing a target.
     """
-    for root in FRONTEND_ROOTS:
-        kind = subprocess.check_output(['git', 'cat-file', '-t', f'{head}:{root}'],
-                                       cwd=ROOT, text=True, timeout=60).strip()
-        if kind != 'tree':
-            raise ValueError(f'Frontend source root unavailable: {root}')
-    patterns = [f':(glob){root}/**/*.{extension}'
-                for root in FRONTEND_ROOTS for extension in SOURCE_EXTENSIONS]
+    patterns = frontend_patterns(head)
     matches = subprocess.run(
         ['git', 'grep', '-a', '-l', '-z', '-F', '-e', 'services', head, '--', *patterns],
         cwd=ROOT, capture_output=True, text=True, timeout=60,
@@ -280,6 +300,9 @@ def web_plan(event, base, head, pr_head=None):
         if not paths:
             return {'run-web-unit-tests': False,
                     'reason': 'Documentation-only changes' if changed else 'No changed files'}
+        if paths <= RUST_RUNNER and not frontend_reads_rust_runner(head):
+            return {'run-web-unit-tests': False,
+                    'reason': 'Only the Rust test runner changed. Web contracts and smoke still run.'}
         backend_only = all(backend_source(path) for path in paths)
         if backend_only:
             references = frontend_backend_references(head)
