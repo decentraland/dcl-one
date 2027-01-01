@@ -1,3 +1,4 @@
+import { CODE_COUNT_LOCKED } from "./login-codes.mts";
 import type { Mainnets } from "./email-funds.mts";
 
 const inbox = ["E2E_INBOX_ADDRESS", "E2E_INBOX_HOST", "E2E_INBOX_USER", "E2E_INBOX_PASSWORD"];
@@ -7,6 +8,7 @@ const missing = (names: string[]) => (names.length === 1 ? "Missing setting " : 
 export function emailFailure(error: unknown, nodes?: Mainnets, fallback: "email-run-failed" | "email-setup-failed" = "email-run-failed"): string {
   if (!(error instanceof Error) || typeof error.message !== "string") return fallback;
   const message = error.message;
+  if (message === CODE_COUNT_LOCKED) return CODE_COUNT_LOCKED;
   if (message === "email-account-locked")
     return "The email account is locked by an active or interrupted run. Check the run and its transactions before clearing a leftover lock.";
   if (message === "email-lock-unavailable") return "Could not lock the email account for this run";

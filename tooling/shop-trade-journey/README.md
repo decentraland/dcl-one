@@ -801,6 +801,7 @@ with pnpm. With the private directories prepared, run these commands from
 the root of a clean checkout.
 
 ```sh
+chmod 700 "$EXCLUSIONS"
 node tooling/shop-trade-journey/build-local.mts
 node tooling/shop-trade-journey/local.mts UC-01h "$(git rev-parse HEAD)" "$CACHE" "$EXCLUSIONS"
 ```

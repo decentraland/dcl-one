@@ -5,6 +5,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, w
 import { join } from "node:path";
 import { claims } from "./email-budget.mts";
 
+export const CODE_COUNT_LOCKED = "the count of sign-in codes is locked. If no run is active, remove the .lock file beside it";
 const CODES = 3;
 /** Five minutes, and some seconds for the clocks to differ. */
 const WINDOW_MS = 5 * 60_000 + 10_000;
@@ -37,7 +38,7 @@ export async function codeTurn(address: string, { dir = claims(), time = clock }
       try { closeSync(openSync(lock, "wx", 0o600)); break; }
       catch (e) {
         if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-        if (tries === 100) throw new Error("the count of sign-in codes is locked. If no run is active, remove the .lock file beside it");
+        if (tries === 100) throw new Error(CODE_COUNT_LOCKED);
         await time.pause(50);
       }
     }
