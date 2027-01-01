@@ -163,6 +163,11 @@ export async function readNow(o: Asked, p: Place, cases: Pick<Scenario, "id" | "
   };
 }
 
+/** Whose funds a plan reads. A case with the other buyer swaps the two wallets, as its run does, and is planned alone: a plan
+ * follows a single B through all its cases. */
+export const planned = (cases: readonly Pick<Scenario, "otherBuyer">[], wallets: Asked["wallets"]): Asked["wallets"] =>
+  cases.length === 1 && cases[0]!.otherBuyer ? { ...wallets, A: wallets.B, B: wallets.A } : wallets;
+
 /** Why a plan leaves a use case out, or null. What one before it may free is for the plan to follow, as a run asks at its turn. */
 export async function leavesOut(s: Scenario, o: Pick<Asked, "origin" | "wallets" | "third">): Promise<string | null> {
   if (s.email && !payableEmail(s.id)) return s.blocked ?? "this email case runs without gas only";

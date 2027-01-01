@@ -49,6 +49,7 @@ import { fetchTiles, type TilesResult } from "./tiles";
 import { REVERTED, txOutcome, type TxOutcome } from "./txText";
 import { useLandWallet } from "./useLandWallet";
 import { useSendsOnEthereum } from "../detail/lib/useEthereumPay";
+import { confirmRented } from "../market/lib/confirmed-sales";
 import { keptRent } from "../market/ethereum/persisted";
 import type { EthereumPurchaseEnv } from "../market/ethereum/useEthereumPurchase";
 import { EthereumRent, type EthereumRentProps } from "./EthereumRent";
@@ -224,7 +225,10 @@ function RentOf(props: RentOfProps) {
               // pending. As the account that sent it, whichever is signed in now.
               if (end !== "confirmed")
                 void reportShopFailure({ flow: "rent_land", error: end === "reverted" ? new TxRevertedError(phase.txHash) : phase.error, chainId: phase.chainId, account: phase.sentAs });
-              else setSettled((n) => n + 1);
+              else {
+                setSettled((n) => n + 1);
+                if (phase.rented) confirmRented(phase.rented, { listing: phase.rented.id, days: phase.days, sentAt: phase.since }, account);
+              }
               change(account, () => endOfSent(phase, end));
             }}
           />
@@ -550,6 +554,8 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
       },
       onStage: (stage: RentalTxStage, h?: string) => {
         if (stage !== "checking") asked = true;
+        // The network confirmed it. The server still has to, and its tenant may not wait here for that.
+        if (stage === "indexing") confirmRented(listing, { listing: listing.id, days: period.maxDays, sentAt: since }, tenant);
         mine({ phase: { kind: "renting", at, stage, txHash: h ?? hash } });
       },
     };
@@ -695,6 +701,7 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
         onBack={() => endRent(rentingFor)}
         onRented={(txUrl, days, since) => {
           endRent(rentingFor);
+          confirmRented({ contractAddress, tokenId, chainId }, { listing: rental?.id ?? null, days, sentAt: since }, rentingFor.account);
           change(rentingFor.account, () => ({ phase: { kind: "done", rental: rental ?? ("rental" in renting ? renting.rental : null), days, since, txUrl } }));
           asset.reload();
         }}

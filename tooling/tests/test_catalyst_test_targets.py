@@ -185,12 +185,19 @@ class TargetPlanTests(unittest.TestCase):
             examples.mkdir()
             broken = examples / "broken.rs"
             broken.write_text("fn main() {}")
-            compile_inventory()
-            self.assertTrue(any(unit.get("target", {}).get("kind") == ["example"]
-                                for unit in map(json.loads, inventory.read_text().splitlines())))
+            self.assertEqual(compile_inventory(), assigned)
+            self.assertFalse(any(unit.get("target", {}).get("kind") == ["example"]
+                                 for unit in map(json.loads, inventory.read_text().splitlines())))
             broken.write_text('compile_error!("example compiled"); fn main() {}')
+            self.assertEqual(compile_inventory(extra), assigned | {extra})
+
+            # An example explicitly marked as a test must still run through Cargo.
+            manifest = workspace / "Cargo.toml"
+            original = manifest.read_text()
+            manifest.write_text(original + '[[example]]\nname="broken"\ntest=true\n')
             with self.assertRaises(subprocess.CalledProcessError):
                 compile_inventory()
+            manifest.write_text(original)
             broken.unlink()
 
             dependency = root / "dependency"

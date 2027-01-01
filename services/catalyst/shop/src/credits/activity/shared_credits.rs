@@ -66,6 +66,8 @@ impl Payment {
             "sharedCreditsWithMana"
         };
         data["method"] = json!(method);
+        // The source debit of a bridged NAME can differ from the registration fee.
+        data["paidWei"] = json!((self.covered + self.extra).to_string());
         data["payment"] = json!(payment);
         data["address"] = json!(self.buyer);
     }
