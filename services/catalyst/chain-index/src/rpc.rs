@@ -16,6 +16,8 @@ const LOG_READ_TIMEOUT: Duration = Duration::from_secs(2 * RPC_TIMEOUT.as_secs()
 /// The times one log read asks its range again after a node that has not
 /// reached the end: the next request can land on another node.
 const LAGGING_NODE_RETRIES: usize = 2;
+/// The wait before the last of them, for an endpoint whose nodes all lag.
+const LAGGING_NODE_DELAY: Duration = Duration::from_millis(500);
 const RPC_BODY_CAP: usize = 64 * 1024 * 1024;
 pub const HEADER_BATCH: usize = 100;
 
@@ -332,6 +334,14 @@ pub fn is_address_limit(message: &str) -> bool {
     m.contains("max addresses") || m.contains("too many addresses")
 }
 
+/// How a node that lacks a block can answer its header instead of `null`.
+fn is_missing_block(message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    ["header not found", "block not found", "unknown block"]
+        .iter()
+        .any(|text| m.contains(text))
+}
+
 /// One block header's identity: the reorg check and the time bound of the
 /// marketplace indexers read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -595,6 +605,12 @@ impl<'a> Rpc<'a> {
             .map_err(RpcError::Provider)?;
         let (mut logs, mut end, mut malformed) = (None, None, None);
         match answer {
+            // One envelope refuses the whole batch, alone or in an array.
+            Value::Array(mut items)
+                if items.len() == 1 && is_refusal(&items[0]) && items[0]["id"].is_null() =>
+            {
+                logs = items.pop();
+            }
             Value::Array(items) => {
                 for item in items {
                     // Any reply can carry it, also the header's or one without an id.
@@ -617,7 +633,6 @@ impl<'a> Rpc<'a> {
                     }
                 }
             }
-            // One envelope refuses the whole batch.
             refusal => logs = is_refusal(&refusal).then_some(refusal),
         }
         let mut logs = logs.unwrap_or_else(|| json!({}));
@@ -653,8 +668,12 @@ impl<'a> Rpc<'a> {
         }
         let mut end = end.unwrap_or_default();
         let end_refused = is_refusal(&end);
+        let no_block = match end.pointer("/error/message").and_then(Value::as_str) {
+            Some(message) => is_missing_block(message),
+            None => !end_refused && end.get("result") == Some(&Value::Null),
+        };
         // Checked for refused logs too: a node can refuse a range past its head.
-        if !end_refused && end.get("result") == Some(&Value::Null) {
+        if no_block {
             self.record_refusal("log_end");
             return Err(RpcError::BlockUnavailable(last));
         }
@@ -977,9 +996,13 @@ impl<'a> Rpc<'a> {
             if matches!(answer, Err(RpcError::BlockUnavailable(_))) {
                 if lagging < LAGGING_NODE_RETRIES && requests < budget {
                     lagging += 1;
+                    if lagging == LAGGING_NODE_RETRIES {
+                        tokio::time::sleep(LAGGING_NODE_DELAY).await;
+                    }
                     continue;
                 }
-                if single.is_some() {
+                // A narrower range is kept for the next pass.
+                if single.is_some() || upper < to && budget != usize::MAX {
                     break;
                 }
             }

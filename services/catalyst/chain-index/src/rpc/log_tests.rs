@@ -117,11 +117,16 @@ async fn a_block_that_arrives_during_the_batch_is_never_left_out() {
 
 /// Another node answers the next request. The range is the same, so the
 /// caller sees one read of the whole range, also when the lagging node
-/// refuses a range past its head.
+/// refuses a range past its head, or answers the missing block with an error.
 #[tokio::test]
 async fn a_lagging_node_costs_one_more_request() {
     let http = crate::http::Outbound::for_tests();
-    for refuses in [false, true] {
+    for (refuses, no_block) in [
+        (false, None),
+        (true, None),
+        (false, Some("header not found")),
+        (true, Some("Unknown block")),
+    ] {
         let (handle, recorder) = recorded();
         let _recording = dcl_metrics::set_default_local_recorder(&recorder);
         let seen = Arc::new(AtomicUsize::new(0));
@@ -133,6 +138,12 @@ async fn a_lagging_node_costs_one_more_request() {
                     if refuses && head < 200 && call["method"] == "eth_getLogs" {
                         let message = "block range extends beyond current head block";
                         return error(call["id"].clone(), -32602, message);
+                    }
+                    if let Some(message) = no_block
+                        && head < 200
+                        && call["method"] == "eth_getBlockByNumber"
+                    {
+                        return error(call["id"].clone(), -32000, message);
                     }
                     node(call, head, &[200])
                 });
@@ -181,6 +192,47 @@ async fn an_endpoint_that_stays_behind_is_refused() {
         assert_eq!(sent.load(Ordering::SeqCst), expected);
         refused += u64::try_from(expected).unwrap();
         assert_eq!(refusals(&handle, "log_end"), refused);
+    }
+}
+
+/// A node that stays behind once the range was narrowed ends the read with
+/// the narrower range, for a caller that keeps it for its next pass.
+#[tokio::test]
+async fn a_narrowed_range_outlives_a_node_that_stays_behind() {
+    let http = crate::http::Outbound::for_tests();
+    for budget in [10, usize::MAX] {
+        let url = serve(|body| {
+            let wide = width(&body) > 60;
+            let answers = body.as_array().unwrap().iter().map(|call| {
+                if wide && call["method"] == "eth_getLogs" {
+                    return error(call["id"].clone(), -32000, "block range is too wide");
+                }
+                node(call, if wide { 200 } else { 199 }, &[])
+            });
+            (StatusCode::OK, answers.collect())
+        })
+        .await;
+        let trusted = header(200, hash(200));
+        let read = Rpc::at(&http, &url)
+            .on_branch(Some(&trusted))
+            .get_logs_bounded(100, 200, &json!([ADDRESS]), &json!([TOPIC]), budget)
+            .await;
+        match budget {
+            usize::MAX => assert!(
+                matches!(read, Err(RpcError::BlockUnavailable(200))),
+                "{read:?}"
+            ),
+            _ => assert!(
+                matches!(
+                    read,
+                    Err(RpcError::Budget {
+                        upper: 150,
+                        requests: 4
+                    })
+                ),
+                "{read:?}"
+            ),
+        }
     }
 }
 
@@ -360,15 +412,16 @@ async fn an_endpoint_failure_on_any_reply_holds_the_endpoint() {
     }
 }
 
-/// An unmatched reply is malformed on its own, and a gateway timeout with
-/// one still narrows the range.
+/// One error without an id refuses the whole batch, also inside an array, and
+/// narrows the range as a gateway timeout does. Two are malformed.
 #[tokio::test]
-async fn an_unmatched_reply_does_not_hide_a_gateway_timeout() {
+async fn a_refusal_of_the_whole_batch_narrows_the_range() {
     let http = crate::http::Outbound::for_tests();
-    for status in [200, 504] {
+    for (status, replies) in [(200, 1), (504, 1), (504, 2), (200, 2)] {
         let url = serve(move |body| {
             if width(&body) > 60 {
-                let answer = json!([error(Value::Null, -32000, "no answer")]);
+                let refusal = error(Value::Null, -32000, "no answer");
+                let answer = json!(vec![refusal; replies]);
                 return (StatusCode::from_u16(status).unwrap(), answer);
             }
             let answers = body.as_array().unwrap().iter();
@@ -381,7 +434,7 @@ async fn an_unmatched_reply_does_not_hide_a_gateway_timeout() {
         let read = Rpc::at(&http, &url)
             .get_logs_matching(100, 200, &json!([ADDRESS]), &json!([TOPIC]))
             .await;
-        if status == 200 {
+        if (status, replies) == (200, 2) {
             assert!(matches!(read, Err(RpcError::Malformed(_))), "{read:?}");
         } else {
             assert_eq!(read.unwrap().1, 150);

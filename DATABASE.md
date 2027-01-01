@@ -11594,10 +11594,13 @@ Every request of a window asks for the same block, also after its range
 narrows. A lane whose cursor stores no hash has no such block: it asks for the
 last block of its own range and accepts any hash.
 
-When the block is missing, the client asks for the same range up to two more
-times, within the caller's request budget and deadline: another node can
-answer. A block that stays missing, or has another hash, fails the read and
-the cursor does not move. Then a solo pass fails, a shared walk sends each
+When the block is missing (a null header, or an error such as "header not
+found"), the client asks for the same range up to two more times, the second
+time after half a second, within the caller's request budget and deadline:
+another node can answer. A block that stays missing, or has another hash, fails
+the read and the cursor does not move. When the read had already narrowed its
+range, LAND and the sale history repair keep the narrower range for their next
+pass. Otherwise a solo pass fails, a shared walk sends each
 member back to walk alone, and LAND pauses its pass if the block is missing
 and fails it if the hash differs. The next pass starts at the cursor with a
 new header. An endpoint that refuses batches cannot serve an index. This does
