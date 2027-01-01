@@ -40,7 +40,7 @@ import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { PurchaseIntent } from "@shop/market/lib/purchaseIntent";
 import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { useShopServices } from "./services";
-import { funnelLineOf, newCheckoutId, reportCheckoutStarted, reportPurchaseCompleted, reportPurchaseOutcome, reportRemovedFromCart, soldLineOf, type CheckoutSource, type SoldLine } from "../market/lib/funnelEvents";
+import { funnelLineOf, newCheckoutId, reportCheckoutStarted, reportPurchaseCompleted, reportPurchaseOutcome, reportRemovedFromCart, reportSafely, soldLineOf, type CheckoutSource, type FunnelLine, type SoldLine } from "../market/lib/funnelEvents";
 import { cartOfferFetcher, useOfferSource } from "../detail/offers";
 import { useCreditsManaSplit } from "@dcl/one-ui/apps/shop/flags";
 import { findMinted, lookOf, type Copies } from "../market/lib/arrivals";
@@ -792,9 +792,11 @@ export function useCheckout(
               made.set(sale, { hash, chainId: line.asset.chainId, copies: [...(made.get(sale)?.copies ?? []), { contractAddress: line.asset.contract, itemId, look: lookOf(line.display) }] });
             }
           }
-          const paid = sold.get(keyId) ?? { method, lines: [] };
-          paid.lines.push(soldLineOf({ ...line, quantity }, quote?.method === method ? quote : null));
-          sold.set(keyId, paid);
+          reportSafely(() => {
+            const paid = sold.get(keyId) ?? { method, lines: [] };
+            paid.lines.push(soldLineOf({ ...line, quantity }, quote?.method === method ? quote : null));
+            sold.set(keyId, paid);
+          });
           return [{ lineId: id, name: line.display.name, thumbnail: line.display.thumbnail, href: line.display.href, quantity, method, keyId, creator, category, wearableCategory, rarity, urn, contractAddress: line.asset.contract, itemId, credits }];
         });
       });
@@ -804,18 +806,21 @@ export function useCheckout(
       // One purchase event per transaction, with what it bought; `partial` when another payment of the checkout did not go out.
       const paidOrOnItsWay = (keyId: string, status?: string) => ["confirmed", "submitted", "pending"].includes(results[keyId]?.status ?? status ?? "");
       const partial = stored ? stored.groups.some((g) => !paidOrOnItsWay(g.keyId, g.status)) : groups.some((g) => !paidOrOnItsWay(g.keyId));
-      // A payment stored without an id (an older build's) takes one for this report.
-      const unnamed = newCheckoutId();
+      let unnamedId: string | null = null;
+      const unnamed = () => (unnamedId ??= newCheckoutId());
       for (const [keyId, paid] of sold) {
-        const r = results[keyId];
-        const hash = r?.status === "confirmed" ? r.txHash : null;
-        const sale = `${stored?.id ?? ""}|${keyId}|${hash ?? ""}`;
-        if (reportedSales.current.has(sale)) continue;
-        reportedSales.current.add(sale);
-        const group = stored?.groups.find((g) => g.keyId === keyId);
-        // Who sent it, as the payment's record kept it, else as this run's result says; not known for an older build's.
-        const sentBy = group?.sentBy ?? (r?.status === "confirmed" ? r.sentBy : undefined);
-        void reportPurchaseCompleted({ checkoutId: group?.checkoutId ?? unnamed, lines: paid.lines, paymentType: paid.method, transactionHash: hash, partial, noCryptoStep: sentBy ? sentBy === "relay" : null });
+        reportSafely(() => {
+          const r = results[keyId];
+          const hash = r?.status === "confirmed" ? r.txHash : null;
+          const sale = `${stored?.id ?? ""}|${keyId}|${hash ?? ""}`;
+          if (reportedSales.current.has(sale)) return;
+          reportedSales.current.add(sale);
+          const group = stored?.groups.find((g) => g.keyId === keyId);
+          // Who sent it, as the payment's record kept it, else as this run's result says; not known for an older build's.
+          const sentBy = group?.sentBy ?? (r?.status === "confirmed" ? r.sentBy : undefined);
+          // A payment stored without an id (an older build's) takes one for this report.
+          return reportPurchaseCompleted({ checkoutId: group?.checkoutId ?? unnamed(), lines: paid.lines, paymentType: paid.method, transactionHash: hash, partial, noCryptoStep: sentBy ? sentBy === "relay" : null });
+        });
       }
       services.cart.removeLines(purchased.map((p) => p.lineId));
       if (allDone) {
@@ -986,12 +991,15 @@ export function useCheckout(
       }
       const begun = services.cart.getSnapshot().checkout;
       if (begun) setResults((prev) => resultsOf(prev, begun));
-      const started = new Map(runnable.flatMap((g) => g.lineIds).flatMap((id) => {
-        const line = resolved.get(id)?.line ?? allLines.find((l) => l.id === id);
-        return line ? [[id, funnelLineOf({ ...line, quantity: resolved.get(id)?.quantity ?? line.quantity })] as const] : [];
-      }));
-      // An item page's buy window reports its checkout when it opens (BuyModal).
-      if (checkoutSource === "cart") void reportCheckoutStarted({ lines: [...started.values()], checkoutSource, balanceCredits: creditsBalance === null ? null : creditsFloor(creditsBalance) });
+      const started = new Map<string, FunnelLine>();
+      reportSafely(() => {
+        for (const id of runnable.flatMap((g) => g.lineIds)) {
+          const line = resolved.get(id)?.line ?? allLines.find((l) => l.id === id);
+          if (line) started.set(id, funnelLineOf({ ...line, quantity: resolved.get(id)?.quantity ?? line.quantity }));
+        }
+        // An item page's buy window reports its checkout when it opens (BuyModal).
+        if (checkoutSource === "cart") return reportCheckoutStarted({ lines: [...started.values()], checkoutSource, balanceCredits: creditsBalance === null ? null : creditsFloor(creditsBalance) });
+      });
       setSettling(false);
       // One group at a time, none while another is in flight (runGroups).
       const next = await runGroups(d, runnable, resolved, (group, result) => {
@@ -1002,7 +1010,7 @@ export function useCheckout(
           setTopUp({ shortCents: short as UsdCents, requiredCents: result.topUp.requiredCents, reads: balanceReads() });
         }
       }, { whole });
-      reportPurchaseOutcome(runnable, next, started, checkoutId);
+      reportSafely(() => reportPurchaseOutcome(runnable, next, started, checkoutId));
       finish(runnable, next, resolved);
     } finally {
       reviewedCart.current = null;
@@ -1076,7 +1084,7 @@ export function useCheckout(
       for (const [keyId, result] of Object.entries(out)) if (!before.has(keyId)) noteSent(keyId, result);
       const now = services.cart.getSnapshot().checkout ?? latest;
       setResults((prev) => watchedResults(prev, now.groups, out, now));
-      reportPurchaseOutcome(groups, out, new Map(allLines.map((l) => [l.id, funnelLineOf(l)] as const)), latest.groups.find((g) => groups.some((r) => r.keyId === g.keyId))?.checkoutId ?? null);
+      reportSafely(() => reportPurchaseOutcome(groups, out, new Map(allLines.map((l) => [l.id, funnelLineOf(l)] as const)), latest.groups.find((g) => groups.some((r) => r.keyId === g.keyId))?.checkoutId ?? null));
       finish(groups, out, resolved);
     } finally {
       reviewedCart.current = null;

@@ -68,6 +68,39 @@ describe("when a buyer pays for the cart on the website's Shop", () => {
     expect(events[1]).toMatchObject({ type: "track", writeKey: "shop-key-example", properties: { items: [{ item_id: "7", token_id: null, price_usd: 1.2 }], value_credits: 12, value_usd: 1.2, purchase_type: "item", is_primary: true, payment_type: "credits", no_crypto_step: true, transaction_hash: expect.stringMatching(/^0x/) } });
   });
 
+  it("should send Shop Started Checkout with has_sufficient_credits false when Checkout is pressed without the Credits to pay", async () => {
+    const events = collectEvents();
+    const demo = createDemo({ session: "web3", lines: [HAT_LINE], balanceCents: 0 });
+    render(
+      <DemoShell demo={demo}>
+        <CartPage />
+      </DemoShell>,
+    );
+    await clickWhenEnabled(() => screen.getByTestId("pay-with-credits-topup"));
+    expect(await screen.findByTestId("cart-checkout")).toBeTruthy();
+    await waitFor(() => expect(events.map((e) => e.event)).toContain("Shop Started Checkout"));
+    const started = events.filter((e) => e.event === "Shop Started Checkout");
+    expect(started).toHaveLength(1);
+    expect(started[0]).toMatchObject({ type: "track", writeKey: "shop-key-example", properties: { checkout_source: "cart", cart_size: 1, cart_value_credits: 12, cart_value_usd: 1.2, has_sufficient_credits: false } });
+    expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);
+  });
+
+  it("should still complete the purchase when building its events throws", async () => {
+    const events = collectEvents();
+    const demo = createDemo({ session: "web3", lines: [HAT_LINE] });
+    // Only the events read where a line was added from: unreadable, it breaks each one built from the line.
+    const line = demo.cart.getSnapshot().lines[0]!;
+    Object.defineProperty(line.provenance, "source", { get: () => { throw new Error("unreadable"); } });
+    render(
+      <DemoShell demo={demo} routes={{ "/shop/success": <p>SUCCESS PAGE</p> }}>
+        <CartPage />
+      </DemoShell>,
+    );
+    await clickWhenEnabled(confirmButton);
+    expect(await screen.findByText("SUCCESS PAGE")).toBeTruthy();
+    expect(events.some((e) => e.event === "Shop Completed Purchase")).toBe(false);
+  });
+
   const ORDER_LINE: DemoLine = { offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Boots" };
   const OTHER_HAT: DemoLine = { offer: (s) => storeMint(s, "wearable", 9n), name: "Other Hat" };
   const purchases = (events: Array<Record<string, any>>) => events.filter((e) => e.event === "Shop Completed Purchase").map((e) => e.properties);

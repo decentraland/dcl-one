@@ -25,7 +25,7 @@ import { purchaseKey, venueOf, type EthereumPurchase } from "../../market/ethere
 import { fetchTrade, type Trade } from "../../market/lib/trades";
 import { BoughtName } from "./BoughtName";
 import { readsAgainOnOpen, tradeFault, type EthereumListing } from "../lib/ethereumPay";
-import { manaUsd, newCheckoutId, reportPurchaseCompleted, reportPurchaseEnded, tokenLine, useBuyWindowOpened } from "../../market/lib/funnelEvents";
+import { manaUsd, newCheckoutId, reportPurchaseCompleted, reportSafely, reportPurchaseEnded, tokenLine, useBuyWindowOpened } from "../../market/lib/funnelEvents";
 
 export type EthereumPayListing = EthereumListing & {
   /** What the order asks, in MANA. A trade is its own price: this is then the page's reading of it. */
@@ -41,6 +41,8 @@ export type EthereumPayListing = EthereumListing & {
 
 /** The failed sends already reported as purchases that failed. */
 const reportedFailures = new WeakSet<object>();
+// The purchases already reported, by transaction: a finished one opened again is not sent twice.
+const reportedPurchases = new Set<string>();
 
 /** A purchase found again in what this browser keeps, with no listing: it can be followed, not made. */
 export type KeptPurchase = Extract<EthereumPurchase, { kind: "kept" }>;
@@ -216,7 +218,12 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
     if (!complete || bought.current) return;
     bought.current = true;
     const price = view.send?.kind === "complete" ? (view.send.price ?? null) : null;
-    void reportPurchaseCompleted({ checkoutId: checkoutId.current ?? newCheckoutId(), lines: [sold(price ?? listing?.price ?? null)], paymentType: "mana", transactionHash: view.txUrl?.match(/0x[0-9a-fA-F]{64}/)?.[0] ?? null });
+    reportSafely(() => {
+      const hash = view.txUrl?.match(/0x[0-9a-fA-F]{64}/)?.[0] ?? null;
+      if (hash && reportedPurchases.has(hash)) return;
+      if (hash) reportedPurchases.add(hash);
+      return reportPurchaseCompleted({ checkoutId: checkoutId.current ?? newCheckoutId(), lines: [sold(price ?? listing?.price ?? null)], paymentType: "mana", transactionHash: hash });
+    });
     invalidateAfterPurchase(qc, { contractAddress: token.contractAddress.toLowerCase(), tokenId: token.tokenId });
     onBought();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the purchase completes

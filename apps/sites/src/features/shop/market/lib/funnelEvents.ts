@@ -82,6 +82,16 @@ async function shopContext(session: Session): Promise<{ ctx: TrackContext; commo
 }
 
 /** Runs `emit` with the Shop-source context; a report never throws. */
+/** Runs what builds and sends an event; whatever it throws is dropped, so no purchase stops on its report. */
+export function reportSafely(report: () => unknown): void {
+  try {
+    const sent = report();
+    if (sent instanceof Promise) sent.catch(() => {});
+  } catch {
+    // Dropped.
+  }
+}
+
 async function send(session: Session, emit: (ctx: TrackContext, common: Common) => void): Promise<void> {
   try {
     const found = await shopContext(session);
@@ -290,8 +300,11 @@ export function reportRemovedFromCart(line: FunnelLine, cartSize: number, sessio
   return send(session, (ctx, common) => track("Shop Removed From Cart", { ...common, item_id: line.itemId, cart_size: cartSize }, ctx));
 }
 
-/** `balanceCredits`: the buyer's Credits when the cart's checkout starts; an item page's buy window sends none. */
-export type CheckoutStart = { lines: readonly FunnelLine[]; checkoutSource: CheckoutSource; balanceCredits?: number | null };
+/**
+ * `balanceCredits`: the buyer's Credits when the cart's checkout starts; an item page's buy window sends none.
+ * `creditsShort`: Checkout was pressed on a cart the Credits do not cover, so nothing is charged and the top-up opens.
+ */
+export type CheckoutStart = { lines: readonly FunnelLine[]; checkoutSource: CheckoutSource; balanceCredits?: number | null; creditsShort?: boolean };
 
 export function reportCheckoutStarted(start: CheckoutStart, session: Session = lookupSession): Promise<void> {
   const credits = valueCredits(start.lines);
@@ -300,7 +313,8 @@ export function reportCheckoutStarted(start: CheckoutStart, session: Session = l
   const base = { checkout_source: start.checkoutSource, cart_size: start.lines.length, cart_value_credits: value, cart_value_usd: value === null ? null : creditsToUsd(value) };
   const balance = start.checkoutSource === "cart" ? start.balanceCredits : null;
   return send(session, (ctx, common) => {
-    if (typeof balance === "number") track("Shop Started Checkout", { ...common, ...base, has_sufficient_credits: balance >= credits }, ctx);
+    if (start.creditsShort) track("Shop Started Checkout", { ...common, ...base, has_sufficient_credits: false }, ctx);
+    else if (typeof balance === "number") track("Shop Started Checkout", { ...common, ...base, has_sufficient_credits: balance >= credits }, ctx);
     else track("Shop Started Checkout", { ...common, ...base }, ctx);
   });
 }

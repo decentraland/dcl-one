@@ -10,6 +10,7 @@ import type { CartLine } from "@shop/model/purchase";
 import type { PaymentMethod } from "@shop/model/settlement";
 import type { CartRail } from "@shop/checkout/lib/cart-rails";
 import type { CheckoutView } from "./useCheckout";
+import { funnelLineOf, reportCheckoutStarted, reportSafely } from "../market/lib/funnelEvents";
 
 /** Shown when a rail re-priced the cart onto a total the buyer has not seen yet. */
 export const REPRICED_NOTICE = "Your cart is now priced for this payment. Check the total, then pay.";
@@ -38,7 +39,11 @@ export function useRailCheckout(co: CheckoutView, buyable: readonly CartLine[], 
     if (co.canConfirm) {
       if (charge) void co.confirm();
       else setNotice({ text: REPRICED_NOTICE, pricedFor: co.pricedFor });
-    } else if (co.topUp && co.review.kind === "current") openTopUp();
+    } else if (co.topUp && co.review.kind === "current") {
+      // As the Shop did: a press the Credits do not cover is still a checkout started.
+      reportSafely(() => reportCheckoutStarted({ lines: buyable.map(funnelLineOf), checkoutSource: "cart", creditsShort: true }));
+      openTopUp();
+    }
   };
 
   // The move restarts the price check; this waits for the check that priced exactly the moved lines.

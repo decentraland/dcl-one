@@ -378,6 +378,21 @@ describe("when the web Shop reports what the old Marketplace reported", () => {
   });
 });
 
+describe("when building or sending an event fails", () => {
+  it("should drop what it throws", () => {
+    expect(() => events.reportSafely(() => { throw new Error("broken"); })).not.toThrow();
+  });
+
+  it("should drop a rejection without leaving it unhandled", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    events.reportSafely(() => Promise.reject(new Error("broken")));
+    await new Promise((done) => setTimeout(done, 0));
+    process.off("unhandledRejection", unhandled);
+    expect(unhandled).not.toHaveBeenCalled();
+  });
+});
+
 describe("when a run of payments ends", () => {
   const group = (keyId: string, units = 1) => ({ keyId, units, lineIds: [keyId] });
   const lines = new Map([

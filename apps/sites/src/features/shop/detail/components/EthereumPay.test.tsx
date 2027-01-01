@@ -376,6 +376,16 @@ describe("EthereumPay", () => {
     expect(did.confirm).not.toHaveBeenCalled();
   });
 
+  it("should report a finished purchase once when its window is opened again", () => {
+    vi.mocked(reportPurchaseCompleted).mockClear();
+    show({ review: null, txUrl: `https://etherscan.io/tx/0x${"5e".repeat(32)}`, send: { kind: "complete", item: base.item, price: 120n * MANA, steps: [{ step: "buy", state: "confirmed" }] } });
+    mount();
+    cleanup();
+    mount();
+    expect(vi.mocked(reportPurchaseCompleted)).toHaveBeenCalledOnce();
+    expect(vi.mocked(reportPurchaseCompleted).mock.calls[0]![0]).toMatchObject({ transactionHash: `0x${"5e".repeat(32)}` });
+  });
+
   it("should tell the page once when it went through, also with the dialog closed", () => {
     vi.mocked(reportPurchaseCompleted).mockClear();
     show({ review: null, send: { kind: "sending", steps: [{ step: "buy", state: "sent" }] } });

@@ -70,7 +70,7 @@ import { CHECKING_FEE, useWalletFee, WalletFeeNote } from "./WalletFee";
 import { ManaPurchaseSteps, movedTo, purchaseFrame, purchaseOf, purchaseStatus, type PurchaseUnderWay } from "./ManaPurchaseSteps";
 import type { LegacyOrderRef } from "@shop/detail/api";
 import { landCategoryOf } from "@shop/land/contracts";
-import { heldManaRate, manaUsd, newCheckoutId, reportPurchaseCompleted, reportPurchaseEnded, reportPurchaseStopped, tokenLine, useBuyWindowOpened } from "../../market/lib/funnelEvents";
+import { heldManaRate, manaUsd, newCheckoutId, reportPurchaseCompleted, reportSafely, reportPurchaseEnded, reportPurchaseStopped, tokenLine, useBuyWindowOpened } from "../../market/lib/funnelEvents";
 
 export type LegacyOrderBuyProps = {
   name: string;
@@ -242,7 +242,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
 
   function bought(hash: string) {
     setPhase({ kind: "success", txHash: hash });
-    void reportPurchaseCompleted({ checkoutId: checkoutId.current ?? newCheckoutId(), lines: [sold()], paymentType: "mana", transactionHash: hash });
+    reportSafely(() => reportPurchaseCompleted({ checkoutId: checkoutId.current ?? newCheckoutId(), lines: [sold()], paymentType: "mana", transactionHash: hash }));
     // The order spent MANA: the balances, the token and the buyer's lists are read again.
     invalidateAfterPurchase(qc, { contractAddress, tokenId });
     if (buyer.current && confirmBought({ kind: "token", contractAddress, tokenId, hash, tradeId: null }, buyer.current, chainId)) {
