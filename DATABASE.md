@@ -12641,6 +12641,11 @@ first factory's block (15,202,000 on mainnet) ends and folds. Until then:
   Polygon answers 503 `collections-index`;
 - account inventory and creator rankings have no publication to read.
 
+The rebuild also deletes `shop.collection_event_tx`, so the gate reads every
+curator again, at most 200 transactions an attempt. A collection whose events
+wait for it has no known curation, also after the publication is back, until
+`curations.unresolved` in `/v1/indexes` reaches 0.
+
 **The retired repair.** Earlier binaries repaired both from the Polygon
 collections subgraph. Fresh databases do not have the repair's ten tables, nor
 the two indexes only it read. An existing database keeps them until the release
@@ -12665,9 +12670,10 @@ one where that step is not recorded, and one where any candidate is row-less or
 unchecked. It runs in one transaction. Besides what it drops, it takes ACCESS
 EXCLUSIVE on `shop.collection_event`, `shop.collection_event_tx` and
 `shop.curation_repair_debt` until it commits, so their reads and writes wait
-behind it, also while it waits for a lock. It waits at most 10 s for each lock,
-not in total. A timeout changes nothing, so run it again. A second run finds
-nothing to drop.
+behind it, also while it waits for a lock. It locks the first two before it
+counts and drops, in the order of a rewind, so neither deadlocks the other. It
+waits at most 10 s for each lock, not in total. A timeout changes nothing, so
+run it again. A second run finds nothing to drop.
 
 An older process that is running when the tables go logs warnings and reports
 unknown counts. An older `serve` that starts after the drop fails its bootstrap

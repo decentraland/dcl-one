@@ -2279,6 +2279,70 @@ async fn the_rules_follow_the_subgraph_around_the_rescue_start() {
     assert_eq!(both[d], curations::Newest::Unknown);
 }
 
+/// A rewind locks `collection_event` first and the repair's tables by their
+/// foreign keys at its end. The release takes them in the same order: it waits
+/// for the rewind and holds nothing the rewind needs.
+#[tokio::test]
+async fn the_repair_tables_release_waits_for_a_rewind_without_a_deadlock() {
+    let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+        return;
+    };
+    sqlx::raw_sql(include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/services/catalyst/tests/fixtures/schema/curation-repair.sql"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
+    insert_events(
+        &mut pool.acquire().await.unwrap(),
+        ChainNet::Matic,
+        &[CollectionEvent {
+            block_number: 1,
+            block_time: 1,
+            kind: KIND_ADD_ITEM,
+            contract_address: CREATED.into(),
+            item_id: Some("0".into()),
+            content_hash: Some("a".into()),
+            ..Default::default()
+        }],
+    )
+    .await
+    .unwrap();
+    let mut rewind = pool.begin().await.unwrap();
+    sqlx::raw_sql("LOCK TABLE shop.collection_event IN ROW EXCLUSIVE MODE")
+        .execute(&mut *rewind)
+        .await
+        .unwrap();
+    let release = tokio::spawn({
+        let pool = pool.clone();
+        async move {
+            let sql = include_str!(concat!(
+                env!("DCL_ONE_ROOT"),
+                "/schemas/releases/curation-repair-retired.sql"
+            ))
+            .replace("\\set ON_ERROR_STOP on\n", "");
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&pool).await
+        }
+    });
+    while !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() \
+         AND wait_event_type = 'Lock')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    {
+        assert!(!release.is_finished(), "{:?}", release.await);
+    }
+    sqlx::raw_sql("DELETE FROM shop.collection_event")
+        .execute(&mut *rewind)
+        .await
+        .expect("the rewind");
+    rewind.commit().await.unwrap();
+    release.await.unwrap().expect("the release");
+}
+
 /// The release that drops the retired repair's tables, on a database that still
 /// has them. It refuses before `schema migrate` recorded the retirement, and
 /// exactly while the counts hold an event only a rebuild settles: one without
@@ -2821,20 +2885,24 @@ async fn the_status_is_shared_and_bounded() {
     lock.rollback().await.unwrap();
 }
 
-/// The curations the real fixture's five events resolve in one attempt, with
-/// the arrays and the HTTP requests its endpoint, set by `configure`, received:
-/// the logs of four blocks, then their four transactions.
+/// [`requests_for`] the real fixture's five events: the logs of four blocks,
+/// then their four transactions.
 async fn requests_of(configure: impl Fn(&CurationChain)) -> Option<(usize, usize, usize)> {
+    requests_for(&curation_rows(&curation_fixture()), configure).await
+}
+
+/// The curations `rows` resolve in one attempt, with the arrays and the HTTP
+/// requests the fixture's endpoint, set by `configure`, received.
+async fn requests_for(
+    rows: &[CollectionEvent],
+    configure: impl Fn(&CurationChain),
+) -> Option<(usize, usize, usize)> {
     use std::sync::atomic::Ordering;
     let pool = crate::db::scratch::isolated_pool(2).await?;
     let fixture = curation_fixture();
-    insert_events(
-        &mut pool.acquire().await.unwrap(),
-        ChainNet::Matic,
-        &curation_rows(&fixture),
-    )
-    .await
-    .unwrap();
+    insert_events(&mut pool.acquire().await.unwrap(), ChainNet::Matic, rows)
+        .await
+        .unwrap();
     let (url, chain) =
         curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
     configure(&chain);
@@ -2863,6 +2931,20 @@ async fn a_partly_answered_batch_resends_only_the_rest() {
         };
         assert_eq!(requests, (5, 2, sends), "{answers} answered");
     }
+}
+
+/// One due transaction is two single requests, its block's logs and then the
+/// transaction. Both go plain: an array of one would cost an endpoint without
+/// batches a second round trip.
+#[tokio::test]
+async fn a_single_request_goes_plain() {
+    let mut rows = curation_rows(&curation_fixture());
+    rows.retain(|r| curations::TX_KINDS.contains(&r.kind));
+    rows.truncate(1);
+    let Some(requests) = requests_for(&rows, |_| {}).await else {
+        return;
+    };
+    assert_eq!(requests, (1, 0, 2));
 }
 
 /// An endpoint that answers none of an array, with nothing or with one
