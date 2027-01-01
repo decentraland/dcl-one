@@ -6,7 +6,7 @@ import { polygonAmoy, sepolia } from "viem/chains";
 import { CALLS, COUPON_CALLS } from "./asked.mts";
 import { AMOY_COUPON_MANAGER, AMOY_DISCOUNTS, AMOY_MANA, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MASKS, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
 import { oneStoreCancellation, cancelCall, cancelLeftOpen, endCall, givenBack, isSet, LATE_MS, permissionsNow, permissionsOf, permit, permitMana, permitOnly, putBack } from "./direct.mts";
-import { emailPurchase } from "./email-cases.mts";
+import { emailPurchase, listingStarted } from "./email-cases.mts";
 import { bidPermission, maskPermission } from "./masks.mts";
 import { SEPOLIA } from "./places.mts";
 import type { Context, Person } from "./scenarios.mts";
@@ -393,6 +393,34 @@ describe("the LAND that B sells to an email account", () => {
       await steps.find((s) => s.always)!.run({ note() {} } as never);
       assert.deepEqual(sent, sold ? [] : [SEPOLIA.marketplace]);
     }
+  });
+  it("is opened only once a node one block behind would sell it too", async () => {
+    const context = (starts: unknown[], times: number[]) => {
+      let newest = 1;
+      const getBlock = async ({ blockNumber }: { blockNumber?: bigint } = {}) => {
+        const number = blockNumber ?? BigInt(newest);
+        return { number, timestamp: BigInt(times[Number(number)]!) };
+      };
+      const b = { wallet: { signed: starts.map((effective) => ({ contract: SEPOLIA.marketplace, message: { checks: { effective } } })) } };
+      let tries = 0;
+      const wait = async <T,>(_: string, probe: () => Promise<T | undefined>) => {
+        for (; newest < times.length; newest++) {
+          tries++;
+          const found = await probe();
+          if (found !== undefined) return found;
+        }
+        throw new Error("Timed out");
+      };
+      return { run: () => listingStarted({ chain: { getBlock }, b } as unknown as Context, { wait }), tries: () => tries };
+    };
+    // Signed at 113: the blocks of 100 and 112 are too early, and the one of 124 is the first that sells it.
+    for (const starts of ["113", 113, "124"]) {
+      const { run, tries } = context([starts], [88, 100, 112, 124, 136, 148]);
+      assert.equal(await run(), 136 - Number(starts));
+      assert.equal(tries(), 4);
+    }
+    await assert.rejects(context(["113"], [88, 100, 112, 124]).run(), /Timed out/);
+    for (const starts of [[], ["113", "114"], [undefined], ["0"], ["soon"]]) await assert.rejects(context(starts, [88, 200, 212]).run(), /one listing with a start time/);
   });
   it("is bought with a permission of exactly its price, in a single transaction", async (t) => {
     t.mock.method(globalThis, "fetch", async (url: string) => Response.json(String(url).includes("/bids?") ? { data: { results: [] } } : { data: [{ nft: { tokenId: "7", owner: SIGNER } }], total: 1 }));

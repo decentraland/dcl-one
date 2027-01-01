@@ -315,6 +315,22 @@ export const emailWearable: Variant = {
   },
 };
 
+/**
+ * Waits until the block before the newest one was made at or after the start time that B signed, so that a node one block
+ * behind accepts the listing too. Returns how many seconds after that time the newest block was made.
+ */
+export async function listingStarted(c: Context, s: Pick<StepTools, "wait">): Promise<number> {
+  const signed = c.b.wallet.signed.filter((x) => x.contract.toLowerCase() === SEPOLIA.marketplace.toLowerCase());
+  const starts = Number((signed[0]?.message.checks as { effective?: unknown } | undefined)?.effective);
+  if (signed.length !== 1 || !Number.isSafeInteger(starts) || starts <= 0) throw new Error("B has to have signed one listing with a start time");
+  return s.wait("two blocks since the listing started", async () => {
+    const { number, timestamp } = await c.chain.getBlock();
+    if (Number(timestamp) <= starts) return undefined;
+    const before = await c.chain.getBlock({ blockNumber: number - 1n });
+    return Number(before.timestamp) >= starts ? Number(timestamp) - starts : undefined;
+  }, INDEXED_MS);
+}
+
 /** One sale uses exactly the permission that covered one open offer. No setup transaction changes that permission. */
 export function emailPurchase(renew: boolean): Variant {
   return {
@@ -348,6 +364,12 @@ export function emailPurchase(renew: boolean): Variant {
         },
         ...offer,
         ...onSale(c, c.b, () => land, "1", undefined, ON_LAND),
+        {
+          name: "Ethereum has made two blocks since B's listing started", part: "given", actor: "Chain",
+          async run(s) {
+            return `The second one came ${await listingStarted(c, s)} s after the listing's start time`;
+          },
+        },
         {
           name: "A reviews B's listing and its fee in ETH", part: "when", actor: "A",
           async run(s) {
