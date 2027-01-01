@@ -288,6 +288,14 @@ jobs:
           mkdir -p "$target"
           if [ -d "$target/debug" ]; then mv "$target/debug" "$RUNNER_TEMP/catalyst-deps"; fi
           mv "$snapshot/debug" "$target/debug"
+          # ENet has its own Cargo workspace. Older snapshots have only Catalyst.
+          vendor=library/vendor/rusty_enet
+          if [ -d "$snapshot/enet/deps" ] && [ -s "$snapshot/enet-tree" ] &&
+             [ "$(cat "$snapshot/enet-tree")" = "$(git rev-parse "HEAD:$vendor")" ] &&
+             [ ! -e "$vendor/target/debug" ]; then
+            mkdir -p "$vendor/target"
+            mv "$snapshot/enet" "$vendor/target/debug"
+          fi
       # Optional: without the tool, or without its server, the tests compile as before.
       - name: Install the optional compiler cache
         id: compiler-cache
@@ -378,6 +386,11 @@ jobs:
           snapshot="$RUNNER_TEMP/catalyst-tests"
           mkdir "$snapshot"
           cp -al services/catalyst/target/debug "$snapshot/debug"
+          vendor=library/vendor/rusty_enet
+          if [ -d "$vendor/target/debug/deps" ]; then
+            cp -al "$vendor/target/debug" "$snapshot/enet"
+            git rev-parse "HEAD:$vendor" > "$snapshot/enet-tree"
+          fi
           python3 tooling/cargo-mtimes.py record "$snapshot"
       - name: Save the Rust test snapshot
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.test-stage.outcome == 'success'
