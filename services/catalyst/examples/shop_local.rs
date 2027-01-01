@@ -256,6 +256,9 @@ async fn main() -> anyhow::Result<()> {
     let eth = format!("{base}/sepolia");
     let mut cfg = market::Settings::for_tests();
     cfg.eth_network = "sepolia".into();
+    if std::env::var("LOCAL_PICTURE").as_deref() == Ok("1") {
+        cfg.item_image_base_url = Some(String::new());
+    }
     // This node owns its empty trade book. Restrict HTTP access to reads below.
     cfg.data_writes_enabled = true;
     cfg.eth_rpc_url = Some(eth.clone());
@@ -343,6 +346,7 @@ async fn main() -> anyhow::Result<()> {
     )?
     .with_flags(state.dapps_flags());
     // The signer now owns the parsed key. Wipe the original allocation before sharing the state.
+    // The local health endpoint will report a relay mode of "none".
     if let Some(hex) = payments.settings.relayer_private_key.take() {
         drop(zeroize::Zeroizing::new(hex));
     }
