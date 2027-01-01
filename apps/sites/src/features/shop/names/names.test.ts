@@ -22,6 +22,7 @@ import {
   controllerAbi,
   CreditsManagerMismatchError,
   creditsChainFor,
+  creditsUndecided,
   fetchNameCreditRoute,
   idToSalt,
   NameCreditsClosedError,
@@ -260,7 +261,9 @@ describe("CLAIM_NAME_WITH_CREDITS: register with credits", () => {
     onTestFinished(subscribeEndedCredits(ended));
     const wallet = fakeWallet({ account: BUYER, chainId: CHAIN.POLYGON, writes: [useCreditsAbi] });
     const submit = () => Promise.reject(Object.assign(new Error("no"), code));
-    await expect(registerNameWithUsdCredits({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, creditsCents: usdCents(5000), quotedCents: usdCents(5000), provider: wallet, client: creditsServer(), submit })).rejects.toMatchObject(code);
+    const error: unknown = await registerNameWithUsdCredits({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, creditsCents: usdCents(5000), quotedCents: usdCents(5000), provider: wallet, client: creditsServer(), submit }).catch((e: unknown) => e);
+    expect(error).toMatchObject(code);
+    expect(creditsUndecided(error)).toBe(!comesBack);
     expect(ended.mock.calls).toEqual(comesBack ? [[[CREDIT.id]]] : []);
   });
 

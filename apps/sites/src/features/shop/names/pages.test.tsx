@@ -1746,6 +1746,33 @@ describe("the NAME buy dialog", () => {
     expect(await screen.findByRole("dialog", { name: "Purchase complete!" })).toBeInTheDocument();
   });
 
+  it.each([
+    ["the wallet refused", { code: 4001 }, true],
+    ["the wallet may have sent", { code: 4900 }, false],
+    ["was sent and reverted", "reverted", false],
+  ] as const)("beside a Credits purchase that %s, an earlier one's Credits are said to come back only if it can't still buy", async (_, how, said) => {
+    const salt = `0x${"c7".repeat(32)}`;
+    localStorage.setItem(ENDED_CREDITS_KEY, JSON.stringify([salt]));
+    onTestFinished(() => localStorage.removeItem(ENDED_CREDITS_KEY));
+    const { wallet } = setup({ session: "web3", chainId: 137, extra: creditRoute().extra });
+    const ask = wallet.request.bind(wallet);
+    wallet.request = async (req) => {
+      if (how === "reverted") return req.method === "eth_getTransactionReceipt" ? { status: "0x0", blockNumber: "0x1" } : ask(req);
+      if (req.method === "eth_sendTransaction") throw Object.assign(new Error("no"), how);
+      return ask(req);
+    };
+    const dialog = await open();
+    reenter(dialog, "Nacho");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    const failed = await screen.findByRole("dialog", { name: "Something went wrong" });
+    const held = { cents: 5_000, credits: 500, releasesAtSeconds: null, purchases: [{ salt, credits: 500, releasesAtSeconds: null, contractAddress: null, itemId: null }] };
+    await act(async () => void queries.setQueryData(creditsBalanceKey(BUYER), { balanceCents: 100_000, credits: 10_000, held }));
+    // The dialog hears of it, and what the failure started ends before the test does.
+    await new Promise((settled) => setTimeout(settled, 50));
+    if (said) expect(failed).toHaveTextContent("500 of your Credits are on hold");
+    else expect(failed).not.toHaveTextContent("on hold");
+  });
+
   it("a Credits purchase found done while it waited no longer has its Credits on hold", async () => {
     localStorage.clear();
     const { wallet } = setup({ session: "web3", chainId: 137, timing: { ...timing, watchMs: 5 }, extra: creditRoute().extra });

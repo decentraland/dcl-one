@@ -56,6 +56,7 @@ import {
   InsufficientManaError,
   NameApprovalPendingError,
   NameCreditsClosedError,
+  creditsUndecided,
   NameNotRegisteredError,
   NameRouteCostTooHighError,
   NameSettlementUnknownError,
@@ -245,7 +246,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const [phase, setPhase] = useState<Phase>(creditsAdded ? "added" : "confirm");
   const [reentry, setReentry] = useState("");
   const [stage, setStage] = useState<NameBuyStage>("preparing");
-  const [error, setError] = useState<{ text: string; retryUnsafe: boolean; creditsClosed?: boolean; /** What it takes before another try: a new sign-in, or a wallet. */ first?: "signIn" | "connect" } | null>(null);
+  const [error, setError] = useState<{ text: string; retryUnsafe: boolean; /** It may still go through, or spent its Credits: none are said to come back beside it. */ undecided: boolean; creditsClosed?: boolean; /** What it takes before another try: a new sign-in, or a wallet. */ first?: "signIn" | "connect" } | null>(null);
   const [txHash, setTxHash] = useState<string | null>(null);
   const [closedCredits, setClosedCredits] = useState(false);
   // The rail the purchase used, kept from BUY on: the balances reload after it, which can change `rail`, and every
@@ -533,7 +534,8 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
     }
   }
 
-  function failed(e: unknown) {
+  /** `sent`: it was sent, and found out later. */
+  function failed(e: unknown, sent = false) {
     const closed = e instanceof NameCreditsClosedError;
     if (closed) setClosedCredits(true);
     // The server found the Credits short: the balance shown was stale. It is read again, and TRY AGAIN waits for it,
@@ -560,7 +562,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
                     : creditsShort
                       ? "Your Credits balance does not cover this NAME. Top up to continue."
                       : relayLimitText(e) || (e as { message?: string } | null)?.message || "Couldn't register the name. Please try again.";
-    setError({ text, retryUnsafe: e instanceof NameNotRegisteredError || e instanceof NameSettlementUnknownError, creditsClosed: closed, first: e instanceof NoSignerError ? e.first : undefined });
+    setError({ text, retryUnsafe: e instanceof NameNotRegisteredError || e instanceof NameSettlementUnknownError, undecided: sent || creditsUndecided(e), creditsClosed: closed, first: e instanceof NoSignerError ? e.first : undefined });
     setPhase("error");
   }
 
@@ -604,11 +606,11 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         readBalanceAgain();
       }
       if (end === "confirmed") return setPhase(waits === "payment" ? "pending" : "success");
-      if (waits === "crossing") return failed(new NameNotRegisteredError());
-      if (end === "reverted") return failed(new TxRevertedError(txHash!));
+      if (waits === "crossing") return failed(new NameNotRegisteredError(), true);
+      if (end === "reverted") return failed(new TxRevertedError(txHash!), true);
       // Another transaction took the place of a Credits payment: it may be the same payment, sent again, and its NAME is
       // minutes away. Nothing read here tells that from a cancelled one.
-      failed(withMana ? new Error(SALE_DROPPED) : new NameSettlementUnknownError());
+      failed(withMana ? new Error(SALE_DROPPED) : new NameSettlementUnknownError(), true);
     },
     timing?.watchMs ?? (waits === "crossing" ? CROSSING_POLL_MS : undefined),
   );
@@ -935,7 +937,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           {cartItem}
           <Alert tone="error">
             {error.text}
-            {returning && paidWith !== "mana" && !error.retryUnsafe ? <> <CreditsOnHoldText {...returning} /></> : null}
+            {returning && paidWith !== "mana" && !error.undecided ? <> <CreditsOnHoldText {...returning} /></> : null}
           </Alert>
         </>
       ) : null}

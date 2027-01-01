@@ -129,6 +129,11 @@ export class NameSettlementUnknownError extends Error {
   }
 }
 
+/** What purchases with Credits failed with while they may still go through. */
+const undecided = new WeakSet<object>();
+/** Whether the purchase with Credits that failed with `e` may still go through, or spent them: nobody knows they come back. */
+export const creditsUndecided = (e: unknown): boolean => typeof e === "object" && e !== null && undecided.has(e);
+
 /** The Polygon chain the credits of an Ethereum NAME network settle on. */
 export function creditsChainFor(ethereumChainId: ChainId): ChainId {
   return ethereumChainId === CHAIN.SEPOLIA ? CHAIN.AMOY : CHAIN.POLYGON;
@@ -478,12 +483,15 @@ export async function registerNameWithUsdCredits(input: RegisterWithCreditsInput
     noteSpentCredits(pageLocalStorage(), buyer, [salt]);
     return { status: "registered", originTxHash, destinationTxHash: across.destinationTxHash };
   } catch (e) {
+    let ended = !salt;
     if (salt && origin === "unsent") {
       // Once the wallet was asked, only an answer that proves it wasn't sent says that it can't buy any more.
       const unasked = !asked || e instanceof WrongNetworkError || e instanceof AccountChangedError || e instanceof ReviewEndedError || wasRefusedBeforeWallet(e);
-      if (unasked || isWalletRefusal(e) || isSignatureDeclined(e) || provedNotSent(e)) noteEndedCredits([salt]);
+      ended = unasked || isWalletRefusal(e) || isSignatureDeclined(e) || provedNotSent(e);
+      if (ended) noteEndedCredits([salt]);
       await client.authorizations.cancel({ salts: [salt] }).catch(() => {});
     }
+    if (!ended && typeof e === "object" && e !== null) undecided.add(e);
     throw e;
   }
 }
