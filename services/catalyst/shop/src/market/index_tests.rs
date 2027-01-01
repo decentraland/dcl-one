@@ -1067,6 +1067,101 @@ async fn seed_trade(
     (id, hashed)
 }
 
+/// The accept route answers for the sales the trade's verdict counts: a V2 or
+/// V3 sale names the trade's signer, and a V1 sale can name anybody.
+#[tokio::test]
+async fn an_accept_event_needs_a_sale_the_verdict_counts() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed_item(
+        pool,
+        "matic",
+        CARL,
+        1,
+        "accepted-hat",
+        "Hat",
+        "wearable_v2",
+        "hat",
+    )
+    .await;
+    trade_events::tests::publish_cursors(pool).await;
+    let ix = TradeEventsIndex::mainnet(ChainNet::Matic);
+    let owner = chain_walk::test_owner(pool, &ix, &Default::default()).await;
+    let state = state_over(
+        pool.clone(),
+        "http://127.0.0.1",
+        index_settings(100, 20),
+        true,
+    );
+    let app = super::market_router(state);
+    let [v1, v2, v3] = [0, 1, 2].map(|i| trade_events::marketplaces(ChainNet::Matic)[i].0);
+    let another = format!("0x{}", "ab".repeat(32));
+    for (venue, seller, own_signature, counts) in [
+        (v1, ALICE, true, true),
+        (v1, BOB, true, true),
+        (v1, ALICE, false, false),
+        (v2, ALICE, true, true),
+        (v2, BOB, true, false),
+        (v3, ALICE, true, true),
+        (v3, ALICE, false, true),
+        (v3, BOB, true, false),
+        (v3, BOB, false, false),
+    ] {
+        sqlx::raw_sql("DELETE FROM shop.trades; DELETE FROM shop.trade_event")
+            .execute(pool)
+            .await
+            .unwrap();
+        let (id, hashed) = seed_trade(
+            pool,
+            "bid",
+            ALICE,
+            venue,
+            1,
+            0,
+            (1, listings::mana_token(137).unwrap(), "5"),
+            (4, CARL, "1"),
+        )
+        .await;
+        let mut log =
+            trade_events::tests::traded_log(5, 0, venue, BOB, seller, "0x01", 1, venue == v3);
+        // The terms' digest, which every signature of them shares.
+        let digest = (venue == v3).then(|| log.topics[3].clone());
+        log.topics[2] = if own_signature {
+            hashed.clone()
+        } else {
+            another.clone()
+        };
+        sqlx::query(
+            "INSERT INTO shop.trade_chain_state (trade_id, network, digest, status, folded_block) \
+             VALUES ($1::uuid, 'matic', $2, 'open', 0)",
+        )
+        .bind(&id)
+        .bind(digest)
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        ix.write(&mut conn, &[log], &Default::default())
+            .await
+            .unwrap();
+        drop(conn);
+        ix.fold(pool, Some(0), 10, &owner).await.unwrap();
+        let case = format!("{venue}, sold by {seller}, own signature: {own_signature}");
+        let status = status_of(pool, &id).await;
+        assert_eq!(status.as_deref() == Some("sold"), counts, "{case}");
+        let (code, body) = get_json(&app, &format!("/v1/trades/{hashed}/accept")).await;
+        let expected = if counts {
+            StatusCode::OK
+        } else {
+            StatusCode::NOT_FOUND
+        };
+        assert_eq!(code, expected, "{case}: {body}");
+    }
+    db.drop().await;
+}
+
 fn traded(
     block: u64,
     index: u64,

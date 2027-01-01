@@ -106,7 +106,7 @@ async fn cancelled_trades_prove_the_bump_against_the_signed_wallet_and_published
         "INSERT INTO shop.nft(network,contract_address,token_id,owner,item_id,minted_block,
         minted_at,transferred_block,transferred_log,transferred_at)
         SELECT 'matic',$1,token,CASE WHEN token=5 THEN $3 ELSE $2 END,1,1,1,1,1,1
-        FROM generate_series(1,7) token",
+        FROM generate_series(1,9) token",
     )
     .bind(CARL)
     .bind(&signer)
@@ -122,6 +122,28 @@ async fn cancelled_trades_prove_the_bump_against_the_signed_wallet_and_published
     listing(pool, &signer, venue, 6, 106).await;
     listing(pool, &signer, other_venue, 6, 107).await; // re-created
     listing(pool, BOB, venue, 7, 108).await; // another wallet
+    // V1 counts a use or a cancellation whoever the event names.
+    let v1 = trade_events::marketplaces(ChainNet::Matic)[0].0;
+    for (token, kind) in [
+        (8, trade_events::KIND_TRADED),
+        (9, trade_events::KIND_SIGNATURE_CANCELLED),
+    ] {
+        let id = listing(pool, &signer, v1, token, 100).await;
+        sqlx::query(
+            "INSERT INTO shop.trade_event(network,block_number,log_index,block_time,
+            marketplace_address, kind, caller, signer, hashed_signature, tx_hash)
+            SELECT 'matic',9,$1,199,$2,$3,$4,$4,hashed_signature,'0x'||repeat('1',64)
+            FROM shop.trades WHERE id=$5",
+        )
+        .bind(token)
+        .bind(v1)
+        .bind(kind)
+        .bind(BOB)
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
     for (log, kind, id) in [
         (
             2,
@@ -149,10 +171,12 @@ async fn cancelled_trades_prove_the_bump_against_the_signed_wallet_and_published
         "INSERT INTO shop.trade_event(network,block_number,log_index,block_time,
         marketplace_address, kind, caller, new_index,tx_hash)
         VALUES ('matic',10,5,200,$1,'contract_index_increased',$1,1,'0x'||repeat('2',64)),
-               ('matic',11,0,201,$2,'contract_index_increased',$2,1,'0x'||repeat('3',64))",
+               ('matic',11,0,201,$2,'contract_index_increased',$2,1,'0x'||repeat('3',64)),
+               ('matic',10,7,200,$3,'contract_index_increased',$3,1,'0x'||repeat('5',64))",
     )
     .bind(venue)
     .bind(other_venue)
+    .bind(v1)
     .execute(pool)
     .await
     .unwrap();

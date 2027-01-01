@@ -94,9 +94,9 @@ CREATE TABLE shop.trades (
     created_at timestamp(3) without time zone NOT NULL DEFAULT timezone('UTC', now())::timestamp(3),
     mirrored_from text,
     mirrored_at timestamp without time zone,
-    -- The EIP-712 digest a V3 trade was signed over, the key of its V3
-    -- cancellation: stored when POST /v1/trades verifies the signature, or
-    -- copied from the trade's source (the marketplace-server import, the
+    -- The EIP-712 digest a V3 trade was signed over, the key of its V3 sales
+    -- and cancellation: stored when POST /v1/trades verifies the signature,
+    -- or copied from the trade's source (the marketplace-server import, the
     -- mirror). NULL for a V1/V2 trade and for a V3 one whose source had none;
     -- the trade-events fold accepts it only when the signature recovers the
     -- signer over it (trade_chain_state.digest).
@@ -17059,13 +17059,14 @@ CREATE INDEX trade_event_digest_idx ON shop.trade_event (trade_digest) WHERE tra
 CREATE INDEX trade_event_index_idx ON shop.trade_event (network, marketplace_address, kind, caller, block_number DESC, log_index DESC) WHERE new_index IS NOT NULL;
 
 -- The chain's verdict on each stored trade, folded from trade_event: `sold`
--- once its Traded executions reach checks.uses, `cancelled` when its signer
--- cancelled the signature (v1/v2 by keccak256 of the signature, v3 by the
--- EIP-712 digest, computed here from the row) or a signer or contract
--- signature index moved away from the one it was signed with, else `open`.
--- Expiry and local cancellations stay read-time rules. Derived: a rebuild
--- refolds every trade; a trade row deleted takes its verdict with it.
--- `digest` is the V3 cancellation key the fold verified (the signature
+-- once its Traded executions reach checks.uses, `cancelled` when its
+-- signature was cancelled or a signer or contract signature index moved away
+-- from the one it was signed with, else `open`. Executions and cancellations
+-- count as the contract keys them: v1 by keccak256 of the signature, whoever
+-- the log names, v2 by the signer and that hash, v3 by the signer and the
+-- EIP-712 digest. Expiry and local cancellations stay read-time rules.
+-- Derived: a rebuild refolds every trade; a trade row deleted takes its
+-- verdict with it. `digest` is the V3 key the fold verified (the signature
 -- recovers the signer over it): the trade's stored digest, else the one
 -- rebuilt from the row. `digest_failed_at` is set while a V3 trade has no
 -- such digest (the time of the last attempt, retried after a backoff): its
@@ -17084,7 +17085,7 @@ CREATE TABLE shop.trade_chain_state (
     CONSTRAINT trade_chain_state_digest_or_failure CHECK (digest IS NULL OR digest_failed_at IS NULL)
 );
 
--- A v3 cancellation names the digest: WHERE digest = ANY($1) (the fold's touched set).
+-- A v3 sale or cancellation names the digest: WHERE digest = ANY($1) (the fold's touched set).
 CREATE INDEX trade_chain_state_digest_idx ON shop.trade_chain_state (digest) WHERE digest IS NOT NULL;
 -- The verdicts waiting for a refold: WHERE folded_block < 0, joined to their
 -- trade on the fold's network (the trade's network, not the one the verdict

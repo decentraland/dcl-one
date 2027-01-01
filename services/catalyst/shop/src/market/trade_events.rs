@@ -8,8 +8,8 @@
 //! else `sold` once the Traded executions of its signature reach
 //! `checks.uses`, else `open`; expiry stays a read-time rule. The contract's
 //! own rules (`Signatures.sol`, `Verifications.sol`, `Marketplace.sol` at
-//! offchain-marketplace-contract 87350c6, V1 at its tag v1.0.0) say which
-//! logs count for a trade:
+//! offchain-marketplace-contract b976a25 for V3, 87350c6 for V2 and the tag
+//! v1.0.0 for V1) say which logs count for a trade:
 //! - V1 keys uses and cancellations by keccak256(signature) alone, whoever
 //!   the log names;
 //! - V2 keys uses by (signer, hash) and a cancellation by (caller, hash), so
@@ -1633,6 +1633,16 @@ pub(crate) async fn nft_meta<'e>(
     Ok(None)
 }
 
+/// The block time of the latest sale of trade `$1`, signed by `$5`, at or
+/// below block `$4`, under the keys [`FOLD_SQL`] counts a use by (`$6` names
+/// the V1 contracts).
+const ACCEPTED_SQL: &str = "SELECT e.block_time FROM shop.trade_event e \
+     WHERE (e.hashed_signature = (SELECT hashed_signature FROM shop.trades WHERE id = $1::uuid) \
+            OR e.trade_digest = (SELECT digest FROM shop.trade_chain_state WHERE trade_id = $1::uuid)) \
+       AND e.kind = 'traded' AND e.network = $2 AND e.marketplace_address = $3 AND e.block_number <= $4 \
+       AND (e.signer = $5 OR e.marketplace_address = ANY($6)) \
+     ORDER BY e.block_number DESC, e.log_index DESC LIMIT 1";
+
 /// The event of an executed trade, or why there is none. `Ok(None)`: the
 /// trade is known and the chain has no execution of it.
 async fn accepted_event(
@@ -1643,23 +1653,19 @@ async fn accepted_event(
     caller: &str,
 ) -> Result<Option<Value>, Response> {
     let network = trade.network.to_ascii_lowercase();
-    let executed: Option<i64> = sqlx::query_scalar(
-        "SELECT e.block_time FROM shop.trade_event e \
-         WHERE (e.hashed_signature = (SELECT hashed_signature FROM shop.trades WHERE id = $1::uuid) \
-                OR e.trade_digest = (SELECT digest FROM shop.trade_chain_state WHERE trade_id = $1::uuid)) \
-           AND e.kind = 'traded' AND e.network = $2 AND e.marketplace_address = $3 AND e.block_number <= $4 \
-         ORDER BY e.block_number DESC, e.log_index DESC LIMIT 1",
-    )
-    .bind(&trade.id)
-    .bind(&network)
-    .bind(&trade.contract)
-    .bind(published_block)
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(|e| {
-        crate::db::read_scope::observe(&e);
-        super::wire::ApiError::internal(e.to_string()).into_response()
-    })?;
+    let executed: Option<i64> = sqlx::query_scalar(ACCEPTED_SQL)
+        .bind(&trade.id)
+        .bind(&network)
+        .bind(&trade.contract)
+        .bind(published_block)
+        .bind(&trade.signer)
+        .bind(&V1_CONTRACTS[..])
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| {
+            crate::db::read_scope::observe(&e);
+            super::wire::ApiError::internal(e.to_string()).into_response()
+        })?;
     if executed.is_none() {
         return Ok(None);
     }
@@ -2522,13 +2528,14 @@ pub(crate) mod tests {
             traded_log(5, 0, venue, OTHER, signer, signature, 1, venue == v3)
         };
         let cancel = |venue: &str, caller: &str| {
+            let key = if venue == v3 {
+                digest.clone()
+            } else {
+                hashed(own)
+            };
             crate::market::index_tests::log_at(
                 venue,
-                vec![
-                    TOPIC_SIGNATURE_CANCELLED.to_string(),
-                    topic_of(caller),
-                    hashed(own),
-                ],
+                vec![TOPIC_SIGNATURE_CANCELLED.to_string(), topic_of(caller), key],
                 vec![],
                 5,
                 0,
@@ -2546,6 +2553,8 @@ pub(crate) mod tests {
             (v3, sale(v3, SIGNER, own), TradeStatus::Sold),
             (v3, sale(v3, SIGNER, another), TradeStatus::Sold),
             (v3, sale(v3, OTHER, another), TradeStatus::Open),
+            (v3, cancel(v3, OTHER), TradeStatus::Open),
+            (v3, cancel(v3, SIGNER), TradeStatus::Cancelled),
         ] {
             sqlx::raw_sql("DELETE FROM shop.trades; DELETE FROM shop.trade_event")
                 .execute(pool)
@@ -2581,6 +2590,80 @@ pub(crate) mod tests {
             ix.fold(pool, Some(0), 10, &owner).await.unwrap();
             assert_eq!(status_of(pool, &id).await.unwrap(), expected, "{case}");
         }
+        db.drop().await;
+    }
+
+    /// The step that adds the digest leaves the planner its statistics, so the
+    /// accept read keeps to the indexes of its keys.
+    #[tokio::test]
+    async fn the_digest_step_keeps_the_accept_read_on_its_indexes() {
+        const SIGNER: &str = "0x00000000000000000000000000000000000000a1";
+        let Some(db) = crate::market::tests::support::OwnDb::create("trade_digest_plan").await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let market = marketplaces(ChainNet::Matic)[2].0;
+        let id: String = sqlx::query_scalar(
+            "INSERT INTO shop.trades (network, chain_id, signature, hashed_signature, checks, signer, type, \
+                 expires_at, effective_since, contract) \
+             VALUES ('MATIC', 137, '0x01', '0xh', '{}', $1, 'public_nft_order', \
+                 timezone('UTC', now()) + interval '1 day', timezone('UTC', now()), $2) \
+             RETURNING id::text",
+        )
+        .bind(SIGNER)
+        .bind(market)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        // The log as it was before the step.
+        sqlx::raw_sql("ALTER TABLE shop.trade_event DROP COLUMN trade_digest")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO shop.trade_event (network, block_number, log_index, block_time, marketplace_address, \
+                 kind, caller, hashed_signature, signer, tx_hash) \
+             SELECT 'matic', n, 0, n, $1, 'traded', $2, '0x' || n, $2, '0x' FROM generate_series(1, 20000) n",
+        )
+        .bind(market)
+        .bind(SIGNER)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::raw_sql("ANALYZE shop.trade_event")
+            .execute(pool)
+            .await
+            .unwrap();
+        let step = crate::db::schema_migrate::parse_steps(crate::db::MIGRATIONS_SQL)
+            .into_iter()
+            .find(|step| step.name == "0158_trade_event_digest")
+            .unwrap();
+        let index = crate::db::schema_migrate::statements(crate::db::SCHEMA_SQL)
+            .into_iter()
+            .find(|sql| sql.starts_with("CREATE INDEX trade_event_digest_idx"))
+            .unwrap();
+        for sql in [step.sql, index] {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        let plan: Vec<String> =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN {ACCEPTED_SQL}")))
+                .bind(&id)
+                .bind("matic")
+                .bind(market)
+                .bind(i64::MAX)
+                .bind(SIGNER)
+                .bind(&V1_CONTRACTS[..])
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        let plan = plan.join("\n");
+        assert!(plan.contains("trade_event_signature_idx"), "{plan}");
+        assert!(plan.contains("trade_event_digest_idx"), "{plan}");
+        assert!(!plan.contains("trade_event_pkey"), "{plan}");
         db.drop().await;
     }
 

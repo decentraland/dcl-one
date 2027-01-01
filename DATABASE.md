@@ -70,6 +70,9 @@ the data and its operations.
    parameters, the upgrade test does. A parameter no step may set
    (`fillfactor`) reaches an existing table by an operator's documented
    `ALTER TABLE`, as in "Blob handoff pins workload".
+   A step may also analyze named columns of one table
+   (`ANALYZE t (c, …)`), for a column it adds and a read filters by: the
+   planner has no statistics for it before the next autoanalyze.
    A step that only adds columns (`ALTER TABLE [IF EXISTS] t ADD COLUMN IF
    NOT EXISTS …`, one action or several) takes no lock when every column is
    already there, or when its table is absent under `IF EXISTS`. A step
@@ -90,9 +93,10 @@ the data and its operations.
      and the table of an index `DROP INDEX IF EXISTS` drops;
    - SHARE ROW EXCLUSIVE: `CREATE OR REPLACE TRIGGER`'s table, and both tables
      of a foreign key the step adds;
-   - SHARE UPDATE EXCLUSIVE: the autovacuum parameters and `COMMENT ON TABLE`
-     or `COLUMN` (a comment on a table's constraint, trigger, policy or rule
-     locks that object, and the table only in ACCESS SHARE).
+   - SHARE UPDATE EXCLUSIVE: the autovacuum parameters, `ANALYZE`, and
+     `COMMENT ON TABLE` or `COLUMN` (a comment on a table's constraint,
+     trigger, policy or rule locks that object, and the table only in ACCESS
+     SHARE).
    A backfill `UPDATE` keeps its own waits, which are on rows, and a view
    stays out (locking one locks its base tables too).
    Each pending statement is judged as the earlier ones leave the
@@ -11989,6 +11993,28 @@ It counts a trade's uses and cancellations as its contract does:
   holds the digest a V3 sale names, so a sale with another signature of the
   same terms counts. `trade_event_digest_idx` finds those sales. A V3 sale
   without the column counts only by its signature until its log is read again.
+
+`/v1/trades/{signature}/accept` and `/v1/cancelled-trades` count by the same
+keys.
+
+The fold looks again only at the trades above, so a stored verdict keeps the
+keys it was folded with. Two kinds can be `open` in a database whose log an
+index process without these keys wrote:
+- **V1 trades** sold or cancelled under another address. Once no such process
+  runs, this statement makes the next pass fold them. Until that pass they are
+  off the listings:
+
+  ```sql
+  UPDATE shop.trade_chain_state s SET folded_block = -1 FROM shop.trades t
+   WHERE t.id = s.trade_id AND s.status = 'open' AND lower(t.contract) IN
+    ('0x540fb08edb56aae562864b390542c97f562825ba', '0x2d6b3508f9aca32d2550f92b2addba932e73c1ff',
+     '0x6ab20ae56673ed65f520b7be332aeb61b3ed727d', '0x54bdd3ffc1448bdab0251f05dd554eec803adb2f');
+  ```
+
+- **V3 trades** sold with another signature, whose sale is stored without its
+  digest. Only a rebuild of `trade_events` reads the log again. It is not worth
+  it for these alone: until its walk ends, the routes that list, price or
+  report the status of trades answer 503 on both networks.
 
 Between an event's write and the fold of the same pass, the open-listing reads
 hide a trade only for an event with its own signature and signer.
