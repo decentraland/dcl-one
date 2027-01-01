@@ -7,11 +7,13 @@ import { ChainId } from '@dcl/schemas';
 import { minutes, seconds } from '/shared/time';
 import { delay } from '/shared/utils';
 import { fetch } from '/shared/fetch';
+import { getHttpStatus, toReadableError } from '/shared/server-response';
 
 import { config } from '/@/config';
 import type { AuthChain, AuthIdentity } from '/@/lib/identity';
 import { signedHeaders } from '/@/lib/signedFetch';
 import { WORLD_LIMITS_TIMEOUT_MS, Worlds } from '/@/lib/worlds';
+import { formatSize } from '/@/modules/file';
 import { t } from '/@/modules/store/translation/utils';
 import {
   type Info,
@@ -19,6 +21,7 @@ import {
   type AssetBundleRegistryResponse,
   type Status,
   type DeploymentComponentsStatus,
+  type ErrorName,
   STATUS_VALUES,
   DeploymentError,
 } from '/@/lib/deploy';
@@ -129,16 +132,29 @@ export async function discardBody(resp: Response) {
   await resp.body?.cancel().catch(() => undefined);
 }
 
+/** A deployment the local CLI reported as failed, with the CLI's error code when it sent one. */
+export class DeployRequestError extends Error {
+  constructor(
+    message: string,
+    public code?: string,
+  ) {
+    super(message);
+  }
+}
+
 /**
  * Reports to Sentry a deployment the local CLI reported as failed, and returns its error, keeping
- * only the catalyst's own message when the CLI wraps a whole catalyst response.
+ * only the server's own message when the CLI wraps a whole server response.
  */
-export function reportDeployRequestError(message: string, extra: Record<string, unknown>): Error {
+export function reportDeployRequestError(
+  message: string,
+  extra: Record<string, unknown> & { code?: string },
+): DeployRequestError {
   let error = message;
   if (/Response was/.test(error)) {
     error = error.match(/\["(.*?)"\]/)?.[1] ?? error;
   }
-  const serverError = new Error(error);
+  const serverError = new DeployRequestError(toReadableError(error), extra.code);
   captureException(serverError, {
     tags: { source: 'deployment', event: 'deploy-request' },
     extra,
@@ -159,8 +175,6 @@ export const deploy = async (url: string, payload: DeployPayload) => {
 
   if (!resp.ok) {
     const data = await resp.json().catch(() => ({ message: `HTTP ${resp.status}` }));
-    console.log('[DEPLOY ERROR] raw data:', JSON.stringify(data));
-    console.log('[DEPLOY ERROR] error message:', data.message);
     throw reportDeployRequestError(data.message ?? `HTTP ${resp.status}`, {
       status: resp.status,
       url,
@@ -407,7 +421,7 @@ export function getAvailableCatalystServer(triedServers: Set<string>, chainId: C
   return availableServers[randomIndex];
 }
 
-export function translateError(error: SerializedError) {
+export function translateError(error: SerializedError, files: File[] = []) {
   switch (error.name) {
     case 'INVALID_URL':
       return t('modal.publish_project.deploy.deploying.errors.invalid_url');
@@ -423,6 +437,14 @@ export function translateError(error: SerializedError) {
       return t('modal.publish_project.deploy.deploying.errors.no_internet_connection');
     case 'CATALYST_SERVERS_EXHAUSTED':
       return t('modal.publish_project.deploy.deploying.errors.catalyst');
+    case 'UPLOAD_TIMEOUT':
+      return t('modal.publish_project.deploy.deploying.errors.upload_timeout', {
+        size: formatSize(getTotalSize(files)),
+      });
+    case 'UPLOAD_RATE_LIMITED':
+      return t('modal.publish_project.deploy.deploying.errors.upload_rate_limited');
+    case 'SERVER_UNAVAILABLE':
+      return t('modal.publish_project.deploy.deploying.errors.server_unavailable');
     case 'DEPLOYMENT_NOT_FOUND':
       return t('modal.publish_project.deploy.deploying.errors.not_found');
     case 'DEPLOYMENT_FAILED':
@@ -452,6 +474,32 @@ export function isMaxPointerSizeExceededError(error: any): boolean {
   }
 
   return false;
+}
+
+// CLIs without the deploy resource send no code, so their other steps are told by their text.
+const NOT_UPLOADING = /delet(?:e|ing) existing scenes|which content the server already has/i;
+
+function isUploadError(error: unknown): boolean {
+  const code = error instanceof DeployRequestError ? error.code : undefined;
+  if (code) return code === 'DEPLOY_UPLOAD_FAILED';
+  return error instanceof Error && !NOT_UPLOADING.test(error.message);
+}
+
+/**
+ * Names why the content server turned a deployment down, when its answer says what the creator can
+ * do about it. A gateway that times out on the upload gave up on the scene's size.
+ */
+export function getServerErrorName(error: unknown): ErrorName | undefined {
+  if (!(error instanceof Error)) return undefined;
+  const status = getHttpStatus(error.message);
+  const isUpload = isUploadError(error);
+  if (isUpload && status === 413) return 'MAX_POINTER_SIZE_EXCEEDED';
+  if (isUpload && (status === 408 || status === 504 || status === 524)) return 'UPLOAD_TIMEOUT';
+  if (isUpload && status === undefined && /\btimed?[- ]?out\b/i.test(error.message)) {
+    return 'UPLOAD_TIMEOUT';
+  }
+  if (status === 429) return 'UPLOAD_RATE_LIMITED';
+  return status !== undefined && status >= 500 ? 'SERVER_UNAVAILABLE' : undefined;
 }
 
 export function isInvalidCreatorWalletError(error: any): boolean {

@@ -21,6 +21,7 @@ import type { ChildProcess } from 'child_process';
 // handles the `.cmd` + quoting correctly and is a transparent drop-in for spawn on macOS/Linux.
 import crossSpawn from 'cross-spawn';
 import log from 'electron-log/main';
+import { toReadableError } from '/shared/server-response';
 import { AI_CLI_COMMANDS, apiKeyAlternative } from '/shared/types/ai';
 import type {
   AiAttachmentKind,
@@ -1599,7 +1600,9 @@ export async function aiSend(
     const cancelled = errorKind === 'cancelled';
     const mutations = getTurnMutations();
     if (ok) providersNeedingLogin.delete(params.provider);
-    if (message !== undefined) emit({ kind: 'error', turnId, message });
+    if (message !== undefined) {
+      emit({ kind: 'error', turnId, message: toReadableError(message) });
+    }
     const done = (recordId: string | null = null) =>
       emit({
         kind: 'done',

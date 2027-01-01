@@ -620,6 +620,9 @@
             "invalid_identity": "身份验证失败。",
             "max_file_size_exceeded": "一个或多个资产超过了允许的限制（{maxFileSizeInMb}MB）。\n优化或移除大文件并重试。",
             "max_scene_size_exceeded": "您的场景超过了允许的最大大小。\n请减少资产的数量或大小，然后重试。",
+            "upload_timeout": "服务器接收您的场景（{size}）耗时过长。\n请减小模型、纹理和声音的大小，然后重新发布。如果您的场景已经很小，请等待几分钟后重试。",
+            "upload_rate_limited": "您在短时间内上传了过多内容。\n请等待几分钟后重试。",
+            "server_unavailable": "服务器目前不可用。这不是您的场景的问题。\n请等待几分钟后重试。",
             "deploy_state_lost": "已无法跟踪此次发布，它可能仍会完成。\n再次发布前，请在“管理”部分查看该场景。",
             "deploy_request_timeout": "发布未在 60 分钟内完成，可能仍在进行中。\n再次发布前，请在“管理”部分查看该场景。",
             "registry_unreachable": "您的场景已上传，但资源包服务没有响应，因此无法确认其处理状态。\n请检查您的网络连接，然后在“管理”部分查看该场景。",
@@ -1567,7 +1570,8 @@
       }
     },
     "error": {
-      "title": "无法加载你的 Place"
+      "title": "无法加载你的 Place",
+      "description": "请等待几分钟后重试。"
     },
     "actions": {
       "export": "导出分析数据",

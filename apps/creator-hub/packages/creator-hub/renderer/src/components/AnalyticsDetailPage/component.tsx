@@ -78,6 +78,10 @@ export function AnalyticsDetailPage() {
     if (isSignedIn && status === 'idle') dispatch(placeAnalyticsActions.fetchAnalytics());
   }, [isSignedIn, status, dispatch]);
 
+  const handleRetry = useCallback(() => {
+    dispatch(placeAnalyticsActions.fetchAnalytics());
+  }, [dispatch]);
+
   const handleBack = useCallback(() => navigate('/analytics'), [navigate]);
 
   const handleTabChange = useCallback(
@@ -164,7 +168,14 @@ export function AnalyticsDetailPage() {
         ) : status === 'failed' ? (
           <div className="ErrorContainer">
             <Text variant="h5">{t('analytics.detail.error.title')}</Text>
-            <Text variant="body1">{error}</Text>
+            <Text variant="body1">{t('analytics.error.description')}</Text>
+            <Text variant="body2">{error}</Text>
+            <Button
+              variant="primary"
+              onClick={handleRetry}
+            >
+              {t('error_boundary.try_again')}
+            </Button>
           </div>
         ) : !place || !projections ? (
           <div className="ErrorContainer">

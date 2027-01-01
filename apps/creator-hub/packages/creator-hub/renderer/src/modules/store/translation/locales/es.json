@@ -620,6 +620,9 @@
             "invalid_identity": "No se pudo validar su identidad.",
             "max_file_size_exceeded": "Uno o más activos exceden el límite permitido ({maxFileSizeInMb}MB).\nOptimiza o elimina archivos grandes y vuelve a intentarlo.",
             "max_scene_size_exceeded": "Tu escena excede el tamaño máximo permitido.\nReducí la cantidad o el tamaño de los assets e intentá de nuevo.",
+            "upload_timeout": "El servidor tardó demasiado en recibir tu escena ({size}).\nReducí el tamaño de sus modelos, texturas y sonidos y volvé a publicarla. Si tu escena ya es liviana, esperá unos minutos y reintentá.",
+            "upload_rate_limited": "Subiste demasiado contenido en poco tiempo.\nEsperá unos minutos e intentá de nuevo.",
+            "server_unavailable": "El servidor no está disponible en este momento. No es un problema de tu escena.\nEsperá unos minutos e intentá de nuevo.",
             "deploy_state_lost": "Se perdió el seguimiento de la publicación, que aún podría completarse.\nRevisa la escena en la sección Gestionar antes de volver a publicar.",
             "deploy_request_timeout": "La publicación no terminó en 60 minutos y aún podría estar en curso.\nRevisa la escena en la sección Gestionar antes de volver a publicar.",
             "registry_unreachable": "Tu escena se subió, pero el servicio de asset bundles no responde, así que no se puede confirmar su procesamiento.\nRevisa tu conexión a internet y luego revisa la escena en la sección Gestionar.",
@@ -1567,7 +1570,8 @@
       }
     },
     "error": {
-      "title": "No pudimos cargar tus Places"
+      "title": "No pudimos cargar tus Places",
+      "description": "Esperá unos minutos e intentá de nuevo."
     },
     "actions": {
       "export": "Exportar Analíticas",

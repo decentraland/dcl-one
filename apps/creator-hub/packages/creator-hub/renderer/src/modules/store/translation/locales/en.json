@@ -620,6 +620,9 @@
             "invalid_identity": "Failed to validate your identity.",
             "max_file_size_exceeded": "One or more assets exceed the allowed limit ({maxFileSizeInMb}MB).\nOptimize or remove large files and try again.",
             "max_scene_size_exceeded": "Your scene exceeds the maximum allowed size.\nReduce the number or size of assets and try again.",
+            "upload_timeout": "The server took too long to receive your scene ({size}).\nReduce the size of its models, textures and sounds, then publish again. If your scene is already small, wait a few minutes and retry.",
+            "upload_rate_limited": "You uploaded too much in a short time.\nWait a few minutes and try again.",
+            "server_unavailable": "The server is not available right now. This is not a problem with your scene.\nWait a few minutes and try again.",
             "deploy_state_lost": "Lost track of the deployment, which may still finish.\nCheck the scene in the Manage section before publishing again.",
             "deploy_request_timeout": "The deployment did not finish within 60 minutes and may still be running.\nCheck the scene in the Manage section before publishing again.",
             "registry_unreachable": "Your scene was uploaded, but the asset bundle service is not responding, so its processing can't be confirmed.\nCheck your internet connection, then check the scene in the Manage section.",
@@ -1570,7 +1573,8 @@
       }
     },
     "error": {
-      "title": "We couldn't load your Places"
+      "title": "We couldn't load your Places",
+      "description": "Wait a few minutes, then try again."
     },
     "actions": {
       "export": "Export Analytics",

@@ -330,6 +330,16 @@ describe('request', () => {
       });
     });
 
+    it('should sum up an HTML error page instead of passing it on', async () => {
+      const page = '<html><head><title>502 Bad Gateway</title></head><body></body></html>';
+      stubFetch({ ok: false, status: 502, text: () => Promise.resolve(page) });
+
+      expect(await request({ baseUrl: BASE, path: '/metrics', body })).toMatchObject({
+        status: 502,
+        error: 'HTTP 502: Bad Gateway.',
+      });
+    });
+
     it('should pass on how long the service asked the client to wait', async () => {
       stubFetch({
         ok: false,

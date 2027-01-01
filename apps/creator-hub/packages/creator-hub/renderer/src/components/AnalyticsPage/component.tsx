@@ -1,5 +1,6 @@
 import { useCallback, useEffect } from 'react';
 import { useNavigate } from 'react-router';
+import Button from '/@/atoms/Button';
 import Text from '/@/atoms/Text';
 
 import { SortBy } from '/shared/types/place-analytics';
@@ -68,6 +69,10 @@ export function AnalyticsPage() {
     }
   }, [wallet, dispatch]);
 
+  const handleRetry = useCallback(() => {
+    dispatch(placeAnalyticsActions.fetchAnalytics());
+  }, [dispatch]);
+
   const handleSortChange = useCallback(
     (value: SortBy) => {
       dispatch(placeAnalyticsActions.setSortBy(value));
@@ -111,12 +116,19 @@ export function AnalyticsPage() {
           /* Without this a failed request reads as "you have no Places yet". */
           <div className="EmptyContainer">
             <Text variant="h5">{t('analytics.error.title')}</Text>
+            <Text variant="body1">{t('analytics.error.description')}</Text>
             <Text
-              variant="body1"
+              variant="body2"
               className="Description"
             >
               {error}
             </Text>
+            <Button
+              variant="primary"
+              onClick={handleRetry}
+            >
+              {t('error_boundary.try_again')}
+            </Button>
           </div>
         ) : places.length === 0 ? (
           <div className="EmptyContainer">
