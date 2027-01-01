@@ -857,7 +857,7 @@ fn attribute_safe_link(link: &str) -> String {
 }
 
 /// An absolute `http`/`https` URL.
-fn is_http_link(link: &str) -> bool {
+pub(crate) fn is_http_link(link: &str) -> bool {
     url::Url::parse(link).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
 }
 

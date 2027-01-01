@@ -31,8 +31,12 @@ impl Directory {
         self
     }
 
+    /// Keeps the default when `base` is no HTTP(S) URL: an email links nothing else.
     pub fn with_jump_in_site_url(mut self, base: &str) -> Self {
-        self.jump_in_site_url = base.trim().trim_end_matches('/').to_owned();
+        let base = base.trim().trim_end_matches('/');
+        if crate::notifications::email::is_http_link(base) {
+            self.jump_in_site_url = base.to_owned();
+        }
         self
     }
 }
@@ -231,6 +235,10 @@ mod tests {
         };
         for (site, link) in [
             (None, "https://decentraland.org/jump/?position=5,6"),
+            (
+                Some("/custom-jump"),
+                "https://decentraland.org/jump/?position=5,6",
+            ),
             (
                 Some("https://node.example.org/jump/"),
                 "https://node.example.org/jump/?position=5,6",
