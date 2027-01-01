@@ -52,7 +52,17 @@ export async function rehearsal(acting: Promise<void>, gate: AmoyGuard) {
 type Login = (mail: Mail, check: (address: Hex, session: string) => Promise<void>) => Promise<EmailAccount>;
 
 // What a run reaches outside this file. The tests replace it, with their own folder for the claims.
-const outside = { launch: launchWithGraphics, mainnets: amoyMainnets, inspectBook, monitor, act, claims: undefined as string | undefined };
+const outside = { launch: launchWithGraphics, mainnets: amoyMainnets, inspectBook, monitor, act, claims: undefined as string | undefined,
+  pause: (ms: number) => new Promise<void>(done => setTimeout(done, ms)) };
+
+/** Why a login failed, in words that can't hold the address or the code: a browser's error can quote both. */
+export function loginFailure(error: unknown): string {
+  const { name, message } = error instanceof Error ? error : new Error();
+  if (/^email-[a-z-]+$/.test(message)) return message;
+  if (message.startsWith("the page refuses the address")) return "the login page refused the address";
+  if (/^no code came to the inbox in \d+ s$/.test(message)) return "the sign-in code did not arrive";
+  return name === "TimeoutError" ? "a page took too long" : "another error, " + name;
+}
 
 // Keep private inputs and browser errors out of the steps, the report and the log.
 export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string, nodes: Nodes, runs: string, maxGwei: number, login: Login, dry = false, parts = outside) {
@@ -108,10 +118,32 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
     await chain.check();
     report.phase = "isolated email login";
     let session = "";
-    const account = await login(mail, async (address, token) => {
-      need(address.toLowerCase() === t.account.toLowerCase(), "login account");
-      await chain.check();
+    // The browser only sees a request that was cut, so what the check threw is kept here.
+    let unchecked: unknown;
+    const enter = () => login(mail, async (address, token) => {
+      try {
+        need(address.toLowerCase() === t.account.toLowerCase(), "login account");
+        await chain.check();
+      } catch (error) {
+        unchecked = error;
+        throw error;
+      }
       session = token;
+    });
+    // Nothing can be bought before the login, so one that fails is tried once more, and so is a check
+    // that got no answer. A check that refuses ends the run.
+    const failed = (error: unknown) => {
+      const refused = [unchecked, error].find(e => e instanceof Refused);
+      if (refused) throw refused;
+      history.steps.get("start")!.notes.push("Login failed: " + (unchecked ? "the check of the account and the chain got no answer" : loginFailure(error)));
+      save();
+    };
+    const account = await enter().catch(async error => {
+      failed(error);
+      await parts.pause(20_000);
+      session = "";
+      unchecked = undefined;
+      return enter().catch(again => { failed(again); throw again; });
     });
     need(account.address.toLowerCase() === t.account.toLowerCase(), "login account");
     need(session);

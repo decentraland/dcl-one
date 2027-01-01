@@ -201,9 +201,11 @@ export async function visitor(page: Page, t: Pins, action: Action, mints: string
     if (action === "list" || action === "reprice" || action === "remove") {
       await page.goto(tokenUrl(t.origin, token));
       const off = page.getByTestId("detail-not-for-sale");
-      await buyButton(page).or(off).first().waitFor();
-      return action === "remove" ? await off.isVisible() && !await buyButton(page).isVisible() :
-        await buyButton(page).isVisible() && priceIn(await text(page, "item-price")) === (action === "list" ? 1 : 1.5);
+      // Signed out, the button that buys has a name of its own: it asks to sign in first.
+      const buy = page.locator('[data-testid="cta-buy-now"], [data-testid="cta-buy"], [data-testid="cta-sign-in"]').first();
+      await buy.or(off).first().waitFor();
+      return action === "remove" ? await off.isVisible() && !await buy.isVisible() :
+        await buy.isVisible() && priceIn(await text(page, "item-price")) === (action === "list" ? 1 : 1.5);
     }
     const recipient = action === "transfer" || action === "accept" ? t.other : t.account;
     const tokens = action === "buy" || action === "credits" ? mints : [t.token];

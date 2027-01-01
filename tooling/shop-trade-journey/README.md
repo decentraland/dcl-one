@@ -380,13 +380,19 @@ a known ID. Check the account's listings and offers even if the recorded list is
 
 The step report and `run.json` include masked Shop pictures. Private screens such as sign-in,
 My items, Settings and hosted checkout are excluded. There are no traces or videos. The isolated
-email login permits its usual session challenge. All payment and trade signatures must be for Amoy.
+email login permits its usual session challenge. A failed login is tried once more after 20 seconds,
+and the report says why it failed. A check of the account or the
+chain that refuses ends the run. One that gets no answer counts as a failed login.
+When the other person lists or offers, the run waits up to 60 seconds for the Shop to answer with
+that trade before it opens the page. All payment and trade signatures must be for Amoy.
 
 The record includes known open trade IDs, receipt times and first observed results in the acting
 window and on a fresh signed-out page in epoch milliseconds. Settings has no public view.
 The page receives a successful relay answer once its hash is saved. Every later submission waits
-for the receipt and chain checks. Waiting for the node to catch up and repeating state reads
-when that block is unavailable share one 30-second limit. A mismatch stops the case immediately.
+for the receipt and chain checks. If the endpoint doesn't answer, the read of the receipt is repeated
+for up to 2 minutes. Only the read is repeated, never the call. Waiting for the node to catch up
+and repeating state reads share one 30-second limit. They are repeated when that block or the
+transaction is missing, or when the endpoint doesn't answer. A mismatch stops the case immediately.
 A changed site version prevents the next signature or publication. A missing visitor result after
 payment is confirmed is reported separately from an unknown payment. Both stop the batch.
 
