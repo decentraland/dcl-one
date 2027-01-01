@@ -13,7 +13,7 @@ import { ownerPage, rentalPage, renterPage } from "./watch.mts";
 import { shownAsOwner, type Scenario, accepted, checkSale, landReceived, notified, ownedAfter, holdsOffer, INDEXED_MS, listedAt, PAGE_MS, type Context, type Step } from "./scenarios.mts";
 import { finishSending, sendTo, shopApi, tokenUrl, appears, finishListing, finishWith, freeToken, idleTokens, removeListing, makeOffer, offersOn, openOffers, ready, tokenRecord, type Token } from "./shop.mts";
 import { onlyOf, previewLandSale } from "./staged.mts";
-import { seesAllowance, seesApproval, seesNameRecord } from "./stage.mts";
+import { seesAllowance, seesApproval, seesGasBalance, seesNameRecord } from "./stage.mts";
 import { claimsBack, handsRecord, rents, rentsOut, stopsRenting, transfers, type Period, accepts, cancels, either, letsSell, letsSpendMana, signs } from "./stops.mts";
 
 async function target(c: Context, wearable: boolean): Promise<Token> {
@@ -196,7 +196,7 @@ async function mentionsWallet(c: Context, s: StepTools) {
 /** No email account holds a NAME on Sepolia, so only its own page sees it hold one of B's. */
 export const emailName: Variant = {
   v: "d", title: "an email account transfers it", roles: { a: "transfers the NAME by email", b: "holds the NAME for real, and is the address it goes to" }, email: true,
-  staged: "Only A's page sees that A holds B's NAME and its record, and what the two transactions would take.",
+  staged: "Only A's page sees that A holds B's NAME and its record, what the two transactions would take, and that A has 1 ETH for them.",
   note: "It stops before the first of the two transactions. Sending them needs a NAME of the account's own and its own audited guard.",
   steps(c) {
     let name!: Token;
@@ -209,6 +209,7 @@ export const emailName: Variant = {
           if (c.gas || !c.a.mail || !c.a.wallet.holds || c.chain.chain.id !== SEPOLIA.chain.id) throw new Error("Requires the email account on Sepolia without gas");
           const said = await held.run(s);
           await seesNameRecord(c.a, SEPOLIA, name, c.b.address, c.chain);
+          await seesGasBalance(c.a, SEPOLIA, parseEther("1"));
           return said;
         },
       },
@@ -234,7 +235,7 @@ export const emailName: Variant = {
           await appears(page, s, ready(review, /^Transfer$/));
           await mentionsWallet(c, s);
           nameReview(await review.getByTestId("shop-transfer-fee").innerText({ timeout: 5000 }), await review.getByTestId("shop-transfer-steps").innerText({ timeout: 5000 }));
-          if (!(await review.getByTestId("shop-transfer-address").innerText()).toLowerCase().includes(c.b.address.slice(-4).toLowerCase())) throw new Error("The review shows another address");
+          if ((await review.getByTestId("shop-transfer-address").innerText()).trim().toLowerCase() !== c.b.address.toLowerCase()) throw new Error("The review shows another address");
         },
       },
       {

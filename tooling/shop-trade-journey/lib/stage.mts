@@ -167,18 +167,18 @@ export async function seesNameRecord(x: Person, at: Place, name: Token, to: Hex,
 /** What My store reads of a creator, and the parameter that names it. */
 const BY_CREATOR: Record<string, string> = { "/shop-api/v1/collections": "creator", "/shop-api/v3/catalog/items": "creator", "/shop-api/v1/coupons": "signer" };
 /** The page of `x` sees what `creator` made as its own: its collections, their items and its discounts. `reads`: what the
- * Builder tells that creator alone, which My store's buttons come from. */
-export async function seesAsCreator(x: Person, creator: Hex, reads: NonNullable<Context["creatorReads"]>): Promise<void> {
+ * Builder tells that creator alone, which My store's buttons come from. `origin`: the site's, the only one answered for. */
+export async function seesAsCreator(x: Person, creator: Hex, reads: NonNullable<Context["creatorReads"]>, origin: string): Promise<void> {
   if (!x.wallet.holds) throw new Error("who made a collection is only staged in a run that sends nothing");
   const [own, real] = [x.address.toLowerCase(), creator.toLowerCase()];
   const asOwn = (body: string) => body.replace(new RegExp(real, "gi"), own);
   const builder = (url: URL) => /^\/builder-api\/v1\/(0x[\da-f]{40})\/(items|collections)$/i.exec(url.pathname);
-  await x.page.route((url) => builder(url)?.[1]!.toLowerCase() === own, guarded(async (route) => {
+  await x.page.route((url) => url.origin === origin && builder(url)?.[1]!.toLowerCase() === own, guarded(async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
     const url = new URL(route.request().url());
     return route.fulfill({ status: 200, contentType: "application/json", body: asOwn(JSON.stringify(await reads(builder(url)![2] as "items" | "collections", url.search))) });
   }));
-  const asks = (url: URL) => Object.hasOwn(BY_CREATOR, url.pathname) && url.searchParams.get(BY_CREATOR[url.pathname]!)?.toLowerCase() === own;
+  const asks = (url: URL) => url.origin === origin && Object.hasOwn(BY_CREATOR, url.pathname) && url.searchParams.get(BY_CREATOR[url.pathname]!)?.toLowerCase() === own;
   await x.page.route(asks, guarded(async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
     const url = new URL(route.request().url());
@@ -257,6 +257,29 @@ export async function fakeCredits(x: Person, price: bigint): Promise<void> {
     x.wallet.credits.push(Promise.resolve(issued(body, json)));
     return route.fulfill({ json });
   }));
+}
+
+/**
+ * Lets the page of `x` really ask the site for the Credits of one purchase, once: of `item` alone, for `credits`. The site puts
+ * them on hold for some minutes and gives them back. The wallet of such a run signs nothing, so nothing can spend them.
+ * Everything else that the page would send stays cut. Gives how many such requests reached the site.
+ */
+export async function holdsOnce(x: Person, sites: string, item: { contract: string; itemId: string }, credits: () => number): Promise<() => number> {
+  if (!x.wallet.holds || x.mail || x.wallet.standIn) throw new Error("Credits are only put on hold for a browser wallet that signs nothing");
+  let asked = 0;
+  await x.page.route((url) => url.origin === new URL(sites).origin && url.pathname === "/shop-api/v1/credit-authorizations/batch", guarded(async (route) => {
+    const request = route.request();
+    if (request.method() !== "POST") return route.fallback();
+    const body = request.postDataJSON() as { items?: (Line & { contractAddress?: string; itemId?: string; tradeId?: string; name?: string })[] };
+    const [line, ...more] = body.items ?? [];
+    if (asked || more.length || !line || line.tradeId || line.name || line.contractAddress?.toLowerCase() !== item.contract.toLowerCase() || line.itemId !== item.itemId ||
+        !(line.usdPriceCents > 0) || Math.ceil((line.creditsCents ?? line.usdPriceCents) / CREDIT) !== credits()) return route.fallback();
+    asked++;
+    const response = await route.fetch({ maxRedirects: 0, maxRetries: 0 });
+    if (response.ok()) x.wallet.credits.push(Promise.resolve(issued(body, await response.json())));
+    return route.fulfill({ response });
+  }));
+  return () => asked;
 }
 
 /** What the page sent the stand-in for the relay. */

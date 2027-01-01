@@ -61,7 +61,7 @@ const isTheirs = (c: Context, name: string, got: (i: Made) => void): Step => ({
   async run() {
     if (c.gas || !c.a.mail || !c.a.wallet.holds || !c.creatorAddress || !c.creatorReads) throw new Error("Requires the email account and the creator, without gas");
     const item = called(await madeBy(c.sites, c.creatorAddress), name);
-    await seesAsCreator(c.a, c.creatorAddress, c.creatorReads);
+    await seesAsCreator(c.a, c.creatorAddress, c.creatorReads, new URL(c.sites).origin);
     got(item);
     return `Item ${item.itemId}, with ${item.available} left`;
   },

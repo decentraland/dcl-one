@@ -6,7 +6,7 @@ import { polygonAmoy, sepolia } from "viem/chains";
 import { CASES } from "./cases.mts";
 import type { Context, Person } from "./scenarios.mts";
 import { untraced } from "./evidence.mts";
-import { fakeCredits, fakeRelay, realRelay, restage, seesAsCreator, seesCredits, seesOwner, stage, stagePrice } from "./stage.mts";
+import { fakeCredits, fakeRelay, holdsOnce, realRelay, restage, seesAsCreator, seesCredits, seesOwner, stage, stagePrice } from "./stage.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 import { AMOY_CREDITS_MANAGER, AMOY_MANA, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MARKETPLACES } from "./contracts.mts";
 import { lastOf, listsUntil, previewListing, showRental, showStaged, stagedTrade, TYPES } from "./staged.mts";
@@ -271,11 +271,12 @@ describe("a token that the page sees someone else hold", () => {
 
 describe("what a creator made, seen as another account's", () => {
   const [MAKER, HOLDER, OWNER] = ["c", "d", "e"].map(digit => `0x${digit.repeat(40)}`) as [Hex, Hex, Hex];
+  const SITE = "https://shop.example";
   const site = (url: URL) => ({ asked: url.href, creator: MAKER });
   const staged = async () => {
     const { page, ask } = fakePage(site);
     const read: string[] = [];
-    await seesAsCreator({ name: "A", address: HOLDER, page, wallet: { holds: true } } as never, MAKER, async (list, search) => (read.push(list + search), { ok: true, data: [{ eth_address: MAKER }] }));
+    await seesAsCreator({ name: "A", address: HOLDER, page, wallet: { holds: true } } as never, MAKER, async (list, search) => (read.push(list + search), { ok: true, data: [{ eth_address: MAKER }] }), SITE);
     return { ask, read };
   };
   it("asks the site for the creator's, and answers it as the account's", async () => {
@@ -295,10 +296,12 @@ describe("what a creator made, seen as another account's", () => {
     const { ask, read } = await staged();
     assert.equal((await ask(`/shop-api/v1/collections?creator=${OWNER}`)).creator, MAKER);
     assert.equal((await ask(`/shop-api/v1/sales?seller=${HOLDER}`)).creator, MAKER);
+    for (const path of [`/shop-api/v1/collections?creator=${HOLDER}`, `/builder-api/v1/${HOLDER}/collections`])
+      assert.equal((await ask(`https://other.example${path}`)).creator, MAKER, "another site's answer is its own");
     assert.deepEqual(read, []);
   });
   it("is refused where the wallet could send", async () => {
-    await assert.rejects(seesAsCreator({ wallet: { holds: false } } as never, MAKER, async () => ({})), /sends nothing/);
+    await assert.rejects(seesAsCreator({ wallet: { holds: false } } as never, MAKER, async () => ({}), SITE), /sends nothing/);
   });
 });
 
@@ -474,4 +477,41 @@ it("the last trade about a token is the newest that its owner signed, or that wa
   assert.equal(lastOf(own, token)?.trade.signature, "0x01");
   about(token.tokenId, "0x03");
   assert.equal(lastOf(own, token)?.trade.signature, "0x03");
+});
+
+describe("Credits put on hold once, in a run that sends nothing", () => {
+  const [HOLDER, CONTRACT] = ["d", "a"].map(digit => `0x${digit.repeat(40)}`) as [Hex, Hex];
+  const SITE = "https://shop.example", PATH = "/shop-api/v1/credit-authorizations/batch", CUT = { cut: true };
+  const line = { contractAddress: CONTRACT, itemId: "1", usdPriceCents: 20 };
+  const open = async () => {
+    const { page, ask } = fakePage(() => CUT);
+    const wallet = { holds: true, credits: [] as unknown[] };
+    const posted: unknown[] = [];
+    // What the site answers, told apart from what the run cuts.
+    const routed = { ...(page as object), route: (m: never, h: (route: object) => unknown) => (page as { route(m: never, h: unknown): unknown }).route(m, (route: { request(): { postDataJSON(): unknown } }) => h({
+      ...route,
+      fetch: async () => (posted.push(route.request().postDataJSON()), { ok: () => true, json: async () => ({ credit: { id: "0xAB", amount: "1", expiresAt: 1, signature: "0xCD" }, maxCreditedValue: "1", usdCents: 20 }) }),
+      fulfill: async () => (route as never as { fulfill(r: object): unknown }).fulfill({ json: { held: true } }),
+    })) };
+    const reached = await holdsOnce({ address: HOLDER, page: routed, wallet } as never, SITE, { contract: CONTRACT, itemId: "1" }, () => 2);
+    return { ask, posted, reached, wallet };
+  };
+  it("lets the one request for that item and price through, and only once", async () => {
+    const { ask, posted, reached, wallet } = await open();
+    assert.deepEqual(await ask(PATH, { items: [line] }), { held: true });
+    assert.deepEqual([posted.length, reached(), wallet.credits.length], [1, 1, 1]);
+    assert.deepEqual(await ask(PATH, { items: [line] }), CUT);
+    assert.equal(posted.length, 1);
+  });
+  it("leaves any other cut", async () => {
+    const { ask, posted } = await open();
+    for (const items of [[], [line, line], [{ ...line, itemId: "2" }], [{ ...line, contractAddress: HOLDER }], [{ ...line, usdPriceCents: 21 }], [{ ...line, tradeId: "t" }], [{ ...line, name: "n" }]])
+      assert.deepEqual(await ask(PATH, { items }), CUT);
+    for (const path of ["/shop-api/v1/credit-authorizations", "/shop-api/v1/transactions", `https://other.example${PATH}`]) assert.deepEqual(await ask(path, { items: [line] }), CUT);
+    assert.equal(posted.length, 0);
+  });
+  it("is refused to a wallet that could sign, and to an email account", async () => {
+    for (const x of [{ wallet: { holds: false } }, { mail: {}, wallet: { holds: true } }, { wallet: { holds: true, standIn: {} } }])
+      await assert.rejects(holdsOnce(x as never, SITE, { contract: CONTRACT, itemId: "1" }, () => 2), /signs nothing/);
+  });
 });

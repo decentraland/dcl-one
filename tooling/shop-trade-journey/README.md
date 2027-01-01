@@ -218,7 +218,8 @@ option too.
 A use case about a wearable or an emote runs on Amoy, and one about a LAND, an Estate or a NAME on Sepolia, where the site
 sells them (`lib/places.mts`). Each reads, pays and checks on its own testnet alone, and the report says which one it was.
 On Sepolia no relay pays: a wallet pays for each of its transactions in ETH. A owns a LAND, sells it and rents it out, and B
-buys it, makes offers on it and rents it.
+buys it, makes offers on it and rents it. UC-33d, where an email account transfers a NAME, sends nothing. It
+needs a free NAME that B holds on Sepolia, and A's page alone sees that A holds it and has ETH for the fee.
 
 ### Without sending
 
@@ -513,7 +514,7 @@ wallet of the creator's own. It takes the same settings, and these two:
 
 | Variable | |
 | --- | --- |
-| `E2E_CREATOR_KEY` | A separate testnet wallet, distinct from the seller, buyer and treasury. It publishes the collections, plays A in creator cases and plays C in the three-wallet cases below. |
+| `E2E_CREATOR_KEY` | A separate testnet wallet, distinct from the seller, buyer and treasury. It publishes the collections, plays A in creator cases and plays C in the three-wallet cases below. In UC-22d and UC-24c A is the email account. There this key only signs the reads of the creator's own lists, and the collection needs the same two listings as the other creator cases. |
 | `E2E_INBOX_ADDRESS` | The tests' email address. The site asks who publishes for a contact, and gets it with the tag `+creator`. The item notification form uses `+notify`. |
 
 ```sh
