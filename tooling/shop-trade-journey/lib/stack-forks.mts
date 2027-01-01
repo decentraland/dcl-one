@@ -11,7 +11,7 @@ import { forkSource, localEndpoint } from "./stack-source.mts";
 import { writeGate } from "./stack-send.mts";
 import { signedHeaders } from "./signed.mts";
 import { walletDeadline, clockStep } from "./stack-intent.mts";
-import { nativeBaseline, addBeacon, fixtureReads, fundProof, item, provision, type Rpc } from "./stack-store.mts";
+import { nativeBaseline, addBeacon, tradeSlots, fixtureReads, fundProof, item, provision, type Rpc } from "./stack-store.mts";
 import { randomBytes } from "node:crypto";
 import { generatePrivateKey, privateKeyToAccount, privateKeyToAddress } from "viem/accounts";
 import { disposableWallets } from "./cancelled-gate.mts";
@@ -162,6 +162,8 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
   life.own(() => secret.fill(0));
   const creator = (buying ? lane.actors.a : lane.actors.treasury).address;
   const fresh = [...lane.addresses, item(creator).collection];
+  const holders = { seller: lane.actors.a.address, buyer: lane.actors.b.address };
+  const slots = trade && tradeSlots(trade, holders, creator);
   const root = life.createRoot();
   const clock = new Set<bigint>();
   const finality = buying || !!trade;
@@ -169,7 +171,8 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
   async function fork(net: Network) {
     const pinned = replay(opts.cache, net);
     const header = pinned("eth_getBlockByNumber", [hex(pins[net].block), false]) as { timestamp: string };
-    return start(net, root, fixtureReads(net, fresh, pinned, Number(header.timestamp), proof, finality, trade ? clock : undefined), life, finality);
+    return start(net, root, fixtureReads(net, fresh, pinned, Number(header.timestamp), proof, finality, trade ? clock : undefined,
+      net === "amoy" ? slots : undefined), life, finality);
   }
   const amoy = await fork("amoy");
   const sepolia = await fork("sepolia");
@@ -189,7 +192,7 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
   await sepolia.rpc("anvil_mine", ["0xc", "0x1"]);
   const collection = await provision(amoy.read, change, creator, lane.actors.curator.address,
     owners => disposableWallets(lane.env, owners),
-    trade ? { seller: lane.actors.a.address, buyer: lane.actors.b.address } : undefined);
+    trade ? holders : undefined);
   const { b, relay, email } = lane.actors;
   const buyer = email ?? b;
   if (proof) await fundProof(change, buyer.address, relay.address);
@@ -201,7 +204,8 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
   const publication = randomBytes(32).toString("hex");
   const gate = proof ? await writeGate(life, {
     root, buyer, relay: relay.address, collection, buying, publication, verify, read: amoy.read,
-    trade: trade && {
+    trade: trade && slots && {
+      bind: slots.bind,
       id: trade, seller: lane.actors.a, creator, deadline, ticket: passes[0].toString("hex"), firstPass: passes[1].toString("hex"),
       headers: actor => signedHeaders(inboxes[actor], "POST", "/v1/trades", Date.now(),
         { signer: "dcl:marketplace", intent: "dcl:create-trade" }),

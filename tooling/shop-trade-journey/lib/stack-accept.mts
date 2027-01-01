@@ -72,7 +72,9 @@ export function movements(logs: Log[], t: Terms, rates: ReturnType<typeof settle
   check(copies === 1 && spent === one && !owed.size);
 }
 
-export async function tradeState(read: Rpc, t: Terms, relay: Hex, creator: Hex, sold: boolean) {
+export type BoundOrder = { key: Hex; tradeId: Hex };
+
+export async function tradeState(read: Rpc, t: Terms, relay: Hex, creator: Hex, sold: boolean, bound?: BoundOrder) {
   const [a, b] = parties(t);
   const market = AMOY.marketplace;
   const call = async (to: Hex, declaration: string, ...args: Hex[]) => {
@@ -89,9 +91,13 @@ export async function tradeState(read: Rpc, t: Terms, relay: Hex, creator: Hex, 
   check(Number.isSafeInteger(marketIndex));
   check(await call(t.collection, "ownerOf(uint256)", "0x01") === BigInt(sold ? b : a));
   check(await call(AMOY.mana, "balanceOf(address)", b) === (sold ? 0n : one));
-  if (!sold) {
-    check(await call(AMOY.mana, "allowance(address,address)", b, market) === maxUint256);
-    check(await call(t.collection, "isApprovedForAll(address,address)", a, market) === 1n);
+  check(await call(AMOY.mana, "allowance(address,address)", b, market) === maxUint256 - (sold ? one : 0n));
+  if (!sold) check(await call(t.collection, "isApprovedForAll(address,address)", a, market) === 1n);
+  check(!sold || bound);
+  if (bound) {
+    check(await call(market, "cancelledSignatures(bytes32)", bound.key) === 0n);
+    check(await call(market, "signatureUses(bytes32)", bound.key) === BigInt(sold));
+    check(await call(market, "usedTradeIds(bytes32)", bound.tradeId) === BigInt(sold));
   }
   check(await call(market, "manaAddress()") === BigInt(AMOY.mana));
   check(await call(market, "royaltiesManager()") === BigInt(royalties));

@@ -11,7 +11,7 @@ import {
   parseSignature, serializeTransaction, verifyTypedData, zeroHash, parseEventLogs, erc721Abi, zeroAddress, toHex,
 } from "viem";
 import { contracts, envelope, exactCall, one, relayData, type Terms } from "./amoy-intent.mts";
-import { acceptance, movements, tradeState } from "./stack-accept.mts";
+import { acceptance, movements, tradeState, type BoundOrder } from "./stack-accept.mts";
 import { royalties } from "./stack-store.mts";
 import { admission, readStored, tradePath, walletDraft } from "./stack-intent.mts";
 import { planFor, storeStep } from "./stack-plan.mts";
@@ -34,6 +34,7 @@ function check(value: unknown): asserts value {
 type Lane = {
   trade?: {
     id: "UC-11b" | "UC-18a"; seller: PrivateKeyAccount; creator: Hex; ticket: string; firstPass: string; deadline: number;
+    bind(signer: Hex, digest: Hex, salt: Hex): BoundOrder;
     headers(actor: "a" | "b"): Promise<Record<string, string>>;
     tick(id: string, effective: number, active: () => boolean): Promise<bigint>;
   };
@@ -117,11 +118,11 @@ export async function inspectRelay(raw: Hex, relay: Hex, step: number, sig: Hex,
   return { hash: keccak256(raw), price, limit: tx.gas, to: target.toLowerCase(), data: tx.data };
 }
 
-type Deal = { order: Terms; proof: Awaited<ReturnType<typeof acceptance>>; rates: Awaited<ReturnType<typeof tradeState>>["rates"] };
+type Deal = { bound: BoundOrder; order: Terms; proof: Awaited<ReturnType<typeof acceptance>>; rates: Awaited<ReturnType<typeof tradeState>>["rates"] };
 
 async function marketState(lane: Lane, deal: Deal, sold: boolean) {
   check(lane.trade);
-  const state = await tradeState(lane.read, deal.order, lane.relay, lane.trade.creator, sold);
+  const state = await tradeState(lane.read, deal.order, lane.relay, lane.trade.creator, sold, deal.bound);
   check(state.marketIndex === deal.order.marketIndex && isDeepStrictEqual(state.rates, deal.rates));
   return state;
 }
@@ -323,6 +324,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     const record = readStored(await exchange(port, ca, post, tradePath, headers), post);
     live("storing");
     order.stored();
+    const bound = trade.bind(terms.account, proof.digest, draft.typed.message.checks.salt as Hex);
     writeFileSync(lane.root + "/stored-trade", JSON.stringify({ id: record.id, hash: proof.orderHash }),
       { flag: "wx", flush: true, mode: 0o600 });
     const status = async (value: "unknown" | "open" | "sold") =>
@@ -338,7 +340,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     live("indexing trade");
     await publishHead(api, trade.firstPass, height);
     await status("open");
-    deal = { order: terms, proof, rates };
+    deal = { bound, order: terms, proof, rates };
     const before = await marketState(lane, deal, false);
     check(before.height === height && before.balance >= take.cap * feeCap);
     await proof.check(proof.data);

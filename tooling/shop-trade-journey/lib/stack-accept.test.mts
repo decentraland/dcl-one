@@ -12,7 +12,7 @@ import { one, relayData } from "./amoy-intent.mts";
 import { AMOY } from "./places.mts";
 import { walletDeadline, walletDraft } from "./stack-intent.mts";
 import { signedHeaders } from "./signed.mts";
-import { royalties } from "./stack-store.mts";
+import { royalties, tradeSlots, item } from "./stack-store.mts";
 import { Lifetime } from "./stack-life.mts";
 import { gateway } from "./stack-gateway.mts";
 import { terms, inspectRelay, writeGate } from "./stack-send.mts";
@@ -70,7 +70,8 @@ for (const id of ["UC-11b", "UC-18a"] as const) test(id + " only accepts this si
   }
 });
 
-const failures = ["lost", "id only", "changed", "bad read", "no row", "unknown", "bad publication", "bad nonce", "wrong recipient", "wrong status",
+const stale = ["stale allowance", "stale nonce", "stale uses", "stale id", "cancelled"];
+const failures = [...stale, "lost", "id only", "changed", "bad read", "no row", "unknown", "bad publication", "bad nonce", "wrong recipient", "wrong status",
   "missing receipt", "wrong head", "wrong debit"];
 for (const fault of ["listing", "bid", ...failures]) test("guarded order through the gateway / " + fault, async t => {
   t.mock.timers.enable({ apis: ["Date"], now });
@@ -79,12 +80,14 @@ for (const fault of ["listing", "bid", ...failures]) test("guarded order through
   const keys = { a: generatePrivateKey(), b: generatePrivateKey() };
   const seller = privateKeyToAccount(keys.a), buyer = privateKeyToAccount(keys.b), relay = fresh();
   const a = seller.address, b = buyer.address, creator = fresh().address, collector = fresh().address;
-  const collection = fresh().address, bid = fault === "bid";
+  const collection = item(creator).collection, bid = fault === "bid";
   const caller = bid ? a : b, id = crypto.randomUUID();
   const ownerSign = t.mock.method(bid ? buyer : seller, "signTypedData");
   const callerSign = t.mock.method(bid ? seller : buyer, "signTypedData");
   const { mana, marketplace: market } = AMOY;
   const head = word(5n), fee = 1000000000n, gas = 330000n;
+  let boundOrder = false;
+  const observed = new Set<string>();
   let sent = 0, tick = 0, published = 0, posts = 0, txHash: Hex, input: Hex;
   let row: ReturnType<ReturnType<typeof walletDraft>["post"]>;
   const read = async (method: string, args: unknown[]) => {
@@ -94,11 +97,17 @@ for (const fault of ["listing", "bid", ...failures]) test("guarded order through
       case "eth_getBalance": return toHex(one - gas * fee * BigInt(sent) + BigInt(sent && fault === "wrong debit"));
       case "eth_call": {
         const { data } = args[0] as { data: Hex };
+        for (const fn of ["getNonce(address)", "signerSignatureIndex(address)"]) {
+          if (data.startsWith(toFunctionSelector(fn))) observed.add(sent + data);
+        }
         for (const [fn, value] of Object.entries({
           "signerSignatureIndex(address)": 0n, "contractSignatureIndex()": 3n,
-          "getNonce(address)": BigInt(fault === "bad nonce" || (sent && data.endsWith(caller.slice(2)))),
+          "getNonce(address)": BigInt(fault === "bad nonce" || (sent && fault !== "stale nonce" && data.endsWith(caller.slice(2)))),
           "ownerOf(uint256)": BigInt(sent ? b : a), "balanceOf(address)": sent ? 0n : one,
-          "isApprovedForAll(address,address)": 1n, "allowance(address,address)": maxUint256,
+          "isApprovedForAll(address,address)": 1n, "allowance(address,address)": maxUint256 - (sent && fault !== "stale allowance" ? one : 0n),
+          "signatureUses(bytes32)": BigInt(sent && fault !== "stale uses"),
+          "usedTradeIds(bytes32)": BigInt(sent && fault !== "stale id"),
+          "cancelledSignatures(bytes32)": BigInt(sent && fault === "cancelled"),
           "manaAddress()": BigInt(mana), "royaltiesManager()": BigInt(royalties), "feeCollector()": BigInt(collector),
           "getRoyaltiesReceiver(address,uint256)": BigInt(fault === "wrong recipient" ? a : creator),
           "feeRate()": 10000n, "royaltiesRate()": 15000n,
@@ -128,6 +137,14 @@ for (const fault of ["listing", "bid", ...failures]) test("guarded order through
     const gate = await writeGate(life, {
       root, buyer, collection, relay: relay.address, verify: async () => {}, read, publication,
       trade: { ticket: "trade", firstPass, deadline: walletDeadline(), id: bid ? "UC-18a" : "UC-11b", creator, seller,
+        bind(signer, digest, salt) {
+          assert.ok(!boundOrder && posts === 1 && !callerSign.mock.callCount() && !sent);
+          assert.equal(signer, bid ? b : a);
+          assert.equal(digest, hashTypedData(ownerSign.mock.calls[0].arguments[0] as never));
+          assert.equal(salt, row.checks.salt);
+          boundOrder = true;
+          return tradeSlots(bid ? "UC-18a" : "UC-11b", { seller: a, buyer: b }, creator).bind(signer, digest, salt);
+        },
         headers: actor => signedHeaders(keys[actor], "POST", "/v1/trades", now, { signer: "dcl:marketplace", intent: "dcl:create-trade" }),
         async tick(uuid, _, active) {
           assert.ok(active() && uuid === id && !tick && !sent && !published);
@@ -183,8 +200,12 @@ for (const fault of ["listing", "bid", ...failures]) test("guarded order through
     if (pass) assert.equal((await run()).length, 1);
     else await assert.rejects(run());
     await assert.rejects(run());
-    const reached = pass || ["wrong status", "wrong head", "missing receipt", "wrong debit"].includes(fault);
+    const reached = pass || [...stale, "wrong status", "wrong head", "missing receipt", "wrong debit"].includes(fault);
     assert.equal(callerSign.mock.callCount(), Number(reached));
+    if (reached) assert.equal(boundOrder, true);
+    if (pass) for (const count of [0, 1]) for (const who of [a, b])
+      for (const fn of ["getNonce(address)", "signerSignatureIndex(address)"])
+        assert.ok(observed.has(count + toFunctionSelector(fn) + pad(who).slice(2)));
     assert.equal(sent, Number(reached));
     assert.equal(ownerSign.mock.callCount(), Number(!["bad nonce", "wrong recipient"].includes(fault)));
     assert.equal(posts, Number(!["bad nonce", "wrong recipient"].includes(fault)));
