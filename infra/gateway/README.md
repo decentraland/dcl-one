@@ -552,6 +552,7 @@ and with active readiness the API's time and the file server's separated by ` : 
 The scene storage server logs the connection's address and `-` for the referrer and the user agent.
 The public server logs the route of a Cast link only: a `-` stands for what follows `/cast/s/` and
 `/cast/stream-info/`, the query string included, in the request and in the referrer.
+The error log keeps nginx's own format, which names the whole request.
 With active readiness enabled the public log appends `request_id=<id>`. Match this field
 to the private `gateway dispatch` line to identify the API replica that handled a write.
 The gateway generates the ID, replaces any client-supplied `X-Gateway-Dispatch-Id`
