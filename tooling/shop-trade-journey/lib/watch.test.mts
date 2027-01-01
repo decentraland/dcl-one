@@ -9,7 +9,7 @@ import { SEPOLIA } from "./places.mts";
 import { rents } from "./stops.mts";
 import { emailRentNotice, rentChoices } from "./land.mts";
 import { confirmedAt } from "./shop.mts";
-import { checkOwner, checkRentPrice, checkRentTerms, justListedForRent, landOffSale, landSalePrice, afterSending, atRentPrice, observe, optionsCome, REMOVAL_MS, rentalPage, renterPage, sighting, soldAgain, watchAndReload, type OwnerView } from "./watch.mts";
+import { bidderPage, checkOwner, checkRentPrice, checkRentTerms, justListedForRent, landOffSale, landSalePrice, afterSending, atRentPrice, observe, optionsCome, REMOVAL_MS, rentalPage, renterPage, sighting, soldAgain, watchAndReload, type OwnerView } from "./watch.mts";
 
 const listed: OwnerView = { view: "token", ready: true, price: "1.5", actions: ["Edit price", "Remove from sale"] };
 const off = { ...listed, price: "", actions: ["Transfer", "Resell item"] };
@@ -23,6 +23,42 @@ const sample = async (at: (second: number) => OwnerView) => {
   await run;
   return { notes: notes.join(" "), shots };
 };
+
+describe("what the bidder sees after cancelling", () => {
+  const token = { contract: SEPOLIA_LAND, tokenId: "5" }, path = "/shop/token/" + SEPOLIA_LAND.toLowerCase() + "/5";
+  /** `stays`: which view still has its Cancel until `goneAt`. */
+  async function visit(stays: "Cancel bid" | "Cancel", goneAt: number) {
+    let now = 0;
+    const there = (what: string) => stays === what && now < goneAt;
+    const at = (o: { shown?: () => boolean; count?: () => number; button?: () => number; texts?: () => string[] } = {}): Record<string, unknown> => {
+      const shown = o.shown ?? (() => !!o.count?.());
+      return {
+        first() { return this; }, nth() { return at({ texts: o.texts }); }, filter() { return this; }, click: async () => {}, waitFor: async () => {},
+        locator: () => at({ texts: o.texts }), getByText: () => at({ shown: () => false }), getAttribute: async () => "true",
+        isVisible: async () => shown(), count: async () => o.count?.() ?? Number(shown()), allInnerTexts: async () => o.texts?.() ?? [],
+        getByRole: (role: string) => role === "cell" ? at({ texts: () => ["1 MANA"] }) : pressed(role === "button" ? o.button ?? (() => 0) : () => 0),
+      };
+    };
+    const pressed = (count: () => number): Record<string, unknown> => ({ first() { return this; }, or() { return this; }, locator() { return this; }, count: async () => count(), isVisible: async () => count() > 0, click: async () => {} });
+    const bid = at({ count: () => Number(there("Cancel bid")), button: () => Number(there("Cancel bid")) });
+    const offer = at({ count: () => Number(there("Cancel")), button: () => Number(there("Cancel")), texts: () => ["1 MANA"] });
+    const activity = { getByRole: () => at({ shown: () => true }), getByText: () => at({ shown: () => true }), locator: () => offer };
+    const page = {
+      url: () => "https://shop.example" + path, locator: () => at(), reload: async () => {}, goBack: async () => {},
+      getByRole: () => at({ shown: () => true }),
+      getByTestId: (id: string) => id === "shop-bid-row" ? bid : id === "shop-empty" ? at({ shown: () => true }) : activity,
+    };
+    confirmedAt.set(page as never, 0);
+    return bidderPage({ name: "B", address: "0x" + "b".repeat(40), page } as never, () => token, null, { now: () => now, pause: async (ms: number) => { now += ms; } })
+      .run({ note: () => {}, shot: async () => {} } as never);
+  }
+  it("takes a Cancel that stays as late in either view, and fails one that never goes away", async () => {
+    for (const view of ["Cancel bid", "Cancel"] as const) {
+      assert.match(String(await visit(view, 120_000)), /^Late: the page took 1\d\ds to show it$/, view);
+      await assert.rejects(visit(view, Infinity), view);
+    }
+  });
+});
 
 describe("what the renter sees", () => {
   const notice = "You are renting this parcel until December 31, 2026.";

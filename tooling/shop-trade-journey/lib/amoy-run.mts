@@ -60,7 +60,8 @@ export function loginFailure(error: unknown): string {
   const { name, message } = error instanceof Error ? error : new Error();
   if (/^email-[a-z-]+$/.test(message)) return message;
   if (message.startsWith("the page refuses the address")) return "the login page refused the address";
-  return name === "TimeoutError" ? "a page or the code took too long" : "another error, " + name;
+  if (/^no code came to the inbox in \d+ s$/.test(message)) return "the sign-in code did not arrive";
+  return name === "TimeoutError" ? "a page took too long" : "another error, " + name;
 }
 
 // Keep private inputs and browser errors out of the steps, the report and the log.
@@ -117,14 +118,21 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
     await chain.check();
     report.phase = "isolated email login";
     let session = "";
+    // The browser only sees a request that was cut, so a failed check is kept here.
+    let refusal: Refused | undefined;
     const enter = () => login(mail, async (address, token) => {
-      need(address.toLowerCase() === t.account.toLowerCase(), "login account");
-      await chain.check();
+      try {
+        need(address.toLowerCase() === t.account.toLowerCase(), "login account");
+        await chain.check();
+      } catch (error) {
+        if (error instanceof Refused) refusal = error;
+        throw error;
+      }
       session = token;
     });
     // Nothing can be bought before the login, so one that fails is tried once more. A failed check is not.
     const failed = (error: unknown) => {
-      if (error instanceof Refused) throw error;
+      if (refusal || error instanceof Refused) throw refusal ?? error;
       history.steps.get("start")!.notes.push("Login failed: " + loginFailure(error));
       save();
     };

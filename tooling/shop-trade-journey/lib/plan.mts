@@ -20,9 +20,9 @@ type Funded = Who | typeof MAKER;
 /** The gas of each kind of call, usual and high, and whether the usual was read from receipts of these runs. */
 const GAS = {
   "send POL": [21_000, 21_000, true], "send MANA": [48_600, 66_600, true],
-  "relayed: allow MANA": [82_700, 100_700, true], "relayed: allow items": [94_500, 112_500, true], "relayed: disallow": [60_400, 72_600, true],
+  "relayed: allow MANA": [82_700, 100_700, true], "relayed: allow items": [94_500, 120_000, true], "relayed: disallow": [60_400, 72_600, true],
   "relayed: buy new": [380_600, 416_500, true], "relayed: buy two new": [597_000, 640_000, false], "relayed: buy a listed new item": [480_000, 560_000, false],
-  "relayed: buy a token": [457_000, 489_000, true], "relayed: cancel": [95_300, 113_200, true], "relayed: transfer": [174_000, 185_000, true],
+  "relayed: buy a token": [457_000, 489_000, true], "relayed: cancel": [95_300, 120_000, true], "relayed: transfer": [174_000, 185_000, true],
   "buy new": [349_700, 420_000, true], "buy two new": [565_000, 620_000, false], "take a listing or an offer": [424_400, 434_200, true],
   "relayed: pay with Credits": [677_000, 780_000, true], "relayed: pay for two with Credits": [893_000, 1_000_000, false], "pay with Credits": [480_000, 580_000, false],
   "allow MANA": [46_000, 60_000, false], "allow items": [47_000, 60_000, false], "disallow": [30_000, 50_000, false], "cancel": [72_000, 100_000, false], "transfer": [158_000, 185_000, true],
@@ -33,7 +33,7 @@ const GAS = {
 } as const satisfies Record<string, readonly [number, number, boolean]>;
 type Gas = keyof typeof GAS;
 /** The high figure: a first permission or a cancellation often takes it, and a forecast must not fall short. */
-export const gasUnits = (action: "allow MANA" | "allow items" | "disallow" | "buy new" | "buy two new" | "buy a token" | "cancel" | "transfer") =>
+export const gasUnits = (action: "allow MANA" | "allow items" | "disallow" | "buy new" | "buy two new" | "buy a token" | "cancel" | "transfer" | "pay with Credits" | "pay for two with Credits") =>
   GAS[`relayed: ${action}`][1];
 
 /** `part`: what it is for. `spare`: sent only when the relay refuses the one before it. */

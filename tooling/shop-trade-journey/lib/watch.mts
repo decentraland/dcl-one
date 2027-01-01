@@ -308,7 +308,7 @@ async function follow(page: Page, path: string, s: Capture, destination: string)
 }
 
 /** The bidder's row on the Made tab and the same offer on its token. */
-export function bidderPage(x: Person, token: () => Token, price: string | null): Step {
+export function bidderPage(x: Person, token: () => Token, price: string | null, time = clock): Step {
   return {
     name: `${x.name} checks the ${price ? price + " MANA offer" : "cancelled offer"} in My items and on the token without reloading and after reloading`,
     part: "then", actor: x.name, onFailure: "goes on",
@@ -316,7 +316,7 @@ export function bidderPage(x: Person, token: () => Token, price: string | null):
       const { page } = x;
       const t = token();
       const path = pathFor(t);
-      const late = afterSending(page, t, !price);
+      const late = afterSending(page, t, !price, time);
       const land = [SEPOLIA_LAND, SEPOLIA_ESTATES].some((contract) => lower(t.contract) === contract);
       const row = page.getByTestId("shop-bid-row").filter({ has: page.locator(`a[href="${path}" i]`) });
       const made = page.getByRole("tab", { name: /^Made/ });
@@ -343,7 +343,7 @@ export function bidderPage(x: Person, token: () => Token, price: string | null):
           leftover,
           shown: ready ? `${count} matching rows, ${amount ?? "no price"}, ${cancel ? "Cancel bid" : cancelled ? "Cancelled" : "no action"}` : "Waiting for bids",
         };
-      }, s, "offers made", clock, late.options);
+      }, s, "offers made", time, late.options);
       if (price && await row.count()) await follow(page, path, s, "the token");
       else {
         s.note("Used Back to return to the token");
@@ -367,7 +367,7 @@ export function bidderPage(x: Person, token: () => Token, price: string | null):
           leftover,
           shown: loaded ? `${count} offers from ${x.name}, ${amount ?? "no price"}` : "Waiting for the token's offers",
         };
-      }, s, "token offers", clock, late.options));
+      }, s, "token offers", time, late.options));
       if (failures.length) throw new Error(failures.join(". "));
       return late.said();
     },

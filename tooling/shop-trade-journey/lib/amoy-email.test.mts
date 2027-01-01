@@ -78,14 +78,14 @@ test("all paid plans bound relay calls and quote the 70 gwei cost", () => {
     assert.equal(cap.forecast, BigInt(cap.gas) * 70_000_000_000n);
     assert.equal(amoyPlan(id).testPacks, Number(["UC-04e", "UC-07k"].includes(id)));
   }
-  assert.equal(amoyPlan("UC-02b").gas, 677000);
-  assert.equal(amoyPlan("UC-07k").gas, 893000);
-  assert.equal(amoyPlan("UC-07k").polAt70Gwei, "0.06251");
+  assert.equal(amoyPlan("UC-02b").gas, 780_000);
+  assert.equal(amoyPlan("UC-07k").gas, 1_000_000);
+  assert.equal(amoyPlan("UC-07k").polAt70Gwei, "0.07");
 });
 
 test("no forecast falls short of the gas that relayed calls took", () => {
   const took = { "UC-04e": 553_378, "UC-07h": 593_990, "UC-13f": 112_465, "UC-14c": 113_195, "UC-15c": 95_255, "UC-18c": 466_793, "UC-20e": 173_278, "UC-21f": 60_420 };
-  for (const [id, gas] of Object.entries(took)) assert.ok(limits[id].gas >= gas && limits[id].gas < gas * 1.3, id);
+  for (const [id, gas] of Object.entries(took)) assert.ok(limits[id].gas >= gas && limits[id].gas < gas * 1.45, id);
 });
 
 test("rejects a wrong chain, account, contract, spender, permission, method, nonce or session before calling the signer", async () => {
@@ -1621,6 +1621,7 @@ test("a paid run releases its lock only when it settled or sent nothing", async 
       ["gas", false, false, "blocked — gas price"],
       ["login", false, false, "blocked — isolated email login"],
       ["gas at login", false, false, "blocked — gas price"],
+      ["login of another account", false, false, "blocked — login account"],
       ["login once", true, false, "passed"],
       ["lost reply", false, true, "reconcile — no relay reply for revoke"],
       ["wrong balance", false, true, "reconcile"],
@@ -1674,7 +1675,8 @@ test("a paid run releases its lock only when it settled or sent nothing", async 
         const login = async (_mail: unknown, check: (address: Hex, session: string) => Promise<void>) => {
           logins++;
           if (mode === "login" || mode === "login once" && logins === 1) throw new Error("no code 123456 for tests+amoy@example.com");
-          await check(from, "session");
+          // The browser hides why a request was cut.
+          await check(mode === "login of another account" ? zeroAddress : from, "session").catch(() => { throw new Error("the page never got an answer"); });
           return { address: from, storage: undefined };
         };
         const env = { E2E_AMOY_CASE: file, E2E_INBOX_ADDRESS: "tests@example.com", E2E_INBOX_USER: "tests", E2E_INBOX_PASSWORD: "example", E2E_INBOX_HOST: "mail.example.com" };
@@ -1686,9 +1688,9 @@ test("a paid run releases its lock only when it settled or sent nothing", async 
         assert.ok(String(last.error ?? last.notes.at(-1) + " passed").includes(says), mode + ": " + (last.error ?? last.notes.at(-1)));
         assert.equal(existsSync(join(claimed, "amoy-pending")), locked, mode);
         if (mode === "stopped while the relay sends") assert.equal(report.actions.revoke.hash, hash);
-        assert.equal(closed, !["gas", "gas at login", "login"].includes(mode), mode);
+        assert.equal(closed, !mode.startsWith("gas") && !["login", "login of another account"].includes(mode), mode);
         // A failed login is tried once more, and says why without the address or the code. A failed check ends the run.
-        assert.equal(logins, mode === "gas" ? 0 : mode.startsWith("login") ? 2 : 1, mode);
+        assert.equal(logins, mode === "gas" ? 0 : ["login", "login once"].includes(mode) ? 2 : 1, mode);
         assert.equal(JSON.stringify(report).split("Login failed: another error, Error").length - 1, mode === "login" ? 2 : mode === "login once" ? 1 : 0, mode);
         assert.ok(!/123456|@example/.test(JSON.stringify(report)), mode);
         // Neither a pass nor a block makes the attempt available again.
@@ -1725,8 +1727,8 @@ test("the other person's trade is shown by the Shop before its page is opened", 
 test("a failed login is named without what the browser quotes", async () => {
   const { loginFailure } = await import("./amoy-run.mts");
   const late = Object.assign(new Error("waiting for tests@example.com 123456"), { name: "TimeoutError" });
-  assert.deepEqual([new Error("email-login-refused"), new Error("the page refuses the address: tests@example.com"), late, "text"].map(loginFailure),
-    ["email-login-refused", "the login page refused the address", "a page or the code took too long", "another error, Error"]);
+  assert.deepEqual([new Error("no code came to the inbox in 120 s"), new Error("email-login-refused"), new Error("the page refuses the address: tests@example.com"), late, "text"].map(loginFailure),
+    ["the sign-in code did not arrive", "email-login-refused", "the login page refused the address", "a page took too long", "another error, Error"]);
 });
 
 test("a visitor who isn't signed in finds what buys under its own name", async () => {
