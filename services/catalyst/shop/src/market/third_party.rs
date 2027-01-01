@@ -2524,14 +2524,7 @@ mod tests {
     #[tokio::test]
     async fn a_silent_endpoint_is_waited_for_once() {
         use axum::routing::post;
-        let arrived = Arc::new(tokio::sync::Notify::new());
-        let arrival = arrived.clone();
-        let silent = post(async move || {
-            arrival.notify_one();
-            std::future::pending::<()>().await
-        });
-        let rpc = serve(axum::Router::new().route("/", silent)).await;
-        let state = state_with(with_rpcs(&format!("80002={rpc}")));
+        let mut state = state_with(crate::market::Settings::for_tests());
         let (items, mappings) = linked_to(&[PLAIN_721]);
         let items: Vec<&LinkedItem> = items.iter().collect();
         for (unchecked, waits) in [
@@ -2539,6 +2532,16 @@ mod tests {
             (Unchecked::Shown, Duration::ZERO),
             (Unchecked::Refused, RPC_TIMEOUT),
         ] {
+            // An endpoint for each check: a late request of another one would
+            // stop the clock too early.
+            let arrived = Arc::new(tokio::sync::Notify::new());
+            let arrival = arrived.clone();
+            let silent = post(async move || {
+                arrival.notify_one();
+                std::future::pending::<()>().await
+            });
+            let rpc = serve(axum::Router::new().route("/", silent)).await;
+            Arc::get_mut(&mut state).unwrap().settings = with_rpcs(&format!("80002={rpc}"));
             let asked = tokio::time::Instant::now();
             let mut check = std::pin::pin!(confirm_linked_items(
                 &state, OWNER, &items, &mappings, unchecked
