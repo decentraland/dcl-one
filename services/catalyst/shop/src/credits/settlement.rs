@@ -2324,6 +2324,55 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), read);
     }
 
+    /// A refusal that the chain answered is kept too, by each of the checks.
+    #[tokio::test]
+    async fn the_gate_keeps_a_refusal_of_the_chain() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        // A paused manager that allows nothing.
+        let answer = move |axum::Json(req): axum::Json<serde_json::Value>| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move {
+                let paused = hex::encode(ICreditsManager::pausedCall::SELECTOR);
+                let yes = req["params"][0]["data"] == format!("0x{paused}");
+                let result = if req["method"] == "eth_chainId" {
+                    "0x89".to_owned()
+                } else {
+                    format!("0x{}", hex::encode(yes.abi_encode()))
+                };
+                axum::Json(
+                    serde_json::json!({ "jsonrpc": "2.0", "id": req["id"], "result": result }),
+                )
+            }
+        };
+        let app = axum::Router::new().route("/", axum::routing::post(answer));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let chain = ChainComponent::new(
+            crate::http::Outbound::for_tests(),
+            &url,
+            Duration::from_secs(10),
+        );
+        let gate = ChainGate::new(Arc::new(chain), 137);
+        let any = Address::repeat_byte(0x71);
+        let refusals = async || {
+            [
+                gate.check(any, any).await.unwrap_err(),
+                gate.check_publication(any, any, any).await.unwrap_err(),
+                gate.check_name_route(any, any, any, any).await.unwrap_err(),
+            ]
+        };
+        let first = refusals().await;
+        let why = ["is paused", "allow createCollection", "allow execute on"];
+        for (refusal, why) in first.iter().zip(why) {
+            assert!(refusal.contains(why), "{refusal}");
+        }
+        let read = calls.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(refusals().await, first);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), read);
+    }
+
     async fn name_route_verdict(c: NameChain) -> Result<(), String> {
         let url = serve_names(c.clone()).await;
         let chain = Arc::new(ChainComponent::new(
