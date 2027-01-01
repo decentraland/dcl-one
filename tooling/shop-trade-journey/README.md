@@ -932,3 +932,30 @@ reads use the local fork. Unexpected external requests stop the run.
 
 Leave wallet, inbox and signer settings unset. Use the same private capture
 precautions as for UC-01a. Neither a real login nor a remote purchase is counted.
+
+### Local checks for signed trades
+
+The browser-free guard checks use `local.mts --prove-11b` for a listing and
+`local.mts --prove-18a` for an offer, with the same revision, cache and exclusion
+arguments as `--prove-relay`. Neither check counts as a browser journey.
+
+These checks need more pinned state than the purchase cache contains. The
+`uc-01h-reads.mts amoy --trades` manifest and the separate
+`prepare-cache.mts amoy "$CACHE" --trades` command cover only the code, balance
+and nonce of MarketplaceV5 and RoyaltiesManager. The command accepts one
+keyless provider on standard input and checks the pin before and after the
+reads. A missing slot stops the offline run. Full fork coverage and the gas
+measurement are pending.
+
+Setup issues one copy to A and grants the marketplace permission to transfer
+that copy and spend B's MANA. Both accounts end setup with nonce 1 and zero
+POL. The guard checks those values again after the relay pays. The same
+isolation and fresh-account requirements as the Store proof apply.
+
+The Shop must store exactly one signed trade. The guard checks its ID and
+contents, advances the local clock by mining one empty block and publishes
+the indexes before accepting the trade. A single packed relay call has a
+provisional ceiling of 460,000 gas at up to 1.25 gwei. The guard checks the
+receipt, transfers, fee and royalty, then requires the indexed trade to be
+sold. Forced publication measures no index delay. The private journal includes
+the native account baseline, trade ID, signature hash and clock checkpoints.

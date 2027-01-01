@@ -258,7 +258,7 @@ fn local_market(port: u16, purchase: bool, picture: bool, links: &str) -> market
     if picture {
         cfg.item_image_base_url = Some(String::new());
     }
-    // This node owns its empty trade book. Restrict HTTP access to reads below.
+    // This node owns its trade book. The outer routes restrict each write.
     cfg.data_writes_enabled = true;
     cfg.eth_rpc_url = Some(eth.clone());
     cfg.polygon_rpc_url = Some(amoy.clone());
@@ -299,37 +299,78 @@ async fn book_size(pool: &sqlx::PgPool, count: i64) -> anyhow::Result<()> {
 
 fn trade_route(app: axum::Router, pool: sqlx::PgPool, proof: Option<String>) -> axum::Router {
     let proof = Arc::new(tokio::sync::Mutex::new(proof));
-    app.layer(axum::middleware::from_fn(move |mut req: axum::extract::Request, next: axum::middleware::Next| {
-        let pool=pool.clone();
-        let proof=proof.clone();
-        async move {
-            use axum::http::{Method,StatusCode};
-            if req.method()!=Method::POST || req.uri().path()!="/shop-api/v1/trades" {
-                return Ok(next.run(req).await);
-            }
-            let mut slot = proof.try_lock().map_err(|_|StatusCode::FORBIDDEN)?;
-            if req.uri().authority().is_some() || req.uri().query().is_some() || slot.is_none()
-                || req.headers().get_all("x-local-proof").iter().count()!=1
-                || req.headers_mut().remove("x-local-proof").as_ref().and_then(|v|v.to_str().ok())!=slot.as_deref() {
-                return Err(StatusCode::FORBIDDEN);
-            }
-            slot.take();
-            let (parts,body)=req.into_parts();
-            let bytes=axum::body::to_bytes(body,8192).await.map_err(|_|StatusCode::PAYLOAD_TOO_LARGE)?;
-            book_size(&pool,0).await.map_err(|_|StatusCode::SERVICE_UNAVAILABLE)?;
-            let res=next.run(axum::extract::Request::from_parts(parts,axum::body::Body::from(bytes))).await;
-            if res.status()!=StatusCode::CREATED { return Ok(res); }
-            book_size(&pool,1).await.map_err(|_|StatusCode::SERVICE_UNAVAILABLE)?;
-            let (parts,body)=res.into_parts();
-            let bytes=axum::body::to_bytes(body,8192).await.map_err(|_|StatusCode::SERVICE_UNAVAILABLE)?;
-            let row:serde_json::Value=serde_json::from_slice(&bytes).map_err(|_|StatusCode::SERVICE_UNAVAILABLE)?;
-            let id=row["data"]["id"].as_str().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-            let found=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM shop.trades WHERE id::text=$1 AND mirrored_from IS NULL)")
-                .bind(id).fetch_one(&pool).await.map_err(|_|StatusCode::SERVICE_UNAVAILABLE)?;
-            if !found {return Err(StatusCode::SERVICE_UNAVAILABLE);}
-            Ok(axum::response::Response::from_parts(parts,axum::body::Body::from(bytes)))
-        }
+    app.layer(axum::middleware::from_fn(move |req, next| {
+        store_trade(req, next, pool.clone(), proof.clone())
     }))
+}
+
+async fn store_trade(
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+    pool: sqlx::PgPool,
+    proof: Arc<tokio::sync::Mutex<Option<String>>>,
+) -> Result<axum::response::Response, axum::http::StatusCode> {
+    use axum::http::{Method, StatusCode};
+    if req.method() != Method::POST || req.uri().path() != "/shop-api/v1/trades" {
+        return Ok(next.run(req).await);
+    }
+    let mut slot = proof.try_lock().map_err(|_| StatusCode::FORBIDDEN)?;
+    if req.uri().authority().is_some()
+        || req.uri().query().is_some()
+        || slot.is_none()
+        || req.headers().get_all("x-local-proof").iter().count() != 1
+        || req
+            .headers_mut()
+            .remove("x-local-proof")
+            .as_ref()
+            .and_then(|v| v.to_str().ok())
+            != slot.as_deref()
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    slot.take();
+    let (parts, body) = req.into_parts();
+    let bytes = axum::body::to_bytes(body, 8192)
+        .await
+        .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+    book_size(&pool, 0)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let res = next
+        .run(axum::extract::Request::from_parts(
+            parts,
+            axum::body::Body::from(bytes),
+        ))
+        .await;
+    if res.status() != StatusCode::CREATED {
+        return Ok(res);
+    }
+    book_size(&pool, 1)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let (parts, body) = res.into_parts();
+    let bytes = axum::body::to_bytes(body, 8192)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let row: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let id = row["data"]["id"]
+        .as_str()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let found = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM shop.trades WHERE id::text=$1 AND mirrored_from IS NULL)",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if !found {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    Ok(axum::response::Response::from_parts(
+        parts,
+        axum::body::Body::from(bytes),
+    ))
 }
 
 #[tokio::main(worker_threads = 2)]
@@ -993,7 +1034,7 @@ mod trade_tests {
                     )?;
                     let data = stored["data"].as_object_mut().context("missing trade")?;
                     ensure!(
-                        data.remove("status").is_some() && stored == row,
+                        data.remove("status") == Some(json!("unknown")) && stored == row,
                         "different stored trade"
                     );
                     assert_eq!(

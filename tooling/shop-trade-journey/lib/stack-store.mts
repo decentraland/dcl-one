@@ -9,7 +9,7 @@ import { hex, pins, type Network, type replay } from "./stack-cache.mts";
 export type Rpc = (method: string, params: unknown[]) => Promise<unknown>;
 export const word = (n: number | bigint) => toHex(n, { size: 32 });
 const registry = new URL("../../../services/catalyst/shop/src/evm/addresses.json", import.meta.url);
-export const { Committee: committee, CollectionStore: store, RaritiesWithOracle: rarities } =
+export const { Committee: committee, CollectionStore: store, RaritiesWithOracle: rarities, RoyaltiesManager: royalties } =
   JSON.parse(readFileSync(registry, "utf8")).amoy as Record<string, Hex>;
 // The Amoy factory proxy code hash in the Builder network registry.
 const bytecodeHash = "0xe8aa6287567a0945907cc65108e8b18ba8cd8bff5675eb3b3d405125525ed1cf";

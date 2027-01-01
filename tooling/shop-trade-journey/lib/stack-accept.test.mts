@@ -1,0 +1,184 @@
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { type Hex, maxUint256, toFunctionSelector, concat, decodeFunctionData, encodeFunctionData, hashTypedData, keccak256, pad, toEventSelector, toHex, zeroHash } from "viem";
+import { CALLS } from "./asked.mts";
+import { one, relayData } from "./amoy-intent.mts";
+import { AMOY } from "./places.mts";
+import { walletDeadline, walletDraft } from "./stack-intent.mts";
+import { signedHeaders } from "./signed.mts";
+import { royalties } from "./stack-store.mts";
+import { Lifetime } from "./stack-life.mts";
+import { gateway } from "./stack-gateway.mts";
+import { terms, inspectRelay, writeGate } from "./stack-send.mts";
+import { acceptance, movements, traded } from "./stack-accept.mts";
+
+const fresh = () => privateKeyToAccount(generatePrivateKey());
+const now = new Date(2027, 0, 3, 10).getTime();
+const word = (n: bigint) => toHex(n, { size: 32 });
+
+for (const id of ["UC-11b", "UC-18a"] as const) test(id + " only accepts this signature, beneficiary, packed form and price", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const a = fresh(), b = fresh(), relay = fresh(), collection = fresh().address;
+  const [owner, caller] = id === "UC-11b" ? [a, b] : [b, a];
+  const order = { ...terms(owner.address, collection), other: caller.address, token: "1", id };
+  const make = (salt: Hex) => walletDraft(order, id === "UC-11b" ? "list" : "offer", String(now / 1000), salt, walletDeadline());
+  const draft = make(word(1n));
+  const sig = await owner.signTypedData(draft.typed as never);
+  const proof = await acceptance(order, draft, draft.post(sig));
+  const call = decodeFunctionData({ abi: CALLS, data: proof.data });
+  assert.ok(call.functionName === "accept");
+  const [item] = call.args[0];
+  const other = await owner.signTypedData(make(word(2n)).typed as never);
+  const { signature } = draft.post(other);
+  for (const changed of [{ ...item, signature }, { ...item, sent: [{ ...item.sent[0], beneficiary: owner.address }] }])
+    await assert.rejects(proof.check(encodeFunctionData({ abi: CALLS, functionName: "accept", args: [[changed]] })));
+  await assert.rejects(proof.check(concat([proof.data, "0x00"])));
+  const meta = await caller.signTypedData(proof.typed as never);
+  for (const fault of ["none", "gas", "fee", "nonce", "split", "caller"]) {
+    const data = relayData(fault === "caller" ? owner.address : caller.address, proof.data, meta, fault !== "split");
+    const raw = await relay.signTransaction({ type: "eip1559", chainId: 80002, gas: fault === "gas" ? 460001n : 460000n,
+      maxPriorityFeePerGas: 1000000000n, maxFeePerGas: fault === "fee" ? 1250000001n : 1000000000n, nonce: Number(fault === "nonce"), to: AMOY.marketplace, data });
+    const check = inspectRelay(raw, relay.address, 0, meta, proof);
+    if (fault === "none") assert.equal((await check).hash, keccak256(raw));
+    else await assert.rejects(check);
+  }
+  const transfer = toEventSelector("Transfer(address,address,uint256)");
+  const collector = fresh().address, creator = fresh().address;
+  const rates = { collector, creator, fee: 10000n, royalty: 15000n };
+  const mana = (to: Hex, amount: bigint) => ({ address: AMOY.mana, topics: [transfer, pad(b.address), pad(to)], data: word(amount) });
+  const nft = { address: collection, topics: [transfer, pad(a.address), pad(b.address), word(1n)], data: "0x" };
+  const event = { address: AMOY.marketplace, topics: [traded, pad(caller.address), keccak256(sig), hashTypedData(draft.typed as never)] };
+  const logs = [event, nft, mana(collector, one / 100n), mana(creator, one * 15n / 1000n), mana(a.address, one * 975n / 1000n)];
+  const verify = (values: unknown[]) => movements(values as never, order, rates, proof);
+  verify(logs);
+  for (const bad of [logs.slice(1), [...logs, nft], [...logs, event], [...logs, mana(a.address, 1n)],
+    [event, nft, mana(relay.address, one)], [nft, { ...event, topics: [...event.topics.slice(0, 3), zeroHash] }, ...logs.slice(2)],
+    [event, nft, mana(a.address, one)], [...logs.slice(0, -1), mana(a.address, 1n)]]) assert.throws(() => verify(bad));
+});
+
+const failures = ["lost", "id only", "changed", "bad read", "no row", "unknown", "bad publication", "bad nonce", "wrong status",
+  "missing receipt", "wrong head", "wrong debit"];
+for (const fault of ["listing", "bid", ...failures]) test("guarded order through the gateway / " + fault, async t => {
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const root = mkdtempSync(join(tmpdir(), "accept-"));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const keys = { a: generatePrivateKey(), b: generatePrivateKey() };
+  const seller = privateKeyToAccount(keys.a), buyer = privateKeyToAccount(keys.b), relay = fresh();
+  const a = seller.address, b = buyer.address, creator = fresh().address, collector = fresh().address;
+  const collection = fresh().address, bid = fault === "bid";
+  const caller = bid ? a : b, id = crypto.randomUUID();
+  const ownerSign = t.mock.method(bid ? buyer : seller, "signTypedData");
+  const callerSign = t.mock.method(bid ? seller : buyer, "signTypedData");
+  const { mana, marketplace: market } = AMOY;
+  const head = word(5n), fee = 1000000000n, gas = 330000n;
+  let sent = 0, tick = 0, published = 0, posts = 0, txHash: Hex, input: Hex;
+  let row: ReturnType<ReturnType<typeof walletDraft>["post"]>;
+  const read = async (method: string, args: unknown[]) => {
+    switch (method) {
+      case "eth_blockNumber": return toHex(10 + tick + sent);
+      case "eth_getTransactionCount": return toHex(sent);
+      case "eth_getBalance": return toHex(one - gas * fee * BigInt(sent) + BigInt(sent && fault === "wrong debit"));
+      case "eth_call": {
+        const { data } = args[0] as { data: Hex };
+        for (const [fn, value] of Object.entries({
+          "signerSignatureIndex(address)": 0n, "contractSignatureIndex()": 3n,
+          "getNonce(address)": BigInt(fault === "bad nonce" || (sent && data.endsWith(caller.slice(2)))),
+          "ownerOf(uint256)": BigInt(sent ? b : a), "balanceOf(address)": sent ? 0n : one,
+          "isApprovedForAll(address,address)": 1n, "allowance(address,address)": maxUint256,
+          "manaAddress()": BigInt(mana), "royaltiesManager()": BigInt(royalties), "feeCollector()": BigInt(collector),
+          "feeRate()": 10000n, "royaltiesRate()": 15000n,
+        })) if (data.startsWith(toFunctionSelector(fn))) return word(value);
+        throw Error("Unexpected call");
+      }
+      case "eth_getBlockByNumber": return { hash: fault === "wrong head" ? zeroHash : head, transactions: [txHash] };
+      case "eth_getTransactionByHash": return { hash: txHash, blockHash: head, blockNumber: "0xc", input, nonce: "0x0",
+        to: market.toLowerCase(), from: relay.address.toLowerCase() };
+      case "eth_getTransactionReceipt": {
+        if (fault === "missing receipt") return null;
+        const transfer = toEventSelector("Transfer(address,address,uint256)");
+        const payment = (who: Hex, amount: bigint) => ({ address: mana, topics: [transfer, pad(b), pad(who)], data: word(amount) });
+        const digest = hashTypedData(ownerSign.mock.calls[0].arguments[0] as never);
+        return { transactionHash: txHash, status: "0x1", blockHash: head, blockNumber: "0xc",
+          to: market.toLowerCase(), from: relay.address.toLowerCase(), gasUsed: toHex(gas), effectiveGasPrice: toHex(fee),
+          logs: [{ address: market, topics: [traded, pad(caller), keccak256(row.signature), digest] },
+            { address: collection, topics: [transfer, pad(a), pad(b), word(1n)], data: "0x" },
+            payment(a, one * 975n / 1000n), payment(creator, one * 15n / 1000n), payment(collector, one / 100n)] };
+      }
+      default: throw Error("Unexpected read");
+    }
+  };
+  const life = new Lifetime();
+  await life.run(async () => {
+    const firstPass = word(1n).slice(2), publication = word(2n).slice(2);
+    const gate = await writeGate(life, {
+      root, buyer, collection, relay: relay.address, verify: async () => {}, read, publication,
+      trade: { ticket: "trade", firstPass, deadline: walletDeadline(), id: bid ? "UC-18a" : "UC-11b", creator, seller,
+        headers: actor => signedHeaders(keys[actor], "POST", "/v1/trades", now, { signer: "dcl:marketplace", intent: "dcl:create-trade" }),
+        async tick(uuid, _, active) {
+          assert.ok(active() && uuid === id && !tick && !sent && !published);
+          tick++;
+          return 11n;
+        } },
+      async send(raw) {
+        assert.equal(readFileSync(join(root, "relay-0"), "utf8").trim() === keccak256(raw), true);
+        sent++;
+        return txHash = keccak256(raw);
+      },
+    });
+    const api = createServer(async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const reply = (data: unknown, status = 200) => { res.writeHead(status).end(JSON.stringify(data)); };
+      if (req.url === "/contracts/addresses.json")
+        return reply({ amoy: { MANAToken: mana, MarketplaceV5: market, RoyaltiesManager: royalties } });
+      if (req.url === "/shop-api/v1/trades") {
+        posts++;
+        row = { ...JSON.parse(body), contract: market, createdAt: now, id };
+        if (fault === "lost") return res.destroy();
+        if (fault === "changed") row = { ...row, ["signature"]: zeroHash };
+        return reply({ ok: true, data: fault === "id only" ? { id } : row }, 201);
+      }
+      if (req.url === "/shop-api/v1/trades/" + id) {
+        if (fault === "no row") return reply({}, 404);
+        const status = !published || fault === "unknown" ? "unknown" : sent && fault !== "wrong status" ? "sold" : "open";
+        return reply({ ok: true, data: { ...row, status, ...(fault === "bad read" && { received: [] }) } });
+      }
+      if (req.url === "/local/publish") {
+        assert.equal(req.headers["x-local-proof"], published ? publication : firstPass);
+        assert.equal(++published, tick + sent);
+        return reply(JSON.parse(body), fault === "bad publication" ? 503 : 200);
+      }
+      const [to, data] = JSON.parse(body).transactionData.params;
+      input = data;
+      const raw = await relay.signTransaction({ type: "eip1559", chainId: 80002, gas: 450000n, maxFeePerGas: fee,
+        maxPriorityFeePerGas: fee, nonce: 0, to, data });
+      const result = await fetch("http://127.0.0.1:" + gate.port + "/" + gate.ticket, {
+        method: "POST", body: JSON.stringify({ jsonrpc: "2.0", method: "eth_sendRawTransaction", params: [raw], id: 1 }),
+      });
+      await result.body?.cancel();
+      reply({ ok: true, txHash }, result.status);
+    }).listen(0, "127.0.0.1");
+    await once(api, "listening");
+    life.own(() => { api.close(); api.closeAllConnections(); });
+    const bound = api.address();
+    assert.ok(bound && typeof bound !== "string");
+    const port = await gateway(life, root, 0, bound.port, undefined, "test", gate);
+    const run = () => gate.run(port, bound.port);
+    const pass = !failures.includes(fault);
+    if (pass) assert.equal((await run()).length, 1);
+    else await assert.rejects(run());
+    await assert.rejects(run());
+    const reached = pass || ["wrong status", "wrong head", "missing receipt", "wrong debit"].includes(fault);
+    assert.equal(callerSign.mock.callCount(), Number(reached));
+    assert.equal(sent, Number(reached));
+    assert.equal(ownerSign.mock.callCount(), Number(fault !== "bad nonce"));
+    assert.equal(posts, Number(fault !== "bad nonce"));
+    assert.equal(tick, Number(reached || fault === "unknown" || fault === "bad publication"));
+  });
+});

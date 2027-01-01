@@ -51,7 +51,7 @@ export function readStored(reply: unknown, post: TradePost) {
   requireTrade(uuid.test(id) && Number.isSafeInteger(createdAt) && Math.abs(Date.now() - createdAt) < 90_000);
   const data = { ...post, id, createdAt, contract: AMOY.marketplace };
   same(reply, { ok: true, data });
-  return { id, check(value: unknown, status: "open" | "sold") {
+  return { id, check(value: unknown, status: "unknown" | "open" | "sold") {
     same(value, { ok: true, data: { ...data, status } });
   } };
 }

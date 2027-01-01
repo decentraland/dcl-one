@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { keccak256, zeroHash, toHex, type Hex } from "viem";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { draft } from "./amoy-intent.mts";
@@ -63,7 +63,7 @@ for (const action of ["list", "offer"] as const) test("exact local wallet " + ac
   assert.throws(() => walletDeadline());
 });
 
-for (const fault of ["none", "early", "future", "wrong height", "wrong parent", "nonempty", "wrong time", "lost reply", "late"])
+for (const fault of ["none", "early", "future", "wrong height", "wrong parent", "nonempty", "wrong time", "lost reply", "journal", "concurrent", "late"])
 test("one journaled empty block / " + fault, async t => {
   t.mock.timers.enable({ apis: ["Date"], now });
   const root = mkdtempSync(join(tmpdir(), "tick-"));
@@ -81,8 +81,11 @@ test("one journaled empty block / " + fault, async t => {
     if (fault === "lost reply") throw Error();
   }, time => slots.push(time), () => fault !== "early" && !(fault === "late" && calls.length === 1));
   const id = crypto.randomUUID();
-  if (fault === "none") {
-    assert.equal(await tick(id, stamp), 2n);
+  if (fault === "journal") writeFileSync(join(root, "trade-clock-reserved"), "");
+  if (fault === "none" || fault === "concurrent") {
+    const first = tick(id, stamp);
+    if (fault === "concurrent") await assert.rejects(tick(id, stamp));
+    assert.equal(await first, 2n);
     assert.deepEqual(calls, ["evm_setNextBlockTimestamp", "evm_mine"]);
     assert.deepEqual(slots, [stamp, stamp + 1]);
     assert.equal(JSON.parse(readFileSync(join(root, "trade-clock-mined"), "utf8")).hash, after.hash);
@@ -90,7 +93,7 @@ test("one journaled empty block / " + fault, async t => {
   const count = calls.length;
   await assert.rejects(tick(id, stamp));
   assert.equal(calls.length, count);
-  if (["early", "future"].includes(fault)) assert.equal(count, 0);
+  if (["early", "future", "journal"].includes(fault)) assert.equal(count, 0);
   if (["late", "lost reply"].includes(fault)) assert.equal(count, 1);
 });
 
@@ -123,15 +126,18 @@ test("the trade gateway forwards only the exact signed POST, once", async t => {
     const read = async () => ++reads;
     const rpc = await endpoint(life, { amoy: read, sepolia: read });
     const port = await gateway(life, root, rpc, target.port, undefined, "test", gate as never);
-    const call = (path: string, method = "POST", body = "{}") => new Promise<number | undefined>((resolve,reject) => {
+    const call = (path: string, method = "POST", body = "{}", extra = {}) => new Promise<number | undefined>((resolve,reject) => {
       const req = request({ host: "127.0.0.1", port, path, method, ca: readFileSync(join(root, "cert")),
-        headers: { "content-type": "application/json", "x-identity-timestamp": "123" } }, res => { res.resume(); resolve(res.statusCode); });
+        headers: { "content-type": "application/json", "x-identity-timestamp": "123", ...extra } }, res => { res.resume(); resolve(res.statusCode); });
       req.on("error", reject).end(body);
     });
     for (const method of ["evm_mine", "evm_setNextBlockTimestamp"])
       assert.equal(await call("/rpc/amoy", "POST", JSON.stringify({ id: 1, method, jsonrpc: "2.0", params: [] })), 403);
     assert.equal(reads, 0);
     const path = "/shop-api/v1/trades";
+    for (const extra of [{ "x-identity-timestamp": ["123", "123"] }, { "x-local-proof": "fake" },
+      { "x-identity-auth-chain-3": "{}" }, { origin: "https://127.0.0.1:1111" }])
+      assert.equal(await call(path, "POST", "{}", extra), 403);
     assert.equal(await call(path + "?foo"), 403);
     assert.equal(await call(path, "PUT"), 403);
     assert.equal(await call(path, "POST", JSON.stringify("x".repeat(8192))), 403);
