@@ -345,6 +345,14 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                       "github.event.pull_request.head.repo.full_name == github.repository",
                       "github.event_name == 'push'", "github.ref == 'refs/heads/main'", "github.run_attempt == '1'"):
             self.assertIn(guard, key)
+        # A draft receipt skips the broad Rust build. Shard two must still
+        # build and run auth stress, even when the snapshot is unavailable.
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository "
+                      "&& (github.event.action != 'ready_for_review' "
+                      "|| (matrix.shard == 2 && github.run_attempt == '1' "
+                      "&& needs.changes.result == 'success' && needs.changes.outputs.draft-rust != '')))",
+                      " ".join(key.split()))
+        self.assertIn("if: matrix.shard == 2\n        run:", step('Run provisioned auth stress'))
         self.assertIn("if: steps.test-key.outputs.key != ''", fetch)
         self.assertIn("lookup-only: ${{ github.event_name == 'push' }}", fetch)
         self.assertIn("if: github.event_name == 'pull_request' && steps.test-cache.outputs.cache-hit == 'true'", use)

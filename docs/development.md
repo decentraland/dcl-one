@@ -532,11 +532,15 @@ manifest and lockfile, schema, shared database and library inputs, and
 timestamp helper. The scheduled cache sweep keeps the newest entry per shard.
 A push looks up the key without downloading the build.
 
-Same-repository PRs outside the ready-for-review event can restore an exact
-match into a temporary directory. Only unchanged tracked files recover
-their recorded times. Cargo still checks freshness, builds changed targets
-and runs the normal test selection. A miss leaves the dependency cache in
-place. This cache is separate from the check for an already tested draft.
+Same-repository PRs can restore an exact match into a temporary directory.
+On the first ready-for-review run, only shard two looks for a match, and only
+when the draft covered the backend tests on the same merge. It still builds
+and runs the provisioned auth stress test. Other ready-for-review runs skip
+this lookup.
+
+Only unchanged tracked files recover their recorded times. Cargo still checks
+freshness and builds changed targets. A miss leaves the dependency cache in
+place. A cache hit never changes which tests run.
 
 A PR that changes a build or dev-stack input gets a
 notice to add the `ci:macos` label: Cargo manifests and lockfiles, build
