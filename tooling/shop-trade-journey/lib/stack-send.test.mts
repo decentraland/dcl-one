@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { request } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -15,7 +16,7 @@ import { readsFor } from "../uc-01h-reads.mts";
 import { validate } from "./stack-cache.mts";
 import { Lifetime } from "./stack-life.mts";
 import { gateway } from "./stack-gateway.mts";
-import { inspect, relayOrigin, terms, writeGate } from "./stack-send.mts";
+import { inspect, relayOrigin, relayPath, terms, writeGate } from "./stack-send.mts";
 
 const fresh = () => privateKeyToAccount(generatePrivateKey());
 const fees = { type: "eip1559", chainId: 80002, gas: 110_000n, maxFeePerGas: 1_200_000_000n,
@@ -76,7 +77,8 @@ const failures = ["wrong certificate", "redirect", "node changed", "nonce", "ear
   "repeated", "journal", "lost send", "lost reply", "wrong reply", "missing receipt", "revert", "block", "payer", "allowance",
   "no mint", "duplicate mint", "wrong item", "wrong owner", "no debit", "native debit", "buyer nonce", "relay gas", "relay nonce"];
 
-for (const fault of ["none", ...failures]) test("relay listener and reconciliation / " + fault, async t => {
+for (const buying of [false, true]) for (const fault of ["none", ...failures])
+test((buying ? "browser relay" : "relay proof") + " / " + fault, async t => {
   const life = new Lifetime();
   const root = mkdtempSync(join(tmpdir(), "proof-"));
   t.after(() => rmSync(root, { force: true, recursive: true }));
@@ -117,7 +119,7 @@ for (const fault of ["none", ...failures]) test("relay listener and reconciliati
   const sign = t.mock.method(buyer, "signTypedData");
   await life.run(async () => {
     const gate = await writeGate(life, {
-      root, buyer, relay: relay.address, collection, read,
+      root, buyer, buying, relay: relay.address, collection, read,
       async verify() { if (fault === "node changed") throw Error("Fork changed"); },
       async send(raw) {
         const record = join(root, "relay-" + sent);
@@ -166,10 +168,36 @@ for (const fault of ["none", ...failures]) test("relay listener and reconciliati
     const apiAddress = api.address();
     assert.ok(apiAddress && typeof apiAddress !== "string");
     if (fault === "wrong post") t.mock.method(gate, "admit", gate.admit.bind(null, {}));
-    const port = await gateway(life, root, 0, apiAddress.port, undefined, "test", gate);
+    const port = await gateway(life, root, 0, apiAddress.port, buying ? apiAddress.port : undefined, "test", gate);
     if (fault === "wrong certificate") writeFileSync(join(root, "cert"), "not the gateway certificate");
-    if (fault === "none") assert.equal((await gate.run(port)).length, 2);
-    else await assert.rejects(gate.run(port));
+    async function run() {
+      if (!buying) return gate.run(port);
+      const origin = "https://127.0.0.1:" + port;
+      const termsForBuyer = terms(buyer.address, collection);
+      for (const step of [0, 1]) {
+        const to = step ? store : mana;
+        const data = await exactCall(termsForBuyer, step ? "buy" : "store", "0x");
+        const typed = envelope(termsForBuyer, step ? "store" : "mana", data, true);
+        const sig = await gate.ask(port, [buyer.address, JSON.stringify(typed)]);
+        const params = [to, relayData(buyer.address, data, sig, false)];
+        await new Promise<void>((resolve, reject) => {
+          const req = request(origin + relayPath, {
+            method: "POST", ca: readFileSync(join(root, "cert")), agent: false, headers: { origin },
+          }, response => {
+            response.resume();
+            response.on("end", () => response.statusCode === 200 ? resolve() : reject(Error("refused")));
+          });
+          req.on("error", reject).end(JSON.stringify({ transactionData: { from: buyer.address, params } }));
+        });
+      }
+      return gate.complete();
+    }
+    if (fault === "none") assert.equal((await run()).length, 2);
+    else {
+      await assert.rejects(run());
+      assert.throws(() => gate.complete());
+      await assert.rejects(run());
+    }
     signs = sign.mock.callCount();
     const before = ["wrong certificate", "redirect", "node changed", "nonce", "early"].includes(fault);
     const denied = ["wrong post", "repeat post", "batch", "setup", "altered", "journal"].includes(fault);

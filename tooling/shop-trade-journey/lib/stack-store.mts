@@ -77,9 +77,9 @@ export function setupCalls(plan: Plan, change: Rpc) {
 
 // Only local identities and the two beacon slots overwritten per one-second setup block.
 export const beaconRoots = "0x000f3df6d732807ef1319fb7b8bb8522d0beac02";
-export function fixtureReads(net: Network, fresh: Hex[], pinned: ReturnType<typeof replay>, timestamp?: number, relay = false) {
+export function fixtureReads(net: Network, fresh: Hex[], pinned: ReturnType<typeof replay>, timestamp?: number, relay = false, purchase = false) {
   const ring = new Set<bigint>();
-  if (timestamp !== undefined) for (let i = 1; i <= (net === "amoy" ? (relay ? 72 : 70) : 12); i++) {
+  if (timestamp !== undefined) for (let i = 1; i <= (net === "amoy" ? (purchase ? 73 : relay ? 72 : 70) : 12); i++) {
     const slot = BigInt((timestamp + i) % 8191);
     ring.add(slot).add(slot + 8191n);
   }

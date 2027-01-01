@@ -2,6 +2,8 @@ import { createHash, X509Certificate } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { chromium } from "playwright-core";
 import { hexToString, type Hex } from "viem";
+import { relayPath } from "./stack-send.mts";
+import { purchaseJourney } from "./stack-purchase.mts";
 import { BUY_NEW } from "./cases-new.mts";
 import type { Context } from "./scenarios.mts";
 import type { StepTools } from "./evidence.mts";
@@ -51,42 +53,61 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
   life.own(async () => (await opening).close());
   const browser = await opening;
   browser.on("disconnected", () => life.abort(Error("Browser stopped")));
-  const context = await browser.newContext({ serviceWorkers: "block" });
   let blocked = 0, external = 0;
-  context.on("response", response => {
-    const url = new URL(response.url());
-    if (/^https?:$/.test(url.protocol) && url.origin !== sites) {
-      external++;
-      life.abort(Error("Unexpected external response"));
-    }
-  });
-  context.on("serviceworker", () => life.abort(Error("Unexpected service worker")));
-  await context.routeWebSocket("**/*", socket => { blocked++; void socket.close(); });
-  await context.route("**/*", route => {
-    const url = new URL(route.request().url());
-    if (url.origin === sites && !url.username && !url.password) return route.continue();
-    blocked++;
-    return route.abort();
-  });
-  const page = await context.newPage();
-  const signer = loginOnly(store.lane.actors.a);
-  await page.exposeBinding("__e2eWallet", async ({ frame }, { method, params }) => {
-    try {
-      const url = new URL(frame.url());
-      if (frame !== page.mainFrame() || url.origin !== sites) throw Error();
-      return { result: await signer.ask(url.pathname === "/auth/login", method, params) };
-    } catch { life.abort(Error("Wallet refused a request")); throw Error("Refused"); }
-  });
-  await page.addInitScript(PAGE_PROVIDER);
-  // Production bundles omit the development RPC override.
-  await page.addInitScript(nodes => {
-    const fetch = window.fetch.bind(window);
-    window.fetch = (input, init) => {
-      const url = input instanceof Request ? input.url : String(input);
-      const path = nodes.find(([target]) => target === url)?.[1];
-      return fetch(path && init?.method === "POST" ? path : input, init);
-    };
-  }, [[DEFAULT_RPC[80002], "/rpc/amoy"], [DEFAULT_RPC[11155111], "/rpc/sepolia"]]);
+  async function open(who: "a" | "b") {
+    const context = await browser.newContext({ serviceWorkers: "block" });
+    context.on("response", response => {
+      const url = new URL(response.url());
+      if (/^https?:$/.test(url.protocol) && url.origin !== sites) {
+        external++;
+        life.abort(Error("Unexpected external response"));
+      }
+    });
+    context.on("serviceworker", () => life.abort(Error("Unexpected service worker")));
+    await context.routeWebSocket("**/*", socket => { blocked++; void socket.close(); });
+    const page = await context.newPage();
+    await context.route("**/*", route => {
+      const url = new URL(route.request().url());
+      if (store.inboxes && url.pathname === relayPath &&
+          (who !== "b" || !purchasing || url.origin !== sites || route.request().frame() !== page.mainFrame())) {
+        store.gate?.refuse();
+        life.abort(Error("Unexpected relay source"));
+        return route.abort();
+      }
+      if (url.origin === sites && !url.username && !url.password) return route.continue();
+      blocked++;
+      return route.abort();
+    });
+    const signer = loginOnly(store.lane.actors[who]);
+    let purchasing = false;
+    await page.exposeBinding("__e2eWallet", async ({ frame }, { method, params }) => {
+      try {
+        const url = new URL(frame.url());
+        if (frame !== page.mainFrame() || url.origin !== sites) throw Error();
+        if (who === "b" && purchasing && signer.signed() && method === "eth_signTypedData_v4" &&
+            url.pathname === "/shop/item/" + store.collection + "/0" && store.gate)
+          return { result: await store.gate.ask(port, params) };
+        return { result: await signer.ask(url.pathname === "/auth/login", method, params) };
+      } catch { store.gate?.refuse(); life.abort(Error("Wallet refused a request")); throw Error("Refused"); }
+    });
+    await page.addInitScript(PAGE_PROVIDER);
+    // Production bundles omit the development RPC override.
+    await page.addInitScript(nodes => {
+      const fetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        const url = input instanceof Request ? input.url : String(input);
+        const path = nodes.find(([target]) => target === url)?.[1];
+        return fetch(path && init?.method === "POST" ? path : input, init);
+      };
+    }, [[DEFAULT_RPC[80002], "/rpc/amoy"], [DEFAULT_RPC[11155111], "/rpc/sepolia"]]);
+    return { page, context, signer, enable(value: boolean) { purchasing = value; } };
+  }
+  if (store.inboxes) {
+    await purchaseJourney(store, port, await open("a"), await open("b"), progress);
+    console.log("Blocked browser requests", blocked, "external responses", external);
+    return;
+  }
+  const { page, context, signer } = await open("a");
   const c = { a: { page, name: "A", wallet: signer.wallet }, sites, gas: false,
     item: { contract: store.collection, itemId: "0" } } as Context;
   const steps = BUY_NEW.find(test => test.id === "UC-01h")!.steps(c);
