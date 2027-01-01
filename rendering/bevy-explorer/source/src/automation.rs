@@ -84,7 +84,8 @@ impl AutomationOptions {
     }
 }
 
-/// `/press_key`, `/click_at`, `/drag_at`, `/hover_entity` and `/click_entity`, in every build.
+/// `/press_key`, `/click_at`, `/drag_at`, `/hover_entity` and `/click_entity`, in every build of the
+/// rendering clients.
 pub struct AutomationPlugin;
 
 impl Plugin for AutomationPlugin {

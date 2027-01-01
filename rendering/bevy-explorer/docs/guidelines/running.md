@@ -310,9 +310,9 @@ build adds Render and Profiler, Bevy's per-pass render timings and the scope pro
 ([profiling](profiling.md)).
 In **LOD**, **Debug imposters** colors the visible 3D proxies by the requested tile, so two
 neighbors sharing a fallback bake are distinguishable. Turning it off puts the original
-materials back. In any build, `/debug_imposters [true|false]` sets the same session toggle and replies
-with `debug imposters: true` or `debug imposters: false`. `/lod_state` reports `debug_imposters`
-along with tile counts, asset counts and VRAM.
+materials back. In any build of the rendering clients, outside preview, `/debug_imposters [true|false]`
+sets the same session toggle and replies with `debug imposters: true` or `debug imposters: false`.
+`/lod_state` reports `debug_imposters` along with tile counts, asset counts and VRAM.
 The room, voice, rendering, media and avatar sections appear with the plugins that
 supply them. When several readings need the same scene, peer or sample, the panel
 shows the cause once. Expand the reading count to see which fields it affects.
