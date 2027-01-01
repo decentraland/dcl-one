@@ -140,3 +140,70 @@ test("an unconfirmed stop or a bad receipt prevents the next setup call", async 
     assert.equal(count, 1);
   }
 });
+
+test("the trade fixture mints only T and gives only the two marketplace permissions", async () => {
+  const { decodeFunctionData, parseAbi, maxUint256 } = await import("viem");
+  const { AMOY_MANA, AMOY_TRADE_CONTRACTS } = await import("./contracts.mts");
+  const a = actor(6), b = actor(7);
+  const trade = recipe(actor(1), actor(2), actor(5), { seller: a, buyer: b });
+  const calls = trade.transactions.slice(plan.transactions.length);
+  assert.deepEqual(calls.map(x => [x.from, x.to]), [[actor(1), trade.collection], [a, trade.collection], [b, AMOY_MANA]]);
+  const abi = parseAbi(["function issueTokens(address[],uint256[])", "function setApprovalForAll(address,bool)", "function approve(address,uint256)"]);
+  const decoded = calls.map(({data}) => decodeFunctionData({ abi, data }));
+  const market = AMOY_TRADE_CONTRACTS[1].toLowerCase();
+  assert.deepEqual(decoded[0].args, [[a], [0n]]);
+  assert.deepEqual(decoded.slice(1).map(x => [x.functionName, String(x.args[0]).toLowerCase(), x.args[1]]),
+    [["setApprovalForAll", market, true], ["approve", market, maxUint256]]);
+  assert.throws(() => recipe(actor(1), actor(2), actor(5), { seller: a, buyer: a }));
+  assert.throws(() => recipe(actor(1), actor(2), actor(5), { seller: actor(1), buyer: b }));
+});
+
+test("temporary gas is removed from the two permission senders only after both receipts", async () => {
+  const a = actor(6), b = actor(7);
+  const plan = recipe(actor(1), actor(2), actor(5), { seller: a, buyer: b });
+  for (const fail of [0, 6, 7, -7]) {
+    const zeroed: unknown[][] = [];
+    let count = 0;
+    const gate = setupCalls(plan, async (method, params) => {
+      if (method === "eth_blockNumber") return count;
+      if (method === "eth_accounts") return [];
+      if (method === "eth_sendTransaction") return word(++count);
+      if (method === "eth_getTransactionReceipt") return fail === -count ? null :
+        { transactionHash: word(count), status: fail === count ? "0x0" : "0x1" };
+      if (method === "anvil_setBalance" && params[1] === "0x0") {
+        assert.equal(count, 7);
+        zeroed.push(params);
+      }
+      return true;
+    });
+    const run = async () => {
+      for (const tx of plan.transactions) await gate.send(tx);
+      await gate.finish();
+    };
+    if (fail) { await assert.rejects(run()); assert.throws(() => gate.finish()); }
+    else { await run(); assert.throws(() => gate.finish()); }
+    assert.deepEqual(zeroed, fail ? [] : [[a, "0x0"], [b, "0x0"]]);
+  }
+});
+
+test("both permission senders keep the journaled setup nonces and no native funds", async () => {
+  const { nativeBaseline } = await import("./stack-store.mts");
+  for (const who of [actor(6), actor(7)]) for (const fault of ["latest", "pending", "balance"]) {
+    const dir = mkdtempSync(join(tmpdir(), "baseline-"));
+    try {
+      let bad = 0;
+      const read = async (method: string, [address, tag]: unknown[]) =>
+        method === "eth_getBalance" ? (address === who && fault === "balance" && bad !== 1 ? "0x1" : "0x0") :
+          hex(address === who && tag === fault ? bad : 1);
+      const start = () => nativeBaseline(dir, read, [{ address: actor(6), nonce: 1 }, { address: actor(7), nonce: 1 }]);
+      await assert.rejects(start());
+      bad = 2;
+      await assert.rejects(start());
+      bad = 1;
+      const verify = await start();
+      await verify();
+      bad = 2;
+      await assert.rejects(verify());
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});

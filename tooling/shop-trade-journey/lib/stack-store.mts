@@ -1,8 +1,9 @@
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { concat, decodeAbiParameters, parseAbiParameters, encodeFunctionData, getContractAddress, keccak256, parseAbi, toHex, type Hex, type Abi } from "viem";
-import { SEPOLIA_MANA, AMOY_MANA, AMOY_COLLECTION_FACTORY as factory, AMOY_FORWARDER as forwarder, AMOY_COLLECTION_MANAGER as manager } from "./contracts.mts";
+import { maxUint256, concat, decodeAbiParameters, parseAbiParameters, encodeFunctionData, getContractAddress, keccak256, parseAbi, toHex, type Hex, type Abi } from "viem";
+import { AMOY_TRADE_CONTRACTS, SEPOLIA_MANA, AMOY_MANA, AMOY_COLLECTION_FACTORY as factory, AMOY_FORWARDER as forwarder, AMOY_COLLECTION_MANAGER as manager } from "./contracts.mts";
 import { hex, pins, type Network, type replay } from "./stack-cache.mts";
 
 export type Rpc = (method: string, params: unknown[]) => Promise<unknown>;
@@ -26,16 +27,27 @@ export function item(creator: Hex) {
   return { salt, init, collection };
 }
 
-export function recipe(creator: Hex, curator: Hex, chair: Hex) {
+export type Holders = { seller: Hex; buyer: Hex };
+const market = AMOY_TRADE_CONTRACTS[1] as Hex;
+
+export function recipe(creator: Hex, curator: Hex, chair: Hex, trade?: Holders) {
+  if (trade && new Set([creator, curator, chair, trade.seller, trade.buyer].map(a => a.toLowerCase())).size !== 5)
+    throw Error("Duplicate fixture actor");
   const { salt, init, collection } = item(creator);
   const tx = (from: Hex, to: Hex, data: Hex) => Object.freeze({ from, to, data, gas: hex(6_000_000) });
-  return { collection, committee, store, transactions: Object.freeze([
+  const clear = Object.freeze(trade ? [trade.seller, trade.buyer] : []);
+  return Object.freeze({ collection, committee, store, clear, transactions: Object.freeze([
     tx(forwarder, factory, call("createCollection(bytes32,bytes)", salt, init)),
     tx(chair, committee, call("setMembers(address[],bool[])", [curator], [true])),
     tx(curator, committee, call("manageCollection(address,address,address,bytes[])", manager, forwarder, collection,
       [call("setApproved(bool)", true)])),
     tx(creator, collection, call("setMinters(address[],bool[])", [store], [true])),
-  ]) };
+    ...(trade ? [
+      tx(creator, collection, call("issueTokens(address[],uint256[])", [trade.seller], [0n])),
+      tx(trade.seller, collection, call("setApprovalForAll(address,bool)", market, true)),
+      tx(trade.buyer, AMOY_MANA, call("approve(address,uint256)", market, maxUint256)),
+    ] : []),
+  ]) });
 }
 
 type Plan = ReturnType<typeof recipe>;
@@ -70,6 +82,10 @@ export function setupCalls(plan: Plan, change: Rpc) {
     },
     finish() {
       if (index !== plan.transactions.length) throw Error("Incomplete Store setup");
+      index = -1;
+      return (async () => {
+        for (const address of plan.clear) await change("anvil_setBalance", [address, "0x0"]);
+      })();
       index = -1;
     },
   };
@@ -124,14 +140,14 @@ export async function fundProof(change: Rpc, buyer: Hex, relay: Hex) {
   await change("anvil_setBalance", [relay, toHex(10n ** 18n)]);
 }
 
-export async function provision(read: Rpc, change: Rpc, creator: Hex, curator: Hex, allowed: (owners: Hex[]) => boolean) {
+export async function provision(read: Rpc, change: Rpc, creator: Hex, curator: Hex, allowed: (owners: Hex[]) => boolean, trade?: Holders) {
   const view = async (to: Hex, declaration: string, ...args: unknown[]) =>
     BigInt(String(await read("eth_call", [{ to, data: call(declaration, ...args) }, "latest"])));
   const owner = await view(factory, "owner()");
   const chair = await view(committee, "owner()");
   if (owner !== BigInt(forwarder) || !chair || await view(factory, "collectionsSize()") !== 386n ||
       BigInt(String(await read("eth_getStorageAt", [factory, "0x4", "latest"]))) !== 386n) throw Error("Unexpected factory state");
-  const plan = recipe(creator, curator, toHex(chair, { size: 20 }));
+  const plan = recipe(creator, curator, toHex(chair, { size: 20 }), trade);
   const { collection, transactions } = plan;
   if (!allowed(transactions.map(tx => tx.from))) throw Error("Excluded setup actor");
   const gate = setupCalls(plan, change);
@@ -140,8 +156,9 @@ export async function provision(read: Rpc, change: Rpc, creator: Hex, curator: H
   await change("anvil_mine", ["0x1"]);
   if (await view(factory, "collectionsSize()") !== 0n) throw Error("Unexpected local collection count");
   for (const tx of transactions) await gate.send(tx);
-  gate.finish();
-  await change("anvil_mine", ["0x40", "0x1"]);
+  await gate.finish();
+  // Keep the setup height at the same pin-relative offset with the extra three transactions.
+  await change("anvil_mine", [trade ? "0x3d" : "0x40", "0x1"]);
   if (await view(factory, "collections(uint256)", 0n) !== BigInt(collection) ||
       await view(collection, "creator()") !== BigInt(creator) || await view(collection, "isApproved()") !== 1n ||
       await view(collection, "globalMinters(address)", store) !== 1n || await view(collection, "itemsCount()") !== 1n)
@@ -149,7 +166,27 @@ export async function provision(read: Rpc, change: Rpc, creator: Hex, curator: H
   const [, stock, sold, price, payee] = decodeAbiParameters(
     parseAbiParameters("string,uint256,uint256,uint256,address,string,string"),
     await read("eth_call", [{ to: collection, data: call("items(uint256)", 0n) }, "latest"]) as Hex);
-  if (!stock || sold !== 0n || price !== 10n ** 18n || BigInt(payee) !== BigInt(creator))
+  if (!stock || sold !== (trade ? 1n : 0n) || price !== 10n ** 18n || BigInt(payee) !== BigInt(creator))
     throw Error("Wrong Store stock, price or beneficiary");
+  if (trade && (await view(collection, "ownerOf(uint256)", 1n) !== BigInt(trade.seller) ||
+      await view(collection, "balanceOf(address)", trade.seller) !== 1n ||
+      await view(collection, "isApprovedForAll(address,address)", trade.seller, market) !== 1n ||
+      await view(AMOY_MANA, "allowance(address,address)", trade.buyer, market) !== maxUint256))
+    throw Error("Unexpected trade fixture");
   return collection;
+}
+
+export async function nativeBaseline(root: string, read: Rpc, actors: { address: Hex; nonce: number }[]) {
+  const snapshot = async () => Promise.all(actors.map(async ({ address, nonce }) => {
+    const current = await read("eth_getTransactionCount", [address, "latest"]);
+    const pending = await read("eth_getTransactionCount", [address, "pending"]);
+    const balance = await read("eth_getBalance", [address, "latest"]);
+    if (current !== hex(nonce) || pending !== current || balance !== "0x0") throw Error("Unexpected native account state");
+    return { current, pending, balance };
+  }));
+  const baseline = await snapshot();
+  writeFileSync(join(root, "native-baseline"), JSON.stringify(baseline), { flag: "wx", flush: true, mode: 0o600 });
+  return async () => {
+    if (!isDeepStrictEqual(await snapshot(), baseline)) throw Error("Native account changed");
+  };
 }

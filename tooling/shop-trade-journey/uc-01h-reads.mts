@@ -1,3 +1,4 @@
+import { tradeReads } from "./lib/stack-trade-cache.mts";
 import { readFileSync } from "node:fs";
 import { concat, keccak256, pad, toFunctionSelector, toHex, zeroAddress } from "viem";
 import { AMOY_COLLECTION_FACTORY, AMOY_COLLECTION_MANAGER, AMOY_MANA, SEPOLIA_MANA } from "./lib/contracts.mts";
@@ -70,5 +71,6 @@ if (import.meta.main) {
   const net = process.argv[2];
   if (net !== "amoy" && net !== "sepolia") throw Error("Choose amoy or sepolia");
   const purchase = process.argv[3] === "--purchase";
-  console.log(JSON.stringify(readsFor(net, purchase || process.argv[3] === "--relay", purchase)));
+  if (process.argv[3] === "--trades" && net !== "amoy") throw Error("Amoy only");
+  console.log(JSON.stringify(process.argv[3] === "--trades" ? tradeReads() : readsFor(net, purchase || process.argv[3] === "--relay", purchase)));
 }

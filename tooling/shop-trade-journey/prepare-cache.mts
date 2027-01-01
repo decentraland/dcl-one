@@ -1,11 +1,13 @@
 import { readFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { cacheFolder, checked, digest, header, matchBlock, validate, type Read } from "./lib/stack-cache.mts";
+import { tradeEndpoint, tradeExtension } from "./lib/stack-trade-cache.mts";
+import { openCache, cacheFolder, checked, digest, header, matchBlock, validate, type Read } from "./lib/stack-cache.mts";
 
 async function prepare() {
   const [, , net, path] = process.argv;
-  if ((net !== "amoy" && net !== "sepolia") || !path || process.argv.length !== 4 || process.execArgv.length ||
+  const trades = net === "amoy" && process.argv[4] === "--trades";
+  if ((net !== "amoy" && net !== "sepolia") || !path || process.argv.length !== (trades ? 5 : 4) || process.execArgv.length ||
       Object.keys(process.env).some(k => k !== "__CF_USER_TEXT_ENCODING") || process.stdin.isTTY) throw Error();
   const folder = cacheFolder(path);
   let input = "";
@@ -14,6 +16,7 @@ async function prepare() {
     if (input.length > 4_000_000) throw Error();
   }
   const [line, ...rest] = input.split("\n");
+  if (trades) tradeEndpoint(line!);
   const url = new URL(line!);
   if (url.username || url.password || url.hash || (line !== url.href && line + "/" !== url.href) ||
       !(url.protocol === "https:" || (url.protocol === "http:" && url.hostname === "127.0.0.1"))) throw Error();
@@ -40,16 +43,9 @@ async function prepare() {
 
   const rows: [Read, unknown][] = [];
   let owner: string | undefined;
-  for (const r of requests) {
-    if (r.params[0] === "@committee-owner") {
-      if (!owner) throw Error();
-      r.params[0] = owner;
-      validate(net, r);
-      const key = JSON.stringify([r.method, r.params]);
-      if (seen.has(key)) throw Error();
-      seen.add(key);
-    }
-    const id = rows.length + 1;
+  let nextId = 0;
+  async function fetchRow(r: Read) {
+    const id = ++nextId;
     const response = await fetch(url, {
       method: "POST", redirect: "error", credentials: "omit", signal: AbortSignal.timeout(20_000),
       headers: { "content-type": "application/json" },
@@ -61,6 +57,28 @@ async function prepare() {
     }
     const reply = await response.json() as { jsonrpc: string; id: number; result: unknown };
     if (reply.jsonrpc !== "2.0" || reply.id !== id || !("result" in reply) || "error" in reply) throw Error();
+    return reply.result;
+  }
+  if (trades) {
+    const source = readFileSync(join(folder, "amoy.json"), "utf8");
+    const previous: [Read, unknown][] = JSON.parse(source).rows;
+    const lookup = openCache(folder, "amoy");
+    for (const [q] of previous) {
+      if (reads.some(r => JSON.stringify([r.method, r.params]) === JSON.stringify([q.method, q.params]))) throw Error();
+      rows.push([q, lookup(q)]);
+    }
+    rows.push(...await tradeExtension(reads, fetchRow));
+    if (source !== readFileSync(join(folder, "amoy.json"), "utf8")) throw Error();
+  } else for (const r of requests) {
+    if (r.params[0] === "@committee-owner") {
+      if (!owner) throw Error();
+      r.params[0] = owner;
+      validate(net, r);
+      const key = JSON.stringify([r.method, r.params]);
+      if (seen.has(key)) throw Error();
+      seen.add(key);
+    }
+    const reply = { result: await fetchRow(r) };
     checked(net, r, reply.result);
     if (ownerSlot(r) && typeof reply.result === "string" && /^0x0{24}[a-f0-9]{40}$/i.test(reply.result))
       owner = "0x" + reply.result.slice(-40).toLowerCase();
