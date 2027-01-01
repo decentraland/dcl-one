@@ -56,6 +56,7 @@ import {
   InsufficientManaError,
   NameApprovalPendingError,
   NameCreditsClosedError,
+  creditsUndecided,
   NameNotRegisteredError,
   NameRouteCostTooHighError,
   NameSettlementUnknownError,
@@ -72,7 +73,8 @@ import { clearNameResume, stashNameResume } from "./resume";
 import { noteSpentCredits } from "@shop/credits/spentCredits";
 import { pageLocalStorage } from "@web-core/pageStorage";
 import { useCardSwitch } from "../credits/cardSwitch";
-import { readCreditsAgain } from "../credits/hooks";
+import { readCreditsAgain, useReturningCredits } from "../credits/hooks";
+import { CreditsOnHoldNotice, CreditsOnHoldText } from "../checkout/components/CreditsOnHold";
 import { grantedPackArt } from "../credits/packArt";
 import { bindTopUpReturn, clearTopUpHandoffs, stashTopUpReturn } from "../credits/returns";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -205,6 +207,15 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
     credits.reload();
     readCreditsAgain(queries);
   };
+  // The shared balance is read again while Credits are on hold: once they are back, this dialog's own reads them too.
+  const returning = useReturningCredits(wallet.account);
+  const wasReturning = useRef(0);
+  const { reload: reloadCredits } = credits;
+  useEffect(() => {
+    const now = returning?.credits ?? 0;
+    if (now < wasReturning.current) reloadCredits();
+    wasReturning.current = now;
+  }, [returning, reloadCredits]);
   const ethMana = useResource<bigint>(
     wallet.session.kind === "web3" && wallet.account ? (signal) => readContract<bigint>(reader(ethChain), landNetwork(ethChain).mana, erc20Abi, "balanceOf", [wallet.account], signal) : null,
     [wallet.account, wallet.session.kind, ethChain],
@@ -235,7 +246,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const [phase, setPhase] = useState<Phase>(creditsAdded ? "added" : "confirm");
   const [reentry, setReentry] = useState("");
   const [stage, setStage] = useState<NameBuyStage>("preparing");
-  const [error, setError] = useState<{ text: string; retryUnsafe: boolean; creditsClosed?: boolean; /** What it takes before another try: a new sign-in, or a wallet. */ first?: "signIn" | "connect" } | null>(null);
+  const [error, setError] = useState<{ text: string; retryUnsafe: boolean; /** It may still go through, or spent its Credits: none are said to come back beside it. */ undecided: boolean; creditsClosed?: boolean; /** What it takes before another try: a new sign-in, or a wallet. */ first?: "signIn" | "connect" } | null>(null);
   const [txHash, setTxHash] = useState<string | null>(null);
   const [closedCredits, setClosedCredits] = useState(false);
   // The rail the purchase used, kept from BUY on: the balances reload after it, which can change `rail`, and every
@@ -262,6 +273,8 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const unchecked = balanceRead === "failed";
   const creditsState = closedCredits || unchecked ? ({ kind: "unavailable", missing: null } as const) : creditsOpt?.state;
   const shortBy = creditsState?.kind === "topUpRequired" ? creditsCeil(creditsState.short) : 0;
+  // The buyer's own Credits coming back are enough: there is nothing to buy but the wait.
+  const waitCovers = returning !== null && returning.credits >= shortBy;
 
   // The payment rows (`payment-option`): an offered rail that can't pay is a disabled row, and the dialog picks the
   // buyer's rail, else the primary one, else the first that can pay.
@@ -269,6 +282,11 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const canPay = (r: Rail) => (r === "credits" ? creditsState?.kind === "ready" : r === "mana" ? manaOpt?.state.kind === "ready" : false);
   const fallback: Rail = canPay(view.primary) ? view.primary : (offered.find(canPay) ?? view.primary);
   const rail: Rail = chosen !== null && offered.includes(chosen) && canPay(chosen) ? chosen : fallback;
+  // The Credits arrived while a pack was being chosen (the ones on hold came back): there is none to buy any more.
+  const creditsPay = canPay("credits");
+  useEffect(() => {
+    if (phase === "packs" && creditsPay) setPhase("confirm");
+  }, [phase, creditsPay]);
   // Nothing can pay and the Credits are short: the step is Not enough funds, whose action buys Credits.
   const noFunds = creditsState?.kind === "topUpRequired" && !offered.some(canPay);
   const showRows = offered.length > 1 && !noFunds;
@@ -516,7 +534,8 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
     }
   }
 
-  function failed(e: unknown) {
+  /** `sent`: it was sent, and found out later. */
+  function failed(e: unknown, sent = false) {
     const closed = e instanceof NameCreditsClosedError;
     if (closed) setClosedCredits(true);
     // The server found the Credits short: the balance shown was stale. It is read again, and TRY AGAIN waits for it,
@@ -543,7 +562,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
                     : creditsShort
                       ? "Your Credits balance does not cover this NAME. Top up to continue."
                       : relayLimitText(e) || (e as { message?: string } | null)?.message || "Couldn't register the name. Please try again.";
-    setError({ text, retryUnsafe: e instanceof NameNotRegisteredError || e instanceof NameSettlementUnknownError, creditsClosed: closed, first: e instanceof NoSignerError ? e.first : undefined });
+    setError({ text, retryUnsafe: e instanceof NameNotRegisteredError || e instanceof NameSettlementUnknownError, undecided: sent || creditsUndecided(e), creditsClosed: closed, first: e instanceof NoSignerError ? e.first : undefined });
     setPhase("error");
   }
 
@@ -587,11 +606,11 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         readBalanceAgain();
       }
       if (end === "confirmed") return setPhase(waits === "payment" ? "pending" : "success");
-      if (waits === "crossing") return failed(new NameNotRegisteredError());
-      if (end === "reverted") return failed(new TxRevertedError(txHash!));
+      if (waits === "crossing") return failed(new NameNotRegisteredError(), true);
+      if (end === "reverted") return failed(new TxRevertedError(txHash!), true);
       // Another transaction took the place of a Credits payment: it may be the same payment, sent again, and its NAME is
       // minutes away. Nothing read here tells that from a cancelled one.
-      failed(withMana ? new Error(SALE_DROPPED) : new NameSettlementUnknownError());
+      failed(withMana ? new Error(SALE_DROPPED) : new NameSettlementUnknownError(), true);
     },
     timing?.watchMs ?? (waits === "crossing" ? CROSSING_POLL_MS : undefined),
   );
@@ -717,9 +736,14 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         >
           {stepDone ? <Alert tone="info">{STEP_CONFIRMED[firstStep]}</Alert> : null}
           {noFunds ? (
-            <Alert tone="warning">
-              Insufficient Funds. You will need to buy {shortBy.toLocaleString("en-US")} Credits to purchase this NAME.
-            </Alert>
+            waitCovers ? (
+              <CreditsOnHoldNotice />
+            ) : (
+              <Alert tone="warning">
+                Insufficient Funds. You will need to buy {shortBy.toLocaleString("en-US")} Credits to purchase this NAME.
+                {returning ? <> <CreditsOnHoldText {...returning} /></> : null}
+              </Alert>
+            )
           ) : null}
           {cartItem}
           <div className={styles.confirmBox}>
@@ -778,13 +802,14 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
 
       {phase === "packs" ? (
         <div className={styles.packsStep}>
-          <Alert tone="warning">
+          {waitCovers ? <CreditsOnHoldNotice /> : <Alert tone="warning">
             Insufficient Funds. You will need to buy {shortBy.toLocaleString("en-US")} Credits to purchase this NAME.{" "}
+            {returning ? <><CreditsOnHoldText {...returning} />{" "}</> : null}
             {/* In a new tab: the dialog, and the NAME it holds, stay as they are. */}
             <a className={styles.learnMore} href="/shop/credits" target="_blank" rel="noopener noreferrer">
               Learn more<span className={styles.txLinkHint}> (opens in a new tab)</span>
             </a>
-          </Alert>
+          </Alert>}
           {cardClosed ? (
             <Alert tone="info" data-testid="namebuy-card-closed">
               {CARD_CLOSED[cardClosed]}
@@ -910,7 +935,10 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
       {phase === "error" && error ? (
         <>
           {cartItem}
-          <Alert tone="error">{error.text}</Alert>
+          <Alert tone="error">
+            {error.text}
+            {returning && paidWith !== "mana" && !error.undecided ? <> <CreditsOnHoldText {...returning} /></> : null}
+          </Alert>
         </>
       ) : null}
     </div>

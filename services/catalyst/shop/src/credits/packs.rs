@@ -72,12 +72,15 @@ pub enum MarkPaidOutcome {
     NotSettleable {
         status: String,
     },
-    /// The whole charge went back before this event, which ended the order ([`Credits::end_uncredited_refund_in_tx`]).
+    /// The whole charge went back before this event, which ended the order
+    /// ([`Credits::end_uncredited_refund_in_tx`], [`Credits::end_uncredited_dispute_in_tx`]).
     AlreadyRefunded,
 }
 
 /// The `failure_reason` of an order that [`Credits::end_uncredited_refund_in_tx`] ended.
 const REFUNDED_UNCREDITED: &str = "refunded before it was credited";
+/// The `failure_reason` of an order that [`Credits::end_uncredited_dispute_in_tx`] ended.
+const DISPUTED_UNCREDITED: &str = "its dispute was lost before it was credited";
 
 /// A reversal returns the buyer's money, so our side must REMOVE the credits
 /// that purchase granted. This used to be modelled as a "refund" and executed
@@ -484,7 +487,8 @@ impl Credits {
     /// debit takes days), or was not what the order asks: the order records the session's payment intent,
     /// which marks it as awaiting that payment's outcome, and stays (or, if
     /// a sweep or cancel retired it meanwhile, is again) `pending`, shown as
-    /// `processing`. Nothing but the outcome, or a full refund, moves it from there.
+    /// `processing`. Nothing but the outcome, a full refund or a lost dispute of
+    /// the whole charge moves it from there.
     pub(crate) async fn mark_order_processing_by_session_in_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         session_id: &str,
@@ -521,6 +525,37 @@ impl Credits {
         )
         .bind(payment_intent)
         .bind(REFUNDED_UNCREDITED)
+        .execute(&mut **tx)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// [`Self::end_uncredited_refund_in_tx`] for a lost dispute of `lost`. With
+    /// what was refunded it has to cover what the order's session charged, as
+    /// Stripe reported it: otherwise part of the buyer's money is still held.
+    pub(crate) async fn end_uncredited_dispute_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        payment_intent: &str,
+        lost: Charge<'_>,
+    ) -> Result<bool, ApiError> {
+        let res = sqlx::query(
+            "UPDATE credits.purchases p \
+             SET status = 'failed', failure_reason = $2, \
+                 updated_at = timezone('UTC', now()) \
+             WHERE p.stripe_payment_intent = $1 AND p.status = 'pending' \
+               AND p.stripe_checkout_session IS NOT NULL \
+               AND (SELECT max((e.payload#>>'{data,object,amount_total}')::bigint) \
+                    FROM credits.stripe_events e \
+                    WHERE e.type IN ('checkout.session.completed', 'checkout.session.async_payment_succeeded') \
+                      AND e.payload#>>'{data,object,id}' = p.stripe_checkout_session \
+                      AND lower(e.payload#>>'{data,object,currency}') = lower($4)) \
+                   <= $3 + COALESCE((SELECT r.refunded_cents FROM credits.payment_reversals r \
+                                     WHERE r.payment_intent = p.stripe_payment_intent), 0)",
+        )
+        .bind(payment_intent)
+        .bind(DISPUTED_UNCREDITED)
+        .bind(lost.cents)
+        .bind(lost.currency)
         .execute(&mut **tx)
         .await?;
         Ok(res.rows_affected() > 0)
@@ -611,7 +646,12 @@ impl Credits {
         }
         if !SETTLEABLE_STATUSES.contains(&status.as_str()) {
             let reason: Option<String> = row.get("failure_reason");
-            if status == "failed" && reason.as_deref() == Some(REFUNDED_UNCREDITED) {
+            if status == "failed"
+                && matches!(
+                    reason.as_deref(),
+                    Some(REFUNDED_UNCREDITED | DISPUTED_UNCREDITED)
+                )
+            {
                 return Ok(MarkPaidOutcome::AlreadyRefunded);
             }
             return Ok(MarkPaidOutcome::NotSettleable { status });

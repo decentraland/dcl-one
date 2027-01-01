@@ -46,6 +46,37 @@ async fn two_replicas_share_one_forward_and_one_quota_row() {
     assert_eq!(row_count(&pool, &user).await, 1);
 }
 
+/// An admission waits for a reservation of its wallet, and not for a lock that
+/// another part takes on the wallet's address.
+#[tokio::test]
+async fn an_admission_waits_for_the_wallets_quota_alone() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let user = unique_address();
+    let tx = TransactionData {
+        from: user.clone(),
+        params: vec![COLLECTION.to_owned(), split_sig_calldata(&user)],
+    };
+    let begin = || SignedCall::begin(&pool, 137, &tx, true);
+    let mut other = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(&user)
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), begin())
+        .await
+        .expect("it does not wait")
+        .unwrap();
+    let mut quota = pool.begin().await.unwrap();
+    super::super::replay::lock_wallet(&mut quota, &user)
+        .await
+        .unwrap();
+    let waiting = tokio::time::timeout(Duration::from_millis(500), begin()).await;
+    assert!(waiting.is_err(), "it waits for the reservation");
+}
+
 #[tokio::test]
 async fn release_and_expiry_allow_revalidation_but_a_failed_hash_is_never_success() {
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {

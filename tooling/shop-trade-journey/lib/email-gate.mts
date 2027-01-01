@@ -3,7 +3,7 @@
 import { readJson } from "./response.mts";
 import { erc20Abi, parseEther, verifyTypedData, decodeFunctionData, encodeFunctionData, isAddress, keccak256, parseGwei, parseTransaction, recoverTransactionAddress, serializeTransaction, toHex, type Hex } from "viem";
 import type { APIResponse, BrowserContext, Page, Request, Route } from "playwright-core";
-import { cancellation, offerBudget, payableEmail, receiptCost } from "./email-budget.mts";
+import { cancellation, offerBudget, payableEmail, receiptCost, singleCall } from "./email-budget.mts";
 import { offerTerms } from "./email-offer.mts";
 import { askedOfWallet } from "./email.mts";
 import type { EmailAudit } from "./email-funds.mts";
@@ -132,7 +132,7 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
         if (!wallet.holds && limits.caseId) {
           const method = decodeFunctionData({ abi: CALLS, data: tx.data }).functionName;
           if (!payableEmail(limits.caseId) || cancelling || (cancel ? method !== "cancelSignature" :
-              reservations.length || (offer ? method !== "approve" : !["transferFrom", "safeTransferFrom"].includes(method))))
+              reservations.length || (offer ? method !== "approve" : !singleCall(limits.caseId, method))))
             throw new Error("email-call-unexpected");
           await settled();
         }
@@ -276,7 +276,7 @@ export function requestKind(url: URL, origin: string, method: string, body: unkn
   if (node && batch.length && batch.every(q => rpc(q) && [...READS, "eth_chainId", "net_version"].includes(q.method))) return "read";
   if (!login && node && rpc(body) && body.method === "eth_sendRawTransaction" && body.params.length === 1 && SEPOLIA.rpc.test(url.origin + url.pathname)) return "broadcast";
   if (same && url.href === origin + url.pathname && fields(body) && !("method" in body) && !("jsonrpc" in body)) {
-    const quotes = id === "amoy-relay" || QUOTES.includes(id) || (dry && id === "UC-43f");
+    const quotes = id === "amoy-relay" || QUOTES.includes(id) || (dry && ["UC-33d", "UC-43f"].includes(id));
     if ((login || quotes) && url.pathname === "/content/entities/active" && Array.isArray(body.pointers)) return "read";
     if (quotes && url.pathname === "/shop-api/v1/purchase-offers" && Array.isArray(body.lines)) return "read";
     if ((OFFERS.includes(id) || SALES.includes(id)) && url.pathname === "/shop-api/v1/trades") return "trade";

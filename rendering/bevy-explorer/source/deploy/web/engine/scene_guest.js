@@ -438,6 +438,10 @@ export async function createWasmGuest(code, ops, source, PageChannel) {
     );
   }
 
+  // As on the native host, a server's scene goes without the text of its functions. Only the
+  // interpreter guest has this.
+  if (ops.op_is_server()) enter(() => guest.dcl_set_function_text?.(0));
+
   // Run one entry point to completion, resuming the guest each time something it waits for is
   // ready. Rejects with a plain Error for a scene error the guest caught.
   const run = async (entry) => {

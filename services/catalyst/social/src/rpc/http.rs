@@ -25,7 +25,7 @@ use axum::{Json, Router};
 use serde_json::{Map, Value, json};
 
 use crate::communities::http::{CommError, EnvelopeData, Paginated, get_pagination_params};
-use crate::communities::{auth, cors, signed_path};
+use crate::communities::{auth, cors, finish_in_task, signed_path};
 use crate::rpc::State;
 use crate::rpc::db::SocialSettingsRow;
 use crate::rpc::service::{Action, Refusal, ops};
@@ -858,14 +858,29 @@ async fn create_friendship_request(
         ));
     }
     let message = text(&object, "message").filter(|m| !m.is_empty());
-    let (id, created_at) =
-        ops::apply_friendship_action(&state.ctx, &me, &other, Action::Request, message)
-            .await
-            .map_err(refused)?;
+    let (id, created_at) = act(&state, &me, &other, Action::Request, message).await?;
     data(
         StatusCode::CREATED,
         friendship_request(&id.to_string(), &other, created_at, message),
     )
+}
+
+/// A friendship action with its updates and notices. A repeat is refused, so a
+/// request that ends early must not leave them undone.
+async fn act(
+    state: &Shared,
+    me: &str,
+    other: &str,
+    action: Action,
+    message: Option<&str>,
+) -> Result<(uuid::Uuid, i64), CommError> {
+    let (ctx, me, other) = (state.ctx.clone(), me.to_owned(), other.to_owned());
+    let message = message.map(str::to_owned);
+    finish_in_task(async move {
+        ops::apply_friendship_action(&ctx, &me, &other, action, message.as_deref()).await
+    })
+    .await
+    .map_err(refused)
 }
 
 async fn update_friendship_request(
@@ -898,9 +913,7 @@ async fn update_friendship_request(
         Some("rejected") => Action::Reject,
         _ => Action::Cancel,
     };
-    let (id, created_at) = ops::apply_friendship_action(&state.ctx, &me, &other, action, None)
-        .await
-        .map_err(refused)?;
+    let (id, created_at) = act(&state, &me, &other, action, None).await?;
     data(
         StatusCode::OK,
         friendship_request(&id.to_string(), &other, created_at, None),
@@ -921,9 +934,7 @@ async fn remove_friend(
             "You cannot remove yourself as a friend",
         ));
     }
-    ops::apply_friendship_action(&state.ctx, &me, &other, Action::Delete, None)
-        .await
-        .map_err(refused)?;
+    act(&state, &me, &other, Action::Delete, None).await?;
     no_content()
 }
 
@@ -966,7 +977,12 @@ async fn block_user(
     if other == me {
         return Err(CommError::bad_request("You cannot block yourself"));
     }
-    let blocked_at = ops::block(&state.ctx, &me, &other).await.map_err(refused)?;
+    let blocked_at = {
+        let (ctx, other) = (state.ctx.clone(), other.clone());
+        finish_in_task(async move { ops::block(&ctx, &me, &other).await })
+            .await
+            .map_err(refused)?
+    };
     data(
         StatusCode::CREATED,
         json!({ "address": other, "blockedAt": blocked_at.timestamp_millis() }),
@@ -985,7 +1001,8 @@ async fn unblock_user(
     if other == me {
         return Err(CommError::bad_request("You cannot unblock yourself"));
     }
-    ops::unblock(&state.ctx, &me, &other)
+    let ctx = state.ctx.clone();
+    finish_in_task(async move { ops::unblock(&ctx, &me, &other).await })
         .await
         .map_err(refused)?;
     no_content()
