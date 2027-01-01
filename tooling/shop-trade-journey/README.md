@@ -289,6 +289,10 @@ The run types the code that is mailed to the account, which it reads from an inb
 | `E2E_INBOX_ADDRESS` | The inbox's address, with no `+tag`. Sepolia uses `+buyer`. Paid Amoy runs use `+amoy` or `+amoy-card`. Each tag must reach the same inbox. |
 | `E2E_INBOX_HOST`, `E2E_INBOX_USER`, `E2E_INBOX_PASSWORD` | Its IMAP server, over TLS, and how to sign in to it. It is opened to be read only. |
 
+The login service mails an address at most 3 codes in 5 minutes, and counts its `+tag` variants as the same address.
+The runs on one computer count the codes they ask for in `~/.shop-journey-paid`, and wait for their turn when there are
+3. A code that somebody asks for by hand, or from another computer, is not in that count.
+
 The runner reads only mail for the requested address sent after it asked for the code. A separate window
 handles the email exchange and one login challenge on the configured site. Except on paid Amoy runs, email cases keep masked Shop
 pictures for all participants. Wearable pictures omit the 3D preview because the runner blocks its
@@ -347,21 +351,22 @@ the intended account, deployment and chain state before each start. The fields a
 | `storeWei`, `marketWei` | Exact decimal strings from MANA `allowance(account, spender)` for the Store and V3 respectively. Use `"0"` when off. Keep the corresponding flag true after spending from an unlimited grant |
 | `orderHash` | For UC-14c and UC-15c, lowercase keccak256 of the current listing signature. Keep the signature out of this file |
 
-Run UC-01i and UC-07h on Store items at 1 MANA each. UC-11g requires A's free token and an existing
+Run UC-01i and UC-07h on Store items at 1 MANA each. UC-01i starts with the Store grant off. UC-11g requires A's free token and an existing
 collection grant. A signs one V3 listing for 1 MANA. The email account authorizes the Store in
 UC-01i and V3 in UC-11g. Only these two may grant unlimited MANA. UC-21f revokes the Store grant.
 An approval must leave the maximum allowance. Each MANA purchase must reduce that spender's
 allowance by the exact price and leave the other allowance unchanged.
 
 UC-07k starts with zero Credits on `+amoy`. UC-02b and UC-07j can use the remainder. UC-04e
-alone uses `+amoy-card` with zero Credits, zero MANA and no permissions. The two card cases each
+uses `+amoy-card` with zero Credits, zero MANA and no permissions, so run it before UC-13f, which uses that account too. The two card cases each
 allow one 50 Credit pack for USD 5 in hosted test checkout. Each Credits purchase permits one
 reservation, up to 4 Credits for one item or 8 for two. These four web cases also check the hold notice
 on the completed purchase and after a reload when no earlier purchase was pending and the local Git
 history confirms the site includes the Credits update. Otherwise the report omits that check from
 the plan and records why it was skipped. A page failure is reported separately from settlement.
 
-UC-13f grants the collection permission and leaves a 1 MANA listing. UC-14c replaces that
+UC-13f grants the collection permission and leaves a 1 MANA listing. It uses `+amoy-card`, so the next two need a listing
+of `+amoy`. UC-14c replaces that
 listing at 1.5 MANA. UC-15c removes it. UC-16h and UC-17c each make and cancel a 1 MANA offer
 on A's free token. UC-18c needs the collection permission and B's existing V3 allowance and
 1 MANA for one offer. UC-20e sends a free token to B. Use different tokens for acceptance and transfer.
@@ -380,13 +385,19 @@ a known ID. Check the account's listings and offers even if the recorded list is
 
 The step report and `run.json` include masked Shop pictures. Private screens such as sign-in,
 My items, Settings and hosted checkout are excluded. There are no traces or videos. The isolated
-email login permits its usual session challenge. All payment and trade signatures must be for Amoy.
+email login permits its usual session challenge. A failed login is tried once more after 20 seconds,
+and the report says why it failed. A check of the account or the
+chain that refuses ends the run. One that gets no answer counts as a failed login.
+When the other person lists or offers, the run waits up to 60 seconds for the Shop to answer with
+that trade before it opens the page. All payment and trade signatures must be for Amoy.
 
 The record includes known open trade IDs, receipt times and first observed results in the acting
 window and on a fresh signed-out page in epoch milliseconds. Settings has no public view.
 The page receives a successful relay answer once its hash is saved. Every later submission waits
-for the receipt and chain checks. Waiting for the node to catch up and repeating state reads
-when that block is unavailable share one 30-second limit. A mismatch stops the case immediately.
+for the receipt and chain checks. If the endpoint doesn't answer, the read of the receipt is repeated
+for up to 2 minutes. Only the read is repeated, never the call. Waiting for the node to catch up
+and repeating state reads share one 30-second limit. They are repeated when that block or the
+transaction is missing, or when the endpoint doesn't answer. A mismatch stops the case immediately.
 A changed site version prevents the next signature or publication. A missing visitor result after
 payment is confirmed is reported separately from an unknown payment. Both stop the batch.
 
@@ -652,6 +663,8 @@ The external helper that prepares local fixtures also submits transactions outsi
 UC-05f starts only if B isn't waiting for its item yet, and clears the request that it makes once the server confirms it.
 If the server doesn't confirm it, the request stays and the next run stops at that check. The Shop has no page to clear it. Send
 one signed `DELETE` for that item from B's wallet, with `clearItemNotice` in `lib/signed.mts`, while nothing else uses B.
+B is the wallet of `E2E_SELLER_KEY` here. Where the site can't send email, a wallet passes this case once for each item, and a
+second run fails without a new fault. Asking twice for the same item is not covered.
 
 Email sign-ins and UC-05f run without video or traces. Running more than one also writes `<date>-<time>-all/index.html`, or `-some` when they were
 named, with every scenario as a use case. A report has, in this order:

@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setIdentity } from "@/data/lib/auth/session";
+import { ThirdwebError, ThirdwebUnreachableError } from "@/data/lib/auth/thirdweb/api";
 
 vi.hoisted(() => {
   // The resend test calls the clock's `use*` helpers, which React Refresh's transform signs like hooks.
@@ -61,8 +62,8 @@ afterEach(() => {
   delete (window as { ethereum?: unknown }).ethereum;
 });
 
-async function sendCode() {
-  fireEvent.change(screen.getByPlaceholderText("Enter Your Email"), { target: { value: "jane.doe@example.com" } });
+async function sendCode(email = "jane.doe@example.com") {
+  fireEvent.change(screen.getByPlaceholderText("Enter Your Email"), { target: { value: email } });
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "NEXT" }));
   });
@@ -133,6 +134,73 @@ describe("the sign-in page's events", () => {
       });
       expect(auth.startEmailSignIn).toHaveBeenCalledTimes(3);
       expect(tracker.otpResent).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["too many codes", new ThirdwebError("Failed to send OTP", 429)],
+    ["a lost connection", new ThirdwebUnreachableError("thirdweb request failed: Failed to fetch")],
+  ])("reports each refused request for a code once, where it happened: %s", async (_case, refused) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      render(<LoginPage redirectTo="/" layoutVariant="two-options" magicApiKey="pk_example123" />);
+      auth.startEmailSignIn.mockRejectedValueOnce(refused);
+      await sendCode();
+      expect(tracker.loginError.mock.calls).toEqual([[refused, "Error sending verification code"]]);
+      auth.startEmailSignIn.mockRejectedValueOnce(refused);
+      await sendCode();
+      expect(tracker.loginError).toHaveBeenCalledTimes(2);
+
+      await sendCode();
+      expect(tracker.loginError).toHaveBeenCalledTimes(2);
+      for (let second = 0; second < 91; second += 1) {
+        await act(async () => {
+          vi.advanceTimersByTime(1_000);
+        });
+      }
+      auth.startEmailSignIn.mockRejectedValueOnce(refused);
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /resend/i }));
+      });
+      expect(tracker.loginError.mock.calls.slice(2)).toEqual([[refused, "Error resending OTP"]]);
+      expect(tracker.otpFailed).not.toHaveBeenCalled();
+      expect(JSON.stringify(tracker.loginError.mock.calls)).not.toContain("jane.doe");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not report a test account's code that the mobile BFF could not send, first or resent", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const refusal = () => new Response(JSON.stringify({ error: "Too many requests" }), { status: 429 });
+      const bff = vi.fn(async () => refusal());
+      vi.stubGlobal("fetch", bff);
+      const handoff = {
+        mobile: { authRequestId: null, userId: null, sessionId: null },
+        sessionMs: 86_400_000,
+        testAuth: { emailDomain: "test.example", bffUrl: "https://bff.example" },
+        onSignedIn: vi.fn(),
+      };
+      render(<LoginPage redirectTo="/" layoutVariant="two-options" magicApiKey="pk_example123" handoff={handoff} />);
+      await sendCode("qa@test.example");
+      expect(screen.getByRole("alert").textContent).toBe("Too many requests");
+
+      bff.mockImplementationOnce(async () => new Response(null, { status: 200 }));
+      await sendCode("qa@test.example");
+      for (let second = 0; second < 91; second += 1) {
+        await act(async () => {
+          vi.advanceTimersByTime(1_000);
+        });
+      }
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /resend/i }));
+      });
+      expect(screen.getByRole("alert").textContent).toBe("Too many requests");
+      expect(auth.startEmailSignIn).not.toHaveBeenCalled();
+      expect(tracker.loginError).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

@@ -91,7 +91,23 @@ export function setupTrade(t: Pins, env: NodeJS.ProcessEnv, check: () => Promise
     });
     const result = await res.json() as { ok: boolean; data: Fields };
     need(res.status === 201 && result.ok === true);
-    track(tradeId(result.data.id));
+    const id = tradeId(result.data.id);
+    track(id);
     t.orderHash = keccak256(signature);
+    await shownByShop(t, listing, id);
   };
+}
+
+/** A page that opens before the Shop answers with a new trade doesn't read it again. So it is waited for first, until three
+ * reads in a row have it: one server can have it before another. */
+export async function shownByShop(t: Pins, listing: boolean, id: string, time = { now: Date.now, pause: (ms: number) => new Promise<void>(done => setTimeout(done, ms)) }) {
+  const query = "contractAddress=" + t.collection + "&tokenId=" + t.token, until = time.now() + 60_000;
+  const has = async () => listing
+    ? (await read<{ data: { order?: Fields }[] }>(t, "nfts?" + query)).data[0]?.order?.tradeId === id
+    : (await read<{ data: { results: Fields[] } }>(t, "bids?" + query + "&status=open&limit=100")).data.results.some(offer => offer.tradeId === id);
+  for (let seen = 0; seen < 3;) {
+    need(time.now() < until, "new trade not shown by the Shop");
+    seen = await has().catch(() => false) ? seen + 1 : 0;
+    await time.pause(500);
+  }
 }
