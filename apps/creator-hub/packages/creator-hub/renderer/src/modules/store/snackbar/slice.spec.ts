@@ -1,10 +1,11 @@
-import { beforeEach, describe, it, expect, vi } from 'vitest';
-import { skills, workspace } from '#preload';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { npm, pkg, skills, workspace } from '#preload';
 
 import type { Project } from '/shared/types/projects';
 import { DEPENDENCY_UPDATE_STRATEGY } from '/shared/types/settings';
 
 import { createTestStore } from '../../../../tests/utils/testStore';
+import { actions as aiActions } from '../ai';
 import { actions as editorActions } from '../editor';
 import { actions as workspaceActions } from '../workspace';
 import { actions as deploymentActions } from '../deployment';
@@ -68,6 +69,37 @@ describe('snackbar slice', () => {
       expect(
         store.getState().snackbar.notifications.some($ => $.type === 'new-dependency-version'),
       ).toBe(false);
+    });
+  });
+
+  describe('when a dependency update ends', () => {
+    const noteOfUpdate = (store: ReturnType<typeof createTestStore>) =>
+      store.getState().snackbar.notifications.find($ => $.id === 'updatePackages');
+
+    afterEach(() => {
+      vi.mocked(pkg.getPackageVersion).mockReset();
+    });
+
+    it('should say the versions before and after the install, read from the scene', async () => {
+      let installed = '7.8.0';
+      vi.mocked(pkg.getPackageVersion).mockImplementation(async () => installed);
+      vi.mocked(npm.install).mockImplementationOnce(async () => {
+        installed = '7.10.0';
+      });
+      const store = createTestStore();
+
+      await store.dispatch(workspaceActions.updatePackages(projectWithOutdatedDeps));
+
+      expect(noteOfUpdate(store)).toMatchObject({ note: 'SDK 7.8.0 → 7.10.0' });
+    });
+
+    it('should name the version it asked for when the scene cannot be read', async () => {
+      vi.mocked(pkg.getPackageVersion).mockResolvedValue(null);
+      const store = createTestStore();
+
+      await store.dispatch(workspaceActions.updatePackages(projectWithOutdatedDeps));
+
+      expect(noteOfUpdate(store)).toMatchObject({ note: 'SDK 7.0.0 → 7.9.9' });
     });
   });
 
@@ -627,5 +659,23 @@ describe('snackbar slice', () => {
         ]);
       });
     });
+  });
+});
+
+describe('when the changes of an AI turn cannot be undone', () => {
+  it.each([
+    ['blocked', /another AI app changed the scene/],
+    ['scene_closed', /the scene was closed after this/],
+    [undefined, /Couldn't undo the AI changes/],
+  ] as const)('should say why (%s)', (reason, message) => {
+    const store = createTestStore();
+
+    store.dispatch(
+      aiActions.revertTurn.rejected(null, 'request-1', { id: 't-1', count: 1 }, reason),
+    );
+
+    expect(store.getState().snackbar.notifications).toEqual([
+      expect.objectContaining({ severity: 'error', message: expect.stringMatching(message) }),
+    ]);
   });
 });

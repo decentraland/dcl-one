@@ -444,21 +444,59 @@ async fn guests_leave_a_call_when_the_request_that_makes_it_private_ends_early()
     let case = case.signed(&owner).await.body(body, &ct);
     let app = rig.app.clone();
     let request = tokio::spawn(async move { hit(&app, case).await });
-    let waits = async || -> bool {
-        sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
-        )
-        .bind(holder)
-        .fetch_one(&rig.pool)
-        .await
-        .unwrap()
-    };
-    assert!(crate::shared::test_wait::until(waits).await);
+    assert!(crate::shared::test_wait::until(async || blocked_by(&rig.pool, holder).await).await);
     request.abort();
     assert!(request.await.unwrap_err().is_cancelled());
     held.rollback().await.unwrap();
     eventually_seated(&rig, id, &[(&owner, true)]).await;
     rig.finish();
+}
+
+/// The community is gone for a repeat of the request, so its members are told
+/// although the request that deleted it ended early.
+#[tokio::test]
+async fn members_learn_of_a_deletion_whose_request_ends_early() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let (owner, member) = (wallet(), wallet());
+    let id = rig.community(&owner, false).await;
+    rig.member(id, &member, "member").await;
+    let mut held = rig.pool.begin().await.unwrap();
+    let holder: i32 = sqlx::query_scalar(
+        "SELECT pg_backend_pid() FROM social.communities WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_one(&mut *held)
+    .await
+    .unwrap();
+    let case = Case::new("delete", format!("/v1/communities/{id}"))
+        .signed(&owner)
+        .await;
+    {
+        let mut request = Box::pin(hit(&rig.app, case));
+        tokio::select! {
+            answer = &mut request => panic!("answered while the row was held: {answer:?}"),
+            waits = crate::shared::test_wait::until(async || blocked_by(&rig.pool, holder).await) => assert!(waits),
+        }
+    }
+    held.rollback().await.unwrap();
+    let told = crate::shared::test_wait::until(async || {
+        notified(&rig, &member, id).await == ["community_deleted"]
+    });
+    assert!(told.await, "the member hears of the deletion");
+    rig.finish();
+}
+
+/// Whether a session waits for a lock of `holder`.
+async fn blocked_by(pool: &sqlx::PgPool, holder: i32) -> bool {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+    )
+    .bind(holder)
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
@@ -979,6 +1017,7 @@ async fn take_seat(
         Profiles::new(None),
         media.gatekeeper.clone(),
     );
+    ctx.set_communities(rig.state.clone());
     let (me, id) = (w.address.as_str(), id.to_string());
     let url = if start {
         ops::start_community_voice_chat(&ctx, me, &id, false).await
@@ -1031,6 +1070,79 @@ async fn a_join_follows_a_change_that_lands_while_its_seat_is_stored() {
         seated(&[(&owner, true), (&member, true), (&moderator, false)])
     );
     assert_eq!(media.removed(), [guest.address.to_string()]);
+    rig.finish();
+}
+
+#[tokio::test]
+async fn a_refused_join_frees_its_seat_when_the_first_try_fails() {
+    let _voice = VOICE_ROWS.lock().await;
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let media = Media::attach(&rig).await;
+    let (owner, guest) = (wallet(), wallet());
+    let id = rig.community(&owner, false).await;
+    rig.voice(id, &owner, "connected", true).await;
+    let private = "UPDATE social.communities SET private = true WHERE id = NEW.community_id";
+    while_joining(&rig, &guest, private.into()).await;
+    seat_write_fails_once(&rig, &guest, "DELETE").await;
+    let refused = join(&rig, &media, id, &guest).await.unwrap_err();
+    assert!(refused.contains("is not a member"), "{refused}");
+    eventually_seated(&rig, id, &[(&owner, true)]).await;
+    let out = [guest.address.to_string()];
+    assert!(crate::shared::test_wait::until(async || media.removed() == out).await);
+    rig.finish();
+}
+
+#[tokio::test]
+async fn a_refused_join_whose_caller_goes_away_still_frees_its_seat() {
+    let _voice = VOICE_ROWS.lock().await;
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let media = Media::attach(&rig).await;
+    let (owner, guest) = (wallet(), wallet());
+    let id = rig.community(&owner, false).await;
+    rig.voice(id, &owner, "connected", true).await;
+    let private = "UPDATE social.communities SET private = true WHERE id = NEW.community_id";
+    while_joining(&rig, &guest, private.into()).await;
+    // The removal of the seat waits for `held`.
+    let key = format!("hashtextextended('{}', 0)", guest.address);
+    let name = format!("social.held_{}", Uuid::new_v4().simple());
+    let sql = format!(
+        "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+           PERFORM pg_advisory_xact_lock({key}); RETURN OLD; END $$; \
+         CREATE TRIGGER held_{} BEFORE DELETE ON social.community_voice_chat_users FOR EACH ROW \
+           WHEN (OLD.address = '{}') EXECUTE FUNCTION {name}()",
+        Uuid::new_v4().simple(),
+        guest.address
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+    let mut held = rig.pool.begin().await.unwrap();
+    let holder: i32 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT pg_backend_pid() FROM pg_advisory_xact_lock({key})"
+    )))
+    .fetch_one(&mut *held)
+    .await
+    .unwrap();
+    let removing = crate::shared::test_wait::until(async || {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(holder)
+        .fetch_one(&rig.pool)
+        .await
+        .unwrap()
+    });
+    tokio::select! {
+        answer = join(&rig, &media, id, &guest) => panic!("answered before its seat is removed: {answer:?}"),
+        removing = removing => assert!(removing, "the refused join removes its seat"),
+    }
+    held.rollback().await.unwrap();
+    eventually_seated(&rig, id, &[(&owner, true)]).await;
     rig.finish();
 }
 

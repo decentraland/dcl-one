@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PROJECT_ASSETS_CHANGED_EVENT, PROJECT_SCENE_SAVED_EVENT } from '/shared/types/ipc';
 
+import { ignoreUnusedBlocksFiles } from './blocks-files';
 import {
   isListedChange,
   isSceneSaveFile,
@@ -170,6 +171,31 @@ describe('startProjectWatcher', () => {
     vi.mocked(watch).mockClear();
   });
 
+  describe('when the project has a Blocks file that nothing shows', () => {
+    const old = 'assets/blocks/block-00000000000000aa.glb';
+
+    beforeEach(() => {
+      fs.mkdirSync(path.join(project, 'assets/blocks'));
+      fs.writeFileSync(path.join(project, 'assets/scene/main.composite'), '{}');
+      fs.writeFileSync(path.join(project, 'src/index.ts'), '');
+      fs.writeFileSync(path.join(project, old), 'model');
+      fs.utimesSync(path.join(project, old), 0, 0);
+    });
+
+    it('should delete it as the editor opens', () => {
+      startProjectWatcher(project);
+      expect(fs.existsSync(path.join(project, old))).toBe(false);
+    });
+
+    it('should keep one that goes unused while the editor is open', () => {
+      fs.writeFileSync(path.join(project, 'src/index.ts'), `'${old}'`);
+      startProjectWatcher(project);
+      fs.writeFileSync(path.join(project, 'src/index.ts'), '');
+      startProjectWatcher(project);
+      expect(fs.existsSync(path.join(project, old))).toBe(true);
+    });
+  });
+
   describe('when the project has folders that the watcher ignores', () => {
     it('should watch the other folders only', async () => {
       startProjectWatcher(project);
@@ -221,6 +247,23 @@ describe('startProjectWatcher', () => {
       );
       expect(send).toHaveBeenCalledWith(PROJECT_SCENE_SAVED_EVENT, { path: project });
       expect(send).not.toHaveBeenCalledWith(PROJECT_ASSETS_CHANGED_EVENT, { path: project });
+    });
+  });
+
+  describe('when a deploy that crashed left its list of unused block files', () => {
+    it('should take it out of .dclignore', () => {
+      const dclignore = path.join(project, '.dclignore');
+      const block = 'assets/blocks/block-0000000000000001.glb';
+      fs.mkdirSync(path.join(project, 'assets/blocks'), { recursive: true });
+      fs.writeFileSync(path.join(project, block), '');
+      fs.writeFileSync(path.join(project, 'assets/scene/main.composite'), '{}');
+      fs.writeFileSync(dclignore, '*.md\n');
+      ignoreUnusedBlocksFiles(project);
+      expect(fs.readFileSync(dclignore, 'utf8')).toContain(block);
+
+      startProjectWatcher(project);
+
+      expect(fs.readFileSync(dclignore, 'utf8')).toBe('*.md\n');
     });
   });
 

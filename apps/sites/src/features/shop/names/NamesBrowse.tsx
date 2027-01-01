@@ -3,13 +3,14 @@
 // Copyright 2020 Metaverse Holdings Ltd. Licensed under the Apache License, Version 2.0.
 // RESALE NAME: the NAMEs being resold, laid out as the collectibles grid is (the design's filter-names beside the
 // results bar and the shop-card grid). A resale is a secondary sale: MANA only (SHOP.md), so the cards show MANA and
-// the buy happens on the NAME's token page, where a session without a web3 wallet gets the wallet and network
+// the buy happens on the NAME's token page, where a session that can't pay on Ethereum gets the network
 // guidance. The Shop's own registration is the UNIQUE NAME pill, for a NAME nobody holds yet.
 
 import { useState } from "react";
 import { useSearchParams } from "react-router";
 
 import {
+  Alert,
   Button,
   ChromeLink,
   EmptyState,
@@ -167,19 +168,13 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
           }
         />
         {outage ? (
-          <div className="shop-land-note shop-land-note--warn" role="status">
-            <p>NAMEs on resale cannot be shown right now. This is a delay in our index, not an empty market.</p>
-            <Button size="sm" variant="secondary" onClick={results.reload}>
-              Try again
-            </Button>
-          </div>
+          <Alert tone="warning" actions={<Button size="sm" variant="secondary" onClick={results.reload}>Try again</Button>}>
+            NAMEs on resale cannot be shown right now. This is a delay in our index, not an empty market.
+          </Alert>
         ) : results.status === "error" ? (
-          <div className="shop-page__error" role="alert">
-            <p>The NAMEs on resale could not be loaded.</p>
-            <Button size="sm" variant="secondary" onClick={results.reload}>
-              Try again
-            </Button>
-          </div>
+          <Alert tone="error" actions={<Button size="sm" variant="secondary" onClick={results.reload}>Try again</Button>}>
+            The NAMEs on resale could not be loaded.
+          </Alert>
         ) : loading ? (
           <div className="shop-grid" aria-hidden="true">
             <ShopSkeletonCards count={skeletonCount} />

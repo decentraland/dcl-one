@@ -82,6 +82,10 @@
       justify-content: flex-start;
       gap: 2px;
     }
+    /* As wide as Not for sale, so it goes under the tags where that does and the cards' buttons stay level. */
+    .status {
+      min-width: 104px;
+    }
     .price .credits {
       gap: 2px;
     }

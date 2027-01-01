@@ -32,6 +32,7 @@ use uuid::Uuid;
 
 use super::catalogue::{self, ItemWait, Waited};
 use super::chain_walk::{self, ChainNet, INDEXER_NFT, INDEXER_SALES};
+use super::collections_fold::item_image_url;
 use super::notice_cursor;
 use crate::jobs::{Jobs, PeriodicCfg};
 use crate::shared::identity::Address;
@@ -167,9 +168,21 @@ struct SaleRow {
     mirrored: bool,
 }
 
-fn metadata(row: &SaleRow, cut: &str, collector: &str, base: &str) -> Value {
+fn metadata(
+    row: &SaleRow,
+    cut: &str,
+    collector: &str,
+    base: &str,
+    item_images: Option<&str>,
+) -> Value {
     let mut m = serde_json::Map::new();
-    m.insert("image".into(), json!(row.image.clone().unwrap_or_default()));
+    m.insert(
+        "image".into(),
+        json!(item_image_url(
+            item_images,
+            row.image.clone().unwrap_or_default()
+        )),
+    );
     let category = if row.item_type.as_deref() == Some("emote_v1") {
         "emote"
     } else {
@@ -213,8 +226,12 @@ pub enum Pass {
 }
 
 /// One pass: every published MarketplaceV2 sale after the cursor, a page at a time.
-pub async fn run_once(pool: &PgPool, base: &str) -> anyhow::Result<Pass> {
-    drain(pool, base, Venue::Orders, false).await
+pub async fn run_once(
+    pool: &PgPool,
+    base: &str,
+    item_images: Option<&str>,
+) -> anyhow::Result<Pass> {
+    drain(pool, base, item_images, Venue::Orders, false).await
 }
 
 /// One pass over the published ERC721BidV2 acceptances; a sale waits for
@@ -222,14 +239,16 @@ pub async fn run_once(pool: &PgPool, base: &str) -> anyhow::Result<Pass> {
 pub async fn run_bids_once(
     pool: &PgPool,
     base: &str,
+    item_images: Option<&str>,
     items_mirror_enabled: bool,
 ) -> anyhow::Result<Pass> {
-    drain(pool, base, Venue::Bids, items_mirror_enabled).await
+    drain(pool, base, item_images, Venue::Bids, items_mirror_enabled).await
 }
 
 async fn drain(
     pool: &PgPool,
     base: &str,
+    item_images: Option<&str>,
     venue: Venue,
     items_mirror_enabled: bool,
 ) -> anyhow::Result<Pass> {
@@ -311,7 +330,7 @@ async fn drain(
                     .and_then(|c| Address::parse(c).ok())?;
                 Some(NewNotification {
                     id: venue.id(&row.id_key),
-                    metadata: metadata(row, cut, collector.as_str(), base),
+                    metadata: metadata(row, cut, collector.as_str(), base, item_images),
                     address: collector,
                     kind: KIND.to_string(),
                     occurred_at: chrono::DateTime::from_timestamp(row.block_time, 0)
@@ -348,6 +367,7 @@ async fn drain(
 pub fn spawn(
     pool: PgPool,
     base: String,
+    item_images: Option<String>,
     nft_index_enabled: bool,
     sales_index_enabled: bool,
     items_mirror_enabled: bool,
@@ -368,11 +388,12 @@ pub fn spawn(
             .with_jitter(Duration::from_secs(10))
             .with_error_backoff(Duration::from_secs(600)),
         move |ctx| {
-            let (pool, base) = (pool.clone(), base.clone());
+            let (pool, base, images) = (pool.clone(), base.clone(), item_images.clone());
             async move {
                 // One venue's failure never starves the other.
-                let orders = run_once(&pool, &base).await;
-                let bids = run_bids_once(&pool, &base, items_mirror_enabled).await;
+                let orders = run_once(&pool, &base, images.as_deref()).await;
+                let bids =
+                    run_bids_once(&pool, &base, images.as_deref(), items_mirror_enabled).await;
                 for (venue, pass) in [("orders", &orders), ("bids", &bids)] {
                     if let Err(e) = pass {
                         tracing::warn!(venue, error = %e, "royalties_earned pass failed");
@@ -514,10 +535,10 @@ mod tests {
         )
         .await;
         sale(&pool, 100, 0, MARKETPLACE_V2, "1", "20000000000000000000").await;
-        assert_eq!(run_once(&pool, BASE).await.unwrap(), Pass::NotReady);
+        assert_eq!(run_once(&pool, BASE, None).await.unwrap(), Pass::NotReady);
         publish(&pool, 100).await;
         assert_eq!(
-            run_once(&pool, BASE).await.unwrap(),
+            run_once(&pool, BASE, None).await.unwrap(),
             Pass::Emitted(0),
             "the first pass replays no history"
         );
@@ -538,9 +559,19 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        assert_eq!(run_once(&pool, BASE).await.unwrap(), Pass::Emitted(3));
+        sqlx::query("UPDATE shop.items SET image = $1 || '/urn:x:1/thumbnail' WHERE item_id = 1")
+            .bind(super::super::collections_fold::IMAGE_BASE)
+            .execute(&pool)
+            .await
+            .unwrap();
         assert_eq!(
-            run_once(&pool, BASE).await.unwrap(),
+            run_once(&pool, BASE, Some("https://node.example"))
+                .await
+                .unwrap(),
+            Pass::Emitted(3)
+        );
+        assert_eq!(
+            run_once(&pool, BASE, None).await.unwrap(),
             Pass::Emitted(0),
             "nothing twice"
         );
@@ -568,7 +599,7 @@ mod tests {
         assert_eq!(
             *m,
             json!({
-                "image": "https://img.example/x.png",
+                "image": "https://node.example/lambdas/collections/contents/urn:x:1/thumbnail",
                 "category": "wearable",
                 "rarity": "rare",
                 "link": format!("{BASE}/contracts/{COLLECTION}/tokens/1"),
@@ -611,13 +642,13 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            run_once(&pool, BASE).await.unwrap(),
+            run_once(&pool, BASE, None).await.unwrap(),
             Pass::NotReady,
             "a stale index is not read"
         );
         publish(&pool, 101).await;
         assert_eq!(
-            run_once(&pool, BASE).await.unwrap(),
+            run_once(&pool, BASE, None).await.unwrap(),
             Pass::Emitted(0),
             "a rewound index moves the cursor back never"
         );
@@ -639,7 +670,7 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(
-                run_once(&pool, BASE).await.unwrap(),
+                run_once(&pool, BASE, None).await.unwrap(),
                 pass,
                 "{minutes} minutes ahead"
             );
@@ -710,7 +741,7 @@ mod tests {
         .await
         .unwrap();
         owning::own(&pool, "matic", 137, 100, 60).await;
-        run_bids_once(&pool, BASE, true).await.unwrap();
+        run_bids_once(&pool, BASE, None, true).await.unwrap();
         item(&pool, 7, &token(7), Some(BENEFICIARY)).await;
         bid_sale(&pool, 105, &token(7), seller, "4000000000000000000").await;
         sqlx::query(
@@ -743,7 +774,7 @@ mod tests {
         owning::rewind(&pool, "matic").await;
         for _ in 0..2 {
             assert_eq!(
-                run_bids_once(&pool, BASE, true).await.unwrap(),
+                run_bids_once(&pool, BASE, None, true).await.unwrap(),
                 Pass::Emitted(0)
             );
             assert_eq!(cursor().await, (100, i32::MAX), "held below the sale");
@@ -760,7 +791,7 @@ mod tests {
 
         owning::own(&pool, "matic", 137, 106, 60).await;
         assert_eq!(
-            run_bids_once(&pool, BASE, true).await.unwrap(),
+            run_bids_once(&pool, BASE, None, true).await.unwrap(),
             Pass::Emitted(1)
         );
         assert_eq!(cursor().await, (106, i32::MAX));
@@ -794,7 +825,7 @@ mod tests {
         .unwrap();
         owning::own(&pool, "matic", 137, 100, 60).await;
         assert_eq!(
-            run_bids_once(&pool, BASE, true).await.unwrap(),
+            run_bids_once(&pool, BASE, None, true).await.unwrap(),
             Pass::Emitted(0)
         );
         item(&pool, 7, &token(7), Some(BENEFICIARY)).await;
@@ -816,7 +847,7 @@ mod tests {
         owning::own(&pool, "matic", 137, 105, 60).await;
         owning::rewind(&pool, "matic").await;
         assert_eq!(
-            run_bids_once(&pool, BASE, true).await.unwrap(),
+            run_bids_once(&pool, BASE, None, true).await.unwrap(),
             Pass::Emitted(0)
         );
         assert!(stored().await.is_empty(), "held while withdrawn");
@@ -830,7 +861,7 @@ mod tests {
             .unwrap();
         owning::own(&pool, "matic", 137, 105, 60).await;
         assert_eq!(
-            run_bids_once(&pool, BASE, true).await.unwrap(),
+            run_bids_once(&pool, BASE, None, true).await.unwrap(),
             Pass::Emitted(1)
         );
         assert_eq!(stored().await, [OTHER]);
@@ -856,7 +887,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            run_bids_once(&pool, BASE, true).await.unwrap(),
+            run_bids_once(&pool, BASE, None, true).await.unwrap(),
             Pass::Emitted(0)
         );
         sqlx::query(
@@ -880,14 +911,14 @@ mod tests {
             .unwrap()
         };
         owning::own(&pool, "matic", 137, 104, 60).await;
-        run_bids_once(&pool, BASE, true).await.unwrap();
+        run_bids_once(&pool, BASE, None, true).await.unwrap();
         assert_eq!(cursor().await, (100, i32::MAX), "published below the sale");
         owning::rewind(&pool, "matic").await;
-        run_bids_once(&pool, BASE, true).await.unwrap();
+        run_bids_once(&pool, BASE, None, true).await.unwrap();
         assert_eq!(cursor().await, (100, i32::MAX), "rewound");
         owning::own(&pool, "matic", 137, 105, 60).await;
         assert_eq!(
-            run_bids_once(&pool, BASE, true).await.unwrap(),
+            run_bids_once(&pool, BASE, None, true).await.unwrap(),
             Pass::Emitted(0)
         );
         assert_eq!(cursor().await, (106, i32::MAX), "passed without effect");
@@ -918,7 +949,7 @@ mod tests {
         let seller = "0x00000000000000000000000000000000000000aa";
         bid_sale(&pool, 100, &token(1), seller, "20000000000000000000").await;
         assert_eq!(
-            run_bids_once(&pool, BASE, true).await.unwrap(),
+            run_bids_once(&pool, BASE, None, true).await.unwrap(),
             Pass::NotReady
         );
         sqlx::query(
@@ -929,7 +960,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            run_bids_once(&pool, BASE, true).await.unwrap(),
+            run_bids_once(&pool, BASE, None, true).await.unwrap(),
             Pass::Emitted(0),
             "the first pass replays no history"
         );
@@ -953,7 +984,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            run_bids_once(&pool, BASE, true).await.unwrap(),
+            run_bids_once(&pool, BASE, None, true).await.unwrap(),
             Pass::Emitted(3)
         );
         let cursor = || async {
@@ -967,7 +998,7 @@ mod tests {
         assert_eq!(cursor().await, (104, 0), "held at the unmirrored item");
         item(&pool, 7, &token(7), Some(BENEFICIARY)).await;
         assert_eq!(
-            run_bids_once(&pool, BASE, true).await.unwrap(),
+            run_bids_once(&pool, BASE, None, true).await.unwrap(),
             Pass::Emitted(1)
         );
         assert_eq!(cursor().await, (106, i32::MAX));
@@ -978,7 +1009,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            run_bids_once(&pool, BASE, true).await.unwrap(),
+            run_bids_once(&pool, BASE, None, true).await.unwrap(),
             Pass::Emitted(0)
         );
         assert_eq!(
@@ -987,17 +1018,17 @@ mod tests {
             "held while the mirror runs"
         );
         assert_eq!(
-            run_bids_once(&pool, BASE, false).await.unwrap(),
+            run_bids_once(&pool, BASE, None, false).await.unwrap(),
             Pass::Emitted(0)
         );
         assert_eq!(cursor().await, (107, i32::MAX), "passed without the mirror");
         assert_eq!(
-            run_bids_once(&pool, BASE, true).await.unwrap(),
+            run_bids_once(&pool, BASE, None, true).await.unwrap(),
             Pass::Emitted(0),
             "nothing twice"
         );
         assert_eq!(
-            run_once(&pool, BASE).await.unwrap(),
+            run_once(&pool, BASE, None).await.unwrap(),
             Pass::NotReady,
             "the orders venue keeps reading the nft index"
         );
@@ -1077,6 +1108,7 @@ mod tests {
         let links = super::super::sale_notices::Links {
             marketplace: BASE.to_string(),
             land_images: "https://land.example".to_string(),
+            item_images: None,
             items_mirror_enabled: false,
             trade_chains: (1, 137),
         };
@@ -1094,7 +1126,7 @@ mod tests {
         item(&pool, 4, "4", None).await;
         item(&pool, 5, "5", Some(BENEFICIARY)).await;
         publish(&pool, 100).await;
-        assert_eq!(run_once(&pool, BASE).await.unwrap(), Pass::Emitted(0));
+        assert_eq!(run_once(&pool, BASE, None).await.unwrap(), Pass::Emitted(0));
         super::super::sale_notices::run_once(&pool, &links, chrono::Utc::now())
             .await
             .unwrap();
@@ -1102,7 +1134,7 @@ mod tests {
         sale_by(&pool, 101, "4", CREATOR, "1000000000000000000").await;
         sale_by(&pool, 102, "5", BENEFICIARY, "2000000000000000000").await;
         publish(&pool, 102).await;
-        assert_eq!(run_once(&pool, BASE).await.unwrap(), Pass::Emitted(2));
+        assert_eq!(run_once(&pool, BASE, None).await.unwrap(), Pass::Emitted(2));
         let sold = super::super::sale_notices::run_once(&pool, &links, chrono::Utc::now())
             .await
             .unwrap();

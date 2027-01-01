@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { Avatar, VerifiedBadge } from '../../design'
-import { shortAddr, splitName } from '@explorer-core/lib/identity'
+import { nameOrAddress } from '@explorer-core/lib/identity'
 import { knownUserColor, useProfile } from '../session/profileStore'
 import styles from './FriendOnlineToasts.module.css'
 import { DclLogo } from '@dcl/one-ui'
@@ -35,7 +35,7 @@ const getSnapshot = (): Item[] => items
 
 function Pill({ address }: { address: string }): React.JSX.Element {
   const profile = useProfile(address)
-  const name = splitName(profile?.name ?? '').base || shortAddr(address)
+  const name = nameOrAddress(profile, address)
   const color = knownUserColor(address, name)
   const claimed = profile?.hasClaimedName === true
   return (

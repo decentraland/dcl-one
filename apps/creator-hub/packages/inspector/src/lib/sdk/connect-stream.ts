@@ -1,5 +1,5 @@
 import { AsyncQueue } from '@well-known-components/pushable-channel';
-import type { IEngine, Transport } from '@dcl/ecs';
+import type { Entity, IEngine, Transport } from '@dcl/ecs';
 
 import type { CrdtStreamMessage } from '../data-layer/remote-data-layer';
 import type { DataLayerRpcClient } from '../data-layer/types';
@@ -18,11 +18,18 @@ export function clearRollbackMark(engine: IEngine): void {
   for (const mark of rollbackMarks.get(engine) ?? []) mark.pending = false;
 }
 
+const loadingEngines = new WeakSet<IEngine>();
+
+/** Whether what the engine reports now is the scene it gets when it connects, not an edit. */
+export const isLoadingScene = (engine: IEngine): boolean => loadingEngines.has(engine);
+
+/** `filter` leaves out the entities that this data layer doesn't hold. Returns what disconnects. */
 export function connectCrdtToEngine(
   engine: IEngine,
   dataLayerStream: DataLayerRpcClient['crdtStream'],
   engineKey: string,
-) {
+  filter?: (entity: Entity) => boolean,
+): () => void {
   // <HERE BE DRAGONS (TRANSPORT)>
   const outgoingMessagesStream = new AsyncQueue<CrdtStreamMessage>((_, _action) => {});
   const rollbackMark = { pending: false };
@@ -31,8 +38,8 @@ export function connectCrdtToEngine(
   rollbackMarks.set(engine, marks);
 
   const transport: Transport = {
-    filter() {
-      return !outgoingMessagesStream.closed;
+    filter({ entityId }) {
+      return !outgoingMessagesStream.closed && (!filter || filter(entityId));
     },
     async send(message: Uint8Array) {
       if (outgoingMessagesStream.closed) return;
@@ -49,19 +56,32 @@ export function connectCrdtToEngine(
   Object.assign(transport, { name: `${engineKey}TransportClient` });
   engine.addTransport(transport);
 
+  // The data layer sends the whole scene first, and after it only what changes.
+  let hasScene = false;
+
   function onMessage(message: Uint8Array) {
+    if (outgoingMessagesStream.closed) return;
     if (message.byteLength) {
       Array.from(serializeCrdtMessages(`DataLayer>${engineKey}`, message, engine)).forEach($ =>
         console.log($),
       );
     }
     transport.onmessage!(message);
+    if (!hasScene) loadingEngines.add(engine);
+    // Applies the message, and reports its changes, before it returns.
     void engine.update(1);
+    loadingEngines.delete(engine);
+    hasScene = true;
   }
 
   consumeAllMessagesInto(dataLayerStream(outgoingMessagesStream), onMessage).catch(e => {
     console.error(`${engineKey} consumeAllMessagesInto failed: `, e);
+    disconnect();
+  });
+
+  function disconnect() {
     outgoingMessagesStream.close();
     marks.delete(rollbackMark);
-  });
+  }
+  return disconnect;
 }

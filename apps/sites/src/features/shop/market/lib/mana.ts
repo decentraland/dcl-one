@@ -6,6 +6,7 @@
 // (MANA (PoS) supports native meta-transactions); on Ethereum the wallet sends it and pays gas.
 
 import type { ReviewToken } from "@shop/model/review";
+import { settleAttempt } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
 import { encodeFunctionData } from "viem";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
@@ -23,9 +24,9 @@ import { bounded, isTxPending, minedBlock, READ_TIMEOUT_MS, sendCall, TxPendingE
 
 export { parseManaInput, parseTypedMana, typedManaProblem } from "@shop/model/money";
 
-export async function readManaBalance(chainId: ChainId, owner: string): Promise<ManaWei> {
+export async function readManaBalance(chainId: ChainId, owner: string, block?: bigint): Promise<ManaWei> {
   const mana = manaToken(chainId);
-  return (await readContract({ chainId, address: mana.address, abi: ERC20_ABI, functionName: "balanceOf", args: [owner] })) as ManaWei;
+  return (await readContract({ chainId, address: mana.address, abi: ERC20_ABI, functionName: "balanceOf", args: [owner], block })) as ManaWei;
 }
 
 export async function readManaAllowance(chainId: ChainId, owner: string, spender: string, block?: bigint): Promise<bigint> {
@@ -128,12 +129,21 @@ export async function ensureManaAllowance(opts: {
   before?: () => Promise<void>;
   /** The allowance falls short and the wallet is about to be asked. Throwing ends the decision with nothing asked. */
   onShort?: () => void;
-  /** Right before each request, the clearing's and the approval's: a wait may have gone by since the last one. Throwing asks nothing more. */
+  /**
+   * Right before each request, the clearing's and the approval's: a wait may have gone by since the last one. Throwing asks
+   * nothing more. A relayed approval is looked at again once it is signed, and not sent then.
+   */
   beforeAsk?: () => Promise<void>;
   /** Right before each request, once `beforeAsk` let it through: `clear` when an earlier allowance has to go to zero first, then `approve`. */
   onStep?: (step: "clear" | "approve") => void;
+  /** Each request is asked for inside it, which ends once the relay or the wallet has it. Throwing before it asks sends nothing. */
+  during?: <T>(ask: () => Promise<T>) => Promise<T>;
   /** How long to wait behind an earlier decision on the same key; tests shorten it. */
   queueTimeoutMs?: number;
+  /** Its owner chose to send it from the wallet and pay the fee. Without it, on Polygon only the relay sends it. */
+  paid?: boolean;
+  /** The relay was handed the signed approval, which may land whatever it answers. */
+  onPosted?: () => void;
 }): Promise<string | null> {
   const ms = opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
   const owner = opts.owner?.toLowerCase() ?? (await bounded(walletAccount(opts.provider), ms));
@@ -147,7 +157,7 @@ async function stillOn(provider: Eip1193Provider, owner: string, ms: number): Pr
 }
 
 async function decideApproval(
-  opts: { provider: Eip1193Provider; review: ReviewToken; chainId: ChainId; spender: string; amount: bigint; before?: () => Promise<void>; onShort?: () => void; beforeAsk?: () => Promise<void>; onStep?: (step: "clear" | "approve") => void; wait?: WaitOptions },
+  opts: { provider: Eip1193Provider; review: ReviewToken; chainId: ChainId; spender: string; amount: bigint; before?: () => Promise<void>; onShort?: () => void; beforeAsk?: () => Promise<void>; onStep?: (step: "clear" | "approve") => void; during?: <T>(ask: () => Promise<T>) => Promise<T>; wait?: WaitOptions; paid?: boolean; onPosted?: () => void },
   owner: string,
   key: string,
   release: () => void,
@@ -173,6 +183,7 @@ async function decideApproval(
     }
     // Ended: it no longer holds a second approval back.
     if (unconfirmedApprovals.get(key) === earlier) unconfirmedApprovals.delete(key);
+    await settleAttempt(earlier.hash);
   }
   let allowance: bigint;
   try {
@@ -185,13 +196,12 @@ async function decideApproval(
     return null;
   }
   opts.onShort?.();
+  const during = opts.during ?? ((ask) => ask());
   const mana = manaToken(opts.chainId);
-  if (isPolygon(opts.chainId)) {
-    await opts.beforeAsk?.();
-    opts.onStep?.("approve");
+  if (isPolygon(opts.chainId) && !opts.paid) {
     // The nonce it signs is recorded with it: once the owner's nonce is past it, the approval can never run.
     const nonce = await bounded(readNonce(mana, owner), ms);
-    const hash = await sendMetaTransaction({
+    const hash = await during(() => sendMetaTransaction({
       provider: opts.provider,
       contract: mana,
       kind: "collection",
@@ -200,14 +210,23 @@ async function decideApproval(
       account: owner,
       readTimeoutMs: ms,
       review: opts.review,
-    });
+      beforeSign: async () => {
+        await opts.beforeAsk?.();
+        opts.onStep?.("approve");
+      },
+      beforePost: opts.beforeAsk,
+      fetchImpl: opts.onPosted && (async (...request: Parameters<typeof fetch>) => {
+        opts.onPosted?.();
+        return fetch(...request);
+      }),
+    }));
     return settled(opts, key, { hash, allows: opts.amount, nonce }, release);
   }
-  const approve = async (step: "clear" | "approve", amount: bigint) => {
+  const approve = (step: "clear" | "approve", amount: bigint) => during(async () => {
     await opts.beforeAsk?.();
     opts.onStep?.(step);
     return sendCall(opts.provider, { chainId: opts.chainId, to: mana.address, abi: ERC20_ABI, functionName: "approve", args: [opts.spender, amount], account: owner, readTimeoutMs: ms, review: opts.review });
-  };
+  });
   const clears = clearsFirst(opts.chainId, allowance);
   if (clears) {
     await settled(opts, key, { hash: await approve("clear", 0n), allows: 0n, clears }, release);

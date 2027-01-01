@@ -330,6 +330,8 @@ pub struct ExploreState {
     pub read_through: Option<Arc<content::read_through::ReadThrough>>,
     /// The last answer of `GET /federation/places/snapshot`.
     pub fed_snapshot: fed::SnapshotCache,
+    /// The live events as an unsigned caller lists them.
+    pub live_events: crate::shared::cache::TtlMap<(), Vec<events::EventRecord>>,
 }
 
 pub type SharedState = Arc<ExploreState>;
@@ -377,6 +379,7 @@ impl ExploreState {
             cors: Arc::new(cors::Policy::upstream()),
             read_through: None,
             fed_snapshot: fed::SnapshotCache::new(fed::SNAPSHOT_MAX_AGE),
+            live_events: crate::shared::cache::TtlMap::new(events::LIVE_LIST_MAX_AGE),
         }
     }
 
@@ -384,6 +387,11 @@ impl ExploreState {
     pub fn with_storage(mut self, storage: Arc<crate::storage::Storage>) -> Self {
         self.storage = Some(storage);
         self
+    }
+
+    /// The denylists the content store keeps.
+    pub(crate) fn denylist(&self) -> Option<&crate::storage::Denylist> {
+        self.storage.as_ref().map(|storage| &**storage.denylist())
     }
 
     /// The content read-through event profiles fall back to.

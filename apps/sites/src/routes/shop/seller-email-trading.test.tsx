@@ -3,12 +3,13 @@ import "@/features/shop/test-setup";
 import { emptyOrder, signedMarket } from "./listing-test-setup";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { decodeFunctionData, toFunctionSelector, type Hex } from "viem";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { CHAIN } from "@shop/model/chain";
 import { reviewAttempt } from "@shop/model/review";
+import { payTheFee } from "@/features/shop/market/components/payFee.testing";
 import { BOOK } from "@shop/payment/fixtures";
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, LEGACY_MARKETPLACE_ABI, deployedOffChainMarketplaces, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken, orderMarketplaces } from "@shop/market/lib/contracts";
 
@@ -19,7 +20,7 @@ import { createManaListing, resetPendingPermissionsForTests, tradeTypedData, typ
 import type { ReceiptLog } from "@/features/shop/market/lib/tx";
 import { createDollarListing, fakeChain, type FakeRoute, fakeWallet, type FakeWallet, orderCancelledLog, STALL } from "@/features/shop/market/testing";
 import { webShopResale } from "@/features/shop/seller/lib/resaleAuthority";
-import { mountShop, type Mounted } from "./market-test-harness";
+import { mountShop, type Mounted, permissionNote } from "./market-test-harness";
 
 const factory = vi.hoisted(() => ({ isDecentralandCollection: vi.fn(async (..._: unknown[]) => true) }));
 vi.mock("@/data/lib/creators/chain/collectionFactories", () => ({ isDecentralandCollection: factory.isDecentralandCollection, trustedRpc: () => async () => "0x" }));
@@ -100,6 +101,8 @@ let refuses = false;
 let lost = false;
 /** Runs as the marketplace is asked for the account's nonce, right before it signs a cancellation. */
 let onNonce: () => void = () => undefined;
+/** The account's turn in the collection. */
+let approvals = 0n;
 /** The account's turn in an older book, which counts the calls relayed there. */
 let turn = 7n;
 
@@ -115,6 +118,7 @@ beforeEach(() => {
   onRelay = () => undefined;
   onNonce = () => undefined;
   turn = 7n;
+  approvals = 0n;
   approved = true;
   network = "confirms";
   ahead = 0;
@@ -143,7 +147,7 @@ beforeEach(() => {
       ...Object.fromEntries(BOOKS.map((market) => [market, { abi: [...LEGACY_MARKETPLACE_ABI, ...COLLECTION_V2_ABI], answer: (fn: string) => (fn === "getNonce" ? (onNonce(), turn) : held(market)) }])),
       [MARKET]: { abi: signedMarket, answer: (fn) => fn === "cancelledSignatures" ? false : (fn === "getNonce" && onNonce(), 0n) },
       [OLDER.address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
-      [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved : 0n) },
+      [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved : approvals) },
       [manaToken(CHAIN.POLYGON).address]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: () => 0n },
     },
   });
@@ -169,6 +173,12 @@ function emailAccount(wallet: FakeWallet = fakeWallet()) {
   return { wallet, host: { provider: () => provider } };
 }
 
+/** The token's new owner is on the page before the wallet or the relay answers: the queries tell theirs in a timer, before this one. */
+const drawsNewOwner = (client: Mounted["client"]) =>
+  act(async () => {
+    client.setQueriesData<{ owner: string }>({ queryKey: ["token", BOOK.collection, "105312"] }, (token) => token && { ...token, owner: BOOK.reseller });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
 const nfts = (row: ReturnType<typeof nftRow>): FakeRoute => ({ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [row], total: 1 } }) });
 /** The token's route, answering what `row` gives for each read, by its number; null fails it. */
 const nftReads = (row: (read: number) => ReturnType<typeof nftRow> | null) => {
@@ -218,6 +228,47 @@ const oldTrade = async (wallet: FakeWallet, over: object = {}): Promise<FakeRout
 const publish = (posted: unknown[] = []): FakeRoute => ({ method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => (posted.push(body), { status: 201, body: { ok: true, data: { ...(body as object), id: "list-1", contract: MARKET } } }) });
 const signatures = (wallet: FakeWallet) => wallet.signed.map((data) => (data as { primaryType: string }).primaryType);
 
+/** What is left of a sale that stopped after the account gave the permission. */
+const STAYS = "The Marketplace's permission for this collection stays on. You can turn it off in the Shop settings.";
+
+describe("when the address of a wallet signs in by email while its wallet pays", () => {
+  it.each([
+    ["authorizes a sale", "sell"],
+    ["takes a listing down", "remove"],
+  ])("should say nothing of a wallet, nor of how it ended, once the wallet that %s gives no answer", async (_what, action) => {
+    approved = false;
+    relayOk = false;
+    const { wallet, host } = emailAccount();
+    // Signed before the wallet's answers are held.
+    const listed = action === "remove" ? [await oldTrade(wallet)] : [];
+    let lose: ((e: Error) => void) | undefined;
+    const answer = wallet.request.bind(wallet);
+    const paying = { ...wallet, request: (args: Parameters<FakeWallet["request"]>[0]) => (args.method === "eth_sendTransaction" ? new Promise((_, reject) => (lose = reject)) : answer(args)) } as FakeWallet;
+    const row = jacket(wallet, action === "remove");
+    const { setHost } = mountShop({ path: `/shop/token/${BOOK.collection}/105312/${action === "sell" ? "sell" : "cancel"}`, who: "web3", wallet: paying, routes: [nfts(row), book(row), ...listed, publish()] });
+    const dialog = () => screen.getByTestId(`shop-${action}`);
+    if (action === "sell") {
+      fireEvent.change(await screen.findByRole("textbox", { name: "Price" }), { target: { value: "3" } });
+      fireEvent.click(within(dialog()).getByRole("button", { name: "Continue" }));
+      fireEvent.click(within(await screen.findByTestId("shop-sell-confirm")).getByRole("button", { name: /^(Sell for .* MANA|Put up for sale)$/ }));
+      fireEvent.click(await within(dialog()).findByRole("button", { name: "Authorize" }));
+    } else {
+      const confirm = await screen.findByTestId("shop-remove-confirm");
+      fireEvent.click(within(confirm).getByRole("button", { name: "Remove listing" }));
+    }
+    await payTheFee();
+    await waitFor(() => expect(lose).toBeDefined());
+    act(() => setHost({ ...host, walletKind: "managed" }));
+    expect(dialog()).toHaveTextContent("Finishing the last request…");
+    expect(dialog()).not.toHaveTextContent(/wallet/i);
+    await act(async () => lose!(new Error("The message port closed before a response was received.")));
+    await waitFor(() => expect(dialog()).not.toHaveTextContent("Finishing the last request…"));
+    expect(dialog()).not.toHaveTextContent(/wallet/i);
+    // An earlier request that may still take the listing down stays said, as it is of any other of this address's.
+    expect(screen.queryByTestId(`shop-${action}-unknown`)).toBeNull();
+  });
+});
+
 describe("when an email account sells its wearable on the web Shop", () => {
   const page = `/shop/token/${BOOK.collection}/105312/sell`;
   const dialog = () => within(screen.getByTestId("shop-sell"));
@@ -249,9 +300,129 @@ describe("when an email account sells its wearable on the web Shop", () => {
       expect(contract).toHaveAttribute("href", expect.stringContaining(latestOffChainMarketplace(CHAIN.POLYGON).address));
       press(confirm);
       expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+      expect(permissionNote()).toBeNull();
       expect(relayedCalls()).toEqual(["setApprovalForAll"]);
       expect(signatures(wallet)).toEqual(["MetaTransaction", "Trade"]);
       expect([wallet.sent.length, posted.length]).toEqual([0, 1]);
+    });
+
+    it.each<[string, { held: boolean; lost?: boolean }, string[], string | null]>([
+      ["the permission it just gave stays on", { held: false }, ["setApprovalForAll"], STAYS],
+      ["nothing of the permission it gave before", { held: true }, [], null],
+      ["the permission stays on, when the relay's answer to it was lost but the network has it", { held: false, lost: true }, ["setApprovalForAll"], STAYS],
+    ])("should say, when the item leaves the account before it is listed, %s", async (_, { held, lost }, calls, stays) => {
+      approved = held;
+      const { wallet, host } = emailAccount();
+      const posted: unknown[] = [];
+      let left = false;
+      const row = nftReads(() => (left ? { ...jacket(wallet, false), nft: { ...jacket(wallet, false).nft, owner: BOOK.reseller } } : jacket(wallet, false)));
+      onRelay = () => {
+        left = true;
+        if (!lost) return;
+        approved = true;
+        throw new TypeError("Failed to fetch");
+      };
+      mountShop({ path: page, who: "web2", wallet, host, routes: [row, book(), publish(posted)] });
+      const confirm = await review("3");
+      if (held) {
+        await waitFor(() => expect(within(confirm).queryByTestId("shop-sell-approval")).toBeNull());
+        left = true;
+      }
+      press(confirm);
+      expect((await dialog().findByRole("alert")).textContent).toBe("Nothing was listed. Neon Jacket isn't in this account anymore.");
+      expect(permissionNote()).toBe(stays);
+      expect([relayedCalls(), posted.length]).toEqual([calls, 0]);
+    });
+
+    it.each<[string, (posted: { fails: boolean }) => void, string, string]>([
+      ["the network hasn't confirmed that its listing is down", () => neverConfirms(), "shop-sell-pending", "so it wasn't listed again. Set its new price once it is."],
+      ["the answer about taking its listing down was lost", () => { throw new TypeError("Failed to fetch"); }, "shop-sell-unknown", "Check My items before you try again."],
+      ["it can't tell whether the new listing was published", (posted) => void (posted.fails = true), "shop-sell-unknown", "before you list it again."],
+    ])("should say that the permission it just gave stays on when %s", async (_, ends, screenId, says) => {
+      const { wallet, host } = emailAccount();
+      const posted = { fails: false };
+      const answer = publish();
+      const route: FakeRoute = { ...answer, reply: (asked) => (posted.fails ? { status: 500, body: { ok: false, message: "down" } } : answer.reply!(asked)) };
+      onRelay = () => {
+        approved = true;
+        if (relayed.length === 2) ends(posted);
+      };
+      mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), route] });
+      press(await review("3"));
+      expect(await screen.findByTestId(screenId)).toHaveTextContent(says);
+      expect(permissionNote()).toBe(STAYS);
+      expect(relayedCalls()).toEqual(["setApprovalForAll", "cancelSignature"]);
+    });
+
+    it("should no longer say that it stays once it was turned off before another try", async () => {
+      const { wallet, host } = emailAccount();
+      // Turned off elsewhere as the listing is refused: the next review reads it as missing.
+      const refused: FakeRoute = { method: "POST", path: /^\/v1\/trades$/, reply: () => ((approved = false), { status: 400, body: { ok: false, message: "no" } }) };
+      onRelay = () => void ((approved = true), (approvals = 1n));
+      mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet, false)), book(), refused] });
+      press(await review("3"));
+      await dialog().findByRole("alert");
+      expect(permissionNote()).toBe(STAYS);
+      relayOk = false;
+      onRelay = () => undefined;
+      fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
+      const confirm = await review("3");
+      await waitFor(() => expect(within(confirm).getByTestId("shop-sell-approval")).toHaveTextContent("Selling lets the Marketplace"));
+      // One it gave is read again for a few seconds before it counts as missing.
+      vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => void vi.useRealTimers());
+      press(confirm);
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      const alert = await dialog().findByRole("alert");
+      expect(alert).toHaveTextContent("The step with no network fee isn't available right now. Nothing was listed.");
+      expect(permissionNote()).toBeNull();
+      expect(relayedCalls()).toEqual(["setApprovalForAll", "setApprovalForAll"]);
+    });
+
+    it("should still say that the permission stays on when another try fails", async () => {
+      const { wallet, host } = emailAccount();
+      const row = jacket(wallet, false);
+      let fails = true;
+      const refused: FakeRoute = { method: "POST", path: /^\/v1\/trades$/, reply: () => ({ status: 400, body: { ok: false, message: "no" } }) };
+      const token = nftReads(() => (fails && relayed.length > 0 ? null : row));
+      onRelay = () => void (approved = true);
+      mountShop({ path: page, who: "web2", wallet, host, routes: [token, book(), refused] });
+      press(await review("3"));
+      await dialog().findByRole("alert");
+      expect(permissionNote()).toBe(STAYS);
+      fails = false;
+      fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
+      // The sale goes on in the form: it says nothing of it.
+      await screen.findByRole("textbox", { name: "Price" });
+      expect(permissionNote()).toBeNull();
+      press(await review("3"));
+      expect(await dialog().findByRole("alert")).toHaveTextContent("The Shop didn't accept the listing. Nothing was listed.");
+      expect(permissionNote()).toBe(STAYS);
+      expect(relayedCalls()).toEqual(["setApprovalForAll"]);
+    });
+
+    it("should say that the permission stays on when the item leaves the account before another try", async () => {
+      const { wallet, host } = emailAccount();
+      const refused: FakeRoute = { method: "POST", path: /^\/v1\/trades$/, reply: () => ({ status: 400, body: { ok: false, message: "no" } }) };
+      const { client } = mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet, false)), book(), refused] });
+      press(await review("3"));
+      await dialog().findByRole("alert");
+      fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
+      await screen.findByRole("textbox", { name: "Price" });
+      act(() => void client.setQueriesData<{ owner: string }>({ queryKey: ["token", BOOK.collection, "105312"] }, (token) => token && { ...token, owner: BOOK.reseller }));
+      expect((await screen.findByTestId("shop-sell-blocked")).textContent).toContain("You don't own Neon Jacket, so you can't sell it.");
+      expect(permissionNote()).toBe(STAYS);
+    });
+
+    it("should say that the permission stays on when the switch goes off before a first listing", async () => {
+      const { wallet, host } = emailAccount();
+      const posted: unknown[] = [];
+      onRelay = () => act(() => primeRemoteFlags({ [FLAG]: false }));
+      mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet, false)), book(), publish(posted)] });
+      press(await review("3"));
+      expect((await dialog().findByRole("alert")).textContent).toBe("We couldn't list it. Selling from this account isn't available right now.");
+      expect(permissionNote()).toBe(STAYS);
+      expect([relayedCalls(), posted.length]).toEqual([["setApprovalForAll"], 0]);
     });
 
     it("should ask for nothing it didn't show, and grant it once another press follows what it now shows", async () => {
@@ -279,7 +450,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
     const posted: unknown[] = [];
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), publish(posted)] });
     expect(await screen.findByRole("dialog", { name: /^Edit price/ })).toBeInTheDocument();
-    expect(await dialog().findByText("Buyers pay a resale in MANA, and it goes to your account.")).toBeInTheDocument();
+    expect(await dialog().findByText(/^Buyers pay a resale in/)).toHaveTextContent("Buyers pay a resale in MANA, and it goes to your account.");
     const confirm = await review("3");
     expect(within(confirm).getByTestId("shop-sell-warning")).toHaveTextContent("The current listing is taken down first, and then the new one is listed.");
     press(confirm);
@@ -351,7 +522,8 @@ describe("when an email account sells its wearable on the web Shop", () => {
     const first = await signedListing(wallet);
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), tradeReads(first, first, await signedListing(wallet)), publish(posted)] });
     press(await review("3"));
-    expect(await screen.findByTestId("shop-sell-changed")).toBeInTheDocument();
+    expect(await screen.findByTestId("shop-sell-changed")).toHaveTextContent("The listing of Neon Jacket isn't the one you were editing. Open it again to see how it is now.");
+    expect(permissionNote()).toBe(STAYS);
     expect([relayedCalls(), signatures(wallet), posted.length]).toEqual([["setApprovalForAll"], ["MetaTransaction"], 0]);
   });
 
@@ -465,7 +637,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
     relayOk = false;
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), publish(posted)] });
     press(await review("3"));
-    expect(await dialog().findByRole("alert")).toHaveTextContent("Taking the current listing down with no network fee isn't available right now. Neon Jacket is still for sale at its current price.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("Taking the current listing down with no network fee isn't available right now. Its current listing wasn't taken down.");
     expect(dialog().getByText("We couldn't change its price.")).toBeInTheDocument();
     expect(screen.queryByTestId("shop-sell-pays")).toBeNull();
     expect([wallet.sent.length, posted.length, signatures(wallet)]).toEqual([0, 0, ["MetaTransaction"]]);
@@ -480,7 +652,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
     const confirm = await review("3");
     expect(await within(confirm).findByTestId("shop-sell-approval")).toHaveTextContent("Any other listings you still have in this collection can be bought again at their prices.");
     press(confirm);
-    expect(await dialog().findByRole("alert")).toHaveTextContent("The step with no network fee isn't available right now. Neon Jacket is still for sale at its current price.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("The step with no network fee isn't available right now. Its current listing wasn't taken down.");
     expect(dialog().getByText("We couldn't change its price.")).toBeInTheDocument();
     expect([relayedCalls(), posted.length]).toEqual([["setApprovalForAll"], 0]);
   });
@@ -496,7 +668,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
     refusal = throttled(true);
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), publish(posted)] });
     press(await review("3"));
-    expect(await dialog().findByRole("alert")).toHaveTextContent("Too many fee-free requests. Try again later. Neon Jacket is still for sale at its current price.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("Too many fee-free requests. Try again later. Its current listing wasn't taken down.");
     expect([relayedCalls(), wallet.sent.length, posted.length]).toEqual([[call], 0, 0]);
   });
 
@@ -517,7 +689,8 @@ describe("when an email account sells its wearable on the web Shop", () => {
     onRelay = () => act(() => primeRemoteFlags({ [FLAG]: false }));
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), publish(posted)] });
     press(await review("3"));
-    expect(await dialog().findByRole("alert")).toHaveTextContent("Selling from this account isn't available right now. Neon Jacket is still for sale at its current price.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("Selling from this account isn't available right now. Its current listing wasn't taken down.");
+    expect(permissionNote()).toBe(STAYS);
     expect(dialog().getByText("We couldn't change its price.")).toBeInTheDocument();
     expect(relayedCalls()).toEqual(["setApprovalForAll"]);
     expect([signatures(wallet), posted.length]).toEqual([["MetaTransaction"], 0]);
@@ -550,6 +723,39 @@ describe("when an email account sells its wearable on the web Shop", () => {
     expect([relayedCalls(), signatures(wallet), posted.length]).toEqual([["cancelSignature"], ["MetaTransaction"], 0]);
   });
 
+  it("should say that the item left the account when it does as the permission goes through", async () => {
+    approved = false;
+    const { wallet, host } = emailAccount();
+    const posted: unknown[] = [];
+    const { client } = mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet, false)), book(), publish(posted)] });
+    const confirm = await review("3");
+    // The page draws its new owner before the relay answers.
+    const relay = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      const answer = await relay(url, init);
+      await drawsNewOwner(client);
+      return answer;
+    }) as typeof fetch;
+    press(confirm);
+    expect((await dialog().findByRole("alert")).textContent).toBe("Nothing was listed. Neon Jacket isn't in this account anymore.");
+    expect(permissionNote()).toBe(STAYS);
+    expect(dialog().queryByRole("button", { name: "Try again" })).toBeNull();
+    expect([relayedCalls(), signatures(wallet), posted.length]).toEqual([["setApprovalForAll"], ["MetaTransaction"], 0]);
+  });
+
+  it("should say that the item left the account when its wallet refuses to sign for that", async () => {
+    const { wallet, host } = emailAccount();
+    const { client } = mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet, false)), book(), publish()] });
+    const confirm = await review("3");
+    wallet.request = async () => {
+      await drawsNewOwner(client);
+      throw Object.assign(new Error("refused"), { code: 4100 });
+    };
+    press(confirm);
+    expect((await dialog().findByRole("alert")).textContent).toBe("Nothing was listed. Neon Jacket isn't in this account anymore.");
+    expect(relayed).toHaveLength(0);
+  });
+
   it("should say once that nothing was listed when the switch goes off during a first sale", async () => {
     approved = false;
     const { wallet, host } = emailAccount();
@@ -575,7 +781,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
       neverConfirms();
       await changePrice();
       expect(await screen.findByTestId("shop-sell-pending")).toHaveTextContent(
-        "hasn't confirmed the Marketplace's permission yet, so the price of Neon Jacket wasn't changed. It's still for sale at its current price. Set its new price once the permission is confirmed.",
+        "hasn't confirmed the Marketplace's permission yet, so the price of Neon Jacket wasn't changed. Its current listing wasn't taken down. Set its new price once the permission is confirmed.",
       );
       await waitFor(() => expect(screen.getByTestId("shop-sell")).toHaveTextContent("hasn't confirmed it yet, and the price wasn't changed."));
       expect(screen.getByTestId("shop-sell")).not.toHaveTextContent("listed");
@@ -583,8 +789,8 @@ describe("when an email account sells its wearable on the web Shop", () => {
     });
 
     it.each<[string, () => void, string]>([
-      ["the network rejects it", () => void (network = "reverts"), "The network rejected the Marketplace's permission. Neon Jacket is still for sale at its current price."],
-      ["the in-app wallet refuses to sign", () => void (refuses = true), "Try again in a moment. Neon Jacket is still for sale at its current price."],
+      ["the network rejects it", () => void (network = "reverts"), "The network rejected the Marketplace's permission. Its current listing wasn't taken down."],
+      ["the in-app wallet refuses to sign", () => void (refuses = true), "Try again in a moment. Its current listing wasn't taken down."],
     ])("should say the listing is still on, and nothing of a wallet to unlock, when %s", async (_, fails, why) => {
       fails();
       await changePrice();
@@ -619,11 +825,12 @@ describe("when an email account sells its wearable on the web Shop", () => {
     expect(alert).toHaveTextContent("The network rejected it. Neon Jacket may have been sold or taken off sale already.");
     expect(alert).not.toHaveTextContent(/still for sale|nothing was listed/i);
     expect(dialog().getByText("We couldn't change its price.")).toBeInTheDocument();
+    expect(dialog().getByRole("button", { name: "Try again" })).toBeInTheDocument();
     // Recheck the owner after the additional on-chain reads and refresh again after the rejection.
     await waitFor(() => expect(token.reads).toBe(before + 4));
   });
 
-  it("should not say its listing is still on when it couldn't read it on this attempt", async () => {
+  it("should only say that its listing wasn't taken down when it couldn't read it on this attempt", async () => {
     const { wallet, host } = emailAccount();
     let down = false;
     mountShop({ path: page, who: "web2", wallet, host, routes: [nftReads(() => (down ? null : jacket(wallet))), book(jacket(wallet)), await oldTrade(wallet), publish()] });
@@ -631,15 +838,15 @@ describe("when an email account sells its wearable on the web Shop", () => {
     down = true;
     press(confirm);
     const alert = await dialog().findByRole("alert");
-    expect(alert).toHaveTextContent("Try again in a moment.");
+    expect(alert).toHaveTextContent("Try again in a moment. Its current listing wasn't taken down.");
     expect(alert).not.toHaveTextContent(/still for sale|nothing was listed/i);
     expect(relayed).toHaveLength(0);
   });
 
   it.each<[string, () => void, string]>([
     ["the relay sent nothing", () => void (relayOk = false), "The step with no network fee isn't available right now."],
-    ["the relay's answer was lost", () => void (lost = true), "so the price of Neon Jacket wasn't changed. Wait a few minutes"],
-    ["the network hasn't confirmed it", () => neverConfirms(), "so the price of Neon Jacket wasn't changed. Set its new price"],
+    ["the relay's answer was lost", () => void (lost = true), "so the price of Neon Jacket wasn't changed. Its current listing wasn't taken down. Wait a few minutes"],
+    ["the network hasn't confirmed it", () => neverConfirms(), "so the price of Neon Jacket wasn't changed. Its current listing wasn't taken down. Set its new price"],
   ])("should not say its listing is still on once that listing's date passed, when %s", async (_, fails, why) => {
     approved = false;
     fails();
@@ -658,7 +865,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
 
   it.each([
     ["a first sale", false, "Nothing was listed."],
-    ["a new price", true, "Neon Jacket is still for sale at its current price."],
+    ["a new price", true, "Its current listing wasn't taken down."],
   ])("should say that the token was reported as stolen, and offer no other try, on %s", async (_, onSale, left) => {
     approved = false;
     let pressed = false;
@@ -682,7 +889,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
     wallet.request = (args) => args.method === "eth_signTypedData_v4" ? Promise.reject(Object.assign(new Error("locked"), { code: 4100 })) : request(args);
     mountShop({ path: page, who: "web3", wallet, routes: [nfts(jacket(wallet)), book(jacket(wallet)), old, publish()] });
     press(await review("3"));
-    expect(await dialog().findByRole("alert")).toHaveTextContent("Your wallet did not allow this request. Unlock it, reconnect this site and try again. Nothing was listed.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("Your wallet did not allow this request. Unlock it, reconnect this site and try again. Its current listing wasn't taken down.");
   });
 
   describe("and it can't tell whether the Marketplace's permission went through", () => {
@@ -699,9 +906,19 @@ describe("when an email account sells its wearable on the web Shop", () => {
       press(await review("3"));
       expect(await screen.findByRole("dialog", { name: /^Price not changed yet/ })).toBeInTheDocument();
       expect(screen.getByTestId("shop-sell-unknown")).toHaveTextContent(
-        "We couldn't tell whether the Marketplace's permission went through, so the price of Neon Jacket wasn't changed. It's still for sale at its current price. Wait a few minutes before you try again.",
+        "We couldn't tell whether the Marketplace's permission went through, so the price of Neon Jacket wasn't changed. Its current listing wasn't taken down. Wait a few minutes before you try again.",
       );
       expect(relayedCalls()).toEqual(["setApprovalForAll"]);
+    });
+
+    it("should keep saying so when the page then takes the account for a wallet's", async () => {
+      const { wallet, host } = emailAccount();
+      const { setHost } = mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), publish()] });
+      press(await review("3"));
+      const said = (await screen.findByTestId("shop-sell-unknown")).textContent;
+      act(() => setHost({ walletKind: "web3" }));
+      expect(screen.getByTestId("shop-sell-unknown").textContent).toBe(said);
+      expect(screen.getByRole("dialog", { name: /^Price not changed yet/ })).toBeInTheDocument();
     });
 
     it("should say it wasn't listed yet on a first sale", async () => {
@@ -751,20 +968,29 @@ describe("when an email account sells its wearable on the web Shop", () => {
       expect([relayed.length, wallet.signed.length, posted.length]).toEqual([0, 0, 0]);
     });
 
-    it("should list nothing, and say so, when the network took another order down instead", async () => {
+    it.each<[string, boolean, string | null]>([
+      ["and nothing of a permission it had", true, null],
+      ["and that the permission it just gave stays on", false, STAYS],
+    ])("should list nothing, and say so, when the network took another order down instead, %s", async (_, held, stays) => {
+      approved = held;
       const { wallet, host } = emailAccount();
       const posted: unknown[] = [];
       const { client } = mountShop({ path: page, who: "web2", wallet, host, routes: [...onBook(wallet), publish(posted)] });
       const myItems = ["my-assets", wallet.address, "wearables"];
       client.setQueryData(myItems, []);
-      onRelay = () => void (orders[BOOKS[0]!] = { id: OTHER_ID, seller: wallet.address });
+      onRelay = () => {
+        approved = true;
+        if (relayedCalls().at(-1) === "cancelOrder") orders[BOOKS[0]!] = { id: OTHER_ID, seller: wallet.address };
+      };
       press(await review("3"));
       const alert = await dialog().findByRole("alert");
       expect(client.getQueryState(myItems)?.isInvalidated).toBe(true);
       expect(alert).toHaveTextContent("We couldn't change its price. Another listing of Neon Jacket was removed instead of this one, and nothing was listed. Check My items to see if it's still for sale.");
+      expect(permissionNote()).toBe(stays);
       expect(dialog().queryByRole("button", { name: "Try again" })).toBeNull();
       expect(dialog().getByText("Close")).toBeInTheDocument();
-      expect([relayedCalls(), signatures(wallet), posted.length]).toEqual([["cancelOrder"], ["MetaTransaction"], 0]);
+      expect([relayedCalls(), posted.length]).toEqual([held ? ["cancelOrder"] : ["setApprovalForAll", "cancelOrder"], 0]);
+      expect(signatures(wallet)).toEqual(relayedCalls().map(() => "MetaTransaction"));
     });
 
     it("should offer to remove one its list lacks, found while changing the price of a signed listing, and remove it", async () => {
@@ -815,11 +1041,11 @@ describe("when an email account sells its wearable on the web Shop", () => {
     expect(within(blocked).getAllByRole("button").map((b) => b.textContent)).toEqual(["Close"]);
   });
 
-  it("should be a web3 wallet's for anything but a Polygon collection's wearable or emote", async () => {
+  it("should not be available for anything but a Polygon collection's wearable or emote", async () => {
     const { wallet, host } = emailAccount();
     const land = nftRow({ tokenId: "105312", name: "Parcel", category: "parcel", owner: wallet.address });
     mountShop({ path: `/shop/token/${BOOK.land}/105312/sell`, who: "web2", wallet, host, routes: [nfts(land), book()] });
-    expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("Listing an item needs a web3 wallet.");
+    expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("Listing an item isn't available from this account.");
   });
 });
 
@@ -829,7 +1055,8 @@ describe("when an email account takes its listing down on the web Shop", () => {
   const remove = async () => fireEvent.click(within(await screen.findByTestId("shop-remove-confirm")).getByRole("button", { name: "Remove listing" }));
   let m: Mounted;
 
-  it("should cancel it through the relay, with no fee and no wallet prompt", async () => {
+  it.each([["", {}], [", also when the account can send on Ethereum", { "dapps-shop-ethereum-by-email": true }]])("should cancel it through the relay, with no fee and no wallet prompt%s", async (_, flags) => {
+    primeRemoteFlags({ [FLAG]: true, ...flags });
     const { wallet, host } = emailAccount();
     m = mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet)] });
     await remove();
@@ -847,7 +1074,7 @@ describe("when an email account takes its listing down on the web Shop", () => {
     await screen.findByTestId("shop-remove-confirm");
     moved = true;
     await remove();
-    expect((await dialog().findByRole("alert")).textContent).toBe("The listing wasn't removed. Try again in a moment. Neon Jacket is still for sale.");
+    expect((await dialog().findByRole("alert")).textContent).toBe("The listing wasn't removed. Try again in a moment.");
     expect([relayed.length, wallet.sent.length, wallet.signed.length]).toEqual([0, 0, 0]);
   });
 
@@ -856,7 +1083,7 @@ describe("when an email account takes its listing down on the web Shop", () => {
     relayOk = false;
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet)] });
     await remove();
-    expect(await dialog().findByRole("alert")).toHaveTextContent("Removing it with no network fee isn't available right now. Neon Jacket is still for sale.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("Removing it with no network fee isn't available right now.");
     expect(screen.queryByTestId("shop-remove-pays")).toBeNull();
     expect(wallet.sent).toHaveLength(0);
   });
@@ -867,7 +1094,7 @@ describe("when an email account takes its listing down on the web Shop", () => {
     refusal = throttled(true);
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet)] });
     await remove();
-    expect(await dialog().findByRole("alert")).toHaveTextContent("Too many fee-free requests. Try again later. Neon Jacket is still for sale.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("Too many fee-free requests. Try again later.");
     expect(screen.queryByTestId("shop-remove-pays")).toBeNull();
     expect(wallet.sent).toHaveLength(0);
   });
@@ -936,7 +1163,7 @@ describe("when an email account takes its listing down on the web Shop", () => {
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet)] });
     await remove();
     const alert = await dialog().findByRole("alert");
-    expect(alert).toHaveTextContent("Try again in a moment. Neon Jacket is still for sale.");
+    expect(alert).toHaveTextContent("Try again in a moment.");
     expect(alert).not.toHaveTextContent(/wallet/i);
     expect(relayed).toHaveLength(0);
   });
@@ -948,7 +1175,7 @@ describe("when an email account takes its listing down on the web Shop", () => {
     wallet.request = (args) => args.method === "eth_signTypedData_v4" ? Promise.reject(Object.assign(new Error("locked"), { code: 4100 })) : request(args);
     mountShop({ path: page, who: "web3", wallet, routes: [nfts(jacket(wallet)), book(jacket(wallet)), old] });
     await remove();
-    expect(await dialog().findByRole("alert")).toHaveTextContent("Your wallet did not allow this request. Unlock it, reconnect this site and try again. Neon Jacket is still for sale.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("Your wallet did not allow this request. Unlock it, reconnect this site and try again.");
   });
 
   it("should say it may be sold already when the relay says the cancellation would fail", async () => {
@@ -1000,6 +1227,7 @@ describe("when an email account takes its listing down on the web Shop", () => {
       expect(confirm.getByText("$12.50")).toBeInTheDocument();
       expect(confirm.queryByText("12.5")).toBeNull();
       expect(confirm.getByTestId("shop-remove-in-usd")).toHaveTextContent(HINT);
+      expect(confirm.getByTestId("shop-remove-in-usd").querySelector("[data-network]")).toHaveAttribute("data-network", "polygon");
       await remove();
       expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
       expect([relayedCalls(), signatures(wallet), wallet.sent.length]).toEqual([["cancelSignature"], ["MetaTransaction"], 0]);
@@ -1145,6 +1373,40 @@ describe("when an email account takes its listing down on the web Shop", () => {
       expect(String(signed.message.nonce)).toBe("7");
     });
 
+    it.each([
+      ["of the same listing", ORDER_ID, "We couldn't confirm your last try to remove this listing. Check My items first. If the item is still for sale, you can try again. If the last try also goes through, it could remove a newer listing of this item too."],
+      ["of another listing of the item", OTHER_ID, "We couldn't confirm an earlier try to remove another listing of this item. It may still go through and remove this one too. Check My items first. If this listing is still for sale, you can try again."],
+    ])("should warn of an earlier removal %s that the address sent from a wallet, name no wallet, and take it down once told to", async (_, id, says) => {
+      const wallet = fakeWallet();
+      relayOk = false;
+      mountShop({ path: page, who: "web3", wallet, routes: onBook(wallet) });
+      await remove();
+      const pays = await screen.findByTestId("shop-gasless-failed");
+      wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+      await payTheFee(pays);
+      await screen.findByTestId("shop-remove-unknown");
+      cleanup();
+      // The same address, signed in by email.
+      relayOk = true;
+      const { host } = emailAccount(wallet);
+      const routes = onBook(wallet);
+      orders[BOOKS[0]!] = { id, seller: wallet.address };
+      const row = jacket(wallet);
+      Object.assign(row.order!, { id, tradeId: null, expiresAt: Number(IN_SECONDS * 1000n) });
+      const listed: FakeRoute[] = id === ORDER_ID ? routes : [nfts(row), { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [{ ...row.order, marketplaceAddress: BOOKS[0] }], total: 1 } }) }];
+      const [asked, signed] = [relayed.length, wallet.signed.length];
+      mountShop({ path: page, who: "web2", wallet, host, routes: listed });
+      if (id === ORDER_ID) fireEvent.click(await within(await screen.findByTestId("shop-remove-blocked")).findByRole("button", { name: "Try again" }));
+      await remove();
+      const warned = await screen.findByTestId("shop-remove-warned");
+      expect(within(warned).getByRole("alert").textContent).toBe(says);
+      expect(screen.getByTestId("shop-remove")).not.toHaveTextContent(/wallet|network fee/i);
+      expect([relayed.length, wallet.signed.length]).toEqual([asked, signed]);
+      fireEvent.click(within(warned).getByRole("button", { name: "Try again" }));
+      expect(await screen.findByTestId("shop-remove-done")).not.toHaveTextContent(/wallet|network fee/i);
+      expect([relayed.length, wallet.signed.length, wallet.sent.length]).toEqual([asked + 1, signed + 1, 0]);
+    });
+
     it("should take down one whose book holds its date in milliseconds, as some clients wrote it", async () => {
       const { wallet, host } = emailAccount();
       mountShop({ path: page, who: "web2", wallet, host, routes: onBook(wallet, BOOKS[0], { expiry: BigInt(LISTED_UNTIL) }) });
@@ -1229,7 +1491,7 @@ describe("when an email account takes its listing down on the web Shop", () => {
       const { wallet, host } = emailAccount();
       mountShop({ path: page, who: "web2", wallet, host, routes: onBook(wallet) });
       await remove();
-      expect(await dialog().findByRole("alert")).toHaveTextContent("Removing it with no network fee isn't available right now. Neon Jacket is still for sale.");
+      expect(await dialog().findByRole("alert")).toHaveTextContent("Removing it with no network fee isn't available right now.");
       expect(wallet.sent).toHaveLength(0);
     });
 

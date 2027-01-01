@@ -207,6 +207,8 @@ pub enum SystemApi {
     /// The preview server's texture import status for the previewed scene, as the preview socket
     /// delivers it (`comms::preview`); nothing outside preview mode.
     GetTextureOptimizationStream(RpcStreamSender<TextureOptimizationStatus>),
+    /// Each freeze or sustained low frame rate the engine detects while the player is in world.
+    GetPerformanceIssueStream(RpcStreamSender<PerformanceIssue>),
     // Native-only transport for the super-user bridge scene's BroadcastChannel: the scene posts page
     // -bound Envelopes via BridgeToPage, and subscribes to page->scene Envelopes via GetBridgeStream.
     // (In web the browser provides BroadcastChannel directly; native has no cross-process equivalent.)
@@ -283,7 +285,7 @@ pub enum SystemApi {
     // Social / Blocking
     BlockUser(String, RpcResultSender<Result<(), String>>),
     UnblockUser(String, RpcResultSender<Result<(), String>>),
-    GetBlockedUsers(RpcResultSender<Vec<BlockedUserData>>),
+    GetBlockedUsers(RpcResultSender<Result<Vec<BlockedUserData>, String>>),
     GetBlockingStatus(RpcResultSender<Result<BlockingStatusData, String>>),
     GetBlockUpdateStream(RpcStreamSender<BlockUpdateData>),
     // Social / DMs

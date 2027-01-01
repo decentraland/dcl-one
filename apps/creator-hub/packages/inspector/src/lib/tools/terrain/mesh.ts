@@ -1086,6 +1086,42 @@ function pushQuad(group: number[], a: number, b: number, flip: boolean) {
   else group.push(a, a + 1, b, b, a + 1, b + 1);
 }
 
+/** The black floor under a parcel's holes: its height at a cell corner, and at a point of a cell. */
+export function holeFloor(field: TerrainField, parcel: Coords, wall: number) {
+  const cells = field.cellsPerParcel;
+  const { col: col0, row: row0 } = field.parcelOrigin(parcel);
+  const depth = Math.max(wall, HOLE_BACKING_DEPTH);
+  // On a slope a floor corner outside the outline could rise above the wall's foot and
+  // show its square steps through the hole, so each corner sits at the lowest ground
+  // around it: then the floor stays under every wall the cells beside it carry.
+  const cornerAt = (ci: number, cj: number) => {
+    let low = Infinity;
+    for (let dj = -1; dj <= 1; dj++) {
+      for (let di = -1; di <= 1; di++) {
+        const c = Math.min(cells, Math.max(0, ci + di));
+        const r = Math.min(cells, Math.max(0, cj + dj));
+        low = Math.min(low, field.heightAt(col0 + c, row0 + r));
+      }
+    }
+    return low + VISIBLE_LIFT - depth;
+  };
+  /** At a point in metres from the parcel's corner, on the cell's own two triangles. */
+  const at = (cell: number, x: number, z: number) => {
+    const i = cell % cells;
+    const j = Math.floor(cell / cells);
+    const u = Math.min(1, Math.max(0, x / field.cellSize - i));
+    const v = Math.min(1, Math.max(0, z / field.cellSize - j));
+    const h00 = cornerAt(i, j);
+    const h10 = cornerAt(i + 1, j);
+    const h01 = cornerAt(i, j + 1);
+    const h11 = cornerAt(i + 1, j + 1);
+    return u + v <= 1
+      ? h00 + u * (h10 - h00) + v * (h01 - h00)
+      : h11 + (1 - u) * (h01 - h11) + (1 - v) * (h10 - h11);
+  };
+  return { cornerAt, at };
+}
+
 /**
  * A black floor under every cell the outline cuts, `HOLE_BACKING_DEPTH` below the ground or
  * at the walls' foot if they reach deeper, and black sides along the outline from the walls'
@@ -1103,7 +1139,6 @@ function withHoleBacking(
 ): { mesh: ChunkMesh; parts: ChunkPart[] } {
   const cells = field.cellsPerParcel;
   const { col: col0, row: row0 } = field.parcelOrigin(parcel);
-  const depth = Math.max(wall, HOLE_BACKING_DEPTH);
   const extra: Extra = { positions: [], normals: [], uvs: [], colors: [], groups: new Map() };
   const indices: number[] = [];
   const ccw = frontIsCounterclockwise(mesh);
@@ -1113,34 +1148,7 @@ function withHoleBacking(
     if (mesh.uvs) extra.uvs.push(0, 0);
     if (mesh.colors) extra.colors.push(0, 0, 0, 1);
   };
-  // On a slope a floor corner outside the outline could rise above the wall's foot and
-  // show its square steps through the hole, so each corner sits at the lowest ground
-  // around it: then the floor stays under every wall the cells beside it carry.
-  const floorAt = (ci: number, cj: number) => {
-    let low = Infinity;
-    for (let dj = -1; dj <= 1; dj++) {
-      for (let di = -1; di <= 1; di++) {
-        const c = Math.min(cells, Math.max(0, ci + di));
-        const r = Math.min(cells, Math.max(0, cj + dj));
-        low = Math.min(low, field.heightAt(col0 + c, row0 + r));
-      }
-    }
-    return low + VISIBLE_LIFT - depth;
-  };
-  /** The floor's height at a point of a cell, on the floor quad's own two triangles. */
-  const floorIn = (cell: number, x: number, z: number) => {
-    const i = cell % cells;
-    const j = Math.floor(cell / cells);
-    const u = Math.min(1, Math.max(0, x / field.cellSize - i));
-    const v = Math.min(1, Math.max(0, z / field.cellSize - j));
-    const h00 = floorAt(i, j);
-    const h10 = floorAt(i + 1, j);
-    const h01 = floorAt(i, j + 1);
-    const h11 = floorAt(i + 1, j + 1);
-    return u + v <= 1
-      ? h00 + u * (h10 - h00) + v * (h01 - h00)
-      : h11 + (1 - u) * (h01 - h11) + (1 - v) * (h10 - h11);
-  };
+  const { cornerAt: floorAt, at: floorIn } = holeFloor(field, parcel, wall);
   // A hole cut open has no floor, so a cave placed under it shows through. A ground cell the
   // outline cuts takes the floor of the holes beside it, open only when none of them is floored.
   const openCell = (cell: number) => {

@@ -17,6 +17,7 @@ import type {
   OutfitData,
   OutfitSlotData,
   OutfitsData,
+  PerformanceIssue,
   PlatformBanNotice,
   PortableInfo,
   PortableInfoKind,
@@ -395,6 +396,13 @@ export interface TextureOptimizationMessage extends TextureOptimizationStatus {
   kind: 'textureOptimization'
 }
 
+/** A freeze or sustained low frame rate the engine detected while the player was in world; the
+ *  HUD offers to report it (library/ui/apps/hud/features/performance/performanceIssueToast.tsx). */
+export interface PerformanceIssueMessage {
+  kind: 'performanceIssue'
+  issue: PerformanceIssue
+}
+
 /** Mirrors SystemApi ChatMessageDefinition (sender_address → sender). */
 export interface ChatMessage {
   sender: string
@@ -596,6 +604,9 @@ export interface FriendsMessage {
   blockedBy?: string[]
   /** Signed in but the social service hasn't initialised yet (vs a guest, who never gets it). */
   loading?: boolean
+  /** The player signed out or changed account: nothing known of the last session holds, while the
+   *  empty lists of a reconnect say nothing about the blocks. */
+  sessionEnded?: boolean
 }
 
 /** Friends social action (page → scene → BevyApi.social.*). Guest-disabled. */
@@ -985,6 +996,12 @@ export interface Emote {
 export interface EmotesMessage {
   kind: 'emotes'
   emotes: Emote[]
+  /** The owned emotes could not be read, so `emotes` has the base ones only. */
+  failed?: boolean
+  /** A fresh read that failed: `emotes` holds the owned emotes as read before, not as they are now. */
+  stale?: true
+  /** The request's own number, when it gave one. */
+  requestId?: number
 }
 
 /** Assign an owned emote to a wheel slot (0–9), or clear the slot with urn:''. */
@@ -1190,6 +1207,8 @@ export interface SceneInfoMessage {
   /** The parcel the title was resolved for, and the realm it is in. */
   parcel?: { x: number; y: number }
   realm?: string
+  /** That realm's address, which names a World whose realm goes by another name; absent from an older bridge. */
+  baseUrl?: string
   /** Hash of the scene on that parcel; absent when it has none. */
   scene?: string
   /** Genesis City; anything else is a World or a local realm. */
@@ -1865,7 +1884,8 @@ export interface GetCommunityInvitesCountRequest {
 /** How many invites and requests received wait on the user (scene → page). */
 export interface CommunityInvitesCountMessage {
   kind: 'communityInvitesCount'
-  count: number
+  /** Unset when one of its reads failed: the page keeps the counts it has, and adds `received` to them. */
+  count?: number
   /** The join requests each private community the user owns or moderates received, by community
    *  id, for its My Communities row; a community whose read failed is left out. */
   received?: Record<string, number>
@@ -1880,6 +1900,8 @@ export interface CommunityInvitesMessage {
   /** Communities the user asked to join, each with its `pendingRequestId`. */
   requestsSent: Community[]
   failed: Array<'invites' | 'requestsReceived' | 'requestsSent'>
+  /** Some of the invites or of the requests received could not be read now, so the lists do not give the counter. */
+  partial?: boolean
 }
 
 /** The card's Members tab sections an owner or moderator sees beside Members: banned members,
@@ -2055,6 +2077,8 @@ export interface CreateCommunityPostRequest {
   kind: 'createCommunityPost'
   id: string
   content: string
+  /** The same for each try of one announcement: this node's social API stores one post for it. */
+  idempotencyKey?: string
 }
 
 /** How an announcement's post went (scene → page): the composer clears on `ok`, and a failure is toasted. */
@@ -2062,6 +2086,8 @@ export interface CommunityPostCreatedMessage {
   kind: 'communityPostCreated'
   id: string
   ok: boolean
+  /** The request's own, so an answer that comes late is not taken for the announcement sent after it. */
+  idempotencyKey?: string
 }
 
 /** Delete an announcement: the owner any, an author their own (page → scene → signed DELETE
@@ -2520,6 +2546,9 @@ export interface Wearable {
   isSmart?: boolean
   /** Categories it hides when worn on the current body shape. */
   hides?: string[]
+  /** When the oldest and the newest owned copy were transferred to the player, in seconds. Base items have neither. */
+  firstAcquiredAt?: number
+  lastAcquiredAt?: number
   /** How many copies the player owns, from the owned catalog. Base items have none. */
   amount?: number
   /** The issue number of the player's lowest-numbered copy of a Polygon collectible, which counts up to its
@@ -2848,6 +2877,8 @@ export type OutfitsMetadata = Omit<OutfitsData, 'outfits'> & { outfits: OutfitSl
 export interface OutfitsMessage {
   kind: 'outfits'
   metadata: OutfitsMetadata
+  /** The saved outfits could not be read, so `metadata` is empty but not known to be. */
+  failed?: boolean
   /** Present only when this reply confirms that a new outfit was saved. */
   savedWearables?: string[]
   /** The selected outfit is intact because deleting it would also clear the second row. */
@@ -2880,7 +2911,7 @@ export interface GetOutfitsRequest {
   kind: 'getOutfits'
 }
 
-/** Save the player's CURRENT look into a slot (scene captures getPlayer(); re-emits outfits). */
+/** Save the Backpack's look into a slot, putting away an outfit on preview first (re-emits outfits). */
 export interface SaveOutfitRequest {
   kind: 'saveOutfit'
   slot: number
@@ -2950,6 +2981,11 @@ export interface OutfitHistoryMessage {
 
 export interface GetEmotesRequest {
   kind: 'getEmotes'
+  /** Read the owned emotes again rather than answer the list read before: an emote bought, received or sent away
+   *  since then shows. A read that fails answers the list read before, when there is one (`stale` on the answer). */
+  fresh?: true
+  /** Said back on the answer, so the page tells its own read apart from any other answer. */
+  requestId?: number
 }
 
 export interface TriggerEmoteRequest {
@@ -3163,6 +3199,7 @@ export type SceneToPage =
   | LoginCodeMessage
   | SceneLoadingMessage
   | TextureOptimizationMessage
+  | PerformanceIssueMessage
   | ChatRelayMessage
   | ChatReactionMessage
   | ReactionMessage
@@ -3315,13 +3352,12 @@ export interface EventData {
 }
 
 /** A list of events (page → scene → events service, signed so each event carries `attending`).
- *  With `from` and `to` it is the events starting in that range; with `list` it is that list. */
+ *  With `to` it is the events whose next start is before it; with `list` it is that list. */
 export interface GetEventsRequest {
   kind: 'getEvents'
   /** Echoed in the answer, so the page drops an answer to a request it no longer waits for. */
   request: number
-  /** UTC, `yyyy-MM-ddTHH:mm:ssZ`. */
-  from?: string
+  /** UTC, `yyyy-MM-ddTHH:mm:ssZ`. A daily or weekly event comes with each of its dates before it; any other with its next ten. */
   to?: string
   list?: 'live' | 'highlight'
   /** Only the events held at these parcels. */

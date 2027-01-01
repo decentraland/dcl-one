@@ -39,6 +39,18 @@ export async function signEntityId(identity: AuthIdentity, entityId: string): Pr
   return [...identity.authChain, { type: "ECDSA_SIGNED_ENTITY", payload: entityId, signature }];
 }
 
+/** The content server's answer to a deployment it didn't take: `detail` is its body, which says why. */
+export class DeploymentRefused extends Error {
+  readonly status: number;
+  readonly detail: string;
+  constructor(status: number, detail: string) {
+    super(`The content server refused the deployment (${status})${detail ? ": " + detail : ""}`);
+    this.name = "DeploymentRefused";
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
 /** ContentClient.deploy: multipart `entityId`, `authChain[i][…]` and one part per file named by its hash. */
 export async function deployEntity(opts: {
   contentUrl: string;
@@ -61,7 +73,7 @@ export async function deployEntity(opts: {
   const res = await (opts.fetchImpl ?? fetch)(`${opts.contentUrl}/entities`, { method: "POST", body: form });
   if (!res.ok) {
     const detail = await res.text().catch(() => null);
-    throw new Error(`The content server refused the deployment (${res.status})${detail ? ": " + detail : ""}`);
+    throw new DeploymentRefused(res.status, detail ?? "");
   }
   await res.body?.cancel().catch(() => {});
 }

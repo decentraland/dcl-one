@@ -1,8 +1,4 @@
-import {
-  cleanErrorMessage,
-  isDevWarning,
-  sceneError,
-} from '../../../../agents/bevy/src/scene-errors';
+import { cleanErrorMessage, isDevWarning } from '../../../../agents/bevy/src/scene-errors';
 
 // React's missing-key warning as each runtime writes it: the desktop runtime
 // JSON-encodes every string argument, the web runtime writes them as they are.
@@ -10,30 +6,6 @@ const desktopKeyWarning =
   'ERROR "Warning: Each child in a list should have a unique \\"key\\" prop.%s%s See https://reactjs.org/link/warning-keys for more information.%s" "" "\\n\\nCheck the render method of `Panel`." "\\n    in UiEntity"';
 const webKeyWarning =
   'ERROR Warning: Each child in a list should have a unique "key" prop.%s%s See https://reactjs.org/link/warning-keys for more information.%s  \n\nCheck the render method of `Panel`.';
-
-describe('sceneError', () => {
-  describe('when the line is an error entry with a seq', () => {
-    it('should key the entry on its seq and return its message', () => {
-      expect(sceneError(`12 [3.41] [scene] error ${desktopKeyWarning}`)).toEqual({
-        key: '12',
-        message: desktopKeyWarning,
-      });
-    });
-  });
-
-  describe('when the line comes from an engine without the log cursor', () => {
-    it('should key the entry on the whole line', () => {
-      const line = '[3.41] SceneError: ERROR "boom"';
-      expect(sceneError(line)).toEqual({ key: line, message: 'ERROR "boom"' });
-    });
-  });
-
-  describe('when the line is not an error', () => {
-    it('should return undefined', () => {
-      expect(sceneError('13 [3.42] [scene] log LOG "hello"')).toBeUndefined();
-    });
-  });
-});
 
 describe('isDevWarning', () => {
   describe('when the desktop runtime logged a React warning', () => {

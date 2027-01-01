@@ -53,6 +53,16 @@ const token = (over: object = {}) => ({ ...toMyAsset(nftRow({ tokenId: "7", item
 const PASSED = 1_600_000_000_000;
 const KEY = tokenKey({ chainId: CHAIN.ETHEREUM, contractAddress: LAND, tokenId: "7" });
 
+/** The next screen once the window is looked at again: over and over, since a dialog starts to listen a moment after it says what it waits for. */
+async function onceLookedAt<T>(next: () => Promise<T>): Promise<T> {
+  const looking = setInterval(() => fireEvent.focus(window), 20);
+  try {
+    return await next();
+  } finally {
+    clearInterval(looking);
+  }
+}
+
 async function offer(over: (trade: Trade) => Trade = (trade) => trade, row: Partial<Bid> = {}): Promise<Bid> {
   const bidder = fakeWallet({ key: `0x${"7".repeat(64)}`, chainId: CHAIN.ETHEREUM } as never);
   const restore = fakeChain({
@@ -131,6 +141,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
     expect(await screen.findByTestId("shop-accept-confirm")).toBeInTheDocument();
     expect(screen.getByText("Step 2 of 2 · Accept")).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Accept the offer" })).toHaveTextContent(/Authorized\. Confirm to sell .+ for [\d,.]+ MANA\. This action can't be undone\.It stays authorized even if you don't accept this offer\. You can't turn it off from the Shop yet\.$/);
+    expect(screen.getByRole("group", { name: "Accept the offer" }).querySelector("[data-network]")).toHaveAttribute("data-network", "ethereum");
     expect(did.confirm).toHaveBeenCalledOnce();
   });
 
@@ -235,8 +246,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
       watch.observe(document.body, { childList: true, subtree: true, characterData: true });
       onTestFinished(() => watch.disconnect());
       s.listed = () => [];
-      fireEvent.focus(window);
-      expect(await next()).toBeInTheDocument();
+      expect(await onceLookedAt(next)).toBeInTheDocument();
       expect(said.filter((text) => text.includes("We couldn't check this offer"))).toEqual([]);
       expect(did.confirm).not.toHaveBeenCalled();
     });
@@ -250,8 +260,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
       fireEvent.click(screen.getByRole("button", { name: "Check again" }));
       expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
       s.listed = () => [];
-      fireEvent.focus(window);
-      expect(await screen.findByTestId("shop-accept-confirm")).toBeInTheDocument();
+      expect(await onceLookedAt(() => screen.findByTestId("shop-accept-confirm"))).toBeInTheDocument();
       expect(names()).not.toContain("allowSales");
     });
 
@@ -419,6 +428,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
     s.views.acceptOffer = view({ review: null, done: { kind: "sold", steps: [] }, txUrl: "https://etherscan.io/tx/0xb" });
     open(await offer());
     expect(await screen.findByTestId("shop-accept-done")).toHaveTextContent("for 8 MANA. Any fees and royalties came out of that amount before it reached your account.");
+    expect(screen.getByTestId("shop-accept-done").querySelector("[data-network]")).toHaveAttribute("data-network", "ethereum");
     expect(screen.getByRole("link", { name: "View transaction" })).toHaveAttribute("href", "https://etherscan.io/tx/0xb");
     expect(isOfferAcceptLocked(KEY)).toBe(true);
   });
@@ -709,10 +719,48 @@ describe("when an email account accepts an offer on Ethereum", () => {
     expect(s.seen).toEqual([]);
   });
 
+  it("should say that it is checking, not that it still waits for that transfer, while a check that failed is done again", async () => {
+    s.rival = { hash: `0x${"ab".repeat(32)}`, earlierTransfer: true };
+    open(await offer());
+    await screen.findByRole("dialog", { name: "Another transaction is on its way" });
+    s.rival = null;
+    s.states = { acceptOffer: { kind: "unknown" } };
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    let answer = () => {};
+    s.trade = new Promise<void>((resolve) => (answer = resolve));
+    s.states = { acceptOffer: { kind: "live" } };
+    fireEvent.click(retry);
+    expect(await screen.findByText("Checking the offer…")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Another transaction is on its way" })).toBeNull();
+    answer();
+    expect(await screen.findByTestId("shop-accept-confirm")).toBeInTheDocument();
+    expect(names()).not.toContain("allowSales");
+  });
+
   it("should say that another send goes first when the sender finds one", async () => {
     s.views.acceptOffer = view({ review: null, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false }, send: { kind: "failed", reason: "rejected", steps: [{ step: "accept", state: "waiting" }] } });
     open(await offer());
     expect(await screen.findByRole("dialog", { name: "Another transaction is on its way" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(did.refresh).toHaveBeenCalled();
+  });
+
+  it("should say that another send goes first over a failure whose turned-down step was kept, link it and look again", async () => {
+    s.views.acceptOffer = view({ review: null, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false }, txUrl: "https://etherscan.io/tx/0xf", send: { kind: "failed", reason: "reverted", steps: [{ step: "accept", state: "failed", fee: 1n }] } });
+    open(await offer());
+    expect(await screen.findByText("Another transaction from your account is on its way, so a new try can't be sent yet. Check again once it ends.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xc");
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(did.refresh).toHaveBeenCalled();
+  });
+
+  it("should say that another send goes first over a new fee a read finds behind it, with no fee to confirm, and look again", async () => {
+    s.views.acceptOffer = view({ review: null, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false }, txUrl: null, send: { kind: "fee-moved", steps: [{ step: "accept", state: "waiting" }], confirmedMax: 2n, fee: { likely: 1n, max: 3n }, ethBalance: 10n ** 18n } });
+    open(await offer());
+    expect(await screen.findByText(/^Another transaction from your account is on its way, so .+ can't be sent yet\. Check again once it ends\.$/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xc");
+    expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Check again" }));
     expect(did.refresh).toHaveBeenCalled();
   });

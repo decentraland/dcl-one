@@ -17,7 +17,8 @@ import {
 } from "../model/purchase";
 import { decodePaymentMethod, decodePurchaseOffer, encodePurchaseOffer } from "../model/wire";
 import type { PaymentMethod } from "../model/settlement";
-import { applyEvent, inFlightElsewhere, movedElsewhere, newCheckout, startedElsewhere, type GroupEvent } from "./machine";
+import { creditRequestId, creditsAsked, forgetCreditRequest } from "./creditRequest";
+import { applyEvent, groupUnderWay, inFlightElsewhere, movedElsewhere, newCheckout, startedElsewhere, type GroupEvent } from "./machine";
 import type { CartGroup } from "./partition";
 
 import type { CartStorage } from "./storage";
@@ -65,12 +66,35 @@ export type CartStore = {
    * stands, or took one of `lineIds` out of it. Read before anything that pays, so two tabs never pay for one cart twice.
    */
   changedElsewhere(lineIds?: readonly string[]): boolean;
+  /**
+   * The lines that a checkout of this cart is paying or bought, as this page holds it and as it is stored now: another page may
+   * have started it, or ended one this page still shows as being authorized. One of them taken out would leave its purchase
+   * with no line to follow.
+   */
+  linesUnderWay(): ReadonlySet<string>;
   /** Takes the stored cart and checkout when `changedElsewhere`, and says whether it did. */
   syncCheckout(lineIds?: readonly string[]): boolean;
   /** Takes the stored cart and checkout, whatever this page holds. */
   takeStored(): void;
+  /**
+   * `takeStored`, when another page wrote a checkout since this one last read or wrote it. Not when that page closed one, which
+   * this page still has to end with its receipt, nor when this page's own write failed.
+   */
+  takeMoved(): void;
   /** Whether storage holds the checkout exactly as this page does: what a reload would find. */
   checkoutKept(): boolean;
+  /**
+   * Whether an earlier try of one of `lineIds` by this account may have been sent, its result unknown (`GroupFailure.maybeSent`).
+   * Known for as long as this page lives, and after a reload while the checkout that holds that failure is still stored.
+   */
+  maybeSent(lineIds: readonly string[]): boolean;
+  /**
+   * The id to ask for the group's credit under (cart/creditRequest): the last one, after an answer that never came, or
+   * `newId`'s. `forget`: its credit came back, or none is held, so it is not asked under again.
+   */
+  creditRequest(group: CartGroup, lines: string, cents: number, newId: () => string): { id: string; forget(): void };
+  /** What the credits asked for these groups and not yet back charge together: Credits the node holds up to it still pay for a new try. */
+  creditsAsked(groups: CartGroup[]): number;
 };
 
 const EMPTY: CartSnapshot = Object.freeze({ account: null, lines: [], checkout: null }) as CartSnapshot;
@@ -149,13 +173,21 @@ export function readCheckout(storage: CartStorage | null, account: string | null
   }
 }
 
-export function createCartStore(opts: { storage: () => CartStorage | null; now?: () => number }): CartStore {
+/** `onSpent`: told the credits of a group once its purchase is confirmed. It only takes note: nothing here reads it back. */
+export type CartStoreOptions = { storage: () => CartStorage | null; now?: () => number; onSpent?: (account: string, creditIds: readonly string[]) => void };
+
+export function createCartStore(opts: CartStoreOptions): CartStore {
   const storage = opts.storage;
   const now = opts.now ?? Date.now;
   const listeners = new Set<() => void>();
   let snapshot: CartSnapshot | null = null;
   /** The stored lines as this page last read or wrote them. */
   let known: string | null = null;
+  /** The stored checkout as this page last read or wrote it. */
+  let knownCheckout: string | null = null;
+  /** The lines a try of may have been sent, each with its account: the checkout that says so is replaced by the next try. */
+  const unsettled = new Set<string>();
+  const lineOf = (account: string | null, id: string) => `${account ?? ANONYMOUS}:${id}`;
 
   const cartKey = (account: string | null) => CART_KEY_PREFIX + (account ?? ANONYMOUS);
 
@@ -177,6 +209,20 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
   function linesMoved(account: string | null): boolean {
     const raw = rawLines(account);
     return raw !== undefined && raw !== known;
+  }
+
+  /** The stored checkout of `account`; undefined when it can't be read. */
+  function rawCheckout(account: string | null): string | null | undefined {
+    try {
+      return account ? storage()?.getItem(CHECKOUT_KEY_PREFIX + account) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function loadCheckout(account: string | null): PurchaseState | null {
+    knownCheckout = rawCheckout(account) ?? null;
+    return readCheckout(storage(), account);
   }
 
   function current(): CartSnapshot {
@@ -204,8 +250,10 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
       }
       // Never over a purchase another page has in flight: its record is what keeps that purchase from being paid twice.
       if (next.account && next.checkout !== prev?.checkout && !inFlightElsewhere(readCheckout(s, next.account), prev?.checkout ?? null)) {
-        if (next.checkout) s.setItem(CHECKOUT_KEY_PREFIX + next.account, JSON.stringify(next.checkout));
-        else s.removeItem(CHECKOUT_KEY_PREFIX + next.account);
+        const raw = next.checkout ? JSON.stringify(next.checkout) : null;
+        if (raw === null) s.removeItem(CHECKOUT_KEY_PREFIX + next.account);
+        else s.setItem(CHECKOUT_KEY_PREFIX + next.account, raw);
+        knownCheckout = raw;
       }
     } catch {
       // Storage full or blocked: the cart still works for this page.
@@ -214,6 +262,7 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
 
   function commit(next: CartSnapshot, save = true) {
     const prev = snapshot;
+    for (const g of prev?.checkout?.groups ?? []) if (g.failure?.maybeSent) for (const id of g.lineIds) unsettled.add(lineOf(prev!.account, id));
     snapshot = next;
     if (save) persist(next, prev);
     for (const listener of listeners) listener();
@@ -256,7 +305,7 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
           // ignore
         }
       }
-      commit({ account: next, lines, checkout: readCheckout(st, next) }, next !== null);
+      commit({ account: next, lines, checkout: loadCheckout(next) }, next !== null);
     },
     add(input) {
       const listing = input.listing ?? {};
@@ -322,15 +371,32 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
     startCheckout(groups) {
       const s = current();
       if (!s.account) throw new Error("a checkout needs a signed-in account");
-      const checkout = newCheckout(s.account, groups, now());
+      // Never before what is stored, so that each change from here is later than it: should they not be saved, they are still
+      // told for the newer.
+      const stored = readCheckout(storage(), s.account)?.groups ?? [];
+      const checkout = newCheckout(s.account, groups, Math.max(now(), ...stored.map((g) => g.updatedAt)));
       commit({ ...s, checkout });
       return checkout;
     },
     dispatch(keyId, event) {
       const s = current();
       if (!s.checkout) throw new Error("no checkout in progress");
-      const checkout = applyEvent(s.checkout, keyId, event, now());
+      const group = s.checkout.groups.find((g) => g.keyId === keyId);
+      const lineIds = group?.lineIds ?? [];
+      // How a later try ends says nothing of the one before it, except that it was bought.
+      const kept: GroupEvent = event.type === "failed" && store.maybeSent(lineIds) ? { ...event, failure: { ...event.failure, maybeSent: true } } : event;
+      const checkout = applyEvent(s.checkout, keyId, kept, now());
       commit({ ...s, checkout });
+      if (event.type === "confirmed") {
+        for (const id of lineIds) unsettled.delete(lineOf(s.account, id));
+        if (s.account && group?.creditIds?.length) {
+          try {
+            opts.onSpent?.(s.account, group.creditIds);
+          } catch {
+            // It is confirmed, whatever its caller made of it.
+          }
+        }
+      }
       return checkout;
     },
     replaceCheckout(state) {
@@ -344,6 +410,17 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
       const kept = new Set((linesMoved(account) ? parseLines(rawLines(account) ?? null) : lines).map((l) => l.id));
       return startedElsewhere(stored, checkout) || movedElsewhere(stored, checkout) || lineIds.some((id) => !kept.has(id));
     },
+    linesUnderWay() {
+      const { account, checkout } = current();
+      const stored = readCheckout(storage(), account)?.groups ?? [];
+      const readable = rawLines(account) !== undefined;
+      // Each group as it was last left, by whichever page. One no longer stored was given up, unless it was sent.
+      const mine = (checkout?.groups ?? []).filter((m) => {
+        const kept = stored.find((g) => g.keyId === m.keyId);
+        return kept ? kept.updatedAt < m.updatedAt : m.status !== "authorizing" || !readable;
+      });
+      return new Set([...mine, ...stored].filter(groupUnderWay).flatMap((g) => g.lineIds));
+    },
     syncCheckout(lineIds) {
       if (!store.changedElsewhere(lineIds)) return false;
       store.takeStored();
@@ -354,15 +431,30 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
       // Storage that can't be read says nothing of another page: this one's copy is all there is.
       if (rawLines(s.account) === undefined) return;
       const lines = linesMoved(s.account) ? loadLines(s.account) : s.lines;
-      commit({ ...s, lines, checkout: readCheckout(storage(), s.account) }, false);
+      commit({ ...s, lines, checkout: loadCheckout(s.account) }, false);
+    },
+    takeMoved() {
+      const raw = rawCheckout(current().account);
+      if (raw && raw !== knownCheckout) store.takeStored();
     },
     checkoutKept() {
-      const s = current();
-      try {
-        return !!s.account && !!s.checkout && storage()?.getItem(CHECKOUT_KEY_PREFIX + s.account) === JSON.stringify(s.checkout);
-      } catch {
-        return false;
-      }
+      const { account, checkout } = current();
+      return !!checkout && rawCheckout(account) === JSON.stringify(checkout);
+    },
+    maybeSent(lineIds) {
+      const { account, checkout } = current();
+      const said = new Set((checkout?.groups ?? []).filter((g) => g.failure?.maybeSent).flatMap((g) => g.lineIds));
+      return lineIds.some((id) => said.has(id) || unsettled.has(lineOf(account, id)));
+    },
+    creditRequest(group, lines, cents, newId) {
+      const { account } = current();
+      if (!account) return { id: newId(), forget: () => {} };
+      const id = creditRequestId(storage(), account, group, lines, cents, newId, now());
+      return { id, forget: () => forgetCreditRequest(storage(), account, group.keyId, id) };
+    },
+    creditsAsked(groups) {
+      const { account } = current();
+      return account ? creditsAsked(storage(), account, groups, now()) : 0;
     },
   };
   return store;

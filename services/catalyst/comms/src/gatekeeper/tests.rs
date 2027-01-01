@@ -1167,6 +1167,29 @@ async fn private_voice_credentials_are_refused_when_a_participant_is_platform_ba
     assert_eq!(err.code, 400);
 }
 
+/// The operator's block list holds a wallet out of both kinds of voice room,
+/// before anything is stored.
+#[tokio::test]
+async fn a_blocked_wallet_gets_no_voice_token() {
+    let mut state = comms_state(lazy_pool(), Settings::for_tests());
+    state.policy = Arc::new(StubPolicy {
+        blocked: Ok(true),
+        ..StubPolicy::default()
+    });
+    let wallets = [KEY, OUTSIDER_KEY].map(|key| Address::parse(&address_of(key)).unwrap());
+    let call = Uuid::new_v4().to_string();
+    let private = voice::get_private_voice_chat_room_credentials(&state, &call, &wallets).await;
+    let body = serde_json::json!({ "community_id": call, "user_address": wallets[0].as_str(), "action": "join" });
+    let body = serde_json::from_value(body).unwrap();
+    let community = voice::community_voice_credentials_for(&state, body).await;
+    for error in [private.unwrap_err(), community.unwrap_err()] {
+        assert_eq!(
+            (error.code, error.message.as_str()),
+            (403, PLATFORM_BANNED_MSG)
+        );
+    }
+}
+
 #[tokio::test]
 async fn community_voice_join_is_refused_when_the_named_wallet_is_platform_banned() {
     let Some(pool) = scratch().await else { return };
@@ -1176,8 +1199,8 @@ async fn community_voice_join_is_refused_when_the_named_wallet_is_platform_banne
     let body = |address: &Address, role: &str, action: &str| -> CommunityVoiceChatBody {
         serde_json::from_value(serde_json::json!({ "community_id": community.to_string(), "user_address": address.as_str(), "user_role": role, "action": action })).unwrap()
     };
-    // A connected moderator keeps the room live: the expiry sweep, which a
-    // sibling test runs over this process's database, deletes any room without one.
+    // A connected moderator keeps the room live: the expiry sweep deletes any
+    // room without one.
     let opened = voice::community_voice_chat_create_or_join(
         State(state.clone()),
         Json(body(&s.moderator, "moderator", "create")),
@@ -2671,7 +2694,10 @@ async fn the_scene_adapter_records_the_connection_only_while_social_writes_go_th
 
 #[tokio::test]
 async fn private_media_is_retained_until_join_and_follows_the_webhook_lifecycle() {
-    let Some(pool) = scratch().await else { return };
+    // It runs the expiry sweep, which reads every call of its database.
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let (settings, media) = webhook_voice_settings().await;
     let state = state_with(pool.clone(), settings);
     let (a, b, c) = (wallet(), wallet(), wallet());
@@ -2796,7 +2822,10 @@ async fn private_media_is_retained_until_join_and_follows_the_webhook_lifecycle(
 
 #[tokio::test]
 async fn a_community_room_lives_while_a_moderator_is_present_and_sweeps_otherwise() {
-    let Some(pool) = scratch().await else { return };
+    // The sweep would end the calls of the tests that share the scratch database.
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let directory = Arc::new(crate::interfaces::test_support::StubDirectory::default());
     let (settings, media) = webhook_voice_settings().await;
     let mut state = comms_state(pool.clone(), settings);

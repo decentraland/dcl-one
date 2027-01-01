@@ -609,6 +609,17 @@ pub struct ProximityEvent {
     pub actions: Vec<HoverAction>,
 }
 
+/// A drop in performance the engine offers the player to report: one frame of `seconds` long
+/// enough to read as a freeze, or a mean frame rate of `fps` too low over a whole window.
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub enum PerformanceIssue {
+    Freeze { seconds: f32 },
+    LowFrameRate { fps: f32 },
+}
+
 /// Photo mode as the HUD shows it: whether the in-world camera is open, what it is doing with
 /// the last photo, and how much room the player has. `event_seq` increments on each `event`,
 /// which carries the capture's preview (base64 JPEG) or the upload's failure message.
@@ -822,7 +833,9 @@ pub struct BlockingStatusData {
     pub blocked_by_users: Vec<String>,
 }
 
-/// Emitted when another user blocks / unblocks the local user.
+/// Emitted when another user blocks / unblocks the local user, and once for each user whose block
+/// changed in either direction while the client was disconnected. `is_blocked` tells whether that
+/// user blocks the local user now.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(ts_rs::TS)]

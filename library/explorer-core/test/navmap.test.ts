@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import type { MapSearch } from '../features/map/mapApi'
 import type { DiscoverPlace } from '../features/places/placesApi'
 import type { EventData } from '../engine/protocol'
-import { homeOf, isHomePlace, NO_HOME, placeHomeTarget } from '../features/map/home'
+import { homeOf, isHomePlace, isLandingPlace, NO_HOME, placeHomeTarget } from '../features/map/home'
 import { createNavigationStore, destinationParcel, isRouteTo, placeParcel } from '../features/map/navigation'
 import { Navmap, pagination, type NavmapApi } from '../features/map/navmap'
 import { parcelCenter } from '../features/map/mapCoords'
@@ -86,12 +86,74 @@ describe('map search', () => {
     expect(nav.getSnapshot().results.live.size).toBe(0)
   })
 
-  it('shows an empty list when the search fails', async () => {
-    const { nav } = setup({ searchPlaces: vi.fn(async () => Promise.reject(new Error('down'))) })
+  it('tells a search that failed from one that found nothing', async () => {
+    const { nav, api } = setup({ searchPlaces: vi.fn(async () => Promise.reject(new Error('down'))) })
     nav.typeText('a')
     nav.submitSearch()
     await settle()
-    expect(nav.getSnapshot().results).toMatchObject({ loading: false, places: [], total: 0 })
+    expect(nav.getSnapshot().results).toMatchObject({ loading: false, failed: true, places: [], total: 0 })
+    expect(api.fetchEventsAt).not.toHaveBeenCalled()
+
+    api.searchPlaces.mockResolvedValue({ places: [], total: 0 })
+    nav.submitSearch()
+    await settle()
+    expect(nav.getSnapshot().results).toMatchObject({ loading: false, failed: false, places: [] })
+  })
+
+  it('runs a failed search again, on the page that failed', async () => {
+    const { nav, api } = setup({ searchPlaces: vi.fn(async () => ({ places: [PLAZA], total: 120 })) })
+    nav.typeText('a')
+    nav.submitSearch()
+    await settle()
+    api.searchPlaces.mockRejectedValueOnce(new Error('down'))
+    nav.turnPage(1)
+    await settle()
+    expect(nav.getSnapshot().results).toMatchObject({ failed: true, page: 1 })
+    nav.retrySearch()
+    expect(nav.getSnapshot().results).toMatchObject({ loading: true, failed: false })
+    await settle()
+    expect(api.searchPlaces).toHaveBeenCalledTimes(3)
+    expect(api.searchPlaces).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'a', page: 1 }))
+    expect(nav.getSnapshot().results).toMatchObject({ failed: false, page: 1, places: [PLAZA] })
+    expect(nav.getSnapshot().searchMarkers).toHaveLength(1)
+  })
+
+  it('asks again when going back to a search that failed', async () => {
+    const { nav, api } = setup()
+    api.searchPlaces.mockRejectedValueOnce(new Error('down'))
+    nav.typeText('a')
+    nav.submitSearch()
+    await settle()
+    await nav.selectParcel({ x: 0, y: 0 }, true)
+    await nav.back()
+    await settle()
+    expect(nav.getSnapshot()).toMatchObject({ section: 'search', results: { failed: false, places: [PLAZA, CLUB, WORLD] } })
+  })
+
+  it('reads the live badges again when going back to a list that could not read them', async () => {
+    const { nav, api } = setup()
+    api.fetchEventsAt.mockRejectedValueOnce(new Error('down'))
+    nav.typeText('a')
+    nav.submitSearch()
+    await settle()
+    nav.clickResult(CLUB)
+    await settle()
+    api.fetchEventsAt.mockResolvedValue([event('e', -20, 60, { live: true })])
+    await nav.back()
+    await settle()
+    expect([...nav.getSnapshot().results.live]).toEqual(['-20,60'])
+  })
+
+  it('marks the places of a list before its live badges are read', async () => {
+    const { nav } = setup({ fetchEventsAt: vi.fn(() => new Promise<EventData[]>(() => undefined)) })
+    nav.typeText('a')
+    nav.submitSearch()
+    await settle()
+    expect(nav.getSnapshot().searchMarkers.map((m) => m.place.id)).toEqual(['plaza', 'club'])
+    nav.selectCategory('music')
+    await settle()
+    expect(nav.getSnapshot()).toMatchObject({ searchMarkers: [], markerCategory: 'music' })
+    expect(nav.getSnapshot().categoryMarkers).toHaveLength(2)
   })
 
   it('searches again with the same text when the sort changes', async () => {
@@ -248,6 +310,17 @@ describe('map place panel', () => {
     await settle()
     s = nav.getSnapshot()
     expect(s.place?.liveEvent).toBe(live)
+  })
+
+  it('reads the live event again when going back to a place that could not read it', async () => {
+    const live = event('live', 0, 0, { live: true })
+    const { nav, api } = setup({ fetchEventsAt: vi.fn(async () => [live]) })
+    api.fetchEventsAt.mockRejectedValueOnce(new Error('down'))
+    await nav.selectPlace(PLAZA)
+    expect(nav.getSnapshot().place?.liveEvent).toBeNull()
+    await nav.selectEvent(event('e', 5, 6), PLAZA)
+    await nav.back()
+    expect(nav.getSnapshot().place?.liveEvent).toBe(live)
   })
 
   it('opens a parcel as its place, or as an empty place where there is none', async () => {
@@ -547,6 +620,16 @@ describe('home', () => {
     expect(isHomePlace({ parcel: null, world: 'mansion.dcl.eth' }, WORLD)).toBe(true)
     expect(isHomePlace({ parcel: null, world: 'mansion.dcl.eth' }, PLAZA)).toBe(false)
     expect(isHomePlace(NO_HOME, PLAZA)).toBe(false)
+  })
+
+  it("knows the landing card's place by any parcel, by its base when it lists none, and a World in any case", () => {
+    const at = (x: number, y: number, world: string | null = null) => ({ world, parcel: { x, y } })
+    expect(isLandingPlace(at(1, 0), PLAZA)).toBe(true)
+    expect(isLandingPlace(at(9, 9), PLAZA)).toBe(false)
+    expect(isLandingPlace(at(4, 5), { ...PLAZA, positions: [], base_position: '4,5' })).toBe(true)
+    expect(isLandingPlace(at(3, 3, 'mansion.dcl.eth'), { ...WORLD, world_name: 'Mansion.dcl.eth' })).toBe(true)
+    expect(isLandingPlace(at(1, 0, 'mansion.dcl.eth'), PLAZA)).toBe(false)
+    expect(isLandingPlace(at(0, 0), WORLD)).toBe(false)
   })
 
   it('saves a place as home by its base parcel, a road by the picked parcel and a world by its name', () => {

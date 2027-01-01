@@ -634,6 +634,7 @@ const held = (mana: bigint, eth: bigint) => ({
 
 const COMPLETES = {
   kind: 'complete' as const,
+  network: 'polygon' as const,
   settingsHref: '#settings',
   onNext: noop
 }
@@ -883,6 +884,7 @@ const SHOP_STEPS: readonly CaptureView[] = [
           at: 'authorize',
           permission: {
             of: 'mana',
+            network: 'ethereum',
             for: 'purchase',
             total: '3,500',
             contract: MARKETPLACE,
@@ -892,6 +894,35 @@ const SHOP_STEPS: readonly CaptureView[] = [
           busy: 'Authorize 3,500 MANA in your wallet, then wait for Ethereum to confirm it. The purchase comes next.'
         },
         '5,000'
+      )
+  },
+  {
+    id: 'shop/steps/buy-two-contracts',
+    title:
+      'Buying with MANA: the first of the two contracts a purchase needs authorized, which later ones use too',
+    shows: [
+      'Authorize MANA (1 of 2)',
+      'Only the first time for this contract',
+      'This purchase takes'
+    ],
+    render: () =>
+      inSteps(
+        'Complete your purchase',
+        'Authorize',
+        {
+          ...BUY_STEPS,
+          at: 'authorize',
+          permission: {
+            of: 'mana',
+            network: 'polygon',
+            for: 'purchases',
+            count: { number: 1, total: 2 },
+            total: '36',
+            contract: MARKETPLACE,
+            chain: 'Polygon'
+          }
+        },
+        '1,250'
       )
   },
   {

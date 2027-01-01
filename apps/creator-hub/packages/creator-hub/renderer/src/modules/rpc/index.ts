@@ -1,7 +1,7 @@
 import { type Project } from '/shared/types/projects';
 import { hasCustomCode } from '/shared/scene-parser';
 
-import { fs, custom, workspace, ai } from '#preload';
+import { fs, custom, myLevels, workspace, ai } from '#preload';
 
 import { SceneRpcClient } from './scene/client';
 import {
@@ -9,7 +9,7 @@ import {
   notifyActiveSceneReady,
   setActiveSceneClient,
 } from './active-scene';
-import { SceneRpcServer } from './scene/server';
+import { SceneRpcServer, type SceneConsoleOutput } from './scene/server';
 import { type Method, type Params, type Result, StorageRPC } from './storage';
 import { CodeParserRPC } from './code';
 import { AuthenticatedMessageTransport } from './transport';
@@ -30,14 +30,15 @@ export interface Callbacks {
   // boots asynchronously after load, and a push sent before it exists times out and is lost.
   onReady?: (rpcInfo: RPCInfo) => void;
   onSceneEdited?: () => void;
+  onSceneConsole?: (output: SceneConsoleOutput) => void;
 }
 
 /**
- * Resolves an Inspector-supplied path against one of the two roots the iframe may address:
- * the open project, or the shared custom-assets directory.
+ * Resolves an Inspector-supplied path against one of the roots the iframe may address: the open
+ * project, or a directory that all scenes share (the custom items, the user's own levels).
  *
  * Every path-taking storage and scene RPC handler routes through here, so this is the single
- * place the two roots are enforced. Rejects rather than clamping, which the Inspector already
+ * place the roots are enforced. Rejects rather than clamping, which the Inspector already
  * handles — a refused path surfaces there as an ordinary failed filesystem call.
  */
 export const getPath = (filePath: string, project: Project) =>
@@ -47,6 +48,13 @@ export const getPath = (filePath: string, project: Project) =>
 export const getWritablePath = (filePath: string, project: Project) =>
   resolveInRoot(filePath, project, fs.resolveWritableWithin);
 
+/** The directories outside the project, by the first segment of the paths that reach them. */
+const getSharedRoot = (segment: string) => {
+  if (segment === 'custom') return custom.getPath();
+  if (segment === '~my-levels') return myLevels.getPath();
+  return null;
+};
+
 async function resolveInRoot(
   filePath: string,
   project: Project,
@@ -54,15 +62,19 @@ async function resolveInRoot(
 ) {
   const normalizedPath = filePath.replace(/\\/g, '/');
 
-  if (normalizedPath === 'custom' || normalizedPath.startsWith('custom/')) {
-    const customPath = normalizedPath === 'custom' ? '' : normalizedPath.slice('custom/'.length);
-    return resolve(await custom.getPath(), customPath);
-  }
+  const [first, ...rest] = normalizedPath.split('/');
+  const sharedRoot = await getSharedRoot(first);
+  if (sharedRoot !== null) return resolve(sharedRoot, rest.join('/'));
 
   return resolve(project.path, normalizedPath);
 }
 
-export function initRpc(iframe: HTMLIFrameElement, project: Project, cbs: Partial<Callbacks> = {}) {
+export function initRpc(
+  iframe: HTMLIFrameElement,
+  project: Project,
+  cbs: Partial<Callbacks> = {},
+  storageOptions?: ConstructorParameters<typeof StorageRPC>[3],
+) {
   const transport = new AuthenticatedMessageTransport(iframe);
   const sceneClient = new SceneRpcClient(transport);
   const params = { iframe, project, scene: sceneClient };
@@ -87,8 +99,9 @@ export function initRpc(iframe: HTMLIFrameElement, project: Project, cbs: Partia
       cbs.onReady?.(params);
     },
     onSceneEdited: () => cbs.onSceneEdited?.(),
+    onSceneConsole: output => cbs.onSceneConsole?.(output),
   });
-  const storage = new StorageRPC(transport, cbs, params);
+  const storage = new StorageRPC(transport, cbs, params, storageOptions);
   setActiveSceneClient(sceneClient);
   const codeParser = new CodeParserRPC(transport);
 

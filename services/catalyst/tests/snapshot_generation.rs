@@ -2037,6 +2037,50 @@ async fn a_second_node_syncs_from_the_first_nodes_snapshots_and_pointer_changes(
     let _ = std::fs::remove_dir_all(root_b);
 }
 
+/// Every release starts a leader like this one: the database followed its
+/// peers before, and the process has not caught up with them yet.
+#[tokio::test]
+async fn a_new_leader_admits_entry_before_its_peer_answers() {
+    let Some(db) = db::scratch_database().await else {
+        return;
+    };
+    sqlx::query("INSERT INTO content.system_properties (key, value) VALUES ('sync_frontier', '1700000000000')")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let previous = SyncStatus::default();
+    previous.set_state(SyncState::Syncing);
+    catalyst::content::sync::status_mirror::publish(&db.pool, &previous, "previous")
+        .await
+        .unwrap();
+    let root = temp_dir("leader-entry");
+    let state = content_state(&db.pool, &root).await;
+    state.sync.attach_fleet(db.pool.clone());
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peer = format!("http://{}", silent.local_addr().unwrap());
+    let jobs = Arc::new(Jobs::new());
+    worker::start(
+        &sync_settings(&peer),
+        db.pool.clone(),
+        state.storage.clone(),
+        state.sync.clone(),
+        catalyst::content::sync::test_sync_client(reqwest::Client::new()),
+        catalyst::content::sync_deployer::SyncValidation::AuthChainOnly,
+        &jobs,
+    )
+    .await
+    .unwrap();
+    wait_until("the leader to admit entry", 10, || {
+        state.sync.state() == SyncState::Bootstrapping && state.sync.admits_entry()
+    })
+    .await;
+    assert!(!state.sync.is_ready());
+    assert!(!state.sync.takes_some_deploys());
+    jobs.shutdown(Duration::from_secs(10)).await;
+    db.teardown().await;
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[tokio::test]
 async fn widening_the_allowlist_replays_an_already_processed_peer_snapshot() {
     let Some(db) = db::scratch_database().await else {

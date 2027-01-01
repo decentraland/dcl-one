@@ -13,7 +13,8 @@ use super::packs::PackRow;
 use super::receipts;
 use super::receipts_tests::{Recorder, intent_succeeded, receipts_state, sender, session_event};
 use super::tests::{
-    OwnDatabase, app, deliver, scratch_wallet, seed_wallet, session_order_fixture, unique,
+    OwnDatabase, app, deliver, scratch_wallet, seed_wallet, session_order_fixture,
+    session_order_row, unique,
 };
 use super::usage_tests::{auth_status, authorization, one_used_credit_index, salt, usage_settings};
 use super::{RawSettings, Settings, SharedState, State};
@@ -130,7 +131,13 @@ async fn the_webhook_counts_purchases_and_reversals_once_they_commit() {
         &paid_session(&unique("cs_unknown"), &unique("pi_metrics"), 500, "usd"),
     )
     .await;
+    // The charge of `short` goes back before anything credits it: its payment is no failure.
+    let (_, _, returned) = session_order_row(&pool, &short).await;
+    let returned = returned.expect("the payment is recorded");
+    deliver(&app, &json!({ "id": unique("evt_metrics_refund"), "type": "charge.refunded", "data": { "object": { "payment_intent": returned, "amount_refunded": 400, "refunded": true } } }).to_string()).await;
+    deliver(&app, &paid_session(&short, &returned, 500, "usd")).await;
     for o in [
+        "already_refunded",
         "amount_mismatch",
         "currency_mismatch",
         "payment_failed",
@@ -467,9 +474,8 @@ async fn a_use_after_its_hold_ended_is_recovered() {
     db.drop().await;
 }
 
-/// A use the wallet cannot cover (another live pledge holds the rest) is
-/// not settled and not counted; the snapshot reads it as unpaid, the
-/// double-spend gauge.
+/// A use the wallet cannot cover is not settled and not counted; the
+/// snapshot reads it as unpaid, the double-spend gauge.
 #[tokio::test]
 async fn an_uncovered_use_is_unpaid() {
     let Some(db) = OwnDatabase::create("metrics_unpaid").await else {
@@ -479,7 +485,7 @@ async fn an_uncovered_use_is_unpaid() {
     let (recorder, handle) = recorder();
     let _local = dcl_metrics::set_default_local_recorder(&recorder);
     let wallet = scratch_wallet().address;
-    seed_wallet(&pool, &wallet, "0", "100").await;
+    seed_wallet(&pool, &wallet, "0", "50").await;
     let (uncovered, other) = (salt(), salt());
     let later = super::store::now() + chrono::Duration::minutes(10);
     authorization(&pool, &uncovered, &wallet, 600, "authorized", later).await;

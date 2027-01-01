@@ -48,9 +48,10 @@ pub fn validate_metadata(entity: &Entity) -> ValidationResponse {
 
 /// What a deployment made to this node meets beyond the reference schema: a
 /// wearable's `data.useVertexColor` is a boolean when present, and a profile
-/// has at most [`MAX_AVATARS`], each wearing at most [`MAX_ITEMS_ASKED`]
-/// wearables and as many emotes. The reference takes any value for that key and any
-/// number of those, so an entity a peer serves is not asked.
+/// has at most [`MAX_AVATARS`], each with its list of wearables, at most
+/// [`MAX_ITEMS_ASKED`] of them and as many emotes. The reference takes any value
+/// for that key, any number of those and an avatar without the list its type
+/// requires, so an entity a peer serves is not asked.
 pub fn validate_new_deployment_metadata(entity: &Entity) -> ValidationResponse {
     let Some(metadata) = &entity.metadata else {
         return ValidationResponse::Ok;
@@ -78,10 +79,14 @@ fn new_avatars(metadata: &Value) -> Check {
     };
     max_items(avatars, MAX_AVATARS, &p)?;
     each(avatars, &p, |avatar, p| {
+        let Some(body) = avatar.get("avatar").and_then(Value::as_object) else {
+            return Ok(());
+        };
+        let p = child(p, "avatar");
+        req(body, "wearables", &p)?;
         for key in ["wearables", "emotes"] {
-            let worn = avatar.get("avatar").and_then(|body| body.get(key));
-            if let Some(items) = worn.and_then(Value::as_array) {
-                max_items(items, MAX_ITEMS_ASKED, &format!("{p}.avatar.{key}"))?;
+            if let Some(items) = body.get(key).and_then(Value::as_array) {
+                max_items(items, MAX_ITEMS_ASKED, &child(&p, key))?;
             }
         }
         Ok(())
@@ -1341,7 +1346,8 @@ mod tests {
     #[test]
     fn a_new_profile_has_a_most_of_avatars_and_worn_items() {
         let profile = |avatars: usize, key: &str, worn: usize| {
-            let avatar = json!({"avatar": {key: vec!["urn"; worn]}});
+            let mut avatar = json!({"avatar": {"wearables": []}});
+            avatar["avatar"][key] = json!(vec!["urn"; worn]);
             entity(
                 EntityType::Profile,
                 json!({"avatars": vec![avatar; avatars]}),
@@ -1371,6 +1377,22 @@ mod tests {
             };
             assert_eq!(errors[1], reason);
         }
+    }
+
+    /// Only a deployment made to this node must list the wearables: a peer's is taken without.
+    #[test]
+    fn a_new_profile_lists_its_wearables() {
+        let mut p = profile();
+        p["avatars"][0]["avatar"]["wearables"] = json!([]);
+        let mut e = entity(EntityType::Profile, p);
+        assert!(validate_new_deployment_metadata(&e).is_ok());
+        let body = &mut e.metadata.as_mut().unwrap()["avatars"][0]["avatar"];
+        body.as_object_mut().unwrap().remove("wearables");
+        assert!(validate_metadata(&e).is_ok());
+        assert_eq!(
+            validate_new_deployment_metadata(&e).errors().unwrap()[1],
+            "metadata.avatars[0].avatar must have required property 'wearables'"
+        );
     }
 
     #[test]

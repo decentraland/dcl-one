@@ -132,6 +132,7 @@
       "send": "Send",
       "stop": "Stop",
       "thinking": "Thinking…",
+      "busy_elsewhere": "The assistant is still working in another scene.",
       "open_file_failed": "Couldn't open this file. It may not be in the scene.",
       "empty": "Hi there! I'm here to help. Ask questions about your scene, get help with scripting, or tell me what you'd like to build or change. I can inspect your scene and write the code needed to bring your ideas to life.",
       "billing_title": "About AI usage",
@@ -157,6 +158,7 @@
       "retry": "Retry",
       "revert": "Undo AI changes",
       "revert_blocked": "Couldn't undo: another AI app changed the scene after this, and undoing now would remove its changes too. Use Undo in the editor instead.",
+      "revert_scene_closed": "Couldn't undo: the scene was closed after this, so the editor no longer has those steps.",
       "revert_failed": "Couldn't undo the AI changes. Use Undo in the editor instead.",
       "selection": "Selection: {names}",
       "selection_clear": "Clear",
@@ -756,6 +758,14 @@
           "toggle": "Terrain tool",
           "help": "Adds a Terrain button to the scene editor toolbar, to sculpt the ground of your scene. The terrain is saved as ordinary models, so it shows in every Decentraland client. Open scenes reload when you change this."
         },
+        "experimental_levels": {
+          "toggle": "Levels",
+          "help": "Adds levels to the scene editor: group a room, an enemy or a door once and place it many times. When you change the level, every copy follows. Copies are saved as ordinary entities, so they show in every Decentraland client. Your custom items appear there as levels, under My levels, in all your scenes. Open scenes reload when you change this."
+        },
+        "experimental_blocks": {
+          "toggle": "Blocks tool",
+          "help": "Adds a Blocks button to the scene editor toolbar, to draw boxes, ramps and stairs and shape them by pulling their faces. The blocks are saved as ordinary models, so they show in every Decentraland client. Open scenes reload when you change this."
+        },
         "dcl_dev_play": {
           "toggle": "Use dcl.dev/play for the web preview",
           "help": "Open the Web (Bevy) preview in dcl.dev/play instead of the older version on decentraland.org. Applies the next time you press Play. If the browser asks to access apps on your device, allow it so the scene can load. Development builds only."
@@ -990,6 +1000,8 @@
       "unpublish_world_scene_failed": "Failed to unpublish scene from world. Please try again.",
       "unpublish_world_failed": "Failed to unpublish world. Please try again.",
       "update_permissions_failed": "Failed to update world permissions. Please try again.",
+      "update_invites_failed": "Couldn't save every change to the invites. Some may have been saved; please try again.",
+      "invites_refused": "The World didn't accept {count, plural, one {this invite} other {# invites}}: {invites}{reason}",
       "add_permission_failed": "Failed to add address permission. Please try again.",
       "remove_permission_failed": "Failed to remove address permission. Please try again.",
       "fetch_parcels_permission_failed": "Failed to fetch parcel permissions. Please try again.",
@@ -1427,7 +1439,9 @@
     "details": {
       "name": "World Name",
       "description_placeholder": "Write something about your world here",
-      "thumbnail_hint": "PNG or JPG | 1920x1080 (16:9)",
+      "length": "Use {min} to {max} characters.",
+      "thumbnail_hint": "PNG or JPG | 1920x1080 (16:9) | up to 1 MB",
+      "thumbnail_too_large": "This image is over 1 MB. Choose a smaller one.",
       "change_thumbnail": "Change thumbnail",
       "saved": "Changes saved",
       "categories": "Categories",
@@ -1452,7 +1466,7 @@
       "parcels_shape": "{w}×{h} Parcels",
       "used": "{size} used",
       "manage_storage": "Manage Storage",
-      "last_scene": "This is the last scene in {world}. Unpublishing it takes the World offline and deletes its title, description, thumbnail and settings.",
+      "last_scene": "This is the last scene in {world}. Unpublishing it takes the World offline and clears its spawn coordinate. Its title, description, thumbnail and other settings are kept.",
       "empty": "No scenes published in this World.",
       "empty_filtered": "No scenes on your parcels yet.",
       "multi_scene_info": "About Multi-Scene World",

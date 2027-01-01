@@ -90,7 +90,7 @@ fn fragment(
 
     let world_position = pbr_input.world_position.xyz;
     // check bounds
-    let outside_amt = scene_outside_amount(world_position);
+    let outside_amt = select(scene_outside_amount(world_position), 0.0, (mesh_tag & #{NO_BOUNDS_MESH_TAG}) != 0u);
 
     var noise = 0.05;
     if outside_amt > 0.00 {

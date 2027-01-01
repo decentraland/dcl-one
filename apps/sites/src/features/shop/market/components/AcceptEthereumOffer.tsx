@@ -3,7 +3,7 @@
 // with its own fee and its own confirmation. The offer is read, matched to its row and held against the chain before either
 // is asked for, so an offer that can't be accepted never costs the permission. A token on sale is taken off sale first: its
 // listings are read again as each is confirmed (`useOwnListing`).
-import { GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopEthereumNotice, ShopManaMark } from "@dcl/one-ui";
+import { GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopEthereumNotice, ShopManaMark, ShopManaText } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -21,7 +21,7 @@ import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, Pr
 import { useCollectionName } from "../../discovery/components/filterNames";
 import { useResource } from "../../land/useResource";
 import { REPORTED_LINE } from "../../detail/reportedToken";
-import { useTradesOnEthereum } from "../emailTrading";
+import { useTradesAfterSignIn, useTradesOnEthereum } from "../emailTrading";
 import { ethereumWalletNow } from "../ethereum/capability";
 import { headBlock } from "../ethereum/chain";
 import { persistedEthereumSend } from "../ethereum/persisted";
@@ -39,7 +39,7 @@ import { useFeeUpdated } from "./feeUpdated";
 import { manaNetworkOf } from "./kit";
 import { forgetSold, OfferReview, useOwnListing } from "./offerReview";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
-import { BlockedBody, DialogHint, DialogLead, TokenAsset, TokenDoneBody, tokenKind, tokenName, TokenNameText, type Block } from "./tokenDialog";
+import { BlockedBody, DialogHint, DialogLead, TokenAsset, TokenDoneBody, tokenKind, tokenName, TokenNameText, useSignInBlock, type Block } from "./tokenDialog";
 import { useEthereumAction } from "./useEthereumAction";
 
 type Send<N extends EthereumAction["name"]> = { purchase: { kind: "action"; chainId: number; action: Extract<EthereumAction, { name: N }>; item: { name: string; kind: string; image?: string } } };
@@ -114,6 +114,13 @@ async function readNow(bid: Bid, token: TokenRecord, account: string, refuseList
   throw new Error("the offer couldn't be read");
 }
 
+/** What an account that can't accept from here now is told: to sign in again, when that is what it lacks. */
+function useNotNow(token: TokenRecord): Block {
+  const signsIn = useTradesAfterSignIn(token);
+  const signIn = useSignInBlock();
+  return signsIn ? signIn : { text: <>Accepting offers from this account isn&apos;t available right now.</> };
+}
+
 type Props = { token: TokenRecord; bid: Bid; /** Reported as stolen: nothing more is sent, and what went out is still followed. */ reported?: boolean; onClose: () => void; env?: EthereumPurchaseEnv };
 
 export function AcceptEthereumOffer(props: Props) {
@@ -125,7 +132,9 @@ function Offer({ token, bid, reported = false, onClose, env }: Props) {
   const [openedAs] = useState(account);
   const [allowed, setAllowed] = useState(false);
   const asked = useRef(false);
+  const failed = useRef(false);
   const capable = useTradesOnEthereum(token);
+  const notNow = useNotNow(token);
   const owner = useIsOwner(token);
   const { block: listed, refuseListed } = useOwnListing(token, openedAs);
   const read = useResource(openedAs && isEthereumChain(token.chainId) ? () => readOffer(bid, token, openedAs, refuseListed, env) : null, [openedAs, bid.id, bid.tradeId, bid.price]);
@@ -144,8 +153,9 @@ function Offer({ token, bid, reported = false, onClose, env }: Props) {
     </DialogButton>
   );
   if (offer && !offer.ended && (offer.allowed || allowed)) return <Accept token={token} bid={bid} reported={reported} reviewed={offer.accept} authorized={allowed || asked.current} moved={account !== openedAs} capable={capable} onClose={onClose} env={env} />;
-  // A later read that fails says why instead, unless it is about to be done again.
-  if (offer?.behind && (read.status !== "error" || cleared)) return <ShopEthereumNotice forOffers reason="waits" txUrl={offer.behind.txUrl} onRetry={read.reload} onClose={onClose} />;
+  // A later read that fails says why instead, and what it was read from has no say while it is done again.
+  if (read.status !== "loading") failed.current = read.status === "error";
+  if (offer?.behind && !failed.current) return <ShopEthereumNotice forOffers reason="waits" txUrl={offer.behind.txUrl} onRetry={read.reload} onClose={onClose} />;
   const earlier = read.status === "error" && read.error instanceof AcceptedEarlierError ? earlierBlock(read.error.earlier) : null;
   const block: Block | null =
     // Before whose token it is: once its sale went through it is somebody else's.
@@ -156,7 +166,7 @@ function Offer({ token, bid, reported = false, onClose, env }: Props) {
         : reported
           ? { text: REPORTED_LINE }
           : !capable
-            ? { text: <>Accepting offers from this account isn&apos;t available right now.</> }
+            ? notNow
             : read.status === "error" && settled(read.error)
               ? { text: whyNot(read.error) }
               : offer?.ended
@@ -175,6 +185,7 @@ function Offer({ token, bid, reported = false, onClose, env }: Props) {
       {block ? <BlockedBody asset={<TokenAsset token={token} />} block={block} onClose={onClose} testId="shop-accept-blocked" /> : <ProcessingBody text="Checking the offer…" />}
     </DialogShell>
   );
+  if (offer?.behind && !block) return shell;
   // Once asked for, a permission on its way stays on screen whatever stops the next one.
   if (offer && !offer.ended && !block) asked.current = true;
   if (offer && !offer.ended && asked.current) return <AllowMarketplace token={token} reviewed={offer.allow} title="Accept offer" action="Accept" item={named} blocked={block && shell} beforeAllow={stillNeeded} onAllowed={() => setAllowed(true)} onClose={onClose} env={env} />;
@@ -235,6 +246,7 @@ function Accept({ token, bid, reported = false, reviewed, authorized, moved, cap
   const [seller] = useState(account);
   const [typed, setTyped] = useState("");
   const [taken, setTaken] = useState(false);
+  const notNow = useNotNow(token);
   const name = tokenName(token);
   const price = acceptablePrice(bid);
   const collectionName = useCollectionName(bid.contractAddress);
@@ -321,7 +333,7 @@ function Accept({ token, bid, reported = false, reviewed, authorized, moved, cap
   if (done)
     return (
       <DialogShell title="Offer accepted!" titleIcon={<GeneralVerified size={32} />} subject={name} testId="shop-accept" busy={false} onClose={onClose} phase="done" status={`Offer accepted. ${name} is on its way to its new owner.`}>
-        <TokenDoneBody testId="shop-accept-done" text={`You sold ${name}${price === null ? "" : ` for ${formatMana(price, { group: true })} MANA`}. Any fees and royalties came out of that amount before it reached your account.`}>
+        <TokenDoneBody testId="shop-accept-done" text={<>You sold <TokenNameText token={token} />{price === null ? null : <> for <ShopManaText network={manaNetworkOf(bid.chainId)} amount={formatMana(price, { group: true })} /></>}. Any fees and royalties came out of that amount before it reached your account.</>}>
           <DialogCtas stack>
             {view.txUrl ? (
               <DialogLinkButton variant="secondary" href={view.txUrl} target="_blank" rel="noreferrer">
@@ -343,7 +355,7 @@ function Accept({ token, bid, reported = false, reviewed, authorized, moved, cap
       : reported
         ? { text: REPORTED_LINE }
         : !capable
-          ? { text: <>Accepting offers from this account isn&apos;t available right now.</> }
+          ? notNow
           : taken
             ? { text: <>Another offer for <TokenNameText token={token} /> is being accepted from this page. Check how it ends first.</> }
             : price === null
@@ -383,7 +395,7 @@ function Accept({ token, bid, reported = false, reviewed, authorized, moved, cap
           settingsHref={null}
           at="action"
           title="Accept the offer"
-          lead={<>Authorized. Confirm to sell <TokenNameText token={token} /> for {formatMana(price, { group: true })} MANA. This action can&apos;t be undone.</>}
+          lead={<>Authorized. Confirm to sell <TokenNameText token={token} /> for <ShopManaText network={manaNetworkOf(bid.chainId)} amount={formatMana(price, { group: true })} />. This action can&apos;t be undone.</>}
           unless="accept this offer"
         />
       ) : null}
@@ -415,7 +427,7 @@ function Accept({ token, bid, reported = false, reviewed, authorized, moved, cap
             Accept offer
           </DialogButton>
         </DialogCtas>
-        {view.review ? <DialogHint>No wallet pop-up: confirming here sends it from your email account.</DialogHint> : null}
+        {view.review ? <DialogHint>Confirming here sends it from your email account.</DialogHint> : null}
       </DialogBody>
     </DialogShell>
   );

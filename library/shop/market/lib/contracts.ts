@@ -242,6 +242,7 @@ export const ERC721_ABI = parseAbi([
   "function safeTransferFrom(address from, address to, uint256 tokenId)",
   "function setApprovalForAll(address operator, bool approved)",
   "function isApprovedForAll(address owner, address operator) view returns (bool)",
+  "function getApproved(uint256 tokenId) view returns (address)",
   "function ownerOf(uint256 tokenId) view returns (address)",
 ]);
 
@@ -249,6 +250,7 @@ export const COLLECTION_V2_ABI = parseAbi([
   "function issueTokens(address[] _beneficiaries, uint256[] _itemIds)",
   "function setMinters(address[] _minters, bool[] _values)",
   "function globalMinters(address) view returns (bool)",
+  "function items(uint256) view returns (string rarity, uint256 maxSupply, uint256 totalSupply, uint256 price, address beneficiary, string metadata, string contentHash)",
   "function creator() view returns (address)",
   "function getNonce(address user) view returns (uint256 nonce)",
   "function executeMetaTransaction(address userAddress, bytes functionSignature, bytes32 sigR, bytes32 sigS, uint8 sigV) payable returns (bytes)",

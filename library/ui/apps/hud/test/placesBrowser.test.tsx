@@ -8,6 +8,9 @@ import { isEditableTarget } from '../lib/bindingLabels'
 import { renderSettled } from './harness'
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 
+// library/ui does not install the curve library the real signature loads.
+vi.mock('@explorer-core/shell/sign', () => ({ personalSign: () => '0x' }))
+
 const place = (id: string, title: string, extra: Partial<DiscoverPlace> = {}): DiscoverPlace => ({
   id,
   title,
@@ -400,6 +403,33 @@ describe('when a personal section is open', () => {
       expect(within(results).queryByRole('button', { name: 'Retry' })).toBeNull()
       expect(within(results).queryByRole('button', { name: /Get a name/i })).toBeNull()
       expect(personalRequests(fetchMock)).toEqual([])
+    })
+  })
+
+  describe('and the player is signed in', () => {
+    beforeEach(() => {
+      servePlaces()
+      vi.spyOn(auth, 'getLogin').mockResolvedValue(signedIn)
+    })
+
+    it.each([
+      ['Favorites', 'only_favorites=true'],
+      ['My Places', 'owner=']
+    ])('should list %s whatever SDK built them, and offer no Compatible Only there', async (name, filter) => {
+      await openSection(name)
+      const read = requests().filter((url) => url.includes(filter))
+      expect(read).toHaveLength(1)
+      expect(read[0]).not.toContain('only_sdk7')
+      await userEvent.click(filters())
+      expect(screen.getByRole('menuitemradio', { name: 'Trending' })).toBeInTheDocument()
+      expect(screen.queryByRole('menuitemcheckbox', { name: 'Compatible Only' })).toBeNull()
+    })
+
+    it('should keep Compatible Only on back in Explore', async () => {
+      await openSection('Favorites')
+      await userEvent.click(section('Explore'))
+      await userEvent.click(filters())
+      expect(screen.getByRole('menuitemcheckbox', { name: 'Compatible Only' })).toHaveAttribute('aria-checked', 'true')
     })
   })
 })

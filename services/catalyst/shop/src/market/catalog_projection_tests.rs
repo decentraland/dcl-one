@@ -580,12 +580,15 @@ fn cursor_only_writers_never_override_the_publication_hook() {
 /// the same units.)
 #[test]
 fn only_the_gated_catalogue_reads_read_the_shaped_columns() {
+    // By its name or through the check on flags (`moderation::shown`).
+    let table = ["account_listing_token", "Position::AccountToken"];
     let columns = ["legacy_price", "legacy_created_at"];
     let mut readers = Vec::new();
     for (path, text) in sources() {
         let file = path.rsplit('/').next().unwrap().to_owned();
         for (head, item) in items(&text) {
-            if item.contains("account_listing_token") && columns.iter().any(|c| item.contains(c)) {
+            let names = |words: [&str; 2]| words.iter().any(|word| item.contains(word));
+            if names(table) && names(columns) {
                 readers.push(format!("{file}: {head}"));
             }
         }

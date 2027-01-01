@@ -12,6 +12,7 @@ import { memberName } from "@web-core/catalyst/memberProfiles";
 import { fetchCollection } from "@shop/discovery/api";
 import { fetchItemMeta, fetchPrimaryListingForItem, fetchTokenById, itemListingKey, type OwnedToken } from "@shop/detail/api";
 import { LAND_NETWORKS } from "@shop/land/contracts";
+import { isPolygon } from "@shop/model/chain";
 import { DEFAULT_LIST_ID } from "@shop/market/lib/favorites";
 import { itemIdFromTokenId } from "@shop/detail/lib/token-id";
 import { routeSegment } from "@shop/discovery/lib/routes";
@@ -254,15 +255,30 @@ async function itemPage(ctx: ReadCtx, client: ShopClient, params: ShopLoadInput[
     const answer = await settle(publicRead(itemCtx, JSON.stringify(key), read, SHOP_SSR_STALE_MS, missIsFinal));
     return answer.ok ? { ok: true as const, key, ...answer.value } : answer;
   };
+  const budget = deadline(request);
+  // The owner changes with every transfer: read for this document only.
+  const readOwned = token ? settle(fetchTokenById(contract, tokenId!, { ...opts, signal: budget })) : Promise.resolve(null);
+  const readMeta = (id: string) => shared(["item-meta", contract, id], (signal) => fetchItemMeta(contract, id, { ...opts, signal }), false);
+  const metaById = itemId ? readMeta(itemId) : Promise.resolve(null);
+  // Only a Polygon token's ID carries its item. An Ethereum token's row names it, so that one is read after the row, and
+  // both keep to one read's budget between them.
+  const readNamedMeta = async () => {
+    const owned = await readOwned;
+    const row = owned?.ok ? owned.value : null;
+    const named = row && !isPolygon(row.chainId) ? row.itemId : itemId;
+    if (!named) return null;
+    if (named === itemId) return metaById;
+    const read = await settleWithin(readMeta(named), budget);
+    return read.ok ? read.value : read;
+  };
   const [listing, meta, collection, owned] = await Promise.all([
     // The creator's primary sale only: the page's first render reads it while the Marketplace (resales, for a web3
     // session with the rollout on) is still pending, so a resale is never server-rendered as the item's price.
     token ? Promise.resolve(null) : shared(itemListingKey(contract, itemId!, "primary"), (signal) => fetchPrimaryListingForItem(contract, itemId!, { ...opts, signal })),
-    itemId ? shared(["item-meta", contract, itemId], (signal) => fetchItemMeta(contract, itemId, { ...opts, signal }), false) : Promise.resolve(null),
+    readNamedMeta(),
     // Shared with the collection page under the same key, so with the same rule for a null.
     shared(["collection-meta", contract], (signal) => fetchCollection(contract, { ...opts, signal }), false),
-    // The owner changes with every transfer: read for this document only.
-    token ? settle(fetchTokenById(contract, tokenId!, { ...opts, signal: deadline(request) })) : Promise.resolve(null),
+    readOwned,
   ]);
 
   const queries: PrimedQuery[] = [];
@@ -428,7 +444,8 @@ async function itemsPage(ctx: ReadCtx, client: ShopClient, env: BaseEnv): Promis
   const filters = readUrlFilters(url.searchParams, itemsFilterDefaults(q, dealsRequestedIn(url.searchParams, ctx.creatorSales), networkRequestedIn(url.searchParams)));
   const grid = itemsGrid(filters, q, ctx.creatorSales);
   const { key, skip } = itemsPageRequest(grid.key, itemsPageIndex(url.searchParams));
-  if (!key) return { queries: [], seo, status: 200 };
+  // What is on sale on Ethereum are resales, which show by the visitor's session: the browser reads the grids they decide.
+  if (!key || (!grid.deals && (grid.network === "ethereum" || (grid.network === "all" && grid.category !== "emote" && grid.status === "not_for_sale")))) return { queries: [], seo, status: 200 };
   const page = await settle(publicRead(ctx, JSON.stringify(key), (signal) => grid.fetchPage(skip, { client, creatorSales: () => ctx.creatorSales, signal })));
   return { queries: page.ok ? [[key, page.value.value, page.value.at]] : [], seo, status: 200 };
 }

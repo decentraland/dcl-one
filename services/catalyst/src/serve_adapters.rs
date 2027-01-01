@@ -280,11 +280,13 @@ impl explore::api::map::LandMarket for ShopLandMarket {
             let held = held.map(|g| {
                 let build::MarketGeneration {
                     rewrites,
+                    flags,
                     orders,
                     data,
                 } = g;
                 land_map::LandMarketGeneration {
                     rewrites,
+                    flags,
                     orders,
                     data,
                 }
@@ -306,6 +308,7 @@ impl explore::api::map::LandMarket for ShopLandMarket {
             .map_err(land_market_error)?;
             let land_map::LandMarketGeneration {
                 rewrites,
+                flags,
                 orders,
                 data,
             } = generation;
@@ -315,6 +318,7 @@ impl explore::api::map::LandMarket for ShopLandMarket {
                 rows: market_snapshot(rows),
                 generation: Some(build::MarketGeneration {
                     rewrites,
+                    flags,
                     orders,
                     data,
                 }),
@@ -1054,18 +1058,28 @@ mod shop_buyable_items_tests {
             matches!(&fault, Err(ItemLookupError::Transient(why)) if why.contains("500")),
             "{fault:?}"
         );
-        let emitted = run_once(pool, Some(&items), &FirstWearSettings::default())
-            .await
-            .unwrap();
+        let emitted = run_once(
+            pool,
+            Some(&items),
+            &FirstWearSettings::default(),
+            &Default::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!(emitted, 0);
         assert_eq!(queued().await, vec![1], "kept for a retry, not discarded");
         assert_eq!(notices().await, 0);
 
         exec("ALTER TABLE shop.items RENAME COLUMN beneficiary_away TO beneficiary").await;
         exec("UPDATE social.first_wear_outbox SET retry_at = timezone('UTC', now())").await;
-        let emitted = run_once(pool, Some(&items), &FirstWearSettings::default())
-            .await
-            .unwrap();
+        let emitted = run_once(
+            pool,
+            Some(&items),
+            &FirstWearSettings::default(),
+            &Default::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!(emitted, 1);
         assert!(queued().await.is_empty());
         assert_eq!(notices().await, 1);

@@ -105,6 +105,11 @@ export async function openDeepLink(url: string): Promise<boolean> {
   return true;
 }
 
+/** Moves a file or folder to the trash of the OS. Rejects when it can't, and then deletes nothing. */
+export async function trashItem(itemPath: string): Promise<void> {
+  await shell.trashItem(itemPath);
+}
+
 export async function getAppVersion() {
   return app.getVersion();
 }
@@ -156,7 +161,7 @@ export async function fetchAuthIdentity(baseUrl: string, id: string, verifier: s
   const url = new URL(baseUrl);
   const path = url.pathname.replace(/\/+$/, '');
   const relayHost = /^auth-api\.decentraland\.(org|zone|today)$/.test(url.hostname) && !path;
-  const oneGateway = url.hostname === 'dcl.dev' && path === '/auth-api';
+  const oneGateway = ['dcl.dev', 'dcl2.dev'].includes(url.hostname) && path === '/auth-api';
   if (
     url.protocol !== 'https:' ||
     url.port ||

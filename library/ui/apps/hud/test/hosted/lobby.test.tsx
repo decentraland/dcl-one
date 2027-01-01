@@ -356,6 +356,47 @@ describe('lobby widgets', () => {
     expect(session.pickDestination).not.toHaveBeenCalled()
   })
 
+  it("names a friend who has no name from their profile, else by their short address", async () => {
+    resetProfileStore()
+    const named = '0x00000000000000000000000000000000000000f1'
+    const unknown = '0x00000000000000000000000000000000000000f2'
+    // the bridge tags the empty name of a profile
+    const unnamed = '0x00000000000000000000000000000000000000f4'
+    setProfileRequester((address) => {
+      if (address === named) receiveProfile(address, { address, name: 'Mojito', picture: 'https://example.invalid/face.png', hasClaimedName: true, isGuest: false })
+      if (address === unnamed) receiveProfile(address, { address, name: '#00f4', hasClaimedName: false, isGuest: false })
+    })
+    const session = fakeSession()
+    session.friends.loading = false
+    session.friends.list = [
+      { address: named, name: '', status: 'online' },
+      { address: unknown, name: '', status: 'online' },
+      { address: unnamed, name: '', status: 'online' }
+    ]
+    const { container } = await renderSettled(lobby(session))
+    expect(screen.getByRole('button', { name: "Mojito's profile" })).toBeInTheDocument()
+    expect(container.querySelector('img[src="https://example.invalid/face.png"]')).not.toBeNull()
+    expect(screen.getByRole('button', { name: "0x0000…00f2's profile" })).toBeInTheDocument()
+    expect(screen.queryByText('#00f2')).toBeNull()
+    expect(screen.getByRole('button', { name: "0x0000…00f4's profile" })).toBeInTheDocument()
+    expect(screen.queryByText('#00f4')).toBeNull()
+  })
+
+  it('shows a named friend as the profile store has them, without a request for their profile', async () => {
+    resetProfileStore()
+    const request = vi.fn()
+    setProfileRequester(request)
+    const address = '0x00000000000000000000000000000000000000f3'
+    const session = fakeSession()
+    session.friends.loading = false
+    session.friends.list = [{ address, name: 'Ada', status: 'online' }]
+    await renderSettled(lobby(session))
+    expect(screen.getByRole('button', { name: "Ada's profile" })).toBeInTheDocument()
+    expect(request).not.toHaveBeenCalled()
+    act(() => receiveProfile(address, { address, name: 'Ada Lovelace', hasClaimedName: true, isGuest: false }))
+    expect(screen.getByRole('button', { name: "Ada Lovelace's profile" })).toBeInTheDocument()
+  })
+
   it("shows a friend's location from a read slower than the 15 s re-check, and starts no second read", async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     try {
@@ -592,6 +633,27 @@ describe('lobby VIEW ALL over a row short of cards', () => {
     render(lobby(fakeSession()))
     await screen.findByRole('button', { name: 'Open Place a' })
     expect(headerOf('Jump Back In').style.getPropertyValue('--header-cards')).toBe('')
+  })
+
+  it("leaves the landing card's place out of Jump Back In, and shows the next visited one", async () => {
+    const world = (name: string): LobbyPlace => ({ ...place(name), positions: ['0,0'], world: true, world_name: name })
+    const plaza: LobbyPlace = { ...place('plaza'), positions: ['0,0', '0,1'], base_position: '0,0' }
+    const visited = [world('home.dcl.eth'), plaza, place('a'), place('b'), place('c')]
+    const shown = async (home: { realm: string | null; parcel: string }): Promise<string[]> => {
+      vi.mocked(fetchRecents).mockResolvedValueOnce(visited)
+      const session = fakeSession()
+      session.homeScene = () => ({ ...home, pinned: true })
+      const view = render(lobby(session))
+      await screen.findByRole('button', { name: 'Open Place a' })
+      const names = screen.getAllByRole('button', { name: /^Open Place / }).map((b) => b.getAttribute('aria-label')!.replace('Open Place ', ''))
+      view.unmount()
+      return names
+    }
+    expect(await shown({ realm: null, parcel: '0,1' })).toEqual(['home.dcl.eth', 'a', 'b'])
+    expect(await shown({ realm: 'Home.dcl.eth', parcel: '0,0' })).toEqual(['plaza', 'a', 'b'])
+    // with no landing card on the board, the home place is a visited one like any other
+    setPref(PREF.lobbyLayout, JSON.stringify({ Version: 1, Entries: [{ Corner: 'BottomLeft', Widget: 'JumpBackIn7By2', X: 0, Y: 0 }] }))
+    expect(await shown({ realm: null, parcel: '0,1' })).toEqual(['home.dcl.eth', 'plaza', 'a'])
   })
 
   it('ends the header over the last card when My Communities lists fewer than its row', () => {

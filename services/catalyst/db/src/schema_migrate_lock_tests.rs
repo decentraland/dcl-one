@@ -2307,7 +2307,19 @@ const MAIN_STEP_LOCKS: &str = r#"
 0145 credits.idempotency ACCESS EXCLUSIVE
 0145 credits.idempotency constraint idempotency_scope_check
 0145 credits.idempotency ACCESS EXCLUSIVE
+0146 credits.authorizations ACCESS EXCLUSIVE
+0146 credits.usage_settlements ACCESS EXCLUSIVE
+0146 credits.usage_settlements constraint usage_settlements_unpaid_check
+0146 credits.usage_settlements ACCESS EXCLUSIVE
 0147 social.room_presenters ACCESS EXCLUSIVE
 0149 explore.place_content_ratings ACCESS EXCLUSIVE
 0150 credits.usage_index_cursor ACCESS EXCLUSIVE
+0151 index explore.event_window_expiry_idx
+0152 ops.imposter_bakes ACCESS EXCLUSIVE
+0152 ops.imposter_bakes ACCESS EXCLUSIVE
+0152 ops.imposter_bakes constraint imposter_bakes_pkey
+0152 ops.imposter_bakes ACCESS EXCLUSIVE
+0152 ops.imposter_bakes constraint imposter_bakes_realm_check
+0152 ops.imposter_bakes ACCESS EXCLUSIVE
+0155 camera_reel.imported_images constraint imported_images_id_fkey
 "#;

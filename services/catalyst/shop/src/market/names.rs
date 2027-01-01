@@ -8,7 +8,9 @@
 //! - [`Purpose::Authorize`] requires a fresh publication for the served
 //!   chain and no registrar event beyond its folded height.
 //! - [`Purpose::Display`]: [`super::owned_items::Rule::Fresh`]: complete and
-//!   published within [`chain_walk::READY_WINDOW`].
+//!   published within [`super::chain_walk::READY_WINDOW`].
+//! - [`Purpose::Profile`]: [`super::owned_items::Rule::Complete`], as the
+//!   items of the same profile.
 //!
 //! Every answer carries the [`Observation`] of its read. A memo files it
 //! under that observation and asks [`IndexNames::still_current`] on every
@@ -26,10 +28,12 @@ use crate::chain_index::names::{
     Answer, NameAuthority, NamesError, Observation, OwnedName, Purpose,
 };
 
-use super::chain_walk::{self, CURSOR_COLUMNS, ChainNet, Cursor, INDEXER_NFT};
+use super::chain_walk::{CURSOR_COLUMNS, ChainNet, Cursor, INDEXER_NFT};
+use super::moderation::{Position, shown};
 use super::nft_index::Catalogue;
 #[cfg(test)]
 use super::nft_index::DCL_REGISTRAR;
+use super::owned_items::Rule;
 
 /// The nft index as the DCL NAME authority.
 pub struct IndexNames {
@@ -61,10 +65,13 @@ fn holds_on(
     purpose: Purpose,
     now: DateTime<Utc>,
 ) -> bool {
-    cursor.indexer == INDEXER_NFT
-        && cursor.network == ChainNet::Ethereum.db_name()
-        && chain_walk::fresh_fold_on(cursor, catalogue.chain_id(ChainNet::Ethereum), now).is_some()
-        && (purpose == Purpose::Display || !names_walked)
+    let rule = match purpose {
+        Purpose::Authorize | Purpose::Display => Rule::Fresh,
+        Purpose::Profile => Rule::Complete,
+    };
+    cursor.network == ChainNet::Ethereum.db_name()
+        && rule.holds_on(catalogue, cursor, now)
+        && (purpose != Purpose::Authorize || !names_walked)
 }
 
 /// The observation of a cursor that holds: its published fold.
@@ -79,7 +86,7 @@ pub(crate) fn observation(cursor: &Cursor) -> Option<Observation> {
 fn not_established(purpose: Purpose) -> NamesError {
     NamesError::NotEstablished(match purpose {
         Purpose::Authorize => "DCL NAMEs read the ethereum nft index, which has walked a NAME registrar event it has not published or is not published (catching up, rewound after a reorg, quarantined, or MARKETPLACE_NFT_INDEX_ENABLED off): NAME ownership cannot be established".to_string(),
-        Purpose::Display => "DCL NAMEs read the ethereum nft index, which is not published (catching up, rewound after a reorg, stopped, or MARKETPLACE_NFT_INDEX_ENABLED off)".to_string(),
+        Purpose::Display | Purpose::Profile => "DCL NAMEs read the ethereum nft index, which is not published (catching up, rewound after a reorg, stopped, or MARKETPLACE_NFT_INDEX_ENABLED off)".to_string(),
     })
 }
 
@@ -181,14 +188,19 @@ pub(crate) async fn check(
 /// row meets: the fold writes a block number), so each owner is probed by
 /// `(owner, 'ethereum', registrar)` on that index rather than through all its
 /// tokens on `nft_owner_idx`.
-const OWNED_NAMES_SQL: &str = "\
+fn owned_names_sql() -> String {
+    format!(
+        "\
 SELECT n.owner, n.ens_subdomain AS name, n.contract_address AS name_contract, n.token_id::text AS name_token, \
        o.price::text AS price, n.contract_address || '-' || n.token_id::text AS sort_key \
 FROM shop.nft n \
-LEFT JOIN shop.nft_order o ON o.network = n.network AND o.contract_address = n.contract_address \
+LEFT JOIN {orders} o ON o.network = n.network AND o.contract_address = n.contract_address \
     AND o.token_id = n.token_id AND o.status = 'open' AND o.expires_at > $3 AND o.seller = n.owner \
 WHERE n.owner = ANY($1) AND n.network = 'ethereum' AND n.contract_address = $2 AND n.transferred_block >= 0 \
-  AND n.ens_subdomain IS NOT NULL";
+  AND n.ens_subdomain IS NOT NULL",
+        orders = shown(Position::NftOrder)
+    )
+}
 
 fn owned_name(r: &PgRow) -> Option<OwnedName> {
     Some(OwnedName {
@@ -199,7 +211,7 @@ fn owned_name(r: &PgRow) -> Option<OwnedName> {
     })
 }
 
-/// The NAMEs `owner` holds ([`OWNED_NAMES_SQL`]), read on `conn` in one
+/// The NAMEs `owner` holds ([`owned_names_sql`]), read on `conn` in one
 /// statement with the cursor.
 async fn owned_on(
     catalogue: Catalogue,
@@ -210,8 +222,9 @@ async fn owned_on(
     let now = Utc::now();
     let read = sqlx::query(sqlx::AssertSqlSafe(format!(
         "{cursor} SELECT c.*, x.name, x.name_contract, x.name_token, x.price \
-         FROM c LEFT JOIN ({OWNED_NAMES_SQL}) x ON true \
+         FROM c LEFT JOIN ({owned}) x ON true \
          ORDER BY x.sort_key",
+        owned = owned_names_sql(),
         cursor = cursor_once("$2", "$4")
     )))
     .bind(vec![owner.to_lowercase()])
@@ -268,7 +281,7 @@ async fn holders_on(
     Ok((observed, out))
 }
 
-/// The NAMEs of many owners ([`OWNED_NAMES_SQL`]) in one statement on
+/// The NAMEs of many owners ([`owned_names_sql`]) in one statement on
 /// `conn`, for a caller that checks the cursor in the same snapshot (the
 /// profiles' and outfits' composite read): owner (lowercased) -> its NAMEs
 /// in the subgraph's order; an owner holding none is absent.
@@ -279,7 +292,8 @@ pub(crate) async fn read_owned_names_of(
 ) -> Result<HashMap<String, Vec<OwnedName>>, sqlx::Error> {
     let owners: Vec<String> = owners.iter().map(|o| o.to_lowercase()).collect();
     let read = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT x.* FROM ({OWNED_NAMES_SQL}) x ORDER BY x.owner, x.sort_key"
+        "SELECT x.* FROM ({}) x ORDER BY x.owner, x.sort_key",
+        owned_names_sql()
     )))
     .bind(&owners)
     .bind(catalogue.registrar())
@@ -289,7 +303,7 @@ pub(crate) async fn read_owned_names_of(
     Ok(group_by_owner(&rows))
 }
 
-/// The NAMEs of many `owners` ([`OWNED_NAMES_SQL`]), read on `conn` in one
+/// The NAMEs of many `owners` ([`owned_names_sql`]), read on `conn` in one
 /// statement with the cursor: owner (lowercased) -> its NAMEs in the
 /// subgraph's order, every requested owner present.
 async fn owned_of_on(
@@ -304,8 +318,9 @@ async fn owned_of_on(
     owners.dedup();
     let read = sqlx::query(sqlx::AssertSqlSafe(format!(
         "{cursor} SELECT c.*, x.owner, x.name, x.name_contract, x.name_token, x.price \
-         FROM c LEFT JOIN ({OWNED_NAMES_SQL}) x ON true \
+         FROM c LEFT JOIN ({owned}) x ON true \
          ORDER BY x.owner, x.sort_key",
+        owned = owned_names_sql(),
         cursor = cursor_once("$2", "$4")
     )))
     .bind(&owners)
@@ -330,7 +345,7 @@ async fn owned_of_on(
     })
 }
 
-/// [`OWNED_NAMES_SQL`] rows (in owner, then subgraph order) grouped by the
+/// [`owned_names_sql`] rows (in owner, then subgraph order) grouped by the
 /// lowercased owner; a row without a NAME is skipped.
 fn group_by_owner(rows: &[PgRow]) -> HashMap<String, Vec<OwnedName>> {
     let mut out: HashMap<String, Vec<OwnedName>> = HashMap::new();
@@ -598,7 +613,7 @@ WHERE n.owner = ANY($1) AND n.network = 'ethereum' AND n.contract_address = $2 A
         };
         let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "EXPLAIN (COSTS OFF) {}",
-            read(OWNED_NAMES_SQL)
+            read(&owned_names_sql())
         )))
         .bind(&owners)
         .bind(DCL_REGISTRAR)
@@ -629,7 +644,7 @@ WHERE n.owner = ANY($1) AND n.network = 'ethereum' AND n.contract_address = $2 A
                 read(statement)
             )
         };
-        let new = rows(select(OWNED_NAMES_SQL)).await;
+        let new = rows(select(&owned_names_sql())).await;
         assert_eq!(new, rows(select(OLD_OWNED_NAMES_SQL)).await);
         // Each owner holds five NAMEs (g = o + 4000k).
         assert_eq!(new.len(), 500);
@@ -1302,9 +1317,14 @@ WHERE n.owner = ANY($1) AND n.network = 'ethereum' AND n.contract_address = $2 A
             "stale for an authorization"
         );
         assert!(refused(Purpose::Display).await, "stale for a display read");
+        assert!(
+            !refused(Purpose::Profile).await,
+            "a profile's own rule has no age"
+        );
         set("DELETE FROM shop.chain_cursor WHERE indexer = 'nft' AND network = 'ethereum'").await;
         assert!(refused(Purpose::Authorize).await, "no cursor");
         assert!(refused(Purpose::Display).await, "no cursor");
+        assert!(refused(Purpose::Profile).await, "no cursor");
         db.drop().await;
     }
 }

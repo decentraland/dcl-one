@@ -123,7 +123,9 @@ edits remain intact. Existing UUIDs without an import marker require exact facts
 and visibility and are never silently adopted or overwritten. Every row the importer
 tracks also gets a `camera_reel.imported_images` row in the same batch, so
 `catalyst camera-reel import` treats it as imported (refresh and `--prune`); untracked
-rows stay unmarked. The target must have that relation.
+rows stay unmarked. The target must have that relation. A tracked photo that is no longer
+here was deleted here: a replay leaves it out. Such a replay needs migration step 0155
+on the target; without it the photo's mark is refused and the batch rolls back.
 
 Run this import before `catalyst camera-reel import`, never after it. Once a row is
 marked, the node command's refresh copies the source's visibility and metadata

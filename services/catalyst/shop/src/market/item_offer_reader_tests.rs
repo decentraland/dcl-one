@@ -252,6 +252,13 @@ impl Fx {
     ) -> Vec<Value> {
         let mut first = Vec::new();
         let (mut all, mut by_network) = (0, 0);
+        // Only compare results in the request matrix. Reuse PostgreSQL's
+        // parameterized plan across the different filter values on this
+        // snapshot. Leave the gate and the separate plan assertions alone.
+        sqlx::raw_sql("SET LOCAL plan_cache_mode = force_generic_plan")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
         for query in requests() {
             let f = parse_unified_filters(&pairs(&query));
             let today = page(tx, build_unified_items_sql(&f, rate(), feed)).await;
@@ -284,6 +291,10 @@ impl Fx {
                 (first, all) = today;
             }
         }
+        sqlx::raw_sql("SET LOCAL plan_cache_mode = auto")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
         assert_eq!(by_network, all, "{label}: each item is on one network");
         self.listings_keep_their_network(tx, label, feed).await;
         self.grid_agrees(tx, label, gate, feed).await;
@@ -428,10 +439,16 @@ impl Fx {
             assert_eq!(rows(&got.0), rows(&expected.0), "{what}: the rows");
         }
         if let Gate::Serve { live } = gate {
-            let all = items::read_item_winners(&mut *tx, rate, feed.now, feed.since)
-                .await
-                .unwrap()
-                .rows();
+            let all = items::read_item_winners(
+                &mut *tx,
+                rate,
+                feed.now,
+                feed.since,
+                items::OffersOf::All,
+            )
+            .await
+            .unwrap()
+            .rows();
             let stored =
                 items::read_item_winners_offers(&mut *tx, rate, feed.now, feed.since, live)
                     .await
@@ -628,6 +645,11 @@ async fn seed(fx: &Fx) -> (Trade, String, Trade) {
         .await;
     let eth_token = fx.token(1, 1).await;
     fx.own_nft("ethereum", ETH, &eth_token, HOLDER).await;
+    fx.sql(&format!(
+        "UPDATE shop.nft SET wearable_id = '1', issued_id = 1 \
+         WHERE network = 'ethereum' AND contract_address = '{ETH}' AND token_id = {eth_token}"
+    ))
+    .await;
     let eth_nft = fx
         .nft_order(
             "ethereum",
@@ -662,6 +684,59 @@ async fn seed(fx: &Fx) -> (Trade, String, Trade) {
     ))
     .await;
     (mana, held, eth_nft)
+}
+
+#[tokio::test]
+async fn ethereum_offer_uses_the_issue_even_when_the_stored_key_is_zero() {
+    let Some(fx) = Fx::new("ethofferissue").await else {
+        return;
+    };
+    for id in [0, 42] {
+        fx.item("ethereum", ETH, id, CREATOR, true).await;
+    }
+    let token = "48127";
+    fx.own_nft("ethereum", ETH, token, HOLDER).await;
+    let sale = fx.nft_order("ethereum", ETH, token, HOLDER, 2, USD).await;
+    let issue = |wearable: &str| {
+        format!(
+            "UPDATE shop.nft SET wearable_id='{wearable}',issued_id=3 WHERE network='ethereum' AND contract_address='{ETH}'"
+        )
+    };
+    fx.sql(&issue("42")).await;
+    fx.settle().await;
+    let feed = fx.feed(fx.now);
+    let filters = parse_unified_filters(&pairs("network=ETHEREUM&listingType=secondary"));
+    for (wearable, expected) in [("42", Some("42")), ("missing", None), ("0", Some("0"))] {
+        fx.sql(&issue(wearable)).await;
+        let mut tx = fx.pool.begin().await.unwrap();
+        let Gate::Serve { live } = item_offer::gate(&mut tx, feed.now).await.unwrap() else {
+            panic!("expected the offers gate to admit this read");
+        };
+        let stored = build_unified_items_offers_sql(&filters, rate(), feed, &live).unwrap();
+        let (rows, total) = page(&mut tx, stored).await;
+        let current = page(&mut tx, build_unified_items_sql(&filters, rate(), feed)).await;
+        assert_eq!(rows, current.0);
+        assert_eq!(total, current.1);
+        assert_eq!(
+            rows.first().and_then(|row| row["itemId"].as_str()),
+            expected
+        );
+        assert_eq!(total, i64::from(expected.is_some()));
+        if let Some(item) = expected {
+            assert_eq!(rows[0]["tradeId"], sale.id.to_string());
+            assert_eq!(rows[0]["issuedId"], "3");
+            assert_eq!(rows[0]["listingCount"], 1);
+            let keyed = build_items_by_keys_sql(
+                &[("ethereum".into(), ETH.into(), item.into())],
+                &filters,
+                rate(),
+                feed,
+            );
+            let found = fetch(&mut tx, keyed).await.unwrap();
+            assert_eq!(found.len(), 1);
+        }
+    }
+    fx.drop().await;
 }
 
 /// The gated read is today's on both networks, for every sort, filter and
@@ -1822,5 +1897,80 @@ async fn a_winners_read_that_fails_is_not_counted() {
             .any(|l| l.starts_with("catalyst_shop_item_winners_reads_total{")),
         "{text}"
     );
+    fx.drop().await;
+}
+
+/// The Issue branch adds a second reference even for a single source.
+/// Check the resulting plan, including a two-source read that must still share it.
+#[tokio::test]
+async fn a_single_source_keeps_the_trades_inline_through_the_issue_join() {
+    let Some(fx) = Fx::new("sourceplan").await else {
+        return;
+    };
+    fx.item("matic", POLY, 1, CREATOR, true).await;
+    fx.item_order("matic", POLY, 1, CREATOR, 1, USD).await;
+    fx.resales_on("matic", UNAPPROVED, 3_000).await;
+    fx.sql("UPDATE shop.trade_assets SET asset_type = 2 WHERE direction = 'received' AND trade_id IN (SELECT id FROM shop.trades WHERE type = 'public_nft_order' ORDER BY id LIMIT 1500)").await;
+    fx.settle().await;
+    fx.sql("ANALYZE").await;
+    let feed = fx.feed(fx.now);
+    let secondary = parse_unified_filters(&pairs(&format!(
+        "source=native&creator={CREATOR}&listingType=secondary"
+    )));
+    let shop = parse_shop_filters(&pairs(&format!("contractAddress={POLY}&creator={CREATOR}")));
+    for (label, query, shared) in [
+        (
+            "importable",
+            build_importable_listings_sql(CREATOR, feed),
+            false,
+        ),
+        (
+            "creator",
+            build_unified_listings_sql(&secondary, rate(), feed),
+            false,
+        ),
+        ("shop", build_shop_listings_sql(&shop, feed), false),
+        (
+            "both",
+            build_unified_listings_sql(&UnifiedCatalogFilters::default(), rate(), feed),
+            true,
+        ),
+    ] {
+        assert!(
+            query.sql.matches("FROM unified_trades u").count() >= 2,
+            "{label}"
+        );
+        for baseline in [false, true] {
+            if baseline && shared {
+                continue;
+            }
+            let sql = if baseline {
+                query
+                    .sql
+                    .replace("unified_trades AS NOT MATERIALIZED", "unified_trades AS")
+            } else {
+                query.sql.clone()
+            };
+            let plan: Value = sqlx::query_scalar_with(
+                sqlx::AssertSqlSafe(format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {sql}")),
+                query.args.clone(),
+            )
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                plan.to_string().contains(r#""CTE Name":"unified_trades""#),
+                shared || baseline,
+                "{label}"
+            );
+            let root = &plan[0]["Plan"];
+            eprintln!(
+                "{label} baseline={baseline} buffers={} time_ms={}",
+                root["Shared Hit Blocks"].as_i64().unwrap()
+                    + root["Shared Read Blocks"].as_i64().unwrap(),
+                plan[0]["Execution Time"]
+            );
+        }
+    }
     fx.drop().await;
 }

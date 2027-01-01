@@ -963,10 +963,11 @@ module.exports.social = {
       return await Deno.core.ops.op_get_blocking_status();
   },
 
-  // get block updates as a stream (someone blocked / unblocked the local user)
+  // get block updates as a stream: someone blocked / unblocked the local user, or a block in
+  // either direction changed while the client was disconnected (once per user)
   // type BlockUpdateData = {
   //   address: string,
-  //   isBlocked: bool,
+  //   isBlocked: bool, // whether that user blocks the local user now
   // }
   getBlockUpdateStream: async function() {
     const rid = await Deno.core.ops.op_get_block_update_stream();
@@ -1133,6 +1134,22 @@ module.exports.getTextureOptimizationStream = async function() {
   async function* streamGenerator() {
     while (true) {
       const next = await Deno.core.ops.op_read_texture_optimization_stream(rid);
+      if (next === null) break;
+      yield next;
+    }
+  }
+
+  return streamGenerator();
+}
+
+// each freeze or sustained low frame rate the engine detects while the player is in world
+// type PerformanceIssue = { type: 'freeze', seconds: number } | { type: 'lowFrameRate', fps: number }
+module.exports.getPerformanceIssueStream = async function() {
+  const rid = await Deno.core.ops.op_get_performance_issue_stream();
+
+  async function* streamGenerator() {
+    while (true) {
+      const next = await Deno.core.ops.op_read_performance_issue_stream(rid);
       if (next === null) break;
       yield next;
     }

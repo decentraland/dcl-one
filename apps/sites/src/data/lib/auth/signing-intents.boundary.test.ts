@@ -262,6 +262,9 @@ const CONFIRMATION_POINTS: Record<string, { binds: string }> = {
   // Taking one's own listing down: for an email account, the trade read on the press and matched to the listing its list
   // shows, bound to the removal it reviewed (`resaleAuthority.ts`).
   [`${SHOP}/seller/components/RemoveListingModal.tsx`]: { binds: `${SHOP}/seller/components/RemoveListingModal.tsx` },
+  // Taking one's own item off sale, or replacing its price, on its page: the trade read and matched to that item as the
+  // dialog opened, and no other.
+  [`${SHOP}/seller/components/itemListingRemoval.tsx`]: { binds: `${SHOP}/seller/components/itemListingRemoval.tsx` },
   [`${SHOP}/market/components/OfferDialog.tsx`]: { binds: `${SHOP}/market/components/OfferDialog.tsx` },
   // Cancelling one's own offer: the trade read and matched to the row as the dialog opened, and no other.
   [`${SHOP}/market/components/CancelOfferDialog.tsx`]: { binds: `${SHOP}/market/components/CancelOfferDialog.tsx` },
@@ -311,7 +314,13 @@ const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[]
   {
     name: "cancelTrade",
     definedIn: `${SHOP}/market/lib/trades.ts`,
-    users: [`${SHOP}/market/purchase/bids.ts`, `${SHOP}/seller/components/RemoveListingModal.tsx`, `${SHOP}/seller/lib/import.ts`, `${SHOP}/seller/pages/TokenSell.tsx`],
+    users: [
+      `${SHOP}/market/purchase/bids.ts`,
+      `${SHOP}/seller/components/itemListingRemoval.tsx`,
+      `${SHOP}/seller/components/RemoveListingModal.tsx`,
+      `${SHOP}/seller/lib/import.ts`,
+      `${SHOP}/seller/pages/TokenSell.tsx`,
+    ],
   },
   // An on-chain order's cancellation through the relay (`orderCancel`): only as a step of the removal or the price change
   // its screen reviewed.
@@ -331,14 +340,20 @@ const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[]
   { name: "guardedGiftProvider", definedIn: "apps/bevy-explorer/src/play/shell/gift/guard.ts", users: ["apps/bevy-explorer/src/play/shell/gift/gifting.ts"] },
   // Its `confirm` and `confirmFee` send from an email account with no wallet window: only the dialog that shows what is sent
   // and its fee may call them. They are a purchase's, an offer's (its approval), an offer's cancel, the approval of the
-  // open offers again, and an action's, whose screens share one hook.
+  // open offers again, an action's, whose screens share one hook, a transfer's (its review, after the transfer dialog's
+  // address step), and a rent's (its review, after the rent page's period).
+  // `BoughtName` shows no review of its own: it sends a bought NAME's last step, taking over its ENS record, which the
+  // purchase's review listed. Once per confirmed purchase, with the wallet that confirmed it and up to the fee confirmed.
   {
     name: "useEthereumPurchase",
     definedIn: `${SHOP}/market/ethereum/useEthereumPurchase.ts`,
     users: [
+      `${SHOP}/detail/components/BoughtName.tsx`,
       `${SHOP}/detail/components/EthereumPay.tsx`,
+      `${SHOP}/land/EthereumRent.tsx`,
       `${SHOP}/market/components/CancelEthereumOffer.tsx`,
       `${SHOP}/market/components/EthereumOffer.tsx`,
+      `${SHOP}/market/components/EthereumTransfer.tsx`,
       `${SHOP}/market/components/OffersApproval.tsx`,
       `${SHOP}/market/components/useEthereumAction.tsx`,
     ],
@@ -354,7 +369,7 @@ const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[]
   { name: "buildStoreBuyCalldata", definedIn: `${RAILS}/encoding.ts`, users: [`${PLAY_SHOP}/purchase.ts`] },
   { name: "buildUseCreditsArgs", definedIn: `${RAILS}/encoding.ts`, users: [`${RAILS}/credits.ts`] },
   { name: "buildStoreUseCreditsArgs", definedIn: `${RAILS}/encoding.ts`, users: [`${RAILS}/credits.ts`] },
-  { name: "buildGroupUseCreditsArgs", definedIn: `${RAILS}/credits.ts`, users: [`${RAILS}/gasless.ts`, `${RAILS}/mana.ts`] },
+  { name: "buildGroupUseCreditsArgs", definedIn: `${RAILS}/credits.ts`, users: [`${RAILS}/executor.ts`, `${RAILS}/gasless.ts`, `${RAILS}/mana.ts`] },
   { name: "buildNameUseCreditsArgs", definedIn: `${SHOP}/names/names.ts`, users: [] },
   { name: "relayedUseCreditsSubmitter", definedIn: `${SHOP}/names/names.ts`, users: [`${SHOP}/names/NameBuyModal.tsx`] },
   // Unbound until the creators' pages confirm an intent: a publication paid with a credit (`isCreditedPublication`).

@@ -1406,9 +1406,28 @@ pub async fn generate_stream_link(
     )
     .await?;
     let row = key_place(&state.pool, &place_id, Some(&target.room)).await?;
+    // Places leaves out a World whose name the node refuses, so its title is not shown either.
+    // The key exists by now: an admission that can't be read leaves out the title, not the link.
+    let refused = match &world_base {
+        Some((world, _)) => {
+            let now = chrono::Utc::now().naive_utc();
+            match state.policy.world_admission(world, now).await {
+                Ok(admission) => admission == crate::access::WorldAdmission::Unknown,
+                Err(error) => {
+                    tracing::warn!(
+                        place_id,
+                        ?error,
+                        "world admission not read; stream link without its title"
+                    );
+                    true
+                }
+            }
+        }
+        None => false,
+    };
     let (title, location) = match &row {
         Some(row) => (
-            row.title.clone().filter(|t| !t.is_empty()),
+            row.title.clone().filter(|t| !refused && !t.is_empty()),
             row.world_name
                 .clone()
                 .filter(|w| !w.is_empty())
@@ -1965,8 +1984,9 @@ pub(in crate::gatekeeper) async fn refuse_on_join(
 }
 
 /// Removes a wallet that `/get-scene-adapter` would refuse now in a Genesis
-/// scene room, or one without a seat in its community voice room. One whose
-/// role changed since its token gets the stored role there.
+/// scene room, one that is refused a voice token now in a voice room, and one
+/// without a seat in its community voice room. One whose role changed since
+/// its token gets the stored role there.
 /// `revocation::sweep` covers the rooms of a World.
 async fn refuse_player(state: &CommsState, joined: &ParticipantEvent) -> Result<bool, ApiError> {
     let (room, identity) = (joined.room.as_str(), joined.identity.as_str());
@@ -1990,7 +2010,11 @@ async fn refuse_player(state: &CommsState, joined: &ParticipantEvent) -> Result<
                     .await?
                     .is_some()
         }
+        _ if crate::rooms::is_private_voice_chat_room(room) => {
+            super::barred(state, &wallet, None).await?.is_some()
+        }
         _ => match crate::rooms::community_room_parts(room) {
+            Some(_) if super::barred(state, &wallet, None).await?.is_some() => true,
             // Credentials are answered only once the seat is stored.
             Some((community, generation)) => {
                 let seat = state
@@ -2112,12 +2136,15 @@ pub async fn add_admin_presenter_on_join(
         None => None,
     }
     .unwrap_or_else(|| PlaceLookup::new(state, &access.place_id, scene::NO_ADMINS));
-    match scene::scene_manager_decision(state, &place, identity).await {
+    match scene::strict_scene_manager_decision(state, &place, identity).await {
         PermissionDecision::Allowed => {
             room_metadata::finish_admission(state, room, identity.as_str(), captured).await?;
             Ok(true)
         }
-        PermissionDecision::Refused(_) => Ok(false),
+        PermissionDecision::Refused(AuthorityNotEstablished::RefusedLacksAuthority { .. }) => {
+            Ok(false)
+        }
+        PermissionDecision::Refused(why) => Err(why.into()),
     }
 }
 
@@ -2127,7 +2154,7 @@ const ADMIN_LOOKUP_PERMITS: usize = 8;
 /// One admin lookup's bound: the DB reads plus the LAND or world owner lookup.
 const ADMIN_CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
 const ADMIN_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-/// A (room, wallet) looked at recently is not looked at again for this long.
+/// A (room, wallet) whose lookup was answered is not looked at again for this long.
 const ADMIN_LOOKUP_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 /// The recent-lookup memory is cleared past this many entries.
 const ADMIN_LOOKUP_MEMORY: usize = 4096;
@@ -2138,41 +2165,79 @@ fn admin_lookup_permits() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
     PERMITS.get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(ADMIN_LOOKUP_PERMITS)))
 }
 
-/// Whether (room, wallet) was looked at within `ADMIN_LOOKUP_TTL`; records it
-/// when not.
-fn admin_lookup_recent(room: &str, identity: &Address) -> bool {
-    static RECENT: std::sync::OnceLock<
-        parking_lot::Mutex<std::collections::HashMap<(String, String), std::time::Instant>>,
-    > = std::sync::OnceLock::new();
-    let mut recent = RECENT.get_or_init(Default::default).lock();
-    let now = std::time::Instant::now();
-    let key = (room.to_owned(), identity.as_str().to_owned());
-    if recent
-        .get(&key)
-        .is_some_and(|at| now.duration_since(*at) < ADMIN_LOOKUP_TTL)
-    {
-        return true;
-    }
-    if recent.len() >= ADMIN_LOOKUP_MEMORY {
-        recent.retain(|_, at| now.duration_since(*at) < ADMIN_LOOKUP_TTL);
+type AdminLookups = std::collections::HashMap<(String, String), std::time::Instant>;
+
+fn recent_admin_lookups() -> &'static Mutex<AdminLookups> {
+    static RECENT: std::sync::OnceLock<Mutex<AdminLookups>> = std::sync::OnceLock::new();
+    RECENT.get_or_init(Default::default)
+}
+
+/// A (room, wallet) being looked at. It stays recorded for `ADMIN_LOOKUP_TTL`
+/// once `answered`; dropped before that, it is forgotten and the next join
+/// looks again.
+struct AdminLookup {
+    key: (String, String),
+    at: std::time::Instant,
+    answered: bool,
+}
+
+impl AdminLookup {
+    /// Records the pair; `None` when it was recorded within `ADMIN_LOOKUP_TTL`.
+    fn begin(room: &str, identity: &Address) -> Option<Self> {
+        let mut recent = recent_admin_lookups().lock();
+        let at = std::time::Instant::now();
+        let key = (room.to_owned(), identity.as_str().to_owned());
+        if recent
+            .get(&key)
+            .is_some_and(|seen| at.duration_since(*seen) < ADMIN_LOOKUP_TTL)
+        {
+            return None;
+        }
         if recent.len() >= ADMIN_LOOKUP_MEMORY {
-            recent.clear();
+            recent.retain(|_, seen| at.duration_since(*seen) < ADMIN_LOOKUP_TTL);
+            if recent.len() >= ADMIN_LOOKUP_MEMORY {
+                recent.clear();
+            }
+        }
+        recent.insert(key.clone(), at);
+        Some(Self {
+            key,
+            at,
+            answered: false,
+        })
+    }
+
+    fn answered(mut self) {
+        self.answered = true;
+    }
+}
+
+impl Drop for AdminLookup {
+    fn drop(&mut self) {
+        if self.answered {
+            return;
+        }
+        let mut recent = recent_admin_lookups().lock();
+        // A later join can hold the pair by now.
+        if recent.get(&self.key) == Some(&self.at) {
+            recent.remove(&self.key);
         }
     }
-    recent.insert(key, now);
-    false
 }
 
 /// Captures the edit fence inline within 250 ms, then runs the authority lookup
 /// off the join response. A
-/// (room, wallet) seen in the last minute is skipped, at most
-/// `ADMIN_LOOKUP_PERMITS` run at once (a join past them skips the lookup)
+/// (room, wallet) answered in the last minute or being looked at is skipped, at
+/// most `ADMIN_LOOKUP_PERMITS` run at once (a join past them skips the lookup)
 /// and each is cut at `ADMIN_LOOKUP_TIMEOUT`. Throwaway wallets joining a
 /// live cast cannot pile up lookups this way.
 pub async fn spawn_admin_presenter_on_join(state: SharedState, room: String, identity: Address) {
-    if !state.livekit.configured || admin_lookup_recent(&room, &identity) {
+    if !state.livekit.configured {
         return;
     }
+    let Some(lookup) = AdminLookup::begin(&room, &identity) else {
+        return;
+    };
     let Ok(permit) = admin_lookup_permits().clone().try_acquire_owned() else {
         tracing::debug!(
             room,
@@ -2191,7 +2256,15 @@ pub async fn spawn_admin_presenter_on_join(state: SharedState, room: String, ide
     .await
     {
         Ok(Ok(Some(captured))) => captured,
-        _ => return,
+        Ok(Ok(None)) => return,
+        Ok(Err(error)) => {
+            tracing::warn!(room, ?error, "cast: admin presenter capture failed");
+            return;
+        }
+        Err(_) => {
+            tracing::warn!(room, "cast: admin presenter capture timed out");
+            return;
+        }
     };
     crate::shared::task::spawn(async move {
         let _permit = permit;
@@ -2201,7 +2274,7 @@ pub async fn spawn_admin_presenter_on_join(state: SharedState, room: String, ide
         )
         .await
         {
-            Ok(Ok(_)) => {}
+            Ok(Ok(_)) => lookup.answered(),
             Ok(Err(error)) => {
                 tracing::warn!(
                     room,

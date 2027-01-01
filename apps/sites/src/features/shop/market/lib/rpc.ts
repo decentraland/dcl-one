@@ -10,6 +10,7 @@ import { decodeFunctionResult, encodeFunctionData, type Abi, type ContractFuncti
 
 import { CHAIN, type ChainId } from "@shop/model/chain";
 import { pageOverride } from "@web-core/shop-chain-env";
+import { noteMined } from "@web-core/shop-rpc";
 
 const DEFAULT_RPC: Partial<Record<ChainId, string>> = {
   [CHAIN.ETHEREUM]: "https://ethereum-rpc.publicnode.com",
@@ -60,8 +61,17 @@ export class RpcError extends Error {
 
 let nextId = 1;
 
-/** One JSON-RPC call on `chainId`'s RPC. `signal` lets the request go once it is aborted (a deadline passed). */
+/**
+ * One JSON-RPC call on `chainId`'s RPC. `signal` lets the request go once it is aborted (a deadline passed). A receipt's block
+ * is kept (`noteMined`), for the balances read after it.
+ */
 export async function rpc<T = unknown>(chainId: ChainId, method: string, params: unknown[] = [], signal?: AbortSignal): Promise<T> {
+  const answer = await ask<T>(chainId, method, params, signal);
+  if (method === "eth_getTransactionReceipt") noteMined(chainId, (answer as { blockNumber?: unknown } | null)?.blockNumber);
+  return answer;
+}
+
+async function ask<T>(chainId: ChainId, method: string, params: unknown[], signal?: AbortSignal): Promise<T> {
   if (transport) return (await transport(chainId, method, params)) as T;
   const res = await fetch(rpcUrl(chainId), {
     method: "POST",

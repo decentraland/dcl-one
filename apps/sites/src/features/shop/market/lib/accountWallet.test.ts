@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
+import { freshReview } from "@dcl/one-ui/apps/shop/checkout/fresh-review";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { askingFor, refusedBeforeWallet, wasRefusedBeforeWallet, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { friendlyError } from "@shop/checkout/lib/errors";
 import { landNetwork } from "@shop/land/contracts";
 import { ERC20_ABI } from "@shop/market/lib/contracts";
-import { NO_REVIEW, reviewAttempt, ReviewEndedError, type ReviewToken } from "@shop/model/review";
+import { NO_REVIEW, ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import { sendAndConfirm } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
 import { sendTransaction } from "@dcl/one-ui/apps/shop/land/evm";
 
@@ -118,7 +119,7 @@ describe("the browser wallet of the signed-in account", () => {
     it("asks for a signature that is still wanted, as it came", async () => {
       const { state, wallet, say } = slow();
       const request = SIGNS(A);
-      const asked = accountWallet(wallet, A).request(askingFor(request, { review: reviewAttempt(), chainId: 137 }));
+      const asked = accountWallet(wallet, A).request(askingFor(request, { review: freshReview(), chainId: 137 }));
       say();
       await expect(asked).resolves.toBe(HASH);
       expect(state.asked).toHaveLength(1);
@@ -128,7 +129,7 @@ describe("the browser wallet of the signed-in account", () => {
     it("asks for a transaction that is still wanted, naming its network", async () => {
       const { state, wallet, say } = slow();
       const request = SENDS(A);
-      const asked = accountWallet(wallet, A).request(askingFor(request, { review: reviewAttempt(), chainId: 137 }));
+      const asked = accountWallet(wallet, A).request(askingFor(request, { review: freshReview(), chainId: 137 }));
       say();
       await expect(asked).resolves.toBe(HASH);
       expect(state.asked).toEqual([SENDS_ON("0x89")]);
@@ -137,7 +138,7 @@ describe("the browser wallet of the signed-in account", () => {
 
     it.each([["a signature", SIGNS(A)], ["a transaction", SENDS(A)]])("is asked nothing for %s whose review ended while it said its account", async (_what, request) => {
       const { state, wallet, say } = slow();
-      const review = reviewAttempt();
+      const review = freshReview();
       const refused = accountWallet(wallet, A).request(askingFor(request, { review })).catch((e: unknown) => e);
       review.revoke();
       say();
@@ -148,7 +149,7 @@ describe("the browser wallet of the signed-in account", () => {
 
     it("is asked nothing for a transaction once it moved to another network", async () => {
       const { state, wallet, say } = slow("0x1");
-      const refused = accountWallet(wallet, A).request(askingFor(SENDS(A), { review: reviewAttempt(), chainId: 137 })).catch((e: unknown) => e);
+      const refused = accountWallet(wallet, A).request(askingFor(SENDS(A), { review: freshReview(), chainId: 137 })).catch((e: unknown) => e);
       say();
       expect(await refused).toBeInstanceOf(WrongNetworkError);
       expect(wasRefusedBeforeWallet(await refused)).toBe(true);
@@ -158,7 +159,7 @@ describe("the browser wallet of the signed-in account", () => {
 
     it("reads the network as the check before it does: one said without 0x is that network", async () => {
       const { state, wallet, say } = slow("89");
-      const asked = accountWallet(wallet, A).request(askingFor(SENDS(A), { review: reviewAttempt(), chainId: 137 }));
+      const asked = accountWallet(wallet, A).request(askingFor(SENDS(A), { review: freshReview(), chainId: 137 }));
       say();
       await expect(asked).resolves.toBe(HASH);
       expect(state.asked).toEqual([SENDS_ON("0x89")]);
@@ -166,7 +167,7 @@ describe("the browser wallet of the signed-in account", () => {
 
     it.each([["it fails", new Error("disconnected")], ["it says nothing", ""], ["it says null", null], ["it says zero", "0x0"]])("is asked nothing for a transaction when it doesn't say its network: %s", async (_what, chain) => {
       const { state, wallet, say } = slow(chain);
-      const refused = accountWallet(wallet, A).request(askingFor(SENDS(A), { review: reviewAttempt(), chainId: 137 })).catch((e: unknown) => e);
+      const refused = accountWallet(wallet, A).request(askingFor(SENDS(A), { review: freshReview(), chainId: 137 })).catch((e: unknown) => e);
       say();
       expect(await refused).toMatchObject({ name: "WalletUnreadError" });
       expect(state.asked).toEqual([]);
@@ -179,7 +180,7 @@ describe("the browser wallet of the signed-in account", () => {
         if (args.method === method) throw new Error("disconnected");
         return args.method === "eth_chainId" ? Promise.resolve("0x89") : answer(args);
       };
-      const refused = await accountWallet(wallet, A).request(askingFor(SENDS(A), { review: reviewAttempt(), chainId: 137 })).catch((e: unknown) => e);
+      const refused = await accountWallet(wallet, A).request(askingFor(SENDS(A), { review: freshReview(), chainId: 137 })).catch((e: unknown) => e);
       expect(refused).toMatchObject({ name: "WalletUnreadError" });
       expect(wasRefusedBeforeWallet(refused)).toBe(true);
       expect(state.asked).toEqual([]);
@@ -233,7 +234,7 @@ describe("the browser wallet of the signed-in account", () => {
         };
         return { state, heard, wallet: { request, ...(says ? events : {}) } as Eip1193Provider };
       }
-      const send = (wallet: Eip1193Provider) => accountWallet(wallet, A).request(askingFor(SENDS(A), { review: reviewAttempt(), chainId: 137 })).catch((e: unknown) => e);
+      const send = (wallet: Eip1193Provider) => accountWallet(wallet, A).request(askingFor(SENDS(A), { review: freshReview(), chainId: 137 })).catch((e: unknown) => e);
 
       it.each([["says so", true], ["doesn't say so", false]])("is asked nothing once it is on another network, when it %s", async (_what, says) => {
         const { state, wallet } = moving("eth_chainId", { chain: "0x1" }, { says });
@@ -370,7 +371,7 @@ describe("the browser wallet of the signed-in account", () => {
           }
           return answered;
         };
-        await expect(accountWallet(wallet, A).request(askingFor(SIGNS(A), { review: reviewAttempt() }))).rejects.toBeInstanceOf(WalletAccountChangedError);
+        await expect(accountWallet(wallet, A).request(askingFor(SIGNS(A), { review: freshReview() }))).rejects.toBeInstanceOf(WalletAccountChangedError);
         expect(state.asked).toEqual([]);
       });
     });
@@ -428,7 +429,7 @@ describe("each thing the web Shop asks a wallet", () => {
   ];
 
   it.each(asks)("isn't asked once its review ended while the wallet said its account: %s", async (_what, ask) => {
-    const review = reviewAttempt();
+    const review = freshReview();
     const { state, wallet } = walletOn([A]);
     const answer = wallet.request;
     // Whoever asks finds it live; it ends during the read that the guard makes after them.
@@ -456,7 +457,7 @@ describe("each thing the web Shop asks a wallet", () => {
     const { state, wallet } = walletOn([A]);
     const answer = wallet.request;
     wallet.request = async (args) => (args.method === "eth_chainId" ? "0x89" : answer(args));
-    await ask(accountWallet(wallet, A), reviewAttempt()).catch(() => {});
+    await ask(accountWallet(wallet, A), freshReview()).catch(() => {});
     const sent = state.asked.filter(({ method }) => method === "eth_sendTransaction");
     expect(sent).toHaveLength(1);
     expect(sent[0]!.params![0]).toMatchObject({ from: A, to: B, chainId: "0x89" });
@@ -474,7 +475,7 @@ describe("each thing the web Shop asks a wallet", () => {
         return guarded.request(args);
       },
     };
-    await expect(ask(provider, reviewAttempt())).rejects.toMatchObject({ name: "WrongNetworkError", current: 1, required: 137 });
+    await expect(ask(provider, freshReview())).rejects.toMatchObject({ name: "WrongNetworkError", current: 1, required: 137 });
     expect(state.asked).toEqual([]);
   });
 });
@@ -496,7 +497,7 @@ describe("what a page says of a request that never reached the wallet", () => {
   });
 
   it("nothing went out, whatever the step makes of the refusal, though a send the wallet got may have", async () => {
-    const review = reviewAttempt();
+    const review = freshReview();
     review.revoke();
     const { wallet } = walletOn([A]);
     const guarded = accountWallet(wallet, A);
@@ -513,14 +514,14 @@ describe("a wallet read right before a call", () => {
   const asked = (answers: Partial<Record<string, () => unknown>>, readTimeoutMs?: number, tellsUnread = true) => {
     const sent: string[] = [];
     const provider = { request: async ({ method }: { method: string }) => (sent.push(method), answers[method] ? answers[method]!() : method === "eth_chainId" ? "0x89" : [A]) } as unknown as Eip1193Provider;
-    const review = reviewAttempt();
+    const review = freshReview();
     return { sent, call: () => sendCall(provider, { chainId: 137, to: B, abi: ERC20_ABI, functionName: "approve", args: [B, 1n], review, readTimeoutMs, tellsUnread }) };
   };
   const never = () => new Promise(() => {});
   const gone = () => Promise.reject(Object.assign(new Error("Disconnected."), { code: 4900 }));
 
   it.each<[string, Partial<Record<string, () => unknown>>, number | undefined, object]>([
-    ["is locked", { eth_accounts: () => [] }, undefined, { message: "Connect your wallet to continue." }],
+    ["is locked", { eth_accounts: () => [] }, undefined, { message: "Connect your wallet to continue.", code: 4100 }],
     ["doesn't answer in time", { eth_chainId: never }, 10, { name: "ReadTimeoutError" }],
     ["is on another network", { eth_chainId: () => "0x1" }, undefined, { name: "WrongNetworkError", current: 1, required: 137 }],
     ["disconnected before it said its network", { eth_chainId: gone }, undefined, { name: "WalletUnreadError", code: 4100 }],

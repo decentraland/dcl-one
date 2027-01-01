@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { orderCancelledLog } from "../testing";
-import { listingOf, removedOrder } from "./ownListing";
+import { listingOf, liveOrders, removedOrder, showsOnSale, type SellerOrder } from "./ownListing";
 
 const signed = { isOnSale: true, listing: { tradeId: "trade-1", orderId: "order-1" } } as unknown as Parameters<typeof listingOf>[0];
 const classic = { isOnSale: true, listing: { tradeId: null, orderId: "order-1" } } as unknown as Parameters<typeof listingOf>[0];
@@ -13,14 +13,41 @@ describe("listingOf", () => {
     ]);
   });
 
-  it("has none for a signed listing this page saw cancelled, while the index still lists it", () => {
+  it("has none for a listing this page saw taken down, while the index still lists it", () => {
     expect(listingOf(signed, (id) => id === "trade-1")).toBeNull();
     expect(listingOf(signed, (id) => id === "trade-2")).toEqual({ kind: "trade", id: "trade-1" });
-    expect(listingOf(classic, () => true)).toEqual({ kind: "order", id: "order-1" });
+    expect(listingOf(classic, (id) => id === "order-1")).toBeNull();
+    expect(listingOf(classic, (id) => id === "order-2")).toEqual({ kind: "order", id: "order-1" });
   });
 
   it("has none for a token that isn't on sale", () => {
     expect(listingOf({ ...signed, isOnSale: false })).toBeNull();
+  });
+});
+
+describe("showsOnSale", () => {
+  it.each<[string, string | null, string]>([
+    ["a signed listing", "trade-1", "trade-1"],
+    ["an on-chain order", null, "order-1"],
+    ["an on-chain order whose trade the server gives as empty", "", "order-1"],
+  ])("has a token on sale until this page saw it come down: %s", (_, tradeId, id) => {
+    const token = { ...signed, listing: { ...signed.listing!, tradeId } };
+    expect(showsOnSale(token, () => false)).toBe(true);
+    expect(showsOnSale(token, (gone) => gone === "another")).toBe(true);
+    expect(showsOnSale(token, (gone) => gone === id)).toBe(false);
+  });
+
+  it("keeps on sale a listing with no id, which can't be told from another", () => {
+    expect(showsOnSale({ ...signed, listing: { ...signed.listing!, tradeId: null, orderId: "" } }, () => true)).toBe(true);
+  });
+});
+
+describe("liveOrders", () => {
+  it("leaves out what this page saw taken down, by its trade or by its order", () => {
+    const [trade, order] = [{ id: "row-1", tradeId: "trade-1" }, { id: "order-1", tradeId: null }] as SellerOrder[];
+    expect(liveOrders([trade!, order!], (id) => id === "trade-1")).toEqual([order]);
+    expect(liveOrders([trade!, order!], (id) => id === "order-1")).toEqual([trade]);
+    expect(liveOrders([trade!, order!], (id) => id === "row-1")).toEqual([trade, order]);
   });
 });
 

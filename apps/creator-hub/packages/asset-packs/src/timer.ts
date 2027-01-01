@@ -124,3 +124,9 @@ export function stopInterval(entity: Entity, action: string) {
 export function stopAllIntervals(entity: Entity) {
   queueInterval.delete(entity);
 }
+
+export function forgetTimers(entity: Entity) {
+  stopAllTimeouts(entity);
+  stopAllIntervals(entity);
+  tickSet.delete(entity);
+}

@@ -1,22 +1,21 @@
-import Page from "@/features/shop/land/ManageAsset";
-import { MarketplaceGate } from "@/features/shop/market/MarketplaceGate";
+import { Navigate, redirect, useLocation, useParams } from "react-router";
 
-import { shopLoader } from "../shop/loader.server";
-import { ShopPage, shopClientLoader, shopHeaders, shopMeta } from "../shop/page";
+import { landCategoryOf } from "@shop/land/contracts";
+import { shopPath } from "@shop/route-pages";
+
+import { MANAGE_HASH } from "@/features/shop/land/links";
 
 import type { Route } from "./+types/shop.token.$contractAddress.$tokenId_.manage";
 
-export const loader = ({ request, params, context }: Route.LoaderArgs) => shopLoader("tokenManage", request, params, context);
-export const clientLoader = shopClientLoader;
-export const meta = shopMeta("tokenManage");
-export const headers = shopHeaders;
+/** Every token is managed from its own page. A LAND's asks whoever isn't signed in to, for this address. */
+const ownPage = ({ contractAddress = "", tokenId = "" }: { contractAddress?: string; tokenId?: string }, search: string) =>
+  `${shopPath("tokenDetail", { contractAddress, tokenId })}${search}${landCategoryOf(contractAddress) ? MANAGE_HASH : ""}`;
 
+export const loader = ({ request, params }: Route.LoaderArgs) => redirect(ownPage(params, new URL(request.url).search));
+
+/** The Shop's own router, where no server answers, reads this page alone. */
 export default function ShopTokenManageRoute() {
-  return (
-    <ShopPage>
-      <MarketplaceGate audience="web3" ethereumByEmail>
-        <Page />
-      </MarketplaceGate>
-    </ShopPage>
-  );
+  const params = useParams();
+  const { search } = useLocation();
+  return <Navigate to={ownPage(params, search)} replace />;
 }

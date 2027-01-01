@@ -126,13 +126,11 @@ pub(super) async fn ops_states(
             store_max_bytes: Some(config.imposters.bvimposters_store_max_bytes),
             mem_cache_bytes: Some(config.imposters.bvimposters_mem_cache_bytes),
             upstream_url: imposters_upstream,
-            upstream_realm: non_empty(&Some(config.imposters.bvimposters_upstream_realm.clone())),
             publication_dir: config.imposters.imposters_dir.clone(),
             bake_dir: config.imposters.imposter_bakes_dir.clone(),
             realms: config.imposters.bvimposters_realms.0.clone(),
             // Only a set PUBLIC_URL: the bind address is no name requests use.
             public_url: non_empty(&config.node.public_url),
-            bake_realm: non_empty(&config.imposters.bvimposters_bake_realm),
             bake: imposters_bake_settings(config),
         })
         .context("BVIMPOSTERS_* configuration")?,
@@ -486,7 +484,8 @@ pub(super) async fn comms_states(
 
     let social_directory = Arc::new(
         social::comms_directory::Directory::new(pool.clone())
-            .with_notifications_cdn_url(config.stored_notification_icon_base().into()),
+            .with_notifications_cdn_url(config.stored_notification_icon_base().into())
+            .with_jump_in_site_url(&config.jump_in_site_url()),
     );
     let gatekeeper = comms::gatekeeper::CommsState::new(
         pool.clone(),
@@ -723,6 +722,7 @@ pub(super) fn social_states(
         eip1654.clone(),
         explore.clone(),
         referral,
+        market.name_authority.clone(),
     ));
 
     if let Some(analytics) = &analytics {
@@ -731,6 +731,7 @@ pub(super) fn social_states(
 
     let notifications = Arc::new(notifications::State::new(
         pool.clone(),
+        social_rpc::profiles::Profiles::from_registry(communities.profiles.registry()),
         notifications::Settings {
             admin_token: non_empty(&config.social.catalyrst_notifications_admin_token),
             events_base_url: config.events_site_url(),

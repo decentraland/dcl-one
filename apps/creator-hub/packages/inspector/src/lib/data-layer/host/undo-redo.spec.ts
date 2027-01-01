@@ -27,11 +27,6 @@ describe('[UNDO] Inspector<->DataLayer<->Babylon', () => {
     return GltfContainer;
   }
   let cachedEntity: Entity;
-  // The undo provider reads an edit's previous value from the LAST DUMPED composite, and the
-  // composite provider skips dumps closer than its 100ms autosave interval. Letting that
-  // interval pass before each edit keeps every undo entry exact, so the edits below undo one
-  // at a time instead of collapsing into the neighbour's entry.
-  const settleAutosave = () => new Promise(resolve => setTimeout(resolve, 150));
 
   it('initialize dataLayer composite and send it to inspector', async () => {
     const { dataLayerEngine, tick } = context;
@@ -41,7 +36,6 @@ describe('[UNDO] Inspector<->DataLayer<->Babylon', () => {
 
   it('creates a new entity with a Transform component', async () => {
     const { inspectorEngine, dataLayerEngine, inspectorOperations, tick } = context;
-    await settleAutosave();
     const Transform = getTransform(inspectorEngine);
     const entity = (cachedEntity = inspectorEngine.addEntity());
     inspectorOperations.addComponent(entity, Transform.componentId);
@@ -55,7 +49,6 @@ describe('[UNDO] Inspector<->DataLayer<->Babylon', () => {
 
   it('modifies the Transform component', async () => {
     const { inspectorEngine, dataLayerEngine, inspectorOperations, tick } = context;
-    await settleAutosave();
     const Transform = getTransform(inspectorEngine);
     inspectorOperations.updateValue(Transform, cachedEntity, { position: { x: 9, y: 8, z: 8 } });
     await inspectorOperations.dispatch();
@@ -66,7 +59,6 @@ describe('[UNDO] Inspector<->DataLayer<->Babylon', () => {
 
   it('undo the transform update (9 -> 8)', async () => {
     const { inspectorEngine, dataLayer, tick } = context;
-    await settleAutosave();
     await dataLayer.undo({});
     await tick();
     expect(getTransform(inspectorEngine).get(cachedEntity).position.x).toBe(8);
@@ -164,5 +156,30 @@ describe('[UNDO] Inspector<->DataLayer<->Babylon', () => {
     await tick();
     // A single undo removes ALL of them — the whole burst is one entry, nothing dropped.
     expect(bulkEntities.some(e => getTransform(dataLayerEngine).has(e))).toBe(false);
+  });
+  it('should undo files and the edit that was said to follow them in one step', async () => {
+    const { inspectorEngine, dataLayerEngine, inspectorOperations, dataLayer, tick } = context;
+    const path = 'assets/levels/door/level.json';
+    await dataLayer.importAsset({
+      content: new Map([[path, new Uint8Array([1])]]),
+      basePath: '',
+      assetPackageName: '',
+      editFollows: true,
+    });
+    // Longer than files wait for an edit otherwise.
+    await new Promise(resolve => setTimeout(resolve, 150));
+    const Transform = getTransform(inspectorEngine);
+    const entity = inspectorEngine.addEntity();
+    Transform.create(entity);
+    await inspectorOperations.dispatch();
+    await tick();
+    expect(getTransform(dataLayerEngine).has(entity)).toBe(true);
+
+    await dataLayer.undo({});
+    await tick();
+
+    expect(getTransform(dataLayerEngine).has(entity)).toBe(false);
+    const { files } = await dataLayer.getFilesSizes({ path: 'assets/levels', ignore: [] });
+    expect(files).toEqual([]);
   });
 });

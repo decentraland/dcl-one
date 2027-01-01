@@ -2,18 +2,19 @@
 // already take the MANA, the dialog says what the wallet waits for. When it may not, the dialog shows both steps, Authorize
 // and Buy, and one moves on to the other by itself: the buyer pressed Buy once, and the wallet still asks for each.
 
-import { Button, ShopAuthorizeSteps } from "@dcl/one-ui";
+import { Button, ShopAuthorizeSteps, ShopManaText } from "@dcl/one-ui";
 import { CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
 import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { ProcessingBody } from "../../checkout/components/CheckoutDialog";
+import { manaNetworkOf } from "../../market/components/kit";
 import type { OrderPhase } from "../../market/purchase/executeOrder";
 import accessibility from "../../ShopAccessibility.module.css";
 
-/** What is bought, as it was when Buy was pressed: the listing on the page may change meanwhile. `spender`: the marketplace that takes the MANA. */
-type Buying = { name: string; price: ManaWei; chainId: ChainId; spender: string };
+/** What is bought, as it was when Buy was pressed: the listing on the page may change meanwhile. `spender`: the marketplace that takes the MANA. `paysToAuthorize`: its buyer chose to pay the network fee of the authorization on Polygon. */
+type Buying = { name: string; price: ManaWei; chainId: ChainId; spender: string; paysToAuthorize?: boolean };
 
 /** `asked`: the first request for the permission, once there was one. From then on the dialog shows the steps. */
 export type PurchaseUnderWay = { kind: "working"; buying: Buying; step: OrderPhase; asked?: "clearing" | "approving" };
@@ -56,7 +57,7 @@ export const purchaseStatus = ({ step, asked, buying }: PurchaseUnderWay): strin
 
 /** The dialog's content while the purchase is under way. */
 export function ManaPurchaseSteps({ purchase: { step, asked, buying } }: { purchase: PurchaseUnderWay }) {
-  const { name, price, chainId, spender } = buying;
+  const { name, price, chainId, spender, paysToAuthorize = false } = buying;
   const text = says(step, buying);
   if (!asked) return <ProcessingBody text={text} />;
   const chain = chainLabel(chainId);
@@ -73,15 +74,16 @@ export function ManaPurchaseSteps({ purchase: { step, asked, buying } }: { purch
           at="authorize"
           permission={{
             of: "mana",
+            network: manaNetworkOf(chainId),
             for: "purchase",
             total: formatMana(price, { group: true }),
             contract: { name: "Decentraland Marketplace", href: explorerAddressUrl(chainId, spender) ?? undefined },
             chain,
-            networkFee: !isPolygon(chainId),
+            networkFee: !isPolygon(chainId) || paysToAuthorize,
           }}
         />
       ) : (
-        <ShopAuthorizeSteps {...steps} at="action" title={`Buy ${name}`} lead={`MANA authorized. ${sent ? "Your purchase was sent" : "Now confirm the purchase in your wallet"}: ${name} for ${manaOf(price)}.`} unless="buy" />
+        <ShopAuthorizeSteps {...steps} at="action" title={`Buy ${name}`} lead={<>MANA authorized. {sent ? "Your purchase was sent" : "Now confirm the purchase in your wallet"}: {name} for <ShopManaText network={manaNetworkOf(chainId)} amount={formatMana(price, { group: true })} />.</>} unless="buy" />
       )}
       <Button type="button" size="xl" viewport="responsive" loading>
         {authorizing ? "Authorize" : "Buy"}
