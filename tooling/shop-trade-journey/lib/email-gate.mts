@@ -3,7 +3,7 @@
 import { readJson } from "./response.mts";
 import { erc20Abi, parseEther, verifyTypedData, decodeFunctionData, encodeFunctionData, isAddress, keccak256, parseGwei, parseTransaction, recoverTransactionAddress, serializeTransaction, toHex, type Hex } from "viem";
 import type { APIResponse, BrowserContext, Page, Request, Route } from "playwright-core";
-import { cancellation, offerBudget, payableEmail, receiptCost, singleCall } from "./email-budget.mts";
+import { cancellation, offerBudget, payableEmail, nextCall, receiptCost } from "./email-budget.mts";
 import { offerTerms } from "./email-offer.mts";
 import { askedOfWallet } from "./email.mts";
 import type { EmailAudit } from "./email-funds.mts";
@@ -66,6 +66,8 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
   let signing = false;
   let trading = false;
   let cancelling = false;
+  /** The calls sent in this run, in order. */
+  const calls: string[] = [];
   let trade: { terms: ReturnType<typeof offerTerms>; step: TestnetWallet["allows"]; signature: Hex; posted: boolean } | undefined;
   const reservations: { hash: Hex; cost: bigint }[] = limits.audit?.attempts ?? [];
   const ready = () => !closed && !signing && !trading && limits.clear?.() !== false;
@@ -132,7 +134,7 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
         if (!wallet.holds && limits.caseId) {
           const method = decodeFunctionData({ abi: CALLS, data: tx.data }).functionName;
           if (!payableEmail(limits.caseId) || cancelling || (cancel ? method !== "cancelSignature" :
-              reservations.length || (offer ? method !== "approve" : !singleCall(limits.caseId, method))))
+              (offer ? reservations.length || method !== "approve" : reservations.length !== calls.length || !nextCall(limits.caseId, calls, method))))
             throw new Error("email-call-unexpected");
           await settled();
         }
@@ -172,6 +174,7 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
         approved = undefined;
         wallet.onDispatched?.(expected.hash, "wallet");
         reservations.push({ hash: expected.hash, cost: expected.tx.gas * expected.tx.maxFeePerGas });
+        calls.push(decodeFunctionData({ abi: CALLS, data: expected.tx.data }).functionName);
         wallet.submissions++;
         nonce++;
         try {

@@ -6,10 +6,10 @@ import { polygonAmoy, sepolia } from "viem/chains";
 import { CALLS, COUPON_CALLS } from "./asked.mts";
 import { AMOY_COUPON_MANAGER, AMOY_DISCOUNTS, AMOY_MANA, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MASKS, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
 import { oneStoreCancellation, cancelCall, cancelLeftOpen, endCall, givenBack, isSet, LATE_MS, permissionsNow, permissionsOf, permit, permitMana, permitOnly, putBack } from "./direct.mts";
-import { emailPurchase, listingStarted } from "./email-cases.mts";
+import { emailAccept, emailRent, emailPurchase, listingStarted } from "./email-cases.mts";
 import { bidPermission, maskPermission } from "./masks.mts";
 import { SEPOLIA } from "./places.mts";
-import type { Context, Person } from "./scenarios.mts";
+import type { Context, Person, Step } from "./scenarios.mts";
 import { TYPES } from "./staged.mts";
 import { MARKETPLACE, STORE } from "./stops.mts";
 import { testnetWallet, type SignedTrade } from "./wallet.mts";
@@ -354,7 +354,7 @@ describe("cancelLeftOpen", () => {
 });
 
 describe("the LAND that B sells to an email account", () => {
-  const closing = (purchased: boolean | null, broke = false) => {
+  const closing = (purchased: boolean | null, broke = false, steps: (c: Context) => Step[] = (c) => emailPurchase(false).steps(c)) => {
     const { c, x, calls, wallet, fails } = chain();
     Object.assign(c, { b: x, a: { name: "A", address: ITEMS, wallet: { sent: [] as Hex[] }, relay: [] }, gas: true });
     if (purchased !== null) {
@@ -362,7 +362,7 @@ describe("the LAND that B sells to an email account", () => {
       wallet.signed.push({ ...signed("ab"), contract: SEPOLIA.marketplace as Hex, usageKey: ZEROS } as never);
       if (broke) fails.push(cancelCall(SIGNER, signed("ab")).slice(2, 10));
     }
-    const step = emailPurchase(false).steps(c).find((s) => s.always)!;
+    const step = steps(c).find((s) => s.always)!;
     const notes: string[] = [];
     return { run: () => step.run({ note: (text: string) => notes.push(text) } as never), notes, calls };
   };
@@ -372,6 +372,26 @@ describe("the LAND that B sells to an email account", () => {
       await run();
       assert.equal(calls.length, sends);
       if (sends) assert.equal(decodeFunctionData({ abi: CALLS, data: calls[0]!.data }).functionName, "cancelSignature");
+    }
+  });
+  it("leaves no offer of B behind when the email account never accepts it", async () => {
+    for (const [accepted, sends] of [[false, 1], [true, 0], [null, 0]] as const) {
+      const { run, calls } = closing(accepted, false, (c) => emailAccept.steps(c));
+      await run();
+      assert.equal(calls.length, sends);
+    }
+    const { run, notes } = closing(false, true, (c) => emailAccept.steps(c));
+    await assert.rejects(run(), /B's offer may still be open/);
+    assert.match(notes.join(" "), /My offers and take it down by hand/);
+  });
+  it("leaves no rental listing of B behind when the email account never rents it", async () => {
+    for (const rented of [false, true]) {
+      const { c, x, wallet, counts, calls } = onSepolia();
+      Object.assign(c, { b: x, a: { name: "A", address: ITEMS, wallet: { sent: [] as Hex[] }, relay: [] }, gas: true });
+      wallet.rentals.push({ what: "to rent out 1", contract: SEPOLIA_LAND as Hex, tokenId: "1", index: "0" } as never);
+      if (rented) counts.set("1", 1n);
+      await emailRent(c).find((s) => s.always)!.run({ note() {} } as never);
+      assert.deepEqual(calls.map((r) => r.functionName), rented ? [] : ["bumpAssetIndex"]);
     }
   });
   it("is known to be sold by what the marketplace says, even when nobody has the purchase's hash", async (t) => {

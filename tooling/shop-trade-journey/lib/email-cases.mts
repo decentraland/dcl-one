@@ -423,17 +423,7 @@ export function emailPurchase(renew: boolean): Variant {
             await holdsOffer(c, s, c.a, offered, "1");
           },
         } satisfies Step] : []),
-        {
-          name: "B's listing isn't left open", part: "after", actor: "B", always: true,
-          async run(s) {
-            const { cancelled, left } = await cancelLeftOpen(c, c.b);
-            if (left.length) {
-              s.note("B's listing of its LAND for 1 MANA may still be open. Check B's My items and take it down by hand.");
-              throw new Error("B's listing may still be open");
-            }
-            s.note(cancelled ? "B cancelled its listing" : "There was nothing to cancel");
-          },
-        },
+        closesB(c, "listing of its LAND for 1 MANA", "listing"),
         ...cleanup,
       ];
     },
@@ -644,6 +634,19 @@ function checkFee(c: Context, rental: boolean, keep: (net: bigint) => void): Ste
   };
 }
 
+/** B's side of a paid case is taken down whatever happens: nothing else cleans up after the other wallet of an email case. */
+export const closesB = (c: Context, what: string, short: string, page = "My items"): Step => ({
+  name: `B's ${short} isn't left open`, part: "after", actor: "B", always: true,
+  async run(s) {
+    const { cancelled, left } = await cancelLeftOpen(c, c.b);
+    if (left.length) {
+      s.note(`B's ${what} may still be open. Check B's ${page} and take it down by hand.`);
+      throw new Error(`B's ${short} may still be open`);
+    }
+    s.note(cancelled ? `B cancelled its ${short}` : "There was nothing to cancel");
+  },
+});
+
 export const emailAccept = needsGas({
   v: "d", title: "an email account accepts it", roles: { a: "accepts the offer by email", b: "makes the offer" }, sends: "both", email: true,
   steps(c) {
@@ -661,6 +664,8 @@ export const emailAccept = needsGas({
         asks: [asked => signs("offer", land, "1", SEPOLIA)(asked)],
         async run(s) {
           if (c.price !== "1") throw new Error("B must offer 1 MANA");
+          // An accepted offer is used up by the other wallet's transaction, so its use is read from the marketplace.
+          c.b.wallet.trackPublicListing = true;
           await offersOnLand(c, c.b, land, "1", s);
           await holdsOffer(c, s, c.b, land, "1");
         },
@@ -691,6 +696,7 @@ export const emailAccept = needsGas({
       ...ownedAfter(c, token),
       notified(c, c.b, "the offer was accepted", accepted(token)),
       landReceived(c, c.b, token),
+      closesB(c, "offer of 1 MANA for the LAND", "offer", "My offers"),
     ];
   },
 }, "B's offer on the selected LAND and its sale for 1 MANA");
@@ -771,6 +777,7 @@ export function emailRent(c: Context): Step[] {
     },
     renterPage(c.a, token, oneDay, () => rentedUntil(c, land)),
     ...rentedAfter(c, token, { from: c.b, to: c.a, operator: () => c.a.address, days: 1 }),
+    closesB(c, "rental listing of its LAND", "rental listing"),
   ];
 }
 

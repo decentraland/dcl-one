@@ -379,6 +379,37 @@ describe("what the email account can send", () => {
     await assert.rejects(paid.signs(accept(4)), /email-call-unexpected/);
     await paid.gate.finish();
   });
+  it("lets a paid sale or rental send its permission first, and then its payment alone", async () => {
+    const call = (to: string, functionName: string, args: readonly unknown[], nonce = 3) => ({ transactionPayload: { ...tx, nonce: toHex(nonce), to, data: encodeFunctionData({ abi: CALLS, functionName, args } as never) } });
+    const allows = (nonce?: number) => call(SEPOLIA_LAND, "setApprovalForAll", [SEPOLIA.marketplace, true], nonce);
+    const accept = (nonce?: number) => call(SEPOLIA.marketplace, "accept", [[]], nonce);
+    const start = (receipts = "success") => {
+      const wallet = testnetWallet({ chainId: SEPOLIA.chain.id, address: account.address, allowedTo: [SEPOLIA.mana, SEPOLIA.marketplace, SEPOLIA_LAND], holds: false });
+      wallet.allows = () => null;
+      let nonce = 3;
+      const receipt = async ({ hash }: { hash: Hex }) => ({ status: receipts, transactionHash: hash, from: account.address, gasUsed: 1n, effectiveGasPrice: 1n });
+      const gate = guardEmail(wallet, { caseId: "UC-27d", nonce: 3, budget: budget * 3n, pending: async () => nonce, mainnets: async () => {}, chain: { getTransactionReceipt: receipt } as never });
+      const sends = async (body: ReturnType<typeof call>) => {
+        let raw: Hex | undefined;
+        await gate.sign(body, async () => raw = await account.signTransaction(checkedTransaction(body, nonce, budget)));
+        await gate.release(raw!, async bytes => keccak256(bytes));
+        nonce++;
+      };
+      return { gate, sends };
+    };
+    const both = start();
+    await both.sends(allows());
+    await assert.rejects(both.sends(allows(4)), /email-call-unexpected/);
+    await both.sends(accept(4));
+    for (const more of [accept(5), allows(5)]) await assert.rejects(both.sends(more), /email-call-unexpected/);
+    await both.gate.finish();
+    const alone = start();
+    await alone.sends(accept());
+    await assert.rejects(alone.sends(allows(4)), /email-call-unexpected/);
+    const reverted = start("reverted");
+    await reverted.sends(allows());
+    await assert.rejects(reverted.sends(accept(4)), /email-receipt-invalid/);
+  });
   it("fails closed on a lost response and on a signature the page never submitted", async () => {
     const gate = gateFor();
     await assert.rejects(gate.sign({ transactionPayload: tx }, async () => { throw new Error(); }));

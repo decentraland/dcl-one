@@ -73,7 +73,7 @@ test("final checks survive a cut, missing cancellation, revert, lost reply or un
   }
 });
 
-test("B may sell its LAND in the paid purchase alone, and no more than that", async () => {
+test("B may trade its LAND in the paid cases that need it alone, and no more than that", async () => {
   const [buys, allows, cancels, more] = ["12", "13", "14", "15"].map(x => ("0x" + x.repeat(32)) as Hex);
   const after = async (uc: string, sent: Hex[], bound: number, submissions = sent.length) => {
     const run = { uc, steps: [{ name: "buy", tx: [...sent, buys!].map(hash => ({ hash, by: "a wallet" })) }] } as unknown as RunRecord;
@@ -86,7 +86,7 @@ test("B may sell its LAND in the paid purchase alone, and no more than that", as
     });
     return run.emailFailures ?? [];
   };
-  assert.deepEqual(await after("UC-25j", [allows!], 1), []);
+  for (const uc of ["UC-25j", "UC-27d", "UC-29f"]) assert.deepEqual(await after(uc, [allows!], 1), []);
   assert.deepEqual(await after("UC-25j", [allows!, cancels!], 1), []);
   assert.deepEqual(await after("UC-25j", [], 2), ["email-other-actor"]);
   assert.deepEqual(await after("UC-25j", [allows!, cancels!, more!], 1), ["email-other-actor"]);
