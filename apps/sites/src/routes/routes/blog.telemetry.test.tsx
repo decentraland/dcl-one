@@ -19,7 +19,15 @@ vi.hoisted(() => {
 const track = vi.hoisted(() => vi.fn());
 const page = vi.hoisted(() => vi.fn());
 vi.mock("@/core/lib/telemetry/track", () => ({ track, page, adoptSitesSegmentConfig: vi.fn() }));
-vi.mock("@/features/components/chrome/SitesLayout", () => ({ default: ({ children }: { children?: ReactNode }) => <>{children}</> }));
+// The layout's footer form is stood in for by a button that reports a subscription, as the form does once accepted.
+vi.mock("@/features/components/chrome/SitesLayout", () => ({
+  default: ({ children, onNewsletterSubscribed }: { children?: ReactNode; onNewsletterSubscribed?: () => void }) => (
+    <>
+      {children}
+      <button type="button" onClick={onNewsletterSubscribed}>Newsletter subscribed</button>
+    </>
+  ),
+}));
 
 import { BlogIndexView } from "@/pages/blog/BlogIndexView";
 import { BlogPostView } from "@/pages/blog/BlogPostView";
@@ -179,6 +187,21 @@ describe("blog telemetry", () => {
       it("should fire lp_blog_post_clicked with the card's slug, and not for the tab", () => {
         expect(calls("lp_blog_post_clicked")).toEqual([{ slug: "second-post" }]);
       });
+    });
+  });
+
+  describe.each([
+    ["a list", "/blog", BLOG_HOME_HEADING],
+    ["a post", "/blog/platform/first-post", { level: 1, name: "First Post" }],
+  ] as const)("when a reader subscribes to the newsletter from %s", (_page, url, heading) => {
+    it("should send Subscribe Newsletter once, with no properties", async () => {
+      renderAt(url);
+      await screen.findByRole("heading", heading);
+      expect(calls("Subscribe Newsletter")).toEqual([]);
+      await user.click(screen.getByRole("button", { name: "Newsletter subscribed" }));
+      expect(track.mock.calls.filter(([name]) => name === "Subscribe Newsletter")).toEqual([
+        ["Subscribe Newsletter", {}, { sid: "s", legacy: true }],
+      ]);
     });
   });
 

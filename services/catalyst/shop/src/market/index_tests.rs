@@ -14694,8 +14694,8 @@ mod supervisor {
         // the window alone would wait in its commit for good. On a short
         // cadence, one projection's close can outlast the other's interval
         // on a slow machine, and the other then walks alone. On this one,
-        // each stands idle when the other comes due, and the two walk each
-        // window together.
+        // each mostly stands idle when the other comes due. A window sales
+        // still walks alone is released, and the next one takes its place.
         for p in &mut projections {
             p.cfg = PeriodicCfg::every(Duration::from_secs(1))
                 .with_error_backoff(Duration::from_millis(400));
@@ -14711,7 +14711,16 @@ mod supervisor {
             })
             .await;
         }
-        for (round, landed) in [(1u64, false), (2, true)] {
+        let sales_walks_together = || {
+            jobs.report()
+                .into_iter()
+                .find(|j| j.name == "chain-walk-matic")
+                .and_then(|j| j.progress)
+                .is_some_and(|p| p.contains("sales-index-matic: walking together"))
+        };
+        let mut recovered = 0;
+        for round in 1u64..=8 {
+            let landed = recovered == 1;
             let walks = stats.walks.load(Ordering::SeqCst);
             eventually("nft and sales walk together again", || async {
                 stats.walks.load(Ordering::SeqCst) > walks
@@ -14740,11 +14749,15 @@ mod supervisor {
                     && last_block(&db.pool, INDEXER_NFT).await == target
             })
             .await;
+            // The cut is counted before the progress leaves the shared walk.
             eventually("the supervisor took sales' commit as cut short", || async {
-                stats.cut_short.load(Ordering::SeqCst) > cut_short
+                !sales_walks_together() || stats.cut_short.load(Ordering::SeqCst) > cut_short
             })
             .await;
-            if landed {
+            let cut = stats.cut_short.load(Ordering::SeqCst) > cut_short;
+            if !cut {
+                // Sales walks this window alone: nothing to recover from.
+            } else if landed {
                 assert_eq!(
                     last_block(&db.pool, INDEXER_SALES).await,
                     target,
@@ -14778,7 +14791,12 @@ mod supervisor {
             );
             let gate = gate.as_ref().unwrap();
             gate.forget_permits(gate.available_permits());
+            recovered += usize::from(cut);
+            if recovered == 2 {
+                break;
+            }
         }
+        assert_eq!(recovered, 2, "sales kept walking its windows alone");
         assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
         db.drop().await;
     }

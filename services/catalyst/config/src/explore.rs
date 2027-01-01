@@ -75,7 +75,7 @@ pub struct ExploreConfig {
     #[arg(long, env = "EVENTS_SITE_URL")]
     pub events_site_url: Option<String>,
 
-    /// Travel link base for event notifications and authored events.
+    /// Travel link base for event and stream notifications and authored events.
     /// Island and journey derive it from their public gateway when unset.
     #[arg(long, env = "JUMP_IN_SITE_URL")]
     pub jump_in_site_url: Option<String>,

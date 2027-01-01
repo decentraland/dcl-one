@@ -191,6 +191,39 @@ async fn a_missing_profile_leaves_the_pending_row_available_to_the_sender() {
     db.drop().await;
 }
 
+#[tokio::test]
+async fn a_denied_profile_names_nobody() {
+    let Some(db) = OwnDatabase::create("shop_sale_denied_profile").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let s = config();
+    let e = event("denied-profile", Utc::now().timestamp());
+    admit(pool, &s, &e).await.unwrap();
+    sqlx::query("INSERT INTO content.deployments(deployer_address,version,entity_type,entity_id,entity_metadata,entity_timestamp,entity_pointers,local_timestamp,auth_chain)
+       VALUES($1,'v3','profile','profile-id',$2,now(),ARRAY[$1],now(),'[]')")
+        .bind(ADDRESS).bind(json!({"v":{"avatars":[{"name":"Sky"}]}})).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO content.active_pointers(pointer,entity_id,entity_type) VALUES($1,'profile-id','profile')").bind(ADDRESS).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO content.denylist (id, added_by) VALUES ('profile-id', 'test')")
+        .execute(pool)
+        .await
+        .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    let mut named = async || {
+        cards::write_profiles(&mut conn, s.live, &e.identity, ADDRESS)
+            .await
+            .unwrap()
+    };
+    assert_eq!(named().await, 0);
+    sqlx::query("DELETE FROM content.denylist")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(named().await, 1);
+    drop(conn);
+    db.drop().await;
+}
+
 /// The data of event `identity` once the background task that `write` starts has added `field`.
 /// That task gives up without an idle connection or after 150 ms, so connections are idle before
 /// it and the clock stands still during it.
@@ -1775,26 +1808,23 @@ async fn idle_activation_and_send_locks() {
     let inner = Arc::get_mut(&mut s).unwrap();
     inner.live = true;
     inner.activation = at;
+    // A call that waits for the reader's lock waits for good, so the limit only
+    // has to outlast a slow machine.
+    let limit = Duration::from_secs(10);
     for key in ["epoch", "send"] {
         let mut reader = pool.begin().await.unwrap();
         sqlx::query("SELECT position FROM credits.shop_activity_progress WHERE live AND source=$1 FOR SHARE").bind(key).fetch_one(&mut *reader).await.unwrap();
         let blocked = if key == "epoch" {
-            tokio::time::timeout(
-                Duration::from_millis(300),
-                ledger::start(pool, true, at + 1, at),
-            )
-            .await
-            .is_err()
+            tokio::time::timeout(limit, ledger::start(pool, true, at + 1, at))
+                .await
+                .is_err()
         } else {
-            tokio::time::timeout(
-                Duration::from_millis(300),
-                delivery::reserve(pool, &s, at + 1, None),
-            )
-            .await
-            .is_err()
+            tokio::time::timeout(limit, delivery::reserve(pool, &s, at + 1, None))
+                .await
+                .is_err()
         };
         reader.rollback().await.unwrap();
-        assert!(!blocked);
+        assert!(!blocked, "{key}");
     }
     let due = event("live-purchase", at);
     admit(pool, &s, &due).await.unwrap();

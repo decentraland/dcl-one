@@ -2,6 +2,8 @@
 
 export type IdentityHub = {
   onChange: (reset: () => void) => void
+  /** For what must not outlive a session: also runs when the same account signs out and in again. */
+  onSessionEnd: (reset: () => void) => void
   /** A guard for a pending reply. Welcome can acquire its first player after the request starts. */
   session: (readAddress: () => string | null) => () => boolean
   logout: () => void
@@ -9,14 +11,30 @@ export type IdentityHub = {
   observe: (address: string | null) => void
 }
 
+const runAll = (resets: Set<() => void>): void => {
+  for (const reset of resets) {
+    try {
+      reset()
+    } catch (e) {
+      console.error('[identity] reset failed', e)
+    }
+  }
+}
+
 export function createIdentityHub(): IdentityHub {
   const resets = new Set<() => void>()
+  const sessionEnds = new Set<() => void>()
   let last: string | null | undefined
   let generation = 0
   let active: string | null = null
+  const endSession = (next: string | null): void => {
+    generation++
+    active = next
+    runAll(sessionEnds)
+  }
   const observeSession = (address: string | null): void => {
-    if (active !== null && active !== address) generation++
-    active = address
+    if (active !== null && active !== address) endSession(address)
+    else active = address
   }
   return {
     session: (readAddress) => {
@@ -28,11 +46,13 @@ export function createIdentityHub(): IdentityHub {
       }
     },
     logout: () => {
-      generation++
-      active = null
+      endSession(null)
     },
     onChange: (reset) => {
       resets.add(reset)
+    },
+    onSessionEnd: (reset) => {
+      sessionEnds.add(reset)
     },
     observe: (address) => {
       observeSession(address)
@@ -42,13 +62,7 @@ export function createIdentityHub(): IdentityHub {
       }
       if (address === last) return
       last = address
-      for (const reset of resets) {
-        try {
-          reset()
-        } catch (e) {
-          console.error('[identity] reset failed', e)
-        }
-      }
+      runAll(resets)
     }
   }
 }

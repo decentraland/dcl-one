@@ -31,7 +31,6 @@ use crate::{
         RoomRecovery, RoomSuspended,
     },
     voice_chat::{VoiceRoom, VoiceRoomDisconnected},
-    NetworkMessageRecipient,
 };
 #[cfg(target_arch = "wasm32")]
 use crate::{
@@ -480,20 +479,12 @@ pub fn process_network_message(
                     let Some(payload) = outgoing.message.to_rfc4() else {
                         continue;
                     };
-                    let destination_identities = match outgoing.recipient {
-                        NetworkMessageRecipient::All => Vec::default(),
-                        NetworkMessageRecipient::Peer(address) => {
-                            vec![ParticipantIdentity(format!("{address:#x}"))]
-                        }
-                        NetworkMessageRecipient::AuthServer => {
-                            vec![ParticipantIdentity("authoritative-server".to_string())]
-                        }
-                        NetworkMessageRecipient::MessageRouter => {
-                            vec![ParticipantIdentity(
-                                crate::community_chat::message_router_identity(),
-                            )]
-                        }
-                    };
+                    let destination_identities = outgoing
+                        .recipient
+                        .identities()
+                        .into_iter()
+                        .map(ParticipantIdentity)
+                        .collect();
 
                     let size = payload.len();
                     let packet = DataPacket {

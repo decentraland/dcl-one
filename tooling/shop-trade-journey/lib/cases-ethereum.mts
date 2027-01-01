@@ -1,11 +1,11 @@
 // The catalogue's areas on Ethereum, so on Sepolia here: LAND and Estates, and NAMEs. Each goes as far as it can with the
 // site's own LAND and NAMEs, and what needs money or a LAND of ours on Sepolia waits.
 import { readJson } from "./response.mts";
-import { emailWearable, freeLands, emailLessor, emailRent, emailRentalListing, emailTransfer, emailAccept, emailListing, emailOffer, emailPurchase } from "./email-cases.mts";
+import { emailName, emailWearable, freeLands, emailLessor, emailRent, emailRentalListing, emailTransfer, emailAccept, emailListing, emailOffer, emailPurchase } from "./email-cases.mts";
 import { prepare } from "./timing.mts";
 import { LAGGING_LAND, cancelledWearable } from "./stale-buy.mts";
 import { avatarName } from "./profile.mts";
-import { bidderPage, ownerPage, rentalPage, renterPage, sentName } from "./watch.mts";
+import { LAND_ACTIONS, bidderPage, ownerPage, rentalPage, renterPage, sentName } from "./watch.mts";
 import { encodeFunctionData, erc20Abi, erc721Abi, formatEther, keccak256, parseEther, toBytes, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { passLogin, switchNetwork } from "./actor.mts";
@@ -22,6 +22,7 @@ import { AMOY, SEPOLIA } from "./places.mts";
 import { aboutNow, holdsOffer, offerNotice, accepted, landReceived, noOffersLeft, notified, listedAt, inMyItems, ownedAfter, PAGE_MS, shownAsOwner, siteCaughtUp, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { acceptOffer, appears, buyButton, cancelOffer, finishSending, finishWith, freeToken, idleToken, listToken, makeOffer, ownerAction, removeListing, sendTo, shopApi, text, tokenUrl, type ResaleRow, type Token } from "./shop.mts";
 import { onlyOf, previewLandSale, previewListing, showStaged, showRental, stagedRental, type StagedRental } from "./staged.mts";
+import { seenByShop } from "./shop-node.mts";
 import { seesAllowance, seesApproval, seesGasBalance, seesNoCoins, stage } from "./stage.mts";
 import { accepts, cancels, claimsBack, either, letsSell, letsSpendMana, maskEnd, registers, rents, rentsOut, signs, stopsMana, stopsRenting, transfers, type Period } from "./stops.mts";
 
@@ -163,7 +164,11 @@ const BUY_LAND = variants("UC-25", "Buy a LAND or an Estate", [
       return buysFromA(c, ownsLand, ON_LAND, {
         name: `B allowed ${formatEther(half)} MANA, less than it costs`, part: "given",
         actor: c.gas ? "Chain" : "Staged",
-        run: () => (c.gas ? permitMana(c, c.b, SEPOLIA.marketplace, half) : seesAllowance(c.b, SEPOLIA.marketplace, half, SEPOLIA)),
+        async run() {
+          if (!c.gas) return seesAllowance(c.b, SEPOLIA.marketplace, half, SEPOLIA);
+          await permitMana(c, c.b, SEPOLIA.marketplace, half);
+          await seenByShop(c.chain, "B's permission", async (chain) => (await chain.readContract({ address: SEPOLIA.mana, abi: erc20Abi, functionName: "allowance", args: [c.b.address, SEPOLIA.marketplace] })) === half);
+        },
       }, [stopsMana(SEPOLIA.marketplace, SEPOLIA), paysMarketplace(c)]);
     },
   },
@@ -305,7 +310,7 @@ const BUY_LAND = variants("UC-25", "Buy a LAND or an Estate", [
           const own = await idleToken(c.sites, SEPOLIA_LAND, c.b.address);
           if (!own) throw new Error("B holds none");
           await opensLand(c, c.b, own);
-          await c.b.page.getByTestId("land-manage").waitFor({ timeout: PAGE_MS });
+          await c.b.page.getByTestId(LAND_ACTIONS).waitFor({ timeout: PAGE_MS });
           if (await c.b.page.getByTestId("land-buy").or(offerButton(c.b)).first().isVisible()) throw new Error("B can buy it, or make an offer on it");
           return `It is ${named(own)}`;
         },
@@ -484,12 +489,12 @@ const SELL_LAND = variants("UC-26", "Sell a LAND", [
           stops: (asked) => onlyOf(c.a, land, cancels(land, true, SEPOLIA))(asked),
           asks: [(asked) => onlyOf(c.a, land, cancels(land, true, SEPOLIA))(asked), (asked) => signs("listing", land, NEW_PRICE, SEPOLIA)(asked)],
           async run(s) {
-            await manages(c, c.a, land, "Selling", "Edit listing", s);
+            await manages(c, c.a, land, "Edit sale listing", s);
             await prepare(c, "change price", c.a, land, NEW_PRICE);
             await listToken(c.a.page, NEW_PRICE, s);
           },
         },
-        ownerPage(c.a, () => land, NEW_PRICE),
+        ownerPage(c.a, () => land, NEW_PRICE, "edit"),
         canBuyLand(c, c.b, () => land, NEW_PRICE),
       ];
     },
@@ -649,7 +654,7 @@ const RENT_OUT = variants("UC-28", "Rent out a LAND", [
           asks: [(asked) => stopsRenting(land)(asked), (asked) => rentsOut(land, ANOTHER!)(asked)],
           run: (s) => changesRental(c, c.a, land, ANOTHER!, s),
         },
-        rentalPage(c.a, () => land, ANOTHER!),
+        rentalPage(c.a, () => land, ANOTHER!, undefined, true),
         canRent(c, c.b, () => land, ANOTHER!),
       ];
     },
@@ -933,11 +938,7 @@ const AFTER_RENT = variants("UC-30", "Claim it back, or rent it again", [
 ]);
 
 const opensTransfer = async (c: Context, x: Person, land: Token, s: StepTools): Promise<void> => {
-  await x.page.goto(`${tokenUrl(c.sites, land)}/manage`);
-  const go = x.page.getByRole("link", { name: "Transfer", exact: true });
-  await go.waitFor({ timeout: PAGE_MS });
-  await s.shot("the page where its owner manages it");
-  await go.click();
+  await manages(c, x, land, "Transfer", s);
 };
 const MANAGE = variants("UC-31", "Manage and transfer a LAND", [
   {
@@ -1157,7 +1158,7 @@ const repricesOne = (c: Context, token: () => Token, next = NEW_PRICE): Step[] =
         await listToken(c.a.page, next, s);
       },
     },
-    ownerPage(c.a, token, next),
+    ownerPage(c.a, token, next, "edit"),
     seesPrice(c, c.b, token, next),
     {
       name: "A takes it down", part: "when",
@@ -1473,7 +1474,8 @@ const NAMES = [
     },
     byEmail("b", "an email account buys one", `${INBOX}, the Shop selling used NAMEs to one, and that account's own MANA and ETH on Sepolia`, ["A signs in with the code from the email", "A buys a NAME that is on sale, from its own address", "A owns it on chain, and the NAME answers for A"], "buys the NAME with an email account"),
     { v: "c", title: "transfer it", roles: { a: "owns the NAME" }, ...ownName, steps: (c) => sendsOne(c, OWN_NAME) },
-    byEmail("d", "an email account transfers it", `${INBOX}, and that account's own NAME and ETH on Sepolia`, ["A signs in with the code from the email", "A transfers it, in two transactions", "The other account owns it on chain"], "owns the NAME"),
+    // The run's page shows B's NAME as the email account's, so only one of B's will do.
+    { ...emailName, pending: async (sites, { b }) => ((await idleToken(sites, SEPOLIA_NAMES, b)) ? null : "a NAME that B holds on Sepolia, and that isn't on sale") },
     {
       v: "e", title: "change its price, and take it down", roles: { a: "owns the NAME" }, staged: STAGED_LISTING, ...ownName,
       steps(c) {

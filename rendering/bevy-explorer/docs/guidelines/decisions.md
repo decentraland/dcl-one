@@ -462,7 +462,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     left (or moved to another stream) is ended with `EndCommunityVoiceChat`.
   - Don't hold a hung-up private call in an ending state. One whose id is known ends at once,
     and `EndPrivateVoiceChat` is sent behind it. With the social link down the request waits for
-    the reconnect (up to 30 s of backoff), and an ending state would keep the nearby mic off and
+    the reconnect (up to 36 s of backoff), and an ending state would keep the nearby mic off and
     refuse new calls all that time. That request is not retried if it fails. A call whose start
     is still in flight at sign-out is not ended by the client either: its reply comes back after
     the account's link is gone, so the end goes out on the next account's link, where the server
@@ -820,7 +820,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `IUserBlockingCache`, `ApplicationBlocklistGuard` and `RoomMetadataCurrentScene` apart. A
   blocked pair is blocked in either direction, as there. The last block sets stand across a
   social reconnect until the next snapshot (unity-explorer also resets only on the next
-  `GetBlockingStatus`). The platform ban is read from the gatekeeper's public, unsigned
+  `GetBlockingStatus`). A connection that cannot read the sets ends and is tried again.
+  The platform ban is read from the gatekeeper's public, unsigned
   `GET /users/{address}/bans` (unity-explorer signs the same request, which the endpoint does
   not need), on sign-in, on a realm change, on `/ban_block_refresh`, when the HUD asks
   (`SystemApi::CheckPlatformBan`, answered with the status once a check started after the
@@ -3016,19 +3017,28 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   scene it is dropped. The flag is true only while that room is connected. A client's room carries
   the scene the player is in. In a local preview or a world with one scene it carries every scene
   of the realm.
-- **A local preview can serve its own scene rooms.** A client asks the preview gatekeeper for
-  the room of a scene a local dev server serves (a `b64-` hash): the one the launch names
-  (`--preview-gatekeeper`, `?previewGatekeeper=`), else the endpoint the realm names in its
-  `about` as `comms.gatekeeperUrl`, else the hosted one. The realm's endpoint is taken only from
-  a realm that lists local scene parcels, on that realm's own origin, where the player's signed
-  requests already go, and over cleartext on loopback only; a realm that names none, or one that
-  fails these checks, is asked nothing and the hosted gatekeeper answers. The answer for such a
-  scene may name a `ws-room`, which a preview server with no LiveKit gives its scene server;
-  every other scene room is LiveKit. The socket is checked as every room address is, and the
-  room is connected while its socket is. An update on any ws-room names its recipients in
+- **A local preview serves the room of a scene that runs with a server.** A client asks the
+  hosted preview gatekeeper for the room of a scene a local dev server serves (a `b64-` hash).
+  When that scene declares `authoritativeMultiplayer` it asks the endpoint the realm names in its
+  `about` as `comms.gatekeeperUrl` instead, because the scene's server is only in the preview's
+  room. A preview gatekeeper the launch names (`--preview-gatekeeper`, `?previewGatekeeper=`)
+  still wins; a gateway does not. The realm's endpoint is taken only from a realm that lists
+  local scene parcels, on that realm's own origin, where the player's signed requests already
+  go, and over cleartext on loopback only; a realm that names none, or one that fails these
+  checks, is asked nothing and the hosted gatekeeper answers. The request names the endpoint's
+  origin in its signed metadata, as a realm sign-in does. The answer for a `b64-` scene may
+  name a `ws-room`, which a preview server with no LiveKit gives its scene server; every other
+  scene room is LiveKit, and so is every room of a headless server. An answer that names the
+  other kind of room than the one running starts on a fresh room entity, so nothing of the
+  first kind is left to redial. A room the realm serves carries only `b64-` scenes: the
+  preview names that room's senders, so a portable experience's messages do not use it. The
+  socket is checked as every room address is, the room is connected while its socket is
+  (`RoomLink`, the one reading of that for both kinds), and scenes read its address with any
+  credential removed. An update on any ws-room names its recipients in
   `WsPeerUpdate.recipients` as a LiveKit room addresses them (a peer's address,
-  `authoritative-server`); a server that does not read the field sends the update to the whole
-  room (`lib.rs`, `room_connection.rs`, `scene_rooms.rs`, `websocket_room.rs`).
+  `authoritative-server`; `NetworkMessageRecipient::identities`); a server that does not read
+  the field sends the update to the whole room (`lib.rs`, `room_connection.rs`,
+  `scene_rooms.rs`, `websocket_room.rs`).
 - **A Cast presentation bot's topic messages reach the scene.** A scene message from a sender
   that is not a wallet is dropped, except from `authoritative-server` and, on the `presentation`
   topic only, from a non-empty `presentation-bot:` identity arriving on a LiveKit transport of
@@ -3223,6 +3233,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   a slice plus the avatar work); the commands `process_avatar` queues, which are applied after
   it; wearables much heavier than the base set; a target above 60 fps (the slice is 1.7 ms at
   144 fps); and the native client.
+- **Without a renderer, `AssetLoad` loads nothing.** A scene server and a synthetic client report a
+  listed file `Finished` when the scene's content has it and `NotFound` when it does not, and load a
+  model only when the scene places it. A preloaded model stays loaded for as long as its
+  `AssetLoad`, and here nothing uses it until it is placed: with a scene that lists 46 files and
+  places 17 other models, a server's engine settles at about 80 MiB instead of about 130 MiB.
+  `Finished` therefore says that the file is deployed, not that it loads. A damaged file reports
+  `Finished` too, and its error comes from `GltfContainerLoadingState` once it is placed. The cost
+  is time: a listed model placed after the scene has started, and its colliders, are ready later
+  than with a preload. Loading early only the models that abgen's near LOD descriptor places was
+  tried and removed: it showed no clear gain in time, and models placed late were read twice.
 - **`shouldReset` restarts a playing clip on every Animator write.** The protocol's comment says
   the state is restored when it goes from stopped to playing. Scenes restart a clip that is
   already playing by writing it again with `playing` and `shouldReset`

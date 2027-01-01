@@ -369,7 +369,7 @@ const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[]
   { name: "buildStoreBuyCalldata", definedIn: `${RAILS}/encoding.ts`, users: [`${PLAY_SHOP}/purchase.ts`] },
   { name: "buildUseCreditsArgs", definedIn: `${RAILS}/encoding.ts`, users: [`${RAILS}/credits.ts`] },
   { name: "buildStoreUseCreditsArgs", definedIn: `${RAILS}/encoding.ts`, users: [`${RAILS}/credits.ts`] },
-  { name: "buildGroupUseCreditsArgs", definedIn: `${RAILS}/credits.ts`, users: [`${RAILS}/gasless.ts`, `${RAILS}/mana.ts`] },
+  { name: "buildGroupUseCreditsArgs", definedIn: `${RAILS}/credits.ts`, users: [`${RAILS}/executor.ts`, `${RAILS}/gasless.ts`, `${RAILS}/mana.ts`] },
   { name: "buildNameUseCreditsArgs", definedIn: `${SHOP}/names/names.ts`, users: [] },
   { name: "relayedUseCreditsSubmitter", definedIn: `${SHOP}/names/names.ts`, users: [`${SHOP}/names/NameBuyModal.tsx`] },
   // Unbound until the creators' pages confirm an intent: a publication paid with a credit (`isCreditedPublication`).

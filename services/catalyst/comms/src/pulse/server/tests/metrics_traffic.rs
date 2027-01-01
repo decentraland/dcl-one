@@ -14,6 +14,7 @@ const BYTES: &str = "pulse_transport_received_bytes_total";
 const PACKETS: &str = "pulse_transport_received_packets_total";
 const SENT_BYTES: &str = "pulse_transport_sent_bytes_total";
 const SENT_PACKETS: &str = "pulse_transport_sent_packets_total";
+const BACKLOGGED: &str = "pulse_backlogged_disconnects_total";
 const DRAIN_COUNT: &str = "pulse_outgoing_drain_cycle_seconds_count";
 
 fn on(family: &str, transport: &str) -> String {
@@ -201,6 +202,14 @@ async fn enet_sends_count_payload_and_skip_missing_peers() {
     assert_eq!(reading(&rendered, &on(SENT_BYTES, "enet")), 9);
     assert_eq!(reading(&rendered, &on(SENT_PACKETS, "webtransport")), 0);
     assert_no_failures(&rendered);
+
+    // Nothing is acknowledged here, so all of it waits.
+    let packet = || Packet::reliable(channel::RELIABLE, vec![7; 64 * 1024]);
+    while transports.send(slot, packet()).await.unwrap() {}
+    server.flush_metrics(&mut transports);
+    let rendered = handle.render();
+    assert_eq!(reading(&rendered, &on(BACKLOGGED, "enet")), 1);
+    assert_no_failures(&rendered);
 }
 
 #[tokio::test]
@@ -289,6 +298,7 @@ fn webtransport_counters_record_deltas_across_flushes() {
         atomics.stream_write_failures.fetch_add(1, Relaxed);
         atomics.send_failures_unknown_peer.fetch_add(1, Relaxed);
         atomics.send_failures_host_stopped.fetch_add(3, Relaxed);
+        atomics.sessions_backlogged.fetch_add(2, Relaxed);
         server.flush_metrics(&mut transports);
         server.flush_metrics(&mut transports);
         let rendered = handle.render();
@@ -306,6 +316,7 @@ fn webtransport_counters_record_deltas_across_flushes() {
             failures(&rendered, "webtransport", SendFailure::HostStopped),
             3
         );
+        assert_eq!(reading(&rendered, &on(BACKLOGGED, "webtransport")), 2);
         let atomics = transports.wt_metrics().unwrap();
         assert_eq!(atomics.sent_packets.load(Relaxed), 5);
 
@@ -369,7 +380,8 @@ async fn drain_cycles_are_recorded_for_non_empty_flushes_only() {
             message: Some(server_message::Message::PlayerLeft(PlayerLeft {
                 subject_id: 2,
             })),
-        },
+        }
+        .into(),
         mode: PacketMode::Reliable,
     }];
     server.flush(&mut transports, outbox).await.unwrap();
@@ -553,7 +565,7 @@ async fn sent_messages_are_counted_by_type_on_both_send_paths() {
             &mut transports,
             vec![OutgoingMessage {
                 target: slot,
-                message: message(2),
+                message: message(2).into(),
                 mode: PacketMode::Reliable,
             }],
         )
@@ -592,7 +604,8 @@ async fn a_message_is_counted_by_type_only_when_its_transport_takes_it() {
             message: Some(server_message::Message::PlayerLeft(PlayerLeft {
                 subject_id: 2,
             })),
-        },
+        }
+        .into(),
         mode: PacketMode::Reliable,
     };
 

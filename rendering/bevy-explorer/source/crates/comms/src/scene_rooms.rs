@@ -5,14 +5,7 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use common::structs::{server_mode, CurrentRealm};
 
-use crate::{SceneRoomConnection, ServerSceneRooms, Transport};
-
-#[cfg(feature = "livekit")]
-use crate::livekit::room::Connected;
-/// Never inserted: without LiveKit only a socket room connects.
-#[cfg(not(feature = "livekit"))]
-#[derive(Component)]
-struct Connected;
+use crate::{room_connection::RoomLink, SceneRoomConnection, ServerSceneRooms, Transport};
 
 /// In a local preview and a single-scene world, any of the realm's scenes may use the room.
 pub(crate) fn scene_rooms_isolated(realm: &CurrentRealm) -> bool {
@@ -56,9 +49,9 @@ pub struct SceneRooms<'w, 's> {
         's,
         (
             &'static Transport,
-            Has<Connected>,
-            Option<&'static crate::room_connection::ConnectionHealth>,
+            RoomLink,
             Option<&'static crate::SceneRoomModeration>,
+            Option<&'static crate::SceneRoomTarget>,
         ),
     >,
 }
@@ -67,12 +60,19 @@ impl SceneRooms<'_, '_> {
     /// The room that carries the scene's messages, connected or not: a message sent before the
     /// room connects waits in the room's channel.
     pub fn room(&self, scene_hash: &str) -> Option<Entity> {
-        scene_room(
+        let room = scene_room(
             scene_hash,
             &self.connection,
             &self.server_rooms,
             self.isolated(),
-        )
+        )?;
+        // A room the preview serves has its senders named by the preview, so it carries only
+        // the preview's own scenes: a portable gets senders a gatekeeper vouched for, or none.
+        let realm_served = self
+            .rooms
+            .get(room)
+            .is_ok_and(|(.., target)| target.is_some_and(|target| target.realm_served));
+        (!realm_served || common::structs::names_local_file_paths(scene_hash)).then_some(room)
     }
 
     pub fn transport(&self, scene_hash: &str) -> Option<&Transport> {
@@ -81,17 +81,14 @@ impl SceneRooms<'_, '_> {
     }
 
     pub fn moderation(&self, scene_hash: &str) -> Option<&crate::SceneRoomModeration> {
-        self.rooms.get(self.room(scene_hash)?).ok()?.3
+        self.rooms.get(self.room(scene_hash)?).ok()?.2
     }
 
-    /// Whether the room that carries the scene is connected: `isConnectedSceneRoom`. A LiveKit
-    /// room says so with its marker, a socket room with its health.
+    /// Whether the room that carries the scene is connected: `isConnectedSceneRoom`.
     pub fn connected(&self, scene_hash: &str) -> bool {
         self.room(scene_hash)
             .and_then(|room| self.rooms.get(room).ok())
-            .is_some_and(|(_, connected, health, _)| {
-                connected || health.is_some_and(|health| health.is_connected())
-            })
+            .is_some_and(|(_, link, ..)| link.is_connected())
     }
 
     pub(crate) fn carries(&self, transport: Entity, scene_hash: &str) -> bool {
@@ -151,6 +148,7 @@ pub(crate) mod test_support {
                 realm_name: "realm".to_owned(),
                 realm_about_url: String::new(),
                 scene_id: hash.to_owned(),
+                authoritative_multiplayer: false,
             },
             "livekit:test".to_owned(),
             room,
@@ -193,6 +191,7 @@ mod tests {
                 realm_name: "realm".to_owned(),
                 realm_about_url: String::new(),
                 scene_id: hash.to_owned(),
+                authoritative_multiplayer: false,
             },
             "livekit:test".to_owned(),
             ROOM,
@@ -256,6 +255,44 @@ mod tests {
         assert!(connected(&mut app));
         health.disconnected();
         assert!(!connected(&mut app));
+    }
+
+    #[test]
+    fn a_room_the_preview_serves_carries_only_the_previews_scenes() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        const PREVIEW: &str = "b64-L3Byb2plY3QtaG9zdA==";
+        fn carried(rooms: SceneRooms) -> [Option<Entity>; 2] {
+            [rooms.room(PREVIEW), rooms.room("bafyPortable")]
+        }
+        let mut app = App::new();
+        test_support::init_scene_rooms(&mut app);
+        test_support::local_preview(&mut app);
+        let context = app.world_mut().spawn_empty().id();
+        let (room, _receiver) = test_support::spawn_client_room(&mut app, PREVIEW, context);
+        let target = |realm_served| crate::SceneRoomTarget {
+            scene: SetCurrentScene {
+                realm_name: "realm".to_owned(),
+                realm_about_url: String::new(),
+                scene_id: PREVIEW.to_owned(),
+                authoritative_multiplayer: true,
+            },
+            is_world: false,
+            realm_served,
+        };
+
+        // a gatekeeper's room carries every scene of a local realm, a portable too
+        app.world_mut().entity_mut(room).insert(target(false));
+        assert_eq!(
+            app.world_mut().run_system_once(carried).unwrap(),
+            [Some(room), Some(room)]
+        );
+
+        app.world_mut().entity_mut(room).insert(target(true));
+        assert_eq!(
+            app.world_mut().run_system_once(carried).unwrap(),
+            [Some(room), None]
+        );
     }
 
     #[test]

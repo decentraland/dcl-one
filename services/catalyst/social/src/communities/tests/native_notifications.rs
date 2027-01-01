@@ -54,6 +54,9 @@ async fn create_post_resolves_strict_author_before_native_notification() {
             .unwrap()
         };
         if let Some(document) = case["documents"].as_array().unwrap().first() {
+            if let Some(name) = document["avatars"][0]["name"].as_str() {
+                rig.name_owner(&author, name);
+            }
             sqlx::query("UPDATE content.deployments SET entity_metadata=$2 WHERE entity_id=(SELECT entity_id FROM content.active_pointers WHERE pointer=$1)").bind(&author.address).bind(json!({"v":remap(document)})).execute(&rig.pool).await.unwrap();
         } else {
             sqlx::query("DELETE FROM content.active_pointers WHERE pointer=$1")

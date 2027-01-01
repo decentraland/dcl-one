@@ -26,7 +26,7 @@ use crate::{
         AdmissionError, ConnectionHealth, CredentialRequest, FailureKind, NeedsAdapter,
         RoomRecovery,
     },
-    NetworkMessageRecipient, Transport, TransportType,
+    Transport, TransportType,
 };
 
 use super::{
@@ -168,31 +168,20 @@ fn reconnect_websocket(
             recovery.failure = None;
         }
         if let Some((receiver, error)) = connection.0.complete() {
-            transport.receiver = Some(receiver);
             let error = error
                 .downcast_ref::<AdmissionError>()
                 .cloned()
                 .unwrap_or(AdmissionError::new(FailureKind::Transient));
             commands.entity(entity).try_remove::<WebSocketConnection>();
             if refreshable && !error.terminal() {
+                // The fresh address brings its own channel (`start_ws_room`): with this one
+                // handed back, a dial could start on it and outlive the refresh.
                 commands.entity(entity).try_insert(NeedsAdapter);
+            } else {
+                transport.receiver = Some(receiver);
             }
             warn!(?entity, kind = ?error.kind, "websocket room disconnected");
             recovery.fail(time.elapsed_secs_f64(), error);
-        }
-    }
-}
-
-/// `WsPeerUpdate.recipients` for a message, the names a LiveKit room addresses it to: empty
-/// reaches the whole room. A server that does not read the field sends every update to the whole
-/// room.
-fn ws_recipients(recipient: NetworkMessageRecipient) -> Vec<String> {
-    match recipient {
-        NetworkMessageRecipient::All => Vec::new(),
-        NetworkMessageRecipient::Peer(address) => vec![format!("{address:#x}")],
-        NetworkMessageRecipient::AuthServer => vec!["authoritative-server".to_owned()],
-        NetworkMessageRecipient::MessageRouter => {
-            vec![crate::community_chat::message_router_identity()]
         }
     }
 }
@@ -347,7 +336,7 @@ async fn websocket_room_handler_inner(
                     from_alias,
                     body,
                     unreliable: next.unreliable,
-                    recipients: ws_recipients(next.recipient),
+                    recipients: next.recipient.identities(),
                 })),
             };
             let mut buf = Vec::default();
@@ -467,24 +456,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_update_names_the_recipients_a_livekit_room_would_address() {
-        let peer = alloy_core::primitives::Address::repeat_byte(0xab);
-        assert!(ws_recipients(NetworkMessageRecipient::All).is_empty());
-        assert_eq!(
-            ws_recipients(NetworkMessageRecipient::Peer(peer)),
-            ["0xabababababababababababababababababababab"]
-        );
-        assert_eq!(
-            ws_recipients(NetworkMessageRecipient::AuthServer),
-            ["authoritative-server"]
-        );
-        assert_eq!(
-            ws_recipients(NetworkMessageRecipient::MessageRouter),
-            [crate::community_chat::message_router_identity()]
-        );
-    }
-
-    #[test]
     fn every_room_asked_for_in_a_frame_starts() {
         let mut app = App::new();
         app.init_resource::<CurrentUserProfile>()
@@ -508,6 +479,54 @@ mod tests {
                     .unwrap()
                     .address,
                 format!("wss://rooms.example/{address}")
+            );
+        }
+    }
+
+    /// A room that asks for a fresh address gets a fresh channel with it. Handed its old one
+    /// back, it could dial on that and keep the dial after the refresh replaced the channel.
+    #[test]
+    fn a_dropped_room_keeps_its_channel_only_when_it_redials_the_same_address() {
+        for refreshable in [false, true] {
+            let mut app = App::new();
+            app.init_resource::<Time>()
+                .add_systems(Update, reconnect_websocket);
+            let (_sender, receiver) = tokio::sync::mpsc::channel(1);
+            let task = IoTaskPool::get_or_init(bevy::tasks::TaskPool::new)
+                .spawn(async move { (receiver, anyhow::anyhow!("socket closed")) });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !task.is_finished() && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            let mut room = app.world_mut().spawn((
+                WebsocketRoomTransport {
+                    address: "wss://rooms.example/scene".into(),
+                    receiver: None,
+                },
+                WebSocketConnection(task),
+                ConnectionHealth::default(),
+                RoomRecovery::default(),
+            ));
+            if refreshable {
+                room.insert(CredentialRequest {
+                    method: "POST",
+                    url: "https://rooms.example/adapter".into(),
+                    metadata: "{}".into(),
+                });
+            }
+            let room = room.id();
+            app.update();
+
+            assert!(app.world().get::<WebSocketConnection>(room).is_none());
+            assert_eq!(app.world().get::<NeedsAdapter>(room).is_some(), refreshable);
+            assert_eq!(
+                app.world()
+                    .get::<WebsocketRoomTransport>(room)
+                    .unwrap()
+                    .receiver
+                    .is_some(),
+                !refreshable,
+                "refreshable: {refreshable}"
             );
         }
     }

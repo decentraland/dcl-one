@@ -37,7 +37,7 @@ use crate::{Address, AuthorityNotEstablished, CommunityId};
 use super::auth::{EXPLORER_SIGNER, device_identifier, get_request_ip, verify_signed_fetch};
 use super::errors::{ApiError, forbidden, service_unavailable};
 use super::livekit::{AccessToken, KICK_CONCURRENCY, build_adapter_url, join_grants};
-use super::moderation::store::UpsertPlayerConnection;
+use super::moderation::store::{PLATFORM_BANNED_MSG, UpsertPlayerConnection};
 use super::{CommsState, SharedState};
 #[cfg(any(test, feature = "test-support"))]
 use crate::rooms::private_voice_chat_room_name;
@@ -87,11 +87,15 @@ fn mint(
 
 pub const DENY_LISTED_MSG: &str = "Access denied, deny-listed wallet.";
 
-/// Voice mints refuse a deny-listed participant like the other mint paths.
-async fn refuse_deny_listed(state: &CommsState, addresses: &[Address]) -> Result<(), ApiError> {
+/// Voice mints refuse a participant that the deny list or the operator's block
+/// list holds, like the other mint paths.
+async fn refuse_listed(state: &CommsState, addresses: &[Address]) -> Result<(), ApiError> {
     for address in addresses {
         if state.deny_list.is_denied(address.as_str()).await {
             return Err(super::errors::unauthorized(DENY_LISTED_MSG));
+        }
+        if state.policy.is_blocked(address).await? {
+            return Err(forbidden(PLATFORM_BANNED_MSG));
         }
     }
     Ok(())

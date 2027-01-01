@@ -44,8 +44,12 @@ async fn host(js: bool) -> Option<Host> {
 
 /// A host whose names reader refuses every connection.
 async fn host_with_names_down() -> Option<Host> {
+    host_with_names_at("127.0.0.1:1").await
+}
+
+async fn host_with_names_at(address: &str) -> Option<Host> {
     let settings = crate::chain_index::IndexSettings {
-        marketplace_subgraph_url: Some("http://127.0.0.1:1/subgraph".to_string()),
+        marketplace_subgraph_url: Some(format!("http://{address}/subgraph")),
         eth_network: "mainnet".to_string(),
         ..Default::default()
     };
@@ -1147,6 +1151,67 @@ async fn seed_community(pool: &PgPool, world: &WorldName, members: &[&Address]) 
     .await
     .unwrap();
     id
+}
+
+/// A blocked world admits nobody, whatever its access setting, and lets go of who is in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_blocked_world_admits_nobody_and_lets_go_of_who_is_in() {
+    let Some(h) = host(false).await else { return };
+    let world = world_name();
+    seed_world(&h.state.pool, &world, None, AccessType::Unrestricted).await;
+    seed_scene(&h.state, &world, "bafyB", "", None, "0,0", &["0,0"], false).await;
+    let addr = serve(h.state.clone()).await;
+    let (mut visitor, _) = join(addr, &world, &fresh_key().0, "{}")
+        .await
+        .expect("an open world admits everybody");
+    let block = async |since: Option<chrono::NaiveDateTime>| {
+        sqlx::query("UPDATE worlds.worlds SET blocked_since = $2 WHERE name = $1")
+            .bind(world.key())
+            .bind(since)
+            .execute(&h.state.pool)
+            .await
+            .unwrap();
+    };
+    block(Some(
+        chrono::Utc::now().naive_utc() - chrono::TimeDelta::days(1),
+    ))
+    .await;
+    assert!(join(addr, &world, &fresh_key().0, "{}").await.is_none());
+    assert_eq!(h.state.recheck_authority().await.kicked, 1);
+    assert!(closed(&mut visitor).await);
+    block(None).await;
+    assert!(join(addr, &world, &fresh_key().0, "{}").await.is_some());
+}
+
+/// A ban is answered before the world's owner is looked up, which may wait.
+#[tokio::test]
+async fn a_ban_asks_no_owner() {
+    let names = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    names.set_nonblocking(true).unwrap();
+    let address = names.local_addr().unwrap().to_string();
+    let Some(h) = host_with_names_at(&address).await else {
+        return;
+    };
+    let (world, (_, banned)) = (world_name(), fresh_key());
+    seed_world(&h.state.pool, &world, None, AccessType::Unrestricted).await;
+    sqlx::query("INSERT INTO worlds.blocked_wallets (wallet) VALUES ($1)")
+        .bind(&banned)
+        .execute(&h.state.pool)
+        .await
+        .unwrap();
+    let scene = SceneIdentity {
+        key: SceneKey::World(world),
+        deployment: None,
+    };
+    let now = chrono::Utc::now().naive_utc();
+    assert_eq!(
+        crate::scene_state::ws::admit(&h.state, &scene, &banned, None, None, now).await,
+        Err(crate::scene_state::ws::AdmissionRefused::Banned(
+            crate::comms::access::Ban::Blocked
+        ))
+    );
+    let asked = names.accept().map(|_| ()).map_err(|e| e.kind());
+    assert_eq!(asked, Err(std::io::ErrorKind::WouldBlock));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

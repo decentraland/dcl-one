@@ -137,7 +137,8 @@ export function setProfileRequester(fn: (address: string, extras: boolean, reque
   request = fn
 }
 
-export function subscribeProfile(key: string, cb: () => void): () => void {
+/** `ask: false` does not ask the engine on subscribing; a later `profileChanged` still reads the profile. */
+export function subscribeProfile(key: string, cb: () => void, ask = true): () => void {
   let set = listeners.get(key)
   if (set == null) {
     set = new Set()
@@ -147,7 +148,7 @@ export function subscribeProfile(key: string, cb: () => void): () => void {
   const e = entry(key)
   e.subscribers += 1
   const now = Date.now()
-  ensureFetched(key, now)
+  if (ask) ensureFetched(key, now)
   sweep(now)
   return () => {
     set.delete(cb)
@@ -160,9 +161,9 @@ export function subscribeProfile(key: string, cb: () => void): () => void {
 
 /** What the store knows about an address, kept current for as long as the component is mounted.
  *  `undefined` until anything is known: callers fall back to the address itself. */
-export function useProfile(address: string): Profile | undefined {
+export function useProfile(address: string, ask = true): Profile | undefined {
   const key = profileKey(address)
-  const subscribe = useCallback((cb: () => void) => subscribeProfile(key, cb), [key])
+  const subscribe = useCallback((cb: () => void) => subscribeProfile(key, cb, ask), [key, ask])
   return useSyncExternalStore(subscribe, () => entries.get(key)?.profile)
 }
 

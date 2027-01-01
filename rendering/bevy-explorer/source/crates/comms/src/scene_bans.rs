@@ -126,8 +126,10 @@ mod tests {
                             realm_name: "realm".into(),
                             realm_about_url: if mode == "stale_realm" { "old" } else { "" }.into(),
                             scene_id: "scene".into(),
+                            authoritative_multiplayer: false,
                         },
                         is_world: false,
+                        realm_served: false,
                     },
                     metadata,
                     CredentialRequest {

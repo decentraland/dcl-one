@@ -93,8 +93,13 @@ fn preview_gatekeeper_url() -> String {
 }
 /// The scene-room endpoint a local preview serves for its own scenes, which its `about` names in
 /// `comms.gatekeeperUrl`. Taken only on the realm's own origin, where the player's signed
-/// requests already go, and checked as a room address is (cleartext to loopback only).
-fn realm_gatekeeper_url(realm: &CurrentRealm) -> Option<String> {
+/// requests already go, and checked as a room address is (cleartext to loopback only). A launch
+/// that names its own preview gatekeeper keeps it; a gateway does not, since the scene's server
+/// is only in the preview's room.
+fn realm_gatekeeper_url(realm: &CurrentRealm) -> Option<reqwest::Url> {
+    if common::base_domain::service_override(Service::PreviewGatekeeper).is_some() {
+        return None;
+    }
     let named = realm.comms.as_ref()?.gatekeeper_url.as_deref()?;
     let url = adapter::validate_url(named).ok()?;
     let about = reqwest::Url::parse(&realm.about_url).ok()?;
@@ -102,15 +107,7 @@ fn realm_gatekeeper_url(realm: &CurrentRealm) -> Option<String> {
         && matches!(url.scheme(), "http" | "https")
         && url.query().is_none()
         && url.origin() == about.origin())
-    .then(|| url.to_string())
-}
-/// Where a client asks for the scene room of a local preview: the launch's own choice of preview
-/// gatekeeper, else the endpoint the preview serves, else the hosted preview gatekeeper.
-fn client_preview_gatekeeper_url(realm: &CurrentRealm) -> String {
-    if common::base_domain::service_override(Service::PreviewGatekeeper).is_some() {
-        return preview_gatekeeper_url();
-    }
-    realm_gatekeeper_url(realm).unwrap_or_else(preview_gatekeeper_url)
+    .then_some(url)
 }
 // Authoritative-server endpoints: yield a token with the LiveKit identity
 // `authoritative-server`, which clients target for authoritative-scene traffic.
@@ -262,6 +259,20 @@ pub enum NetworkMessageRecipient {
     /// The server's message router on the private chat room, which fans community chat out to
     /// the community's members (see [`community_chat`]).
     MessageRouter,
+}
+
+impl NetworkMessageRecipient {
+    /// The participants a room delivers the message to, each by the name it carries in the
+    /// room; none is the whole room. A ws-room server that does not read the names sends the
+    /// message to the whole room.
+    pub fn identities(self) -> Vec<String> {
+        match self {
+            Self::All => Vec::new(),
+            Self::Peer(address) => vec![format!("{address:#x}")],
+            Self::AuthServer => vec!["authoritative-server".to_owned()],
+            Self::MessageRouter => vec![community_chat::message_router_identity()],
+        }
+    }
 }
 
 /// A queued broadcast that carries its own per-transport encodings rather than pre-resolved bytes,
@@ -666,15 +677,38 @@ pub struct SetCurrentScene {
     #[serde(skip)]
     pub realm_about_url: String,
     pub scene_id: String,
+    /// The scene's `authoritativeMultiplayer`: it runs with a server, which it meets in its
+    /// scene room.
+    #[serde(skip)]
+    pub authoritative_multiplayer: bool,
 }
 
 #[derive(Component)]
 pub struct SceneRoom(pub String);
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub(crate) struct SceneRoomTarget {
     scene: SetCurrentScene,
     is_world: bool,
+    /// The realm's own endpoint answers for the room, not a gatekeeper.
+    realm_served: bool,
+}
+
+/// What makes an entity a client's scene room, whichever transport carries it.
+pub(crate) fn scene_room_parts(
+    target: SceneRoomTarget,
+    context: Entity,
+    request: room_connection::CredentialRequest,
+) -> impl Bundle {
+    (
+        SceneRoom(target.scene.scene_id.clone()),
+        room_connection::RoomContext(context),
+        room_connection::RoomAccessScope(access_status::AccessScope::Scene(
+            target.scene.scene_id.clone(),
+        )),
+        request,
+        target,
+    )
 }
 
 #[derive(Resource, Default)]
@@ -726,7 +760,7 @@ fn connect_scene_room(
         Option<&room_connection::RoomRecovery>,
     )>,
 ) {
-    use room_connection::{CredentialRequest, NeedsAdapter, RoomContext};
+    use room_connection::{CredentialRequest, NeedsAdapter};
     if disabled.0 {
         scene.clear();
         return;
@@ -805,6 +839,7 @@ fn connect_scene_room(
                 SceneRoomTarget {
                     scene: ev,
                     is_world: false,
+                    realm_served: false,
                 },
             ));
         }
@@ -814,18 +849,23 @@ fn connect_scene_room(
     let world = (!common::structs::server_mode() && !preview)
         .then(|| ipfs::world_access::world_name(&current_realm.about_url))
         .flatten();
-    let url = match (&world, common::structs::server_mode(), preview) {
-        (Some(world), _, _) => format!(
+    // A local preview's scene that runs with a server meets it in the preview's own room.
+    let own = (preview && ev.authoritative_multiplayer && !common::structs::server_mode())
+        .then(|| realm_gatekeeper_url(&current_realm))
+        .flatten();
+    let url = match (&own, &world, common::structs::server_mode(), preview) {
+        (Some(own), ..) => own.to_string(),
+        (None, Some(world), _, _) => format!(
             "{}/worlds/{world}/scenes/{}/comms",
             common::base_domain::service(Service::WorldsServer),
             ev.scene_id
         ),
-        (None, true, true) => preview_server_gatekeeper_url(),
-        (None, true, false) => server_gatekeeper_url(),
-        (None, false, true) => client_preview_gatekeeper_url(&current_realm),
-        (None, false, false) => gatekeeper_url(),
+        (None, None, true, true) => preview_server_gatekeeper_url(),
+        (None, None, true, false) => server_gatekeeper_url(),
+        (None, None, false, true) => preview_gatekeeper_url(),
+        (None, None, false, false) => gatekeeper_url(),
     };
-    let meta = scene_room_metadata(
+    let mut meta = scene_room_metadata(
         &ev.realm_name,
         &ev.scene_id,
         common::base_domain::device_identifier_domain(&url).map(|_| config.user_id.as_str()),
@@ -833,19 +873,24 @@ fn connect_scene_room(
         common::structs::server_mode() || world.is_some(),
         world_secret.0.as_deref().filter(|_| world.is_some()),
     );
+    if let Some(own) = &own {
+        // The request says whom it is for, as a realm sign-in does.
+        meta["origin"] = serde_json::json!(own.origin().ascii_serialization());
+    }
     let mut room = commands.spawn((
-        SceneRoom(ev.scene_id.clone()),
-        SceneRoomTarget {
-            scene: ev.clone(),
-            is_world: world.is_some(),
-        },
-        RoomContext(context),
-        room_connection::RoomAccessScope(access_status::AccessScope::Scene(ev.scene_id.clone())),
-        CredentialRequest {
-            method: "POST",
-            url,
-            metadata: meta.to_string(),
-        },
+        scene_room_parts(
+            SceneRoomTarget {
+                scene: ev.clone(),
+                is_world: world.is_some(),
+                realm_served: own.is_some(),
+            },
+            context,
+            CredentialRequest {
+                method: "POST",
+                url,
+                metadata: meta.to_string(),
+            },
+        ),
         NeedsAdapter,
     ));
     if let Some(due) = admission.retry_due(&ev.scene_id) {
@@ -890,37 +935,32 @@ fn scene_room_metadata(
 
 fn update_scene_connection(
     mut current: ResMut<SceneRoomConnection>,
-    #[cfg(feature = "livekit")] rooms: Query<
-        (Entity, &SceneRoomTarget, &livekit::LivekitTransport),
-        With<livekit::room::Connected>,
-    >,
-    socket_rooms: Query<(
+    rooms: Query<(
         Entity,
         &SceneRoomTarget,
-        &websocket_room::WebsocketRoomTransport,
-        &room_connection::ConnectionHealth,
+        room_connection::RoomLink,
+        Option<&websocket_room::WebsocketRoomTransport>,
     )>,
+    #[cfg(feature = "livekit")] livekit_rooms: Query<&livekit::LivekitTransport>,
 ) {
-    #[cfg(feature = "livekit")]
-    let next = rooms.iter().next().and_then(|(entity, target, transport)| {
-        let (address, _) = adapter::livekit_credentials(&transport.address).ok()?;
-        Some((target.scene.clone(), format!("livekit:{address}"), entity))
-    });
-    #[cfg(not(feature = "livekit"))]
-    let next = None;
-    // a local preview's scene room on its preview server's ws-room
-    let next = next.or_else(|| {
-        socket_rooms
-            .iter()
-            .find(|(.., health)| health.is_connected())
-            .map(|(entity, target, transport, _)| {
-                (
-                    target.scene.clone(),
-                    format!("ws-room:{}", transport.address),
-                    entity,
-                )
-            })
-    });
+    let next = rooms
+        .iter()
+        .filter(|(_, _, link, _)| link.is_connected())
+        .find_map(|(entity, target, _, socket)| {
+            // What scenes read as the room: its address, never a credential in it.
+            let adapter = match socket {
+                Some(socket) => format!("ws-room:{}", common::scrub::credentials(&socket.address)),
+                #[cfg(feature = "livekit")]
+                None => {
+                    let transport = livekit_rooms.get(entity).ok()?;
+                    let (address, _) = adapter::livekit_credentials(&transport.address).ok()?;
+                    format!("livekit:{address}")
+                }
+                #[cfg(not(feature = "livekit"))]
+                None => return None,
+            };
+            Some((target.scene.clone(), adapter, entity))
+        });
     if current.0 != next {
         current.0 = next;
     }
@@ -1091,12 +1131,13 @@ mod scene_connection_tests {
     fn a_local_preview_names_its_own_scene_room_endpoint() {
         let about = "http://127.0.0.1:8000/about";
         let own = "http://127.0.0.1:8000/get-scene-adapter";
+        let named = |realm: &CurrentRealm| realm_gatekeeper_url(realm).map(String::from);
         assert_eq!(
-            realm_gatekeeper_url(&preview_realm(about, Some(own))).as_deref(),
+            named(&preview_realm(about, Some(own))).as_deref(),
             Some(own)
         );
         assert_eq!(
-            realm_gatekeeper_url(&preview_realm(
+            named(&preview_realm(
                 "https://preview.example/p/about",
                 Some("https://preview.example/p/get-scene-adapter")
             ))
@@ -1121,8 +1162,8 @@ mod scene_connection_tests {
         // cleartext off loopback is refused, as a room address there is
         assert_eq!(
             realm_gatekeeper_url(&preview_realm(
-                "http://192.168.0.10:8000/about",
-                Some("http://192.168.0.10:8000/get-scene-adapter")
+                "http://192.0.2.10:8000/about",
+                Some("http://192.0.2.10:8000/get-scene-adapter")
             )),
             None
         );
@@ -1130,6 +1171,24 @@ mod scene_connection_tests {
         let mut deployed = preview_realm(about, Some(own));
         deployed.config.local_scene_parcels = None;
         assert_eq!(realm_gatekeeper_url(&deployed), None);
+    }
+
+    #[test]
+    fn a_message_names_its_recipients_the_same_way_in_every_room() {
+        let peer = Address::repeat_byte(0xab);
+        assert!(NetworkMessageRecipient::All.identities().is_empty());
+        assert_eq!(
+            NetworkMessageRecipient::Peer(peer).identities(),
+            ["0xabababababababababababababababababababab"]
+        );
+        assert_eq!(
+            NetworkMessageRecipient::AuthServer.identities(),
+            ["authoritative-server"]
+        );
+        assert_eq!(
+            NetworkMessageRecipient::MessageRouter.identities(),
+            [community_chat::message_router_identity()]
+        );
     }
 
     #[test]
@@ -1141,6 +1200,7 @@ mod scene_connection_tests {
             realm_name: "LocalPreview".to_owned(),
             realm_about_url: "http://127.0.0.1:8000/about".to_owned(),
             scene_id: "b64-L3Byb2plY3QtaG9zdA==".to_owned(),
+            authoritative_multiplayer: false,
         };
         let health = room_connection::ConnectionHealth::default();
         let room = app
@@ -1149,9 +1209,10 @@ mod scene_connection_tests {
                 SceneRoomTarget {
                     scene: scene.clone(),
                     is_world: false,
+                    realm_served: false,
                 },
                 websocket_room::WebsocketRoomTransport {
-                    address: "ws://127.0.0.1:8000/mini-comms/scene".to_owned(),
+                    address: "ws://127.0.0.1:8000/mini-comms/scene-b64-L3Byb2plY3QtaG9zdC9vbi9hL2xvbmcvcGF0aA==?access_token=secret".to_owned(),
                     receiver: None,
                 },
                 health.clone(),
@@ -1162,14 +1223,21 @@ mod scene_connection_tests {
 
         health.connected();
         app.update();
-        assert_eq!(
-            app.world().resource::<SceneRoomConnection>().0,
-            Some((
-                scene,
-                "ws-room:ws://127.0.0.1:8000/mini-comms/scene".to_owned(),
-                room
-            ))
+        let (current, address, entity) = app
+            .world()
+            .resource::<SceneRoomConnection>()
+            .0
+            .clone()
+            .unwrap();
+        assert_eq!((current, entity), (scene, room));
+        // scenes read this as `RealmInfo.room`: the room's name stays, a credential does not
+        assert!(
+            address.starts_with(
+                "ws-room:ws://127.0.0.1:8000/mini-comms/scene-b64-L3Byb2plY3QtaG9zdC9vbi9hL2xvbmcvcGF0aA==?"
+            ),
+            "{address}"
         );
+        assert!(!address.contains("secret"), "{address}");
 
         health.disconnected();
         app.update();
