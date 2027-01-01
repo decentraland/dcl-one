@@ -215,6 +215,14 @@ impl<T> Archive<T> {
             chain.value == ChainNet::Ethereum.chain_id_u64(),
             "{name} requires Ethereum mainnet"
         );
+        // An endpoint without the old logs answers a window with none. Asked first,
+        // so a refused repair does not read one.
+        let kept = source.keeps_logs(position + 1, to).await?;
+        ensure!(
+            kept.value,
+            "{name} needs an endpoint that serves the logs from block {}",
+            position + 1
+        );
         let before = source.header(block).await?;
         ensure!(
             before.value.hash.eq_ignore_ascii_case(&tip.1),
@@ -235,13 +243,6 @@ impl<T> Archive<T> {
         let mut chunk = 1;
         let window = source.window(position + 1, to, &group, &mut chunk).await?;
         source.lane_read();
-        // An endpoint without the old logs answers the window with none.
-        let kept = source.keeps_logs(position + 1, to).await?;
-        ensure!(
-            kept.value,
-            "{name} needs an endpoint that serves the logs from block {}",
-            position + 1
-        );
         // A provider can briefly return logs from another branch between equal
         // endpoint headers. Check each event block and take its canonical time.
         // In a dense window, persist a shorter prefix to bound these reads.

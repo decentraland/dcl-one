@@ -11366,10 +11366,21 @@ The `nft_estate_creations` row in `shop.worker_progress` records the last
 repaired block, its hash, and the original cursor height. Each archive window
 is checked against the published cursor and the hashes of its creation logs.
 An endpoint that dropped its old logs answers a window with none, and no error.
-So each window also reads the headers of its first 100 blocks: the logs the
-endpoint answers for the oldest one with a log must make up its `logsBloom`.
-Otherwise the window fails and the marker stays, until an endpoint that keeps
-those logs answers.
+So before each window the repair reads the headers of its first 100 blocks: the
+logs the endpoint answers for the oldest one with a log must make up its
+`logsBloom`. Otherwise the repair asks for no window and its marker stays. Every
+later published pass tries again, without a longer wait. The repair of the
+Ethereum bid history (`ethereum_bid_history`) makes the same check. It usually
+takes two requests, and up to about a hundred with an endpoint that answers no
+batch. They are sent beside the pass's remaining allowance and count in its
+total.
+Both repairs need an endpoint that keeps the old logs, also when a portal serves
+the walk's windows. The check reads one block of the first 100 from the node
+that answers it. With several nodes behind one URL, another node without the old
+logs can still answer the window with none. Use one whose every node keeps the
+full history. A finished repair does not open again by itself. To repeat one,
+give the indexer such an endpoint and delete the repair's row in
+`shop.worker_progress`: the next published pass starts it from the first block.
 The marker also records the forward NFT checkpoint and the cursor's rewind
 count. In its worker_progress arrays, key_ceiling[1] and [2] hold the
 forward block and hash; key_position[1] and [2] hold the archive predecessor
@@ -11402,8 +11413,9 @@ The default window is at most 10,000 blocks. The historical prefix is roughly
 archive retries and dense creation blocks can extend that time. A pass runs
 one archive window only when its log budget has room, and uses the remaining
 budget to cap extra per-creation block-header reads. The safety bracket still
-uses the chain id and up to eight header/window reads, so a repair can exceed
-the leftover log budget by that bounded amount. A provider may internally
+uses the chain id and up to eight header/window reads, and the check of the old
+logs its own, so a repair can exceed the leftover log budget by that bounded
+amount. A provider may internally
 split one eth_getLogs window into several RPC requests as well. Failed or
 timed-out repair attempts are retried and omitted from the pass request count.
 

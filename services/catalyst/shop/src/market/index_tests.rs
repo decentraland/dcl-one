@@ -761,7 +761,7 @@ fn answer(chain: &FakeChain, body: &Value) -> Value {
             } else {
                 (hex_u64(&f["fromBlock"]), hex_u64(&f["toBlock"]))
             };
-            if chain.reorg_on_logs.swap(false, Ordering::SeqCst) {
+            if f["blockHash"].is_null() && chain.reorg_on_logs.swap(false, Ordering::SeqCst) {
                 chain
                     .forks
                     .lock()
@@ -4131,9 +4131,10 @@ async fn an_advanced_nft_cursor_repairs_estate_creations_after_publication_and_r
 
     // The RPC briefly serves another branch for just the historical log
     // read. Both endpoint headers look stable again by the closing bracket.
+    // The check of the old logs reads the upper header once before the window.
     *chain.fork_after.lock() = Some(ForkAfter {
         header: first + 1,
-        reads: 1,
+        reads: 2,
         from: first,
         salt: 0xcf,
         logs: vec![log_json(&estate_document(first, 0, 1, true, "0,Orphan,"))],
