@@ -79,7 +79,7 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { CreditsAmount, ManaAmount } from "../discovery/components/PriceTag";
 import styles from "@dcl/one-ui/apps/shop/ShopNameBuyModal.module.css";
 import "./names.css";
-import { creditsToUsd, reportNameBought, reportNameCheckoutClicked, reportNamePurchased } from "../market/lib/funnelEvents";
+import { creditsToUsd, newCheckoutId, reportNameBought, reportNameCheckoutClicked, reportNamePurchased } from "../market/lib/funnelEvents";
 
 type Rail = "credits" | "mana" | "mixed";
 /** Confirm; Buy Credits (`packs`), its order being created (`ordering`) and, back from the checkout, Credits added
@@ -426,9 +426,12 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
 
   /** The credit of a purchase sent and not known to be done: once it is, it no longer shows as on hold. */
   const creditSent = useRef<string | null>(null);
+  // Names this press of the buy button on its purchase event.
+  const checkoutId = useRef<string | null>(null);
   async function buy() {
     if (started.current || !matches || !chosenReady || !wallet.account) return;
     started.current = true;
+    checkoutId.current = newCheckoutId();
     void reportNameCheckoutClicked(name, rail !== "mana");
     paid.current = rail === "mixed" ? mixed : null;
     setPaidWith(rail);
@@ -940,7 +943,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
     const manaWei = paidWith === "credits" ? null : leg ? leg.manaWei : manaQuote;
     const manaUsdCents = manaOpt?.quote?.method === "mana" ? manaOpt.quote.usdCents : undefined;
     const usd = paidWith !== "mana" ? (credits === null ? null : creditsToUsd(credits)) : typeof manaUsdCents === "number" ? manaUsdCents / 100 : priceCredits === null ? null : creditsToUsd(priceCredits);
-    void reportNamePurchased({ rail: paidWith, credits, manaWei, usd, txHash, settlement: phase === "success" ? "registered" : "pending" });
+    void reportNamePurchased({ checkoutId: checkoutId.current ?? newCheckoutId(), rail: paidWith, credits, manaWei, usd, txHash, settlement: phase === "success" ? "registered" : "pending" });
   }, [phase, paidWith, txHash, priceCredits, manaQuote, manaOpt]);
   const assign = useAssignName(phase === "success" ? { name, account: buyer } : null, onClose);
   const myItems = (

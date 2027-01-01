@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createCartStore } from "@shop/cart/store";
+import { toFavoriteItem } from "@shop/market/lib/catalog";
 
 import generatedContract from "@/core/lib/telemetry/telemetry-contract.json";
 import { dropTrackedUser, restoreTrackedUser } from "@/core/lib/telemetry/tracked-user";
@@ -60,7 +61,7 @@ afterEach(() => {
 });
 
 const COMMON = { is_signed_in: true, network: "polygon", app_env: "prod" };
-const line = (over: Partial<FunnelLine> = {}): FunnelLine => ({ contract: CONTRACT.toLowerCase(), itemId: "7", tokenId: null, tradeId: "trade-7", category: "wearable", priceCredits: 50, quantity: 1, source: "grid", outfitId: null, ...over });
+const line = (over: Partial<FunnelLine> = {}): FunnelLine => ({ contract: CONTRACT.toLowerCase(), itemId: "7", tokenId: null, tradeId: "trade-7", category: "wearable", isSmart: false, priceCredits: 50, quantity: 1, source: "grid", outfitId: null, ...over });
 const FILTERS = { category: "wearables", subCategory: null, rarities: ["epic"], minPriceCredits: 10, maxPriceCredits: null, status: "on_sale", smart: false, sort: "newest" };
 const cartStart = { lines: [line({ quantity: 2 }), line({ itemId: "8", priceCredits: 30 })], checkoutSource: "cart" as const, balanceCredits: 100 };
 
@@ -86,18 +87,19 @@ describe("when the web Shop reports a step of a purchase", () => {
   it.each([
     ["Shop Viewed Page", () => events.reportShopPageViewed("/shop/overview", session), { page: "overview" }],
     ["Shop Viewed Item", () => events.reportItemViewed({ contract: CONTRACT, itemId: "7", tradeId: "trade-7", priceCredits: 50, category: "wearable", rarity: "epic", isSmart: false, forSale: true, isPrimary: true }, session), { item_id: "7", contract_address: CONTRACT.toLowerCase(), token_id: null, trade_id: "trade-7", price_credits: 50, price_usd: 5, rarity: "epic", category: "wearable", is_smart: false, is_primary: true, for_sale: true }],
-    ["Shop Added To Cart", () => events.reportAddedToCart(line(), [line(), line({ itemId: "8", priceCredits: 30, quantity: 2 })], "grid", session), { item_id: "7", contract_address: CONTRACT.toLowerCase(), price_credits: 50, price_usd: 5, category: "wearable", is_primary: true, source: "grid", cart_size: 2, cart_value_usd: 11 }],
+    ["Shop Added To Cart", () => events.reportAddedToCart(line(), [line(), line({ itemId: "8", priceCredits: 30, quantity: 2 })], "grid", session), { item_id: "7", contract_address: CONTRACT.toLowerCase(), price_credits: 50, price_usd: 5, category: "wearable", is_smart: false, is_primary: true, source: "grid", cart_size: 2, cart_value_usd: 11 }],
     ["Shop Removed From Cart", () => events.reportRemovedFromCart(line(), 1, session), { item_id: "7", cart_size: 1 }],
     ["Shop Started Checkout", () => events.reportCheckoutStarted({ lines: [line()], checkoutSource: "item_page" }, session), { checkout_source: "item_page", cart_size: 1, cart_value_credits: 50, cart_value_usd: 5 }],
-    ["Shop Completed Purchase", () => events.reportPurchaseCompleted({ lines: [line({ quantity: 2, source: "outfit", outfitId: "outfit-1" }), line({ itemId: null, tokenId: "99", priceCredits: 30 })], paymentType: "credits_and_mana", transactionHash: "0xhash" }, session), {
+    ["Shop Completed Purchase", () => events.reportPurchaseCompleted({ checkoutId: "checkout-1", lines: [line({ quantity: 2, isSmart: true, source: "outfit", outfitId: "outfit-1" }), line({ itemId: null, tokenId: "99", isSmart: null, priceCredits: 30 })], paymentType: "credits_and_mana", transactionHash: "0xhash" }, session), {
+      checkout_id: "checkout-1",
       items: [
-        { item_id: "7", contract_address: CONTRACT.toLowerCase(), token_id: null, price_usd: 5, category: "wearable", source: "outfit", outfit_id: "outfit-1" },
-        { item_id: "7", contract_address: CONTRACT.toLowerCase(), token_id: null, price_usd: 5, category: "wearable", source: "outfit", outfit_id: "outfit-1" },
-        { item_id: null, contract_address: CONTRACT.toLowerCase(), token_id: "99", price_usd: 3, category: "wearable", source: "grid", outfit_id: null },
+        { item_id: "7", contract_address: CONTRACT.toLowerCase(), token_id: null, price_usd: 5, category: "wearable", is_smart: true, source: "outfit", outfit_id: "outfit-1" },
+        { item_id: "7", contract_address: CONTRACT.toLowerCase(), token_id: null, price_usd: 5, category: "wearable", is_smart: true, source: "outfit", outfit_id: "outfit-1" },
+        { item_id: null, contract_address: CONTRACT.toLowerCase(), token_id: "99", price_usd: 3, category: "wearable", is_smart: null, source: "grid", outfit_id: null },
       ],
       value_credits: 130, value_usd: 13, purchase_type: "item", is_primary: true, outfit_ids: ["outfit-1"], units_from_outfit: 2, payment_type: "credits_and_mana", transaction_hash: "0xhash",
     }],
-    ["Shop Completed Purchase", () => events.reportPurchaseCompleted({ lines: [line({ itemId: null, tokenId: "99" })], paymentType: "mana", transactionHash: null }, session), { purchase_type: "nft_resale", is_primary: false, outfit_ids: null, units_from_outfit: 0, payment_type: "mana", transaction_hash: null }],
+    ["Shop Completed Purchase", () => events.reportPurchaseCompleted({ checkoutId: "checkout-1", lines: [line({ itemId: null, tokenId: "99" })], paymentType: "mana", transactionHash: null }, session), { purchase_type: "nft_resale", is_primary: false, outfit_ids: null, units_from_outfit: 0, payment_type: "mana", transaction_hash: null }],
     ["Shop Clicked Item", () => events.reportItemClicked({ contract: CONTRACT, itemId: "7", source: "trending", position: 3, priceCredits: 50 }, session), { item_id: "7", contract_address: CONTRACT.toLowerCase(), source: "trending", position: 3, price_credits: 50 }],
     ["Shop Clicked Item", () => events.reportItemClicked({ contract: CONTRACT, tokenId: "99", source: "grid", priceCredits: 0 }, session), { item_id: "99", source: "grid", position: null, price_credits: 0 }],
     ["Shop Buy Credits Prompted", () => events.reportBuyCreditsPrompted({ from: "cart_checkout", shortfall: 30, balanceCredits: 20 }, session), { from: "cart_checkout", credits_needed: 50, credits_balance: 20, shortfall: 30 }],
@@ -392,12 +394,12 @@ describe("when a run of payments ends", () => {
   ])("should send one event for %s", async (_case, results, event, properties) => {
     stubBrowser();
     const calls = stubSessionFetch();
-    events.reportPurchaseOutcome([group("a", 2), group("b")], results, lines);
+    events.reportPurchaseOutcome([group("a", 2), group("b")], results, lines, "checkout-1");
     await settle();
     await settle();
     const reverted = Object.values(results).some((r) => (r as { failure?: { kind: string } }).failure?.kind === "reverted");
     expect(calls.map((c) => c.event)).toEqual(reverted ? [event, "Transaction Failed"] : [event]);
-    expect(calls[0]).toMatchObject({ type: "track", event, properties });
+    expect(calls[0]).toMatchObject({ type: "track", event, properties: { ...properties, checkout_id: "checkout-1" } });
     expect(validateEventAgainst(generatedContract as unknown as TelemetryContract, event, calls[0]!.properties)).toEqual([]);
   });
 
@@ -429,28 +431,29 @@ describe("when a purchase is reported", () => {
   };
 
   it("should send a NAME as Shop Completed Purchase with one name item, what each rail charged and its transaction", async () => {
-    const body = await sentProperties(() => events.reportNamePurchased({ rail: "mixed", credits: 30, manaWei: 70n * 10n ** 18n, usd: 3, txHash: "0xname", settlement: "pending" }, session));
+    const body = await sentProperties(() => events.reportNamePurchased({ checkoutId: "checkout-1", rail: "mixed", credits: 30, manaWei: 70n * 10n ** 18n, usd: 3, txHash: "0xname", settlement: "pending" }, session));
     expect(body.event).toBe("Shop Completed Purchase");
     expect(body.properties).toMatchObject({
-      items: [{ item_id: null, contract_address: null, token_id: null, price_usd: 3, price_mana: 70, category: "name" }],
+      checkout_id: "checkout-1",
+      items: [{ item_id: null, contract_address: null, token_id: null, price_usd: 3, price_mana: 70, category: "name", is_smart: false }],
       purchase_type: "name", is_primary: true, payment_type: "credits_and_mana", value_credits: 30, value_usd: 3, value_mana: 70, transaction_hash: "0xname", settlement: "pending", partial: false,
     });
   });
 
   it("should send a sale in MANA with its MANA and its dollars", async () => {
     const sold = events.tokenLine({ contract: CONTRACT, tokenId: "99", category: "parcel", priceWei: 1500n * 10n ** 18n, usd: 450.5 });
-    const body = await sentProperties(() => events.reportPurchaseCompleted({ lines: [sold], paymentType: "mana", transactionHash: "0xland" }, session));
+    const body = await sentProperties(() => events.reportPurchaseCompleted({ checkoutId: "checkout-1", lines: [sold], paymentType: "mana", transactionHash: "0xland" }, session));
     expect(body.properties).toMatchObject({ items: [{ token_id: "99", category: "parcel", price_mana: 1500, price_usd: 450.5 }], value_mana: 1500, value_usd: 450.5, value_credits: null, purchase_type: "nft_resale", payment_type: "mana", transaction_hash: "0xland" });
   });
 
   it("should send what is not known of a sale in MANA as null, never as 0", async () => {
     const sold = events.tokenLine({ contract: CONTRACT, tokenId: "99", category: "estate", priceWei: null });
-    const body = await sentProperties(() => events.reportPurchaseCompleted({ lines: [sold], paymentType: "mana", transactionHash: null }, session));
+    const body = await sentProperties(() => events.reportPurchaseCompleted({ checkoutId: "checkout-1", lines: [sold], paymentType: "mana", transactionHash: null }, session));
     expect(body.properties).toMatchObject({ items: [{ price_mana: null, price_usd: null }], value_mana: null, value_usd: null, value_credits: null });
   });
 
   it("should send no MANA amount for a purchase paid with Credits alone", async () => {
-    const body = await sentProperties(() => events.reportPurchaseCompleted({ lines: [line()], paymentType: "credits", transactionHash: "0xhash" }, session));
+    const body = await sentProperties(() => events.reportPurchaseCompleted({ checkoutId: "checkout-1", lines: [line()], paymentType: "credits", transactionHash: "0xhash" }, session));
     expect(body.properties).toMatchObject({ value_credits: 50, value_usd: 5, value_mana: null, partial: false, settlement: null });
   });
 
@@ -470,8 +473,29 @@ describe("when a purchase is reported", () => {
     ["a wallet decline", Object.assign(new Error("declined"), { code: 4001 }), "Shop Purchase Cancelled", "user_rejected"],
     ["any other failure", Object.assign(new Error("reverted"), { name: "TxRevertedError" }), "Shop Purchase Failed", "tx_reverted"],
   ])("should send a token's purchase stopped by %s as %s", async (_case, error, event, code) => {
-    const body = await sentProperties(() => events.reportPurchaseStopped(error, session));
-    expect(body).toMatchObject({ event, properties: { step: "submit", error_code: code, value_usd: null, cart_size: 1, partial: false } });
+    const body = await sentProperties(() => events.reportPurchaseStopped(error, session, "checkout-1"));
+    expect(body).toMatchObject({ event, properties: { checkout_id: "checkout-1", step: "submit", error_code: code, value_usd: null, cart_size: 1, partial: false } });
+    expect(validateEventAgainst(generatedContract as unknown as TelemetryContract, event, body.properties)).toEqual([]);
+  });
+
+  it("should send a token's purchase that ended with the id of its confirmation", async () => {
+    const body = await sentProperties(() => events.reportPurchaseEnded("reverted", session, "checkout-1"));
+    expect(body.properties).toMatchObject({ checkout_id: "checkout-1", error_code: "reverted" });
+  });
+
+  it("should name each confirmation with an id that no other has and that holds nothing of the buyer", () => {
+    const ids = [events.newCheckoutId(), events.newCheckoutId()];
+    expect(ids[0]).not.toBe(ids[1]);
+    for (const id of ids) expect(id.toLowerCase()).not.toContain(WALLET.slice(2));
+  });
+
+  it("should send whether a cart line is smart as the cart kept it, and null when it kept nothing", async () => {
+    const held = { asset: { chainId: 137, contract: CONTRACT, token: { kind: "item" as const, itemId: "7" } }, listing: {}, provenance: {}, quantity: 1, seen: null };
+    const smart = events.funnelLineOf({ ...held, display: { name: "Jacket", category: "wearable", priceCredits: 50, isSmart: true } } as never);
+    const unknown = events.funnelLineOf({ ...held, display: { name: "Jacket", category: "wearable", priceCredits: 50 } } as never);
+    const body = await sentProperties(() => events.reportPurchaseCompleted({ checkoutId: "checkout-1", lines: [smart, unknown], paymentType: "credits", transactionHash: "0xhash" }, session));
+    expect(body.properties.items.map((item: { is_smart: unknown }) => item.is_smart)).toEqual([true, null]);
+    expect(validateEventAgainst(generatedContract as unknown as TelemetryContract, "Shop Completed Purchase", body.properties)).toEqual([]);
   });
 });
 
@@ -498,7 +522,7 @@ describe("when a report must leave before the page does", () => {
 });
 
 describe("when the heart of an item is pressed", () => {
-  const item = { id: "i", key: `${CONTRACT.toLowerCase()}-7`, name: "Hat", thumbnail: "", contractAddress: CONTRACT, itemId: "7", rarity: "epic", category: "wearable", chainId: 137, creator: "", isOnSale: true, available: 1, priceCredits: 50 };
+  const item = { id: "i", key: `${CONTRACT.toLowerCase()}-7`, name: "Hat", thumbnail: "", contractAddress: CONTRACT, itemId: "7", rarity: "epic", category: "wearable", chainId: 137, creator: "", isOnSale: true, available: 1, priceCredits: 50, isSmart: true };
 
   it("should send Shop Added To Favorites and Shop Removed From Favorites on the press, signed out too", async () => {
     stubBrowser("/shop/items");
@@ -509,13 +533,33 @@ describe("when the heart of an item is pressed", () => {
     await settle();
     await settle();
     expect(calls.map((c) => c.event)).toEqual(["Shop Added To Favorites"]);
-    expect(calls[0]!.properties).toMatchObject({ item_id: "7", contract_address: CONTRACT.toLowerCase(), price_credits: 50, price_usd: 5, category: "wearable", is_primary: true, source: "grid", favorites_size: 1 });
+    expect(calls[0]!.properties).toMatchObject({ item_id: "7", contract_address: CONTRACT.toLowerCase(), price_credits: 50, price_usd: 5, category: "wearable", is_smart: true, is_primary: true, source: "grid", favorites_size: 1 });
     void store.toggle(item);
     await settle();
     await settle();
     expect(calls.map((c) => c.event)).toEqual(["Shop Added To Favorites", "Shop Removed From Favorites"]);
     expect(calls[1]!.properties).toMatchObject({ item_id: "7", source: null, favorites_size: 0 });
     for (const call of calls) expect(validateEventAgainst(generatedContract as unknown as TelemetryContract, call.event, call.properties)).toEqual([]);
+  });
+
+  it("should send is_smart as null for an item saved before the flag was kept", async () => {
+    stubBrowser("/shop/items");
+    const calls = stubSessionFetch();
+    const store = createFavoritesStore(() => ({}) as never);
+    store.reloadFor(null);
+    const { isSmart: _isSmart, ...old } = item;
+    void store.toggle(old, "grid");
+    await settle();
+    await settle();
+    expect(calls[0]!.properties).toMatchObject({ item_id: "7", is_smart: null });
+    expect(validateEventAgainst(generatedContract as unknown as TelemetryContract, calls[0]!.event, calls[0]!.properties)).toEqual([]);
+  });
+
+  it("should read whether a catalogue row is a smart wearable", () => {
+    const row = { id: "i", name: "Hat", thumbnail: "", contractAddress: CONTRACT, itemId: "7", rarity: "epic", category: "wearable", chainId: 137, creator: "", isOnSale: true, available: 1, priceCredits: 50 };
+    expect(toFavoriteItem({ ...row, data: { wearable: { isSmart: true } } } as never).isSmart).toBe(true);
+    expect(toFavoriteItem({ ...row, data: { wearable: { isSmart: false } } } as never).isSmart).toBe(false);
+    expect(toFavoriteItem({ ...row, category: "emote", data: { emote: {} } } as never).isSmart).toBe(false);
   });
 });
 

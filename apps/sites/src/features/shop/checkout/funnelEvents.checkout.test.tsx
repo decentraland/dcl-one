@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { creatorOrder, storeMint } from "@shop/payment/fixtures";
 
 import CartPage from "./CartPage";
+import { cartInputFor } from "../discovery/components/AssetCard";
 import { batchAuthorization } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { BOOK } from "@shop/payment/fixtures";
 
@@ -88,6 +89,9 @@ describe("when a buyer pays for the cart on the website's Shop", () => {
     expect(first!.items).toHaveLength(1);
     expect(second!.items).toHaveLength(1);
     expect(first!.transaction_hash).not.toBe(second!.transaction_hash);
+    expect(first!.checkout_id).toEqual(expect.stringMatching(/^[0-9a-f-]{36}$/));
+    expect(second!.checkout_id).toBe(first!.checkout_id);
+    expect(first!.checkout_id.replace(/-/g, "")).not.toContain(BOOK.buyer.slice(2).toLowerCase());
     expect(events.filter((e) => e.event === "Shop Started Checkout")).toHaveLength(1);
   });
 
@@ -105,8 +109,36 @@ describe("when a buyer pays for the cart on the website's Shop", () => {
     await waitFor(() => expect(purchases(events)).toHaveLength(1));
     expect(purchases(events)[0]).toMatchObject({ partial: true, payment_type: "credits", transaction_hash: expect.stringMatching(/^0x/) });
     expect(purchases(events)[0]!.items).toHaveLength(1);
-    expect(events.find((e) => e.event === "Shop Purchase Failed")!.properties).toMatchObject({ partial: true });
+    expect(events.find((e) => e.event === "Shop Purchase Failed")!.properties).toMatchObject({ partial: true, checkout_id: purchases(events)[0]!.checkout_id });
+    expect(purchases(events)[0]!.checkout_id).toEqual(expect.stringMatching(/^[0-9a-f-]{36}$/));
     expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
+  });
+
+  it("should give two separate checkouts different ids", async () => {
+    const events = collectEvents();
+    for (const line of [HAT_LINE, OTHER_HAT]) {
+      const demo = createDemo({ session: "web3", lines: [line] });
+      const view = render(
+        <DemoShell demo={demo} routes={{ "/shop/success": <p>SUCCESS PAGE</p> }}>
+          <CartPage />
+        </DemoShell>,
+      );
+      await clickWhenEnabled(confirmButton);
+      expect(await screen.findByText("SUCCESS PAGE")).toBeTruthy();
+      view.unmount();
+      window.history.replaceState({}, "", "/shop/cart");
+    }
+    await waitFor(() => expect(purchases(events)).toHaveLength(2));
+    const [first, second] = purchases(events);
+    expect(first!.checkout_id).toEqual(expect.stringMatching(/^[0-9a-f-]{36}$/));
+    expect(second!.checkout_id).toEqual(expect.stringMatching(/^[0-9a-f-]{36}$/));
+    expect(second!.checkout_id).not.toBe(first!.checkout_id);
+  });
+
+  it("should keep whether an item is smart on the line the cart takes of it", () => {
+    const item = { contractAddress: BOOK.collection, chainId: 137, itemId: "7", name: "Hat", thumbnail: "", category: "wearable", rarity: "epic", creator: "", priceCredits: 12 };
+    expect(cartInputFor({ ...item, isSmart: true })!.display.isSmart).toBe(true);
+    expect(cartInputFor(item)!.display).not.toHaveProperty("isSmart");
   });
 
   it("should send a line paid in MANA with its MANA amount and its dollars", async () => {

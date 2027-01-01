@@ -1529,7 +1529,7 @@ describe("the NAME buy dialog", () => {
     const done = await screen.findByRole("dialog", { name: "Purchase complete!" });
     expect(within(done).getByText("Your purchase was successful! Nacho shows in My Items in a few minutes.")).toBeInTheDocument();
     expect(vi.mocked(reportNameBought).mock.calls).toEqual([[{ name: "Nacho", rail: "mana", txHash: expect.stringMatching(/^0x/) }]]);
-    expect(vi.mocked(reportNamePurchased).mock.calls).toEqual([[{ rail: "mana", credits: null, manaWei: 100n * 10n ** 18n, usd: expect.any(Number), txHash: expect.stringMatching(/^0x/), settlement: "registered" }]]);
+    expect(vi.mocked(reportNamePurchased).mock.calls).toEqual([[{ checkoutId: expect.stringMatching(/^[0-9a-f-]{36}$/), rail: "mana", credits: null, manaWei: 100n * 10n ** 18n, usd: expect.any(Number), txHash: expect.stringMatching(/^0x/), settlement: "registered" }]]);
     expect(within(done).getByRole("button", { name: "My items" })).toBeInTheDocument();
     expect(within(done).getByRole("button", { name: "Assign to avatar" })).toBeInTheDocument();
     expect(within(done).getByRole("link", { name: TX_LINK }).getAttribute("href")).toMatch(/^https:\/\/etherscan\.io\/tx\//);

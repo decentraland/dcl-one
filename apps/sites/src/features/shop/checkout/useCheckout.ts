@@ -37,7 +37,7 @@ import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { PurchaseIntent } from "@shop/market/lib/purchaseIntent";
 import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { useShopServices } from "./services";
-import { funnelLineOf, reportCheckoutStarted, reportPurchaseCompleted, reportPurchaseOutcome, reportRemovedFromCart, soldLineOf, type CheckoutSource, type SoldLine } from "../market/lib/funnelEvents";
+import { funnelLineOf, newCheckoutId, reportCheckoutStarted, reportPurchaseCompleted, reportPurchaseOutcome, reportRemovedFromCart, soldLineOf, type CheckoutSource, type SoldLine } from "../market/lib/funnelEvents";
 import { cartOfferFetcher, useOfferSource } from "../detail/offers";
 import { useCreditsManaSplit } from "@dcl/one-ui/apps/shop/flags";
 import { findMinted, lookOf, type Copies } from "../market/lib/arrivals";
@@ -792,13 +792,15 @@ export function useCheckout(
       // One purchase event per transaction, with what it bought; `partial` when another payment of the checkout did not go out.
       const paidOrOnItsWay = (keyId: string, status?: string) => ["confirmed", "submitted", "pending"].includes(results[keyId]?.status ?? status ?? "");
       const partial = stored ? stored.groups.some((g) => !paidOrOnItsWay(g.keyId, g.status)) : groups.some((g) => !paidOrOnItsWay(g.keyId));
+      // A payment stored without an id (an older build's) takes one for this report.
+      const unnamed = newCheckoutId();
       for (const [keyId, paid] of sold) {
         const r = results[keyId];
         const hash = r?.status === "confirmed" ? r.txHash : null;
         const sale = `${stored?.id ?? ""}|${keyId}|${hash ?? ""}`;
         if (reportedSales.current.has(sale)) continue;
         reportedSales.current.add(sale);
-        void reportPurchaseCompleted({ lines: paid.lines, paymentType: paid.method, transactionHash: hash, partial });
+        void reportPurchaseCompleted({ checkoutId: stored?.groups.find((g) => g.keyId === keyId)?.checkoutId ?? unnamed, lines: paid.lines, paymentType: paid.method, transactionHash: hash, partial });
       }
       services.cart.removeLines(purchased.map((p) => p.lineId));
       if (allDone) {
@@ -958,11 +960,13 @@ export function useCheckout(
         services.cart.takeStored();
         if (revalidationIdentity(services.cart.getSnapshot().lines) !== revalidationIdentity(allLines)) return;
       }
-      if (!existing || !inProgress(existing)) services.cart.startCheckout(runnable);
+      // One id for this confirmation, on each payment it starts: a payment kept from an earlier one keeps its own.
+      const checkoutId = newCheckoutId();
+      if (!existing || !inProgress(existing)) services.cart.startCheckout(runnable, checkoutId);
       else {
         const keep = existing.groups.filter((g) => g.status === "confirmed" || g.status === "submitted" || g.status === "pending");
         const fresh = runnable.filter((g) => !keep.some((k) => k.keyId === g.keyId));
-        const started = services.cart.startCheckout(fresh);
+        const started = services.cart.startCheckout(fresh, checkoutId);
         services.cart.replaceCheckout({ ...started, groups: [...keep, ...started.groups] });
       }
       const begun = services.cart.getSnapshot().checkout;
@@ -983,7 +987,7 @@ export function useCheckout(
           setTopUp({ shortCents: short as UsdCents });
         }
       }, { whole });
-      reportPurchaseOutcome(runnable, next, started);
+      reportPurchaseOutcome(runnable, next, started, checkoutId);
       finish(runnable, next, resolved);
     } finally {
       reviewedCart.current = null;
@@ -1057,7 +1061,7 @@ export function useCheckout(
       for (const [keyId, result] of Object.entries(out)) if (!before.has(keyId)) noteSent(keyId, result);
       const now = services.cart.getSnapshot().checkout ?? latest;
       setResults((prev) => watchedResults(prev, now.groups, out, now));
-      reportPurchaseOutcome(groups, out, new Map(allLines.map((l) => [l.id, funnelLineOf(l)] as const)));
+      reportPurchaseOutcome(groups, out, new Map(allLines.map((l) => [l.id, funnelLineOf(l)] as const)), latest.groups.find((g) => groups.some((r) => r.keyId === g.keyId))?.checkoutId ?? null);
       finish(groups, out, resolved);
     } finally {
       reviewedCart.current = null;

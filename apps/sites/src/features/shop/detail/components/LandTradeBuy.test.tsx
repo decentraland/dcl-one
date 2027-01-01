@@ -590,7 +590,7 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
     await act(async () => wallet.settle(`0x${"e".repeat(64)}`));
     await vi.waitFor(() => expect(status).toHaveTextContent("Purchase complete. Parcel 1,2 is yours. You can find it in My Items."));
     // Reported once, as a sale in MANA with its transaction.
-    expect(vi.mocked(reportPurchaseCompleted).mock.calls).toEqual([[{ lines: [expect.objectContaining({ itemId: null, priceCredits: null, priceMana: expect.any(Number) })], paymentType: "mana", transactionHash: `0x${"e".repeat(64)}` }]]);
+    expect(vi.mocked(reportPurchaseCompleted).mock.calls).toEqual([[{ checkoutId: expect.any(String), lines: [expect.objectContaining({ itemId: null, priceCredits: null, priceMana: expect.any(Number) })], paymentType: "mana", transactionHash: `0x${"e".repeat(64)}` }]]);
     // The same region the whole time: a screen reader keeps reading the one it was given.
     expect(status.isConnected).toBe(true);
   });

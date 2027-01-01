@@ -165,7 +165,7 @@ describe("LegacyOrderBuy", () => {
       expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
       expect(screen.queryByTestId("order-pending")).toBeNull();
       // Reported once, as a sale in MANA at the order's price, with its transaction.
-      expect(vi.mocked(reportPurchaseCompleted).mock.calls).toEqual([[{ lines: [expect.objectContaining({ contract: BOOK.collection.toLowerCase(), tokenId: "42", itemId: null, priceCredits: null, priceMana: Number(PRICE / 10n ** 12n) / 1e6 })], paymentType: "mana", transactionHash: SALE }]]);
+      expect(vi.mocked(reportPurchaseCompleted).mock.calls).toEqual([[{ checkoutId: expect.any(String), lines: [expect.objectContaining({ contract: BOOK.collection.toLowerCase(), tokenId: "42", itemId: null, priceCredits: null, priceMana: Number(PRICE / 10n ** 12n) / 1e6 })], paymentType: "mana", transactionHash: SALE }]]);
       expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "pending", txHash: SALE }, { chainId: 137, buyer: buyerOf, price: PRICE, token: { contractAddress: BOOK.collection, tokenId: "42" }, spender: LEGACY_MARKETPLACE[137]!.address });
       // It was sent once: checking asks nothing of the wallet.
       expect(executeLegacyOrder).toHaveBeenCalledOnce();
@@ -361,7 +361,7 @@ describe("LegacyOrderBuy", () => {
     vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new Error("User rejected the request."));
     await buy();
     await screen.findByText(/Nothing was bought/);
-    expect(reportPurchaseStopped).toHaveBeenCalledExactlyOnceWith(expect.any(Error));
+    expect(reportPurchaseStopped).toHaveBeenCalledExactlyOnceWith(expect.any(Error), undefined, expect.any(String));
     expect(reportPurchaseCompleted).not.toHaveBeenCalled();
     expect(invalidated(balance)).toBe(false);
   });

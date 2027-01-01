@@ -25,7 +25,7 @@ import { purchaseKey, venueOf, type EthereumPurchase } from "../../market/ethere
 import { fetchTrade, type Trade } from "../../market/lib/trades";
 import { BoughtName } from "./BoughtName";
 import { readsAgainOnOpen, tradeFault, type EthereumListing } from "../lib/ethereumPay";
-import { manaUsd, reportPurchaseCompleted, reportPurchaseEnded, tokenLine, useBuyWindowOpened } from "../../market/lib/funnelEvents";
+import { manaUsd, newCheckoutId, reportPurchaseCompleted, reportPurchaseEnded, tokenLine, useBuyWindowOpened } from "../../market/lib/funnelEvents";
 
 export type EthereumPayListing = EthereumListing & {
   /** What the order asks, in MANA. A trade is its own price: this is then the page's reading of it. */
@@ -205,6 +205,8 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
   useLeaveHold(view.mustStayOpen);
   // Once per opening, with the dialog open or closed.
   const bought = useRef(false);
+  // Names the press of the confirm button on its purchase events; none for a purchase found already sent.
+  const checkoutId = useRef<string | null>(null);
   const complete = view.send?.kind === "complete";
   // The token as its purchase events name it, at the price it sold for, else the listing's.
   const sold = (priceWei: bigint | null) =>
@@ -214,7 +216,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
     if (!complete || bought.current) return;
     bought.current = true;
     const price = view.send?.kind === "complete" ? (view.send.price ?? null) : null;
-    void reportPurchaseCompleted({ lines: [sold(price ?? listing?.price ?? null)], paymentType: "mana", transactionHash: view.txUrl?.match(/0x[0-9a-fA-F]{64}/)?.[0] ?? null });
+    void reportPurchaseCompleted({ checkoutId: checkoutId.current ?? newCheckoutId(), lines: [sold(price ?? listing?.price ?? null)], paymentType: "mana", transactionHash: view.txUrl?.match(/0x[0-9a-fA-F]{64}/)?.[0] ?? null });
     invalidateAfterPurchase(qc, { contractAddress: token.contractAddress.toLowerCase(), tokenId: token.tokenId });
     onBought();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the purchase completes
@@ -223,7 +225,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
   useEffect(() => {
     if (!failed || reportedFailures.has(failed)) return;
     reportedFailures.add(failed);
-    void reportPurchaseEnded(failed.reason === "rejected" ? "refused" : failed.reason);
+    void reportPurchaseEnded(failed.reason === "rejected" ? "refused" : failed.reason, undefined, checkoutId.current);
   }, [failed]);
 
   // The switch going off empties the hook: what this account sent stays on screen as last known. Another account, or
@@ -329,7 +331,10 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
         usd={view.usd}
         blocked={reported ? "reported" : changed ? "changed" : view.historyBlocked ? "history" : null}
         busy={view.busy}
-        onConfirm={() => press(() => view.confirm(unreported))}
+        onConfirm={() => {
+          checkoutId.current = newCheckoutId();
+          press(() => view.confirm(unreported));
+        }}
         onClose={wait}
       />
     );

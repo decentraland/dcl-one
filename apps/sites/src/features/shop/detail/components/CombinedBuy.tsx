@@ -48,7 +48,7 @@ import {
 import { formatAmount } from "@shop/checkout/lib/currency";
 import { friendlyError, isRejection } from "@shop/checkout/lib/errors";
 import { creditsCeil, formatMana } from "@shop/model/money";
-import { funnelLineOf, manaAmount, reportPurchaseCompleted } from "../../market/lib/funnelEvents";
+import { funnelLineOf, manaAmount, newCheckoutId, reportPurchaseCompleted } from "../../market/lib/funnelEvents";
 import { webLock } from "@web-core/web-lock";
 import { isSettlementPending } from "@dcl/one-ui/apps/shop/checkout/purchase/gasless";
 import { purchaseTargetFor, resolveLine, tradeManaPrice } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
@@ -302,12 +302,14 @@ export function useCombinedBuy({
     }
     if (!mounted.current) invalidateShopQueries();
   };
+  // Names this press of the pay button on its purchase event; none for a purchase found already sent.
+  const checkoutId = useRef<string | null>(null);
   /** The split bought the item: its purchase event, at the item's whole price, with the MANA that paid part of it. */
   const reportSold = (hash: string, record: SplitHold) => {
     const agreed = terms.current?.mixed ?? null;
     const base = funnelLineOf({ asset: line.asset, listing: line.listing ?? {}, display: line.display, provenance: line.provenance ?? {}, quantity: 1, seen: terms.current?.offer ?? offer ?? line.seen ?? null });
     const sold = { ...base, priceCredits: agreed ? creditsCeil(agreed.priceCents) : base.priceCredits, priceMana: manaAmount(agreed?.manaWei ?? record.sale?.gapWei) };
-    void reportPurchaseCompleted({ lines: [sold], paymentType: "credits_and_mana", transactionHash: hash });
+    void reportPurchaseCompleted({ checkoutId: checkoutId.current ?? newCheckoutId(), lines: [sold], paymentType: "credits_and_mana", transactionHash: hash });
   };
   const [phase, setPhase] = useState<CombinedPhase>({ kind: "review" });
   const guard = useRef(createSpendGuard());
@@ -499,6 +501,7 @@ export function useCombinedBuy({
 
   async function start() {
     if (busy) return;
+    checkoutId.current = newCheckoutId();
     // This press's token: the one before (if any) is revoked.
     const review = attempts.begin();
     confirmed.current = review;

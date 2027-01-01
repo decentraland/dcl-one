@@ -110,7 +110,7 @@ export function transition(group: GroupProgress, event: GroupEvent, now: number 
   }
 }
 
-export function newCheckout(account: string, groups: CartGroup[], now: number = Date.now(), id?: string): PurchaseState {
+export function newCheckout(account: string, groups: CartGroup[], now: number = Date.now(), id?: string, checkoutId?: string): PurchaseState {
   return {
     id: id ?? `${account.toLowerCase()}:${now}`,
     account: account.toLowerCase(),
@@ -125,6 +125,7 @@ export function newCheckout(account: string, groups: CartGroup[], now: number = 
       failure: null,
       updatedAt: now,
       attempts: 0,
+      ...(checkoutId ? { checkoutId } : {}),
     })),
   };
 }

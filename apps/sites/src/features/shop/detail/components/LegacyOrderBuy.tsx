@@ -70,7 +70,7 @@ import { CHECKING_FEE, useWalletFee, WalletFeeNote } from "./WalletFee";
 import { ManaPurchaseSteps, movedTo, purchaseFrame, purchaseOf, purchaseStatus, type PurchaseUnderWay } from "./ManaPurchaseSteps";
 import type { LegacyOrderRef } from "@shop/detail/api";
 import { landCategoryOf } from "@shop/land/contracts";
-import { heldManaRate, manaUsd, reportPurchaseCompleted, reportPurchaseEnded, reportPurchaseStopped, tokenLine, useBuyWindowOpened } from "../../market/lib/funnelEvents";
+import { heldManaRate, manaUsd, newCheckoutId, reportPurchaseCompleted, reportPurchaseEnded, reportPurchaseStopped, tokenLine, useBuyWindowOpened } from "../../market/lib/funnelEvents";
 
 export type LegacyOrderBuyProps = {
   name: string;
@@ -228,9 +228,11 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   }
   useLeaveHold(busy);
 
+  // Names this press of the buy button on its purchase events; none for a purchase found already sent.
+  const checkoutId = useRef<string | null>(null);
   function bought(hash: string) {
     setPhase({ kind: "success", txHash: hash });
-    void reportPurchaseCompleted({ lines: [sold()], paymentType: "mana", transactionHash: hash });
+    void reportPurchaseCompleted({ checkoutId: checkoutId.current ?? newCheckoutId(), lines: [sold()], paymentType: "mana", transactionHash: hash });
     // The order spent MANA: the balances, the token and the buyer's lists are read again.
     invalidateAfterPurchase(qc, { contractAddress, tokenId });
     if (buyer.current && confirmBought({ kind: "token", contractAddress, tokenId, hash, tradeId: null }, buyer.current, chainId)) {
@@ -244,6 +246,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   async function buy(paid?: Step, paying?: Eip1193Provider, exit?: Exit) {
     const from = paying ?? provider;
     if (!ready || !mana.covers || fee.short || fee.reading || seller.reading || !from || busy || !wallet.account) return;
+    checkoutId.current = newCheckoutId();
     const spender = LEGACY_MARKETPLACE[chainId]?.address ?? null;
     setPhase(purchaseOf({ name, price, chainId, spender: spender ?? order.marketplaceAddress, paysToAuthorize: paid === "approval" }));
     let sent: string | null = null;
@@ -292,7 +295,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           return ended({ kind: "unknown", step, relayed: true });
         }
         if (earlierUntold(e)) return ended({ kind: "error", busy: true, message: e.message });
-        if (e instanceof MetaTransactionError || noFundsForFee(e)) void reportPurchaseStopped(e);
+        if (e instanceof MetaTransactionError || noFundsForFee(e)) void reportPurchaseStopped(e, undefined, checkoutId.current);
         if (e instanceof MetaTransactionError) return ended({ kind: "error", message: relayFailure(e, step) });
         if (noFundsForFee(e)) return ended({ kind: "error", message: `You don't have enough ${gasTokenSymbol(chainId)} for the network fee. Nothing was bought.` });
       }
@@ -302,7 +305,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       if (failure.kind === "error") {
         fee.reread();
         stopBuying(token, asked.buyer);
-        void reportPurchaseStopped(e);
+        void reportPurchaseStopped(e, undefined, checkoutId.current);
       }
       setPhase(failure.kind === "error" ? failure : { ...failure, look: () => lookAtPurchase(failure, asked) });
       if (failure.kind === "pending") {
@@ -327,7 +330,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
         // A transaction that failed on chain still paid its fee.
         fee.reread();
         if (buyer.current) stopBuying(token, buyer.current);
-        if (confirming.kind === "pending") void reportPurchaseEnded("reverted");
+        if (confirming.kind === "pending") void reportPurchaseEnded("reverted", undefined, checkoutId.current);
         setPhase({ kind: "error", message: endedText(confirming.kind, end) });
       } else if (confirming.kind === "pending") bought(confirming.txHash);
       // The purchase itself is the buyer's to confirm again: the listing may have changed while the approval confirmed. Its
