@@ -973,8 +973,8 @@ pub(super) async fn scheduled_pass(
     pass_within(pool, rpc, net, ctx, REPLAY_BUDGET).await
 }
 
-/// Folds one window, then the next at once while the inputs reach past it and
-/// `budget` has not run out. A window without the lease ends in an error. A
+/// Folds one window, then the next at once while [`run_pass`] has more to do
+/// and `budget` has not run out. A window without the lease ends in an error. A
 /// provider error after a finished window ends the pass without one: the next
 /// pass meets it in its first window, so the retry wait grows only while no
 /// window finishes.
@@ -1004,6 +1004,7 @@ fn provider_failed(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         cause.is::<crate::chain_index::rpc::RpcError>()
             || cause.is::<crate::http::jsonrpc::RpcError>()
+            || cause.is::<tokio::time::error::Elapsed>()
     })
 }
 
@@ -1246,7 +1247,8 @@ async fn prepare(
     }))
 }
 
-/// Folds one window; whether the inputs reach past it.
+/// Folds one window; whether the inputs, or the ledger that the latest sales
+/// still miss, reach past it.
 async fn run_pass(
     pool: &PgPool,
     rpc: &Rpc<'_>,
@@ -1430,7 +1432,7 @@ async fn run_pass(
         )).bind(net.db_name()).bind(to).execute(&mut *tx).await?;
     }
     // After every write of the window, the token repairs included. A table
-    // behind the ledger (an upgrade, a rebuild) catches up a window a pass.
+    // behind the ledger (an upgrade, a rebuild) catches up as the windows run.
     let last_sale_to = to.min(last_sale_through.saturating_add(last_sale::WINDOW_BLOCKS));
     last_sale::advance(&mut tx, net, last_sale_through, last_sale_to, mana).await?;
     last_sale_through = last_sale_through.max(last_sale_to);
@@ -1593,13 +1595,32 @@ async fn run_pass(
             .handle([net.db_name(), reason])
             .increment(1);
     }
-    Ok(to < start.common)
+    Ok(to < start.common || last_sale_through < to)
 }
 
 /// Whether `$1` has a collection created by its nft walk's last block time
 /// that the walk has no watch for (`sale_fold::inputs`).
 const UNDISCOVERED_SQL: &str = "SELECT coalesce((SELECT min(m.created_at) FROM shop.nft_watch_missing m WHERE m.network = $1) \
      <= (SELECT n.last_block_time FROM shop.chain_cursor n WHERE n.indexer = 'nft' AND n.network = $1), false)";
+
+#[cfg(test)]
+mod provider_failure_tests {
+    use anyhow::Context as _;
+
+    #[tokio::test]
+    async fn evidence_that_times_out_is_a_provider_failure() {
+        let late = tokio::time::timeout(std::time::Duration::ZERO, std::future::pending::<()>());
+        let error = late
+            .await
+            .context("sales accounting evidence timed out")
+            .unwrap_err();
+        assert!(super::provider_failed(&error));
+        // The write phase past the same deadline.
+        assert!(!super::provider_failed(&anyhow::anyhow!(
+            "sales accounting pass timed out"
+        )));
+    }
+}
 
 #[cfg(test)]
 mod undiscovered_tests {

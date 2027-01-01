@@ -1383,3 +1383,46 @@ async fn the_retry_checks_read_their_pending_indexes_not_the_ledger() {
     drop(conn);
     db.drop().await;
 }
+
+/// A latest-sales table to refill takes its windows back to back.
+#[tokio::test]
+async fn the_latest_sales_refill_in_one_scheduled_pass() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let net = ChainNet::Matic;
+    // Past one refill window of 5,000,000 blocks.
+    let first = Deployments::mainnet(net).start + 6_000_000;
+    let chain = FakeChain::new(first + 54, vec![], 1000, 100);
+    let url = serve(chain.clone()).await;
+    let st = state_over(db.pool.clone(), &url, index_settings(100, 100), false);
+    let rpc = Rpc::at(&st.http, &url);
+    seed(&db.pool, &chain, first, 50).await;
+    let jobs = crate::jobs::Jobs::new();
+    let ctx = crate::market::market_tests::job_ctx(&jobs).await;
+    let tip = first as i64 + 50;
+    // About 25 windows of 250,000 blocks: more than one pass on a slow machine.
+    for _ in 0..10 {
+        sale_fold::scheduled_pass(&db.pool, &rpc, net, &ctx)
+            .await
+            .unwrap();
+        if published(&db.pool).await == (tip, true) {
+            break;
+        }
+    }
+    assert_eq!(published(&db.pool).await, (tip, true));
+    sqlx::query("UPDATE shop.sale_publication SET last_sale_through = NULL")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sale_fold::scheduled_pass(&db.pool, &rpc, net, &ctx)
+        .await
+        .unwrap();
+    let through: Option<i64> =
+        sqlx::query_scalar("SELECT last_sale_through FROM shop.sale_publication")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(through, Some(tip));
+    db.drop().await;
+}
