@@ -8,6 +8,8 @@ import { sameAddress } from "@shop/model/address";
 import { isEthereum, type ChainId } from "@shop/model/chain";
 import { ERC721_ABI } from "@shop/market/lib/contracts";
 import { isMyLand } from "@shop/land/my-land";
+import { landNetwork } from "@shop/land/contracts";
+import { isHeldByRentals, isRentalExecuted, isRentalOpen } from "@shop/land/rentalTerms";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { epochMs } from "../../land/format";
 import { lookAtReceipt } from "../components/useTxWatch";
@@ -17,7 +19,7 @@ import { tokenKey } from "../store/cancelledOffers";
 import { ITEMS_PAGE_SIZE } from "@shop/discovery/lib/itemsGrid";
 import { decodeTokenId } from "@shop/detail/lib/token-id";
 import { mintedTokens, type ChainReader } from "@web-core/shop-rpc";
-import { confirmMinted, CONFIRMED_FOR_MS, forgetPurchases, forgetSent, leftHere, purchasesArrived, sentStands, updatePurchase, usePurchases, useSent, type ItemLook, type Purchase } from "./confirmed-sales";
+import { confirmMinted, CONFIRMED_FOR_MS, forgetPurchases, forgetRented, forgetSent, leftHere, purchasesArrived, rentedStands, sentStands, updatePurchase, usePurchases, useRented, useSent, type ItemLook, type Purchase, type RentedHere } from "./confirmed-sales";
 
 const FIRST_READ_MS = 3_000;
 const LAST_READ_MS = 30_000;
@@ -273,6 +275,54 @@ export function useSentAway(account: string | null, only: Token | null = null, r
     };
   }, [account, asked, qc, key]);
   return (token) => leftHere(all, token, account);
+}
+
+/** Whether a read of the LAND has the rental: the Rentals contract holds it, and the listing it took isn't open any more. */
+const hasRental = ({ nft, rental }: NftResult, rented: RentedHere): boolean =>
+  isHeldByRentals(nft) && !!rental && (!isRentalOpen(rental) || (rented.listing !== null && rental.id !== rented.listing));
+
+/** The LAND as it is once rented: with the Rentals contract, off sale, and its listing taken by the account. */
+function asRented(read: NftResult, rented: RentedHere): NftResult {
+  const { nft, rental } = read;
+  const taken = isRentalOpen(rental) && (rented.listing === null || rental!.id === rented.listing);
+  const its = taken ? { ...rental!, status: "executed" as const, tenant: rented.account, startedAt: rented.sentAt, rentedDays: rented.days } : isRentalExecuted(rental) && sameAddress(rental!.tenant, rented.account) ? rental : null;
+  return { nft: { ...nft, owner: landNetwork(nft.chainId).rentals, activeOrderId: null, openRentalId: null }, order: null, rental: its };
+}
+
+/**
+ * A LAND's page with what `account` rented of it here, while its reads don't have it. It is read again (`reread`) more and more
+ * apart until they do. Past `until` only the chain says that it still stands: that the Rentals contract holds the LAND. A hidden
+ * page asks for nothing.
+ */
+export function useRentedHere(read: NftResult | null, account: string | null, reread: () => Promise<void>): NftResult | null {
+  const rented = useRented(read?.nft ?? null, account);
+  const arrived = !!read && !!rented && hasRental(read, rented);
+  const latest = useRef(reread);
+  latest.current = reread;
+  useEffect(() => {
+    if (!rented) return;
+    if (arrived) return forgetRented(rented);
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const next = (wait: number) => {
+      timer = setTimeout(async () => {
+        if (document.hidden) return next(FIRST_READ_MS);
+        if (Date.now() < rented.until) await said(latest.current());
+        else {
+          const owner = await said(ownerNow(rented));
+          if (!live) return;
+          return owner !== null && isHeldByRentals({ chainId: rented.chainId, owner }) ? rentedStands(rented) : forgetRented(rented);
+        }
+        if (live) next(Math.min(Math.max(wait, FIRST_READ_MS / 2) * 2, LAST_READ_MS, Math.max(rented.until - Date.now(), 0)));
+      }, wait);
+    };
+    next(rented.standing === "unchecked" ? 0 : FIRST_READ_MS);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [rented, arrived]);
+  return useMemo(() => (read && rented?.standing === "done" && !arrived ? asRented(read, rented) : read), [read, rented, arrived]);
 }
 
 const boughtToken = (account: string, token: Token) => ({

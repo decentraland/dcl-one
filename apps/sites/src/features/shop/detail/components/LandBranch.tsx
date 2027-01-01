@@ -81,9 +81,11 @@ import { useTradesAfterSignIn, useTradesOnEthereum } from "../../market/emailTra
 import { useEthereumPay, useSendsOnEthereum } from "../lib/useEthereumPay";
 import { useEthereumByEmail } from "../../market/ethereum/capability";
 import { BoughtTokenNote } from "../../market/components/BoughtNotice";
-import { useArrivals, useSentAway } from "../../market/lib/arrivals";
+import { useArrivals, useRentedHere, useSentAway } from "../../market/lib/arrivals";
 import { useReadAgain, useRedraw } from "../../market/lib/readAgain";
-import { boughtHere, usePurchases } from "../../market/lib/confirmed-sales";
+import { boughtHere, confirmRented, usePurchases } from "../../market/lib/confirmed-sales";
+import { rentMined } from "../../market/ethereum/persisted";
+import { rentKey } from "../../market/ethereum/venue";
 import { useEthereumAfterSignIn, useSignerAway } from "../../market/signerAway";
 import { useReadOnClose } from "../lib/useReadOnClose";
 import backIcon from "./landbranch-assets/onBack.png";
@@ -93,7 +95,7 @@ import plazaIcon from "./landbranch-assets/plaza.svg";
 import roadIcon from "./landbranch-assets/road.svg";
 import districtIcon from "./landbranch-assets/district.svg";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
-import { invalidateShopQueries, primeShopQuery } from "@shop/discovery/queryCache";
+import { invalidateShopQueries, primeShopQuery, rereadShopQueries } from "@shop/discovery/queryCache";
 import { nodeMapImage } from "@web-core/thumbnail";
 import "./landbranch.css";
 import "./landpdp.css";
@@ -208,7 +210,8 @@ export default function LandBranch({ contractAddress: rawContract, tokenId, view
   const listing = useShopQuery(listingRead.key, listingRead.fetcher, { staleMs: 0 });
   // Held while a purchase's dialog is open (SaleRentBox).
   const [held, setHeld] = useState(false);
-  useReadAgain(account ?? null, [nftRead, listingRead], held, useRedraw());
+  const redraw = useRedraw();
+  useReadAgain(account ?? null, [nftRead, listingRead], held, redraw);
   // Whether it has no sale is known only once the listings have answered too.
   const unlisted = !!listingRead.key && !!listing.data && !listing.isFetching && !listing.error;
   const read = useMemo(() => withOpenOrder(nft.data ?? null, listing.data ?? null), [nft.data, listing.data]);
@@ -236,7 +239,22 @@ export default function LandBranch({ contractAddress: rawContract, tokenId, view
     if (moved && !sameAddress(moved.nft.owner, account)) primeShopQuery(nftRead.key, moved);
   });
   const sent = theirs && left(latest.nft);
-  const result = useMemo(() => (latest && sent ? { ...latest, nft: { ...latest.nft, owner: "" }, order: null, rental: null } : latest), [latest, sent]);
+  // A rent an email account sent from here, and left before it was told that it confirmed.
+  const chainId = latest?.nft.chainId;
+  useEffect(() => {
+    if (!account || chainId === undefined) return;
+    const mined = rentMined(account, rentKey(chainId, contractAddress, tokenId));
+    if (mined) confirmRented({ contractAddress, tokenId, chainId }, { listing: null, days: mined.days, sentAt: mined.sentAt }, account, mined.minedAt);
+  }, [account, chainId, contractAddress, tokenId]);
+  const shown = useRentedHere(latest, account ?? null, async () => {
+    if (await rereadShopQueries(() => new AbortController(), [nftRead, listingRead])) redraw();
+  });
+  const result = useMemo(() => {
+    if (!shown) return null;
+    if (sent) return { ...shown, nft: { ...shown.nft, owner: "" }, order: null, rental: null };
+    // No sale of its owner's can go through while the Rentals contract holds it.
+    return shown.order && isHeldByRentals(shown.nft) ? { ...shown, order: null } : shown;
+  }, [shown, sent]);
   const tiles = useShopQuery(["atlas-tiles"], (signal) => (loadTiles ? loadTiles(signal) : fetchTiles({ signal })), { staleMs: 5 * 60_000 });
   const category = landCategoryOf(contractAddress)?.category ?? "parcel";
   useSeo({ title: result?.nft.name || (nft.isLoading ? null : category === "estate" ? "Estate" : "Parcel") });
