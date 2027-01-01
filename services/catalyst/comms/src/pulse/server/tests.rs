@@ -2442,6 +2442,7 @@ mod metrics_traffic;
 mod population;
 mod scene_animation;
 mod scene_listener;
+mod send_path;
 mod sender_time;
 mod socket_errors;
 

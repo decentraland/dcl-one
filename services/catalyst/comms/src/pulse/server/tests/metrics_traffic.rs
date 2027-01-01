@@ -380,7 +380,8 @@ async fn drain_cycles_are_recorded_for_non_empty_flushes_only() {
             message: Some(server_message::Message::PlayerLeft(PlayerLeft {
                 subject_id: 2,
             })),
-        },
+        }
+        .into(),
         mode: PacketMode::Reliable,
     }];
     server.flush(&mut transports, outbox).await.unwrap();
@@ -564,7 +565,7 @@ async fn sent_messages_are_counted_by_type_on_both_send_paths() {
             &mut transports,
             vec![OutgoingMessage {
                 target: slot,
-                message: message(2),
+                message: message(2).into(),
                 mode: PacketMode::Reliable,
             }],
         )
@@ -603,7 +604,8 @@ async fn a_message_is_counted_by_type_only_when_its_transport_takes_it() {
             message: Some(server_message::Message::PlayerLeft(PlayerLeft {
                 subject_id: 2,
             })),
-        },
+        }
+        .into(),
         mode: PacketMode::Reliable,
     };
 
