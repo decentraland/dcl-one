@@ -52,7 +52,7 @@ import { maskBatch, maskBudget, restoreMasks, tradesMasks, withMaskChecks } from
 import { emailFailure } from "./lib/email-failure.mts";
 import { measureRun, finishVisitor, finishMeasurements, endActingStep, endsWatch } from "./lib/timing.mts";
 import { capAmoy, capMaskFees } from "./lib/fees.mts";
-import { forecast, forecastText, leavesOut, type Asked } from "./lib/forecast.mts";
+import { forecast, forecastText, leavesOut, type Asked, planned } from "./lib/forecast.mts";
 import { accountOf, pickedBy, type Picks } from "./lib/levels.mts";
 import { PRICE } from "./lib/plan.mts";
 import { dearNow, lines, modeOf, turns, whyStop, type Mode } from "./lib/mode.mts";
@@ -240,7 +240,8 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
   const roles = o.gas && scenario.sends === "both" ? { a: "is on the other side of it", b: "is on the other side of it", ...scenario.roles } : scenario.roles;
   const third = o.gas || (scenario.localOnly && !scenario.sends) ? scenario.third : undefined;
   const names = (["a", "b"] as const).filter((x) => roles[x]);
-  const keys = { a: scenario.newcomer ? generatePrivateKey() : scenario.creator ? o.keys.third! : o.keys.a, b: o.keys.b };
+  const keys = { a: scenario.newcomer ? generatePrivateKey() : scenario.creator ? o.keys.third! : o.keys.a, b: scenario.otherBuyer ? o.keys.a : o.keys.b };
+  if (scenario.otherBuyer && !scenario.creator) throw new Error("the other buyer is free only when the creator sells");
   const address = (key: Hex) => privateKeyToAccount(key).address;
   if (scenario.email && o.gas) {
     if (!o.paidEmail || o.price !== "1" || on !== SEPOLIA || o.holds || spent !== 0) throw new Error("email-plan-invalid");
@@ -302,12 +303,12 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
     const creatorAddress = ["UC-02i", "UC-22d", "UC-24c"].includes(scenario.id) && o.keys.third ? address(o.keys.third) : undefined;
     const context: Context = { creatorAddress, creatorReads: creatorAddress && scenario.id !== "UC-02i" ? (list, search) => signedGet(o.keys.third!, `${origin}/builder-api/v1/${creatorAddress.toLowerCase()}/${list}${search}`) : undefined, worldLocal: o.local, localPurchase, ...purchaseBudget(scenario.id, o.gas ? emailGuard?.budget : undefined), expected: check?.expected, parcels: o.parcels, walletA: address(o.keys.a), grantsPort: o.grantsPort, gas: o.gas, a, b, ...(c ? { third: c } : {}), known, sites: origin, chain, item: o.item, price: o.price, topup: o.topup };
     if (scenario.id === "UC-05f" && o.gas && !o.holds && !b.mail && !b.wallet.holds &&
-        b.key === o.keys.b && b.address === address(o.keys.b) && b.wallet.address.toLowerCase() === b.address.toLowerCase()) {
+        b.key === keys.b && b.address === addresses.b && b.wallet.address.toLowerCase() === b.address.toLowerCase()) {
       const email = tellsAt();
       context.notice = {
         email,
-        read: item => readItemNotice(origin, o.configuredOrigin, b.address, o.keys.b, item, email),
-        clear: item => clearItemNotice(origin, o.configuredOrigin, b.address, o.keys.b, item),
+        read: item => readItemNotice(origin, o.configuredOrigin, b.address, keys.b, item, email),
+        clear: item => clearItemNotice(origin, o.configuredOrigin, b.address, keys.b, item),
       };
     }
     if (scenario.id === "UC-32h" && o.gas && !o.holds && !a.mail && a.key === o.keys.a && a.address === address(o.keys.a)) {
@@ -468,8 +469,13 @@ async function eachOf<T>(items: T[], limit: number, work: (item: T, n: number) =
 /** Says what `scenarios` would send with `--spend-gas`, and leaves it in a file. */
 async function tellsPlan(asked: Asked, scenarios: Scenario[], runs: string, simulations: Setup["simulations"], skipped: Omitted[]): Promise<boolean> {
   const would: Scenario[] = [];
+  asked = { ...asked, wallets: planned(scenarios, asked.wallets) };
   for (const s of scenarios) {
     if (s === PREFLIGHT) throw new Error("--plan is for use cases");
+    if (s.otherBuyer && scenarios.length > 1) {
+      skipped.push({ id: s.id, title: s.title, why: "its B is another wallet: plan it by itself" });
+      continue;
+    }
     if (isJourney(s)) continue;
     const why = await simulations.pending(s, true) ?? await hatsBlocked(s.id, asked.origin, asked.third, asked.at.Amoy.chain) ?? await leavesOut(s, asked);
     if (why) skipped.push({ id: s.id, title: s.title, why });

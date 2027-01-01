@@ -156,7 +156,12 @@ export function monitor(t: Pins, chain: ChainClient, maxGwei = 70, siteAt = chec
       // Wait for the read node, never submit or repeat the call here.
       need(typeof r.blockNumber === "bigint" && digest.test(r.blockHash) && BigInt(r.blockHash) !== 0n, "receipt block");
       const { verify } = await readsFor(r.blockNumber);
-      const tx = await verify(() => chain.getTransaction({ hash }));
+      const tx = await verify(async () => {
+        const found = await chain.getTransaction({ hash });
+        // A node that is behind can have it without its block.
+        if (found.blockNumber === null) throw Object.assign(new Error("still pending"), { name: "TransactionNotFoundError" });
+        return found;
+      });
       need(tx.blockNumber === r.blockNumber && tx.blockHash === r.blockHash, "transaction block");
       await verify(() => canonical(r.blockNumber, r.blockHash));
       need(r.transactionHash === hash && r.status === "success" && tx.hash === hash && tx.chainId === 80002 &&

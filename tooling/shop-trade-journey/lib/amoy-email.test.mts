@@ -291,10 +291,10 @@ test("preflight checks the node, site, nonce, bytecode, funds, gas and permissio
 });
 
 test("receipt reconciliation requires the exact confirmed call, payer, nonce and permissions", async () => {
-  const check = async (tx = {}, receipt = {}, advance = true, unanswered = 0) => {
+  const check = async (tx = {}, receipt = {}, advance = true, unanswered = 0, pending = 0) => {
     const t = pins();
     const seen: string[] = [];
-    let head = 6n, nonceReads = 0, asked = 0, looked = 0;
+    let head = 6n, nonceReads = 0, asked = 0, looked = 0, behind = 0;
     const chain = {
       getBlockNumber: async () => head++, getBlock: async () => ({ number: 7n, hash: code }),
       chain: { id: 80002 }, getChainId: async () => 80002, getBalance: async () => 0n,
@@ -306,6 +306,7 @@ test("receipt reconciliation requires the exact confirmed call, payer, nonce and
       },
       getTransaction: async () => {
         if (looked++ < unanswered) throw Object.assign(new Error("no answer"), { name: ["TransactionNotFoundError", "HttpRequestError", "TimeoutError"][(looked - 1) % 3] });
+        if (behind++ < pending) return { blockNumber: null, blockHash: null };
         return { blockNumber: 7n, blockHash: code, from: t.relay, to: AMOY.mana, hash, input: "0x12", value: 0n, chainId: 80002, ...tx };
       },
       readContract: async ({ functionName, address, args, blockNumber }: { functionName: string; address: Hex; args: Hex[]; blockNumber: bigint }) => {
@@ -327,11 +328,13 @@ test("receipt reconciliation requires the exact confirmed call, payer, nonce and
     assert.equal(proof.costWei, "6");
     assert.equal(proof.nonces.mana, 1);
     assert.equal(nonceReads, 2);
-    assert.deepEqual([asked, looked], [unanswered + 1, unanswered + 1]);
+    assert.deepEqual([asked, looked], [unanswered + 1, unanswered + pending + 1]);
   };
   await check();
   // A read that the endpoint doesn't answer is asked again. One that never answers ends the run, and a wrong answer isn't asked twice.
   await check({}, {}, true, 3);
+  // Another node can have the transaction before it has its block.
+  await check({}, {}, true, 0, 2);
   await assert.rejects(check({}, {}, true, 1000), { name: "HttpRequestError" });
   for (const change of [{ blockHash: undefined }, { blockHash: hash }, { blockNumber: null }, { from: account }, { input: "0x13" }, { to: other }, { value: 1n }, { chainId: 1 }])
     await assert.rejects(check(change));
@@ -1624,6 +1627,8 @@ test("a paid run releases its lock only when it settled or sent nothing", async 
       ["login of another account", false, false, "blocked — login account"],
       ["login once", true, false, "passed"],
       ["chain silent at login", true, false, "passed"],
+      ["page closes, then no check", false, false, "blocked"],
+      ["chain silent, then no code", false, false, "blocked — isolated email login"],
       ["lost reply", false, true, "reconcile — no relay reply for revoke"],
       ["wrong balance", false, true, "reconcile"],
       ["stopped while the relay sends", false, true, "reconcile — unexpected request"],
@@ -1638,7 +1643,7 @@ test("a paid run releases its lock only when it settled or sent nothing", async 
           check: async (start = true) => {
             const { Refused } = await import("./amoy-limits.mts");
             if (start && (mode === "gas" || mode === "gas at login" && logins)) throw new Refused("gas price");
-            if (start && mode === "chain silent at login" && logins === 1) throw Object.assign(new Error("502"), { name: "HttpRequestError" });
+            if (start && mode.startsWith("chain silent") && logins === 1) throw Object.assign(new Error("502"), { name: "HttpRequestError" });
             if (!start && mode === "wrong balance") throw new Refused("MANA balance");
           },
         };
@@ -1677,8 +1682,11 @@ test("a paid run releases its lock only when it settled or sent nothing", async 
         const login = async (_mail: unknown, check: (address: Hex, session: string) => Promise<void>) => {
           logins++;
           if (mode === "login" || mode === "login once" && logins === 1) throw new Error("no code 123456 for tests+amoy@example.com");
+          if (mode === "chain silent, then no code" && logins === 2) throw new Error("no code came to the inbox in 120 s");
+          if (mode === "page closes, then no check" && logins === 2) return { address: from, storage: undefined };
           // The browser hides why a request was cut.
           await check(mode === "login of another account" ? zeroAddress : from, "session").catch(() => { throw new Error("the page never got an answer"); });
+          if (mode === "page closes, then no check") throw new Error("the page closed");
           return { address: from, storage: undefined };
         };
         const env = { E2E_AMOY_CASE: file, E2E_INBOX_ADDRESS: "tests@example.com", E2E_INBOX_USER: "tests", E2E_INBOX_PASSWORD: "example", E2E_INBOX_HOST: "mail.example.com" };
@@ -1690,11 +1698,12 @@ test("a paid run releases its lock only when it settled or sent nothing", async 
         assert.ok(String(last.error ?? last.notes.at(-1) + " passed").includes(says), mode + ": " + (last.error ?? last.notes.at(-1)));
         assert.equal(existsSync(join(claimed, "amoy-pending")), locked, mode);
         if (mode === "stopped while the relay sends") assert.equal(report.actions.revoke.hash, hash);
-        assert.equal(closed, !mode.startsWith("gas") && !["login", "login of another account"].includes(mode), mode);
+        assert.equal(closed, !mode.startsWith("gas") && !["login", "login of another account", "chain silent, then no code", "page closes, then no check"].includes(mode), mode);
         // A failed login is tried once more, and says why without the address or the code. A failed check ends the run.
-        assert.equal(logins, mode === "gas" ? 0 : ["login", "login once", "chain silent at login"].includes(mode) ? 2 : 1, mode);
-        assert.equal(JSON.stringify(report).split("Login failed: another error, Error").length - 1, mode === "login" ? 2 : mode === "login once" ? 1 : 0, mode);
-        assert.equal(JSON.stringify(report).split("Login failed: the check of the account and the chain got no answer").length - 1, Number(mode === "chain silent at login"), mode);
+        assert.equal(logins, mode === "gas" ? 0 : ["login", "login once", "chain silent at login", "chain silent, then no code", "page closes, then no check"].includes(mode) ? 2 : 1, mode);
+        assert.equal(JSON.stringify(report).split("Login failed: another error, Error").length - 1, mode === "login" ? 2 : ["login once", "page closes, then no check"].includes(mode) ? 1 : 0, mode);
+        assert.equal(JSON.stringify(report).split("Login failed: the check of the account and the chain got no answer").length - 1, Number(mode.startsWith("chain silent")), mode);
+        assert.equal(JSON.stringify(report).split("Login failed: the sign-in code did not arrive").length - 1, Number(mode === "chain silent, then no code"), mode);
         assert.ok(!/123456|@example/.test(JSON.stringify(report)), mode);
         // Neither a pass nor a block makes the attempt available again.
         await assert.rejects(run(), mode);
