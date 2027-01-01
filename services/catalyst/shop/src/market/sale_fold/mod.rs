@@ -26,6 +26,39 @@ use crate::chain_index::rpc::{BlockHeader, Rpc};
 // The input decoder version is independent of how public sales are derived.
 pub(super) const PUBLICATION_VERSION: i32 = 5;
 
+/// Checkout providers, cross-chain executors and Credits managers that take a
+/// token before handing it to its buyer.
+const CUSTODY_BUYERS: [&str; 10] = [
+    "0xed038688ecf1193f8d9717eb3930f0bf0d745cb4",
+    "0xcb9bd5acd627e8fccf9eb8d4ba72aeb1cd8ff5ef",
+    "0x4a598b7ec77b1562ad0df7dc64a162695ce4c78a",
+    "0xab88cd272863b197b48762ea283f24a13f6586dd",
+    "0xea749fd6ba492dbc14c24fe8a3d08769229b896c",
+    "0xad6cea45f98444a922a2b4fe96b8c90f0862d2f4",
+    "0xa1691afad71b9a92d329f1a95c39d3077d8f2f5f",
+    "0x037566bc90f85e76587e1b07f9184585f09c1420",
+    "0x6a03991dfa9d661ef7ad3c6f88b31f16e5a282cf",
+    "0xe9f961e6ded4e1476bbee4faab886d63a2493eb9",
+];
+
+/// Recipient of a custody buyer's first transfer of sale asset `a` after its sale, in the same block.
+/// LAND and Estate transfers are in `land_authz.authz_event`.
+macro_rules! custody_recipient {
+    () => {
+        "(SELECT t.recipient FROM (
+    SELECT n.log_index,n.to_address AS recipient FROM shop.nft_event n
+      WHERE n.network=a.network AND n.contract_address=a.contract_address AND n.token_id=a.token_id
+        AND n.block_number=a.block_number AND n.kind='transfer' AND n.from_address=a.beneficiary
+        AND n.log_index>a.log_index
+    UNION ALL
+    SELECT l.log_index,l.account FROM land_authz.authz_event l
+      WHERE a.network='ethereum' AND l.token_address=a.contract_address AND l.token_id=a.token_id
+        AND l.block_number=a.block_number AND l.kind='transfer' AND l.from_address=a.beneficiary
+        AND l.log_index>a.log_index) t
+    ORDER BY t.log_index LIMIT 1)"
+    };
+}
+
 const ADMISSION_REFUSALS: dcl_metrics::CounterFamily<2> = dcl_metrics::CounterFamily::new(
     "catalyst_shop_sales_admission_refusals_total",
     "Sales reads refused a network's publication, by the check that refused it.",
@@ -1279,25 +1312,45 @@ async fn run_pass(
         last_sale::remove_changed(&mut tx, net, &removed_mana).await?;
         receipt_asset_changes.extend(removed_mana);
     }
+    // Sales folded before their hand-off was indexed, or before the address was listed.
+    let custody_days = sqlx::query_scalar::<_, i64>(concat!(
+        "SELECT DISTINCT e.block_time/86400*86400
+        FROM shop.sale_asset a JOIN shop.sale_execution e USING(network,block_number,log_index)
+        WHERE a.network=$1 AND a.buyer=ANY($2) AND a.price>0 AND a.beneficiary=a.buyer
+          AND a.block_number<=$3 AND ",
+        custody_recipient!(),
+        " IS NOT NULL"
+    ))
+    .bind(net.db_name())
+    .bind(&CUSTODY_BUYERS[..])
+    .bind(to)
+    .fetch_all(&mut *tx)
+    .await?;
+    days.extend(custody_days);
     days.sort_unstable();
     days.dedup();
-    // These checkout providers take custody before delivery. Preserve the
-    // immediate beneficiary and the payment sender alongside the public buyer.
-    let corrected_buyers: bool = sqlx::query_scalar("WITH delivered AS (
-        SELECT a.block_number,a.log_index,a.ordinal,
-          (SELECT n.to_address FROM shop.nft_event n WHERE n.network=a.network AND n.contract_address=a.contract_address
-            AND n.token_id=a.token_id AND n.block_number=a.block_number AND n.kind='transfer'
-            AND n.from_address=a.beneficiary AND n.log_index>a.log_index ORDER BY n.log_index LIMIT 1) AS recipient
-        FROM shop.sale_asset a JOIN shop.sale_execution e USING(network,block_number,log_index)
-        WHERE a.network=$1 AND e.block_time/86400*86400=ANY($2) AND a.beneficiary=ANY($3)),
+    // Custody buyers take the token before delivery. Preserve the immediate
+    // beneficiary and the payment sender alongside the public buyer.
+    let corrected_buyers: bool = sqlx::query_scalar(concat!(
+        "WITH delivered AS (
+            SELECT a.block_number,a.log_index,a.ordinal,",
+        custody_recipient!(),
+        " AS recipient
+            FROM shop.sale_asset a JOIN shop.sale_execution e USING(network,block_number,log_index)
+            WHERE a.network=$1 AND e.block_time/86400*86400=ANY($2) AND a.beneficiary=ANY($3)),
         updated AS (
             UPDATE shop.sale_asset a SET buyer=d.recipient FROM delivered d WHERE a.network=$1
               AND (a.block_number,a.log_index,a.ordinal)=(d.block_number,d.log_index,d.ordinal)
               AND d.recipient IS NOT NULL AND a.buyer IS DISTINCT FROM d.recipient
             RETURNING a.block_number)
-        SELECT EXISTS(SELECT FROM updated WHERE block_number<=$4)")
-        .bind(net.db_name()).bind(&days).bind(&["0xed038688ecf1193f8d9717eb3930f0bf0d745cb4","0xea749fd6ba492dbc14c24fe8a3d08769229b896c"][..])
-        .bind(from).fetch_one(&mut *tx).await?;
+        SELECT EXISTS(SELECT FROM updated WHERE block_number<=$4)"
+    ))
+    .bind(net.db_name())
+    .bind(&days)
+    .bind(&CUSTODY_BUYERS[..])
+    .bind(from)
+    .fetch_one(&mut *tx)
+    .await?;
     rollups(&mut tx, net, &days).await?;
     // A v5 writer still serves and folds this publication. If it appended or
     // corrected sales since our last pass, its day rollups can contain zeros.
