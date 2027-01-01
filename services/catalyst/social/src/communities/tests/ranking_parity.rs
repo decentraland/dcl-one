@@ -224,9 +224,11 @@ async fn ranking_event_handlers_preserve_clamps_receipts_fanout_and_atomic_retri
 async fn local_event_ends_use_occurrence_receipts_local_attendees_and_the_tracking_boundary() {
     let _serial = ranking::ENDED_SCAN_TESTS.lock().await;
     use chrono::Duration;
-    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+    // The event ending tests count every ended event of the shared database.
+    let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
         return;
     };
+    let rig = Rig::with_pool(Settings::for_tests(), State::explore_for_tests, pool).await;
     let owner = wallet();
     let id = rig.community(&owner, false).await;
     let now = chrono::Utc::now().naive_utc();
