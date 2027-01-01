@@ -188,7 +188,7 @@ class FinancialMigrationCases:
         rental_id = '11111111-1111-1111-1111-111111111111'
         period_id = '22222222-2222-2222-2222-222222222222'
         rental_stage = self.financial_stage(self.financial_step('signatures-server', 'rentals'))
-        rental_row = f"""INSERT INTO stage VALUES ('{rental_id}','asset',1,'ethereum',1,'2027-01-01',
+        rental_row = f"""INSERT INTO stage VALUES ('{rental_id}','asset',1,'ethereum',1,'2099-01-01',
             ARRAY['0','0','0'],'signature','contract','executed','target',1,NULL,
             '2026-01-01','2026-11-01',NULL,'lessor','old-tenant');"""
         rental_load = (folder / 'rentals.load.sql').read_text()
@@ -743,7 +743,7 @@ class FinancialMigrationCases:
         old, new = '11111111-1111-1111-1111-111111111111', '33333333-3333-3333-3333-333333333333'
 
         def row(rental_id, signature, status, updated):
-            return (f"INSERT INTO stage VALUES ('{rental_id}','asset',1,'ethereum',1,'2027-01-01',ARRAY['0','0','0'],"
+            return (f"INSERT INTO stage VALUES ('{rental_id}','asset',1,'ethereum',1,'2099-01-01',ARRAY['0','0','0'],"
                     f"'{signature}','contract','{status}','target',NULL,NULL,'2026-01-01','{updated}',NULL,'lessor',NULL);")
         self.sql(db, stage + row(old, 'sig-old', 'open', '2026-01-01') + load)
         # The replacement is first in the batch, as a cursor on (updated_at, id) can order it.
@@ -764,7 +764,7 @@ class FinancialMigrationCases:
         rental_id = '11111111-1111-1111-1111-111111111111'
 
         def row(status, updated):
-            return (f"INSERT INTO stage VALUES ('{rental_id}','asset',1,'ethereum',1,'2027-01-01',ARRAY['0','0','0'],"
+            return (f"INSERT INTO stage VALUES ('{rental_id}','asset',1,'ethereum',1,'2099-01-01',ARRAY['0','0','0'],"
                     f"'sig','contract','{status}','target',NULL,NULL,'2026-01-01','{updated}',NULL,'lessor',NULL);")
         self.sql(db, stage + row('open', '2026-01-01') + load)
         self.sql(db, "UPDATE signatures.rentals SET status='cancelled', cancel_reason='expired', updated_at='2026-01-02';")
@@ -786,7 +786,7 @@ class FinancialMigrationCases:
         rental_id = '11111111-1111-1111-1111-111111111111'
 
         def run(status, updated, rent="NULL,NULL,'2026-01-01','{updated}',NULL,'lessor',NULL"):
-            self.sql(db, stage + f"INSERT INTO stage VALUES ('{rental_id}','asset',1,'ethereum',1,'2027-01-01',"
+            self.sql(db, stage + f"INSERT INTO stage VALUES ('{rental_id}','asset',1,'ethereum',1,'2099-01-01',"
                      f"ARRAY['0','0','0'],'sig','contract','{status}','target'," + rent.format(updated=updated)
                      + ');' + load)
 
@@ -860,7 +860,7 @@ class FinancialMigrationCases:
         first, second = '11111111-1111-1111-1111-111111111111', '33333333-3333-3333-3333-333333333333'
 
         def row(rental_id, signature, updated):
-            return (f"INSERT INTO stage VALUES ('{rental_id}','asset',1,'ethereum',1,'2027-01-01',ARRAY['0','0','0'],"
+            return (f"INSERT INTO stage VALUES ('{rental_id}','asset',1,'ethereum',1,'2099-01-01',ARRAY['0','0','0'],"
                     f"'{signature}','contract','open','target',NULL,NULL,'2026-01-01','{updated}',NULL,'lessor',NULL);")
         self.sql(db, stage + row(first, 'sig-1', '2026-01-01') + row(second, 'sig-2', '2026-02-01') + load)
         self.assertEqual(self.sql(db, 'SELECT id FROM signatures.rentals;\n').strip(), second)
@@ -883,7 +883,7 @@ class FinancialMigrationCases:
         def row(rental_id, kind, updated, signature='sig', status=None, tenant="'tenant'", days='NULL',
                 started='NULL', chosen='NULL'):
             # A listing has a future expiration; a sync-made row the epoch and created_at = updated_at.
-            expiration = "'2027-01-01'" if kind == 'real' else "'1970-01-01'"
+            expiration = "'2099-01-01'" if kind == 'real' else "'1970-01-01'"
             status = status or 'executed'
             created = "'2026-01-01 10:00:00.123456'" if kind == 'real' else f"'{updated}'"
             return (f"INSERT INTO stage VALUES ('{rental_id}','asset',1,'ethereum',1,{expiration},ARRAY['0','0','0'],"
@@ -1018,7 +1018,7 @@ class FinancialMigrationCases:
                 # As the node's own posting writes it: a future expiration, under an id of its own.
                 self.sql(db, f"""INSERT INTO signatures.rentals (id, contract_address, token_id, network, chain_id,
                     expiration, nonces, signature, rental_contract_address, status, created_at, updated_at)
-                    VALUES ('{self.OTHER}','asset',1,'ethereum',1,'2027-01-01',ARRAY['0','0','0'],'sig','contract',
+                    VALUES ('{self.OTHER}','asset',1,'ethereum',1,'2099-01-01',ARRAY['0','0','0'],'sig','contract',
                     'executed','2026-01-01','2026-01-01');
                     INSERT INTO signatures.rental_listings (id, lessor) VALUES ('{self.OTHER}','lessor');""")
                 load(row(self.REAL if kind == 'real' else self.SYNC, kind, '2026-02-01'))
@@ -1074,7 +1074,7 @@ class FinancialMigrationCases:
             INSERT INTO metadata VALUES ('0xasset-1', 'parcel', 'p', 1, false, NULL, '2026-01-01', '2026-01-01');
             -- A listing, and a later row the sync made for its rent.
             INSERT INTO rentals VALUES
-              ('{self.REAL}', '0xasset-1', 'ETHEREUM', 1, '2027-01-01', 'sig-a', ARRAY['0','0','0'], '1', '0xASSET',
+              ('{self.REAL}', '0xasset-1', 'ETHEREUM', 1, '2099-01-01', 'sig-a', ARRAY['0','0','0'], '1', '0xASSET',
                '0xvenue', 'claimed', NULL, 7, NULL, '2026-01-01 10:00:00.123456', '2026-03-01 10:00:00.5', '2026-02-01'),
               ('{self.SYNC}', '0xasset-1', 'ETHEREUM', 1, '1970-01-01', 'sig-a', ARRAY['0','0','0'], '1', '0xASSET',
                '0xvenue', 'executed', NULL, NULL, NULL, '2026-02-01', '2026-02-01', '2026-02-01'),
@@ -1180,7 +1180,7 @@ class FinancialMigrationCases:
         self.sql(src, f"""
             INSERT INTO marketplace.trades
             SELECT md5(n::text)::uuid, 'polygon', 137, '0xa'||n, '0xb'||n, '{{}}',
-                   '{signer}', 'bid', '2027-01-01', '2026-01-01', 'c', '2026-01-01'::date+n, NULL
+                   '{signer}', 'bid', '2099-01-01', '2026-01-01', 'c', '2026-01-01'::date+n, NULL
             FROM generate_series(1,8) n;
             INSERT INTO marketplace.trade_assets
             SELECT md5('first'||n)::uuid, md5(n::text)::uuid, 'sent', 1, '{contract}', NULL, '', '2026-01-02'
@@ -1199,7 +1199,7 @@ class FinancialMigrationCases:
             INSERT INTO shop.trades (id, network, chain_id, signature, hashed_signature, checks, signer, type,
               expires_at, effective_since, created_at)
             VALUES (md5('local')::uuid,'polygon',137,'0xaa','0xbb','{{}}','{signer}','bid',
-                    '2027-01-01','2026-01-01','2026-01-02');
+                    '2099-01-01','2026-01-01','2026-01-02');
             INSERT INTO shop.trade_assets (id,trade_id,direction,asset_type,contract_address)
             VALUES (md5('second6')::uuid,md5('local')::uuid,'sent',4,'{contract}');
             INSERT INTO shop.trade_assets_item VALUES (md5('second6')::uuid,'9');
@@ -1227,10 +1227,10 @@ class FinancialMigrationCases:
         signer, contract = '0x' + 'a' * 40, '0x' + 'b' * 40
         self.sql(src, f"""
             INSERT INTO marketplace.trades VALUES ('{trade}', 'polygon', 137, '0xABC', '0xDEF', '{{}}',
-              '{signer.upper().replace('0X', '0x')}', 'public_item_order', '2027-01-01', '2026-01-01', 'c', '2026-01-02',
+              '{signer.upper().replace('0X', '0x')}', 'public_item_order', '2099-01-01', '2026-01-01', 'c', '2026-01-02',
               '0x{'C' * 64}');
             INSERT INTO marketplace.trades VALUES ('{other}', 'polygon', 137, '0x123', '0x456', '{{}}',
-              '{signer}', 'bid', '2027-01-01', '2026-01-01', 'c', '2026-01-02', '0xnot-a-digest');
+              '{signer}', 'bid', '2099-01-01', '2026-01-01', 'c', '2026-01-02', '0xnot-a-digest');
             INSERT INTO marketplace.trade_assets VALUES
               ('{sent}', '{trade}', 'sent', 1, '{contract}', '{signer}', '0x', '2026-01-02'),
               ('{received}', '{trade}', 'received', 4, '{contract}', '{signer}', '', '2026-01-02');
@@ -1239,7 +1239,7 @@ class FinancialMigrationCases:
             INSERT INTO marketplace.trade_assets_erc20 VALUES ('{sent}', 1000000000000000000), ('{other_sent}', 1);
             INSERT INTO marketplace.trade_assets_item VALUES ('{received}', '7');
             INSERT INTO marketplace.coupons VALUES ('{coupon}', 'polygon', 137, '{signer}', '0x01', '0x02', '0x03',
-              '{contract}', '{contract}', '{{}}', 1, 100000, '0x04', ARRAY['{contract}'], '2026-01-01', '2027-01-01',
+              '{contract}', '{contract}', '{{}}', 1, 100000, '0x04', ARRAY['{contract}'], '2026-01-01', '2099-01-01',
               '2026-01-01');
             INSERT INTO marketplace.coupon_state VALUES ('{coupon}', 3, false, false, '2026-01-05');""")
         # The trades mirror already copied the trade, with assets under its own ids; the node read the
@@ -1248,7 +1248,7 @@ class FinancialMigrationCases:
             INSERT INTO shop.trades (id, network, chain_id, signature, hashed_signature, checks, signer, type,
               expires_at, effective_since, created_at, mirrored_from, mirrored_at)
             VALUES ('{trade}', 'polygon', 137, '0xabc', '0xdef', '{{}}', '{signer}', 'public_item_order',
-              '2027-01-01', '2026-01-01', '2026-01-02', 'upstream', '2026-01-03');
+              '2099-01-01', '2026-01-01', '2026-01-02', 'upstream', '2026-01-03');
             INSERT INTO shop.trade_assets (trade_id, direction, asset_type, contract_address)
               VALUES ('{trade}', 'sent', 1, '{contract}');""")
         env = {'MARKETPLACE_SERVER_DATABASE_URL': self.url(src), 'TARGET_DATABASE_URL': self.url(tgt)}
