@@ -694,9 +694,13 @@ async fn a_staged_drpc_ring_uses_the_configured_call_lifetime() {
     assert!(crate::shared::test_wait::until(async || sub.staged_candidate().is_some()).await);
     backdate(ctx.db(), id, 61_000).await;
     tokio::time::pause();
+    // Keep the clock at 61 seconds while the delivery guard reads PostgreSQL.
+    // Runner load must not consume the guard's one-second SQL deadline.
+    let hold = crate::shared::test_wait::hold_paused_clock();
     tokio::time::advance(Duration::from_secs(61)).await;
-    tokio::time::resume();
     assert_eq!(next_update(&mut updates).await, ring);
+    drop(hold);
+    tokio::time::resume();
     drop((updates, state));
     database.drop().await;
 }
