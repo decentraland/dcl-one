@@ -281,10 +281,13 @@ export function useSentAway(account: string | null, only: Token | null = null, r
 const hasRental = ({ nft, rental }: NftResult, rented: RentedHere): boolean =>
   isHeldByRentals(nft) && !!rental && (!isRentalOpen(rental) || (rented.listing !== null && rental.id !== rented.listing));
 
-/** The LAND as it is once rented: with the Rentals contract, off sale, and its listing taken by the account. */
+/**
+ * The LAND as it is once rented: with the Rentals contract, off sale, and its listing taken by the account. One that contract
+ * held already may be a rental extended, whose days follow an end this read doesn't have: no end is told then.
+ */
 function asRented(read: NftResult, rented: RentedHere): NftResult {
   const { nft, rental } = read;
-  const taken = isRentalOpen(rental) && (rented.listing === null || rental!.id === rented.listing);
+  const taken = !isHeldByRentals(nft) && isRentalOpen(rental) && (rented.listing === null || rental!.id === rented.listing);
   const its = taken ? { ...rental!, status: "executed" as const, tenant: rented.account, startedAt: rented.sentAt, rentedDays: rented.days } : isRentalExecuted(rental) && sameAddress(rental!.tenant, rented.account) ? rental : null;
   return { nft: { ...nft, owner: landNetwork(nft.chainId).rentals, activeOrderId: null, openRentalId: null }, order: null, rental: its };
 }

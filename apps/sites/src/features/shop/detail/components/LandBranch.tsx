@@ -84,7 +84,7 @@ import { BoughtTokenNote } from "../../market/components/BoughtNotice";
 import { useArrivals, useRentedHere, useSentAway } from "../../market/lib/arrivals";
 import { useReadAgain, useRedraw } from "../../market/lib/readAgain";
 import { boughtHere, confirmRented, usePurchases } from "../../market/lib/confirmed-sales";
-import { rentMined } from "../../market/ethereum/persisted";
+import { rentMined, rentUnderWay } from "../../market/ethereum/persisted";
 import { rentKey } from "../../market/ethereum/venue";
 import { useEthereumAfterSignIn, useSignerAway } from "../../market/signerAway";
 import { useReadOnClose } from "../lib/useReadOnClose";
@@ -239,12 +239,24 @@ export default function LandBranch({ contractAddress: rawContract, tokenId, view
     if (moved && !sameAddress(moved.nft.owner, account)) primeShopQuery(nftRead.key, moved);
   });
   const sent = theirs && left(latest.nft);
-  // A rent an email account sent from here, and left before it was told that it confirmed.
+  // A rent an email account sent from here, and left before it was told that it confirmed: its records say so, now or later.
   const chainId = latest?.nft.chainId;
   useEffect(() => {
     if (!account || chainId === undefined) return;
-    const mined = rentMined(account, rentKey(chainId, contractAddress, tokenId));
-    if (mined) confirmRented({ contractAddress, tokenId, chainId }, { listing: null, days: mined.days, sentAt: mined.sentAt }, account, mined.minedAt);
+    const key = rentKey(chainId, contractAddress, tokenId);
+    let told: number | null = null;
+    /** Whether one is still on its way. */
+    const look = () => {
+      const mined = rentMined(account, key);
+      if (mined && mined.sentAt !== told) confirmRented({ contractAddress, tokenId, chainId }, { listing: null, days: mined.days, sentAt: mined.sentAt }, account, mined.minedAt);
+      told = mined?.sentAt ?? null;
+      return rentUnderWay(account, key);
+    };
+    if (!look()) return;
+    const timer = setInterval(() => {
+      if (!document.hidden && !look()) clearInterval(timer);
+    }, RENT_LOOK_MS);
+    return () => clearInterval(timer);
   }, [account, chainId, contractAddress, tokenId]);
   const shown = useRentedHere(latest, account ?? null, async () => {
     if (await rereadShopQueries(() => new AbortController(), [nftRead, listingRead])) redraw();
@@ -622,6 +634,9 @@ function LandActivity({
 /** An Estate with no parcels. The registry doesn't transfer one: a purchase or an offer on it can only fail. */
 const hasNoLand = (land: LandNftData): boolean => land.kind === "estate" && land.size === 0;
 const NO_LAND_LINE = "This Estate has no parcels, so it can't be bought or receive offers.";
+
+/** How often an open page looks at the records of a rent on its way. They are this browser's: nothing is asked of the network. */
+const RENT_LOOK_MS = 3_000;
 
 /** Why a LAND the Rentals contract holds takes no offers, in the sale box and the activity alike. */
 const HELD_OFFERS_LINE = "Offers open again once this LAND is back from its rental.";

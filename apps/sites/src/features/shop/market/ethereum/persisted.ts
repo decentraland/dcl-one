@@ -74,6 +74,9 @@ export function rentMined(account: string, key: string, records: RecordStore = p
   return mined ? { days: daysOf(mined)!, sentAt: mined.sentAt, minedAt: mined.settledAt! } : null;
 }
 
+/** Whether a rent of that LAND the account sent is still on its way, by its records. */
+export const rentUnderWay = (account: string, key: string, records: RecordStore = pageRecords): boolean => withDays(recordsOf(records.show(account), key)).some(unresolved);
+
 /** A rent's steps that carry the days they were sent for (only its rent step does). */
 const withDays = (records: readonly SendRecord[]) => records.filter((r) => r.days !== undefined && /^\d+$/.test(r.days));
 const newestOf = (records: readonly SendRecord[]) => records.reduce<SendRecord | null>((last, r) => (last === null || r.sentAt >= last.sentAt ? r : last), null);

@@ -137,6 +137,32 @@ describe("the page of a LAND on sale and for rent, which the account rented here
     page();
     await asRented();
     expect(await box()).toHaveTextContent("Currently not listed for sale");
+    // That is for an owner who claimed it back.
+    expect(screen.queryByText(/is still in the Rentals contract/)).toBeNull();
+  });
+
+  describe("when it extended the rental it had", () => {
+    const DAY = 86_400_000;
+    const held = (rental: object): Row => ({ ...rentedRow(), rental });
+
+    it("should give no end of its own while the reads only have the listing it took", async () => {
+      served = held(listing(BOOK.land));
+      rent({ days: 30 });
+      page();
+      await asRented();
+      expect(await box()).toHaveTextContent("Currently not listed for sale");
+      expect(await box()).not.toHaveTextContent("until");
+      expect(screen.queryByText(/is still in the Rentals contract/)).toBeNull();
+    });
+
+    it("should show the end the server has while that is the one from before", async () => {
+      served = held(listing(BOOK.land, { id: "rental-0", status: "executed", tenant: TENANT, startedAt: Date.now() - 10 * DAY, rentedDays: 30 }));
+      rent({ days: 30 });
+      page();
+      await asRented();
+      const end = new Date(Date.now() + 20 * DAY).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
+      expect(await box()).toHaveTextContent(`You are renting this parcel until ${end}.`);
+    });
   });
 
   it.each([
@@ -297,6 +323,35 @@ describe("the page of a LAND on sale and for rent, which the account rented here
       expect(await box()).toHaveTextContent("You are renting this parcel until");
       await pass(CONFIRMED_FOR_MS - 30_000);
       await onSale();
+    });
+
+    it("should show it as rented once its records have it mined, with the page already open", async () => {
+      const sent = record({ outcome: undefined, settledAt: undefined, block: undefined });
+      // One from before, long over.
+      const old = record({ hash: `0x${"cd".repeat(32)}`, nonce: 2, sentAt: Date.now() - 3 * 86_400_000, settledAt: Date.now() - 3 * 86_400_000 });
+      records.write(TENANT, [old, sent]);
+      page();
+      await onSale();
+      await pass(6_000);
+      await onSale();
+      records.write(TENANT, [old, { ...sent, outcome: "success", block: "9", settledAt: Date.now() }]);
+      await pass(3_000);
+      await asRented();
+      // And it looks no more.
+      const shows = vi.mocked(pageRecords.show).mock.calls.length;
+      await pass(60_000);
+      expect(vi.mocked(pageRecords.show).mock.calls.length).toBe(shows);
+    });
+
+    it("should go on offering it when the one on its way fails with the page open", async () => {
+      const sent = record({ outcome: undefined, settledAt: undefined, block: undefined });
+      records.write(TENANT, [sent]);
+      page();
+      await onSale();
+      records.write(TENANT, [{ ...sent, outcome: "reverted", block: "9", settledAt: Date.now() }]);
+      await pass(6_000);
+      await onSale();
+      expect(sessionStorage.getItem(KEY)).toBeNull();
     });
 
     it.each<[string, Partial<SendRecord> | (() => Partial<SendRecord>)]>([
