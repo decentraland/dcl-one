@@ -44,6 +44,13 @@ export function isCodeLimit(err: unknown): boolean {
   return err instanceof Error && err.name === "ThirdwebError" && (err as { status?: unknown }).status === 429;
 }
 
+/** A request that got no answer: thirdweb's, or a plain fetch's, which Chrome, Safari and Firefox each word their way. */
+export function isLostConnection(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if ((err as { unreachable?: unknown }).unreachable === true) return true;
+  return err.message === "Failed to fetch" || err.message === "Load failed" || err.message.toLowerCase().includes("network");
+}
+
 function isSignatureUnsupported(err: unknown): boolean {
   const code = failure(err).code;
   return code === 4200 || code === -32601;

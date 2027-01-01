@@ -10,7 +10,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ClipboardEvent, t
 import emailIcon from "./assets/email.svg?url";
 import welcomeBackground from "./assets/custom-welcome-background.webp?url";
 import { t, type CopyKey } from "./copy";
-import { isCodeLimit, LOADING_STATES, type ConnectionState } from "./flow";
+import { isCodeLimit, isLostConnection, LOADING_STATES, type ConnectionState } from "./flow";
 import styles from "./LoginModals.module.css";
 
 export function Spinner({ className }: { className?: string }) {
@@ -208,14 +208,10 @@ function countdown(seconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-function isNetworkError(err: unknown): boolean {
-  return err instanceof Error && (err.message === "Failed to fetch" || err.message.toLowerCase().includes("network"));
-}
-
 /** Upstream's wording for a failed call: the network notice, a known reason, or the service's own text. */
 function apiError(err: unknown, fallback: CopyKey, known: [string, CopyKey][] = []): string {
   const raw = err instanceof Error ? err.message : "";
-  if (isNetworkError(err)) return t("email_login_modal.network_error");
+  if (isLostConnection(err)) return t("email_login_modal.network_error");
   const hit = known.find(([pattern]) => raw.toLowerCase().includes(pattern));
   if (hit) return t(hit[1]);
   return raw || t(fallback);
@@ -279,7 +275,7 @@ export function EmailLoginModal({
         await verify(code);
       } catch (err) {
         const message = apiError(err, "email_login_modal.invalid_or_expired", [["failed to verify", "email_login_modal.failed_verify"]]);
-        setError({ message, invalidCode: !isNetworkError(err) });
+        setError({ message, invalidCode: !isLostConnection(err) });
         setShake(true);
         focusOnReady.current = OTP_LENGTH - 1;
       } finally {

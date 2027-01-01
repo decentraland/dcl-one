@@ -14,7 +14,7 @@ import { EmailLoginModal } from "./LoginModals";
 import LoginPage from "./LoginPage";
 import type { ConnectionOption } from "./options";
 import { signInKindFor } from "@/data/lib/auth/signin-kind";
-import { ThirdwebError } from "@/data/lib/auth/thirdweb/api";
+import { ThirdwebError, ThirdwebUnreachableError } from "@/data/lib/auth/thirdweb/api";
 import { dclLogoUrl as sitesLogo } from "@dcl/one-ui";
 
 vi.hoisted(() => {
@@ -70,6 +70,8 @@ function installWallet(answer: (req: Request) => unknown) {
   return calls;
 }
 
+const NO_CONNECTION = "Unable to connect. Please check your internet connection and try again.";
+const LOST_CONNECTIONS = ["Failed to fetch", "Load failed", "NetworkError when attempting to fetch resource."];
 const TOO_MANY_CODES = "You've asked for too many codes. Wait 5 minutes and try again.";
 const MAGIC_KEY = "pk_example123";
 
@@ -245,6 +247,30 @@ describe("the sign-in page", () => {
       });
       expect(auth.startEmailSignIn).toHaveBeenCalledTimes(3);
       expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(LOST_CONNECTIONS)("words a lost connection as one on a resend and on a code check: %s", async (wording) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      page();
+      await openCodeModal();
+      await waitForResend();
+      auth.startEmailSignIn.mockRejectedValueOnce(new ThirdwebUnreachableError(`thirdweb request failed: ${wording}`));
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Resend Code" }));
+      });
+      expect(screen.getByRole("alert").textContent).toBe(NO_CONNECTION);
+      for (const step of ["thirdweb", "sign"]) {
+        auth.verifyEmailSignIn.mockRejectedValueOnce(new ThirdwebUnreachableError(`${step} request failed: ${wording}`));
+        await act(async () => {
+          fireEvent.change(screen.getByLabelText("Digit 1 of 6"), { target: { value: "123456" } });
+        });
+        expect(screen.getByRole("alert").textContent).toBe(NO_CONNECTION);
+        expect(screen.getByLabelText("Digit 1 of 6").hasAttribute("aria-invalid")).toBe(false);
+      }
     } finally {
       vi.useRealTimers();
     }
@@ -705,6 +731,23 @@ describe("the sign-in page", () => {
     });
     expect(auth.startEmailSignIn).toHaveBeenCalledTimes(2);
     expect(screen.getByTestId("email-login-modal")).toBeTruthy();
+  });
+
+  it.each(LOST_CONNECTIONS)("words a lost connection as one when a code is asked for: %s", async (wording) => {
+    page();
+    for (const lost of [new ThirdwebUnreachableError(`thirdweb request failed: ${wording}`), new TypeError(wording)]) {
+      auth.startEmailSignIn.mockRejectedValueOnce(lost);
+      await openCodeModal();
+      expect(screen.getByRole("alert").textContent).toBe(NO_CONNECTION);
+    }
+  });
+
+  it("does not blame the connection when the site can't ask for codes", async () => {
+    const reason = "Sign-in is temporarily unavailable (no thirdweb client id configured).";
+    auth.startEmailSignIn.mockRejectedValueOnce(new ThirdwebError(reason, 0));
+    page();
+    await openCodeModal();
+    expect(screen.getByRole("alert").textContent).toBe(reason);
   });
 
   it("tells too many codes by the status, not by the text", async () => {

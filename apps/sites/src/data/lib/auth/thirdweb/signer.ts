@@ -4,6 +4,7 @@ import { SignProxyOkSchema } from "@web-core/auth/thirdwebSchema";
 import { LOGIN_CHAIN_ID } from "./config";
 import {
   ThirdwebError,
+  ThirdwebUnreachableError,
   type Eip712TypedData,
   type ThirdwebAuthResult,
 } from "./api";
@@ -26,9 +27,8 @@ async function proxySign(body: Record<string, unknown>): Promise<string> {
       body: JSON.stringify(body),
     });
   } catch (err) {
-    throw new ThirdwebError(
+    throw new ThirdwebUnreachableError(
       `sign request failed: ${(err as Error)?.message ?? "network error"}`,
-      0,
     );
   }
   const text = await res.text();

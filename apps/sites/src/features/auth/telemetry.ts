@@ -51,6 +51,7 @@ export function authErrorCategory(error: unknown): AuthErrorCategory {
     name?: unknown;
     message?: unknown;
     status?: unknown;
+    unreachable?: unknown;
   };
   if (failure.code === 4001 || failure.code === "ACTION_REJECTED") return "user_rejected";
   if (failure.code === -32002) return "pending_request";
@@ -59,9 +60,10 @@ export function authErrorCategory(error: unknown): AuthErrorCategory {
   if (failure.name === "TimeoutError") return "timeout";
   // thirdweb's own text for too many codes doesn't say so.
   if (failure.name === "ThirdwebError" && failure.status === 429) return "rate_limited";
+  if (failure.unreachable === true) return "network";
   const text = (typeof error === "string" ? error : typeof failure.message === "string" ? failure.message : "").toLowerCase();
   if (/user (rejected|denied|cancell?ed)|rejected the request|access_denied/.test(text)) return "user_rejected";
-  if (/failed to fetch|network|offline|internet connection/.test(text)) return "network";
+  if (/failed to fetch|load failed|network|offline|internet connection/.test(text)) return "network";
   if (/timed? ?out/.test(text)) return "timeout";
   if (/too many|rate limit/.test(text)) return "rate_limited";
   if (/expired/.test(text)) return "expired";

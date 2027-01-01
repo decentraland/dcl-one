@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setIdentity } from "@/data/lib/auth/session";
-import { ThirdwebError } from "@/data/lib/auth/thirdweb/api";
+import { ThirdwebError, ThirdwebUnreachableError } from "@/data/lib/auth/thirdweb/api";
 
 vi.hoisted(() => {
   // The resend test calls the clock's `use*` helpers, which React Refresh's transform signs like hooks.
@@ -141,7 +141,7 @@ describe("the sign-in page's events", () => {
 
   it.each([
     ["too many codes", new ThirdwebError("Failed to send OTP", 429)],
-    ["a lost connection", new ThirdwebError("thirdweb request failed: Failed to fetch", 0)],
+    ["a lost connection", new ThirdwebUnreachableError("thirdweb request failed: Failed to fetch")],
   ])("reports each refused request for a code once, where it happened: %s", async (_case, refused) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {

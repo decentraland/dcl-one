@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ThirdwebError } from "@/data/lib/auth/thirdweb/api";
+import { ThirdwebError, ThirdwebUnreachableError } from "@/data/lib/auth/thirdweb/api";
 
 import { authTracker } from "./telemetry";
 
@@ -97,11 +97,16 @@ describe("authTracker", () => {
   it.each(["Error sending verification code", "Error resending OTP"] as const)("sends '%s' with its category only", (context) => {
     const tracker = authTracker("sid-1");
     tracker.loginError(new ThirdwebError("Failed to send OTP to jane.doe@example.com", 429), context);
-    tracker.loginError(new ThirdwebError("thirdweb request failed: Failed to fetch", 0), context);
+    for (const wording of ["Failed to fetch", "Load failed", "NetworkError when attempting to fetch resource."]) {
+      tracker.loginError(new ThirdwebUnreachableError(`thirdweb request failed: ${wording}`), context);
+    }
+    tracker.loginError(new ThirdwebUnreachableError("thirdweb request failed: worded some other way"), context);
+    tracker.loginError(new ThirdwebError("Sign-in is temporarily unavailable (no thirdweb client id configured).", 0), context);
     tracker.loginError(new ThirdwebError("Failed to send OTP", 500), context);
     expect(tracks()).toEqual([
       ["Login Error", { error: "rate_limited", context }],
-      ["Login Error", { error: "network", context }],
+      ...Array.from({ length: 4 }, () => ["Login Error", { error: "network", context }]),
+      ["Login Error", { error: "unknown", context }],
       ["Login Error", { error: "unknown", context }],
     ]);
     const raw = JSON.stringify(bodies);
