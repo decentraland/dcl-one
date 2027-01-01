@@ -36,6 +36,7 @@ fn links() -> Links {
         shop_url: BASE.into(),
         assets_url: "https://node.test/notifications/assets/email".into(),
         preferences_url: "https://decentraland.org/account".into(),
+        item_images: None,
     }
 }
 
@@ -1198,10 +1199,27 @@ async fn an_alert_for_an_item_off_sale_again_waits_for_its_next_return() {
     assert_eq!(request, "pending");
 
     observe(3).await;
-    let summary = run_pass(&r.pool, r.mailer.as_ref(), &links())
+    let stored = format!(
+        "{}/urn:x:5/thumbnail",
+        crate::market::collections_fold::IMAGE_BASE
+    );
+    sqlx::query("UPDATE shop.items SET image = $2 WHERE contract_address = $1")
+        .bind(&c)
+        .bind(stored)
+        .execute(&r.pool)
         .await
         .unwrap();
+    let links = Links {
+        item_images: Some("https://node.test".into()),
+        ..links()
+    };
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), &links).await.unwrap();
     assert_eq!(summary.sent, 1, "{summary:?}");
+    assert_eq!(
+        r.mailer.sent.lock().last().unwrap().1.image.as_deref(),
+        Some("https://node.test/lambdas/collections/contents/urn:x:5/thumbnail"),
+        "the picture is on the configured catalyst"
+    );
 }
 
 /// The item's return can commit between the look that found it off sale and the skip: the
@@ -1313,6 +1331,43 @@ async fn the_watcher_baselines_first_and_notifies_the_next_on_sale_transition() 
         .execute(&r.pool)
         .await
         .unwrap();
+}
+
+/// A flagged item is announced to nobody: neither an alert queued before the
+/// flag nor a return to sale under it, and clearing the flag is no return.
+/// The request stays pending for the item's next one.
+#[tokio::test]
+async fn a_flagged_item_is_not_announced_and_neither_is_the_end_of_its_flag() {
+    let Some(r) = rig(true).await else { return };
+    let c = contract();
+    subscribe(&r, &r.buyer, &c, "5", "one@example.com").await;
+    let observe = async |available: i64| {
+        seed_item(&r.pool, &c, "5", available, true).await;
+        watch_pass(&r.pool).await.unwrap();
+        run_pass(&r.pool, r.mailer.as_ref(), &links())
+            .await
+            .unwrap()
+            .sent
+    };
+    observe(0).await;
+    seed_item(&r.pool, &c, "5", 3, true).await;
+    watch_pass(&r.pool).await.unwrap();
+    assert_eq!(outbox_rows(&r.pool, &c).await, [("pending".into(), 0)]);
+    crate::market::moderation::tests::flag(&r.pool, "matic", &c, "item", "5").await;
+    assert_eq!(observe(3).await, 0, "queued before the flag");
+    assert_eq!(outbox_rows(&r.pool, &c).await.len(), 1);
+
+    assert_eq!((observe(0).await, observe(3).await), (0, 0), "under it");
+    crate::market::moderation::tests::clear(&r.pool, &c).await;
+    assert_eq!(observe(3).await, 0, "the flag's end");
+    assert_eq!(outbox_rows(&r.pool, &c).await.len(), 1);
+    assert_eq!(notices(&r.pool, &c).await.len(), 1);
+
+    assert_eq!(
+        (observe(0).await, observe(3).await),
+        (0, 1),
+        "its next return"
+    );
 }
 
 /// The inbox tells a subscriber once per return, beside the one email, and

@@ -189,7 +189,7 @@ pub fn teleport_player(
             // The parcel can't be applied now: it would resolve against the parcel grid of the
             // realm being left.
             debug!("teleport -> {to:?} in {realm}");
-            *realm_target = match to {
+            let target = match to {
                 Some(parcel) => RealmInitialLocation::Parcel {
                     parcel,
                     spawn_point,
@@ -197,7 +197,8 @@ pub fn teleport_player(
                 None => RealmInitialLocation::Base { spawn_point },
             };
             // answered once the realm is actually set (or failed, keeping the player where they are)
-            commands.send_event(ChangeRealmEvent {
+            commands.send_event(ChangeRealmEvent::Request {
+                target,
                 new_realm: realm,
                 content_server_override: None,
                 response,
@@ -231,6 +232,7 @@ pub fn teleport_player(
 
         debug!("teleport -> none");
         *realm_target = RealmInitialLocation::None;
+        commands.send_event(ChangeRealmEvent::KeepLocalLanding);
 
         response.send(Ok(()));
         info!("teleported to {to}");
@@ -971,6 +973,31 @@ mod tests {
     }
 
     #[test]
+    fn a_bake_landing_stays_at_the_camera_despite_a_distant_spawn() {
+        let camera = Vec3::new(8.0, 0.0, -8.0);
+        let (mut world, player) = landing(
+            None,
+            Some((
+                None,
+                spawn_points(serde_json::json!([{
+                    "default": true,
+                    "position": { "x": 8, "y": 160, "z": 8 }
+                }])),
+            )),
+        );
+        world.entity_mut(player).insert((
+            Transform::from_translation(camera),
+            OutOfWorld {
+                landing: Landing::Stay(camera),
+            },
+        ));
+        world.run_system_once(handle_out_of_world).unwrap();
+        let player = world.entity(player);
+        assert!(!player.contains::<OutOfWorld>());
+        assert_eq!(player.get::<Transform>().unwrap().translation, camera);
+    }
+
+    #[test]
     fn a_reload_hold_keeps_the_facing_whatever_a_spawn_point_asks() {
         let stood = Vec3::new(5.0, 7.0, -6.0);
         let (mut world, player) = landing(
@@ -1619,7 +1646,21 @@ mod tests {
     }
 
     fn realm_changes(app: &App) -> usize {
-        app.world().resource::<Events<ChangeRealmEvent>>().len()
+        app.world()
+            .resource::<Events<ChangeRealmEvent>>()
+            .iter_current_update_events()
+            .filter(|event| matches!(event, ChangeRealmEvent::Request { .. }))
+            .count()
+    }
+
+    fn requested_landing(app: &App) -> &RealmInitialLocation {
+        let changes = app.world().resource::<Events<ChangeRealmEvent>>();
+        let Some(ChangeRealmEvent::Request { target, .. }) =
+            changes.iter_current_update_events().last()
+        else {
+            panic!("expected a realm request");
+        };
+        target
     }
 
     #[test]
@@ -1671,6 +1712,10 @@ mod tests {
         assert_eq!(landing_spawn_point(&app, player), Some(None));
         assert_eq!(
             *app.world().resource::<RealmInitialLocation>(),
+            RealmInitialLocation::None
+        );
+        assert_eq!(
+            *requested_landing(&app),
             RealmInitialLocation::Parcel {
                 parcel: IVec2::new(3, 4),
                 spawn_point: Some("door".to_owned()),
@@ -1691,8 +1736,11 @@ mod tests {
             landing_spawn_point(&app, player),
             Some(Some("roof".to_owned()))
         );
-        // the realm change's landing is given up with its name, so its failing later has
-        // nothing of the local landing to clear
+        let changes = app.world().resource::<Events<ChangeRealmEvent>>();
+        assert!(matches!(
+            changes.iter_current_update_events().last(),
+            Some(ChangeRealmEvent::KeepLocalLanding)
+        ));
         assert_eq!(
             *app.world().resource::<RealmInitialLocation>(),
             RealmInitialLocation::None
@@ -1713,6 +1761,10 @@ mod tests {
 
         assert_eq!(
             *app.world().resource::<RealmInitialLocation>(),
+            RealmInitialLocation::None
+        );
+        assert_eq!(
+            *requested_landing(&app),
             RealmInitialLocation::Base {
                 spawn_point: Some("door".to_owned()),
             }

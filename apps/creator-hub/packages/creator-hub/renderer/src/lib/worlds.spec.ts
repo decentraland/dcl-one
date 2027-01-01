@@ -15,6 +15,10 @@ vi.mock('@sentry/electron/renderer', () => ({
   captureException: (...args: unknown[]) => captureExceptionMock(...args),
 }));
 
+vi.mock('@dcl/single-sign-on-client', () => ({
+  localStorageGetIdentity: () => 'identity',
+}));
+
 vi.mock('./signedFetch', () => ({
   signedFetch: (...args: unknown[]) => fetchMock(...args),
 }));
@@ -521,5 +525,49 @@ describe('Worlds.fetchWorldSettings', () => {
 
       await expect(new Worlds().fetchWorldSettings('plaza.dcl.eth')).rejects.toThrow('503');
     });
+  });
+});
+
+describe('Worlds.writeInvite', () => {
+  const COMMUNITY = '6f9619ff-8b86-d011-b42d-00c04fc964ff';
+  const WALLET = '0x00000000000000000000000000000000000000c3';
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+  });
+
+  it.each([
+    ['PUT', 'wallet', WALLET, WALLET],
+    ['DELETE', 'wallet', WALLET, WALLET],
+    ['PUT', 'community', COMMUNITY, `communities/${COMMUNITY}`],
+    ['DELETE', 'community', COMMUNITY, `communities/${COMMUNITY}`],
+  ] as const)('should send a signed %s for that %s alone', async (method, kind, id, path) => {
+    fetchMock.mockResolvedValueOnce({ status: 204 });
+
+    await expect(
+      new Worlds().writeInvite(method, '0xa1', 'my name.dcl.eth', kind, id),
+    ).resolves.toEqual({ status: 204 });
+
+    expect(fetchMock.mock.calls).toEqual([
+      [
+        `${WORLDS_SERVER}/world/my%20name.dcl.eth/permissions/access/${path}`,
+        { method, identity: 'identity' },
+      ],
+    ]);
+  });
+
+  it.each([
+    [
+      'its reason',
+      async () => ({ error: 'Bad Request', message: 'Not a member.' }),
+      'Not a member.',
+    ],
+    ['no reason when it has no body', () => Promise.reject(new SyntaxError()), undefined],
+  ])('should answer a refusal with %s', async (_, json, reason) => {
+    fetchMock.mockResolvedValueOnce({ status: 400, json });
+
+    await expect(
+      new Worlds().writeInvite('PUT', '0xa1', 'plaza.dcl.eth', 'community', COMMUNITY),
+    ).resolves.toEqual({ status: 400, reason });
   });
 });

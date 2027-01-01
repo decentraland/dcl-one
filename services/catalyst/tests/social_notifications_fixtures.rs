@@ -23,6 +23,7 @@ use catalyst::shared::signed_fetch::{
     AUTH_CHAIN_HEADER_PREFIX, AUTH_METADATA_HEADER, AUTH_TIMESTAMP_HEADER, build_payload_v6,
 };
 use catalyst::social::notifications::{Settings, State, router};
+use catalyst::social::rpc::profiles::Profiles;
 
 use crate::db;
 
@@ -138,6 +139,7 @@ async fn the_notification_fixtures_replay_against_the_mounted_router() {
     };
     let state = Arc::new(State::new(
         scratch.pool.clone(),
+        Profiles::new(Some(scratch.pool.clone())),
         Settings {
             admin_token: Some(ADMIN.to_string()),
             ..Settings::default()
@@ -303,6 +305,7 @@ fn inbox_router(pool: &sqlx::PgPool) -> Router {
         "/notifications",
         router(Arc::new(State::new(
             pool.clone(),
+            Profiles::new(None),
             Settings::default(),
             Outbound::for_tests(),
             None,
@@ -356,12 +359,14 @@ async fn a_polygon_bid_and_sale_keep_their_recipients_and_read_state_on_replay()
     let links = sale_notices::Links {
         marketplace: "https://decentraland.org/marketplace".into(),
         land_images: "https://api.example".into(),
+        item_images: None,
         items_mirror_enabled: false,
         trade_chains: (1, 137),
     };
     let settings = bid_notices::Settings {
         marketplace: links.marketplace.clone(),
         land_images: links.land_images.clone(),
+        item_images: None,
         items_mirror_enabled: false,
     };
     let bids = || bid_notices::run_once(pool, &settings, chrono::Utc::now());
@@ -488,6 +493,7 @@ async fn a_paid_signed_bid_reaches_both_inboxes_but_only_the_bidder_can_get_mail
     let links = sale_notices::Links {
         marketplace: "https://decentraland.org/marketplace".into(),
         land_images: "https://api.example".into(),
+        item_images: None,
         items_mirror_enabled: false,
         trade_chains: (1, 137),
     };

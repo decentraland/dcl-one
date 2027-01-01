@@ -225,7 +225,7 @@ async fn private_voice_chat_room_credentials(
             "Invalid request body, user_addresses must name two different wallets",
         ));
     }
-    refuse_deny_listed(state, user_addresses).await?;
+    refuse_listed(state, user_addresses).await?;
     state
         .moderation
         .platform_ban_decision(user_addresses)

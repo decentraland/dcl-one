@@ -168,3 +168,14 @@ it("should generate the committed particle budget section from the mirror", () =
   expect(section).toContain("A paused system (`PS_PAUSED`) still counts in full");
   expect(updateCommsDocs(particlesSource, upstreamParticles)).toBe(section);
 });
+
+it.each([
+  ["creator/scene-editor/interactivity/smart-items-advanced", "## About loading levels", "## About click triggers"],
+  ["creator/sdk7/architecture/composites", "## Load and unload levels", "## Related pages"],
+])("should generate the committed section on levels of %s from the mirror", (page, start, end) => {
+  const committed = fs.readFileSync(`content/docs/${page}/index.md`, "utf8");
+  const section = committed.slice(committed.indexOf(start), committed.indexOf(end) + end.length);
+  const upstream = `- **Spawn Entity**: Creates a new copy of an item in the scene.\n\n${end}`;
+  expect(section).toContain("Levels are experimental");
+  expect(updateCommsDocs(`${page}.md`, upstream)).toContain(section);
+});

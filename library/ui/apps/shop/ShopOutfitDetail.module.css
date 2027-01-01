@@ -100,7 +100,7 @@
 .ctaLabel {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--dcl-space-8);
 }
 .ctaPrice {
   display: none;

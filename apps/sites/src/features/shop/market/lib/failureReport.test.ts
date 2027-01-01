@@ -14,6 +14,7 @@ import { StoreSaveError } from "../../seller/lib/store";
 import { ReviewEndedError } from "@shop/model/review";
 import { failureProperties, reportShopFailure, shopFailureReason } from "./failureReport";
 import { MetaTransactionError } from "./metaTx";
+import { OldListingStandsError } from "../../seller/components/PrimaryListModal";
 import { GaslessCancelFailedError } from "./trades";
 import { TxPendingError, TxRevertedError, WalletAccountChangedError } from "./tx";
 import { AccountChangedError, ApprovalBusyError } from "@dcl/one-ui/apps/shop/land/evm";
@@ -49,6 +50,7 @@ describe("when the Shop tells what kind of failure ended an action", () => {
     ["the relay refused it without saying nothing was sent", new MetaTransactionError("refused", "relay_error", 500, true), "relay_failed"],
     ["a gasless cancellation the relay refused", new GaslessCancelFailedError(refused()), "relay_refused"],
     ["a relist that failed after the cancellation, by its cause", new RelistFailedError(new ReadTimeoutError()), "timeout"],
+    ["a price change whose old listing stands, by its cause", new OldListingStandsError(walletDecline()), "user_rejected"],
     ["a store save the creator declined in the wallet, by its cause", new StoreSaveError(Object.assign(new Error("User rejected the request."), { code: 4001 })), "user_rejected"],
     ["a store save the network didn't answer, by its cause", new StoreSaveError(new ReadTimeoutError()), "timeout"],
     ["the wallet or the chain took too long to answer", new ReadTimeoutError(), "timeout"],
@@ -64,7 +66,7 @@ describe("when the Shop tells what kind of failure ended an action", () => {
     ["the Shop's API refused it", new ShopApiError("Bad Request", 400, "/v1/trades"), "api_error"],
     ["a request that never reached the node", new ShopApiError("Shop request failed: Failed to fetch", 0, "/v1/lists", null, "network"), "network"],
     ["a decline the page put in its own words, by its cause", new Error("You declined the offer in your wallet.", { cause: walletDecline() }), "user_rejected"],
-    ["an outage the page put in its own words, by its cause", new Error("Discounts are not available on this node yet.", { cause: new ShopApiError("Service Unavailable", 503, "/v1/coupons") }), "service_unavailable"],
+    ["an outage the page put in its own words, by its cause", new Error("Discounts are not available right now.", { cause: new ShopApiError("Service Unavailable", 503, "/v1/coupons") }), "service_unavailable"],
     ["the browser could not reach the network", new TypeError("Failed to fetch"), "network"],
     ["Safari could not reach the network", new TypeError("Load failed"), "network"],
     ["anything else", new Error("boom"), "unknown"],

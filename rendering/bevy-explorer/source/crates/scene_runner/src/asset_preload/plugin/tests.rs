@@ -6,11 +6,15 @@ use bevy::asset::io::{
 };
 use bevy::platform::time::Instant;
 use bevy_kira_audio::prelude::WavLoader;
-use dcl_component::{DclReader, SceneEntityId};
+use dcl_component::{ComponentNameRegistry, DclReader, SceneEntityId};
 use dcl_types::SceneId;
 use ipfs::{ContentMap, IpfsIo, IpfsResource};
 
 use super::*;
+use crate::{
+    update_world::{CrdtExtractors, TrackComponents},
+    SceneLoopSchedule,
+};
 
 const SCENE: &str = "bafyscene";
 const STEP_FILE: &str = "assets/sounds/step.wav";
@@ -89,7 +93,10 @@ fn app_without_kira_listing_step(step: Option<Vec<u8>>) -> App {
     );
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_asset::<Gltf>()
-        .init_resource::<MonotonicTimestamp<PbAssetLoadLoadingState>>()
+        .init_resource::<CrdtExtractors>()
+        .init_resource::<ComponentNameRegistry>()
+        .init_resource::<TrackComponents>()
+        .init_resource::<SceneLoopSchedule>()
         .insert_resource(IpfsResource {
             inner: Arc::new(IpfsIo::new(
                 false,
@@ -102,9 +109,7 @@ fn app_without_kira_listing_step(step: Option<Vec<u8>>) -> App {
                 tokio::sync::mpsc::unbounded_channel().0,
             )),
         })
-        .add_observer(asset_load_on_insert)
-        .add_observer(asset_load_on_replace)
-        .add_systems(Update, verify_preload_state);
+        .add_plugins(AssetPreloadPlugin);
     app.world().resource::<IpfsResource>().add_collection(
         SCENE.to_owned(),
         ContentMap::new_single(STEP_FILE.to_owned(), STEP_HASH.to_owned()),
@@ -268,28 +273,126 @@ fn an_asset_loaded_audio_file_that_fails_to_load_is_not_held() {
     assert!(held_step(&app).is_none(), "nothing holds the failed load");
 }
 
-#[test]
-fn an_app_without_a_render_app_loads_an_asset_loaded_audio_file_and_does_not_hold_it() {
-    let mut app = app_with_scene_listing_step(Some(silent_wav()));
-    // kira's assets are registered, so only `NoRenderApp` marks this app as the headless server
+/// An app without a render app, as the headless server is, whose scene lists `STEP_FILE` alone.
+/// The reader has no bytes for it, so a load of the file would fail.
+fn app_without_a_render_app() -> App {
+    let mut app = app_with_scene_listing_step(None);
     app.insert_resource(NoRenderApp);
-    let asset_load = spawn_asset_load_of_step(&mut app);
-    update_until_reported(&mut app);
+    app
+}
 
-    assert!(
-        step_reported_finished(&app, asset_load),
-        "the step sound's load is reported finished"
-    );
-    let mut preloaded = app.world_mut().query::<&PreloadedAudio>();
+/// The load states reported for `file`, in order.
+fn reported_for(app: &App, asset_load: Entity, file: &str) -> Vec<LoadingState> {
+    reported_states(app, asset_load)
+        .iter()
+        .filter(|state| state.asset == file)
+        .map(|state| state.current_state())
+        .collect()
+}
+
+#[test]
+fn an_app_without_a_render_app_reports_a_listed_file_finished_without_loading_it() {
+    let mut app = app_without_a_render_app();
+    let asset_load = spawn_asset_load_of_step(&mut app);
+
     assert_eq!(
-        preloaded.iter(app.world()).count(),
-        0,
-        "an app without a render app plays no sound, so it keeps no `PreloadedAudio`"
+        reported_for(&app, asset_load, STEP_FILE),
+        [LoadingState::Loading, LoadingState::Finished]
     );
-    assert!(
-        held_step(&app).is_none(),
-        "the step sound is dropped once loaded"
+    let mut preloads = app.world_mut().query::<&PreloadedAsset>();
+    assert_eq!(preloads.iter(app.world()).count(), 0, "nothing is held");
+    assert!(held_step(&app).is_none(), "nothing asked for the file");
+}
+
+#[test]
+fn an_app_without_a_render_app_reports_a_file_the_scene_lacks_not_found() {
+    const MISSING: &str = "models/missing.glb";
+    // a server does not fetch an address the scene names, so placing this model fails
+    const ADDRESS: &str = "https://example.com/models/step.glb";
+    let mut app = app_without_a_render_app();
+    let asset_load = spawn_asset_load_of_step(&mut app);
+    // the scene asks for another file later: the new list is reported whole
+    app.world_mut().entity_mut(asset_load).insert(AssetLoad {
+        assets: [STEP_FILE, MISSING, ADDRESS].map(str::to_owned).to_vec(),
+    });
+
+    for file in [MISSING, ADDRESS] {
+        assert_eq!(
+            reported_for(&app, asset_load, file),
+            [LoadingState::Loading, LoadingState::NotFound],
+            "{file}"
+        );
+    }
+    assert_eq!(
+        reported_for(&app, asset_load, STEP_FILE).last(),
+        Some(&LoadingState::Finished)
     );
+}
+
+#[test]
+fn an_app_without_a_render_app_finds_a_listed_model_by_either_spelling_without_loading_it() {
+    let mut app = app_without_a_render_app();
+    let entity = spawn_asset_load_of_step(&mut app);
+    app.world().resource::<IpfsResource>().add_collection(
+        SCENE.to_owned(),
+        ContentMap::new_single("models/tree.glb".to_owned(), "tree".to_owned()),
+        None,
+        None,
+    );
+    for file in ["models//TREE.glb", "models/./tree.glb"] {
+        app.world_mut().entity_mut(entity).insert(AssetLoad {
+            assets: vec![file.to_owned()],
+        });
+        app.update();
+
+        assert_eq!(
+            reported_for(&app, entity, file),
+            [LoadingState::Loading, LoadingState::Finished],
+            "{file}"
+        );
+        assert!(app.world().get::<Preloader>(entity).is_none(), "{file}");
+        let path = PathBuf::from(&IpfsPath::new(IpfsType::new_content_file(
+            SCENE.to_owned(),
+            file.to_owned(),
+        )));
+        let model = app
+            .world()
+            .resource::<AssetServer>()
+            .get_handle::<Gltf>(path);
+        assert!(model.is_none(), "nothing asked for {file}");
+    }
+}
+
+#[test]
+fn headless_reports_every_terminal_state_up_to_the_event_history_limit() {
+    for count in [50, 51, 100] {
+        let mut app = app_without_a_render_app();
+        let entity = spawn_asset_load_of_step(&mut app);
+        let mut assets = vec![STEP_FILE.to_owned()];
+        assets.extend((1..count).map(|i| format!("missing-{i}.glb")));
+        app.world_mut().entity_mut(entity).insert(AssetLoad {
+            assets: assets.clone(),
+        });
+
+        let reports = reported_states(&app, entity);
+        let terminal: Vec<_> = reports
+            .iter()
+            .filter(|report| report.current_state() != LoadingState::Loading)
+            .map(|report| (report.asset.as_str(), report.current_state()))
+            .collect();
+        assert_eq!(terminal.len(), count);
+        for (file, (asset, state)) in assets.iter().zip(terminal) {
+            assert_eq!(asset, file);
+            assert_eq!(
+                state,
+                if file == STEP_FILE {
+                    LoadingState::Finished
+                } else {
+                    LoadingState::NotFound
+                }
+            );
+        }
+    }
 }
 
 #[test]

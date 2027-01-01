@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
+import { freshReview } from "@dcl/one-ui/apps/shop/checkout/fresh-review";
 import "../../test-setup";
 import { readFileSync } from "node:fs";
-import { ReviewEndedError, reviewAttempt } from "@shop/model/review";
+import { resetAttemptsForTests } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
+import { ReviewEndedError } from "@shop/model/review";
 import { join } from "node:path";
 
-import { QueryClient, type InfiniteData } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { concat, decodeFunctionData, encodeAbiParameters, keccak256, recoverTypedDataAddress, toBytes, type Hex } from "viem";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -16,10 +18,12 @@ import { COUPON_MANAGER_ABI, COUPON_MANAGERS, MARKETPLACE_ABI, latestOffChainMar
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { myLandKey } from "@shop/land/my-land";
-import type { MyAsset } from "@shop/market/lib/api";
+import type { MyAsset, MyAssetsCategory } from "@shop/market/lib/api";
 import { cancelTrade, createPrimaryUsdPeggedListing, GaslessCancelFailedError, TRADE_ASSET, type Trade } from "../../market/lib/trades";
-import { WalletAccountChangedError } from "../../market/lib/tx";
-import { MetaTransactionError } from "../../market/lib/metaTx";
+import { EarlierMayRunError, OutcomeUnknownError, WalletAccountChangedError } from "../../market/lib/tx";
+import type { Exit } from "@shop/checkout/chain/attempts";
+import { tryingAgain } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
+import { SIGNATURES_ABI } from "@shop/market/lib/signatureKeys";
 import { issueTokens } from "./issue";
 import { fakeChain, fakeShop, fakeWallet, noWait } from "../../market/testing";
 import { fetchCreatorCollections, fetchPublishableItems, isPublishable, RARITY_MAX_SUPPLY } from "@shop/market/publishableInventory";
@@ -44,7 +48,7 @@ import {
 import { buildEntity, hashV1, signEntityId } from "@/data/lib/catalyst/deployment";
 import { DEFAULT_CAPABILITIES, myStoreAccess, myStoreAccessWith, parseAddressList, setShopCapabilities, shopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
 import { countConfirmations, fetchImportable, ImportRestrictedError, importListing, OldListingChangedError, postListingWithRetry, prepareImportRow, RelistFailedError, type ImportItem } from "./import";
-import { patchManageCaches } from "./manage-cache";
+import { myAssetsKey, patchManageCaches, type ManagePatch } from "./manage-cache";
 import { parcelResult, saleOrder } from "../../land/fixtures";
 import { stubClient } from "../../land/testkit";
 import type { ShopSigner } from "@shop/api/signer";
@@ -64,6 +68,7 @@ let restore: (() => void) | null = null;
 
 afterEach(() => {
   restore?.();
+  resetAttemptsForTests();
   restore = null;
   globalThis.fetch = originalFetch;
   setShopCapabilities(null);
@@ -103,7 +108,7 @@ describe("creator sales (coupons)", () => {
     expect(hash(couponTypes())).toBe(eip712.typeHashes.find((t) => t.constant === "COUPON_TYPE_HASH")!.computed);
     const wallet = fakeWallet();
     const sale = await createCollectionSale(
-      { review: reviewAttempt(), provider: wallet, chainId: CHAIN.POLYGON, collections: [BOOK.collection], discountPct: 30, endsAtMs: NOW + 7 * DAY },
+      { review: freshReview(), provider: wallet, chainId: CHAIN.POLYGON, collections: [BOOK.collection], discountPct: 30, endsAtMs: NOW + 7 * DAY },
       { now: () => NOW, salt: () => `0x${"cd".repeat(32)}`, readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 1 }) },
     );
     expect(sale).toMatchObject({ discount: 300_000, discountType: 1, network: "MATIC", collections: [BOOK.collection] });
@@ -127,7 +132,7 @@ describe("creator sales (coupons)", () => {
       const wallet = fakeWallet();
       const account = named ? wallet.address : undefined;
       const readIndexes = async () => ((wallet.address = BOOK.reseller), { contractSignatureIndex: 0, signerSignatureIndex: 1 });
-      const sale = createCollectionSale({ review: reviewAttempt(), provider: wallet, account, chainId: CHAIN.POLYGON, collections: [BOOK.collection], discountPct: 30, endsAtMs: NOW + DAY }, { now: () => NOW, readIndexes });
+      const sale = createCollectionSale({ review: freshReview(), provider: wallet, account, chainId: CHAIN.POLYGON, collections: [BOOK.collection], discountPct: 30, endsAtMs: NOW + DAY }, { now: () => NOW, readIndexes });
       await expect(sale).rejects.toMatchObject({ name: "WalletAccountChangedError" });
       expect(wallet.signed).toHaveLength(0);
     }
@@ -152,6 +157,62 @@ describe("creator sales (coupons)", () => {
     expect(problem({ collections: [] })).toBe("collections");
   });
 
+  describe("ending a sale after a try whose answer was lost", () => {
+    const manager = COUPON_MANAGERS.v2[CHAIN.POLYGON]!.address;
+    const saleOf = (signer: string, over: Partial<CreatorSale> = {}): CreatorSale => ({
+      id: "c1", signer, chainId: CHAIN.POLYGON, network: "MATIC",
+      checks: { uses: 10, expiration: NOW + DAY, effective: NOW, salt: "0x01", contractSignatureIndex: 0, signerSignatureIndex: 0, allowedRoot: "0x", externalChecks: [] },
+      couponManager: manager, couponAddress: "0xc914507fe297b2dddd1232ac3a8903f1c125e794", discountType: 1, discount: 200_000, root: `0x${"11".repeat(32)}`,
+      collections: [BOOK.collection], signature: `0x${"22".repeat(65)}`, createdAt: NOW, state: null, status: "active", ...over,
+    });
+    /** The first send is lost; `over()`: the chain has the sale as ended. */
+    async function lostOnce() {
+      const wallet = fakeWallet();
+      const request = wallet.request.bind(wallet);
+      let asked = 0;
+      let over = false;
+      wallet.request = (async (args: { method: string }) => {
+        if (args.method === "eth_sendTransaction" && asked++ === 0) throw Object.assign(new Error("Internal JSON-RPC error."), { code: -32603 });
+        return request(args as never);
+      }) as typeof wallet.request;
+      restore = fakeChain({ contracts: { [manager]: { abi: SIGNATURES_ABI, answer: () => over } } });
+      const end = (sale: CreatorSale, exit?: Exit) => endSale({ review: tryingAgain(freshReview(), exit), provider: wallet, sale, wait: noWait });
+      const sale = saleOf(wallet.address);
+      await expect(end(sale)).rejects.toThrow();
+      return { wallet, sale, end, asked: () => asked, over: () => (over = true) };
+    }
+    const stopped = async (sent: Promise<unknown>) => (await sent.catch((e: unknown) => e)) as EarlierMayRunError;
+
+    it("sends nothing until its creator chooses to, then once, and says it may be paid for twice", async () => {
+      const { sale, end, asked } = await lostOnce();
+      const { exit } = await stopped(end(sale));
+      expect([exit?.pays, asked()]).toEqual([true, 1]);
+      expect(await end(sale, exit)).toMatch(/^0x/);
+      expect(asked()).toBe(2);
+    });
+
+    it("finds it ended on the chain and sends nothing, before the warning and after it", async () => {
+      const first = await lostOnce();
+      const { exit } = await stopped(first.end(first.sale));
+      first.over();
+      expect(await first.end(first.sale)).toBeNull();
+      expect(await first.end(first.sale, exit)).toBeNull();
+      expect(first.asked()).toBe(1);
+    });
+
+    it("isn't chosen for another sale", async () => {
+      const { sale, end, wallet } = await lostOnce();
+      const { exit } = await stopped(end(sale));
+      const other = saleOf(wallet.address, { id: "c2", root: `0x${"33".repeat(32)}`, signature: `0x${"44".repeat(65)}` });
+      const request = wallet.request;
+      wallet.request = (async (args: { method: string }) => (args.method === "eth_sendTransaction" ? Promise.reject(Object.assign(new Error("Internal JSON-RPC error."), { code: -32603 })) : request(args as never))) as typeof wallet.request;
+      await expect(end(other)).rejects.toThrow();
+      wallet.request = request;
+      expect(await stopped(end(other, exit))).toBeInstanceOf(EarlierMayRunError);
+      expect(wallet.sent).toHaveLength(0);
+    });
+  });
+
   it("ends a sale on the manager it was signed against, and refuses an unknown manager", async () => {
     const wallet = fakeWallet();
     restore = fakeChain({});
@@ -172,14 +233,14 @@ describe("creator sales (coupons)", () => {
       state: null,
       status: "active",
     };
-    await expect(endSale({ review: reviewAttempt(), provider: wallet, sale: { ...sale, signer: BOOK.reseller }, wait: noWait })).rejects.toMatchObject({ name: "WalletAccountChangedError" });
+    await expect(endSale({ review: freshReview(), provider: wallet, sale: { ...sale, signer: BOOK.reseller }, wait: noWait })).rejects.toMatchObject({ name: "WalletAccountChangedError" });
     expect(wallet.sent).toHaveLength(0);
-    await endSale({ review: reviewAttempt(), provider: wallet, sale, wait: noWait });
+    await endSale({ review: freshReview(), provider: wallet, sale, wait: noWait });
     expect(wallet.sent[0]!.to).toBe(COUPON_MANAGERS.v2[CHAIN.POLYGON]!.address);
     expect(wallet.sent[0]!.data.slice(0, 10)).toBe(selectors.CouponManager!.functions[Object.keys(selectors.CouponManager!.functions).find((k) => k.startsWith("cancelSignature("))!]);
     expect(decodeFunctionData({ abi: COUPON_MANAGER_ABI, data: wallet.sent[0]!.data }).functionName).toBe("cancelSignature");
     expect(findCouponContracts(CHAIN.POLYGON, "0x0000000000000000000000000000000000000001")).toBeNull();
-    await expect(endSale({ review: reviewAttempt(), provider: wallet, sale: { ...sale, couponManager: "0x0000000000000000000000000000000000000001" } })).rejects.toThrow(/not one this build knows/);
+    await expect(endSale({ review: freshReview(), provider: wallet, sale: { ...sale, couponManager: "0x0000000000000000000000000000000000000001" } })).rejects.toThrow(/not one this build knows/);
     expect(liveSaleStatus({ ...sale, status: "active" }, NOW + 2 * DAY)).toBe("ended");
     expect(liveSaleStatus({ ...sale, checks: { ...sale.checks, effective: NOW + DAY } }, NOW)).toBe("scheduled");
     expect(liveSaleStatus({ ...sale, status: "cancelled" }, NOW)).toBe("cancelled");
@@ -218,7 +279,7 @@ async function signedClassicOrder(wallet: ReturnType<typeof fakeWallet>, itemId 
 }
 
 async function classicOrder(wallet: ReturnType<typeof fakeWallet>, itemId = "7"): Promise<Trade> {
-  const signed = await createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider: wallet, item: { contractAddress: BOOK.collection, itemId, chainId: CHAIN.POLYGON }, usdCents: 50, expiresAtMs: Date.now() + DAY }, { readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 0 }) });
+  const signed = await createPrimaryUsdPeggedListing({ review: freshReview(), provider: wallet, item: { contractAddress: BOOK.collection, itemId, chainId: CHAIN.POLYGON }, usdCents: 50, expiresAtMs: Date.now() + DAY }, { readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 0 }) });
   const mana = { ...signed.received[0]!, assetType: TRADE_ASSET.ERC20, contractAddress: manaToken(CHAIN.POLYGON).address, amount: "3000000000000000000" } as Trade["received"][number];
   return { ...signed, id: "old-1", contract: latestOffChainMarketplace(CHAIN.POLYGON).address, received: [mana] };
 }
@@ -250,21 +311,23 @@ describe("listing import is restricted to eligible primary inventory", () => {
     };
     const no = Object.assign(new Error("User rejected"), { code: 4001 });
 
-    it.each<[string, { relay?: () => Promise<Response>; declines?: string; reverts?: boolean; relayOnly?: boolean; endsOnceSigned?: boolean }, string[]]>([
+    it.each<[string, { relay?: () => Promise<Response>; declines?: string; reverts?: boolean; relayOnly?: boolean; paid?: "cancellation"; endsOnceSigned?: boolean }, string[]]>([
       ["signs, the relay answers nothing sure and they decline to read the network", { relay: answered(null, 502), declines: "eth_chainId" }, ["may-be-sent"]],
       ["signs, and the relay fails saying what a wallet would", { relay: answered({ message: "User rejected" }, 502) }, ["may-be-sent"]],
       ["signs, and the relay's answer is lost with a revert's name", { relay: () => Promise.reject(Object.assign(new Error("lost"), { name: "TxRevertedError" })) }, ["may-be-sent"]],
       ["declines to sign", { declines: "eth_signTypedData_v4" }, []],
       ["signs, and the relay never answers", { relay: noAnswer }, ["may-be-sent"]],
-      ["signs, the relay sends nothing and they decline to send it themselves", { relay: answered({ ok: false, error: "relay_disabled", not_sent: true }, 503), declines: "eth_sendTransaction" }, ["may-be-sent", "may-be-sent"]],
+      ["signs, and the relay sends nothing", { relay: answered({ ok: false, error: "relay_disabled", not_sent: true }, 503) }, ["may-be-sent", "not-sent"]],
+      ["chooses to pay the fee, and declines it in the wallet", { paid: "cancellation", declines: "eth_sendTransaction" }, ["may-be-sent", "not-sent"]],
       ["signs in-app, and the relay says it sent nothing", { relay: answered({ ok: false, error: "quota_reached", not_sent: true }, 429), relayOnly: true }, ["may-be-sent", "not-sent"]],
       ["signs in-app, and the relay refuses without saying so", { relay: answered({ ok: false, error: "quota_reached" }, 429), relayOnly: true }, ["may-be-sent"]],
       ["signs in-app, and the review ends before the relay is handed it", { relay: noAnswer, relayOnly: true, endsOnceSigned: true }, ["may-be-sent", "not-sent"]],
-      ["signs, the relay sends nothing, and what the wallet then sends reverts", { relay: answered({ ok: false, error: "relay_disabled", not_sent: true }, 503), reverts: true }, ["may-be-sent", "may-be-sent"]],
+      ["chooses to pay the fee, and what the wallet sends reverts", { paid: "cancellation", reverts: true }, ["may-be-sent", "not-sent"]],
+      ["chooses to pay the fee, and it is confirmed", { paid: "cancellation" }, ["may-be-sent", "confirmed"]],
       ["signs, and it reverts", { relay: answered({ ok: true, txHash: HASH }), reverts: true }, ["may-be-sent", "not-sent"]],
       ["signs in-app, relay only, and it reverts", { relay: answered({ ok: true, txHash: HASH }), reverts: true, relayOnly: true }, ["may-be-sent", "not-sent"]],
       ["signs, and it is confirmed", { relay: answered({ ok: true, txHash: HASH }) }, ["may-be-sent", "confirmed"]],
-    ])("when the creator %s", async (_, { relay = noAnswer, declines, reverts, relayOnly, endsOnceSigned }, expected) => {
+    ])("when the creator %s", async (_, { relay = noAnswer, declines, reverts, relayOnly, paid, endsOnceSigned }, expected) => {
       const wallet = fakeWallet();
       const market = latestOffChainMarketplace(CHAIN.POLYGON);
       restore = fakeChain({
@@ -285,7 +348,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
       if (declines) wallet.failNext(declines, no);
       const steps: string[] = [];
       try {
-        await expect(importListing(importItem("primary"), 15, { review: { live: () => !(endsOnceSigned && steps.length > 0) }, provider: wallet, relayOnly, wait: noWait, sleep: async () => {}, onCancellation: (s) => steps.push(s) })).rejects.toBeInstanceOf(Error);
+        await expect(importListing(importItem("primary"), 15, { review: freshReview(() => !(endsOnceSigned && steps.length > 0)), provider: wallet, relayOnly, paid, wait: noWait, sleep: async () => {}, onCancellation: (s) => steps.push(s) })).rejects.toBeInstanceOf(Error);
       } finally {
         setShopClient(null);
       }
@@ -315,12 +378,12 @@ describe("listing import is restricted to eligible primary inventory", () => {
       };
       const cancel = async (run: () => Promise<unknown>) => {
         asked.length = 0;
-        await expect(run()).rejects.toThrow("Failed to fetch");
+        await expect(run()).rejects.toMatchObject({ name: "GaslessCancelFailedError", original: { message: expect.stringContaining("Failed to fetch") as string } });
         return asked.map(({ args, answer, self }) => ({ args, answer, own: self === provider }));
       };
       try {
-        const through = await cancel(() => importListing(importItem("primary"), 15, { review: reviewAttempt(), provider, wait: noWait, onCancellation: () => {} }));
-        const straight = await cancel(() => cancelTrade({ review: reviewAttempt(), provider, trade, wait: noWait }));
+        const through = await cancel(() => importListing(importItem("primary"), 15, { review: freshReview(), provider, wait: noWait, onCancellation: () => {} }));
+        const straight = await cancel(() => cancelTrade({ review: freshReview(), provider, trade, wait: noWait }));
         expect(through).toEqual(straight);
         expect(through.every((r) => r.own)).toBe(true);
         expect(posted[0]).toBe(posted[1]);
@@ -357,7 +420,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
       });
       try {
         const provider = intentProvider(wallet, listing, () => true);
-        await expect(importListing(importItem("primary"), 15, { review: reviewAttempt(), provider, wallet: direct ? wallet : undefined, wait: noWait })).rejects.toThrow("Failed to fetch");
+        await expect(importListing(importItem("primary"), 15, { review: freshReview(), provider, wallet: direct ? wallet : undefined, wait: noWait })).rejects.toBeInstanceOf(GaslessCancelFailedError);
         expect(reports).toHaveLength(reported);
       } finally {
         setIntentMismatchReporter(null);
@@ -380,7 +443,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
       wallet.failNext("eth_sendTransaction", refusal);
       const steps: string[] = [];
       try {
-        await expect(importListing(importItem("primary", { chainId: CHAIN.ETHEREUM, network: "ETHEREUM" }), 15, { review: reviewAttempt(), provider: wallet, wait: noWait, onCancellation: (s) => steps.push(s) })).rejects.toBe(refusal);
+        await expect(importListing(importItem("primary", { chainId: CHAIN.ETHEREUM, network: "ETHEREUM" }), 15, { review: freshReview(), provider: wallet, wait: noWait, onCancellation: (s) => steps.push(s) })).rejects.toBe(refusal);
       } finally {
         setShopClient(null);
       }
@@ -394,7 +457,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
     const { setShopClient } = await import("@shop/api/document-client");
     setShopClient(shop.client);
     try {
-      await expect(importListing(importItem("secondary"), 15, { review: reviewAttempt(), provider: wallet, wait: noWait })).rejects.toBeInstanceOf(ImportRestrictedError);
+      await expect(importListing(importItem("secondary"), 15, { review: freshReview(), provider: wallet, wait: noWait })).rejects.toBeInstanceOf(ImportRestrictedError);
     } finally {
       setShopClient(null);
     }
@@ -428,7 +491,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
     setShopClient(shop.client);
     let created: Trade;
     try {
-      created = await importListing(importItem("primary"), 15, { review: reviewAttempt(), provider: wallet, onPhase: (p) => phases.push(p.step), wait: noWait, sleep: async () => {} });
+      created = await importListing(importItem("primary"), 15, { review: freshReview(), provider: wallet, onPhase: (p) => phases.push(p.step), wait: noWait, sleep: async () => {} });
     } finally {
       setShopClient(null);
     }
@@ -450,7 +513,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
     const { setShopClient } = await import("@shop/api/document-client");
     setShopClient(shop.client);
     try {
-      await expect(importListing(importItem("primary"), 15, { review: reviewAttempt(), provider: wallet, wait: noWait })).rejects.toBeInstanceOf(RelistFailedError);
+      await expect(importListing(importItem("primary"), 15, { review: freshReview(), provider: wallet, wait: noWait })).rejects.toBeInstanceOf(RelistFailedError);
     } finally {
       setShopClient(null);
     }
@@ -475,7 +538,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
     const { setShopClient } = await import("@shop/api/document-client");
     setShopClient(shop.client);
     try {
-      await expect(importListing(importItem("primary"), 15, { review: reviewAttempt(), provider: wallet, account: seller, wait: noWait })).rejects.toMatchObject({ name: "RelistFailedError", original: { name: "WalletAccountChangedError" } });
+      await expect(importListing(importItem("primary"), 15, { review: freshReview(), provider: wallet, account: seller, wait: noWait })).rejects.toMatchObject({ name: "RelistFailedError", original: { name: "WalletAccountChangedError" } });
     } finally {
       setShopClient(null);
     }
@@ -486,19 +549,19 @@ describe("listing import is restricted to eligible primary inventory", () => {
   it("postListingWithRetry retries only the conflict and stops when aborted", async () => {
     const conflict = Object.assign(new Error("already an open order"), {});
     const post = vi.fn().mockRejectedValueOnce(conflict).mockResolvedValue({ id: "t" });
-    expect(await postListingWithRetry({} as never, { review: reviewAttempt(), post, sleep: async () => {} })).toEqual({ id: "t" });
+    expect(await postListingWithRetry({} as never, { review: freshReview(), post, sleep: async () => {} })).toEqual({ id: "t" });
     const legacy = Object.assign(new Error("status code 409"), {
       name: "ShopApiError", status: 409, code: "legacy_order_open",
     });
     const blocked = vi.fn().mockRejectedValue(legacy);
-    await expect(postListingWithRetry({} as never, { review: reviewAttempt(), post: blocked, sleep: async () => {} })).rejects.toBe(legacy);
+    await expect(postListingWithRetry({} as never, { review: freshReview(), post: blocked, sleep: async () => {} })).rejects.toBe(legacy);
     expect(blocked).toHaveBeenCalledTimes(1);
     const other = vi.fn().mockRejectedValue(new Error("bad signature"));
-    await expect(postListingWithRetry({} as never, { review: reviewAttempt(), post: other, sleep: async () => {} })).rejects.toThrow(/bad signature/);
+    await expect(postListingWithRetry({} as never, { review: freshReview(), post: other, sleep: async () => {} })).rejects.toThrow(/bad signature/);
     expect(other).toHaveBeenCalledTimes(1);
     const controller = new AbortController();
     controller.abort();
-    await expect(postListingWithRetry({} as never, { review: reviewAttempt(), post, signal: controller.signal })).rejects.toBeDefined();
+    await expect(postListingWithRetry({} as never, { review: freshReview(), post, signal: controller.signal })).rejects.toBeDefined();
   });
 
   it("allows only one retry for the exact order just cancelled", async () => {
@@ -510,7 +573,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
     const post = vi.fn().mockRejectedValue(refusal);
     const sleep = vi.fn(async () => {});
     const signed = {} as never;
-    await expect(postListingWithRetry(signed, { review: reviewAttempt(), cancelledOrder, post, sleep })).rejects.toBe(refusal);
+    await expect(postListingWithRetry(signed, { review: freshReview(), cancelledOrder, post, sleep })).rejects.toBe(refusal);
     expect(sleep.mock.calls).toEqual([[3000]]);
     expect(post).toHaveBeenCalledTimes(2);
     for (const [body] of post.mock.calls) expect(body).toBe(signed);
@@ -518,10 +581,10 @@ describe("listing import is restricted to eligible primary inventory", () => {
     const ordinary = Object.assign(new Error("already an open order"), { name: "ShopApiError", status: 409 });
     const settling = vi.fn().mockRejectedValueOnce(refusal).mockRejectedValueOnce(ordinary).mockRejectedValueOnce(ordinary).mockResolvedValue({ id: "accepted" });
     sleep.mockClear();
-    expect(await postListingWithRetry(signed, { review: reviewAttempt(), cancelledOrder, post: settling, sleep })).toEqual({ id: "accepted" });
+    expect(await postListingWithRetry(signed, { review: freshReview(), cancelledOrder, post: settling, sleep })).toEqual({ id: "accepted" });
     expect(sleep.mock.calls).toEqual([[3000], [3000], [4000]]);
 
-    const review = reviewAttempt();
+    const review = freshReview();
     const stopped = vi.fn().mockRejectedValue(refusal);
     const endReview = vi.fn(async () => review.revoke());
     await expect(postListingWithRetry(signed, { review, cancelledOrder, post: stopped, sleep: endReview })).rejects.toBe(refusal);
@@ -535,7 +598,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
       controller.abort();
       return { id: "accepted" };
     });
-    expect(await postListingWithRetry({} as never, { review: reviewAttempt(), post: post as never, signal: controller.signal })).toEqual({ id: "accepted" });
+    expect(await postListingWithRetry({} as never, { review: freshReview(), post: post as never, signal: controller.signal })).toEqual({ id: "accepted" });
   });
 
   it("postCoupon publishes the sale only while its review is live: one that ends while the request is signed sends nothing", async () => {
@@ -550,7 +613,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
     };
     const routes = { "POST /shop-api/v1/coupons": { body: { ok: true, data: { id: "c1" } } } };
     const client = stubClient(routes, { sign });
-    const review = reviewAttempt();
+    const review = freshReview();
     const posted = postCoupon({} as never, review, client);
     await started;
     review.revoke();
@@ -559,26 +622,26 @@ describe("listing import is restricted to eligible primary inventory", () => {
     expect(client.requests).toHaveLength(0);
     // Live: published.
     const live = stubClient(routes);
-    expect(await postCoupon({} as never, reviewAttempt(), live)).toEqual({ id: "c1" });
+    expect(await postCoupon({} as never, freshReview(), live)).toEqual({ id: "c1" });
     expect(live.requests).toHaveLength(1);
   });
 
   it("postListingWithRetry reads the review before every POST: one that ends during the wait publishes nothing more", async () => {
     // Refused with a 409, then the review ends during the backoff: the retry never posts.
-    const during = reviewAttempt();
+    const during = freshReview();
     const post = vi.fn().mockRejectedValueOnce(new Error("already an open order")).mockResolvedValue({ id: "late" });
     const waits = vi.fn(async () => during.revoke());
     await expect(postListingWithRetry({} as never, { review: during, post, sleep: waits })).rejects.toBeInstanceOf(ReviewEndedError);
     expect(waits).toHaveBeenCalledTimes(1);
     expect(post).toHaveBeenCalledTimes(1);
     // Ended before the first POST: nothing is posted.
-    const before = reviewAttempt();
+    const before = freshReview();
     before.revoke();
     const never = vi.fn();
     await expect(postListingWithRetry({} as never, { review: before, post: never })).rejects.toBeInstanceOf(ReviewEndedError);
     expect(never).not.toHaveBeenCalled();
     // Accepted, then the review ends: the listing exists, and is returned to be tracked.
-    const after = reviewAttempt();
+    const after = freshReview();
     const accepted = vi.fn(async () => {
       after.revoke();
       return { id: "kept" };
@@ -881,12 +944,12 @@ describe("capabilities and caches", () => {
   it("patches an owned token's listing with its MANA price, and drops a transferred one", () => {
     const qc = new QueryClient();
     const asset: MyAsset = { id: "a", contractAddress: BOOK.collection, tokenId: "42", itemId: "7", name: "J", category: "wearable", image: "", network: "MATIC", chainId: 137, isOnSale: false, openRentalId: null };
-    qc.setQueryData(["my-assets", BOOK.buyer, "wearables"], { pages: [{ items: [asset], total: 1 }], pageParams: [0] });
+    qc.setQueryData(["my-assets", BOOK.buyer, "wearables"], { items: [asset], total: 1 });
     qc.setQueryData(["owned-token", BOOK.collection, "42", BOOK.buyer], asset);
     patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, { kind: "listed", price: { kind: "mana", wei: 5n as never }, tradeId: "t1" });
     expect(qc.getQueryData<MyAsset>(["owned-token", BOOK.collection, "42", BOOK.buyer])?.listing).toEqual({ tradeId: "t1", orderId: "", price: { kind: "mana", wei: 5n } });
     patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, { kind: "gone" });
-    expect(qc.getQueryData<InfiniteData<{ items: MyAsset[]; total: number }>>(["my-assets", BOOK.buyer, "wearables"])?.pages[0]).toEqual({ items: [], total: 0 });
+    expect(qc.getQueryData(["my-assets", BOOK.buyer, "wearables"])).toEqual({ items: [], total: 0 });
     expect(qc.getQueryData(["owned-token", BOOK.collection, "42", BOOK.buyer])).toBeNull();
   });
 
@@ -895,8 +958,8 @@ describe("capabilities and caches", () => {
     const [sold, kept] = [parcelResult({ x: 1, y: 2, order: saleOrder("5") }), parcelResult({ x: 3, y: 4, order: saleOrder("7") })];
     const own = myLandKey(BOOK.buyer, "owned");
     const rented = { active: [], ended: [] };
-    const listed = () => qc.getQueryData<InfiniteData<{ results: NftResult[]; total: number }>>(own)!.pages[0]!;
-    qc.setQueryData(own, { pages: [{ results: [sold, kept], total: 2 }], pageParams: [0] });
+    const listed = () => qc.getQueryData<{ results: NftResult[]; total: number }>(own)!;
+    qc.setQueryData(own, { results: [sold, kept], total: 2 });
     qc.setQueryData(myLandKey(BOOK.buyer, "rented"), rented);
     const target = { address: BOOK.buyer.toUpperCase().replace("0X", "0x"), contractAddress: sold.nft.contractAddress.toUpperCase().replace("0X", "0x"), tokenId: sold.nft.tokenId };
     patchManageCaches(qc, target, { kind: "removed" });
@@ -904,20 +967,19 @@ describe("capabilities and caches", () => {
     patchManageCaches(qc, target, { kind: "gone" });
     expect(listed()).toEqual({ results: [kept], total: 1 });
     expect(qc.getQueryData(myLandKey(BOOK.buyer, "rented"))).toBe(rented);
-    expect(qc.getQueryState(own)!.isInvalidated).toBe(false);
   });
 
   it.each([["held by the list", true], ["of another kind", false]])("leaves the LAND it had yet to read again still to be read, after a token is gone: %s", (_, held) => {
     const qc = new QueryClient();
     const [land, bought] = [parcelResult({ x: 1, y: 2 }), parcelResult({ x: 3, y: 4 })];
     const own = myLandKey(BOOK.buyer, "owned");
-    const before = { pages: [{ results: [land, bought], total: 2 }], pageParams: [0] };
+    const before = { results: [land, bought], total: 2 };
     qc.setQueryData(own, before, { updatedAt: 1 });
     void qc.invalidateQueries({ queryKey: own });
     const token = held ? { contractAddress: land.nft.contractAddress, tokenId: land.nft.tokenId } : { contractAddress: BOOK.collection, tokenId: "42" };
     patchManageCaches(qc, { address: BOOK.buyer, ...token }, { kind: "gone" });
     expect(qc.getQueryState(own)!.isInvalidated).toBe(true);
-    if (held) expect(qc.getQueryData<InfiniteData<{ results: NftResult[] }>>(own)!.pages[0]!.results).toEqual([bought]);
+    if (held) expect(qc.getQueryData<{ results: NftResult[] }>(own)!.results).toEqual([bought]);
     else expect([qc.getQueryData(own), qc.getQueryState(own)!.dataUpdatedAt]).toEqual([before, 1]);
   });
 
@@ -925,33 +987,269 @@ describe("capabilities and caches", () => {
     const qc = new QueryClient();
     const land = parcelResult();
     const own = myLandKey(BOOK.buyer, "owned");
-    qc.setQueryData(own, { pages: [{ results: [land], total: 1 }], pageParams: [0] });
+    qc.setQueryData(own, { results: [land], total: 1 });
     let dropped = false;
-    void qc.prefetchQuery({ queryKey: own, staleTime: 0, queryFn: ({ signal }) => new Promise(() => signal.addEventListener("abort", () => (dropped = true))) });
+    const queryFn = vi.fn(({ signal }: { signal: AbortSignal }) => new Promise(() => signal.addEventListener("abort", () => (dropped = true))));
+    onTestFinished(new QueryObserver(qc, { queryKey: own, queryFn }).subscribe(() => {}));
     await vi.waitFor(() => expect(qc.getQueryState(own)!.fetchStatus).toBe("fetching"));
     patchManageCaches(qc, { address: BOOK.buyer, contractAddress: land.nft.contractAddress, tokenId: land.nft.tokenId }, { kind: "gone" });
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
     expect([dropped, qc.getQueryState(own)!.isInvalidated]).toEqual([true, true]);
-    expect(qc.getQueryData<InfiniteData<{ results: NftResult[] }>>(own)!.pages[0]!.results).toEqual([]);
+    expect(qc.getQueryData<{ results: NftResult[] }>(own)!.results).toEqual([]);
   });
 
-  it("counts a token that is gone in every page of its list, so none asks for a page past the last", () => {
+  it("takes a token that is gone off the page that has it, and leaves the list's others as they were read", () => {
     const qc = new QueryClient();
     const land = [1, 2, 3].map((x) => parcelResult({ x, y: 1 }));
-    const own = myLandKey(BOOK.buyer, "owned");
-    qc.setQueryData(own, { pages: [{ results: land.slice(0, 2), total: 3 }, { results: land.slice(2), total: 3 }], pageParams: [0, 2] });
     const asset = (tokenId: string): MyAsset => ({ id: tokenId, contractAddress: BOOK.collection, tokenId, itemId: "7", name: "J", category: "wearable", image: "", network: "MATIC", chainId: 137, isOnSale: false, openRentalId: null });
-    qc.setQueryData(["my-assets", BOOK.buyer, "wearables"], { pages: [{ items: [asset("1"), asset("2")], total: 3 }, { items: [asset("3")], total: 3 }], pageParams: [0, 2] });
+    const own = myLandKey(BOOK.buyer, "owned");
+    const mine = ["my-assets", BOOK.buyer, "wearables"];
+    const second = { results: land.slice(2), total: 3 };
+    const last = { items: [asset("3")], total: 3 };
+    qc.setQueryData([...own, 0], { results: land.slice(0, 2), total: 3 }, { updatedAt: 1 });
+    qc.setQueryData([...own, 1], second, { updatedAt: 1 });
+    qc.setQueryData([...mine, 0], { items: [asset("1"), asset("2")], total: 3 }, { updatedAt: 1 });
+    qc.setQueryData([...mine, 1], last, { updatedAt: 1 });
     patchManageCaches(qc, { address: BOOK.buyer, contractAddress: land[0]!.nft.contractAddress, tokenId: land[0]!.nft.tokenId }, { kind: "gone" });
     patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "1" }, { kind: "gone" });
-    const totals = (key: readonly unknown[]) => qc.getQueryData<InfiniteData<{ total: number }>>(key)!.pages.map((page) => page.total);
-    expect([totals(own), totals(["my-assets", BOOK.buyer, "wearables"])]).toEqual([[2, 2], [2, 2]]);
+    expect(qc.getQueryData([...own, 0])).toEqual({ results: [land[1]], total: 2 });
+    expect(qc.getQueryData([...mine, 0])).toEqual({ items: [asset("2")], total: 2 });
+    // They are read again when they open, as the page that had it: an item of each moved one place up.
+    expect([[...own, 0], [...own, 1], [...mine, 0], [...mine, 1]].map((key) => qc.getQueryState(key)!.isInvalidated)).toEqual([true, true, true, true]);
+    expect([[...own, 1], [...mine, 1]].map((key) => [qc.getQueryData(key), qc.getQueryState(key)!.dataUpdatedAt])).toEqual([[second, 1], [last, 1]]);
+  });
+
+  describe("the account's lists by status", () => {
+    const asset = (tokenId: string, over: Partial<MyAsset> = {}): MyAsset => ({ id: tokenId, contractAddress: BOOK.collection, tokenId, itemId: "7", name: "J", category: "wearable", image: "", network: "MATIC", chainId: 137, isOnSale: false, openRentalId: null, ...over });
+    const price = (wei: bigint) => ({ kind: "mana", wei: wei as never }) as const;
+    const sold = (tokenId: string, wei = 5n) => asset(tokenId, { isOnSale: true, listing: { tradeId: "t1", orderId: "", price: price(wei) } });
+    const page = (status: "all" | "on_sale" | "not_for_sale", index = 0, { address = BOOK.buyer as string, category = "wearable" as MyAssetsCategory } = {}) => [...myAssetsKey(address, category, status, "newest"), index];
+    const target = { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" };
+    const listed: ManagePatch = { kind: "listed", price: price(5n), tradeId: "t1" };
+
+    it.each([
+      { change: "is put on sale", patch: listed, leaves: "not_for_sale", joins: "on_sale", before: asset("42"), after: sold("42") },
+      { change: "is taken off sale", patch: { kind: "removed" } as ManagePatch, leaves: "on_sale", joins: "not_for_sale", before: sold("42"), after: asset("42", { listing: undefined }) },
+    ] as const)("take a token that $change off the one it leaves, and forget the one it joins", ({ patch, leaves, joins, before, after }) => {
+      const qc = new QueryClient();
+      const other = page(joins, 0, { category: "emote" });
+      const theirs = page(joins, 0, { address: BOOK.creator });
+      qc.setQueryData(page("all"), { items: [before, asset("1")], total: 2 });
+      qc.setQueryData(page(leaves), { items: [before, asset("1")], total: 50 });
+      qc.setQueryData(page(leaves, 1), { items: [asset("2")], total: 50 });
+      for (const key of [page(joins), page(joins, 1), other, theirs]) qc.setQueryData(key, { items: [asset("3")], total: 49 });
+      patchManageCaches(qc, target, patch);
+      expect(qc.getQueryData(page("all"))).toEqual({ items: [after, asset("1")], total: 2 });
+      expect(qc.getQueryData(page(leaves))).toEqual({ items: [asset("1")], total: 49 });
+      expect(qc.getQueryData(page(leaves, 1))).toEqual({ items: [asset("2")], total: 50 });
+      expect([page(joins), page(joins, 1)].map((key) => qc.getQueryState(key)!)).toMatchObject([{ status: "pending", data: undefined }, { status: "pending", data: undefined }]);
+      // Neither another category's list nor another account's can hold it.
+      expect([other, theirs].map((key) => qc.getQueryData(key))).toEqual([{ items: [asset("3")], total: 49 }, { items: [asset("3")], total: 49 }]);
+      expect([page("all"), page(leaves), page(leaves, 1), other, theirs].map((key) => qc.getQueryState(key)!.isInvalidated)).toEqual([true, true, true, true, false]);
+    });
+
+    it("keep every page of On Sale after a new price for a token one of them holds", () => {
+      const qc = new QueryClient();
+      const second = { items: [sold("9")], total: 49 };
+      qc.setQueryData(page("on_sale"), { items: [sold("42", 3n)], total: 49 });
+      qc.setQueryData(page("on_sale", 1), second);
+      patchManageCaches(qc, target, listed);
+      expect([page("on_sale"), page("on_sale", 1)].map((key) => qc.getQueryData(key))).toEqual([{ items: [sold("42", 5n)], total: 49 }, second]);
+    });
+
+    it.each([
+      ["an emote", "emote", [true, false]],
+      ["one whose category isn't known", undefined, [false, false]],
+    ])("forget only the list that a token no list holds can join: %s", (_, category, kept) => {
+      const qc = new QueryClient();
+      const lists = [page("on_sale"), page("on_sale", 0, { category: "emote" })];
+      for (const key of lists) qc.setQueryData(key, { items: [], total: 0 });
+      patchManageCaches(qc, { ...target, category }, listed);
+      expect(lists.map((key) => qc.getQueryData(key) !== undefined)).toEqual(kept);
+    });
+
+    it.each<[string, ManagePatch, number]>([
+      ["is put on sale", listed, 0],
+      ["is taken off sale", { kind: "removed" }, 1],
+      ["is gone", { kind: "gone" }, 0],
+    ])("read again at once only the list on screen that a token joins, after it %s", async (_, patch, reads) => {
+      const qc = new QueryClient();
+      const lists = [page("all"), page("on_sale"), page("not_for_sale")];
+      const asked: unknown[] = [];
+      for (const queryKey of lists) {
+        const answer = { items: queryKey[3] === "not_for_sale" ? [] : [sold("42")], total: queryKey[3] === "not_for_sale" ? 0 : 1 };
+        onTestFinished(new QueryObserver(qc, { queryKey, queryFn: async () => (asked.push(queryKey[3]), answer), staleTime: 60_000 }).subscribe(() => {}));
+      }
+      await vi.waitFor(() => expect(lists.every((key) => qc.getQueryState(key)!.status === "success")).toBe(true));
+      asked.length = 0;
+      patchManageCaches(qc, target, patch);
+      expect(asked).toEqual(reads ? ["not_for_sale"] : []);
+      expect(lists.map((key) => qc.getQueryState(key)!.isInvalidated)).toEqual([true, true, !reads]);
+    });
+  });
+
+  it.each([
+    ["a page of its items", ["my-assets", BOOK.buyer, "wearable", "all", 1]],
+    ["the token", ["owned-token", BOOK.collection, "42", BOOK.buyer]],
+    ["what is on sale of its items", ["secondary-sale-state", "42"]],
+  ])("starts %s again when the change stops its first read", async (_, queryKey) => {
+    const qc = new QueryClient();
+    const answers: Array<(value: unknown) => void> = [];
+    const queryFn = vi.fn(({ signal }: { signal: AbortSignal }) => new Promise<unknown>((resolve) => (signal.addEventListener("abort", () => {}), answers.push(resolve))));
+    const closed = [...queryKey, "closed"];
+    onTestFinished(new QueryObserver(qc, { queryKey, queryFn }).subscribe(() => {}));
+    void qc.prefetchQuery({ queryKey: closed, queryFn });
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, { kind: "gone" });
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(3));
+    answers[0]!("before the change");
+    answers[2]!({ items: [], total: 0 });
+    await vi.waitFor(() => expect(qc.getQueryData(queryKey)).toEqual({ items: [], total: 0 }));
+    // One that isn't on screen waits until it is.
+    expect([qc.getQueryState(closed)!.fetchStatus, queryFn.mock.calls.length]).toEqual(["idle", 3]);
+  });
+
+  it.each<[string, ManagePatch]>([
+    ["is put on sale", { kind: "listed", price: { kind: "mana", wei: 5n as never } }],
+    ["is taken off sale", { kind: "removed" }],
+    ["is gone", { kind: "gone" }],
+  ])("reads again the pages of LAND it was reading as a token %s, had any or not, and drops what they were answering", async (_, patch) => {
+    const qc = new QueryClient();
+    const land = parcelResult();
+    const other = parcelResult({ x: 5, y: 5 });
+    const target = { address: BOOK.buyer, contractAddress: land.nft.contractAddress, tokenId: land.nft.tokenId };
+    // The first and the third were never read; the second was, a while ago.
+    const pages = [0, 1, 2].map((page) => [...myLandKey(BOOK.buyer, "owned"), page]);
+    const cached = { results: [other], total: 49 };
+    qc.setQueryData(pages[1]!, cached, { updatedAt: 1 });
+    const answers: Array<[unknown, (value: unknown) => void]> = [];
+    const queryFn = vi.fn(({ queryKey, signal }: { queryKey: readonly unknown[]; signal: AbortSignal }) => new Promise<unknown>((resolve) => (signal.addEventListener("abort", () => {}), answers.push([queryKey.at(-1), resolve]))));
+    for (const queryKey of pages.slice(0, 2)) onTestFinished(new QueryObserver(qc, { queryKey, queryFn }).subscribe(() => {}));
+    void qc.prefetchQuery({ queryKey: pages[2]!, queryFn });
+    await vi.waitFor(() => expect(answers.map(([page]) => page)).toEqual([0, 1, 2]));
+    patchManageCaches(qc, target, patch);
+    await vi.waitFor(() => expect(answers.slice(3).map(([page]) => page).sort()).toEqual([0, 1]));
+    for (const [, answer] of answers.slice(0, 3)) answer({ results: [land], total: 1 });
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(pages.map((key) => qc.getQueryData(key))).toEqual([undefined, cached, undefined]);
+    for (const [, answer] of answers.slice(3)) answer({ results: [other], total: 1 });
+    await vi.waitFor(() => expect(pages.slice(0, 2).map((key) => qc.getQueryData(key))).toEqual([{ results: [other], total: 1 }, { results: [other], total: 1 }]));
+    // One that isn't on screen waits until it is.
+    expect([qc.getQueryState(pages[2]!)!.fetchStatus, queryFn.mock.calls.length]).toEqual(["idle", 5]);
+  });
+
+  it("reads again a page that doesn't hold the token when the change stops a later read of it, and drops what it was answering", async () => {
+    const qc = new QueryClient();
+    const queryKey = ["my-assets", BOOK.buyer, "wearable", "all", 1];
+    qc.setQueryData(queryKey, { items: [], total: 48 }, { updatedAt: 1 });
+    const answers: Array<(value: unknown) => void> = [];
+    const queryFn = vi.fn(({ signal }: { signal: AbortSignal }) => new Promise<unknown>((resolve) => (signal.addEventListener("abort", () => {}), answers.push(resolve))));
+    onTestFinished(new QueryObserver(qc, { queryKey, queryFn }).subscribe(() => {}));
+    // Another one, which isn't on screen: it waits until it is.
+    const closed = ["my-assets", BOOK.buyer, "wearable", "all", 2];
+    qc.setQueryData(closed, { items: [], total: 48 }, { updatedAt: 1 });
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    const later = vi.fn(() => new Promise<unknown>(() => {}));
+    void qc.prefetchQuery({ queryKey: closed, queryFn: later });
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, { kind: "listed", price: { kind: "mana", wei: 5n as never } });
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    expect(later).toHaveBeenCalledOnce();
+    answers[0]!({ items: [], total: 40 });
+    answers[1]!({ items: [], total: 49 });
+    await vi.waitFor(() => expect(qc.getQueryData(queryKey)).toEqual({ items: [], total: 49 }));
+    expect(answers).toHaveLength(2);
+  });
+
+  it("leaves a list that couldn't be read as it is, for who opens it to try again", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryKey = ["my-assets", BOOK.buyer, "wearable", "all", 0];
+    const queryFn = vi.fn(() => Promise.reject(new Error("down")));
+    onTestFinished(new QueryObserver(qc, { queryKey, queryFn }).subscribe(() => {}));
+    await vi.waitFor(() => expect(qc.getQueryState(queryKey)!.status).toBe("error"));
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, { kind: "gone" });
+    expect([qc.getQueryState(queryKey)!.status, queryFn.mock.calls.length]).toEqual(["error", 1]);
+  });
+
+  it("writes to a page it was reading again and reads it again once, and leaves the token as written", async () => {
+    const qc = new QueryClient();
+    const asset: MyAsset = { id: "42", contractAddress: BOOK.collection, tokenId: "42", itemId: "7", name: "J", category: "wearable", image: "", network: "MATIC", chainId: 137, isOnSale: false, openRentalId: null };
+    const [page, token] = [["my-assets", BOOK.buyer, "wearable", "all", 0], ["owned-token", BOOK.collection, "42", BOOK.buyer]];
+    qc.setQueryData(page, { items: [asset], total: 2 }, { updatedAt: 1 });
+    qc.setQueryData(token, asset, { updatedAt: 1 });
+    const queryFn = vi.fn(({ signal }: { queryKey: readonly unknown[]; signal: AbortSignal }) => new Promise<unknown>(() => signal.addEventListener("abort", () => {})));
+    for (const queryKey of [page, token]) onTestFinished(new QueryObserver(qc, { queryKey, queryFn }).subscribe(() => {}));
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+    queryFn.mockClear();
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, { kind: "gone" });
+    await new Promise((resolve) => setTimeout(resolve));
+    expect([qc.getQueryData(page), qc.getQueryData(token)]).toEqual([{ items: [], total: 1 }, null]);
+    expect(queryFn.mock.calls.map(([{ queryKey }]) => queryKey)).toEqual([page]);
+  });
+
+  it.each<[string, { page: number; total: number; has?: boolean; again: boolean }]>([
+    ["the page it was on, with others after it", { page: 0, total: 97, again: true }],
+    ["a page after or before it, with others after that one", { page: 1, total: 97, has: false, again: true }],
+    ["the last page", { page: 1, total: 50, again: false }],
+    ["the last page when it is full", { page: 1, total: 96, again: false }],
+    ["the last page, which didn't have it", { page: 1, total: 50, has: false, again: false }],
+  ])("reads the page on screen again once a token is gone only when that moves another onto it: %s", (_, { page, total, has = true, again }) => {
+    const asset = (id: number): MyAsset => ({ id: `${id}`, contractAddress: BOOK.collection, tokenId: `${id}`, itemId: "7", name: "J", category: "wearable", image: "", network: "MATIC", chainId: 137, isOnSale: false, openRentalId: null });
+    const rows = Array.from({ length: Math.min(48, total - page * 48) }, (_, i) => i);
+    const lands = rows.map((x) => parcelResult({ x, y: 1 }));
+    const elsewhere = parcelResult({ x: 99, y: 99 });
+    for (const [queryKey, data, target] of [
+      [["my-assets", BOOK.buyer, "wearable", "all", page], { items: rows.map(asset), total }, { contractAddress: BOOK.collection, tokenId: has ? "0" : "99" }],
+      [[...myLandKey(BOOK.buyer, "owned"), page], { results: lands, total }, { contractAddress: elsewhere.nft.contractAddress, tokenId: (has ? lands[0]! : elsewhere).nft.tokenId }],
+    ] as const) {
+      const qc = new QueryClient();
+      const queryFn = vi.fn(() => new Promise<unknown>(() => {}));
+      qc.setQueryData(queryKey, data);
+      onTestFinished(new QueryObserver(qc, { queryKey, queryFn, staleTime: 60_000 }).subscribe(() => {}));
+      patchManageCaches(qc, { address: BOOK.buyer, ...target }, { kind: "gone" });
+      expect([queryKey[0], queryFn.mock.calls.length]).toEqual([queryKey[0], again ? 1 : 0]);
+      expect(qc.getQueryData(queryKey)).toMatchObject({ total: has ? total - 1 : total });
+    }
+  });
+
+  it.each<[string, ManagePatch, number]>([
+    ["not_for_sale", { kind: "listed", price: { kind: "mana", wei: 5n as never } }, 1],
+    ["all", { kind: "listed", price: { kind: "mana", wei: 5n as never } }, 0],
+    ["on_sale", { kind: "removed" }, 1],
+    ["all", { kind: "removed" }, 0],
+  ])("reads the page on screen of %s again after a change of a token's sale only when it leaves the list: %o", (status, patch, reads) => {
+    const qc = new QueryClient();
+    const queryKey = ["my-assets", BOOK.buyer, "wearable", status, 0];
+    const asset: MyAsset = { id: "42", contractAddress: BOOK.collection, tokenId: "42", itemId: "7", name: "J", category: "wearable", image: "", network: "MATIC", chainId: 137, isOnSale: false, openRentalId: null };
+    const others = Array.from({ length: 47 }, (_, i) => ({ ...asset, id: `9${i}`, tokenId: `9${i}` }));
+    const queryFn = vi.fn(() => new Promise<unknown>(() => {}));
+    qc.setQueryData(queryKey, { items: [asset, ...others], total: 49 });
+    onTestFinished(new QueryObserver(qc, { queryKey, queryFn, staleTime: 60_000 }).subscribe(() => {}));
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, patch);
+    expect(queryFn).toHaveBeenCalledTimes(reads);
+  });
+
+  it.each<[string, ManagePatch]>([
+    ["is taken off sale", { kind: "removed" }],
+    ["is gone", { kind: "gone" }],
+  ])("has a page of the account's LAND that doesn't hold the token read again the next time it opens, and not before, after it %s", async (_, patch) => {
+    const qc = new QueryClient();
+    const land = parcelResult();
+    const queryKey = [...myLandKey(BOOK.buyer, "owned"), 1];
+    const read = vi.fn(async () => ({ results: [land], total: 49 }));
+    const close = new QueryObserver(qc, { queryKey, queryFn: read, staleTime: 60_000 }).subscribe(() => {});
+    onTestFinished(close);
+    await vi.waitFor(() => expect(qc.getQueryState(queryKey)!.status).toBe("success"));
+    read.mockClear();
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: land.nft.contractAddress, tokenId: `${land.nft.tokenId}9` }, patch);
+    expect(qc.getQueryState(queryKey)!.isInvalidated).toBe(true);
+    expect(read).not.toHaveBeenCalled();
   });
 
   it("reads the account's LAND again once a new listing is up, and nobody else's", () => {
     const qc = new QueryClient();
     const land = parcelResult();
     const [mine, theirs] = [myLandKey(BOOK.buyer, "owned"), myLandKey(BOOK.creator, "owned")];
-    for (const key of [mine, theirs]) qc.setQueryData(key, { pages: [{ results: [land], total: 1 }], pageParams: [0] });
+    for (const key of [mine, theirs]) qc.setQueryData(key, { results: [land], total: 1 });
     patchManageCaches(qc, { address: BOOK.buyer, contractAddress: land.nft.contractAddress, tokenId: land.nft.tokenId }, { kind: "listed", price: { kind: "mana", wei: 5n as never } });
     expect([mine, theirs].map((key) => qc.getQueryState(key)!.isInvalidated)).toEqual([true, false]);
   });
@@ -959,7 +1257,7 @@ describe("capabilities and caches", () => {
   it("reads both LAND lists again after a purchase", () => {
     const qc = new QueryClient();
     const keys = [myLandKey(BOOK.buyer, "owned"), myLandKey(BOOK.buyer, "rented"), ["private", BOOK.buyer, "shop", "other"]];
-    for (const key of keys) qc.setQueryData(key, { pages: [], pageParams: [] });
+    for (const key of keys) qc.setQueryData(key, { results: [], total: 0 });
     invalidateAfterPurchase(qc, { contractAddress: BOOK.collection, tokenId: "42" });
     expect(keys.map((key) => qc.getQueryState(key)!.isInvalidated)).toEqual([true, true, false]);
   });
@@ -968,46 +1266,62 @@ describe("capabilities and caches", () => {
 describe("an email account's in-app signer in the creator's store, which pays no fee", () => {
   const relayDown = async () => new Response(JSON.stringify(null), { status: 502 });
 
-  it("never pays from another account than the one that confirmed the copies, once the relay sends nothing", async () => {
+  it("signs nothing with another account than the one that confirmed the copies", async () => {
     const wallet = fakeWallet();
     const { COLLECTION_V2_ABI } = await import("@shop/market/lib/contracts");
     restore = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: () => 0n } } });
-    let relayed = 0;
-    globalThis.fetch = async () => (relayed++, new Response(JSON.stringify({ ok: false, not_sent: true, code: "relay_disabled" }), { status: 503 }));
     const account = wallet.address;
     const answer = wallet.request.bind(wallet);
-    wallet.request = (request) => (relayed > 0 && request.method === "eth_accounts" ? Promise.resolve([BOOK.reseller]) : answer(request));
-    await expect(issueTokens({ provider: wallet, review: reviewAttempt(), account, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", wait: noWait })).rejects.toMatchObject({ name: "WalletAccountChangedError" });
-    expect([relayed, wallet.signed.length, wallet.sent.length]).toEqual([1, 1, 0]);
+    wallet.request = (request) => (request.method === "eth_accounts" ? Promise.resolve([BOOK.reseller]) : answer(request));
+    await expect(issueTokens({ provider: wallet, review: freshReview(), account, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", wait: noWait })).rejects.toMatchObject({ name: "WalletAccountChangedError" });
+    expect([wallet.signed.length, wallet.sent.length]).toEqual([0, 0]);
   });
 
-  it("issues copies through the relay only: when the relay sends nothing, the wallet is never asked to send it", async () => {
+  it("issues copies through the relay alone, and never beside others that may still be issued", async () => {
     const wallet = fakeWallet();
     const { COLLECTION_V2_ABI } = await import("@shop/market/lib/contracts");
-    restore = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: () => 0n } } });
+    let nonce = 0n;
+    restore = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: () => nonce } } });
     globalThis.fetch = relayDown as typeof fetch;
-    const issue = (relayOnly: boolean) =>
-      issueTokens({ provider: wallet, review: reviewAttempt(), contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", relayOnly, wait: noWait });
-    await expect(issue(true)).rejects.toBeInstanceOf(MetaTransactionError);
+    const issue = () =>
+      issueTokens({ provider: wallet, review: freshReview(), contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", wait: noWait });
+    // A lost answer may have minted them.
+    await expect(issue()).rejects.toBeInstanceOf(OutcomeUnknownError);
     expect(wallet.sent).toHaveLength(0);
-    await expect(issue(false)).rejects.toMatchObject({ notSent: false });
-    expect(wallet.sent).toHaveLength(0);
-    // Only a definite refusal can fall through to a paid mint.
     globalThis.fetch = async () => new Response(JSON.stringify({ ok: false, not_sent: true, code: "relay_disabled" }), { status: 503 });
-    await issue(false).catch(() => {});
-    expect(wallet.sent).toHaveLength(1);
+    await expect(issue()).rejects.toMatchObject({ name: "OutcomeUnknownError", relayed: true });
+    nonce = 1n;
+    // The press that finds it over sends nothing, whatever it did.
+    await expect(issue()).rejects.toMatchObject({ name: "AttemptEndedError" });
+    await expect(issue()).rejects.toMatchObject({ name: "MetaTransactionError", notSent: true });
+    expect(wallet.sent).toHaveLength(0);
+  });
+
+  it.each<[string, unknown, string]>([
+    ["fewer are left than asked for, over every row", ["common", 100n, 98n, 0n, BOOK.creator, "", ""], "Only 2 copies are left to issue, so nothing was sent."],
+    ["one is left", ["common", 100n, 99n, 0n, BOOK.creator, "", ""], "Only 1 copy is left to issue, so nothing was sent."],
+    ["none is left", ["common", 100n, 100n, 0n, BOOK.creator, "", ""], "No copies are left to issue, so nothing was sent."],
+    ["nobody says how many are left", null, "We couldn't check how many copies are left, so nothing was sent. Try again in a moment."],
+  ])("signs for no copies when %s", async (_, item, says) => {
+    const wallet = fakeWallet();
+    const { COLLECTION_V2_ABI } = await import("@shop/market/lib/contracts");
+    restore = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "items" ? item : 0n) } } });
+    const posts = relayCounting(async () => new Response(JSON.stringify({ ok: true, txHash: `0x${"e".repeat(64)}` })));
+    const entries = [{ address: BOOK.buyer, amount: 2 }, { address: BOOK.buyer, amount: 1 }];
+    await expect(issueTokens({ provider: wallet, review: freshReview(), contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries, itemId: "7", wait: noWait })).rejects.toMatchObject({ name: "SupplyError", message: says });
+    expect([wallet.signed.length, wallet.sent.length, posts.length]).toEqual([0, 0, 0]);
   });
 
   it.each([false, true])("never pays for a throttled mint or prompts during cooldown (not_sent %s)", async (notSent) => {
     const wallet = fakeWallet();
     const { COLLECTION_V2_ABI } = await import("@shop/market/lib/contracts");
     restore = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: () => 0n } } });
-    const issue = () => issueTokens({ provider: wallet, review: reviewAttempt(), contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", wait: noWait });
+    const issue = () => issueTokens({ provider: wallet, review: freshReview(), contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", wait: noWait });
     const posts = relayCounting(async () => new Response(JSON.stringify({ ok: false, code: "rate_limited", ...(notSent ? { not_sent: true } : {}) }), { status: 429, headers: { "Retry-After": "10" } }));
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       vi.setSystemTime(notSent ? 1_700_000_020_000 : 1_700_000_000_000);
-      await expect(issue()).rejects.toMatchObject({ code: "rate_limited", notSent });
+      await expect(issue()).rejects.toMatchObject(notSent ? { code: "rate_limited", notSent } : { name: "OutcomeUnknownError", relayed: true });
       const signed = wallet.signed.length;
       await expect(issue()).rejects.toMatchObject({ code: "rate_limited", notSent: true });
       expect(wallet.signed).toHaveLength(signed);
@@ -1043,7 +1357,7 @@ describe("an email account's in-app signer in the creator's store, which pays no
     setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: old } }) }]).client);
     const posts = relayCounting(relayDown);
     try {
-      await expect(importListing(importItem("primary"), 15, { review: reviewAttempt(), provider: wallet, relayOnly: true, wait: noWait })).rejects.toBeInstanceOf(OldListingChangedError);
+      await expect(importListing(importItem("primary"), 15, { review: freshReview(), provider: wallet, relayOnly: true, wait: noWait })).rejects.toBeInstanceOf(OldListingChangedError);
     } finally {
       setShopClient(null);
     }
@@ -1059,7 +1373,7 @@ describe("an email account's in-app signer in the creator's store, which pays no
     setShopClient(shop.client);
     const posts = relayCounting(relayDown);
     try {
-      await expect(importListing(importItem("primary", { chainId: CHAIN.ETHEREUM, network: "ETHEREUM" }), 15, { review: reviewAttempt(), provider: wallet, relayOnly: true, wait: noWait })).rejects.toThrow("only on Polygon");
+      await expect(importListing(importItem("primary", { chainId: CHAIN.ETHEREUM, network: "ETHEREUM" }), 15, { review: freshReview(), provider: wallet, relayOnly: true, wait: noWait })).rejects.toThrow("only on Polygon");
     } finally {
       setShopClient(null);
     }
@@ -1133,7 +1447,7 @@ describe("an email account's in-app signer in the creator's store, which pays no
       const account = wallet.address.toLowerCase();
       const cancel = confirmIntent({ kind: "tradeCancel", account, chainId: CHAIN.POLYGON, venue: market.address, trade: onChainTrade(prepared, account) as never });
       created = await importListing(importItem("primary"), 15, {
-        review: reviewAttempt(),
+        review: freshReview(),
         provider: intentProvider(inApp, await confirmedListing(wallet.address, expiresAtMs), () => true),
         prepared: { trade: prepared, provider: intentProvider(inApp, cancel, () => true) },
         relayOnly: true,
@@ -1164,7 +1478,7 @@ describe("an email account's in-app signer in the creator's store, which pays no
     const posts = relayCounting(async () => new Response(JSON.stringify({ ok: true, txHash: `0x${"a".repeat(64)}` })));
     try {
       for (const provider of [intentProvider(inApp, await confirmedListing(wallet.address, Date.now() + DAY), () => true), inApp]) {
-        await expect(importListing(importItem("primary"), 15, { review: reviewAttempt(), provider, relayOnly: true, wait: noWait })).rejects.toBeInstanceOf(Error);
+        await expect(importListing(importItem("primary"), 15, { review: freshReview(), provider, relayOnly: true, wait: noWait })).rejects.toBeInstanceOf(Error);
       }
     } finally {
       setShopClient(null);
@@ -1220,7 +1534,7 @@ describe("an email account's in-app signer in the creator's store, which pays no
     setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: { ...old, id: "old-1", contract: market.address } } }) }]).client);
     globalThis.fetch = relayDown as typeof fetch;
     try {
-      await expect(importListing(importItem("primary"), 15, { review: reviewAttempt(), provider: wallet, relayOnly: true, wait: noWait })).rejects.toBeInstanceOf(GaslessCancelFailedError);
+      await expect(importListing(importItem("primary"), 15, { review: freshReview(), provider: wallet, relayOnly: true, wait: noWait })).rejects.toBeInstanceOf(GaslessCancelFailedError);
       expect(wallet.sent).toHaveLength(0);
     } finally {
       setShopClient(null);

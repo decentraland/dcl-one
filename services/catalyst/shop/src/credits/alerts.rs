@@ -6,7 +6,8 @@
 //! - **Settlement** (`settlement.rs`): a credit used on chain after its hold
 //!   was released or expired (the double-spend backstop: the debit is
 //!   re-applied); a used credit its wallet cannot cover (nothing is debited
-//!   and the fold retries it); a credit whose settled consumption reached
+//!   and the fold retries it), or whose first use consumed headroom the
+//!   wallet cannot cover (the purchase is debited, the rest retried); a credit whose settled consumption reached
 //!   [`CAP_NEAR_LIMIT_BPS`] of its signed MANA cap.
 //! - **The expiry sweep** ([`expiry_ctes`], run by the maintenance tick): a
 //!   credit the Shop reported submitting a transaction for that expired with
@@ -255,7 +256,7 @@ pub(crate) async fn record_pack_credited(
 
 /// Queues the feed line of a reversal in the Stripe webhook's transaction,
 /// once per event: [`PACK_REVERSED`] when it clawed credits back,
-/// [`REVERSAL_UNMATCHED`] when it matched no paid purchase.
+/// [`REVERSAL_UNMATCHED`] when it matched no paid purchase, which says whether it ended an order.
 pub(crate) async fn record_reversal(
     conn: &mut PgConnection,
     outcome: &super::packs::ReversalOutcome,
@@ -303,12 +304,13 @@ pub(crate) async fn record_reversal(
             )
             .await
         }
-        ReversalOutcome::NoPaidPurchase => {
+        ReversalOutcome::NoPaidPurchase | ReversalOutcome::OrderEnded => {
+            let order_ended = matches!(outcome, ReversalOutcome::OrderEnded);
             queue(
                 conn,
                 REVERSAL_UNMATCHED,
                 &key,
-                json!({ "paymentIntent": payment_intent, "reason": reason }),
+                json!({ "paymentIntent": payment_intent, "reason": reason, "orderEnded": order_ended }),
             )
             .await
         }
@@ -1033,6 +1035,11 @@ pub(crate) fn render(kind: &str, payload: &Value, shop: &str) -> String {
             text("debitedCredits"),
             usd("usdCents"),
         ),
+        UNPAID_CONSUMPTION if payload["headroom"] == true => format!(
+            ":rotating_light: Credits: credit {salt} was used on chain above its purchase's share, and wallet {address} cannot cover the {} credits that part costs; the purchase's {} credits were debited and the reconciler's full pass retries the rest. Tx {tx}.",
+            text("debitedCredits"),
+            text("chargedCredits"),
+        ),
         UNPAID_CONSUMPTION => format!(
             ":rotating_light: Credits: credit {salt} was used on chain, but wallet {address} cannot cover the {} credits it owes; nothing was debited and each settlement pass retries it. Tx {tx}.",
             text("debitedCredits"),
@@ -1072,6 +1079,18 @@ pub(crate) fn render(kind: &str, payload: &Value, shop: &str) -> String {
                 text("reason"),
             )
         }
+        REVERSAL_UNMATCHED
+            if payload["orderEnded"] == true && payload["reason"] == "chargeback" =>
+        {
+            format!(
+                ":warning: *Dispute lost before it was credited* — PaymentIntent `{}` went back in full; its order ended, and nothing credits it",
+                text("paymentIntent").replace('`', "'"),
+            )
+        }
+        REVERSAL_UNMATCHED if payload["orderEnded"] == true => format!(
+            ":warning: *Refunded before it was credited* — PaymentIntent `{}` went back in full; its order ended, and nothing credits it",
+            text("paymentIntent").replace('`', "'"),
+        ),
         REVERSAL_UNMATCHED => format!(
             ":warning: *Unmatched {}* — PaymentIntent `{}` matched no paid purchase; recorded, and applied if that purchase is credited later",
             text("reason"),
@@ -1573,6 +1592,24 @@ mod unit_tests {
         assert_eq!(
             unmatched,
             ":warning: *Unmatched chargeback* — PaymentIntent `pi_1` matched no paid purchase; recorded, and applied if that purchase is credited later"
+        );
+        let ended = render(
+            REVERSAL_UNMATCHED,
+            &json!({ "paymentIntent": "pi_1", "reason": "refund", "orderEnded": true }),
+            SHOP,
+        );
+        assert_eq!(
+            ended,
+            ":warning: *Refunded before it was credited* — PaymentIntent `pi_1` went back in full; its order ended, and nothing credits it"
+        );
+        let lost = render(
+            REVERSAL_UNMATCHED,
+            &json!({ "paymentIntent": "pi_1", "reason": "chargeback", "orderEnded": true }),
+            SHOP,
+        );
+        assert_eq!(
+            lost,
+            ":warning: *Dispute lost before it was credited* — PaymentIntent `pi_1` went back in full; its order ended, and nothing credits it"
         );
     }
 

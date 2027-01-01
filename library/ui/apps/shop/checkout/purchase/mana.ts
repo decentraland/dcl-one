@@ -13,16 +13,19 @@ import { ReviewEndedError } from "@shop/model/review";
 
 import type { ChainId } from "@shop/model/chain";
 import { gaslessEnabled } from "../chain/config";
-import { defaultSleep } from "../chain/rpc";
+import { defaultSleep, minedThrough } from "../chain/rpc";
 import { assertSender, offRelayChain, relayRuns } from "../chain/sender";
 import { requireContracts } from "../chain/contracts";
+import { deadline } from "../chain/manaEvidence";
 import { GaslessUnavailableError, isGaslessUnavailable, isSignatureDeclined, provedNotSent, relayMetaTransaction, type MetaTxTarget, type SignedCall } from "../chain/metatx";
 import { isRevertedTxError, isWalletRefusal, revertedTxHash, sendAndConfirm, TxPendingError, wasRefusedBeforeWallet } from "../chain/wallet";
 import type { TxReceipt } from "../chain/rpc";
 import {
+  allowanceCovers,
   AuthorizationKind,
   ensureAuthorization,
   ExactGrantUnavailableError,
+  getAuthorizationStatus,
   GrantCancelledError,
   GrantInProgressElsewhereError,
   underGrantLock,
@@ -42,6 +45,7 @@ import { canPayGasItself } from "@shop/checkout/lib/wallet-kind";
 import { buildGroupUseCreditsArgs, buyOneWithCredits, creditsManagerFor, groupPurchases, type AnyPurchase } from "./credits";
 import { encodeMarketplaceCall, encodeStoreBuy, type ListingCoupon, type SignedTrade, type SpendableCredit, type StoreItemToBuy } from "./encoding";
 import { buyOneGasless, isSettlementPending, waitForSettlement } from "./gasless";
+import { assertCreditsHeld, feePayer, tooLowToRelay } from "./payFee";
 import type { RailContext } from "./rail";
 import { confirmMetaTx, isMetaTxPending } from "./tx-confirm";
 
@@ -113,6 +117,62 @@ async function directAllowanceReady(ctx: RailContext, auth: ShopAuthorization, r
   throw answered ? new AllowanceShortError() : new SaleAllowanceUnreadError();
 }
 
+/** The waits between the reads of a relayed sale's allowance. */
+const RELAYED_ALLOWANCE_GAPS_MS = { answered: [1_000, 1_000, 1_000, 1_000], covered: [500, 1_000, 1_500, 2_000, 2_500, 3_500, 4_000] };
+/** How long those reads go on: comfortably more than the few blocks a node may be behind the approval. */
+const RELAYED_ALLOWANCE_WAIT_MS = 15_000;
+/** How long each may take: the buyer's step stays busy meanwhile, so one that hangs can't hold it. */
+const RELAYED_ALLOWANCE_READ_MS = 4_000;
+
+/** How long the read as of a block has to answer before the one at "latest" starts beside it. */
+const RELAYED_ALLOWANCE_ALONE_MS = 1_000;
+/** How long it has in all, when the one at "latest" says short: a little less than the try, which takes that answer then. */
+const RELAYED_ALLOWANCE_BESIDE_MS = RELAYED_ALLOWANCE_READ_MS - 100;
+
+/**
+ * One read of a relayed sale's allowance: as of the last block this page saw a transaction mined in, or later. When no node
+ * answers that, it is read at "latest", which may come from a node still before the approval: `behind` says so. A read as of
+ * a block is two requests in a row: once it has taken `RELAYED_ALLOWANCE_ALONE_MS`, the one at "latest" starts beside it. The
+ * first of the two to answer is taken, but for one at "latest" that is short: it is only when the other says nothing in
+ * `RELAYED_ALLOWANCE_BESIDE_MS`.
+ */
+async function readRelayedAllowance(ctx: RailContext, auth: ShopAuthorization, requiredWei: bigint | undefined): Promise<{ covered: boolean; behind: boolean }> {
+  const mined = ctx.reader.callAt && ctx.reader.blockNumber ? minedThrough(auth.chainId) : undefined;
+  const latest = async () => ({ covered: await getAuthorizationStatus(auth, ctx.buyer, requiredWei, ctx.reader, AbortSignal.timeout(RELAYED_ALLOWANCE_READ_MS)), behind: !!mined });
+  if (!mined) return latest();
+  const began = Date.now();
+  const since = directAllowanceOnce(auth, ctx.buyer, ctx.reader, mined).then((allowance) => (allowance === null ? null : { covered: allowanceCovers(allowance, requiredWei), behind: false }));
+  const soon = await deadline(since, RELAYED_ALLOWANCE_ALONE_MS).catch(() => null);
+  if (soon) return soon;
+  const other = latest();
+  // Counted from the start of the try: a busy page may get here late.
+  const beside = deadline(since, RELAYED_ALLOWANCE_BESIDE_MS - (Date.now() - began)).catch(() => null);
+  return Promise.any([other.then(async (read) => (read.covered ? read : ((await beside) ?? read))), since.then((read) => read ?? other)]);
+}
+
+/**
+ * Whether a relayed sale's allowance covers it. It is only read (`readRelayedAllowance`), again after each of
+ * `RELAYED_ALLOWANCE_GAPS_MS` within `RELAYED_ALLOWANCE_WAIT_MS`: until a read covers it or, with `until` "answered", until
+ * a node that isn't behind says it doesn't. Null when no read answered. The review is read before each
+ * (`SaleCancelledError`).
+ */
+export async function relayedAllowanceCovers(ctx: RailContext, auth: ShopAuthorization, requiredWei: bigint | undefined, until: "answered" | "covered"): Promise<boolean | null> {
+  const sleep = ctx.wait?.sleep ?? ((ms: number) => defaultSleep(ms));
+  const now = ctx.wait?.now ?? Date.now;
+  const end = now() + RELAYED_ALLOWANCE_WAIT_MS;
+  let answer: boolean | null = null;
+  for (const gap of [0, ...RELAYED_ALLOWANCE_GAPS_MS[until]]) {
+    const left = end - now();
+    if (left <= 0) break;
+    if (gap > 0) await sleep(Math.min(gap, left));
+    if (!ctx.review.live()) throw new SaleCancelledError();
+    const read = await deadline(readRelayedAllowance(ctx, auth, requiredWei), RELAYED_ALLOWANCE_READ_MS).catch(() => null);
+    if (read?.covered || (read && !read.behind && until === "answered")) return read.covered;
+    answer = read?.covered ?? answer;
+  }
+  return answer;
+}
+
 function manaAuthorization(chainId: ChainId, spender: string): ShopAuthorization {
   return { kind: AuthorizationKind.Allowance, contractAddress: requireContracts(chainId).mana.address, spenderAddress: spender, chainId };
 }
@@ -169,10 +229,31 @@ async function sendDirect(
   }
 }
 
-/** `exact`: an allowance short of `requiredWei` is set to exactly `requiredWei` instead of in full. */
-async function ensureManaAllowance(ctx: RailContext, chainId: ChainId, spender: string, requiredWei: bigint | undefined, exact = false): Promise<void> {
+/** Why a sale the buyer didn't approve MANA for bought nothing. */
+export const NOT_APPROVED = "MANA spending was not approved, so nothing was bought.";
+
+/** A relayed sale short of allowance whose buyer wasn't asked for it (`RailContext.approvedOnly`): nothing was signed or sent. */
+export class ApprovalNotGivenError extends Error {
+  constructor() {
+    super(NOT_APPROVED);
+    this.name = "ApprovalNotGivenError";
+  }
+}
+
+/**
+ * `exact`: an allowance short of `requiredWei` is set to exactly `requiredWei` instead of in full. Resolves to the context
+ * the sale goes on with, whose check says what was granted here.
+ */
+async function ensureManaAllowance(ctx: RailContext, chainId: ChainId, spender: string, requiredWei: bigint | undefined, exact = false): Promise<RailContext> {
   const auth = manaAuthorization(chainId, spender);
-  await ensureAuthorization({
+  if (ctx.approvedOnly) {
+    const covered = await relayedAllowanceCovers(ctx, auth, requiredWei, "covered");
+    if (covered) return ctx;
+    if (covered === null) throw new SaleAllowanceUnreadError();
+    throw ctx.approvedOnly === "asked" ? new AllowanceShortError() : new ApprovalNotGivenError();
+  }
+  const { check } = ctx;
+  const ask = (paying?: Pick<RailContext, "provider" | "gasless" | "review">) => ensureAuthorization({
     auth,
     provider: ctx.provider,
     account: ctx.buyer,
@@ -186,9 +267,17 @@ async function ensureManaAllowance(ctx: RailContext, chainId: ChainId, spender: 
     gasless: ctx.gasless,
     relayOnly: ctx.relayOnly,
     review: ctx.review,
+    check,
     requiredWei,
     exact,
+    ...paying,
   });
+  const granted = await ask().catch(async (e: unknown) => {
+    // An exact one goes through the relay or not at all.
+    if (exact || !isGaslessUnavailable(e) || !e.call) throw e;
+    return ask({ provider: await feePayer(ctx, e.call, e), gasless: false, review: { ...ctx.review, live: () => ctx.review.live(), exit: e.call.exit } });
+  });
+  return granted && check ? { ...ctx, check: (sent) => check(sent ?? "authorized") } : ctx;
 }
 
 /**
@@ -200,7 +289,8 @@ type SentCallHooks = { onSignedCall?: (call: SignedCall) => void; onWalletSend?:
 
 /**
  * Relay `data` to `target` when gasless is on; a declined prompt or a relayed-but-unconfirmed call
- * propagates (never re-submitted directly: that could run it twice). Otherwise the wallet sends it.
+ * propagates (never re-submitted directly: that could run it twice). Otherwise the wallet sends it: on the relay's chain,
+ * only once the buyer chose to pay its fee (`feePayer`).
  * `onSigned` marks the hand-off: after the relayed signature (right before the relay is called), or
  * right before the wallet is asked to send. From then on the call may be broadcast. With `ctx.relayOnly`, a call the
  * relay can't run (or the relay off) is never sent from the wallet instead.
@@ -210,7 +300,8 @@ async function relayOrSend(
   opts: { target: MetaTxTarget; data: Hex; onSigned?: () => void; onBroadcast?: (txHash: Hex) => void; onConfirmed?: (receipt: TxReceipt) => void; what: string } & SentCallHooks,
 ): Promise<Hex> {
   // Relayed only on the chain the relay runs calls on: anywhere else the wallet sends it (`assertSender` held it to one that can).
-  const gasless = relayRuns(opts.target.chainId, ctx.gasless ?? gaslessEnabled());
+  const gasless = relayRuns(opts.target.chainId, ctx.gasless ?? gaslessEnabled()) && !ctx.tooLow;
+  let unsent: unknown = ctx.tooLow ? tooLowToRelay() : new GaslessUnavailableError("gasless checkout disabled", "disabled");
   // The hand-off waited on the wallet (its signature, or its approval before): a purchase no longer its caller's
   // (`RailContext.review`) by then is neither relayed nor handed to the wallet. The relay and the wallet's send read it too.
   const onSigned = () => {
@@ -230,6 +321,7 @@ async function relayOrSend(
         relayerUrl: ctx.relayerUrl,
         fetchImpl: ctx.fetchImpl,
         review: ctx.review,
+        check: ctx.check && (() => ctx.check!()),
         onSigned,
         onSignedCall: opts.onSignedCall,
       });
@@ -240,16 +332,19 @@ async function relayOrSend(
       if (isSignatureDeclined(e) || isMetaTxPending(e)) throw e;
       if (isGaslessUnavailable(e) && (e.reason === "relayer-unreachable" || e.refusal?.error === "rate_limited")) throw e;
       if (!isGaslessUnavailable(e) || !canPayGasItself(ctx.walletKind) || ctx.relayOnly) throw e;
+      unsent = e;
     }
   }
+  const provider = await feePayer(ctx, { chainId: opts.target.chainId, from: ctx.buyer, to: opts.target.address, data: opts.data }, unsent);
   return sendAndConfirm({
-    provider: ctx.provider,
+    provider,
     reader: ctx.reader,
     chainId: opts.target.chainId,
     from: ctx.buyer,
     to: opts.target.address,
     data: opts.data,
     review: ctx.review,
+    check: ctx.check && (() => ctx.check!()),
     onHandoff: () => {
       onSigned();
       opts.onWalletSend?.();
@@ -274,8 +369,8 @@ export async function acceptPayingMana(
     throw new Error(`acceptWithCoupon needs one coupon per trade, got ${opts.coupons.length} for ${opts.trades.length} trades`);
   }
   assertSender({ chainId: market.chainId, walletKind: ctx.walletKind, relayOnly: ctx.relayOnly });
-  const send = (onSigned?: () => void, onConfirmed?: (receipt: TxReceipt) => void) =>
-    relayOrSend(ctx, {
+  const send = (onSigned?: () => void, onConfirmed?: (receipt: TxReceipt) => void, sale = ctx) =>
+    relayOrSend(sale, {
       target: { address: market.address, chainId: market.chainId, name: market.name, version: market.version, metaTx: "functionData" },
       data: encodeMarketplaceCall(opts.trades, ctx.buyer, opts.coupons),
       onSigned,
@@ -286,8 +381,7 @@ export async function acceptPayingMana(
       what: "The MANA purchase",
     });
   if (offRelayChain(first.chainId)) return sendDirect(ctx, first.chainId, market.address, opts.requiredManaWei, send, opts.onSigned);
-  await ensureManaAllowance(ctx, first.chainId, market.address, opts.requiredManaWei);
-  return send(opts.onSigned);
+  return send(opts.onSigned, undefined, await ensureManaAllowance(ctx, first.chainId, market.address, opts.requiredManaWei));
 }
 
 /** CollectionStore mints on one chain, paid in MANA. */
@@ -413,7 +507,7 @@ type GapOptions = {
    * are the ones that may leave). The caller keeps their identity with the sale (`splitEnvelope`): only a revert of these
    * very bytes says this sale failed. A throw here stops them unsent.
    */
-  onEnvelope?: (dispatched: Hex) => void;
+  onEnvelope?: (dispatched: Hex, by: "relay" | "wallet") => void;
   onBroadcast?: (info: { txHash: Hex }) => void;
   onReverted?: (info: { txHash: string | null }) => void;
   onUnobservable?: () => void;
@@ -441,7 +535,7 @@ async function payGapWithManaNow(ctx: RailContext, target: PurchaseTarget, opts:
   // The book's manager, which pulls the gap: a credit signed for any other is refused before this approves.
   const spender = creditsManagerFor(chainId, opts.credits).address;
   assertSender({ chainId, walletKind: ctx.walletKind, relayOnly: ctx.relayOnly });
-  await ensureManaAllowance(ctx, chainId, spender, opts.manaGapWei, true);
+  ctx = await ensureManaAllowance(ctx, chainId, spender, opts.manaGapWei, true);
   // Its approval may have taken a while (signed, relayed, confirmed): a purchase gone meanwhile is neither kept nor signed.
   if (!ctx.review.live()) throw new SaleCancelledError();
   const creditsValue = opts.credits.reduce((acc, c) => acc + BigInt(c.availableAmount), 0n);
@@ -450,6 +544,7 @@ async function payGapWithManaNow(ctx: RailContext, target: PurchaseTarget, opts:
   // keeps of it is what leaves, never a second build (its external call carries a salt of its own each time).
   const built = buildGroupUseCreditsArgs(groupPurchases([purchase])[0]!, ctx.buyer);
   const call = built.args.externalCall;
+  let unsent: unknown = new GaslessUnavailableError("gasless checkout disabled", "disabled");
   opts.onDispatch?.({ manager: built.manager.address, target: call.target, selector: call.selector, callData: call.data, useCredits: built.data });
   if (relayRuns(chainId, ctx.gasless ?? gaslessEnabled())) {
     let relayed: Hex | undefined;
@@ -460,7 +555,7 @@ async function payGapWithManaNow(ctx: RailContext, target: PurchaseTarget, opts:
         // Signed, not yet kept or sent: a purchase gone while its wallet prompt was open sends nothing (as its approval).
         onSignedCall: ({ data }) => {
           if (!ctx.review.live()) throw new SaleCancelledError();
-          opts.onEnvelope?.(data);
+          opts.onEnvelope?.(data, "relay");
         },
       });
       opts.onBroadcast?.({ txHash: relayed });
@@ -483,17 +578,20 @@ async function payGapWithManaNow(ctx: RailContext, target: PurchaseTarget, opts:
         throw e;
       }
       if (e.refusal?.error === "rate_limited" || !canPayGasItself(ctx.walletKind)) throw e;
+      unsent = e;
     }
   }
+  const provider = await feePayer(ctx, { chainId, from: ctx.buyer, to: built.manager.address, data: built.data }, unsent);
+  assertCreditsHeld(opts.credits);
   let handedOff = false;
   try {
-    return await buyOneWithCredits(ctx, {
+    return await buyOneWithCredits({ ...ctx, provider }, {
       purchase,
       built,
       onHandoff: (data) => {
         // Right before the wallet is asked to send it: a purchase gone by now isn't handed over.
         if (!ctx.review.live()) throw new SaleCancelledError();
-        opts.onEnvelope?.(data);
+        opts.onEnvelope?.(data, "wallet");
         handedOff = true;
       },
       onBroadcast: opts.onBroadcast,

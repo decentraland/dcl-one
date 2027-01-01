@@ -1,0 +1,129 @@
+import { createHash } from "node:crypto";
+import { closeSync, fsyncSync, mkdirSync, openSync, unlinkSync, writeFileSync } from "node:fs";
+import { userInfo } from "node:os";
+import { join } from "node:path";
+import { parseEther } from "viem";
+import type { ChainClient } from "./funding.mts";
+import type { Scenario } from "./scenarios.mts";
+import { SEPOLIA } from "./places.mts";
+
+const ceiling = 4_000_000_000n;
+const approveGas = 165_000n;
+const cancelGas = 200_000n;
+export const cancellation = cancelGas * ceiling;
+
+// The Shop quotes twice the next base fee plus the suggested tip, capped at 3 gwei.
+export async function offerBudget(chain: ChainClient, left: bigint, step: "approve" | "offer" | "cancel", tx?: { gas: bigint; maxFeePerGas: bigint }) {
+  if (left < cancellation + (step === "approve" ? approveGas * ceiling : 0n) ||
+      (tx && (tx.maxFeePerGas > ceiling || tx.gas > (step === "approve" ? approveGas : cancelGas))))
+    throw new Error("email-offer-budget");
+  const [history, tip] = await Promise.all([
+    chain.request({ method: "eth_feeHistory", params: ["0x1", "latest", []] }),
+    chain.request({ method: "eth_maxPriorityFeePerGas" }),
+  ]);
+  const fees = history?.baseFeePerGas;
+  const next = Array.isArray(fees) && fees.length === 2 ? fees[1] : undefined;
+  if (typeof next !== "string" || typeof tip !== "string" || !/^0x[0-9a-f]+$/i.test(next) || !/^0x[0-9a-f]+$/i.test(tip)) throw new Error("email-quote-unavailable");
+  const quote = 2n * BigInt(next) + (BigInt(tip) > 3_000_000_000n ? 3_000_000_000n : BigInt(tip));
+  if (!quote || quote > ceiling) throw new Error("email-offer-fee-limit");
+}
+const caps = new Map([
+  ["UC-43h", 1_600_000_000_000_000n],
+  ["UC-27c", 1_600_000_000_000_000n],
+  ["UC-31c", 2_200_000_000_000_000n],
+  ["UC-25j", 2_200_000_000_000_000n],
+]);
+/** The paid cases that send one transaction and sign nothing else, and the calls that it can be. */
+const SINGLE = new Map([
+  ["UC-31c", ["transferFrom", "safeTransferFrom"]],
+  ["UC-25j", ["accept"]],
+]);
+export const singleCall = (id: string, method: string) => !!SINGLE.get(id)?.includes(method);
+/** What B may do in a paid case that buys from it: sign one listing, and send its permission and that listing's cancellation. */
+const SELLS = new Map([["UC-25j", { bound: 1, sent: 2 }]]);
+export const sellsToEmail = (id: string) => SELLS.get(id) ?? { bound: 0, sent: 0 };
+/** Whether the other wallet of an email case signs and sends nothing: always, but where the case buys from it with gas. */
+export const heldBesideEmail = (id: string, gas: boolean) => !(gas && SELLS.has(id));
+export const payableEmail = (id: string) => caps.has(id);
+
+function configured(value: string | undefined, max: bigint) {
+  if (!value || !/^0\.\d{1,18}$/.test(value) || !parseEther(value) || parseEther(value) > max)
+    throw new Error("email-budget-invalid");
+  return parseEther(value);
+}
+
+export function emailCase(selected: Scenario[], names: string[]) {
+  if (!selected.some(s => s.email)) return;
+  const [s] = selected;
+  if (!s || selected.length !== 1 || names.length !== 1 || names[0] !== s.id || s.on !== SEPOLIA ||
+      !payableEmail(s.id) || s.creator || s.third || s.secondEmail) throw new Error("email-case-not-payable");
+  return s;
+}
+
+export function emailBudget(selected: Scenario[], names: string[], single?: string, batch?: string) {
+  const s = emailCase(selected, names);
+  if (!s) return;
+  const limit = configured(single, caps.get(s.id)!);
+  if (configured(batch, 5_400_000_000_000_000n) < limit || (!SINGLE.has(s.id) && limit < cancellation + approveGas * ceiling))
+    throw new Error("email-budget-insufficient");
+  return limit;
+}
+
+export const claims = () => join(userInfo().homedir, ".shop-journey-paid");
+
+/** Lock the login before reserving any allowance. Only the run that created the lock may release it. */
+export function claimSelection(selected: Scenario[], names: string[], login: string | undefined, single?: string, batch?: string, dir?: string) {
+  const limit = emailBudget(selected, names, single, batch);
+  if (limit === undefined) return;
+  if (!login?.trim()) throw new Error("the inbox also needs E2E_INBOX_ADDRESS");
+  return reserveAttempt(selected[0]!.id, login, limit, dir);
+}
+
+export function reserveAttempt(id: string, login: string, limit: bigint, dir = claims()) {
+  if (!/^UC-\d\d[a-z]$/.test(id) || limit <= 0n) throw new Error("email-case-not-payable");
+  const account = createHash("sha256").update(login.trim().toLowerCase()).digest("hex");
+  const lock = join(dir, account + ".lock");
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    closeSync(openSync(lock, "wx", 0o600));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error("email-account-locked");
+    throw new Error("email-lock-unavailable");
+  }
+  const release = () => unlinkSync(lock);
+  try {
+    persistAttempt(id, limit, dir);
+    return { limit, [Symbol.dispose]: release };
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
+// Consume the whole allowance once, across processes, worktrees and report folders. Never release it on error.
+export function claimCase(id: string, limit: bigint, dir = claims()) {
+  if (!payableEmail(id) || limit <= 0n || limit > caps.get(id)!) throw new Error("email-case-not-payable");
+  persistAttempt(id, limit, dir);
+}
+function persistAttempt(id: string, limit: bigint, dir: string) {
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = openSync(join(dir, id), "wx", 0o600);
+    try {
+      writeFileSync(file, String(limit));
+      fsyncSync(file);
+    } finally { closeSync(file); }
+    for (const path of [dir, join(dir, "..")]) {
+      const folder = openSync(path, "r");
+      try { fsyncSync(folder); } finally { closeSync(folder); }
+    }
+  } catch { throw new Error("email-claim-unavailable"); }
+}
+
+type Receipt = { status: string; transactionHash: string; from: string; gasUsed: bigint; effectiveGasPrice: bigint };
+export function receiptCost(receipt: Receipt, hash: string, from: string, reserved: bigint) {
+  const cost = receipt.gasUsed * receipt.effectiveGasPrice;
+  if (receipt.status !== "success" || receipt.transactionHash !== hash || receipt.from.toLowerCase() !== from.toLowerCase() ||
+      receipt.gasUsed <= 0n || receipt.effectiveGasPrice < 0n || cost > reserved) throw new Error("email-receipt-invalid");
+  return cost;
+}

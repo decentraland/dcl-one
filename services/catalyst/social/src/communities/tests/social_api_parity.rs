@@ -309,6 +309,7 @@ async fn social_states(rig: &Rig) -> crate::States {
         )),
         notifications: Arc::new(crate::notifications::State::new(
             pool.clone(),
+            crate::rpc::profiles::Profiles::from_registry(rig.state.profiles.registry()),
             crate::notifications::Settings::default(),
             http.clone(),
             None,

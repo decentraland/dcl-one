@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLinkClickHandler } from "react-router";
 
-import { Alert, Button, cardRarity, ShopEthereumSend, ShopManaAmount, ShopSendOffer, type ShopSendOfferItem, type ShopSendOfferStep } from "@dcl/one-ui";
+import { Alert, Button, cardRarity, ShopEthereumSend, ShopManaAmount, ShopSendOffer, shopEthereumWaits, type ShopSendOfferItem, type ShopSendOfferStep } from "@dcl/one-ui";
 import { useProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -69,8 +69,8 @@ function failureText(error: unknown): string {
   // The approval may have gone out before these, so it is the offer that wasn't sent, never "nothing".
   if (error instanceof EstateCheckError) return `${error.why} The offer wasn't sent${error.later ? "; try again in a moment" : ""}.`;
   // The sign-in or the switch changed: maybe before the wallet signed, maybe after, so only what wasn't sent is certain.
-  if (error instanceof SendRefusedError && error.reason === "capability") return "The offer wasn't sent. Check that your wallet is still available and try again.";
-  if (error instanceof SendRefusedError && (error.reason === "signer" || error.reason === "intent")) return "Your wallet couldn't sign the offer, so it wasn't sent. Try again in a moment.";
+  if (error instanceof SendRefusedError && error.reason === "capability") return "The offer wasn't sent. Your sign-in changed, or offers from this account aren't available right now.";
+  if (error instanceof SendRefusedError && (error.reason === "signer" || error.reason === "intent")) return "The offer couldn't be signed, so it wasn't sent. Try again in a moment.";
   return error instanceof Error && error.message && !isShopApiError(error) ? error.message : "The offer couldn't be sent. Try again in a moment.";
 }
 
@@ -230,7 +230,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
         return own.tradeId && (await fetchTrade(own.tradeId)).signature === trade.signature ? "this" : "another";
       },
       // The request is signed before it goes: closed by then, it doesn't.
-      post: (signed) => postTrade(signed, { review: { live: () => !signal.aborted } }),
+      post: (signed) => postTrade(signed, { review: { live: () => !signal.aborted, seen: undefined } }),
     }).then(finish, (error: unknown) => {
       if (closed.current!.signal.aborted) return;
       // Only the node's refusal of this very offer, or another one in its place, says that it isn't out.
@@ -247,20 +247,23 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
 
   if (cancelling) return <CancelEthereumOffer bid={cancelling} item={{ name: subject.name, kind, image: subject.image }} onClose={() => setCancelling(null)} env={env} />;
   if (funding.dialog) return funding.dialog;
+  // A failure or a new fee that a new read finds behind another send: the screen says so, links that send and reads again.
+  const keptBehind = (view.send?.kind === "failed" || view.send?.kind === "fee-moved") && !!view.waitsForAnother;
   // The approval's own states: on its way, a fee that rose, turned down, not confirmed.
   if (view.send && (stage.kind === "busy" || (stage.kind === "form" && !stage.error)))
     return (
       <ShopEthereumSend
         purpose="offer"
         state={view.send}
-        txUrl={view.txUrl}
+        txUrl={keptBehind ? (view.waitsForAnother?.txUrl ?? null) : view.txUrl}
         usd={view.usd}
         busy={view.busy}
         onConfirmFee={() => send((wallet) => latest.current.confirmFeeWith(wallet))}
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
-        onCheckAgain={view.send.kind === "unconfirmed" && !view.tryAgain ? () => void view.refresh() : undefined}
+        waits={keptBehind && shopEthereumWaits(view.waitsForAnother)}
+        onCheckAgain={keptBehind || (view.send.kind === "unconfirmed" && !view.tryAgain) ? () => void view.refresh() : undefined}
         onClose={close}
       />
     );
@@ -312,7 +315,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
                 onExpiresAt: setExpiresAt,
                 expiresAtError: invalidDate,
                 expiryNote: EXPIRY_NOTE,
-                ethereum: amount === null || openWei === null ? undefined : covered && enoughMana ? { kind: "covered" } : { kind: "pays", funds: settled ? funds : "checking", address: account ?? undefined, onBuyMana: funding.onBuyMana, onBuyEth: funding.onBuyEth, onItsWay: funding.onItsWay, onRetry: () => void view.refresh() },
+                ethereum: amount === null || openWei === null ? undefined : covered && enoughMana ? { kind: "covered" } : { kind: "pays", funds: settled ? funds : "checking", address: account ?? undefined, onBuyMana: funding.onBuyMana, onBuyEth: funding.onBuyEth, onItsWay: funding.onItsWay, onRetry: () => void view.refresh(), ethUsd: view.usd.eth },
                 status: (
                   <>
                     {stage.kind === "form" && stage.error ? <Alert tone="error">{stage.error}</Alert> : null}

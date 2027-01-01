@@ -14,6 +14,8 @@ export interface ModifierTracker {
    * because its pick arrives after the release, when the key may already be up.
    */
   isMultiSelect(): boolean;
+  /** Whether that press was made with Alt, read from it for the same reason. */
+  isAlt(): boolean;
   /** True while Shift is held down IN THE VIEWPORT (engine-window key events
    * only). Used to toggle snap during a gizmo drag (Shift inverts the Snap panel:
    * snap on → smooth, off → snapped), matching Babylon's `initKeyboard`, which
@@ -38,6 +40,7 @@ export interface ModifierTrackerOptions {
 
 export function createModifierTracker(options: ModifierTrackerOptions): ModifierTracker {
   let multi = false;
+  let alt = false;
   let shift = false;
   const shiftListeners = new Set<() => void>();
 
@@ -48,7 +51,9 @@ export function createModifierTracker(options: ModifierTrackerOptions): Modifier
   };
 
   const onPress = (e: PointerEvent) => {
-    if (e.button === 0) multi = e.shiftKey || e.ctrlKey || e.metaKey;
+    if (e.button !== 0) return;
+    multi = e.shiftKey || e.ctrlKey || e.metaKey;
+    alt = e.altKey;
   };
   const onKey = (e: KeyboardEvent) => setShift(e.shiftKey);
   // A blur (tab/window switch) can eat the keyup, stranding `shift` true — clear it
@@ -74,6 +79,7 @@ export function createModifierTracker(options: ModifierTrackerOptions): Modifier
 
   return {
     isMultiSelect: () => multi,
+    isAlt: () => alt,
     isShift: () => shift,
     onShiftChange: cb => {
       shiftListeners.add(cb);

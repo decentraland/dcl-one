@@ -21,17 +21,26 @@
 //!   transaction (`ON CONFLICT DO NOTHING` on `(chain_id, block_number,
 //!   log_index)`), so a `kill -9` re-reads at most one window and adds no
 //!   duplicate; a pass makes at most `CREDITS_USAGE_INDEX_REQUESTS_PER_PASS`
-//!   requests and resumes from the durable `last_block` next time.
+//!   requests for new blocks and resumes from the durable `last_block` next
+//!   time.
+//! - each pass first reads the [`REREAD_BLOCKS`] up to `last_block` again: a
+//!   node behind the endpoint that has not reached the end of a range can
+//!   answer with the logs it has and no error.
 //! - the fold, deterministic over the log (`settlement::settle`): every
-//!   CreditUsed log in `(folded_block, target]` whose salt is a credit this
-//!   node signed becomes one ledger effect, keyed by the log
+//!   CreditUsed log in `(folded_block - REREAD_BLOCKS, target]` not settled
+//!   yet whose salt is a credit this node signed becomes one ledger effect,
+//!   keyed by the log
 //!   (`credits.usage_settlements`): the first log of a salt debits the
-//!   group's charged cents and moves the authorization to `consumed`
+//!   group's charged cents (and, as a second spend, what it consumed above
+//!   the purchase's share of the credit, priced as a remainder; kept on the
+//!   row as unpaid when the wallet cannot cover it) and moves the
+//!   authorization to `consumed`
 //!   whatever it was (`retired`, `released` or `expired` too: a cancel or an
 //!   expiry is not proof a signed credit went unused), a later log debits
 //!   the remainder it spent at the credit's oracle rate. A replay finds the
 //!   settlement row and moves nothing; a debit the balance cannot cover
-//!   rolls back and is reported; the reconciler's full pass retries it.
+//!   rolls back and is reported; the passes whose fold still covers its block
+//!   and the reconciler's full pass retry it.
 //! - the publish: `folded_block = last_block = target` with the target's
 //!   chain time, only when the finalized head moved at most
 //!   [`HEAD_LAG_BLOCKS`] during the pass and no stop block holds the index
@@ -99,6 +108,11 @@ const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(60);
 pub const HEAD_LAG_BLOCKS: u64 = 150;
 /// The confirmation depth used when the endpoint does not know `finalized`.
 pub const FALLBACK_CONFIRMATIONS: u64 = 256;
+/// The blocks up to the cursor that every pass reads and folds again, about
+/// four minutes of Polygon: how far behind the finalized block a node that
+/// answered for it may have been.
+pub const REREAD_BLOCKS: i64 = 128;
+
 /// The first window width: what the free Polygon endpoints accept.
 const INITIAL_SPAN: u64 = 10_000;
 const MAX_SPAN: u64 = 500_000;
@@ -931,6 +945,75 @@ impl UsageIndex {
         self.span.store(width, Ordering::Relaxed);
     }
 
+    /// The usages and NAME executions of `[from, to]`, the block the answer
+    /// reached and the requests it took.
+    async fn read_window(
+        &self,
+        rpc: &Rpc<'_>,
+        contract: &str,
+        from: u64,
+        to: u64,
+    ) -> Result<(Vec<Usage>, Vec<Execution>, u64, usize), IndexError> {
+        let (addresses, topics) = if self.name_executors.is_empty() {
+            (json!([contract]), json!([[CREDIT_USED_TOPIC]]))
+        } else {
+            let mut addresses = vec![contract.to_string()];
+            addresses.extend(self.name_executors.iter().cloned());
+            (
+                json!(addresses),
+                json!([[CREDIT_USED_TOPIC, CREDITS_USED_TOPIC, EXECUTED_TOPIC]]),
+            )
+        };
+        let (logs, reached, used) = rpc.get_logs_matching(from, to, &addresses, &topics).await?;
+        let (usages, executions) = decode_window(&logs, contract, &self.name_executors)?;
+        Ok((usages, executions, reached, used))
+    }
+
+    /// Reads the [`REREAD_BLOCKS`] up to the cursor again and adds what the
+    /// earlier read missed. The cursor stays where it is. The pass's budget
+    /// does not count these requests, so a small one still advances. A window
+    /// is no wider than the endpoint was seen to take.
+    async fn reread(
+        &self,
+        rpc: &Rpc<'_>,
+        contract: &str,
+        last_block: i64,
+        ctx: Option<&JobContext>,
+        outcome: &mut PassOutcome,
+    ) -> Result<(), IndexError> {
+        let from = (last_block + 1 - REREAD_BLOCKS).max(block_column(self.settings.start_block)?);
+        let (Ok(mut next), Ok(to)) = (u64::try_from(from), u64::try_from(last_block)) else {
+            return Ok(());
+        };
+        while next <= to {
+            if ctx.is_some_and(|c| c.is_cancelled()) {
+                return Ok(());
+            }
+            let span = self.span.load(Ordering::Relaxed).max(1);
+            let upper = next.saturating_add(span - 1).min(to);
+            let (usages, executions, reached, _) =
+                self.read_window(rpc, contract, next, upper).await?;
+            let mut tx = self.pool.begin().await?;
+            let written = insert_usages(&mut tx, self.settings.chain_id, &usages).await?;
+            insert_executions(&mut tx, self.settings.chain_id, contract, &executions).await?;
+            if let Some(ctx) = ctx {
+                ctx.check_fence(&mut tx).await?;
+            }
+            tx.commit().await?;
+            outcome.usages_written += written;
+            if written > 0 {
+                tracing::warn!(
+                    from = next,
+                    to = reached,
+                    written,
+                    "credits-usage-index: the endpoint had left out logs of blocks already read"
+                );
+            }
+            next = reached + 1;
+        }
+        Ok(())
+    }
+
     /// Indexes `[from, to]` with at most `budget` requests, each accepted
     /// window committed with its cursor advance.
     #[allow(
@@ -956,19 +1039,8 @@ impl UsageIndex {
             }
             let span = self.span.load(Ordering::Relaxed).max(1);
             let upper = next.saturating_add(span - 1).min(to);
-            let (addresses, topics) = if self.name_executors.is_empty() {
-                (json!([contract]), json!([[CREDIT_USED_TOPIC]]))
-            } else {
-                let mut addresses = vec![contract.to_string()];
-                addresses.extend(self.name_executors.iter().cloned());
-                (
-                    json!(addresses),
-                    json!([[CREDIT_USED_TOPIC, CREDITS_USED_TOPIC, EXECUTED_TOPIC]]),
-                )
-            };
-            let (logs, reached, used) = rpc
-                .get_logs_matching(next, upper, &addresses, &topics)
-                .await?;
+            let (usages, executions, reached, used) =
+                self.read_window(rpc, contract, next, upper).await?;
             outcome.requests += used;
             if reached < upper {
                 self.learn(reached - next + 1);
@@ -976,7 +1048,6 @@ impl UsageIndex {
                 self.widen();
             }
             let upper = reached;
-            let (usages, executions) = decode_window(&logs, contract, &self.name_executors)?;
             let upper_col = block_column(upper)?;
             let mut tx = self.pool.begin().await?;
             let written = insert_usages(&mut tx, chain_id, &usages).await?;
@@ -1120,6 +1191,9 @@ impl UsageIndex {
             indexed_to: row.last_block,
             ..Default::default()
         };
+        self.reread(&rpc, contract, row.last_block, ctx, &mut outcome)
+            .await
+            .context("eth_getLogs of the last blocks")?;
         let from = u64::try_from(row.last_block.saturating_add(1))
             .with_context(|| format!("usage cursor at negative block {}", row.last_block))?;
         if from <= target {
@@ -1147,7 +1221,11 @@ impl UsageIndex {
             return Ok(outcome);
         }
         let target_col = block_column(target)?;
-        let since = row.folded_block.unwrap_or(-1).min(target_col);
+        // `-1`, the full pass, only before a first fold.
+        let since = row
+            .folded_block
+            .map_or(-1, |folded| (folded - REREAD_BLOCKS).max(0))
+            .min(target_col);
         let diffs = fold_fenced(
             &self.credits,
             settings.chain_id,

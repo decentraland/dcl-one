@@ -15,6 +15,8 @@ export interface FatalError {
    * 'bridge' = the HUD bridge scene never answered the handshake (dismissable, world keeps running).
    */
   source: 'launch' | 'runtime' | 'react' | 'realm' | 'bridge'
+  /** Why a 'runtime' crash happened, where the engine page can tell. */
+  cause?: 'memory'
 }
 
 /** The crash sources — everything <CrashModal/> handles. `realm` and `bridge` are deliberately not

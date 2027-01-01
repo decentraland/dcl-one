@@ -6,10 +6,12 @@ import { landNetwork } from "../../land/contracts";
 import { NAME_PRICE_WEI, registrarAbi } from "../../names/name";
 import { deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, LEGACY_ACCEPT_BID_ABI, LEGACY_BID, LEGACY_MARKETPLACE, manaToken, MARKETPLACE_ABI } from "./contracts";
 import { IntentMismatchError, type MismatchReason } from "./intentParts";
+import { RENTALS_ABI } from "../../land/rentalsAbi";
 import {
   approveCallData,
   checkEthereumPurchaseIntent,
   checkSendIntent,
+  isOperator,
   isRefusedContract,
   MAX_PRIORITY_FEE_PER_GAS,
   MAX_TRANSFER_PRIORITY_FEE_PER_GAS,
@@ -19,15 +21,16 @@ import {
   stepsOf,
   readSendRequest,
   sendRequestParams,
-  TRANSFER_GAS_CEILING,
   venueCallData,
   venueContract,
   type EthereumPurchaseIntent,
   type EthereumVenue,
+  type OnChainListing,
   type OnChainTrade,
   type SendRequest,
   type SendStep,
 } from "./sendIntent";
+import { rentGasLimit, TRANSFER_GAS_LIMIT } from "./gasLimits";
 
 const CHAIN_ID = CHAIN.ETHEREUM;
 const ACCOUNT = `0x${"a1".repeat(20)}`;
@@ -42,6 +45,7 @@ const LEGACY = LEGACY_MARKETPLACE[CHAIN_ID]!.address.toLowerCase();
 const TRADES = deployedOffChainMarketplaces(CHAIN_ID)[0]!.address.toLowerCase();
 const PRICE = 5n * 10n ** 18n;
 const FINGERPRINT = `0x${"f0".repeat(32)}` as Hex;
+const ORDER = { id: `0x${"01".repeat(32)}` as Hex, seller: SELLER };
 
 function trade(overrides: Partial<OnChainTrade> = {}): OnChainTrade {
   return {
@@ -65,8 +69,8 @@ function trade(overrides: Partial<OnChainTrade> = {}): OnChainTrade {
 }
 
 const VENUES: Record<"legacy" | "estate" | "trade" | "name", EthereumVenue> = {
-  legacy: { kind: "legacy", marketplace: LEGACY, nft: LAND, tokenId: 7n, price: PRICE, fingerprint: null },
-  estate: { kind: "legacy", marketplace: LEGACY, nft: ESTATE, tokenId: 3n, price: PRICE, fingerprint: FINGERPRINT },
+  legacy: { kind: "legacy", marketplace: LEGACY, nft: LAND, tokenId: 7n, price: PRICE, fingerprint: null, order: ORDER },
+  estate: { kind: "legacy", marketplace: LEGACY, nft: ESTATE, tokenId: 3n, price: PRICE, fingerprint: FINGERPRINT, order: ORDER },
   trade: { kind: "trade", marketplace: TRADES, nft: { contract: LAND, tokenId: 7n }, trade: trade(), manaCap: PRICE },
   name: { kind: "name", controller: CONTROLLER, name: "juanito" },
 };
@@ -206,10 +210,10 @@ describe("checkEthereumPurchaseIntent", () => {
       expect(reason(() => checkEthereumPurchaseIntent(withTrade({ ...base, signer: ACCOUNT as Hex }), CHAIN_ID, NOW))).toBe("from");
     });
 
-    it("should refuse a used NAME until the Shop can reclaim it", () => {
+    it("should take a used NAME's trade", () => {
       const contract = landNetwork(CHAIN_ID).nameRegistrar;
       const used = { ...base, sent: [{ ...base.sent[0]!, contractAddress: contract as Hex }] };
-      expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.trade, nft: { contract, tokenId: 7n }, trade: used } as EthereumVenue), CHAIN_ID, NOW))).toBe("contract");
+      expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.trade, nft: { contract, tokenId: 7n }, trade: used } as EthereumVenue), CHAIN_ID, NOW))).toBe("passed");
     });
 
     it("should refuse an expired trade", () => {
@@ -235,9 +239,18 @@ describe("checkEthereumPurchaseIntent", () => {
       expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.legacy, nft } as EthereumVenue), CHAIN_ID, NOW))).toBe("contract");
     });
 
-    it("should refuse a used NAME until the Shop can reclaim it", () => {
+    it("should take a used NAME's order", () => {
       const nft = landNetwork(CHAIN_ID).nameRegistrar.toLowerCase();
-      expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.legacy, nft } as EthereumVenue), CHAIN_ID, NOW))).toBe("contract");
+      expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.legacy, nft } as EthereumVenue), CHAIN_ID, NOW))).toBe("passed");
+    });
+
+    it.each([
+      ["no order", undefined],
+      ["an order whose seller nobody read", { id: ORDER.id }],
+      ["an ID that isn't the marketplace's", { ...ORDER, id: "order-1" as Hex }],
+      ["the ID of no order", { ...ORDER, id: `0x${"00".repeat(32)}` as Hex }],
+    ])("should refuse one held to %s", (_, order) => {
+      expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.legacy, order } as EthereumVenue), CHAIN_ID, NOW))).toBe("intent");
     });
 
     it("should refuse an Estate without the fingerprint read on open", () => {
@@ -678,14 +691,14 @@ describe("a transfer", () => {
     ["a token id below zero", transfer({ tokenId: -1n }), "intent"],
     ["a token id past uint256", transfer({ tokenId: 2n ** 256n }), "intent"],
     ["an approve", transfer({}, { approve: { token: MANA, spender: LAND, amount: 1n, reset: false }, fee: { maxFeePerGas: 1n, maxPriorityFeePerGas: 0n, gas: { approve: 60_000n, buy: 1n } } }), "approve"],
-    ["more gas than its ceiling", transfer({}, gas(TRANSFER_GAS_CEILING + 1n)), "fee"],
+    ["more gas than its ceiling", transfer({}, gas(TRANSFER_GAS_LIMIT.amsterdam + 1n)), "fee"],
     ["a tip past its ceiling", transfer({}, gas(180_000n, MAX_TRANSFER_PRIORITY_FEE_PER_GAS + 1n)), "fee"],
   ])("should refuse %s", (_, i, expected) => {
     expect(check(i)).toBe(expected);
   });
 
   it("should take its two ceilings themselves, and leave the others' tip where it was", () => {
-    expect(check(transfer({}, gas(TRANSFER_GAS_CEILING, MAX_TRANSFER_PRIORITY_FEE_PER_GAS)))).toBe("passed");
+    expect(check(transfer({}, gas(TRANSFER_GAS_LIMIT.amsterdam, MAX_TRANSFER_PRIORITY_FEE_PER_GAS)))).toBe("passed");
     expect(check(intent(VENUES.legacy, { fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 3_000_000_001n, gas: { approve: 60_000n, buy: 300_000n } } }))).toBe("fee");
   });
 
@@ -747,6 +760,125 @@ describe("a transfer", () => {
 
 it("should let only what takes a token out offer the higher tip", () => {
   const action = (name: string) => maxPriorityFee({ kind: "action", action: { name } } as never);
-  expect([maxPriorityFee({ kind: "transfer" } as never), action("acceptOffer")]).toEqual([MAX_TRANSFER_PRIORITY_FEE_PER_GAS, MAX_TRANSFER_PRIORITY_FEE_PER_GAS]);
+  expect([maxPriorityFee({ kind: "transfer" } as never), maxPriorityFee({ kind: "rent" } as never), action("acceptOffer")]).toEqual(Array(3).fill(MAX_TRANSFER_PRIORITY_FEE_PER_GAS));
   expect([maxPriorityFee({ kind: "trade" } as never), action("allowSales"), action("unlist")]).toEqual(Array(3).fill(MAX_PRIORITY_FEE_PER_GAS));
+});
+
+describe("a rent", () => {
+  const NET = landNetwork(CHAIN_ID);
+  const RENTALS = NET.rentals.toLowerCase();
+  const LESSOR = `0x${"1e".repeat(20)}` as Hex;
+  const PER_DAY = 10n ** 18n;
+  const ZERO_WORD = `0x${"00".repeat(32)}` as Hex;
+  const SECONDS = BigInt(NOW / 1000);
+  type Rent = Extract<EthereumVenue, { kind: "rent" }>;
+  const listing = (over: Partial<OnChainListing> = {}): OnChainListing => ({
+    signer: LESSOR,
+    contractAddress: LAND as Hex,
+    tokenId: 7n,
+    expiration: SECONDS + 86_400n,
+    indexes: [0n, 0n, 0n],
+    pricePerDay: [PER_DAY, 2n * PER_DAY],
+    maxDays: [7n, 30n],
+    minDays: [7n, 10n],
+    target: "0x0000000000000000000000000000000000000000",
+    signature: `0x${"ab".repeat(65)}`,
+    ...over,
+  });
+  const venue = (over: Partial<Rent> = {}, list: Partial<OnChainListing> = {}): Rent => ({
+    kind: "rent",
+    rentals: RENTALS,
+    listing: listing(list),
+    operator: ACCOUNT,
+    index: 0n,
+    days: 7n,
+    price: 7n * PER_DAY,
+    fingerprint: ZERO_WORD,
+    parcels: 0n,
+    ...over,
+  });
+  const rent = (over: Partial<Rent> = {}, list: Partial<OnChainListing> = {}, intentOver: Partial<EthereumPurchaseIntent> = {}): EthereumPurchaseIntent => {
+    const v = venue(over, list);
+    return intent(v, {
+      approve: { token: MANA, spender: RENTALS, amount: v.price, reset: false },
+      fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n, gas: { approve: 60_000n, buy: 450_000n } },
+      clock: { chain: SECONDS, device: NOW },
+      ...intentOver,
+    });
+  };
+  const check = (i: EthereumPurchaseIntent) => reason(() => checkEthereumPurchaseIntent(i, CHAIN_ID, NOW));
+
+  it.each<[string, Partial<Rent>, Partial<OnChainListing>]>([
+    ["LAND for the first period's days", {}, {}],
+    ["LAND for some days of a longer period", { index: 1n, days: 12n, price: 24n * PER_DAY }, {}],
+    ["an Estate with its fingerprint and size", { fingerprint: FINGERPRINT, parcels: 100n }, { contractAddress: ESTATE as Hex }],
+    ["a listing made for this account", {}, { target: ACCOUNT as Hex }],
+    ["with another operator", { operator: OTHER.toLowerCase() }, {}],
+  ])("should rent %s with MANA's approve of the days' price, then the listing's accept", (_, over, list) => {
+    const i = rent(over, list);
+    const v = i.venue as Rent;
+    expect(check(i)).toBe("passed");
+    expect(stepsOf(i)).toEqual(["approve", "buy"]);
+    expect(venueContract(i)).toBe(RENTALS);
+    expect(venueCallData(i)).toBe(encodeFunctionData({ abi: RENTALS_ABI, functionName: "acceptListing", args: [v.listing, v.operator as Hex, v.index, v.days, v.fingerprint] }));
+    expect(checkSendIntent(i, request(i, "approve"), new Set(), CHAIN_ID, NOW)).toBe("approve");
+    expect(checkSendIntent(i, request(i, "buy"), new Set(["approve"]), CHAIN_ID, NOW)).toBe("buy");
+  });
+
+  it.each<[string, Partial<Rent>, Partial<OnChainListing>, Partial<EthereumPurchaseIntent>, MismatchReason]>([
+    ["another Rentals contract", { rentals: OTHER.toLowerCase() }, {}, {}, "venue"],
+    ["a token that isn't LAND's", {}, { contractAddress: OTHER }, {}, "contract"],
+    ["the account's own listing", {}, { signer: ACCOUNT as Hex }, {}, "from"],
+    ["a listing made for somebody else", {}, { target: OTHER }, {}, "intent"],
+    ["a period the listing hasn't", { index: 2n }, {}, {}, "intent"],
+    ["fewer days than the period's", { days: 6n, price: 6n * PER_DAY }, {}, {}, "intent"],
+    ["more days than the period's", { days: 8n, price: 8n * PER_DAY }, {}, {}, "intent"],
+    ["periods of different lengths", {}, { maxDays: [7n] }, {}, "intent"],
+    ["more than 16 periods", {}, { pricePerDay: Array(17).fill(PER_DAY), maxDays: Array(17).fill(7n), minDays: Array(17).fill(7n) }, {}, "intent"],
+    ["a price that isn't the days' MANA", { price: 6n * PER_DAY }, {}, {}, "approve"],
+    ["an expiry in milliseconds", {}, { expiration: BigInt(NOW) + 86_400_000n }, {}, "intent"],
+    ["an expired listing", {}, { expiration: SECONDS }, {}, "intent"],
+    ["no clock to hold its expiry to", {}, {}, { clock: null }, "intent"],
+    ["no signature", {}, { signature: "0x" }, {}, "message"],
+    ["a burn address as operator", { operator: "0x000000000000000000000000000000000000dead" }, {}, {}, "to"],
+    ["the zero address as operator", { operator: "0x0000000000000000000000000000000000000000" }, {}, {}, "to"],
+    ["an operator in capitals", { operator: OTHER.toUpperCase().replace("0X", "0x") }, {}, {}, "to"],
+    ["the Rentals contract as operator", { operator: RENTALS }, {}, {}, "to"],
+    ["the LAND registry as operator", { operator: NET.land.toLowerCase() }, {}, {}, "to"],
+    ["a marketplace as operator", { operator: latestOffChainMarketplace(CHAIN_ID).address.toLowerCase() }, {}, {}, "to"],
+    ["a wearable's contract as operator", { operator: "0x32b7495895264ac9d0b12d32afd435453458b1c6" }, {}, {}, "to"],
+    ["LAND with a fingerprint", { fingerprint: FINGERPRINT }, {}, {}, "intent"],
+    ["an Estate without its fingerprint", { parcels: 2n }, { contractAddress: ESTATE as Hex }, {}, "intent"],
+    ["an Estate without its size", { fingerprint: FINGERPRINT }, { contractAddress: ESTATE as Hex }, {}, "intent"],
+  ])("should refuse %s", (_, over, list, intentOver, why) => {
+    expect(check(rent(over, list, intentOver))).toBe(why);
+  });
+
+  it("should name as operator the account or an address a token may be given to, written in small letters", () => {
+    expect([isOperator(ACCOUNT, ACCOUNT), isOperator(OTHER.toLowerCase(), ACCOUNT), isOperator(ACCOUNT, ACCOUNT.toUpperCase().replace("0X", "0x"))]).toEqual([true, true, true]);
+    expect([isOperator(OTHER.toUpperCase().replace("0X", "0x"), ACCOUNT), isOperator("0x000000000000000000000000000000000000dead", ACCOUNT), isOperator(RENTALS, ACCOUNT), isOperator("not an address", ACCOUNT)]).toEqual([false, false, false, false]);
+  });
+
+  it("should refuse an approve that isn't the days' MANA", () => {
+    const i = rent();
+    expect(check({ ...i, approve: { ...i.approve!, amount: 8n * PER_DAY } })).toBe("approve");
+  });
+
+  it("should take as much gas as the network may need for an Estate's parcels, and no more", () => {
+    const estate = (buy: bigint) =>
+      rent({ fingerprint: FINGERPRINT, parcels: 2_000n }, { contractAddress: ESTATE as Hex }, { fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n, gas: { approve: 60_000n, buy } } });
+    expect(check(estate(rentGasLimit(2_000n, "amsterdam")))).toBe("passed");
+    expect(check(estate(rentGasLimit(2_000n, "amsterdam") + 1n))).toBe("fee");
+    expect(check(rent({}, {}, { fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n, gas: { approve: 60_000n, buy: rentGasLimit(0n, "amsterdam") + 1n } } }))).toBe("fee");
+  });
+
+  it.each<[string, (v: Rent) => Hex]>([
+    ["another operator", (v) => encodeFunctionData({ abi: RENTALS_ABI, functionName: "acceptListing", args: [v.listing, OTHER, v.index, v.days, v.fingerprint] })],
+    ["another period", (v) => encodeFunctionData({ abi: RENTALS_ABI, functionName: "acceptListing", args: [v.listing, v.operator as Hex, 1n, v.days, v.fingerprint] })],
+    ["more days", (v) => encodeFunctionData({ abi: RENTALS_ABI, functionName: "acceptListing", args: [v.listing, v.operator as Hex, v.index, 30n, v.fingerprint] })],
+    ["another listing", (v) => encodeFunctionData({ abi: RENTALS_ABI, functionName: "acceptListing", args: [{ ...v.listing, tokenId: 8n }, v.operator as Hex, v.index, v.days, v.fingerprint] })],
+  ])("should refuse a call with %s", (_, data) => {
+    const i = rent();
+    expect(reason(() => checkSendIntent(i, { ...request(i, "buy"), data: data(i.venue as Rent) }, new Set(["approve"]), CHAIN_ID, NOW))).toBe("call");
+  });
 });

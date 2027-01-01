@@ -56,23 +56,35 @@ pub(super) struct Wakes {
 }
 
 #[derive(Default)]
-struct Subscribers(Mutex<HashMap<&'static str, Vec<Weak<Notify>>>>);
+struct Subscribers(Mutex<HashMap<&'static str, Vec<Subscription>>>);
+
+struct Subscription {
+    job: Weak<Notify>,
+    catch_up: bool,
+}
 
 impl Subscribers {
     fn subscribe(&self, topics: &[&'static str]) -> Arc<Notify> {
+        self.register(topics, true)
+    }
+
+    fn register(&self, topics: &[&'static str], catch_up: bool) -> Arc<Notify> {
         let wake = Arc::new(Notify::new());
         let mut by_topic = self.0.lock();
         for &topic in topics {
             let jobs = by_topic.entry(topic).or_default();
-            jobs.retain(|job| job.strong_count() > 0);
-            jobs.push(Arc::downgrade(&wake));
+            jobs.retain(|s| s.job.strong_count() > 0);
+            jobs.push(Subscription {
+                job: Arc::downgrade(&wake),
+                catch_up,
+            });
         }
         wake
     }
 
     fn signal(&self, topic: &str) {
         if let Some(jobs) = self.0.lock().get(topic) {
-            for job in jobs.iter().filter_map(Weak::upgrade) {
+            for job in jobs.iter().filter_map(|s| s.job.upgrade()) {
                 // One pending permit per job even when several topics fired.
                 job.notify_one();
             }
@@ -81,7 +93,11 @@ impl Subscribers {
 
     fn catch_up(&self) {
         for jobs in self.0.lock().values() {
-            for job in jobs.iter().filter_map(Weak::upgrade) {
+            for job in jobs
+                .iter()
+                .filter(|s| s.catch_up)
+                .filter_map(|s| s.job.upgrade())
+            {
                 job.notify_one();
             }
         }
@@ -277,8 +293,18 @@ impl Jobs {
             .is_some_and(|subscribers| {
                 subscribers
                     .iter()
-                    .any(|subscriber| std::ptr::eq(subscriber.as_ptr(), Arc::as_ptr(signal)))
+                    .any(|subscriber| std::ptr::eq(subscriber.job.as_ptr(), Arc::as_ptr(signal)))
             })
+    }
+
+    /// Only actual messages can advance this timer. Use when an ordinary
+    /// periodic pass covers missed notifications, including during reconnect.
+    pub fn message_signal(&self, topic: &'static str) -> Arc<Notify> {
+        let signal = self.wakes.subscribers.register(&[topic], false);
+        if self.wakes.pool.is_some() {
+            self.start_listener();
+        }
+        signal
     }
 
     /// A request consumes the pending permit. No observer or timer is needed.
@@ -1029,6 +1055,21 @@ mod tests {
         assert_eq!(started.elapsed(), gap * 2 + recovery * 2);
         cancel.cancel();
         assert!(!wait(&cancel, recovery, Some(&signal), gap).await);
+    }
+
+    #[tokio::test]
+    async fn repeated_reconnects_do_not_invent_messages() {
+        let jobs = Jobs::new();
+        let messages = jobs.message_signal("purchase");
+        let regular = jobs.lazy_signal("purchase");
+        for _ in 0..10 {
+            jobs.wakes.subscribers.catch_up();
+            assert!(regular.notified().now_or_never().is_some());
+            assert!(messages.notified().now_or_never().is_none());
+        }
+        jobs.wakes.subscribers.dispatch(&[], CHANNEL, "purchase");
+        assert!(messages.notified().now_or_never().is_some());
+        assert!(regular.notified().now_or_never().is_some());
     }
 
     #[tokio::test]

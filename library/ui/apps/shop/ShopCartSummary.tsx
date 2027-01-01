@@ -44,7 +44,8 @@ export function ShopCartSummary({ partition, units }: CartSummaryProps) {
             <span key={chainId} className={styles.value} data-testid={`total-mana-${chainId}`}>
               <ShopManaAmount className={styles.mana} wei={wei} chainId={chainId} size={20} />
               {' '}
-              <span className={styles.caption}>on {chainLabel(chainId)}</span>
+              {/* The mark names the network on hover but is hidden from screen readers, which read it here. */}
+              <span className={styles.srOnly}>on {chainLabel(chainId)}</span>
             </span>
           ))}
           {!(credits && credits.charged > 0) && manaByChain.size === 0 ? (

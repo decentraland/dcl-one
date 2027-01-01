@@ -7,13 +7,15 @@ import { CheckboxLabel, GeneralVerified, ShopEthereumNotice, ShopManaText } from
 import { marketplaceForTrade } from "@shop/market/lib/contracts";
 import { useTxWatch, type TxLook } from "../../market/components/useTxWatch";
 import { lookAtPurchase, type SentPurchase } from "../../market/purchase/lookAtPurchase";
+import { tradeSellerPermission } from "../../market/purchase/sellerPermission";
+import { CHECKING_SELLER, SELLER_STOP, useSellerPermission } from "../../market/purchase/useSellerPermission";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
 import { removeSentToken } from "@shop/cart/sentToken";
-import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
+import { chainLabel, type ChainId } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
@@ -36,12 +38,19 @@ import {
 import { useShopServices } from "../../checkout/services";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure } from "../../market/lib/tx";
 import { fetchTrade, plainListing, TRADE_ASSET, type Trade } from "../../market/lib/trades";
+import { readBoughtToken } from "../../market/lib/arrivals";
+import { confirmBought, followSent, inMyItems, startBuying, stopBuying, usePurchases } from "../../market/lib/confirmed-sales";
 import { buyTradeWithMana } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { isNameRegistrar } from "@shop/land/contracts";
+import { BoughtNameCtas, useAssignName } from "../../names/AssignName";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { purchaseStopped, stoppedByReport } from "../reportedToken";
+import { useKeptFromReviewer } from "../lib/reviewer";
 import { useEstateAsShown } from "../lib/useEstateAsShown";
+import { manaNetworkOf } from "../../market/components/kit";
 import { CHECKING_MANA, ManaPaymentNote, useManaPayment } from "./ManaPayment";
+import { CHECKING_FEE, useWalletFee, WalletFeeNote } from "./WalletFee";
 import { ManaPurchaseSteps, movedTo, purchaseFrame, purchaseOf, purchaseStatus, type PurchaseUnderWay } from "./ManaPurchaseSteps";
 
 type LandTradeBuyProps = {
@@ -64,8 +73,12 @@ type LandTradeBuyProps = {
    * and the press's token (`@shop/model/review`) is revoked for good. Buying it takes closing and confirming again.
    */
   changed?: boolean;
+  /** The page read that it isn't on sale any more. */
+  gone?: boolean;
   /** The token was reported as stolen: nothing more is asked for either. */
   reported?: boolean;
+  /** Who opened it (`useReviewer`): anyone else who signs in meanwhile never sees it. */
+  openedBy?: string;
   /** How often a purchase still confirming is looked at; tests shorten it. */
   watchMs?: number;
 };
@@ -84,7 +97,7 @@ export function tradeManaPrice(trade: Trade): ManaWei | null {
   return leg?.assetType === TRADE_ASSET.ERC20 ? (BigInt(leg.amount) as ManaWei) : null;
 }
 
-export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, onDone, onPending, loadTrade = fetchTrade, land, parcels, changed: listingChanged = false, reported = false, watchMs }: LandTradeBuyProps) {
+export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, onDone, onPending, loadTrade = fetchTrade, land, parcels, changed: listingChanged = false, gone = false, reported = false, openedBy, watchMs }: LandTradeBuyProps) {
   const wallet = useShopWallet();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -93,7 +106,8 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   const [accepted, setAccepted] = useState(false);
   // Each Buy press is a confirmation with a review token of its own (`@shop/model/review`): revoked for good on the first
   // change of the order on the page, and when the dialog goes.
-  const changed = listingChanged || reported;
+  const kept = useKeptFromReviewer(openedBy, phase.kind === "working" || phase.kind === "pending" || phase.kind === "approval-pending", onClose);
+  const changed = listingChanged || gone || reported || kept;
   const reportedNow = useRef(reported);
   reportedNow.current = reported;
   const attempts = useReviewAttempts(changed);
@@ -133,14 +147,35 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
             : wallet.accountMismatch
               ? WALLET_ON_ANOTHER_ACCOUNT
               : estate.blocked;
-  const ready = !changed && !blocked && !estate.changed && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
+  const seller = useSellerPermission(current && price !== null ? [chainId, current.contract.toLowerCase(), current.id] : null, () => tradeSellerPermission(current!));
+  const ended = gone && !reported;
+  const stopped = ended ? "moved" : changed || blocked ? null : seller.stop;
+  const ready = !changed && !blocked && !stopped && !estate.changed && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
   const busy = phase.kind === "working";
   const shown = price ?? quoted;
-  // The MANA that pays, on the trade's network: the head's balance.
-  const mana = useManaPayment(provider ? wallet.account : null, chainId, shown);
-  const manaNetwork = isPolygon(chainId) ? "polygon" : "ethereum";
+  // The MANA that pays, on the trade's network: the head's balance. Not read before the trade says which network that is.
+  const mana = useManaPayment(provider && current ? wallet.account : null, chainId, shown);
+  // The ETH that pays the network fee on Ethereum: Buy waits while it falls short, never while it can't be told. The trade as
+  // an email account would buy it.
+  const fee = useWalletFee(provider && !blocked && !estate.changed && current ? { kind: "trade", trade: current, manaQuote: null } : null, provider ? wallet.account : null, chainId);
+  const manaNetwork = manaNetworkOf(chainId);
+  // Who bought it: the wallet may move to another account while the last screen waits.
+  const buyer = useRef<string | null>(null);
+  const buys = land ?? current?.sent.find((asset) => asset.assetType === TRADE_ASSET.ERC721);
+  const token = buys?.tokenId ? { chainId, contractAddress: buys.contractAddress, tokenId: buys.tokenId } : null;
+  // My items shows it at once, from what this dialog saw (market/lib/arrivals.ts), unless its buyer left meanwhile.
+  const [recorded, setRecorded] = useState(false);
+  const purchases = usePurchases();
+  const arriving = recorded && token && buyer.current && inMyItems(purchases, token, buyer.current) ? ` ${name} is yours. You can find it in My Items.` : "";
   const close = () => {
     if (!busy) onClose();
+  };
+  const isName = !!land && isNameRegistrar(land.contractAddress);
+  const assign = useAssignName(phase.kind === "success" && isName ? { name, account: buyer.current } : null, close);
+  // What stopped the purchase may be over by now, or not: the seller's permission is read again with it.
+  const retry = () => {
+    seller.again();
+    setPhase({ kind: "review" });
   };
   useLeaveHold(busy);
 
@@ -148,14 +183,20 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
     setPhase({ kind: "success", txHash: hash });
     // The trade spent MANA: the balances, the token and the buyer's lists are read again.
     invalidateAfterPurchase(qc, land);
+    if (buyer.current && token && confirmBought({ kind: "token", contractAddress: token.contractAddress, tokenId: token.tokenId, hash, tradeId }, buyer.current, chainId)) {
+      setRecorded(true);
+      readBoughtToken(qc, buyer.current, token);
+    }
     onDone?.(hash);
   }
 
   async function buy() {
-    if (!ready || !mana.covers || !provider || busy || !current || !wallet.account || price === null) return;
+    if (!ready || !mana.covers || fee.short || fee.reading || seller.reading || !provider || busy || !current || !wallet.account || price === null) return;
     setPhase(purchaseOf({ name, price, chainId, spender: current.contract }));
     let sent: string | null = null;
-    const asked: SentPurchase = { chainId, buyer: wallet.account, price, token: land ?? current.sent.find((asset) => asset.assetType === TRADE_ASSET.ERC721) ?? null, spender: marketplaceForTrade({ contract: current.contract, chainId })?.address ?? null };
+    buyer.current = wallet.account;
+    if (token) startBuying(token, wallet.account);
+    const asked: SentPurchase = { chainId, buyer: wallet.account, price, token: buys ?? null, spender: marketplaceForTrade({ contract: current.contract, chainId })?.address ?? null };
     try {
       const hash = await buyTradeWithMana({
         provider,
@@ -172,10 +213,17 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
       bought(hash);
     } catch (e) {
       const failure = purchaseFailure(stoppedByReport(e, reportedNow.current), sent);
+      // An approval may have confirmed and been paid for in the purchase that failed: the fee is read again, for Try again
+      // and for the dialog opened again alike. One still confirming is read again once it ends.
+      if (failure.kind === "error") {
+        fee.reread();
+        if (token) stopBuying(token, asked.buyer);
+      }
       setPhase(failure.kind === "error" ? failure : { ...failure, look: () => lookAtPurchase(failure, asked) });
       if (failure.kind === "pending") {
         // The sale sent but not confirmed: the MANA is probably spent, so the balances are read again here too.
         invalidateAfterPurchase(qc, land);
+        if (token) followSent(token, failure.txHash, asked.buyer);
         onPending?.(failure.txHash);
       }
     }
@@ -190,10 +238,18 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
     () => confirming!.look(),
     (end) => {
       if (!confirming) return;
-      if (end !== "confirmed") setPhase({ kind: "error", message: endedText(confirming.kind, end) });
-      else if (confirming.kind === "pending") bought(confirming.txHash);
-      // The purchase itself is the buyer's to confirm again: the listing may have changed while the approval confirmed.
-      else setPhase({ kind: "review", note: confirming.clears ? ALLOWANCE_CLEARED : APPROVAL_CONFIRMED });
+      if (end !== "confirmed") {
+        // A transaction that failed on chain still paid its fee.
+        fee.reread();
+        if (token && buyer.current) stopBuying(token, buyer.current);
+        setPhase({ kind: "error", message: endedText(confirming.kind, end) });
+      } else if (confirming.kind === "pending") bought(confirming.txHash);
+      // The purchase itself is the buyer's to confirm again: the listing may have changed while the approval confirmed. Its
+      // fee did: the approval is spent.
+      else {
+        fee.reread();
+        setPhase({ kind: "review", note: confirming.clears ? ALLOWANCE_CLEARED : APPROVAL_CONFIRMED });
+      }
     },
     watchMs,
   );
@@ -205,15 +261,21 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
       : confirming
         ? stillPending(confirming)
           : phase.kind === "success"
-            ? `Purchase complete. ${name} is on its way to your wallet.`
-            : phase.kind === "review" && phase.note
+            ? `Purchase complete.${arriving}`
+            : phase.kind === "review" && phase.note && !ended
               ? phase.note
               : phase.kind === "review" && ready && mana.reading
                 ? CHECKING_MANA
-                : "";
+                : phase.kind === "review" && ready && fee.reading
+                  ? CHECKING_FEE
+                  : phase.kind === "review" && ready && seller.reading
+                    ? CHECKING_SELLER
+                    : "";
   const txUrl = confirming ? explorerTxUrl(chainId, confirming.txHash) : null;
   const switching = wallet.pendingChainId !== null;
-  if (typeof document === "undefined") return null;
+  const myItems = () => navigate(myItemsRouteFor([item.category]));
+  if (typeof document === "undefined" || kept) return null;
+  if (assign.dialog) return assign.dialog;
   // Nothing to buy here any more: the same screen an email account gets (EthereumPay.tsx).
   if (estate.changed) return <ShopEthereumNotice reason="estate-changed" onClose={onClose} />;
   return createPortal(
@@ -233,7 +295,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
 
       {phase.kind === "review" ? (
         <DialogBody>
-          {moved ? (
+          {moved && !ended ? (
             <DialogWarning alert testId="order-price-moved">
               <CheckboxLabel
                 checked={accepted}
@@ -246,30 +308,36 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
               />
             </DialogWarning>
           ) : null}
-          {phase.note ? <DialogNote>{phase.note}</DialogNote> : null}
+          {phase.note && !ended ? <DialogNote>{phase.note}</DialogNote> : null}
           <DialogAsset display={item} priceCredits={0} priceMana={{ network: manaNetwork, wei: shown }} testId="order-asset" priceTestId="order-price" />
-          <ManaPaymentNote payment={mana} chainId={chainId} />
-          {changed ? (
+          {stopped ? null : <ManaPaymentNote payment={mana} chainId={chainId} feeShort={fee.short} />}
+          {stopped ? null : <WalletFeeNote fee={fee} chainId={chainId} manaShort={mana.short !== null} />}
+          {changed && !ended ? (
             <DialogWarning testId="purchase-changed">
               {purchaseStopped(reported)}
             </DialogWarning>
           ) : null}
-          {blocked ? <DialogWarning>{blocked}</DialogWarning> : null}
-          {!blocked && wrongNetwork ? (
+          {blocked && !ended ? <DialogWarning>{blocked}</DialogWarning> : null}
+          {stopped ? <DialogWarning testId="seller-permission">{SELLER_STOP[stopped]}</DialogWarning> : null}
+          {!blocked && !stopped && wrongNetwork ? (
             <DialogWarning testId="order-network">
               Your wallet is on <b>{chainLabel(wallet.chainId!)}</b>. This purchase runs on <b>{network}</b>.
             </DialogWarning>
           ) : null}
-          <DialogCtas stack={!blocked && wrongNetwork}>
+          <DialogCtas stack={!blocked && !stopped && wrongNetwork}>
             <DialogButton variant="secondary" onClick={close}>
-              Cancel
+              {stopped === "off" || stopped === "moved" ? "Close" : "Cancel"}
             </DialogButton>
-            {!blocked && wrongNetwork ? (
+            {stopped === "off" || stopped === "moved" ? null : stopped === "unread" ? (
+              <DialogButton variant="primary" onClick={seller.again} data-testid="order-check-again">
+                Try again
+              </DialogButton>
+            ) : !blocked && wrongNetwork ? (
               <DialogButton variant="primary" disabled={switching} onClick={() => void wallet.switchTo(chainId)} data-testid="order-switch">
                 {switching ? "Confirm in your wallet…" : `Switch to ${network}`}
               </DialogButton>
             ) : (
-              <DialogButton variant="primary" onClick={() => void buy()} disabled={!ready || !mana.covers} loading={ready && mana.reading} data-testid="order-buy">
+              <DialogButton variant="primary" onClick={() => void buy()} disabled={!ready || !mana.covers || fee.short} loading={ready && (mana.reading || fee.reading || seller.reading)} data-testid="order-buy">
                 Buy
               </DialogButton>
             )}
@@ -295,24 +363,28 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
       ) : null}
 
       {/* A listing that changed while the wallet asked can't be bought again from here: Close, and review it again. */}
-      {phase.kind === "error" ? <ErrorBody message={phase.message} onClose={close} onRetry={changed || phase.final ? undefined : () => setPhase({ kind: "review" })} /> : null}
+      {phase.kind === "error" ? <ErrorBody message={phase.message} closeLabel={changed || phase.final ? "Close" : undefined} onClose={close} onRetry={changed || phase.final ? undefined : retry} /> : null}
 
       {phase.kind === "success" ? (
         <CompleteBody
           testId="order-complete"
           lines={[{ key: "order", display: item, quantity: 1 }]}
           ctas={
-            <DialogCtas stack>
-              <DialogButton variant="secondary" onClick={close}>
-                Continue shopping
-              </DialogButton>
-              <DialogButton variant="primary" onClick={() => navigate(myItemsRouteFor([item.category]))}>
-                Go to my items
-              </DialogButton>
-            </DialogCtas>
+            isName ? (
+              <BoughtNameCtas assign={assign.action} onMyItems={myItems} onClose={close} />
+            ) : (
+              <DialogCtas stack>
+                <DialogButton variant="secondary" onClick={close}>
+                  Continue shopping
+                </DialogButton>
+                <DialogButton variant="primary" onClick={myItems}>
+                  Go to my items
+                </DialogButton>
+              </DialogCtas>
+            )
           }
         >
-          Your purchase was successful! {name} is on its way to your wallet.
+          Your purchase was successful!{arriving}
         </CompleteBody>
       ) : null}
     </DialogShell>,

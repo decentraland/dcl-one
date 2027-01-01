@@ -17,6 +17,8 @@ export function checkEthereumBid(intent: SigningIntent, typedData: unknown, buil
   const { account, asset, chainId, priceWei } = intent;
   if (!isEthereumChain(chainId) || chainId !== buildChainId) mismatch("chain");
   if (asset.kind !== "token" || !isTokenContract(asset.contract, chainId, account)) mismatch("contract");
+  // A used NAME is bought, but no offer on one is made from here yet.
+  if (asset.contract.toLowerCase() === landNetwork(chainId).nameRegistrar.toLowerCase()) mismatch("contract");
   if (priceWei <= 0n || priceWei > OFFERS_CEILING) mismatch("intent");
   const estate = asset.contract.toLowerCase() === landNetwork(chainId).estate.toLowerCase();
   if (estate ? !WORD.test(asset.extra ?? "") : (asset.extra ?? "0x") !== "0x") mismatch("intent");

@@ -1,4 +1,5 @@
-// from: auth@e081cc6:src/hooks/useAnalytics.ts (trackLoginClick, trackLoginSuccess with identifyUser),
+// from: auth@e081cc6:src/hooks/useAnalytics.ts (trackLoginClick, trackLoginSuccess with identifyUser,
+//       trackTermsOfServiceSuccess, trackAvatarEditSuccess),
 //       src/shared/utils/errorHandler.ts (Login Error: `error`, `context`),
 //       src/components/EmailLoginModal/useEmailOtp.ts (the OTP events), src/modules/analytics/types.ts (the names).
 // decentraland/auth is Apache-2.0.
@@ -67,6 +68,10 @@ export type AuthTracker = {
   /** `OTP Verification Failure`, as the failure's category. */
   otpFailed(error: unknown): void;
   otpResent(): void;
+  /** `Terms of service success`: a new account's terms accepted and its profile saved. */
+  termsAccepted(): void;
+  /** `Avatar Edit Success`: a new account's profile saved with this look. */
+  avatarSaved(avatar: { bodyShape: string; wearables: string[] }): void;
 };
 
 const NOTHING: AuthTracker = {
@@ -76,6 +81,8 @@ const NOTHING: AuthTracker = {
   otpVerified() {},
   otpFailed() {},
   otpResent() {},
+  termsAccepted() {},
+  avatarSaved() {},
 };
 
 /** The tracker for a visitor's session id (`sid`, also Sites' anonymous id), or one that sends nothing without one. */
@@ -90,6 +97,9 @@ export function authTracker(sid: string): AuthTracker {
     otpVerified: () => client.track("OTP Verification Success", {}),
     otpFailed: (error) => client.track("OTP Verification Failure", { error: authErrorCategory(error) }),
     otpResent: () => client.track("OTP Resend", {}),
+    termsAccepted: () => client.track("Terms of service success", { is_guest: false }),
+    avatarSaved: ({ bodyShape, wearables }) =>
+      client.track("Avatar Edit Success", { is_guest: false, avatar_shape: { bodyShape, wearables } }),
   };
 }
 
@@ -117,6 +127,8 @@ function sessionTracker(): Deferred {
     otpVerified: later("otpVerified"),
     otpFailed: later("otpFailed"),
     otpResent: later("otpResent"),
+    termsAccepted: later("termsAccepted"),
+    avatarSaved: later("avatarSaved"),
   };
 }
 

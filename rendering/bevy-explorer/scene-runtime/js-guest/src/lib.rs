@@ -680,6 +680,18 @@ pub extern "C" fn dcl_set_stack_budget(bytes: u32) {
     unsafe { jit::qjs_jit_set_stack_limit(bytes) };
 }
 
+// `quickjs-function-text.patch`
+extern "C" {
+    fn JS_SetFunctionText(keep: bool);
+}
+
+/// Optional host hook, before `dcl_on_start`: whether the scene's functions keep their text
+/// (they do unless told). `toString` alone reads it, and gives `[native code]` without it.
+#[no_mangle]
+pub extern "C" fn dcl_set_function_text(keep: u32) {
+    unsafe { JS_SetFunctionText(keep != 0) };
+}
+
 /// Optional host hook to adjust the JIT hotness threshold (calls + 8 * loop back-edges;
 /// 0 disables JIT compilation).
 #[no_mangle]

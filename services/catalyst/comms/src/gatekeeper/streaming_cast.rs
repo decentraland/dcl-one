@@ -1406,9 +1406,28 @@ pub async fn generate_stream_link(
     )
     .await?;
     let row = key_place(&state.pool, &place_id, Some(&target.room)).await?;
+    // Places leaves out a World whose name the node refuses, so its title is not shown either.
+    // The key exists by now: an admission that can't be read leaves out the title, not the link.
+    let refused = match &world_base {
+        Some((world, _)) => {
+            let now = chrono::Utc::now().naive_utc();
+            match state.policy.world_admission(world, now).await {
+                Ok(admission) => admission == crate::access::WorldAdmission::Unknown,
+                Err(error) => {
+                    tracing::warn!(
+                        place_id,
+                        ?error,
+                        "world admission not read; stream link without its title"
+                    );
+                    true
+                }
+            }
+        }
+        None => false,
+    };
     let (title, location) = match &row {
         Some(row) => (
-            row.title.clone().filter(|t| !t.is_empty()),
+            row.title.clone().filter(|t| !refused && !t.is_empty()),
             row.world_name
                 .clone()
                 .filter(|w| !w.is_empty())
@@ -1965,8 +1984,9 @@ pub(in crate::gatekeeper) async fn refuse_on_join(
 }
 
 /// Removes a wallet that `/get-scene-adapter` would refuse now in a Genesis
-/// scene room, or one without a seat in its community voice room. One whose
-/// role changed since its token gets the stored role there.
+/// scene room, one that is refused a voice token now in a voice room, and one
+/// without a seat in its community voice room. One whose role changed since
+/// its token gets the stored role there.
 /// `revocation::sweep` covers the rooms of a World.
 async fn refuse_player(state: &CommsState, joined: &ParticipantEvent) -> Result<bool, ApiError> {
     let (room, identity) = (joined.room.as_str(), joined.identity.as_str());
@@ -1990,7 +2010,11 @@ async fn refuse_player(state: &CommsState, joined: &ParticipantEvent) -> Result<
                     .await?
                     .is_some()
         }
+        _ if crate::rooms::is_private_voice_chat_room(room) => {
+            super::barred(state, &wallet, None).await?.is_some()
+        }
         _ => match crate::rooms::community_room_parts(room) {
+            Some(_) if super::barred(state, &wallet, None).await?.is_some() => true,
             // Credentials are answered only once the seat is stored.
             Some((community, generation)) => {
                 let seat = state

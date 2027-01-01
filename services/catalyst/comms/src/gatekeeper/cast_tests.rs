@@ -1189,6 +1189,65 @@ async fn a_world_scene_admin_gets_a_link_watchers_open_by_world_name() {
     audience_room(&body, &room.room);
 }
 
+/// A World whose name the node refuses is unknown to it: its link names the scene's place.
+/// So does the link of a World whose admission can't be read.
+#[tokio::test]
+async fn a_stream_link_shows_the_title_of_a_world_unless_the_node_refuses_it() {
+    use crate::access::{AccessType, WorldAdmission};
+    let Some(pool) = scratch().await else { return };
+    let world = WorldName::parse(&format!("casttitle{}.dcl.eth", tag())).unwrap();
+    seed_world(&pool, &world).await;
+    let scene_id = format!("bafkreititle{}", tag());
+    let room = resolved_room(RealmId::World(world.clone()), &scene_id, "3,4");
+    let place_id = format!("cast-title-{}", tag());
+    seed_world_place(&pool, &place_id, &world).await;
+    sqlx::query("UPDATE explore.place SET title = 'Cast Harbour' WHERE id = $1")
+        .bind(&place_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let metadata = json!({
+        "signer": SCENE_SIGNER,
+        "sceneId": scene_id,
+        "parcel": "3,4",
+        "realm": {"serverName": world.display(), "hostname": "worlds-content-server.example", "protocol": "v3"},
+    });
+    let scene_place = place_of(&room);
+    let unread = crate::AuthorityNotEstablished::store_unavailable(
+        "worlds.worlds",
+        &sqlx::Error::PoolTimedOut,
+    );
+    for (admission, access_type, shown) in [
+        (
+            Some(WorldAdmission::Open(AccessType::AllowList)),
+            Ok(None),
+            "Cast Harbour",
+        ),
+        (
+            Some(WorldAdmission::Unknown),
+            Ok(None),
+            scene_place.as_str(),
+        ),
+        (None, Err(unread), scene_place.as_str()),
+    ] {
+        let policy = StubPolicy {
+            admin: PermissionDecision::Allowed,
+            admission,
+            access_type,
+            ..projection_policy()
+        };
+        let h = harness_with(pool.clone(), Some(room.clone()), policy, None).await;
+        let (status, body) = h
+            .signed(KEY, "GET", "/cast/generate-stream-link", &metadata, None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{admission:?}: {body}");
+        assert_eq!(body["placeName"], shown, "{admission:?}");
+        assert_eq!(body["placeId"], scene_place.as_str());
+        let key = body["streamingKey"].as_str().unwrap();
+        assert!(body["streamLink"].as_str().unwrap().ends_with(key));
+    }
+}
+
 #[tokio::test]
 async fn stream_links_are_refused_to_non_admins_and_platform_banned_callers() {
     let Some(pool) = scratch().await else { return };
@@ -6030,6 +6089,64 @@ async fn a_community_voice_member_without_a_seat_is_refused_on_join() {
             (StatusCode::OK, true),
             "{room}"
         );
+    }
+}
+
+/// A voice room's join asks the lists that its token asks.
+#[tokio::test]
+async fn a_voice_rooms_join_asks_the_lists_of_its_token() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let [owner, banned, listed] = [random_key(), random_key(), random_key()]
+        .map(|key| Address::parse(&address_of(&key)).unwrap());
+    struct Listed(String);
+    impl crate::interfaces::DenyListEntries for Listed {
+        fn entry(&self, wallet: &str) -> Option<bool> {
+            (wallet == self.0).then_some(true)
+        }
+    }
+    let entries = Arc::new(Listed(listed.as_str().to_owned()));
+    h.state.deny_list.attach_operator_entries(entries);
+    let community = crate::CommunityId::from_uuid(Uuid::new_v4());
+    sqlx::query("INSERT INTO social.communities(id,name,owner_address) VALUES($1,'a call',$2)")
+        .bind(community)
+        .bind(&owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let voice = &h.state.voice_db;
+    for (wallet, is_moderator) in [(&owner, true), (&banned, false), (&listed, false)] {
+        voice
+            .join_user_to_community_room(community, wallet, is_moderator)
+            .await
+            .unwrap();
+    }
+    let rooms = [
+        voice.community_room(community).await.unwrap(),
+        crate::rooms::private_voice_chat_room_name(&Uuid::new_v4()),
+    ];
+    h.state
+        .moderation
+        .create_ban(CreateBan {
+            banned_address: banned.clone(),
+            banned_by: owner.as_str().into(),
+            reason: "house rules".into(),
+            custom_message: None,
+            banned_device_id: None,
+            duration_ms: None,
+        })
+        .await
+        .unwrap();
+    for room in &rooms {
+        for (wallet, stays) in [(&owner, true), (&banned, false), (&listed, false)] {
+            assert_eq!(
+                participant_joins(&h, room, wallet.as_str(), json!({}), "PA_a").await,
+                (StatusCode::OK, stays),
+                "{room} {wallet}"
+            );
+        }
     }
 }
 

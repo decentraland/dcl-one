@@ -114,7 +114,9 @@ async fn catalogue_fixture_page() {
             )
             .await
             .unwrap();
-            let trades = orders::read_trades(&mut tx, &state, &f, now).await.unwrap();
+            let trades = orders::read_trades(&mut tx, &state, &f, false, now)
+                .await
+                .unwrap();
             let total = total + i64::try_from(trades.len()).unwrap();
             rows.extend(trades);
             orders::sort_merged(&mut rows, f.sort_by);

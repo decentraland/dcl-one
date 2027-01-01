@@ -1,9 +1,10 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { tracked } from '../../../../tests/utils/analytics';
 import { NewDependencyVersion } from '.';
 
-const project = { path: '/scenes/old' };
+const project = { id: 'project-id', path: '/scenes/old' };
 const updatePackages = vi.fn();
 
 vi.mock('/@/modules/store/translation/utils', () => ({ t: (id: string) => id }));
@@ -37,5 +38,18 @@ describe('NewDependencyVersion', () => {
 
     expect(updatePackages).toHaveBeenCalledWith(project);
     expect(onClose).toHaveBeenCalled();
+    expect(tracked('Scene Update Notice')).toEqual([
+      { notice: 'dependencies', action: 'update', project_id: 'project-id' },
+    ]);
+  });
+
+  it('should track a dismissal and update nothing when it is closed', () => {
+    fireEvent.click(screen.getByRole('button', { name: 'modal.close' }));
+
+    expect(updatePackages).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalled();
+    expect(tracked('Scene Update Notice')).toEqual([
+      { notice: 'dependencies', action: 'dismiss', project_id: 'project-id' },
+    ]);
   });
 });

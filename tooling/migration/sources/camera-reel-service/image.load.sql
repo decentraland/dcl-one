@@ -68,6 +68,8 @@ SELECT s.id, s.user_address, bi.hash, bt.hash, s.original_filename, bi.content_t
 FROM camera_import s
 JOIN dcl_migration.blob_inventory bi ON bi.source = 'camera-reel-service' AND bi.object_key = s.image_key
 JOIN dcl_migration.blob_inventory bt ON bt.source = 'camera-reel-service' AND bt.object_key = s.thumbnail_key
+-- A photo loaded before is still here or was deleted here since.
+WHERE NOT EXISTS (SELECT 1 FROM dcl_migration.camera_reel_image_loaded l WHERE l.id = s.id)
 ON CONFLICT (id) DO NOTHING
 RETURNING id, is_public
 )

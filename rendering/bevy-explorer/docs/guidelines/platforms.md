@@ -240,6 +240,8 @@ Explorer's wgpu (upstream `v24.0.5` plus the series in `rendering/bevy-explorer/
   cover the server-side contracts. Resolve scene-response isolation proposals
   and their review status through authorized task context; proposals require
   a user verdict before implementation.
+- Scene servers register no console commands, even in preview. A headless synthetic client
+  keeps its automation commands, including `/chat_history` and `/voice_state`.
 - **It is feature-gated.** `--bin headless --no-default-features --features headless,livekit`. Running the wrong bin through a
   pipe exits 0 and tells you nothing.
 - **Missing resources only show at runtime.** The headless plugin set skips `InputManagerPlugin`
@@ -265,6 +267,7 @@ allocators' default tuning.
 | Engine memory trim | A thread of the engine calls `malloc_trim`, which returns the freed memory glibc keeps in its arenas | every 10 s | `--orchestrated`, linux-gnu | none |
 | Sidecar purge delay | The sidecar's mimalloc hands freed memory back to the system at once (`MIMALLOC_PURGE_DELAY=0`, set when the engine starts it). mimalloc otherwise waits 10 ms and purges only on the freeing thread's next allocation, which a scene thread that has finished loading may never make, so what a scene's load frees stays resident | 0 ms | `--orchestrated` | none |
 | Free pages of a scene | A scene's WebAssembly memory cannot shrink, and reading the scene's script leaves much of it free. Once that memory has grown by 1 MiB or more and 10 s have passed, the sidecar has the interpreter guest name the blocks it has free and gives their pages back to the system (`madvise(MADV_DONTNEED)`). Only growth makes them due: what the scene frees later, or fills again without growing, stays until it grows again. The scene's `heap_used` does not go down: it is the memory's size. Afterwards a request that does not fit grows the memory by its whole size, no longer less what is free at the end of it, so a scene that frees a very large buffer and takes a larger one reaches the 512 MiB limit sooner | on | every JavaScript scene in server mode, natively on Linux | none |
+| Text of functions | The interpreter guest does not keep the text of a scene's functions (`dcl_set_function_text(0)`), which [takes several times the script's size](scene-container.md#functions-without-their-text-on-a-server) | off | every scene in server mode, the web preview server's too | none |
 | Tick rate | How many times a second a headless run, server or client, runs its scenes and sends their messages. 60 halves the wait a message spends for the next tick, at about half again the CPU of 30 | 60 | every headless run and the web preview server | `--tick-hz` |
 
 A memory or CPU profile from the desktop client, or from a headless run on macOS, does not

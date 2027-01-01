@@ -1,6 +1,8 @@
 import type { Entity, IEntityContainer } from '@dcl/ecs';
 import { createEntityContainer } from '@dcl/ecs/dist/engine/entity';
 
+import { isStaged, PARKED } from './stage';
+
 /**
  * Entity-id floor for editor-authored entity allocation (#1468).
  *
@@ -66,14 +68,14 @@ export function resetEntityIdFloor(): void {
  * player, camera) or `(no entities)`. Each id is the PACKED value `number | version<<16`,
  * so mask off the version (low 16 bits) before comparing — otherwise a reloaded scene's
  * version-bumped ids read as values far above the 16-bit number space and the floor
- * becomes unsatisfiable. Take the max masked number (0 if none). The renderer feeds this
- * to {@link setEntityIdFloor}.
+ * becomes unsatisfiable. Take the max masked number (0 if none), leaving out what is on
+ * the stage and not in the scene. The renderer feeds this to {@link setEntityIdFloor}.
  */
 export function parseMaxLiveEntityId(sceneEntitiesReply: string): number {
   let max = 0;
   for (const line of sceneEntitiesReply.split('\n')) {
     const n = Number(line.trim());
-    if (!Number.isFinite(n)) continue;
+    if (!Number.isFinite(n) || n === PARKED || isStaged(n as Entity)) continue;
     const number = n & ENTITY_NUMBER_MASK;
     if (number > max) max = number;
   }
