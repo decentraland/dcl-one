@@ -52,14 +52,13 @@ import { primeShellFlags } from './flags'
 import { parseEvmAddress } from '@shop/model/address'
 import { CHAIN, chainLabel, type ChainId } from '@shop/model/chain'
 import { belowRelayMinimum } from '@shop/payment/rule'
-import { isRejection } from '@shop/checkout/lib/errors'
 import { readManaBalanceWei } from '@dcl/one-ui/apps/shop/checkout/lib/mana'
 import { REMOTE_FLAG } from '@shop/discovery/lib/rolloutFlags'
 import type { Exit, Seen } from '@shop/checkout/chain/attempts'
 import { lastTryText } from '@shop/checkout/lib/last-try'
 import { tryingAgain } from '@dcl/one-ui/apps/shop/checkout/useReviewAttempts'
-import { requestChainSwitch } from '@shop/checkout/chain/wallet-network'
 import { itemAsset } from '@shop/model/asset'
+import { itemUrn } from '@shop/detail/lib/urn'
 import { creditsCeil, creditsFloor, manaForRemainder, subCents, wholeCreditsFloor, type ManaWei, type UsdCents } from '@shop/model/money'
 import type { CartLine, GroupProgress, GroupStatus, PurchaseOffer, PurchaseState } from '@shop/model/purchase'
 import type { Session } from '@shop/model/settlement'
@@ -111,7 +110,7 @@ import { createPurchaseAnalytics } from './purchaseAnalytics'
 import { createLiveNamePurchase, productionNameManaBuild } from './nameManaPurchase'
 import { nameSnapshot } from './nameManaJournal'
 import { createNamePurchase, nameBuild, namesModeFor, type NameStanding } from './namePurchase'
-import { assertWalletAccount, guardedProvider, holdWallet, WalletRefusal, type PurchaseIntent } from './walletGuard'
+import { assertWalletAccount, guardedProvider, holdWallet, WalletRefusal, type PurchaseIntent, type WalletHold } from './walletGuard'
 import { hostApiOptions } from '../../shop/api/host'
 import { loginSigner } from '../loginSigner'
 import { webLock } from '../webLock'
@@ -564,10 +563,31 @@ function cartInput(item: CatalogItem): CartAddInput | null {
 }
 
 /**
+ * What a purchase's dialog shows of one unit of `listing`, as the catalogue sells it: its name, rarity, picture, category and
+ * smart badge, the creator as named, its whole credits and its cart line. Its urn is the item's own, made from its contract,
+ * item ID and chain: the catalogue's rows carry none.
+ */
+export function purchaseDisplay(listing: CatalogItem, { creator, face, credits, key }: { creator: string; face: string | null; credits: number; key: string }): ShellPurchaseItem {
+  const urn = itemUrn(listing) ?? listing.urn
+  return {
+    name: listing.name,
+    creator,
+    ...(face ? { creatorFace: face } : {}),
+    rarity: listing.rarity || 'base',
+    thumbnail: listing.thumbnail || undefined,
+    ...(listing.isSmart ? { smart: true } : {}),
+    category: listing.category === 'emote' ? 'emote' : (listing.wearableCategory ?? listing.category),
+    credits,
+    key,
+    ...(urn ? { urn } : {})
+  }
+}
+
+/**
  * What a bought operation shows of each of its lines (ShopShownItem), from its dialog's displays (one per unit, in the
  * lines' order); a line whose display has no urn or name shows nothing.
  */
-function shownOf(op: Pick<OperationRecord, 'items' | 'displays'>): ShopShownItem[] {
+export function shownOf(op: Pick<OperationRecord, 'items' | 'displays'>): ShopShownItem[] {
   const shown: ShopShownItem[] = []
   let unit = 0
   for (const line of op.items) {
@@ -625,6 +645,8 @@ interface SplitRun {
   target: string
   selector: Hex
   callData: Hex
+  /** The wallet and the sign-in its approval step opened with, which its sale is held to as well; none when no approval was asked. */
+  step?: WalletHold
   /** Lets go of the exact approval's lock and the item's hold, held from the last allowance read through the sale's outcome. */
   release: () => void
   /** The item's line in the hold the web Shop and /play share, and this attempt's id there. */
@@ -708,10 +730,10 @@ type PartOutcome =
   | { kind: 'pending' }
   /**
    * Nothing of the group was handed off, or its transaction reverted. `message` says it as a purchase of
-   * its own; `part`, as one transaction of a checkout. `retry`: how it may start again. `switchTo`: the
-   * network the buyer's own wallet can send it from, once it is moved there.
+   * its own; `part`, as one transaction of a checkout. `retry`: how it may start again. `left`:
+   * another wallet took the place of the one that approved it, so the purchase just closes.
    */
-  | { kind: 'failed'; message: string; part: string; retry: 'cancelled' | 'failed' | null; topUp?: number; switchTo?: number; authUnknown?: true }
+  | { kind: 'failed'; message: string; part: string; retry: 'cancelled' | 'failed' | null; topUp?: number; authUnknown?: true; left?: true }
 
 /**
  * A Credits or split part of a cart paid with Credits and MANA together, as runPart runs it: its credit asked for under the
@@ -792,26 +814,10 @@ export function splitRefusedNotice(refused: SplitQuote, now: SplitQuote | undefi
 const REVERTED_PART = 'one of its transactions failed on-chain; the Credits it held come back on their own.'
 const REVERTED_ALONE = 'The transaction failed on-chain. Nothing was bought; the Credits it held come back on their own.'
 /**
- * The buyer's own wallet would send the purchase, on another network than the one it is on. A self-custody
- * wallet holding the fee money is offered the switch: saying that the fee-free way is unavailable when it was
- * tried first, plainly on a checkout that only sends from the wallet. Any other wallet is told the purchase didn't
- * go out: a managed one, never told of networks or fees, and one short of the fee money, or whose balance can't be
- * read in time. When the relay said why the fee-free way couldn't run (its daily limits: the failure's
- * `feeFreeNote`), that reason is said in place of "Fee-free checkout is unavailable right now".
+ * The relay couldn't run a wallet's purchase, and it is the only way to send one here: the wallet is never asked to pay its
+ * network fee. When the relay said why (its daily limits: the failure's `feeFreeNote`), that is said instead.
  */
-const switchAfterFeeFree = (chainId: number, note?: string): string =>
-  `${note ?? 'Fee-free checkout is unavailable right now.'} You can switch to ${chainLabel(chainId)} and pay the network fee with your wallet. Nothing was bought.`
-const switchDirect = (chainId: number): string => `Your wallet is on another network. Switch it to ${chainLabel(chainId)} to send this purchase. Nothing was bought.`
 const FEE_FREE_UNAVAILABLE = 'Fee-free checkout is unavailable right now. Nothing was bought. Try again later.'
-const NOT_SENT_LATER = 'This purchase couldn’t go out. Nothing was bought. Try again later.'
-/**
- * The least of the network's own currency (0.05) a wallet holds to be offered the switch, as the web Shop offers its
- * fee-paying fallback. A threshold for the offer, not an estimate of the fee, which varies: an estimate reverts for
- * reasons that aren't the fee.
- */
-const FEE_OFFER_FLOOR_WEI = 50_000_000_000_000_000n
-/** How long the balance read may take before the offer is left out: it decides an offer, never the purchase. */
-export const FEE_BALANCE_TIMEOUT_MS = 4000
 /** How long after its latest send a MANA sale not yet on chain may be retried (./manaFlow). */
 export { RETRY_AFTER_MS } from './manaFlow'
 
@@ -1144,53 +1150,6 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     })
     show(op, { step: 'failed', message, retry: retry != null }, { onClose: () => close(op, 'failed'), ...(onRetry ? { onRetry } : {}) })
   }
-  /**
-   * A failure the buyer's own wallet gets past from `chainId`: SWITCH TO … AND RETRY moves the wallet there,
-   * from the buyer's own click (a wallet refuses a switch it can't tie to one), then tries again as TRY AGAIN
-   * does. A declined switch leaves the offer standing; a switch that fails says so.
-   */
-  const failSwitching = (op: Operation, message: string, chainId: number, wallet: Eip1193Provider, again: () => void): void => {
-    analytics.fail(op)
-    let switching = false
-    show(op, { step: 'failed', message, retry: true, switchTo: chainLabel(chainId) }, {
-      onClose: () => close(op, 'failed'),
-      onSwitchNetwork: () => {
-        if (switching || !canRestart(op)) return
-        analytics.retry(op)
-        switching = true
-        requestChainSwitch(wallet, chainId)
-          // A wallet may add the network and stay on the one it was on (EIP-3085): only a wallet now on the
-          // purchase's network tries again, and any other keeps the offer for another press.
-          .then(() => wallet.request({ method: 'eth_chainId' }))
-          .then(
-            (current) => {
-              if (slot.holds(op) && Number(current) === chainId) again()
-              else switching = false
-            },
-            (e: unknown) => {
-              switching = false
-              if (!slot.holds(op) || isRejection(e)) return
-              fail(op, `Your wallet didn’t move to ${chainLabel(chainId)}. Switch it there yourself, then try again.`, again)
-            }
-          )
-      }
-    })
-  }
-  /** Whether `buyer` holds the fee money the switch is offered for on `chainId`: false on a failed or slow read. */
-  const feeMoney = (chainId: number, buyer: string): Promise<boolean> =>
-    new Promise((resolve) => {
-      const timer = setTimeout(() => resolve(false), FEE_BALANCE_TIMEOUT_MS)
-      Promise.resolve()
-        .then(() => svc.reader().balance(chainId, buyer))
-        .then(
-          (wei) => wei >= FEE_OFFER_FLOOR_WEI,
-          () => false
-        )
-        .then((funded) => {
-          clearTimeout(timer)
-          resolve(funded)
-        })
-    })
   /** Purchase in progress; one paid in MANA shows what it offers now (./manaFlow). */
   const showPending = (op: Operation): void => {
     if (op.receiptUnkept) {
@@ -2093,7 +2052,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     if (!balance && !mana?.pays) throw creditsUnread
     if (!creditsBuys && !mana && !mixed) {
       const cheap = priced.findIndex(({ offer }) => !offer.eligibility.allowed.includes('credits') && belowRelayMinimum(offer))
-      if (cheap >= 0) return `${named(cheap)} is priced too low to pay in MANA here. A web3 wallet that pays its own network fee can buy it on the website.`
+      if (cheap >= 0) return `${named(cheap)} is priced too low to pay in MANA here.${kind === 'web3' ? ' A web3 wallet that pays its own network fee can buy it on the website.' : ''}`
       return single ? "This item can't be bought with Credits. You can still buy it on the website." : `${named(refused?.index ?? 0)} can't be bought with Credits here. You can still buy it on the website.`
     }
     // Each line's unit price, as the partition charges it (whole credits).
@@ -2103,18 +2062,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       cartLines.map(async (line, i): Promise<ShellPurchaseItem> => {
         const listing = listings[i]!
         const face = listing.creator ? await faces.get(listing.creator) : null
-        return {
-          name: listing.name,
-          creator: (listing.creator ? await creators.get(listing.creator) : null) || shortAddress(listing.creator ?? ''),
-          ...(face ? { creatorFace: face } : {}),
-          rarity: listing.rarity || 'base',
-          thumbnail: listing.thumbnail || undefined,
-          ...(listing.isSmart ? { smart: true } : {}),
-          category: listing.category === 'emote' ? 'emote' : (listing.wearableCategory ?? listing.category),
-          credits: unitCredits.get(line.id) ?? 0,
-          key: line.id,
-          ...(listing.urn ? { urn: listing.urn } : {})
-        }
+        const creator = (listing.creator ? await creators.get(listing.creator) : null) || shortAddress(listing.creator ?? '')
+        return purchaseDisplay(listing, { creator, face: face ?? null, credits: unitCredits.get(line.id) ?? 0, key: line.id })
       })
     )
     const unitsFor = (i: number): ShellPurchaseItem[] => Array.from({ length: cartLines[i].quantity }, () => displays[i])
@@ -2476,11 +2425,11 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
         }
         // Nothing of the checkout was handed off. A balance that fell short shows the terms again at that balance; a split's
         // parts follow the balance, so its terms are read anew (a fresh quote), never shown at the old ones, and say why.
-        if (outcome.topUp != null) {
+        if (outcome.left) close(op, 'cancelled')
+        else if (outcome.topUp != null) {
           if (quote.split) await requote(op, req, { refused: quote.split, current: () => op.buyer === quote.buyer && current() })
           else present(op, req, { ...quote, balance: outcome.topUp })
-        } else if (outcome.switchTo != null) failSwitching(op, outcome.message, outcome.switchTo, wallet, () => restart(op, req, 'failed'))
-        else fail(op, outcome.message, outcome.retry === 'cancelled' ? again : outcome.retry === 'failed' ? () => restart(op, req, 'failed') : undefined)
+        } else fail(op, outcome.message, outcome.retry === 'cancelled' ? again : outcome.retry === 'failed' ? () => restart(op, req, 'failed') : undefined)
         return
       }
       if (co) presentCheckout(co)
@@ -3077,6 +3026,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
         // The first part: nothing of the checkout went. A balance that fell short, or a split refused, reads the terms anew, as a
         // fresh operation: this one is its plan's part for good, and never a part of another.
         if (outcome.authUnknown) fail(op, AUTH_UNKNOWN)
+        else if (outcome.left) close(op, 'cancelled')
         else if (outcome.topUp != null) {
           await requote(op, req, {
             current: () => op.buyer === quote.buyer && current(),
@@ -3085,7 +3035,6 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
             onStale: signInChanged
           })
         }
-        else if (outcome.switchTo != null) failSwitching(op, outcome.message, outcome.switchTo, wallet, () => restart(op, req, 'failed'))
         else fail(op, outcome.message, outcome.retry === 'cancelled' ? again : outcome.retry === 'failed' ? () => restart(op, req, 'failed') : undefined)
         return
       }
@@ -3123,7 +3072,15 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
   ): Promise<SplitRun | { why: string; ended?: true } | 'stop' | 'changed'> => {
     // Before its price and the allowance are read: another request for that allowance since makes the approval step old.
     const seen = seenNow()
-    const over = (): 'stop' | 'changed' | null => (op.state !== 'reviewing' || !slot.holds(op) ? 'stop' : current() ? null : 'changed')
+    let step: WalletHold | undefined
+    const over = (): 'stop' | 'changed' | null => {
+      if (op.state !== 'reviewing' || !slot.holds(op)) return 'stop'
+      if (!current()) return 'changed'
+      if (step?.held() ?? true) return null
+      // Another wallet took the place of the one that approved: the purchase closes.
+      close(op, 'cancelled')
+      return 'stop'
+    }
     const terms = cart?.terms ?? quote.split!
     const part = cart?.part ?? quote.parts[0]!
     show(op, { step: 'processing', balance: quote.balance, count: quote.items.length }, { onClose: () => {} })
@@ -3191,7 +3148,14 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
         await check?.()
         const left = over()
         if (left) return left
-        release = await authorizeGap(op, quote, part, wallet, current, auth, gap, blockedNow, grantLock, seen, cart?.beforeApprove, check)
+        const granted = await authorizeGap(op, quote, part, wallet, current, auth, gap, blockedNow, grantLock, seen, cart?.beforeApprove, check)
+        if (granted) {
+          step = granted.step
+          release = () => {
+            granted.step.end()
+            granted.release()
+          }
+        }
       } catch (e) {
         if (e instanceof SellerStoppedError) return { why: e.message, ended: true }
         throw e
@@ -3214,6 +3178,11 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       return { why: inFlight }
     }
     const stillReady = await exactAllowanceReady(auth, quote.buyer, gap, svc.reader()).catch(() => false)
+    const since = step && over()
+    if (since) {
+      held()
+      return since
+    }
     if (!stillReady) {
       held()
       return { why: 'Your MANA approval is still confirming. Nothing was charged; try again in a minute.' }
@@ -3246,15 +3215,21 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       claim.release()
       held()
     }
-    return { resolved: review.resolved, plan: { creditsCents: terms.creditsCents, confirmedWei: terms.manaWei, session: { walletKind: 'web3' }, authorized: !ready }, gapWei: gap, creditWei: credit, target: venue, selector: call.selector, callData: call.data, release: both, hold: { line: holdLine, attempt: claim.attempt } }
+    const last = step && over()
+    if (last) {
+      both()
+      return last
+    }
+    return { resolved: review.resolved, plan: { creditsCents: terms.creditsCents, confirmedWei: terms.manaWei, session: { walletKind: 'web3' }, authorized: !ready }, gapWei: gap, creditWei: credit, target: venue, selector: call.selector, callData: call.data, step, release: both, hold: { line: holdLine, attempt: claim.attempt } }
   }
 
   /**
    * Authorize MANA for a split: exactly the gap to the Credits manager, from the buyer's click, through the guarded wallet
    * and the fee-free relay only (the guard admits that approve, of that amount, only while AUTHORIZE runs). The approval's
    * lock (`grantLock`) is taken at the click and, once the allowance covers the gap, handed to the caller still held (its
-   * release), for the sale to hand off under; null when it doesn't go on. CANCEL (or Escape), and another wallet or sign-in
-   * (`holdWallet`), closes the purchase with nothing reserved.
+   * release), for the sale to hand off under, with the wallet and the sign-in this step opened with (`step`), which that sale
+   * is held to as well; null when it doesn't go on. CANCEL (or Escape), and another wallet or sign-in (`holdWallet`), closes
+   * the purchase with nothing reserved.
    */
   const authorizeGap = (
     op: Operation,
@@ -3272,7 +3247,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     beforeApprove?: () => boolean,
     /** Whether the listing still stands, read before each request: ended, the promise rejects with that reason. */
     check?: ListingCheck
-  ): Promise<(() => void) | null> =>
+  ): Promise<{ release: () => void; step: WalletHold } | null> =>
     new Promise((resolve, reject) => {
       let answered = false
       let approving = false
@@ -3290,8 +3265,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           return
         }
         answered = true
-        step.end()
-        resolve(granted)
+        if (!granted) step.end()
+        resolve(granted && { release: granted, step })
       }
       const leave = (): void => {
         if (answered) return
@@ -3464,11 +3439,13 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     const manager = svc.manager(chainId)
     const call = group.key.call.kind
     if (!manager || call === 'one') return { kind: 'failed', message: "Buying with Credits isn't available here right now.", part: 'buying the rest with Credits isn’t available here right now.', retry: null }
-    const refused = (message: string, part: string, retry: 'cancelled' | 'failed' | null, topUp?: number, switchTo?: number): PartOutcome => {
+    const refused = (message: string, part: string, retry: 'cancelled' | 'failed' | null, topUp?: number): PartOutcome => {
       op.state = 'reviewing'
       publish(op)
-      return { kind: 'failed', message, part, retry, ...(topUp != null ? { topUp } : {}), ...(switchTo != null ? { switchTo } : {}) }
+      return { kind: 'failed', message, part, retry, ...(topUp != null ? { topUp } : {}), }
     }
+    // Whether it is still its buyer's: a split's, also the wallet that approved its MANA, until its sale is posted.
+    const live = (): boolean => current() && (split?.step?.held() ?? true)
     // What this attempt's buyer confirmed: the part's lines at the offers shown, and a split's MANA gap. Its wallet signs
     // only that, each unit once, innermost: the prompt and the guard ask about what it will sign.
     const confirmed = confirmIntent(purchaseIntent(quote.buyer, chainId, [{ key: group.key, priced: part.priced }], split ? { lineId: part.priced[0]!.line.id, manaWei: split.gapWei } : undefined))
@@ -3480,7 +3457,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       manager,
       units: part.items.flatMap((l) => Array.from({ length: l.quantity }, () => ({ contract: l.contract, itemId: l.itemId }))),
       sale: { venue: group.key.contract.toLowerCase(), call },
-      current,
+      current: live,
       durable: (stage) => durable(op, stage),
       // The sale of a split: exactly the credit issued, its share and its gap, for the call reviewed; no approve with it.
       ...(split ? { split: { gapWei: split.gapWei, phase: 'sale' as const, mayApprove: () => false, sale: { creditWei: split.creditWei, callData: split.callData, credit: () => issued } } } : {})
@@ -3507,6 +3484,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           headers: { 'content-type': 'application/json' }
         })
       }
+      split?.step?.end()
       return send(input, init)
     }) as typeof fetch
     let unmirror = (): void => {}
@@ -3530,8 +3508,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           creditSurface: 'in_world',
           shopCheckout: op.cart || op.cartSplit || op.checkout?.cart ? 'cart' : 'buy_now',
           // The buyer's confirmation still stands while the sign-in, the wallet and the quote it was given on do
-          // (`current`): every credit, approval and sale of the run reads it right before starting (`@shop/model/review`).
-          ctx: { buyer: quote.buyer, provider: svc.guard(prompting(op, intentProvider(wallet, confirmed, current), quote.kind), intent), reader: svc.reader(), client: quote.client, walletKind: quote.kind, ...rail, fetchImpl: relay, review: { live: current, seen } },
+          // (`live`): every credit, approval and sale of the run reads it right before starting (`@shop/model/review`).
+          ctx: { buyer: quote.buyer, provider: svc.guard(prompting(op, intentProvider(wallet, confirmed, live), quote.kind), intent), reader: svc.reader(), client: quote.client, walletKind: quote.kind, ...rail, fetchImpl: relay, review: { live, seen } },
           store,
           guard: createSpendGuard(),
           maybeSentBefore: maybeSentBefore(op, group.lineIds),
@@ -3676,19 +3654,12 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
         return { kind: 'pending' }
       }
       case 'failed': {
+        if (current() && !live()) return { ...(refused(result.failure.message, result.failure.message, null) as Extract<PartOutcome, { kind: 'failed' }>), left: true }
         // The balance fell short between the quote and the authorization: Insufficient Funds after all.
         if (result.topUp) return refused(result.failure.message, 'your Credits balance didn’t cover the rest of it.', null, creditsFloor(result.topUp.balanceCents as UsdCents))
-        // The wallet's own transaction found the wallet on another network. Only a self-custody wallet holding
-        // the fee money is offered the switch (a managed one's balance isn't even read).
-        const required = result.failure.switchTo
-        if (required != null) {
-          const feeFree = result.failure.feeFreeUnavailable === true
-          const funded = quote.kind === 'web3' && (await feeMoney(required, quote.buyer))
-          if (funded) {
-            return refused(feeFree ? switchAfterFeeFree(required, result.failure.feeFreeNote) : switchDirect(required), `the rest of it needs your wallet on ${chainLabel(required)} to pay the network fee.`, 'failed', undefined, required)
-          }
+        if (quote.kind === 'web3' && result.failure.feeFreeUnavailable) {
           const note = result.failure.feeFreeNote
-          return refused(feeFree ? (note != null ? `${note} Nothing was bought.` : FEE_FREE_UNAVAILABLE) : NOT_SENT_LATER, NEVER_WENT, 'failed')
+          return refused(note != null ? `${note} Nothing was bought.` : FEE_FREE_UNAVAILABLE, NEVER_WENT, 'failed')
         }
         // A failed group handed nothing off, or its transaction reverted: either way this attempt is over.
         const why = result.failure.kind === 'reverted' ? REVERTED_PART : result.failure.gone ? gonePart(result.failure) : result.failure.message

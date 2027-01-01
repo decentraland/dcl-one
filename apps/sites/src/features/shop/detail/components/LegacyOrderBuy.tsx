@@ -53,7 +53,7 @@ import { PayFeeBody, payOffer, type PayOffer } from "../../market/components/pay
 import { retryOf, TryAgainBody } from "../../market/components/tryAgain";
 import { DialogHint } from "../../market/components/tokenDialog";
 import { CANT_COMPLETE, MetaTransactionError, MIN_RELAYED_SALE_WEI, relayRejectsCall } from "../../market/lib/metaTx";
-import { earlierUntold, ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, EarlierMayRunError, endedText, noFundsForFee, OutcomeUnknownError, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
+import { earlierUntold, ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, EarlierMayRunError, ListingEndedError, endedText, isTxReverted, noFundsForFee, OutcomeUnknownError, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
 import { readBoughtToken } from "../../market/lib/arrivals";
 import { confirmBought, followSent, inMyItems, startBuying, stopBuying, usePurchases } from "../../market/lib/confirmed-sales";
 import { executeLegacyOrder } from "../../market/purchase/executeOrder";
@@ -113,16 +113,15 @@ function relayFailure(e: MetaTransactionError, step: Step): string {
 }
 
 /**
- * `note`: what was still confirming before the purchase did, so Buy has one step less. `afterEarlier`: an earlier purchase of it
- * just turned out to be over, and may have bought it.
+ * `note`: what was still confirming before the purchase did, so Buy has one step less.
  */
 type Phase =
-  | { kind: "review"; note?: string; afterEarlier?: boolean }
+  | { kind: "review"; note?: string }
   | PurchaseUnderWay
-  /** The relay sent nothing of `step`, and the buyer may send it from the wallet and pay the fee. */
-  | { kind: "pays"; step: Step; offer: PayOffer }
-  /** An earlier approval may still run: another goes only if the buyer chooses to try again. The purchase itself never does. */
-  | { kind: "warned"; exit: Exit }
+  /** The relay sent nothing of `step`, and the buyer may send it from the wallet and pay the fee. `again`: the purchase's own retry, chosen before its approval stopped. */
+  | { kind: "pays"; step: Step; offer: PayOffer; again?: Exit }
+  /** An earlier `step` may still run: it goes once more only if the buyer chooses to try again. `again`: as above. */
+  | { kind: "warned"; step: Step; exit: Exit; again?: Exit }
   /**
    * `step` may have gone out: nothing here sends it again. `relayed`: the relay had it, so no wallet's activity shows it.
    * `check`: whether an earlier one still may, read again with nothing sent or asked.
@@ -133,11 +132,11 @@ type Phase =
   | (Extract<PurchaseFailure, { kind: "error" }> & { busy?: boolean })
   | (Exclude<PurchaseFailure, { kind: "error" }> & { look: () => Promise<TxLook> });
 
-/** The listing is gone after an earlier purchase whose end wasn't known: that one may have taken it. */
-const MAY_BE_BOUGHT = "This listing is no longer available. Check My items to see if you bought it.";
+/** The listing is gone, or its purchase would fail or failed, after an earlier purchase whose end wasn't known: that one may have taken it. */
+const MAY_BE_BOUGHT = "This listing is no longer available. Check My Items to see if you bought it.";
 
 /** `check`: an earlier purchase may still run, so this one is closed until it is over. */
-const unknownTitle = ({ step, relayed, check }: { step: Step; relayed: boolean; check?: unknown }) => (check && step === "sale" ? "Check your last try" : !relayed ? "Check your wallet" : step === "sale" ? "Check My items" : "Authorization not confirmed");
+const unknownTitle = ({ step, relayed, check }: { step: Step; relayed: boolean; check?: unknown }) => (check && step === "sale" ? "Check your last try" : !relayed ? "Check your wallet" : step === "sale" ? "Check My Items" : "Authorization not confirmed");
 
 /** How many reviews this page has opened: each one's number tells its check from the others'. */
 let openings = 0;
@@ -195,8 +194,10 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const manaNetwork = manaNetworkOf(chainId);
   // Who bought it: the wallet may move to another account while the last screen waits.
   const buyer = useRef<string | null>(null);
+  // Whether an earlier purchase of it was found whose end isn't known: from then on, this dialog never says that nothing was bought.
+  const overEarlier = useRef(false);
   const token = { chainId, contractAddress, tokenId };
-  // My items shows it at once, from what this dialog saw (market/lib/arrivals.ts), unless its buyer left meanwhile.
+  // My Items shows it at once, from what this dialog saw (market/lib/arrivals.ts), unless its buyer left meanwhile.
   const [recorded, setRecorded] = useState(false);
   const purchases = usePurchases();
   const arriving = recorded && buyer.current && inMyItems(purchases, token, buyer.current) ? ` ${name} is yours. You can find it in My Items.` : "";
@@ -219,9 +220,18 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     setChecking(false);
     if (open) return;
     seller.again();
-    setPhase({ kind: "review", afterEarlier: true });
+    setPhase({ kind: "review" });
   }
   useLeaveHold(busy);
+
+  /** Why it failed, true also when an earlier purchase of it bought it. */
+  const told = (message: string) => (overEarlier.current ? message.replace(/\b(nothing) was bought\b/gi, "$1 new was bought") : message);
+
+  /** An earlier purchase of it may have gone through: what it spent and bought is read again. */
+  function mayBeBought(): Phase {
+    invalidateAfterPurchase(qc, { contractAddress, tokenId });
+    return { kind: "error", message: MAY_BE_BOUGHT, final: true };
+  }
 
   function bought(hash: string) {
     setPhase({ kind: "success", txHash: hash });
@@ -234,8 +244,11 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     onDone?.(hash);
   }
 
-  /** `paid`: the step the buyer chose to send from the wallet (`paying`) and pay the fee for. */
-  async function buy(paid?: Step, paying?: Eip1193Provider, exit?: Exit) {
+  /**
+   * `paid`: the step the buyer chose to send from the wallet (`paying`) and pay the fee for. `exits`: the retry chosen of each,
+   * once warned that an earlier one may still go through.
+   */
+  async function buy({ paid, paying, exits = {} }: { paid?: Step; paying?: Eip1193Provider; exits?: Partial<Record<Step, Exit>> } = {}) {
     const from = paying ?? provider;
     if (!ready || !mana.covers || fee.short || fee.reading || seller.reading || !from || busy || !wallet.account) return;
     const spender = LEGACY_MARKETPLACE[chainId]?.address ?? null;
@@ -243,13 +256,15 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     let sent: string | null = null;
     let step: Step = "sale";
     buyer.current = wallet.account;
+    if (exits.sale) overEarlier.current = true;
     startBuying(token, wallet.account);
     const asked: SentPurchase = { chainId, buyer: wallet.account, price, token: { contractAddress, tokenId }, spender };
     try {
       const hash = await executeLegacyOrder({
         provider: from,
         account: wallet.account,
-        review: attempts.begin(exit),
+        review: attempts.begin(exits.approval),
+        again: exits.sale,
         order: { id: order.id, contractAddress, tokenId, price: order.price, chainId: order.chainId, marketplaceAddress: order.marketplaceAddress },
         found,
         ...(estate.fingerprint ? { fingerprint: estate.fingerprint } : {}),
@@ -270,10 +285,12 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           stopBuying({ chainId, contractAddress, tokenId }, asked.buyer);
           setPhase(next);
         };
+        const again = (step as Step) === "approval" ? exits.sale : undefined;
         const offer = payOffer(e);
-        if (offer) return ended({ kind: "pays", step, offer });
-        const again = (step as Step) === "approval" ? retryOf(e) : null;
-        if (again) return ended({ kind: "warned", exit: again });
+        if (offer) return ended({ kind: "pays", step, offer, again });
+        const exit = retryOf(e);
+        if (e instanceof EarlierMayRunError && step === "sale") overEarlier.current = true;
+        if (exit) return ended({ kind: "warned", step, exit, again });
         if (e instanceof OutcomeUnknownError) {
           // The MANA may be spent, and the token bought.
           invalidateAfterPurchase(qc, { contractAddress, tokenId });
@@ -286,17 +303,19 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           return ended({ kind: "unknown", step, relayed: true });
         }
         if (earlierUntold(e)) return ended({ kind: "error", busy: true, message: e.message });
-        if (e instanceof MetaTransactionError) return ended({ kind: "error", message: relayFailure(e, step) });
-        if (noFundsForFee(e)) return ended({ kind: "error", message: `You don't have enough ${gasTokenSymbol(chainId)} for the network fee. Nothing was bought.` });
+        if (e instanceof MetaTransactionError) return ended(overEarlier.current && step === "sale" && relayRejectsCall(e) ? mayBeBought() : { kind: "error", message: told(relayFailure(e, step)) });
+        if (noFundsForFee(e)) return ended({ kind: "error", message: told(`You don't have enough ${gasTokenSymbol(chainId)} for the network fee. Nothing was bought.`) });
       }
       const failure = purchaseFailure(stoppedByReport(e, reportedNow.current), sent);
+      // Sold while an earlier purchase of it could still go through, or failed on chain after it: that one may have bought it.
+      const doubted = overEarlier.current && failure.kind === "error" && ((e instanceof ListingEndedError && !e.approvalSent) || (!!sent && isTxReverted(e)));
       // An approval may have confirmed and been paid for in the purchase that failed: the fee is read again, for Try again
       // and for the dialog opened again alike. One still confirming is read again once it ends.
       if (failure.kind === "error") {
         fee.reread();
         stopBuying(token, asked.buyer);
       }
-      setPhase(failure.kind === "error" ? failure : { ...failure, look: () => lookAtPurchase(failure, asked) });
+      setPhase(doubted ? mayBeBought() : failure.kind === "error" ? { ...failure, message: told(failure.message) } : { ...failure, look: () => lookAtPurchase(failure, asked) });
       if (failure.kind === "pending") {
         // The sale sent but not confirmed: the MANA is probably spent, so the balances are read again here too.
         invalidateAfterPurchase(qc, { contractAddress, tokenId });
@@ -319,7 +338,9 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
         // A transaction that failed on chain still paid its fee.
         fee.reread();
         if (buyer.current) stopBuying(token, buyer.current);
-        setPhase({ kind: "error", message: endedText(confirming.kind, end) });
+        // One replaced in the wallet says nothing of the listing, nor of the earlier one.
+        if (overEarlier.current && confirming.kind === "pending") return setPhase(end === "dropped" ? { kind: "unknown", step: "sale", relayed: false } : mayBeBought());
+        setPhase({ kind: "error", message: told(endedText(confirming.kind, end)) });
       } else if (confirming.kind === "pending") bought(confirming.txHash);
       // The purchase itself is the buyer's to confirm again: the listing may have changed while the approval confirmed. Its
       // fee did: the approval is spent.
@@ -362,7 +383,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     <>
       {changed && !ended ? <DialogWarning testId="purchase-changed">{purchaseStopped(reported)}</DialogWarning> : null}
       {blocked && !ended ? <DialogWarning>{blocked}</DialogWarning> : null}
-      {stopped ? <DialogWarning testId="seller-permission">{stopped === "moved" && phase.kind === "review" && phase.afterEarlier ? MAY_BE_BOUGHT : SELLER_STOP[stopped]}</DialogWarning> : null}
+      {stopped ? <DialogWarning testId="seller-permission">{stopped === "moved" && overEarlier.current ? MAY_BE_BOUGHT : SELLER_STOP[stopped]}</DialogWarning> : null}
     </>
   );
   return createPortal(
@@ -436,9 +457,9 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           unavailable={phase.step === "approval" ? "Authorizing the Marketplace with no network fee isn't available right now, and nothing was sent." : "Buying with no network fee isn't available right now, and nothing was sent."}
           disabled={!ready || !mana.covers || seller.reading}
           onLater={close}
-          onFails={(error) => setPhase({ kind: "error", message: relayFailure(error, phase.step) })}
+          onFails={(error) => setPhase(phase.step === "sale" && overEarlier.current ? mayBeBought() : { kind: "error", message: told(relayFailure(error, phase.step)) })}
           onEnds={() => setPhase({ kind: "review" })}
-          send={(wallet) => void buy(phase.step, wallet, phase.offer.call.exit)}
+          send={(paying) => void buy({ paid: phase.step, paying, exits: { sale: phase.again, [phase.step]: phase.offer.call.exit } })}
           readTimeoutMs={wait?.readTimeoutMs}
           after={
             <>
@@ -453,7 +474,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       ) : null}
 
       {phase.kind === "warned" ? (
-        <TryAgainBody testId="order-warned" check="wait" exit={phase.exit} chainId={chainId} onClose={close} onRetry={() => void buy(undefined, undefined, phase.exit)} onEnds={() => setPhase({ kind: "review" })} stopped={changed || blocked || stopped ? stops : null}>
+        <TryAgainBody testId="order-warned" check="wait" exit={phase.exit} chainId={chainId} onClose={close} onRetry={() => void buy({ exits: { sale: phase.again, [phase.step]: phase.exit } })} onEnds={() => setPhase({ kind: "review" })} stopped={changed || blocked || stopped ? stops : null}>
           <DialogAsset display={shown} priceCredits={0} priceMana={{ network: manaNetwork, wei: price }} testId="order-asset" priceTestId="order-price" />
         </TryAgainBody>
       ) : null}
@@ -464,9 +485,9 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           wait={phase.wait}
           text={
             phase.step === "sale" && phase.check
-              ? `Your last try to buy ${name} may still go through, so you can't buy it again yet. Look in My items, or check again later. Other listings aren't affected.`
+              ? `Your last try to buy ${name} may still go through, so you can't buy it again yet. Look in My Items, or check again later. Other listings aren't affected.`
               : phase.step === "sale"
-                ? `We couldn't tell whether you bought ${name}. ${phase.relayed ? "Wait a few minutes and check My items" : "Check your wallet's activity and My items"} before you try again.`
+                ? `We couldn't tell whether you bought ${name}. ${phase.relayed ? "Wait a few minutes and check My Items" : "Check your wallet's activity and My Items"} before you try again.`
                 : `We couldn't tell whether the authorization went out, so nothing was bought. ${phase.relayed ? "Wait a few minutes" : "Check your wallet's activity"} before you try again.`
           }
         >

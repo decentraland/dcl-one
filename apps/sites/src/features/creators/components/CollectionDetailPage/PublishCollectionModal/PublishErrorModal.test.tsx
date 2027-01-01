@@ -13,7 +13,9 @@ describe('PublishErrorModal', () => {
   it('offers to try again on a generic failure and reassures about the credits', async () => {
     const onRetry = vi.fn()
     render(<PublishErrorModal reason="generic" onCancel={vi.fn()} onRetry={onRetry} />, { wrapper })
-    expect(screen.getByTestId('publish-error-modal-description')).toHaveTextContent(/Credits are safe/)
+    expect(screen.getByTestId('publish-error-modal-description')).toHaveTextContent(
+      /If you were paying with Credits, they are safe/
+    )
     await userEvent.click(screen.getByTestId('publish-error-retry'))
     expect(onRetry).toHaveBeenCalled()
   })

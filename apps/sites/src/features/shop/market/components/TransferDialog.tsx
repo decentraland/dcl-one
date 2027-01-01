@@ -38,12 +38,13 @@ import {
   useLeaveHold,
 } from "../../checkout/components/CheckoutDialog";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
+import { mayLeave } from "../lib/confirmed-sales";
 import { useEthereumByEmail } from "../ethereum/capability";
 import { useEthereumAfterSignIn } from "../signerAway";
 import { keptTransfer } from "../ethereum/persisted";
 import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
 import { CANT_COMPLETE, MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
-import { earlierUntold, declined, failureFor, isTxPending, isTxReverted, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
+import { earlierUntold, declined, failureFor, isTxPending, isTxReverted, TokenMovedError, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { otherChain, readRecipient } from "../purchase/recipient";
 import { RecipientRefusesError, transferItem, transferProblem, type TransferProblem } from "../purchase/transfer";
@@ -81,7 +82,8 @@ type Phase =
   /** `byWallet`: the wallet itself may have sent it, so its activity shows it; not so for the relay, nor when nobody says which. */
   | { kind: "unknown"; wait?: string; byWallet?: boolean }
   /** `busy`: another request for it is being made, so it isn't known yet that it failed. */
-  | { kind: "error"; message: ReactNode; busy?: boolean }
+  /** `left`: the token isn't the account's any more, maybe by an earlier transfer, so there is nothing to try again. */
+  | { kind: "error"; message: ReactNode; busy?: boolean; left?: boolean }
   | { kind: "done"; txHash: string };
 
 /**
@@ -117,6 +119,7 @@ function transferFailure(thrown: unknown, sent: string | null, token: TokenRecor
         </>
       ),
     };
+  if (error instanceof TokenMovedError) return { kind: "error", left: true, message: <><TokenNameText token={token} /> isn&apos;t in this account anymore.</> };
   if (error instanceof RecipientRefusesError)
     return {
       kind: "error",
@@ -236,6 +239,8 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
         wait,
         onSubmitted: (hash) => {
           sent = hash;
+          // From here its pages ask who has it, whether this dialog sees it confirm or not.
+          mayLeave(token, account ?? "");
           setPhase({ kind: "working", sent: true });
         },
       });
@@ -244,8 +249,10 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
     } catch (error) {
       // It may have moved from another tab: another try starts from the token as it is now.
-      if (isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
-      setPhase(transferFailure(error, sent, token, web3, inApp));
+      if (isTxReverted(error) || error instanceof TokenMovedError) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
+      const ended = transferFailure(error, sent, token, web3, inApp);
+      if (ended.kind === "unknown") mayLeave(token, account ?? "");
+      setPhase(ended);
     }
   }
 
@@ -445,7 +452,7 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
         </PendingBody>
       ) : null}
 
-      {phase.kind === "error" ? <ErrorBody headline={phase.busy ? "" : "The transfer didn't go through."} message={phase.message} onClose={onClose} onRetry={() => setPhase({ kind: "review" })} /> : null}
+      {phase.kind === "error" ? <ErrorBody headline={phase.busy || phase.left ? "" : "The transfer didn't go through."} message={phase.message} closeLabel={phase.left ? "Close" : undefined} onClose={onClose} onRetry={phase.left ? undefined : () => setPhase({ kind: "review" })} /> : null}
 
       {phase.kind === "done" ? (
         <TokenDoneBody

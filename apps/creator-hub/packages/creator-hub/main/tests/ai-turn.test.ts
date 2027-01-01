@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   treeKill: vi.fn(),
   ensureSceneMcpServer: vi.fn(),
   setSceneMcpProject: vi.fn(),
+  startSceneTurn: vi.fn(),
   ensureSkillsLinked: vi.fn(async (): Promise<string | null> => null),
   listAssistantTools: vi.fn(async (): Promise<{ name: string }[]> => []),
 }));
@@ -44,8 +45,8 @@ vi.mock('../src/modules/scene-mcp', () => ({
   ensureSceneMcpServer: mocks.ensureSceneMcpServer,
   getTurnMutations: () => 0,
   listAssistantTools: mocks.listAssistantTools,
-  resetTurnMutations: vi.fn(),
   setSceneMcpProject: mocks.setSceneMcpProject,
+  startSceneTurn: mocks.startSceneTurn,
   writeSceneMcpConfigFile: vi.fn(),
 }));
 
@@ -121,8 +122,15 @@ describe('when running AI turns', () => {
   });
 
   describe('and a turn is still running', () => {
+    let events: AiEvent[];
+
     beforeEach(async () => {
-      await send(projectDir);
+      events = [];
+      await send(projectDir, e => events.push(e));
+    });
+
+    it('should name the chat it was sent from when it starts', () => {
+      expect(events[0]).toMatchObject({ kind: 'started', sessionId: 's1' });
     });
 
     it('should refuse a second message instead of starting another CLI', async () => {
@@ -396,8 +404,12 @@ describe('when running AI turns', () => {
       await send(otherDir).catch(() => {});
     });
 
-    it("should keep the scene tools pointed at the running turn's scene", () => {
-      expect(mocks.setSceneMcpProject).not.toHaveBeenCalledWith(otherDir);
+    it("should keep the scene tools with the running turn's scene", () => {
+      expect(mocks.startSceneTurn.mock.calls).toEqual([[projectDir]]);
+    });
+
+    it('should leave it to the editor to say which scene is open', () => {
+      expect(mocks.setSceneMcpProject).not.toHaveBeenCalled();
     });
   });
 
@@ -504,6 +516,37 @@ describe('when running AI turns', () => {
       exitAndClose(child, null, 'SIGKILL');
 
       expect(events.filter(e => e.kind === 'done')).toHaveLength(1);
+    });
+  });
+
+  describe('and the user stops a message that is still being prepared', () => {
+    let events: AiEvent[];
+    let answer: unknown;
+
+    beforeEach(async () => {
+      events = [];
+      let ready: () => void = () => {};
+      mocks.ensureSkillsLinked.mockReturnValueOnce(new Promise<void>(r => (ready = r)));
+      const sending = send(projectDir, e => events.push(e));
+      aiStop();
+      ready();
+      answer = await sending;
+    });
+
+    it('should not start it', () => {
+      expect(mocks.crossSpawn).not.toHaveBeenCalled();
+      expect(aiBusy()).toBe(false);
+      expect(events).toEqual([]);
+    });
+
+    it('should tell the caller, since no event will', () => {
+      expect(answer).toMatchObject({ stopped: true });
+    });
+
+    it('should start the next message', async () => {
+      await send(projectDir);
+
+      expect(mocks.crossSpawn).toHaveBeenCalledTimes(1);
     });
   });
 

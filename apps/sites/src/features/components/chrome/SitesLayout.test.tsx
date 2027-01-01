@@ -71,6 +71,29 @@ describe.each([
   });
 });
 
+describe("when a page asks to hear about a newsletter subscription", () => {
+  it.each([
+    ["accepted", 204, 1],
+    ["refused", 500, 0],
+  ])("should tell it only once the subscription is %s", async (_outcome, status, times) => {
+    const user = userEvent.setup();
+    const subscribed = vi.fn();
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(null, { status })));
+    render(
+      <MemoryRouter initialEntries={["/blog"]}>
+        <QueryClientProvider client={new QueryClient()}>
+          <SitesLayout onNewsletterSubscribed={subscribed}>Blog</SitesLayout>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    const footer = within(screen.getByRole("contentinfo"));
+    await user.type(footer.getByRole("textbox", { name: "Email" }), "jane.doe@example.com");
+    await user.click(footer.getByRole("button", { name: "Subscribe" }));
+    await footer.findByRole(status === 204 ? "status" : "alert");
+    expect(subscribed).toHaveBeenCalledTimes(times);
+  });
+});
+
 describe("when a page leaves footer copy to SitesLayout", () => {
   it("should render the regular footer in the selected language", () => {
     render(

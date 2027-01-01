@@ -163,11 +163,27 @@ export const onlyThe = (made: () => { signer: Hex; trade: SignedTrade } | undefi
   if ((asked.call!.args[0] as unknown[]).length !== 1 || !same(asked.contract, trade.contract) || asSigned(asked.call) !== asSigned(callIn(cancelCall(signer, trade)))) throw new Error(`the wallet was asked ${asked.what}, and it isn't about the one that was signed in this run`);
   return said;
 };
+/** The seller's signature for one acceptance, sent by the relay: of the offer made in this run, for no one but the seller. */
+export const relayedOffer = (seller: Hex, made: Parameters<typeof onlyThe>[0], token: Token, price: string): Stops => (asked) => {
+  must(!!asked.relayedAcceptance && same(asked.by?.from, seller), asked, "for the seller to accept through the relay");
+  const said = onlyThe(made, accepts("offer", [{ asset: token, price }], false))(asked);
+  const [offer] = asked.call!.args[0] as [{ checks: { allowedProof: unknown[] } }];
+  must(offer.checks.allowedProof.length === 0, asked, "for the open offer without an allowlist proof");
+  return said;
+};
 export const transfers = (token: Token, from: string, to: string, gas = false, at: Place = AMOY): Stops => (asked) => {
   must(["transferFrom", "safeTransferFrom"].includes(asked.call?.name ?? "") && same(asked.contract, token.contract) && paidBy(asked, gas), asked, `to transfer the token, ${how(gas)}`, at);
   const [sender, receiver, id, data] = asked.call!.args;
   if (same(token.contract, SEPOLIA_MASKS) || same(token.contract, SEPOLIA_NAMES)) must(data === undefined || data === "0x", asked, "without extra transfer data", at);
   must(same(sender, from) && same(receiver, to) && String(id) === token.tokenId, asked, "from its owner to the address on the screen", at);
+  return ends(asked);
+};
+
+/** Hands a NAME's ENS record to `to`, which goes before the NAME itself. */
+export const handsRecord = (token: Token, to: string, at: Place = SEPOLIA): Stops => (asked) => {
+  must(called(asked, "reclaim", token.contract) && paidBy(asked, true), asked, `to hand over the NAME's record, ${how(true)}`, at);
+  const [id, receiver] = asked.call!.args;
+  must(String(id) === token.tokenId && same(receiver, to), asked, "of this NAME, to the address on the screen", at);
   return ends(asked);
 };
 
@@ -270,7 +286,7 @@ export const issues = (item: Item, to: string, count: number): Stops => (asked) 
 /** What a discount on this collection alone is signed over: the root of a tree with one leaf, which is the leaf. */
 export const rootOf = (collection: string): Hex => keccak256(keccak256(encodeAbiParameters([{ type: "address" }], [collection as Hex])));
 /** The Shop signs a discount of a part of the price, and one with no limit for this many. */
-const [A_PART, NO_LIMIT] = [1n, 1_000_000];
+export const [A_PART, NO_LIMIT] = [1n, 1_000_000];
 /** A discount of `pct`% on the items of `collection` and no other, for `days` from now. */
 export const startsDiscount = (collection: string, pct: number, days: number): Stops => (asked) => {
   const { discount } = asked;

@@ -12,18 +12,17 @@ import { COLLECTION_MINTER_ABI, ERC20_ABI, ERC721_ABI } from "@shop/checkout/cha
 import { gaslessEnabled, rpcUrl } from "../chain/config";
 import { assertSender, relayRuns } from "../chain/sender";
 import { COLLECTION_V2_DOMAIN, requireContracts } from "../chain/contracts";
-import { decodeExecuteMetaTransaction, GaslessUnavailableError, isSignatureDeclined, NonceMovedError, provedNotSent, readMetaTxNonce, relayMetaTransaction, relaySignedMetaTransaction, type MetaTxTarget } from "../chain/metatx";
+import { decodeExecuteMetaTransaction, GaslessUnavailableError, isGaslessUnavailable, isSignatureDeclined, NonceMovedError, provedNotSent, readMetaTxNonce, relayMetaTransaction, relaySignedMetaTransaction, type MetaTxTarget } from "../chain/metatx";
 import { checkOpen, inTurn, openGrants } from "../chain/attempts";
 import { shopChainReader, waitForReceipt, type ChainReader } from "../chain/rpc";
 import { sendAndConfirm, TxPendingError, TxRevertedError, wasRefusedBeforeWallet } from "../chain/wallet";
-import { readChainId as activeChainId, refusedBeforeWallet } from "@shop/checkout/chain/wallet-network";
 import { pageLocalStorage } from "../../../../../web-core/pageStorage";
 import { createPendingGrantStore, PENDING_GRANT_HOLD_MS, type PendingGrant } from "@shop/checkout/pendingGrant";
 export { PENDING_GRANT_HOLD_MS } from "@shop/checkout/pendingGrant";
 import { exactGrantLock } from "@shop/checkout/persistenceKeys";
 export { exactGrantLock } from "@shop/checkout/persistenceKeys";
 import { newAttemptId, pageLocks, webLock } from "../../../../../web-core/web-lock";
-import { canPayGasItself, showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
+import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
 
 export enum AuthorizationKind {
   Allowance = "allowance",
@@ -137,7 +136,10 @@ export type AuthorizationContext = {
   locks?: LockManager | null;
   /** The caller already holds the exact grant's lock (`exactGrantLock`): a sale holds it across its own dispatch. */
   grantLockHeld?: boolean;
-  /** Relayed grants on or off for this caller (its rail's `gasless`); unset, this deployment's setting. */
+  /**
+   * Relayed grants on or off for this caller (its rail's `gasless`, or off once its owner chose to pay the fee); unset, this
+   * deployment's setting. With them on, the wallet is never asked to send one the relay didn't.
+   */
   gasless?: boolean;
   /**
    * A grant only through the relay, never sent from the wallet instead (its rail's `relayOnly`: the in-world Shop's,
@@ -148,8 +150,6 @@ export type AuthorizationContext = {
   relayOnly?: boolean;
   /** Told the hash of the relay's transaction as soon as it answers, before its receipt is waited for. */
   onRelayed?: (txHash: string) => void;
-  /** Told why the relay didn't carry it, right before the wallet is asked to send it instead: it may still have it. */
-  onRelayFailed?: (e: unknown) => void;
   /**
    * The buyer's confirmation the grant is for (`@shop/model/review`): its dialog may close, or its listing change, while
    * the wallet asks. Read before the wallet is asked, once the approve is signed and before it is recorded or sent (or
@@ -163,14 +163,6 @@ export type AuthorizationContext = {
    */
   check?: (sent?: "cleared") => Promise<void>;
 };
-
-async function onChain(provider: Eip1193Provider, chainId: number): Promise<boolean> {
-  try {
-    return (await activeChainId(provider)) === chainId;
-  } catch {
-    return false;
-  }
-}
 
 /**
  * A finite grant whose relayed approve may still land: the relay lost its answer (or the receipt is not in yet). Granting
@@ -501,8 +493,6 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
   const relayed = target !== null && relayRuns(auth.chainId, opts.gasless ?? gaslessEnabled()) ? target : null;
   // Relay only, and no relay to run it: nothing is signed, and the wallet never sends it instead.
   if (opts.relayOnly && relayed === null) throw new GaslessUnavailableError("Fee-free approvals are off, so nothing was sent.", "disabled");
-  /** The relay's refusal of a retry chosen where no fee was named: the wallet is never asked to pay for that one. */
-  let unpaid: Error | null = null;
   // Held back on its way to the wallet, and tried again: its owner was told that it costs the fee, and the relay had turned it down.
   if (relayed !== null && !(opts.review.exit?.pays && !opts.relayOnly)) {
     try {
@@ -528,19 +518,14 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
     } catch (e) {
       // A stop of the Shop's own, over an earlier request or one it can't read about, ends the press on every route.
       if (e instanceof AttemptError || isSignatureDeclined(e) || e instanceof TxPendingError || e instanceof ReviewEndedError || wasRefusedBeforeWallet(e)) throw e;
-      // Relay only: refused, lost or reverted, it is never sent from the wallet instead.
-      if (opts.relayOnly || (e instanceof GaslessUnavailableError && e.refusal.error === "rate_limited")) throw e;
-      // Refused for certain, a wallet that pays its own gas sends it. One the relay may have sent keeps its record, and
-      // beside it the wallet sends nothing (`AttemptOpenError`): the next press asks the relay again, at that one's nonce.
-      const fallback = canPayGasItself(opts.walletKind) && (await onChain(provider, auth.chainId));
-      if (!fallback) throw e;
-      opts.onRelayFailed?.(e);
-      if (opts.review.exit) unpaid = e as Error;
+      // Refused, lost or reverted, the wallet isn't asked for it here: whoever asked for it offers to pay its fee, when nothing
+      // was sent, and sends that with `gasless` off.
+      if (isGaslessUnavailable(e) && provedNotSent(e) && !e.earlierOpen) e.call ??= { chainId: auth.chainId, from: account, to: auth.contractAddress, data: functionData };
+      throw e;
     }
   }
   await sendAndConfirm({
-    // Beside no earlier request any more, there is nothing to warn of: the relay's refusal stands, and nothing is paid.
-    provider: unpaid ? { request: async (asked) => (asked.method === "eth_sendTransaction" ? Promise.reject(refusedBeforeWallet(unpaid!)) : provider.request(asked)) } : provider,
+    provider,
     reader,
     chainId: auth.chainId,
     from: account,
@@ -548,8 +533,8 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
     data: functionData,
     what: "The authorization",
     // Read right before the wallet is asked to send it: a purchase gone by now isn't approved for. A retry chosen where no
-    // fee was named is not a choice to pay one: beside an earlier request, only a warning that names it lets it be paid.
-    review: opts.review.exit?.pays ? opts.review : { ...opts.review, exit: undefined },
+    // fee was named is not a choice to pay one: beside an earlier request, only one that names it lets it be paid.
+    review: opts.review.exit?.pays || opts.review.exit?.refused ? opts.review : { ...opts.review, exit: undefined },
     check: opts.check && (() => opts.check!()),
   });
 }

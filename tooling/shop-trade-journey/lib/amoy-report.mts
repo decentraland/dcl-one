@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
+import { RELAY_MS } from "./actor.mts";
 import { checksHeld, type PageStage } from "./amoy-pages.mts";
 import { CASES } from "./cases.mts";
 import { pictured, purchasePictures, safeShopPage, saveRun } from "./evidence.mts";
@@ -28,6 +29,13 @@ async function picture(page: Page, origin: string) {
   purchasePictures(page, origin);
   const safe = async () => page.url() === url.href && await pictured.get(page)!() && await safeShopPage(page, origin);
   if (!await safe()) return;
+  await page.waitForFunction(() => Array.from(document.images).every(image => {
+    if (image.complete || !image.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return true;
+    const rect = image.getBoundingClientRect();
+    return rect.width === 0 || rect.height === 0 || rect.bottom <= 0 || rect.right <= 0 ||
+      rect.top >= innerHeight || rect.left >= innerWidth;
+  }), undefined, { timeout: 5000, polling: 100 }).then(handle => handle.dispose()).catch(() => {});
+  if (!await safe()) return;
   const image = await page.screenshot({ timeout: 5000,
     style: "[data-e2e-address], [data-testid^=otp-input], input[type=email], iframe { visibility:hidden!important }" });
   if (await safe() && page.url() === url.href) return image;
@@ -41,7 +49,7 @@ export function amoyReport(dir: string, id: string, origin: string, dry: boolean
   const final = actions.at(-1)!;
   const run: RunRecord = {
     uc, title, scenario: id, on: "Amoy", site: "Shop", commit: "", startedAt: new Date().toISOString(), endedAt: null,
-    note: dry ? "Rehearsal. No payment or trade is sent." : "Private screens are omitted.",
+    note: dry ? "Rehearsal. No payment or trade is sent." : "Private screens are omitted. A relay call gets up to " + RELAY_MS / 1000 + " seconds, which assumes the relay's default limits.",
     windows: [{ name: "A", role: "Email account", address: "" }, { name: "Visitor", role: "Signed out", address: "" }],
     planned: [], steps: [],
   };

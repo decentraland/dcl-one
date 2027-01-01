@@ -1155,6 +1155,18 @@ pub(super) fn item_resales(
     if net != ChainNet::Ethereum {
         return visible;
     }
+    leave_out_replaced(&visible, &now_p, ["trade_id", "signer", "contract_address"])
+}
+
+/// `visible`, the open signed listings a read found, without the ones that
+/// a newer one among them replaced (`shop.trade_replacement`). The names
+/// are its columns for a listing's trade, seller and collection; it also
+/// has `token_id` and `created_at`.
+pub(crate) fn leave_out_replaced(
+    visible: &str,
+    now_p: &str,
+    [id, seller, contract]: [&str; 3],
+) -> String {
     // Both rows must independently qualify in this read. Never suppress
     // the only remaining trade, or let a stale hint choose another token.
     format!(
@@ -1163,9 +1175,9 @@ pub(super) fn item_resales(
          WHERE NOT EXISTS (
              SELECT 1 FROM shop.trade_replacement r
              JOIN shop.trades t ON t.id = r.old_id AND t.hashed_signature = r.old_signature_hash
-             JOIN visible n ON n.trade_id = r.new_id::text
-             WHERE r.old_id = v.trade_id::uuid AND r.hide_until > {now_p}
-               AND (n.signer, n.contract_address, n.token_id) = (v.signer, v.contract_address, v.token_id)
+             JOIN visible n ON n.{id} = r.new_id::text
+             WHERE r.old_id = v.{id}::uuid AND r.hide_until > {now_p}
+               AND (n.{seller}, n.{contract}, n.token_id) = (v.{seller}, v.{contract}, v.token_id)
                AND n.created_at > v.created_at)"
     )
 }

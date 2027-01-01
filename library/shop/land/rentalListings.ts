@@ -44,6 +44,28 @@ export async function fetchRentalListings(
   return { results: data.results ?? [], total: data.total ?? 0 };
 }
 
+/** A LAND in the Rentals contract: its running period, extensions included, or the last one until it is claimed. */
+export type WalletRental = {
+  /** The hash of the transaction that rented it (its latest extension), and the log's place in it. */
+  id: string;
+  contractAddress: string;
+  tokenId: string;
+  tenant: string;
+  operator: string | null;
+  /** Epoch seconds. */
+  startedAt: number;
+  endsAt: number;
+};
+
+/** The LAND `address` has let, claimed back excluded, and the LAND it rents now, as the chain says. */
+export async function fetchWalletRentals(
+  address: string,
+  chainId: number,
+  { client, signal }: { client: ShopClient; signal?: AbortSignal },
+): Promise<{ lessorRentals: WalletRental[]; tenantRentals: WalletRental[] }> {
+  return unwrapRentalResponse(await client.rentals.ofWallet<unknown>(address.toLowerCase(), { chainId }, { signal }));
+}
+
 export async function fetchRentalListingPrices(
   filters: RentalListingsQuery & { minEstateSize?: number; maxEstateSize?: number; minDistanceToPlaza?: number; maxDistanceToPlaza?: number; adjacentToRoad?: boolean },
   { client, signal }: { client: ShopClient; signal?: AbortSignal },

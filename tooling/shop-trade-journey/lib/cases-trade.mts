@@ -15,10 +15,10 @@ import { fundsOf } from "./funding.mts";
 import { allowsMarketplace, canBuy, cantBuy, holds, noGas, offered, onSale, listedByOwner, otherThan, sale, sellPermission } from "./given.mts";
 import { aboutNow, accepted, CHAIN_MS, givenBy, holdsOffer, INDEXED_MS, listedAt, lower, noOffersLeft, notForSale, notified, offerNotice, ownedAfter, PAGE_MS, topBar, turnOff, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
-import { acceptOffer, appears, buyButton, buyTokenWithMana, cancelOffer, confirmCancelling, finishCancelling, finishListing, finishRemoving, finishSending, itemUrl, listingWarning, listToken, makeOffer, offersOn, ownerAction, removeListing, reviewListing, sendTo, resales, text, tokenRecord, tokenUrl, type ItemRow, type ResaleRow, type Token } from "./shop.mts";
+import { acceptOffer, appears, buyButton, buyTokenWithMana, cancelOffer, choosesToPayFee, confirmCancelling, finishCancelling, finishListing, finishRemoving, finishSending, itemUrl, listingWarning, listToken, makeOffer, offersOn, ownerAction, removeListing, reviewListing, sendTo, resales, text, tokenRecord, tokenUrl, type ItemRow, type ResaleRow, type Token } from "./shop.mts";
 import { fakeRelay, seesAllowance, seesApproval, seesOwner, stage, watchMana } from "./stage.mts";
-import { listsUntil, onlyOf, previewListing, showStaged, stagedTrade, type Staged } from "./staged.mts";
-import { accepts, cancels, either, inAnyOrder, letsSell, letsSpendMana, MARKETPLACE, payment, signs, stopsMana, STORE, transfers, whenRelayIsDown } from "./stops.mts";
+import { lastOf, listsUntil, onlyOf, previewListing, showStaged, stagedTrade, type Staged } from "./staged.mts";
+import { accepts, cancels, either, inAnyOrder, letsSell, letsSpendMana, MARKETPLACE, payment, relayedOffer, signs, stopsMana, STORE, transfers, whenRelayIsDown } from "./stops.mts";
 
 const OLD_LISTINGS = "a listing from before the marketplace of today, and the site has none";
 const OLD_OFFERS = "an offer from before the marketplace of today, and the site has none";
@@ -155,7 +155,7 @@ const RESALE = variants("UC-11", "Buy another account's item", (() => {
     },
     needsGas({ v: "e", title: "right after giving the permission, only the relay pays the gas", roles: { a: buys }, sends: "both", steps: (c: Context) => first(c, true) }, WHO_PAID),
     {
-      v: "f", title: "the relay refuses, so the wallet sends it and pays the gas", roles: { b: buys }, note: STAGED_RELAY, staged: STAGED_LISTING, sends: "both",
+      v: "f", title: "the relay refuses, so the buyer chooses to pay the fee", roles: { b: buys }, note: STAGED_RELAY, staged: STAGED_LISTING, sends: "both",
       steps(c: Context) {
         let token!: Token;
         return [
@@ -163,12 +163,12 @@ const RESALE = variants("UC-11", "Buy another account's item", (() => {
           ...onSale(c, c.a, () => token, c.price),
           allowsMarketplace(c, c.b, true),
           ...sale(c, { from: c.a, to: c.b }, () => token, {
-            name: "B buys it, and the relay refuses to send it", by: c.b,
+            name: "B buys it, the relay refuses, and B chooses to pay the fee", by: c.b,
             stops: (asked) => onlyOf(c.a, token, accepts("listing", [{ asset: token, price: c.price }], true))(asked),
             asks: whenRelayIsDown((gas) => (asked) => onlyOf(c.a, token, accepts("listing", [{ asset: token, price: c.price }], gas))(asked)),
             async run(s) {
               await fakeRelay(c.b, "refuses");
-              await buyTokenWithMana(c.b.page, c.sites, token, c.price, s);
+              await choosesToPayFee(c.b.page, s, () => c.b.wallet.sent.length, () => buyTokenWithMana(c.b.page, c.sites, token, c.price, s));
             },
           }),
         ];
@@ -1081,8 +1081,37 @@ const CANCEL = variants("UC-17", "Cancel an offer", [
   { v: "c", title: "an email account", roles: { a: "cancels its offer with an email account", b: "owns the token" }, email: true, staged: STAGED_OFFER, steps: (c) => cancelsIt(c, c.a) },
 ]);
 
-/** A accepts B's offer. `lets`: how it comes to let the marketplace sell its items. `gas`: its wallet pays the fee. */
-function acceptsIt(c: Context, lets: Step, gas: boolean): Step[] {
+type SellerState = { nonce: number; pol: bigint; sent: number; requests: number; relays: number };
+export function relayAcceptance(seller: Hex, before: SellerState, after: SellerState, receipt: { from: string; status: string; gasUsed: bigint }, calls = 1) {
+  if (after.requests !== before.requests + calls || after.relays !== before.relays + calls) throw new Error("expected " + calls + " wallet and " + calls + " relay requests");
+  if (receipt.status !== "success" || receipt.gasUsed <= 0n) throw new Error("the relay transaction did not succeed");
+  if (lower(receipt.from) === lower(seller) || after.sent !== before.sent || after.nonce !== before.nonce || after.pol !== before.pol) {
+    throw new Error("the seller sent a transaction, or its nonce or POL changed");
+  }
+  return `The relay used ${receipt.gasUsed} gas. The seller sent nothing and kept the same nonce and POL balance`;
+}
+
+/** `calls`: what the relay sends for the seller, with its permission when it had none. */
+async function acceptsByRelay(c: Context, seller: Person, token: Token, s: StepTools, calls = 1) {
+  const { chain } = c;
+  const state = async (): Promise<SellerState> => {
+    const [nonce, pol] = await Promise.all([chain.getTransactionCount({ address: seller.address }), chain.getBalance({ address: seller.address })]);
+    return { nonce, pol, sent: seller.wallet.submissions, requests: seller.wallet.wanted.length, relays: seller.relayed.length };
+  };
+  const before = await state();
+  const replies = seller.relay.length;
+  await acceptOffer(seller.page, c.sites, token, c.price, s, true, true);
+  const responses = seller.relay.slice(replies);
+  const response = responses.at(-1);
+  if (responses.length !== calls || !response?.hash || response.status < 200 || response.status >= 300) throw new Error("the relay didn't answer the acceptance once, with a transaction hash");
+  const hash = response.hash;
+  const receipt = await chain.waitForTransactionReceipt({ hash, timeout: CHAIN_MS });
+  if (lower(receipt.transactionHash) !== lower(hash)) throw new Error("the receipt belongs to a different transaction");
+  return relayAcceptance(seller.address, before, await state(), receipt, calls);
+}
+
+/** A accepts B's offer. Only the wallet case also checks who paid. */
+function acceptsIt(c: Context, lets: Step, checkRelay: boolean): Step[] {
   let token!: Token;
   return [
     holds(c, c.a, (t) => (token = t)),
@@ -1090,15 +1119,17 @@ function acceptsIt(c: Context, lets: Step, gas: boolean): Step[] {
     ...offered(c, c.b, c.a, () => token, c.price),
     ...sale(c, { from: c.a, to: c.b }, () => token, {
       name: "A reviews it, types its amount and accepts it", by: c.a,
-      stops: (asked) => onlyOf(c.b, token, accepts("offer", [{ asset: token, price: c.price }], gas))(asked),
-      run: (s) => acceptOffer(c.a.page, c.sites, token, c.price, s),
+      stops: (asked) => checkRelay
+        ? relayedOffer(c.a.address, () => lastOf(c.b, token), token, c.price)(asked)
+        : onlyOf(c.b, token, accepts("offer", [{ asset: token, price: c.price }], false))(asked),
+      run: (s) => checkRelay ? acceptsByRelay(c, c.a, token, s) : acceptOffer(c.a.page, c.sites, token, c.price, s),
     }),
     notified(c, c.b, "the offer was accepted", accepted(() => token)),
   ];
 }
 const ACCEPT = variants("UC-18", "Accept an offer", [
   {
-    v: "a", title: "a wallet account, which pays the gas", roles: { a: "accepts the offer" }, staged: STAGED_OFFER, sends: "both",
+    v: "a", title: "a wallet account, with the relay paying the gas", roles: { a: "accepts the offer" }, staged: STAGED_OFFER, sends: "both",
     steps: (c) => acceptsIt(c, sellPermission(c, c.a, true), true),
   },
   onlyForReal(waits("b", "first time in that collection", "a pass that spends gas: a staged offer to B would have to be A's, whose MANA the marketplace can't spend", "B doesn't let the marketplace sell this collection, and there is an offer on its token", "B accepts it", "The Shop asks for the permission first, and then to accept it", { b: "accepts the offer" }), (c) => {
@@ -1110,8 +1141,8 @@ const ACCEPT = variants("UC-18", "Accept an offer", [
       ...sale(c, { from: c.b, to: c.a }, () => token, {
         name: "B accepts it, and is asked for a permission first", by: c.b,
         stops: letsSell(c.item.contract),
-        asks: [letsSell(c.item.contract), (asked) => onlyOf(c.a, token, accepts("offer", [{ asset: token, price: c.price }], true))(asked)],
-        run: (s) => acceptOffer(c.b.page, c.sites, token, c.price, s),
+        asks: [letsSell(c.item.contract), (asked) => relayedOffer(c.b.address, () => lastOf(c.a, token), token, c.price)(asked)],
+        run: (s) => acceptsByRelay(c, c.b, token, s, 2),
       }),
       notified(c, c.a, "the offer was accepted", accepted(() => token)),
     ];

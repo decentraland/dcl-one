@@ -347,7 +347,7 @@ async fn reserve_snapshot(
     let mut rows=sqlx::query_as::<_,Event>(
         "WITH head AS (SELECT * FROM credits.shop_activity WHERE live=$1 AND epoch=$3 AND state='pending' AND due<=$2
              AND (NOT $4 OR kind=ANY($5)) AND (kind<>ALL($5) OR occurred>$6)
-             ORDER BY (kind=ANY($5)) DESC,due,identity LIMIT 1 FOR UPDATE SKIP LOCKED)
+             ORDER BY (kind=ANY($5)) DESC,(kind='activity_review'),due,identity LIMIT 1 FOR UPDATE SKIP LOCKED)
          SELECT a.identity,a.kind,a.occurred,a.due,a.data||jsonb_build_object('validation',a.canonical) AS data,a.batch FROM credits.shop_activity a,head h
          WHERE a.live=$1 AND a.epoch=$3 AND a.state='pending' AND a.due<=$2
          AND (a.kind<>ALL($5) OR a.occurred>$6)
@@ -797,7 +797,18 @@ pub(super) async fn deliver_reserved(
     } else {
         Outcome::Shadow
     };
+    let confirmed = matches!(outcome, Outcome::Sent(_) | Outcome::Shadow);
     finish_attempt(pool, s, batch, attempt, Utc::now().timestamp(), outcome).await?;
+    // Keep diagnostics behind delivery. A review failure cannot reopen a post.
+    if confirmed
+        && let Some(review) = cards::review(s, rows, now)
+        && !matches!(
+            tokio::time::timeout(Duration::from_millis(250), super::admit(pool, s, &review)).await,
+            Ok(Ok(()))
+        )
+    {
+        tracing::warn!(%batch,"Shop activity review could not be queued");
+    }
     Ok(1)
 }
 
