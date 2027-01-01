@@ -120,6 +120,8 @@ export default function UnfinishedPurchase({ titleId, payments, unpaid, notTaken
 }) {
   const inFlight = payments.some(groupInFlight);
   const partly = partlyPaid(payments, results);
+  // Not said beside a payment that may still buy; what Resume lacks is said instead.
+  const back = payments.some((p) => mayStillBuy(p.failure)) ? null : returning;
   const names = new Map(lines.map((l) => [l.id, lineUnits(l) > 1 ? `${l.display.name} × ${lineUnits(l)}` : l.display.name]));
   const left = payments
     .filter((p) => p.status !== "confirmed")
@@ -150,7 +152,7 @@ export default function UnfinishedPurchase({ titleId, payments, unpaid, notTaken
         {inFlight ? null : (
           <>
             {state.text === null ? null : " "}
-            <NotPaidYet payment={payment} items={items} priced={unpaid.find((g) => g.keyId === payment.keyId)} notTaken={notTaken[payment.keyId]} canResume={canResume} wait={!!returning?.enough} />
+            <NotPaidYet payment={payment} items={items} priced={unpaid.find((g) => g.keyId === payment.keyId)} notTaken={notTaken[payment.keyId]} canResume={canResume} wait={!!back?.enough} />
           </>
         )}
         {transaction(payment)}
@@ -196,10 +198,10 @@ export default function UnfinishedPurchase({ titleId, payments, unpaid, notTaken
       ) : (
         left.map((one) => <span key={one.payment.keyId}>{became(one, false)}</span>)
       )}
-      {returning && !inFlight && !payments.some((p) => mayStillBuy(p.failure)) && unpaid.some((g) => g.held && g.key.method === "credits") ? (
+      {back && !inFlight && unpaid.some((g) => g.held && g.key.method === "credits") ? (
         <span data-testid="credits-on-hold">
           {" "}
-          <CreditsOnHoldText {...returning} />
+          <CreditsOnHoldText {...back} />
         </span>
       ) : null}
     </Alert>

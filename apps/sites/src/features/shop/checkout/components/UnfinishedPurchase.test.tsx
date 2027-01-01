@@ -67,6 +67,17 @@ describe("the notice of a purchase with one payment", () => {
     if (only.txHash) expect(screen.getByRole("link", { name: "View transaction (opens in a new tab)" })).toHaveAttribute("href", expect.stringContaining(HASH));
   });
 
+  it.each<[string, GroupProgress["failure"], string]>([
+    ["can't buy any more", cancelled.failure, "The request was cancelled. Not paid yet: Black Sun Glasses for 12 Credits. 12 of your Credits are on hold from a purchase that didn't finish. They come back on their own in a few minutes."],
+    ["reverted", { kind: "reverted", message: "Reverted." }, "Reverted. Not paid yet: Black Sun Glasses for 12 Credits. You need more Credits to pay for it."],
+    ["may have been sent", { kind: "rejected", message: "It may have gone through.", maybeSent: true }, "It may have gone through. Not paid yet: Black Sun Glasses for 12 Credits. You need more Credits to pay for it."],
+  ])("always says why Resume can't pay one that %s, while enough Credits are on hold", (_, failure, message) => {
+    const only = payment("failed", { failure });
+    const shown = show([only], { unpaid: [{ ...priced(only), key: only.key, held: true }], canResume: false, returning: { credits: 12, purchases: 1, enough: true } });
+    expect(screen.getByTestId("resume-checkout")).toBeDisabled();
+    expect(shown.message).toBe(message);
+  });
+
   it.each<[string, "credits" | "mana", number, string]>([
     ["Credits", "credits", 137, "Not paid yet: Black Sun Glasses, to be paid in Credits."],
     ["MANA on Polygon", "mana", 137, "Not paid yet: Black Sun Glasses, to be paid in MANA on Polygon."],
