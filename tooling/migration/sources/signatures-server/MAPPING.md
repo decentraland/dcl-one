@@ -26,15 +26,21 @@ LAND/Estate rentals listings.
   rentals-subgraph sync. They seed the node, and the node's `rentals` chain
   index (`shop.rental_event`) refolds them: each batch leaves a request in
   `shop.worker_progress` (`rental_listing_import`), and the index's next fold
-  takes it and decides every listing from its log again. Rows the sync
+  takes it and decides every listing from its log again. A rent later than the
+  last block the index has read stays as imported until the index reads past
+  its start. Rows the sync
   created (epoch `expiration`, zero nonces) are imported as `executed`. A row
   whose target `updated_at` is newer (a node fold) is not overwritten,
-  including its listing tenant/lessor, with the one exception below. Periods
-  load only when the parent signature and update timestamp match the
-  extracted parent version.
+  including its listing tenant/lessor, with the one exception below.
+- `rental_periods`: the signature covers a listing's periods, so a missing one
+  lands on the listing's id and signature alone. The index can decide a listing
+  again between the two steps, which makes the target row newer than the
+  extracted one. The next import also lands periods that are gone. A period the
+  target already has is replaced only while the listing's `updated_at` is the
+  extracted one. A period gone upstream stays.
 - Before checking duplicate offers, close expired open node listings for the
   imported assets with reason `expired`. Treat expired staged offers as
-  cancelled while preserving their version for period matching.
+  cancelled while preserving their version, which stored periods compare with.
 - `cancel_reason` is not upstream's: upstream records no cause, so an imported
   cancellation lands with NULL (an unknown cause, which a rebuild of the
   `rentals` index never reopens). An update over a node row keeps the node's

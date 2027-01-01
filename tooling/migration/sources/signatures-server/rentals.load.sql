@@ -8,16 +8,17 @@
 -- imported after the index is published would keep upstream's status. This asks
 -- the next fold for a rebuild. It comes before the listings, the order in which
 -- the fold takes both, and an earlier request is updated, so a fold that takes
--- it waits for this batch.
+-- it waits for this batch. `position` is the block time the fold puts a request
+-- off to, for rents its walk has yet to reach: these listings do not wait for it.
 INSERT INTO shop.worker_progress (worker, scope)
 SELECT DISTINCT 'rental_listing_import', chain_id::bigint FROM stage ORDER BY 2
-ON CONFLICT (worker, scope) DO UPDATE SET started_at = EXCLUDED.started_at;
+ON CONFLICT (worker, scope) DO UPDATE SET started_at = EXCLUDED.started_at, position = 0, ceiling = 0;
 
 -- Rows the upstream sync made carry an epoch `expiration`. A rent wins over an
 -- `open` or `cancelled`: a row not rented takes the rent recorded for its
 -- signature by a sync-made row (the node's or the batch's) or by the node's
--- row of its id, claimed first. Its `updated_at` stays upstream's, which the
--- periods step matches.
+-- row of its id, claimed first. Its `updated_at` stays upstream's, which later
+-- upstream versions and stored periods compare with.
 UPDATE stage s
    SET status = rent.status, started_at = rent.started_at, rented_days = rent.rented_days,
        period_chosen = COALESCE(rent.period_chosen, s.period_chosen), tenant = COALESCE(rent.tenant, s.tenant)
