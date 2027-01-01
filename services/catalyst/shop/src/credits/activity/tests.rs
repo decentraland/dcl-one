@@ -1808,26 +1808,23 @@ async fn idle_activation_and_send_locks() {
     let inner = Arc::get_mut(&mut s).unwrap();
     inner.live = true;
     inner.activation = at;
+    // A call that waits for the reader's lock waits for good, so the limit only
+    // has to outlast a slow machine.
+    let limit = Duration::from_secs(10);
     for key in ["epoch", "send"] {
         let mut reader = pool.begin().await.unwrap();
         sqlx::query("SELECT position FROM credits.shop_activity_progress WHERE live AND source=$1 FOR SHARE").bind(key).fetch_one(&mut *reader).await.unwrap();
         let blocked = if key == "epoch" {
-            tokio::time::timeout(
-                Duration::from_millis(300),
-                ledger::start(pool, true, at + 1, at),
-            )
-            .await
-            .is_err()
+            tokio::time::timeout(limit, ledger::start(pool, true, at + 1, at))
+                .await
+                .is_err()
         } else {
-            tokio::time::timeout(
-                Duration::from_millis(300),
-                delivery::reserve(pool, &s, at + 1, None),
-            )
-            .await
-            .is_err()
+            tokio::time::timeout(limit, delivery::reserve(pool, &s, at + 1, None))
+                .await
+                .is_err()
         };
         reader.rollback().await.unwrap();
-        assert!(!blocked);
+        assert!(!blocked, "{key}");
     }
     let due = event("live-purchase", at);
     admit(pool, &s, &due).await.unwrap();
