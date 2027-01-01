@@ -15,9 +15,11 @@ the node's own write paths' rows, not a mirror's:
   The places mirror never sweeps it.
 - A scene published on the node takes over the row of the place it continues:
   the row becomes `raw.source = 'content'` with `raw.continued`, and a later
-  import changes only its moderation. Any other import on the scene's parcels
+  import changes only its rating and its moderation disable, each unless an
+  operator of the node decided it. Any other import on the scene's parcels
   is disabled as `overwritten` with `raw.replaced_here`, and a later import
-  leaves it so. Places does not know of that scene.
+  leaves it so, also once that scene is unpublished: its parcels are empty here
+  then. Places does not know of that scene.
 - `likes`, `dislikes`, `favorites` are 0: the facts are imported into
   `user_likes`/`user_favorites` and counted in `place_interaction_counts`,
   which the reads add on top (upstream's counters are exactly these counts).

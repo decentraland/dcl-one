@@ -1241,9 +1241,9 @@ async fn derive_catalogue(
     let mut pass = notices.map(|cfg| PassNotices::new(cfg, started));
     let mut last_id = BEFORE_FIRST_SCENE;
     let mut derived = 0usize;
-    // The imports that the pass ends, and the ones on the parcels of a scene it
-    // could not read: those wait for the pass that lists that scene.
-    let (mut replaced, mut held) = (Vec::new(), std::collections::HashSet::new());
+    // The imports that the pass ends. The ones on the parcels of a scene that
+    // could not be read wait for the pass that lists that scene.
+    let mut replaced = Vec::new();
     loop {
         // Bound lock waits on both wake reads, releasing the transaction
         // before storage I/O. Full walks keep their ordinary pooled reads.
@@ -1282,6 +1282,7 @@ async fn derive_catalogue(
                     scanned.record(last_id, Some(&place.id));
                 }
                 candidates.push((
+                    last_id,
                     place,
                     row.try_get::<String, _>("entity_id")?,
                     row.try_get::<Option<String>, _>("scene_json_hash")?,
@@ -1309,7 +1310,7 @@ async fn derive_catalogue(
         // when their deployment or hash changes; a failed read is retried next pass.
         let ids: Vec<&str> = candidates
             .iter()
-            .map(|(place, ..)| place.id.as_str())
+            .map(|(_, place, ..)| place.id.as_str())
             .collect();
         // UPSERT retains non-null curation keys, but a missing or null
         // value can be filled by a durable overlay. Inherited curation
@@ -1352,7 +1353,7 @@ async fn derive_catalogue(
         }
         let mut page = Vec::with_capacity(candidates.len());
         let mut failed = Vec::new();
-        for (mut place, entity, hash, meta, deployed_at) in candidates {
+        for (deployment, mut place, entity, hash, meta, deployed_at) in candidates {
             place.raw["entity_id"] = json!(entity);
             replaced.extend_from_slice(&place.replaces);
             if let (Some(storage), Some(hash)) = (storage, hash) {
@@ -1396,9 +1397,9 @@ async fn derive_catalogue(
                         }
                         Err(error) => {
                             tracing::warn!(%entity, %hash, %error, "skipping place with unreadable scene metadata");
-                            held.insert(place.id.clone());
-                            held.extend(place.replaces);
-                            failed.push(place.id);
+                            failed.push(place.id.clone());
+                            place.replaces.push(place.id);
+                            scanned.unread(deployment, place.replaces);
                             continue;
                         }
                     }
@@ -1424,6 +1425,7 @@ async fn derive_catalogue(
             let mut tx = changes::begin(pool).await?;
             write_page(&mut tx, page, pass.as_mut()).await?;
             let mut deleted = prune(&mut tx, PRUNE_DEPARTED, started, &remove).await?;
+            delta.next.spare_unread(&mut replaced);
             deleted.extend(retire(&mut tx, &replaced).await?);
             let pruned = deleted.len();
             if let Some(pass) = pass.as_mut() {
@@ -1484,7 +1486,7 @@ async fn derive_catalogue(
             break;
         }
     }
-    replaced.retain(|id| !held.contains(id));
+    scanned.spare_unread(&mut replaced);
     let mut tx = pool.begin().await?;
     let mut ended = retire(&mut tx, &replaced).await?;
     ended.extend(prune(&mut tx, PRUNE, started, &kept).await?);
@@ -4930,8 +4932,9 @@ mod tests {
         db.drop().await;
     }
 
-    /// A scene that could not be read holds the imports on its parcels: each
-    /// stays as it is until a pass lists that scene.
+    /// A scene that could not be read holds the imports on its parcels, past
+    /// the wakes too: each stays as it is until a pass lists that scene, or the
+    /// scene is gone.
     #[tokio::test]
     async fn an_unread_scene_holds_the_imports_on_its_parcels() {
         let Some(db) =
@@ -4946,46 +4949,92 @@ mod tests {
         let bytes = bytes::Bytes::from_static(br#"{"runtimeVersion":"7"}"#);
         let hash = crate::auth::hash_bytes(&bytes);
         storage.store(&hash, bytes.clone()).await.unwrap();
-        imported(&pool, "continued", "1,1", &["1,1", "1,2"], None).await;
+        imported(&pool, "continued", "1,1", &["1,1", "1,2", "1,3"], None).await;
         let heir = publish_here(&pool, "heir", "1,1", &["1,1"]).await;
         publish_here(&pool, "beside", "1,2", &["1,2"]).await;
         imported(&pool, "replaced", "3,1", &["3,1", "3,2"], None).await;
         let other = publish_here(&pool, "other", "3,2", &["3,2"]).await;
-        for unread in [heir, other] {
+        imported(&pool, "freed", "5,1", &["5,1", "5,2"], None).await;
+        let gone = publish_here(&pool, "gone", "5,1", &["5,1"]).await;
+        for unread in [heir, other, gone] {
             sqlx::query("INSERT INTO content.content_files (deployment, content_hash, key) VALUES ($1, $2, 'scene.json')")
                 .bind(unread).bind(&hash).execute(&pool).await.unwrap();
         }
-        let run = async || {
-            run_once_with_storage(&pool, DeriveScope::Local, "/content", Some(&storage), None)
-                .await
-                .unwrap()
+        let mut index = None::<changes::Index>;
+        let mut run = async |wake: bool| {
+            let scope = DeriveScope::Local;
+            let delta = match &index {
+                Some(index) if wake => index.changes(&pool, scope).await.unwrap(),
+                _ => None,
+            };
+            assert_eq!(delta.is_some(), wake);
+            let repair = Repair {
+                poi: false,
+                rewrite: false,
+                index: Some(&mut index),
+                delta,
+                fence: None,
+            };
+            derive_catalogue(
+                &pool,
+                scope,
+                "/content",
+                Some(&storage),
+                None,
+                &mut None,
+                repair,
+            )
+            .await
+            .unwrap()
+            .expect("the pass published")
         };
         let path = storage.file_path(&hash).await.unwrap().unwrap();
         tokio::fs::remove_file(&path).await.unwrap();
         tokio::fs::create_dir(&path).await.unwrap();
         let of_parcel = super::super::parcel_place_id;
         let (beside, listed_other) = (of_parcel("1,2"), of_parcel("3,2"));
+        let (late, taker) = (of_parcel("1,3"), of_parcel("5,2"));
         for _ in 0..2 {
-            run().await;
+            run(false).await;
             assert_eq!(
                 listing(&pool).await,
                 listed(&[
                     ("continued", "old", None),
                     (&beside, "scene beside", None),
                     ("replaced", "old", None),
+                    ("freed", "old", None),
                 ])
             );
         }
+        publish_here(&pool, "late", "1,3", &["1,3"]).await;
+        run(true).await;
+        unpublish(&pool, "gone").await;
+        publish_here(&pool, "taker", "5,2", &["5,2"]).await;
+        run(true).await;
+        assert_eq!(
+            listing(&pool).await,
+            listed(&[
+                ("continued", "old", None),
+                (&beside, "scene beside", None),
+                (&late, "scene late", None),
+                ("replaced", "old", None),
+                ("freed", "old", Some("overwritten")),
+                (&taker, "scene taker", None),
+            ])
+        );
         tokio::fs::remove_dir(&path).await.unwrap();
         storage.store(&hash, bytes).await.unwrap();
-        run().await;
+        run(false).await;
         assert_eq!(
             listing(&pool).await,
             listed(&[
                 ("continued", "scene heir", None),
                 (&beside, "scene beside", None),
+                (&late, "scene late", None),
                 ("replaced", "old", Some("overwritten")),
                 (&listed_other, "scene other", None),
+                ("freed", "old", Some("overwritten")),
+                (&taker, "scene taker", None),
             ])
         );
         tokio::fs::remove_dir_all(root).await.unwrap();

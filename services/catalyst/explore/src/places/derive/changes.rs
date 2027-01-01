@@ -65,6 +65,8 @@ pub(super) struct Index {
     // A rejected scene has a deployment ID but no projected place.
     // Remember it after reconciliation so it cannot block unrelated wakes.
     places: HashMap<i32, Option<Arc<str>>>,
+    /// The places on the parcels of each scene that could not be read.
+    unread: HashMap<i32, Arc<[String]>>,
     ambiguous: bool,
 }
 
@@ -75,6 +77,17 @@ impl Index {
         } else {
             self.places.insert(deployment, place.map(Arc::from));
         }
+    }
+
+    pub fn unread(&mut self, deployment: i32, places: Vec<String>) {
+        self.unread.insert(deployment, places.into());
+    }
+
+    /// Takes out of `replaced` the places on the parcels of an unread scene,
+    /// which may continue them once it is read.
+    pub fn spare_unread(&self, replaced: &mut Vec<String>) {
+        let held: HashSet<&String> = self.unread.values().flat_map(|ids| ids.iter()).collect();
+        replaced.retain(|id| !held.contains(id));
     }
 
     pub fn valid(&self) -> bool {
@@ -140,6 +153,9 @@ impl Index {
                 }
             } else {
                 next.places.insert(*id, place.clone());
+                if let Some(places) = self.unread.get(id) {
+                    next.unread.insert(*id, places.clone());
+                }
             }
         }
         Some(Changes {

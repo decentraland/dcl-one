@@ -484,7 +484,10 @@ class WorldsMigrationCases:
                 ('moderated', 'content', 'continued', NULL, true, 'A'),
                 ('released', 'content', 'continued', 'moderation', false, NULL),
                 ('operator', 'content', 'continued', NULL, true, NULL),
-                ('unpublished', 'content', 'continued', 'undeployment', false, NULL),
+                ('unpublished', 'content', 'continued', 'undeployment', false, 'A'),
+                ('withdrawn', 'content', 'continued', 'undeployment', true, NULL),
+                ('highlighted', 'content', 'continued', NULL, true, 'A'),
+                ('rated', 'content', 'continued', NULL, true, 'A'),
                 ('derived', 'content', NULL, NULL, true, NULL),
                 ('replaced', 'places', 'replaced_here', 'overwritten', false, NULL),
                 ('back', 'places', NULL, 'overwritten', false, NULL);
@@ -493,8 +496,9 @@ class WorldsMigrationCases:
                 || CASE WHEN marker IS NULL THEN '{}' ELSE jsonb_build_object(marker, true) END
                 || CASE WHEN reason IS NULL THEN '{}' ELSE jsonb_build_object('disabled_reason', reason) END
             FROM here;
-            INSERT INTO explore.place_moderation (place_id, disabled, reason, set_by) VALUES
-                ('released', true, 'moderation', 'migration:places'), ('operator', false, NULL, 'operator');
+            INSERT INTO explore.place_moderation (place_id, disabled, highlighted, content_rating, set_by) VALUES
+                ('released', true, NULL, NULL, 'migration:places'), ('operator', false, NULL, NULL, 'operator'),
+                ('highlighted', NULL, true, NULL, 'operator'), ('rated', NULL, NULL, 'T', 'operator');
         """)
         stage = """CREATE TEMP TABLE stage ON COMMIT DROP AS SELECT id, '1,2' AS base_position,
             'Upstream' AS title, '' AS description, NULL::text AS creator_address, 'T' AS content_rating,
@@ -510,11 +514,14 @@ class WorldsMigrationCases:
             """).splitlines(), [
                 'back\tf\t-\tT\tUpstream',
                 'derived\tf\t-\tT\t-',
+                'highlighted\tt\tmoderation\tA\t-',
                 'moderated\tt\tmoderation\tA\t-',
                 'operator\tf\t-\tT\t-',
+                'rated\tt\tmoderation\tT\t-',
                 'released\tf\t-\tT\t-',
                 'replaced\tt\toverwritten\tT\t-',
-                'unpublished\tt\tundeployment\tT\t-',
+                'unpublished\tt\tundeployment\tA\t-',
+                'withdrawn\tt\tmoderation\tT\t-',
             ])
 
     def test_places_reimport_preserves_local_removal_admin_keys(self):

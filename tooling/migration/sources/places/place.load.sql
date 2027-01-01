@@ -115,19 +115,30 @@ WHERE p.raw->>'source' IS DISTINCT FROM 'content'
        EXCLUDED.disabled, EXCLUDED.highlighted, EXCLUDED.raw, 'local');
 
 -- A place that a scene published here continues (raw.continued) keeps the
--- scene's row and takes the import's newest moderation, unless an operator of
--- this node decided about the place.
+-- scene's row and takes the import's newest rating and disable, except the one
+-- an operator of this node decided. Both also reach a place whose scene is
+-- unpublished, for the next scene there.
+UPDATE explore.place p
+SET content_rating = s.mod_rating
+FROM stage s
+WHERE p.id = s.id AND p.raw->>'source' = 'content' AND p.raw ? 'continued'
+  AND s.mod_rating IS NOT NULL AND p.content_rating IS DISTINCT FROM s.mod_rating
+  AND NOT EXISTS (SELECT 1 FROM explore.place_moderation m
+                  WHERE m.place_id = p.id AND m.set_by <> 'migration:places'
+                    AND m.content_rating IS NOT NULL);
+
 UPDATE explore.place p
 SET disabled = s.mod_disabled,
-    content_rating = COALESCE(s.mod_rating, p.content_rating),
     raw = CASE WHEN s.mod_disabled
                THEN p.raw || jsonb_build_object('disabled_at', s.raw->'disabled_at',
                                                 'disabled_reason', 'moderation')
                ELSE p.raw - ARRAY['disabled_at', 'disabled_reason'] END
 FROM stage s
 WHERE p.id = s.id AND p.raw->>'source' = 'content' AND p.raw ? 'continued'
-  AND COALESCE(p.raw->>'disabled_reason', 'moderation') = 'moderation'
-  AND (p.disabled, p.content_rating)
-      IS DISTINCT FROM (s.mod_disabled, COALESCE(s.mod_rating, p.content_rating))
+  AND CASE COALESCE(p.raw->>'disabled_reason', 'moderation')
+          WHEN 'moderation' THEN p.disabled IS DISTINCT FROM s.mod_disabled
+          WHEN 'undeployment' THEN s.mod_disabled
+          ELSE false END
   AND NOT EXISTS (SELECT 1 FROM explore.place_moderation m
-                  WHERE m.place_id = p.id AND m.set_by <> 'migration:places');
+                  WHERE m.place_id = p.id AND m.set_by <> 'migration:places'
+                    AND m.disabled IS NOT NULL);
