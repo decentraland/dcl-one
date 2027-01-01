@@ -17,6 +17,24 @@ describe('bridge identity hub', () => {
     expect(reset).toHaveBeenCalledTimes(1)
   })
 
+  it('ends a session on every sign-out and account change, and only then', () => {
+    const hub = createIdentityHub()
+    const ended = vi.fn()
+    hub.onSessionEnd(ended)
+    hub.observe(null)
+    hub.observe('0xa')
+    hub.observe('0xa')
+    expect(ended).not.toHaveBeenCalled()
+    hub.logout()
+    expect(ended).toHaveBeenCalledTimes(1)
+    hub.observe('0xa') // the same account again
+    expect(ended).toHaveBeenCalledTimes(1)
+    hub.observe('0xb')
+    expect(ended).toHaveBeenCalledTimes(2)
+    hub.observe(null)
+    expect(ended).toHaveBeenCalledTimes(3)
+  })
+
   it('one failing reset does not stop the others', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const hub = createIdentityHub()

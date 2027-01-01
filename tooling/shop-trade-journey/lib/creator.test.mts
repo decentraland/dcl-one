@@ -31,9 +31,9 @@ test("only an explicit single command can prepare the collection", () => {
   assert.equal(onPaper(PREPARE_HATS, true).filter(s => s.asks).length, 2);
 });
 
-test("eleven cases require both existing listings without preparing them, also with gas", async t => {
+test("thirteen cases require both existing listings without preparing them, also with gas", async t => {
   const cases = CASES.filter(s => usesHats(s.id));
-  assert.deepEqual(cases.map(s => s.id).sort(), ["UC-02f", "UC-05c", "UC-05f", "UC-22b", "UC-22c", "UC-22e", "UC-22f", "UC-23a", "UC-23b", "UC-24a", "UC-24b"]);
+  assert.deepEqual(cases.map(s => s.id).sort(), ["UC-02f", "UC-05c", "UC-05f", "UC-22b", "UC-22c", "UC-22d", "UC-22e", "UC-22f", "UC-23a", "UC-23b", "UC-24a", "UC-24b", "UC-24c"]);
   let allowed = true, flag = false, listed = true, owner = AMOY.mana;
   const hat = { name: "Hat not on sale", itemId: "2", category: "wearable", available: 2, isOnSale: false, contractAddress: AMOY.mana };
   const emote = { ...hat, name: "Emote not on sale", category: "emote", itemId: "3" };
@@ -44,7 +44,7 @@ test("eleven cases require both existing listings without preparing them, also w
       name, contractAddress: AMOY.mana, itemId: String(i), available: 2, isOnSale: !i || listed,
       tradeId: !i || listed ? name : undefined, priceCurrency: "USD", price: String(parseEther(i ? "1" : "0.1")),
     }))] }));
-  const c = { sites: "https://shop.example", a: { name: "A", address: AMOY.mana }, b: { name: "B" }, chain: {
+  const c = { sites: "https://shop.example", creatorAddress: AMOY.mana, a: { name: "A", address: AMOY.mana }, b: { name: "B" }, chain: {
     readContract: async ({ functionName }: { functionName: string }) => functionName === "name" ? HATS : functionName === "creator" ? owner : allowed,
   } } as unknown as Context;
   const why = (id: string) => hatsBlocked(id, c.sites, c.a.address, c.chain);
@@ -61,6 +61,12 @@ test("eleven cases require both existing listings without preparing them, also w
     listed = true;
     assert.equal(await why(scenario.id), null);
     await first.run({} as never);
+  }
+  for (const id of ["UC-22d", "UC-24c"]) {
+    const email = CASES.find(s => s.id === id)!;
+    const [first] = email.steps({ ...c, gas: false, a: { ...c.a, address: AMOY.marketplace } } as Context);
+    await first!.run({} as never);
+    await assert.rejects(email.steps({ ...c, gas: false, creatorAddress: undefined } as Context)[0]!.run({} as never), /the creator's wallet/);
   }
   for (const invalid of [[], [{ ...emote, category: "wearable" }], [emote, emote], [{ ...emote, available: 0 }],
     [{ ...emote, contractAddress: AMOY.marketplace }], [{ ...emote, itemId: hat.itemId }], [{ ...emote, isOnSale: true }]]) {

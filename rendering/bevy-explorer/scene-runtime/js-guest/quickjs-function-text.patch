@@ -1,0 +1,68 @@
+--- a/quickjs/quickjs.c
++++ b/quickjs/quickjs.c
+@@ -25963,7 +25963,31 @@
+ 
+     return 0;
+ }
++
++/* dcl: whether a function parsed from now on keeps its text (JS_SetFunctionText) */
++static bool js_function_text = true;
+ 
++/* dcl: has the functions parsed from now on keep their text, as they do until this is called,
++   or not. One without it is written by toString as a function that is not a script's is. */
++void JS_SetFunctionText(bool keep)
++{
++    js_function_text = keep;
++}
++
++/* dcl: gives 'fd' its text, from 'start' to 'end', where functions keep theirs. -1 is out of
++   memory. */
++static int js_function_def_set_source(JSContext *ctx, JSFunctionDef *fd,
++                                      const uint8_t *start, const uint8_t *end)
++{
++    js_free(ctx, fd->source);
++    fd->source = NULL;
++    fd->source_len = 0;
++    if (!js_function_text)
++        return 0;
++    fd->source_len = end - start;
++    fd->source = js_strndup(ctx, (const char *)start, fd->source_len);
++    return fd->source ? 0 : -1;
++}
+ 
+ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
+                                       JSParseExportEnum export_flag)
+@@ -26376,10 +26400,7 @@
+     put_u32(fd->byte_code.buf + ctor_cpool_offset, ctor_fd->parent_cpool_idx);
+ 
+     /* store the class source code in the constructor. */
+-    js_free(ctx, ctor_fd->source);
+-    ctor_fd->source_len = s->buf_ptr - class_start_ptr;
+-    ctor_fd->source = js_strndup(ctx, (const char *)class_start_ptr, ctor_fd->source_len);
+-    if (!ctor_fd->source)
++    if (js_function_def_set_source(ctx, ctor_fd, class_start_ptr, s->buf_ptr))
+         goto fail;
+ 
+     /* consume the '}' */
+@@ -38204,9 +38225,7 @@
+             /* save the function source code */
+             /* the end of the function source code is after the last
+                 token of the function source stored into s->last_ptr */
+-            fd->source_len = s->last_ptr - ptr;
+-            fd->source = js_strndup(ctx, (const char *)ptr, fd->source_len);
+-            if (!fd->source)
++            if (js_function_def_set_source(ctx, fd, ptr, s->last_ptr))
+                 goto fail;
+ 
+             goto done;
+@@ -38242,9 +38261,7 @@
+         }
+ 
+         /* save the function source code */
+-        fd->source_len = s->buf_ptr - ptr;
+-        fd->source = js_strndup(ctx, (const char *)ptr, fd->source_len);
+-        if (!fd->source)
++        if (js_function_def_set_source(ctx, fd, ptr, s->buf_ptr))
+             goto fail;
+ 
+         if (next_token(s)) {

@@ -10,3 +10,4 @@ pub use multi::Transports;
 pub use packet::{Packet, PacketFlags};
 pub use peer::{Peer, PeerId, PeerState};
 mod application_budget;
+pub(crate) mod send_queue;

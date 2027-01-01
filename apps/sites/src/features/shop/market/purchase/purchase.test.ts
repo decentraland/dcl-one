@@ -87,7 +87,7 @@ afterEach(() => {
 });
 
 /** The Bid contract holding a legacy bid, and the collection that hands it the token. */
-const oldBidChain = (row: Parameters<typeof legacyBidStub>[0]) => ({ ...legacyBidStub(row), [row.contractAddress]: heldBy(SELLER) });
+const oldBidChain = (row: Parameters<typeof legacyBidStub>[0], owner = SELLER) => ({ ...legacyBidStub(row), [row.contractAddress]: heldBy(owner) });
 
 describe("bids are MANA only", () => {
   type Page = { results: unknown[]; total: unknown };
@@ -1061,7 +1061,7 @@ describe("bids are MANA only", () => {
     ["the wallet its owner pays from", true],
   ])("sends nothing of a legacy bid through %s for a token reported as stolen", async (_, paid) => {
     const wallet = fakeWallet();
-    restore = fakeChain({ contracts: oldBidChain(LEGACY_BID_ROW) });
+    restore = fakeChain({ contracts: oldBidChain(LEGACY_BID_ROW, wallet.address) });
     const { setShopClient } = await import("@play/shop/api");
     const { fakeShop } = await import("../testing");
     setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/reported-tokens\//, reply: () => ({ body: { ok: true, data: { reported: true } } }) }]).client);
@@ -1144,7 +1144,7 @@ describe("bids are MANA only", () => {
 
   it("says that a bid ran out, not that it may have been accepted, when it does as the wallet its owner pays from says its account", async () => {
     const wallet = fakeWallet();
-    restore = fakeChain({ contracts: oldBidChain(LEGACY_BID_ROW) });
+    restore = fakeChain({ contracts: oldBidChain(LEGACY_BID_ROW, wallet.address) });
     onTestFinished(() => void vi.restoreAllMocks());
     const provider = readBeforeSend(wallet, 1, () => void vi.spyOn(Date, "now").mockReturnValue(LEGACY_BID_ROW.expiresAt + 1_000));
     await expect(acceptBid({ review: freshReview(), checkToken: offSale, approvalShown: true, paid: true, provider, account: wallet.address, bid: { ...LEGACY_BID_ROW, seller: wallet.address }, token: TOKEN, wait: noWait })).rejects.toBeInstanceOf(OfferClosedError);
