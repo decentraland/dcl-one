@@ -140,7 +140,33 @@ async fn publish(
     Ok(())
 }
 
-async fn check_publication(state: &market::MarketplaceState, amoy: &str) -> anyhow::Result<()> {
+fn publication_head(
+    parts: &axum::http::request::Parts,
+    body: &[u8],
+    ticket: &str,
+) -> anyhow::Result<i64> {
+    ensure!(
+        parts.method == axum::http::Method::POST
+            && parts.uri.authority().is_none()
+            && parts.uri.path() == "/local/publish"
+            && parts.uri.query().is_none()
+    );
+    ensure!(
+        !ticket.is_empty()
+            && parts.headers.get_all("x-local-proof").iter().count() == 1
+            && parts
+                .headers
+                .get("x-local-proof")
+                .is_some_and(|v| v == ticket)
+            && !parts.headers.contains_key("origin")
+    );
+    let value: serde_json::Value = serde_json::from_slice(body)?;
+    let head = value["head"].as_i64().context("missing head")?;
+    ensure!(head > 0 && body == format!(r#"{{"head":{head}}}"#).as_bytes());
+    Ok(head)
+}
+
+async fn fork_head(state: &market::MarketplaceState, amoy: &str) -> anyhow::Result<i64> {
     let reply: serde_json::Value = state
         .http
         .post(amoy)
@@ -156,6 +182,11 @@ async fn check_publication(state: &market::MarketplaceState, amoy: &str) -> anyh
             .trim_start_matches("0x"),
         16,
     )?;
+    Ok(head)
+}
+
+async fn check_publication(state: &market::MarketplaceState, amoy: &str) -> anyhow::Result<()> {
+    let head = fork_head(state, amoy).await?;
     let now = chrono::Utc::now();
     for index in [
         "collections",
@@ -312,10 +343,10 @@ async fn main() -> anyhow::Result<()> {
     if purchase {
         check_publication(&state, &amoy).await?;
     }
-    let (ticket, polygon, relayer_private_key) = if let Some((write, split)) = ports {
+    let (ticket, publication, polygon, relayer_private_key) = if let Some((write, split)) = ports {
         use std::io::Read;
         use std::os::{fd::AsFd, unix::fs::FileTypeExt};
-        let mut bytes = zeroize::Zeroizing::new([0; 64]);
+        let mut bytes = zeroize::Zeroizing::new([0; 96]);
         let mut input = std::fs::File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
         let kind = input.metadata()?.file_type();
         ensure!(kind.is_fifo() || kind.is_socket());
@@ -323,10 +354,12 @@ async fn main() -> anyhow::Result<()> {
         ensure!(input.read(&mut [0])? == 0);
         let ticket = hex::encode(&bytes[..32]);
         let url = split_rpc(state.http.clone(), amoy.clone(), write, split, &ticket).await?;
-        let relay = hex::encode(&bytes[32..]);
-        (ticket, url, Some(relay))
+        let publication = hex::encode(&bytes[32..64]);
+        ensure!(ticket != publication);
+        let relay = hex::encode(&bytes[64..]);
+        (ticket, publication, url, Some(relay))
     } else {
-        (String::new(), amoy.clone(), None)
+        (String::new(), String::new(), amoy.clone(), None)
     };
     let mut payments = evm::State::new(
         pool.clone(),
@@ -392,16 +425,39 @@ async fn main() -> anyhow::Result<()> {
     } else {
         app
     };
-    let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let publication = Arc::new(tokio::sync::Mutex::new(purchase.then_some(publication)));
     let app = app.layer(axum::middleware::from_fn(
         move |req: axum::extract::Request, next: axum::middleware::Next| {
             let ticket = ticket.clone();
             let state = state.clone();
             let holdings = holdings.clone();
-            let sent = sent.clone();
+            let publication = publication.clone();
             let amoy = amoy.clone();
             async move {
                 use axum::http::{Method, StatusCode};
+                if req.uri().path().starts_with("/local/") {
+                    let fail = |_| StatusCode::SERVICE_UNAVAILABLE;
+                    let ticket = publication
+                        .try_lock()
+                        .map_err(fail)?
+                        .take()
+                        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+                    let (parts, body) = req.into_parts();
+                    let bytes = axum::body::to_bytes(body, 64)
+                        .await
+                        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                    let head = publication_head(&parts, &bytes, &ticket)
+                        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                    let run = async {
+                        ensure!(fork_head(&state, &amoy).await? == head);
+                        publish(&state, &holdings, ChainNet::Matic, &amoy).await?;
+                        check_publication(&state, &amoy).await?;
+                        ensure!(fork_head(&state, &amoy).await? == head);
+                        Ok::<_, anyhow::Error>(())
+                    };
+                    run.await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                    return Ok(axum::response::Response::new(axum::body::Body::from(bytes)));
+                }
                 if req.uri().path().starts_with("/transactions-api") {
                     if ports.is_none()
                         || req.method() != Method::POST
@@ -416,19 +472,7 @@ async fn main() -> anyhow::Result<()> {
                     {
                         return Err(StatusCode::FORBIDDEN);
                     }
-                    let response = next.run(req).await;
-                    if purchase
-                        && response.status() == StatusCode::OK
-                        && sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1
-                    {
-                        publish(&state, &holdings, ChainNet::Matic, &amoy)
-                            .await
-                            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-                        check_publication(&state, &amoy)
-                            .await
-                            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-                    }
-                    return Ok(response);
+                    return Ok(next.run(req).await);
                 } else if req.uri().path().starts_with("/notifications") {
                     if !purchase
                         || req.method() != Method::GET
@@ -583,4 +627,40 @@ async fn inbox_has_no_delivery_routes_or_outbound_requests() -> anyhow::Result<(
         _ = sink.accept() => anyhow::bail!("unexpected delivery"),
         result = calls => result,
     }
+}
+
+#[test]
+fn publication_requires_a_unique_ticket_and_only_the_expected_head() -> anyhow::Result<()> {
+    use axum::http::Request;
+    let valid = br#"{"head":12}"#;
+    let check = |method: &str, path: &str, ticket: &str, body: &[u8]| {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("x-local-proof", ticket)
+            .body(())?;
+        let (parts, _) = request.into_parts();
+        publication_head(&parts, body, "publication")
+    };
+    assert_eq!(check("POST", "/local/publish", "publication", valid)?, 12);
+    for (method, path, proof) in [
+        ("GET", "/local/publish", "publication"),
+        ("POST", "/local/publish?", "publication"),
+        ("POST", "/local/other", "publication"),
+        ("POST", "/local/publish", "trade"),
+        ("POST", "/local/publish", "relay"),
+    ] {
+        assert!(check(method, path, proof, valid).is_err());
+    }
+    for body in [
+        r#"{"head":1,"head":12}"#,
+        r#"{"head":1,"x":1}"#,
+        "{}",
+        "[12]",
+        r#"{"head":1.5}"#,
+        r#"{"head":-1}"#,
+    ] {
+        assert!(check("POST", "/local/publish", "publication", body.as_bytes()).is_err());
+    }
+    Ok(())
 }

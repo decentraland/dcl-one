@@ -88,7 +88,7 @@ function proxy(req: IncomingMessage, res: ServerResponse, port: number, path: st
       void (async () => {
         if (headers.location || reply.statusCode !== 200) throw Error();
         const value = await body(reply);
-        gate.reply(value);
+        await gate.reply(value, port);
         res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
       })().catch(() => { gate.refuse(); res.writeHead(403).end(); });
       return;
@@ -125,6 +125,18 @@ export function laneCertificate(store: Store, port: number) {
 
 export type LocalReads = { store: Store; refused: number; pictures: number; signedIn: boolean };
 
+function privatePath(path: string) {
+  try {
+    for (let i = 0; i < 4; i++) {
+      const normalized = new URL(path, "https://127.0.0.1/").pathname;
+      if (/^\/+local(?:\/|$)/i.test(normalized)) return true;
+      if (!path.includes("%")) return false;
+      path = decodeURIComponent(path);
+    }
+  } catch { return true; }
+  return true;
+}
+
 export async function gateway(life: Lifetime, root: string, reads: number, api: number, web: number | undefined, revision: string, gate?: Store["gate"], readsOnly?: LocalReads) {
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
     "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", "tls", "-out", "cert"], { cwd: root, stdio: "ignore" });
@@ -132,6 +144,7 @@ export async function gateway(life: Lifetime, root: string, reads: number, api: 
   const server = secure({ key: readFileSync(root + "/tls"), cert: ca }, async (req, res) => {
     const origin = "https://" + req.headers.host;
     const url = req.url!, path = url.split("?")[0];
+    if (privatePath(path) || req.headers["x-local-proof"] !== undefined) return void res.writeHead(403).end();
     if (readsOnly && (path.startsWith("/rpc/polygon") || path.startsWith("/lambdas/collections/contents/"))) {
       try {
         const { store } = readsOnly;

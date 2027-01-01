@@ -185,15 +185,16 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
   if (proof) await fundProof(change, buyer.address, relay.address);
   setup = false;
   await verify();
+  const publication = randomBytes(32).toString("hex");
   const gate = proof ? await writeGate(life, {
-    root, buyer, relay: relay.address, collection, buying, verify, read: amoy.read,
+    root, buyer, relay: relay.address, collection, buying, publication, verify, read: amoy.read,
     send: raw => amoy.rpc("eth_sendRawTransaction", [raw]),
   }) : undefined;
   let supplied = false;
   function supply(pipe: NodeJS.WritableStream) {
     if (!gate || supplied || life.closing) throw Error("No relay for this run");
     supplied = true;
-    const bytes = Buffer.concat([Buffer.from(gate.ticket, "hex"), secret]);
+    const bytes = Buffer.concat([Buffer.from(gate.ticket, "hex"), Buffer.from(publication, "hex"), secret]);
     secret.fill(0);
     pipe.end(bytes, () => bytes.fill(0));
   }

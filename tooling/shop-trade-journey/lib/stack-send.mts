@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { once } from "node:events";
-import { createServer } from "node:http";
+import { createServer, request as internal } from "node:http";
 import { request } from "node:https";
 import { writeFileSync, readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -11,11 +11,11 @@ import {
   parseSignature, serializeTransaction, verifyTypedData, zeroHash, parseEventLogs, erc721Abi, zeroAddress, toHex,
 } from "viem";
 import { contracts, envelope, exactCall, one, relayData, type Terms } from "./amoy-intent.mts";
+import { planFor, storeStep } from "./stack-plan.mts";
 import type { Lifetime } from "./stack-life.mts";
 import type { Rpc } from "./stack-store.mts";
 
 export const relayPath = "/transactions-api/v1/transactions";
-import { planFor, storeStep } from "./stack-plan.mts";
 const feeCap = 1_250_000_000n;
 const view = parseAbi([
   "function balanceOf(address) view returns (uint256)",
@@ -29,7 +29,7 @@ function check(value: unknown): asserts value {
 }
 
 type Lane = {
-  buying?: boolean; root: string; buyer: PrivateKeyAccount; relay: Hex; collection: Hex;
+  buying?: boolean; publication: string; root: string; buyer: PrivateKeyAccount; relay: Hex; collection: Hex;
   read: Rpc; verify(): Promise<void>; send(raw: Hex): Promise<unknown>;
 };
 
@@ -176,11 +176,35 @@ async function exchange(port: number, ca: Buffer, body?: unknown) {
   }).finally(() => clearTimeout(timer));
 }
 
+// Only the guard knows this one-use ticket. Never route publication through the browser gateway.
+export async function publishHead(port: number, ticket: string, height: bigint) {
+  check(Number.isInteger(port) && port > 1024 && port <= 65535 && /^[a-f0-9]{64}$/.test(ticket));
+  const head = Number(height);
+  check(Number.isSafeInteger(head) && head > 0);
+  const body = JSON.stringify({ head });
+  await new Promise<void>((resolve, reject) => {
+    const fail = () => reject(Error("Local publication failed"));
+    const req = internal({ host: "127.0.0.1", port, path: "/local/publish", method: "POST", agent: false,
+      signal: AbortSignal.timeout(40_000), headers: { "content-type": "application/json", "x-local-proof": ticket },
+    }, res => {
+      let text = "";
+      res.setEncoding("utf8").on("data", chunk => {
+        text += chunk;
+        if (text.length > 64) { fail(); res.destroy(); }
+      }).on("error", fail).on("end", () => {
+        if (res.statusCode === 200 && !res.headers.location && res.complete && text === body) resolve();
+        else fail();
+      });
+    });
+    req.on("error", fail).end(body);
+  });
+}
+
 export async function writeGate(life: Lifetime, lane: Lane) {
   const plan = planFor(lane.buying ? "UC-01a" : "--prove-relay");
   const t = terms(lane.buyer.address, lane.collection);
   const ticket = randomBytes(32).toString("hex");
-  let step = 0, phase = "ready";
+  let step = 0, phase = "ready", minedHead = 0n;
   let sig: Hex, posted: unknown, confirmed: Hex | undefined;
   const costs: Awaited<ReturnType<typeof reconcile>>[] = [];
   const close = () => { if (server.listening) server.close(); };
@@ -215,6 +239,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
       check(await lane.send(raw) === tx.hash);
       const cost = await reconcile(lane, step, tx, before);
       live("reserved");
+      minedHead = before.height + 1n;
       costs.push(cost);
       confirmed = tx.hash;
       phase = "mined";
@@ -252,9 +277,17 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     phase = "signed";
     return sig;
   }
-  function accept(reply: unknown) {
+  async function accept(reply: unknown, api?: number) {
     live("mined");
     check(confirmed && isDeepStrictEqual(reply, { ok: true, txHash: confirmed }));
+    if (lane.buying && step + 1 === plan.length) {
+      phase = "publishing";
+      check(api && lane.publication !== ticket);
+      await lane.verify();
+      live("publishing");
+      await publishHead(api, lane.publication, minedHead);
+      live("publishing");
+    }
     relay.push({ hash: confirmed });
     phase = ++step === plan.length ? "done" : "ready";
   }
@@ -266,8 +299,8 @@ export async function writeGate(life: Lifetime, lane: Lane) {
         return await sign(port, params);
       } catch (error) { refuse(); throw error; }
     },
-    reply(body: unknown) {
-      try { check(lane.buying); accept(body); }
+    async reply(body: unknown, api: number) {
+      try { check(lane.buying); await accept(body, api); }
       catch (error) { refuse(); throw error; }
     },
     complete() { live("done"); check(costs.length === plan.length && relay.length === plan.length); return costs; },
@@ -286,7 +319,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
         const ca = readFileSync(lane.root + "/cert");
         for (let i = 0; i < plan.length; i++) {
           await sign(port);
-          accept(await exchange(port, ca, posted));
+          await accept(await exchange(port, ca, posted));
         }
         await lane.verify();
         return this.complete();
