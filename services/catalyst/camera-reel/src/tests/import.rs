@@ -645,6 +645,115 @@ async fn the_import_copies_the_old_service_and_keeps_its_urls() {
     s.done().await;
 }
 
+/// Whatever became of its files: a photo deleted here stays deleted, also one that was rejected
+/// first and one whose twin with the same bytes is still up. A pruned one comes back with its source.
+#[tokio::test]
+async fn a_photo_deleted_here_is_not_imported_again() {
+    let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
+        return;
+    };
+    let source = source_database().await.unwrap();
+    let bucket = Bucket::default();
+    let bucket_url = serve_bucket(bucket.clone()).await;
+    let owner = s.owner(&random_address());
+    let [deleted, rejected, twin, kept] = std::array::from_fn(|_| Uuid::new_v4());
+    let insert = async |id: Uuid| {
+        source
+            .insert(
+                id,
+                &owner,
+                &format!("{OLD_API}/{id}-shot.png"),
+                &format!("{OLD_API}/{id}-thumbnail-shot.png"),
+                &document(&owner, "place"),
+                Some("2024-01-01 10:00:00"),
+                true,
+            )
+            .await;
+    };
+    for (n, id) in [(1, deleted), (2, rejected), (3, twin), (3, kept)] {
+        for (key, bytes) in [
+            (format!("{id}-shot.png"), png(40, 30, n)),
+            (format!("{id}-thumbnail-shot.png"), png(20, 15, n)),
+        ] {
+            bucket.objects.lock().unwrap().insert(key, bytes.to_vec());
+        }
+        insert(id).await;
+    }
+    let first = import(&source, &s, &bucket_url, false, false).await;
+    assert_eq!(first.imported, 4, "{first:#?}");
+    let now = chrono::Utc::now().naive_utc();
+    s.db()
+        .update_image_review_status(&rejected.to_string(), "rejected", now)
+        .await
+        .unwrap()
+        .unwrap();
+    for id in [deleted, rejected, twin] {
+        s.db()
+            .delete_image_owned(&id.to_string(), Some(&owner), now)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let mut gone = [deleted, rejected, twin].map(|id| (id, "deleted_here"));
+    gone.sort();
+
+    let again = import(&source, &s, &bucket_url, false, false).await;
+    assert_eq!((again.imported, again.unchanged), (0, 1), "{again:#?}");
+    assert_eq!(skipped(&again), gone);
+
+    sqlx::query("DELETE FROM images WHERE id = $1")
+        .bind(kept)
+        .execute(&source.pool)
+        .await
+        .unwrap();
+    let incomplete = import(&source, &s, &bucket_url, false, true).await;
+    assert_eq!(incomplete.pruned, Some(1), "{incomplete:#?}");
+    let picture = hash_bytes_v1(&png(40, 30, 3));
+    assert_eq!(s.withheld(&picture).await.as_deref(), Some("deleted"));
+    insert(kept).await;
+    let complete = import(&source, &s, &bucket_url, false, true).await;
+    assert_eq!((complete.imported, complete.pruned), (1, Some(0)));
+    assert_eq!(skipped(&complete), gone);
+    assert_eq!(s.withheld(&picture).await, None, "served again");
+
+    // Its owner deletes it while a prune waits for the same row.
+    sqlx::query("DELETE FROM images WHERE id = $1")
+        .bind(kept)
+        .execute(&source.pool)
+        .await
+        .unwrap();
+    let mut owners = s.db().pool().begin().await.unwrap();
+    crate::db::delete_image_on(&mut owners, kept, Some(&owner), now)
+        .await
+        .unwrap()
+        .unwrap();
+    let raced = {
+        let pruning = import(&source, &s, &bucket_url, false, true);
+        tokio::pin!(pruning);
+        let waiting = async {
+            let waits = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')";
+            while !sqlx::query_scalar::<_, bool>(waits)
+                .fetch_one(s.db().pool())
+                .await
+                .unwrap()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            report = &mut pruning => panic!("pruned without waiting: {report:#?}"),
+            () = waiting => {}
+        }
+        owners.commit().await.unwrap();
+        pruning.await
+    };
+    assert_eq!(raced.pruned, Some(0), "{raced:#?}");
+    insert(kept).await;
+    let last = import(&source, &s, &bucket_url, false, false).await;
+    assert_eq!((last.imported, skipped(&last).len()), (0, 4), "{last:#?}");
+    source.drop().await;
+}
+
 /// An imported image found stored is not unlinked before its row commits:
 /// the row's transaction waits while an unlink batch holds the exclusive
 /// store lock, then stores again what the batch removed.

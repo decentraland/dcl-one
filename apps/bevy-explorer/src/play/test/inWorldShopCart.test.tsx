@@ -227,6 +227,7 @@ describe('the in-world Shop’s cart', () => {
     const heart = (cart: HTMLElement): HTMLElement => within(cart).getByRole('button', { name: /Golden Armor (to|from) favourites$/ })
 
     it('saves the item to the buyer’s favourites and removes it, a pointer press keeping no focus', async () => {
+      const first = pending().length
       const { picks, answer } = favourites()
       const cart = await openCart()
       await waitFor(() => expect(heart(cart)).not.toHaveAttribute('aria-disabled'))
@@ -248,6 +249,27 @@ describe('the in-world Shop’s cart', () => {
       answer()
       await waitFor(() => expect(heart(cart)).not.toHaveAttribute('aria-disabled'))
       expect(heart(cart)).toHaveAccessibleName('Add Golden Armor to favourites')
+      // One report a press that was taken, none for the press made while the first was out.
+      expect(pending().slice(first).filter((event) => event.event.endsWith('Favorites'))
+        .map((event) => [event.event, event.properties.source, event.properties.favorites_size, event.properties.platform])).toEqual([
+        ['Shop Added To Favorites', 'cart', 1, 'explorer'],
+        ['Shop Removed From Favorites', 'cart', 0, 'explorer']
+      ])
+      // The line keeps the item's category and smart flag from when it was added.
+      const { session_id: _session, ...added } = pending().slice(first).find((event) => event.event === 'Shop Added To Favorites')!.properties
+      expect(added).toEqual({
+        item_id: row.itemId,
+        contract_address: row.contractAddress,
+        price_credits: row.priceCredits,
+        price_usd: row.priceCredits / 10,
+        category: 'wearable',
+        is_smart: false,
+        is_primary: true,
+        source: 'cart',
+        favorites_size: 1,
+        platform: 'explorer'
+      })
+      expect(pending().slice(first).find((event) => event.event === 'Shop Removed From Favorites')!.properties.item_id).toBe(row.itemId)
       // The line itself is untouched.
       expect(within(cart).getByText('Your Cart (1)')).toBeInTheDocument()
     })

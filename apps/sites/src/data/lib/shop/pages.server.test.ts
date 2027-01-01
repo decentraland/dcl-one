@@ -145,6 +145,48 @@ describe("the item page's SSR data", () => {
     expect(data.queries.map(([key]) => key[0])).toContain("token");
     expect(data.seo).toMatchObject({ title: "Pirate Hat #5", image: "https://img.test/5.png", canonical: `https://sites.test/shop/token/${C}/5` });
   });
+
+  it("a token page on Ethereum describes the item its row names, never the one its ID would shift to", async () => {
+    const ethereumToken = (itemId: string | null) => ({ path: "/shop-api/v1/nfts", body: { data: [{ nft: { id: `${C}-1712`, contractAddress: C, tokenId: "1712", itemId, name: "Green Cap", image: "", category: "wearable", network: "ETHEREUM", chainId: 1, owner: "0x2", data: {} }, order: null }], total: 1 } });
+    const load = (itemId: string | null) => loadShopPage("tokenDetail", { request: request(`/shop/token/${C}/1712`), params: { contractAddress: C, tokenId: "1712" }, client: node([...ITEM_ROUTES, ethereumToken(itemId)]).client, now, env: {} });
+    const metaKeys = (page: Awaited<ReturnType<typeof load>>) => page.data.queries.filter(([key]) => key[0] === "item-meta").map(([key]) => key);
+
+    const named = await load("2");
+    expect(metaKeys(named)).toEqual([["item-meta", C, "2"]]);
+    expect(named.data.seo).toMatchObject({ title: "Green Cap", description: "A hat for pirates." });
+
+    const unnamed = await load(null);
+    expect(metaKeys(unnamed)).toEqual([]);
+    expect(unnamed.data.seo).toMatchObject({ title: "Green Cap", description: "Green Cap from Sea Things in the Decentraland Shop." });
+  });
+
+  it("a token page on Ethereum keeps the token's read and its item's to one read's budget between them", async () => {
+    const deadlines: AbortController[] = [];
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+      const controller = new AbortController();
+      deadlines.push(controller);
+      return controller.signal;
+    });
+    onTestFinished(() => timeout.mockRestore());
+    const itemAsked = deferred();
+    const token = { nft: { id: `${C}-1712`, contractAddress: C, tokenId: "1712", itemId: "2", name: "Green Cap", image: "", category: "wearable", network: "ETHEREUM", chainId: 1, owner: "0x2", data: {} }, order: null };
+    // Only the token's read answers: its item's starts without waiting for the collection's.
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/shop-api/v1/nfts") return Response.json({ data: [token], total: 1 });
+      if (url.searchParams.get("itemId") === "2") itemAsked.resolve();
+      return new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason as Error)));
+    }) as typeof fetch;
+    const client = createShopClient({ base: "http://node.test", mode: "canonical", signer: null, transport: fetchTransport(fetchImpl) });
+    const load = loadShopPage("tokenDetail", { request: request(`/shop/token/${C}/1712`), params: { contractAddress: C, tokenId: "1712" }, client, now, env: {} });
+    await itemAsked.promise;
+    // The item's own deadline, the last one made, is still running.
+    for (const deadline of deadlines.slice(0, -1)) deadline.abort(new DOMException("Request deadline exceeded", "TimeoutError"));
+    const { data, status } = await load;
+    expect(status).toBe(200);
+    expect(data.queries.map(([key]) => key[0])).toEqual(["token"]);
+    expect(data.seo).toMatchObject({ title: "Green Cap" });
+  });
 });
 
 describe("the page's flags, read by the server", () => {

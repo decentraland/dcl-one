@@ -1,15 +1,20 @@
 // What a purchase made in this page (the in-world Shop, a passport's BUY) brings to the Backpack. The Backpack reads its
 // items from the index of what each account holds, which takes the purchase's transaction in some seconds after it is
 // final (about half a minute at most on Polygon). So while the Backpack is open and doesn't show yet what was bought,
-// it reads again, quietly: after 3 s, then 6, 12 and 24 s later, then every 30 s, for ten minutes from the purchase.
-// Coming back to this tab with the Backpack open (from a purchase on the web Shop, say) reads at once and then on the
-// same schedule for two minutes: the node answers these reads through two caches of 30 s each. The desktop HUD's window
+// it reads again, quietly, only the kind bought (its wearables page or its emotes; both when the purchase said nothing
+// of its item), one loop for each kind: every 1 s for the first 10 s after the purchase, every 3 s to 30 s, every 10 s to
+// two minutes, then every 30 s, for ten minutes from the purchase, each read asked once the last one answered and a read
+// that failed moving its loop to the next slower step. The node's two 30 s caches are kept by the index publication, so
+// a read after the index takes the purchase misses them. Coming back to this tab with the Backpack open (from a purchase
+// on the web Shop, say) reads both at once, then after 3 s, 6, 12 and 24 s later and every 30 s, for two minutes. The
+// desktop HUD's window
 // can't tell the page that the player came back, so there an open Backpack reads every 30 s (as fresh as those caches
 // get), for five minutes from opening it or from the last touch, waiting longer after a read that failed. Nothing is read while it is closed: each opening reads its page and the owned emotes. The session reads one
 // at a time, and a read that brings nothing new changes nothing on screen.
 // Until the server lists it, an item bought this way shows in the Backpack as the purchase's message describes it (its
-// `shown`), marked NEW and not to be equipped: nothing is equipped without its token. A message that describes
-// nothing, or not in the shape asked for, shows nothing and still counts for the reads.
+// `shown`), marked NEW, with an EQUIP whose press the Backpack keeps until the server lists it: nothing is equipped
+// without its token. A message that describes nothing, or not in the shape asked for, shows nothing and still counts
+// for the reads.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { onShellMessage } from '@explorer-core/lib/shell'
@@ -21,6 +26,26 @@ export const BOUGHT_FOR_MS = 10 * 60_000
 export const RETURN_FOR_MS = 2 * 60_000
 const FIRST_READ_MS = 3_000
 const LAST_READ_MS = 30_000
+/** While a purchase is awaited, the wait between reads of the kind it bought: each step's wait, until how long after the
+ *  purchase it applies. A read that failed moves its loop to the next slower step for good. */
+export const AWAITED_STEPS: readonly { until: number; every: number }[] = [
+  { until: 10_000, every: 1_000 },
+  { until: 30_000, every: 3_000 },
+  { until: 2 * 60_000, every: 10_000 },
+  { until: Infinity, every: 30_000 }
+]
+/** The step a loop is on this long after the purchase. */
+export function awaitedStep(elapsed: number): number {
+  return AWAITED_STEPS.findIndex(({ until }) => elapsed < until)
+}
+
+/** What the Backpack reads again for an awaited purchase: its wearables page or its emotes. */
+export type BoughtKind = 'wearables' | 'emotes'
+const KINDS: readonly BoughtKind[] = ['wearables', 'emotes']
+/** The kind an awaited item is read as: both when its purchase said nothing of it. */
+function kindsOf(item: BoughtItem | undefined): readonly BoughtKind[] {
+  return item == null ? KINDS : item.category === 'emote' ? ['emotes'] : ['wearables']
+}
 /** The desktop HUD's read of an open Backpack: how often, for how long after opening it or the last touch, and the
  *  longest wait after reads that failed. */
 export const POLL_EVERY_MS = 30_000
@@ -117,6 +142,9 @@ export interface BoughtRefresh {
   /** Reads the Backpack's page and its emotes again, keeping what they show until the answers come; false, reading
    *  nothing, while the last read is unanswered. */
   reread: () => boolean
+  /** Reads one kind again the same way: true once its answer came, false when it failed or ran out of time; null,
+   *  reading nothing, while that kind's last read is unanswered. */
+  rereadKind?: (kind: BoughtKind) => Promise<boolean> | null
   /** How many of these reads in a row failed. */
   failures: () => number
   /** Read every 30 s while open: a host whose page can't tell that the player came back (the desktop HUD). */
@@ -124,7 +152,7 @@ export interface BoughtRefresh {
 }
 
 /** What the Backpack still waits for (JustBought), oldest purchase first. */
-export function useBoughtRefresh({ account, open, wearables, emotes, reread, failures, poll = false }: BoughtRefresh): readonly JustBought[] {
+export function useBoughtRefresh({ account, open, wearables, emotes, reread, rereadKind, failures, poll = false }: BoughtRefresh): readonly JustBought[] {
   // Each item bought and not shown yet, by its key: when its purchase was heard and the copies the Backpack must show for
   // it. That is the copies it showed then plus those bought, or, for an item it wasn't showing, those bought: a count
   // alone can't tell a new copy from one held before that already reaches it. And what its purchase showed of it.
@@ -144,6 +172,21 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread, fai
   const [restarts, setRestarts] = useState(0)
   const rereadRef = useRef(reread)
   rereadRef.current = reread
+  const rereadKindRef = useRef(rereadKind)
+  rereadKindRef.current = rereadKind
+  // Each kind's slowest step after a read that failed, kept across a return to the tab or a purchase of the other kind
+  // while that kind is still awaited, and forgotten once it isn't, or when a purchase of that kind starts its own steps
+  // (they count from the purchase).
+  const slowestRef = useRef(new Map<BoughtKind, number>())
+  // Each kind's purchase read under way, kept across the loops' restarts (a purchase, a return to the tab): its answer sets
+  // that kind's steps whichever loop asked it, and no loop asks again before it answers. And when that kind's last read
+  // answered, from which the next wait counts. Both belong to the account they were asked for (`accountEpoch`).
+  const kindReadRef = useRef(new Map<BoughtKind, Promise<boolean>>())
+  const answeredAtRef = useRef(new Map<BoughtKind, number>())
+  const accountEpoch = useRef(0)
+  // Each kind's generation: a purchase of that kind starts a new one, with its own steps from its purchase. A read asked
+  // in an older generation still holds its slot until it answers, but its answer sets nothing of the new one.
+  const kindGenRef = useRef(new Map<BoughtKind, number>())
   const failuresRef = useRef(failures)
   failuresRef.current = failures
   const shownRef = useRef<{ wearables: readonly Shown[]; emotes: readonly Shown[] }>({ wearables, emotes })
@@ -152,6 +195,10 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread, fai
   useEffect(() => {
     bought.current.clear()
     heard.current.clear()
+    slowestRef.current.clear()
+    kindReadRef.current.clear()
+    answeredAtRef.current.clear()
+    accountEpoch.current += 1
     returnedUntil.current = 0
     publish()
     // Only the shell's own messages count (onShellMessage checks their source and origin); a page with no shell gets none.
@@ -173,6 +220,11 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread, fai
         const before = earlier?.atLeast ?? (showing != null ? (showing.amount ?? 1) : 0)
         const item = purchase.shown?.get(key) ?? earlier?.item
         bought.current.set(key, { at, atLeast: before + quantity, ...(item ? { item } : {}) })
+        for (const kind of kindsOf(item)) {
+          slowestRef.current.delete(kind)
+          answeredAtRef.current.delete(kind)
+          kindGenRef.current.set(kind, (kindGenRef.current.get(kind) ?? 0) + 1)
+        }
       }
       publish()
       setRestarts((n) => n + 1)
@@ -212,14 +264,17 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread, fai
     return () => document.removeEventListener('visibilitychange', back)
   }, [open])
 
+  // After coming back to the tab (a purchase in another tab, say): both kinds, 3 s after, then twice as long each time, up
+  // to 30 s. Without a reader by kind, awaited purchases are read this way too.
   useEffect(() => {
     if (!open) return
     let wait = FIRST_READ_MS
     let timer: ReturnType<typeof setTimeout> | undefined
+    const byKind = rereadKindRef.current != null
     const waiting = (): boolean => {
       const now = Date.now()
       for (const [key, { at }] of bought.current) if (now - at >= BOUGHT_FOR_MS) bought.current.delete(key)
-      return bought.current.size > 0 || now < returnedUntil.current
+      return (!byKind && bought.current.size > 0) || now < returnedUntil.current
     }
     const next = (): void => {
       if (!waiting()) return
@@ -232,6 +287,71 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread, fai
     }
     next()
     return () => clearTimeout(timer)
+  }, [open, restarts])
+
+  // While a purchase is awaited and the Backpack is open: one loop for each kind bought, however many purchases, on the
+  // steps of AWAITED_STEPS from the newest purchase of that kind, each read asked a step after the last one answered (one
+  // asked before a restart included). A loop ends when nothing of its kind is awaited any more (listed, or past ten
+  // minutes); a purchase heard starts it again.
+  useEffect(() => {
+    if (!open || rereadKindRef.current == null) return
+    let stopped = false
+    const timers = new Map<BoughtKind, ReturnType<typeof setTimeout>>()
+    const newest = (kind: BoughtKind): number | null => {
+      const now = Date.now()
+      let at: number | null = null
+      for (const [key, awaited] of bought.current) {
+        if (now - awaited.at >= BOUGHT_FOR_MS) bought.current.delete(key)
+        else if (kindsOf(awaited.item).includes(kind)) at = Math.max(at ?? awaited.at, awaited.at)
+      }
+      return at
+    }
+    for (const kind of KINDS) {
+      // `again`: the last attempt read nothing (another read under way), so wait a whole step, not from the last answer.
+      const next = (again = false): void => {
+        if (stopped) return
+        const since = newest(kind)
+        if (since == null) {
+          slowestRef.current.delete(kind)
+          return
+        }
+        const pending = kindReadRef.current.get(kind)
+        if (pending != null) {
+          void pending.then(() => next())
+          return
+        }
+        const step = Math.max(awaitedStep(Date.now() - since), slowestRef.current.get(kind) ?? 0)
+        const wait = AWAITED_STEPS[step].every
+        const answeredAt = answeredAtRef.current.get(kind)
+        const delay = again || answeredAt == null ? wait : Math.max(0, Math.min(wait, answeredAt + wait - Date.now()))
+        timers.set(kind, setTimeout(() => {
+          if (stopped) return
+          if (newest(kind) == null) {
+            slowestRef.current.delete(kind)
+            return
+          }
+          const read = rereadKindRef.current?.(kind)
+          if (read == null) return next(true)
+          const epoch = accountEpoch.current
+          const generation = kindGenRef.current.get(kind) ?? 0
+          const asked: Promise<boolean> = read.then((ok) => {
+            if (epoch !== accountEpoch.current) return ok
+            if (kindReadRef.current.get(kind) === asked) kindReadRef.current.delete(kind)
+            if (generation !== (kindGenRef.current.get(kind) ?? 0)) return ok
+            if (!ok) slowestRef.current.set(kind, Math.min(step + 1, AWAITED_STEPS.length - 1))
+            answeredAtRef.current.set(kind, Date.now())
+            return ok
+          })
+          kindReadRef.current.set(kind, asked)
+          void asked.then(() => next())
+        }, delay))
+      }
+      next()
+    }
+    return () => {
+      stopped = true
+      for (const timer of timers.values()) clearTimeout(timer)
+    }
   }, [open, restarts])
 
   // The desktop HUD: every 30 s while open, for five minutes from opening or from the last touch; after reads that

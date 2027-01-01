@@ -129,6 +129,12 @@ export function linksTo(n: Notice, token: { contract: string; tokenId: string })
   return path.endsWith(`/contracts/${token.contract.toLowerCase()}/tokens/${token.tokenId}`);
 }
 
+/** The same for an item that its creator sells. */
+export function linksToItem(n: Notice, item: { contract: string; itemId: string }): boolean {
+  const path = n.metadata.link && URL.canParse(n.metadata.link, "https://any.example") ? new URL(n.metadata.link, "https://any.example").pathname.toLowerCase() : "";
+  return path.endsWith(`/contracts/${item.contract.toLowerCase()}/items/${item.itemId}`);
+}
+
 /** What the site tells whoever a LAND or an Estate arrives to, bought ones included. Its link is to the profile, so it's told by its number. */
 export const landArrived = (land: { contract: string; tokenId: string }, estates: string): Expected => ({
   type: "land_transfer_received",
