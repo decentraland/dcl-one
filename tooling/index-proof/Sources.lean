@@ -34,7 +34,8 @@ structure Header where
   (number hash : Nat)
   deriving DecidableEq
 
--- One reply of a JSON-RPC batch: none, a null result, an error, a result.
+-- One reply of a JSON-RPC batch: none, a null result, an error, a result. An error
+-- that says the header's block is missing is a null one (is_missing_block).
 inductive Reply (α : Type) where
   | missing | null | refused | given (value : α)
   deriving DecidableEq

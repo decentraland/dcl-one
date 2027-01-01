@@ -6,8 +6,8 @@
 --   matched each row it had to classify. reviewKept: no pass loses a
 --   classified row.
 --
--- Waiting for #6268: the check that an endpoint keeps the logs of an archive
---   window's first block, which the Sure below goes beyond.
+-- Waiting for #6268: archive_repair.rs, one marker for both repairs, and its check
+--   that the endpoint keeps the logs where a window starts (Sure asks for more).
 -- Waiting for #6259: the match of a registry row to a log by its block's time.
 --
 -- Assumed:
