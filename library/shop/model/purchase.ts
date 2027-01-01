@@ -85,6 +85,8 @@ export type CartLineDisplay = {
   href?: string;
   /** The credits price per unit the catalog showed when it was added: what the cart drawer shows. Never charged. */
   priceCredits?: number;
+  /** Whether it is a smart wearable, when the catalog said so as it was added. */
+  isSmart?: boolean;
 };
 
 /** Upstream `AddToCartSource` (first touch wins). */
@@ -134,7 +136,7 @@ export type GroupFailure = {
    * transaction found the wallet on another network.
    */
   switchTo?: number;
-  /** With `switchTo`: the fee-free (relayed) way was tried first and couldn't run, so the wallet's own was its fallback. */
+  /** The way with no network fee couldn't run, nothing was sent, and nobody was offered to pay for it. */
   feeFreeUnavailable?: boolean;
   /** With `feeFreeUnavailable`: why the fee-free way couldn't run, as the buyer reads it, when the relay said why (its daily limits). */
   feeFreeNote?: string;
@@ -179,6 +181,10 @@ export type GroupProgress = {
   attempts: number;
   /** Names the attempt (random), so that two pages at the same count tell theirs apart. Absent before the first, and on a group stored by an older build. */
   attemptId?: string;
+  /** Names the confirmation that started it (random), the same on each group of it. Absent on a group stored by an older build. */
+  checkoutId?: string;
+  /** Who was handed its payment last: the relay, or the buyer's wallet. Absent before a hand-off, and on a group stored by an older build. */
+  sentBy?: "relay" | "wallet";
   /** The relayed MANA payment the group sent, kept until it ends. */
   payment?: SignedPayment;
 };

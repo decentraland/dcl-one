@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use crate::gatekeeper::removed_places::PlaceContext;
 use crate::gatekeeper::{CommsState, admission::scene, errors::ApiError};
 use crate::interfaces::{StreamingNotification, StreamingNotificationKind};
-use crate::shared::notifications::{DEFAULT_CDN_URL, cdn_asset};
+use crate::shared::notifications::{DEFAULT_CDN_URL, DEFAULT_JUMP_IN_SITE_URL, cdn_asset};
 use crate::{
     Address, PermissionDecision,
     world_identity::{Parcel, WorldName},
@@ -320,7 +320,7 @@ pub(in crate::gatekeeper) fn notification(
         recipient: recipient.clone(),
         kind,
         occurred_at: at,
-        metadata: json!({"title": title, "description": description, "position": context.base_position, "worldName": context.world_name, "isWorld": context.world, "url": format!("https://decentraland.org/jump/?{query}"), "address": recipient.as_str(), "image": image}),
+        metadata: json!({"title": title, "description": description, "position": context.base_position, "worldName": context.world_name, "isWorld": context.world, "url": format!("{DEFAULT_JUMP_IN_SITE_URL}/?{query}"), "address": recipient.as_str(), "image": image}),
     }
 }
 

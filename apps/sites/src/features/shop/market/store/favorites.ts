@@ -124,7 +124,7 @@ export function createFavoritesStore(getClient: () => ShopClient = shopClient) {
       else items[key] = item;
       set({ items, error: null });
       // On the press, signed in or not: the service's answer is reported apart (`Pick Item`, `Unpick Item`).
-      void reportFavoritePressed({ itemId: item.itemId ?? null, contract: item.contractAddress, priceCredits: item.priceCredits ?? null, category: item.category ?? null, isPrimary: true, size: Object.keys(items).length, source }, !was);
+      void reportFavoritePressed({ itemId: item.itemId ?? null, contract: item.contractAddress, priceCredits: item.priceCredits ?? null, category: item.category ?? null, isSmart: item.isSmart ?? null, isPrimary: true, size: Object.keys(items).length, source }, !was);
       if (!state.account) {
         saveLocal(items);
         return;

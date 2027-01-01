@@ -1066,6 +1066,7 @@ describe("a MANA payment whose answer was lost", () => {
     it("sent by the buyer's own wallet, stays pending and sends nothing, whatever spent the nonce", async () => {
       const b = await browser({ session: web3() });
       b.relay.fate = "refuse";
+      b.deps.ctx.payFee = async () => b.wallet;
       const paid = await b.pay();
       expect(b.wallet.sent).toHaveLength(1);
       expect(paid).toEqual({ status: "pending", txHash: expect.stringMatching(/^0x/) });
@@ -1213,6 +1214,7 @@ describe("a MANA payment whose answer was lost", () => {
   it("a web3 wallet that sends its own transaction instead lets the relayed payment go first, so it can't be sent again", async () => {
     const b = await browser({ session: web3() });
     b.relay.fate = "refuse";
+    b.deps.ctx.payFee = async () => b.wallet;
     let kept: unknown = "unread";
     const asked = b.wallet.request.bind(b.wallet);
     b.wallet.request = async (args) => {

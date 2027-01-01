@@ -389,7 +389,7 @@ describe("EthereumPay", () => {
     expect(onBought).toHaveBeenCalledOnce();
     expect(onBoughtLater).not.toHaveBeenCalled();
     // Reported once, as a sale in MANA at the price it sold for; its dollars are empty without a rate.
-    expect(vi.mocked(reportPurchaseCompleted).mock.calls).toEqual([[{ lines: [expect.objectContaining({ contract: net.land.toLowerCase(), tokenId: "42", category: "parcel", priceMana: 120, priceUsd: null })], paymentType: "mana", transactionHash: null }]]);
+    expect(vi.mocked(reportPurchaseCompleted).mock.calls).toEqual([[{ checkoutId: expect.any(String), lines: [expect.objectContaining({ contract: net.land.toLowerCase(), tokenId: "42", category: "parcel", priceMana: 120, priceUsd: null })], paymentType: "mana", transactionHash: null }]]);
     expect(invalidateAfterPurchase).toHaveBeenCalledExactlyOnceWith(expect.anything(), { contractAddress: net.land.toLowerCase(), tokenId: "42" });
   });
 

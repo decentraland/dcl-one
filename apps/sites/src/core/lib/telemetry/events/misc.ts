@@ -427,6 +427,7 @@ export type MiscEvents = {
     contract_address: string;
     is_primary: boolean;
     is_signed_in: boolean;
+    is_smart: boolean | null;
     item_id: null | string;
     network: "amoy" | "polygon";
     price_credits: null | number;
@@ -441,6 +442,7 @@ export type MiscEvents = {
     favorites_size: number;
     is_primary: boolean;
     is_signed_in: boolean;
+    is_smart: boolean | null;
     item_id: null | string;
     network: "amoy" | "polygon";
     price_credits: null | number;
@@ -506,10 +508,12 @@ export type MiscEvents = {
   };
   "Shop Completed Purchase": {
     app_env: "dev" | "prod";
+    checkout_id: string;
     is_primary: boolean;
     is_signed_in: boolean;
     items: Record<string, unknown>[];
     network: "amoy" | "polygon";
+    no_crypto_step?: boolean | null;
     outfit_ids: null | string[];
     partial: boolean;
     payment_type: "credits" | "credits_and_mana" | "mana";
@@ -612,6 +616,7 @@ export type MiscEvents = {
   "Shop Purchase Cancelled": {
     app_env: "dev" | "prod";
     cart_size: number;
+    checkout_id: null | string;
     error_code: string;
     is_signed_in: boolean;
     network: "amoy" | "polygon";
@@ -623,6 +628,7 @@ export type MiscEvents = {
   "Shop Purchase Failed": {
     app_env: "dev" | "prod";
     cart_size: number;
+    checkout_id: null | string;
     error_code: "account_changed" | "api_error" | "dropped" | "listing_changed" | "network" | "refused" | "relay_failed" | "relay_refused" | "reverted" | "service_unavailable" | "timeout" | "tx_pending" | "tx_reverted" | "unknown" | "user_rejected" | "wrong_network";
     is_signed_in: boolean;
     network: "amoy" | "polygon";

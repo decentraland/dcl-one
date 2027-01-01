@@ -18,6 +18,7 @@ import { presentPayment, presentUnpriced, shownRule, type PaymentPresentation } 
 import { ruleFor } from "@shop/payment/rule";
 import { assetKindOf } from "@shop/discovery/cardPrice";
 import { subscribeWallet, TRANSIENT_DISCONNECT_CODE } from "@web-core/auth/wallet-events";
+import { creditsBalanceKey } from "@shop/credits/balance-query";
 import { cancelUsdIntents, type UsdBalance } from "@shop/credits/credits";
 import { manaRelayed, readCreditsAgain, shownManaBalance, useBalance, useManaBalance } from "../credits/hooks";
 import { bindTopUpReturn, stashCartTopUp, takePressedCart } from "../credits/returns";
@@ -31,13 +32,15 @@ import { reviewCart, type CartReview, type ResolvedLine } from "@dcl/one-ui/apps
 import { releaseAuthorizing, resumeCheckout, runGroups, watchGroup, type ApprovalRequest, type CheckoutDeps, type GroupResult } from "@dcl/one-ui/apps/shop/checkout/purchase/executor";
 import { SellerStoppedError } from "@dcl/one-ui/apps/shop/checkout/purchase/sellerCheck";
 import type { RailContext } from "@dcl/one-ui/apps/shop/checkout/purchase/rail";
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
+import { useFeeChoice, type FeeChoice } from "./feeChoice";
 import { purchaseIntent } from "@dcl/one-ui/apps/shop/checkout/purchase/intent";
 import { unansweredElsewhere } from "@dcl/one-ui/apps/shop/checkout/purchase/unanswered";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { PurchaseIntent } from "@shop/market/lib/purchaseIntent";
 import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { useShopServices } from "./services";
-import { funnelLineOf, reportCheckoutStarted, reportPurchaseCompleted, reportPurchaseOutcome, reportRemovedFromCart, soldLineOf, type CheckoutSource, type SoldLine } from "../market/lib/funnelEvents";
+import { funnelLineOf, newCheckoutId, reportCheckoutStarted, reportPurchaseCompleted, reportPurchaseOutcome, reportRemovedFromCart, soldLineOf, type CheckoutSource, type SoldLine } from "../market/lib/funnelEvents";
 import { cartOfferFetcher, useOfferSource } from "../detail/offers";
 import { useCreditsManaSplit } from "@dcl/one-ui/apps/shop/flags";
 import { findMinted, lookOf, type Copies } from "../market/lib/arrivals";
@@ -148,7 +151,8 @@ function sentLines(state: PurchaseState | null): Set<string> {
 
 export type PendingApproval = {
   request: ApprovalRequest;
-  grant(exit?: Exit): Promise<void>;
+  /** `paying`: the wallet that pays for the one the relay turned down, once its owner chose to. */
+  grant(exit?: Exit, paying?: Eip1193Provider): Promise<void>;
   resolve(granted: boolean): void;
 };
 
@@ -194,6 +198,8 @@ export type CheckoutView = {
   settlementIssues: Pick<CartReview, "unavailable" | "own" | "stale" | "unsupported" | "noPrice"> | null;
   topUp: { shortCents: UsdCents } | null;
   approval: PendingApproval | null;
+  /** What the relay didn't carry of the run under way, for the buyer to pay its fee or leave it for later. */
+  fee: FeeChoice | null;
   running: boolean;
   reviewChanges: LineChange[];
   quoteOutage: PaymentMethod[];
@@ -462,7 +468,11 @@ export function useCheckout(
   const [results, setResults] = useState<Record<string, GroupResult>>({});
   const [running, setRunning] = useState(false);
   const [settling, setSettling] = useState(false);
-  const [topUp, setTopUp] = useState<{ shortCents: UsdCents } | null>(null);
+  // How many times the balance was read, whatever the clock says (`dataUpdatedAt` below draws this again at each read).
+  const balanceReads = () => qc.getQueryState(creditsBalanceKey(account))?.dataUpdateCount ?? 0;
+  const [topUp, setTopUp] = useState<{ shortCents: UsdCents; requiredCents: number; reads: number } | null>(null);
+  // The node said the Credits fall short, and a balance read since covers it (those on hold came back): no longer short.
+  const toppedUpSince = topUp !== null && !!balance && balanceQuery.dataUpdatedAt > 0 && balanceReads() > topUp.reads && balance.balanceCents >= topUp.requiredCents;
   const [approval, setApproval] = useState<PendingApproval | null>(null);
   const [settlementIssues, setSettlementIssues] = useState<CheckoutView["settlementIssues"]>(null);
   const guard = useRef(createSpendGuard());
@@ -626,6 +636,7 @@ export function useCheckout(
     [resumeGroups, resumableGroups, resumeCreditsCovered, manaReading],
   );
 
+  const { choice: fee, ask: askFee } = useFeeChoice();
   // A confirmation's run signs its purchases only as the buyer confirmed them (`intent`, from what the review showed).
   const railContext = useCallback((review: ReviewToken, intent?: PurchaseIntent): RailContext | null => {
     if (!account || !provider) return null;
@@ -641,8 +652,9 @@ export function useCheckout(
       locks: services.locks,
       wait: services.wait,
       review,
+      ...(session.kind === "web3" ? { payFee: askFee } : {}),
     };
-  }, [account, provider, services, walletKind]);
+  }, [account, provider, services, walletKind, session.kind, askFee]);
 
   // A run waits on its approval step, holding the account's payment lock: the page gone, nobody is left to answer it.
   const unanswered = useRef<((granted: boolean) => void) | null>(null);
@@ -670,7 +682,7 @@ export function useCheckout(
         unanswered.current = resolve;
         setApproval({
           request,
-          grant: async (exit) => {
+          grant: async (exit, paying) => {
             const auth = request.auth as ShopAuthorization;
             // The run's token: signed or handed over after the purchase stopped being the caller's, it is neither recorded nor sent.
             const from = { provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, review: ctx.review, check: request.check };
@@ -678,7 +690,7 @@ export function useCheckout(
             if (request.direct) return grantDirect({ ...from, auth, cap: request.requiredWei, wait: ctx.wait }).catch(ended);
             // An earlier try may have landed since the purchase asked: then nothing more is asked of the wallet. Unread, it is.
             const landed = await getAuthorizationStatus(auth, ctx.buyer, request.requiredWei, ctx.reader).catch(() => false);
-            if (!landed) await setAuthorization({ ...from, review: tryingAgain(ctx.review, exit), auth, active: true, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl }).catch(ended);
+            if (!landed) await setAuthorization({ ...from, ...(paying ? { provider: paying, gasless: false } : {}), review: tryingAgain(ctx.review, exit), auth, active: true, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl }).catch(ended);
             await request.inEffect?.();
           },
           resolve,
@@ -792,13 +804,18 @@ export function useCheckout(
       // One purchase event per transaction, with what it bought; `partial` when another payment of the checkout did not go out.
       const paidOrOnItsWay = (keyId: string, status?: string) => ["confirmed", "submitted", "pending"].includes(results[keyId]?.status ?? status ?? "");
       const partial = stored ? stored.groups.some((g) => !paidOrOnItsWay(g.keyId, g.status)) : groups.some((g) => !paidOrOnItsWay(g.keyId));
+      // A payment stored without an id (an older build's) takes one for this report.
+      const unnamed = newCheckoutId();
       for (const [keyId, paid] of sold) {
         const r = results[keyId];
         const hash = r?.status === "confirmed" ? r.txHash : null;
         const sale = `${stored?.id ?? ""}|${keyId}|${hash ?? ""}`;
         if (reportedSales.current.has(sale)) continue;
         reportedSales.current.add(sale);
-        void reportPurchaseCompleted({ lines: paid.lines, paymentType: paid.method, transactionHash: hash, partial });
+        const group = stored?.groups.find((g) => g.keyId === keyId);
+        // Who sent it, as the payment's record kept it, else as this run's result says; not known for an older build's.
+        const sentBy = group?.sentBy ?? (r?.status === "confirmed" ? r.sentBy : undefined);
+        void reportPurchaseCompleted({ checkoutId: group?.checkoutId ?? unnamed, lines: paid.lines, paymentType: paid.method, transactionHash: hash, partial, noCryptoStep: sentBy ? sentBy === "relay" : null });
       }
       services.cart.removeLines(purchased.map((p) => p.lineId));
       if (allDone) {
@@ -958,11 +975,13 @@ export function useCheckout(
         services.cart.takeStored();
         if (revalidationIdentity(services.cart.getSnapshot().lines) !== revalidationIdentity(allLines)) return;
       }
-      if (!existing || !inProgress(existing)) services.cart.startCheckout(runnable);
+      // One id for this confirmation, on each payment it starts: a payment kept from an earlier one keeps its own.
+      const checkoutId = newCheckoutId();
+      if (!existing || !inProgress(existing)) services.cart.startCheckout(runnable, checkoutId);
       else {
         const keep = existing.groups.filter((g) => g.status === "confirmed" || g.status === "submitted" || g.status === "pending");
         const fresh = runnable.filter((g) => !keep.some((k) => k.keyId === g.keyId));
-        const started = services.cart.startCheckout(fresh);
+        const started = services.cart.startCheckout(fresh, checkoutId);
         services.cart.replaceCheckout({ ...started, groups: [...keep, ...started.groups] });
       }
       const begun = services.cart.getSnapshot().checkout;
@@ -980,10 +999,10 @@ export function useCheckout(
         setResults((prev) => ({ ...prev, [group.keyId]: result }));
         if (result.status === "failed" && result.topUp) {
           const short = Math.max(0, result.topUp.requiredCents - result.topUp.balanceCents);
-          setTopUp({ shortCents: short as UsdCents });
+          setTopUp({ shortCents: short as UsdCents, requiredCents: result.topUp.requiredCents, reads: balanceReads() });
         }
       }, { whole });
-      reportPurchaseOutcome(runnable, next, started);
+      reportPurchaseOutcome(runnable, next, started, checkoutId);
       finish(runnable, next, resolved);
     } finally {
       reviewedCart.current = null;
@@ -1057,7 +1076,7 @@ export function useCheckout(
       for (const [keyId, result] of Object.entries(out)) if (!before.has(keyId)) noteSent(keyId, result);
       const now = services.cart.getSnapshot().checkout ?? latest;
       setResults((prev) => watchedResults(prev, now.groups, out, now));
-      reportPurchaseOutcome(groups, out, new Map(allLines.map((l) => [l.id, funnelLineOf(l)] as const)));
+      reportPurchaseOutcome(groups, out, new Map(allLines.map((l) => [l.id, funnelLineOf(l)] as const)), latest.groups.find((g) => groups.some((r) => r.keyId === g.keyId))?.checkoutId ?? null);
       finish(groups, out, resolved);
     } finally {
       reviewedCart.current = null;
@@ -1210,8 +1229,9 @@ export function useCheckout(
     summary: checkout ? checkoutSummary(checkout) : null,
     results,
     settlementIssues,
-    topUp: topUp ?? (partition?.creditsShort ? { shortCents: partition.creditsShort } : null),
+    topUp: (toppedUpSince ? null : topUp) ?? (partition?.creditsShort ? { shortCents: partition.creditsShort } : null),
     approval,
+    fee,
     running,
     blockers,
     blocks,

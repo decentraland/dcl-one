@@ -18,7 +18,7 @@ import { amoyCase, rehearse } from "./lib/amoy-limits.mts";
 import { amoyPlan, runAmoy } from "./lib/amoy-run.mts";
 import { emailRentalPhase, onePurchase, type Parcels } from "./lib/email-cases.mts";
 import { purchaseBudget } from "./lib/purchase-fee.mts";
-import { claimSelection, emailCase, payableEmail } from "./lib/email-budget.mts";
+import { claimSelection, emailCase, heldBesideEmail, payableEmail } from "./lib/email-budget.mts";
 import { emailDiagnostics } from "./lib/email-gate.mts";
 import { emailFunds, reconcileEmail, type Mainnets } from "./lib/email-funds.mts";
 import { mailFor, type EmailAccount, type Mail } from "./lib/email.mts";
@@ -57,7 +57,7 @@ import { accountOf, pickedBy, type Picks } from "./lib/levels.mts";
 import { PRICE } from "./lib/plan.mts";
 import { dearNow, lines, modeOf, turns, whyStop, type Mode } from "./lib/mode.mts";
 import { tellsAt } from "./lib/card.mts";
-import { clearItemNotice, profileOrigin, publishProfile, readItemNotice } from "./lib/signed.mts";
+import { clearItemNotice, profileOrigin, publishProfile, readItemNotice, signedGet } from "./lib/signed.mts";
 import { checkSite, remoteOrigin, type Site } from "./lib/target.mts";
 import { keyFrom, testnetWallet } from "./lib/wallet.mts";
 
@@ -269,7 +269,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
       const [name, key, address] = [x.toUpperCase(), keys[x], addresses[x]];
       if (!names.includes(x)) return { name, key, address } as Person;
       const by = x === "a" && email ? { ...email, emailGuard, signedIn: !scenario.signedOut?.includes(x) } : { key };
-      const window = await openActor(browser, { name, ...by, transport: walletTransport(o.at), chainId, allowedTo: allowedTo(o.item.contract, o.gas, x === "a" ? its : [], !!o.maskGas && x === "a"), sites: origin, ...(scenario.unfilmed || email ? {} : { videoDir: dir }), initScript: COVER_ADDRESSES, singlePage: isolated || scenario.id === "UC-18n", originalPageOnly: store || simulated, transferCase: simulated ? scenario.id : undefined, privateWindow: isolated || simulated || store || !!email || !!scenario.polygonFirst || !!scenario.inWorld, inWorld: scenario.inWorld, holds: isolated || !!scenario.polygonFirst || o.holds || (!!email && x !== "a") });
+      const window = await openActor(browser, { name, ...by, transport: walletTransport(o.at), chainId, allowedTo: allowedTo(o.item.contract, o.gas, x === "a" ? its : [], !!o.maskGas && x === "a"), sites: origin, ...(scenario.unfilmed || email ? {} : { videoDir: dir }), initScript: COVER_ADDRESSES, singlePage: isolated || scenario.id === "UC-18n", originalPageOnly: store || simulated, transferCase: simulated ? scenario.id : undefined, privateWindow: isolated || simulated || store || !!email || !!scenario.polygonFirst || !!scenario.inWorld, inWorld: scenario.inWorld, holds: isolated || !!scenario.polygonFirst || o.holds || (!!email && x !== "a" && heldBesideEmail(scenario.id, o.gas)) });
       if (scenario.polygonFirst || scenario.id === "UC-22e") {
         window.wallet.beforeSwitch = () => {
           window.cut.push("Network switch before choosing payment");
@@ -299,7 +299,8 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
     if (newCards(scenario.id)) purchasePictures(a.page, origin);
     const localPurchase = purchase && { ...purchase, lock: await protectPurchase(b, purchase.run) };
     const known = new Set(o.gas && scenario.id !== PREPARE && scenario.id !== "UC-18n" && !isolated && !scenario.inWorld ? (await Promise.all((email ? (scenario.roles.b ? [b] : []) : [a, b]).map((x) => inbox(x.key, origin)))).flat().map((n) => n.id) : []);
-    const context: Context = { creatorAddress: scenario.id === "UC-02i" && o.keys.third ? address(o.keys.third) : undefined, worldLocal: o.local, localPurchase, ...purchaseBudget(scenario.id, o.gas ? emailGuard?.budget : undefined), expected: check?.expected, parcels: o.parcels, walletA: address(o.keys.a), grantsPort: o.grantsPort, gas: o.gas, a, b, ...(c ? { third: c } : {}), known, sites: origin, chain, item: o.item, price: o.price, topup: o.topup };
+    const creatorAddress = ["UC-02i", "UC-22d", "UC-24c"].includes(scenario.id) && o.keys.third ? address(o.keys.third) : undefined;
+    const context: Context = { creatorAddress, creatorReads: creatorAddress && scenario.id !== "UC-02i" ? (list, search) => signedGet(o.keys.third!, `${origin}/builder-api/v1/${creatorAddress.toLowerCase()}/${list}${search}`) : undefined, worldLocal: o.local, localPurchase, ...purchaseBudget(scenario.id, o.gas ? emailGuard?.budget : undefined), expected: check?.expected, parcels: o.parcels, walletA: address(o.keys.a), grantsPort: o.grantsPort, gas: o.gas, a, b, ...(c ? { third: c } : {}), known, sites: origin, chain, item: o.item, price: o.price, topup: o.topup };
     if (scenario.id === "UC-05f" && o.gas && !o.holds && !b.mail && !b.wallet.holds &&
         b.key === o.keys.b && b.address === address(o.keys.b) && b.wallet.address.toLowerCase() === b.address.toLowerCase()) {
       const email = tellsAt();

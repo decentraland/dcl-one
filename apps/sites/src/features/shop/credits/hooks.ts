@@ -5,7 +5,7 @@
 // sweep, 15 s cadence otherwise) and refetched on focus while held; an ordinary session never polls.
 
 import { useQuery, type QueryClient } from "@tanstack/react-query";
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 
 import { useManaBalanceRead } from "@/data/lib/shop/mana-balance";
 import { manaRateQueryOptions } from "@dcl/one-ui/apps/shop/checkout/lib/mana-rate";
@@ -17,6 +17,8 @@ import { useShopServices } from "@dcl/one-ui/apps/shop/checkout/services";
 import { getUsdBalance, type UsdBalance } from "@shop/credits/credits";
 import { creditsBalanceKey, CREDITS_BALANCE_QUERY_KEY, nextBalancePoll } from "@shop/credits/balance-query";
 import { heldWithoutSpent, spentCredits, subscribeSpentCredits, type ShownHeldCredits } from "@shop/credits/spentCredits";
+import { returningCredits, subscribeEndedCredits, type ReturningCredits } from "@shop/credits/endedCredits";
+import { ENDED_CREDITS_KEY } from "@shop/checkout/persistenceKeys";
 import { pageLocalStorage } from "@web-core/pageStorage";
 import { fetchCreditPacks, type CreditPack } from "@shop/credits/packs";
 
@@ -56,6 +58,52 @@ export function useHeldCredits(address: string | null | undefined): ShownHeldCre
   const { data } = useBalance(address);
   const spent = useSyncExternalStore(subscribeSpent, useCallback(() => spentCredits(pageLocalStorage(), address), [address]), () => "[]");
   return address ? heldWithoutSpent(data?.held, spent) : undefined;
+}
+
+/** How many are kept: the node drops each within minutes, and an id never comes back. */
+const ENDED_KEPT = 50;
+/** What this page heard end, whatever storage took of it. */
+let endedHere: string[] = [];
+
+function endedKept(): string[] {
+  try {
+    const stored: unknown = JSON.parse(pageLocalStorage()?.getItem(ENDED_CREDITS_KEY) ?? "[]");
+    return Array.isArray(stored) ? stored.filter((id): id is string => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+const endedSnapshot = () => JSON.stringify([...new Set([...endedKept(), ...endedHere])].slice(-ENDED_KEPT));
+
+// From the start, so none that ends before a screen asks is missed; kept for the cart to say it after a reload too.
+subscribeEndedCredits((ids) => {
+  endedHere = [...endedHere, ...ids].slice(-ENDED_KEPT);
+  try {
+    pageLocalStorage()?.setItem(ENDED_CREDITS_KEY, endedSnapshot());
+  } catch {
+    // Storage full or blocked: this page still knows.
+  }
+});
+
+function subscribeEnded(listener: () => void): () => void {
+  const off = subscribeEndedCredits(listener);
+  window.addEventListener("storage", listener);
+  return () => {
+    off();
+    window.removeEventListener("storage", listener);
+  };
+}
+
+/**
+ * The Credits on hold from purchases that ended without buying, which come back on their own; null when there are none, and
+ * while the balance can't be read.
+ */
+export function useReturningCredits(address: string | null | undefined): ReturningCredits | null {
+  const { isError } = useBalance(address);
+  const held = useHeldCredits(address);
+  const ended = useSyncExternalStore(subscribeEnded, endedSnapshot, () => "[]");
+  return useMemo(() => (isError ? null : returningCredits(held, new Set(JSON.parse(ended) as string[]))), [isError, held, ended]);
 }
 
 /** A dash when the balance failed to load: a misleading 0 reads as "you have no credits". */

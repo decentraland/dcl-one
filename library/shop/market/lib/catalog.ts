@@ -27,6 +27,8 @@ export type FavoriteItem = {
   /** The creator's listing, which the cart buys; absent on items saved before it was kept. */
   tradeId?: string | null;
   urn?: string;
+  /** Whether it is a smart wearable; absent on items saved before it was kept. */
+  isSmart?: boolean;
 };
 
 type Row = CatalogItem & { priceCredits?: number | null };
@@ -48,6 +50,7 @@ export function toFavoriteItem(row: Row): FavoriteItem {
     priceCredits: typeof row.priceCredits === "number" && row.priceCredits > 0 ? row.priceCredits : null,
     tradeId: row.tradeId ?? null,
     ...(row.urn ? { urn: row.urn } : {}),
+    isSmart: (row.data?.wearable as { isSmart?: unknown } | undefined)?.isSmart === true,
   };
 }
 

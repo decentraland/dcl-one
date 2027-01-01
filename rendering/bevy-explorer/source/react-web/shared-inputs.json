@@ -20862,7 +20862,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "sha256": "6eabef94dd4577753a715454408968a79d289d343d9dbda0c4f985ed281fcdbf"
+      "sha256": "52668d871c70a0a1195bc750566173d577ad008cbc97db2456c74aa022fcc316"
     },
     {
       "path": "library/ui/apps/shop/ShopPropertyCards.module.css",

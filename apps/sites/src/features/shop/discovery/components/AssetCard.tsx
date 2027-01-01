@@ -63,7 +63,7 @@ export type AssetCardProps = {
 
 /** What the cart reads of an item: its asset, its listing and how the cart shows it. */
 export type CartSource = Pick<CatalogItem, "contractAddress" | "chainId" | "itemId" | "name" | "thumbnail" | "category" | "rarity" | "creator" | "priceCredits"> &
-  Partial<Pick<CatalogItem, "tokenId" | "tradeId" | "acquisition" | "wearableCategory" | "urn" | "available">>;
+  Partial<Pick<CatalogItem, "tokenId" | "tradeId" | "acquisition" | "wearableCategory" | "urn" | "available" | "isSmart">>;
 
 export function assetOf(item: Pick<CatalogItem, "contractAddress" | "chainId" | "itemId" | "tokenId">): AssetId | null {
   const contract = parseEvmAddress(item.contractAddress);
@@ -94,6 +94,7 @@ export function cartInputFor(item: CartSource, source?: string) {
       urn: item.urn,
       href: detailRouteFor(item) ?? undefined,
       ...(item.priceCredits > 0 ? { priceCredits: item.priceCredits } : {}),
+      ...(typeof item.isSmart === "boolean" ? { isSmart: item.isSmart } : {}),
     },
     provenance: source ? { source } : {},
     available: item.tokenId ? 1 : (item.available ?? null),

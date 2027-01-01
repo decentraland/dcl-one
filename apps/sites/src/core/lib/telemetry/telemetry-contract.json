@@ -2004,6 +2004,10 @@
           "kind": "boolean",
           "optional": false
         },
+        "is_smart": {
+          "kind": "unknown",
+          "optional": false
+        },
         "item_id": {
           "kind": "unknown",
           "optional": false
@@ -2063,6 +2067,10 @@
         },
         "is_signed_in": {
           "kind": "boolean",
+          "optional": false
+        },
+        "is_smart": {
+          "kind": "unknown",
           "optional": false
         },
         "item_id": {
@@ -2364,6 +2372,10 @@
           ],
           "optional": false
         },
+        "checkout_id": {
+          "kind": "string",
+          "optional": false
+        },
         "is_primary": {
           "kind": "boolean",
           "optional": false
@@ -2383,6 +2395,10 @@
             "polygon"
           ],
           "optional": false
+        },
+        "no_crypto_step": {
+          "kind": "unknown",
+          "optional": true
         },
         "outfit_ids": {
           "kind": "unknown",
@@ -2863,6 +2879,10 @@
           "kind": "number",
           "optional": false
         },
+        "checkout_id": {
+          "kind": "unknown",
+          "optional": false
+        },
         "error_code": {
           "kind": "string",
           "optional": false
@@ -2910,6 +2930,10 @@
         },
         "cart_size": {
           "kind": "number",
+          "optional": false
+        },
+        "checkout_id": {
+          "kind": "unknown",
           "optional": false
         },
         "error_code": {

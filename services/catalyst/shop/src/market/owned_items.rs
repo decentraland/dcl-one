@@ -226,7 +226,7 @@ impl Rule {
         self.holds_on(Catalogue::Mainnet, c, now)
     }
 
-    fn holds_on(self, catalogue: Catalogue, c: &Cursor, now: DateTime<Utc>) -> bool {
+    pub(super) fn holds_on(self, catalogue: Catalogue, c: &Cursor, now: DateTime<Utc>) -> bool {
         let Some(net) = ChainNet::parse(&c.network) else {
             return false;
         };

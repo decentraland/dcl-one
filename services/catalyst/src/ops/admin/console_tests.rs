@@ -703,6 +703,7 @@ async fn social_domains(pool: &PgPool, writes: bool, token: Option<&str>) -> Dom
     };
     let notifications = Arc::new(crate::social::notifications::State::new(
         pool.clone(),
+        crate::social::rpc::profiles::Profiles::new(None),
         notifications,
         Outbound::for_tests(),
         None,
