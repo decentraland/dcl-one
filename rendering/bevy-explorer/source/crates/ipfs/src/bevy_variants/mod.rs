@@ -9,7 +9,8 @@
 //! (`Base`); until then manifests are requested but wait for it, files wait for their manifest,
 //! and far LODs are not known yet. For each scene, wearable and emote entity it loads, the
 //! explorer fetches
-//! `{base}/bevy/manifest/{entityId}.json` once; it maps original content CIDs to the
+//! `{base}/bevy/manifest/{entityId}.json` once while the entity is registered (it goes with the
+//! entity's content rows, `IpfsIo::release_idle_entities`); it maps original content CIDs to the
 //! paths of their variants, `bevy/{prefix}/{name}`, whose prefix letter is the variant's class
 //! (`t` a BC KTX2 texture, `m` a `glb-br` model, `g` a GLB, `a` a one-channel Ogg Vorbis
 //! audio clip). A content file read whose
@@ -61,7 +62,8 @@
 //! the original. The kind is the first one the entity's manifest was asked for as, so a scene's
 //! emote `.glb` counts as the scene; a smart wearable's scene, read as `{wearable}-sw-{shape}`,
 //! has no kind and is not counted. The session's counts are the
-//! [`VARIANT_LOAD_COUNT_DIAGNOSTICS`], measured every frame.
+//! [`VARIANT_LOAD_COUNT_DIAGNOSTICS`], measured every frame. A released entity's files stay in
+//! them as they last read, and count again if the entity is loaded again.
 //!
 //! The same base serves a scene's near-LOD descriptor, the asset pipeline's initial scene state
 //! (`{base}/LOD/lods-unity/manifests/{sceneId}_InitialSceneState.json`,
@@ -631,11 +633,13 @@ struct Session {
     reloading: HashMap<PathBuf, web_time::Instant>,
     /// The kind each entity's manifest was first asked for as, kept with variants off too. Not
     /// on `IpfsContext.entities`: a manifest can be asked for before the entity's collection is
-    /// added.
+    /// added. It goes with the entity's other rows (`BevyVariants::forget_entities`).
     entity_kinds: HashMap<String, VariantEntityKind>,
-    /// The latest read of each deployed (entity, file) a variant could stand in for.
+    /// The latest read of each deployed (entity, file) a variant could stand in for, while the
+    /// entity is registered.
     counted_loads: HashMap<(String, String), CountedLoad>,
-    /// `counted_loads` totalled, indexed by `VariantEntityKind as usize`.
+    /// What `counted_loads` has counted this session, indexed by `VariantEntityKind as usize`:
+    /// the rows there now, and those of the entities released since.
     loads: [VariantLoadCounts; 3],
 }
 
@@ -879,6 +883,38 @@ impl BevyVariants {
 
     fn manifest(&self, entity: &str) -> Option<RequestedManifest> {
         self.manifests.lock_ignore_poison().get(entity).cloned()
+    }
+
+    /// Drops what is kept per entity for `entities`, which nothing uses any more: each one's
+    /// manifest and kind, and the rows of its files (which variant was served for a path, the
+    /// outcome of its latest read). The session's totals keep what those files counted, so an
+    /// entity that is loaded again asks for its manifest again and counts its files again.
+    pub(crate) fn forget_entities(&self, entities: &HashSet<String>) {
+        self.manifests
+            .lock_ignore_poison()
+            .retain(|entity, _| !entities.contains(entity));
+        let mut session = self.session.lock_ignore_poison();
+        session
+            .entity_kinds
+            .retain(|entity, _| !entities.contains(entity));
+        session
+            .counted_loads
+            .retain(|(entity, _), _| !entities.contains(entity));
+        session
+            .served
+            .retain(|_, served| !entities.contains(&served.scene));
+    }
+
+    /// The rows kept per entity (manifests, kinds) and per file (counted loads, served).
+    pub(crate) fn entity_rows(&self) -> (usize, usize, usize, usize) {
+        let manifests = self.manifests.lock_ignore_poison().len();
+        let session = self.session.lock_ignore_poison();
+        (
+            manifests,
+            session.entity_kinds.len(),
+            session.counted_loads.len(),
+            session.served.len(),
+        )
     }
 
     fn disabled(&self) -> Option<String> {
@@ -1224,8 +1260,10 @@ impl IpfsIo {
             .status(web_time::Instant::now())
     }
 
-    /// Asks abgen for an entity's manifest (a scene, wearable or emote), once per session, from
-    /// the base once it has settled. With variants off it only records the entity's kind.
+    /// Asks abgen for an entity's manifest (a scene, wearable or emote), once while the entity
+    /// is registered, from the base once it has settled. With variants off it only records the
+    /// entity's kind. Both go when the entity is released (`IpfsIo::release_idle_entities`), so
+    /// its owner holds it first (`IpfsIo::hold_entity`).
     pub fn request_bevy_variants(self: &Arc<Self>, entity: &str, kind: VariantEntityKind) {
         self.bevy_variants.record_kind(entity, kind);
         let Some(sender) = self.bevy_variants.begin(entity) else {

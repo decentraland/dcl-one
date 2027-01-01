@@ -320,3 +320,62 @@ fn the_listing_has_a_header_and_one_line_per_entry() {
     );
     assert_eq!(diagnostics::format_listing(true, &[]), "no smart wearables");
 }
+
+/// A ready entry keeps its wearable's collection registered after the wearable table has let it
+/// go, so its scene can start from it again, and releases it when the wearable is taken off.
+#[test]
+fn a_ready_entry_holds_its_collection_until_it_goes() {
+    use bevy::{
+        asset::io::memory::{Dir, MemoryAssetReader},
+        ecs::system::RunSystemOnce,
+    };
+
+    let ipfs = std::sync::Arc::new(IpfsIo::new(
+        false,
+        Box::new(MemoryAssetReader {
+            root: Dir::default(),
+        }),
+        None,
+        Default::default(),
+        1,
+        tokio::sync::mpsc::unbounded_channel().0,
+    ));
+    let after_grace = || web_time::Instant::now() + ipfs::ENTITY_RELEASE_GRACE;
+    fn scene_json(ipfs: &IpfsIo) -> Option<String> {
+        ipfs.content_url(&scene_file(MALE), "bafyhat")
+    }
+
+    // the wearable table registers the collection and holds it while the urn resolves
+    ipfs.hold_entity("bafyhat");
+    ipfs.add_collection(
+        "bafyhat".to_owned(),
+        ContentMap::new_single(scene_file(MALE), "bafyscenejson".to_owned()),
+        Some(IpfsModifier {
+            base_url: Some("https://content.example/contents/".to_owned()),
+        }),
+        None,
+    );
+    let mut sw = SmartWearables {
+        model: logged_in(),
+        ..Default::default()
+    };
+    equip(&mut sw.model, &[HAT]);
+    sw.hold_collection(&ipfs, "bafyhat");
+    sw.model.set_phase(&normalize_urn(HAT), ready("bafyhat"));
+    let mut world = World::new();
+    world.insert_resource(IpfsResource {
+        inner: ipfs.clone(),
+    });
+    world.insert_resource(sw);
+
+    // the wearable's resolution is dropped; the entry is still ready to load its scene
+    ipfs.release_entity("bafyhat");
+    world.run_system_once(release_collections).unwrap();
+    assert_eq!(ipfs.release_idle_entities(after_grace()), 0);
+    assert!(scene_json(&ipfs).is_some());
+
+    equip(&mut world.resource_mut::<SmartWearables>().model, &[]);
+    world.run_system_once(release_collections).unwrap();
+    assert_eq!(ipfs.release_idle_entities(after_grace()), 1);
+    assert_eq!(scene_json(&ipfs), None);
+}

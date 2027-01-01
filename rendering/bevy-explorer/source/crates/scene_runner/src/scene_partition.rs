@@ -21,8 +21,9 @@ pub use ipfs::partition::{Partition, PartitionedDownloads, PartitionedEmoteDownl
 
 /// `SceneHash` hook: the scene root appeared, so its hash ranks at its partition, or at the
 /// bottom of the scene tier until it has one; the publisher raises the player's scene to the
-/// top on its first frame with a download waiting. Without the ipfs resource (tests) nothing
-/// is registered.
+/// top on its first frame with a download waiting. The root holds the scene's content entity
+/// from here, before anything is registered under the hash (its content server, its variant
+/// manifest, its collection). Without the ipfs resource (tests) nothing is registered.
 pub fn register_scene_hash(world: DeferredWorld, context: HookContext) {
     let (Some(ipfs), Some(hash)) = (
         world.get_resource::<IpfsResource>(),
@@ -30,6 +31,7 @@ pub fn register_scene_hash(world: DeferredWorld, context: HookContext) {
     ) else {
         return;
     };
+    ipfs.hold_entity(&hash.0);
     let key = world
         .get::<Partition>(context.entity)
         .map_or(LoadPriority::SCENE_PENDING, |partition| {
@@ -39,7 +41,8 @@ pub fn register_scene_hash(world: DeferredWorld, context: HookContext) {
 }
 
 /// `SceneHash` hook: the scene root is going (despawned, or the hash replaced), so its hash has
-/// no owner; requests still queued under it rank last.
+/// no owner; requests still queued under it rank last, and what is registered under it goes
+/// once its stand-ins and its reads under way have gone too (`IpfsIo::release_entity`).
 pub fn release_scene_hash(world: DeferredWorld, context: HookContext) {
     let (Some(ipfs), Some(hash)) = (
         world.get_resource::<IpfsResource>(),
@@ -48,6 +51,7 @@ pub fn release_scene_hash(world: DeferredWorld, context: HookContext) {
         return;
     };
     ipfs.release_download_priority(&hash.0);
+    ipfs.release_entity(&hash.0);
 }
 
 /// A scene behind the camera counts as this many times farther in the tick queue: it keeps
