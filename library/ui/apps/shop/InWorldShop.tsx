@@ -16,6 +16,7 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { creditsToUsd } from '@shop/checkout/lib/currency'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import { defaultWorn, wornUrns } from '@shop/discovery/lib/outfit'
 import { BASE_FEMALE, BASE_MALE, type BodyShapeUrn } from '@shop/detail/lib/bodyShape'
@@ -95,6 +96,8 @@ export const NAMETAG_PLACEHOLDER = 'YourName'
 const NAMETAG_PLACEHOLDER_COLOR = { r: 160 / 255, g: 155 / 255, b: 168 / 255 }
 /** How long "1 Item Added to Cart" stays up. */
 const TOAST_MS = 3000
+/** What a heart's item holds for a save's report; what it doesn't hold is left out. */
+type FavouriteHeld = { priceCredits: number; category?: string; isSmart?: boolean; isPrimary: boolean }
 type Rect = { x: number; y: number; width: number; height: number }
 
 export interface InWorldShopProps {
@@ -419,12 +422,23 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const favourites = useFavoritePage(loginAddress, favouriteIds.data, favouritesShown, creatorSales, shop.open && section === 'favourites' && flagsKnown)
   const toggleFavourite = useToggleFavorite(loginAddress, () => showToast("Your favourites couldn't be updated. Try again in a moment.", { tone: 'error' }))
   // A heart's press, reported as it is made with the size the list takes: a save the server then refuses still counts.
-  const pressFavourite = (item: Parameters<typeof toggleFavourite>[0], saved: boolean, source: 'item_detail' | 'cart'): (() => void) | undefined => {
+  const pressFavourite = (item: Parameters<typeof toggleFavourite>[0], saved: boolean, source: 'item_detail' | 'cart', held: FavouriteHeld): (() => void) | undefined => {
     const press = toggleFavourite(item, saved)
     const size = favouriteIds.data?.length ?? 0
     return press && (() => {
       press()
-      trackShop(saved ? 'Shop Removed From Favorites' : 'Shop Added To Favorites', { source, favorites_size: saved ? Math.max(0, size - 1) : size + 1 })
+      const common = { item_id: item.itemId ?? null, source }
+      if (saved) return trackShop('Shop Removed From Favorites', { ...common, favorites_size: Math.max(0, size - 1) })
+      trackShop('Shop Added To Favorites', {
+        ...common,
+        contract_address: item.contractAddress?.toLowerCase(),
+        price_credits: held.priceCredits,
+        price_usd: creditsToUsd(held.priceCredits),
+        ...(held.category != null && { category: held.category }),
+        ...(held.isSmart != null && { is_smart: held.isSmart }),
+        is_primary: held.isPrimary,
+        favorites_size: size + 1
+      })
     })
   }
   useEffect(() => {
@@ -1229,7 +1243,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         onBuy={pricing === listingKey(shown) ? undefined : (input) => buy(shown, input)}
         onAddToCart={pricing === listingKey(shown) ? undefined : addToCart(shown)}
         saved={shownSaved}
-        onSave={favouriteIds.data != null ? pressFavourite(shown, shownSaved, 'item_detail') : undefined}
+        onSave={favouriteIds.data != null ? pressFavourite(shown, shownSaved, 'item_detail', { priceCredits: shown.priceCredits, category: shown.category, isSmart: shown.isSmart, isPrimary: !shown.tokenId }) : undefined}
         resales={marketplaceFlag}
       />
     ) : null
@@ -1417,7 +1431,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                       canIncrement: inWorldCart.canAdd(l),
                       saved,
                       // As the item panel's: it waits for the saved ids.
-                      onSave: favouriteIds.data != null ? pressFavourite(item, saved, 'cart') : undefined
+                      onSave: favouriteIds.data != null ? pressFavourite(item, saved, 'cart', { priceCredits: l.credits, category: l.category == null ? undefined : l.category === 'emote' ? 'emote' : 'wearable', isPrimary: true }) : undefined
                     }
                   })}
                   total={cart.reduce((n, l) => n + l.credits * l.quantity, 0)}

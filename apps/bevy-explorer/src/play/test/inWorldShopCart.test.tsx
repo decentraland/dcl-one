@@ -255,6 +255,20 @@ describe('the in-world Shop’s cart', () => {
         ['Shop Added To Favorites', 'cart', 1, 'explorer'],
         ['Shop Removed From Favorites', 'cart', 0, 'explorer']
       ])
+      // A cart line holds no smart flag, so its save sends none.
+      const { session_id: _session, ...added } = pending().slice(first).find((event) => event.event === 'Shop Added To Favorites')!.properties
+      expect(added).toEqual({
+        item_id: row.itemId,
+        contract_address: row.contractAddress,
+        price_credits: row.priceCredits,
+        price_usd: row.priceCredits / 10,
+        category: 'wearable',
+        is_primary: true,
+        source: 'cart',
+        favorites_size: 1,
+        platform: 'explorer'
+      })
+      expect(pending().slice(first).find((event) => event.event === 'Shop Removed From Favorites')!.properties.item_id).toBe(row.itemId)
       // The line itself is untouched.
       expect(within(cart).getByText('Your Cart (1)')).toBeInTheDocument()
     })
