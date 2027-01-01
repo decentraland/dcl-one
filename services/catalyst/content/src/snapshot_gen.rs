@@ -2387,6 +2387,7 @@ mod tests {
             sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS (SELECT 1 FROM pg_locks
                  WHERE locktype = 'advisory' AND mode = 'ShareLock' AND NOT granted
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
                    AND (classid::bigint << 32 | objid::bigint) = $1)",
             )
             .bind(SNAPSHOT_ROWS_LOCK)

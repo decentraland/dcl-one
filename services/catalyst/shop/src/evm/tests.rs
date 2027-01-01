@@ -4312,6 +4312,7 @@ async fn end_the_nonce_lock_session(pool: &PgPool, signer: &super::signer::Direc
         "SELECT count(*) FILTER (WHERE pg_terminate_backend(l.pid)) FROM pg_locks l, \
          (SELECT hashtextextended($1, 0) AS k) h \
          WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 \
+           AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
            AND l.classid = ((h.k >> 32) & 4294967295)::oid AND l.objid = (h.k & 4294967295)::oid",
     )
     .bind(super::signer::nonce_lock_key(
