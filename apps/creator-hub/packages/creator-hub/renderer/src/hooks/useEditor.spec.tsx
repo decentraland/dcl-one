@@ -8,6 +8,7 @@ import type { RPCInfo } from '/@/modules/rpc';
 
 import { createTestStore, type TestStore } from '../../tests/utils/testStore';
 import { actions as workspaceActions } from '../modules/store/workspace';
+import { workspace } from '#preload';
 import { useEditor } from './useEditor';
 
 vi.mock('#store', async () => {
@@ -124,6 +125,29 @@ describe('when the editor writes scene.json after the project changed', () => {
 });
 
 describe('the picture of the scene', () => {
+  it('should be the one the creator picked, with no capture', async () => {
+    generateThumbnail.mockClear();
+    vi.mocked(workspace.getHandPickedThumbnail).mockResolvedValueOnce('hand-picked');
+    const store = createTestStore();
+    store.dispatch(
+      workspaceActions.getWorkspace.fulfilled(
+        { ...store.getState().workspace, projects: [PROJECT] },
+        'request-id',
+      ),
+    );
+    store.dispatch(workspaceActions.runProject.fulfilled(PROJECT, 'request-id', PROJECT));
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <Provider store={store as never}>{children}</Provider>
+    );
+    const { saveAndGetThumbnail } = renderHook(() => useEditor(), { wrapper }).result.current;
+    const scene = { isLevelShown: async () => false };
+    await saveAndGetThumbnail({ project: PROJECT, scene } as unknown as RPCInfo);
+
+    expect(generateThumbnail).not.toHaveBeenCalled();
+    expect(store.getState().editor.project?.thumbnail).toBe('hand-picked');
+    expect(store.getState().workspace.projects[0].thumbnail).toBe('hand-picked');
+  });
+
   it.each([true, false])('should not be of a level that is open: %s', async isShown => {
     generateThumbnail.mockClear();
     const store = createTestStore();

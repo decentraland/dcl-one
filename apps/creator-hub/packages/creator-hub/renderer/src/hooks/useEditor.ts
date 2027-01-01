@@ -13,7 +13,7 @@ import { getOpenProject } from '/@/lib/open-project';
 import { useInspector } from '/@/hooks/useInspector';
 import { useAuth } from '/@/hooks/useAuth';
 import { stripBase64ImagePrefix } from '/@/modules/image';
-import { editor as editorApi } from '#preload';
+import { editor as editorApi, workspace as workspaceApi } from '#preload';
 import { type AppState, useDispatch, useSelector } from '#store';
 
 export const useEditor = () => {
@@ -85,6 +85,15 @@ export const useEditor = () => {
   );
 
   const saveAndGetThumbnail = useCallback(async (rpcInfo: RPCInfo) => {
+    const handPicked = await workspaceApi.getHandPickedThumbnail(rpcInfo.project.path);
+    if (handPicked) {
+      // It may have been picked since the project was loaded.
+      const current = getOpenProject(store.getState());
+      if (current?.path === rpcInfo.project.path) {
+        dispatch(workspaceActions.updateProject({ ...current, thumbnail: handPicked }));
+      }
+      return;
+    }
     // The picture of a scene is not that of a level that is open over it.
     if (await rpcInfo.scene.isLevelShown()) return;
     const thumbnail = await generateThumbnail(rpcInfo);
