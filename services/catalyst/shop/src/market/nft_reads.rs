@@ -6229,14 +6229,19 @@ mod tests {
                 .map(|r| (r.get("contract_address"), r.get("token_text")))
                 .collect()
         };
-        const PRICED: &str = "c.order_price::text AS price_text, c.order_created_at, \
-                              c.v3_price::text AS v3_price_text, c.v3_created_at";
+        // Compare the prices on the rows whose order we checked. PostgreSQL sends
+        // the exact numeric values in binary, including their scale. Keep NULL distinct.
+        fn price(row: &sqlx::postgres::PgRow, name: &str) -> Option<Vec<u8>> {
+            use sqlx::ValueRef;
+            let value = row.try_get_raw(name).unwrap();
+            (!value.is_null()).then(|| value.as_bytes().unwrap().to_vec())
+        }
         type Priced = (
             String,
             String,
-            Option<String>,
+            Option<Vec<u8>>,
             Option<i64>,
-            Option<String>,
+            Option<Vec<u8>>,
             Option<chrono::NaiveDateTime>,
         );
         let priced = |rows: &[sqlx::postgres::PgRow]| -> Vec<Priced> {
@@ -6246,9 +6251,9 @@ mod tests {
                     (
                         r.get("contract_address"),
                         r.get("token_text"),
-                        r.get("price_text"),
+                        price(r, "order_price"),
                         r.get("order_created_at"),
-                        r.get("v3_price_text"),
+                        price(r, "v3_price"),
                         r.get("v3_created_at"),
                     )
                 })
@@ -6377,7 +6382,7 @@ mod tests {
                         format!("WHERE {}", wheres.join(" AND "))
                     };
                     bld.push(&format!(
-                        "WITH {prefix}listed AS ({}) SELECT c.contract_address, c.token_id::text AS token_text, {PRICED} FROM listed c {where_sql} {} LIMIT {lim} OFFSET {off}",
+                        "WITH {prefix}listed AS ({}) SELECT c.contract_address, c.token_id::text AS token_text, c.order_price, c.order_created_at, c.v3_price, c.v3_created_at FROM listed c {where_sql} {} LIMIT {lim} OFFSET {off}",
                         legs.join(" UNION ALL "),
                         sort_sql(f.sort_by)
                     ));
@@ -6389,17 +6394,6 @@ mod tests {
                     // The same order columns on each row: the restricted
                     // read's listings come from `on_sale`, the reference's
                     // from the per-row lookup.
-                    let ((page, args), _) = build_nfts_query(&f, s, land, first, skip, now, None);
-                    let got = sqlx::query_with(
-                        sqlx::AssertSqlSafe(format!(
-                            "SELECT p.contract_address, p.token_text, {} FROM ({page}) p",
-                            PRICED.replace("c.", "p.")
-                        )),
-                        args,
-                    )
-                    .fetch_all(&mut *tx)
-                    .await
-                    .unwrap();
                     assert_eq!(
                         priced(&got),
                         priced(&want),
@@ -6408,20 +6402,17 @@ mod tests {
                     if on_sale_only(&f) {
                         // The page and the capped total in one statement:
                         // the same ordered page, prices and total.
-                        let combined = || {
-                            build_nfts_on_sale(
-                                &f,
-                                s,
-                                land,
-                                first,
-                                skip,
-                                now,
-                                None,
-                                LastSale::default(),
-                                false,
-                            )
-                        };
-                        let (sql, args) = combined();
+                        let (sql, args) = build_nfts_on_sale(
+                            &f,
+                            s,
+                            land,
+                            first,
+                            skip,
+                            now,
+                            None,
+                            LastSale::default(),
+                            false,
+                        );
                         let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
                             .fetch_all(&mut *tx)
                             .await
@@ -6432,18 +6423,6 @@ mod tests {
                             .filter(|r| r.get::<Option<String>, _>("contract_address").is_some())
                             .collect();
                         assert_eq!(ids(&page), ids(&got), "{q:?} first={first} skip={skip}");
-                        let (sql, args) = combined();
-                        let page = sqlx::query_with(
-                            sqlx::AssertSqlSafe(format!(
-                                "SELECT p.contract_address, p.token_text, {} FROM ({sql}) p \
-                                 WHERE p.contract_address IS NOT NULL",
-                                PRICED.replace("c.", "p.")
-                            )),
-                            args,
-                        )
-                        .fetch_all(&mut *tx)
-                        .await
-                        .unwrap();
                         assert_eq!(
                             priced(&page),
                             priced(&got),
