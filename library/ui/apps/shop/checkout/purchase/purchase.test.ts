@@ -737,6 +737,42 @@ describe("running a credits group through the state machine", () => {
     expect(h.relay.posts).toHaveLength(0);
   });
 
+  describe("whose transaction reverted gives its credit back", () => {
+    const listening = () => {
+      const ended = vi.fn();
+      onTestFinished(subscribeEndedCredits(ended));
+      return ended;
+    };
+    const givenBack = (h: Harness) => expect(h.shop.log.filter((r) => r.name === "cancelCreditAuthorizations")).toHaveLength(1);
+
+    it("without noting it as ended when the relay sent it: the signed call can still run", async () => {
+      const ended = listening();
+      const h = await harness({ confirm: "reverted" });
+      expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "reverted" } });
+      givenBack(h);
+      expect(ended).not.toHaveBeenCalled();
+    });
+
+    it("nor when it is found reverted later, by a page that doesn't know who sent it", async () => {
+      const ended = listening();
+      const h = await harness({ confirm: "none" });
+      expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "pending" });
+      h.chain.receipts.set(statusOf(h).txHash!.toLowerCase(), "reverted");
+      expect(await watchGroup({ ...h.deps, guard: createSpendGuard() }, statusOf(h))).toMatchObject({ status: "failed", failure: { kind: "reverted" } });
+      givenBack(h);
+      expect(ended).not.toHaveBeenCalled();
+    });
+
+    it("and notes it as ended when the buyer's wallet sent it", async () => {
+      const ended = listening();
+      const h = await harness();
+      h.chain.receipts.set(`0x${"1".padStart(64, "0")}`, "reverted");
+      expect(await runGroup({ ...h.deps, ctx: { ...h.deps.ctx, gasless: false } }, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "reverted" } });
+      givenBack(h);
+      expect(ended).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("a mined revert fails the group and releases the credit; nothing leaves the cart", async () => {
     const h = await harness({ confirm: "reverted" });
     const result = await runGroup(h.deps, h.group, h.resolved);
@@ -1235,8 +1271,12 @@ describe("a credits group whose authorization names its purchase (operationId)",
     const kept = await named([ok]);
     await runGroup({ ...kept.deps, onAuthorized: ({ id }) => void seen.push({ id, posts: kept.h.relay.posts.length }) }, kept.h.group, kept.h.resolved);
     expect(seen).toEqual([{ id: SALT, posts: 0 }]);
+    const ended = vi.fn();
+    onTestFinished(subscribeEndedCredits(ended));
     const unkept = await named([ok], { onAuthorized: () => false });
     const result = await runGroup(unkept.deps, unkept.h.group, unkept.h.resolved);
+    // Another try may be given this same credit.
+    expect(ended).not.toHaveBeenCalled();
     expect(result).toMatchObject({ status: "failed", released: [SALT] });
     expect(unkept.h.relay.posts).toHaveLength(0);
     expect(unkept.h.shop.log.find((r) => r.name === "cancelCreditAuthorizations")?.body).toEqual({ salts: [SALT] });

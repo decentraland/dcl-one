@@ -581,7 +581,8 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
   if (!checkpoint(() => deps.onAuthorized?.({ id: creditId, expiresAt: Math.floor(Number(auth.credit.expiresAt)) }))) {
     const failure: GroupFailure = { kind: "refused", message: "This browser couldn't keep a record of this purchase, so it wasn't sent. Nothing was charged." };
     dispatchSafe(store, keyId, { type: "failed", failure });
-    return { status: "failed", failure, released: await release(deps, [creditId]) };
+    // Its request is still remembered: another try is given this same credit.
+    return { status: "failed", failure, released: await release(deps, [creditId], true) };
   }
   dispatchSafe(store, keyId, authorized);
   // From here the credit may be spent or given back, and the node would still answer its id with it.
@@ -732,10 +733,11 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
     // answered may be some other transaction's, while this purchase's own can still land. Nothing is released here.
     if ((split || kept) && isRevertedTxError(e) && txHash) return { status: "pending", txHash };
     if (isRevertedTxError(e) && txHash) {
+      // A relayed call that reverted spent no nonce, and can still run until its credit expires; the wallet's own can't.
       guard.reverted(txHash);
       const failure: GroupFailure = { kind: "reverted", message: "The transaction failed on-chain and nothing was bought. The Credits held for it are released once the authorization expires and that is confirmed on chain." };
       dispatchSafe(store, keyId, { type: "failed", failure });
-      return { status: "failed", failure, released: await release(deps, [creditId]) };
+      return { status: "failed", failure, released: await release(deps, [creditId], !walletHandedOff) };
     }
     if (isSettlementPending(e) || isPendingTxError(e) || isMetaTxPending(e)) return { status: "pending", txHash };
     if (isGaslessUnavailable(e) && e.reason === "relayer-unreachable" && handedOff) {
@@ -1159,7 +1161,8 @@ async function endReverted(deps: CheckoutDeps, progress: GroupProgress): Promise
     if (moved) return moved;
     const failure: GroupFailure = { kind: "reverted", message: REVERTED };
     dispatchSafe(store, keyId, { type: "failed", failure });
-    const released = progress.key.method === "credits" ? await release(deps, progress.creditIds) : [];
+    // What is kept doesn't say who sent it, and a relayed call that reverted can still run.
+    const released = progress.key.method === "credits" ? await release(deps, progress.creditIds, true) : [];
     return { status: "failed", failure, released };
   } finally {
     if (lock?.kind === "held") lock.release();
