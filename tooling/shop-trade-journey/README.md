@@ -898,6 +898,9 @@ The case checks the balance, copy count before and after reload, and My items.
 It checks both signed inboxes before buying, opens both bells afterwards and waits
 30 seconds before checking again for unexpected notifications. Only the signed
 in-app read is exposed. Email, push, webhook delivery and background jobs are off.
+The local check covers one sale-notices pass, completed before the relay reply.
+It cannot detect notices from the royalty, bid, transfer or rental jobs because
+those producers do not run here.
 The positive creator notice for a Store mint remains outside local coverage.
 The Shop produces that notice on Polygon mainnet only.
 
