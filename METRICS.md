@@ -229,16 +229,18 @@ passes ended, once it has:
 | `waiting` | At its gate, or on a held sales admission fence |
 | `regrouped` | Left a shared walk before its end, to walk next from its own position |
 | `fell_back` | A shared read failed, and it goes on alone |
-| `interrupted` | Its lease was lost or the process stopped |
+| `interrupted` | Its lease was lost, the process stopped, or its shared walk was cut short, as when another member loses its lease |
 | `failed` | An error, a deadline or a panic, which the log names |
 
-A repair that fails after the publication leaves its pass `published`. The
+A repair that fails after the publication leaves its pass `published`, unless
+another owner has taken the projection: then the pass counts as `failed`. The
 `CatalystIndexPassesFailing` alert compares `failed` with `published`, `paused`
 and `unpublished`. The process exposes zero for these four when a pass starts.
 
 `catalyst_index_walk_dispatches_total{network}` counts the same dispatches, but
 a shared walk once. The average number of projections a walk serves leaves out
-the members that left it:
+the members that left it. It is approximate while passes fail: a member that an
+error or a deadline ended still counts.
 
 ```promql
 (
@@ -270,8 +272,17 @@ cell, with a loopback RPC and a local PostgreSQL
 | 50 ms | 30 | 30 |
 
 The folds of one walk ended up to 32 ms apart. Folds over a full catalogue can
-be further apart. `rate(catalyst_index_shared_heads_total[1h])` against the
-shared walks tells how many closes still read alone.
+be further apart. One read for each walk is expected, and only the closes that
+reuse it count. So this share is 1 when no close of a shared walk reads alone.
+Members that end without a closing read lower it too:
+
+```promql
+sum by (network) (increase(catalyst_index_shared_heads_total[1d]))
+/ (
+  sum by (network) (increase(catalyst_index_walks_total[1d]))
+  - sum by (network) (increase(catalyst_index_walk_dispatches_total[1d]))
+)
+```
 
 With timestamp sharing enabled,
 `catalyst_index_shared_timestamps_total{indexer,network,outcome}` counts

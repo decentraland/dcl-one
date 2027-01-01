@@ -82,7 +82,7 @@ tests:
           - {labels: '{alertname="CatalystIndexMirrorLagging",source="items"}', value: 1}
           - {labels: '{alertname="CatalystIndexMirrorStalled",source="items"}', value: 1}
 
-  - name: failing passes warn after ten minutes without a completed one
+  - name: failing passes warn after twelve minutes without a completed one
     interval: 1m
     input_series:
       # Published until minute 5, then every pass fails until minute 20.
@@ -105,15 +105,33 @@ tests:
         values: '0+10x30'
     promql_expr_test:
       - expr: 'ALERTS{alertname="CatalystIndexPassesFailing",alertstate="firing"}'
-        eval_time: 13m
+        eval_time: 15m
         exp_samples: []
       - expr: 'ALERTS{alertname="CatalystIndexPassesFailing",alertstate="firing"}'
-        eval_time: 16m
+        eval_time: 18m
         exp_samples:
           - {labels: 'ALERTS{alertname="CatalystIndexPassesFailing",alertstate="firing",job="catalyst-index",indexer="nft",network="matic",team="operators",severity="warning"}', value: 1}
       - expr: 'ALERTS{alertname="CatalystIndexPassesFailing"}'
         eval_time: 23m
         exp_samples: []
+
+  - name: one failure every five minutes warns as soon
+    interval: 1m
+    input_series:
+      # Fails from minute 5 on, after its last completed pass at minute 1.
+      - series: 'catalyst_index_passes_total{job="catalyst-index",instance="a",indexer="nft",network="matic",result="failed"}'
+        values: '0x4 1x4 2x4 3x4 4x4 5x4 6x4'
+      - series: 'catalyst_index_passes_total{job="catalyst-index",instance="a",indexer="nft",network="matic",result="published"}'
+        values: '0 1x40'
+    promql_expr_test:
+      - expr: 'count by (indexer) (ALERTS{alertname="CatalystIndexPassesFailing",alertstate="firing"})'
+        eval_time: 14m
+        exp_samples:
+          - {labels: '{indexer="nft"}', value: 1}
+      - expr: 'count_over_time(ALERTS{alertname="CatalystIndexPassesFailing",alertstate="firing"}[20m:1m])'
+        eval_time: 33m
+        exp_samples:
+          - {labels: '{alertname="CatalystIndexPassesFailing",alertstate="firing",job="catalyst-index",indexer="nft",network="matic",team="operators",severity="warning"}', value: 20}
 
   - name: passes that take minutes to fail still warn
     interval: 30s

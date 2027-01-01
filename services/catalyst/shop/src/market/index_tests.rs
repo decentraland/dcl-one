@@ -14656,6 +14656,10 @@ mod supervisor {
             "nft committed the window first"
         );
         lose_lease(&db.pool, "sales-index-matic").await;
+        eventually("the walk ends for both", || async {
+            [INDEXER_NFT, INDEXER_SALES].map(|i| counts.passes(i, "interrupted")) == [1, 1]
+        })
+        .await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(
             last_block(&db.pool, INDEXER_SALES).await,

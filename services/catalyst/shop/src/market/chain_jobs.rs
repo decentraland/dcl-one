@@ -634,8 +634,10 @@ fn held_until(network_config: &NetworkConfig, i: usize) -> Option<Instant> {
 }
 
 /// Sends projection `i` back to its group, once, when its shared walk or
-/// close began at `started` and failed after its endpoint did. The hold may
-/// have ended by then: a read sent beside the failed one can take longer.
+/// close failed and its endpoint did too at some point since `started`. The
+/// hold may have ended by then: a read sent beside the failed one can take
+/// longer. Nothing says that the endpoint caused this failure. If it did not,
+/// the group walks together once more before its members go on alone.
 fn retry_after_hold(
     network_config: &NetworkConfig,
     i: usize,
@@ -651,7 +653,7 @@ fn retry_after_hold(
     // Its peers settle at about the same time. With no hold left to wait
     // for, a slot due now would leave without them.
     slot.due = now + POST_FOLD_WAIT;
-    slot.line = "the endpoint failed a shared walk; walking together again".into();
+    slot.line = "the endpoint failed during a shared walk; walking together again".into();
     true
 }
 
@@ -3031,6 +3033,12 @@ mod tests {
         let (grouped, alone) = (held().await, held().await);
         holder.commit().await.unwrap();
         assert!(chain_walk::admission_fence_held(&grouped));
+        let recorder = dcl_metrics::Registry::new(&[chain_walk::FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
         let jobs = Jobs::new();
         let (tx, rx) = tokio::sync::oneshot::channel();
         jobs.spawn("admission-fence-test", move |ctx| async move {
@@ -3096,5 +3104,7 @@ mod tests {
             .find(|j| j.name == "admission-fence-test")
             .unwrap();
         assert_eq!(job.last_error, None, "no error recorded");
+        let passes = recorder.handle().render();
+        assert!(passes.contains(r#"result="waiting"} 2"#), "{passes}");
     }
 }
