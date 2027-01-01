@@ -93,11 +93,14 @@ export function setupCalls(plan: Plan, change: Rpc) {
 
 // Only local identities and the two beacon slots overwritten per one-second setup block.
 export const beaconRoots = "0x000f3df6d732807ef1319fb7b8bb8522d0beac02";
-export function fixtureReads(net: Network, fresh: Hex[], pinned: ReturnType<typeof replay>, timestamp?: number, relay = false, purchase = false) {
+export function addBeacon(ring: Set<bigint>, second: number) {
+  const slot = BigInt(second % 8191);
+  ring.add(slot).add(slot + 8191n);
+}
+export function fixtureReads(net: Network, fresh: Hex[], pinned: ReturnType<typeof replay>, timestamp?: number, relay = false, purchase = false, clock?: ReadonlySet<bigint>) {
   const ring = new Set<bigint>();
   if (timestamp !== undefined) for (let i = 1; i <= (net === "amoy" ? (purchase ? 73 : relay ? 72 : 70) : 12); i++) {
-    const slot = BigInt((timestamp + i) % 8191);
-    ring.add(slot).add(slot + 8191n);
+    addBeacon(ring, timestamp + i);
   }
   const local = new Set(fresh.map(a => a.toLowerCase()));
   const slots = new Set<string>();
@@ -125,7 +128,7 @@ export function fixtureReads(net: Network, fresh: Hex[], pinned: ReturnType<type
       }
       if (params.length === 3 && method === "eth_getStorageAt") {
         const slot = BigInt(String(params[1]));
-        if (local.has(target) || (target === beaconRoots && ring.has(slot))) return word(0);
+        if (local.has(target) || (target === beaconRoots && (ring.has(slot) || (net === "amoy" && clock?.has(slot))))) return word(0);
         if (contracts.some(c => c.toLowerCase() === target) && slots.has(word(slot))) return word(0);
       }
     }

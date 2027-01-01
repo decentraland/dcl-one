@@ -207,3 +207,15 @@ test("both permission senders keep the journaled setup nonces and no native fund
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
 });
+
+test("trade clock slots wrap without admitting neighbouring reads", async () => {
+  const { beaconRoots, addBeacon } = await import("./stack-store.mts");
+  const ring = new Set<bigint>();
+  const lookup = fixtureReads("amoy", [], () => { throw Error("missing"); }, undefined, true, true, ring);
+  const slot = (n: number) => lookup("eth_getStorageAt", [beaconRoots, hex(n), "latest"]);
+  assert.throws(() => slot(8190));
+  addBeacon(ring, 8190);
+  addBeacon(ring, 8191);
+  for (const n of [8190, 16381, 0, 8191]) assert.equal(slot(n), word(0));
+  for (const n of [8189, 16380, 1, 8192, 16382]) assert.throws(() => slot(n));
+});

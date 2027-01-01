@@ -144,7 +144,7 @@ test("the wire endpoint withholds node details, setup and sends on both networks
     for (const path of ["/amoy", "/sepolia"]) {
       const rpc = (method: string) => fetch("http://127.0.0.1:" + port + path, { method: "POST",
         body: JSON.stringify({ method, jsonrpc: "2.0", params: [], id: 1 }) });
-      for (const m of ["anvil_nodeInfo", "anvil_impersonateAccount", "anvil_setBalance", "eth_sendRawTransaction", "eth_sendTransaction"])
+      for (const m of ["anvil_nodeInfo", "anvil_impersonateAccount", "anvil_setBalance", "evm_setNextBlockTimestamp", "evm_mine", "eth_sendRawTransaction", "eth_sendTransaction"])
         assert.equal((await rpc(m)).status, 403);
       assert.equal((await rpc("eth_chainId")).status, 200);
       for (const method of ["eth_call", "eth_estimateGas"]) {
@@ -214,9 +214,12 @@ test("a server or browser process can only reach the assigned listener", { skip:
     const result = execFileSync("/usr/bin/sandbox-exec", ["-p", profile(allowed), process.execPath, "-e", code], { timeout: 5000 });
     assert.deepEqual(result.toString().trim().split("\n").sort(), [String(allowed), "EPERM", "EPERM"].sort());
     assert.ok(!profile(allowed).includes(String(ports[2])));
-    const connect = 'require("node:net").connect(' + JSON.stringify(path) + ').on("error",e=>console.log(e.code))';
-    assert.equal(execFileSync("/usr/bin/sandbox-exec", ["-p", profile(allowed), process.execPath, "-e", connect],
-      { timeout: 5000 }).toString().trim(), "EPERM");
+  }
+  for (const policy of [profile(), profile(ports[0]), profile(ports[1], [ports[0], ports[2]])]) {
+    const code = 'for(const method of ["evm_mine","evm_setNextBlockTimestamp"]) require("node:net").connect(' +
+      JSON.stringify(path) + ',function(){this.end(JSON.stringify({method}))}).on("error",e=>console.log(e.code))';
+    assert.equal(execFileSync("/usr/bin/sandbox-exec", ["-p", policy, process.execPath, "-e", code],
+      { timeout: 5000 }).toString().trim(), "EPERM\nEPERM");
   }
 });
 

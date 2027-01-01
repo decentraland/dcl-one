@@ -11,6 +11,7 @@ import {
   parseSignature, serializeTransaction, verifyTypedData, zeroHash, parseEventLogs, erc721Abi, zeroAddress, toHex,
 } from "viem";
 import { contracts, envelope, exactCall, one, relayData, type Terms } from "./amoy-intent.mts";
+import { admission } from "./stack-intent.mts";
 import { planFor, storeStep } from "./stack-plan.mts";
 import type { Lifetime } from "./stack-life.mts";
 import type { Rpc } from "./stack-store.mts";
@@ -29,7 +30,7 @@ function check(value: unknown): asserts value {
 }
 
 type Lane = {
-  buying?: boolean; publication: string; root: string; buyer: PrivateKeyAccount; relay: Hex; collection: Hex;
+  tradeTicket?: string; buying?: boolean; publication: string; root: string; buyer: PrivateKeyAccount; relay: Hex; collection: Hex;
   read: Rpc; verify(): Promise<void>; send(raw: Hex): Promise<unknown>;
 };
 
@@ -201,6 +202,7 @@ export async function publishHead(port: number, ticket: string, height: bigint) 
 }
 
 export async function writeGate(life: Lifetime, lane: Lane) {
+  const order = lane.tradeTicket ? admission(lane.tradeTicket) : undefined;
   const plan = planFor(lane.buying ? "UC-01a" : "--prove-relay");
   const t = terms(lane.buyer.address, lane.collection);
   const ticket = randomBytes(32).toString("hex");
@@ -304,6 +306,13 @@ export async function writeGate(life: Lifetime, lane: Lane) {
       catch (error) { refuse(); throw error; }
     },
     complete() { live("done"); check(costs.length === plan.length && relay.length === plan.length); return costs; },
+    admitTrade(body: unknown, headers: Record<string, unknown>) {
+      try {
+        live("storing");
+        check(order);
+        return order.take(body, headers);
+      } catch (error) { refuse(); throw error; }
+    },
     admit(body: unknown) {
       try {
         live("signed");
