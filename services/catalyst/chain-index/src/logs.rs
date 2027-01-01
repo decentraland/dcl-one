@@ -152,7 +152,8 @@ pub trait LogSource: Send + Sync {
         })
     }
     /// Whether the source has the logs of the blocks from `from` to `to`, not
-    /// only their headers ([`keeps_logs`]). By default it does not say so.
+    /// only their headers ([`keeps_logs`]). By default it does not say so. A
+    /// source in front of an RPC asks that RPC, so it has to keep old logs.
     async fn keeps_logs(&self, _from: u64, _to: u64) -> Result<Read<bool>, RpcError> {
         Ok(Read {
             value: false,

@@ -346,6 +346,23 @@ impl BlockHeader {
     }
 }
 
+/// What the endpoint said in an answer without a result.
+pub(crate) fn refusal(answer: &Value) -> RpcError {
+    let error = answer.get("error").filter(|error| !error.is_null());
+    RpcError::Rpc(match error {
+        None => "no result and no error".into(),
+        Some(error) => error["message"]
+            .as_str()
+            .map_or_else(|| error.to_string(), str::to_owned),
+    })
+}
+
+/// [`numbered_header`] with the block's `logsBloom` as it was sent.
+fn bloom_header(block: &Value, number: u64) -> Option<(BlockHeader, Option<String>)> {
+    let bloom = block["logsBloom"].as_str().map(str::to_owned);
+    Some((numbered_header(block, number)?, bloom))
+}
+
 /// Ethereum logs and headers over the shared outbound client.
 #[derive(Clone, Copy)]
 pub struct Rpc<'a> {
@@ -698,6 +715,9 @@ impl<'a> Rpc<'a> {
             .with_strict_status()
             .call("eth_getBlockByNumber", params)
             .await?;
+        if answer.get("error").is_some_and(|error| !error.is_null()) {
+            return Err(refusal(&answer));
+        }
         bloom_header(&answer["result"], number)
             .ok_or_else(|| RpcError::Malformed(format!("no header of block {number}")))
     }
@@ -988,12 +1008,6 @@ impl<'a> Rpc<'a> {
 }
 
 /// Numbered reads require the same witness whether sent alone or in a batch.
-/// [`numbered_header`] with the block's `logsBloom` as it was sent.
-fn bloom_header(block: &Value, number: u64) -> Option<(BlockHeader, Option<String>)> {
-    let bloom = block["logsBloom"].as_str().map(str::to_owned);
-    Some((numbered_header(block, number)?, bloom))
-}
-
 fn numbered_header(block: &Value, number: u64) -> Option<BlockHeader> {
     let quantity = |key: &str| {
         let digits = block[key].as_str()?.strip_prefix("0x")?;
