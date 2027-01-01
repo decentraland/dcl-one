@@ -96,8 +96,8 @@ export const NAMETAG_PLACEHOLDER = 'YourName'
 const NAMETAG_PLACEHOLDER_COLOR = { r: 160 / 255, g: 155 / 255, b: 168 / 255 }
 /** How long "1 Item Added to Cart" stays up. */
 const TOAST_MS = 3000
-/** What a heart's item holds for a save's report; what it doesn't hold is left out. */
-type FavouriteHeld = { priceCredits: number; category?: string; isSmart?: boolean; isPrimary: boolean }
+/** What a heart's item holds for a save's report. `isSmart`: null when a cart line stored by an older build holds none. */
+type FavouriteHeld = { priceCredits: number; category?: string; isSmart: boolean | null; isPrimary: boolean }
 type Rect = { x: number; y: number; width: number; height: number }
 
 export interface InWorldShopProps {
@@ -435,7 +435,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         price_credits: held.priceCredits,
         price_usd: creditsToUsd(held.priceCredits),
         ...(held.category != null && { category: held.category }),
-        ...(held.isSmart != null && { is_smart: held.isSmart }),
+        is_smart: held.isSmart,
         is_primary: held.isPrimary,
         favorites_size: size + 1
       })
@@ -1431,7 +1431,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                       canIncrement: inWorldCart.canAdd(l),
                       saved,
                       // As the item panel's: it waits for the saved ids.
-                      onSave: favouriteIds.data != null ? pressFavourite(item, saved, 'cart', { priceCredits: l.credits, category: l.category == null ? undefined : l.category === 'emote' ? 'emote' : 'wearable', isPrimary: true }) : undefined
+                      onSave: favouriteIds.data != null ? pressFavourite(item, saved, 'cart', { priceCredits: l.credits, category: l.itemCategory ?? (l.category == null ? undefined : l.category === 'emote' ? 'emote' : 'wearable'), isSmart: l.isSmart ?? null, isPrimary: true }) : undefined
                     }
                   })}
                   total={cart.reduce((n, l) => n + l.credits * l.quantity, 0)}

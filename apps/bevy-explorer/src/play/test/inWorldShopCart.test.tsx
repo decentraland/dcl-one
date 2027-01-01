@@ -255,7 +255,7 @@ describe('the in-world Shop’s cart', () => {
         ['Shop Added To Favorites', 'cart', 1, 'explorer'],
         ['Shop Removed From Favorites', 'cart', 0, 'explorer']
       ])
-      // A cart line holds no smart flag, so its save sends none.
+      // The line keeps the item's category and smart flag from when it was added.
       const { session_id: _session, ...added } = pending().slice(first).find((event) => event.event === 'Shop Added To Favorites')!.properties
       expect(added).toEqual({
         item_id: row.itemId,
@@ -263,6 +263,7 @@ describe('the in-world Shop’s cart', () => {
         price_credits: row.priceCredits,
         price_usd: row.priceCredits / 10,
         category: 'wearable',
+        is_smart: false,
         is_primary: true,
         source: 'cart',
         favorites_size: 1,
