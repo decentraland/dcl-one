@@ -30,7 +30,7 @@ test("only one explicitly named Amoy email case can claim a paid attempt", () =>
 
 import { TYPES } from "./staged.mts";
 import { decodeFunctionData, hashTypedData, encodeAbiParameters, encodeEventTopics, erc20Abi, erc721Abi, encodeFunctionData, keccak256, maxUint256, toHex, zeroAddress, zeroHash, type Hex } from "viem";
-import { shownByShop } from "./amoy-book.mts";
+import { setupTrade, shownByShop } from "./amoy-book.mts";
 import { amoyGuard, relayReply, reservation, routes } from "./amoy-guard.mts";
 import { contracts, draft, envelope, exactCall, judge, one, relayData, storeCall } from "./amoy-intent.mts";
 import { monitor, validate, type Pins } from "./amoy-chain.mts";
@@ -305,7 +305,7 @@ test("receipt reconciliation requires the exact confirmed call, payer, nonce and
         return { blockNumber: 7n, blockHash: code, status: "success", gasUsed: 2n, effectiveGasPrice: 3n, transactionHash: hash, logs: [], from: t.relay, to: AMOY.mana, ...receipt };
       },
       getTransaction: async () => {
-        if (looked++ < unanswered) throw Object.assign(new Error("not found"), { name: "TransactionNotFoundError" });
+        if (looked++ < unanswered) throw Object.assign(new Error("no answer"), { name: ["TransactionNotFoundError", "HttpRequestError", "TimeoutError"][(looked - 1) % 3] });
         return { blockNumber: 7n, blockHash: code, from: t.relay, to: AMOY.mana, hash, input: "0x12", value: 0n, chainId: 80002, ...tx };
       },
       readContract: async ({ functionName, address, args, blockNumber }: { functionName: string; address: Hex; args: Hex[]; blockNumber: bigint }) => {
@@ -331,7 +331,7 @@ test("receipt reconciliation requires the exact confirmed call, payer, nonce and
   };
   await check();
   // A read that the endpoint doesn't answer is asked again. One that never answers ends the run, and a wrong answer isn't asked twice.
-  await check({}, {}, true, 2);
+  await check({}, {}, true, 3);
   await assert.rejects(check({}, {}, true, 1000), { name: "HttpRequestError" });
   for (const change of [{ blockHash: undefined }, { blockHash: hash }, { blockNumber: null }, { from: account }, { input: "0x13" }, { to: other }, { value: 1n }, { chainId: 1 }])
     await assert.rejects(check(change));
@@ -1623,6 +1623,7 @@ test("a paid run releases its lock only when it settled or sent nothing", async 
       ["gas at login", false, false, "blocked — gas price"],
       ["login of another account", false, false, "blocked — login account"],
       ["login once", true, false, "passed"],
+      ["chain silent at login", true, false, "passed"],
       ["lost reply", false, true, "reconcile — no relay reply for revoke"],
       ["wrong balance", false, true, "reconcile"],
       ["stopped while the relay sends", false, true, "reconcile — unexpected request"],
@@ -1637,6 +1638,7 @@ test("a paid run releases its lock only when it settled or sent nothing", async 
           check: async (start = true) => {
             const { Refused } = await import("./amoy-limits.mts");
             if (start && (mode === "gas" || mode === "gas at login" && logins)) throw new Refused("gas price");
+            if (start && mode === "chain silent at login" && logins === 1) throw Object.assign(new Error("502"), { name: "HttpRequestError" });
             if (!start && mode === "wrong balance") throw new Refused("MANA balance");
           },
         };
@@ -1690,8 +1692,9 @@ test("a paid run releases its lock only when it settled or sent nothing", async 
         if (mode === "stopped while the relay sends") assert.equal(report.actions.revoke.hash, hash);
         assert.equal(closed, !mode.startsWith("gas") && !["login", "login of another account"].includes(mode), mode);
         // A failed login is tried once more, and says why without the address or the code. A failed check ends the run.
-        assert.equal(logins, mode === "gas" ? 0 : ["login", "login once"].includes(mode) ? 2 : 1, mode);
+        assert.equal(logins, mode === "gas" ? 0 : ["login", "login once", "chain silent at login"].includes(mode) ? 2 : 1, mode);
         assert.equal(JSON.stringify(report).split("Login failed: another error, Error").length - 1, mode === "login" ? 2 : mode === "login once" ? 1 : 0, mode);
+        assert.equal(JSON.stringify(report).split("Login failed: the check of the account and the chain got no answer").length - 1, Number(mode === "chain silent at login"), mode);
         assert.ok(!/123456|@example/.test(JSON.stringify(report)), mode);
         // Neither a pass nor a block makes the attempt available again.
         await assert.rejects(run(), mode);
@@ -1703,7 +1706,7 @@ test("a paid run releases its lock only when it settled or sent nothing", async 
 });
 
 test("the other person's trade is shown by the Shop before its page is opened", async (t) => {
-  const id = "807f0338-0000-4000-8000-000000000001", pins = { origin: "https://testnet.example.com", collection: zeroAddress, token: "7" } as unknown as Pins;
+  const id = "00000000-0000-4000-8000-000000000001", pins = { origin: "https://testnet.example.com", collection: zeroAddress, token: "7" } as unknown as Pins;
   const wait = async (listing: boolean, answers: (string | null)[]) => {
     let now = 0, reads = 0;
     const fetched = t.mock.method(globalThis, "fetch", async (url: string) => {
@@ -1721,6 +1724,23 @@ test("the other person's trade is shown by the Shop before its page is opened", 
     // Not there yet, an unanswered read, and a server that is behind another each start the count again.
     assert.equal(await wait(listing, ["", id, null, id, "", id]), 8);
     await assert.rejects(wait(listing, ["another"]), /not shown by the Shop/);
+  }
+});
+
+test("the other person's trade isn't done until the Shop shows it", async (t) => {
+  const key = toHex(1, { size: 32 }), trade = "00000000-0000-4000-8000-000000000001";
+  t.mock.method(globalThis, "setTimeout", (done: () => void) => void queueMicrotask(done));
+  for (const id of ["UC-11g", "UC-18c"] as const) {
+    let reads = 0;
+    const tracked: string[] = [];
+    const fetched = t.mock.method(globalThis, "fetch", async (_url: string, init?: RequestInit) => {
+      if (init?.method === "POST") return Response.json({ ok: true, data: { id: trade } }, { status: 201 });
+      const shown = reads++ > 1;
+      return Response.json({ data: id === "UC-11g" ? [{ order: shown ? { tradeId: trade } : undefined }] : { results: shown ? [{ tradeId: trade }] : [] } });
+    });
+    await setupTrade({ ...pins(id), other: privateKeyToAccount(key).address }, { E2E_SELLER_KEY: key, E2E_BUYER_KEY: key }, async () => {}, trade => void tracked.push(trade))();
+    fetched.mock.restore();
+    assert.deepEqual([tracked, reads], [[trade], 5], id);
   }
 });
 

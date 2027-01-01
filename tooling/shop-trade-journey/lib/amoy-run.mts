@@ -118,28 +118,31 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
     await chain.check();
     report.phase = "isolated email login";
     let session = "";
-    // The browser only sees a request that was cut, so a failed check is kept here.
-    let refusal: Refused | undefined;
+    // The browser only sees a request that was cut, so what the check threw is kept here.
+    let unchecked: unknown;
     const enter = () => login(mail, async (address, token) => {
       try {
         need(address.toLowerCase() === t.account.toLowerCase(), "login account");
         await chain.check();
       } catch (error) {
-        if (error instanceof Refused) refusal = error;
+        unchecked = error;
         throw error;
       }
       session = token;
     });
-    // Nothing can be bought before the login, so one that fails is tried once more. A failed check is not.
+    // Nothing can be bought before the login, so one that fails is tried once more, and so is a check
+    // that got no answer. A check that refuses ends the run.
     const failed = (error: unknown) => {
-      if (refusal || error instanceof Refused) throw refusal ?? error;
-      history.steps.get("start")!.notes.push("Login failed: " + loginFailure(error));
+      const refused = [unchecked, error].find(e => e instanceof Refused);
+      if (refused) throw refused;
+      history.steps.get("start")!.notes.push("Login failed: " + (unchecked ? "the check of the account and the chain got no answer" : loginFailure(error)));
       save();
     };
     const account = await enter().catch(async error => {
       failed(error);
       await parts.pause(20_000);
       session = "";
+      unchecked = undefined;
       return enter().catch(again => { failed(again); throw again; });
     });
     need(account.address.toLowerCase() === t.account.toLowerCase(), "login account");

@@ -381,7 +381,8 @@ a known ID. Check the account's listings and offers even if the recorded list is
 The step report and `run.json` include masked Shop pictures. Private screens such as sign-in,
 My items, Settings and hosted checkout are excluded. There are no traces or videos. The isolated
 email login permits its usual session challenge. A failed login is tried once more after 20 seconds,
-and the report says why it failed. A failed check of the account or the chain is not retried.
+and the report says why it failed. A check of the account or the
+chain that refuses ends the run. One that gets no answer counts as a failed login.
 When the other person lists or offers, the run waits up to 60 seconds for the Shop to answer with
 that trade before it opens the page. All payment and trade signatures must be for Amoy.
 
