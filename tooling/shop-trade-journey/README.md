@@ -289,6 +289,10 @@ The run types the code that is mailed to the account, which it reads from an inb
 | `E2E_INBOX_ADDRESS` | The inbox's address, with no `+tag`. Sepolia uses `+buyer`. Paid Amoy runs use `+amoy` or `+amoy-card`. Each tag must reach the same inbox. |
 | `E2E_INBOX_HOST`, `E2E_INBOX_USER`, `E2E_INBOX_PASSWORD` | Its IMAP server, over TLS, and how to sign in to it. It is opened to be read only. |
 
+The login service mails an address at most 3 codes in 5 minutes, and counts its `+tag` variants as the same address.
+The runs on one computer count the codes they ask for in `~/.shop-journey-paid`, and wait for their turn when there are
+3. A code that somebody asks for by hand, or from another computer, is not in that count.
+
 The runner reads only mail for the requested address sent after it asked for the code. A separate window
 handles the email exchange and one login challenge on the configured site. Except on paid Amoy runs, email cases keep masked Shop
 pictures for all participants. Wearable pictures omit the 3D preview because the runner blocks its
@@ -361,7 +365,8 @@ on the completed purchase and after a reload when no earlier purchase was pendin
 history confirms the site includes the Credits update. Otherwise the report omits that check from
 the plan and records why it was skipped. A page failure is reported separately from settlement.
 
-UC-13f grants the collection permission and leaves a 1 MANA listing. UC-14c replaces that
+UC-13f grants the collection permission and leaves a 1 MANA listing. It uses `+amoy-card`, so the next two need a listing
+of `+amoy`. UC-14c replaces that
 listing at 1.5 MANA. UC-15c removes it. UC-16h and UC-17c each make and cancel a 1 MANA offer
 on A's free token. UC-18c needs the collection permission and B's existing V3 allowance and
 1 MANA for one offer. UC-20e sends a free token to B. Use different tokens for acceptance and transfer.
@@ -658,6 +663,8 @@ The external helper that prepares local fixtures also submits transactions outsi
 UC-05f starts only if B isn't waiting for its item yet, and clears the request that it makes once the server confirms it.
 If the server doesn't confirm it, the request stays and the next run stops at that check. The Shop has no page to clear it. Send
 one signed `DELETE` for that item from B's wallet, with `clearItemNotice` in `lib/signed.mts`, while nothing else uses B.
+B is the wallet of `E2E_SELLER_KEY` here. Where the site can't send email, a wallet passes this case once for each item, and a
+second run fails without a new fault. Asking twice for the same item is not covered.
 
 Email sign-ins and UC-05f run without video or traces. Running more than one also writes `<date>-<time>-all/index.html`, or `-some` when they were
 named, with every scenario as a use case. A report has, in this order:

@@ -450,7 +450,12 @@ export async function protectEmail(context: BrowserContext, page: Page, sites: s
         const send = async () => {
           if (cut.length || closed) throw new Error();
           response = await fetchOnce(route, body);
-          if (!response.ok()) throw new Error();
+          if (!response.ok()) {
+            // Whether a page could read this refusal: without the header it only sees a request that failed.
+            const to = response.headers()["access-control-allow-origin"];
+            console.error(`The login service answered ${response.status()}. It lets ${to === "*" || to === origin ? "the page" : to ? "another site" : "no page"} read that`);
+            throw new Error();
+          }
           return url.href === initiate ? {} : await response.json() as Fields;
         };
         if (kind === "auth") await login.exchange(url.href, body, send);

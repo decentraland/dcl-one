@@ -48,7 +48,8 @@ export function amoyCase(names: string[], filters: object, paid: boolean) {
   return names[0];
 }
 
-export const tagFor = (id: string) => id === "UC-04e" ? "amoy-card" : "amoy";
+/** UC-13f starts with the permission off, and the first account has it on since its first run. */
+export const tagFor = (id: string) => id === "UC-04e" || id === "UC-13f" ? "amoy-card" : "amoy";
 export const cardCase = (id: string) => id === "UC-04e" || id === "UC-07k";
 
 // Leave a failed or crashed run locked until its effects have been reconciled by hand.
