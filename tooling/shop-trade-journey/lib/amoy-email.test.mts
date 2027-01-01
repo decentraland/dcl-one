@@ -365,6 +365,32 @@ test("context refuses a direct broadcast, redirects, frames and a second tab bef
   }
 });
 
+test("the 3D preview's own frames never load and never stop a case, for the account or a visitor", async () => {
+  const { protectAmoy } = await import("./amoy-routes.mts");
+  const site = "https://wearable-preview.decentraland.zone/?contract=0x1&item=0";
+  for (const visitor of [false, true]) for (const [url, live, at = "/shop", child = true, nav = true, method = "GET"] of [
+    [site, true], ["/avatar-preview/?mode=wearable", true],
+    [site, false, "/shop", false], [site, false, "/shop", true, false], [site, false, "/shop", true, true, "POST"],
+    [site, false, "https://other.invalid/shop"], [site.replace("zone", "zone.other.invalid"), false], [site.replace("https", "http"), false],
+  ] as [string, boolean, string?, boolean?, boolean?, string?][]) {
+    const { gate } = fixture(pins());
+    gate.arm();
+    let handler!: (route: unknown) => Promise<void>;
+    let sends = 0, aborted = false;
+    const context = { on() {}, routeWebSocket() {}, pages: () => [page], route: (_: string, f: typeof handler) => { handler = f; } };
+    const main = { page: () => page };
+    const page = { url: () => new URL(at, origin).href, context: () => context, mainFrame: () => main };
+    await protectAmoy(page as never, pins(), gate, visitor);
+    await handler({
+      request: () => ({ method: () => method, url: () => new URL(url, origin).href, frame: () => child ? { page: () => page } : main,
+        resourceType: () => "document", isNavigationRequest: () => nav, headers: () => ({}), postData: () => "{}", postDataBuffer: () => null }),
+      abort: async () => { aborted = true; }, fulfill: async () => { sends++; }, fetch: async () => { sends++; },
+    });
+    assert.equal(gate.active(), live, [url, at, child, nav, method].join(" "));
+    assert.ok(aborted && !sends);
+  }
+});
+
 test("an interrupted offer cannot be replaced with a second publication or a new signer request", async () => {
   const t = pins("UC-16h");
   const { typed, post, times } = draft(t, "offer", String(Math.floor(Date.now() / 1000)), hash);
@@ -1471,14 +1497,17 @@ test("a submission that starts while the windows close never leaves and doesn't 
   const t = pins();
   const { gate } = fixture(t);
   gate.arm();
-  const { ask } = await guardedPage(t, () => origin + "/shop/item/0", gate);
-  await gate.close();
+  const { ask, close } = await guardedPage(t, () => origin + "/shop/item/0", gate);
   let sent = 0;
-  await ask(origin + routes.sign, async () => { sent++; return { status: () => 200, json: async () => ({ signature }) }; },
-    { method: "POST", body: JSON.stringify(request(await approval(t))) });
-  assert.equal(sent, 0);
-  assert.ok(gate.active());
-  assert.equal(gate.reason(), "");
+  for (const next of [() => gate.close(), close]) {
+    await next();
+    const late = await ask(origin + routes.sign, async () => { sent++; return { status: () => 200, json: async () => ({ signature }) }; },
+      { method: "POST", body: JSON.stringify(request(await approval(t))) });
+    assert.deepEqual(late, { aborted: true, delivered: false });
+    assert.equal(sent, 0);
+    assert.ok(gate.active());
+    assert.equal(gate.reason(), "");
+  }
 });
 
 test("closing waits for the call in flight and refuses the next one", async () => {

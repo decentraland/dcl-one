@@ -204,6 +204,39 @@ async fn inactive_removed_and_banned_authors_cannot_edit() {
     }
 }
 
+/// A suspended community answers a member's edit as it answers a new post, and the text stays.
+#[tokio::test]
+async fn a_suspended_communitys_posts_cannot_be_edited() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let author = wallet();
+    let community = rig.community(&author, false).await;
+    let post = rig.post(community, &author).await;
+    let before = saved(&rig, post).await;
+    let path = format!("/v1/communities/{community}/posts/{post}");
+    let suspend = async |set: &'static str| {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE social.communities SET {set} WHERE id = $1"
+        )))
+        .bind(community)
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+    };
+    suspend("suspended = TRUE, suspended_at = now(), suspended_by = 'op'").await;
+    assert_eq!(
+        edit(&rig.app, &author, &path, "changed meanwhile").await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(saved(&rig, post).await, before);
+    suspend("suspended = FALSE, suspended_at = NULL, suspended_by = NULL").await;
+    assert_eq!(
+        edit(&rig.app, &author, &path, "changed after").await,
+        StatusCode::NO_CONTENT
+    );
+}
+
 #[tokio::test]
 async fn an_edit_waiting_behind_demotion_checks_the_committed_role() {
     let Some(rig) = Rig::new(Settings::for_tests()).await else {

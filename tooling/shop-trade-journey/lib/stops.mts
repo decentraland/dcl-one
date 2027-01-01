@@ -179,6 +179,14 @@ export const transfers = (token: Token, from: string, to: string, gas = false, a
   return ends(asked);
 };
 
+/** Hands a NAME's ENS record to `to`, which goes before the NAME itself. */
+export const handsRecord = (token: Token, to: string, at: Place = SEPOLIA): Stops => (asked) => {
+  must(called(asked, "reclaim", token.contract) && paidBy(asked, true), asked, `to hand over the NAME's record, ${how(true)}`, at);
+  const [id, receiver] = asked.call!.args;
+  must(String(id) === token.tokenId && same(receiver, to), asked, "of this NAME, to the address on the screen", at);
+  return ends(asked);
+};
+
 export const stopsMana = (spender: string, at: Place = AMOY): Stops => (asked) => {
   must(called(asked, "approve", at.mana) && same(asked.call!.args[0], spender) && asked.call!.args[1] === 0n && paidBy(asked, paysAlone(at)), asked, `to stop letting ${contractName(spender)} spend its MANA, ${how(paysAlone(at))}`, at);
   return ends(asked);
@@ -278,7 +286,7 @@ export const issues = (item: Item, to: string, count: number): Stops => (asked) 
 /** What a discount on this collection alone is signed over: the root of a tree with one leaf, which is the leaf. */
 export const rootOf = (collection: string): Hex => keccak256(keccak256(encodeAbiParameters([{ type: "address" }], [collection as Hex])));
 /** The Shop signs a discount of a part of the price, and one with no limit for this many. */
-const [A_PART, NO_LIMIT] = [1n, 1_000_000];
+export const [A_PART, NO_LIMIT] = [1n, 1_000_000];
 /** A discount of `pct`% on the items of `collection` and no other, for `days` from now. */
 export const startsDiscount = (collection: string, pct: number, days: number): Stops => (asked) => {
   const { discount } = asked;

@@ -8,7 +8,9 @@
 //! - [`Purpose::Authorize`] requires a fresh publication for the served
 //!   chain and no registrar event beyond its folded height.
 //! - [`Purpose::Display`]: [`super::owned_items::Rule::Fresh`]: complete and
-//!   published within [`chain_walk::READY_WINDOW`].
+//!   published within [`super::chain_walk::READY_WINDOW`].
+//! - [`Purpose::Profile`]: [`super::owned_items::Rule::Complete`], as the
+//!   items of the same profile.
 //!
 //! Every answer carries the [`Observation`] of its read. A memo files it
 //! under that observation and asks [`IndexNames::still_current`] on every
@@ -26,11 +28,12 @@ use crate::chain_index::names::{
     Answer, NameAuthority, NamesError, Observation, OwnedName, Purpose,
 };
 
-use super::chain_walk::{self, CURSOR_COLUMNS, ChainNet, Cursor, INDEXER_NFT};
+use super::chain_walk::{CURSOR_COLUMNS, ChainNet, Cursor, INDEXER_NFT};
 use super::moderation::{Position, shown};
 use super::nft_index::Catalogue;
 #[cfg(test)]
 use super::nft_index::DCL_REGISTRAR;
+use super::owned_items::Rule;
 
 /// The nft index as the DCL NAME authority.
 pub struct IndexNames {
@@ -62,10 +65,13 @@ fn holds_on(
     purpose: Purpose,
     now: DateTime<Utc>,
 ) -> bool {
-    cursor.indexer == INDEXER_NFT
-        && cursor.network == ChainNet::Ethereum.db_name()
-        && chain_walk::fresh_fold_on(cursor, catalogue.chain_id(ChainNet::Ethereum), now).is_some()
-        && (purpose == Purpose::Display || !names_walked)
+    let rule = match purpose {
+        Purpose::Authorize | Purpose::Display => Rule::Fresh,
+        Purpose::Profile => Rule::Complete,
+    };
+    cursor.network == ChainNet::Ethereum.db_name()
+        && rule.holds_on(catalogue, cursor, now)
+        && (purpose != Purpose::Authorize || !names_walked)
 }
 
 /// The observation of a cursor that holds: its published fold.
@@ -80,7 +86,7 @@ pub(crate) fn observation(cursor: &Cursor) -> Option<Observation> {
 fn not_established(purpose: Purpose) -> NamesError {
     NamesError::NotEstablished(match purpose {
         Purpose::Authorize => "DCL NAMEs read the ethereum nft index, which has walked a NAME registrar event it has not published or is not published (catching up, rewound after a reorg, quarantined, or MARKETPLACE_NFT_INDEX_ENABLED off): NAME ownership cannot be established".to_string(),
-        Purpose::Display => "DCL NAMEs read the ethereum nft index, which is not published (catching up, rewound after a reorg, stopped, or MARKETPLACE_NFT_INDEX_ENABLED off)".to_string(),
+        Purpose::Display | Purpose::Profile => "DCL NAMEs read the ethereum nft index, which is not published (catching up, rewound after a reorg, stopped, or MARKETPLACE_NFT_INDEX_ENABLED off)".to_string(),
     })
 }
 
@@ -1311,9 +1317,14 @@ WHERE n.owner = ANY($1) AND n.network = 'ethereum' AND n.contract_address = $2 A
             "stale for an authorization"
         );
         assert!(refused(Purpose::Display).await, "stale for a display read");
+        assert!(
+            !refused(Purpose::Profile).await,
+            "a profile's own rule has no age"
+        );
         set("DELETE FROM shop.chain_cursor WHERE indexer = 'nft' AND network = 'ethereum'").await;
         assert!(refused(Purpose::Authorize).await, "no cursor");
         assert!(refused(Purpose::Display).await, "no cursor");
+        assert!(refused(Purpose::Profile).await, "no cursor");
         db.drop().await;
     }
 }

@@ -864,7 +864,7 @@ pub async fn event_create(
         &typed,
         session.address(),
         &explore.settings,
-        Some(&explore.places),
+        Some(&explore),
     )
     .await
     {

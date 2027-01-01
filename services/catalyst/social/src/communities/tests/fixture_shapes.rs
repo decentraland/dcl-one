@@ -130,6 +130,9 @@ impl Seed<'_> {
         claimed: bool,
         color: Option<&Value>,
     ) {
+        if claimed {
+            self.rig.names.grant(address, name);
+        }
         let mut avatar = json!({
             "userId": address, "name": name, "hasClaimedName": claimed,
             "avatar": { "snapshots": { "face256": picture } }

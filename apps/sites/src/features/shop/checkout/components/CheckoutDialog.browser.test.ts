@@ -477,6 +477,22 @@ describe("an item row with a long name", () => {
   }, 30_000);
 });
 
+describe("several item rows", () => {
+  it.each([360, 390, 1440])("at %i px sit 8px apart", async (width) => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+    try {
+      await open("labels=items");
+      const gap = await page.evaluate<number>(`(() => {
+        const [first, second] = [...document.querySelectorAll("[data-testid=asset]")].map((e) => e.getBoundingClientRect());
+        return Math.round(second.top - first.bottom);
+      })()`);
+      expect(gap).toBe(8);
+    } finally {
+      await page.send("Emulation.clearDeviceMetricsOverride");
+    }
+  }, 30_000);
+});
+
 describe("an item row priced in MANA", () => {
   it.each([
     [360, "12123456789123456789", "12.123456789123456789"],

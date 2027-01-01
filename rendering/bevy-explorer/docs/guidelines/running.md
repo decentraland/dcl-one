@@ -612,8 +612,8 @@ State, in every build:
   connected) and, with an address, its `lookup` (`isBlockedEitherWay`, `direction`,
   `bannedInScene`, `adminPermissions`). Every `null` reading has its reason in `unavailable`,
   keyed by field path. `/block_user <address>` and `/unblock_user <address>` change the blocks
-  through the social service and answer once it has; `/ban_block_refresh` re-checks the
-  platform ban now.
+  through the social service and answer once it has, or fail at once without a connection to it;
+  `/ban_block_refresh` re-checks the platform ban now.
 - `/entity_screen_position <entity> [--bounds]`: where a scene entity is on screen, in the
   coordinates `/click_at` takes, `null` behind the camera, with the same point `normalized` (0 to
   1 of the window, as `/click_at --normalized` takes it) and the window's `screen` (`width`,

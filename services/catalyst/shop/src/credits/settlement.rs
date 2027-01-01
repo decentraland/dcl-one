@@ -7,9 +7,10 @@
 //!   paused, our signer holds `CREDITS_SIGNER_ROLE`, the known pass-through
 //!   NAME executors are not allowlisted, the manager is not one of the shared
 //!   upstream managers, and the endpoint serves the configured chain. Any
-//!   failed or unreadable check refuses issuance (fail closed); the verdict
-//!   is memoised for [`GATE_TTL`], so a flipped flag stops issuance within a
-//!   minute. A publication credit ([`IssuanceGate::check_publication`])
+//!   failed or unreadable check refuses issuance (fail closed); what the chain
+//!   answered is memoised for [`GATE_TTL`], so a flipped flag stops issuance
+//!   within a minute, and a check that could not be read is read again by the
+//!   next request. A publication credit ([`IssuanceGate::check_publication`])
 //!   also needs the manager to allow the collection manager's
 //!   `createCollection` as a custom external call and the external-call
 //!   signer to hold `EXTERNAL_CALL_SIGNER_ROLE`.
@@ -207,14 +208,18 @@ pub trait IssuanceGate: Send + Sync {
     }
 }
 
+/// What the chain answered: the manager may issue, or why not. A read that
+/// failed is no verdict.
+type Verdict = Result<(), String>;
+
 /// The gate over a JSON-RPC endpoint of the credits chain.
 pub struct ChainGate {
     handover_block: Option<i64>,
     chain: Arc<ChainComponent>,
     chain_id: u64,
-    memo: TtlMap<(Address, Address), Result<(), String>>,
-    publication_memo: TtlMap<(Address, Address, Address), Result<(), String>>,
-    name_route_memo: TtlMap<(Address, Address, Address, Address), Result<(), String>>,
+    memo: TtlMap<(Address, Address), Verdict>,
+    publication_memo: TtlMap<(Address, Address, Address), Verdict>,
+    name_route_memo: TtlMap<(Address, Address, Address, Address), Verdict>,
 }
 
 impl ChainGate {
@@ -240,7 +245,7 @@ impl ChainGate {
         signer: Address,
         executor: Address,
         periphery: Address,
-    ) -> Result<(), String> {
+    ) -> Result<Verdict, String> {
         let allowed = ICreditsManager::allowedCustomExternalCallsCall {
             target: executor,
             selector: EXECUTOR_EXECUTE_SELECTOR.into(),
@@ -254,9 +259,9 @@ impl ChainGate {
             )
             .await?
         {
-            return Err(format!(
+            return Ok(Err(format!(
                 "the manager does not allow execute on the NAME executor {executor:#x} as a custom external call"
-            ));
+            )));
         }
         let role = ICreditsManager::hasRoleCall {
             role: external_call_signer_role(),
@@ -267,9 +272,9 @@ impl ChainGate {
             .read_bool(manager, role, "hasRole(EXTERNAL_CALL_SIGNER_ROLE, signer)")
             .await?
         {
-            return Err(format!(
+            return Ok(Err(format!(
                 "the configured external-call signer {signer:#x} does not hold EXTERNAL_CALL_SIGNER_ROLE on the manager"
-            ));
+            )));
         }
         let served = self
             .read_address(
@@ -279,9 +284,9 @@ impl ChainGate {
             )
             .await?;
         if served != manager {
-            return Err(format!(
+            return Ok(Err(format!(
                 "the NAME executor serves the manager {served:#x}, not this one"
-            ));
+            )));
         }
         let through = self
             .read_address(
@@ -291,9 +296,9 @@ impl ChainGate {
             )
             .await?;
         if through != periphery {
-            return Err(format!(
+            return Ok(Err(format!(
                 "the NAME executor forwards to {through:#x}, not the pinned periphery"
-            ));
+            )));
         }
         let mana = self
             .read_address(
@@ -303,7 +308,7 @@ impl ChainGate {
             )
             .await?;
         if mana != crate::credits::name_route::route::POLYGON_TO_ETHEREUM.swap_token {
-            return Err(format!("the NAME executor pulls {mana:#x}, not MANA"));
+            return Ok(Err(format!("the NAME executor pulls {mana:#x}, not MANA")));
         }
         if self
             .read_bool(
@@ -313,7 +318,7 @@ impl ChainGate {
             )
             .await?
         {
-            return Err("the NAME executor is paused".to_string());
+            return Ok(Err("the NAME executor is paused".to_string()));
         }
         let price = self
             .chain
@@ -330,11 +335,11 @@ impl ChainGate {
                     .map_err(|_| "the NAME executor's NAME_PRICE() is not a uint256".to_string())
             })?;
         if price != crate::credits::name_route::route::NAME_PRICE_WEI {
-            return Err(format!(
+            return Ok(Err(format!(
                 "the NAME executor's NAME_PRICE() is {price}, not 100 MANA"
-            ));
+            )));
         }
-        Ok(())
+        Ok(Ok(()))
     }
 
     async fn read_address(
@@ -357,7 +362,7 @@ impl ChainGate {
         manager: Address,
         signer: Address,
         collection_manager: Address,
-    ) -> Result<(), String> {
+    ) -> Result<Verdict, String> {
         let allowed = ICreditsManager::allowedCustomExternalCallsCall {
             target: collection_manager,
             selector: super::publication::createCollectionCall::SELECTOR.into(),
@@ -371,9 +376,9 @@ impl ChainGate {
             )
             .await?
         {
-            return Err(format!(
+            return Ok(Err(format!(
                 "the manager does not allow createCollection on {collection_manager:#x} as a custom external call"
-            ));
+            )));
         }
         let role = ICreditsManager::hasRoleCall {
             role: external_call_signer_role(),
@@ -384,11 +389,11 @@ impl ChainGate {
             .read_bool(manager, role, "hasRole(EXTERNAL_CALL_SIGNER_ROLE, signer)")
             .await?
         {
-            return Err(format!(
+            return Ok(Err(format!(
                 "the configured external-call signer {signer:#x} does not hold EXTERNAL_CALL_SIGNER_ROLE on the manager"
-            ));
+            )));
         }
-        Ok(())
+        Ok(Ok(()))
     }
 
     async fn read_bool(
@@ -406,19 +411,19 @@ impl ChainGate {
             .map_err(|_| format!("{what} answered {} bytes, not a bool", bytes.len()))
     }
 
-    async fn evaluate(&self, manager: Address, signer: Address) -> Result<(), String> {
+    async fn evaluate(&self, manager: Address, signer: Address) -> Result<Verdict, String> {
         if let Some(refusal) = shared_manager(manager, self.handover_block) {
-            return Err(refusal);
+            return Ok(Err(refusal));
         }
         let chain =
             self.chain.get_chain_id().await.map_err(|e| {
                 format!("eth_chainId could not be read ({})", redact(&e.to_string()))
             })?;
         if chain != self.chain_id {
-            return Err(format!(
+            return Ok(Err(format!(
                 "the RPC endpoint serves chain {chain}, the credits chain is {}",
                 self.chain_id
-            ));
+            )));
         }
         if self
             .read_bool(
@@ -428,7 +433,7 @@ impl ChainGate {
             )
             .await?
         {
-            return Err("the CreditsManager is paused".to_string());
+            return Ok(Err("the CreditsManager is paused".to_string()));
         }
         if !self
             .read_bool(
@@ -438,9 +443,9 @@ impl ChainGate {
             )
             .await?
         {
-            return Err(
+            return Ok(Err(
                 "primarySalesAllowed() is false: no primary purchase can settle".to_string(),
-            );
+            ));
         }
         if self
             .read_bool(
@@ -450,9 +455,9 @@ impl ChainGate {
             )
             .await?
         {
-            return Err(
+            return Ok(Err(
                 "secondarySalesAllowed() is true: a credit could be spent on a resale".to_string(),
-            );
+            ));
         }
         let role = ICreditsManager::hasRoleCall {
             role: credits_signer_role(),
@@ -463,9 +468,9 @@ impl ChainGate {
             .read_bool(manager, role, "hasRole(CREDITS_SIGNER_ROLE, signer)")
             .await?
         {
-            return Err(format!(
+            return Ok(Err(format!(
                 "the configured signer {signer:#x} does not hold CREDITS_SIGNER_ROLE on the manager"
-            ));
+            )));
         }
         for executor in PASS_THROUGH_EXECUTORS {
             let target = Address::from_str(executor).expect("a pinned address");
@@ -482,12 +487,12 @@ impl ChainGate {
                 )
                 .await?
             {
-                return Err(format!(
+                return Ok(Err(format!(
                     "the manager allowlists the pass-through executor {executor}: a custom call could reach a resale"
-                ));
+                )));
             }
         }
-        Ok(())
+        Ok(Ok(()))
     }
 }
 
@@ -505,13 +510,9 @@ fn redact(message: &str) -> String {
 #[async_trait]
 impl IssuanceGate for ChainGate {
     async fn check(&self, manager: Address, signer: Address) -> Result<(), String> {
-        let verdict: Result<Result<(), String>, ()> = self
-            .memo
-            .get_or_fetch((manager, signer), || async {
-                Ok::<_, ()>(self.evaluate(manager, signer).await)
-            })
-            .await;
-        verdict.unwrap_or_else(|_| Err("gate unavailable".to_string()))
+        self.memo
+            .get_or_fetch_shared((manager, signer), || self.evaluate(manager, signer))
+            .await?
     }
 
     async fn check_publication(
@@ -520,16 +521,11 @@ impl IssuanceGate for ChainGate {
         signer: Address,
         collection_manager: Address,
     ) -> Result<(), String> {
-        let verdict: Result<Result<(), String>, ()> = self
-            .publication_memo
-            .get_or_fetch((manager, signer, collection_manager), || async {
-                Ok::<_, ()>(
-                    self.evaluate_publication(manager, signer, collection_manager)
-                        .await,
-                )
+        self.publication_memo
+            .get_or_fetch_shared((manager, signer, collection_manager), || {
+                self.evaluate_publication(manager, signer, collection_manager)
             })
-            .await;
-        verdict.unwrap_or_else(|_| Err("gate unavailable".to_string()))
+            .await?
     }
 
     async fn check_name_route(
@@ -539,16 +535,11 @@ impl IssuanceGate for ChainGate {
         executor: Address,
         periphery: Address,
     ) -> Result<(), String> {
-        let verdict: Result<Result<(), String>, ()> = self
-            .name_route_memo
-            .get_or_fetch((manager, signer, executor, periphery), || async {
-                Ok::<_, ()>(
-                    self.evaluate_name_route(manager, signer, executor, periphery)
-                        .await,
-                )
+        self.name_route_memo
+            .get_or_fetch_shared((manager, signer, executor, periphery), || {
+                self.evaluate_name_route(manager, signer, executor, periphery)
             })
-            .await;
-        verdict.unwrap_or_else(|_| Err("gate unavailable".to_string()))
+            .await?
     }
 
     async fn account_has_code(&self, account: Address) -> Result<bool, String> {
@@ -2288,6 +2279,98 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         format!("http://{addr}/")
+    }
+
+    /// A read the endpoint failed refuses that request alone; an answer of the
+    /// chain is kept.
+    #[tokio::test]
+    async fn the_gate_reads_again_after_a_read_that_failed() {
+        let c = name_chain();
+        let up = serve_names(c.clone()).await;
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::post(move |body: String| {
+                let (up, first) = (
+                    up.clone(),
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0,
+                );
+                async move {
+                    if first {
+                        return r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"no answer"}}"#.to_owned();
+                    }
+                    let sent = reqwest::Client::new().post(up).header("content-type", "application/json");
+                    sent.body(body).send().await.unwrap().text().await.unwrap()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let chain = ChainComponent::new(
+            crate::http::Outbound::for_tests(),
+            &url,
+            Duration::from_secs(10),
+        );
+        let gate = ChainGate::new(Arc::new(chain), 137);
+        let periphery = crate::credits::name_route::route::POLYGON_TO_ETHEREUM.periphery;
+        let check = || gate.check_name_route(c.manager, c.signer, c.executor, periphery);
+        let refused = check().await.unwrap_err();
+        assert!(refused.contains("could not be read"), "{refused}");
+        assert_eq!(check().await, Ok(()));
+        let read = calls.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(check().await, Ok(()));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), read);
+    }
+
+    /// A refusal that the chain answered is kept too, by each of the checks.
+    #[tokio::test]
+    async fn the_gate_keeps_a_refusal_of_the_chain() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        // A paused manager that allows nothing.
+        let answer = move |axum::Json(req): axum::Json<serde_json::Value>| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move {
+                let paused = hex::encode(ICreditsManager::pausedCall::SELECTOR);
+                let yes = req["params"][0]["data"] == format!("0x{paused}");
+                let result = if req["method"] == "eth_chainId" {
+                    "0x89".to_owned()
+                } else {
+                    format!("0x{}", hex::encode(yes.abi_encode()))
+                };
+                axum::Json(
+                    serde_json::json!({ "jsonrpc": "2.0", "id": req["id"], "result": result }),
+                )
+            }
+        };
+        let app = axum::Router::new().route("/", axum::routing::post(answer));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let chain = ChainComponent::new(
+            crate::http::Outbound::for_tests(),
+            &url,
+            Duration::from_secs(10),
+        );
+        let gate = ChainGate::new(Arc::new(chain), 137);
+        let any = Address::repeat_byte(0x71);
+        let refusals = async || {
+            [
+                gate.check(any, any).await.unwrap_err(),
+                gate.check_publication(any, any, any).await.unwrap_err(),
+                gate.check_name_route(any, any, any, any).await.unwrap_err(),
+            ]
+        };
+        let first = refusals().await;
+        let why = ["is paused", "allow createCollection", "allow execute on"];
+        for (refusal, why) in first.iter().zip(why) {
+            assert!(refusal.contains(why), "{refusal}");
+        }
+        let read = calls.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(refusals().await, first);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), read);
     }
 
     async fn name_route_verdict(c: NameChain) -> Result<(), String> {

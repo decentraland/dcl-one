@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import type { Page } from "playwright-core";
+import type { Locator, Page } from "playwright-core";
 import type { Pins } from "./amoy-chain.mts";
 import type { AmoyGuard } from "./amoy-guard.mts";
 import { limits, requireAmoy as need, cardCase, tagFor, type Action } from "./amoy-limits.mts";
@@ -167,6 +167,25 @@ export async function act(page: Page, t: Pins, gate: AmoyGuard, observed: (actio
   }, 300_000));
 }
 
+/** Whether `row` is in a list that shows a few rows at a time: it goes on to the next page until it finds it or they end. */
+export async function onSomePage(list: Locator, row: Locator): Promise<boolean> {
+  const next = list.getByRole("button", { name: "Next page", exact: true });
+  for (let page = 0; page < 100; page++) {
+    if (await row.isVisible()) return true;
+    if (!await next.count() || !await next.first().isEnabled()) return false;
+    // The rows of the page before stay until the new ones come, also when the line that counts them has already changed.
+    const rows = list.locator('a[href*="/shop/token/"]'), links = () => rows.evaluateAll((all) => all.map((a) => a.getAttribute("href")).join(" ")), shown = await links();
+    await next.first().click();
+    const end = Date.now() + 10_000;
+    for (let now = shown; now === shown || !now; now = await links()) {
+      if (Date.now() > end) return false;
+      await list.page().waitForTimeout(100);
+    }
+    await row.waitFor({ timeout: 1500 }).catch(() => {});
+  }
+  return false;
+}
+
 // A fresh signed-out page must show this copy, even when the recipient already owns another one.
 export async function visitor(page: Page, t: Pins, action: Action, mints: string[], gate: AmoyGuard) {
   const token = tokenOf(t);
@@ -194,7 +213,7 @@ export async function visitor(page: Page, t: Pins, action: Action, mints: string
       await page.getByTestId("item-activity").getByRole("tab", { name: "Owners" }).click();
       const row = page.getByTestId("activity-owner").filter({ has: page.locator(`a[href$="/accounts/${recipient}" i]`) });
       await page.getByTestId("activity-owner").first().waitFor();
-      if (!await row.locator(`a[href$="/token/${t.collection}/${tokenId}" i]`).first().isVisible()) return false;
+      if (!await onSomePage(page.getByTestId("item-activity"), row.locator(`a[href$="/token/${t.collection}/${tokenId}" i]`).first())) return false;
     }
     return true;
   }

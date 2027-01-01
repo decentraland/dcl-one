@@ -1,6 +1,7 @@
+use bytes::Bytes;
 use prost::Message as _;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::protocol::pulse::decentraland::pulse::{
     EmoteStarted, EmoteStopReason, EmoteStopped, PlayerJoined, PlayerLeft,
@@ -20,6 +21,10 @@ use crate::pulse::snapshot::{
     ChangeMoment, EmoteState, IdentityBoard, PeerSnapshot, ProfileBoard, SceneAnimationState,
     SceneClip, SceneContent, SnapshotBoard, TickBoards,
 };
+use crate::pulse::transport::host::PACKET_OVERHEAD;
+
+mod join_budget;
+pub(crate) use join_budget::JoinBudget;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PacketMode {
@@ -28,11 +33,36 @@ pub enum PacketMode {
     UnreliableUnsequenced,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct OutgoingMessage {
     pub target: u32,
-    pub message: ServerMessage,
+    pub message: SharedMessage,
     pub mode: PacketMode,
+}
+
+/// A message and its bytes, encoded once however many peers it goes to.
+#[derive(Debug, Clone)]
+pub struct SharedMessage(Arc<(ServerMessage, OnceLock<Bytes>)>);
+
+impl SharedMessage {
+    pub fn bytes(&self) -> Bytes {
+        let (message, bytes) = &*self.0;
+        bytes.get_or_init(|| message.encode_to_vec().into()).clone()
+    }
+}
+
+impl From<ServerMessage> for SharedMessage {
+    fn from(message: ServerMessage) -> Self {
+        Self(Arc::new((message, OnceLock::new())))
+    }
+}
+
+impl std::ops::Deref for SharedMessage {
+    type Target = ServerMessage;
+
+    fn deref(&self) -> &ServerMessage {
+        &self.0.0
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +105,12 @@ pub struct PeerState {
     /// Latched by accepted realm changes until this observer is simulated.
     pub observer_views_invalidated: bool,
     pub resync_requests: Option<HashMap<u32, u32>>,
+    /// Bytes of reliable messages that waited for this peer as the tick began.
+    pub queued_bytes: usize,
+    /// Positions of earlier ticks still waited for this peer's link as the tick began.
+    pub link_behind: bool,
+    /// Ticks in a row that sent this peer no positions for that.
+    ticks_held: u32,
 }
 
 impl PeerState {
@@ -93,6 +129,9 @@ impl PeerState {
             scene_listener_scope: None,
             observer_views_invalidated: false,
             resync_requests: None,
+            queued_bytes: 0,
+            link_behind: false,
+            ticks_held: 0,
         }
     }
 
@@ -264,6 +303,7 @@ impl ContentTold {
 /// changes name: an observer is told a file's key before the first delta that names it.
 struct CachedDelta {
     delta: PlayerStateDeltaTier0,
+    message: SharedMessage,
     content: Vec<Arc<SceneContent>>,
 }
 
@@ -551,8 +591,16 @@ pub struct PeerSimulation {
     collector: InterestCollector,
 
     observer_features: u32,
+    observer_queued: usize,
+    observer_link_behind: bool,
+    /// Ticks held just before this one: a tier that was due in them is due now.
+    observer_ticks_held: u32,
+    /// Set before each tick; a simulation without a transport has no limit.
+    pub(crate) join_budget: JoinBudget,
+    /// The players the observer being simulated has no view of yet. Empty between observers.
+    new_subjects: Vec<InterestEntry>,
     delta_batch_buffer: Vec<BatchSubject>,
-    delta_batch_legacy: Vec<PlayerStateDeltaTier0>,
+    delta_batch_legacy: Vec<SharedMessage>,
 
     tick_scan_cache: HashMap<(u32, u32), Arc<IntermediateScan>>,
     tick_delta_cache: HashMap<(u32, u32, u8, bool), Arc<CachedDelta>>,
@@ -595,6 +643,11 @@ impl PeerSimulation {
             expired: Vec::new(),
             collector: InterestCollector::default(),
             observer_features: 0,
+            observer_queued: 0,
+            observer_link_behind: false,
+            observer_ticks_held: 0,
+            join_budget: JoinBudget::new(usize::MAX, 0),
+            new_subjects: Vec::new(),
             delta_batch_buffer: Vec::new(),
             delta_batch_legacy: Vec::new(),
             tick_scan_cache: HashMap::new(),
@@ -624,10 +677,10 @@ impl PeerSimulation {
         self.seq_encoding = mode;
     }
 
-    fn send(&mut self, target: u32, message: ServerMessage, mode: PacketMode) {
+    fn send(&mut self, target: u32, message: impl Into<SharedMessage>, mode: PacketMode) {
         self.outbox.push(OutgoingMessage {
             target,
-            message,
+            message: message.into(),
             mode,
         });
     }
@@ -691,6 +744,16 @@ impl PeerSimulation {
             };
 
             self.observer_features = peers.get(&observer_id).map(|s| s.features).unwrap_or(0);
+            self.observer_queued = peers.get(&observer_id).map_or(0, |s| s.queued_bytes);
+            self.observer_link_behind = peers.get(&observer_id).is_some_and(|s| s.link_behind);
+            self.observer_ticks_held = 0;
+            if let Some(state) = peers.get_mut(&observer_id) {
+                if state.link_behind {
+                    state.ticks_held = state.ticks_held.saturating_add(1);
+                } else {
+                    self.observer_ticks_held = std::mem::take(&mut state.ticks_held);
+                }
+            }
             self.delta_batch_buffer.clear();
             self.delta_batch_legacy.clear();
 
@@ -786,7 +849,7 @@ impl PeerSimulation {
             // Resolve the active snapshot before retiring identity or applying tier pacing.
             // TickBoards are borrowed for the entire synchronous tick, so registration and
             // snapshot ownership cannot change between these sends.
-            let Some(latest) = board.try_read(entry.subject).cloned() else {
+            let Some(latest) = board.try_read(entry.subject) else {
                 continue;
             };
 
@@ -849,26 +912,13 @@ impl PeerSimulation {
             let tier_index = entry.tier.value() as usize;
             if !has_resync
                 && tier_index < self.tier_divisors.len()
-                && !tick_counter.is_multiple_of(self.tier_divisors[tier_index])
+                && tick_counter % self.tier_divisors[tier_index] > self.observer_ticks_held
             {
                 continue;
             }
 
             if is_new {
-                let view = self.handle_new_subject(
-                    observer_id,
-                    entry,
-                    &latest,
-                    is_self_mirror,
-                    boards,
-                    resync.as_deref_mut(),
-                );
-                let mut view = view;
-                view.last_seen_tick = tick_counter;
-                self.observer_views
-                    .entry(observer_id)
-                    .or_default()
-                    .insert(entry.subject, view);
+                self.new_subjects.push(entry);
                 continue;
             }
 
@@ -882,7 +932,7 @@ impl PeerSimulation {
                 entry,
                 &mut view,
                 board,
-                &latest,
+                latest,
                 resync.as_deref_mut(),
             );
             view.last_sent_snapshot = last_sent_state;
@@ -893,6 +943,50 @@ impl PeerSimulation {
                 .or_default()
                 .insert(entry.subject, view);
         }
+        self.bring_into_view(observer_id, boards, resync, tick_counter);
+    }
+
+    /// Tells the observer of the players in `new_subjects`, the nearest first, while its queue
+    /// has room for them. The others are new again on a later tick.
+    fn bring_into_view(
+        &mut self,
+        observer_id: u32,
+        boards: TickBoards<'_>,
+        mut resync: Option<&mut HashMap<u32, u32>>,
+        tick_counter: u32,
+    ) {
+        let mut new_subjects = std::mem::take(&mut self.new_subjects);
+        new_subjects.sort_by_key(|entry| entry.tier.value());
+        for entry in new_subjects.drain(..) {
+            if !self.join_budget.admits(self.observer_queued) {
+                break;
+            }
+            let Some(latest) = boards.board.try_read(entry.subject) else {
+                continue;
+            };
+            let sent = self.outbox.len();
+            let mut view = self.handle_new_subject(
+                observer_id,
+                entry,
+                latest,
+                entry.subject == observer_id,
+                boards,
+                resync.as_deref_mut(),
+            );
+            view.last_seen_tick = tick_counter;
+            self.observer_views
+                .entry(observer_id)
+                .or_default()
+                .insert(entry.subject, view);
+            // Counted as ENet does, which takes more for a message than WebTransport.
+            let queued = self.outbox[sent..]
+                .iter()
+                .map(|out| out.message.encoded_len() + PACKET_OVERHEAD)
+                .sum();
+            self.observer_queued += queued;
+            self.join_budget.take(queued);
+        }
+        self.new_subjects = new_subjects;
     }
 
     fn detect_and_handle_aliasing(
@@ -1168,6 +1262,10 @@ impl PeerSimulation {
                 self.send_full_state(observer_id, view, entry.subject, latest);
                 return latest.clone();
             }
+            if self.observer_link_behind {
+                // A later delta starts from the state last sent, so the observer misses nothing.
+                return last_sent_state;
+            }
             self.send_delta(
                 observer_id,
                 view,
@@ -1409,7 +1507,7 @@ impl PeerSimulation {
             self.delivery.steady_delta(tier_index, age);
         }
         let animation = self.sends_scene_animation();
-        let delta = self
+        let cached = self
             .tick_delta_cache
             .entry((subject_id, baseline.seq, tier.value(), animation))
             .or_insert_with(|| {
@@ -1420,13 +1518,21 @@ impl PeerSimulation {
                     Default::default()
                 };
                 delta.scene_animation_changes = changes;
-                Arc::new(CachedDelta { delta, content })
+                let message = ServerMessage {
+                    message: Some(server_message::Message::PlayerStateDelta(delta.clone())),
+                }
+                .into();
+                Arc::new(CachedDelta {
+                    delta,
+                    message,
+                    content,
+                })
             })
             .clone();
-        for content in &delta.content {
+        for content in &cached.content {
             self.tell_scene_content(observer_id, &mut view.content_keys, content);
         }
-        let delta = &delta.delta;
+        let delta = &cached.delta;
         debug_assert_eq!(
             delta.new_seq, target.seq,
             "cached delta built for a different target snapshot"
@@ -1445,18 +1551,12 @@ impl PeerSimulation {
             let subject = BatchSubject::from_delta(delta, target.animation_flags.cast_unsigned());
             if subject.is_representable() {
                 self.delta_batch_buffer.push(subject);
-                self.delta_batch_legacy.push((*delta).clone());
+                self.delta_batch_legacy.push(cached.message.clone());
                 return;
             }
         }
 
-        self.send(
-            observer_id,
-            ServerMessage {
-                message: Some(server_message::Message::PlayerStateDelta((*delta).clone())),
-            },
-            mode,
-        );
+        self.send(observer_id, cached.message.clone(), mode);
     }
 
     fn flush_delta_batch(&mut self, observer_id: u32, server_tick: u32) {
@@ -1506,24 +1606,12 @@ impl PeerSimulation {
             };
             let legacy_bytes = self.delta_batch_legacy[offset..offset + count]
                 .iter()
-                .map(|delta| {
-                    ServerMessage {
-                        message: Some(server_message::Message::PlayerStateDelta(delta.clone())),
-                    }
-                    .encoded_len()
-                })
+                .map(|delta| delta.encoded_len())
                 .sum::<usize>();
             if baseline && legacy_bytes <= message.encoded_len() {
                 for index in offset..offset + count {
-                    self.send(
-                        observer_id,
-                        ServerMessage {
-                            message: Some(server_message::Message::PlayerStateDelta(
-                                self.delta_batch_legacy[index].clone(),
-                            )),
-                        },
-                        PacketMode::UnreliableSequenced,
-                    );
+                    let delta = self.delta_batch_legacy[index].clone();
+                    self.send(observer_id, delta, PacketMode::UnreliableSequenced);
                 }
             } else {
                 self.send(observer_id, message, PacketMode::UnreliableSequenced);
@@ -1564,6 +1652,13 @@ impl PeerSimulation {
         }
     }
 
+    /// Whether `observer` was sent `subject` and not yet that it left.
+    pub(crate) fn observes(&self, observer: u32, subject: u32) -> bool {
+        self.observer_views
+            .get(&observer)
+            .is_some_and(|views| views.contains_key(&subject))
+    }
+
     /// Forget the departing observer's view and return everyone who retained it as a subject.
     pub fn cleanup_observer_views(&mut self, peer_id: u32) -> Vec<u32> {
         self.observer_views.remove(&peer_id);
@@ -1587,19 +1682,18 @@ impl PeerSimulation {
                 .into_iter()
                 .map(|observer| (observer, peer_id)),
         );
-        outbox.extend(
-            departures
-                .into_iter()
-                .map(|(target, subject_id)| OutgoingMessage {
-                    target,
-                    message: ServerMessage {
-                        message: Some(server_message::Message::PlayerLeft(PlayerLeft {
-                            subject_id,
-                        })),
-                    },
-                    mode: PacketMode::Reliable,
-                }),
-        );
+        outbox.extend(departures.into_iter().map(|(target, subject_id)| {
+            OutgoingMessage {
+                target,
+                message: ServerMessage {
+                    message: Some(server_message::Message::PlayerLeft(PlayerLeft {
+                        subject_id,
+                    })),
+                }
+                .into(),
+                mode: PacketMode::Reliable,
+            }
+        }));
     }
 
     fn sweep_stale_views(&mut self, observer_id: u32, tick_counter: u32) {
@@ -1682,7 +1776,9 @@ fn scan_intermediate_events(
     let mut last_teleport = None;
     let mut earliest_carry: Option<PeerSnapshot> = None;
 
-    let mut seq = from_seq.wrapping_add(1);
+    let mut seq = from_seq
+        .max(board.seq_before_history(latest.seq))
+        .wrapping_add(1);
     while seq <= latest.seq {
         if let Some(snapshot) = board.try_read_seq(subject_id, seq) {
             if let Some(e) = &snapshot.emote

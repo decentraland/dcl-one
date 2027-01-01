@@ -1273,9 +1273,9 @@ pub async fn create(
     body: &CreateEvent,
     operator: &str,
     settings: &crate::Settings,
-    places: Option<&crate::places::PlacesComponent>,
+    state: Option<&crate::ExploreState>,
 ) -> Result<String, ApiError> {
-    create_as(pool, body, ADMIN_CREATOR, operator, settings, places).await
+    create_as(pool, body, ADMIN_CREATOR, operator, settings, state).await
 }
 
 /// Creates the event with `creator` as its `user` and `signer` as its
@@ -1286,10 +1286,10 @@ pub async fn create_as(
     creator: &str,
     signer: &str,
     settings: &crate::Settings,
-    places: Option<&crate::places::PlacesComponent>,
+    state: Option<&crate::ExploreState>,
 ) -> Result<String, ApiError> {
     let generated_url = body.url.as_deref().is_none_or(str::is_empty);
-    create_with_url_source(pool, body, creator, signer, settings, places, generated_url).await
+    create_with_url_source(pool, body, creator, signer, settings, state, generated_url).await
 }
 
 /// The HTTP route fills the default before validating its request envelope.
@@ -1300,7 +1300,7 @@ pub(super) async fn create_with_url_source(
     creator: &str,
     signer: &str,
     settings: &crate::Settings,
-    places: Option<&crate::places::PlacesComponent>,
+    state: Option<&crate::ExploreState>,
     generated_url: bool,
 ) -> Result<String, ApiError> {
     let mut body = body.clone();
@@ -1362,7 +1362,15 @@ pub(super) async fn create_with_url_source(
     if let Some(raw) = doc.as_object_mut() {
         super::metadata::set_jump_url_source(raw, generated_url);
         let mut conn = pool.acquire().await?;
-        super::metadata::enrich(&mut conn, raw, None, &settings.events_base_url, places).await?;
+        super::metadata::enrich(
+            &mut conn,
+            raw,
+            None,
+            &settings.events_base_url,
+            state.map(|state| &state.places),
+            state.and_then(crate::ExploreState::denylist),
+        )
+        .await?;
     }
     let mut tx = pool.begin().await?;
     let created_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")

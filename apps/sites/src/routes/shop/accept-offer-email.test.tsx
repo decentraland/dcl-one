@@ -345,7 +345,7 @@ describe("when an email account accepts an offer on its wearable", () => {
     const confirm = await review();
     owner = bidder.address;
     press(confirm);
-    expect(await screen.findByRole("alert")).toHaveTextContent("Neon Jacket isn't in this account anymore.");
+    expect((await screen.findByRole("alert")).textContent).toBe("Neon Jacket isn't in this account anymore.");
     nothing(wallet);
     // The page reads the item again: its offers aren't this account's to accept now.
     await waitFor(() => expect(screen.queryByRole("button", { name: "Accept", hidden: true })).toBeNull());

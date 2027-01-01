@@ -62,6 +62,8 @@ async fn historical_and_positive_profiles_match_executed_source_rpc_answers() {
                 let community = crate::communities::profiles::ProfilesCache::new(
                     pool.clone(),
                     Default::default(),
+                    Default::default(),
+                    None,
                 );
                 if operation == "getOwnerName" {
                     let result = community.get_owner_name(owner).await;

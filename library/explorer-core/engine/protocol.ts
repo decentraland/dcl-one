@@ -604,6 +604,9 @@ export interface FriendsMessage {
   blockedBy?: string[]
   /** Signed in but the social service hasn't initialised yet (vs a guest, who never gets it). */
   loading?: boolean
+  /** The player signed out or changed account: nothing known of the last session holds, while the
+   *  empty lists of a reconnect say nothing about the blocks. */
+  sessionEnded?: boolean
 }
 
 /** Friends social action (page → scene → BevyApi.social.*). Guest-disabled. */
