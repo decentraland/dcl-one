@@ -17,7 +17,11 @@ fn fields(cell: &str) -> Vec<&str> {
 /// the cursor in the same transaction, as here.
 #[tokio::test]
 async fn an_archive_marker_moves_as_the_proof_moves_it() {
-    let Some(db) = OwnDb::create("archive_marker_cases").await else {
+    let db = OwnDb::create("archive_marker_cases").await;
+    if std::env::var_os("INDEX_PROOF_REQUIRED").is_some() {
+        assert!(db.is_some(), "test database required");
+    }
+    let Some(db) = db else {
         return;
     };
     let cases: Vec<Vec<&str>> = include_str!("archive_marker_cases.txt")
