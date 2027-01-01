@@ -10,6 +10,9 @@ import Ingestion
 -- gapReported: when a filter grows, the old publication stays served without
 --   the new logs, and its row then has another name than the declared filter.
 --
+-- Waiting for #6252: judge, and with it answerCovers and neverPast.
+-- Waiting for #6271: the name and full_history in claim, rebuild and recover.
+--
 -- Assumed:
 -- * a block hash fixes the block's ancestors and their logs (Rooted);
 -- * a node returns every matching log of the blocks it has. It need not say
@@ -20,10 +23,10 @@ import Ingestion
 -- * a window's requests cover every address and topic of the filter (Fair).
 --   Collections found while walking are outside;
 -- * a filter's name stands for one filter. While a row has a name, no window of
---   a filter that takes less commits (Careful). A release that walks with
---   another filter between a rebuild and the return of the newer one breaks
---   this, and the row does not show it;
--- * a job's configured start and a name an operator writes keep to Careful.
+--   a filter that takes less commits, and no such filter claims the row unread
+--   (Careful). A release that walks with another filter between a rebuild and
+--   the return of the newer one breaks this, and the row does not show it;
+-- * an operator writes a name only for a history that holds it (Careful).
 namespace Sources
 open Ingestion
 
@@ -244,29 +247,42 @@ structure Index where
 def claimName (start next : Nat) (old : Option Nat) (asked declared : Nat) : Option Nat :=
   if next ≤ start ∧ start ≤ asked then some declared else old
 
+-- chain_walk::claim: whether such a row starts no later than the index, at `first`.
+def claimFull (start next : Nat) (old : Bool) (first : Nat) : Bool :=
+  if next ≤ start then decide (start ≤ first) else old
+
 -- A job's claim, a window read with the running release's filter, the
 -- publication, an operator's rebuild, chain_walk::recover (to a checkpoint or
 -- to the start), and a name an operator writes after another repair.
--- `declared` is the running release's name and `asked` its configured start.
+-- `declared` is the running release's name, `asked` the node's start block and
+-- `named` the one in the request for a rebuild. A refused rebuild leaves the
+-- cursor in quarantine, here only unpublished.
 inductive Change where
   | claim (declared asked : Nat)
   | window (declared upper : Nat)
   | publish
-  | rebuild (declared asked : Nat)
+  | rebuild (declared asked : Nat) (named : Option Nat)
   | recover (declared : Nat) (kept : Option Nat)
   | attest (name : Nat)
 
+-- The filter of the release that makes a change.
+def Change.release : Change → Option Nat
+  | .claim d _ | .window d _ | .rebuild d _ _ | .recover d _ => some d
+  | .publish | .attest _ => none
+
 def act (meaning : Nat → Filter) (chain : List Event) (i : Index) : Change → Index
-  | .claim declared asked => { i with name := claimName i.start i.next i.name asked declared }
+  | .claim declared asked =>
+    { i with name := claimName i.start i.next i.name asked declared,
+             full := claimFull i.start i.next i.full (meaning declared).start }
   | .window declared upper =>
     if i.next ≤ upper then
       { i with next := upper + 1, stored := i.stored ++ chain.filter (fun e =>
           (meaning declared).takes e && decide (i.next ≤ e.block ∧ e.block ≤ upper)) }
     else i
   | .publish => if i.full ∧ i.start < i.next then { i with published := some i.next } else i
-  | .rebuild declared asked =>
-    if asked = i.start then
-      ⟨i.start, i.start, decide (i.start ≤ (meaning declared).start), some declared, none, []⟩
+  | .rebuild declared asked named =>
+    if asked = named.getD i.start then
+      ⟨asked, asked, decide (asked ≤ (meaning declared).start), some declared, none, []⟩
     else { i with published := none }
   | .recover _ (some block) =>
     if i.start ≤ block ∧ block + 1 < i.next then
@@ -275,6 +291,7 @@ def act (meaning : Nat → Filter) (chain : List Event) (i : Index) : Change →
     else i
   | .recover declared none =>
     { i with next := i.start, published := none, stored := [],
+             full := decide (i.start ≤ (meaning declared).start),
              name := if i.start ≤ (meaning declared).start then some declared else i.name }
   | .attest name => { i with name := some name }
 
@@ -283,11 +300,12 @@ def Holds (chain : List Event) (takes : Event → Bool) (i : Index) : Prop :=
   (∀ e ∈ chain, takes e = true → i.start ≤ e.block → e.block < i.next → e ∈ i.stored) ∧
   ∀ p, i.published = some p → p ≤ i.next
 
--- A job that claims a row with a full history is configured to start at its
--- index's first block or before; no release reads less than the row's name says;
--- an operator writes a name only for a history that holds it.
+-- No release reads, or claims unread, with a filter that takes less than the
+-- row's name says, unless the row takes its name. An operator writes a name only
+-- for a history that holds it.
 def Careful (meaning : Nat → Filter) (chain : List Event) (i : Index) : Change → Prop
-  | .claim declared asked => i.full = true → asked ≤ (meaning declared).start
+  | .claim declared asked => i.next ≤ i.start → asked < i.start → ∀ name, i.name = some name →
+      ∀ e, (meaning name).takes e = true → (meaning declared).takes e = true
   | .window declared _ => ∀ name, i.name = some name → ∀ e,
       (meaning name).takes e = true → (meaning declared).takes e = true
   | .attest name => Holds chain (meaning name).takes i ∧ i.start ≤ (meaning name).start
@@ -299,15 +317,16 @@ def Shared (chain other : List Event) (i : Index) (kept : Option Nat) : Prop :=
   ∀ b, kept = some b → i.start ≤ b ∧ b + 1 < i.next ∧
     ∀ e, e.block ≤ b → (e ∈ other ↔ e ∈ chain)
 
--- The changes from (chain, i) on, where every window's filter has `takes`.
+-- The changes from (chain, i) on, by releases whose filters have `takes`.
 inductive Run (meaning : Nat → Filter) (takes : Event → Bool) (chain : List Event) (i : Index) :
     List Event → Index → Prop where
   | none : Run meaning takes chain i chain i
   | step (now : List Event) (j : Index) (c : Change) : Run meaning takes chain i now j →
-      (∀ d u, c = .window d u → ∀ e, takes e = true → (meaning d).takes e = true) →
+      (∀ d, c.release = some d → ∀ e, takes e = true → (meaning d).takes e = true) →
       Run meaning takes chain i now (act meaning now j c)
   | reorg (now other : List Event) (j : Index) (declared : Nat) (kept : Option Nat) :
       Run meaning takes chain i now j → Shared now other j kept →
+      (∀ e, takes e = true → (meaning declared).takes e = true) →
       Run meaning takes chain i other (act meaning other j (.recover declared kept))
 
 -- From the first claim, or from a row written before names were recorded.
@@ -324,28 +343,38 @@ inductive Kept (meaning : Nat → Filter) : List Event → Index → Prop where
 
 variable {meaning : Nat → Filter} {chain now : List Event} {i j : Index}
 
-theorem holdsRun {takes : Event → Bool} (holds : Holds chain takes i)
-    (run : Run meaning takes chain i now j) : Holds now takes j ∧ j.start = i.start := by
+-- A history that is full or published starts no later than what `takes` selects.
+def Early (takes : Event → Bool) (i : Index) : Prop :=
+  i.full = true ∨ i.published.isSome = true → ∀ e, takes e = true → i.start ≤ e.block
+
+theorem holdsRun {takes : Event → Bool} (holds : Holds chain takes i) (early : Early takes i)
+    (run : Run meaning takes chain i now j) : Holds now takes j ∧ Early takes j := by
   induction run with
-  | none => exact ⟨holds, rfl⟩
+  | none => exact ⟨holds, early⟩
   | step now j c _ reads ih => cases c with
-    | window d u => have := reads d u rfl; grind [act, Holds]
-    | recover d kept => cases kept <;> grind [act, Holds]
-    | _ => grind [act, Holds]
-  | reorg now other j declared kept _ shared ih => cases kept <;> grind [act, Holds, Shared]
+    | recover d kept =>
+      have := reads d rfl
+      cases kept <;> grind [act, Holds, Early, Filter.takes]
+    | claim d _ | window d _ | rebuild d _ _ =>
+      have := reads d rfl
+      grind [act, Holds, Early, Filter.takes, claimFull]
+    | _ => grind [act, Holds, Early]
+  | reorg now other j declared kept _ shared reads ih =>
+    cases kept <;> grind [act, Holds, Early, Shared, Filter.takes]
 
 theorem keptHolds (path : Kept meaning chain i) :
     (∀ p, i.published = some p → p ≤ i.next) ∧ ∀ name, i.name = some name →
-      Holds chain (meaning name).takes i ∧ (i.full = true → i.start ≤ (meaning name).start) := by
+      Holds chain (meaning name).takes i ∧
+        (i.full = true → ∀ e, (meaning name).takes e = true → i.start ≤ e.block) := by
   induction path with
-  | new chain declared asked => grind [Holds]
+  | new chain declared asked => grind [Holds, Filter.takes]
   | unnamed chain i none height => grind
   | reorg chain other i declared kept _ shared ih =>
-    cases kept <;> grind [act, Holds, Shared]
+    cases kept <;> grind [act, Holds, Shared, Filter.takes]
   | step chain i c _ careful ih =>
     cases c with
-    | recover d kept => cases kept <;> grind [act, Holds]
-    | _ => grind [act, Holds, claimName, Careful]
+    | recover d kept => cases kept <;> grind [act, Holds, Filter.takes]
+    | _ => grind [act, Holds, claimName, claimFull, Careful, Filter.takes]
 
 -- Take `declared` = the row's name and Run.none for a history as it stands, or
 -- a smaller filter and the changes since it took over.
@@ -357,12 +386,10 @@ theorem servedWhole (path : Kept meaning chain i) (full : i.full = true)
     (takes : (meaning declared).takes e = true) (upto : e.block < p) : e ∈ j.stored := by
   obtain ⟨height, names⟩ := keptHolds path
   obtain ⟨holds, first⟩ := names name named
-  obtain ⟨⟨whole, high⟩, same⟩ := holdsRun (takes := (meaning declared).takes)
-    ⟨fun e mem takes => holds.1 e mem (within e takes), height⟩ run
-  have := within e takes
-  have := first full
-  have := high p served
-  exact whole e mem takes (by grind [Filter.takes]) (by omega)
+  obtain ⟨⟨whole, high⟩, early⟩ := holdsRun (takes := (meaning declared).takes)
+    ⟨fun e mem takes => holds.1 e mem (within e takes), height⟩
+    (fun _ e takes => first full e (within e takes)) run
+  exact whole e mem takes (early (.inr (by simp [served])) e takes) (by have := high p served; omega)
 
 theorem gapReported (path : Kept meaning chain i) (full : i.full = true) {p declared : Nat}
     (served : i.published = some p) (e : Event) (mem : e ∈ chain)

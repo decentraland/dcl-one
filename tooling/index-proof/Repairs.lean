@@ -6,9 +6,12 @@
 --   matched each row it had to classify. reviewKept: no pass loses a
 --   classified row.
 --
+-- Waiting for #6268: the check that an endpoint keeps the logs of an archive
+--   window's first block, which the Sure below goes beyond.
+-- Waiting for #6259: the match of a registry row to a log by its block's time.
+--
 -- Assumed:
--- * a node returns every matching log of the blocks it has, so an archive
---   window has every log up to its end (Sure);
+-- * an archive window has every matching log up to its end (Sure);
 -- * while a marker is there, a release without the archive never stops exactly
 --   at the marker's block and hash with its count of rewinds (Sure);
 -- * an archive window is one step (Move). The last one of the bids commits its

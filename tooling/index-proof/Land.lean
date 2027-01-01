@@ -20,6 +20,8 @@ LAND rights: who owns a parcel or an estate, who may operate it, and which estat
   missing sender or transaction, both of them, from the same transfer at the same position. That
   no transfer of its window stays without them is the commit rule (`Fills`), not a result.
 
+Waiting for #6253: what a range that is read again checks and replaces (`checked` to `taken`).
+
 It models indexer.rs of services/catalyst/land-authz/src for one network and one pair of
 registries, with one writer at a time. An event is a row of authz_event, or an estate document
 of estate_data_event, which no fold reads. The log holds it as the chain has it (Genuine) if
@@ -29,8 +31,9 @@ is_approved, estate_token_id and updated_block/updated_log columns. Left out: x/
 estate_size, updated_time* and the timestamp repair. The assumptions about an endpoint are
 hypotheses:
 - reorgExact: the log up to the common block and the answers are complete for the new branch.
-- the replay (Honest): the logs it answers are the chain's, and a header it answers has the
-  bloom of its block. The indexer compares only the hash of a range's last header.
+- the replay (Honest): the logs it answers are the chain's, a header it answers has the bloom of
+  its block, and a block that it answers whole has every log that the walk reads. The indexer
+  checks the whole block against that bloom, and of the headers only the hash of a range's last.
 -/
 namespace Land
 open Market
@@ -264,36 +267,40 @@ theorem unique {log : Log} (sorted : Sorted log) {a b : Event} (ha : a ∈ log) 
   | nil => contradiction
   | cons x xs ih => simp only [Sorted, List.pairwise_cons] at ih sorted; grind
 
--- What a header's logsBloom holds: addresses, signatures and topics.
+-- What may_hold_walked_log looks for in a header's logsBloom: a registry and a
+-- walked signature (kind_topics: a transfer has any of three, a document any of two).
 inductive Item where
-  | registry (r : Registry) | signature (kind : Nat) | topic (word : Nat)
+  | registry (r : Registry) | signature (kind : Fin 8)
   deriving DecidableEq
 
--- The registry, the signature (kind_topics: a transfer has any of three, a
--- document any of two) and the indexed values that a row keeps.
-def indexed : Body → Registry × Nat × List Nat
-  | .transfer r t to => (r, 0, [t, to])
-  | .approval r t owner op => (r, 1, [t, owner, op])
-  | .updateOperator r t op => (r, 2, [t, op])
-  | .grant r .manager a op _ => (r, 3, [a, op])
-  | .grant r .all a op _ => (r, 4, [a, op])
-  | .addLand r estate l => (r, 5, [estate, l])
-  | .removeLand r estate l to => (r, 6, [estate, l, to])
-  | .document estate _ => (.estate, 7, [estate])
-
 def items (e : Event) : List Item :=
-  let (registry, kind, words) := indexed e.value.body
-  .registry registry :: .signature kind :: (words ++ e.value.sender.toList).map .topic
+  let (r, kind) : Registry × Fin 8 := match e.value.body with
+    | .transfer r .. => (r, 0)
+    | .approval r .. => (r, 1)
+    | .updateOperator r .. => (r, 2)
+    | .grant r .manager .. => (r, 3)
+    | .grant r .all .. => (r, 4)
+    | .addLand r .. => (r, 5)
+    | .removeLand r .. => (r, 6)
+    | .document .. => (.estate, 7)
+  [.registry r, .signature kind]
 
--- Unanswered::ruled_out. The topics count only for a registry with a log in the answer.
-def ruledOut (holds : Item → Bool) (served : Bool) (e : Event) : Bool :=
-  ((items e).take 2).any (!holds ·) || served && (items e).any (!holds ·)
+def mayHold (bloom : Item → Bool) : Bool :=
+  (bloom (.registry .land) || bloom (.registry .estate)) &&
+    (List.finRange 8).any fun kind => bloom (.signature kind)
 
--- One answered range: its last block, the header blooms read for it (none
--- when missing or unreadable) and the decoded logs.
+-- What is read of a block with an unanswered event: the bloom of its header, and
+-- its logs that the walk reads, none when whole_block does not take the answer
+-- for all of them.
+structure Block where
+  bloom : Item → Bool
+  logs : Option Log
+
+-- One answered range: its last block, the blocks read for it (none without a
+-- header that holds the answered logs) and the decoded logs.
 structure Range where
   upto : Nat
-  headers : Nat → Option (Item → Bool)
+  blocks : Nat → Option Block
   answer : Log
 
 -- authz_event with estate_data_event, the rights tables, last_block and folded_block.
@@ -305,12 +312,11 @@ structure State where
 
 def inside (s : State) (r : Range) (e : Event) : Bool := s.last < e.height && e.height ≤ r.upto
 
--- check_unanswered: a stored event of the range has a log at its position, or
--- its block's header rules it out.
+-- check_unanswered: a stored event of the range has a log at its position. If not,
+-- its block holds no walked log, or the answer has every one of that block.
 def checked (s : State) (r : Range) (e : Event) : Bool :=
-  !inside s r e || r.answer.any (pos · == pos e) || (r.headers e.height).any fun holds =>
-    ruledOut holds (r.answer.any fun u => u.height == e.height &&
-      (indexed u.value.body).1 == (indexed e.value.body).1) e
+  !inside s r e || r.answer.any (pos · == pos e) || (r.blocks e.height).any fun b =>
+    !mayHold b.bloom || b.logs.any fun all => all.all fun l => r.answer.any (pos · == pos l)
 
 -- drop_unanswered's comparison. A transaction either side lacks, or a sender
 -- the stored row lacks, is no difference.
@@ -566,28 +572,33 @@ def Genuine (chain : Log) (e : Event) :=
 -- What a replay takes from an endpoint. It may leave out any log.
 structure Honest (chain : Log) (r : Range) : Prop where
   logs : ∀ u ∈ r.answer, Genuine chain u
-  blooms : ∀ c ∈ chain, ∀ holds, r.headers c.height = some holds → ∀ i ∈ items c, holds i = true
+  blooms : ∀ c ∈ chain, ∀ b, r.blocks c.height = some b → ∀ i ∈ items c, b.bloom i = true
+  whole : ∀ c ∈ chain, ∀ b, r.blocks c.height = some b → ∀ all, b.logs = some all →
+    ∃ l ∈ all, pos l = pos c
 
 -- A range that leaves out a genuine stored event is refused.
 theorem omissionRefused {chain : Log} {s : State} {r : Range} (honest : Honest chain r)
     {e : Event} (stored : e ∈ s.log) (genuine : Genuine chain e) (within : inside s r e = true)
     (omitted : ∀ u ∈ r.answer, pos u ≠ pos e) : ¬Fits s r := by
   intro ⟨_, _, _, all⟩
-  obtain ⟨c, hc, eq, sender⟩ := genuine
+  obtain ⟨c, hc, eq, _⟩ := genuine
   have height : c.height = e.height := congrArg (·.height) eq
-  have sub : ∀ i ∈ items e, i ∈ items c := by
-    intro i
-    simp only [items, (bareEq.mp eq).2]
-    rcases sender with h | h <;> grind
-  have none_ : ∀ holds, r.headers e.height = some holds → ∀ i ∈ items e, holds i = true :=
-    fun holds h i hi => honest.blooms c hc holds (height ▸ h) i (sub i hi)
+  have at_ : pos c = pos e := (bareEq.mp eq).1
   have := all e stored
   simp only [checked, within, Bool.not_true, Bool.false_or, Bool.or_eq_true, List.any_eq_true,
-    beq_iff_eq, Option.any_eq_true, ruledOut, Bool.and_eq_true, Bool.not_eq_true'] at this
-  rcases this with ⟨u, hu, h⟩ | ⟨holds, h, ⟨i, hi, no⟩ | ⟨_, i, hi, no⟩⟩
+    beq_iff_eq, Option.any_eq_true, Bool.not_eq_true', List.all_eq_true] at this
+  rcases this with ⟨u, hu, h⟩ | ⟨b, hb, none_ | ⟨logs, hl, answered⟩⟩
   · exact omitted u hu h
-  · exact absurd (none_ holds h i (List.mem_of_mem_take hi)) (by simp [no])
-  · exact absurd (none_ holds h i hi) (by simp [no])
+  · obtain ⟨r, kind, both⟩ : ∃ r kind, items c = [.registry r, .signature kind] := ⟨_, _, rfl⟩
+    have holds := honest.blooms c hc b (height ▸ hb)
+    simp only [both, List.forall_mem_cons] at holds
+    have : mayHold b.bloom = true := by
+      simp only [mayHold, Bool.and_eq_true, Bool.or_eq_true, List.any_eq_true]
+      exact ⟨by cases r <;> simp [holds.1], kind, List.mem_finRange _, holds.2.1⟩
+    simp [this] at none_
+  · obtain ⟨l, mem, same_⟩ := honest.whole c hc b (height ▸ hb) logs hl
+    obtain ⟨u, hu, h⟩ := answered l mem
+    exact omitted u hu (h.trans (same_.trans at_))
 
 -- No run of ranges loses a genuine stored event. A run has no rewind.
 theorem nothingLost {start : Nat} {chain : Log} {s t : State} (path : Reachable start s)
@@ -710,9 +721,10 @@ theorem stillPublished : let s := indexed [sale 1 1, sale 5 2] 5
     (rights (fold t.folded t.rows t.log)).1 = none ∧
     (rights (fold none nothing t.log)).1 = some 1 := by decide
 
--- The bloom of a block that holds these events and no others.
-def bloomOf (chain : Log) (block : Nat) : Option (Item → Bool) :=
-  some fun i => chain.any fun c => c.height == block && (items c).contains i
+-- What is read of a block that holds these events and no others.
+def blockOf (chain : Log) (block : Nat) : Option Block :=
+  let logs := chain.filter (·.height == block)
+  some ⟨fun i => logs.any fun c => (items c).contains i, some logs⟩
 
 -- Deleting the stored events of a range and writing back what was answered: an
 -- endpoint without the second sale gives the parcel back to its former owner.
@@ -721,17 +733,22 @@ def replaced (s : State) (r : Range) : State :=
 
 theorem formerOwner : let chain := [sale 1 1, sale 5 2]
     let s := begin (indexed chain 5) 3
-    let r : Range := ⟨5, bloomOf chain, []⟩
+    let r : Range := ⟨5, blockOf chain, []⟩
     next (replaced s r) = some 1 ∧ ¬Fits s r := by decide
 
--- Without either assumption on the endpoint: a header with a false bloom, and
--- an answer that leaves out a sale the log does not hold.
+-- Without each assumption on the endpoint: a header with a false bloom, a block read
+-- as whole without its sale, and an answer without a sale that the log does not hold.
 theorem falseBloom : let s := begin (indexed [sale 1 1, sale 5 2] 5) 3
-    let r : Range := ⟨5, fun _ => some fun _ => false, []⟩
+    let r : Range := ⟨5, fun _ => some ⟨fun _ => false, none⟩, []⟩
+    Fits s r ∧ next (taken s r) = some 1 := by decide
+
+theorem partBlock : let chain := [sale 1 1, sale 5 2]
+    let s := begin (indexed chain 5) 3
+    let r : Range := ⟨5, fun n => (blockOf chain n).map fun b => {b with logs := some []}, []⟩
     Fits s r ∧ next (taken s r) = some 1 := by decide
 
 theorem unstored : let s := begin (indexed [sale 1 1] 5) 3
-    let r : Range := ⟨5, bloomOf [sale 1 1, sale 5 2], []⟩
+    let r : Range := ⟨5, blockOf [sale 1 1, sale 5 2], []⟩
     Fits s r ∧ next (taken s r) = some 1 := by decide
 
 end Without
@@ -750,4 +767,5 @@ end Land
 #print axioms Land.Without.stillPublished
 #print axioms Land.Without.formerOwner
 #print axioms Land.Without.falseBloom
+#print axioms Land.Without.partBlock
 #print axioms Land.Without.unstored

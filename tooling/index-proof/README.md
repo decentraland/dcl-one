@@ -312,26 +312,47 @@ Regenerate the fixture after reviewing the accounting model and running
 These models mirror SQL and Rust by hand. Each file starts with its theorems
 in one sentence each, followed by its assumptions. The theorems speak about
 the model. The case tables tie it to the code: Lean generates a table, and a
-Rust test runs each row through the production functions, on PostgreSQL where
+Rust test runs its rows through the production functions, on PostgreSQL where
 they are SQL. Counterexamples show the main weaker rules failing. A model
 without a table is not compared with the code by a test.
 
-| Model | What it proves | Table |
+Part of these models describes open pull requests. Each file names the part,
+and the last column here names the pull request, until `main` has its code.
+
+| Model | What it proves | Waiting for |
 |---|---|---|
-| [Price.lean](Price.lean) | The price of each use of a signed credit, and that the total does not depend on the order in which uses are found when each has a price | [price_cases.txt](../../services/catalyst/shop/src/credits/price_cases.txt) |
-| [Debt.lean](Debt.lean) | A settlement keeps `balance - held - owed`, so what a wallet owes is what later passes debit | |
-| [Wallet.lean](Wallet.lean) | A pledge is granted only within the balance less holds and debts, and the balance never goes below zero. Once the index has read every use up to its block, every use is settled and no headroom is unpaid, the uses cost at most what was topped up, money charged back later included | [wallet_cases.txt](../../services/catalyst/shop/src/credits/wallet_cases.txt) |
-| [WalletPasses.lean](WalletPasses.lean) | Every pass of the usage index starts below every unsettled use, if a use found late is within the last 128 blocks up to the cursor | |
-| [Rentals.lean](Rentals.lean) | For a listing whose status agrees with the log before a window, the fold of the window writes what a full fold writes, and a refresh leaves that status alone. A listing created during a fold is refused or followed. Rewinds are outside | [verdict_cases.txt](../../services/catalyst/shop/src/rentals/verdict_cases.txt) |
-| [Land.lean](Land.lean) | Incremental and full folds agree with the registries' rule. A replay that no rewind interrupts refuses an answer that leaves out a stored event of the chain. It returns no token to an earlier owner if the stored log outside the replayed blocks matches the chain | [land_cases.txt](../../services/catalyst/land-authz/src/tests/land_cases.txt) |
-| [Sources.lean](Sources.lean) | A cursor moves only past blocks whose matching logs are stored. A publication names the filter it was read with | |
-| [Repairs.lean](Repairs.lean) | A repair of old bids and Estates completes only after every old block was read, and the registry repair only after a log matched each row | [archive_marker_cases.txt](../../services/catalyst/shop/src/market/archive_marker_cases.txt) |
+| [Price.lean](Price.lean) | The price of each use of a signed credit at the share its terms had then, and that the total does not depend on the order in which uses are found when each has a price | #6384, #6414 |
+| [Debt.lean](Debt.lean) | A settlement keeps `balance - held - owed`, so what a wallet owes is what later passes debit | #6384, #6414 |
+| [Wallet.lean](Wallet.lean) | A pledge is granted only within the balance less holds and debts, and the balance never goes below zero. Once the index has read every use up to its block, every use is settled and no headroom is unpaid, the uses cost at most what was topped up, money charged back later included | #6384, #6414 |
+| [WalletPasses.lean](WalletPasses.lean) | Every pass of the usage index starts below every unsettled use, if a use found late is within the last 128 blocks up to the cursor and no pass ends more than 128 blocks below the last fold | #6384 |
+| [Rentals.lean](Rentals.lean) | For a listing whose status agrees with the log before a window, the fold of the window writes what a full fold writes, and a refresh leaves that status alone. A rent that the index has yet to reach stays. A listing created during a fold is refused or followed | #6269, #6385, #6399 |
+| [Land.lean](Land.lean) | Incremental and full folds agree with the registries' rule. A replay that no rewind interrupts refuses an answer that leaves out a stored event of the chain. It returns no token to an earlier owner if the stored log outside the replayed blocks matches the chain | #6253 |
+| [Sources.lean](Sources.lean) | A cursor moves only past blocks whose matching logs are stored. A published full history holds every log of the filter its row names, if no release with a smaller filter wrote to it since | #6252, #6271 |
+| [Repairs.lean](Repairs.lean) | A repair of old bids and Estates completes only after every old block was read, and the registry repair only after a log matched each row | #6259, #6268 |
+
+The Rust tests assert these counts. A row waits when its inputs need the code
+of an open pull request.
+
+| Table | Rows | Run | Waiting |
+|---|---|---|---|
+| [price_cases.txt](../../services/catalyst/shop/src/credits/price_cases.txt) | 340 | 337 | 3 for #6414 |
+| [wallet_cases.txt](../../services/catalyst/shop/src/credits/wallet_cases.txt), for Wallet, Debt and WalletPasses | 661 | 380 | 279 for #6384, 2 for #6414 |
+| [verdict_cases.txt](../../services/catalyst/shop/src/rentals/verdict_cases.txt), full and incremental folds | 734 | 539 | 195 for #6399 |
+| The same, the log of one listing | 734 | 481 | 253 for #6399 |
+| The same, a refresh, and a new listing | 734 | 0 | 734 for #6385 and for #6269 |
+| [land_cases.txt](../../services/catalyst/land-authz/src/tests/land_cases.txt), folds and rewinds without replays | 311 | 311 | |
+| [archive_marker_cases.txt](../../services/catalyst/shop/src/market/archive_marker_cases.txt), the marker of the bid history | 137 | 137 | |
+
+No test compares the marker of the Estate repair, the registry repair, a
+replay of LAND or anything in Sources with its model.
 
 What they take for granted:
 
 * A node returns every matching log of the blocks it has, on one branch
   during a batch.
 * The locks and snapshots of PostgreSQL are stated as steps of the models.
+* A credit's value, expiry and contract never change after it is signed. Its
+  share can only rise, and each use has the share of its time.
 * Rental dates, tenants and prices, LAND coordinates and mint records, and
   the marketplace contracts are outside them.
 
