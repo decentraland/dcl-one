@@ -6,10 +6,10 @@ import { polygonAmoy, sepolia } from "viem/chains";
 import { CASES } from "./cases.mts";
 import type { Context, Person } from "./scenarios.mts";
 import { untraced } from "./evidence.mts";
-import { fakeCredits, fakeRelay, realRelay, restage, seesCredits, seesOwner, stage, stagePrice } from "./stage.mts";
+import { fakeCredits, fakeRelay, realRelay, restage, seesAsCreator, seesCredits, seesOwner, stage, stagePrice } from "./stage.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 import { AMOY_CREDITS_MANAGER, AMOY_MANA, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MARKETPLACES } from "./contracts.mts";
-import { lastOf, listsUntil, previewListing, showStaged, stagedTrade, TYPES } from "./staged.mts";
+import { lastOf, listsUntil, previewListing, showRental, showStaged, stagedTrade, TYPES } from "./staged.mts";
 import { MARKETPLACE } from "./stops.mts";
 
 const key = generatePrivateKey();
@@ -31,10 +31,10 @@ function fakePage(site: (url: URL) => unknown) {
       if (!matches(url)) continue;
       let said: { json: unknown } | undefined;
       let on = false;
-      const real = (at: string) => ({ ok: () => true, json: async () => structuredClone(site(new URL(at))) });
+      const real = (at: string) => ({ ok: () => true, json: async () => structuredClone(site(new URL(at))), text: async () => JSON.stringify(site(new URL(at))) });
       await handler({
         request: () => ({ url: () => url.href, method: () => (body ? "POST" : "GET"), postDataJSON: () => body }),
-        fetch: async (o?: { url: string }) => real(o?.url ?? url.href), fallback: async () => void (on = true), abort: async () => {}, fulfill: async (r: { json: unknown }) => void (said = r),
+        fetch: async (o?: { url: string }) => real(o?.url ?? url.href), fallback: async () => void (on = true), abort: async () => {}, fulfill: async (r: { json?: unknown; body?: string }) => void (said = { json: r.body ? JSON.parse(r.body) : r.json }),
       });
       if (!on) return said?.json;
     }
@@ -258,6 +258,47 @@ describe("a token that the page sees someone else hold", () => {
     const { page, ask } = fakePage(site);
     await showStaged(page, { ...(await stagedTrade(c, "listing", x, token, "1")), owner: HOLDER });
     await seen(ask);
+  });
+  it("is that too once it is for rent, whoever really holds it", async () => {
+    const { page, ask } = fakePage(site);
+    await seesOwner({ name: "A", page, wallet: { holds: true, reads: [] } } as never, AMOY, token, HOLDER);
+    await showRental(page, { id: "r", status: "open", contractAddress: token.contract, tokenId: token.tokenId } as never);
+    await seen(ask);
+    const { data } = await ask(`/shop-api/v1/nfts?tokenId=${token.tokenId}`);
+    assert.deepEqual([data[0].rental.id, data[0].nft.openRentalId], ["r", "r"]);
+  });
+});
+
+describe("what a creator made, seen as another account's", () => {
+  const [MAKER, HOLDER, OWNER] = ["c", "d", "e"].map(digit => `0x${digit.repeat(40)}`) as [Hex, Hex, Hex];
+  const site = (url: URL) => ({ asked: url.href, creator: MAKER });
+  const staged = async () => {
+    const { page, ask } = fakePage(site);
+    const read: string[] = [];
+    await seesAsCreator({ name: "A", address: HOLDER, page, wallet: { holds: true } } as never, MAKER, async (list, search) => (read.push(list + search), { ok: true, data: [{ eth_address: MAKER }] }));
+    return { ask, read };
+  };
+  it("asks the site for the creator's, and answers it as the account's", async () => {
+    const { ask } = await staged();
+    for (const path of [`/shop-api/v1/collections?creator=${HOLDER}&first=1`, `/shop-api/v3/catalog/items?creator=${HOLDER}`, `/shop-api/v1/coupons?signer=${HOLDER}`]) {
+      const answer = await ask(path);
+      assert.equal(answer.creator, HOLDER);
+      assert.ok(answer.asked.includes(HOLDER), "what the page reads names the account alone");
+    }
+  });
+  it("takes the Builder's lists from the creator's own reading", async () => {
+    const { ask, read } = await staged();
+    assert.deepEqual(await ask(`/builder-api/v1/${HOLDER}/collections?is_published=true`), { ok: true, data: [{ eth_address: HOLDER }] });
+    assert.deepEqual(read, ["collections?is_published=true"]);
+  });
+  it("leaves every other account and answer as they are", async () => {
+    const { ask, read } = await staged();
+    assert.equal((await ask(`/shop-api/v1/collections?creator=${OWNER}`)).creator, MAKER);
+    assert.equal((await ask(`/shop-api/v1/sales?seller=${HOLDER}`)).creator, MAKER);
+    assert.deepEqual(read, []);
+  });
+  it("is refused where the wallet could send", async () => {
+    await assert.rejects(seesAsCreator({ wallet: { holds: false } } as never, MAKER, async () => ({})), /sends nothing/);
   });
 });
 
