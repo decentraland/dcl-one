@@ -4,7 +4,7 @@
 //! retry can help. It knows nothing of Bevy, the driver or the handshake, and its times are `f64`
 //! seconds on the caller's clock, so a test drives it without an app.
 //!
-//! Every wait is scaled by a random factor within a fifth either way ([`JITTER`]). Clients that
+//! Every wait is scaled by [`random_jitter`], within a fifth either way. Clients that
 //! fail together, every client of a restarting server or many behind one address, would otherwise
 //! come back at the same instant: the servers' pre-auth caps refuse the excess, and the refusal's
 //! floor sends every refused client back at the same instant again.
@@ -15,15 +15,10 @@
 //! retried. A scene listener also retries a rejected announcement (codes 15, 16 and 19): by the
 //! next attempt the scenes it hosts, or the limits the server applies to it, may have changed.
 
-use rand::Rng as _;
+use common::jitter::random_jitter;
 
 use super::transport::PulseDisconnect;
 
-/// How far a wait strays from its length, either way, at random. The Pulse server's contract
-/// (decentraland/Pulse `docs/hardening.md`, "Client recovery") calls jitter mandatory on the
-/// pre-auth refusals (codes 7 and 8); every wait takes it, since a restart sends every client back
-/// at once whatever its reason.
-pub const JITTER: f64 = 0.2;
 /// The wait after a connection that had been accepted drops with no reason, a graceful close, an
 /// auth timeout or an auth failure.
 pub const DEFAULT_RETRY_DELAY: f64 = 3.0;
@@ -83,8 +78,10 @@ pub struct ReconnectPolicy {
     /// Scene-listener refusals (code 18) since the last acceptance or reset. They wait on a
     /// sequence of their own, which no other failure advances or restarts.
     listener_refusals: u32,
-    /// The factor each wait is scaled by, within `1 ± JITTER`: drawn at random, or pinned by a
-    /// test.
+    /// The factor each wait is scaled by: drawn at random, or pinned by a test. The Pulse server's
+    /// contract (decentraland/Pulse `docs/hardening.md`, "Client recovery") calls jitter mandatory
+    /// on the pre-auth refusals (codes 7 and 8); every wait takes it, since a restart sends every
+    /// client back at once whatever its reason.
     jitter: fn() -> f64,
 }
 
@@ -191,11 +188,6 @@ impl ReconnectPolicy {
     fn jittered(&self, wait: f64) -> f64 {
         wait * (self.jitter)()
     }
-}
-
-/// A factor drawn uniformly from `1 - JITTER` to `1 + JITTER`.
-pub(crate) fn random_jitter() -> f64 {
-    rand::thread_rng().gen_range(1.0 - JITTER..=1.0 + JITTER)
 }
 
 /// The `step`th wait of a sequence that starts at `start`, doubles with each step and stops at

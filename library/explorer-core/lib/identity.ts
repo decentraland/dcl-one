@@ -77,3 +77,14 @@ export function splitName(label: string): { base: string; tag: string } {
   const i = label.indexOf('#')
   return i >= 0 ? { base: label.slice(0, i), tag: label.slice(i) } : { base: label, tag: '' }
 }
+
+/** Whether a label has more than the tag: a player without a name reaches the HUD as "#a1b2" too. */
+export function hasName(label: string): boolean {
+  return splitName(label).base.trim() !== ''
+}
+
+/** A player's name without its tag, or their short address while no name is known. */
+export function nameOrAddress(profile: { name: string } | undefined, address: string): string {
+  const name = profile?.name ?? ''
+  return hasName(name) ? splitName(name).base : shortAddr(address)
+}

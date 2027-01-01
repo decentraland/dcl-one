@@ -53,13 +53,21 @@ const nativeClose = HTMLDialogElement.prototype.close;
 
 describe("DeleteAccount", () => {
   let fetchMock: Mock<typeof fetch>;
+  let segment: Array<Record<string, any>>;
   let client: QueryClient;
   let user: ReturnType<typeof userEvent.setup>;
   let onSignOut: Mock<() => void>;
 
   beforeEach(() => {
     fetchMock = vi.fn<typeof fetch>();
-    vi.stubGlobal("fetch", fetchMock);
+    segment = [];
+    // The page's own session lookup and what leaves for Segment are answered apart from the deletion's request.
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      if (url === "/internal/session") return Promise.resolve(Response.json({ sid: "sid-example", userId: ADDRESS, segmentWriteKey: "sites-key-example" }));
+      if (!url.startsWith("https://api.segment.io/")) return fetchMock(url, init);
+      segment.push(JSON.parse(init!.body as string));
+      return Promise.resolve(new Response(null, { status: 200 }));
+    });
     client = new QueryClient();
     user = userEvent.setup();
     onSignOut = vi.fn<() => void>();
@@ -79,6 +87,7 @@ describe("DeleteAccount", () => {
     HTMLDialogElement.prototype.showModal = nativeShowModal;
     HTMLDialogElement.prototype.close = nativeClose;
     client.clear();
+    delete (window as { __DCL_PUBLIC__?: unknown }).__DCL_PUBLIC__;
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     vi.resetAllMocks();
@@ -190,6 +199,16 @@ describe("DeleteAccount", () => {
           expect(fetchMock).toHaveBeenCalledWith("/auth-api/accounts", { method: "DELETE", headers: { "x-identity-metadata": "signed" } });
           expect(response.body!.cancel).toHaveBeenCalledOnce();
         });
+
+        it("should send the request and its success with the wallet only as userId", async () => {
+          await confirm();
+          await waitFor(() => expect(onSignOut).toHaveBeenCalledOnce());
+          await waitFor(() => expect(segment.map((message) => message.event)).toEqual(["Delete Account Request", "Delete Account Success"]));
+          for (const message of segment) {
+            expect(message).toMatchObject({ type: "track", writeKey: "sites-key-example", anonymousId: "sid-example", userId: ADDRESS });
+            expect(JSON.stringify(message.properties)).not.toContain(ADDRESS);
+          }
+        });
       });
 
       describe("and the connection drops during deletion", () => {
@@ -201,6 +220,13 @@ describe("DeleteAccount", () => {
           await confirm();
           expect((await within(dialog).findByRole("alert")).textContent).toContain(copy.unknown);
           expect(onSignOut).not.toHaveBeenCalled();
+        });
+
+        it("should send the request and its failure with the message the member is shown", async () => {
+          await confirm();
+          await waitFor(() => expect(segment.map((message) => message.event)).toEqual(["Delete Account Request", "Delete Account Failure"]));
+          expect(segment[1]!.properties.error).toBe(copy.unknown);
+          expect(segment[1]).toMatchObject({ anonymousId: "sid-example", userId: ADDRESS });
         });
       });
 

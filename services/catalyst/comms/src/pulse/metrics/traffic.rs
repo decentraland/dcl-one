@@ -16,6 +16,7 @@ const RECEIVED_PACKETS: &str = "pulse_transport_received_packets_total";
 const SENT_BYTES: &str = "pulse_transport_sent_bytes_total";
 const SENT_PACKETS: &str = "pulse_transport_sent_packets_total";
 const SEND_FAILURES: &str = "pulse_transport_send_failures_total";
+const BACKLOGGED: &str = "pulse_backlogged_disconnects_total";
 const DRAIN_CYCLE: &str = "pulse_outgoing_drain_cycle_seconds";
 const MESSAGES_RECEIVED: &str = "pulse_messages_received_total";
 const MESSAGES_SENT: &str = "pulse_messages_sent_total";
@@ -302,15 +303,16 @@ impl Default for TrafficTallies {
     }
 }
 
-/// Positions in `wt_seen`: sent bytes, sent packets, then one per [`SendFailure`] the
-/// WebTransport host counts.
+/// Positions in `wt_seen`: sent bytes, sent packets, one per [`SendFailure`] the WebTransport host
+/// counts, and the sessions it closed for their queue.
 const WT_SENT_BYTES: usize = 0;
 const WT_SENT_PACKETS: usize = 1;
 const WT_REJECTED: usize = 2;
 const WT_UNKNOWN_PEER: usize = 3;
 const WT_HOST_STOPPED: usize = 4;
+const WT_BACKLOGGED: usize = 5;
 /// Cumulative WebTransport counters read for their deltas: see [`wt_totals`].
-const WT_TOTALS: usize = WT_HOST_STOPPED + 1;
+const WT_TOTALS: usize = WT_BACKLOGGED + 1;
 
 fn wt_totals(host: &WtMetrics) -> [u64; WT_TOTALS] {
     let mut totals = [0; WT_TOTALS];
@@ -322,6 +324,7 @@ fn wt_totals(host: &WtMetrics) -> [u64; WT_TOTALS] {
         .saturating_add(host.stream_write_failures.load(Ordering::Relaxed));
     totals[WT_UNKNOWN_PEER] = host.send_failures_unknown_peer.load(Ordering::Relaxed);
     totals[WT_HOST_STOPPED] = host.send_failures_host_stopped.load(Ordering::Relaxed);
+    totals[WT_BACKLOGGED] = host.sessions_backlogged.load(Ordering::Relaxed);
     totals
 }
 
@@ -391,6 +394,7 @@ impl TrafficTallies {
         add(SENT_PACKETS, Transport::Enet, enet.sent_packets);
         add_failure(Transport::Enet, SendFailure::Rejected, enet.rejected);
         add_failure(Transport::Enet, SendFailure::WouldBlock, enet.would_block);
+        add(BACKLOGGED, Transport::Enet, enet.backlogged);
 
         if !self.server_drains.is_empty() {
             let cycle = histogram!(DRAIN_CYCLE, "loop" => DrainLoop::Server.label());
@@ -409,6 +413,7 @@ impl TrafficTallies {
         add_failure(web, SendFailure::Rejected, deltas[WT_REJECTED]);
         add_failure(web, SendFailure::UnknownPeer, deltas[WT_UNKNOWN_PEER]);
         add_failure(web, SendFailure::HostStopped, deltas[WT_HOST_STOPPED]);
+        add(BACKLOGGED, web, deltas[WT_BACKLOGGED]);
 
         wt.take_drain_samples(&mut self.wt_drains);
         if !self.wt_drains.is_empty() {
@@ -470,6 +475,13 @@ pub const FAMILIES: &[Descriptor] = &[
         Some(Unit::Count),
         &["transport", "kind"],
     ),
+    Descriptor::counter(
+        BACKLOGGED,
+        "Peers disconnected because the reliable packets waiting for them passed a limit, by \
+         transport.",
+        Some(Unit::Count),
+        &["transport"],
+    ),
     Descriptor::histogram(
         DRAIN_CYCLE,
         "Time to drain outgoing messages to a transport, by loop: the server's outbox flush or \
@@ -515,7 +527,13 @@ pub const FAMILIES: &[Descriptor] = &[
 /// Makes every series of this module render at zero from process start.
 pub fn register_series() {
     for transport in Transport::ALL {
-        for family in [RECEIVED_BYTES, RECEIVED_PACKETS, SENT_BYTES, SENT_PACKETS] {
+        for family in [
+            RECEIVED_BYTES,
+            RECEIVED_PACKETS,
+            SENT_BYTES,
+            SENT_PACKETS,
+            BACKLOGGED,
+        ] {
             let _ = counter!(family, "transport" => transport.label());
         }
         for kind in SendFailure::ALL {

@@ -518,7 +518,7 @@ pub async fn create_event(
         &signer,
         &signer,
         &state.settings,
-        Some(&state.places),
+        Some(&state),
         !has_custom_url,
     )
     .await?;
@@ -1157,6 +1157,7 @@ async fn update_event(
         Some(&before),
         &state.settings.events_base_url,
         Some(&state.places),
+        state.denylist(),
     )
     .await?;
     if flag(&raw, "world") && is_falsy(raw.get("image")) {

@@ -62,6 +62,8 @@ export const CALLS = parseAbi([
   "function cancelBid(address nft, uint256 tokenId)",
   "function executeOrder(address nft, uint256 tokenId, uint256 price)",
   "function accept(Trade[] trades)",
+  "struct Coupon { bytes signature; Checks checks; address couponAddress; bytes data; bytes callerData; }",
+  "function acceptWithCoupon(Trade[] trades, Coupon[] coupons)",
   "function cancelSignature(Trade[] trades)",
   "function buy(ItemToBuy[] items)",
   "function useCredits(UseCreditsArgs args)",
@@ -73,6 +75,7 @@ export const CALLS = parseAbi([
   "function bumpAssetIndex(address _contractAddress, uint256 _tokenId)",
   "function claim(address[] _contractAddresses, uint256[] _tokenIds)",
   "function register(string _name, address _beneficiary)",
+  "function reclaim(uint256 tokenId, address owner)",
 ]);
 
 /** Another contract's, of the same name as one of the marketplace's: `callIn` calls it `endDiscounts`. */
@@ -182,6 +185,8 @@ function callWords(contract: unknown, call: Asked["call"], at: Place): string {
       return `to claim back ${(second as bigint[]).map((id, n) => tokenWords((first as string[])[n], id)).join(" and ")}`;
     case "register":
       return `to register the NAME “${first}”`;
+    case "reclaim":
+      return `to hand over the record of ${tokenWords(contract, first as bigint)}`;
     default:
       return `to call ${contractName(contract)}`;
   }
