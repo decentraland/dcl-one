@@ -15,8 +15,7 @@ import type { Lifetime } from "./stack-life.mts";
 import type { Rpc } from "./stack-store.mts";
 
 export const relayPath = "/transactions-api/v1/transactions";
-// Headroom over the relay's declared limits on the pinned fork (see README).
-const gas = [130_000n, 460_000n];
+import { planFor, storeStep } from "./stack-plan.mts";
 const feeCap = 1_250_000_000n;
 const view = parseAbi([
   "function balanceOf(address) view returns (uint256)",
@@ -41,9 +40,9 @@ export function terms(buyer: Hex, collection: Hex): Terms {
 }
 
 async function expected(t: Terms, step: number) {
-  check(step === 0 || step === 1);
-  const asset = step ? "store" : "mana";
-  const data = await exactCall(t, step ? "buy" : "store", "0x");
+  const { action } = storeStep(step);
+  const asset = action === "buy" ? "store" : "mana";
+  const data = await exactCall(t, action, "0x");
   const target = contracts(t)[asset];
   const typed = envelope(t, asset, data, false);
   check(isDeepStrictEqual(typed.domain, {
@@ -96,11 +95,11 @@ export async function inspect(raw: Hex, relay: Hex, t: Terms, step: number, sig:
   check(tx.type === "eip1559" || tx.type === "legacy");
   const price = tx.type === "legacy" ? tx.gasPrice : tx.maxFeePerGas;
   check(tx.type === "legacy" || (!("accessList" in tx && tx.accessList?.length) && tx.maxPriorityFeePerGas! <= price!));
-  check(tx.chainId === 80002 && tx.nonce === step && !tx.value && tx.gas && tx.gas <= gas[step] &&
+  check(tx.chainId === 80002 && tx.nonce === step && !tx.value && tx.gas && tx.gas <= storeStep(step).cap &&
     price && price <= feeCap && tx.r && tx.s && serializeTransaction(tx) === raw);
   check(await recoverTransactionAddress({ serializedTransaction: raw as TransactionSerialized }) === relay);
   const { target, typed, data } = await expected(t, step);
-  check(tx.to?.toLowerCase() === target.toLowerCase() && tx.data === relayData(t.account, data, sig, false));
+  check(tx.to?.toLowerCase() === target.toLowerCase() && tx.data === relayData(t.account, data, sig, storeStep(step).packed));
   check(await verifyTypedData({ ...typed, primaryType: "MetaTransaction", address: t.account, ...proof }));
   return { hash: keccak256(raw), price, limit: tx.gas, to: target.toLowerCase(), data: tx.data };
 }
@@ -178,6 +177,7 @@ async function exchange(port: number, ca: Buffer, body?: unknown) {
 }
 
 export async function writeGate(life: Lifetime, lane: Lane) {
+  const plan = planFor(lane.buying ? "UC-01a" : "--prove-relay");
   const t = terms(lane.buyer.address, lane.collection);
   const ticket = randomBytes(32).toString("hex");
   let step = 0, phase = "ready";
@@ -209,7 +209,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
       await lane.verify();
       live("checking");
       phase = "reserved";
-      if (step === 1) close();
+      if (step + 1 === plan.length) close();
       const journal = lane.root + "/relay-" + step;
       writeFileSync(journal, tx.hash + "\n", { mode: 0o600, flag: "wx", flush: true });
       check(await lane.send(raw) === tx.hash);
@@ -243,12 +243,12 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     const { target, typed, data } = await expected(t, step);
     const { from, to } = params ? await browserIntent(t, step, params) : { from: t.account, to: target };
     const before = await snapshot(lane, step);
-    check(before.balance >= gas[step] * feeCap);
+    check(before.balance >= plan[step].cap * feeCap);
     await lane.verify();
     live("checking request");
     sig = await lane.buyer.signTypedData({ ...typed, primaryType: "MetaTransaction" });
     live("checking request");
-    posted = { transactionData: { from, params: [to, relayData(t.account, data, sig, false)] } };
+    posted = { transactionData: { from, params: [to, relayData(t.account, data, sig, plan[step].packed)] } };
     phase = "signed";
     return sig;
   }
@@ -256,7 +256,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     live("mined");
     check(confirmed && isDeepStrictEqual(reply, { ok: true, txHash: confirmed }));
     relay.push({ hash: confirmed });
-    phase = ++step === 2 ? "done" : "ready";
+    phase = ++step === plan.length ? "done" : "ready";
   }
   return {
     port: bound.port, ticket, refuse, relay,
@@ -270,7 +270,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
       try { check(lane.buying); accept(body); }
       catch (error) { refuse(); throw error; }
     },
-    complete() { live("done"); check(costs.length === 2 && relay.length === 2); return costs; },
+    complete() { live("done"); check(costs.length === plan.length && relay.length === plan.length); return costs; },
     admit(body: unknown) {
       try {
         live("signed");
@@ -284,7 +284,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
         check(!lane.buying);
         live("ready");
         const ca = readFileSync(lane.root + "/cert");
-        for (let i = 0; i < 2; i++) {
+        for (let i = 0; i < plan.length; i++) {
           await sign(port);
           accept(await exchange(port, ca, posted));
         }
