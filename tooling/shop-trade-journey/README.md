@@ -944,8 +944,11 @@ These checks need more pinned state than the purchase cache contains. The
 `prepare-cache.mts amoy "$CACHE" --trades` command cover only the code, balance
 and nonce of MarketplaceV5 and RoyaltiesManager. The command accepts one
 keyless provider on standard input and checks the pin before and after the
-reads. A missing slot stops the offline run. Full fork coverage and the gas
-measurement are pending.
+reads. The separate `--trade-slots` option on both commands requires those
+account reads to be present. It adds seven fixed MarketplaceV5 slots at the
+same block for the signature index, pause flag, reentrancy guard, fee collector,
+fee rate, royalty resolver and royalty rate. A missing slot stops the offline
+run. Full fork coverage and the gas measurement are pending.
 
 Setup issues one copy to A and grants the marketplace permission to transfer
 that copy and spend B's MANA. Both accounts end setup with nonce 1 and zero

@@ -1,7 +1,7 @@
 import { readFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { tradeEndpoint, tradeExtension } from "./lib/stack-trade-cache.mts";
+import { tradeEndpoint, tradeExtension, tradeReads } from "./lib/stack-trade-cache.mts";
 import { pins, openCache, cacheFolder, checked, digest, header, matchBlock, validate, type Read } from "./lib/stack-cache.mts";
 
 // Only local labels and numeric status codes may reach stderr.
@@ -9,7 +9,8 @@ let failure = "Cache preparation refused or incomplete";
 
 async function prepare() {
   const [, , net, path] = process.argv;
-  const trades = net === "amoy" && process.argv[4] === "--trades";
+  const slots = process.argv[4] === "--trade-slots";
+  const trades = net === "amoy" && (slots || process.argv[4] === "--trades");
   if ((net !== "amoy" && net !== "sepolia") || !path || process.argv.length !== (trades ? 5 : 4) || process.execArgv.length ||
       Object.keys(process.env).some(k => k !== "__CF_USER_TEXT_ENCODING") || process.stdin.isTTY) throw Error();
   const stage = (step: string) => { if (trades) failure = "Cache preparation failed at " + step; };
@@ -60,7 +61,7 @@ async function prepare() {
       if (signal.aborted || (error instanceof Error && error.name === "TimeoutError")) reason("no answer in time");
       throw Error();
     };
-    reason("no answer in time");
+    reason("no connection");
     const response = await fetch(url, {
       method: "POST", redirect: "error", credentials: "omit", signal,
       headers: { "content-type": "application/json" },
@@ -90,12 +91,16 @@ async function prepare() {
     const source = readFileSync(join(folder, "amoy.json"), "utf8");
     const previous: [Read, unknown][] = JSON.parse(source).rows;
     const lookup = openCache(folder, "amoy");
+    if (slots) {
+      stage("trade account cache");
+      for (const q of tradeReads()) if (lookup(q) === "0x") throw Error();
+    }
     for (const [q] of previous) {
       if (reads.some(r => JSON.stringify([r.method, r.params]) === JSON.stringify([q.method, q.params]))) throw Error();
       rows.push([q, lookup(q)]);
     }
     stage("read list");
-    rows.push(...await tradeExtension(reads, fetchRow));
+    rows.push(...await tradeExtension(reads, fetchRow, slots));
     stage("cache recheck (cache changed)");
     if (source !== readFileSync(join(folder, "amoy.json"), "utf8")) throw Error();
   } else for (const r of requests) {

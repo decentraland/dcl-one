@@ -62,13 +62,45 @@ test("the trade supplement accepts only its exact contract reads at the Amoy pin
     assert.throws(() => tradeEndpoint(url));
 });
 
-test("trade cache failures report only a fixed step and reason, never provider text", t => {
+test("the storage supplement admits just seven fixed MarketplaceV5 slots in order", async () => {
+  const plan = tradeReads(true);
+  const target = AMOY_TRADE_CONTRACTS[1].toLowerCase();
+  const pin = hex(pins.amoy.block);
+  assert.deepEqual([...plan], [3, 7, 8, 12, 13, 16, 17].map(n => ({
+    method: "eth_getStorageAt", params: [target, hex(n), pin],
+  })));
+  const seen: Read[] = [];
+  const run = (reads: Read[]) => tradeExtension(reads, async row => {
+    seen.push(row);
+    if (row.method === "eth_chainId") return hex(80002);
+    if (row.method === "eth_getBlockByNumber") return { number: pin, hash: pins.amoy.hash };
+    return "0x" + "0".repeat(64);
+  }, true);
+  const bad = async (rows: Read[]) => {
+    await assert.rejects(run(rows));
+    assert.deepEqual(seen, []);
+  };
+  for (const other of [tradeReads(), plan.slice(1), [...plan, plan[0]], plan.toReversed()]) await bad(other);
+  for (const [i, row] of plan.entries()) {
+    const [, slot] = row.params;
+    for (const params of [[target, slot, "latest"], [target, slot, "pending"], [target, slot, hex(pins.amoy.block + 1)],
+      [target, slot, pin, false], [target, "0xe", pin], [target, "0x4", pin], [tradeReads()[3].params[0], slot, pin],
+      [privateKeyToAccount(generatePrivateKey()).address, slot, pin]])
+      await bad(plan.with(i, { ...row, params }));
+    await bad(plan.with(i, { ...row, method: "eth_getCode" }));
+  }
+  await run(plan);
+  assert.deepEqual(seen, [{ method: "eth_chainId", params: [] }, header("amoy"), ...plan, header("amoy")]);
+});
+
+for (const slots of [false, true]) test("trade cache failures never print provider text / " + (slots ? "slots" : "accounts"), t => {
   const dir = mkdtempSync(join(tmpdir(), "trade-cache-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "amoy.json"), runner = join(dir, "controlled.mjs");
   const block = { hash: pins.amoy.hash, number: hex(pins.amoy.block) };
   const chain = hex(80002);
-  const rows = [[{ method: "eth_chainId", params: [] }, chain], [header("amoy"), block]];
+  const rows: [Read, unknown][] = [[{ method: "eth_chainId", params: [] }, chain], [header("amoy"), block]];
+  if (slots) for (const row of tradeReads()) rows.push([row, "0x1234"]);
   const saved = JSON.stringify({ rows, checksum: digest(JSON.stringify(rows)) });
   writeFileSync(file, saved);
   const endpoint = DEFAULT_RPC[80002];
@@ -87,12 +119,13 @@ test("trade cache failures report only a fixed step and reason, never provider t
         if (id === ${at}) { ${reply} }
         if (method === "eth_chainId") return ok("${chain}");
         if (method === "eth_getBlockByNumber") return ok(${JSON.stringify(block)});
+        if (method === "eth_getStorageAt") return ok("0x" + "0".repeat(64));
         return ok("0x1234");
       };
       await import(${JSON.stringify(command)});
     `);
-    const child = spawnSync(process.execPath, [runner, "amoy", dir, "--trades"], {
-      env: {}, input: url + "\n" + JSON.stringify(tradeReads()), encoding: "utf8", timeout: 5000,
+    const child = spawnSync(process.execPath, [runner, "amoy", dir, slots ? "--trade-slots" : "--trades"], {
+      env: {}, input: url + "\n" + JSON.stringify(tradeReads(slots)), encoding: "utf8", timeout: 5000,
     });
     assert.equal(child.stdout, "");
     assert.ok(!child.stderr.includes(secret) && !child.stderr.includes(endpoint));
@@ -104,28 +137,37 @@ test("trade cache failures report only a fixed step and reason, never provider t
     return child.stderr.trim();
   }
   assert.equal(run(1, "", endpoint + "/"), "Cache preparation failed at endpoint (refused)");
-  const steps = ["chain ID", "block header", "MarketplaceV5 contract code", "MarketplaceV5 balance", "MarketplaceV5 nonce",
+  if (slots) {
+    const base = rows.slice(0, 2);
+    const incomplete = JSON.stringify({ rows: base, checksum: digest(JSON.stringify(base)) });
+    writeFileSync(file, incomplete);
+    assert.equal(run(1, "throw Error(secret)", endpoint, incomplete), "Cache preparation failed at trade account cache");
+    writeFileSync(file, saved);
+  }
+  const steps = slots ? ["chain ID", "block header", ...["contractSignatureIndex", "paused", "reentrancy guard", "feeCollector",
+    "feeRate", "royaltiesManager", "royaltiesRate"].map(label => "MarketplaceV5 " + label), "header recheck"] : ["chain ID", "block header", "MarketplaceV5 contract code", "MarketplaceV5 balance", "MarketplaceV5 nonce",
     "RoyaltiesManager contract code", "RoyaltiesManager balance", "RoyaltiesManager nonce", "header recheck"];
   for (const [i, step] of steps.entries()) {
     const reply = 'return Response.json({ jsonrpc: "2.0", id, error: { code: -32001, message: secret, data: secret } });';
     assert.equal(run(i + 1, reply), "Cache preparation failed at " + step + " (RPC error -32001)");
   }
   for (const [reply, reason] of [
-    ['throw Error(secret)', "no answer in time"],
+    ['throw Error(secret)', "no connection"],
     ['throw new DOMException(secret, "TimeoutError")', "no answer in time"],
     ['return new Response(secret, { status: 503, statusText: secret })', "HTTP 503"],
     ['return Response.json({ jsonrpc: "2.0", id, error: { code: secret } })', "unexpected value"],
     ['return ok(secret)', "unexpected value"], ['return ok("0x")', "unexpected value"],
-  ]) assert.equal(run(3, reply), "Cache preparation failed at MarketplaceV5 contract code (" + reason + ")");
-  assert.equal(run(9, 'return ok({hash: "0x" + "0".repeat(64), number: "' + block.number + '"})'),
+  ]) assert.equal(run(3, reply), "Cache preparation failed at " + steps[2] + " (" + reason + ")");
+  const last = steps.length;
+  assert.equal(run(last, 'return ok({hash: "0x" + "0".repeat(64), number: "' + block.number + '"})'),
     "Cache preparation failed at header recheck (header changed)");
-  assert.equal(run(9, 'appendFileSync(join(process.argv[3], "amoy.json"), " ")', endpoint, saved + " "),
+  assert.equal(run(last, 'appendFileSync(join(process.argv[3], "amoy.json"), " ")', endpoint, saved + " "),
     "Cache preparation failed at cache recheck (cache changed)");
   writeFileSync(file, saved);
-  assert.equal(run(9, 'fs.writeFileSync = () => { throw Error(secret) }; syncBuiltinESMExports()'),
+  assert.equal(run(last, 'fs.writeFileSync = () => { throw Error(secret) }; syncBuiltinESMExports()'),
     "Cache preparation failed at write");
   assert.equal(run(0, ""), "");
   const added = JSON.parse(readFileSync(file, "utf8")).rows;
   assert.deepEqual(added.slice(0, rows.length), rows);
-  assert.deepEqual(added.slice(rows.length).map(([row]: [Read]) => row), tradeReads());
+  assert.deepEqual(added.slice(rows.length).map(([row]: [Read]) => row), tradeReads(slots));
 });

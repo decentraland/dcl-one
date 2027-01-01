@@ -15,9 +15,20 @@ const methods = [
   ["eth_getCode", "contract code"], ["eth_getBalance", "balance"], ["eth_getTransactionCount", "nonce"],
 ] as const;
 
-function tradePlan() {
+// The ordinary accept path reads both locks. The local guard checks the index,
+// recipients and rates before signing. Neither asset uses a USD price.
+const marketSlots = [
+  [3, "contractSignatureIndex"], [7, "paused"], [8, "reentrancy guard"],
+  [12, "feeCollector"], [13, "feeRate"], [16, "royaltiesManager"], [17, "royaltiesRate"],
+] as const;
+
+function tradePlan(slots: boolean) {
   const registry = new URL("../../../services/catalyst/shop/src/evm/addresses.json", import.meta.url);
   const { amoy } = JSON.parse(readFileSync(registry, "utf8"));
+  if (slots) return marketSlots.map(([slot, label]) => ({
+    step: "MarketplaceV5 " + label,
+    query: { method: "eth_getStorageAt", params: [amoy.MarketplaceV5.toLowerCase(), hex(slot), hex(pins.amoy.block)] },
+  }));
   // MarketplaceV5 executes acceptance. RoyaltiesManager resolves the recipient.
   // For each, Anvil loads runtime code, native balance and account nonce at the fork block.
   return names.flatMap(name =>
@@ -27,13 +38,13 @@ function tradePlan() {
     })));
 }
 
-export function tradeReads(): Read[] {
-  return tradePlan().map(row => row.query);
+export function tradeReads(slots = false): Read[] {
+  return tradePlan(slots).map(row => row.query);
 }
 
 // A supplement cannot inherit the broader list of reads used to prepare a purchase cache.
-export async function tradeExtension(input: Read[], read: (query: Read, step: string) => Promise<unknown>) {
-  const plan = tradePlan();
+export async function tradeExtension(input: Read[], read: (query: Read, step: string) => Promise<unknown>, slots = false) {
+  const plan = tradePlan(slots);
   if (!isDeepStrictEqual(input, plan.map(row => row.query))) throw Error("Unexpected trade reads");
   const fetchChecked = async (q: Read, step: string) => {
     const value = await read(q, step);

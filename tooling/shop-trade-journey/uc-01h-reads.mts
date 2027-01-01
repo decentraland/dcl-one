@@ -71,6 +71,8 @@ if (import.meta.main) {
   const net = process.argv[2];
   if (net !== "amoy" && net !== "sepolia") throw Error("Choose amoy or sepolia");
   const purchase = process.argv[3] === "--purchase";
-  if (process.argv[3] === "--trades" && net !== "amoy") throw Error("Amoy only");
-  console.log(JSON.stringify(process.argv[3] === "--trades" ? tradeReads() : readsFor(net, purchase || process.argv[3] === "--relay", purchase)));
+  const slots = process.argv[3] === "--trade-slots";
+  const trades = slots || process.argv[3] === "--trades";
+  if (trades && net !== "amoy") throw Error("Amoy only");
+  console.log(JSON.stringify(trades ? tradeReads(slots) : readsFor(net, purchase || process.argv[3] === "--relay", purchase)));
 }
