@@ -9,7 +9,9 @@ import type { ChainId } from "@shop/model/chain";
 import { ERC721_ABI, LEGACY_MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import { SIGNATURES_ABI, tradeSignatureKeys } from "@shop/market/lib/signatureKeys";
+import { seenThrough } from "@web-core/shop-rpc";
 import { parseAbi, type Hex } from "viem";
+import { readSince } from "../lib/readSince";
 import { readContract, rpc } from "../lib/rpc";
 import { onChainTrade, TRADE_ASSET, type Trade } from "../lib/trades";
 import { bounded, ListingEndedError, TokenMovedError, type WaitOptions } from "../lib/tx";
@@ -31,8 +33,8 @@ async function chainTime(chainId: ChainId): Promise<bigint> {
   return BigInt(block.timestamp);
 }
 
-const ownerOf = (chainId: ChainId, token: { contractAddress: string; tokenId: string }) =>
-  readContract({ chainId, address: token.contractAddress, abi: ERC721_ABI, functionName: "ownerOf", args: [BigInt(token.tokenId)] });
+const ownerOf = (chainId: ChainId, token: { contractAddress: string; tokenId: string }, block?: bigint) =>
+  readContract({ chainId, address: token.contractAddress, abi: ERC721_ABI, functionName: "ownerOf", args: [BigInt(token.tokenId)], block });
 
 /**
  * Whether an Estate still holds the parcels `fingerprint` stands for: the marketplaces refuse its sale otherwise. A signed
@@ -101,11 +103,13 @@ const OWNER_AGAIN_MS = 1_500;
 
 /**
  * Throws once the chain says that `token` isn't `account`'s: the network would reject what it sends after its fee is paid. An
- * owner changes back and forth, and a node that lags still names the last one of a token just received: only two reads in a
- * row that name somebody else prove it, both within `ms`.
+ * owner changes back and forth, and a node that lags still names the last one of a token just received. So none is read from
+ * before the newest block this page knows of, and, as it may not know the one that brought the token, only two reads in a row
+ * that name somebody else prove it, all within `ms`.
  */
 export async function refuseMovedToken(token: { chainId: ChainId; contractAddress: string; tokenId: string }, account: string, wait?: WaitOptions, ms = ANSWER_MS): Promise<void> {
-  const elsewhere = async () => !sameAddress((await ownerOf(token.chainId, token)) as string, account);
+  const { chainId } = token;
+  const elsewhere = async () => !sameAddress((await readSince(chainId, seenThrough(chainId) || undefined, (block) => ownerOf(chainId, token, block), ms, wait?.sleep)) as string, account);
   const moved = async () => {
     if (!(await elsewhere())) return false;
     await (wait?.sleep ?? pause)(OWNER_AGAIN_MS);

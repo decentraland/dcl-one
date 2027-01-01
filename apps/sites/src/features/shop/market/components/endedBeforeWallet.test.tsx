@@ -19,6 +19,7 @@ import { CHAIN, type ChainId } from "@shop/model/chain";
 import { MULTICALL3 } from "@shop/model/multicall";
 import { BOOK } from "@shop/payment/fixtures";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
+import { noteHead } from "@web-core/shop-rpc";
 import { LEGACY_BID_ROW, MANA, nftRow, RECEIVED_BIDS } from "../fixtures";
 import { resetConfirmedForTests } from "../lib/confirmed-sales";
 import { createBidTrade, onChainTrade, resetPendingPermissionsForTests, type Trade } from "../lib/trades";
@@ -252,7 +253,8 @@ describe("transferring a token the wallet pays the fee for", () => {
   async function transfer(over: (owner: string) => Partial<Chain> = () => ({}), item = false) {
     const chainId = item ? CHAIN.POLYGON : CHAIN.ETHEREUM;
     const wallet = fakeWallet({ chainId });
-    listen(chainId, wallet.address, over(wallet.address));
+    listen(chainId, wallet.address);
+    Object.assign(chain, over(wallet.address));
     const token = item ? nftRow({ tokenId: "66", name: "Neon Jacket", owner: wallet.address }) : nftRow({ tokenId: "66", name: "pepin", category: "ens", owner: wallet.address });
     setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [token], total: 1 } }) }], { signer: wallet.address }).client);
     onTestFinished(() => setShopClient(null));
@@ -283,6 +285,19 @@ describe("transferring a token the wallet pays the fee for", () => {
     const wallet = await transfer(over);
     await screen.findByTestId("shop-transfer-done");
     expect(wallet.sent).toHaveLength(1);
+  });
+
+  it.each([
+    ["should ask the wallet when every node that answers is before a block the page knows of", 101n, 1],
+    ["should ask nothing when the one that answers has reached it", 100n, 0],
+  ])("%s", async (_, seen, sent) => {
+    const wallet = await transfer(() => {
+      noteHead(CHAIN.ETHEREUM, seen);
+      return { owners: [NEXT] };
+    });
+    if (sent) await screen.findByTestId("shop-transfer-done");
+    else await screen.findByRole("alert");
+    expect(wallet.sent).toHaveLength(sent);
   });
 
   it("should ask the wallet once a node that never answers has had its time", async () => {
