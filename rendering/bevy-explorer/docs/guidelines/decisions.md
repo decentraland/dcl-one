@@ -3017,19 +3017,28 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   scene it is dropped. The flag is true only while that room is connected. A client's room carries
   the scene the player is in. In a local preview or a world with one scene it carries every scene
   of the realm.
-- **A local preview can serve its own scene rooms.** A client asks the preview gatekeeper for
-  the room of a scene a local dev server serves (a `b64-` hash): the one the launch names
-  (`--preview-gatekeeper`, `?previewGatekeeper=`), else the endpoint the realm names in its
-  `about` as `comms.gatekeeperUrl`, else the hosted one. The realm's endpoint is taken only from
-  a realm that lists local scene parcels, on that realm's own origin, where the player's signed
-  requests already go, and over cleartext on loopback only; a realm that names none, or one that
-  fails these checks, is asked nothing and the hosted gatekeeper answers. The answer for such a
-  scene may name a `ws-room`, which a preview server with no LiveKit gives its scene server;
-  every other scene room is LiveKit. The socket is checked as every room address is, and the
-  room is connected while its socket is. An update on any ws-room names its recipients in
+- **A local preview serves the room of a scene that runs with a server.** A client asks the
+  hosted preview gatekeeper for the room of a scene a local dev server serves (a `b64-` hash).
+  When that scene declares `authoritativeMultiplayer` it asks the endpoint the realm names in its
+  `about` as `comms.gatekeeperUrl` instead, because the scene's server is only in the preview's
+  room. A preview gatekeeper the launch names (`--preview-gatekeeper`, `?previewGatekeeper=`)
+  still wins; a gateway does not. The realm's endpoint is taken only from a realm that lists
+  local scene parcels, on that realm's own origin, where the player's signed requests already
+  go, and over cleartext on loopback only; a realm that names none, or one that fails these
+  checks, is asked nothing and the hosted gatekeeper answers. The request names the endpoint's
+  origin in its signed metadata, as a realm sign-in does. The answer for a `b64-` scene may
+  name a `ws-room`, which a preview server with no LiveKit gives its scene server; every other
+  scene room is LiveKit, and so is every room of a headless server. An answer that names the
+  other kind of room than the one running starts on a fresh room entity, so nothing of the
+  first kind is left to redial. A room the realm serves carries only `b64-` scenes: the
+  preview names that room's senders, so a portable experience's messages do not use it. The
+  socket is checked as every room address is, the room is connected while its socket is
+  (`RoomLink`, the one reading of that for both kinds), and scenes read its address with any
+  credential removed. An update on any ws-room names its recipients in
   `WsPeerUpdate.recipients` as a LiveKit room addresses them (a peer's address,
-  `authoritative-server`); a server that does not read the field sends the update to the whole
-  room (`lib.rs`, `room_connection.rs`, `scene_rooms.rs`, `websocket_room.rs`).
+  `authoritative-server`; `NetworkMessageRecipient::identities`); a server that does not read
+  the field sends the update to the whole room (`lib.rs`, `room_connection.rs`,
+  `scene_rooms.rs`, `websocket_room.rs`).
 - **A Cast presentation bot's topic messages reach the scene.** A scene message from a sender
   that is not a wallet is dropped, except from `authoritative-server` and, on the `presentation`
   topic only, from a non-empty `presentation-bot:` identity arriving on a LiveKit transport of

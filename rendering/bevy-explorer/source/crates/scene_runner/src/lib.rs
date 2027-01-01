@@ -2587,12 +2587,12 @@ fn update_scene_room(
     player: Query<Entity, With<PrimaryUser>>,
     scenes: Query<&RendererSceneContext>,
 ) {
-    let scene_id = player.single().ok().and_then(|player| {
+    let scene = player.single().ok().and_then(|player| {
         if let Some(scene) = containing_scene
             .get_parcel(player)
             .and_then(|entity| scenes.get(entity).ok())
         {
-            return Some(scene.hash.as_ref());
+            return Some((scene.hash.as_ref(), scene.authoritative_multiplayer));
         }
         if preview.is_preview || realm.is_local() {
             return None;
@@ -2607,15 +2607,21 @@ fn update_scene_room(
         let previous = last.as_ref().is_some_and(|previous| {
             previous.realm_about_url == realm.about_url && previous.scene_id == *hash
         });
-        (banned || (!out_of_world && previous)).then_some(hash)
+        // no live scene: keep what the room was asked for, so it is not asked for again
+        let authoritative_multiplayer =
+            previous && last.as_ref().is_some_and(|ev| ev.authoritative_multiplayer);
+        (banned || (!out_of_world && previous)).then_some((hash, authoritative_multiplayer))
     });
-    let (Some(realm_name), Some(scene_id)) = (realm.config.realm_name.as_ref(), scene_id) else {
+    let (Some(realm_name), Some((scene_id, authoritative_multiplayer))) =
+        (realm.config.realm_name.as_ref(), scene)
+    else {
         if last.take().is_some() {
             debug!("clear scene room");
             writer.write(SetCurrentScene {
                 realm_name: default(),
                 realm_about_url: default(),
                 scene_id: default(),
+                authoritative_multiplayer: false,
             });
         }
         return;
@@ -2625,6 +2631,7 @@ fn update_scene_room(
         &ev.realm_name == realm_name
             && ev.realm_about_url == realm.about_url
             && ev.scene_id == scene_id
+            && ev.authoritative_multiplayer == authoritative_multiplayer
     }) {
         return;
     }
@@ -2633,6 +2640,7 @@ fn update_scene_room(
         realm_name: realm_name.to_owned(),
         realm_about_url: realm.about_url.clone(),
         scene_id: scene_id.to_owned(),
+        authoritative_multiplayer,
     };
 
     *last = Some(ev.clone());
