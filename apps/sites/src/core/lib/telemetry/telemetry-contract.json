@@ -951,6 +951,10 @@
           ],
           "optional": true
         },
+        "chainId": {
+          "kind": "number",
+          "optional": true
+        },
         "is_signed_in": {
           "kind": "boolean",
           "optional": true
@@ -968,6 +972,10 @@
           "optional": true
         },
         "session_id": {
+          "kind": "string",
+          "optional": true
+        },
+        "walletName": {
           "kind": "string",
           "optional": true
         }
@@ -4065,15 +4073,6 @@
         "session_id": {
           "kind": "string",
           "optional": false
-        }
-      }
-    },
-    "balance": {
-      "loose": false,
-      "props": {
-        "trackingId": {
-          "kind": "string",
-          "optional": true
         }
       }
     },
@@ -7575,19 +7574,6 @@
         }
       }
     },
-    "my_assets": {
-      "loose": false,
-      "props": {
-        "trackingId": {
-          "kind": "string",
-          "optional": true
-        },
-        "url": {
-          "kind": "string",
-          "optional": false
-        }
-      }
-    },
     "page_not_found": {
       "loose": false,
       "props": {
@@ -7631,19 +7617,6 @@
         },
         "search": {
           "kind": "unknown",
-          "optional": false
-        }
-      }
-    },
-    "profile": {
-      "loose": false,
-      "props": {
-        "trackingId": {
-          "kind": "string",
-          "optional": true
-        },
-        "url": {
-          "kind": "string",
           "optional": false
         }
       }
@@ -7819,37 +7792,6 @@
         }
       }
     },
-    "settings": {
-      "loose": false,
-      "props": {
-        "trackingId": {
-          "kind": "string",
-          "optional": true
-        },
-        "url": {
-          "kind": "string",
-          "optional": false
-        }
-      }
-    },
-    "sign_in": {
-      "loose": false,
-      "props": {
-        "trackingId": {
-          "kind": "string",
-          "optional": true
-        }
-      }
-    },
-    "sign_out": {
-      "loose": false,
-      "props": {
-        "trackingId": {
-          "kind": "string",
-          "optional": true
-        }
-      }
-    },
     "signing_intent_mismatch": {
       "loose": false,
       "props": {
@@ -7918,19 +7860,6 @@
             "trade",
             "transfer"
           ],
-          "optional": false
-        }
-      }
-    },
-    "wallet": {
-      "loose": false,
-      "props": {
-        "trackingId": {
-          "kind": "string",
-          "optional": true
-        },
-        "url": {
-          "kind": "string",
           "optional": false
         }
       }

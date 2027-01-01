@@ -4,10 +4,16 @@ import generatedContract from "@/core/lib/telemetry/telemetry-contract.json";
 import { dropTrackedUser, restoreTrackedUser } from "@/core/lib/telemetry/tracked-user";
 import { validateEventAgainst, type TelemetryContract } from "@/core/lib/telemetry/validate";
 
+const wallet = vi.hoisted(() => ({ magicSigningKeyFor: vi.fn(), browserWalletRdnsFor: vi.fn(), browserWalletProvider: vi.fn(), detectWallets: vi.fn() }));
+vi.mock("@/data/lib/auth/magic-session", () => ({ magicSigningKeyFor: wallet.magicSigningKeyFor }));
+vi.mock("@/data/lib/auth/signin-kind", () => ({ browserWalletRdnsFor: wallet.browserWalletRdnsFor }));
+vi.mock("@/data/lib/auth/wallet", () => ({ browserWalletProvider: wallet.browserWalletProvider, detectWallets: wallet.detectWallets }));
+
 import * as events from "./accountEvents";
 import { ACCOUNT_COPY } from "./copy";
 
 const WALLET = `0x${"ab".repeat(20)}`;
+const OTHER = `0x${"cd".repeat(20)}`;
 const session = async () => ({ sid: "sid-example", userId: WALLET });
 const fetchMock = vi.fn(() => Promise.resolve(new Response(null, { status: 200 })));
 
@@ -34,6 +40,7 @@ beforeEach(() => {
 afterEach(() => {
   restoreTrackedUser();
   events.resetAccountReportsForTests();
+  vi.resetAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -112,26 +119,20 @@ describe("when the top bar's account menu is used on an Account page", () => {
   });
 
   it.each([
-    ["profile", "/profile", "profile"],
-    ["my_assets", "/shop/my-items", "my_assets"],
-    ["account", "/account", "wallet"],
-    ["marketplace_authorizations", "/shop/settings", "settings"],
-  ] as const)("should send the %s link's click under both of its names, with the opening's id", async (option, url, own) => {
+    ["profile", "/profile"],
+    ["my_assets", "/shop/my-items"],
+    ["account", "/account"],
+    ["marketplace_authorizations", "/shop/settings"],
+  ] as const)("should send the %s link's click once, with the opening's id", async (option, url) => {
     await events.reportMenuOpened(session);
     const opening = sent()[0]!.properties.track_uuid;
     await events.reportMenuOptionClicked(option, url, session);
-    expect(sentEvents().slice(1)).toEqual([
-      ["Unified Dropdown Menu Item Click", { type: option, url, track_uuid: opening }],
-      [own, { url, trackingId: opening }],
-    ]);
+    expect(sentEvents().slice(1)).toEqual([["Unified Dropdown Menu Item Click", { type: option, url, track_uuid: opening }]]);
   });
 
   it("should send a click made before any opening without an opening's id", async () => {
     await events.reportMenuOptionClicked("profile", "/profile", session);
-    expect(sentEvents()).toEqual([
-      ["Unified Dropdown Menu Item Click", { type: "profile", url: "/profile" }],
-      ["profile", { url: "/profile" }],
-    ]);
+    expect(sentEvents()).toEqual([["Unified Dropdown Menu Item Click", { type: "profile", url: "/profile" }]]);
   });
 
   it.each([
@@ -139,18 +140,12 @@ describe("when the top bar's account menu is used on an Account page", () => {
     ["polygon", "MATIC"],
   ] as const)("should send a click on the %s balance with its network", async (network, sentAs) => {
     await events.reportMenuBalanceClicked(network, session);
-    expect(sentEvents()).toEqual([
-      ["Unified Dropdown Menu Balance Click", { network: sentAs }],
-      ["balance", {}],
-    ]);
+    expect(sentEvents()).toEqual([["Unified Dropdown Menu Balance Click", { network: sentAs }]]);
   });
 
   it("should send Sign in without an account", async () => {
     await events.reportMenuSignIn(async () => ({ sid: "sid-example" }));
-    expect(sentEvents()).toEqual([
-      ["Unified Dropdown Menu Item Click", { type: "sign_in" }],
-      ["sign_in", {}],
-    ]);
+    expect(sentEvents()).toEqual([["Unified Dropdown Menu Item Click", { type: "sign_in" }]]);
     expect(sent()[0]).not.toHaveProperty("userId");
   });
 
@@ -162,7 +157,6 @@ describe("when the top bar's account menu is used on an Account page", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(sentEvents()).toEqual([
       ["Unified Dropdown Menu Item Click", { type: "sign_out" }],
-      ["sign_out", {}],
       ["Unified Dropdown Menu Sign Out", {}],
     ]);
     expect(sent().every((message) => message.userId === WALLET)).toBe(true);
@@ -192,7 +186,7 @@ describe("when the top bar's account menu is used on an Account page", () => {
     await events.reportMenuSignIn(session);
     events.reportMenuSignOutThen(() => {}, session);
     await vi.advanceTimersByTimeAsync(0);
-    expect(new Set(sent().map((message) => message.event))).toEqual(new Set(["Unified Dropdown Menu Display", "Unified Dropdown Menu Item Click", "Unified Dropdown Menu Balance Click", "Unified Dropdown Menu Sign Out", "profile", "my_assets", "wallet", "settings", "balance", "sign_in", "sign_out"]));
+    expect(new Set(sent().map((message) => message.event))).toEqual(new Set(["Unified Dropdown Menu Display", "Unified Dropdown Menu Item Click", "Unified Dropdown Menu Balance Click", "Unified Dropdown Menu Sign Out"]));
     for (const message of sent()) {
       expect(message).toMatchObject({ type: "track", writeKey: "sites-key-example", anonymousId: "sid-example", userId: WALLET });
       expect(validateEventAgainst(contract, message.event, message.properties)).toEqual([]);
@@ -202,22 +196,65 @@ describe("when the top bar's account menu is used on an Account page", () => {
 });
 
 describe("when the Account pages know the signed-in wallet", () => {
-  it("should send Connect Wallet once per account, naming Magic only for a Magic sign-in", async () => {
-    await events.reportWalletConnected(true, session);
-    await events.reportWalletConnected(true, session);
-    await events.reportWalletConnected(false, async () => ({ sid: "sid-example", userId: `0x${"cd".repeat(20)}` }));
+  it("should send Connect Wallet once per account, with what is known of the wallet and no address", async () => {
+    await events.reportWalletConnected({ providerType: "magic" }, session);
+    await events.reportWalletConnected({ providerType: "magic" }, session);
+    await events.reportWalletConnected({ walletName: "Example Wallet", chainId: 137 }, async () => ({ sid: "sid-example", userId: OTHER }));
+    await events.reportWalletConnected({}, async () => ({ sid: "sid-example", userId: `0x${"ef".repeat(20)}` }));
     expect(sentEvents()).toEqual([
       ["Connect Wallet", { providerType: "magic" }],
+      ["Connect Wallet", { walletName: "Example Wallet", chainId: 137 }],
       ["Connect Wallet", {}],
     ]);
     for (const message of sent()) expect(validateEventAgainst(contract, message.event, message.properties)).toEqual([]);
     expect(sent()[0]).toMatchObject({ writeKey: "sites-key-example", userId: WALLET });
-    expect(JSON.stringify(sent()[0]!.properties)).not.toContain(WALLET);
+    expect(JSON.stringify(sent().map((message) => message.properties))).not.toMatch(/0x(ab|cd){20}/);
   });
 
   it("should send nothing while nobody is signed in", async () => {
-    await events.reportWalletConnected(false, async () => ({ sid: "sid-example" }));
+    await events.reportWalletConnected({}, async () => ({ sid: "sid-example" }));
     expect(sent()).toEqual([]);
+  });
+});
+
+describe("when the signed-in wallet is read from the browser", () => {
+  const announce = (request: (args: { method: string }) => Promise<unknown>) => {
+    wallet.browserWalletRdnsFor.mockReturnValue("wallet.example");
+    wallet.browserWalletProvider.mockReturnValue({ request });
+    wallet.detectWallets.mockReturnValue([{ rdns: "wallet.example", name: "Example Wallet" }]);
+  };
+
+  it("should name only Magic for a Magic sign-in", async () => {
+    wallet.magicSigningKeyFor.mockReturnValue("key-example");
+    expect(await events.connectedWallet(WALLET)).toEqual({ providerType: "magic" });
+    expect(wallet.browserWalletProvider).not.toHaveBeenCalled();
+  });
+
+  it("should give the announced name and the network of a wallet that is on this account", async () => {
+    announce(async ({ method }) => (method === "eth_accounts" ? [WALLET.toUpperCase().replace("0X", "0x")] : "0x89"));
+    expect(await events.connectedWallet(WALLET)).toEqual({ walletName: "Example Wallet", chainId: 137 });
+  });
+
+  it("should leave the network out while the wallet is on another account", async () => {
+    announce(async ({ method }) => (method === "eth_accounts" ? [OTHER] : "0x1"));
+    expect(await events.connectedWallet(WALLET)).toEqual({ walletName: "Example Wallet" });
+  });
+
+  it("should leave the name out of a wallet that announced none", async () => {
+    announce(async ({ method }) => (method === "eth_accounts" ? [WALLET] : "0x1"));
+    wallet.browserWalletRdnsFor.mockReturnValue("injected");
+    wallet.detectWallets.mockReturnValue([{ rdns: "injected", name: "Browser wallet" }]);
+    expect(await events.connectedWallet(WALLET)).toEqual({ chainId: 1 });
+  });
+
+  it.each([
+    ["no sign-in with a browser wallet was recorded", () => wallet.browserWalletRdnsFor.mockReturnValue(null)],
+    ["the recorded wallet is not in this browser", () => wallet.browserWalletProvider.mockReturnValue(null)],
+    ["the wallet answers its network with nothing usable", () => announce(async ({ method }) => (method === "eth_accounts" ? [WALLET] : "nope"))],
+  ])("should give nothing when %s", async (_case, arrange) => {
+    announce(async () => []);
+    arrange();
+    expect(await events.connectedWallet(WALLET)).toEqual({});
   });
 });
 
@@ -259,7 +296,7 @@ describe("when the same reports are made away from the Account pages", () => {
     await events.reportMenuBalanceClicked("ethereum", session);
     await events.reportMenuSignIn(session);
     events.reportMenuSignOutThen(signOut, session);
-    await events.reportWalletConnected(false, session);
+    await events.reportWalletConnected({ providerType: "magic" }, session);
     await events.reportManaPurchaseStarted(ORDER, session);
     await events.reportManaPurchaseEnded("completed", ENDED, session);
     expect(signOut).toHaveBeenCalledOnce();
@@ -273,7 +310,7 @@ describe("when the same reports are made away from the Account pages", () => {
     stubBrowser("/shop/my-items");
     answer({ sid: "sid-example", userId: WALLET });
     await report;
-    expect(sent().map((message) => message.event)).toEqual(["Unified Dropdown Menu Item Click", "my_assets"]);
+    expect(sent().map((message) => message.event)).toEqual(["Unified Dropdown Menu Item Click"]);
   });
 
   it("should not count an end seen on a Shop page as already sent", async () => {

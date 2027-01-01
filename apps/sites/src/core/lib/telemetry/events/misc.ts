@@ -197,10 +197,12 @@ export type MiscEvents = {
   };
   "Connect Wallet": {
     app_env?: "dev" | "prod";
+    chainId?: number;
     is_signed_in?: boolean;
     network?: "amoy" | "polygon";
     providerType?: string;
     session_id?: string;
+    walletName?: string;
   };
   "Create List": {
     app_env: "dev" | "prod";
@@ -870,9 +872,6 @@ export type MiscEvents = {
     rentalId: string;
     session_id: string;
   };
-  balance: {
-    trackingId?: string;
-  };
   catalyst_schema_drift: {
     issues_count: number;
     kind: string;
@@ -915,10 +914,6 @@ export type MiscEvents = {
     nid: string;
     on_sale: boolean;
   };
-  my_assets: {
-    trackingId?: string;
-    url: string;
-  };
   page_not_found: {
     path: string;
     referrer: string;
@@ -933,10 +928,6 @@ export type MiscEvents = {
     count: number;
     search: null | string;
   };
-  profile: {
-    trackingId?: string;
-    url: string;
-  };
   profile_communities_load_failed: {
     address: string;
   };
@@ -949,23 +940,9 @@ export type MiscEvents = {
     own: boolean;
     source: "fallback" | "live";
   };
-  settings: {
-    trackingId?: string;
-    url: string;
-  };
-  sign_in: {
-    trackingId?: string;
-  };
-  sign_out: {
-    trackingId?: string;
-  };
   signing_intent_mismatch: {
     intent_kind: "bid" | "ethereumPurchase" | "listing" | "name" | "offerAccept" | "operatorGrant" | "orderCancel" | "purchase" | "rentalListing" | "tradeCancel" | "transfer" | "unknown";
     reason: "account" | "allowedRoot" | "approve" | "call" | "chain" | "checks" | "contract" | "credits" | "domain" | "expiration" | "externalChecks" | "fee" | "fields" | "from" | "intent" | "kind" | "message" | "received" | "sent" | "spent" | "step" | "to" | "types" | "unconfirmed" | "units" | "uses" | "value" | "venue";
     typed_kind: "cancel" | "grant" | "legacy" | "orderCancel" | "purchase" | "rental" | "send" | "trade" | "transfer";
-  };
-  wallet: {
-    trackingId?: string;
-    url: string;
   };
 };
