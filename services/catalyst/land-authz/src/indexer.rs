@@ -97,6 +97,8 @@ const INSERT_CHUNK: usize = 1_000;
 pub const HEADER_CLOCK_SKEW_SECONDS: i64 = 60;
 /// Retry batch support after this many fallback fetches, without restarting.
 pub const HEADER_BATCH_RETRY_FETCHES: usize = 4;
+/// One pass in this many names both registries in one filter again.
+const ADDRESS_LIMIT_RETRY_PASSES: usize = 100;
 /// Repair cannot hold up the next live pass after publishing current rights.
 pub const LEGACY_REPAIR_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 /// Keys one batch of [`fill_token_times`] reads: at most this many rows
@@ -450,7 +452,7 @@ impl LogSource for LandSource<'_> {
                     crate::chain_index::rpc::invalid_land_log_coverage();
                     // Paths and query strings can contain provider credentials.
                     let endpoint = url::Url::parse(self.rpc.url()).ok();
-                    tracing::warn!(host = endpoint.as_ref().and_then(url::Url::host_str), %error,
+                    tracing::warn!(host = endpoint.as_ref().and_then(url::Url::host_str), from, to, %error,
                         "land-authz: invalid log coverage");
                 }
             })?;
@@ -528,9 +530,14 @@ impl LogSource for LandSource<'_> {
     }
 }
 
+/// The error of a window, with the blocks its outermost context names. An
+/// error of the endpoint keeps its kind.
 fn read_error(error: anyhow::Error) -> IndexError {
-    match error.downcast::<RpcError>() {
-        Ok(error) => error.into(),
+    let blocks = error.to_string();
+    match error.downcast::<RpcError>().map(IndexError::from) {
+        Ok(IndexError::Rpc(said)) => IndexError::Rpc(format!("{blocks}: {said}")),
+        Ok(IndexError::Transport(said)) => IndexError::Transport(format!("{blocks}: {said}")),
+        Ok(error) => error,
         Err(error) => IndexError::Rpc(format!("{error:#}")),
     }
 }
@@ -2017,6 +2024,11 @@ pub async fn sync_range(
 ) -> Result<(), IndexError> {
     let network = &state.settings.network;
     let group = registry_logs(&state.settings, &ALL_TOPICS);
+    // The endpoint behind a URL can change, so a refusal is not kept forever.
+    let passes = state.synced_passes.fetch_add(1, Ordering::SeqCst) + 1;
+    if passes.is_multiple_of(ADDRESS_LIMIT_RETRY_PASSES) {
+        state.filter_addresses.store(2, Ordering::SeqCst);
+    }
     let mut chunk = state.filter_addresses.load(Ordering::SeqCst);
     // The smallest useful range takes its log requests plus omitted timestamps.
     // The RPC reader reserves usize::MAX for calls without a retry budget.

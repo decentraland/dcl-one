@@ -4637,6 +4637,51 @@ async fn a_one_address_endpoint_never_starts_a_range_it_cannot_finish() {
     db.drop().await;
 }
 
+/// The endpoint behind a URL can change, so a refusal of both registries in
+/// one filter is not kept for the life of the process.
+#[tokio::test]
+async fn a_filter_of_both_registries_is_tried_again_after_a_refusal() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let chain = FakeChain::new(START, vec![], 1000, u64::MAX);
+    chain.one_address.store(true, Ordering::SeqCst);
+    let mut settings = Settings::for_tests();
+    settings.rpc_url = Some(serve(chain.clone()).await);
+    let state = state_over(db.pool.clone(), settings);
+    let (_jobs, ctx) = job_ctx().await;
+    for pass in 1..200 {
+        let out = indexer::run_pass(&state, &ctx).await.unwrap();
+        // Each registry on its own, after a refusal in passes 1 and 100.
+        let refused = [1, 100].contains(&pass);
+        assert_eq!(out.requests, 2 + usize::from(refused), "pass {pass}");
+        chain.head.fetch_add(1, Ordering::SeqCst);
+    }
+    chain.one_address.store(false, Ordering::SeqCst);
+    let out = indexer::run_pass(&state, &ctx).await.unwrap();
+    assert!(out.published && out.requests == 1, "{out:?}");
+    db.drop().await;
+}
+
+/// The operator needs the blocks to check an endpoint's answer by hand.
+#[tokio::test]
+async fn an_unreadable_answer_names_the_blocks_it_was_for() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let log = transfer(START + 10, 0, LAND, ZERO_ADDR, ALICE, &land_token(1, 1));
+    let chain = FakeChain::new(START + 300, vec![log], 1000, u64::MAX);
+    chain.logs.lock()[0]["logIndex"] = json!("0x-1");
+    let mut settings = Settings::for_tests();
+    settings.rpc_url = Some(serve(chain.clone()).await);
+    let state = state_over(db.pool.clone(), settings);
+    let (_jobs, ctx) = job_ctx().await;
+    let error = indexer::run_pass(&state, &ctx).await.unwrap_err();
+    let named = format!("reading blocks {START}..={}: invalid log", START + 300);
+    assert!(format!("{error:#}").contains(&named), "{error:#}");
+    db.drop().await;
+}
+
 /// The time limit of a pass drops its log read, and with it the narrower
 /// range the reader would have answered.
 #[tokio::test]
