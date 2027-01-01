@@ -3,18 +3,19 @@ import { erc721Abi, erc20Abi, formatEther, formatUnits, parseAbi, parseEther } f
 import { simulateOfferAllowance } from "./email-gate.mts";
 import { sentFromNow } from "./actor.mts";
 import { manaPermission, needsGas, type Variant } from "./case.mts";
-import { SEPOLIA_LAND, SEPOLIA_MASKS, SEPOLIA_RENTALS } from "./contracts.mts";
+import { cancelLeftOpen } from "./direct.mts";
+import { SEPOLIA_LAND, SEPOLIA_MASKS, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
 import { Waiting, type StepTools, type Stops } from "./evidence.mts";
 import { RENTALS, approvesRental, continueRental, emailRentNotice, isRentedOut, paysRental, picksPeriod, rentalResult, rentedAfter, rentedUntil, reviewsRental, canBuyLand, cantBuyLand, canRent, cantRent, fillsRental, forRentAt, holderOf, manages, offersOnLand, ON_LAND, opensLand, ownerActions } from "./land.mts";
 import { SEPOLIA } from "./places.mts";
-import { allowsMarketplace, onSale, sale } from "./given.mts";
+import { allowsMarketplace, holds, onSale, sale } from "./given.mts";
 import { finishEmailPurchase } from "./purchase-fee.mts";
 import { ownerPage, rentalPage, renterPage } from "./watch.mts";
 import { shownAsOwner, type Scenario, accepted, checkSale, landReceived, notified, ownedAfter, holdsOffer, INDEXED_MS, listedAt, PAGE_MS, type Context, type Step } from "./scenarios.mts";
 import { finishSending, sendTo, shopApi, tokenUrl, appears, finishListing, finishWith, freeToken, idleTokens, removeListing, makeOffer, offersOn, openOffers, ready, tokenRecord, type Token } from "./shop.mts";
 import { onlyOf, previewLandSale } from "./staged.mts";
-import { seesAllowance, seesApproval } from "./stage.mts";
-import { claimsBack, rents, rentsOut, stopsRenting, transfers, type Period, accepts, cancels, either, letsSell, letsSpendMana, signs } from "./stops.mts";
+import { seesAllowance, seesApproval, seesGasBalance, seesNameRecord, seesPermissionGas } from "./stage.mts";
+import { claimsBack, handsRecord, rents, rentsOut, stopsRenting, transfers, type Period, accepts, cancels, either, letsSell, letsSpendMana, signs } from "./stops.mts";
 
 async function target(c: Context, wearable: boolean): Promise<Token> {
   const contract = wearable ? SEPOLIA_MASKS : SEPOLIA_LAND;
@@ -119,12 +120,15 @@ function dryPurchase(c: Context, renew: boolean): Step[] {
       if (c.gas || !c.a.wallet.holds || !c.b.wallet.holds || c.chain.chain.id !== SEPOLIA.chain.id)
         throw new Error("The preview needs both wallets held on Sepolia");
       const [land, other] = await freeLands(c, renew ? 2 : 1);
+      const allows = await allowance(c);
       await seesAllowance(c.a, SEPOLIA.marketplace, 0n, SEPOLIA);
+      if (allows) await seesPermissionGas(c.a, SEPOLIA.marketplace, parseEther("1"), SEPOLIA);
       await seesApproval(c.a, SEPOLIA, { contract: SEPOLIA_LAND, owner: c.b.address, operator: SEPOLIA.marketplace });
       if (renew) sawOffer = await previewOpenOffer(c, other!);
       await previewLandSale(c, land!);
       await opensLand(c, c.a, land!);
-      return "Only this page sees B's sale and permission to sell and A's allowance at zero. No sale or offer is signed.";
+      return "Only this page sees B's sale and permission to sell and A's allowance at zero. No sale or offer is signed." +
+        (allows ? ` A really allows ${formatEther(allows)} MANA, so the gas of a first permission is ours too.` : "");
     },
   }, {
     name: "A opens Buy with MANA, presses Continue and checks the price and the network fee" + (renew ? " and the warning about open offers" : ""),
@@ -188,16 +192,82 @@ export async function wearableForSale(sites: string, buyer: string, balance: big
     "No wearable is on sale on Ethereum's test network with the current marketplace");
 }
 
+async function mentionsWallet(c: Context, s: StepTools) {
+  if (await c.a.page.getByText(/\b(wallets?|web3|metamask)\b/i).filter({ visible: true }).count())
+    s.note("The Shop mentioned a wallet to an email account.");
+}
+
+/** No email account holds a NAME on Sepolia, so only its own page sees it hold one of B's. */
+export const emailName: Variant = {
+  v: "d", title: "an email account transfers it", roles: { a: "transfers the NAME by email", b: "holds the NAME for real, and is the address it goes to" }, email: true,
+  staged: "Only A's page sees that A holds B's NAME and its record, what the two transactions would take, and that A has 1 ETH for them.",
+  note: "It stops before the first of the two transactions. Sending them needs a NAME of the account's own and its own audited guard.",
+  steps(c) {
+    let name!: Token;
+    const { page } = c.a;
+    const held = holds(c, c.a, t => { name = t; }, { contract: SEPOLIA_NAMES, called: "a NAME" });
+    return [
+      {
+        ...held,
+        async run(s) {
+          if (c.gas || !c.a.mail || !c.a.wallet.holds || c.chain.chain.id !== SEPOLIA.chain.id) throw new Error("Requires the email account on Sepolia without gas");
+          const said = await held.run(s);
+          await seesNameRecord(c.a, SEPOLIA, name, c.b.address, c.chain);
+          await seesGasBalance(c.a, SEPOLIA, parseEther("1"));
+          return said;
+        },
+      },
+      {
+        name: "A opens its NAME, presses Transfer and enters B's address", part: "when", actor: "A",
+        async run(s) {
+          await page.goto(tokenUrl(c.sites, name));
+          const transfer = page.getByTestId("owner-transfer");
+          await appears(page, s, transfer);
+          await mentionsWallet(c, s);
+          await s.shot("the NAME's page, as its owner sees it");
+          await transfer.click();
+          const form = page.getByTestId("shop-transfer");
+          await form.getByLabel("Recipient address").fill(c.b.address);
+          await s.shot("the address, before Continue");
+          await ready(form, /^Continue$/).click();
+        },
+      },
+      {
+        name: "A sees the fee in ETH and that a NAME takes two transactions", part: "then", actor: "A",
+        async run(s) {
+          const review = page.getByTestId("shop-transfer-confirm");
+          await appears(page, s, ready(review, /^Transfer$/));
+          await mentionsWallet(c, s);
+          nameReview(await review.getByTestId("shop-transfer-fee").innerText({ timeout: 5000 }), await review.getByTestId("shop-transfer-steps").innerText({ timeout: 5000 }));
+          if ((await review.getByTestId("shop-transfer-address").innerText()).trim().toLowerCase() !== c.b.address.toLowerCase()) throw new Error("The review shows another address");
+        },
+      },
+      {
+        name: "A presses Transfer. Handing over the NAME's record is held before signing", part: "then", actor: "A",
+        stops: asked => handsRecord(name, c.b.address)(asked),
+        async run(s) {
+          if (c.gas || !c.a.wallet.holds) throw new Error("A held transfer review is required");
+          await ready(page.getByTestId("shop-transfer-confirm"), /^Transfer$/).click({ timeout: PAGE_MS });
+          try { await s.wait("the held handover of the record", async () => undefined, PAGE_MS); }
+          finally { await mentionsWallet(c, s); }
+        },
+      },
+    ];
+  },
+};
+export function nameReview(fee: string, steps: string) {
+  const clean = (said: string) => said.replace(/\s+/g, " ");
+  if (!/network fee for both/i.test(clean(fee)) || !/about [\d.,<]+ ETH/i.test(clean(fee)) || !/up to [\d.,<]+ ETH/i.test(clean(fee))) throw new Error("The review must show one fee for both transactions, in ETH");
+  if (!/two transactions/i.test(clean(steps))) throw new Error("The review must say that a NAME takes two transactions");
+}
+
 export const emailWearable: Variant = {
   v: "f", title: "an email account buys one", roles: { a: "buys the wearable with an email account" }, email: true,
   note: "The purchase stops before the first MANA permission. Paying from an email account needs its own audited guard.",
   steps(c) {
     let price: string;
     const { page } = c.a;
-    const check = async (s: StepTools) => {
-      if (await page.getByText(/\b(wallets?|web3|metamask)\b/i).filter({ visible: true }).count())
-        s.note("The Shop mentioned a wallet to an email account.");
-    };
+    const check = (s: StepTools) => mentionsWallet(c, s);
     return [{
       name: "A opens another owner's wearable on sale on Ethereum with the current marketplace", actor: "A", part: "given",
       async run(s) {
@@ -271,6 +341,8 @@ export function emailPurchase(renew: boolean): Variant {
             land = free[0]!;
             offered = free[1]!;
             const left = await allowance(c);
+            // The guard of a paid purchase lets one transaction through: the purchase.
+            if (!renew && left !== price) throw new Waiting("A needs to allow the marketplace exactly 1 MANA already");
             if (left !== 0n && left !== price) throw new Waiting("A needs either no marketplace allowance or exactly 1 MANA");
           },
         },
@@ -334,6 +406,17 @@ export function emailPurchase(renew: boolean): Variant {
             await holdsOffer(c, s, c.a, offered, "1");
           },
         } satisfies Step] : []),
+        {
+          name: "B's listing isn't left open", part: "after", actor: "B", always: true,
+          async run(s) {
+            const { cancelled, left } = await cancelLeftOpen(c, c.b);
+            if (left.length) {
+              s.note("B's listing of its LAND for 1 MANA may still be open. Check B's My items and take it down by hand.");
+              throw new Error("B's listing may still be open");
+            }
+            s.note(cancelled ? "B cancelled its listing" : "There was nothing to cancel");
+          },
+        },
         ...cleanup,
       ];
     },

@@ -6,6 +6,7 @@ import { polygonAmoy, sepolia } from "viem/chains";
 import { CALLS, COUPON_CALLS } from "./asked.mts";
 import { AMOY_COUPON_MANAGER, AMOY_DISCOUNTS, AMOY_MANA, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MASKS, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
 import { oneStoreCancellation, cancelCall, cancelLeftOpen, endCall, givenBack, isSet, LATE_MS, permissionsNow, permissionsOf, permit, permitMana, permitOnly, putBack } from "./direct.mts";
+import { emailPurchase } from "./email-cases.mts";
 import { bidPermission, maskPermission } from "./masks.mts";
 import { SEPOLIA } from "./places.mts";
 import type { Context, Person } from "./scenarios.mts";
@@ -335,6 +336,34 @@ describe("cancelLeftOpen", () => {
     wallet.signed.push(signed("ab"));
     x.relay.push({ status: 200, hash: late as Hex });
     assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 1, left: [] });
+  });
+});
+
+describe("the LAND that B sells to an email account", () => {
+  const closing = (purchased: boolean | null, broke = false) => {
+    const { c, x, calls, wallet, fails } = chain();
+    Object.assign(c, { b: x, a: { name: "A", address: ITEMS, wallet: { sent: [] as Hex[] }, relay: [] }, gas: true });
+    if (purchased !== null) {
+      Object.assign(c.chain, { chain: sepolia, readContract: async () => (purchased ? 1n : 0n) });
+      wallet.signed.push({ ...signed("ab"), contract: SEPOLIA.marketplace as Hex, usageKey: ZEROS } as never);
+      if (broke) fails.push(cancelCall(SIGNER, signed("ab")).slice(2, 10));
+    }
+    const step = emailPurchase(false).steps(c).find((s) => s.always)!;
+    const notes: string[] = [];
+    return { run: () => step.run({ note: (text: string) => notes.push(text) } as never), notes, calls };
+  };
+  it("is taken down once if nobody bought it, and never after a purchase", async () => {
+    for (const [purchased, sends] of [[false, 1], [true, 0], [null, 0]] as const) {
+      const { run, calls } = closing(purchased);
+      await run();
+      assert.equal(calls.length, sends);
+      if (sends) assert.equal(decodeFunctionData({ abi: CALLS, data: calls[0]!.data }).functionName, "cancelSignature");
+    }
+  });
+  it("is reported when it can't be taken down", async () => {
+    const { run, notes } = closing(false, true);
+    await assert.rejects(async () => run(), /may still be open/);
+    assert.match(notes.join(" "), /take it down by hand/);
   });
 });
 

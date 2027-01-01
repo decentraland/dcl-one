@@ -16,6 +16,7 @@ import type { ManaWei } from "@shop/model/money";
 import type { CartLineDisplay, GroupProgress } from "@shop/model/purchase";
 import { manaNetworkOf } from "../../market/components/kit";
 import { DialogAsset, DialogAssetList, DialogShell, ErrorBody, NoFundsBody, ProcessingBody, useLeaveHold } from "./CheckoutDialog";
+import { CreditsOnHoldNotice } from "./CreditsOnHold";
 import { FeeChoiceBody, type FeeChoice } from "../feeChoice";
 import { PurchaseStepsBody, stepsTitle, type PurchaseSteps } from "./PurchaseSteps";
 
@@ -54,7 +55,8 @@ export type CartCheckoutPhase =
   | { kind: "fee"; choice: FeeChoice; lines: FeeLine[]; mana: ManaWei | null }
   /** Preparing (the Credits reserved, the purchase signed) or completing (sent, being confirmed). */
   | { kind: "processing"; stage: "preparing" | "completing"; payment: PaymentCount | null }
-  | { kind: "error"; message: string | null };
+  /** `credits`: what failed was to be paid in Credits. */
+  | { kind: "error"; message: string | null; credits: boolean };
 
 export default function CartCheckoutModal(props: {
   phase: CartCheckoutPhase;
@@ -138,7 +140,7 @@ export default function CartCheckoutModal(props: {
       {phase.kind === "processing" ? (
         <ProcessingBody text={processingText} count={payment ? `${payment.number}/${payment.total}` : undefined} />
       ) : null}
-      {phase.kind === "error" ? <ErrorBody message={phase.message} onClose={close} onRetry={props.onRetry} /> : null}
+      {phase.kind === "error" ? <ErrorBody message={phase.message} notice={phase.credits ? <CreditsOnHoldNotice /> : null} onClose={close} onRetry={props.onRetry} /> : null}
     </DialogShell>,
     document.body,
   );
