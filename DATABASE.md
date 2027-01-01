@@ -10173,7 +10173,9 @@ by chain and queue time through `rental_recheck_due`. An empty batch skips
 the ownership joins. A pending key probes published LAND ownership, the
 latest transfer, estate membership and any indexed custody evidence. The
 consumer rotates incomplete evidence beyond the current pass cutoff. It acknowledges
-only consumed revisions in the same transaction as its guarded updates.
+only consumed revisions in the same transaction as its guarded updates, and leaves
+queued a row that another transaction holds: a window keeps the rows of its events
+locked while it waits for a cursor that the batch holds.
 A two-second budget bounds the additional work on the LAND pass. Subsequent
 passes retry after timeouts or publication changes. A pass first drops up to
 1,024 obsolete queue entries. A change to the Rentals cursor defers custody

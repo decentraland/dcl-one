@@ -308,13 +308,17 @@ async fn cancel_batch(
     let membership = head_time.map(|time| (folded, time));
     let written = cancel_on(&mut tx, &land_cancels, membership, now.naive_utc()).await?;
     // Rotate undecidable custody behind other work. Delete only revisions
-    // consumed here, in the transaction that records their decisions.
+    // consumed here, in the transaction that records their decisions. A row
+    // another transaction holds stays queued: a window holds those of its
+    // events while it waits for a cursor locked here.
     sqlx::query(
-        "WITH batch AS (SELECT * FROM unnest($1::uuid[],$2::uuid[]) b(id,rev)),
+        "WITH batch AS (SELECT q.listing_id AS id FROM signatures.rental_recheck q
+          JOIN unnest($1::uuid[],$2::uuid[]) b(id,rev) ON q.listing_id=b.id AND q.revision=b.rev
+          FOR UPDATE OF q SKIP LOCKED),
         deferred AS (UPDATE signatures.rental_recheck q SET queued_at=clock_timestamp()
-          FROM batch b WHERE q.listing_id=b.id AND q.revision=b.rev AND b.id=ANY($3))
+          FROM batch b WHERE q.listing_id=b.id AND b.id=ANY($3))
         DELETE FROM signatures.rental_recheck q USING batch b
-        WHERE q.listing_id=b.id AND q.revision=b.rev AND NOT (b.id=ANY($3))",
+        WHERE q.listing_id=b.id AND NOT (b.id=ANY($3))",
     )
     .bind(ids)
     .bind(revisions)
@@ -2203,6 +2207,118 @@ mod tests {
         assert_eq!(written, 1);
         assert_eq!(state_of(pool, id).await, ("executed".into(), None));
         drop(conn);
+        db.drop().await;
+    }
+
+    /// A window holds the check rows of its events' listings while it waits
+    /// for the cursor that the status pass holds.
+    #[tokio::test]
+    async fn the_status_pass_does_not_wait_for_a_window_that_waits_for_it() {
+        let Some(db) = OwnedDatabase::new("rental_recheck_order", Schema::Full, 4).await else {
+            return;
+        };
+        let pool = &db.pool;
+        publish_rentals_index(pool).await;
+        publish_land_index(pool, 5).await;
+        move_into_custody(pool, 43).await;
+        let closing = listing(pool, LAND_REGISTRY_MAINNET, "43", 43).await;
+        let indexed = listing(pool, LAND_REGISTRY_MAINNET, "44", 44).await;
+        let queued = async || -> Vec<Uuid> {
+            sqlx::query_scalar("SELECT listing_id FROM signatures.rental_recheck")
+                .fetch_all(pool)
+                .await
+                .unwrap()
+        };
+        assert_eq!(queued().await.len(), 2);
+
+        let mut window = pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *window)
+            .await
+            .unwrap();
+        let event = index::decode_log(
+            &index::tests::asset_index_log(
+                OTHER,
+                LAND_REGISTRY_MAINNET,
+                alloy_primitives::U256::from(44u8),
+                0,
+                60,
+                0,
+            ),
+            1_700_000_000,
+        )
+        .unwrap()
+        .unwrap();
+        index::insert_events(&mut window, index::RentalsChain::Mainnet, &[event])
+            .await
+            .unwrap();
+        let passing = pool.clone();
+        let pass =
+            tokio::spawn(
+                async move { cancel_moved(&passing, LAND_MAINNET, true, Utc::now()).await },
+            );
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !pass.is_finished()
+                && !sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))",
+                )
+                .bind(pid)
+                .fetch_one(pool)
+                .await
+                .unwrap()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the pass ends or waits for the window");
+        sqlx::query("SELECT 1 FROM shop.chain_cursor WHERE indexer='rentals' FOR UPDATE")
+            .execute(&mut *window)
+            .await
+            .expect("the window gets its cursor");
+        window.commit().await.unwrap();
+        assert_eq!(pass.await.unwrap().unwrap(), Some(1));
+        assert_eq!(state_of(pool, closing).await, cancelled("transferred"));
+        assert_eq!(queued().await, [indexed], "checked again after its event");
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_refresh_closes_an_expired_listing_whose_rent_is_gone() {
+        let Some(db) = OwnedDatabase::new("rental_refresh_rent_gone", Schema::Full, 2).await else {
+            return;
+        };
+        let pool = &db.pool;
+        let id = listing(pool, LAND_REGISTRY_MAINNET, "36", 36).await;
+        publish_rentals_index(pool).await;
+        // An event of the asset that spends no nonce, so the log has a say.
+        let event = index::decode_log(
+            &index::tests::asset_index_log(
+                LESSOR,
+                LAND_REGISTRY_MAINNET,
+                alloy_primitives::U256::from(36u8),
+                0,
+                40,
+                0,
+            ),
+            1_700_000_000,
+        )
+        .unwrap()
+        .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        index::insert_events(&mut conn, index::RentalsChain::Mainnet, &[event])
+            .await
+            .unwrap();
+        drop(conn);
+        sqlx::query("UPDATE signatures.rentals SET status = 'executed' WHERE id = $1")
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+        expire(pool, id).await;
+
+        sync_listing(pool, id, None, Utc::now()).await.unwrap();
+        assert_eq!(state_of(pool, id).await, cancelled("expired"));
         db.drop().await;
     }
 }

@@ -592,7 +592,7 @@ async fn reopen(
     }
     let ids: Vec<uuid::Uuid> = opening.iter().map(|v| v.id).collect();
     // A stale offer must not block restoration of a valid one after a rewind.
-    sqlx::query(
+    let expired = sqlx::query(
         "UPDATE signatures.rentals r SET status='cancelled',cancel_reason='expired',
                  updated_at=greatest(r.updated_at,r.expiration)
                  FROM signatures.rentals x WHERE x.id=ANY($1)
@@ -602,8 +602,9 @@ async fn reopen(
     .bind(&ids)
     .bind(now)
     .execute(&mut *conn)
-    .await?;
-    Ok(sqlx::query(
+    .await?
+    .rows_affected();
+    let reopened = sqlx::query(
         "UPDATE signatures.rentals r SET status = 'open', cancel_reason = NULL, updated_at = $2 \
          FROM (SELECT DISTINCT ON (x.contract_address, x.token_id) x.id \
                FROM signatures.rentals x \
@@ -618,7 +619,8 @@ async fn reopen(
     .bind(now)
     .execute(&mut *conn)
     .await?
-    .rows_affected())
+    .rows_affected();
+    Ok(expired + reopened)
 }
 
 /// Whether the venue's log holds an event past `since`. With `since >= 0`
