@@ -3,7 +3,7 @@ import { it } from "node:test";
 import { parseEther } from "viem";
 import { CASES } from "./cases.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
-import { checkNewFee, purchaseBudget } from "./purchase-fee.mts";
+import { dialogNamesOwner, checkNewFee, purchaseBudget } from "./purchase-fee.mts";
 import type { Context } from "./scenarios.mts";
 
 it("shares the read-only budget only with the two email purchases", () => {
@@ -42,4 +42,20 @@ it("refuses a missing or unreadable prior transaction or receipt", async () => {
   await assert.rejects(checkNewFee(extra, shown("0.001"), 1, false), /earlier transaction/);
   await assert.rejects(checkNewFee(context(), shown("0.001"), 2, false), /earlier transaction/);
   await assert.rejects(checkNewFee({ ...context(), purchaseGas: undefined }, shown("0.001"), 1, false), /budget/);
+});
+
+it("the finished purchase is read only once its dialog offers My items", async () => {
+  for (const shown of [true, false]) {
+    const asked: unknown[] = [];
+    const button = { waitFor: async () => { if (!shown) throw new Error("Timeout"); } };
+    const dialog = { filter: () => dialog, getByRole: (role: string, { name }: { name: RegExp }) => (asked.push(role, name.test("My items"), name.test("Continue shopping")), button) };
+    const page = { getByTestId: (id: string) => (asked.push(id), {}), getByRole: () => dialog };
+    const shots: string[] = [];
+    const step = dialogNamesOwner({ a: { page } } as never);
+    const run = step.run({ shot: async (what: string) => void shots.push(what) } as never);
+    if (shown) await run; else await assert.rejects(run);
+    assert.deepEqual(asked, ["ethereum-send", "button", true, false]);
+    assert.equal(shots.length, shown ? 1 : 0);
+    assert.equal(step.onFailure, "goes on");
+  }
 });

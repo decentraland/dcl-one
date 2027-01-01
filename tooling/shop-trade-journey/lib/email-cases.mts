@@ -9,7 +9,8 @@ import { Waiting, type StepTools, type Stops } from "./evidence.mts";
 import { RENTALS, approvesRental, continueRental, emailRentNotice, isRentedOut, paysRental, picksPeriod, rentalResult, rentedAfter, rentedUntil, reviewsRental, canBuyLand, cantBuyLand, canRent, cantRent, fillsRental, forRentAt, holderOf, manages, offersOnLand, ON_LAND, opensLand, ownerActions } from "./land.mts";
 import { SEPOLIA } from "./places.mts";
 import { allowsMarketplace, holds, onSale, sale } from "./given.mts";
-import { finishEmailPurchase } from "./purchase-fee.mts";
+import { buyingTabs } from "./buying-tab.mts";
+import { dialogNamesOwner, finishEmailPurchase } from "./purchase-fee.mts";
 import { ownerPage, rentalPage, renterPage } from "./watch.mts";
 import { shownAsOwner, type Scenario, accepted, checkSale, landReceived, notified, ownedAfter, holdsOffer, INDEXED_MS, listedAt, PAGE_MS, type Context, type Step } from "./scenarios.mts";
 import { finishSending, sendTo, shopApi, tokenUrl, appears, finishListing, finishWith, freeToken, idleTokens, removeListing, makeOffer, offersOn, openOffers, ready, tokenRecord, type Token } from "./shop.mts";
@@ -332,6 +333,10 @@ export async function listingStarted(c: Context, s: Pick<StepTools, "wait">): Pr
 }
 
 /** One sale uses exactly the permission that covered one open offer. No setup transaction changes that permission. */
+/** The dialog is read right after the purchase, before the next step closes it and opens the page. */
+const withDialog = (dialog: Step, [bought, page, ...rest]: Step[]): Step[] => [bought!, dialog,
+  { ...page!, name: "The LAND's page says it is A's and offers no Buy: right after closing the dialog, and then after a reload" }, ...rest];
+
 export function emailPurchase(renew: boolean): Variant {
   return {
     v: renew ? "e" : "j", title: renew ? "an email account whose permission is off" : "an email account",
@@ -386,7 +391,7 @@ export function emailPurchase(renew: boolean): Variant {
             await s.shot("the price and network fee");
           },
         },
-        ...sale(c, { from: c.b, to: c.a }, () => land, {
+        ...withDialog(dialogNamesOwner(c), sale(c, { from: c.b, to: c.a }, () => land, {
           name: "A buys B's LAND for 1 MANA", by: c.a, stops: accept, asks: [accept],
           async run(s) {
             const { page } = c.a;
@@ -397,9 +402,11 @@ export function emailPurchase(renew: boolean): Variant {
             c.expected!.mana -= price;
             c.expected!.lands.push(land.tokenId);
             c.parcels!.bought = land.tokenId;
+            // Its page may say “You bought this” until the index names A, as in a wallet's browser. It may not offer Buy.
+            buyingTabs.set(page, { measure: false });
             s.note("Bought LAND token " + land.tokenId);
           },
-        }),
+        })),
         {
           name: "The marketplace now has permission for 0 MANA", part: "then", actor: "Chain",
           async run() {

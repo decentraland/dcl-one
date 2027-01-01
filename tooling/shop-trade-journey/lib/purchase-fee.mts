@@ -1,7 +1,7 @@
 import { formatEther, parseEther } from "viem";
 import type { StepTools } from "./evidence.mts";
 import { SEPOLIA } from "./places.mts";
-import { PAGE_MS, type Context } from "./scenarios.mts";
+import { PAGE_MS, type Context, type Step } from "./scenarios.mts";
 import { finishWith, ready } from "./shop.mts";
 
 export function purchaseBudget(id: string, budget?: bigint): Pick<Context, "purchaseGas"> {
@@ -58,3 +58,15 @@ export async function finishEmailPurchase(c: Context, s: StepTools, expected: nu
     s.note(`A confirmed the network fee again, up to ${formatEther(maximum)} ETH`);
   }
 }
+
+/** The Shop promises My items only once the chain names the account as owner. Its page says so from then on: closing the
+ * dialog or reloading before that can still show the seller. A node that is behind is asked again every 30 s at most. */
+const OWNER_SHOWN_MS = 90_000;
+export const dialogNamesOwner = (c: Context): Step => ({
+  name: "The finished dialog offers My items once the chain names A as the owner", part: "then", actor: "A", onFailure: "goes on",
+  async run(s) {
+    const send = c.a.page.getByTestId("ethereum-send");
+    await c.a.page.getByRole("dialog").filter({ has: send }).getByRole("button", { name: /^My items$/i }).waitFor({ timeout: OWNER_SHOWN_MS });
+    await s.shot("the finished purchase, with My items");
+  },
+});

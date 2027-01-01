@@ -623,6 +623,10 @@ describe("one LAND purchase from an email account", () => {
       assert.equal(steps.filter(x => x.name.includes("buys B's LAND")).length, 1);
       assert.ok(steps.some(x => x.name.includes("B is notified: the token sold")));
       assert.ok(steps.some(x => x.name.includes("A owns it on chain")));
+      // The order matters: the page is opened and reloaded only after the dialog has named A as the owner.
+      const bought = steps.findIndex(x => x.name.includes("buys B's LAND"));
+      assert.match(steps[bought + 1]!.name, /offers My items once the chain names A/);
+      assert.match(steps[bought + 2]!.name, /offers no Buy: right after closing the dialog, and then after a reload/);
       const dry = onPaper(s);
       assert.ok(dry.every(step => !step.blocked && !step.asks));
       assert.equal(dry.filter(step => step.stops).length, 1);
