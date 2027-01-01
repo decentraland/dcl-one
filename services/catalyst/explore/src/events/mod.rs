@@ -164,6 +164,8 @@ impl EventRecord {
 /// `MAX_EVENT_RECURRENT` (`Event/types.ts:98`): the next occurrences a
 /// record carries; the stored series stays bounded by `recurrence`.
 pub const MAX_EVENT_RECURRENT: usize = 10;
+/// How old the list of live events an unsigned caller gets may be.
+pub(crate) const LIVE_LIST_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "events/"))]

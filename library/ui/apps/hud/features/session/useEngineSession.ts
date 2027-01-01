@@ -249,6 +249,17 @@ export const SAVE_FAILED_MESSAGE = 'There was an error updating your avatar prof
 
 const NO_OUTFITS: OutfitsMetadata = { outfits: [], namesForExtraSlots: [] }
 
+const NO_FRIENDS: {
+  available: boolean
+  friends: Friend[]
+  received: FriendRequest[]
+  sent: FriendRequest[]
+  blocked: string[]
+  blockedUsers: BlockedUser[]
+  blockedBy: string[]
+  loading: boolean
+} = { available: false, friends: [], received: [], sent: [], blocked: [], blockedUsers: [], blockedBy: [], loading: false }
+
 export const OUTFIT_FAILED_MESSAGE = {
   save: "Couldn't save this outfit. Try again.",
   delete: "Couldn't delete this outfit. Try again.",
@@ -2044,16 +2055,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // The HideUi cycle: everything shown → Explorer HUD hidden → scene UI hidden too → shown.
   const [uiHidden, setUiHiddenState] = useState<UiHidden>('none')
   const uiHiddenRef = useRef<UiHidden>('none')
-  const [friendsData, setFriendsData] = useState<{
-    available: boolean
-    friends: Friend[]
-    received: FriendRequest[]
-    sent: FriendRequest[]
-    blocked: string[]
-    blockedUsers: BlockedUser[]
-    blockedBy: string[]
-    loading: boolean
-  }>({ available: false, friends: [], received: [], sent: [], blocked: [], blockedUsers: [], blockedBy: [], loading: false })
+  const [friendsData, setFriendsData] = useState(NO_FRIENDS)
   const [friendsOpen, setFriendsOpen] = useState(false)
   // In-flight friend actions as `op:address`, so their buttons disable until the service answers.
   const [friendPending, setFriendPending] = useState<ReadonlySet<string>>(new Set())
@@ -2814,7 +2816,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         case 'friends':
           // While social reconnects the lists arrive empty: community members lists keep the last known.
-          if (msg.available) setKnownBlocks({ blocked: msg.blocked, blockedBy: msg.blockedBy ?? [] })
+          if (msg.available || msg.sessionEnded === true) setKnownBlocks({ blocked: msg.blocked, blockedBy: msg.blockedBy ?? [] })
           setFriendsData({
             available: msg.available,
             friends: msg.friends,
@@ -6105,6 +6107,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setNearbyUnread(0)
     // the next account's community members lists don't follow this one's blocks
     setKnownBlocks({ blocked: [], blockedBy: [] })
+    setFriendsData(NO_FRIENDS)
     setPortables([])
     portableStates.current = null
     portableToasts.current = false

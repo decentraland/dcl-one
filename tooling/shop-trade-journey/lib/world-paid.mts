@@ -9,7 +9,7 @@ import { CHAIN_MS, INDEXED_MS, PAGE_MS, type Context, type Scenario, type Step }
 import { lobby } from "./cases-world.mts";
 import { copies } from "./world-balance.mts";
 import { boughtTile, listsLate, noList, readsSaid, equipsBought, UNLISTED_MS } from "./world-bought.mts";
-import { alreadyWorn, avatars, isWorn, originalLook, search, urnOf, type Preview } from "./world-browse.mts";
+import { alreadyWorn, avatars, inWheel, isWorn, originalLook, search, urnOf, wheelOf, type Preview } from "./world-browse.mts";
 import { choiceHeading, openQuote, paymentRow, pickOnly, worldDialog } from "./world-choice.mts";
 import type { Card, Row } from "./world-guard.mts";
 import { worldLimits, type WorldBuy } from "./world-limits.mts";
@@ -19,8 +19,9 @@ import { checkApproval, checkCredits, checkMana, eligible, mayBuy, venue } from 
 const wait = { timeout: PAGE_MS };
 const price = (id: WorldBuy) => worldLimits[id].cap + " " + worldLimits[id].currency;
 
-export function purchaseCandidate(id: WorldBuy, card: Card, look: Preview[]) {
-  return eligible(id, card) && !alreadyWorn(look, card);
+/** The Backpack offers no Equip for what A has on, nor for an emote in the wheel. */
+export function purchaseCandidate(id: WorldBuy, card: Card, look: Preview[], wheel: string[] = []) {
+  return eligible(id, card) && !alreadyWorn(look, card) && !inWheel(wheel, card);
 }
 
 export function playing(reports: Preview[], card: Card) {
@@ -120,7 +121,7 @@ function stepsFor(id: WorldBuy, c: Context): Step[] {
     if (a.cut.length) throw new Error(a.cut.join(", "));
   };
   const start: Step[] = [{
-    name: "A finds " + (wearable ? "a wearable A is not wearing" : "an emote") + " for at most " + price(id) + ", preferring one A does not own. No top-up", actor: "A", part: "given",
+    name: "A finds " + (wearable ? "a wearable A is not wearing" : "an emote that is not in A's wheel") + " for at most " + price(id) + ", preferring one A does not own. No top-up", actor: "A", part: "given",
     async run(s) {
       if (gas === a.wallet.holds || chain.chain.id !== AMOY.chain.id) throw new Error("Unexpected wallet or network");
       if (gas && !gate) throw new Error("Missing payment guard");
@@ -131,11 +132,12 @@ function stepsFor(id: WorldBuy, c: Context): Step[] {
       a.page.on("framenavigated", frame => { if (frame === hud || frame === a.page.mainFrame()) changed = true; });
       await openSection(hud, kind);
       const look = wearable ? await originalLook(hud, s) : [];
+      const wheel = wearable ? [] : await wheelOf(sites, a.address);
       let blocked: Waiting | undefined;
       try {
         let results: Row[] | undefined;
         const select = () => selectItem(hud, sites, async () => results ?? rows(), kind, () => true, async candidate => {
-          if (!purchaseCandidate(id, candidate, look)) return false;
+          if (!purchaseCandidate(id, candidate, look, wheel)) return false;
           try {
             mayBuy(id, candidate, coins, mana ? await permission(candidate) : 0n, before.free, local);
           } catch (e) {

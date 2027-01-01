@@ -18,7 +18,9 @@ const attached = new WeakSet<Page>();
 const records = new WeakMap<Context, { report: RunRecord; local: boolean; previous?: Window; visitor?: Promise<void>; deadline?: number; saveVisitor?: () => void }>();
 export function measureRun(c: Context, report: RunRecord, enabled: boolean, local: boolean) {
   report.measuring = enabled && c.gas && !c.a.mail && !c.b.mail;
-  if (freshBuyer(report.scenario, "buy") && c.b?.page) buyingTabs.set(c.b.page, { measure: !!report.measuring });
+  const fresh = freshBuyer(report.scenario, "buy");
+  const settles = !fresh && c.gas && c.chain?.chain.id === SEPOLIA.chain.id;
+  if ((fresh || settles) && c.b?.page) buyingTabs.set(c.b.page, { measure: fresh && !!report.measuring, settles });
   if (!report.measuring) return;
   report.measurements = [];
   records.set(c, { report, local });

@@ -11,7 +11,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::pulse::transport::webtransport::quic::{
     Event as QuicEvent, Host as QuicHost, HostConfig as QuicConfig,
-    IDLE_TIMEOUT as QUIC_IDLE_TIMEOUT, SendOutcome, StreamCounters,
+    IDLE_TIMEOUT as QUIC_IDLE_TIMEOUT, SendOutcome, SessionQueues, StreamCounters,
+    StreamQueueLimit,
 };
 
 use crate::pulse::hardening::DisconnectReason;
@@ -20,12 +21,22 @@ use crate::pulse::transport::application_budget::{
     ApplicationBudget, ApplicationGlobal, ApplicationPayload, ApplicationPermit,
 };
 use crate::pulse::transport::peer::PeerId;
+use crate::pulse::transport::send_queue::Charge;
 use crate::pulse::transport::webtransport::CHANNEL_SEQUENCED;
 use crate::pulse::transport::webtransport::config::WtConfig;
 use crate::pulse::transport::webtransport::framing::{
-    DatagramDeduper, StreamFrameReader, parse_datagram, stream_frame,
+    DatagramDeduper, STREAM_HEADER_SIZE, StreamFrameReader, parse_datagram, stream_frame,
 };
 use crate::pulse::transport::{Event, Packet};
+
+/// More than twice what a player joining the most crowded realm the player limit allows is sent in
+/// all (`simulation/tests/join_burst.rs`): a client gets there by hardly reading for minutes.
+pub(crate) const MAX_SESSION_QUEUED_BYTES: usize = 8 * 1024 * 1024;
+const STREAM_QUEUE_LIMIT: StreamQueueLimit = StreamQueueLimit {
+    bytes: MAX_SESSION_QUEUED_BYTES,
+    // A code clients reconnect after: a new session starts from the current states.
+    close_code: DisconnectReason::Graceful as u32,
+};
 
 /// Cumulative counters of the WebTransport host, never reset: tests and the server each keep
 /// their own last reading. The drain samples are the exception, consumed by their one reader.
@@ -35,6 +46,8 @@ pub struct WtMetrics {
     pub datagrams_dropped_oversize: AtomicU64,
     pub messages_dropped_oversize: AtomicU64,
     pub peers_refused_full: AtomicU64,
+    /// Sessions closed because the reliable frames queued for them passed a limit.
+    pub sessions_backlogged: Arc<AtomicU64>,
     /// Payload bytes of packets handed to a session: datagrams when sent, reliable frames when
     /// their write to the stream completes.
     pub sent_bytes: Arc<AtomicU64>,
@@ -65,6 +78,7 @@ impl Default for WtMetrics {
             datagrams_dropped_oversize: AtomicU64::default(),
             messages_dropped_oversize: AtomicU64::default(),
             peers_refused_full: AtomicU64::default(),
+            sessions_backlogged: Arc::default(),
             sent_bytes: Arc::default(),
             sent_packets: Arc::default(),
             send_failures_rejected: AtomicU64::default(),
@@ -137,12 +151,15 @@ enum Outbound {
     Send {
         peer: u32,
         packet: Packet,
+        /// The session a reliable packet was sent to, and what counts it there.
+        queued: Option<(u64, Charge)>,
     },
     Application {
         peer: u32,
         connection: u64,
         packet: Packet,
         permit: ApplicationPermit,
+        queued: Option<Charge>,
     },
     Disconnect {
         peer: u32,
@@ -171,6 +188,7 @@ pub struct WtHost {
     metrics: Arc<WtMetrics>,
     rtt: Arc<RttBoard>,
     application: Arc<ApplicationSenders>,
+    queues: SessionQueues,
     max_message_bytes: usize,
     max_datagram_bytes: usize,
 }
@@ -210,14 +228,17 @@ impl WtHost {
             cert_pem: config.cert_pem.clone(),
             key_pem: config.key_pem.clone(),
             idle_timeout: QUIC_IDLE_TIMEOUT,
+            stream_queue: STREAM_QUEUE_LIMIT,
             stream_counters: StreamCounters {
                 sent_bytes: metrics.sent_bytes.clone(),
                 sent_packets: metrics.sent_packets.clone(),
                 failures: metrics.stream_write_failures.clone(),
+                backlogged: metrics.sessions_backlogged.clone(),
             },
         })
         .map_err(|e| anyhow::anyhow!("webtransport host bind: {e}"))?;
         let local_addr = quic.local_addr();
+        let queues = quic.queues();
 
         let (events_tx, events_rx) = unbounded_channel::<Event>();
         let (outbound_tx, outbound_rx) = std::sync::mpsc::channel::<Outbound>();
@@ -254,6 +275,7 @@ impl WtHost {
                 metrics,
                 rtt,
                 application,
+                queues,
                 max_message_bytes,
                 max_datagram_bytes,
             },
@@ -277,9 +299,42 @@ impl WtHost {
         self.application.global.used()
     }
 
+    pub(in crate::pulse::transport) fn queues(&self) -> &SessionQueues {
+        &self.queues
+    }
+
+    /// Bytes of the reliable frames that wait for `peer`; 0 for a slot with no session.
+    pub(in crate::pulse::transport) fn queued_for(&self, peer: u32) -> usize {
+        let session = self.application.peers.get(&peer).map(|p| p.connection);
+        session.map_or(0, |session| self.queues.queued_for(session))
+    }
+
+    pub(in crate::pulse::transport) fn link_behind(&self, peer: u32) -> bool {
+        let session = self.application.peers.get(&peer).map(|p| p.connection);
+        session.is_some_and(|session| self.queues.link_behind(session))
+    }
+
+    /// Counts a reliable `packet` for `session` before the WebTransport thread takes it; `None`
+    /// when the session has closed.
+    fn charge(&self, session: u64, packet: &Packet) -> Option<Charge> {
+        let frame = STREAM_HEADER_SIZE + packet.data.len();
+        self.queues.charge(session, frame)
+    }
+
     /// Hands `packet` to the WebTransport thread; `false` when the thread had stopped.
     pub fn send(&self, peer: u32, packet: Packet) -> bool {
-        if self.enqueue(Outbound::Send { peer, packet }).is_err() {
+        let queued = if packet.channel == CHANNEL_RELIABLE {
+            let session = self.application.peers.get(&peer).map(|p| p.connection);
+            session.and_then(|id| Some((id, self.charge(id, &packet)?)))
+        } else {
+            None
+        };
+        let command = Outbound::Send {
+            peer,
+            packet,
+            queued,
+        };
+        if self.enqueue(command).is_err() {
             self.metrics
                 .send_failures_host_stopped
                 .fetch_add(1, Ordering::Relaxed);
@@ -321,11 +376,17 @@ impl WtHost {
                 )
             })?;
         let permit = destination.budget.reserve(packet.data.len() + 4, control)?;
+        let queued = if packet.channel == CHANNEL_RELIABLE {
+            self.charge(destination.connection, &packet)
+        } else {
+            None
+        };
         self.enqueue(Outbound::Application {
             peer,
             connection: destination.connection,
             packet,
             permit,
+            queued,
         })
         .map_err(|_| {
             std::io::Error::new(
@@ -419,6 +480,7 @@ fn run_loop(
                     connection,
                     packet,
                     permit,
+                    queued,
                 } => {
                     if sessions.quic_by_peer.get(&peer) != Some(&connection) {
                         metrics
@@ -427,18 +489,21 @@ fn run_loop(
                         continue;
                     }
                     if packet.channel == CHANNEL_RELIABLE {
-                        let bytes = bytes::Bytes::from_owner(ApplicationPayload {
+                        let frame = bytes::Bytes::from_owner(ApplicationPayload {
                             bytes: stream_frame(&packet.data).into(),
                             _permit: permit,
                         });
                         // Counted as sent by the stream writer once the write completes.
-                        let outcome = quic.send_stream_bytes(connection, bytes);
+                        let outcome = queued.map_or(SendOutcome::NoPeer, |charge| {
+                            quic.send_stream_bytes(connection, frame, charge)
+                        });
                         if outcome == SendOutcome::Refused {
                             quic.disconnect(connection, DisconnectReason::Graceful.code());
                         }
                         count_queued(&metrics, outcome);
                     } else {
-                        let outcome = quic.send_datagram(connection, &packet.data);
+                        let position = false;
+                        let outcome = quic.send_datagram(connection, &packet.data, position);
                         count_send(&metrics, outcome, packet.data.len());
                     }
                 }
@@ -450,7 +515,11 @@ fn run_loop(
                 Outbound::RefuseConnection { connection, reason } => {
                     quic.disconnect(connection, reason);
                 }
-                Outbound::Send { peer, packet } => {
+                Outbound::Send {
+                    peer,
+                    packet,
+                    queued,
+                } => {
                     let Some(&qid) = sessions.quic_by_peer.get(&peer) else {
                         metrics
                             .send_failures_unknown_peer
@@ -470,7 +539,9 @@ fn run_loop(
                             );
                         } else {
                             // Counted as sent by the stream writer once the write completes.
-                            let outcome = quic.send_stream(qid, &stream_frame(&packet.data));
+                            let outcome = queued.map_or(SendOutcome::NoPeer, |(id, charge)| {
+                                quic.send_stream_bytes(id, stream_frame(&packet.data), charge)
+                            });
                             count_queued(&metrics, outcome);
                         }
                     } else if packet.data.len() > config.max_datagram_bytes {
@@ -484,7 +555,9 @@ fn run_loop(
                             "webtransport: unreliable message exceeds datagram cap -- dropped"
                         );
                     } else {
-                        let outcome = quic.send_datagram(qid, &packet.data);
+                        // Only the relay sends other unreliable messages.
+                        let position = true;
+                        let outcome = quic.send_datagram(qid, &packet.data, position);
                         count_send(&metrics, outcome, packet.data.len());
                     }
                 }
@@ -759,6 +832,7 @@ fn parse_ip(remote_addr: &str) -> String {
 mod tests {
     use super::*;
     use crate::pulse::transport::packet::PacketFlags;
+    use crate::pulse::transport::send_queue::PeerQueue;
 
     /// A host whose command queue nobody drains.
     fn undrained() -> (WtHost, StdReceiver<Outbound>) {
@@ -772,6 +846,7 @@ mod tests {
                 global: ApplicationBudget::global(),
                 peers: DashMap::new(),
             }),
+            queues: SessionQueues::empty(),
             max_message_bytes: 4096,
             max_datagram_bytes: 1200,
         };
@@ -782,8 +857,8 @@ mod tests {
         host.counters().outbound_depth.load(Ordering::Relaxed)
     }
 
-    #[test]
-    fn queued_application_packets_keep_their_connection_across_slot_reuse() {
+    #[tokio::test]
+    async fn queued_application_packets_keep_their_connection_across_slot_reuse() {
         let (host, commands) = undrained();
         let connect = |connection| {
             host.application.peers.insert(
@@ -819,8 +894,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn webtransport_queue_depth_reports_undrained_commands() {
+    #[tokio::test]
+    async fn webtransport_queue_depth_reports_undrained_commands() {
         let (host, commands) = undrained();
         assert_eq!(depth(&host), 0);
 
@@ -840,8 +915,8 @@ mod tests {
         assert_eq!(depth(&host), 3);
     }
 
-    #[test]
-    fn commands_left_when_the_thread_stops_leave_the_depth() {
+    #[tokio::test]
+    async fn commands_left_when_the_thread_stops_leave_the_depth() {
         let (host, commands) = undrained();
         host.disconnect(1, 0);
         host.refuse_connection(7, 0);
@@ -871,21 +946,19 @@ mod tests {
             cert_pem: cert.cert.pem(),
             key_pem: cert.signing_key.serialize_pem(),
             idle_timeout: QUIC_IDLE_TIMEOUT,
+            stream_queue: STREAM_QUEUE_LIMIT,
             stream_counters: StreamCounters::default(),
         })
         .unwrap();
         let metrics = WtMetrics::default();
 
-        count_send(&metrics, quic.send_datagram(5, b"datagram"), 8);
-        count_queued(&metrics, quic.send_stream(5, b"frame"));
-        count_queued(
-            &metrics,
-            quic.send_stream_bytes(5, bytes::Bytes::from_static(b"frame")),
-        );
+        count_send(&metrics, quic.send_datagram(5, b"datagram", true), 8);
+        let charge = PeerQueue::new(Arc::default(), 0).charge(5);
+        count_queued(&metrics, quic.send_stream_bytes(5, &b"frame"[..], charge));
 
         assert_eq!(
             metrics.send_failures_unknown_peer.load(Ordering::Relaxed),
-            3
+            2
         );
         assert_eq!(metrics.send_failures_rejected.load(Ordering::Relaxed), 0);
         assert_eq!(metrics.sent_packets.load(Ordering::Relaxed), 0);

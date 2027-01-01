@@ -1167,6 +1167,29 @@ async fn private_voice_credentials_are_refused_when_a_participant_is_platform_ba
     assert_eq!(err.code, 400);
 }
 
+/// The operator's block list holds a wallet out of both kinds of voice room,
+/// before anything is stored.
+#[tokio::test]
+async fn a_blocked_wallet_gets_no_voice_token() {
+    let mut state = comms_state(lazy_pool(), Settings::for_tests());
+    state.policy = Arc::new(StubPolicy {
+        blocked: Ok(true),
+        ..StubPolicy::default()
+    });
+    let wallets = [KEY, OUTSIDER_KEY].map(|key| Address::parse(&address_of(key)).unwrap());
+    let call = Uuid::new_v4().to_string();
+    let private = voice::get_private_voice_chat_room_credentials(&state, &call, &wallets).await;
+    let body = serde_json::json!({ "community_id": call, "user_address": wallets[0].as_str(), "action": "join" });
+    let body = serde_json::from_value(body).unwrap();
+    let community = voice::community_voice_credentials_for(&state, body).await;
+    for error in [private.unwrap_err(), community.unwrap_err()] {
+        assert_eq!(
+            (error.code, error.message.as_str()),
+            (403, PLATFORM_BANNED_MSG)
+        );
+    }
+}
+
 #[tokio::test]
 async fn community_voice_join_is_refused_when_the_named_wallet_is_platform_banned() {
     let Some(pool) = scratch().await else { return };
