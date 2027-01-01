@@ -833,3 +833,35 @@ the item. No payment, Credits administration or trace recording is enabled.
 After success the launcher stops the children and removes its own temporary
 directory. After failure or interruption it stops the children, keeps that
 directory for diagnosis and prints its path. Keep the contents private.
+
+### Local relay proof
+
+This checks the two transactions needed by UC-01a. It runs without a browser and does not count as a journey pass.
+Use the cache recipe above with `uc-01h-reads.mts "$net" --relay` in place of
+`uc-01h-reads.mts "$net"`. Build from a clean checkout and use the same private exclusions as UC-01h.
+From the repository root run
+
+```sh
+node tooling/shop-trade-journey/local.mts --prove-relay "$(git rev-parse HEAD)" "$CACHE" "$EXCLUSIONS"
+```
+
+B starts with 1 MANA and no POL on the local fork. B signs the Store's full MANA allowance,
+then the purchase of one copy of item 0 for 1 MANA. The local Shop relay pays both fees.
+The write listener accepts only the two matching raw transactions in order. A refusal or
+uncertain result ends the proof. There is no retry, fallback payment or revocation.
+The default UC-01h invocation still has no write listener.
+
+The first fork measurement sets the limits below. The per-gas ceiling is 1.25 gwei
+for both calls. The listener checks the maximum fee before submitting each call.
+
+| Call | Gas used | Gas requested | Gas ceiling | Requested maximum (wei per gas) |
+| --- | ---: | ---: | ---: | ---: |
+| Approval | 89,724 | 107,006 | 130,000 | 1,005,244,312 |
+| Purchase | 363,280 | 377,641 | 460,000 | 1,004,588,774 |
+
+These signatures are valid on the real chain 80002. They are harmless here because the
+buyer and relay use fresh accounts that are unfunded on the real network, and nothing
+leaves this machine. Never reuse or fund them. The relay key travels to the example
+only through an anonymous pipe. Wallet keys and signatures stay in memory. Only the
+transaction hashes are journaled inside the private run directory before submission.
+Keep any retained failure directory private. No capture, trace or report is produced.

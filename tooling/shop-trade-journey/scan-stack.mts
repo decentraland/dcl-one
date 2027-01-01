@@ -13,6 +13,7 @@ const patterns = [
 
 // Public fixture hashes, system contracts and the pinned MANA proxy's implementation and slot.
 const fixtureConstants = [
+  "0x64593ecff9ad11ece3f9bb762b79d760f1d00f200df2b6fad98277d0d849d2ca",
   "0x0000f90827f1c53a10cb7a02335b175320002935",
   "0x00000961ef480eb55e80d19ad83579a64c007002",
   "0x0000bbddc7ce488642fb579f8b00f3a590007251",

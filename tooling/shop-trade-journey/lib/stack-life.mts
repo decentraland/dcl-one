@@ -4,13 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 // Each descendant inherits its parent's socket restrictions, including Chromium workers.
-export function profile(port?: number) {
+export function profile(port?: number, extra: number[] = []) {
   if (process.platform !== "darwin") throw Error("This launcher requires macOS process isolation");
-  if (port !== undefined && (!Number.isInteger(port) || port < 1025 || port > 65535)) throw Error("Invalid port");
+  const ports = port === undefined ? [] : [port, ...extra];
+  if (ports.some(p => !Number.isInteger(p) || p < 1025 || p > 65535)) throw Error("Invalid port");
   return '(version 1)(allow default)(deny network-outbound (remote ip "*:*") (remote unix-socket (regex #"/node[.]ipc$")))' +
     '(deny network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))' +
     '(deny mach-lookup (global-name "com.apple.mDNSResponder") (global-name "com.apple.dnssd.service"))' +
-    (port ? '(allow network-outbound (remote tcp "localhost:' + port + '"))' : "");
+    ports.map(p => '(allow network-outbound (remote tcp "localhost:' + p + '"))').join("");
 }
 
 export class Lifetime {

@@ -77,15 +77,15 @@ export function setupCalls(plan: Plan, change: Rpc) {
 
 // Only local identities and the two beacon slots overwritten per one-second setup block.
 export const beaconRoots = "0x000f3df6d732807ef1319fb7b8bb8522d0beac02";
-export function fixtureReads(net: Network, fresh: Hex[], pinned: ReturnType<typeof replay>, timestamp?: number) {
+export function fixtureReads(net: Network, fresh: Hex[], pinned: ReturnType<typeof replay>, timestamp?: number, relay = false) {
   const ring = new Set<bigint>();
-  if (timestamp !== undefined) for (let i = 1; i <= (net === "amoy" ? 70 : 12); i++) {
+  if (timestamp !== undefined) for (let i = 1; i <= (net === "amoy" ? (relay ? 72 : 70) : 12); i++) {
     const slot = BigInt((timestamp + i) % 8191);
     ring.add(slot).add(slot + 8191n);
   }
   const local = new Set(fresh.map(a => a.toLowerCase()));
   const slots = new Set<string>();
-  const contracts = net === "sepolia" ? [SEPOLIA_MANA] : [AMOY_MANA, committee, factory];
+  const contracts = net === "sepolia" ? [SEPOLIA_MANA] : [AMOY_MANA, committee, factory, ...(relay ? [store] : [])];
   if (net === "sepolia") {
     // The pinned token's balanceOf reads balances[owner] at mapping slot 1.
     for (const owner of fresh) slots.add(keccak256(concat([word(BigInt(owner)), word(1)])));
@@ -115,6 +115,13 @@ export function fixtureReads(net: Network, fresh: Hex[], pinned: ReturnType<type
     }
     return pinned(method, params);
   };
+}
+
+// Only during fixture setup. At this pin the Polygon token uses mapping slot zero.
+export async function fundProof(change: Rpc, buyer: Hex, relay: Hex) {
+  const balance = keccak256(concat([word(BigInt(buyer)), word(0)]));
+  await change("anvil_setStorageAt", [AMOY_MANA, balance, word(10n ** 18n)]);
+  await change("anvil_setBalance", [relay, toHex(10n ** 18n)]);
 }
 
 export async function provision(read: Rpc, change: Rpc, creator: Hex, curator: Hex, allowed: (owners: Hex[]) => boolean) {

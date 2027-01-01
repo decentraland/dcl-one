@@ -13,7 +13,10 @@ const implementationSlot = "0xbaab7dbf64751104133af04abc7d9979f0fda3b059a322a833
 const range = (start: number | string, count: number) =>
   Array.from({ length: count }, (_, i) => toHex(BigInt(start) + BigInt(i)));
 
-export function readsFor(net: Network) {
+// MANA balance mapping for the public fee recipient at the Store's pinned slot 5.
+const feeBalance = "0x64593ecff9ad11ece3f9bb762b79d760f1d00f200df2b6fad98277d0d849d2ca";
+
+export function readsFor(net: Network, relay = false) {
   const block = hex(pins[net].block);
   const reads: Read[] = [block, ...Object.keys(anchors[net])].map(height =>
     ({ method: "eth_getBlockByNumber", params: [height, height === block] }));
@@ -26,7 +29,7 @@ export function readsFor(net: Network) {
   }
   account(zeroAddress);
   account(beaconRoots);
-  const blocks = net === "amoy" ? 70 : 12;
+  const blocks = net === "amoy" ? (relay ? 72 : 70) : 12;
   account(history, ...range(pins[net].block % 8191, blocks));
   for (const address of [withdrawals, consolidations]) account(address, ...range(0, net === "amoy" ? 0 : 4));
   if (net === "sepolia") {
@@ -47,7 +50,11 @@ export function readsFor(net: Network) {
     account(contracts.ChainlinkOracle);
     account(contracts.DummyDataFeed, 0, 1, 2);
     account(AMOY_COLLECTION_MANAGER, 5, keccak256(concat([approve, word(8)])));
-    account(AMOY_MANA, implementationSlot);
+    account(AMOY_MANA, implementationSlot, ...(relay ? [9, feeBalance] : []));
+    if (relay) {
+      account(toHex(1, { size: 20 })); // ecrecover precompile
+      account(contracts.CollectionStore, 1, 3, 4, 5);
+    }
     account(implementation);
   }
   return reads;
@@ -56,5 +63,5 @@ export function readsFor(net: Network) {
 if (import.meta.main) {
   const net = process.argv[2];
   if (net !== "amoy" && net !== "sepolia") throw Error("Choose amoy or sepolia");
-  console.log(JSON.stringify(readsFor(net)));
+  console.log(JSON.stringify(readsFor(net, process.argv[3] === "--relay")));
 }
