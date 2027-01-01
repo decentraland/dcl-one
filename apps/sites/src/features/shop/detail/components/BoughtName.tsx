@@ -29,12 +29,14 @@ type Props = {
    * as it is used, by whoever outlives this screen, so that one drawn again for the same purchase sends nothing by itself.
    */
   pressedWith: RefObject<EthereumWallet | null>;
+  /** The NAME was the account's and isn't any more, or can't be told: it isn't called theirs. */
+  withdrawn?: boolean;
   onMyItems?(): void;
   onClose(): void;
   env?: EthereumPurchaseEnv;
 };
 
-export function BoughtName({ bought, txUrl, usd, token, account, item, confirmed, pressedWith, onMyItems, onClose, env }: Props) {
+export function BoughtName({ bought, txUrl, usd, token, account, item, confirmed, pressedWith, withdrawn = false, onMyItems, onClose, env }: Props) {
   const purchase = useTakeRecord(token, account, item);
   const view = useEthereumPurchase(purchase, env, { staysOnceSent: true });
   // `next`: it goes on by itself, as confirmed with the purchase, until it is sent or can't be.
@@ -114,7 +116,7 @@ export function BoughtName({ bought, txUrl, usd, token, account, item, confirmed
       state={bought}
       txUrl={view.txUrl ?? txUrl}
       usd={usd}
-      record={shown}
+      record={withdrawn ? undefined : shown}
       recordStep={step}
       busy={checking || busy}
       onTakeRecord={() => {
@@ -123,7 +125,7 @@ export function BoughtName({ bought, txUrl, usd, token, account, item, confirmed
       }}
       onCheckRecord={check}
       onMyItems={onMyItems}
-      onAssign={assign.action ?? undefined}
+      onAssign={(!withdrawn && assign.action) || undefined}
       onClose={close}
     />
   );
