@@ -2,6 +2,7 @@
 """Check mandatory inventory and explicitly provisioned external libtests."""
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -639,6 +640,15 @@ def provisioned_selection():
     return arguments
 
 
+def run_provisioned_pair(cases):
+    # The isolated NATS broker and the socket idle timer use separate binaries
+    # and loopback ports. Join both even if one fails. Never overlap the broad run.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [pool.submit(run_external, executable, name) for executable, name in cases]
+        for result in results:
+            result.result()
+
+
 def check_external():
     binary = external_prerequisites(os.environ)
     execute, owner = external_shard(os.environ)
@@ -654,14 +664,21 @@ def check_external():
         require(target in targets[kind], f"missing provisioned {kind} target: {target}")
         # The broad runner executes these normally; guard their presence without a second run.
         check_executable(names, targets[kind][target], f"mandatory {target} corpus/transitions")
+    cases = []
     for target, kind, name in EXTERNAL:
         require(target in targets[kind], f"missing provisioned {kind} target: {target}")
         if execute:
-            run_external(targets[kind][target], name)
+            cases.append((targets[kind][target], name))
         else:
             # Every shard checks that the test is present and ignored by default.
             external_inventory(targets[kind][target], name)
             print(f"provisioned Archipelago test runs in shard {owner}: {name}", flush=True)
+    if (len(cases) == 2 and owner == "1/3" and os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("RUNNER_OS") == "Linux"):
+        run_provisioned_pair(cases)
+    else:
+        for executable, name in cases:
+            run_external(executable, name)
 
 
 def verify_resolution(root=ROOT):

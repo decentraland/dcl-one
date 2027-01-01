@@ -8,6 +8,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import tomllib
 import unittest
 from unittest import mock
@@ -423,6 +424,27 @@ class InventoryTests(unittest.TestCase):
             with self.subTest(environment=environment), self.assertRaises(ValueError):
                 guard.external_shard(environment)
 
+    def test_linux_provisioned_pair_overlaps_and_fails_for_either_process(self):
+        for failure in (None, "unit", "socket"):
+            started = threading.Barrier(2, timeout=5)
+            finished = []
+
+            def body(executable, name):
+                started.wait()
+                if failure == executable:
+                    raise ValueError(executable)
+                finished.append(executable)
+
+            with self.subTest(failure=failure), mock.patch.object(guard, "run_external", side_effect=body) as run:
+                pair = [("unit", "broker"), ("socket", "transport")]
+                if failure:
+                    with self.assertRaisesRegex(ValueError, failure):
+                        guard.run_provisioned_pair(pair)
+                else:
+                    guard.run_provisioned_pair(pair)
+                self.assertCountEqual([call.args for call in run.call_args_list], pair)
+                self.assertCountEqual(finished, [binary for binary, _ in pair if binary != failure])
+
     def test_the_other_shards_check_the_provisioned_tests_and_do_not_run_them(self):
         import json
         artifacts = [{"reason": "compiler-artifact", "executable": executable, "profile": {"test": True},
@@ -456,6 +478,15 @@ class InventoryTests(unittest.TestCase):
         called, mandatory, execute, _ = check({"CATALYST_TEST_SHARD": "2/3", guard.EXTERNAL_SHARD: "2"}, listed)
         self.assertEqual([call.args for call in execute.call_args_list], list(zip(("unit", "socket"), names)))
         self.assertEqual(mandatory.call_count, 1)
+        with mock.patch.object(guard, "run_provisioned_pair") as parallel:
+            for platform, shard in (("Linux", "1/3"), ("Linux", "3/3"), ("macOS", "1/3")):
+                _, _, execute, _ = check({"CATALYST_TEST_SHARD": shard, "GITHUB_ACTIONS": "true",
+                                          "RUNNER_OS": platform}, listed)
+                if platform == "macOS":
+                    self.assertEqual([call.args for call in execute.call_args_list], list(zip(("unit", "socket"), names)))
+                else:
+                    execute.assert_not_called()
+            parallel.assert_called_once_with(list(zip(("unit", "socket"), names)))
         # A shard that does not run the tests still fails when one is renamed or no longer ignored.
         with self.assertRaisesRegex(ValueError, "absent/renamed or annotation changed"):
             check({"CATALYST_TEST_SHARD": "1/3", guard.EXTERNAL_SHARD: "2"}, listed.replace(names[1], "renamed"))

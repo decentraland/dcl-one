@@ -511,11 +511,13 @@ The Rust tests run in three shards per platform (`CATALYST_TEST_SHARD=i/n` for
 `tooling/catalyst-test.sh`). Each shard selects its binary and integration test
 targets plus the required inventory checks. It skips unassigned Catalyst library
 test harnesses when Cargo reports the same features for retained dependencies.
-The provisioned Archipelago tests take a fixed
-time, so only the shard that `CATALYST_TEST_PROVISIONED_SHARD` names runs them,
-beside its test executables, since they mostly wait on timers; the step fails
-when either fails. The other shards check that the tests are present. A run
-that sets neither variable runs them. The doc-tests run only in the shard that
+The shard named by `CATALYST_TEST_PROVISIONED_SHARD` runs the two provisioned
+Archipelago tests after the ordinary suite finishes. On Linux in GitHub Actions,
+shard 1 of 3 runs the isolated NATS and idle socket checks together. In other
+configurations the selected shard runs them in sequence. Either failure fails
+the step. The other shards check that both tests are present and ignored by
+default. A run that sets neither variable runs both checks in sequence.
+The doc-tests run only in the shard that
 `CATALYST_TEST_DOC_SHARD` names, or in every shard without it. When the
 dependency cache restores anything, from its exact key or a partial match, the
 jobs compile through a compiler cache (`sccache` on the GitHub cache) that
