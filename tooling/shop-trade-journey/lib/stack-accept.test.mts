@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { type Hex, maxUint256, toFunctionSelector, concat, decodeFunctionData, encodeFunctionData, hashTypedData, keccak256, pad, toEventSelector, toHex, zeroHash } from "viem";
+import { type Hex, maxUint256, toFunctionSelector, concat, decodeFunctionData, encodeFunctionData, hashTypedData, keccak256, pad, toEventSelector, toHex, zeroAddress, zeroHash } from "viem";
 import { CALLS } from "./asked.mts";
 import { one, relayData } from "./amoy-intent.mts";
 import { AMOY } from "./places.mts";
@@ -16,7 +16,7 @@ import { royalties } from "./stack-store.mts";
 import { Lifetime } from "./stack-life.mts";
 import { gateway } from "./stack-gateway.mts";
 import { terms, inspectRelay, writeGate } from "./stack-send.mts";
-import { acceptance, movements, traded } from "./stack-accept.mts";
+import { acceptance, movements, settlement, traded } from "./stack-accept.mts";
 
 const fresh = () => privateKeyToAccount(generatePrivateKey());
 const now = new Date(2027, 0, 3, 10).getTime();
@@ -50,19 +50,27 @@ for (const id of ["UC-11b", "UC-18a"] as const) test(id + " only accepts this si
   }
   const transfer = toEventSelector("Transfer(address,address,uint256)");
   const collector = fresh().address, creator = fresh().address;
-  const rates = { collector, creator, fee: 10000n, royalty: 15000n };
   const mana = (to: Hex, amount: bigint) => ({ address: AMOY.mana, topics: [transfer, pad(b.address), pad(to)], data: word(amount) });
   const nft = { address: collection, topics: [transfer, pad(a.address), pad(b.address), word(1n)], data: "0x" };
   const event = { address: AMOY.marketplace, topics: [traded, pad(caller.address), keccak256(sig), hashTypedData(draft.typed as never)] };
-  const logs = [event, nft, mana(collector, one / 100n), mana(creator, one * 15n / 1000n), mana(a.address, one * 975n / 1000n)];
-  const verify = (values: unknown[]) => movements(values as never, order, rates, proof);
-  verify(logs);
-  for (const bad of [logs.slice(1), [...logs, nft], [...logs, event], [...logs, mana(a.address, 1n)],
-    [event, nft, mana(relay.address, one)], [nft, { ...event, topics: [...event.topics.slice(0, 3), zeroHash] }, ...logs.slice(2)],
-    [event, nft, mana(a.address, one)], [...logs.slice(0, -1), mana(a.address, 1n)]]) assert.throws(() => verify(bad));
+  for (const recipient of [creator, zeroAddress]) {
+    const payee = recipient === creator ? creator : collector;
+    const other = recipient === creator ? collector : creator;
+    const cut = recipient === creator ? one * 15n / 1000n : one / 100n;
+    const seller = mana(a.address, one - cut);
+    const logs = [event, nft, mana(payee, cut), seller];
+    const verify = (values: unknown[]) => movements(values as never, order, settlement(collector, 10000n, 15000n, recipient), proof);
+    verify(logs);
+    for (const bad of [logs.slice(1), [...logs, nft], [...logs, event], [...logs, mana(other, 1n)],
+      [event, nft, mana(other, cut), seller], [event, nft, mana(relay.address, cut), seller],
+      [event, nft, mana(payee, cut - 1n), mana(a.address, one - cut + 1n)],
+      [event, nft, mana(collector, one / 100n), mana(creator, one * 15n / 1000n), mana(a.address, one * 975n / 1000n)],
+      [nft, { ...event, topics: [...event.topics.slice(0, 3), zeroHash] }, ...logs.slice(2)],
+      [event, nft, seller], [event, nft, mana(a.address, one)], logs.slice(0, -1)]) assert.throws(() => verify(bad));
+  }
 });
 
-const failures = ["lost", "id only", "changed", "bad read", "no row", "unknown", "bad publication", "bad nonce", "wrong status",
+const failures = ["lost", "id only", "changed", "bad read", "no row", "unknown", "bad publication", "bad nonce", "wrong recipient", "wrong status",
   "missing receipt", "wrong head", "wrong debit"];
 for (const fault of ["listing", "bid", ...failures]) test("guarded order through the gateway / " + fault, async t => {
   t.mock.timers.enable({ apis: ["Date"], now });
@@ -92,6 +100,7 @@ for (const fault of ["listing", "bid", ...failures]) test("guarded order through
           "ownerOf(uint256)": BigInt(sent ? b : a), "balanceOf(address)": sent ? 0n : one,
           "isApprovedForAll(address,address)": 1n, "allowance(address,address)": maxUint256,
           "manaAddress()": BigInt(mana), "royaltiesManager()": BigInt(royalties), "feeCollector()": BigInt(collector),
+          "getRoyaltiesReceiver(address,uint256)": BigInt(fault === "wrong recipient" ? a : creator),
           "feeRate()": 10000n, "royaltiesRate()": 15000n,
         })) if (data.startsWith(toFunctionSelector(fn))) return word(value);
         throw Error("Unexpected call");
@@ -108,7 +117,7 @@ for (const fault of ["listing", "bid", ...failures]) test("guarded order through
           to: market.toLowerCase(), from: relay.address.toLowerCase(), gasUsed: toHex(gas), effectiveGasPrice: toHex(fee),
           logs: [{ address: market, topics: [traded, pad(caller), keccak256(row.signature), digest] },
             { address: collection, topics: [transfer, pad(a), pad(b), word(1n)], data: "0x" },
-            payment(a, one * 975n / 1000n), payment(creator, one * 15n / 1000n), payment(collector, one / 100n)] };
+            payment(a, one * 985n / 1000n), payment(creator, one * 15n / 1000n)] };
       }
       default: throw Error("Unexpected read");
     }
@@ -177,8 +186,8 @@ for (const fault of ["listing", "bid", ...failures]) test("guarded order through
     const reached = pass || ["wrong status", "wrong head", "missing receipt", "wrong debit"].includes(fault);
     assert.equal(callerSign.mock.callCount(), Number(reached));
     assert.equal(sent, Number(reached));
-    assert.equal(ownerSign.mock.callCount(), Number(fault !== "bad nonce"));
-    assert.equal(posts, Number(fault !== "bad nonce"));
+    assert.equal(ownerSign.mock.callCount(), Number(!["bad nonce", "wrong recipient"].includes(fault)));
+    assert.equal(posts, Number(!["bad nonce", "wrong recipient"].includes(fault)));
     assert.equal(tick, Number(reached || fault === "unknown" || fault === "bad publication"));
   });
 });

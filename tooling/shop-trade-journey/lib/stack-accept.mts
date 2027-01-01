@@ -33,7 +33,12 @@ export async function acceptance(order: Terms, draft: ReturnType<typeof walletDr
     cap: step.cap, packed: step.packed, check: validate, digest: hashTypedData(draft.typed as never), orderHash: t.orderHash };
 }
 
-type Rates = { collector: Hex; creator: Hex; fee: bigint; royalty: bigint };
+// For one ERC721 the Polygon marketplace pays the resolver's recipient, or the collector if absent.
+export function settlement(collector: Hex, fee: bigint, royalty: bigint, recipient: Hex) {
+  const absent = recipient === zeroAddress;
+  return { collector, fee, royalty, payee: absent ? collector : recipient,
+    share: one * (absent ? fee : royalty) / 1_000_000n };
+}
 const transfer = toEventSelector("Transfer(address,address,uint256)");
 export const traded = toEventSelector("Traded(address,bytes32,bytes32,(address,bytes,(uint256,uint256,uint256,bytes32,uint256,uint256,bytes32,bytes32[],(address,bytes4,bytes,bool)[]),(uint256,address,uint256,address,bytes)[],(uint256,address,uint256,address,bytes)[]))");
 
@@ -41,21 +46,13 @@ function parties(t: Terms) {
   return t.id === "UC-11b" ? [t.account, t.other] : [t.other, t.account];
 }
 
-export function movements(logs: Log[], t: Terms, rates: Rates, proof: Awaited<ReturnType<typeof acceptance>>) {
+export function movements(logs: Log[], t: Terms, rates: ReturnType<typeof settlement>, proof: Awaited<ReturnType<typeof acceptance>>) {
   const [a, b] = parties(t);
   const events = logs.filter(l => l.topics[0] === traded);
   check(events.length === 1);
   same(events[0].address, AMOY.marketplace);
   same(events[0].topics, [traded, pad(t.other), proof.orderHash, proof.digest]);
-  const { fee, royalty, collector, creator } = rates;
-  const owed = new Map<string, bigint>();
-  function credit(to: Hex, amount: bigint) {
-    if (amount) owed.set(to.toLowerCase(), amount + (owed.get(to.toLowerCase()) ?? 0n));
-  }
-  const cut = one * fee / 1_000_000n, share = one * royalty / 1_000_000n;
-  credit(a, one - cut - share);
-  credit(collector, cut);
-  credit(creator, share);
+  const owed = new Map([[a.toLowerCase(), one - rates.share], [rates.payee.toLowerCase(), rates.share]]);
   let copies = 0, spent = 0n;
   for (const log of logs.filter(l => l.topics[0] === transfer)) {
     if (log.address.toLowerCase() === t.collection.toLowerCase()) {
@@ -98,12 +95,15 @@ export async function tradeState(read: Rpc, t: Terms, relay: Hex, creator: Hex, 
   }
   check(await call(market, "manaAddress()") === BigInt(AMOY.mana));
   check(await call(market, "royaltiesManager()") === BigInt(royalties));
+  // Setup checks that the treasury is both item zero's beneficiary and the collection creator.
+  const recipient = toHex(await call(royalties, "getRoyaltiesReceiver(address,uint256)", t.collection, "0x01"), { size: 20 });
+  check(recipient !== zeroAddress && recipient === creator.toLowerCase());
   const collector = toHex(await call(market, "feeCollector()"), { size: 20 });
   const fee = await call(market, "feeRate()"), royalty = await call(market, "royaltiesRate()");
   check(fee + royalty < 1_000_000n && collector !== zeroAddress &&
     new Set([a,b,creator,collector,relay].map(v => v.toLowerCase())).size === 5);
   for (const tag of ["latest", "pending"])
     check(BigInt(String(await read("eth_getTransactionCount", [relay, tag]))) === BigInt(sold));
-  return { marketIndex, rates: { fee, royalty, creator, collector },
+  return { marketIndex, rates: settlement(collector, fee, royalty, recipient),
     height: BigInt(String(await read("eth_blockNumber", []))), balance: BigInt(String(await read("eth_getBalance", [relay, "latest"]))) };
 }
