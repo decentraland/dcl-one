@@ -49,7 +49,12 @@ const announce = () => {
 // three fields involved (rfc4/comms.proto: Packet.scene = 6,
 // Scene.scene_id = 1, Scene.data = 2, protocol_version = 11 -- explorers
 // stamp version 100).
+//
+// Scene.data opens with one byte saying what the rest is: 1 a string of the
+// scene's message bus, 2 the binary frame sendBinary carries, 3 a CommsApi
+// topic message. The sync transport is the binary one alone.
 // ---------------------------------------------------------------------------
+const SCENE_BINARY = 2
 function varint(n) {
   const out = []
   while (n > 127) {
@@ -215,7 +220,8 @@ function connect() {
           tech('scene: ' + sceneId + ' (from client)')
         }
         if (sceneId && unwrapped.sceneId && unwrapped.sceneId !== sceneId) return
-        body = unwrapped.data
+        if (unwrapped.data[0] !== SCENE_BINARY) return
+        body = unwrapped.data.subarray(1)
       } else if (raw.length) {
         body = raw
       } else {
@@ -251,7 +257,9 @@ function doorSend(bytes, to) {
   if (!ws || ws.readyState !== 1) return
   // wrap for explorer peers when the scene id is known; raw until then
   // (before the first client, only test peers can be listening anyway)
-  const wire = sceneId ? rfc4Wrap(sceneId, bytes) : Buffer.from(bytes)
+  const wire = sceneId
+    ? rfc4Wrap(sceneId, Buffer.concat([Buffer.from([SCENE_BINARY]), Buffer.from(bytes)]))
+    : Buffer.from(bytes)
   const frame = { type: 'update', body: wire.toString('base64') }
   if (to && to.length) frame.to = to
   ws.send(JSON.stringify(frame))

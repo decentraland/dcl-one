@@ -317,6 +317,12 @@ fn project_root_of(path: &Path) -> Option<&Path> {
     path.ancestors().find(|a| a.join("scene.json").is_file())
 }
 
+/// The id a preview on `machine` serves the scene at `root` under: the
+/// project's own [`root_tag`] with an empty path.
+pub fn scene_entity_id(root: &Path, machine: &str) -> String {
+    b64_hash_in_root(&root_tag(root, machine), "")
+}
+
 /// [`b64_hash`] for a caller that already holds the project's [`root_tag`]:
 /// the payload is byte-for-byte what [`b64_hash`] builds for the same file, so
 /// hashes minted through either door resolve identically. `rel` is not

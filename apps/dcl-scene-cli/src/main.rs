@@ -444,8 +444,11 @@ enum Command {
             help = "The preview server whose mini-comms room this host joins"
         )]
         preview: String,
-        #[arg(long, default_value = "room-1", help = "Room id on the preview")]
-        room: String,
+        #[arg(
+            long,
+            help = "Room id on the preview [default: the scene's own room, where the preview sends the scene's clients]"
+        )]
+        room: Option<String>,
     },
     #[command(about = "Sign and publish the scene to a catalyst or worlds content server")]
     Deploy {
