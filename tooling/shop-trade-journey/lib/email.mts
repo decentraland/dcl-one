@@ -7,15 +7,16 @@ import { guarded } from "./browser.mts";
 import type { StepTools } from "./evidence.mts";
 import { taggedInbox } from "./env.mts";
 import { watchFor, type Inbox, type Watch } from "./inbox.mts";
+import { codeTurn } from "./login-codes.mts";
 import { plainError } from "./report.mts";
 import { SEPOLIA } from "./places.mts";
 import { answer, domainChain, type TestnetWallet } from "./wallet.mts";
 
 /** Where an account's codes are mailed, and how they are read. */
-export type Mail = { checkLogin?(): void; address: string; watch(): Promise<Watch> };
+export type Mail = { checkLogin?(): void; /** What the login service answered last: 0 for nothing, undefined where nobody watches. */ loginStatus?(): number | undefined; address: string; watch(): Promise<Watch>; turn?(): ReturnType<typeof codeTurn> };
 export const mailFor = (inbox: Inbox, tag: string): Mail => {
   const address = taggedInbox(inbox.address, tag);
-  return { address, watch: () => watchFor(inbox, address) };
+  return { address, watch: () => watchFor(inbox, address), turn: () => codeTurn(address) };
 };
 /** One that signed in once: its address, and what its browser kept, with which other windows are signed in too. */
 export type EmailAccount = { loginReads?: ReturnType<typeof import("./email-gate.mts").emailDiagnostics>["refused"]; address: Hex; storage: Awaited<ReturnType<BrowserContext["storageState"]>> };
@@ -118,22 +119,30 @@ export async function givesCode(page: Page, mail: Mail, see: Pick<StepTools, "sh
 async function typesCode(page: Page, mail: Mail, see: Pick<StepTools, "shot">): Promise<void> {
   // From before it is asked for, so that no earlier code can be taken for this one.
   mail.checkLogin?.();
-  const watch = await mail.watch();
+  const turn = await mail.turn?.();
+  let asked = false, watch: Watch | undefined;
   try {
+    watch = await mail.watch();
     mail.checkLogin?.();
     await page.getByTestId("email-input").fill(mail.address);
     await see.shot("the email address, before Continue");
+    asked = true;
     await page.getByTestId("email-submit-button").click();
     const dialog = page.getByTestId("email-login-modal");
     const refused = page.locator('form [role="alert"]');
     await dialog.or(refused).first().waitFor({ timeout: 30_000 });
-    if (!(await dialog.isVisible())) throw new Error(`the page refuses the address: ${(await refused.innerText()).replaceAll(mail.address, "the address")}`);
+    if (!(await dialog.isVisible())) {
+      // Any other failure leaves the count as it is, and the login can be tried again.
+      if ([undefined, 429].includes(mail.loginStatus?.())) await turn?.refused();
+      throw new Error(`the page refuses the address: ${(await refused.innerText()).replaceAll(mail.address, "the address")}`);
+    }
     await see.shot("the page asks for the code it mailed");
     const { code } = await watch.code(CODE_MS);
     await page.getByTestId("otp-input-0").click();
     mail.checkLogin?.();
     await page.keyboard.type(code, { delay: 60 });
   } finally {
-    watch.close();
+    watch?.close();
+    if (!asked) await turn?.unused();
   }
 }

@@ -1,10 +1,10 @@
 // The catalogue's areas about a creator's store, where A is the creator, and the bell.
 import { parseEther } from "viem";
-import { byEmail, CREATOR, INBOX, owned, variants, waits } from "./case.mts";
+import { CREATOR, owned, variants, waits } from "./case.mts";
 import { holdsCredits, STAGED_CREDIT } from "./cases-credits.mts";
 import { creditsOff } from "./credits.mts";
 import type { Minted } from "./chain.mts";
-import { fakeCredits } from "./stage.mts";
+import { fakeCredits, seesAsCreator } from "./stage.mts";
 import type { Card } from "./world-guard.mts";
 import { creatorTold, discounted, listingCard, paysListing } from "./creator-credits.mts";
 import { forbidPaidIssue, isolateRelay } from "./polygon-relay.mts";
@@ -49,6 +49,23 @@ const inCreate = (c: Context, credits: number, got: (i: Made) => void): Step[] =
   ];
 };
 const [FIRST, SECOND] = [2, 3];
+/** No email account has published a collection, so only its own page sees the test creator's as its own. It stops
+ * before the signature, so nothing is published. */
+const byEmailCreator = (...names: string[]) => ({
+  roles: { a: "sells the collection with an email account" }, email: true as const,
+  staged: "Only A's page sees the test creator's collection, its items and its discounts as A's.",
+  pending: asCreator(...names).pending!,
+});
+const isTheirs = (c: Context, name: string, got: (i: Made) => void): Step => ({
+  name: `A's page sees “${name}”, of the test creator, as A's`, part: "given", actor: "Staged",
+  async run() {
+    if (c.gas || !c.a.mail || !c.a.wallet.holds || !c.creatorAddress || !c.creatorReads) throw new Error("Requires the email account and the creator, without gas");
+    const item = called(await madeBy(c.sites, c.creatorAddress), name);
+    await seesAsCreator(c.a, c.creatorAddress, c.creatorReads, new URL(c.sites).origin);
+    got(item);
+    return `Item ${item.itemId}, with ${item.available} left`;
+  },
+});
 const cancelsIt = (c: Context, item: () => Made) => payment(gas => about(item, i => asked => {
   if (gas && !mayPayRemoval(c.a)) throw new Error("The relay may already have sent the removal");
   return onlyOf(c.a, i, cancels(i, gas))(asked);
@@ -130,7 +147,13 @@ const STORE = [
         ];
       },
     },
-    byEmail("d", "an email account as the creator", `${INBOX}, and ${CREATOR}`, ["A signs in with the code from the email", "A puts an item on sale", "B can find it and buy it"], "sells its collection"),
+    {
+      v: "d", title: "an email account as the creator", ...byEmailCreator(OFF_SALE!),
+      steps(c) {
+        let item!: Made;
+        return [isTheirs(c, OFF_SALE!, i => { item = i; }), lists(c, () => item, FIRST, "A puts it on sale in My store. The listing is held before signing")];
+      },
+    },
     {
       v: "e", title: "give copies away without paying a network fee", unfilmed: true, roles: { a: "gives copies of its item away", b: "gets them" }, ...asCreator(OFF_SALE!),
       steps(c) {
@@ -296,7 +319,13 @@ const STORE = [
         ];
       },
     },
-    byEmail("c", "an email account starts one", `${INBOX}, and ${CREATOR}`, ["A signs in with the code from the email", "A creates a discount", "B sees the struck price and pays the lower one"], "sells its collection"),
+    {
+      v: "c", title: "an email account starts one", ...byEmailCreator(FOR_DISCOUNTS!),
+      steps(c) {
+        let item!: Made;
+        return [isTheirs(c, FOR_DISCOUNTS!, i => { item = i; }), discounted(c, () => item, "when")];
+      },
+    },
   ]),
 ];
 

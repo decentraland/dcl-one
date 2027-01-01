@@ -1,11 +1,15 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::net::UdpSocket;
 
 use rusty_enet as enet;
 
 use super::application_budget::{ApplicationBudget, ApplicationGlobal, ApplicationPayload};
+use super::send_queue::{PeerQueue, Queued};
+use crate::pulse::hardening::DisconnectReason;
 use crate::pulse::transport::packet::Packet;
 use crate::pulse::transport::peer::PeerId;
 
@@ -16,6 +20,13 @@ const NATIVE_RECEIVE_POLICY: enet::ReceivePolicy = enet::ReceivePolicy {
     maximum_queued_commands: 256,
 };
 const ENET_PEER_TIMEOUT_MS: u32 = 5000;
+/// More than twice what a player joining the most crowded realm the player limit allows is sent in
+/// all (`simulation/tests/join_burst.rs`). ENet keeps a peer that acknowledges anything within
+/// five seconds, however much is queued for it.
+pub(crate) const MAX_PEER_QUEUED_BYTES: usize = 12 * 1024 * 1024;
+/// What ENet and [`Queued`] allocate for a reliable message besides its bytes: the command (96),
+/// the packet (48), the boxed payload (48), and what the allocator adds to each.
+pub(crate) const PACKET_OVERHEAD: usize = 256;
 /// How often the socket warns about the datagrams errors cost it; the metric counts every one.
 const SOCKET_ERROR_WARNING_INTERVAL: Duration = Duration::from_secs(10);
 /// Receive errors one `receive` call skips before it hands the service loop back.
@@ -84,6 +95,8 @@ pub struct HostTraffic {
     pub rejected: u64,
     /// Datagrams the socket had no room for.
     pub would_block: u64,
+    /// Peers disconnected because the reliable packets queued for them passed a limit.
+    pub backlogged: u64,
 }
 
 /// What the host's own send calls counted; the socket counts [`HostTraffic::would_block`].
@@ -92,6 +105,7 @@ struct SendCounts {
     sent_bytes: u64,
     sent_packets: u64,
     rejected: u64,
+    backlogged: u64,
 }
 
 pub struct Host {
@@ -99,6 +113,9 @@ pub struct Host {
     application_global: ApplicationGlobal,
     application_peers: HashMap<PeerId, ApplicationBudget>,
     sends: SendCounts,
+    /// By slot. A slot's queue is empty again before ENet gives the slot to another peer.
+    queues: Vec<Arc<PeerQueue>>,
+    queued_total: Arc<AtomicUsize>,
 }
 
 struct ReadySocket {
@@ -386,11 +403,16 @@ impl Host {
         }
         let inner = enet::Host::new(ReadySocket::new(socket), settings)
             .map_err(|e| std::io::Error::other(format!("enet host: {e:?}")))?;
+        let queued_total = Arc::new(AtomicUsize::new(0));
         Ok(Self {
             inner,
             application_global: ApplicationBudget::global(),
             application_peers: HashMap::new(),
             sends: SendCounts::default(),
+            queues: (0..config.max_peers)
+                .map(|_| PeerQueue::new(queued_total.clone(), PACKET_OVERHEAD))
+                .collect(),
+            queued_total,
         })
     }
 
@@ -402,6 +424,7 @@ impl Host {
             sent_packets: sends.sent_packets,
             rejected: sends.rejected,
             would_block: std::mem::take(&mut self.inner.socket_mut().would_block),
+            backlogged: sends.backlogged,
         }
     }
 
@@ -512,26 +535,75 @@ impl Host {
         }
     }
 
+    /// Bytes of the reliable packets no peer has acknowledged yet, for all peers.
+    pub(super) fn queued_bytes(&self) -> usize {
+        self.queued_total.load(Ordering::Relaxed)
+    }
+
+    /// The same for `peer` alone; 0 for a slot this host does not have.
+    pub(super) fn queued_for(&self, peer: PeerId) -> usize {
+        let queue = self.queues.get(usize::from(peer));
+        queue.map_or(0, |queue| queue.bytes())
+    }
+
+    /// The peer with the most of those bytes, and how many. `None` when there are none.
+    pub(super) fn longest_queue(&self) -> Option<(PeerId, usize)> {
+        let (slot, queue) = (self.queues.iter().enumerate()).max_by_key(|(_, q)| q.bytes())?;
+        let bytes = queue.bytes();
+        (bytes > 0).then_some((PeerId::try_from(slot).ok()?, bytes))
+    }
+
+    /// Disconnects `peer` with a code clients reconnect after, to the current states. ENet frees
+    /// everything queued for it here, before it sends the notice. The notice goes out at once: the
+    /// caller may reset the slot next.
+    pub(super) fn abandon(&mut self, peer: PeerId) {
+        let queued = self.queues[usize::from(peer)].bytes();
+        let Some(p) = self.inner.get_peer_mut(to_enet_peer(peer)) else {
+            return;
+        };
+        p.disconnect(DisconnectReason::Graceful.code());
+        self.inner.flush();
+        self.sends.backlogged += 1;
+        tracing::warn!(
+            peer,
+            queued,
+            "enet: peer acknowledges too slowly -- disconnecting"
+        );
+    }
+
+    /// Disconnects `peer` if its queue is past the limit; returns whether it was.
+    fn over_limit(&mut self, peer: PeerId) -> bool {
+        let over = self.queues[usize::from(peer)].bytes() > MAX_PEER_QUEUED_BYTES;
+        if over {
+            self.abandon(peer);
+        }
+        over
+    }
+
     /// Queues `packet` for `peer`. Returns whether ENet took it: `false` for a slot with no
-    /// connected peer or a packet ENet refused, which is counted as a rejection.
+    /// connected peer, a packet ENet refused, which is counted as a rejection, or a peer whose
+    /// queue passed [`MAX_PEER_QUEUED_BYTES`], which is disconnected.
     pub async fn send(&mut self, peer: PeerId, packet: Packet) -> std::io::Result<bool> {
         let kind = packet_kind(&packet);
         let sent_bytes = packet.data.len();
-        let raw = if packet.flags.is_unthrottled() {
-            enet::Packet::new_unthrottled(packet.data.as_ref(), kind)
-        } else {
-            enet::Packet::new(packet.data.as_ref(), kind)
-        };
         let Some(p) = self.inner.get_peer_mut(to_enet_peer(peer)) else {
             return Ok(false);
         };
         if p.state() != enet::PeerState::Connected {
             return Ok(false);
         }
+        let raw = if packet.flags.is_reliable() {
+            let queue = self.queues[usize::from(peer)].clone();
+            enet::Packet::new(Box::new(Queued::new(packet.data, queue)), kind)
+        } else if packet.flags.is_unthrottled() {
+            enet::Packet::new_unthrottled(packet.data.as_ref(), kind)
+        } else {
+            enet::Packet::new(packet.data.as_ref(), kind)
+        };
         match p.send(packet.channel, &raw) {
             Ok(()) => {
                 self.count_sent(sent_bytes);
-                Ok(true)
+                Ok(!self.over_limit(peer))
             }
             Err(_) => {
                 self.sends.rejected += 1;
@@ -572,19 +644,28 @@ impl Host {
             .entry(peer)
             .or_insert_with(|| ApplicationBudget::new(self.application_global.clone()));
         let permit = budget.reserve(packet.data.len(), control)?;
-        let payload = Box::new(ApplicationPayload {
+        let payload = ApplicationPayload {
             bytes: packet.data,
             _permit: permit,
-        });
-        let raw = if packet.flags.is_unthrottled() {
-            enet::Packet::new_unthrottled(payload, kind)
+        };
+        let raw = if packet.flags.is_reliable() {
+            let queue = self.queues[usize::from(peer)].clone();
+            enet::Packet::new(Box::new(Queued::new(payload, queue)), kind)
+        } else if packet.flags.is_unthrottled() {
+            enet::Packet::new_unthrottled(Box::new(payload), kind)
         } else {
-            enet::Packet::new(payload, kind)
+            enet::Packet::new(Box::new(payload), kind)
         };
         // A failure is the caller's to count: it is the relay's delivery that failed.
         p.send(packet.channel, &raw)
             .map_err(|error| std::io::Error::other(format!("application send: {error:?}")))?;
         self.count_sent(sent_bytes);
+        if self.over_limit(peer) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotConnected,
+                "application peer acknowledges too slowly",
+            ));
+        }
         Ok(())
     }
 
@@ -686,6 +767,191 @@ mod tests {
         }
     }
 
+    type Client = enet::Host<std::net::UdpSocket>;
+
+    /// A server and `clients` connected to it, by slot, all on one clock.
+    async fn connected(clients: usize) -> (Host, ManualClock, Vec<Client>) {
+        let clock = ManualClock::new();
+        let config = HostConfig {
+            bind: loopback(),
+            max_peers: clients,
+            channel_limit: 3,
+        };
+        let mut server = Host::bind_with_clock(config, clock.clone()).await.unwrap();
+        let mut connected = vec![];
+        for slot in 0..clients {
+            let time = clock.clone();
+            let mut client = enet::Host::new(
+                std::net::UdpSocket::bind(loopback()).unwrap(),
+                enet::HostSettings {
+                    peer_limit: 1,
+                    channel_limit: 3,
+                    time: Box::new(move || time.now()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            client.connect(server.local_addr().unwrap(), 3, 0).unwrap();
+            let (mut here, mut there) = (false, false);
+            tokio::time::timeout(crate::shared::test_wait::HANG_GUARD, async {
+                while !(here && there) {
+                    there |= matches!(client.service().unwrap(), Some(enet::Event::Connect { .. }));
+                    if let Some(Event::Connect { peer, .. }) = server.service().await.unwrap() {
+                        assert_eq!(usize::from(peer), slot);
+                        here = true;
+                    }
+                    clock.advance(Duration::from_millis(20));
+                }
+            })
+            .await
+            .expect("ENet handshake did not complete");
+            connected.push(client);
+        }
+        (server, clock, connected)
+    }
+
+    #[tokio::test]
+    async fn a_peer_that_acknowledges_slowly_is_disconnected_with_a_code_it_retries() {
+        const FRAME: usize = 4000;
+        let (mut server, clock, mut clients) = connected(2).await;
+        let (slow, other) = (0, 1);
+        let mut sent = 0;
+        let mut longest = 0;
+        let code = 'closed: loop {
+            // Under the five seconds after which ENet gives a silent peer up.
+            for _ in 0..40 {
+                for _ in 0..200 {
+                    let packet = Packet::reliable(0, vec![7; FRAME]);
+                    if server.send(slow, packet).await.unwrap() {
+                        longest = longest.max(server.queues[0].bytes());
+                    } else {
+                        assert_eq!(server.queues[0].bytes(), 0, "its queue is freed at once");
+                    }
+                    sent += FRAME;
+                }
+                server
+                    .send(other, Packet::reliable(0, vec![7]))
+                    .await
+                    .unwrap();
+                clock.advance(Duration::from_millis(100));
+                let event = server.service().await.unwrap();
+                assert!(event.is_none(), "{event:?}");
+                while clients[1].service().unwrap().is_some() {}
+            }
+            while let Some(event) = clients[0].service().unwrap() {
+                if let enet::Event::Disconnect { data, .. } = event {
+                    break 'closed data;
+                }
+            }
+            assert!(
+                sent < 64 * 1024 * 1024,
+                "{sent} bytes queued for a peer that acknowledges slowly"
+            );
+        };
+        assert_eq!(code, DisconnectReason::Graceful.code());
+        let one_more = FRAME + PACKET_OVERHEAD;
+        assert!(longest <= MAX_PEER_QUEUED_BYTES && longest + one_more > MAX_PEER_QUEUED_BYTES);
+        assert_eq!(server.take_traffic().backlogged, 1);
+
+        let gone = tokio::time::timeout(crate::shared::test_wait::HANG_GUARD, async {
+            loop {
+                if let Some(Event::Disconnect { peer }) = server.service().await.unwrap() {
+                    break peer;
+                }
+            }
+        });
+        assert_eq!(gone.await.expect("no disconnect event"), slow);
+        assert!(server.peer_rtt(other).is_some(), "the other peer stays");
+    }
+
+    #[tokio::test]
+    async fn relay_packets_count_in_the_queue_of_their_peer() {
+        let (mut server, clock, mut clients) = connected(1).await;
+        server
+            .send_application(0, Packet::reliable(0, vec![7; 100]))
+            .await
+            .unwrap();
+        assert_eq!(server.queued_bytes(), 100 + PACKET_OVERHEAD);
+        let give_up = clock.now() + Duration::from_secs(5);
+        while server.queued_bytes() > 0 {
+            assert!(clock.now() < give_up, "never acknowledged");
+            clock.advance(Duration::from_millis(50));
+            assert!(server.service().await.unwrap().is_none());
+            while clients[0].service().unwrap().is_some() {}
+        }
+
+        while server.queued_bytes() + PACKET_OVERHEAD < MAX_PEER_QUEUED_BYTES {
+            let room = MAX_PEER_QUEUED_BYTES - server.queued_bytes() - PACKET_OVERHEAD;
+            let packet = Packet::reliable(0, vec![7; room.min(1000)]);
+            assert!(server.send(0, packet).await.unwrap());
+        }
+        let refused = server
+            .send_application(0, Packet::reliable(0, vec![7; 300]))
+            .await;
+        assert_eq!(
+            refused.unwrap_err().kind(),
+            std::io::ErrorKind::NotConnected
+        );
+        assert_eq!(server.queued_bytes(), 0);
+        assert_eq!(server.application_budget_used(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_peer_a_relay_message_ends_is_told_before_its_slot_is_reset() {
+        let (mut server, _clock, mut clients) = connected(1).await;
+        let packet = || Packet::reliable(0, vec![7; 4000]);
+        while server.queued_bytes() + 4000 + PACKET_OVERHEAD <= MAX_PEER_QUEUED_BYTES {
+            assert!(server.send(0, packet()).await.unwrap());
+        }
+        let refused = server.send_application(0, packet()).await;
+        assert_eq!(
+            refused.unwrap_err().kind(),
+            std::io::ErrorKind::NotConnected
+        );
+        // What the server does with every peer a relay message could not reach.
+        server
+            .disconnect_now(0, DisconnectReason::AuthFailed.code())
+            .await
+            .unwrap();
+
+        let give_up = std::time::Instant::now() + crate::shared::test_wait::HANG_GUARD;
+        let code = loop {
+            assert!(std::time::Instant::now() < give_up, "the peer was not told");
+            if let Some(enet::Event::Disconnect { data, .. }) = clients[0].service().unwrap() {
+                break data;
+            }
+        };
+        assert_eq!(code, DisconnectReason::Graceful.code());
+    }
+
+    #[tokio::test]
+    async fn a_peer_with_a_slow_link_gets_all_of_the_largest_join_in_order() {
+        // As `joining_the_largest_crowd_takes_less_than_half_a_queue` measures it.
+        const MESSAGES: u32 = 12_282;
+        const SIZES: [usize; 3] = [128, 161, 238];
+        let (mut server, clock, mut clients) = connected(1).await;
+        for number in 0..MESSAGES {
+            let mut data = number.to_le_bytes().to_vec();
+            data.resize(SIZES[number as usize % SIZES.len()], 7);
+            assert!(server.send(0, Packet::reliable(0, data)).await.unwrap());
+        }
+
+        let give_up = clock.now() + Duration::from_secs(600);
+        let mut next = 0;
+        while next < MESSAGES {
+            assert!(clock.now() < give_up, "{next} of {MESSAGES} arrived");
+            clock.advance(Duration::from_millis(250));
+            assert!(server.service().await.unwrap().is_none());
+            while let Some(event) = clients[0].service().unwrap() {
+                let enet::Event::Receive { packet, .. } = event else {
+                    panic!("{event:?} after {next} messages");
+                };
+                assert_eq!(packet.data()[..4], next.to_le_bytes());
+                next += 1;
+            }
+        }
+    }
+
     #[tokio::test]
     async fn flush_called_once_per_tick() {
         let mut server = Host::bind(HostConfig {
@@ -774,6 +1040,7 @@ mod tests {
                 sent_packets: 1,
                 rejected: 1,
                 would_block: 0,
+                backlogged: 0,
             }
         );
     }

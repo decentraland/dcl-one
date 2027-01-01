@@ -1,4 +1,4 @@
-import type { Page } from "playwright-core";
+import type { Locator, Page } from "playwright-core";
 import { boughtText, buyingTabs, visitShelf } from "./buying-tab.mts";
 import { formatEther, parseEther } from "viem";
 import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MASKS, SEPOLIA_NAMES } from "./contracts.mts";
@@ -205,8 +205,9 @@ export async function watchAndReload(page: { reload(options: { waitUntil: "domco
       const again = async (): Promise<Reading> => {
         const seen: Reading = open ? await read() : closed;
         if (seen.again) offeredAt ??= time.now();
-        // A page that just offered the same thing again is watched as it is, to see what becomes of it.
-        const watched = offeredAt !== undefined && time.now() - offeredAt <= OFFERED_MS;
+        // A page that just offered the same thing again is watched as it is, to see what becomes of it. One that still
+        // offers it has to be judged before it is opened again.
+        const watched = !!seen.again || offeredAt !== undefined && time.now() - offeredAt <= OFFERED_MS;
         if (!reload || !options.reloadEvery || seen.ok || watched || time.now() - loaded < options.reloadEvery) return seen;
         await load();
         offeredAt = undefined;
@@ -307,7 +308,7 @@ async function follow(page: Page, path: string, s: Capture, destination: string)
 }
 
 /** The bidder's row on the Made tab and the same offer on its token. */
-export function bidderPage(x: Person, token: () => Token, price: string | null): Step {
+export function bidderPage(x: Person, token: () => Token, price: string | null, time = clock): Step {
   return {
     name: `${x.name} checks the ${price ? price + " MANA offer" : "cancelled offer"} in My items and on the token without reloading and after reloading`,
     part: "then", actor: x.name, onFailure: "goes on",
@@ -315,7 +316,7 @@ export function bidderPage(x: Person, token: () => Token, price: string | null):
       const { page } = x;
       const t = token();
       const path = pathFor(t);
-      const late = afterSending(page, t, !price);
+      const late = afterSending(page, t, !price, time);
       const land = [SEPOLIA_LAND, SEPOLIA_ESTATES].some((contract) => lower(t.contract) === contract);
       const row = page.getByTestId("shop-bid-row").filter({ has: page.locator(`a[href="${path}" i]`) });
       const made = page.getByRole("tab", { name: /^Made/ });
@@ -333,15 +334,16 @@ export function bidderPage(x: Person, token: () => Token, price: string | null):
           || await page.getByTestId("shop-bid-row").first().isVisible();
         const count = await row.count();
         const cancel = await row.getByRole("button", { name: /^Cancel bid$/, disabled: false }).first().isVisible();
-        const again = !price && late.options.since !== undefined && cancel ? "Cancel bid" : undefined;
+        // The Shop reads the chain before it asks the wallet to cancel, and refuses an offer that has ended: its Cancel is only late.
+        const leftover = !price && late.options.since !== undefined && cancel ? "Cancel bid" : undefined;
         const cancelled = !!count && await row.getByText(/^Cancelled$/).first().isVisible();
         const amount = (await row.getByRole("cell").nth(2).allInnerTexts()).join("").match(/[\d.,]+/)?.[0]?.replaceAll(",", "");
         return {
           ok: ready && (price ? count === 1 && cancel && amount === price : !cancel && (count === 0 || cancelled)),
-          again,
+          leftover,
           shown: ready ? `${count} matching rows, ${amount ?? "no price"}, ${cancel ? "Cancel bid" : cancelled ? "Cancelled" : "no action"}` : "Waiting for bids",
         };
-      }, s, "offers made", clock, late.options);
+      }, s, "offers made", time, late.options);
       if (price && await row.count()) await follow(page, path, s, "the token");
       else {
         s.note("Used Back to return to the token");
@@ -357,15 +359,15 @@ export function bidderPage(x: Person, token: () => Token, price: string | null):
         if (await offers.getAttribute("aria-selected") !== "true") await offers.click();
         const loaded = await all.first().isVisible() || await activity.getByText(/no offers|first one to make an offer/i).first().isVisible();
         const count = await mine.count();
-        const again = !price && late.options.since !== undefined && await mine.getByRole("button", { name: /^Cancel/, disabled: false }).locator("visible=true").count() ? "Cancel" : undefined;
+        const leftover = !price && late.options.since !== undefined && await pressable(mine, /^Cancel( bid| offer)?$/).count() ? "Cancel" : undefined;
         const cell = land ? mine.locator(".shop-landtoken__stat-value").nth(1) : mine.getByRole("cell").nth(1);
         const amount = (await cell.allInnerTexts()).join("").match(/[\d.,]+/)?.[0]?.replaceAll(",", "");
         return {
           ok: loaded && (price ? count === 1 && amount === price : !count),
-          again,
+          leftover,
           shown: loaded ? `${count} offers from ${x.name}, ${amount ?? "no price"}` : "Waiting for the token's offers",
         };
-      }, s, "token offers", clock, late.options));
+      }, s, "token offers", time, late.options));
       if (failures.length) throw new Error(failures.join(". "));
       return late.said();
     },
@@ -457,7 +459,7 @@ export function renterPage(x: Person, token: () => Token, period: Period, end: (
       /** Whether the Shop's server says that it is the rental just made. It can take a while to say who rents it: until then, no. */
       const sameRental = async () => {
         const price = (await page.getByTestId("land-rent-price").locator("visible=true").allInnerTexts()).join(" ").replace(/\s+/g, " ").trim();
-        if (price && !new RegExp(`(^|\\D)${period.perDay.replace(".", "\\.")} MANA`).test(price)) throw new Error(`the page offers another rental, at “${price}”`);
+        if (price && !atRentPrice(price, period.perDay)) throw new Error(`the page offers another rental, at “${price}”`);
         const now = await newest();
         if (used && now && now.id !== used.id) throw new Error("the page offers another rental listing than the one that was just rented");
         used ??= now;
@@ -670,6 +672,12 @@ export const sentName = (x: Person, token: () => Token, time = clock): Step => (
   },
 });
 
+/** The same action as a button or, in the offers of a LAND's page, as a link. */
+const pressable = (within: Page | Locator, name: RegExp) => within.getByRole("button", { name, disabled: false }).or(within.getByRole("link", { name })).locator("visible=true");
+
+/** Whether the page offers the rental at this price, and not at one that only ends or starts like it. */
+export const atRentPrice = (shown: string, perDay: string) => new RegExp(`(^|[^\\d.,])${perDay.replace(".", "\\.")} MANA`).test(shown);
+
 /** The token just bought on Ethereum, still on sale: buying it again would only cost another fee. */
 export const soldAgain = (reading: Reading, { buy }: Pick<OwnerView, "buy">, token: Token): Reading => buy && onEthereum(token) ? { ...reading, again: "Buy" } : reading;
 
@@ -705,7 +713,7 @@ export const ownerPage = (x: Person, token: () => Token, expected: string, actio
         return { ok: false, shown: state.shown + ", Buy" };
       }
       // The offer was taken from this window: accepting it again would only cost another fee.
-      if (!action && expected === "sold" && late.options.since !== undefined && await page.getByRole("button", { name: /^Accept$/, disabled: false }).locator("visible=true").count()) return { ...state, again: "Accept" };
+      if (!action && expected === "sold" && late.options.since !== undefined && await pressable(page, /^Accept$/).count()) return { ...state, again: "Accept" };
       return buyer ? soldAgain(state, seen, t) : state;
     }, s, buyer ? view + " in the buying tab" : view, clock, {
       ...late.options,

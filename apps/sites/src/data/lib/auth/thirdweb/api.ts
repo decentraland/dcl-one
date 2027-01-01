@@ -18,6 +18,14 @@ export class ThirdwebError extends Error {
   }
 }
 
+/** The request got no answer. Status 0 alone doesn't say so: a site without a client id has it too. */
+export class ThirdwebUnreachableError extends ThirdwebError {
+  readonly unreachable = true;
+  constructor(message: string) {
+    super(message, 0);
+  }
+}
+
 export type ThirdwebAuthResult = {
   isNewUser: boolean;
   token: string;
@@ -77,9 +85,8 @@ async function twFetch(path: string, opts: FetchOpts): Promise<unknown> {
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
     });
   } catch (err) {
-    throw new ThirdwebError(
+    throw new ThirdwebUnreachableError(
       `thirdweb request failed: ${(err as Error)?.message ?? "network error"}`,
-      0,
     );
   }
 

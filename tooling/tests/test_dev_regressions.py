@@ -78,6 +78,18 @@ class AuthStressTests(unittest.TestCase):
                                         selected={'dcl_auth'}, kind='lib')
         execute.assert_called_once_with('fixture', guard.AUTH_STRESS, show_output=True)
 
+    def test_sharded_auth_stress_requests_only_auth_from_the_target_planner(self):
+        with mock.patch.dict(os.environ, {"CATALYST_TEST_SHARD": "2/3"}), \
+                mock.patch.object(guard, "run", return_value="--exclude\ncatalyst-worlds\n") as plan, \
+                mock.patch.object(guard, "compiled_targets", return_value={"dcl_auth": "fixture"}) as build, \
+                mock.patch.object(guard, "run_external") as execute:
+            guard.check_auth_stress()
+        command = plan.call_args.args[0]
+        self.assertEqual(command[command.index("--") + 1:], ["lib/dcl_auth"])
+        build.assert_called_once_with([*guard.SELECTION.split(), "--exclude", "catalyst-worlds"],
+                                      ROOT / "services/catalyst", selected={"dcl_auth"}, kind="lib")
+        execute.assert_called_once_with("fixture", guard.AUTH_STRESS, show_output=True)
+
     def test_auth_stress_never_displaces_ordinary_controls(self):
         name = 'rpc_validator::tests::controlled_rpc_workload_measures_latest_and_fallback_at_the_verification_envelope'
         self.assertIn(name, guard.MANDATORY_ARCHIPELAGO[('dcl_auth', 'lib')])

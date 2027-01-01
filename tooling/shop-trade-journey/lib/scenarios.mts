@@ -37,7 +37,7 @@ export type Context = { notice?: {
   email: string;
   read(item: Item): ReturnType<typeof import("./signed.mts").readItemNotice>;
   clear(item: Item): Promise<number>;
-}; creatorAddress?: Hex; worldLocal?: boolean; localPurchase?: import("./cancelled-gate.mts").Purchase; readonly purchaseGas?: bigint | undefined; parcels?: import("./email-cases.mts").Parcels; expected?: import("./email-funds.mts").Holdings; walletA?: Hex; profile?: { dir: string; publish(metadata: unknown): Promise<string> }; changeEmail?: () => Promise<void>; grantsPort?: string; gas: boolean; a: Person; b: Person; /** Only in a use case that has a `third`. */ third?: Person; known: Set<string>; sites: string; chain: ChainClient; item: Item; price: string; topup: string };
+}; creatorAddress?: Hex; /** What the Builder answers the test creator about its own `list`. */ creatorReads?: (list: "items" | "collections", search: string) => Promise<object>; worldLocal?: boolean; localPurchase?: import("./cancelled-gate.mts").Purchase; readonly purchaseGas?: bigint | undefined; parcels?: import("./email-cases.mts").Parcels; expected?: import("./email-funds.mts").Holdings; walletA?: Hex; profile?: { dir: string; publish(metadata: unknown): Promise<string> }; changeEmail?: () => Promise<void>; grantsPort?: string; gas: boolean; a: Person; b: Person; /** Only in a use case that has a `third`. */ third?: Person; known: Set<string>; sites: string; chain: ChainClient; item: Item; price: string; topup: string };
 export type Step = {
   name: string;
   part: Part;
@@ -72,6 +72,8 @@ export type Scenario = {
   claimOnly?: true;
   /** A is the wallet that made the creator's collections. */
   creator?: true;
+  /** B is the wallet that sells in the other use cases, for a case that the usual B has already used up. */
+  otherBuyer?: true;
   /** A is an account made for the run, with nothing in it. */
   newcomer?: boolean;
   /** What no other use case that names it can use at the same time. */

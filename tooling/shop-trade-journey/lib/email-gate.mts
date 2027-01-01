@@ -3,7 +3,7 @@
 import { readJson } from "./response.mts";
 import { erc20Abi, parseEther, verifyTypedData, decodeFunctionData, encodeFunctionData, isAddress, keccak256, parseGwei, parseTransaction, recoverTransactionAddress, serializeTransaction, toHex, type Hex } from "viem";
 import type { APIResponse, BrowserContext, Page, Request, Route } from "playwright-core";
-import { cancellation, offerBudget, payableEmail, receiptCost } from "./email-budget.mts";
+import { cancellation, offerBudget, payableEmail, receiptCost, singleCall } from "./email-budget.mts";
 import { offerTerms } from "./email-offer.mts";
 import { askedOfWallet } from "./email.mts";
 import type { EmailAudit } from "./email-funds.mts";
@@ -132,7 +132,7 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
         if (!wallet.holds && limits.caseId) {
           const method = decodeFunctionData({ abi: CALLS, data: tx.data }).functionName;
           if (!payableEmail(limits.caseId) || cancelling || (cancel ? method !== "cancelSignature" :
-              reservations.length || (offer ? method !== "approve" : !["transferFrom", "safeTransferFrom"].includes(method))))
+              reservations.length || (offer ? method !== "approve" : !singleCall(limits.caseId, method))))
             throw new Error("email-call-unexpected");
           await settled();
         }
@@ -276,7 +276,7 @@ export function requestKind(url: URL, origin: string, method: string, body: unkn
   if (node && batch.length && batch.every(q => rpc(q) && [...READS, "eth_chainId", "net_version"].includes(q.method))) return "read";
   if (!login && node && rpc(body) && body.method === "eth_sendRawTransaction" && body.params.length === 1 && SEPOLIA.rpc.test(url.origin + url.pathname)) return "broadcast";
   if (same && url.href === origin + url.pathname && fields(body) && !("method" in body) && !("jsonrpc" in body)) {
-    const quotes = id === "amoy-relay" || QUOTES.includes(id) || (dry && id === "UC-43f");
+    const quotes = id === "amoy-relay" || QUOTES.includes(id) || (dry && ["UC-33d", "UC-43f"].includes(id));
     if ((login || quotes) && url.pathname === "/content/entities/active" && Array.isArray(body.pointers)) return "read";
     if (quotes && url.pathname === "/shop-api/v1/purchase-offers" && Array.isArray(body.lines)) return "read";
     if ((OFFERS.includes(id) || SALES.includes(id)) && url.pathname === "/shop-api/v1/trades") return "trade";
@@ -334,7 +334,7 @@ export function offerAllowance(wallet: TestnetWallet, caseId: string, query: unk
 export function emailDiagnostics() {
   return { aborted: [] as ("sdk-frame" | "avatar-preview" | "analytics" | "socket")[], denied: [] as string[], refused: [] as ReturnType<typeof refusedRead>[] };
 }
-type Diagnostics = ReturnType<typeof emailDiagnostics>;
+type Diagnostics = ReturnType<typeof emailDiagnostics> & { /** What the login service answered last, or 0. */ loginStatus?: number };
 
 // Arbitrary labels can themselves be credentials. Retain only public route words and known hosts.
 const routeWords = new Set(("shop shop-api auth login quick-setup internal thirdweb-sign rpc ethereum polygon amoy sepolia " +
@@ -449,7 +449,15 @@ export async function protectEmail(context: BrowserContext, page: Page, sites: s
         let response: APIResponse | undefined;
         const send = async () => {
           if (cut.length || closed) throw new Error();
+          if (kind === "auth" && limits.diagnostics) limits.diagnostics.loginStatus = 0;
           response = await fetchOnce(route, body);
+          if (kind === "auth" && limits.diagnostics) limits.diagnostics.loginStatus = response.status();
+          if (!response.ok() && kind === "challenge") console.error(`The site answered ${response.status()} to the login's request for a signature`);
+          if (!response.ok() && kind === "auth") {
+            // Whether a page could read this refusal: without the header it only sees a request that failed.
+            const to = response.headers()["access-control-allow-origin"];
+            console.error(`The login service answered ${response.status()}. It lets ${to === "*" || to === origin ? "the page" : to ? "another site" : "no page"} read that`);
+          }
           if (!response.ok()) throw new Error();
           return url.href === initiate ? {} : await response.json() as Fields;
         };

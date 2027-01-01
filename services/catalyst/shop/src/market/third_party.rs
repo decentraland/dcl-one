@@ -2523,7 +2523,21 @@ mod tests {
         use axum::routing::post;
         let silent = post(async || std::future::pending::<()>().await);
         let rpc = serve(axum::Router::new().route("/", silent)).await;
-        let state = state_with(with_rpcs(&format!("80002={rpc}")));
+        // The paused clock can jump while the connection is still opening. With
+        // no connect limit, only the check's own wait ends the request.
+        let http = crate::http::Outbound::new(crate::http::HttpClientCfg {
+            connect_timeout: None,
+            ..Default::default()
+        })
+        .unwrap()
+        .allowing_private_hosts();
+        let state = crate::market::tests::support::state_without_db_http(
+            with_rpcs(&format!("80002={rpc}")),
+            http,
+        );
+        state
+            .test_allow_loopback
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         let (items, mappings) = linked_to(&[PLAIN_721]);
         let items: Vec<&LinkedItem> = items.iter().collect();
         for (unchecked, waits) in [

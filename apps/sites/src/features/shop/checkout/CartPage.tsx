@@ -19,7 +19,7 @@ import { clearTopUpHandoffs } from "../credits/returns";
 import { saveReceipt, type SuccessNavState } from "../history/receipt";
 import { shortAddress } from "@shop/model/address";
 import type { ChainId } from "@shop/model/chain";
-import { chargeForQuote, creditsCeil, creditsFloor, mulMana, ZERO_CENTS, type ManaWei } from "@shop/model/money";
+import { chargeForQuote, creditsCeil, creditsFloor, mulMana, ZERO_CENTS, type ManaWei, type UsdCents } from "@shop/model/money";
 import { manaNetworkOf } from "../market/components/kit";
 import { manaChainOf } from "@shop/payment/rule";
 import { SHOP_BASE } from "@shop/route-aliases";
@@ -34,10 +34,11 @@ import { ShopPaymentCtas as PaymentCtas } from "@dcl/one-ui";
 import type { CartLine } from "@shop/model/purchase";
 import { cartRails } from "@shop/checkout/lib/cart-rails";
 import { EnsureQueryClient, useShopServices } from "./services";
-import { partlyPaid, stoppedText } from "./stoppedText";
+import { mayStillBuy, partlyPaid, stoppedText } from "./stoppedText";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { groupInFlight } from "@shop/cart/machine";
 import { PRIORITY_LINE_COUNT } from "@shop/cart/pictureConfig";
+import { useReturningCredits } from "../credits/hooks";
 import { CHECKOUT_SIGN_IN_HASH, useCheckout } from "./useCheckout";
 import { useRailCheckout } from "./useRailCheckout";
 import { roomForSummary } from "./roomForSummary";
@@ -179,14 +180,18 @@ function CartScreen() {
     },
   });
 
+  const onHold = useReturningCredits(co.account);
+  const unpaidCents = co.unpaid.reduce((sum, g) => sum + (g.total.method === "credits" ? g.total.charged : 0), 0);
+  const returning = onHold && { ...onHold, enough: creditsCeil(Math.max(0, unpaidCents - (co.creditsBalance ?? 0)) as UsdCents) <= onHold.credits };
   const executorTopUp = Object.values(co.results).some((r) => r.status === "failed" && !!r.topUp);
   // A purchase that stopped on a failure (not a short balance, which opens the packs): upstream's failure panel, once.
-  const [failure, setFailure] = useState<{ message: string | null } | null>(null);
+  const [failure, setFailure] = useState<{ message: string | null; credits: boolean } | null>(null);
   const wasRunning = useRef(false);
   useEffect(() => {
     if (wasRunning.current && !co.running) {
-      const failed = Object.values(co.results).find((r) => r.status === "failed" && !r.topUp && !r.later);
-      if (failed?.status === "failed") setFailure({ message: stoppedText(failed.failure, partlyPaid(co.checkout?.groups ?? [], co.results)) });
+      const [keyId, failed] = Object.entries(co.results).find(([, r]) => r.status === "failed" && !r.topUp && !r.later) ?? [];
+      const credits = co.checkout?.groups.find((g) => g.keyId === keyId)?.key.method === "credits";
+      if (failed?.status === "failed") setFailure({ message: stoppedText(failed.failure, partlyPaid(co.checkout?.groups ?? [], co.results)), credits: credits && !mayStillBuy(failed.failure) });
     }
     wasRunning.current = co.running;
   }, [co.running, co.results, co.checkout]);
@@ -343,7 +348,7 @@ function CartScreen() {
     : co.running
       ? { kind: "processing", stage: sent ? "completing" : "preparing", payment: co.settling ? null : paymentUnderWay(co.checkout?.groups ?? []) }
       : failure
-        ? { kind: "error", message: failure.message }
+        ? { kind: "error", ...failure }
         : co.topUp && (topUpOpen || executorTopUp)
           ? { kind: "nofunds", shortfall: Math.max(1, creditsCeil(co.topUp.shortCents)) }
           : null;
@@ -407,6 +412,7 @@ function CartScreen() {
                 managed={co.session.kind === "web2"}
                 canResume={co.canResume}
                 signedIn={!!co.account}
+                returning={returning}
                 onCheckAgain={() => void co.checkAgain()}
                 onResume={() => void co.resume()}
                 onDismiss={() => void co.discardCheckout()}

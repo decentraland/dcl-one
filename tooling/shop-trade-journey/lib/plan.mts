@@ -20,20 +20,21 @@ type Funded = Who | typeof MAKER;
 /** The gas of each kind of call, usual and high, and whether the usual was read from receipts of these runs. */
 const GAS = {
   "send POL": [21_000, 21_000, true], "send MANA": [48_600, 66_600, true],
-  "relayed: allow MANA": [82_700, 100_700, true], "relayed: allow items": [94_500, 112_500, true], "relayed: disallow": [60_400, 72_600, true],
+  "relayed: allow MANA": [82_700, 100_700, true], "relayed: allow items": [94_500, 120_000, true], "relayed: disallow": [60_400, 72_600, true],
   "relayed: buy new": [380_600, 416_500, true], "relayed: buy two new": [597_000, 640_000, false], "relayed: buy a listed new item": [480_000, 560_000, false],
-  "relayed: buy a token": [457_000, 489_000, true], "relayed: cancel": [95_300, 113_200, true], "relayed: transfer": [115_000, 160_000, false],
+  "relayed: buy a token": [457_000, 489_000, true], "relayed: cancel": [95_300, 120_000, true], "relayed: transfer": [174_000, 185_000, true],
   "buy new": [349_700, 420_000, true], "buy two new": [565_000, 620_000, false], "take a listing or an offer": [424_400, 434_200, true],
   "relayed: pay with Credits": [677_000, 780_000, true], "relayed: pay for two with Credits": [893_000, 1_000_000, false], "pay with Credits": [480_000, 580_000, false],
-  "allow MANA": [46_000, 60_000, false], "allow items": [47_000, 60_000, false], "disallow": [30_000, 50_000, false], "cancel": [72_000, 100_000, false], "transfer": [80_000, 120_000, false],
+  "allow MANA": [46_000, 60_000, false], "allow items": [47_000, 60_000, false], "disallow": [30_000, 50_000, false], "cancel": [72_000, 100_000, false], "transfer": [158_000, 185_000, true],
   "take a LAND's listing or offer": [350_000, 500_000, false], "transfer a LAND": [130_000, 220_000, false],
   "rent": [350_000, 500_000, false], "take a rental down": [55_000, 80_000, false], "claim": [140_000, 230_000, false],
   "register a NAME": [280_000, 450_000, false],
   "relayed: open sales": [110_000, 160_000, false], "close sales": [45_000, 80_000, false], "relayed: issue": [180_000, 260_000, false], "end a discount": [70_000, 110_000, false],
 } as const satisfies Record<string, readonly [number, number, boolean]>;
 type Gas = keyof typeof GAS;
-export const gasUnits = (action: "allow MANA" | "allow items" | "disallow" | "buy new" | "buy two new" | "buy a token" | "cancel" | "transfer") =>
-  GAS[`relayed: ${action}`][0];
+/** The high figure: a first permission or a cancellation often takes it, and a forecast must not fall short. */
+export const gasUnits = (action: "allow MANA" | "allow items" | "disallow" | "buy new" | "buy two new" | "buy a token" | "cancel" | "transfer" | "pay with Credits" | "pay for two with Credits") =>
+  GAS[`relayed: ${action}`][1];
 
 /** `part`: what it is for. `spare`: sent only when the relay refuses the one before it. */
 export type Sent = { part: "top-up" | "setup" | "use case" | "cleanup"; by: string; paidBy: string; does: string; gas: Gas; spare?: true; gives?: { to: Funded; gas?: number; mana?: number } };
@@ -366,9 +367,11 @@ const emailBuys = (p: Pages, renew: boolean) => {
   if (renew) emailBid(p, false);
   p.given("B", "items", true);
   p.sign("B", "Lists its own free LAND at 1 MANA", "The buyer may take it for 1 MANA until cancellation or expiry.");
-  if (!renew) p.send("use case", "email account", "Allows exactly 1 MANA if needed", "allow MANA");
   p.send("use case", "email account", "Buys B's LAND", "take a LAND's listing or offer");
   p.entry.moves.push({ from: "email account", to: "B and the marketplace", mana: 1 });
+  p.entry.stays.push("B cancels its listing if the LAND wasn't bought, and pays the gas. If that fails, anyone can buy it for 1 MANA until it expires.");
+  if (!renew) p.entry.stays.push("It starts only if the email account already allows the marketplace exactly 1 MANA. A try without that uses up the case.");
+  p.entry.stays.push("The marketplace keeps B's permission to sell its LAND.");
   if (renew) {
     p.send("use case", "email account", "Authorizes its open offer again", "allow MANA");
     p.send("cleanup", "email account", "Cancels its offer", "cancel");
@@ -919,8 +922,10 @@ export function planOf(cases: Scenario[], start: Start, target: Record<Place["na
     }
     return p.entry;
   });
+  const emailed = new Set(cases.filter((s) => s.email).map((s) => s.id));
   for (const on of ["Amoy", "Sepolia"] as const) {
-    if (!entries.some((e) => e.on === on)) continue;
+    // An email case puts no permission back.
+    if (!entries.some((e) => e.on === on && !emailed.has(e.id))) continue;
     const back = new Pages({ id: `end, ${on}`, title: "The permissions go back to what they were", on, sends: [], signs: [], moves: [], cancels: [], stays: [] }, now[on], prices[on]);
     for (const x of ["A", "B"] as const) {
       for (let n = now[on][x].others ?? 0; n < (start[on][x].others ?? 0); n++) back.send("cleanup", x, "Turns on again a permission it had", "allow items");

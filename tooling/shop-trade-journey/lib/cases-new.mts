@@ -515,6 +515,9 @@ const NOT_BOUGHT = variants("UC-05", "An item that can't be bought", [
     }],
   },
   needsGas({
+    // Where the site can't send email, a wallet gets this notification once for each item: its second request for the same
+    // item brings none. The usual B has used its turn up, and this B has one.
+    otherBuyer: true,
     v: "f", title: "someone asks to be told, and it goes on sale", unfilmed: true, roles: { a: "sells its collection", b: "asks to be told" }, ...asCreator(OFF_SALE!),
     pending: async (sites, run) => (await asCreator(OFF_SALE!).pending!(sites, run)) ?? (await noReceipts()),
     steps: (c) => {

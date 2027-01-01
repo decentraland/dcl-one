@@ -173,11 +173,11 @@ export async function onSomePage(list: Locator, row: Locator): Promise<boolean> 
   for (let page = 0; page < 100; page++) {
     if (await row.isVisible()) return true;
     if (!await next.count() || !await next.first().isEnabled()) return false;
-    // The rows of the page before stay until the new ones come.
-    const range = list.getByText(/^Showing [\d,]+/).first(), shown = await range.innerText();
+    // The rows of the page before stay until the new ones come, also when the line that counts them has already changed.
+    const rows = list.locator('a[href*="/shop/token/"]'), links = () => rows.evaluateAll((all) => all.map((a) => a.getAttribute("href")).join(" ")), shown = await links();
     await next.first().click();
     const end = Date.now() + 10_000;
-    while (await range.innerText() === shown) {
+    for (let now = shown; now === shown || !now; now = await links()) {
       if (Date.now() > end) return false;
       await list.page().waitForTimeout(100);
     }
@@ -201,9 +201,11 @@ export async function visitor(page: Page, t: Pins, action: Action, mints: string
     if (action === "list" || action === "reprice" || action === "remove") {
       await page.goto(tokenUrl(t.origin, token));
       const off = page.getByTestId("detail-not-for-sale");
-      await buyButton(page).or(off).first().waitFor();
-      return action === "remove" ? await off.isVisible() && !await buyButton(page).isVisible() :
-        await buyButton(page).isVisible() && priceIn(await text(page, "item-price")) === (action === "list" ? 1 : 1.5);
+      // Signed out, the button that buys has a name of its own: it asks to sign in first.
+      const buy = page.locator('[data-testid="cta-buy-now"], [data-testid="cta-buy"], [data-testid="cta-sign-in"]').first();
+      await buy.or(off).first().waitFor();
+      return action === "remove" ? await off.isVisible() && !await buy.isVisible() :
+        await buy.isVisible() && priceIn(await text(page, "item-price")) === (action === "list" ? 1 : 1.5);
     }
     const recipient = action === "transfer" || action === "accept" ? t.other : t.account;
     const tokens = action === "buy" || action === "credits" ? mints : [t.token];

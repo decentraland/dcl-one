@@ -356,6 +356,47 @@ describe('lobby widgets', () => {
     expect(session.pickDestination).not.toHaveBeenCalled()
   })
 
+  it("names a friend who has no name from their profile, else by their short address", async () => {
+    resetProfileStore()
+    const named = '0x00000000000000000000000000000000000000f1'
+    const unknown = '0x00000000000000000000000000000000000000f2'
+    // the bridge tags the empty name of a profile
+    const unnamed = '0x00000000000000000000000000000000000000f4'
+    setProfileRequester((address) => {
+      if (address === named) receiveProfile(address, { address, name: 'Mojito', picture: 'https://example.invalid/face.png', hasClaimedName: true, isGuest: false })
+      if (address === unnamed) receiveProfile(address, { address, name: '#00f4', hasClaimedName: false, isGuest: false })
+    })
+    const session = fakeSession()
+    session.friends.loading = false
+    session.friends.list = [
+      { address: named, name: '', status: 'online' },
+      { address: unknown, name: '', status: 'online' },
+      { address: unnamed, name: '', status: 'online' }
+    ]
+    const { container } = await renderSettled(lobby(session))
+    expect(screen.getByRole('button', { name: "Mojito's profile" })).toBeInTheDocument()
+    expect(container.querySelector('img[src="https://example.invalid/face.png"]')).not.toBeNull()
+    expect(screen.getByRole('button', { name: "0x0000…00f2's profile" })).toBeInTheDocument()
+    expect(screen.queryByText('#00f2')).toBeNull()
+    expect(screen.getByRole('button', { name: "0x0000…00f4's profile" })).toBeInTheDocument()
+    expect(screen.queryByText('#00f4')).toBeNull()
+  })
+
+  it('shows a named friend as the profile store has them, without a request for their profile', async () => {
+    resetProfileStore()
+    const request = vi.fn()
+    setProfileRequester(request)
+    const address = '0x00000000000000000000000000000000000000f3'
+    const session = fakeSession()
+    session.friends.loading = false
+    session.friends.list = [{ address, name: 'Ada', status: 'online' }]
+    await renderSettled(lobby(session))
+    expect(screen.getByRole('button', { name: "Ada's profile" })).toBeInTheDocument()
+    expect(request).not.toHaveBeenCalled()
+    act(() => receiveProfile(address, { address, name: 'Ada Lovelace', hasClaimedName: true, isGuest: false }))
+    expect(screen.getByRole('button', { name: "Ada Lovelace's profile" })).toBeInTheDocument()
+  })
+
   it("shows a friend's location from a read slower than the 15 s re-check, and starts no second read", async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     try {
