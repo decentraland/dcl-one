@@ -93,7 +93,7 @@ pub enum Applied {
     /// Unknown, unpublished or archived badge: nothing written.
     NotAwardable,
     /// The closure left the document as it was and no target was newly
-    /// reached: nothing written.
+    /// reached, or an administrator revoked the badge: nothing written.
     Unchanged,
     Written(ProgressChange),
 }
@@ -143,6 +143,25 @@ where
     F: FnOnce(&mut Progress),
 {
     apply_progress_granting(conn, address, badge_id, options, TierGrant::Reached, update).await
+}
+
+/// Whether an administrator revoked the badge and nobody granted it since.
+/// Read under the badge's lock, and only for a wallet without progress: a
+/// revoke deletes the row and a grant stores one.
+async fn revoked(
+    conn: &mut PgConnection,
+    address: &Address,
+    badge_id: &str,
+) -> Result<bool, sqlx::Error> {
+    let last: Option<String> = sqlx::query_scalar(
+        "SELECT action FROM social.badge_admin_audit WHERE address = $1 AND badge_id = $2 \
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(address)
+    .bind(badge_id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(last.as_deref() == Some("revoke"))
 }
 
 /// [`apply_progress`] achieving the reached tiers `grant` allows.
@@ -203,6 +222,12 @@ where
     .bind(badge_id)
     .fetch_optional(&mut *conn)
     .await?;
+    if stored.is_none()
+        && options.granted_by.is_none()
+        && revoked(&mut *conn, address, badge_id).await?
+    {
+        return Ok(Applied::Unchanged);
+    }
     let achieved: HashSet<String> = sqlx::query_scalar(
         "SELECT tier_id FROM social.user_achieved_tiers WHERE address = $1 AND badge_id = $2",
     )

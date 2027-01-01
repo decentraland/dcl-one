@@ -813,6 +813,75 @@ async fn a_grant_waiting_on_an_archive_sees_it_archived() {
     drop_badge(&pool, &badge).await;
 }
 
+/// A job that waits for a revoke to commit sees it, though its batch was read before.
+#[tokio::test]
+async fn an_award_waiting_on_a_revoke_leaves_the_badge_away() {
+    let Some(state) = state(Settings::default()).await else {
+        return;
+    };
+    let pool = state.badges.pool().clone();
+    let (badge, addr) = (own_badge(&pool, 1).await, fresh_address());
+    let award = || {
+        let (pool, badge, addr) = (pool.clone(), badge.clone(), addr.clone());
+        async move {
+            let quiet = ApplyOptions {
+                at: naive_ms(1_790_000_000_000),
+                notify: None,
+                granted_by: None,
+            };
+            let mut tx = pool.begin().await.unwrap();
+            let applied = apply_progress(&mut tx, &addr, &badge, &quiet, |p| p.steps = 1)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            applied
+        }
+    };
+    let mut revoke = pool.begin().await.unwrap();
+    let revoker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *revoke)
+        .await
+        .unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("badge-progress:{addr}:{badge}"))
+        .execute(&mut *revoke)
+        .await
+        .unwrap();
+    let waiting = tokio::spawn(award());
+    while !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))",
+    )
+    .bind(revoker)
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    {
+        tokio::task::yield_now().await;
+    }
+    sqlx::query(
+        "INSERT INTO social.badge_admin_audit (action, address, badge_id, actor) \
+         VALUES ('revoke', $1, $2, 'mod')",
+    )
+    .bind(&addr)
+    .bind(&badge)
+    .execute(&mut *revoke)
+    .await
+    .unwrap();
+    revoke.commit().await.unwrap();
+    assert_eq!(waiting.await.unwrap(), Applied::Unchanged);
+    assert!(progress(&pool, &addr, &badge).await.is_none());
+
+    assert!(
+        state
+            .badges
+            .grant_badge(&addr, &badge, None, "mod")
+            .await
+            .unwrap()
+    );
+    assert!(progress(&pool, &addr, &badge).await.is_some());
+    drop_badge(&pool, &badge).await;
+}
+
 #[tokio::test]
 async fn the_preview_has_a_row_per_tier_and_pages() {
     let Some(state) = state(Settings::default()).await else {

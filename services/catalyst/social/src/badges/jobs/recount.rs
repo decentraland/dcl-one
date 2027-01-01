@@ -25,9 +25,6 @@
 //! recounted (`resume_after`), so a wallet the evaluator cannot move (an
 //! imported document whose flag is not `true`) never holds back the ones
 //! after it; the next pass starts over.
-//!
-//! A badge an administrator revoked stays away from its wallet until one is
-//! granted (the newest `social.badge_admin_audit` row of the two).
 
 use super::super::evaluators::{self as ev, BusinessStep};
 use super::super::progress::Applied;
@@ -43,14 +40,6 @@ pub(crate) enum Recount {
     WearableDesigner,
     Collections,
     Referrals,
-}
-
-/// Keeps out a wallet whose badge an administrator revoked, until one is granted again.
-macro_rules! not_revoked {
-    () => {
-        " AND (SELECT a.action FROM social.badge_admin_audit a WHERE a.address = c.address \
-               AND a.badge_id = $1 ORDER BY a.id DESC LIMIT 1) IS DISTINCT FROM 'revoke'"
-    };
 }
 
 impl Recount {
@@ -92,51 +81,35 @@ impl Recount {
     fn candidates_sql(self) -> &'static str {
         match self {
             Recount::EmoteCreator => {
-                concat!(
-                    "SELECT c.address, c.n FROM (SELECT lower(creator) AS address, count(*) AS n \
+                "SELECT c.address, c.n FROM (SELECT lower(creator) AS address, count(*) AS n \
                    FROM shop.items WHERE network = 'matic' AND item_type LIKE 'emote%' \
                      AND lower(creator) > $3 GROUP BY 1) c \
                  LEFT JOIN social.user_badge_progress p ON p.address = c.address AND p.badge_id = $1 \
-                 WHERE (p.address IS NULL OR (p.completed_at IS NULL AND p.steps_done < c.n))",
-                    not_revoked!(),
-                    " \
+                 WHERE p.address IS NULL OR (p.completed_at IS NULL AND p.steps_done < c.n) \
                  ORDER BY c.address LIMIT $2"
-                )
             }
             Recount::WearableDesigner => {
-                concat!(
-                    "SELECT c.address, c.n FROM (SELECT lower(creator) AS address, count(*) AS n \
+                "SELECT c.address, c.n FROM (SELECT lower(creator) AS address, count(*) AS n \
                    FROM shop.items WHERE network = 'matic' AND item_type NOT LIKE 'emote%' \
                      AND lower(creator) > $3 GROUP BY 1) c \
                  LEFT JOIN social.user_badge_progress p ON p.address = c.address AND p.badge_id = $1 \
-                 WHERE (p.address IS NULL OR (p.completed_at IS NULL AND p.steps_done < c.n))",
-                    not_revoked!(),
-                    " \
+                 WHERE p.address IS NULL OR (p.completed_at IS NULL AND p.steps_done < c.n) \
                  ORDER BY c.address LIMIT $2"
-                )
             }
             Recount::Collections => {
-                concat!(
-                    "SELECT c.address, 1::bigint FROM (SELECT DISTINCT lower(creator) AS address \
+                "SELECT c.address, 1::bigint FROM (SELECT DISTINCT lower(creator) AS address \
                    FROM shop.collections WHERE network = 'matic' AND lower(creator) > $3) c \
                  LEFT JOIN social.user_badge_progress p ON p.address = c.address AND p.badge_id = $1 \
-                 WHERE (p.address IS NULL OR (p.completed_at IS NULL \
-                   AND (p.progress->'collection_submitted') IS DISTINCT FROM 'true'::jsonb))",
-                    not_revoked!(),
-                    " \
+                 WHERE p.address IS NULL OR (p.completed_at IS NULL \
+                   AND (p.progress->'collection_submitted') IS DISTINCT FROM 'true'::jsonb) \
                  ORDER BY c.address LIMIT $2"
-                )
             }
             Recount::Referrals => {
-                concat!(
-                    "SELECT c.address, c.n FROM (SELECT lower(referrer) AS address, count(*) AS n \
+                "SELECT c.address, c.n FROM (SELECT lower(referrer) AS address, count(*) AS n \
                    FROM social.referral_progress WHERE tier_granted AND lower(referrer) > $3 GROUP BY 1) c \
                  LEFT JOIN social.user_badge_progress p ON p.address = c.address AND p.badge_id = $1 \
-                 WHERE (p.address IS NULL OR (p.completed_at IS NULL AND p.steps_done < c.n))",
-                    not_revoked!(),
-                    " \
+                 WHERE p.address IS NULL OR (p.completed_at IS NULL AND p.steps_done < c.n) \
                  ORDER BY c.address LIMIT $2"
-                )
             }
         }
     }

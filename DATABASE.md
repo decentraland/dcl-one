@@ -10854,8 +10854,7 @@ default, and social writes are), each a reader of tables other areas own, with o
   `social.referral_progress` rows, read in the job's own transaction
   (creators, the collection half of open for
   business, referral), for the wallets whose stored steps are behind. A
-  wallet whose badge an administrator revoked is left out until the badge is
-  granted again (its newest `social.badge_admin_audit` row). A creator's steps are the size of their item set, never below the stored
+  creator's steps are the size of their item set, never below the stored
   count, so an imported item id in another format is not counted twice. A pass
   walks those wallets in address order and records the last one recounted
   (`badge_cursors.resume_after`), so a wallet the evaluator cannot move (an
@@ -11154,6 +11153,13 @@ any wallet has a row of it. Each upsert (with the definition it wrote) and
 each publication or archive transition appends a row to
 `social.badge_catalog_audit`; `badge_admin_audit` keeps per-wallet grants and
 revokes, whose `address` a catalog write does not have.
+
+A revoked badge stays away until the console grants it again: no job, backfill or
+presence award writes it while the newest `badge_admin_audit` row of the wallet
+and the badge is a revoke. `apply_progress` reads that row under the badge's lock,
+only for a wallet without progress on the badge, through
+`badge_admin_audit_wallet_idx`. The object pass builds the index in the migrate
+transaction; the table has one row per console grant or revoke.
 
 ## Transak access token
 
