@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { anchors, cacheFolder, hex, pins, replay, type Network } from "./stack-cache.mts";
 import { forkSource, localEndpoint } from "./stack-source.mts";
-import { fixtureReads, item, provision, type Rpc } from "./stack-store.mts";
+import { writeGate } from "./stack-send.mts";
+import { fixtureReads, fundProof, item, provision, type Rpc } from "./stack-store.mts";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { disposableWallets } from "./cancelled-gate.mts";
 
@@ -32,6 +33,8 @@ export function readOnly(rpc: Rpc): Rpc {
   };
 }
 
+export class CallReverted extends Error {}
+
 function request(path: string, method: string, params: unknown[]): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const socket = createConnection(path);
@@ -44,7 +47,12 @@ function request(path: string, method: string, params: unknown[]): Promise<unkno
       if (text.length > 16_000_000) return fail();
       let reply;
       try { reply = JSON.parse(text); } catch { return; }
-      if (!reply || reply.id !== 1 || reply.jsonrpc !== "2.0" || reply.error || !("result" in reply)) return fail();
+      if (!reply || reply.id !== 1 || reply.jsonrpc !== "2.0") return fail();
+      if (method === "eth_call" && reply.error?.code === 3 && !("result" in reply)) {
+        socket.destroy();
+        return reject(new CallReverted());
+      }
+      if (reply.error || !("result" in reply)) return fail();
       socket.destroy();
       resolve(reply.result);
     });
@@ -101,7 +109,7 @@ async function start(net: Network, root: string, lookup: ReturnType<typeof repla
   return { read, rpc };
 }
 
-export function laneAccounts(folder: string) {
+function freshLane(folder: string) {
   if (Object.keys(process.env).some(k => k.startsWith("E2E_"))) throw Error("Unexpected wallet configuration");
   const read = (file: string) => {
     const path = join(cacheFolder(folder), file);
@@ -110,18 +118,23 @@ export function laneAccounts(folder: string) {
   };
   const env = { E2E_LOCAL_DENY_WALLETS: read("exclude"), E2E_LOCAL_DENY_WALLETS_SHA256: read("exclude.sha256") };
   const fresh = () => privateKeyToAccount(generatePrivateKey());
-  const actors = { a: fresh(), b: fresh(), treasury: fresh(), curator: fresh(), relay: fresh() };
+  const secret = generatePrivateKey();
+  const actors = { a: fresh(), b: fresh(), treasury: fresh(), curator: fresh(), relay: privateKeyToAccount(secret) };
   const addresses = Object.values(actors).map(a => a.address);
   if (new Set(addresses).size !== addresses.length || !disposableWallets(env, addresses))
     throw Error("Invalid exclusion list or excluded wallet");
-  return { actors, addresses, env };
+  return { lane: { actors, addresses, env }, secret };
+}
+
+export function laneAccounts(folder: string) {
+  return freshLane(folder).lane;
 }
 
 type Options = { cache: string; exclusions: string; revision: string };
-export async function startStore(opts: Options, life: Lifetime) {
+export async function startStore(opts: Options, life: Lifetime, proof = false) {
   if (Object.keys(opts).sort().join() !== "cache,exclusions,revision") throw Error("Invalid stack options");
   if (!opts.revision || opts.revision !== cleanRevision()) throw Error("Wrong stack revision");
-  const lane = laneAccounts(opts.exclusions);
+  const { lane, secret } = freshLane(opts.exclusions);
   const creator = lane.actors.treasury.address;
   const fresh = [...lane.addresses, item(creator).collection];
   const root = life.createRoot();
@@ -129,7 +142,7 @@ export async function startStore(opts: Options, life: Lifetime) {
   async function fork(net: Network) {
     const pinned = replay(opts.cache, net);
     const header = pinned("eth_getBlockByNumber", [hex(pins[net].block), false]) as { timestamp: string };
-    return start(net, root, fixtureReads(net, fresh, pinned, Number(header.timestamp)), life);
+    return start(net, root, fixtureReads(net, fresh, pinned, Number(header.timestamp), proof), life);
   }
   const amoy = await fork("amoy");
   const sepolia = await fork("sepolia");
@@ -147,7 +160,20 @@ export async function startStore(opts: Options, life: Lifetime) {
   await sepolia.rpc("anvil_mine", ["0xc", "0x1"]);
   const collection = await provision(amoy.read, change, creator, lane.actors.curator.address,
     owners => disposableWallets(lane.env, owners));
+  const { b, relay } = lane.actors;
+  if (proof) await fundProof(change, b.address, relay.address);
   setup = false;
   await verify();
-  return { root, lane, collection, verify, amoy: amoy.read, sepolia: sepolia.read };
+  const gate = proof ? await writeGate(life, {
+    root, buyer: b, relay: relay.address, collection, verify, read: amoy.read,
+    send: raw => amoy.rpc("eth_sendRawTransaction", [raw]),
+  }) : undefined;
+  let supplied = false;
+  function supply(pipe: NodeJS.WritableStream) {
+    if (!gate || supplied || life.closing) throw Error("No relay for this run");
+    supplied = true;
+    const bytes = Buffer.from(gate.ticket + secret.slice(2), "hex");
+    pipe.end(bytes, () => bytes.fill(0));
+  }
+  return { root, lane, collection, verify, amoy: amoy.read, sepolia: sepolia.read, gate, supply };
 }

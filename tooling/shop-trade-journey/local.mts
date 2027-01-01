@@ -1,4 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
+import { createServer } from "node:net";
+import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { cleanRevision, verifyBuilds } from "./build-local.mts";
@@ -13,7 +15,8 @@ let stage = "arguments";
 try {
   await life.run(async () => {
     const [id, revision, cache, exclusions] = process.argv.slice(2);
-    if (id !== "UC-01h" || !exclusions || process.argv.length !== 6) throw Error();
+    const proof = id === "--prove-relay";
+    if ((!proof && id !== "UC-01h") || !exclusions || process.argv.length !== 6) throw Error();
     stage = "platform";
     profile();
     stage = "checkout (require a clean worktree at the requested commit)";
@@ -22,17 +25,32 @@ try {
     verifyBuilds(revision);
     console.log("Verified Sites and Shop at", revision);
     stage = "fork setup";
-    const store = await startStore({ revision, cache, exclusions }, life);
+    const store = await startStore({ revision, cache, exclusions }, life, proof);
     const reads = await endpoint(life, store);
     const cwd = fileURLToPath(new URL("../../", import.meta.url));
     const env = { HOME: store.root, PATH: process.env.PATH, LC_ALL: "C", POLYGON_CHAIN_ID: "80002", ETHEREUM_CHAIN_ID: "11155111" };
-    function start(name: string, args: string[], ready: RegExp, port?: number, dir = store.root) {
+    async function start(name: string, args: string[], ready: RegExp, port?: number, dir = store.root) {
       stage = name;
-      const child = spawn("/usr/bin/sandbox-exec", ["-p", profile(port), ...args], {
-        cwd: dir, env: { ...env, SHOP_LOCAL_REVISION: revision, PORT: "0", HOST: "127.0.0.1", READ_PORT: String(port ?? "") },
-        stdio: ["ignore", "pipe", "pipe"],
+      const gate = name === "Shop" ? store.gate : undefined;
+      const extra: number[] = [];
+      if (gate) {
+        // The example binds this port before enabling its internal RPC router.
+        const probe = createServer().listen(0, "127.0.0.1");
+        await once(probe, "listening");
+        const bound = probe.address();
+        probe.close();
+        if (!bound || typeof bound === "string") throw Error();
+        extra.push(gate.port, bound.port);
+      }
+      const child = spawn("/usr/bin/sandbox-exec", ["-p", profile(port, extra), ...args], {
+        cwd: dir, env: { ...env, SHOP_LOCAL_REVISION: revision, PORT: "0", HOST: "127.0.0.1", READ_PORT: String(port ?? ""),
+          ...(gate && { WRITE_PORT: String(extra[0]), SPLIT_PORT: String(extra[1]) }) },
+        stdio: ["pipe", "pipe", "pipe"],
       });
       life.watch(child, name);
+      child.stdin.on("error", () => life.abort(Error(name + " stopped")));
+      if (gate) store.supply(child.stdin);
+      else child.stdin.end();
       return new Promise<number>((resolve, reject) => {
         const timer = setTimeout(() => reject(Error("startup timed out after 90 seconds")), 90_000).unref();
         for (const input of [child.stdout, child.stderr])
@@ -51,6 +69,13 @@ try {
     db("psql", "-X", "-U", "forktest", "-h", store.root, "-d", "postgres", "-v", "ON_ERROR_STOP=1",
       "-c", 'CREATE COLLATION IF NOT EXISTS pg_catalog."en_US.utf8" (provider=libc, locale=\'en_US.UTF-8\')');
     const api = await start("Shop", [cwd + "services/catalyst/target/debug/examples/shop_local"], /^shop (\d+)$/, reads);
+    if (store.gate) {
+      stage = "guarded relay";
+      const port = await gateway(life, store.root, reads, api, undefined, revision, store.gate);
+      const costs = await store.gate.run(port);
+      console.log("Mined approval and purchase (gas used, limit, price and maximum in wei)", costs);
+      return;
+    }
     const web = await start("Sites", [process.execPath, "scripts/serve/main.mts", "build/server/index.js"],
       /^\[sites\] http:\/\/127\.0\.0\.1:(\d+)$/, undefined, cwd + "apps/sites");
     stage = "gateway";
@@ -59,7 +84,7 @@ try {
     await visit(life, store, port, step => { stage = "UC-01h step " + step; });
     await store.verify();
   });
-  console.log("UC-01h passed");
+  console.log(process.argv[2] === "--prove-relay" ? "Relay proof passed" : "UC-01h passed");
 } catch (error) {
   // Never print page text, wallet details or a raw exception.
   const reason = error instanceof Error && [
