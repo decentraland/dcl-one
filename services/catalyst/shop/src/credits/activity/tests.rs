@@ -123,13 +123,13 @@ fn single_and_grouped_purchases_use_the_same_compact_section() {
             )
         );
         let text = block["text"]["text"].as_str().unwrap();
-        assert_eq!(text.lines().count(), 3);
+        assert_eq!(text.lines().count(), 2);
         for label in [
             "Dance",
             "50 Credits + 10 MANA",
             "Paid by",
             "Primary sale",
-            "/shop/collection/",
+            "/shop/item/",
             "polygonscan.com/tx/",
             "Polygon",
         ] {
@@ -138,7 +138,9 @@ fn single_and_grouped_purchases_use_the_same_compact_section() {
         assert!(!text.contains("Received by"));
     }
     let plain = single["text"].as_str().unwrap();
-    assert!(plain.contains("Dance") && plain.contains("Crew") && !plain.contains("https://"));
+    assert!(
+        plain.contains("Dance") && plain.contains("Primary sale") && !plain.contains("https://")
+    );
     assert!(!group.to_string().contains("untrusted"));
 }
 
@@ -414,7 +416,7 @@ fn profile_links_use_the_account_not_the_display_name_and_cover_private_alerts()
     assert_eq!(rich(&e).matches('雪').count(), 32);
     e.kind = "sale".into();
     e.data["address"] = Value::Null;
-    assert!(rich(&e).contains("Buyer unavailable"));
+    assert!(!rich(&e).contains("Buyer unavailable"));
     assert!(!rich(&e).contains("/accounts/"));
 }
 
@@ -1156,13 +1158,19 @@ async fn the_operator_gets_the_financial_report_separately_from_the_public_recap
     assert!(ops.to_string().contains("expired unused"));
     assert_eq!(public["channel"], "activity");
     assert!(!public.to_string().contains("expired unused"));
-    assert!(public.to_string().contains("Incomplete chain coverage"));
+    assert!(public.to_string().contains("Totals may change"));
     let text = public["text"].as_str().unwrap();
     assert!(text.contains("2 purchases") && text.contains("3 items"));
     assert!(text.contains("1 unclassified") && text.contains("1 Credits + MANA"));
-    assert!(text.contains("Polygon sales"));
-    assert!(text.contains("Polygon 0xffffff"));
-    assert!(public.to_string().contains("polygonscan.com/tx/"));
+    assert!(!public.to_string().contains("polygonscan.com/tx/"));
+    let mut recap = rows[1].clone();
+    recap.batch = Some(uuid::Uuid::new_v4());
+    let review = cards::review(&s, &[recap], at).unwrap();
+    let review = cards::render(&s, &[review]);
+    assert_eq!(review["channel"], "ops");
+    let plain = review["text"].as_str().unwrap();
+    assert!(plain.contains("Polygon sales") && plain.contains("Polygon 0xffffff"));
+    assert!(review.to_string().contains("polygonscan.com/tx/"));
     assert!(!text.contains("polygonscan.com"));
     // The operator must still get a fresh report during the first partial
     // day, before this activation has a complete day of activity to share.
@@ -1808,26 +1816,23 @@ async fn idle_activation_and_send_locks() {
     let inner = Arc::get_mut(&mut s).unwrap();
     inner.live = true;
     inner.activation = at;
+    // A call that waits for the reader's lock waits for good, so the limit only
+    // has to outlast a slow machine.
+    let limit = Duration::from_secs(10);
     for key in ["epoch", "send"] {
         let mut reader = pool.begin().await.unwrap();
         sqlx::query("SELECT position FROM credits.shop_activity_progress WHERE live AND source=$1 FOR SHARE").bind(key).fetch_one(&mut *reader).await.unwrap();
         let blocked = if key == "epoch" {
-            tokio::time::timeout(
-                Duration::from_millis(300),
-                ledger::start(pool, true, at + 1, at),
-            )
-            .await
-            .is_err()
+            tokio::time::timeout(limit, ledger::start(pool, true, at + 1, at))
+                .await
+                .is_err()
         } else {
-            tokio::time::timeout(
-                Duration::from_millis(300),
-                delivery::reserve(pool, &s, at + 1, None),
-            )
-            .await
-            .is_err()
+            tokio::time::timeout(limit, delivery::reserve(pool, &s, at + 1, None))
+                .await
+                .is_err()
         };
         reader.rollback().await.unwrap();
-        assert!(!blocked);
+        assert!(!blocked, "{key}");
     }
     let due = event("live-purchase", at);
     admit(pool, &s, &due).await.unwrap();
@@ -3415,6 +3420,7 @@ async fn uncovered_debits_go_to_the_webhook_and_cannot_reenter_a_late_card() {
     admit(pool, &live, &late).await.unwrap();
     let rows = reserve(pool, &live, deadline + 62).await.unwrap();
     assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].identity, "relocated");
     assert_eq!(rows[0].data["settlementSalts"], json!([]));
     assert_eq!(rows[0].field("method"), "unknown");
     let shadow = config();
@@ -3526,13 +3532,21 @@ async fn settled_usage(conn: &mut sqlx::PgConnection, hash: &str, salt: &str, in
 }
 
 #[test]
-fn the_delayed_sale_label_uses_one_line_break() {
+fn the_delay_is_per_sale_and_only_in_the_review() {
     let mut row = event("name", 300);
     row.data["network"] = json!("ethereum");
-    let card = cards::render_at(&config(), &[row], 300 + FRESH);
-    let text = card["text"].as_str().unwrap();
-    assert!(text.starts_with("Delayed · 15 min since block · "));
-    assert!(!text.contains("\n\n"));
+    row.batch = Some(uuid::Uuid::new_v4());
+    let now = 300 + FRESH;
+    let rows = [row, event("fresh", now)];
+    let s = config();
+    let card = cards::render_at(&s, &rows, now);
+    assert!(!card.to_string().contains("Delayed"));
+    let review = cards::review(&s, &rows, now).unwrap();
+    assert_eq!(
+        review.field("review").matches("15 min after block").count(),
+        1
+    );
+    assert!(review.field("review").contains("1970-01-01 00:05:00"));
 }
 
 #[tokio::test]
@@ -6491,10 +6505,18 @@ async fn ethereum_finality_has_margin_without_extending_polygon_or_replaying_old
     assert_eq!(due.len(), 1);
     assert_eq!(due[0].identity, "eth");
     assert!(
-        cards::render_at(&s, &due, now)["text"]
-            .as_str()
-            .unwrap()
+        !cards::render_at(&s, &due, now)
+            .to_string()
             .contains("Delayed")
+    );
+    // Inspection precedes the reservation which supplies the review identity.
+    let mut due = due;
+    due[0].batch = Some(uuid::Uuid::new_v4());
+    assert!(
+        cards::review(&s, &due, now)
+            .unwrap()
+            .field("review")
+            .contains("16 min after block")
     );
     assert!(
         delivery::reserve(pool, &s, now + ETH_SALE_WINDOW, None)
@@ -6542,6 +6564,7 @@ async fn shared_receipt_correction_refreshes_only_unbatched_pending_sales() {
         sale.data["generation"] = json!(2);
         sale.data["method"] = json!("sharedCredits");
         sale.data["payment"] = json!("Credits (20 MANA equivalent)");
+        sale.data["paidWei"] = json!("20000000000000000000");
         sale.data["address"] = json!(ADDRESS);
         admit(pool, &s, &sale).await.unwrap();
         let (data, generation):(Value,i32)=sqlx::query_as("SELECT data,(canonical->>'generation')::int FROM credits.shop_activity WHERE identity=$1")
@@ -6551,7 +6574,19 @@ async fn shared_receipt_correction_refreshes_only_unbatched_pending_sales() {
             assert_eq!(data["method"], "sharedCredits");
             assert_eq!(data["address"], ADDRESS);
             assert_eq!(data["payment"], sale.data["payment"]);
+            assert_eq!(data["paidWei"], sale.data["paidWei"]);
+            // A correction smaller than display precision can still affect a group sum.
+            sale.data["paidWei"] = json!("20000000000000000001");
+            admit(pool, &s, &sale).await.unwrap();
+            let revised: Value =
+                sqlx::query_scalar("SELECT data FROM credits.shop_activity WHERE identity=$1")
+                    .bind(key)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+            assert_eq!(revised["paidWei"], sale.data["paidWei"]);
         } else {
+            assert!(data.get("paidWei").is_none());
             assert_eq!(data["method"], "unknown");
             assert!(data.get("address").is_none());
         }
@@ -6669,7 +6704,8 @@ fn registration_links_the_normalized_name_and_preserves_its_case() {
     let card = render(&row);
     let text = card["blocks"][0]["text"]["text"].as_str().unwrap();
     assert!(text.contains(&format!("/shop/token/{registrar}/{id}|SkyDance>")));
-    assert_eq!(text.lines().count(), 3);
+    assert!(text.contains("registered"));
+    assert!(text.lines().count() <= 2);
     assert!(!card["text"].as_str().unwrap().contains(registrar));
     row.data["venue"] = json!("order");
     assert!(!render(&row).to_string().contains(registrar));
@@ -6809,4 +6845,227 @@ async fn financial_wake_sends_ops_first_and_the_scan_pass_sends_one_recap() {
     assert!(partial);
     task.abort();
     db.drop().await;
+}
+
+fn display_sale(n: u8) -> Event {
+    let mut row = event(&format!("sale-{n}"), 300);
+    row.data = json!({"window":300,"profile":"Robin","network":"matic","address":ADDRESS,"hash":format!("0x{n:064x}"),
+        "venue":"store","surface":"Primary sale","gross":"3800000000000000000","payment":"3.8 MANA","method":"MANA",
+        "lines":[{"contract":ADDRESS,"item":"7","label":"Emote","name":"Rain Dance"}]});
+    row
+}
+
+#[test]
+fn sale_display_uses_one_fresh_shop_rate_and_rounds_the_sum_only_once() {
+    use crate::mana::feed_rate::{
+        self,
+        tests::{reading, wired},
+    };
+    let now = Utc::now().timestamp();
+    let mut row = display_sale(1);
+    let s = config();
+    let text = |e: &Event| {
+        cards::render(&s, std::slice::from_ref(e))["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(!text(&row).contains('$'));
+    wired(Some(reading("0.12", now - 3700)));
+    assert!(!text(&row).contains('$'));
+    wired(Some(reading("0.12", now - 5)));
+    assert!(text(&row).contains("*3.80 MANA* (≈ $0.46)"));
+    row.data["gross"] = json!("48000000000000000000000");
+    assert!(text(&row).contains("*48,000 MANA* (≈ $5,760.00)"));
+    row.data["gross"] = json!("1");
+    assert!(text(&row).contains("&lt;0.01 MANA* (&lt;$0.01)"));
+    row.data["gross"] = json!("40000000000000000");
+    let mut second = row.clone();
+    second.data["hash"] = display_sale(2).data["hash"].clone();
+    let batch = cards::render(&s, &[row.clone(), second]);
+    assert!(
+        batch["text"]
+            .as_str()
+            .unwrap()
+            .contains("*0.08 MANA* (≈ $0.01)")
+    );
+    for method in ["unknown", "other"] {
+        row.data["method"] = json!(method);
+        assert!(!text(&row).contains('$'));
+    }
+    feed_rate::with_test_slot(None);
+}
+
+#[test]
+fn repeat_purchases_keep_their_transactions_and_only_group_comparable_single_items() {
+    let s = config();
+    let a = display_sale(1);
+    let b = display_sale(2);
+    let c = display_sale(3);
+    let card = cards::render(&s, &[a.clone(), b.clone(), c.clone()]);
+    assert_eq!(card["blocks"].as_array().unwrap().len(), 1);
+    let text = card["text"].as_str().unwrap();
+    assert!(
+        text.contains("Robin")
+            && text.contains("3 ×")
+            && text.contains("11.40 MANA")
+            && text.contains("3.80 MANA* each")
+    );
+    assert_eq!(
+        card["blocks"]
+            .to_string()
+            .matches("polygonscan.com/tx/")
+            .count(),
+        3
+    );
+    assert!(!text.contains("https://"));
+    let mut other = b.clone();
+    other.data["lines"][0]["item"] = json!("9");
+    other.data["lines"][0]["name"] = json!("Moon");
+    other.data["hash"] = a.data["hash"].clone();
+    let card = cards::render(&s, &[a.clone(), other]);
+    assert!(card["text"].as_str().unwrap().contains("2 items"));
+    assert!(card["text"].as_str().unwrap().contains("1 transaction"));
+    assert!(card["blocks"].to_string().contains("Moon"));
+    for (field, val) in [
+        ("address", Value::Null),
+        ("address", json!(format!("0x{}", "be".repeat(20)))),
+        ("network", json!("ethereum")),
+        ("source", json!("web")),
+        ("window", json!(600)),
+        ("surface", json!("Resale")),
+        ("gross", json!("bad")),
+        ("method", json!("unknown")),
+        ("lines", json!([{}, {}])),
+        ("hash", json!("0x01")),
+    ] {
+        let mut row = b.clone();
+        row.data[field] = val;
+        let card = cards::render(&s, &[a.clone(), row]);
+        assert_eq!(card["blocks"].as_array().unwrap().len(), 2, "{field}");
+    }
+    let mut gift = c;
+    gift.data["lines"][0]["deliveredTo"] = json!(format!("0x{}", "be".repeat(20)));
+    let card = cards::render(&s, &[a, gift]);
+    assert_eq!(card["blocks"].as_array().unwrap().len(), 2);
+    assert!(card["text"].as_str().unwrap().contains("Received by"));
+}
+
+#[test]
+fn name_registration_uses_the_proven_source_payment_and_keeps_each_split() {
+    let mut a = display_sale(1);
+    a.data["network"] = json!("ethereum");
+    a.data["venue"] = json!("name_fee");
+    a.data["surface"] = json!("Registration");
+    a.data["lines"] = json!([{"label":"NAME","name":"Moon"}]);
+    a.data["method"] = json!("sharedCredits");
+    a.data["paidWei"] = json!("100000000000000000000");
+    a.data["payment"] = json!("Credits (100 MANA equivalent)");
+    let mut b = a.clone();
+    b.data["hash"] = display_sale(2).data["hash"].clone();
+    b.data["lines"][0]["name"] = json!("Sun");
+    b.data["method"] = json!("sharedCreditsWithMana");
+    b.data["payment"] = json!("Credits (80 MANA equivalent) + 20 MANA");
+    let card = cards::render(&config(), &[a, b]);
+    let text = card["text"].as_str().unwrap();
+    assert!(text.contains("registered *2 NAMEs*") && text.contains("200 MANA"));
+    assert!(text.contains("Credits (80 MANA equivalent) + 20 MANA"));
+    assert_eq!(card.to_string().matches("etherscan.io/tx/").count(), 2);
+}
+
+#[tokio::test]
+async fn only_acknowledged_activity_queues_one_private_review_without_replaying_the_sale() {
+    let Some(db) = OwnDatabase::create("shop_private_review").await else {
+        return;
+    };
+    let now = Utc::now().timestamp();
+    let mut s = simulated_live(now - 1200);
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = bodies.clone();
+    let app = axum::Router::new().route(
+        "/",
+        axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
+            let mut sent = log.lock().unwrap();
+            sent.push(body);
+            axum::Json(if sent.len() == 1 {
+                json!({"ok":false,"error":"internal_error"})
+            } else {
+                json!({"ok":true,"ts":"234"})
+            })
+        }),
+    );
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    Arc::get_mut(&mut s).unwrap().test_endpoint =
+        Some(format!("http://{}/", socket.local_addr().unwrap()));
+    let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let pool = &db.pool;
+    handoff(pool, &s, now - 1200).await.unwrap();
+    let http = Outbound::for_tests();
+    for i in 0..2 {
+        let mut row = event(&format!("missing-{i}"), now - 10);
+        row.data = json!({"network":"ethereum","method":"unknown","venue":"name_fee","hash":format!("0x{i:064x}"),"lines":[{"name":"Cloud","label":"NAME"}]});
+        admit(pool, &s, &row).await.unwrap();
+        let rows = reserve(pool, &s, now + 3 * i).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        delivery::deliver_reserved(pool, &s, &http, &rows, now)
+            .await
+            .unwrap();
+        if i == 1 {
+            let again = cards::review(&s, &rows, now).unwrap();
+            admit(pool, &s, &again).await.unwrap();
+        }
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM credits.shop_activity WHERE kind='activity_review'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(count, i);
+    }
+    let review = reserve(pool, &s, now + 10).await.unwrap();
+    assert_eq!(review.len(), 1);
+    assert_eq!(review[0].kind, "activity_review");
+    delivery::deliver_reserved(pool, &s, &http, &review, now)
+        .await
+        .unwrap();
+    assert!(reserve(pool, &s, now + 15).await.unwrap().is_empty());
+    {
+        let sent = bodies.lock().unwrap();
+        assert_eq!(sent.len(), 3);
+        for sale in &sent[..2] {
+            assert_eq!(sale["channel"], "activity");
+            assert!(sale.to_string().contains("was registered"));
+            assert!(!sale.to_string().contains("unavailable"));
+        }
+        assert_eq!(sent[2]["channel"], "ops");
+        assert!(
+            sent[2].to_string().contains("Missing buyer")
+                && sent[2].to_string().contains("Missing payment")
+        );
+    }
+    task.abort();
+    db.drop().await;
+}
+
+#[test]
+fn an_oversized_group_keeps_every_link_in_bounded_sections() {
+    let rows = (1..=5)
+        .map(|id| {
+            let mut row = display_sale(id);
+            row.data["lines"][0]["item"] = json!(format!("{id:078}"));
+            row.data["lines"][0]["name"] = json!("&".repeat(64));
+            row.data["profile"] = json!("&".repeat(32));
+            row
+        })
+        .collect::<Vec<_>>();
+    let card = cards::render(&config(), &rows);
+    let blocks = card["blocks"].as_array().unwrap();
+    assert_eq!(blocks.len(), 5);
+    for (row, block) in rows.iter().zip(blocks) {
+        let text = block["text"]["text"].as_str().unwrap();
+        assert!(text.chars().count() <= 3000);
+        assert!(text.contains(row.field("hash")));
+    }
+    let plain = card["text"].as_str().unwrap();
+    assert!(plain.chars().count() <= 4000 && !plain.contains("https://"));
 }

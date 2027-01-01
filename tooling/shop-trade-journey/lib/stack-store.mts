@@ -1,0 +1,155 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import { readFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
+import { concat, decodeAbiParameters, parseAbiParameters, encodeFunctionData, getContractAddress, keccak256, parseAbi, toHex, type Hex, type Abi } from "viem";
+import { SEPOLIA_MANA, AMOY_MANA, AMOY_COLLECTION_FACTORY as factory, AMOY_FORWARDER as forwarder, AMOY_COLLECTION_MANAGER as manager } from "./contracts.mts";
+import { hex, pins, type Network, type replay } from "./stack-cache.mts";
+
+export type Rpc = (method: string, params: unknown[]) => Promise<unknown>;
+export const word = (n: number | bigint) => toHex(n, { size: 32 });
+const registry = new URL("../../../services/catalyst/shop/src/evm/addresses.json", import.meta.url);
+export const { Committee: committee, CollectionStore: store, RaritiesWithOracle: rarities } =
+  JSON.parse(readFileSync(registry, "utf8")).amoy as Record<string, Hex>;
+// The Amoy factory proxy code hash in the Builder network registry.
+const bytecodeHash = "0xe8aa6287567a0945907cc65108e8b18ba8cd8bff5675eb3b3d405125525ed1cf";
+function call(declaration: string, ...args: unknown[]) {
+  return encodeFunctionData({ abi: parseAbi(["function " + declaration]) as Abi, args });
+}
+
+export function item(creator: Hex) {
+  const salt = word(991);
+  const init = call("initialize(string,string,string,address,bool,bool,address,(string,uint256,address,string)[])",
+    "Local collection", "LOCAL", "http://127.0.0.1/contents/", creator, true, false, rarities,
+    [["common", 10n ** 18n, creator, "1:w:Store 1:Local:hat:BaseMale"]]);
+  const collection = getContractAddress({ opcode: "CREATE2", from: factory, bytecodeHash,
+    salt: keccak256(concat([salt, forwarder, init])) }).toLowerCase() as Hex;
+  return { salt, init, collection };
+}
+
+export function recipe(creator: Hex, curator: Hex, chair: Hex) {
+  const { salt, init, collection } = item(creator);
+  const tx = (from: Hex, to: Hex, data: Hex) => Object.freeze({ from, to, data, gas: hex(6_000_000) });
+  return { collection, committee, store, transactions: Object.freeze([
+    tx(forwarder, factory, call("createCollection(bytes32,bytes)", salt, init)),
+    tx(chair, committee, call("setMembers(address[],bool[])", [curator], [true])),
+    tx(curator, committee, call("manageCollection(address,address,address,bytes[])", manager, forwarder, collection,
+      [call("setApproved(bool)", true)])),
+    tx(creator, collection, call("setMinters(address[],bool[])", [store], [true])),
+  ]) };
+}
+
+type Plan = ReturnType<typeof recipe>;
+
+export function setupCalls(plan: Plan, change: Rpc) {
+  let index = 0;
+  return {
+    async send(request: unknown) {
+      if (index < 0 || index >= plan.transactions.length || !isDeepStrictEqual(plan.transactions[index], request)) throw Error("Unexpected setup call");
+      const tx = plan.transactions[index]!;
+      const next = index + 1;
+      index = -1;
+      await change("anvil_setBalance", [tx.from, toHex(10n ** 20n)]);
+      const before = await change("eth_blockNumber", []);
+      let hash;
+      try {
+        await change("anvil_impersonateAccount", [tx.from]);
+        hash = await change("eth_sendTransaction", [tx]);
+      } finally {
+        const stopped = await change("anvil_stopImpersonatingAccount", [tx.from]);
+        if ((stopped !== null && stopped !== true) || !isDeepStrictEqual(await change("eth_accounts", []), []))
+          throw Error("Impersonation did not end");
+      }
+      if (typeof hash !== "string" || !/^0x[0-9a-f]{64}$/i.test(hash)) throw Error("Setup returned no hash");
+      for (let i = 0; await change("eth_blockNumber", []) === before; i++) {
+        if (i >= 200) throw Error("No setup block");
+        await sleep(50);
+      }
+      const receipt = await change("eth_getTransactionReceipt", [hash]) as { status: string; transactionHash: Hex };
+      if (!receipt || receipt.status !== "0x1" || receipt.transactionHash !== hash) throw Error("Setup transaction failed");
+      index = next;
+    },
+    finish() {
+      if (index !== plan.transactions.length) throw Error("Incomplete Store setup");
+      index = -1;
+    },
+  };
+}
+
+// Only local identities and the two beacon slots overwritten per one-second setup block.
+export const beaconRoots = "0x000f3df6d732807ef1319fb7b8bb8522d0beac02";
+export function fixtureReads(net: Network, fresh: Hex[], pinned: ReturnType<typeof replay>, timestamp?: number, relay = false) {
+  const ring = new Set<bigint>();
+  if (timestamp !== undefined) for (let i = 1; i <= (net === "amoy" ? (relay ? 72 : 70) : 12); i++) {
+    const slot = BigInt((timestamp + i) % 8191);
+    ring.add(slot).add(slot + 8191n);
+  }
+  const local = new Set(fresh.map(a => a.toLowerCase()));
+  const slots = new Set<string>();
+  const contracts = net === "sepolia" ? [SEPOLIA_MANA] : [AMOY_MANA, committee, factory, ...(relay ? [store] : [])];
+  if (net === "sepolia") {
+    // The pinned token's balanceOf reads balances[owner] at mapping slot 1.
+    for (const owner of fresh) slots.add(keccak256(concat([word(BigInt(owner)), word(1)])));
+  } else {
+    for (const owner of fresh) {
+      for (let i = 0; i < 16; i++) {
+        const slot = keccak256(concat([word(BigInt(owner)), word(i)]));
+        slots.add(slot);
+        slots.add(keccak256(concat([word(BigInt(store)), slot])));
+      }
+    }
+  }
+  return (method: string, params: unknown[]) => {
+    const target = String(params[0]).toLowerCase();
+    const tag = params.at(-1);
+    const pin = pins[net];
+    if (tag === hex(pin.block) || tag === "latest" || (tag && typeof tag === "object" && "blockHash" in tag && tag.blockHash === pin.hash)) {
+      if (params.length === 2 && local.has(target)) {
+        if (method === "eth_getCode") return "0x";
+        if (method === "eth_getBalance" || method === "eth_getTransactionCount") return "0x0";
+      }
+      if (params.length === 3 && method === "eth_getStorageAt") {
+        const slot = BigInt(String(params[1]));
+        if (local.has(target) || (target === beaconRoots && ring.has(slot))) return word(0);
+        if (contracts.some(c => c.toLowerCase() === target) && slots.has(word(slot))) return word(0);
+      }
+    }
+    return pinned(method, params);
+  };
+}
+
+// Only during fixture setup. At this pin the Polygon token uses mapping slot zero.
+export async function fundProof(change: Rpc, buyer: Hex, relay: Hex) {
+  const balance = keccak256(concat([word(BigInt(buyer)), word(0)]));
+  await change("anvil_setStorageAt", [AMOY_MANA, balance, word(10n ** 18n)]);
+  await change("anvil_setBalance", [relay, toHex(10n ** 18n)]);
+}
+
+export async function provision(read: Rpc, change: Rpc, creator: Hex, curator: Hex, allowed: (owners: Hex[]) => boolean) {
+  const view = async (to: Hex, declaration: string, ...args: unknown[]) =>
+    BigInt(String(await read("eth_call", [{ to, data: call(declaration, ...args) }, "latest"])));
+  const owner = await view(factory, "owner()");
+  const chair = await view(committee, "owner()");
+  if (owner !== BigInt(forwarder) || !chair || await view(factory, "collectionsSize()") !== 386n ||
+      BigInt(String(await read("eth_getStorageAt", [factory, "0x4", "latest"]))) !== 386n) throw Error("Unexpected factory state");
+  const plan = recipe(creator, curator, toHex(chair, { size: 20 }));
+  const { collection, transactions } = plan;
+  if (!allowed(transactions.map(tx => tx.from))) throw Error("Excluded setup actor");
+  const gate = setupCalls(plan, change);
+  await change("anvil_mine", ["0x1"]);
+  await change("anvil_setStorageAt", [factory, word(4), word(0)]);
+  await change("anvil_mine", ["0x1"]);
+  if (await view(factory, "collectionsSize()") !== 0n) throw Error("Unexpected local collection count");
+  for (const tx of transactions) await gate.send(tx);
+  gate.finish();
+  await change("anvil_mine", ["0x40", "0x1"]);
+  if (await view(factory, "collections(uint256)", 0n) !== BigInt(collection) ||
+      await view(collection, "creator()") !== BigInt(creator) || await view(collection, "isApproved()") !== 1n ||
+      await view(collection, "globalMinters(address)", store) !== 1n || await view(collection, "itemsCount()") !== 1n)
+    throw Error("Store fixture did not settle");
+  const [, stock, sold, price, payee] = decodeAbiParameters(
+    parseAbiParameters("string,uint256,uint256,uint256,address,string,string"),
+    await read("eth_call", [{ to: collection, data: call("items(uint256)", 0n) }, "latest"]) as Hex);
+  if (!stock || sold !== 0n || price !== 10n ** 18n || BigInt(payee) !== BigInt(creator))
+    throw Error("Wrong Store stock, price or beneficiary");
+  return collection;
+}

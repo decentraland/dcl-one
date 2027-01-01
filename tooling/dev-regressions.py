@@ -628,11 +628,15 @@ def build_external():
                 "--message-format=json-render-diagnostics"], ROOT / "services/catalyst")
 
 
-def provisioned_selection():
+def provisioned_selection(*, auth_only=False):
     arguments = SELECTION.split()
     if (os.environ.get("CATALYST_TEST_SHARD") or "1/1") != "1/1":
         # A later workspace-wide --lib would rebuild every skipped test harness.
-        needed = {f"{kind}/{name}" for name, kind in external_targets()} | {"lib/dcl_auth"}
+        # Auth stress runs only dcl_auth. Avoid linking the other provisioned
+        # test harnesses when a draft already covered the backend.
+        needed = {"lib/dcl_auth"}
+        if not auth_only:
+            needed.update(f"{kind}/{name}" for name, kind in external_targets())
         extra = run([sys.executable, str(ROOT / "tooling/catalyst-test-targets.py"),
                      "exclude", *arguments, "--", *sorted(needed)], ROOT / "services/catalyst")
         arguments.extend(extra.splitlines())
@@ -722,7 +726,7 @@ def check_executable(required, executable, label, required_ignored=()):
 
 
 def check_auth_stress():
-    targets = compiled_targets(provisioned_selection(), ROOT / "services/catalyst",
+    targets = compiled_targets(provisioned_selection(auth_only=True), ROOT / "services/catalyst",
                                selected={"dcl_auth"}, kind="lib")
     require("dcl_auth" in targets, "auth stress library target missing")
     run_external(targets["dcl_auth"], AUTH_STRESS, show_output=True)
