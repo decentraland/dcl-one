@@ -1,12 +1,13 @@
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
+import { profile, type Lifetime } from "./stack-life.mts";
 import { once } from "node:events";
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
-import { fileURLToPath } from "node:url";
+import { cleanRevision } from "../build-local.mts";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { cacheFolder, hex, pins, replay, type Network } from "./stack-cache.mts";
+import { anchors, cacheFolder, hex, pins, replay, type Network } from "./stack-cache.mts";
 import { forkSource, localEndpoint } from "./stack-source.mts";
 import { fixtureReads, item, provision, type Rpc } from "./stack-store.mts";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
@@ -14,7 +15,7 @@ import { disposableWallets } from "./cancelled-gate.mts";
 
 export function anvilArgs(net: Network, url: string, ipc: string) {
   const { chain, block } = pins[net];
-  return ["--quiet", "--host", "127.0.0.1", "--no-cors", "--port", "0", "--gas-price", "70000000000", "--accounts", "0", "--ipc", ipc,
+  return ["--quiet", "--host", "127.0.0.1", "--no-cors", "--port", "0", "--gas-price", net === "sepolia" ? "10000000000" : "70000000000", "--accounts", "0", "--ipc", ipc,
     "--chain-id", String(chain), "--fork-url", localEndpoint(url, Number(new URL(url).port)),
     "--fork-block-number", String(block), "--no-storage-caching", "--retries", "0"];
 }
@@ -22,7 +23,7 @@ export function anvilArgs(net: Network, url: string, ipc: string) {
 const reads = new Set([
   "web3_clientVersion", "eth_chainId", "eth_blockNumber", "eth_getBlockByNumber", "eth_getBlockByHash",
   "net_version", "eth_getLogs", "eth_getCode", "eth_getBalance", "eth_getTransactionCount", "eth_getStorageAt",
-  "eth_getTransactionReceipt", "eth_getTransactionByHash", "eth_call", "eth_estimateGas", "eth_getBlockReceipts",
+  "eth_getTransactionReceipt", "eth_getTransactionByHash", "eth_getTransactionByBlockNumberAndIndex", "eth_call", "eth_estimateGas", "eth_getBlockReceipts",
   "eth_gasPrice", "eth_feeHistory", "eth_maxPriorityFeePerGas", "eth_syncing",
 ]);
 export function readOnly(rpc: Rpc): Rpc {
@@ -61,13 +62,17 @@ export async function proveNode(net: Network, rpc: Rpc) {
       chain !== hex(pin.chain) || block?.hash !== pin.hash || block.number !== hex(pin.block)) throw Error("Unexpected fork");
 }
 
-async function start(net: Network, root: string, lookup: ReturnType<typeof replay>) {
+async function start(net: Network, root: string, lookup: ReturnType<typeof replay>, life?: Lifetime) {
   const home = mkdtempSync(join(root, net + "-"));
   const ipc = join(home, "node.ipc");
   const source = await forkSource(net, lookup);
-  const child = spawn("anvil", anvilArgs(net, source.url, ipc), {
+  life?.own(source.close);
+  const args = anvilArgs(net, source.url, ipc);
+  const child = spawn(life ? "/usr/bin/sandbox-exec" : "anvil",
+    life ? ["-p", profile(Number(new URL(source.url).port)), "anvil", ...args] : args, {
     cwd: home, env: { HOME: home, PATH: process.env.PATH }, stdio: "ignore",
   });
+  life?.watch(child, net);
   const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
   async function close() {
     source.close();
@@ -96,7 +101,12 @@ async function start(net: Network, root: string, lookup: ReturnType<typeof repla
       return reply;
     };
     await proveNode(net, rpc);
-    return { close, read: readOnly(rpc), rpc };
+    const read = readOnly(async (method, params) => {
+      if (method === "eth_getBlockByNumber" && Object.hasOwn(anchors[net], String(params[0])))
+        return lookup(method, params);
+      return rpc(method, params);
+    });
+    return { close, read, rpc };
   } catch (error) {
     await close();
     throw error;
@@ -120,10 +130,9 @@ export function laneAccounts(folder: string) {
 }
 
 type Options = { cache: string; exclusions: string; revision: string };
-export async function startStore(opts: Options) {
+export async function startStore(opts: Options, life?: Lifetime) {
   if (Object.keys(opts).sort().join() !== "cache,exclusions,revision") throw Error("Invalid stack options");
-  const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8", cwd: fileURLToPath(new URL(".", import.meta.url)) }).trim();
-  if (opts.revision !== revision) throw Error("Wrong stack revision");
+  if (!opts.revision || opts.revision !== cleanRevision()) throw Error("Wrong stack revision");
   const lane = laneAccounts(opts.exclusions);
   const creator = lane.actors.treasury.address;
   const fresh = [...lane.addresses, item(creator).collection];
@@ -133,7 +142,9 @@ export async function startStore(opts: Options) {
   let setup = true;
   try {
     async function fork(net: Network) {
-      const node = await start(net, root, fixtureReads(net, fresh, replay(opts.cache, net)));
+      const pinned = replay(opts.cache, net);
+      const header = pinned("eth_getBlockByNumber", [hex(pins[net].block), false]) as { timestamp: string };
+      const node = await start(net, root, fixtureReads(net, fresh, pinned, Number(header.timestamp)), life);
       stops.push(node.close);
       return node;
     }
@@ -149,6 +160,7 @@ export async function startStore(opts: Options) {
       return amoy.rpc(method, params);
     };
     await verify();
+    for (const node of [amoy, sepolia]) await node.rpc("anvil_setBlockTimestampInterval", [1]);
     await sepolia.rpc("anvil_mine", ["0xc", "0x1"]);
     const collection = await provision(amoy.read, change, creator, lane.actors.curator.address,
       owners => disposableWallets(lane.env, owners));

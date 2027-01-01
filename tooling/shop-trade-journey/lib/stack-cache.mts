@@ -9,6 +9,19 @@ export const pins = {
 export type Network = keyof typeof pins;
 export type Read = { method: string; params: unknown[] };
 export const hex = (n: number) => "0x" + n.toString(16);
+// The index reads the timestamp immediately before each projection starts.
+export const anchors: Record<Network, Record<string, string>> = {
+  amoy: {
+    [hex(12490078)]: "0x56763bece4d50788cc869dfc393ac10ab8b775ebdf92611d8f0e8a5eb61de60c",
+    [hex(5706655)]: "0x7fad3dbd661d12551bfc52ebf0e72cf52956b7555aa5ee58c4c234e02259a9e2",
+    [hex(5763248)]: "0x085e7b3d65bb20b96a8d257ca2895a2cbeb72e869e90b103b341f902b7c176e6",
+  },
+  sepolia: {
+    [hex(3831218)]: "0x9ed3857d47e1100b3e5714cd035f1d2c679069c29d2bfc05093ace4ee333c2b1",
+    [hex(3831253)]: "0xb1030d394b1596c5e3a3eb6bd201e9e24a15fb0f4049e7da624e4fd91b99d803",
+    [hex(6770055)]: "0x1b53aeeeb2d86add4d65515576408e41567342b43a04c4704904e49b352a05c7",
+  },
+};
 export const digest = (data: string) => createHash("sha256").update(data).digest("hex");
 
 export function cacheFolder(path: string) {
@@ -38,6 +51,8 @@ export function validate(net: Network, r: Read) {
   if (!Array.isArray(p) || typeof method !== "string" || Object.keys(r).length !== 2) throw Error("Invalid read");
   if (method === "eth_chainId" && !p.length) return;
   if (method === "eth_getBlockByNumber" && p.length === 2 && p[0] === height && typeof p[1] === "boolean") return;
+  if (method === "eth_getBlockByNumber" && p.length === 2 && p[1] === false &&
+      typeof p[0] === "string" && Object.hasOwn(anchors[net], p[0])) return;
   if (typeof p[0] === "string" && /^0x[0-9a-f]{40}$/i.test(p[0]) && p.at(-1) === height) {
     if (["eth_getCode", "eth_getBalance", "eth_getTransactionCount"].includes(method) && p.length === 2) return;
     if (method === "eth_getStorageAt" && p.length === 3 && typeof p[1] === "string" && (quantity.test(p[1]) || word.test(p[1]))) return;
@@ -81,7 +96,8 @@ export function checked(net: Network, r: Read, result: unknown) {
   const pin = pins[net];
   if (r.method === "eth_getBlockByNumber") {
     const block = result as Record<string, unknown>;
-    if (block?.hash === pin.hash && block.number === hex(pin.block) &&
+    const hash = anchors[net][String(r.params[0])] ?? pin.hash;
+    if (block?.hash === hash && block.number === r.params[0] &&
         (!r.params[1] || transactions(block.transactions, pin)) &&
         Object.entries(block).every(entry => (entry[0] === "transactions" && r.params[1]) || blockField(entry))) return;
   } else if (typeof result === "string") {

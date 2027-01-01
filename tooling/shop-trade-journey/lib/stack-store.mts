@@ -2,7 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { concat, decodeAbiParameters, parseAbiParameters, encodeFunctionData, getContractAddress, keccak256, parseAbi, toHex, type Hex, type Abi } from "viem";
-import { AMOY_MANA, AMOY_COLLECTION_FACTORY as factory, AMOY_FORWARDER as forwarder, AMOY_COLLECTION_MANAGER as manager } from "./contracts.mts";
+import { SEPOLIA_MANA, AMOY_MANA, AMOY_COLLECTION_FACTORY as factory, AMOY_FORWARDER as forwarder, AMOY_COLLECTION_MANAGER as manager } from "./contracts.mts";
 import { hex, pins, type Network, type replay } from "./stack-cache.mts";
 
 export type Rpc = (method: string, params: unknown[]) => Promise<unknown>;
@@ -75,13 +75,21 @@ export function setupCalls(plan: Plan, change: Rpc) {
   };
 }
 
-// These accounts and their collection exist only after the pin. The beacon history
-// ring is empty for local block production. Never add either to the public cache.
-const beaconRoots = "0x000f3df6d732807ef1319fb7b8bb8522d0beac02";
-export function fixtureReads(net: Network, fresh: Hex[], pinned: ReturnType<typeof replay>) {
+// Only local identities and the two beacon slots overwritten per one-second setup block.
+export const beaconRoots = "0x000f3df6d732807ef1319fb7b8bb8522d0beac02";
+export function fixtureReads(net: Network, fresh: Hex[], pinned: ReturnType<typeof replay>, timestamp?: number) {
+  const ring = new Set<bigint>();
+  if (timestamp !== undefined) for (let i = 1; i <= (net === "amoy" ? 70 : 12); i++) {
+    const slot = BigInt((timestamp + i) % 8191);
+    ring.add(slot).add(slot + 8191n);
+  }
   const local = new Set(fresh.map(a => a.toLowerCase()));
   const slots = new Set<string>();
-  if (net === "amoy") {
+  const contracts = net === "sepolia" ? [SEPOLIA_MANA] : [AMOY_MANA, committee, factory];
+  if (net === "sepolia") {
+    // The pinned token's balanceOf reads balances[owner] at mapping slot 1.
+    for (const owner of fresh) slots.add(keccak256(concat([word(BigInt(owner)), word(1)])));
+  } else {
     for (const owner of fresh) {
       for (let i = 0; i < 16; i++) {
         const slot = keccak256(concat([word(BigInt(owner)), word(i)]));
@@ -101,8 +109,8 @@ export function fixtureReads(net: Network, fresh: Hex[], pinned: ReturnType<type
       }
       if (params.length === 3 && method === "eth_getStorageAt") {
         const slot = BigInt(String(params[1]));
-        if (local.has(target) || (target === beaconRoots && slot >= 0n && slot < 16382n)) return word(0);
-        if ([AMOY_MANA, committee, factory].some(c => c.toLowerCase() === target) && slots.has(word(slot))) return word(0);
+        if (local.has(target) || (target === beaconRoots && ring.has(slot))) return word(0);
+        if (contracts.some(c => c.toLowerCase() === target) && slots.has(word(slot))) return word(0);
       }
     }
     return pinned(method, params);

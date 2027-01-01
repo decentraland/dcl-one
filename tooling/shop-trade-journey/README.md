@@ -769,8 +769,11 @@ Keep cache contents, runtime data and reports outside the repository.
 
 The fork source also needs `eth_getBlockByNumber` with the pinned block
 number in hex and `true` for transactions. Include it once in the additional
-reads for each chain. This is public block data and stays in the private
-cache. Keep fresh account and collection state separate.
+reads for each chain. Also include each height in `anchors` from
+`lib/stack-cache.mts` with `false` for transactions. These headers give
+the index its starting times. The signed-in header reads both MANA balances.
+For Sepolia include the pinned code, balance and transaction count for the
+MANA contract and the default call sender. Keep all responses in the private cache.
 
 `startStore` in `lib/stack-forks.mts` takes the cache directory, a private
 exclusions directory and the expected checkout revision. The exclusions
@@ -779,7 +782,39 @@ SHA-256 digests of lowercase account addresses, separated by newlines, and the S
 of that text without a trailing newline. Keep both files outside Git.
 Run with no inherited journey settings and with Anvil on PATH.
 
-Each invocation generates its own accounts and starts two pinned forks
-on loopback. Setup creates one collection, approves it and checks one
-unissued Store item at 1 MANA. The case receives read-only RPC methods.
-Call `close()` in a finally block to stop the two child processes.
+The launcher runs on macOS only. It needs sandbox-exec, PostgreSQL, OpenSSL,
+Anvil and Playwright Chromium. Install the Sites and journey dependencies
+with pnpm. With the private directories prepared, run these commands from
+the root of a clean checkout.
+
+```sh
+node tooling/shop-trade-journey/build-local.mts
+node tooling/shop-trade-journey/local.mts UC-01h "$(git rev-parse HEAD)" "$CACHE" "$EXCLUSIONS"
+```
+
+`build-local.mts` compiles Sites and the Shop example, then saves the commit
+and a checksum of both outputs beside the example binary. It sets
+`VITE_CREATORS_ENV=dev`, `VITE_SHOP_CHAIN_ID=80002` and
+`VITE_SHOP_ETHEREUM_CHAIN_ID=11155111`. The launcher
+refuses local edits, a different commit, a missing build record or changed
+outputs before it starts a fork. Rebuild after changing commits.
+
+Each invocation creates fresh accounts, a private database and two pinned forks.
+Setup sets balances for the senders and mines local blocks at one-second intervals.
+On the Amoy fork it sets the factory collection count in slot 4 to zero. This
+empties the list so the index sees only the new collection, without walking
+unrelated collections at the pin. The four calls create that collection, add
+a committee member, approve the collection and grant the Store minting rights.
+Impersonation ends after each call. The launcher checks one unissued item at
+1 MANA before starting the Shop. The Ethereum catalogue is empty.
+
+Anvil also listens on loopback TCP. Other programs on the same Mac can
+reach that port and change the local forks. This affects only the disposable
+forks. Run on a trusted machine.
+
+The server and browser each have one permitted loopback destination. The
+gateway and server use a read-only RPC endpoint. The wallet can sign one
+login during the sign-in step. The case ends when the visitor is back on
+the item. No payment, Credits administration or trace recording is enabled.
+Interrupting the launcher stops its children. Temporary data stays private
+under the system temporary directory.

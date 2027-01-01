@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { pins } from "./lib/stack-cache.mts";
+import { pins, anchors } from "./lib/stack-cache.mts";
 
 const patterns = [
   /(?:^|[^a-z0-9])(?:0x)?[a-f0-9]{40,}(?![a-z0-9])/i,
@@ -27,6 +27,8 @@ function check(file: string, lines: string[]) {
   if (!/\.(?:mts|rs|md|toml)$/.test(file) || file.startsWith(".github/")) refuse(file);
   for (const [i, line] of [file, ...lines].entries()) {
     let value = line.replace(pins.amoy.hash, "").replace(pins.sepolia.hash, "");
+    if (file === "tooling/shop-trade-journey/lib/stack-cache.mts")
+      for (const hash of Object.values(anchors).flatMap(Object.values)) value = value.replace(hash, "");
     if (file === "tooling/shop-trade-journey/lib/stack-store.mts" || file === "tooling/shop-trade-journey/scan-stack.mts")
       for (const id of fixtureConstants) value = value.replace(id, "");
     if (value.includes("\0") || value.includes(hostname()) || patterns.some(re => re.test(value))) {
