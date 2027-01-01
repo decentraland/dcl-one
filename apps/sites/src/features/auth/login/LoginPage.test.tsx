@@ -14,6 +14,7 @@ import { EmailLoginModal } from "./LoginModals";
 import LoginPage from "./LoginPage";
 import type { ConnectionOption } from "./options";
 import { signInKindFor } from "@/data/lib/auth/signin-kind";
+import { ThirdwebError } from "@/data/lib/auth/thirdweb/api";
 import { dclLogoUrl as sitesLogo } from "@dcl/one-ui";
 
 vi.hoisted(() => {
@@ -69,6 +70,7 @@ function installWallet(answer: (req: Request) => unknown) {
   return calls;
 }
 
+const TOO_MANY_CODES = "You've asked for too many codes. Wait 5 minutes and try again.";
 const MAGIC_KEY = "pk_example123";
 
 function page(
@@ -225,6 +227,37 @@ describe("the sign-in page", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("says to wait when a resend asks for too many codes, and lets the reader press it again", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      page();
+      await openCodeModal();
+      await waitForResend();
+      auth.startEmailSignIn.mockRejectedValueOnce(new ThirdwebError("Failed to send OTP", 429));
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Resend Code" }));
+      });
+      expect(screen.getByRole("alert").textContent).toBe(TOO_MANY_CODES);
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Resend Code" }));
+      });
+      expect(auth.startEmailSignIn).toHaveBeenCalledTimes(3);
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves a refused code check as it was, even with the same status", async () => {
+    page();
+    await openCodeModal();
+    auth.verifyEmailSignIn.mockRejectedValueOnce(new ThirdwebError("Failed to send OTP", 429));
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Digit 1 of 6"), { target: { value: "123456" } });
+    });
+    expect(screen.getByRole("alert").textContent).toBe("Failed to send OTP");
   });
 
   it("replaces a digit typed over a filled box rather than spilling it into the next", async () => {
@@ -659,6 +692,26 @@ describe("the sign-in page", () => {
     });
     expect(screen.getByRole("alert").textContent).toBe("Unable to connect. Please check your internet connection and try again.");
     expect(screen.queryByTestId("email-login-modal")).toBeNull();
+  });
+
+  it("says to wait when too many codes were asked for, and lets the reader press NEXT again", async () => {
+    auth.startEmailSignIn.mockRejectedValueOnce(new ThirdwebError("Failed to send OTP", 429));
+    page();
+    await openCodeModal();
+    expect(screen.getByRole("alert").textContent).toBe(TOO_MANY_CODES);
+    expect(screen.queryByTestId("email-login-modal")).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "NEXT" }));
+    });
+    expect(auth.startEmailSignIn).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("email-login-modal")).toBeTruthy();
+  });
+
+  it("tells too many codes by the status, not by the text", async () => {
+    auth.startEmailSignIn.mockRejectedValueOnce(new ThirdwebError("Rate limit exceeded", 400));
+    page();
+    await openCodeModal();
+    expect(screen.getByRole("alert").textContent).toBe("Rate limit exceeded");
   });
 
   it("starts social sign-in through Magic, returning to the checked path, never an outside one", async () => {

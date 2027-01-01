@@ -38,7 +38,7 @@ import metamaskIcon from "./assets/metamask.svg?url";
 import walletConnectIcon from "./assets/wallet-connect.png?url";
 import xIcon from "./assets/x.svg?url";
 import { t } from "./copy";
-import { failureState, hasMetaMask, signInWithBrowserWallet, walletFor, type ConnectionState } from "./flow";
+import { failureState, hasMetaMask, isCodeLimit, signInWithBrowserWallet, walletFor, type ConnectionState } from "./flow";
 import { ClockSyncModal, ConnectionModal, EmailLoginModal, type PairingCode } from "./LoginModals";
 import { rememberEmail, SESSION_MS, startMagicSignIn } from "./magic";
 import styles from "./LoginPage.module.css";
@@ -565,7 +565,8 @@ export default function LoginPage({
         setOtpEmail(email);
       } catch (err) {
         const message = err instanceof Error ? err.message : "";
-        if (message === "Failed to fetch" || message.toLowerCase().includes("network")) setEmailError(t("login.errors.network_error"));
+        if (isCodeLimit(err)) setEmailError(t("login.errors.too_many_codes"));
+        else if (message === "Failed to fetch" || message.toLowerCase().includes("network")) setEmailError(t("login.errors.network_error"));
         else if (message.toLowerCase().includes("invalid email")) setEmailError(t("login.errors.invalid_email"));
         else setEmailError(message || t("login.errors.failed_send_code"));
       } finally {

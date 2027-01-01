@@ -10,7 +10,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ClipboardEvent, t
 import emailIcon from "./assets/email.svg?url";
 import welcomeBackground from "./assets/custom-welcome-background.webp?url";
 import { t, type CopyKey } from "./copy";
-import { LOADING_STATES, type ConnectionState } from "./flow";
+import { isCodeLimit, LOADING_STATES, type ConnectionState } from "./flow";
 import styles from "./LoginModals.module.css";
 
 export function Spinner({ className }: { className?: string }) {
@@ -346,7 +346,8 @@ export function EmailLoginModal({
       await resend();
       setCooldown(RESEND_COOLDOWN_SECONDS);
     } catch (err) {
-      setError({ message: apiError(err, "email_login_modal.failed_resend"), invalidCode: false });
+      const message = isCodeLimit(err) ? t("login.errors.too_many_codes") : apiError(err, "email_login_modal.failed_resend");
+      setError({ message, invalidCode: false });
       setShake(true);
     } finally {
       focusOnReady.current = 0;

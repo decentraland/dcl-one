@@ -39,6 +39,11 @@ export function isExpectedWalletError(err: unknown): boolean {
   return isRejection(err) || failure(err).code === -32002;
 }
 
+/** thirdweb refused to send one more email code for now (HTTP 429): only for a request that asks for a code. */
+export function isCodeLimit(err: unknown): boolean {
+  return err instanceof Error && err.name === "ThirdwebError" && (err as { status?: unknown }).status === 429;
+}
+
 function isSignatureUnsupported(err: unknown): boolean {
   const code = failure(err).code;
   return code === 4200 || code === -32601;
