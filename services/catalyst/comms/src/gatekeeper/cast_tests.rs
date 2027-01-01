@@ -6092,6 +6092,64 @@ async fn a_community_voice_member_without_a_seat_is_refused_on_join() {
     }
 }
 
+/// A voice room's join asks the lists that its token asks.
+#[tokio::test]
+async fn a_voice_rooms_join_asks_the_lists_of_its_token() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let [owner, banned, listed] = [random_key(), random_key(), random_key()]
+        .map(|key| Address::parse(&address_of(&key)).unwrap());
+    struct Listed(String);
+    impl crate::interfaces::DenyListEntries for Listed {
+        fn entry(&self, wallet: &str) -> Option<bool> {
+            (wallet == self.0).then_some(true)
+        }
+    }
+    let entries = Arc::new(Listed(listed.as_str().to_owned()));
+    h.state.deny_list.attach_operator_entries(entries);
+    let community = crate::CommunityId::from_uuid(Uuid::new_v4());
+    sqlx::query("INSERT INTO social.communities(id,name,owner_address) VALUES($1,'a call',$2)")
+        .bind(community)
+        .bind(&owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let voice = &h.state.voice_db;
+    for (wallet, is_moderator) in [(&owner, true), (&banned, false), (&listed, false)] {
+        voice
+            .join_user_to_community_room(community, wallet, is_moderator)
+            .await
+            .unwrap();
+    }
+    let rooms = [
+        voice.community_room(community).await.unwrap(),
+        crate::rooms::private_voice_chat_room_name(&Uuid::new_v4()),
+    ];
+    h.state
+        .moderation
+        .create_ban(CreateBan {
+            banned_address: banned.clone(),
+            banned_by: owner.as_str().into(),
+            reason: "house rules".into(),
+            custom_message: None,
+            banned_device_id: None,
+            duration_ms: None,
+        })
+        .await
+        .unwrap();
+    for room in &rooms {
+        for (wallet, stays) in [(&owner, true), (&banned, false), (&listed, false)] {
+            assert_eq!(
+                participant_joins(&h, room, wallet.as_str(), json!({}), "PA_a").await,
+                (StatusCode::OK, stays),
+                "{room} {wallet}"
+            );
+        }
+    }
+}
+
 /// A platform-banned wallet holds no Cast authority: the presenter routes
 /// refuse a banned scene admin as the stream link does, before the admin
 /// decision, and change nothing.

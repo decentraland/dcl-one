@@ -188,6 +188,8 @@ describe("the collectibles grid", () => {
   describe("Ethereum, for who sees its resales", () => {
     const resold = () => catalogClient("ok", { "/v2/catalog": { data: [ethereumRow("15", "Pumpkin Mouth", 60)], total: 1 } });
     const pick = (group: string, name: string) => fireEvent.click(within(screen.getByRole("radiogroup", { name: group })).getByRole("radio", { name }));
+    /** Under All each card reads its own price, after the grid: its read fails a moment later than the grid's. */
+    const saysNoPrice = () => waitFor(() => expect([screen.queryByTestId("card-price"), screen.queryByTestId("card-nfs")]).toEqual([null, null]));
 
     it.each(["signedOut", "web3"] as const)("lists what is on sale there with what the cheapest copy costs (%s)", async (session) => {
       const client = resold();
@@ -218,7 +220,7 @@ describe("the collectibles grid", () => {
       pick("Network", "Ethereum");
       const failed = await screen.findByTestId("browse-error");
       expect(screen.getByTestId("card")).toHaveTextContent("Pumpkin Mouth");
-      expect([screen.queryByTestId("card-price"), screen.queryByTestId("card-nfs")]).toEqual([null, null]);
+      await saysNoPrice();
       down = false;
       fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
       expect(await screen.findByTestId(testId)).toHaveTextContent(said);
@@ -244,6 +246,7 @@ describe("the collectibles grid", () => {
       read = () => Promise.reject(new Error("down"));
       pick("Network", "Ethereum");
       await screen.findByTestId("browse-error");
+      await saysNoPrice();
       vi.setSystemTime(Date.now() + 31_000);
       await leave();
       let answer = () => {};

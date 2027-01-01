@@ -49,6 +49,7 @@ use sqlx::PgPool;
 use crate::auth::eip1654::Eip1654Validator;
 use crate::http::Outbound;
 use crate::jobs::{Jobs, PeriodicCfg};
+use crate::rpc::profiles::Profiles;
 use crate::shared::notifications::KEY_REFUSED;
 
 pub use email::EmailConfig;
@@ -165,14 +166,17 @@ pub struct State {
 pub type SharedState = Arc<State>;
 
 impl State {
+    /// `profiles` is the reader the communities use: what it reads is kept where their lists look.
     pub fn new(
         pool: PgPool,
+        profiles: Profiles,
         settings: Settings,
         http: Outbound,
         eip1654: Option<Arc<dyn Eip1654Validator>>,
     ) -> Self {
         Self {
             store: NotificationsStore::new(pool.clone())
+                .with_profiles(profiles)
                 .with_broadcast_horizon(settings.broadcast_horizon),
             email: email::EmailSender::new(settings.email.clone(), http.clone())
                 .with_domain_cache(pool)
@@ -207,7 +211,7 @@ impl State {
 
     /// Register the inbox email handler even without credentials so that the
     /// dispatcher can expire stale rows and prune completed deliveries.
-    pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
+    pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs, denylist: Arc<crate::content::Denylist>) {
         self.email.watch_domains(jobs);
         let state = self.clone();
         let max_age = self.settings.delivery_max_age;
@@ -219,6 +223,7 @@ impl State {
             );
         }
         let last_held = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mail_denylist = denylist.clone();
         if !configured {
             tracing::warn!(
                 "SENDGRID_API_KEY, SENDGRID_FROM_EMAIL or SENDGRID_NOTIFICATION_TEMPLATE_ID unset, or SENDGRID_API_URL empty: notification emails stay pending until they are set"
@@ -240,6 +245,7 @@ impl State {
                 .with_error_backoff(Duration::from_secs(300)),
             move |ctx| {
                 let (state, last_held) = (state.clone(), last_held.clone());
+                let denylist = mail_denylist.clone();
                 async move {
                     let pool = state.store.pool();
                     let expired = delivery::expire(
@@ -253,7 +259,8 @@ impl State {
                         tracing::warn!(expired, "stale notification deliveries expired unsent");
                     }
                     let summary =
-                        delivery::run_pass(pool, &state.email, configured, max_age).await?;
+                        delivery::run_pass(pool, &denylist, &state.email, configured, max_age)
+                            .await?;
                     let previous =
                         last_held.swap(summary.held, std::sync::atomic::Ordering::Relaxed);
                     if summary.held != previous && summary.held > 0 && !summary.key_refused {
@@ -316,7 +323,7 @@ impl State {
             jobs,
         );
         if self.settings.first_wear_enabled {
-            first_wear::spawn(self, jobs);
+            first_wear::spawn(self, jobs, denylist);
             tracing::info!(
                 items = self.items.get().is_some(),
                 "friend_first_wear producer up"
@@ -386,6 +393,7 @@ mod delivery_registration_tests {
         for broadcast_horizon in [None, Some(Duration::from_secs(86400))] {
             let state = Arc::new(State::new(
                 PgPool::connect_lazy("postgres://localhost/unused").unwrap(),
+                Profiles::new(None),
                 Settings {
                     broadcast_horizon,
                     ..Default::default()
@@ -394,7 +402,7 @@ mod delivery_registration_tests {
                 None,
             ));
             let jobs = Jobs::new();
-            state.spawn_jobs(&jobs);
+            state.spawn_jobs(&jobs, Arc::default());
             let name = "notification-broadcast-retention";
             assert_eq!(
                 jobs.delivery_names().iter().any(|n| n == name),
@@ -412,12 +420,13 @@ mod delivery_registration_tests {
     async fn unconfigured_email_still_registers_the_inbox_handler_for_retention() {
         let state = Arc::new(State::new(
             PgPool::connect_lazy("postgres://localhost/unused").unwrap(),
+            Profiles::new(None),
             Settings::default(),
             Outbound::for_tests(),
             None,
         ));
         let jobs = Jobs::new();
-        state.spawn_jobs(&jobs);
+        state.spawn_jobs(&jobs, Arc::default());
         assert!(
             jobs.delivery_names()
                 .iter()

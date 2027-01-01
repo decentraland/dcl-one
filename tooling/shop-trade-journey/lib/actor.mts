@@ -16,6 +16,10 @@ import { listenToBell } from "./notifications.mts";
 import { maskAddresses } from "./report.mts";
 import { answer, PAGE_PROVIDER, testnetWallet, type TestnetWallet } from "./wallet.mts";
 
+/** The relay may still be sending a call this long: its status checks, the first read of its accounts and its margin
+ * (`relay_send_ceiling` in services/catalyst/shop/src/evm/mod.rs). A shorter wait can lose the hash of a sent payment. */
+export const RELAY_MS = 210_000;
+
 /** One answer of the Shop's relay: the hash of the call it sent, or none when it refused, and then what it said. */
 export type RelayAnswer = { notSent?: boolean; status: number; hash: Hex | null; unconfirmed?: Hex; message?: string; code?: string };
 /** Why the relay takes no more calls for now, from what it answered, or null. A wallet asked to pay for them all is no failure of the Shop. */
@@ -31,7 +35,7 @@ export function relayFull(actors: Pick<Actor, "name" | "relay">[]): string | nul
  * next page that it opens, its browser has no wallet, and keeps the rest. */
 export type Actor = {
   relayReply?: (request: PageRequest) => (status: number, body: unknown) => void;
-  inTransferTab?: <T>(use: (tab: Page) => Promise<T>) => Promise<T>; drainPayments?: () => Promise<void>; finishEmail?: (() => Promise<void>) & { closing?(): void }; checkLogin?: () => void; name: string; wallet: TestnetWallet; context: BrowserContext; page: Page; relay: RelayAnswer[]; relayed: Promise<Relayed>[]; cut: string[]; filmedFrom: number; mail?: Mail; losesWallet?: () => Promise<void>; useWallet?: (next: TestnetWallet) => void };
+  inTransferTab?: <T>(use: (tab: Page) => Promise<T>) => Promise<T>; drainPayments?: () => Promise<void>; finishEmail?: (() => Promise<void>) & { closing?(): void }; checkLogin?: () => void; loginStatus?: () => number | undefined; name: string; wallet: TestnetWallet; context: BrowserContext; page: Page; relay: RelayAnswer[]; relayed: Promise<Relayed>[]; cut: string[]; filmedFrom: number; mail?: Mail; losesWallet?: () => Promise<void>; useWallet?: (next: TestnetWallet) => void };
 /** The transaction that the relay sent for a call, "none" when it said that it sent nothing, or null when nobody can tell. */
 type Relayed = Hex | "none" | null;
 
@@ -47,36 +51,36 @@ function recordReply(wallet: TestnetWallet, answer: RelayAnswer) {
 }
 
 function result(status: number, body: unknown): RelayAnswer {
-  const { txHash, message, code, not_sent } = (body ?? {}) as Record<string, unknown>;
+  const { txHash, message, code, ok, not_sent } = (body ?? {}) as Record<string, unknown>;
   const hash = typeof txHash === "string" && /^0x[0-9a-fA-F]{64}$/.test(txHash) ? txHash as Hex : undefined;
   if (status === 504) {
     const unconfirmed = hash ?? timeoutHash(status, message);
     if (unconfirmed) return { status, hash: null, unconfirmed };
   }
   if (hash) return { status, hash };
-  // A throttle can precede lookup of an earlier submission. Only an explicit failure without
-  // conflicting transaction evidence can release a wallet fallback or a cleanup payment.
+  // A throttle can precede lookup of an earlier submission. Only the relay's own fields can release a wallet
+  // fallback or a cleanup payment. Its message is for people: a definite refusal may say "in flight" or "broadcast".
   const fields = Object.entries((body ?? {}) as Record<string, unknown>);
-  const notSent = status >= 400 && status < 600 && not_sent === true && fields.every(([key, value]) => {
+  const notSent = status >= 400 && status < 600 && ok === false && not_sent === true && fields.every(([key, value]) => {
     if (key === "ok") return value === false;
     if (key === "not_sent") return true;
     if (!["code", "error", "reason", "message", "expectedNonce", "signedNonce", "quota", "retryAt"].includes(key)) return false;
     if (typeof value === "number") return key === "quota" || key === "retryAt" || key.endsWith("Nonce");
-    if (typeof value !== "string" || /0x[\da-f]{64}|relay_(?:in_flight|unknown)/i.test(value)) return false;
-    const words = value.replace(/[_-]/g, " ").replace(/\bnot sent\b/gi, "");
-    return !/\b(?:sent|pending|submitted|broadcast|in flight|mined|confirmed|success|succeeded|accepted)\b/i.test(words);
+    return typeof value === "string" && !/0x[\da-f]{64}|relay_(?:in_flight|unknown)/i.test(value);
   });
   return { status, hash: null, ...(notSent ? { notSent } : {}), ...(typeof message === "string" ? { message } : {}), ...(typeof code === "string" ? { code } : {}) };
 }
 
 const outcome = (r: RelayAnswer): Relayed => r.hash ?? (r.notSent ? "none" : null);
 
-/** An isolated page forwards one request itself. A lost response leaves that submission unresolved. */
+/** An isolated page forwards one request itself, and says what came back, or a status of 0 when nothing did. Closing the
+ * windows waits for it. */
 export function forwarding(a: Pick<Actor, "relayed" | "wallet">) {
-  const index = a.relayed.push(Promise.resolve(null)) - 1;
+  let settle!: (became: Relayed) => void;
+  a.relayed.push(new Promise<Relayed>(done => { settle = done; }));
   return (status: number, body: unknown) => {
     const answer = result(status, body);
-    a.relayed[index] = Promise.resolve(outcome(answer));
+    settle(outcome(answer));
     recordReply(a.wallet, answer);
   };
 }
@@ -266,7 +270,7 @@ export async function openActor(
     };
     response.json().then(add, () => add(null));
   });
-  return { name, wallet, context, page, relay, relayed, relayReply, cut, inTransferTab, finishEmail, checkLogin, filmedFrom, useWallet, ...(mail ? { mail } : {}), ...(losesWallet ? { losesWallet } : {}) };
+  return { name, wallet, context, page, relay, relayed, relayReply, cut, inTransferTab, finishEmail, checkLogin, loginStatus: () => diagnostics?.loginStatus, filmedFrom, useWallet, ...(mail ? { mail } : {}), ...(losesWallet ? { losesWallet } : {}) };
 }
 
 /** A new page asks the wallet for its accounts again. Keep it locked across visits until the participant returns. */
@@ -369,7 +373,7 @@ export async function passLogin(a: Actor, see: Pick<StepTools, "shot" | "screen"
   }
   a.wallet.signsIn = true;
   try {
-    await (a.mail ? givesCode(a.page, { ...a.mail, checkLogin: a.checkLogin }, see) : metamask.first().click());
+    await (a.mail ? givesCode(a.page, { ...a.mail, checkLogin: a.checkLogin, loginStatus: a.loginStatus }, see) : metamask.first().click());
     await afterLogin(a, see);
   } finally {
     delete a.wallet.signsIn;

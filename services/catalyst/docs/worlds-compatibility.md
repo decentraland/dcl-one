@@ -484,9 +484,8 @@ A difference not listed here is a gap, not a decision.
     blob store names it, not only world scenes and thumbnails.
   - The collector keeps every file a pending upload names, expired uploads
     included, until the cleanup removes the upload. The cleanup unlinks
-    only files the upload's own batches stored, nothing else names and are
-    older than the collector's age floor; it leaves any other file to the
-    collector.
+    only files the upload's own batches stored and nothing else names,
+    whatever their age; it leaves any other file to the collector.
   - A file found stored when the upload began and gone by its completion
     is listed in `missing` again (202) instead of failing the publish.
   - Batches of one entity are serialized within a process by an in-memory

@@ -102,7 +102,7 @@ async fn public_create_patch_and_admin_create_use_native_estate_membership() {
         &serde_json::from_value(body).unwrap(),
         "operator",
         &state.settings,
-        Some(&state.places),
+        Some(&state),
     )
     .await
     .unwrap();

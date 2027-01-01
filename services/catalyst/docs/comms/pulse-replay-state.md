@@ -55,6 +55,28 @@ volume covers pod replacement. A journal that can move between zones, or more
 than one Pulse instance accepting handshakes for the same identities, needs a
 separate design.
 
+## A write fails while Pulse runs
+
+When a write or sync of the journal fails, for example because the disk is full,
+Pulse stops writing and refuses every new handshake with `server_full`. It could
+not promise to refuse the same handshake after a restart, so it does not try the
+write again. Connected players keep playing and `/metrics` keeps answering.
+
+`pulse_admission_closed` is 1 from then on, and the error log says "Pulse replay
+journal write failed; admission is closed". Fix the volume, then restart Pulse:
+only a restart opens admission. Every player reconnects.
+
+## A write hangs while Pulse runs
+
+A volume can also stop answering without an error. Pulse then keeps running and
+`pulse_admission_closed` stays 0, but no new handshake is answered: each waits
+for its record until Pulse disconnects the player with `auth_timeout`, after 30 s
+by default. Connected players keep playing.
+
+`pulse_replay_journal_wait_seconds` shows it: how long records have waited without
+the journal finishing a write. Check the volume. Admission resumes by itself when
+the write finishes; if the write fails instead, the section above applies.
+
 ## Recovery
 
 `PULSE_REPLAY_STATE_INITIALIZE=true` creates a missing `journal.tsv` with a

@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 use sqlx::PgConnection;
 
 use crate::shared::errors::ApiError;
+use crate::storage::Denylist;
 
 const LEGACY_JUMP_BASE: &str = "https://decentraland.org/jump";
 pub(super) const JUMP_URL_SOURCE: &str = "_jump_url_source";
@@ -182,20 +183,23 @@ pub(super) async fn enrich(
     previous: Option<&Map<String, Value>>,
     events_base_url: &str,
     places: Option<&crate::places::PlacesComponent>,
+    denylist: Option<&Denylist>,
 ) -> Result<(), ApiError> {
     if let Some(user) = text(raw, "user").map(str::to_lowercase) {
         // The deployers store a profile's metadata under `v`; the bare
         // shape is the older rows'.
-        let name: Option<String> = sqlx::query_scalar(
-            "SELECT coalesce(d.entity_metadata::jsonb->'v', d.entity_metadata::jsonb)->'avatars'->0->>'name' \
+        let profile: Option<(String, Option<String>)> = sqlx::query_as(
+            "SELECT d.entity_id, coalesce(d.entity_metadata::jsonb->'v', d.entity_metadata::jsonb)->'avatars'->0->>'name' \
              FROM content.active_pointers p JOIN content.deployments d ON d.entity_id=p.entity_id \
              WHERE p.pointer=$1 AND d.entity_type='profile'",
         )
         .bind(user)
         .fetch_optional(&mut *conn)
-        .await?
-        .flatten();
-        if let Some(name) = name.filter(|name| !name.is_empty()) {
+        .await?;
+        if let Some((entity, Some(name))) = profile
+            && !name.is_empty()
+            && !denylist.is_some_and(|list| list.contains(&entity))
+        {
             raw.insert("user_name".into(), json!(name));
         }
     }
@@ -261,6 +265,50 @@ mod tests {
     const EVENTS: &str = "https://events.decentraland.org";
 
     #[tokio::test]
+    async fn a_denied_profile_gives_an_event_no_creator_name() {
+        let Some(pool) = crate::db::scratch::pool(1).await else {
+            return;
+        };
+        let user = format!("0x{:040x}", uuid::Uuid::new_v4().as_u128());
+        let entity = format!("bafkrei{}", uuid::Uuid::new_v4().simple());
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, \
+               entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
+             VALUES ($1, 'v3', 'profile', $2, $3, now(), ARRAY[$1], now(), '[]'::json)",
+        )
+        .bind(&user)
+        .bind(&entity)
+        .bind(json!({ "v": { "avatars": [{ "name": "Hatter" }] } }))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO content.active_pointers (pointer, entity_id, entity_type) VALUES ($1, $2, 'profile')",
+        )
+        .bind(&user)
+        .bind(&entity)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let (operator, remote) = (Denylist::default(), Denylist::default());
+        operator.operator_insert(&entity);
+        remote.set_remote("remote", [entity]);
+        for (denylist, name) in [
+            (Denylist::default(), Some("Hatter")),
+            (operator, None),
+            (remote, None),
+        ] {
+            let mut raw = Map::from_iter([("user".to_owned(), json!(user))]);
+            enrich(&mut tx, &mut raw, None, EVENTS, None, Some(&denylist))
+                .await
+                .unwrap();
+            assert_eq!(text(&raw, "user_name"), name);
+        }
+        tx.rollback().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn native_estate_membership_replaces_stale_scene_facts_but_worlds_stay_unknown() {
         let Some(pool) = crate::db::scratch::pool(2).await else {
             return;
@@ -295,14 +343,14 @@ mod tests {
             .as_object()
             .unwrap()
             .clone();
-        enrich(&mut tx, &mut raw, None, EVENTS, Some(&places))
+        enrich(&mut tx, &mut raw, None, EVENTS, Some(&places), None)
             .await
             .unwrap();
         assert_eq!(raw["estate_id"], "500");
         assert_eq!(raw["estate_name"], Value::Null);
         sqlx::query(r#"UPDATE explore.place SET raw=raw || '{"estate_id":"500","estate_name":"Known estate"}' WHERE id=$1"#)
             .bind(&id).execute(&mut *tx).await.unwrap();
-        enrich(&mut tx, &mut raw, None, EVENTS, Some(&places))
+        enrich(&mut tx, &mut raw, None, EVENTS, Some(&places), None)
             .await
             .unwrap();
         assert_eq!(
@@ -316,7 +364,7 @@ mod tests {
             .execute(&mut *tx)
             .await
             .unwrap();
-        enrich(&mut tx, &mut raw, None, EVENTS, Some(&places))
+        enrich(&mut tx, &mut raw, None, EVENTS, Some(&places), None)
             .await
             .unwrap();
         assert_eq!(
@@ -325,7 +373,7 @@ mod tests {
             "published non-membership removes stale metadata"
         );
         sqlx::query("UPDATE land_authz.index_cursor SET folded_at=timezone('UTC',now())-interval '31 minutes' WHERE network=$1").bind(&settings.network).execute(&mut *tx).await.unwrap();
-        enrich(&mut tx, &mut raw, None, EVENTS, Some(&places))
+        enrich(&mut tx, &mut raw, None, EVENTS, Some(&places), None)
             .await
             .unwrap();
         assert_eq!(
@@ -345,9 +393,16 @@ mod tests {
         raw.remove("place_id");
         raw.insert("estate_id".into(), json!("unchanged-world-fact"));
         let previous = raw.clone();
-        enrich(&mut tx, &mut raw, Some(&previous), EVENTS, Some(&places))
-            .await
-            .unwrap();
+        enrich(
+            &mut tx,
+            &mut raw,
+            Some(&previous),
+            EVENTS,
+            Some(&places),
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             raw["estate_id"], "unchanged-world-fact",
             "world enrichment never consults a fresh parcel index at the same coordinates"
@@ -363,7 +418,7 @@ mod tests {
         let mut conn = pool.acquire().await.unwrap();
         let mut raw=json!({"user":"missing-profile","place_id":"missing-place","user_name":"Stored creator","scene_name":"Stored scene","estate_id":"stored-estate","estate_name":"Stored estate","x":1,"y":2,"image":"/poster/kept.webp"}).as_object().unwrap().clone();
         let previous = raw.clone();
-        enrich(&mut conn, &mut raw, Some(&previous), EVENTS, None)
+        enrich(&mut conn, &mut raw, Some(&previous), EVENTS, None, None)
             .await
             .unwrap();
         for key in [
@@ -378,7 +433,7 @@ mod tests {
         let previous = raw.clone();
         raw.insert("x".into(), json!(5));
         raw.insert("place_id".into(), Value::Null);
-        enrich(&mut conn, &mut raw, Some(&previous), EVENTS, None)
+        enrich(&mut conn, &mut raw, Some(&previous), EVENTS, None, None)
             .await
             .unwrap();
         assert_eq!(raw["user_name"], "Stored creator");
@@ -389,7 +444,7 @@ mod tests {
         // Empty keys have no source; they must not replace stored facts.
         raw.insert("user".into(), json!(""));
         let previous = raw.clone();
-        enrich(&mut conn, &mut raw, Some(&previous), EVENTS, None)
+        enrich(&mut conn, &mut raw, Some(&previous), EVENTS, None, None)
             .await
             .unwrap();
         assert_eq!(raw["user_name"], "Stored creator");
@@ -399,7 +454,7 @@ mod tests {
         );
         raw.insert("_image_source".into(), json!("generated"));
         let previous = raw.clone();
-        enrich(&mut conn, &mut raw, Some(&previous), EVENTS, None)
+        enrich(&mut conn, &mut raw, Some(&previous), EVENTS, None, None)
             .await
             .unwrap();
         assert_eq!(
@@ -408,7 +463,7 @@ mod tests {
         );
         let previous = raw.clone();
         raw.insert("x".into(), json!(8));
-        enrich(&mut conn, &mut raw, Some(&previous), EVENTS, None)
+        enrich(&mut conn, &mut raw, Some(&previous), EVENTS, None, None)
             .await
             .unwrap();
         assert_eq!(
@@ -603,6 +658,7 @@ mod tests {
             &mut raw,
             Some(&previous),
             EVENTS,
+            None,
             None,
         )
         .await

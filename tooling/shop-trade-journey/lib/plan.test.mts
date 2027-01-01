@@ -152,6 +152,12 @@ describe("the plan", () => {
       assert.ok(entry.stays.some(line => line.includes(id === "UC-27e" ? "1 MANA" : "0 MANA")));
     }
   });
+  it("says what a paid LAND purchase by email needs and leaves behind", () => {
+    const [entry, ...rest] = plan("UC-25j", both());
+    assert.deepEqual(rest, []);
+    assert.deepEqual(entry!.sends.map(t => t.by), ["B", "email account"]);
+    assert.match(entry!.stays.join(" "), /B cancels its listing if the LAND wasn't bought.*already allows the marketplace exactly 1 MANA.*keeps B's permission/);
+  });
   it("gives a passive recipient with zero gas no funds or calls in UC-31c", () => {
     const rows = plan("UC-31c", both({}, { gas: 0, mana: 0, tokens: 0 }));
     assert.deepEqual(rows.flatMap(r => r.sends.map(t => [t.by, t.gas])), [["email account", "transfer a LAND"]]);
@@ -208,6 +214,7 @@ describe("the plan", () => {
   });
   it("follows the MANA, with the marketplace's fee", () => {
     const [entry] = plan("UC-18a", both({ allows: { items: true } }, { allows: { market: true } }));
+    assert.deepEqual(entry!.sends.filter(s => s.part === "use case").map(s => s.paidBy), ["the relay"]);
     assert.deepEqual(entry!.moves, [{ from: "B", to: "A", mana: 0.975 }, { from: "B", to: "the marketplace's fee and the creator's", mana: 0.025 }]);
   });
   it("leaves the wallets it was given as they were", () => {
@@ -327,8 +334,8 @@ describe("who runs short", () => {
   it("is nobody while they all hold enough", () => assert.deepEqual(shortOf(entries, NOW, { "the relay": holds(1), "the treasury": holds(1), A: holds(0.02) }), []));
   it("is the first one that goes under what it must keep, with what it lacks for all of it", () => {
     const [first, second, ...more] = shortOf(entries, NOW, { "the relay": holds(0.15), "the treasury": holds(1, 1) });
-    // The relay pays 0.038 twice, and 0.012: 0.088 in all, with 0.05 to spend.
-    assert.deepEqual([second!.who, second!.at, second!.gas.toFixed(3), more.length], ["the relay", "UC-01e", "0.038", 0]);
+    // The relay pays 0.038 twice, and the transfer on top: 0.094 in all, with 0.05 to spend.
+    assert.deepEqual([second!.who, second!.at, second!.gas.toFixed(3), more.length], ["the relay", "UC-01e", "0.044", 0]);
     assert.deepEqual([first!.who, first!.at, first!.gas, first!.mana], ["the treasury", "UC-01c", 0, 3]);
   });
   it("counts what the treasury gives as spent", () => {

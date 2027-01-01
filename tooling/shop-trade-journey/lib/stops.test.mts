@@ -5,7 +5,7 @@ import { askedToSend, askedToSign, CALLS, type Asked } from "./asked.mts";
 import { AMOY_COLLECTION_FACTORY, AMOY_COLLECTION_MANAGER, AMOY_COUPON_MANAGER, AMOY_CREDITS_MANAGER, AMOY_DISCOUNTS, AMOY_FORWARDER, AMOY_MANA, SEPOLIA_NAME_SALES } from "./contracts.mts";
 import { cancelCall, endCall } from "./direct.mts";
 import { expecting, type Stops } from "./evidence.mts";
-import { accepts, cancels, either, endsDiscount, inAnyOrder, issues, letsSpendMana, MARKETPLACE, onlyThe, opensSales, payment, publishes, registers, rootOf, sellsNew, startsDiscount, STORE } from "./stops.mts";
+import { accepts, cancels, either, endsDiscount, inAnyOrder, issues, letsSpendMana, MARKETPLACE, onlyThe, relayedOffer, opensSales, payment, publishes, registers, rootOf, sellsNew, startsDiscount, STORE } from "./stops.mts";
 
 const asked = (what: string): Asked => ({ what });
 const only = (what: string): Stops => (a) => {
@@ -179,11 +179,33 @@ describe("a trade that was signed in the run", () => {
   type Trade = ReturnType<typeof trade>;
   const cancelsIt = (from: Hex, signer: Hex, t: Trade) => askedToSend({ to: MARKETPLACE, data: cancelCall(signer, t) }, { from, chain: 80002 });
   /** `from` takes it, so it gets what the maker gives, as the site writes it. */
-  const takes = (from: Hex, signer: Hex, t: Trade) => {
+  const takeData = (from: Hex, signer: Hex, t: Trade, allowedProof: Hex[] = []) => {
     const [named] = cancelsIt(from, signer, t).call!.args[0] as [{ checks: object; sent: object[] }];
-    const data = encodeFunctionData({ abi: CALLS, functionName: "accept", args: [[{ ...named, checks: { ...named.checks, allowedProof: [] }, sent: named.sent.map((a) => ({ ...a, beneficiary: from })) }]] } as never);
-    return askedToSend({ to: MARKETPLACE, data }, { from, chain: 80002 });
+    const data = encodeFunctionData({ abi: CALLS, functionName: "accept", args: [[{ ...named, checks: { ...named.checks, allowedProof }, sent: named.sent.map((a) => ({ ...a, beneficiary: from })) }]] } as never);
+    return data;
   };
+  const takes = (from: Hex, signer: Hex, t: Trade) => askedToSend({ to: MARKETPLACE, data: takeData(from, signer, t) }, { from, chain: 80002 });
+  it("relays exactly one acceptance of the buyer's own offer with the seller's signature", () => {
+    const ours = trade("11", [mana()], [nft(B)]);
+    const check = relayedOffer(A, () => ({ signer: B, trade: ours }), token, "1");
+    const data = takeData(A, B, ours);
+    const relay = (functionData = data, from = A) => askedToSign({
+      domain: { verifyingContract: MARKETPLACE, name: "DecentralandMarketplacePolygon", version: "1.0.0" },
+      types: { MetaTransaction: [{ name: "nonce", type: "uint256" }, { name: "from", type: "address" }, { name: "functionData", type: "bytes" }] },
+      primaryType: "MetaTransaction", message: { from, nonce: "1", functionData },
+    }, { from: A, chain: 80002 });
+    const once = expecting([check]);
+    once.allows(relay());
+    assert.equal(once.left(), 0);
+    assert.throws(() => once.allows(relay()), /does not expect/);
+    assert.throws(() => check(takes(A, B, ours)), /relay/);
+    assert.throws(() => check(relay(data, C)), /relay/);
+    assert.throws(() => check(relay(takeData(A, B, ours, [zeroHash]))), /proof/);
+    assert.throws(() => check(relay(takeData(C, B, ours))), /own account/);
+    assert.throws(() => check(relay(`${data}00`)), /relay/);
+    assert.throws(() => check(relay(takeData(A, B, trade("22", [mana()], [nft(B)])))), /isn't about the one/);
+    assert.throws(() => check(relay(takeData(A, C, trade("22", [mana()], [nft(C)])))), /isn't about the one/);
+  });
   it("is the only offer that its owner accepts, whatever another one gives", () => {
     const [ours, theirs] = [trade("11", [mana()], [nft(B)]), trade("22", [mana()], [nft(C)])];
     const [plain, stops] = [accepts("offer", [{ asset: token, price: "1" }], true), onlyThe(() => ({ signer: B, trade: ours }), accepts("offer", [{ asset: token, price: "1" }], true))];
