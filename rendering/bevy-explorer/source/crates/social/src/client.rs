@@ -4,7 +4,7 @@ use bevy::{
     log::{debug, error, info, warn},
     platform::collections::{HashMap, HashSet},
 };
-use common::util::AsH160;
+use common::{jitter::random_jitter, util::AsH160};
 #[cfg(target_arch = "wasm32")]
 use dcl_component::proto_components::social_service::v2::GetFriendshipStatusPayload;
 use dcl_component::proto_components::social_service::v2::{
@@ -25,7 +25,11 @@ use dcl_rpc::{
     transports::web_sockets::{Message, WebSocket, WebSocketTransport},
 };
 use futures_util::{pin_mut, select, FutureExt};
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use std::sync::OnceLock;
+use tokio::sync::{
+    mpsc::{self, UnboundedReceiver, UnboundedSender},
+    Notify,
+};
 use web_time::Duration;
 
 use crate::rpc_websocket::PlatformRpcWebSocket;
@@ -66,18 +70,37 @@ pub enum SocialQuery {
         addresses: Vec<String>,
         response: tokio::sync::oneshot::Sender<Result<Vec<DmPrivacyOf>, String>>,
     },
-    /// A voice chat procedure; its reply channel is inside.
-    Voice(VoiceQuery),
+}
+
+/// What the handler asks of its connections.
+struct Outbound {
+    actions: UnboundedReceiver<UpsertFriendshipRequest>,
+    queries: UnboundedReceiver<SocialQuery>,
+    /// Apart from the rest because it waits for the next connection: the end of a call has to
+    /// reach the server.
+    voice: UnboundedReceiver<VoiceQuery>,
+}
+
+impl Outbound {
+    /// Gives up on what still waits when a connection ends. Its callers get an error, and it does
+    /// not run on a later connection.
+    fn refuse_waiting(&mut self) {
+        while self.actions.try_recv().is_ok() {}
+        while self.queries.try_recv().is_ok() {}
+    }
 }
 
 enum FriendData {
     Init {
-        sent_requests: HashMap<Address, FriendshipRequestResponse>,
-        received_requests: HashMap<Address, FriendshipRequestResponse>,
+        /// Each request map is `None` when the server could not read it.
+        sent_requests: Option<HashMap<Address, FriendshipRequestResponse>>,
+        received_requests: Option<HashMap<Address, FriendshipRequestResponse>>,
         friends: HashMap<Address, FriendProfile>,
-        blocked: HashSet<Address>,
-        blocked_by: HashSet<Address>,
-        dm_privacy: DmPrivacy,
+        /// Whom the local user blocked and who blocked them, or `None` when the server could not
+        /// read them. The connection ends after that.
+        blocks: Option<(HashSet<Address>, HashSet<Address>)>,
+        /// `None` when the server could not read it.
+        dm_privacy: Option<DmPrivacy>,
     },
     FriendshipEvent(friendship_update::Update),
     ConnectivityEvent {
@@ -142,9 +165,20 @@ type CommunityConnectivityCallback =
 /// Callback invoked with every voice chat event (see [`VoiceEvent`]).
 type VoiceCallback = Box<dyn Fn(VoiceEvent) + Send + Sync + 'static>;
 
+/// What a handler leaves to the next one of the same account.
+pub(crate) struct Carried {
+    sent_requests: HashMap<Address, FriendshipRequestResponse>,
+    received_requests: HashMap<Address, FriendshipRequestResponse>,
+    blocked: HashSet<Address>,
+    blocked_by: HashSet<Address>,
+    dm_privacy: DmPrivacy,
+    has_snapshot: bool,
+}
+
 pub struct SocialClientHandler {
     sender: UnboundedSender<UpsertFriendshipRequest>,
     query_sender: UnboundedSender<SocialQuery>,
+    voice_sender: UnboundedSender<VoiceQuery>,
     friendship_receiver: UnboundedReceiver<FriendData>,
 
     pub is_initialized: bool,
@@ -183,14 +217,18 @@ impl SocialClientHandler {
             + 'static,
         voice_callback: impl Fn(VoiceEvent) + Send + Sync + 'static,
     ) -> Option<Self> {
-        let (event_sx, event_rx) = mpsc::unbounded_channel();
+        let (event_sx, actions) = mpsc::unbounded_channel();
         let (response_sx, response_rx) = mpsc::unbounded_channel();
-        let (query_sx, query_rx) = mpsc::unbounded_channel();
+        let (query_sx, queries) = mpsc::unbounded_channel();
+        let (voice_sx, voice) = mpsc::unbounded_channel();
+        let outbound = Outbound {
+            actions,
+            queries,
+            voice,
+        };
 
         runtime.spawn(async move {
-            if let Err(e) =
-                social_socket_handler_inner(wallet, event_rx, query_rx, response_sx).await
-            {
+            if let Err(e) = social_socket_handler_inner(wallet, outbound, response_sx).await {
                 error!("[social] socket handler error: {e}");
             } else {
                 debug!("[social] socket handler finished");
@@ -202,6 +240,7 @@ impl SocialClientHandler {
             has_snapshot: false,
             sender: event_sx,
             query_sender: query_sx,
+            voice_sender: voice_sx,
             friendship_receiver: response_rx,
             sent_requests: Default::default(),
             received_requests: Default::default(),
@@ -219,16 +258,25 @@ impl SocialClientHandler {
         })
     }
 
-    /// Takes over the previous handler's block sets and whether it had a snapshot.
-    pub fn carry_blocks(
-        &mut self,
-        blocked: HashSet<Address>,
-        blocked_by: HashSet<Address>,
-        has_snapshot: bool,
-    ) {
-        self.blocked = blocked;
-        self.blocked_by = blocked_by;
-        self.has_snapshot = has_snapshot;
+    /// Ends this handler and gives what the next one of the same account starts with.
+    pub(crate) fn into_carried(self) -> Carried {
+        Carried {
+            sent_requests: self.sent_requests,
+            received_requests: self.received_requests,
+            blocked: self.blocked,
+            blocked_by: self.blocked_by,
+            dm_privacy: self.dm_privacy,
+            has_snapshot: self.has_snapshot,
+        }
+    }
+
+    pub(crate) fn carry(&mut self, carried: Carried) {
+        self.sent_requests = carried.sent_requests;
+        self.received_requests = carried.received_requests;
+        self.blocked = carried.blocked;
+        self.blocked_by = carried.blocked_by;
+        self.dm_privacy = carried.dm_privacy;
+        self.has_snapshot = carried.has_snapshot;
     }
 
     pub fn live(&self) -> bool {
@@ -241,10 +289,21 @@ impl SocialClientHandler {
         })
     }
 
+    /// Refuses what changes something on the server while there is no connection to do it: the
+    /// next one can be long in coming, and the player would wait without an answer.
+    fn check_connected(&self) -> Result<(), anyhow::Error> {
+        if self.is_initialized {
+            Ok(())
+        } else {
+            Err(anyhow!("social service not connected"))
+        }
+    }
+
     fn send_action(
         &self,
         action: upsert_friendship_payload::Action,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<(), String>>, anyhow::Error> {
+        self.check_connected()?;
         let (reply_sx, reply_rx) = tokio::sync::oneshot::channel();
         self.sender.send((
             UpsertFriendshipPayload {
@@ -281,6 +340,7 @@ impl SocialClientHandler {
         &mut self,
         address: Address,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<(), String>>, anyhow::Error> {
+        self.check_connected()?;
         if self.received_requests.remove(&address).is_none() {
             return Err(anyhow!("no request"));
         };
@@ -294,6 +354,7 @@ impl SocialClientHandler {
         &mut self,
         address: Address,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<(), String>>, anyhow::Error> {
+        self.check_connected()?;
         if self.received_requests.remove(&address).is_none() {
             return Err(anyhow!("no request"));
         };
@@ -307,6 +368,7 @@ impl SocialClientHandler {
         &mut self,
         address: Address,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<(), String>>, anyhow::Error> {
+        self.check_connected()?;
         if self.friends.remove(&address).is_none() {
             return Err(anyhow!("no request"));
         };
@@ -341,6 +403,7 @@ impl SocialClientHandler {
         &self,
         address: String,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<(), String>>, anyhow::Error> {
+        self.check_connected()?;
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.query_sender.send(SocialQuery::BlockUser {
             address,
@@ -353,6 +416,7 @@ impl SocialClientHandler {
         &self,
         address: String,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<(), String>>, anyhow::Error> {
+        self.check_connected()?;
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.query_sender.send(SocialQuery::UnblockUser {
             address,
@@ -397,6 +461,7 @@ impl SocialClientHandler {
         &self,
         privacy: DmPrivacy,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<DmPrivacy, String>>, anyhow::Error> {
+        self.check_connected()?;
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.query_sender.send(SocialQuery::UpsertSocialSettings {
             privacy,
@@ -422,7 +487,7 @@ impl SocialClientHandler {
 
     /// Runs a voice chat procedure; the answer arrives on the query's own channel.
     pub fn voice(&self, query: VoiceQuery) -> Result<(), anyhow::Error> {
-        self.query_sender.send(SocialQuery::Voice(query))?;
+        self.voice_sender.send(query)?;
         Ok(())
     }
 
@@ -457,18 +522,56 @@ impl SocialClientHandler {
                     sent_requests,
                     received_requests,
                     friends,
-                    blocked,
-                    blocked_by,
+                    blocks,
                     dm_privacy,
                 } => {
-                    self.received_requests = received_requests;
-                    self.sent_requests = sent_requests;
+                    // a list that was read wins over the one that is kept
+                    if let (Some(read), None) = (&received_requests, &sent_requests) {
+                        self.sent_requests
+                            .retain(|address, _| !read.contains_key(address));
+                    }
+                    if let (None, Some(read)) = (&received_requests, &sent_requests) {
+                        self.received_requests
+                            .retain(|address, _| !read.contains_key(address));
+                    }
+                    if let Some(received_requests) = received_requests {
+                        self.received_requests = received_requests;
+                    }
+                    if let Some(sent_requests) = sent_requests {
+                        self.sent_requests = sent_requests;
+                    }
                     self.friends = friends;
-                    self.blocked = blocked;
-                    self.blocked_by = blocked_by;
-                    self.dm_privacy = dm_privacy;
-                    self.is_initialized = true;
-                    self.has_snapshot = true;
+                    if let Some((blocked, blocked_by)) = blocks {
+                        // The server sends only live block updates, so the ones missed while
+                        // disconnected are told here.
+                        if self.has_snapshot {
+                            let changed: HashSet<_> = self
+                                .blocked
+                                .symmetric_difference(&blocked)
+                                .chain(self.blocked_by.symmetric_difference(&blocked_by))
+                                .collect();
+                            for address in changed {
+                                let blocks_us = blocked_by.contains(address);
+                                (self.block_update_callback)(&format!("{address:#x}"), blocks_us);
+                            }
+                        }
+                        self.blocked = blocked;
+                        self.blocked_by = blocked_by;
+                        self.is_initialized = true;
+                        self.has_snapshot = true;
+                    }
+                    // a kept request can be from someone who is a friend or blocked by now
+                    let settled = |address: &Address| {
+                        self.friends.contains_key(address)
+                            || self.blocked.contains(address)
+                            || self.blocked_by.contains(address)
+                    };
+                    self.received_requests
+                        .retain(|address, _| !settled(address));
+                    self.sent_requests.retain(|address, _| !settled(address));
+                    if let Some(dm_privacy) = dm_privacy {
+                        self.dm_privacy = dm_privacy;
+                    }
                 }
                 FriendData::FriendshipEvent(ev) => {
                     (self.friend_event_callback)(&ev);
@@ -482,6 +585,8 @@ impl SocialClientHandler {
                                 warn!("invalid friend request (no address): {body:?}");
                                 continue;
                             };
+                            // a kept list can still hold the answered request to them
+                            self.sent_requests.remove(&address);
                             self.received_requests.insert(
                                 address,
                                 FriendshipRequestResponse {
@@ -499,6 +604,7 @@ impl SocialClientHandler {
                                 warn!("invalid friend accept (no address): {body:?}");
                                 continue;
                             };
+                            self.received_requests.remove(&address);
                             // Move from sent_requests to friends
                             if let Some(req) = self.sent_requests.remove(&address) {
                                 if let Some(profile) = req.friend {
@@ -563,9 +669,11 @@ impl SocialClientHandler {
                     (self.community_connectivity_callback)(&community_id, address, status);
                 }
                 FriendData::OwnRequestSent { address, req } => {
+                    self.received_requests.remove(&address);
                     self.sent_requests.insert(address, req);
                 }
                 FriendData::OwnRequestAccepted { address, profile } => {
+                    self.sent_requests.remove(&address);
                     self.received_requests.remove(&address);
                     self.friends.insert(address, profile);
                 }
@@ -624,19 +732,70 @@ fn social_url() -> String {
 
 const PAGE_SIZE: i32 = 100;
 
+/// How long a connection that is being set up may wait for the service's next answer. The service
+/// gives each query 70 s (10 s to get a database connection and 60 s to run), and no answer of the
+/// setup takes more than a few queries.
+const ANSWER_LIMIT: Duration = Duration::from_secs(300);
+/// Also at its shortest it is longer than the second between two polls of the HUD, which learns
+/// from them that the connection was lost.
+const INITIAL_BACKOFF: Duration = Duration::from_millis(1500);
+
+/// `backoff`, spread so that clients that lost the server together do not come back together.
+fn reconnect_delay(backoff: Duration) -> Duration {
+    backoff.mul_f64(random_jitter())
+}
+
+/// The backoff after a connection that stayed connected this long, if it got there. It starts over
+/// once one has lasted long enough to be considered healthy. The time it took to connect does not
+/// count: one that ran into the answer limit is not healthy.
+fn backoff_after(backoff: Duration, connected: Option<Duration>) -> Duration {
+    let healthy = Duration::from_secs(60);
+    if connected.is_some_and(|connected| connected > healthy) {
+        INITIAL_BACKOFF
+    } else {
+        backoff
+    }
+}
+
+/// The friendship requests of an answer by address, or `None` when the server could not read them.
+/// It cannot when only the profiles are out of reach, so this does not fail the connection.
+fn requests_by_address(
+    response: Option<paginated_friendship_requests_response::Response>,
+) -> Option<HashMap<Address, FriendshipRequestResponse>> {
+    let requests = match response {
+        Some(paginated_friendship_requests_response::Response::Requests(reqs)) => reqs.requests,
+        other => {
+            warn!("[social] friendship requests not read, keeping the known ones: {other:?}");
+            return None;
+        }
+    };
+    Some(
+        requests
+            .into_iter()
+            .filter_map(|req| Some((req.friend.as_ref()?.address.as_h160()?, req)))
+            .collect(),
+    )
+}
+
 async fn social_socket_handler_inner(
     wallet: wallet::Wallet,
-    mut rx: UnboundedReceiver<UpsertFriendshipRequest>,
-    mut query_rx: UnboundedReceiver<SocialQuery>,
+    mut outbound: Outbound,
     response_sx: UnboundedSender<FriendData>,
 ) -> Result<(), anyhow::Error> {
-    let initial_backoff = Duration::from_secs(1);
     let max_backoff = Duration::from_secs(30);
-    let mut backoff = initial_backoff;
+    let mut backoff = INITIAL_BACKOFF;
 
     loop {
         let start = web_time::Instant::now();
-        let result = run_one_connection(&wallet, &mut rx, &mut query_rx, &response_sx).await;
+        let connected_at = OnceLock::new();
+        let result = run_one_connection(
+            &wallet,
+            &mut outbound,
+            &response_sx,
+            &connected_at,
+            ANSWER_LIMIT,
+        )
+        .await;
         let lasted = start.elapsed();
         match &result {
             Ok(()) => info!("[social] connection closed after {lasted:?}"),
@@ -644,7 +803,7 @@ async fn social_socket_handler_inner(
         }
 
         // If the client handle was dropped, exit cleanly — no point reconnecting.
-        if response_sx.is_closed() || rx.is_closed() {
+        if response_sx.is_closed() || outbound.actions.is_closed() {
             info!("[social] handler shutting down (client dropped)");
             return Ok(());
         }
@@ -654,13 +813,10 @@ async fn social_socket_handler_inner(
             return Ok(());
         }
 
-        // Reset backoff once a connection has lasted long enough to be considered healthy.
-        if lasted > Duration::from_secs(60) {
-            backoff = initial_backoff;
-        }
-
-        info!("[social] reconnecting in {backoff:?}...");
-        async_std::task::sleep(backoff).await;
+        backoff = backoff_after(backoff, connected_at.get().map(|at| at.elapsed()));
+        let delay = reconnect_delay(backoff);
+        info!("[social] reconnecting in {delay:?}...");
+        async_std::task::sleep(delay).await;
         backoff = (backoff * 2).min(max_backoff);
     }
 }
@@ -676,22 +832,67 @@ async fn social_auth_headers(
     wallet::sign_request("get", &signed_uri, wallet, "{}".to_owned()).await
 }
 
+/// Runs a connection until it ends, which it also does when the service leaves a step of its setup
+/// unanswered for `answer_limit`. What still waits for it then is refused.
 async fn run_one_connection(
     wallet: &wallet::Wallet,
-    rx: &mut UnboundedReceiver<UpsertFriendshipRequest>,
-    query_rx: &mut UnboundedReceiver<SocialQuery>,
+    outbound: &mut Outbound,
     response_sx: &UnboundedSender<FriendData>,
+    connected_at: &OnceLock<web_time::Instant>,
+    answer_limit: Duration,
 ) -> Result<(), anyhow::Error> {
-    // Connect WebSocket
-    info!("[social] Connecting to social service at {}", social_url());
-    let (ws, ws_closed) = PlatformRpcWebSocket::connect(&social_url())
-        .await
-        .map_err(dbgerr)?;
-    info!(
-        "[social] Successfully connected to social service at {}",
-        social_url()
-    );
+    let answered = Notify::new();
+    let connection = async {
+        // Connect WebSocket
+        info!("[social] Connecting to social service at {}", social_url());
+        let (ws, ws_closed) = PlatformRpcWebSocket::connect(&social_url())
+            .await
+            .map_err(dbgerr)?;
+        info!(
+            "[social] Successfully connected to social service at {}",
+            social_url()
+        );
+        // Watch for the underlying websocket closing. dcl-rpc's dispatcher does not surface
+        // transport closure to its waiting calls or its per-subscription channels, so without
+        // this they would hang forever after a server-side disconnect.
+        tokio::select! {
+            r = serve_connection(
+                ws, wallet, outbound, response_sx, connected_at, &answered,
+            ) => r,
+            _ = ws_closed.wait() => Err(anyhow!("[social] websocket transport closed")),
+        }
+    };
+    let unanswered = async {
+        loop {
+            tokio::select! {
+                biased;
+                _ = answered.notified() => (),
+                _ = async_std::task::sleep(answer_limit) => break,
+            }
+        }
+        if connected_at.get().is_some() {
+            std::future::pending::<()>().await;
+        }
+    };
+    let ended = tokio::select! {
+        r = connection => r,
+        _ = unanswered => Err(anyhow!("[social] no answer for {answer_limit:?} while connecting")),
+    };
+    outbound.refuse_waiting();
+    ended
+}
 
+/// Signs in on an open socket, reads what the handler starts from, and carries updates and
+/// requests until one of them fails. Notifies `answered` at each answer of the setup, and sets
+/// `connected_at` when all is read and subscribed.
+async fn serve_connection(
+    ws: std::sync::Arc<PlatformRpcWebSocket>,
+    wallet: &wallet::Wallet,
+    outbound: &mut Outbound,
+    response_sx: &UnboundedSender<FriendData>,
+    connected_at: &OnceLock<web_time::Instant>,
+    answered: &Notify,
+) -> Result<(), anyhow::Error> {
     // V2 auth: send signed headers as first WS message
     let uri: http::Uri = social_url().parse().map_err(dbgerr)?;
     let signed_headers = social_auth_headers(wallet, &uri).await.map_err(dbgerr)?;
@@ -712,14 +913,17 @@ async fn run_one_connection(
     let mut service_client = RpcClient::new(service_transport)
         .await
         .map_err(|e| anyhow!("[social] Failed to create RPC client: {e:?}"))?;
+    answered.notify_one();
     let port = service_client
         .create_port("social")
         .await
         .map_err(|e| anyhow!("[social] Failed to create port: {e:?}"))?;
+    answered.notify_one();
     let service_module = port
         .load_module::<SocialServiceClient<_>>("SocialService")
         .await
         .map_err(dbgerr)?;
+    answered.notify_one();
     let service_module = std::sync::Arc::new(service_module);
     #[cfg(target_arch = "wasm32")]
     let service_module_keepalive = service_module.clone();
@@ -738,6 +942,7 @@ async fn run_one_connection(
             })
             .await
             .map_err(dbgerr)?;
+        answered.notify_one();
 
         debug!(
             "[social] get_friends(offset={offset}): got {} friends, raw response: {:?}",
@@ -761,7 +966,6 @@ async fn run_one_connection(
 
     // Gather initial data: received (pending) requests
     debug!("[social] Fetching pending friendship requests...");
-    let mut received_requests = HashMap::new();
     let pending_resp = service_module
         .get_pending_friendship_requests(GetFriendshipRequestsPayload {
             pagination: Some(Pagination {
@@ -771,30 +975,20 @@ async fn run_one_connection(
         })
         .await
         .map_err(dbgerr)?;
+    answered.notify_one();
     debug!(
         "[social] get_pending_friendship_requests response: {:?}",
         pending_resp.response
     );
 
-    if let Some(paginated_friendship_requests_response::Response::Requests(reqs)) =
-        pending_resp.response
-    {
-        for req in reqs.requests {
-            if let Some(friend) = &req.friend {
-                if let Some(address) = friend.address.as_h160() {
-                    received_requests.insert(address, req);
-                }
-            }
-        }
-    }
+    let received_requests = requests_by_address(pending_resp.response);
     debug!(
-        "[social] Pending requests loaded: {}",
-        received_requests.len()
+        "[social] Pending requests loaded: {:?}",
+        received_requests.as_ref().map(HashMap::len)
     );
 
     // Gather initial data: sent requests
     debug!("[social] Fetching sent friendship requests...");
-    let mut sent_requests = HashMap::new();
     let sent_resp = service_module
         .get_sent_friendship_requests(GetFriendshipRequestsPayload {
             pagination: Some(Pagination {
@@ -804,77 +998,71 @@ async fn run_one_connection(
         })
         .await
         .map_err(dbgerr)?;
+    answered.notify_one();
     debug!(
         "[social] get_sent_friendship_requests response: {:?}",
         sent_resp.response
     );
 
-    if let Some(paginated_friendship_requests_response::Response::Requests(reqs)) =
-        sent_resp.response
-    {
-        for req in reqs.requests {
-            if let Some(friend) = &req.friend {
-                if let Some(address) = friend.address.as_h160() {
-                    sent_requests.insert(address, req);
-                }
-            }
-        }
-    }
-    debug!("[social] Sent requests loaded: {}", sent_requests.len());
+    let sent_requests = requests_by_address(sent_resp.response);
+    debug!(
+        "[social] Sent requests loaded: {:?}",
+        sent_requests.as_ref().map(HashMap::len)
+    );
 
-    // Gather initial data: blocking status and own DM privacy. Both are tolerated failing: the
-    // DM gate then treats nobody as blocked and the local user as accepting DMs from everyone.
-    let (blocked, blocked_by): (HashSet<Address>, HashSet<Address>) =
-        match service_module.get_blocking_status().await {
-            Ok(resp) => (
-                resp.blocked_users
-                    .iter()
-                    .filter_map(|a| a.as_h160())
-                    .collect(),
-                resp.blocked_by_users
-                    .iter()
-                    .filter_map(|a| a.as_h160())
-                    .collect(),
-            ),
-            Err(e) => {
-                warn!("[social] get_blocking_status error: {e:?}");
-                Default::default()
-            }
-        };
+    // Gather initial data: blocking status. Without it the connection fails below and is tried
+    // again: until one can read it, the handler keeps the blocks it knows.
+    let blocking = service_module.get_blocking_status().await;
+    answered.notify_one();
+    let addresses = |list: &[String]| list.iter().filter_map(|a| a.as_h160()).collect();
+    let blocks: Option<(HashSet<Address>, HashSet<Address>)> =
+        blocking.as_ref().ok().map(|status| {
+            (
+                addresses(&status.blocked_users),
+                addresses(&status.blocked_by_users),
+            )
+        });
+    // Own DM privacy is tolerated failing: the handler keeps the one it knows, and one that knows
+    // none treats the local user as accepting DMs from everyone.
     let dm_privacy = match service_module.get_social_settings().await {
         Ok(resp) => match resp.response {
-            Some(get_social_settings_response::Response::Ok(ok)) => ok
-                .settings
-                .unwrap_or_default()
-                .private_messages_privacy()
-                .into(),
+            Some(get_social_settings_response::Response::Ok(ok)) => Some(
+                ok.settings
+                    .unwrap_or_default()
+                    .private_messages_privacy()
+                    .into(),
+            ),
             other => {
                 warn!("[social] get_social_settings error: {other:?}");
-                Default::default()
+                None
             }
         },
         Err(e) => {
             warn!("[social] get_social_settings error: {e:?}");
-            Default::default()
+            None
         }
     };
+    answered.notify_one();
 
     debug!(
-        "[social] Init complete — friends: {}, received_requests: {}, sent_requests: {}, blocked: {}, blocked by: {}, dm privacy: {dm_privacy:?}",
+        "[social] Init complete — friends: {}, received_requests: {:?}, sent_requests: {:?}, blocked and blocked by: {:?}, dm privacy: {dm_privacy:?}",
         friends.len(),
-        received_requests.len(),
-        sent_requests.len(),
-        blocked.len(),
-        blocked_by.len(),
+        received_requests.as_ref().map(HashMap::len),
+        sent_requests.as_ref().map(HashMap::len),
+        blocks
+            .as_ref()
+            .map(|(blocked, blocked_by)| (blocked.len(), blocked_by.len())),
     );
     response_sx.send(FriendData::Init {
         sent_requests,
         received_requests,
         friends,
-        blocked,
-        blocked_by,
+        blocks,
         dm_privacy,
     })?;
+    // Only after the rest was handed over: who may message the player depends on the friends and
+    // the privacy, also while the blocks cannot be read.
+    blocking.map_err(|e| anyhow!("get_blocking_status: {e:?}"))?;
 
     // Subscribe to friendship updates
     debug!("[social] Subscribing to friendship updates...");
@@ -882,6 +1070,7 @@ async fn run_one_connection(
         .subscribe_to_friendship_updates()
         .await
         .map_err(dbgerr)?;
+    answered.notify_one();
     debug!("[social] Subscribed to friendship updates");
 
     // Subscribe to friend connectivity updates
@@ -890,6 +1079,7 @@ async fn run_one_connection(
         .subscribe_to_friend_connectivity_updates()
         .await
         .map_err(dbgerr)?;
+    answered.notify_one();
     debug!("[social] Subscribed to friend connectivity updates");
 
     // Subscribe to block updates (someone blocking / unblocking the local user)
@@ -898,6 +1088,7 @@ async fn run_one_connection(
         .subscribe_to_block_updates()
         .await
         .map_err(dbgerr)?;
+    answered.notify_one();
     debug!("[social] Subscribed to block updates");
 
     // Subscribe to community member connectivity updates. Unlike the subscriptions above, a
@@ -917,6 +1108,7 @@ async fn run_one_connection(
             None
         }
     };
+    answered.notify_one();
     // Subscribe to the voice chat updates (private calls, community rooms), then ask for a call
     // that rang while we were away, on every (re)connect.
     // Like community connectivity, a refusal is not fatal: it costs calls, not friends, DMs or
@@ -932,6 +1124,7 @@ async fn run_one_connection(
             None
         }
     };
+    answered.notify_one();
     let community_voice_updates = match service_module
         .subscribe_to_community_voice_chat_updates()
         .await
@@ -942,6 +1135,7 @@ async fn run_one_connection(
             None
         }
     };
+    answered.notify_one();
     debug!("[social] Subscribed to voice chat updates");
     // calls work only with their update stream: without it a call would never ring or connect
     if private_voice_updates.is_some() {
@@ -969,23 +1163,15 @@ async fn run_one_connection(
         }
     }
 
+    let _ = connected_at.set(web_time::Instant::now());
+
     // Outbound: send friendship actions + handle queries
     let response_sx_write = response_sx.clone();
     let f_service_write = async move {
         let response_sx = response_sx_write;
         loop {
             tokio::select! {
-                req = rx.recv() => {
-                    let Some((req, reply)) = req else {
-                        // the handler is gone: still send its last voice queries (the end or
-                        // reject of the call it left)
-                        while let Ok(query) = query_rx.try_recv() {
-                            if let SocialQuery::Voice(query) = query {
-                                voice::rpc::dispatch(service_module.as_ref(), query).await;
-                            }
-                        }
-                        return Result::<(), anyhow::Error>::Ok(());
-                    };
+                Some((req, reply)) = outbound.actions.recv() => {
                     debug!("[social] upsert_friendship request: {req:?}");
                     let action = req.action.clone();
                     let resp = service_module
@@ -1044,8 +1230,11 @@ async fn run_one_connection(
                         }
                     }
                 }
-                query = query_rx.recv() => {
-                    let Some(query) = query else { return Result::<(), anyhow::Error>::Ok(()); };
+                Some(query) = outbound.voice.recv() => {
+                    debug!("[social] voice query: {query:?}");
+                    voice::rpc::dispatch(service_module.as_ref(), query).await;
+                }
+                Some(query) = outbound.queries.recv() => {
                     match query {
                         SocialQuery::GetMutualFriends { address, response } => {
                             debug!("[social] getMutualFriends request for {address}");
@@ -1262,10 +1451,6 @@ async fn run_one_connection(
                             }
                             let _ = response.send(result);
                         }
-                        SocialQuery::Voice(query) => {
-                            debug!("[social] voice query: {query:?}");
-                            voice::rpc::dispatch(service_module.as_ref(), query).await;
-                        }
                         SocialQuery::GetPrivateMessagesSettings {
                             addresses,
                             response,
@@ -1303,6 +1488,9 @@ async fn run_one_connection(
                         }
                     }
                 }
+                // the handler is gone, and its last voice queries (the end or reject of the call
+                // it left) are sent
+                else => return Result::<(), anyhow::Error>::Ok(()),
             }
         }
     }
@@ -1489,16 +1677,7 @@ async fn run_one_connection(
     }
     .fuse();
 
-    // Watch for the underlying websocket closing. dcl-rpc's dispatcher does not
-    // surface transport closure to its per-subscription channels, so without this
-    // the read futures would hang forever after a server-side disconnect.
-    let f_ws_closed = async move {
-        ws_closed.wait().await;
-        Err(anyhow!("[social] websocket transport closed"))
-    }
-    .fuse();
-
-    // Run until a stream breaks, the keepalive fails, or the websocket closes
+    // Run until a stream breaks or the keepalive fails
     pin_mut!(
         f_service_read,
         f_service_write,
@@ -1507,8 +1686,7 @@ async fn run_one_connection(
         f_block_read,
         f_private_voice_read,
         f_community_voice_read,
-        f_keepalive,
-        f_ws_closed
+        f_keepalive
     );
     select! {
         r = f_service_read => r,
@@ -1519,11 +1697,13 @@ async fn run_one_connection(
         r = f_private_voice_read => r,
         r = f_community_voice_read => r,
         r = f_keepalive => r,
-        r = f_ws_closed => r,
     }
 }
 
 pub type FriendshipEventBody = friendship_update::Update;
+
+#[cfg(test)]
+mod failed_read_tests;
 
 #[cfg(test)]
 mod auth_tests {

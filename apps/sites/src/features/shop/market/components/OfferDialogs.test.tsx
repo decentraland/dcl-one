@@ -23,6 +23,7 @@ import { formatMana } from "@shop/model/money";
 import { BOOK } from "@shop/payment/fixtures";
 import { LEGACY_BID_ROW, MANA, nftRow, RECEIVED_BIDS } from "../fixtures";
 import { payTheFee, readyToPay } from "./payFee.testing";
+import { resetConfirmedForTests } from "../lib/confirmed-sales";
 import { markListingCancelled } from "../lib/dead-listings";
 import { createBidTrade, resetPendingPermissionsForTests, TRADE_ASSET, tradeTypedData, type Trade } from "../lib/trades";
 import { READ_TIMEOUT_MS, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
@@ -114,6 +115,12 @@ afterEach(() => {
 const tooBusy = () => new Response(JSON.stringify({ ok: false, message: "busy", code: "high_congestion", not_sent: true }), { status: 503 });
 const pay = () => payTheFee();
 
+/** The tokens this tab keeps as ones that may have left the account. */
+const mayHaveLeft = () => JSON.parse(sessionStorage.getItem("dcl-shop-sent:v1") ?? "[]") as object[];
+beforeEach(() => {
+  resetConfirmedForTests();
+  sessionStorage.clear();
+});
 const bidderWallet = () => fakeWallet({ key: `0x${"7".repeat(64)}` });
 /** A signed offer of `bidder`'s of `mana` for token 105312, and its trade as the server has it (`over`, or what it makes of it). */
 async function signedOffer(bidder: ReturnType<typeof fakeWallet>, over: Partial<Trade> | ((trade: Trade) => Trade) | null = {}, mana = 8, chainId: ChainId = CHAIN.POLYGON): Promise<Bid> {
@@ -437,6 +444,7 @@ describe("AcceptOfferDialog", () => {
     wallet.failNext("eth_signTypedData_v4", new AttemptEndedError());
     await accept();
     expect(await screen.findByTestId("shop-accept-unknown")).toHaveTextContent("We couldn't tell whether the offer for Neon Jacket was accepted.");
+    expect(mayHaveLeft()).toHaveLength(1);
     expect(screen.queryByText(/wasn't accepted/)).toBeNull();
   });
 
@@ -529,6 +537,7 @@ describe("AcceptOfferDialog", () => {
     const { wallet, locked } = await review();
     await accept();
     const pending = await screen.findByTestId("shop-accept-pending");
+    expect(mayHaveLeft()).toHaveLength(1);
     expect(locked()).toBe(true);
     expect(pending).toHaveTextContent("You accepted the offer for Neon Jacket, and Polygon hasn't confirmed it yet.");
     expect(within(pending).getByRole("link", { name: /View transaction/ })).toBeInTheDocument();
@@ -684,7 +693,7 @@ describe("AcceptOfferDialog", () => {
       await waitFor(() => expect(go).not.toBeNull());
       show(dialog(BOOK.reseller));
       go!();
-      expect((await screen.findByRole("alert")).textContent).toBe("The offer wasn't accepted. Neon Jacket isn't in this account anymore.");
+      expect((await screen.findByRole("alert")).textContent).toBe("Neon Jacket isn't in this account anymore.");
       expect(permissionNote()).toBe(stays);
       expect(buttons()).toEqual(["Close", "Close"]);
       expect([posts, wallet.signed.length, wallet.sent.length]).toEqual([sent, sent, 0]);
@@ -815,6 +824,7 @@ describe("AcceptOfferDialog", () => {
       await accept();
       await authorize();
       expect(await screen.findByTestId("shop-accept-unknown")).toHaveTextContent("We couldn't tell whether the authorization went out, so the offer wasn't accepted. Wait a few minutes before you try again.");
+      expect(mayHaveLeft()).toEqual([]);
       expect(permissionNote()).toBeNull();
       // The relay had it: the wallet's activity shows nothing of it.
       expect(screen.getByRole("dialog", { name: /^Authorization not confirmed/ })).toBeInTheDocument();
@@ -847,6 +857,7 @@ describe("AcceptOfferDialog", () => {
       await accept();
       await authorize();
       expect(await screen.findByTestId("shop-accept-pending")).toHaveTextContent("Polygon hasn't confirmed the authorization yet, so the offer wasn't accepted. Accept it once it does.");
+      expect(mayHaveLeft()).toEqual([]);
       expect([posts, wallet.sent.length, locked()]).toEqual([1, 0, false]);
     });
 

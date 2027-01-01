@@ -332,7 +332,7 @@ CREATE TABLE camera_reel.images (id uuid PRIMARY KEY, user_address text NOT NULL
 CREATE TABLE images (id uuid PRIMARY KEY, user_address text, url text, thumbnail_url text,
  is_public boolean, metadata jsonb, created_at timestamp);
 CREATE TABLE camera_reel.photo_events (id bigint);
-CREATE TABLE camera_reel.imported_images (id uuid PRIMARY KEY REFERENCES camera_reel.images (id) ON DELETE CASCADE,
+CREATE TABLE camera_reel.imported_images (id uuid PRIMARY KEY,
  imported_at timestamp NOT NULL DEFAULT timezone('UTC', now()));
 ''')
         vals = row()
@@ -615,6 +615,13 @@ FROM images CROSS JOIN (SELECT '00000000-0000-0000-0000-' || lpad(g::text, 12, '
         self.run_import()
         self.sql('DELETE FROM camera_reel.imported_images;')
         self.run_import()
+        self.assertEqual(self.imported_marks(), '1')
+
+    def test_when_a_photo_was_deleted_on_the_node_it_should_stay_deleted_on_replay(self):
+        self.run_import()
+        self.sql('DELETE FROM camera_reel.images;')
+        self.run_import()
+        self.assertEqual(self.sql('SELECT count(*) FROM camera_reel.images;').strip(), '0')
         self.assertEqual(self.imported_marks(), '1')
 
     def test_when_an_untracked_photo_is_replayed_it_should_stay_unmarked(self):

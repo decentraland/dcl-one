@@ -5,6 +5,7 @@ import type { Project } from '/shared/types/projects';
 import { DEPENDENCY_UPDATE_STRATEGY } from '/shared/types/settings';
 
 import { createTestStore } from '../../../../tests/utils/testStore';
+import { actions as aiActions } from '../ai';
 import { actions as editorActions } from '../editor';
 import { actions as workspaceActions } from '../workspace';
 import { actions as deploymentActions } from '../deployment';
@@ -658,5 +659,23 @@ describe('snackbar slice', () => {
         ]);
       });
     });
+  });
+});
+
+describe('when the changes of an AI turn cannot be undone', () => {
+  it.each([
+    ['blocked', /another AI app changed the scene/],
+    ['scene_closed', /the scene was closed after this/],
+    [undefined, /Couldn't undo the AI changes/],
+  ] as const)('should say why (%s)', (reason, message) => {
+    const store = createTestStore();
+
+    store.dispatch(
+      aiActions.revertTurn.rejected(null, 'request-1', { id: 't-1', count: 1 }, reason),
+    );
+
+    expect(store.getState().snackbar.notifications).toEqual([
+      expect.objectContaining({ severity: 'error', message: expect.stringMatching(message) }),
+    ]);
   });
 });

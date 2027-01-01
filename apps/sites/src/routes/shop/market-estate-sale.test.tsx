@@ -80,8 +80,8 @@ const trades: FakeRoute = {
  * The sale dialog of the wallet's Estate 7, over its page. `listed`: on sale already, by a classic order of the old Marketplace,
  * or by a listing signed for the Marketplace.
  */
-async function review(parcels = PARCELS, listed: "order" | "trade" | null = null) {
-  const wallet = fakeWallet({ chainId: 1 });
+async function review(parcels = PARCELS, listed: "order" | "trade" | null = null, chainId = 1) {
+  const wallet = fakeWallet({ chainId });
   const market = latestOffChainMarketplace(1).address;
   // Signed earlier by the same account, from another opening: none of it is what this one signs.
   const signedBefore = listed === "trade" ? await createManaListing({ review: reviewAttempt(), provider: fakeWallet({ chainId: 1 }), nft: { contractAddress: estate, tokenId: "7", chainId: 1 }, priceWei: 50n * 10n ** 18n, expiresAtMs: Date.now() + 9e8, fingerprint: FINGERPRINT }) : null;
@@ -171,6 +171,49 @@ function sentCalls(wallet: ReturnType<typeof fakeWallet>): string[] {
   const abiOf = (to: string) => (to.toLowerCase() === estate.toLowerCase() ? ERC721_ABI : to.toLowerCase() === VENUE.toLowerCase() ? LEGACY_MARKETPLACE_ABI : MARKETPLACE_ABI);
   return wallet.sent.map((tx) => decodeFunctionData({ abi: abiOf(tx.to), data: tx.data }).functionName);
 }
+
+describe("taking an Estate off sale from the window that edits its price", () => {
+  /** Opens it, and presses its removal. */
+  async function toRemoval(listed: "order" | "trade") {
+    const opened = await review(PARCELS, listed);
+    expect(await screen.findByLabelText("Price")).toBeInTheDocument();
+    expect(opened.dialog().queryByRole("button", { name: "Cancel" })).toBeNull();
+    fireEvent.click(opened.dialog().getByRole("button", { name: "Remove listing" }));
+    return opened;
+  }
+
+  it.each([
+    ["a classic order", "order", "cancelOrder"],
+    ["a signed listing", "trade", "cancelSignature"],
+  ] as const)("should take %s down, saying the network fee first, and list nothing", async (_what, listed, cancel) => {
+    const { wallet } = await toRemoval(listed);
+    const confirm = await screen.findByTestId("shop-remove-confirm");
+    expect(confirm).toHaveTextContent("Your wallet pays the network fee on Ethereum.");
+    expect(wallet.sent).toHaveLength(0);
+    fireEvent.click(within(confirm).getByRole("button", { name: "Remove listing" }));
+    await waitFor(() => expect(sentCalls(wallet)).toEqual([cancel]));
+    expect(wallet.sent[0]!.to.toLowerCase()).toBe((listed === "order" ? VENUE : latestOffChainMarketplace(1).address).toLowerCase());
+    expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
+    expect([wallet.signed.length, posted.length]).toEqual([0, 0]);
+    expect(mismatches).toEqual([]);
+  });
+
+  it.each(["order", "trade"] as const)("should ask a wallet on another network to switch before anything else (%s)", async (listed) => {
+    const { wallet } = await review(PARCELS, listed, 137);
+    const blocked = await screen.findByTestId("shop-sell-blocked");
+    fireEvent.click(within(blocked).getByRole("button", { name: "Switch to Ethereum" }));
+    fireEvent.click(await within(screen.getByTestId("shop-sell")).findByRole("button", { name: "Remove listing" }));
+    expect(await screen.findByTestId("shop-remove-confirm")).toBeInTheDocument();
+    expect(wallet.sent).toHaveLength(0);
+  });
+
+  it("should not offer it while the Estate isn't on sale", async () => {
+    const { dialog } = await review();
+    expect(await screen.findByLabelText("Price")).toBeInTheDocument();
+    expect(dialog().getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(dialog().queryByRole("button", { name: "Remove listing" })).toBeNull();
+  });
+});
 
 describe("putting an Estate up again at another price", () => {
   /** The Marketplace may not move it yet: the wallet is asked first, and the registry answers yes once it was. */

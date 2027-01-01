@@ -16,7 +16,8 @@
 //     scrolling body with its warning and buttons);
 //     `labels=asset`, an item row whose name is too long for one line, bought three times (`&mana=<wei>`: priced in
 //     MANA on Ethereum, that exact amount); `labels=complete&n=<count>`, the success screen with that many purchased
-//     items (the first bought three times); `labels=processing`, the processing screen.
+//     items (the first bought three times); `labels=items`, two item rows in their list; `labels=processing`, the
+//     processing screen.
 // The page writes the state on <html> once drawn, and counts on <html> each time the dialog asks to close.
 import "@dcl/one-ui/foundations/colors/colors.css";
 import "@dcl/one-ui/foundations/spacing/spacing.css";
@@ -26,7 +27,7 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { CreditsPack, JumpInCTA, Modal } from "@dcl/one-ui";
-import { CompleteBody, DialogAsset, DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, ProcessingBody } from "./CheckoutDialog";
+import { CompleteBody, DialogAsset, DialogAssetList, DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, ProcessingBody } from "./CheckoutDialog";
 import styles from "./CheckoutDialog.module.css";
 import { manaWei } from "@shop/model/money";
 
@@ -80,6 +81,16 @@ function Purchase({ onClose, switched }: { onClose(): void; switched?: boolean }
     );
   }
   if (labels === "processing") return <ProcessingBody text="Completing transaction..." />;
+  if (labels === "items")
+    return (
+      <DialogBody>
+        <DialogAssetList>
+          {["Rainbow Hat", "Neon Jacket"].map((name) => (
+            <DialogAsset key={name} display={{ name, category: "wearable", wearableCategory: "hat", rarity: "epic" }} priceCredits={12} testId="asset" />
+          ))}
+        </DialogAssetList>
+      </DialogBody>
+    );
   if (labels === "asset") {
     const mana = options.get("mana");
     return (

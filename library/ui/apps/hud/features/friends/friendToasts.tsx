@@ -1,6 +1,6 @@
 import { showToast } from '../../design'
 import type { FriendAction } from '@explorer-core/engine/protocol'
-import { shortAddr, splitName } from '@explorer-core/lib/identity'
+import { nameOrAddress } from '@explorer-core/lib/identity'
 import { peekProfile } from '../session/profileStore'
 
 const VERB: Record<FriendAction, string> = {
@@ -13,13 +13,9 @@ const VERB: Record<FriendAction, string> = {
   unblock: 'unblocking'
 }
 
-function nameOf(address: string): string {
-  return splitName(peekProfile(address)?.name ?? '').base || shortAddr(address)
-}
-
 /** Block/unblock report success; any failed action reports the failure. */
 export function toastFriendResult(op: FriendAction, address: string, ok: boolean): void {
-  const name = nameOf(address)
+  const name = nameOrAddress(peekProfile(address), address)
   if (!ok) {
     showToast(
       <>

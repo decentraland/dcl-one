@@ -874,7 +874,7 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
     <p>It's not possible to rent a parcel that belongs to an Estate. Rent the Estate instead from its page.</p>
   ) : isOwner ? (
     <p>
-      This is your LAND. <Link to={`${tokenHref}/manage`}>Manage its rental listing</Link>
+      This is your LAND. <Link to={tokenHref}>Manage its rental listing</Link>
     </p>
   ) : noParcels ? (
     <p>

@@ -144,6 +144,7 @@ export function AiChatWindow() {
       provider={mirror.provider}
       messages={mirror.messages as AiMessage[]}
       busy={mirror.busy}
+      busyElsewhere={mirror.busyElsewhere}
       detecting={mirror.detecting}
       selection={mirror.selection}
       assetMentions={mirror.assetMentions}

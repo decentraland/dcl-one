@@ -7,8 +7,9 @@ import { Waiting, type StepTools } from "./evidence.mts";
 import { AMOY } from "./places.mts";
 import { CHAIN_MS, INDEXED_MS, PAGE_MS, type Context, type Scenario, type Step } from "./scenarios.mts";
 import { lobby } from "./cases-world.mts";
-import { copies, searchBackpack } from "./world-balance.mts";
-import { alreadyWorn, avatars, isWorn, originalLook, search, urnOf, type Preview } from "./world-browse.mts";
+import { copies } from "./world-balance.mts";
+import { boughtTile, listsLate, noList, readsSaid, equipsBought, UNLISTED_MS } from "./world-bought.mts";
+import { alreadyWorn, avatars, inWheel, isWorn, originalLook, search, urnOf, wheelOf, type Preview } from "./world-browse.mts";
 import { choiceHeading, openQuote, paymentRow, pickOnly, worldDialog } from "./world-choice.mts";
 import type { Card, Row } from "./world-guard.mts";
 import { worldLimits, type WorldBuy } from "./world-limits.mts";
@@ -18,8 +19,9 @@ import { checkApproval, checkCredits, checkMana, eligible, mayBuy, venue } from 
 const wait = { timeout: PAGE_MS };
 const price = (id: WorldBuy) => worldLimits[id].cap + " " + worldLimits[id].currency;
 
-export function purchaseCandidate(id: WorldBuy, card: Card, look: Preview[]) {
-  return eligible(id, card) && !alreadyWorn(look, card);
+/** The Backpack offers no Equip for what A has on, nor for an emote in the wheel. */
+export function purchaseCandidate(id: WorldBuy, card: Card, look: Preview[], wheel: string[] = []) {
+  return eligible(id, card) && !alreadyWorn(look, card) && !inWheel(wheel, card);
 }
 
 export function playing(reports: Preview[], card: Card) {
@@ -113,12 +115,13 @@ function stepsFor(id: WorldBuy, c: Context): Step[] {
   let owned!: number;
   let approval = false, authorized = false, confirming = false;
   let changed = false, purchaseHash!: Hex;
+  let unlisted: Awaited<ReturnType<typeof listsLate>> | undefined, listedFrom = Infinity;
   const guard = () => {
     if (changed || hud.isDetached()) throw new Error("The game or its page reloaded during the purchase");
     if (a.cut.length) throw new Error(a.cut.join(", "));
   };
   const start: Step[] = [{
-    name: "A finds " + (wearable ? "a wearable A is not wearing" : "an emote") + " for at most " + price(id) + ", preferring one A does not own. No top-up", actor: "A", part: "given",
+    name: "A finds " + (wearable ? "a wearable A is not wearing" : "an emote that is not in A's wheel") + " for at most " + price(id) + ", preferring one A does not own. No top-up", actor: "A", part: "given",
     async run(s) {
       if (gas === a.wallet.holds || chain.chain.id !== AMOY.chain.id) throw new Error("Unexpected wallet or network");
       if (gas && !gate) throw new Error("Missing payment guard");
@@ -129,11 +132,12 @@ function stepsFor(id: WorldBuy, c: Context): Step[] {
       a.page.on("framenavigated", frame => { if (frame === hud || frame === a.page.mainFrame()) changed = true; });
       await openSection(hud, kind);
       const look = wearable ? await originalLook(hud, s) : [];
+      const wheel = wearable ? [] : await wheelOf(sites, a.address);
       let blocked: Waiting | undefined;
       try {
         let results: Row[] | undefined;
         const select = () => selectItem(hud, sites, async () => results ?? rows(), kind, () => true, async candidate => {
-          if (!purchaseCandidate(id, candidate, look)) return false;
+          if (!purchaseCandidate(id, candidate, look, wheel)) return false;
           try {
             mayBuy(id, candidate, coins, mana ? await permission(candidate) : 0n, before.free, local);
           } catch (e) {
@@ -196,6 +200,7 @@ function stepsFor(id: WorldBuy, c: Context): Step[] {
       approval = mayBuy(id, card, await funds(), mana ? await permission(card) : 0n, (await balance()).free, local);
       owned = await copies(sites, a.address, card);
       s.note("Before Buy, A owns " + owned + " copies of " + card.name);
+      if (local && !owned) unlisted = await listsLate(a.context, a.address, card, () => listedFrom);
       guard();
       gate.start(id, card, approval);
       if (!mana) gate.verifyHold(async () => {
@@ -233,18 +238,30 @@ function stepsFor(id: WorldBuy, c: Context): Step[] {
       return "Purchase successful! One copy minted for A. " + (mana ? card.price + " MANA" : card.credits + " Credits");
     },
   }, {
-    name: "Go to backpack opens " + (wearable ? "Wearables" : "Emotes") + " with the purchase, without reloading",
-    actor: "A", part: "then", async run() {
+    name: "Go to backpack shows the purchase at once, marked NEW. A presses Equip once, and the item is equipped when the server lists it. No reload" +
+      (local ? ". The test keeps it off the server's list for " + UNLISTED_MS / 1000 + " seconds" : ""),
+    actor: "A", part: "then", async run(s) {
       guard();
-      await view().getByRole("button", { name: /^Go to backpack$/i }).click(wait);
-      const pack = await searchBackpack(hud, card.name, wearable ? "Wearables" : "Emotes", true);
-      const tile = pack.getByRole("button", { name: card.name, exact: true }).and(hud.locator("button[data-rarity][aria-pressed]"));
-      await tile.waitFor(wait);
-      guard();
-      if (wearable) await tile.dblclick(wait);
-      else await tile.click(wait);
+      const tile = boughtTile(hud, card.name);
+      // The click can already start a read before it resolves, so the report counts from just before it.
+      let pressed: number | undefined;
+      const said = await equipsBought(s, tile, async () => {
+        const from = Date.now();
+        await view().getByRole("button", { name: /^Go to backpack$/i }).click(wait);
+        pressed = from;
+        listedFrom = Date.now() + UNLISTED_MS;
+      }, { ...(unlisted ? { unlisted: () => Date.now() < listedFrom } : {}), kept: wearable, guard, unjudged: () => noList(unlisted) }).finally(() => { if (unlisted && pressed !== undefined) s.note(readsSaid(unlisted.reads, pressed)); });
+      const unjudged = noList(unlisted);
+      if (unjudged) throw new Error(unjudged);
+      return said;
     },
-  }, {
+  }, ...(wearable ? [] : [{
+    name: "A picks it in the Backpack",
+    actor: "A", part: "when" as const, async run() {
+      await boughtTile(hud, card.name).first().click(wait);
+      guard();
+    },
+  }]), {
     name: "A " + (wearable ? "wears the wearable" : "plays the emote") + " in the preview. Ownership and the single charge agree",
     actor: "A", part: "then", async run(s) {
       await s.wait("the engine to show the purchased item", async () => {

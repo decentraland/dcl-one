@@ -1170,6 +1170,7 @@ impl Guest {
             }),
             None => None,
         };
+        let is_server = state.borrow().borrow::<CrdtContext>().is_server;
         let mut store = Store::new(&ENGINE, Host::new(state, sampler));
         store.limiter(|host| &mut host.limits);
         // A guest that never returns is stopped here: the kill flag is the only way out of
@@ -1211,6 +1212,15 @@ impl Guest {
                 }
                 store.data_mut().jit_linker = Some(jit_linker);
                 store.data_mut().jit_table = Some(table);
+            }
+            // a function's text is there again in each function around it: a server, whose
+            // memory is what limits it, goes without
+            if is_server {
+                if let Ok(set) =
+                    instance.get_typed_func::<u32, ()>(&mut store, "dcl_set_function_text")
+                {
+                    set.call(&mut store, 0)?;
+                }
             }
         }
         let version = instance
@@ -1692,6 +1702,8 @@ mod tests {
         /// the tick the call left in, which is where the guest has it. For a scene nobody here
         /// wrote, which awaits what it awaits.
         answers_ahead_of_the_tick: bool,
+        /// The scene runs on a server.
+        is_server: bool,
         /// Ask the scene where its script's time goes, ahead of the answer of that number,
         /// over that many milliseconds of its time.
         profiles: Option<(usize, u32)>,
@@ -1791,7 +1803,7 @@ mod tests {
             "title".to_owned(),
             false,
             false,
-            false,
+            engine.is_server,
         );
         let sender = SceneResponseSender::new(scene_id, response_sx);
         let starts_with = engine.starts_with.take().unwrap_or_default();

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Page } from "playwright-core";
 import type { StepTools } from "./evidence.mts";
-import { listingWarning, figure, priceIn, followPurchase } from "./shop.mts";
+import { choosesToPayFee, listingWarning, figure, priceIn, followPurchase } from "./shop.mts";
 
 /** Something a page shows. `off`: how a button says that it can't be pressed. */
 type Shown = { id: string; label?: string; words?: string; off?: "disabled" | "aria-disabled"; pressed?: () => void };
@@ -69,6 +69,30 @@ describe("followPurchase", () => {
   });
   it("fails with the words of the permission's own error", async () => {
     await assert.rejects(followPurchase(showing(() => [{ id: "authorize-step-error", words: "The signature was\n declined" }]), tools({ permissions: 0, notes: [] })), /the Shop said: The signature was declined/);
+  });
+});
+
+describe("a purchase that the relay won't send", () => {
+  const see = tools({ permissions: 0, notes: [] });
+  /** The Shop's question, whose buttons are there from the start. `sends`: the wallet sends without waiting for the choice. */
+  const asked = (sends = false) => {
+    let sent = 0, chosen = 0, bought!: () => void;
+    const page = showing(() => chosen ? [] : [{ id: "purchase-pays" }, { id: "button", label: "Try again later" }, { id: "button", label: "Pay the fee yourself", pressed: () => { chosen++; sent++; bought(); } }]);
+    return { page, sent: () => sent, chosen: () => chosen, buy: () => new Promise<void>((resolve) => { bought = resolve; if (sends) sent++; }) };
+  };
+  it("is sent only after the buyer chooses to pay the fee, once", async () => {
+    const one = asked();
+    await choosesToPayFee(one.page, see, one.sent, one.buy);
+    assert.deepEqual([one.sent(), one.chosen()], [1, 1]);
+  });
+  it("fails when the wallet sends before the choice", async () => {
+    const one = asked(true);
+    await assert.rejects(choosesToPayFee(one.page, see, one.sent, one.buy), /before the buyer chose/);
+    assert.equal(one.chosen(), 0);
+  });
+  it("fails when nobody is asked, and keeps the purchase's own error", async () => {
+    await assert.rejects(choosesToPayFee(showing(() => []), see, () => 0, async () => {}), /without asking/);
+    await assert.rejects(choosesToPayFee(showing(() => []), see, () => 0, async () => { throw new Error("nothing was bought"); }), /nothing was bought/);
   });
 });
 

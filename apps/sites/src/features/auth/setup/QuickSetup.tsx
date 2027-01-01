@@ -14,6 +14,7 @@ import {
 } from "@/data/lib/catalyst/initial-profile";
 import type { Starter } from "@/data/lib/catalyst/initial-profile";
 import { loginPath } from "../login/redirect";
+import { useAuthTracker } from "../telemetry";
 import styles from "./QuickSetup.module.css";
 
 type Setup = {
@@ -40,6 +41,7 @@ export default function QuickSetup({ target }: { target: string }) {
   const saving = useRef(false);
   const owner = useRef("");
   const selection = useRef("");
+  const tracker = useAuthTracker();
 
   // A timed-out write may already have landed. Keep the submitted opt-in
   // until a read confirms the profile, and consume it only once.
@@ -112,6 +114,8 @@ export default function QuickSetup({ target }: { target: string }) {
       setBusy(false);
       return;
     }
+    tracker.termsAccepted();
+    tracker.avatarSaved(setup.selected.avatar);
     await finish(setup.identity);
   }
 

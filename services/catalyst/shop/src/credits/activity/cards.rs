@@ -32,6 +32,7 @@ pub(super) async fn write_profiles(
                AND p.pointer IN ($1, CASE WHEN src.kind='sale' AND src.data#>'{lines,1}' IS NULL
                     THEN lower(src.data#>>'{lines,0,deliveredTo}') END)
              JOIN content.deployments d ON d.entity_id=p.entity_id
+               AND NOT EXISTS (SELECT 1 FROM content.denylist l WHERE l.id = d.entity_id)
              WHERE src.live=$2 AND src.identity=$3
                AND json_typeof(d.entity_metadata->'v'->'avatars'->0->'name')='string'
              GROUP BY src.live,src.identity
