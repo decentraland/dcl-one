@@ -14185,6 +14185,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tween",
+ "wallet",
  "web-time",
 ]
 

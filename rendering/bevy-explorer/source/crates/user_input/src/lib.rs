@@ -73,6 +73,15 @@ fn require_camera_state(app: &mut App) {
         .register_required_components::<PrimaryCamera, camera_collision::CameraCollisionState>();
 }
 
+/// [`HidePlayerAvatar`] is left out on purpose: that debug view changes only what is drawn, so the
+/// scenes, and the sounds that they send to other players, go on as if the avatar showed.
+pub(crate) fn player_avatar_hidden(
+    out_of_world: bool,
+    modifiers: Option<&PlayerModifiers>,
+) -> bool {
+    out_of_world || modifiers.is_some_and(|modifiers| modifiers.hide)
+}
+
 fn manage_player_visibility(
     camera: Query<(&GlobalTransform, Has<PhotoMode>), With<PrimaryCamera>>,
     mut player: Query<
@@ -93,7 +102,7 @@ fn manage_player_visibility(
     ) = (camera.single(), player.single_mut())
     {
         #[allow(clippy::collapsible_else_if)]
-        if is_oow || modifiers.hide || debug_hidden {
+        if player_avatar_hidden(is_oow, Some(modifiers)) || debug_hidden {
             if *vis != Visibility::Hidden {
                 *vis = Visibility::Hidden;
             }
