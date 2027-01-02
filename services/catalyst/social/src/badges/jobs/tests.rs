@@ -169,6 +169,37 @@ async fn client_event(
 }
 
 #[tokio::test]
+async fn an_idle_id_reader_does_not_wait_for_another_replica_to_commit() {
+    let Some(pool) = private_pool("idle_ids").await else {
+        return;
+    };
+    let p = pass(&pool);
+    client_events::batch(&p).await.unwrap();
+    let mut other = pool.begin().await.unwrap();
+    super::lock_cursor(&mut other, client_events::SOURCE)
+        .await
+        .unwrap()
+        .unwrap();
+    let idle =
+        tokio::time::timeout(std::time::Duration::from_secs(3), client_events::batch(&p)).await;
+    other.rollback().await.unwrap();
+    assert_eq!(
+        idle.expect("idle reader waited for the cursor").unwrap(),
+        (0, false)
+    );
+    client_event(
+        &pool,
+        fresh_address().as_str(),
+        "vertical-height-reached",
+        None,
+        now(),
+        json!({"height": 600}),
+    )
+    .await;
+    assert_eq!(drain_client_events(&p).await, 1);
+}
+
+#[tokio::test]
 async fn client_events_start_at_the_head_then_grant_with_notifications() {
     let Some(pool) = private_pool("badges_client").await else {
         return;
@@ -811,6 +842,62 @@ async fn a_rolled_back_id_is_a_gap_until_no_transaction_can_hold_it() {
     assert!(gaps(&pool, client_events::SOURCE).await.is_empty());
     assert_eq!(cursor(&pool, client_events::SOURCE).await, Some((at, 0)));
     assert_eq!(progress(&pool, a.as_str(), "vertical_voyager").await, None);
+}
+
+/// Several gaps open at once: a late row in one is read in key order and
+/// splits only its own gap, and a batch the limit cuts off keeps the rest.
+#[tokio::test]
+async fn late_rows_in_one_of_several_gaps_are_read_in_order() {
+    let Some(pool) = private_pool("badges_two_gaps").await else {
+        return;
+    };
+    let mut p = pass(&pool);
+    client_events::batch(&p).await.unwrap();
+    let (start, _) = cursor(&pool, client_events::SOURCE).await.unwrap();
+    let a = fresh_address();
+    let event = async |seq: i64| {
+        sqlx::query(
+            "INSERT INTO social.client_events (key, source, sub_type, address, reported_at, received_at, seq) \
+             SELECT 'gap-' || $1, 'client', 'used-emote', $2, t, t, $1 FROM timezone('UTC', now()) t",
+        )
+        .bind(start + seq)
+        .bind(a.as_str())
+        .execute(&pool)
+        .await
+        .unwrap();
+    };
+    // Ids 1-3 and 5-7 are missing.
+    event(4).await;
+    event(8).await;
+    client_events::batch(&p).await.unwrap();
+    let at = |lo: i64, hi: i64| (start + lo, start + hi);
+    assert_eq!(
+        gaps(&pool, client_events::SOURCE).await,
+        [at(1, 3), at(5, 7)]
+    );
+    event(6).await;
+    assert_eq!(client_events::batch(&p).await.unwrap().0, 1);
+    assert_eq!(
+        gaps(&pool, client_events::SOURCE).await,
+        [at(1, 3), at(5, 5), at(7, 7)]
+    );
+    // One row a batch: the lowest late id first, the others stay in gaps.
+    p.settings.batch_size = 1;
+    for seq in [7, 1, 2] {
+        event(seq).await;
+    }
+    for left in [
+        vec![at(2, 3), at(5, 5), at(7, 7)],
+        vec![at(3, 3), at(5, 5), at(7, 7)],
+        vec![at(3, 3), at(5, 5)],
+    ] {
+        assert_eq!(client_events::batch(&p).await.unwrap(), (1, true));
+        assert_eq!(gaps(&pool, client_events::SOURCE).await, left);
+    }
+    assert_eq!(
+        cursor(&pool, client_events::SOURCE).await,
+        Some((start + 8, 0))
+    );
 }
 
 /// Two runners of one source (the second taking the lease while the first
