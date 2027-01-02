@@ -6,6 +6,7 @@ import json
 import os
 import re
 import runpy
+import shutil
 import subprocess
 import tempfile
 import textwrap
@@ -392,6 +393,11 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                 return (root / 'output').read_text().splitlines()[-1]
 
             run('git', 'init', '-q')
+            vendor = root / 'library/vendor/rusty_enet'
+            vendor.mkdir(parents=True)
+            vendor_source = vendor / 'Cargo.toml'
+            vendor_source.write_text('original')
+            run('git', 'add', 'library')
             commit()
             first = identity()
             self.assertRegex(first, r'^key=catalyst-tests-v1-decentraland/dcl-one-Linux-X64-1-1-[0-9a-f]{64}$')
@@ -403,7 +409,11 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             debug = project / 'target/debug'
             (debug / 'deps').mkdir(parents=True)
             (debug / 'deps/tests').write_text('built')
+            enet = vendor / 'target/debug/deps/tests'
+            enet.parent.mkdir(parents=True)
+            enet.write_text('vendor tests')
             execute(stage)
+            shutil.rmtree(vendor / 'target')
             source.write_text('two')
             commit()
             self.assertEqual(first, identity())
@@ -417,11 +427,25 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             manifest.write_bytes(b'incomplete')
             execute(use)
             self.assertTrue((debug / 'deps/cold').exists())
+            self.assertFalse(enet.exists())
             manifest.write_bytes(times)
             execute(use)
             self.assertEqual(source.stat().st_mtime_ns, changed)
             self.assertEqual((debug / 'deps/tests').read_text(), 'built')
             self.assertFalse((debug / 'deps/cold').exists())
+            self.assertEqual(enet.read_text(), 'vendor tests')
+            # Reusing Catalyst must still work for a change in the separate workspace.
+            shutil.rmtree(root / 'tmp/catalyst-tests')
+            shutil.rmtree(root / 'tmp/catalyst-deps')
+            execute(stage)
+            shutil.rmtree(vendor / 'target')
+            vendor_source.write_text('changed')
+            run('git', 'add', 'library/vendor/rusty_enet/Cargo.toml')
+            commit()
+            self.assertEqual(first, identity())
+            execute(use)
+            self.assertFalse(enet.exists())
+            self.assertEqual((debug / 'deps/tests').read_text(), 'built')
             lock.write_text('two')
             commit()
             self.assertNotEqual(first, identity())
