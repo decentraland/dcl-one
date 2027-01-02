@@ -670,10 +670,9 @@ impl Rig {
             let (unseen, followed) = if goes_out_of_sight(&one.steps) {
                 (None, None)
             } else {
-                let stopped = longest_stop(&one.case);
                 (
-                    gates::drawn(recordings.b.unseen(from, to), stopped),
-                    follows(recordings, from, to, stopped),
+                    gates::drawn(recordings.b.unseen(from, to), longest_stop(&one.case)),
+                    follows(recordings, from, to, &one.case),
                 )
             };
             let rate = sender_rate(&one.case);
@@ -698,13 +697,15 @@ impl Rig {
     }
 }
 
-/// Why the way the observer drew the sender from `from` to `to` refuses a case that stops a hop
-/// for `stopped_ms` at most ([`gates::followed`]).
-fn follows(recordings: &Pair<Recording>, from: f64, to: f64, stopped_ms: f64) -> Option<String> {
+/// Why the way the observer drew the sender from `from` to `to` refuses `case`
+/// ([`gates::followed`]). Its two hops and its longest stop make even a perfect observer late. The
+/// hops' delay tails and queues do not count: with the longest tails, a player that stood for a whole
+/// four-second leg would pass in a case without a stop.
+fn follows(recordings: &Pair<Recording>, from: f64, to: f64, case: &Case) -> Option<String> {
     gates::followed(
         from,
         to,
-        stopped_ms,
+        case.up.delay_ms + case.down.delay_ms + longest_stop(case),
         |from, to| recordings.a.travelled(from, to),
         |from, to| recordings.b.followed(from, to),
     )
@@ -1563,15 +1564,20 @@ mod tests {
         assert!(!stops(&quiet, hold(2000.0), Direction::Downlink));
     }
 
+    fn case(more: &str) -> Case {
+        serde_json::from_str(&format!(
+            r#"{{"name":"x","about":"","layers":[],"up":{{}},"tier":"near","script":"x",{more}}}"#
+        ))
+        .unwrap()
+    }
+
+    fn quiet() -> Case {
+        case(r#""down":{}"#)
+    }
+
     #[test]
     fn only_a_stop_or_a_way_out_of_sight_excuses_an_observer_that_loses_the_sender() {
-        let case = |more: &str| -> Case {
-            serde_json::from_str(&format!(
-                r#"{{"name":"x","about":"","layers":[],"up":{{}},"tier":"near","script":"x",{more}}}"#
-            ))
-            .unwrap()
-        };
-        assert_eq!(longest_stop(&case(r#""down":{}"#)), 0.0);
+        assert_eq!(longest_stop(&quiet()), 0.0);
         let stall = case(r#""down":{"stall":{"ms":1500,"every_ms":15000}}"#);
         assert_eq!(longest_stop(&stall), 1500.0);
         let hold = case(r#""down":{},"hold":{"hop":"up","ms":3000}"#);
@@ -1686,7 +1692,52 @@ mod tests {
     fn a_sender_drawn_late_is_followed() {
         for lag in [0.3, 0.9] {
             let pair = shuttled(|t| shuttle(t - lag));
-            assert_eq!(follows(&pair, 0.0, 34_000.0, 0.0), None, "{lag}");
+            assert_eq!(follows(&pair, 0.0, 34_000.0, &quiet()), None, "{lag}");
+        }
+    }
+
+    /// The networks of the shared cases `n7` and `n10`, the second without its losses and with its
+    /// two-second stop; for each, seconds of a lag that takes both hops to explain, and of a stand
+    /// that they do not.
+    fn long_paths() -> [(Case, f64, f64); 2] {
+        let hop = r#"{"delay_ms":250,"jitter_ms":50,"jitter":"nr","tail":{"pct":10,"mean_ms":200,"max_ms":1000}}"#;
+        let hop: LinkProfile = serde_json::from_str(hop).unwrap();
+        let path = |down: &str| {
+            let mut case = case(down);
+            let stall = case.down.stall;
+            (case.up, case.down) = (hop, LinkProfile { stall, ..hop });
+            case
+        };
+        [
+            (path(r#""down":{}"#), 1.7, 4.0),
+            (
+                path(r#""down":{"stall":{"ms":2000,"at_ms":2000,"every_ms":10000}}"#),
+                3.7,
+                5.0,
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_sender_drawn_as_late_as_a_long_path_makes_it_is_followed() {
+        for (case, lag, _) in long_paths() {
+            let pair = shuttled(|t| shuttle(t - lag));
+            assert_eq!(follows(&pair, 0.0, 34_000.0, &case), None, "{lag}");
+        }
+    }
+
+    #[test]
+    fn a_drawn_player_that_stands_on_a_long_path_is_refused() {
+        for (case, _, stands) in long_paths() {
+            let pair = shuttled(|t| {
+                shuttle(if (17.7..17.7 + stands).contains(&t) {
+                    17.0
+                } else {
+                    t - 0.7
+                })
+            });
+            let why = follows(&pair, 0.0, 34_000.0, &case);
+            assert!(why.is_some(), "{stands}");
         }
     }
 
@@ -1694,7 +1745,7 @@ mod tests {
     #[test]
     fn a_drawn_player_that_stands_is_refused() {
         let pair = shuttled(|_| shuttle(0.0));
-        let why = follows(&pair, 0.0, 34_000.0, 0.0).unwrap();
+        let why = follows(&pair, 0.0, 34_000.0, &quiet()).unwrap();
         assert!(
             why.contains("go 0.0 m while it went 6.0 m, 0.0 s into"),
             "{why}"
@@ -1710,7 +1761,7 @@ mod tests {
                 t - 0.3
             })
         });
-        let why = follows(&pair, 0.0, 34_000.0, 0.0).unwrap();
+        let why = follows(&pair, 0.0, 34_000.0, &quiet()).unwrap();
         assert!(why.contains("16.0 s into the case"), "{why}");
     }
 
@@ -1724,8 +1775,9 @@ mod tests {
             })
         };
         let pair = shuttled(held);
-        assert_eq!(follows(&pair, 0.0, 34_000.0, 2000.0), None);
-        assert!(follows(&pair, 0.0, 34_000.0, 0.0).is_some());
+        let hold = case(r#""down":{},"hold":{"hop":"down","ms":2000}"#);
+        assert_eq!(follows(&pair, 0.0, 34_000.0, &hold), None);
+        assert!(follows(&pair, 0.0, 34_000.0, &quiet()).is_some());
     }
 
     #[test]

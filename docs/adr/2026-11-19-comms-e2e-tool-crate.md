@@ -42,8 +42,6 @@ crate in the Catalyst workspace.
 
 ### Live replication
 
-Status of this section: proposed, awaiting review by the comms owners.
-
 `comms-e2e replication` measures how a remote player is drawn, with two live clients.
 
 - The reference is the web client: two Chrome windows over WebTransport, on Windows. Two headless
