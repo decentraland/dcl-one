@@ -721,9 +721,20 @@ pub(super) async fn fold(
 /// it was writing.
 pub(super) const REFRESH_TRIES: usize = 3;
 
+/// What [`fold_listing`] did with its listing.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Refold {
+    /// The index is not published, or it moved on every try.
+    Unavailable,
+    /// Events of a window not published yet change the verdict, which is then
+    /// the next fold's to write. Nothing else may close the listing first.
+    LeftToTheFold,
+    Written(u64),
+}
+
 /// The fold of one listing (the refresh route) over every published event of
 /// `venue`, as an incremental fold sees it: only an `open` or `executed`
-/// listing moves. `None` while the index is not published.
+/// listing moves.
 ///
 /// Anybody can ask for a refresh, and overlapping shared locks on the cursor
 /// hold the walk back for as long as they keep coming. So only a refresh that
@@ -734,7 +745,7 @@ pub(super) async fn fold_listing(
     venue: &str,
     listing: uuid::Uuid,
     now: DateTime<Utc>,
-) -> Result<Option<u64>, sqlx::Error> {
+) -> Result<Refold, sqlx::Error> {
     for _ in 0..REFRESH_TRIES {
         let mut tx = pool.begin().await?;
         plan_for_values(&mut tx).await?;
@@ -744,14 +755,14 @@ pub(super) async fn fold_listing(
             .filter(|cursor| chain_walk::fresh_fold_on(cursor, chain.id(), now).is_some())
             .and_then(|cursor| cursor.folded_block)
         else {
-            return Ok(None);
+            return Ok(Refold::Unavailable);
         };
         let bounds = Some((listing, published));
         if changed_verdicts(&mut tx, chain, venue, 0, bounds)
             .await?
             .is_empty()
         {
-            return Ok(Some(0));
+            return Ok(Refold::Written(0));
         }
         lock_listings(&mut tx, &[listing]).await?;
         // Again, now that nobody else can move the listing.
@@ -760,20 +771,20 @@ pub(super) async fn fold_listing(
         // that window changes this one, the listing is the fold's to write.
         let latest = Some((listing, i64::MAX));
         if verdicts != changed_verdicts(&mut tx, chain, venue, 0, latest).await? {
-            return Ok(Some(0));
+            return Ok(Refold::LeftToTheFold);
         }
         let written = apply_verdicts(&mut tx, &verdicts, now.naive_utc()).await?;
         if written == 0 {
-            return Ok(Some(0));
+            return Ok(Refold::Written(0));
         }
         // A rewind cannot withdraw the evidence between this check and the commit.
         if lock_cursor(&mut tx, chain).await? == cursor {
             tx.commit().await?;
-            return Ok(Some(written));
+            return Ok(Refold::Written(written));
         }
         tx.rollback().await?;
     }
-    Ok(None)
+    Ok(Refold::Unavailable)
 }
 
 /// Locks the listings' assets and rows, in the order a cancellation writes
@@ -2606,7 +2617,7 @@ pub(crate) mod tests {
         let refreshed =
             fold_listing(&pool, RentalsChain::Mainnet, &venue, listing, Utc::now()).await;
         assert!(
-            matches!(refreshed, Ok(Some(1))),
+            matches!(refreshed, Ok(Refold::Written(1))),
             "the one-listing fold: {refreshed:?}"
         );
         assert_eq!(status_of(&pool, listing).await.0, "cancelled");

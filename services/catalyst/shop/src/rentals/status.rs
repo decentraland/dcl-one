@@ -341,10 +341,10 @@ pub enum SyncOutcome {
 
 /// The refresh route's status sync of one listing: its own Rentals logs
 /// first (while the rentals index is published), then, if it is still
-/// open, expiry and the asset row the route has just read (`nft`; `None`
-/// when the reader found no such token, which decides nothing). The asset
-/// must have newer LAND evidence than the stored asset time to establish
-/// a transfer, custody change or dissolved estate.
+/// open and not left to the index's fold, expiry and the asset row the route
+/// has just read (`nft`; `None` when the reader found no such token, which
+/// decides nothing). The asset must have newer LAND evidence than the stored
+/// asset time to establish a transfer, custody change or dissolved estate.
 ///
 /// Anybody can ask for it, so it locks the two publication rows only for a
 /// write ([`index::fold_listing`]).
@@ -383,8 +383,10 @@ pub async fn sync_listing(
                 || nft.is_some_and(|asset| asset.land_cursor_updated_at.is_some())
         });
     if let Some(chain) = chain {
-        let Some(written) = index::fold_listing(pool, chain, &venue, id, now).await? else {
-            return Ok(SyncOutcome::RentalsUnavailable);
+        let written = match index::fold_listing(pool, chain, &venue, id, now).await? {
+            index::Refold::Unavailable => return Ok(SyncOutcome::RentalsUnavailable),
+            index::Refold::LeftToTheFold => return Ok(SyncOutcome::Applied),
+            index::Refold::Written(written) => written,
         };
         // The fold commits before the independent LAND checks below, which
         // can return early. Only the served chain's listings feed the map.
@@ -1386,9 +1388,9 @@ mod tests {
         publish_rentals_index(pool).await;
         let revision = publish_land_index(pool, 5).await;
         let unchanged = listing(pool, LAND_REGISTRY_MAINNET, "36", 36).await;
-        // Its rent is gone, but the asset has another open listing.
+        // The log lacks its rent, and the asset has another open listing.
         let refused = listing(pool, LAND_REGISTRY_MAINNET, "37", 37).await;
-        sqlx::query("UPDATE signatures.rentals SET status='executed' WHERE id=$1")
+        sqlx::query("UPDATE signatures.rentals SET status='executed',started_at=timezone('UTC',now()) WHERE id=$1")
             .bind(refused)
             .execute(pool)
             .await
@@ -1441,34 +1443,28 @@ mod tests {
         let pool = &db.pool;
         publish_rentals_index(pool).await;
         let revision = publish_land_index(pool, 5).await;
-        // Published through block 50. (kind, block, listing signature or new nonce)
+        // Published through block 50. (kind, block, listing signature)
         let earlier = ("rented", 40, 200);
-        for (token, events, stored, expected) in [
-            // Rented, or closed by a nonce, in the window.
+        let claimed = |token| vec![earlier, ("rented", 45, token), ("claimed", 60, 0)];
+        for (token, events, stored, expired, expected) in [
+            // Rented in the window.
             (
                 50,
                 vec![earlier, ("rented", 60, 50)],
                 "executed",
+                false,
                 "executed",
             ),
-            (
-                51,
-                vec![earlier, ("asset_index_updated", 60, 1)],
-                "cancelled",
-                "cancelled",
-            ),
-            // Claimed in the window, which is not folded yet.
-            (
-                52,
-                vec![earlier, ("rented", 45, 52), ("claimed", 60, 0)],
-                "open",
-                "open",
-            ),
+            // Claimed in the window, which is not folded yet. No ordinary fold
+            // would correct an expiry written here.
+            (51, claimed(51), "open", false, "open"),
+            (52, claimed(52), "open", true, "open"),
             // An event of the window that changes nothing.
             (
                 53,
                 vec![("rented", 45, 53), ("rented", 60, 201)],
                 "open",
+                false,
                 "executed",
             ),
         ] {
@@ -1476,8 +1472,8 @@ mod tests {
             for (kind, block, n) in events {
                 let signature = (kind == "rented").then(|| format!("0x{}", hex::encode([n; 65])));
                 sqlx::query(
-                    "INSERT INTO shop.rental_event(network,block_number,log_index,block_time,rentals_address,kind,contract_address,token_id,signer,tenant,rental_days,price_per_day,signature,new_index,tx_hash) \
-                     VALUES ('ethereum',$1,$2,1700000000,$3,$4,$5,$2,$6,$7,1,1,$8,$9,'0x01')",
+                    "INSERT INTO shop.rental_event(network,block_number,log_index,block_time,rentals_address,kind,contract_address,token_id,signer,tenant,rental_days,price_per_day,signature,tx_hash) \
+                     VALUES ('ethereum',$1,$2,1700000000,$3,$4,$5,$2,$6,$7,1,1,$8,'0x01')",
                 )
                 .bind(block)
                 .bind(i32::from(token))
@@ -1487,17 +1483,21 @@ mod tests {
                 .bind(LESSOR)
                 .bind(OTHER)
                 .bind(signature)
-                .bind((kind == "asset_index_updated").then_some(i32::from(n)))
                 .execute(pool)
                 .await
                 .unwrap();
             }
-            sqlx::query("UPDATE signatures.rentals SET status=$2::signatures.rental_status,cancel_reason=CASE WHEN $2='cancelled' THEN 'nonce' END WHERE id=$1")
-                .bind(id)
-                .bind(stored)
-                .execute(pool)
-                .await
-                .unwrap();
+            sqlx::query(
+                "UPDATE signatures.rentals SET status=$2::signatures.rental_status WHERE id=$1",
+            )
+            .bind(id)
+            .bind(stored)
+            .execute(pool)
+            .await
+            .unwrap();
+            if expired {
+                expire(pool, id).await;
+            }
             let outcome = sync_listing(pool, id, Some(&parcel(LESSOR, revision)), Utc::now())
                 .await
                 .unwrap();
@@ -1650,6 +1650,42 @@ mod tests {
         sync_listing(pool, id, None, Utc::now()).await.unwrap();
         crate::jobs::assert_no_hint(pool, &mut listener, topic).await;
         drop(listener);
+        db.drop().await;
+    }
+
+    /// A pass that publishes while a refresh writes costs the refresh another
+    /// try, and not its answer.
+    #[tokio::test]
+    async fn a_refresh_decides_again_when_the_cursor_moved_and_is_still_published() {
+        let Some(db) = OwnedDatabase::new("rental_refresh_retry", Schema::Full, 4).await else {
+            return;
+        };
+        let pool = &db.pool;
+        publish_rentals_index(pool).await;
+        raise_asset_nonce(pool, 34).await;
+        for (token, reason) in [(34, index::CANCEL_NONCE), (35, REASON_EXPIRED)] {
+            let id = listing(pool, LAND_REGISTRY_MAINNET, &token.to_string(), token).await;
+            if reason == REASON_EXPIRED {
+                expire(pool, id).await;
+            }
+            let mut pass = pool.begin().await.unwrap();
+            sqlx::query("SELECT 1 FROM shop.chain_cursor WHERE indexer='rentals' FOR UPDATE")
+                .execute(&mut *pass)
+                .await
+                .unwrap();
+            let refreshed = pool.clone();
+            let refresh =
+                tokio::spawn(async move { sync_listing(&refreshed, id, None, Utc::now()).await });
+            wait_for_cursor_lock(pool).await;
+            sqlx::query("UPDATE shop.chain_cursor SET last_block=last_block+1,folded_block=folded_block+1 WHERE indexer='rentals'")
+                .execute(&mut *pass)
+                .await
+                .unwrap();
+            pass.commit().await.unwrap();
+            let outcome = refresh.await.unwrap().unwrap();
+            assert_eq!(outcome, SyncOutcome::Applied, "{reason}");
+            assert_eq!(state_of(pool, id).await, cancelled(reason));
+        }
         db.drop().await;
     }
 
