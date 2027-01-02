@@ -267,6 +267,21 @@ class Routing(unittest.TestCase):
             self.assertTrue(inputs.changed(first, second))
             self.assertTrue(inputs.changed(second, self.tree(path, unrelated)))
 
+    def test_a_table_test_cannot_stop_running_unseen(self):
+        for path, names in inputs.TABLE_TESTS.items():
+            lines = ["#[cfg(test)]\nmod " + name.decode() + ";\n" for name in names]
+            text = "mod other;\n" + "".join(lines)
+            for line in lines:
+                with self.subTest(path=path, line=line):
+                    base = self.tree(path, text)
+                    verify.drift(True)
+                    self.assertFalse(inputs.changed(base, self.tree(path, text + "mod more;\n")))
+                    verify.drift(False)
+                    for gone in ("", "/* " + line + " */\n", line.replace("test", "any()", 1)):
+                        self.assertTrue(inputs.changed(base, self.tree(path, text.replace(line, gone))))
+                        with self.assertRaisesRegex(SystemExit, path):
+                            verify.drift(False)
+
     def test_legacy_trade_scripts_trigger_replay_and_drift(self):
         for script in ("rebind-legacy-catalogue-to-testnet.sql",
                        "rebuild-quarantined-legacy-sepolia-trades.sql"):
@@ -286,12 +301,15 @@ class Routing(unittest.TestCase):
                      inputs.FIXTURES + "estate-execution-7824033.json",
                      inputs.WORKFLOW, inputs.PROOF + "verify.py", inputs.PROOF + "shop/request.json",
                      inputs.CATALYST + "Cargo.lock", inputs.CATALYST + "shop/src/evm/addresses.json",
+                     inputs.CREDITS + "settlement.rs", inputs.CREDITS + "wallet_cases.txt",
+                     inputs.RENTALS + "db.rs", inputs.LAND + "tests/land_cases.txt", *inputs.TABLE_TESTS,
                      *(inputs.MARKET + name for name in ("sale_terms.rs", "sale_reads/seller_evidence.sql",
                        "index_tests/model_replay.rs", "index_tests/reader_cases.txt", "sale_fold/payout_cases.txt"))]:
             self.assertTrue(inputs.selected(path), path)
         for path in ["README.md", "schemas/10_explore.sql", inputs.MARKET + "orders.rs",
                      inputs.FIXTURES + "credits-server@abc/wire/test.json",
                      inputs.FIXTURES + "rentals-graph@abc/source/config/mainnet.json",
+                     inputs.CREDITS + "metrics.rs", inputs.RENTALS + "types.rs",
                      inputs.LAND + "routes.rs", inputs.MARKET + "search/query.rs", inputs.PROOF + "README.md"]:
             self.assertFalse(inputs.selected(path), path)
 

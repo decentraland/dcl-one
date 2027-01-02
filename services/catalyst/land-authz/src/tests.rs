@@ -40,6 +40,8 @@ use super::*;
 use crate::chain_index::rpc::{HEADER_BATCH, Rpc, hex_to_i64};
 use crate::jobs::{JobContext, Jobs};
 
+mod land_cases;
+
 const LAND: &str = LAND_REGISTRY_MAINNET;
 const ESTATE: &str = ESTATE_REGISTRY_MAINNET;
 const ZERO_ADDR: &str = "0x0000000000000000000000000000000000000000";

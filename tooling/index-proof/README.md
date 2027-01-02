@@ -11,7 +11,7 @@ push gets its own concurrency group in both workflows so a later push cannot
 replace its pending run.
 
 Inputs include chain sources, the job fence, lease dispatcher and casts, LAND ingestion and
-publication, Shop market modules (except specified routes and payment
+publication, the Credits and rental files that [the models below](#credits-rentals-land-rights-and-sources) mirror, Shop market modules (except specified routes and payment
 integrations), oracle and replay fixtures, contract addresses, Cargo manifests
 and lockfile, proof sources, checker scripts and the reusable workflow.
 The selector covers the Shop, LAND, account listing and operations schemas.
@@ -305,6 +305,65 @@ Regenerate the fixture after reviewing the accounting model and running
   cd tooling/index-proof
   LEAN_PATH=../../.agent-work/index-proof lean +leanprover/lean4:v4.36.0 --run PayoutCases.lean
 ) > services/catalyst/shop/src/market/sale_fold/payout_cases.txt
+```
+
+## Credits, rentals, LAND rights and sources
+
+These models mirror SQL and Rust by hand. Each file starts with its theorems
+in one sentence each, followed by its assumptions. The theorems speak about
+the model. The case tables tie it to the code: Lean generates a table, and a
+Rust test runs its rows through the production functions, on PostgreSQL where
+they are SQL. Counterexamples show the main weaker rules failing. A model
+without a table is not compared with the code by a test.
+
+Part of these models describes open pull requests. Each file names the part,
+and the last column here names the pull request, until `main` has its code.
+
+| Model | What it proves | Waiting for |
+|---|---|---|
+| [Price.lean](Price.lean) | The price of each use of a signed credit at the share its terms had then, and that the total does not depend on the order in which uses are found when each has a price | #6384, #6414 |
+| [Debt.lean](Debt.lean) | A settlement keeps `balance - held - owed`, so what a wallet owes is what later passes debit | #6384, #6414 |
+| [Wallet.lean](Wallet.lean) | A pledge is granted only within the balance less holds and debts, and the balance never goes below zero. Once the index has read every use up to its block, every use is settled and no headroom is unpaid, the uses cost at most what was topped up, money charged back later included | #6384, #6414 |
+| [WalletPasses.lean](WalletPasses.lean) | No pass of the usage index leaves an unsettled use up to its block out of what it reads, if a use found late is within the last 128 blocks up to the cursor | #6384 |
+| [Rentals.lean](Rentals.lean) | For a listing whose status agrees with the log before a window, the fold of the window writes what a full fold writes, and a refresh leaves that status alone. A rent that the index has yet to reach stays. A listing created during a fold is refused or followed | #6269, #6385, #6399 |
+| [Land.lean](Land.lean) | Incremental and full folds agree with the registries' rule. A replay that no rewind interrupts refuses an answer that leaves out a stored event of the chain. It returns no token to an earlier owner if the stored log outside the replayed blocks matches the chain | #6253 |
+| [Sources.lean](Sources.lean) | A cursor moves only past blocks whose matching logs are stored. A published full history holds every log of the filter its row names, if no release with a smaller filter wrote to it since | #6252, #6271 |
+| [Repairs.lean](Repairs.lean) | A repair of old bids and Estates completes only after every old block was read, and the registry repair only after a log matched each row | #6259, #6268 |
+
+The Rust tests assert these counts, except those of a refresh and a new listing,
+which no test reads yet. A row waits when its inputs need the code of an open
+pull request.
+
+| Table | Rows | Run | Waiting |
+|---|---|---|---|
+| [price_cases.txt](../../services/catalyst/shop/src/credits/price_cases.txt) | 340 | 337 | 3 for #6414 |
+| [wallet_cases.txt](../../services/catalyst/shop/src/credits/wallet_cases.txt), for Wallet, Debt and WalletPasses | 671 | 380 | 289 for #6384, 2 for #6414 |
+| [verdict_cases.txt](../../services/catalyst/shop/src/rentals/verdict_cases.txt), full and incremental folds | 734 | 533 | 201 for #6399 |
+| The same, the log of one listing | 734 | 475 | 259 for #6399 |
+| The same, a refresh, and a new listing | 734 | 0 | 734 for #6385 and for #6269 |
+| [land_cases.txt](../../services/catalyst/land-authz/src/tests/land_cases.txt), folds and rewinds without replays | 311 | 311 | |
+| [archive_marker_cases.txt](../../services/catalyst/shop/src/market/archive_marker_cases.txt), the marker of the bid history | 137 | 137 | |
+
+No test compares the marker of the Estate repair, the registry repair, a
+replay of LAND or anything in Sources with its model.
+
+What they take for granted:
+
+* A node returns every matching log of the blocks it has, on one branch
+  during a batch.
+* The locks and snapshots of PostgreSQL are stated as steps of the models.
+* A credit's value, expiry and contract never change after it is signed. Its
+  share can only rise, and each use has the share of its time.
+* Rental prices, LAND coordinates and mint records, and the marketplace
+  contracts are outside them.
+
+Regenerate a table after reviewing its model and running `--models`:
+
+```sh
+(
+  cd tooling/index-proof
+  LEAN_PATH=../../.agent-work/index-proof lean +leanprover/lean4:v4.36.0 --run WalletCases.lean
+) > services/catalyst/shop/src/credits/wallet_cases.txt
 ```
 
 ## Implementation tests
@@ -627,7 +686,8 @@ assumptions. The model does not establish that an RPC server tells the truth.
 The selector compares the clap declarations and runtime assignments for
 idle backoff, adaptive windows and shared timestamps, so unrelated settings
 edits alone do not trigger a proof run. Each file must declare each switch exactly once
-in the supported form, outside comments. CI exercises the default-off test and the
+in the supported form, outside comments. In the files that declare the tests of the
+tables, only those `mod` lines count. CI exercises the default-off test and the
 Collections test suite in addition to the chain-index tests.
 
 ### Progress, observations and rolling upgrades

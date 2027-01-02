@@ -1,0 +1,671 @@
+pledge	0 - 0 1	insufficient 0
+pledge	0 - 0 2	insufficient 0
+pledge	0 - 10 1	insufficient 0
+pledge	0 - 10 2	insufficient 0
+pledge	0 - 100 1	insufficient 0
+pledge	0 - 100 2	insufficient 0
+pledge	0 100 0 1	insufficient 0
+pledge	0 100 0 2	insufficient 0
+pledge	0 100 10 1	insufficient 0
+pledge	0 100 10 2	insufficient 0
+pledge	0 100 100 1	insufficient 0
+pledge	0 100 100 2	insufficient 0
+pledge	0 150,55 0 1	insufficient 0
+pledge	0 150,55 0 2	insufficient 0
+pledge	0 150,55 10 1	insufficient 0
+pledge	0 150,55 10 2	insufficient 0
+pledge	0 150,55 100 1	insufficient 0
+pledge	0 150,55 100 2	insufficient 0
+pledge	0 10,10,10,10,10,10,10,10,10 0 1	insufficient 0
+pledge	0 10,10,10,10,10,10,10,10,10 0 2	insufficient 0
+pledge	0 10,10,10,10,10,10,10,10,10 10 1	insufficient 0
+pledge	0 10,10,10,10,10,10,10,10,10 10 2	insufficient 0
+pledge	0 10,10,10,10,10,10,10,10,10 100 1	insufficient 0
+pledge	0 10,10,10,10,10,10,10,10,10 100 2	insufficient 0
+pledge	0 10,10,10,10,10,10,10,10,10,10 0 1	live 0
+pledge	0 10,10,10,10,10,10,10,10,10,10 0 2	live 0
+pledge	0 10,10,10,10,10,10,10,10,10,10 10 1	live 0
+pledge	0 10,10,10,10,10,10,10,10,10,10 10 2	live 0
+pledge	0 10,10,10,10,10,10,10,10,10,10 100 1	live 0
+pledge	0 10,10,10,10,10,10,10,10,10,10 100 2	live 0
+pledge	100 - 0 1	granted
+pledge	100 - 0 100	granted
+pledge	100 - 0 101	insufficient 100
+pledge	100 - 10 1	granted
+pledge	100 - 10 90	granted
+pledge	100 - 10 91	insufficient 90
+pledge	100 - 100 1	insufficient 0
+pledge	100 - 100 2	insufficient 0
+pledge	100 100 0 1	insufficient 0
+pledge	100 100 0 2	insufficient 0
+pledge	100 100 10 1	insufficient 0
+pledge	100 100 10 2	insufficient 0
+pledge	100 100 100 1	insufficient 0
+pledge	100 100 100 2	insufficient 0
+pledge	100 150,55 0 1	insufficient 0
+pledge	100 150,55 0 2	insufficient 0
+pledge	100 150,55 10 1	insufficient 0
+pledge	100 150,55 10 2	insufficient 0
+pledge	100 150,55 100 1	insufficient 0
+pledge	100 150,55 100 2	insufficient 0
+pledge	100 10,10,10,10,10,10,10,10,10 0 1	granted
+pledge	100 10,10,10,10,10,10,10,10,10 0 10	granted
+pledge	100 10,10,10,10,10,10,10,10,10 0 11	insufficient 10
+pledge	100 10,10,10,10,10,10,10,10,10 10 1	insufficient 0
+pledge	100 10,10,10,10,10,10,10,10,10 10 2	insufficient 0
+pledge	100 10,10,10,10,10,10,10,10,10 100 1	insufficient 0
+pledge	100 10,10,10,10,10,10,10,10,10 100 2	insufficient 0
+pledge	100 10,10,10,10,10,10,10,10,10,10 0 1	live 0
+pledge	100 10,10,10,10,10,10,10,10,10,10 0 2	live 0
+pledge	100 10,10,10,10,10,10,10,10,10,10 10 1	live 0
+pledge	100 10,10,10,10,10,10,10,10,10,10 10 2	live 0
+pledge	100 10,10,10,10,10,10,10,10,10,10 100 1	live 0
+pledge	100 10,10,10,10,10,10,10,10,10,10 100 2	live 0
+pledge	305 - 0 1	granted
+pledge	305 - 0 305	granted
+pledge	305 - 0 306	insufficient 305
+pledge	305 - 10 1	granted
+pledge	305 - 10 295	granted
+pledge	305 - 10 296	insufficient 295
+pledge	305 - 100 1	granted
+pledge	305 - 100 205	granted
+pledge	305 - 100 206	insufficient 205
+pledge	305 100 0 1	granted
+pledge	305 100 0 205	granted
+pledge	305 100 0 206	insufficient 205
+pledge	305 100 10 1	granted
+pledge	305 100 10 195	granted
+pledge	305 100 10 196	insufficient 195
+pledge	305 100 100 1	granted
+pledge	305 100 100 105	granted
+pledge	305 100 100 106	insufficient 105
+pledge	305 150,55 0 1	granted
+pledge	305 150,55 0 100	granted
+pledge	305 150,55 0 101	insufficient 100
+pledge	305 150,55 10 1	granted
+pledge	305 150,55 10 90	granted
+pledge	305 150,55 10 91	insufficient 90
+pledge	305 150,55 100 1	insufficient 0
+pledge	305 150,55 100 2	insufficient 0
+pledge	305 10,10,10,10,10,10,10,10,10 0 1	granted
+pledge	305 10,10,10,10,10,10,10,10,10 0 215	granted
+pledge	305 10,10,10,10,10,10,10,10,10 0 216	insufficient 215
+pledge	305 10,10,10,10,10,10,10,10,10 10 1	granted
+pledge	305 10,10,10,10,10,10,10,10,10 10 205	granted
+pledge	305 10,10,10,10,10,10,10,10,10 10 206	insufficient 205
+pledge	305 10,10,10,10,10,10,10,10,10 100 1	granted
+pledge	305 10,10,10,10,10,10,10,10,10 100 115	granted
+pledge	305 10,10,10,10,10,10,10,10,10 100 116	insufficient 115
+pledge	305 10,10,10,10,10,10,10,10,10,10 0 1	live 205
+pledge	305 10,10,10,10,10,10,10,10,10,10 0 205	live 205
+pledge	305 10,10,10,10,10,10,10,10,10,10 0 206	live 205
+pledge	305 10,10,10,10,10,10,10,10,10,10 10 1	live 195
+pledge	305 10,10,10,10,10,10,10,10,10,10 10 195	live 195
+pledge	305 10,10,10,10,10,10,10,10,10,10 10 196	live 195
+pledge	305 10,10,10,10,10,10,10,10,10,10 100 1	live 105
+pledge	305 10,10,10,10,10,10,10,10,10,10 100 105	live 105
+pledge	305 10,10,10,10,10,10,10,10,10,10 100 106	live 105
+sweep	100 - 99 own authorized no no	authorized
+sweep	100 - 99 own authorized yes no	authorized
+sweep	100 - 99 none authorized no no	authorized
+sweep	100 - 99 none authorized yes no	authorized
+sweep	100 - 99 other authorized no no	authorized
+sweep	100 - 99 other authorized yes no	authorized
+sweep	100 - 99 own authorized no yes	authorized
+sweep	100 - 99 own retired no no	retired
+sweep	100 - 99 own retired yes no	retired
+sweep	100 - 99 none retired no no	retired
+sweep	100 - 99 none retired yes no	retired
+sweep	100 - 99 other retired no no	retired
+sweep	100 - 99 other retired yes no	retired
+sweep	100 - 99 own retired no yes	retired
+sweep	100 - 100 own authorized no no	authorized
+sweep	100 - 100 own authorized yes no	released
+sweep	100 - 100 none authorized no no	authorized
+sweep	100 - 100 none authorized yes no	released
+sweep	100 - 100 other authorized no no	authorized
+sweep	100 - 100 other authorized yes no	released
+sweep	100 - 100 own authorized no yes	authorized
+sweep	100 - 100 own retired no no	retired
+sweep	100 - 100 own retired yes no	released
+sweep	100 - 100 none retired no no	retired
+sweep	100 - 100 none retired yes no	released
+sweep	100 - 100 other retired no no	retired
+sweep	100 - 100 other retired yes no	released
+sweep	100 - 100 own retired no yes	retired
+sweep	100 - 101 own authorized no no	authorized
+sweep	100 - 101 own authorized yes no	released
+sweep	100 - 101 none authorized no no	authorized
+sweep	100 - 101 none authorized yes no	released
+sweep	100 - 101 other authorized no no	authorized
+sweep	100 - 101 other authorized yes no	released
+sweep	100 - 101 own authorized no yes	authorized
+sweep	100 - 101 own retired no no	retired
+sweep	100 - 101 own retired yes no	released
+sweep	100 - 101 none retired no no	retired
+sweep	100 - 101 none retired yes no	released
+sweep	100 - 101 other retired no no	retired
+sweep	100 - 101 other retired yes no	released
+sweep	100 - 101 own retired no yes	retired
+sweep	100 99 99 own authorized no no	authorized
+sweep	100 99 99 own authorized yes no	authorized
+sweep	100 99 99 none authorized no no	authorized
+sweep	100 99 99 none authorized yes no	authorized
+sweep	100 99 99 other authorized no no	authorized
+sweep	100 99 99 other authorized yes no	authorized
+sweep	100 99 99 own authorized no yes	authorized
+sweep	100 99 99 own retired no no	retired
+sweep	100 99 99 own retired yes no	retired
+sweep	100 99 99 none retired no no	retired
+sweep	100 99 99 none retired yes no	retired
+sweep	100 99 99 other retired no no	retired
+sweep	100 99 99 other retired yes no	retired
+sweep	100 99 99 own retired no yes	retired
+sweep	100 99 100 own authorized no no	authorized
+sweep	100 99 100 own authorized yes no	released
+sweep	100 99 100 none authorized no no	authorized
+sweep	100 99 100 none authorized yes no	released
+sweep	100 99 100 other authorized no no	authorized
+sweep	100 99 100 other authorized yes no	released
+sweep	100 99 100 own authorized no yes	authorized
+sweep	100 99 100 own retired no no	retired
+sweep	100 99 100 own retired yes no	released
+sweep	100 99 100 none retired no no	retired
+sweep	100 99 100 none retired yes no	released
+sweep	100 99 100 other retired no no	retired
+sweep	100 99 100 other retired yes no	released
+sweep	100 99 100 own retired no yes	retired
+sweep	100 99 101 own authorized no no	authorized
+sweep	100 99 101 own authorized yes no	released
+sweep	100 99 101 none authorized no no	authorized
+sweep	100 99 101 none authorized yes no	released
+sweep	100 99 101 other authorized no no	authorized
+sweep	100 99 101 other authorized yes no	released
+sweep	100 99 101 own authorized no yes	authorized
+sweep	100 99 101 own retired no no	retired
+sweep	100 99 101 own retired yes no	released
+sweep	100 99 101 none retired no no	retired
+sweep	100 99 101 none retired yes no	released
+sweep	100 99 101 other retired no no	retired
+sweep	100 99 101 other retired yes no	released
+sweep	100 99 101 own retired no yes	retired
+sweep	100 100 99 own authorized no no	authorized
+sweep	100 100 99 own authorized yes no	authorized
+sweep	100 100 99 none authorized no no	authorized
+sweep	100 100 99 none authorized yes no	authorized
+sweep	100 100 99 other authorized no no	authorized
+sweep	100 100 99 other authorized yes no	authorized
+sweep	100 100 99 own authorized no yes	authorized
+sweep	100 100 99 own retired no no	retired
+sweep	100 100 99 own retired yes no	retired
+sweep	100 100 99 none retired no no	retired
+sweep	100 100 99 none retired yes no	retired
+sweep	100 100 99 other retired no no	retired
+sweep	100 100 99 other retired yes no	retired
+sweep	100 100 99 own retired no yes	retired
+sweep	100 100 100 own authorized no no	expired
+sweep	100 100 100 own authorized yes no	released
+sweep	100 100 100 none authorized no no	expired
+sweep	100 100 100 none authorized yes no	released
+sweep	100 100 100 other authorized no no	authorized
+sweep	100 100 100 other authorized yes no	released
+sweep	100 100 100 own authorized no yes	authorized
+sweep	100 100 100 own retired no no	released
+sweep	100 100 100 own retired yes no	released
+sweep	100 100 100 none retired no no	released
+sweep	100 100 100 none retired yes no	released
+sweep	100 100 100 other retired no no	retired
+sweep	100 100 100 other retired yes no	released
+sweep	100 100 100 own retired no yes	retired
+sweep	100 100 101 own authorized no no	expired
+sweep	100 100 101 own authorized yes no	released
+sweep	100 100 101 none authorized no no	expired
+sweep	100 100 101 none authorized yes no	released
+sweep	100 100 101 other authorized no no	authorized
+sweep	100 100 101 other authorized yes no	released
+sweep	100 100 101 own authorized no yes	authorized
+sweep	100 100 101 own retired no no	released
+sweep	100 100 101 own retired yes no	released
+sweep	100 100 101 none retired no no	released
+sweep	100 100 101 none retired yes no	released
+sweep	100 100 101 other retired no no	retired
+sweep	100 100 101 other retired yes no	released
+sweep	100 100 101 own retired no yes	retired
+sweep	100 101 99 own authorized no no	authorized
+sweep	100 101 99 own authorized yes no	authorized
+sweep	100 101 99 none authorized no no	authorized
+sweep	100 101 99 none authorized yes no	authorized
+sweep	100 101 99 other authorized no no	authorized
+sweep	100 101 99 other authorized yes no	authorized
+sweep	100 101 99 own authorized no yes	authorized
+sweep	100 101 99 own retired no no	retired
+sweep	100 101 99 own retired yes no	retired
+sweep	100 101 99 none retired no no	retired
+sweep	100 101 99 none retired yes no	retired
+sweep	100 101 99 other retired no no	retired
+sweep	100 101 99 other retired yes no	retired
+sweep	100 101 99 own retired no yes	retired
+sweep	100 101 100 own authorized no no	expired
+sweep	100 101 100 own authorized yes no	released
+sweep	100 101 100 none authorized no no	expired
+sweep	100 101 100 none authorized yes no	released
+sweep	100 101 100 other authorized no no	authorized
+sweep	100 101 100 other authorized yes no	released
+sweep	100 101 100 own authorized no yes	authorized
+sweep	100 101 100 own retired no no	released
+sweep	100 101 100 own retired yes no	released
+sweep	100 101 100 none retired no no	released
+sweep	100 101 100 none retired yes no	released
+sweep	100 101 100 other retired no no	retired
+sweep	100 101 100 other retired yes no	released
+sweep	100 101 100 own retired no yes	retired
+sweep	100 101 101 own authorized no no	expired
+sweep	100 101 101 own authorized yes no	released
+sweep	100 101 101 none authorized no no	expired
+sweep	100 101 101 none authorized yes no	released
+sweep	100 101 101 other authorized no no	authorized
+sweep	100 101 101 other authorized yes no	released
+sweep	100 101 101 own authorized no yes	authorized
+sweep	100 101 101 own retired no no	released
+sweep	100 101 101 own retired yes no	released
+sweep	100 101 101 none retired no no	released
+sweep	100 101 101 none retired yes no	released
+sweep	100 101 101 other retired no no	retired
+sweep	100 101 101 other retired yes no	released
+sweep	100 101 101 own retired no yes	retired
+sweep	100 101 101 unindexed authorized no no	authorized
+sweep	100 101 101 unindexed authorized yes no	released
+sweep	100 101 101 unfolded authorized no no	authorized
+sweep	100 101 101 unfolded authorized yes no	released
+sweep	100 101 101 unindexed retired no no	retired
+sweep	100 101 101 unindexed retired yes no	released
+sweep	100 101 101 unfolded retired no no	retired
+sweep	100 101 101 unfolded retired yes no	released
+sweep	100 101 101 own consumed no no	consumed
+sweep	100 101 101 own expired no no	expired
+sweep	100 101 101 own released no no	released
+settle	0 0 authorized 100 0	refused authorized 0
+settle	49 0 authorized 100 0	refused authorized 49
+settle	50 0 authorized 100 0	refused authorized 50
+settle	99 0 authorized 100 0	refused authorized 99
+settle	100 0 authorized 100 0	100 0 consumed 0
+settle	149 0 authorized 100 0	100 0 consumed 49
+settle	150 0 authorized 100 0	100 0 consumed 50
+settle	29 0 authorized 100 30	refused authorized 29
+settle	30 0 authorized 100 30	refused authorized 30
+settle	79 0 authorized 100 30	refused authorized 79
+settle	80 0 authorized 100 30	refused authorized 80
+settle	99 0 authorized 100 30	refused authorized 99
+settle	100 0 authorized 100 30	100 30 consumed 0
+settle	129 0 authorized 100 30	100 30 consumed 29
+settle	130 0 authorized 100 30	130 0 consumed 0
+settle	149 0 authorized 100 30	130 0 consumed 19
+settle	150 0 authorized 100 30	130 0 consumed 20
+settle	179 0 authorized 100 30	130 0 consumed 49
+settle	180 0 authorized 100 30	130 0 consumed 50
+settle	0 50 authorized 100 0	refused authorized 0
+settle	49 50 authorized 100 0	refused authorized 49
+settle	50 50 authorized 100 0	refused authorized 50
+settle	99 50 authorized 100 0	refused authorized 99
+settle	100 50 authorized 100 0	100 0 consumed 0
+settle	149 50 authorized 100 0	100 0 consumed 49
+settle	150 50 authorized 100 0	100 0 consumed 50
+settle	29 50 authorized 100 30	refused authorized 29
+settle	30 50 authorized 100 30	refused authorized 30
+settle	79 50 authorized 100 30	refused authorized 79
+settle	80 50 authorized 100 30	refused authorized 80
+settle	99 50 authorized 100 30	refused authorized 99
+settle	100 50 authorized 100 30	100 30 consumed 0
+settle	129 50 authorized 100 30	100 30 consumed 29
+settle	130 50 authorized 100 30	100 30 consumed 30
+settle	149 50 authorized 100 30	100 30 consumed 49
+settle	150 50 authorized 100 30	100 30 consumed 50
+settle	179 50 authorized 100 30	100 30 consumed 79
+settle	180 50 authorized 100 30	130 0 consumed 50
+settle	0 0 retired 100 0	refused retired 0
+settle	49 0 retired 100 0	refused retired 49
+settle	50 0 retired 100 0	refused retired 50
+settle	99 0 retired 100 0	refused retired 99
+settle	100 0 retired 100 0	100 0 consumed 0
+settle	149 0 retired 100 0	100 0 consumed 49
+settle	150 0 retired 100 0	100 0 consumed 50
+settle	29 0 retired 100 30	refused retired 29
+settle	30 0 retired 100 30	refused retired 30
+settle	79 0 retired 100 30	refused retired 79
+settle	80 0 retired 100 30	refused retired 80
+settle	99 0 retired 100 30	refused retired 99
+settle	100 0 retired 100 30	100 30 consumed 0
+settle	129 0 retired 100 30	100 30 consumed 29
+settle	130 0 retired 100 30	130 0 consumed 0
+settle	149 0 retired 100 30	130 0 consumed 19
+settle	150 0 retired 100 30	130 0 consumed 20
+settle	179 0 retired 100 30	130 0 consumed 49
+settle	180 0 retired 100 30	130 0 consumed 50
+settle	0 50 retired 100 0	refused retired 0
+settle	49 50 retired 100 0	refused retired 49
+settle	50 50 retired 100 0	refused retired 50
+settle	99 50 retired 100 0	refused retired 99
+settle	100 50 retired 100 0	100 0 consumed 0
+settle	149 50 retired 100 0	100 0 consumed 49
+settle	150 50 retired 100 0	100 0 consumed 50
+settle	29 50 retired 100 30	refused retired 29
+settle	30 50 retired 100 30	refused retired 30
+settle	79 50 retired 100 30	refused retired 79
+settle	80 50 retired 100 30	refused retired 80
+settle	99 50 retired 100 30	refused retired 99
+settle	100 50 retired 100 30	100 30 consumed 0
+settle	129 50 retired 100 30	100 30 consumed 29
+settle	130 50 retired 100 30	100 30 consumed 30
+settle	149 50 retired 100 30	100 30 consumed 49
+settle	150 50 retired 100 30	100 30 consumed 50
+settle	179 50 retired 100 30	100 30 consumed 79
+settle	180 50 retired 100 30	130 0 consumed 50
+settle	0 0 expired 100 0	refused expired 0
+settle	49 0 expired 100 0	refused expired 49
+settle	50 0 expired 100 0	refused expired 50
+settle	99 0 expired 100 0	refused expired 99
+settle	100 0 expired 100 0	100 0 consumed 0
+settle	149 0 expired 100 0	100 0 consumed 49
+settle	150 0 expired 100 0	100 0 consumed 50
+settle	29 0 expired 100 30	refused expired 29
+settle	30 0 expired 100 30	refused expired 30
+settle	79 0 expired 100 30	refused expired 79
+settle	80 0 expired 100 30	refused expired 80
+settle	99 0 expired 100 30	refused expired 99
+settle	100 0 expired 100 30	100 30 consumed 0
+settle	129 0 expired 100 30	100 30 consumed 29
+settle	130 0 expired 100 30	130 0 consumed 0
+settle	149 0 expired 100 30	130 0 consumed 19
+settle	150 0 expired 100 30	130 0 consumed 20
+settle	179 0 expired 100 30	130 0 consumed 49
+settle	180 0 expired 100 30	130 0 consumed 50
+settle	0 50 expired 100 0	refused expired 0
+settle	49 50 expired 100 0	refused expired 49
+settle	50 50 expired 100 0	refused expired 50
+settle	99 50 expired 100 0	refused expired 99
+settle	100 50 expired 100 0	refused expired 100
+settle	149 50 expired 100 0	refused expired 149
+settle	150 50 expired 100 0	100 0 consumed 50
+settle	29 50 expired 100 30	refused expired 29
+settle	30 50 expired 100 30	refused expired 30
+settle	79 50 expired 100 30	refused expired 79
+settle	80 50 expired 100 30	refused expired 80
+settle	99 50 expired 100 30	refused expired 99
+settle	100 50 expired 100 30	refused expired 100
+settle	129 50 expired 100 30	refused expired 129
+settle	130 50 expired 100 30	refused expired 130
+settle	149 50 expired 100 30	refused expired 149
+settle	150 50 expired 100 30	100 30 consumed 50
+settle	179 50 expired 100 30	100 30 consumed 79
+settle	180 50 expired 100 30	130 0 consumed 50
+settle	0 0 released 100 0	refused released 0
+settle	49 0 released 100 0	refused released 49
+settle	50 0 released 100 0	refused released 50
+settle	99 0 released 100 0	refused released 99
+settle	100 0 released 100 0	100 0 consumed 0
+settle	149 0 released 100 0	100 0 consumed 49
+settle	150 0 released 100 0	100 0 consumed 50
+settle	29 0 released 100 30	refused released 29
+settle	30 0 released 100 30	refused released 30
+settle	79 0 released 100 30	refused released 79
+settle	80 0 released 100 30	refused released 80
+settle	99 0 released 100 30	refused released 99
+settle	100 0 released 100 30	100 30 consumed 0
+settle	129 0 released 100 30	100 30 consumed 29
+settle	130 0 released 100 30	130 0 consumed 0
+settle	149 0 released 100 30	130 0 consumed 19
+settle	150 0 released 100 30	130 0 consumed 20
+settle	179 0 released 100 30	130 0 consumed 49
+settle	180 0 released 100 30	130 0 consumed 50
+settle	0 50 released 100 0	refused released 0
+settle	49 50 released 100 0	refused released 49
+settle	50 50 released 100 0	refused released 50
+settle	99 50 released 100 0	refused released 99
+settle	100 50 released 100 0	refused released 100
+settle	149 50 released 100 0	refused released 149
+settle	150 50 released 100 0	100 0 consumed 50
+settle	29 50 released 100 30	refused released 29
+settle	30 50 released 100 30	refused released 30
+settle	79 50 released 100 30	refused released 79
+settle	80 50 released 100 30	refused released 80
+settle	99 50 released 100 30	refused released 99
+settle	100 50 released 100 30	refused released 100
+settle	129 50 released 100 30	refused released 129
+settle	130 50 released 100 30	refused released 130
+settle	149 50 released 100 30	refused released 149
+settle	150 50 released 100 30	100 30 consumed 50
+settle	179 50 released 100 30	100 30 consumed 79
+settle	180 50 released 100 30	130 0 consumed 50
+settle	0 0 consumed 100 0	0 0 consumed 0
+settle	49 0 consumed 100 0	0 0 consumed 49
+settle	50 0 consumed 100 0	0 0 consumed 50
+settle	99 0 consumed 100 0	0 0 consumed 99
+settle	100 0 consumed 100 0	0 0 consumed 100
+settle	149 0 consumed 100 0	0 0 consumed 149
+settle	150 0 consumed 100 0	0 0 consumed 150
+settle	29 0 consumed 100 30	refused consumed 29
+settle	30 0 consumed 100 30	30 0 consumed 0
+settle	79 0 consumed 100 30	30 0 consumed 49
+settle	80 0 consumed 100 30	30 0 consumed 50
+settle	99 0 consumed 100 30	30 0 consumed 69
+settle	100 0 consumed 100 30	30 0 consumed 70
+settle	129 0 consumed 100 30	30 0 consumed 99
+settle	130 0 consumed 100 30	30 0 consumed 100
+settle	149 0 consumed 100 30	30 0 consumed 119
+settle	150 0 consumed 100 30	30 0 consumed 120
+settle	179 0 consumed 100 30	30 0 consumed 149
+settle	180 0 consumed 100 30	30 0 consumed 150
+settle	0 50 consumed 100 0	0 0 consumed 0
+settle	49 50 consumed 100 0	0 0 consumed 49
+settle	50 50 consumed 100 0	0 0 consumed 50
+settle	99 50 consumed 100 0	0 0 consumed 99
+settle	100 50 consumed 100 0	0 0 consumed 100
+settle	149 50 consumed 100 0	0 0 consumed 149
+settle	150 50 consumed 100 0	0 0 consumed 150
+settle	29 50 consumed 100 30	refused consumed 29
+settle	30 50 consumed 100 30	refused consumed 30
+settle	79 50 consumed 100 30	refused consumed 79
+settle	80 50 consumed 100 30	30 0 consumed 50
+settle	99 50 consumed 100 30	30 0 consumed 69
+settle	100 50 consumed 100 30	30 0 consumed 70
+settle	129 50 consumed 100 30	30 0 consumed 99
+settle	130 50 consumed 100 30	30 0 consumed 100
+settle	149 50 consumed 100 30	30 0 consumed 119
+settle	150 50 consumed 100 30	30 0 consumed 120
+settle	179 50 consumed 100 30	30 0 consumed 149
+settle	180 50 consumed 100 30	30 0 consumed 150
+pass	1000 0:2000 0:2000 0:2100 0:4000	1,1,1,1 1
+pass	1000 0:2000 1:2100 0:4000 1:4010	1,1,1,1 1
+pass	1000 0:2000 r0 0:4000	1,1 1
+pass	1000 0:2000 o2100 0:4000	1,1 1
+pass	1000 o2000 0:2100 o4000 0:4000	1,1 1
+pass	1000 0:2000 0:1950 0:2100	1,1,1 1
+pass	1000 0:2000 1:1880 0:2100 1:2100	1,1,1,1 1
+pass	1000 0:2000 +1950 0:2100 0:4000	1,2,2 2
+pass	1000 0:2000 0:1880 0:2100 r0 0:2100	1,1,1,1 1
+pass	1000 0:2000 1:2000 +1873 1:2100 0:4000	1,1,2,2 2
+pass	1000 0:2000 0:1871 0:2100	1,1,1 1
+pass	1000 0:2000 1:1871 1:2100	1,1,1 1
+pass	1872 0:2000 0:2000 0:2100 0:4000	1,1,1,1 1
+pass	1872 0:2000 1:2100 0:4000 1:4010	1,1,1,1 1
+pass	1872 0:2000 r0 0:4000	1,1 1
+pass	1872 0:2000 o2100 0:4000	1,1 1
+pass	1872 o2000 0:2100 o4000 0:4000	1,1 1
+pass	1872 0:2000 0:1950 0:2100	1,1,1 1
+pass	1872 0:2000 1:1880 0:2100 1:2100	1,1,1,1 1
+pass	1872 0:2000 +1950 0:2100 0:4000	1,2,2 2
+pass	1872 0:2000 0:1880 0:2100 r0 0:2100	1,1,1,1 1
+pass	1872 0:2000 1:2000 +1873 1:2100 0:4000	1,1,2,2 2
+pass	1872 0:2000 0:1871 0:2100	1,0,1 1
+pass	1872 0:2000 1:1871 1:2100	1,0,1 1
+pass	1000,1872,1873 0:2000 0:2000 0:2100 0:4000	3,3,3,3 3
+pass	1000,1872,1873 0:2000 1:2100 0:4000 1:4010	3,3,3,3 3
+pass	1000,1872,1873 0:2000 r0 0:4000	3,3 3
+pass	1000,1872,1873 0:2000 o2100 0:4000	3,3 3
+pass	1000,1872,1873 o2000 0:2100 o4000 0:4000	3,3 3
+pass	1000,1872,1873 0:2000 0:1950 0:2100	3,3,3 3
+pass	1000,1872,1873 0:2000 1:1880 0:2100 1:2100	3,3,3,3 3
+pass	1000,1872,1873 0:2000 +1950 0:2100 0:4000	3,4,4 4
+pass	1000,1872,1873 0:2000 0:1880 0:2100 r0 0:2100	3,3,3,3 3
+pass	1000,1872,1873 0:2000 1:2000 +1873 1:2100 0:4000	3,3,4,4 4
+pass	1000,1872,1873 0:2000 0:1871 0:2100	3,1,3 3
+pass	1000,1872,1873 0:2000 1:1871 1:2100	3,1,3 3
+pass	1999,2000,2001 0:2000 0:2000 0:2100 0:4000	2,2,3,3 3
+pass	1999,2000,2001 0:2000 1:2100 0:4000 1:4010	2,3,3,3 3
+pass	1999,2000,2001 0:2000 r0 0:4000	2,3 3
+pass	1999,2000,2001 0:2000 o2100 0:4000	2,3 3
+pass	1999,2000,2001 o2000 0:2100 o4000 0:4000	3,3 3
+pass	1999,2000,2001 0:2000 0:1950 0:2100	2,0,3 3
+pass	1999,2000,2001 0:2000 1:1880 0:2100 1:2100	2,0,3,3 3
+pass	1999,2000,2001 0:2000 +1950 0:2100 0:4000	2,4,4 4
+pass	1999,2000,2001 0:2000 0:1880 0:2100 r0 0:2100	2,0,3,3 3
+pass	1999,2000,2001 0:2000 1:2000 +1873 1:2100 0:4000	2,2,4,4 4
+pass	1999,2000,2001 0:2000 0:1871 0:2100	2,0,3 3
+pass	1999,2000,2001 0:2000 1:1871 1:2100	2,0,3 3
+pass	1900,3999 0:2000 0:2000 0:2100 0:4000	1,1,1,2 2
+pass	1900,3999 0:2000 1:2100 0:4000 1:4010	1,1,2,2 2
+pass	1900,3999 0:2000 r0 0:4000	1,2 2
+pass	1900,3999 0:2000 o2100 0:4000	1,2 2
+pass	1900,3999 o2000 0:2100 o4000 0:4000	1,2 2
+pass	1900,3999 0:2000 0:1950 0:2100	1,1,1 2
+pass	1900,3999 0:2000 1:1880 0:2100 1:2100	1,0,1,1 2
+pass	1900,3999 0:2000 +1950 0:2100 0:4000	1,2,3 3
+pass	1900,3999 0:2000 0:1880 0:2100 r0 0:2100	1,0,1,1 2
+pass	1900,3999 0:2000 1:2000 +1873 1:2100 0:4000	1,1,2,3 3
+pass	1900,3999 0:2000 0:1871 0:2100	1,0,1 2
+pass	1900,3999 0:2000 1:1871 1:2100	1,0,1 2
+wallet	top:100 pledge:100:50 pledge:50:90 fold:200 sweep:200 settle top:100 settle	200 expired 0 0 0 no
+wallet	top:100 pledge:100:50 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	200 expired 0 0 0 no
+wallet	top:100 pledge:100:50 back:100 pledge:50:90 fold:200 sweep:200 settle top:100 settle	100 expired 0 0 0 yes
+wallet	top:100 pledge:100:50 back:100 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	100 expired 0 0 0 yes
+wallet	top:100 pledge:100:50 use:0:20:5 pledge:50:90 fold:200 sweep:200 settle top:100 settle	100 consumed 0 0 0 no
+wallet	top:100 pledge:100:50 use:0:20:5 pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	70 consumed 0 0 0 no
+wallet	top:100 pledge:100:50 use:0:20:5 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	100 consumed 0 0 0 no
+wallet	top:100 pledge:100:50 use:0:20:5 settle pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	70 consumed 0 0 0 no
+wallet	top:100 pledge:100:50 use:0:20:5 back:100 pledge:50:90 fold:200 sweep:200 settle top:100 settle	0 consumed 0 0 0 yes
+wallet	top:100 pledge:100:50 use:0:20:5 back:100 pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	0 consumed 0 30 0 yes
+wallet	top:100 pledge:100:50 use:0:20:5 back:100 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	0 consumed 0 0 0 yes
+wallet	top:100 pledge:100:50 use:0:20:5 back:100 settle pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	0 consumed 0 30 0 yes
+wallet	top:100 pledge:100:50 use:0:20:13 pledge:50:90 fold:200 sweep:200 settle top:100 settle	70 consumed 0 0 0 no
+wallet	top:100 pledge:100:50 use:0:20:13 pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	40 consumed 0 0 0 no
+wallet	top:100 pledge:100:50 use:0:20:13 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	70 consumed 0 0 0 no
+wallet	top:100 pledge:100:50 use:0:20:13 settle pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	40 consumed 0 0 0 no
+wallet	top:100 pledge:100:50 use:0:20:13 back:100 pledge:50:90 fold:200 sweep:200 settle top:100 settle	0 consumed 0 30 30 yes
+wallet	top:100 pledge:100:50 use:0:20:13 back:100 pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	0 consumed 0 60 30 yes
+wallet	top:100 pledge:100:50 use:0:20:13 back:100 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	0 consumed 0 30 30 yes
+wallet	top:100 pledge:100:50 use:0:20:13 back:100 settle pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	0 consumed 0 60 30 yes
+wallet	top:100 pledge:100:50 cancel:0 pledge:50:90 fold:200 sweep:200 settle top:100 settle	200 released 0 0 0 no
+wallet	top:100 pledge:100:50 cancel:0 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	200 released 0 0 0 no
+wallet	top:100 pledge:100:50 cancel:0 back:100 pledge:50:90 fold:200 sweep:200 settle top:100 settle	100 released 0 0 0 yes
+wallet	top:100 pledge:100:50 cancel:0 back:100 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	100 released 0 0 0 yes
+wallet	top:100 pledge:100:50 cancel:0 use:0:20:5 pledge:50:90 fold:200 sweep:200 settle top:100 settle	100 consumed 0 0 0 no
+wallet	top:100 pledge:100:50 cancel:0 use:0:20:5 pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	70 consumed 0 0 0 no
+wallet	top:100 pledge:100:50 cancel:0 use:0:20:5 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	100 consumed 0 0 0 no
+wallet	top:100 pledge:100:50 cancel:0 use:0:20:5 settle pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	70 consumed 0 0 0 no
+wallet	top:100 pledge:100:50 cancel:0 use:0:20:5 back:100 pledge:50:90 fold:200 sweep:200 settle top:100 settle	0 consumed 0 0 0 yes
+wallet	top:100 pledge:100:50 cancel:0 use:0:20:5 back:100 pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	0 consumed 0 30 0 yes
+wallet	top:100 pledge:100:50 cancel:0 use:0:20:5 back:100 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	0 consumed 0 0 0 yes
+wallet	top:100 pledge:100:50 cancel:0 use:0:20:5 back:100 settle pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	0 consumed 0 30 0 yes
+wallet	top:100 pledge:100:50 cancel:0 use:0:20:13 pledge:50:90 fold:200 sweep:200 settle top:100 settle	70 consumed 0 0 0 no
+wallet	top:100 pledge:100:50 cancel:0 use:0:20:13 pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	40 consumed 0 0 0 no
+wallet	top:100 pledge:100:50 cancel:0 use:0:20:13 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	70 consumed 0 0 0 no
+wallet	top:100 pledge:100:50 cancel:0 use:0:20:13 settle pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	40 consumed 0 0 0 no
+wallet	top:100 pledge:100:50 cancel:0 use:0:20:13 back:100 pledge:50:90 fold:200 sweep:200 settle top:100 settle	0 consumed 0 30 30 yes
+wallet	top:100 pledge:100:50 cancel:0 use:0:20:13 back:100 pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	0 consumed 0 60 30 yes
+wallet	top:100 pledge:100:50 cancel:0 use:0:20:13 back:100 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	0 consumed 0 30 30 yes
+wallet	top:100 pledge:100:50 cancel:0 use:0:20:13 back:100 settle pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	0 consumed 0 60 30 yes
+wallet	top:150 pledge:100:50 pledge:50:90 fold:200 sweep:200 settle top:100 settle	250 expired,authorized 50 0 0 no
+wallet	top:150 pledge:100:50 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	250 expired,authorized 50 0 0 no
+wallet	top:150 pledge:100:50 back:100 pledge:50:90 fold:200 sweep:200 settle top:100 settle	150 expired 0 0 0 yes
+wallet	top:150 pledge:100:50 back:100 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	150 expired 0 0 0 yes
+wallet	top:150 pledge:100:50 use:0:20:5 pledge:50:90 fold:200 sweep:200 settle top:100 settle	150 consumed,authorized 50 0 0 no
+wallet	top:150 pledge:100:50 use:0:20:5 pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	120 consumed,authorized 50 0 0 no
+wallet	top:150 pledge:100:50 use:0:20:5 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	150 consumed,authorized 50 0 0 no
+wallet	top:150 pledge:100:50 use:0:20:5 settle pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	120 consumed,authorized 50 0 0 no
+wallet	top:150 pledge:100:50 use:0:20:5 back:100 pledge:50:90 fold:200 sweep:200 settle top:100 settle	50 consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 use:0:20:5 back:100 pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	20 consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 use:0:20:5 back:100 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	50 consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 use:0:20:5 back:100 settle pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	20 consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 use:0:20:13 pledge:50:90 fold:200 sweep:200 settle top:100 settle	120 consumed 0 0 0 no
+wallet	top:150 pledge:100:50 use:0:20:13 pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	90 consumed 0 0 0 no
+wallet	top:150 pledge:100:50 use:0:20:13 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	120 consumed 0 0 0 no
+wallet	top:150 pledge:100:50 use:0:20:13 settle pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	90 consumed 0 0 0 no
+wallet	top:150 pledge:100:50 use:0:20:13 back:100 pledge:50:90 fold:200 sweep:200 settle top:100 settle	20 consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 use:0:20:13 back:100 pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	20 consumed 0 30 0 yes
+wallet	top:150 pledge:100:50 use:0:20:13 back:100 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	20 consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 use:0:20:13 back:100 settle pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	20 consumed 0 30 0 yes
+wallet	top:150 pledge:100:50 cancel:0 pledge:50:90 fold:200 sweep:200 settle top:100 settle	250 released,authorized 50 0 0 no
+wallet	top:150 pledge:100:50 cancel:0 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	250 released,authorized 50 0 0 no
+wallet	top:150 pledge:100:50 cancel:0 back:100 pledge:50:90 fold:200 sweep:200 settle top:100 settle	150 released 0 0 0 yes
+wallet	top:150 pledge:100:50 cancel:0 back:100 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	150 released 0 0 0 yes
+wallet	top:150 pledge:100:50 cancel:0 use:0:20:5 pledge:50:90 fold:200 sweep:200 settle top:100 settle	150 consumed,authorized 50 0 0 no
+wallet	top:150 pledge:100:50 cancel:0 use:0:20:5 pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	120 consumed,authorized 50 0 0 no
+wallet	top:150 pledge:100:50 cancel:0 use:0:20:5 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	150 consumed,authorized 50 0 0 no
+wallet	top:150 pledge:100:50 cancel:0 use:0:20:5 settle pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	120 consumed,authorized 50 0 0 no
+wallet	top:150 pledge:100:50 cancel:0 use:0:20:5 back:100 pledge:50:90 fold:200 sweep:200 settle top:100 settle	50 consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 cancel:0 use:0:20:5 back:100 pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	20 consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 cancel:0 use:0:20:5 back:100 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	50 consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 cancel:0 use:0:20:5 back:100 settle pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	20 consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 cancel:0 use:0:20:13 pledge:50:90 fold:200 sweep:200 settle top:100 settle	120 consumed 0 0 0 no
+wallet	top:150 pledge:100:50 cancel:0 use:0:20:13 pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	90 consumed 0 0 0 no
+wallet	top:150 pledge:100:50 cancel:0 use:0:20:13 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	120 consumed 0 0 0 no
+wallet	top:150 pledge:100:50 cancel:0 use:0:20:13 settle pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	90 consumed 0 0 0 no
+wallet	top:150 pledge:100:50 cancel:0 use:0:20:13 back:100 pledge:50:90 fold:200 sweep:200 settle top:100 settle	20 consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 cancel:0 use:0:20:13 back:100 pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	20 consumed 0 30 0 yes
+wallet	top:150 pledge:100:50 cancel:0 use:0:20:13 back:100 settle pledge:50:90 fold:200 sweep:200 settle top:100 settle	20 consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 cancel:0 use:0:20:13 back:100 settle pledge:50:90 use:0:30:3 fold:200 sweep:200 settle top:100 settle	20 consumed 0 30 0 yes
+wallet	top:100 pledge:100:50 use:0:30:5 settle top:0 use:0:20:5 pledge:50:90 settle	0 consumed 0 50 0 no
+wallet	top:100 pledge:100:50 use:0:30:5 settle use:0:20:5 use:0:40:2 top:0 settle pledge:10:90	0 consumed 0 70 0 no
+wallet	top:100 pledge:100:50 use:0:30:5 settle top:100 use:0:20:5 pledge:50:90 settle	50 consumed,authorized 50 0 0 no
+wallet	top:100 pledge:100:50 use:0:30:5 settle use:0:20:5 use:0:40:2 top:100 settle pledge:10:90	30 consumed,authorized 10 0 0 no
+wallet	top:100 pledge:100:50 use:0:30:13 settle top:0 use:0:20:5 pledge:50:90 settle	0 consumed 0 130 30 no
+wallet	top:100 pledge:100:50 use:0:30:13 settle use:0:20:5 use:0:40:2 top:0 settle pledge:10:90	0 consumed 0 150 30 no
+wallet	top:100 pledge:100:50 use:0:30:13 settle top:100 use:0:20:5 pledge:50:90 settle	0 consumed 0 30 30 no
+wallet	top:100 pledge:100:50 use:0:30:13 settle use:0:20:5 use:0:40:2 top:100 settle pledge:10:90	0 consumed 0 50 30 no
+wallet	top:100 pledge:100:50 use:0:30:13 settle top:0 use:0:20:12 pledge:50:90 settle	0 consumed 0 150 30 no
+wallet	top:100 pledge:100:50 use:0:30:13 settle use:0:20:12 use:0:40:2 top:0 settle pledge:10:90	0 consumed 0 170 30 no
+wallet	top:100 pledge:100:50 use:0:30:13 settle top:100 use:0:20:12 pledge:50:90 settle	100 consumed 0 150 30 no
+wallet	top:100 pledge:100:50 use:0:30:13 settle use:0:20:12 use:0:40:2 top:100 settle pledge:10:90	100 consumed 0 170 30 no
+wallet	top:100 pledge:100:50 use:0:30:5 settle top:0 use:0:20:13 pledge:50:90 settle	0 consumed 0 80 0 no
+wallet	top:100 pledge:100:50 use:0:30:5 settle use:0:20:13 use:0:40:2 top:0 settle pledge:10:90	0 consumed 0 100 0 no
+wallet	top:100 pledge:100:50 use:0:30:5 settle top:100 use:0:20:13 pledge:50:90 settle	20 consumed 0 0 0 no
+wallet	top:100 pledge:100:50 use:0:30:5 settle use:0:20:13 use:0:40:2 top:100 settle pledge:10:90	0 consumed 0 0 0 no
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:20:5 use:1:30:5 back:50 settle	0 consumed,authorized 50 0 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:20:5 use:1:30:5 back:50 settle top:50 settle	0 consumed,consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:20:5 use:1:30:5 back:50 settle top:150 settle	100 consumed,consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:20:13 use:1:30:5 back:50 settle	0 consumed,authorized 50 30 30 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:20:13 use:1:30:5 back:50 settle top:50 settle	0 consumed,consumed 0 30 30 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:20:13 use:1:30:5 back:50 settle top:150 settle	70 consumed,consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:20:5 use:1:30:5 back:100 settle	50 authorized,authorized 150 0 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:20:5 use:1:30:5 back:100 settle top:50 settle	0 consumed,authorized 50 0 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:20:5 use:1:30:5 back:100 settle top:150 settle	50 consumed,consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:20:13 use:1:30:5 back:100 settle	50 authorized,authorized 150 30 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:20:13 use:1:30:5 back:100 settle top:50 settle	0 consumed,authorized 50 30 30 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:20:13 use:1:30:5 back:100 settle top:150 settle	20 consumed,consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:20:5 use:1:30:5 back:150 settle	0 authorized,authorized 150 0 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:20:5 use:1:30:5 back:150 settle top:50 settle	50 authorized,authorized 150 0 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:20:5 use:1:30:5 back:150 settle top:150 settle	0 consumed,consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:20:13 use:1:30:5 back:150 settle	0 authorized,authorized 150 30 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:20:13 use:1:30:5 back:150 settle top:50 settle	50 authorized,authorized 150 30 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:20:13 use:1:30:5 back:150 settle top:150 settle	0 consumed,consumed 0 30 30 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:30:5 use:1:20:5 back:50 settle	50 authorized,consumed 100 0 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:30:5 use:1:20:5 back:50 settle top:50 settle	0 consumed,consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:30:5 use:1:20:5 back:50 settle top:150 settle	100 consumed,consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:30:13 use:1:20:5 back:50 settle	50 authorized,consumed 100 30 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:30:13 use:1:20:5 back:50 settle top:50 settle	0 consumed,consumed 0 30 30 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:30:13 use:1:20:5 back:50 settle top:150 settle	70 consumed,consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:30:5 use:1:20:5 back:100 settle	0 authorized,consumed 100 0 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:30:5 use:1:20:5 back:100 settle top:50 settle	50 authorized,consumed 100 0 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:30:5 use:1:20:5 back:100 settle top:150 settle	50 consumed,consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:30:13 use:1:20:5 back:100 settle	0 authorized,consumed 100 30 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:30:13 use:1:20:5 back:100 settle top:50 settle	50 authorized,consumed 100 30 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:30:13 use:1:20:5 back:100 settle top:150 settle	20 consumed,consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:30:5 use:1:20:5 back:150 settle	0 authorized,authorized 150 0 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:30:5 use:1:20:5 back:150 settle top:50 settle	0 authorized,consumed 100 0 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:30:5 use:1:20:5 back:150 settle top:150 settle	0 consumed,consumed 0 0 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:30:13 use:1:20:5 back:150 settle	0 authorized,authorized 150 30 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:30:13 use:1:20:5 back:150 settle top:50 settle	0 authorized,consumed 100 30 0 yes
+wallet	top:150 pledge:100:50 pledge:50:90 use:0:30:13 use:1:20:5 back:150 settle top:150 settle	0 consumed,consumed 0 30 30 yes
+wallet	top:100 pledge:100:50 fold:177 sweep:200	100 authorized 100 0 0 no
+wallet	top:100 pledge:100:50 fold:178 sweep:200	100 expired 0 0 0 no
+wallet	top:100 pledge:100:50 fold:178 replay sweep:200	100 authorized 100 0 0 no

@@ -132,6 +132,8 @@ mod iap_tests;
 #[cfg(test)]
 mod metrics_tests;
 #[cfg(test)]
+mod price_tests;
+#[cfg(test)]
 mod publication_tests;
 #[cfg(test)]
 mod receipts_tests;
@@ -147,6 +149,8 @@ mod studio_grants_tests;
 mod tests;
 #[cfg(test)]
 mod usage_tests;
+#[cfg(test)]
+mod wallet_cases_tests;
 
 use std::sync::Arc;
 use std::time::Duration;

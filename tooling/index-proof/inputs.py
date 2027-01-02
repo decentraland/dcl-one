@@ -12,14 +12,19 @@ CATALYST = "services/catalyst/"
 MARKET = CATALYST + "shop/src/market/"
 LAND = CATALYST + "land-authz/src/"
 CHAIN = CATALYST + "chain-index/src/"
+CREDITS = CATALYST + "shop/src/credits/"
+RENTALS = CATALYST + "shop/src/rentals/"
 SHOP_SCHEMA = "schemas/30_shop.sql"
 LAND_SCHEMA = "schemas/33_land_authz.sql"
 PROOF = "tooling/index-proof/"
 WORKFLOW = ".github/workflows/index-verification.yml"
 SWITCHES = {CATALYST + "config/src/shop.rs", CATALYST + "src/settings.rs"}
 SWITCH_FIELDS = (b"idle_backoff", b"adaptive_windows", b"share_timestamps")
+# Only the lines that run a table test count in these files.
+TABLE_TESTS = {CREDITS + "mod.rs": (b"price_tests", b"wallet_cases_tests"),
+               RENTALS + "mod.rs": (b"verdict_tests",), LAND + "tests.rs": (b"land_cases",)}
 FILES = {
-    *SWITCHES,
+    *SWITCHES, *TABLE_TESTS,
     SHOP_SCHEMA, LAND_SCHEMA, WORKFLOW,
     "tooling/migration/rebind-legacy-catalogue-to-testnet.sql",
     "tooling/migration/rebuild-quarantined-legacy-sepolia-trades.sql",
@@ -28,8 +33,16 @@ FILES = {
     CATALYST + "shared/src/casts.rs",
     CATALYST + "Cargo.lock", CATALYST + "Cargo.toml",
     CATALYST + "shop/src/evm/addresses.json",
+    # The rules Price, Debt, Wallet, WalletPasses, Rentals and Land state, with their tables and tests.
+    CATALYST + "shop/src/types.rs",
+    *(CREDITS + name for name in ("settlement.rs", "authorize.rs", "wallet.rs", "usage.rs", "alerts.rs",
+                                  "price_cases.txt", "price_tests.rs", "wallet_cases.txt", "wallet_cases_tests.rs")),
+    *(RENTALS + name for name in ("index.rs", "status.rs", "handlers.rs", "db.rs",
+                                  "verdict_cases.txt", "verdict_tests.rs")),
+    LAND + "tests/land_cases.txt", LAND + "tests/land_cases.rs",
     *(CATALYST + crate + "/Cargo.toml" for crate in ("chain-index", "shop", "land-authz", "jobs", "shared")),
 }
+PARTS = SWITCHES | TABLE_TESTS.keys()
 # Include new folds, nested SQL, oracle fixtures and replay harnesses by default.
 FIXTURES = CATALYST + "tests/fixtures/shop/"
 MIGRATIONS = "schemas/migrations/"
@@ -98,6 +111,16 @@ def switches(data):
     return b"\n".join(found for field in SWITCH_FIELDS for found in switch(data, field))
 
 
+def modules(path, data):
+    code = uncommented(data.decode()).encode()
+    return b"\n".join(found for name in TABLE_TESTS[path]
+                      for found in re.findall(rb"(?:#\[[^]]*\]\s*)*\bmod " + name + rb"\s*;", code))
+
+
+def part(path, data):
+    return switches(data) if path in SWITCHES else modules(path, data)
+
+
 def reviewed():
     names = paths("ls-files", "-z", "--cached", "--", *TREES, LAND, *FILES)
     entries = {}
@@ -109,7 +132,8 @@ def reviewed():
             for field in SWITCH_FIELDS:
                 if len(switch(data, field)) != 1:
                     raise SystemExit(f"Expected one supported {field.decode()} declaration in {p}")
-            data = switches(data)
+        if p in PARTS:
+            data = part(p, data)
         if not p.startswith(MIGRATIONS) or INDEX_SQL.search(data):
             entries[p] = hashlib.sha256(review_bytes(p, data)).hexdigest()
     return entries
@@ -119,14 +143,14 @@ def changed(base, head):
     # Treat renames as deletion plus addition so moving code out is visible.
     names = paths("diff", "--no-renames", "--name-only", "-z", base, head, "--")
     migrations = {p for p in names if p.startswith(MIGRATIONS) and selected(p)}
-    for path in names & SWITCHES:
+    for path in names & PARTS:
         def snapshot(tree):
             if not paths("ls-tree", "-r", "--name-only", "-z", tree, "--", path):
                 return None
-            return switches(git("show", f"{tree}:{path}"))
+            return part(path, git("show", f"{tree}:{path}"))
         if snapshot(base) != snapshot(head):
             return True
-    if any(map(selected, names - migrations - SWITCHES)):
+    if any(map(selected, names - migrations - PARTS)):
         return True
     if not migrations:
         return False
