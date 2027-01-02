@@ -971,6 +971,16 @@ Multicall3 at the same pin. It verifies the feed address, both contract
 runtimes and the unchanged block before saving. An existing row stops the
 capture before the first request.
 
+Run the offer and listing journeys from the repository root with the prepared cache.
+
+```sh
+node tooling/shop-trade-journey/local.mts UC-18a "$(git rev-parse HEAD)" "$CACHE" "$EXCLUSIONS"
+node tooling/shop-trade-journey/local.mts UC-11b "$(git rev-parse HEAD)" "$CACHE" "$EXCLUSIONS"
+```
+
+Each run prints the location of its private report and pictures. Delete the
+enclosing `shop-trades-*` folder after review.
+
 Setup issues one copy to A and grants the marketplace permission to transfer
 that copy and spend B's MANA. Both accounts end setup with nonce 1 and zero
 POL. The guard checks those values again after the relay pays. The same

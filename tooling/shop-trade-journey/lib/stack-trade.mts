@@ -1,5 +1,5 @@
 import { createPublicClient, http } from "viem";
-import type { Wanted } from "./wallet.mts";
+import type { TestnetWallet } from "./wallet.mts";
 import type { ChainClient } from "./funding.mts";
 import type { Notice } from "./notifications.mts";
 import { AMOY } from "./places.mts";
@@ -66,8 +66,10 @@ export function tradeNotices(id: TradeId, state: "open" | "sold", sites: string,
   if (offer && sold) matches(b, "bid_accepted", "Bid Accepted");
 }
 
-export function tradeWallet(wallet: { signsIn?: boolean }, stop: Stop) {
-  return Object.assign(wallet, { wanted: [] as Wanted[], sent: [], submissions: 0, sendOwn: stop, request: stop });
+type TradeWallet = Pick<TestnetWallet, "signsIn" | "wanted" | "sent" | "submissions" | "sendOwn" | "request">;
+
+export function tradeWallet(wallet: Pick<TradeWallet, "signsIn">, stop: Stop): TradeWallet {
+  return Object.assign(wallet, { wanted: [], sent: [], submissions: 0, sendOwn: stop, request: stop });
 }
 
 // Only the private transport below can call the fork. Helpers that pick a default client fail here.
