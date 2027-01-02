@@ -239,6 +239,11 @@ fn query_value_encode(value: &str) -> String {
     out
 }
 
+/// Said under the links that name a LAN address. The Bevy Explorer takes a
+/// plain `http://` or `ws://` room address on loopback only, and this preview
+/// names its rooms at the address the client reached it by.
+const LAN_COMMS_NOTE: &str = "  ! the Bevy Explorer, native or web, takes plain http/ws room addresses on its\n    own machine only: joined at this address it does not connect to this\n    preview's rooms, so the scene's server and voice are out of reach. To reach\n    the rooms, join through the ssh forward below, --tunnel or --public-url\n    https://<your domain>. Voice also needs --livekit-url wss://<server>, and is\n    off while the scene has a server.\n";
+
 /// Why a browser will refuse this player on this realm, when it will: a page
 /// served over https may fetch plain http from this machine's loopback and
 /// from nowhere else, so an https player pointed at `http://<lan address>`
@@ -545,6 +550,7 @@ impl JoinBlock {
         );
         row(out, "native:", self.native_cmd(&realm));
         row(out, "web:", self.web_url(&realm));
+        out.push_str(LAN_COMMS_NOTE);
         if web_origin(&self.web_explorer).is_some() {
             out.push_str(
                 "  ! the Local Network Access \"Allow\" described above must be granted on\n    the JOINING device's Chrome/Edge \u{2014} that browser is the one blocked.\n",
@@ -879,6 +885,10 @@ mod tests {
         let out = full_block().render();
         assert!(out.contains("browsers other than Chrome/Edge block http:// realms"));
         assert!(out.contains("ssh -L 5600:127.0.0.1:5600 <user>@<this-machine>"));
+        assert!(
+            out.contains("takes plain http/ws room addresses on its\n    own machine only"),
+            "the LAN links say what a client joined there is missing: {out}"
+        );
         assert!(out.contains("realm=http://127.0.0.1:5600"));
     }
 
