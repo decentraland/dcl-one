@@ -25,7 +25,7 @@ export async function dispatch(raw: Hex, record: (hash: Hex) => () => void, send
   } catch (error) {
     // A timeout, an old nonce or "already known" can all follow acceptance.
     if (error instanceof BaseError && error.walk(e => e instanceof RpcRequestError && e.code === -32000 &&
-        e.details === "insufficient funds for gas * price + value")) refused();
+        /^insufficient funds for gas \* price \+ value(:|$)/.test(e.details))) refused();
     throw error;
   }
 }

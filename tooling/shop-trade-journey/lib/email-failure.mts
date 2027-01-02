@@ -4,15 +4,16 @@ import type { Mainnets } from "./email-funds.mts";
 const inbox = ["E2E_INBOX_ADDRESS", "E2E_INBOX_HOST", "E2E_INBOX_USER", "E2E_INBOX_PASSWORD"];
 const missing = (names: string[]) => (names.length === 1 ? "Missing setting " : "Missing settings ") + names.join(" and ");
 
-/** The message may contain the entire reply from the page. Return only labels we control. */
 /** Why the claim of UC-30c doesn't start. */
 const RENTS: Record<string, string | undefined> = {
   "email-rent-record": "There is no complete record of the rent, which the claim needs.",
+  "email-rent-login": "The inbox isn't the one of the recorded rent.",
   "email-rent-land": "E2E_EMAIL_RENTED_LAND isn't the LAND of the recorded rent.",
   "email-rent-other": "The Rentals contract doesn't hold that LAND under the recorded rental to B.",
   "email-rent-running": "The rental hasn't ended yet.",
   "email-rent-unlisted": "The Shop doesn't show the recorded rental as rented by B.",
 };
+/** The message may contain the entire reply from the page. Return only labels we control. */
 export function emailFailure(error: unknown, nodes?: Mainnets, fallback: "email-run-failed" | "email-setup-failed" = "email-run-failed"): string {
   if (!(error instanceof Error) || typeof error.message !== "string") return fallback;
   const message = error.message;

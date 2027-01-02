@@ -17,7 +17,7 @@ import { allSent, leaked, openActor, RELAY_MS, relayFull, signIn, openShop, Emai
 import { amoyCase, rehearse } from "./lib/amoy-limits.mts";
 import { amoyPlan, runAmoy } from "./lib/amoy-run.mts";
 import { emailRentalPhase, onePurchase, type Parcels } from "./lib/email-cases.mts";
-import { keepRent, paidByTenant, paidPhase, rentalRun, takesAttempt } from "./lib/email-rental.mts";
+import { rentKeeper, paidByTenant, paidPhase, rentalRun, takesAttempt } from "./lib/email-rental.mts";
 import { rentalOf } from "./lib/land.mts";
 import { purchaseBudget } from "./lib/purchase-fee.mts";
 import { CLAIM, RENT, emailCase, heldBesideEmail, paidId, payableEmail } from "./lib/email-budget.mts";
@@ -308,7 +308,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
     const localPurchase = purchase && { ...purchase, lock: await protectPurchase(b, purchase.run) };
     const known = new Set(o.gas && scenario.id !== PREPARE && scenario.id !== "UC-18n" && !isolated && !scenario.inWorld ? (await Promise.all((email ? (scenario.roles.b ? [b] : []) : [a, b]).map((x) => inbox(x.key, origin)))).flat().map((n) => n.id) : []);
     const creatorAddress = ["UC-02i", "UC-22d", "UC-24c"].includes(scenario.id) && o.keys.third ? address(o.keys.third) : undefined;
-    const context: Context = { creatorAddress, creatorReads: creatorAddress && scenario.id !== "UC-02i" ? (list, search) => signedGet(o.keys.third!, `${origin}/builder-api/v1/${creatorAddress.toLowerCase()}/${list}${search}`) : undefined, worldLocal: o.local, localPurchase, ...purchaseBudget(scenario.id, o.gas ? emailGuard?.budget : undefined), expected: check?.expected, parcels: o.parcels, ...(emailGuard?.rental ? { rental: { run: emailGuard.rental, listing: () => check!.audit.listing, keep: keepRent } } : {}), walletA: address(o.keys.a), grantsPort: o.grantsPort, gas: o.gas, a, b, ...(c ? { third: c } : {}), known, sites: origin, chain, item: o.item, price: o.price, topup: o.topup };
+    const context: Context = { creatorAddress, creatorReads: creatorAddress && scenario.id !== "UC-02i" ? (list, search) => signedGet(o.keys.third!, `${origin}/builder-api/v1/${creatorAddress.toLowerCase()}/${list}${search}`) : undefined, worldLocal: o.local, localPurchase, ...purchaseBudget(scenario.id, o.gas ? emailGuard?.budget : undefined), expected: check?.expected, parcels: o.parcels, ...(emailGuard?.rental ? { rental: { run: emailGuard.rental, listing: () => check!.audit.listing, keep: rentKeeper(o.email!.mail.address) } } : {}), walletA: address(o.keys.a), grantsPort: o.grantsPort, gas: o.gas, a, b, ...(c ? { third: c } : {}), known, sites: origin, chain, item: o.item, price: o.price, topup: o.topup };
     if (scenario.id === "UC-05f" && o.gas && !o.holds && !b.mail && !b.wallet.holds &&
         b.key === keys.b && b.address === addresses.b && b.wallet.address.toLowerCase() === b.address.toLowerCase()) {
       const email = tellsAt();

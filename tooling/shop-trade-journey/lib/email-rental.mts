@@ -3,7 +3,7 @@ import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeFileSync
 import { join } from "node:path";
 import { erc20Abi, erc721Abi, formatEther, parseAbi, parseEther, parseEventLogs, zeroAddress, type Hex } from "viem";
 import { SEPOLIA_LAND, SEPOLIA_RENTALS } from "./contracts.mts";
-import { CLAIM, RENT, claimSelection, claims, emailBudget, paidId, payableEmail, quoteFits } from "./email-budget.mts";
+import { CLAIM, RENT, claimSelection, claims, emailBudget, loginKey, paidId, payableEmail, quoteFits } from "./email-budget.mts";
 import type { ChainClient } from "./funding.mts";
 import { SEPOLIA } from "./places.mts";
 import type { Context, Scenario } from "./scenarios.mts";
@@ -22,7 +22,9 @@ export function paidPhase(s: Scenario, phase?: string): Scenario {
 }
 
 /** What the claim has to know of the rent, kept beside its attempt. */
-export type RentRecord = { id: string; land: string; lessor: string; hash?: string; end?: string };
+export type Rent = { id: string; land: string; lessor: string; hash?: string; end?: string };
+/** `login`: whose inbox it was, as `loginKey` names it. */
+export type RentRecord = Rent & { login: string };
 const file = (dir: string) => join(dir, RENT + ".json");
 export function keepRent(record: RentRecord, dir = claims()) {
   try {
@@ -32,13 +34,15 @@ export function keepRent(record: RentRecord, dir = claims()) {
     renameSync(next, file(dir));
   } catch { throw new Error("email-rent-record"); }
 }
+/** Keeps the rent of the account that signs in with `login`. */
+export const rentKeeper = (login: string, dir?: string) => (rent: Rent) => keepRent({ ...rent, login: loginKey(login) }, dir);
 export function rentRecord(dir = claims()): RentRecord {
   let value: Partial<RentRecord> | undefined;
   try {
     readFileSync(join(dir, RENT));
     value = JSON.parse(readFileSync(file(dir), "utf8"));
   } catch { throw new Error("email-rent-record"); }
-  if (!value || !/^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value.id ?? "") || !/^[1-9]\d*$/.test(value.land ?? "") || !/^0x[0-9a-f]{40}$/i.test(value.lessor ?? ""))
+  if (!value || !/^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value.id ?? "") || !/^[1-9]\d*$/.test(value.land ?? "") || !/^0x[0-9a-f]{40}$/i.test(value.lessor ?? "") || !/^[0-9a-f]{64}$/.test(value.login ?? ""))
     throw new Error("email-rent-record");
   return value as RentRecord;
 }
@@ -65,7 +69,12 @@ export async function readyToClaim(record: RentRecord, land: string | undefined,
 export async function takesAttempt(selected: Scenario[], names: string[], login: string | undefined, { single, batch, chain, land, tenant, shown, dir }: {
   single: string | undefined; batch: string | undefined; chain: ChainClient; land: string | undefined; tenant: () => string; shown: () => Promise<Listed>; dir?: string }) {
   const id = selected.length === 1 ? paidId(selected[0]!) : "";
-  const claiming = id === CLAIM ? (await readyToClaim(rentRecord(dir), land, tenant(), chain, shown)).id : undefined;
+  let claiming: string | undefined;
+  if (id === CLAIM) {
+    const record = rentRecord(dir);
+    if (!login || record.login !== loginKey(login)) throw new Error("email-rent-login");
+    claiming = (await readyToClaim(record, land, tenant(), chain, shown)).id;
+  }
   if (payableEmail(id)) await quoteFits(id, chain, emailBudget(selected, names, single, batch)!);
   return { claiming, payment: claimSelection(selected, names, login, single, batch, dir) };
 }
@@ -84,11 +93,12 @@ export function rentalRun(listing?: string) {
     /** B's wallet is being asked to rent. Nothing it sent before counts. */
     asked() { if (!submitted()) { at = wallet!.submissions; before = wallet!.sent.length; } },
     hash: () => submitted() && !wallet!.lost ? wallet!.sent[before] : undefined,
-    /** Whether B has the LAND, or may have it: not if its rent was never sent, if the node refused it, or if it reverted. */
-    async stands(chain: ChainClient) {
+    /** Whether B has the LAND, or may have it: not if its rent was never sent, if the node refused it, or if it reverted.
+     * `read` waits for the receipt, as a node may be behind, and gives up in the end. */
+    async stands(read: (hash: Hex) => Promise<{ status: string } | undefined>) {
       if (!submitted() || (!wallet!.lost && wallet!.sent.length === before)) return false;
       const hash = this.hash();
-      const receipt = hash && await chain.getTransactionReceipt({ hash }).catch(() => undefined);
+      const receipt = hash && await read(hash);
       return receipt?.status !== "reverted";
     },
   };

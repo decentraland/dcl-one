@@ -910,7 +910,8 @@ export const emailLessor = needsGas({
       },
       removeRental(c, token, async s => {
         const { run, listing } = c.rental!;
-        if (await run.stands(c.chain)) return "B sent its rent, so nothing is taken down";
+        const receipt = (hash: `0x${string}`) => s.wait("the receipt of B's rent", () => c.chain.getTransactionReceipt({ hash }).catch(() => undefined), 30_000).catch(() => undefined);
+        if (await run.stands(receipt)) return "B sent its rent, so nothing is taken down";
         // A node may be a block behind. Without an answer the page is tried: it offers no removal of a rented LAND.
         const now = await s.wait("the contract to say whether it is rented", () => listing()!.state().catch(() => undefined), 30_000).catch(() => "unknown");
         return now === "rented" ? "Somebody else rented the LAND" : undefined;
