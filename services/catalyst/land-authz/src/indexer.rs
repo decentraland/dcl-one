@@ -2586,7 +2586,7 @@ pub(crate) async fn run_job_pass(
             let Ok(chain) = source.chain_id().await else {
                 return;
             };
-            if crate::chain_index::portal::dataset_chain(&state.settings.network)
+            if crate::chain_index::registries::network_chain(&state.settings.network)
                 == Some(chain.value)
             {
                 crate::chain_index::observation::record(&state.pool, url, chain.value, head, at)

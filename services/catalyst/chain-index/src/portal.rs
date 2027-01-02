@@ -38,6 +38,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::logs::LogGroup;
+use crate::registries::network_chain;
 
 /// The portal's limits on one query (chain-lake's; the SQD portal publishes
 /// none and accepts at least these).
@@ -61,18 +62,6 @@ const MIN_COOLDOWN: Duration = Duration::from_secs(10);
 pub const MAX_COOLDOWN: Duration = Duration::from_secs(300);
 /// The slowest rate a limiter accepts: one request every hundred seconds.
 pub const MIN_RATE: f64 = 0.01;
-
-/// The chain a portal dataset serves, by its name; `None` for a name this
-/// node does not know, which is refused rather than guessed.
-pub fn dataset_chain(dataset: &str) -> Option<u64> {
-    Some(match dataset {
-        "ethereum-mainnet" => 1,
-        "polygon-mainnet" => 137,
-        "ethereum-sepolia" => 11_155_111,
-        "polygon-amoy-testnet" => 80_002,
-        _ => return None,
-    })
-}
 
 /// A credential, printed as `<redacted>` by `Debug` and never by `Display`.
 #[derive(Clone)]
@@ -736,7 +725,7 @@ impl PortalReader {
         max_rps: f64,
     ) -> Result<Self, String> {
         let origin = parse_origin(origin)?;
-        let chain = dataset_chain(dataset).ok_or_else(|| format!("unknown dataset {dataset:?}"))?;
+        let chain = network_chain(dataset).ok_or_else(|| format!("unknown dataset {dataset:?}"))?;
         let client = crate::http::try_http_client(&crate::http::HttpClientCfg {
             total_timeout: Some(TIMEOUT),
             max_redirects: None,

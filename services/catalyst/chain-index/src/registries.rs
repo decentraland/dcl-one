@@ -1,6 +1,7 @@
 //! The LAND and estate registries per Ethereum network: what an
 //! authorization's `tokenAddress` is, where the land-authz index starts and
 //! the `index_cursor.network` row it keeps. `land_authz` re-exports these.
+//! [`network_chain`] also names the Polygon chains a log source can serve.
 
 use crate::shared::network::ChainPair;
 
@@ -18,6 +19,19 @@ pub const LAND_START_BLOCK_SEPOLIA: u64 = 3_831_219;
 /// `index_cursor.network` values.
 pub const NETWORK_MAINNET: &str = "ethereum-mainnet";
 pub const NETWORK_SEPOLIA: &str = "ethereum-sepolia";
+
+/// The chain id of a network, by the name LAND's cursor and a portal's
+/// dataset give it. `None` for a name this node does not know, which is
+/// refused rather than guessed.
+pub fn network_chain(name: &str) -> Option<u64> {
+    Some(match name {
+        NETWORK_MAINNET => 1,
+        NETWORK_SEPOLIA => 11_155_111,
+        "polygon-mainnet" => 137,
+        "polygon-amoy-testnet" => 80_002,
+        _ => return None,
+    })
+}
 
 /// One network's registries and the block its index starts from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
