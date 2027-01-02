@@ -1110,6 +1110,73 @@ async fn a_provider_error_fails_only_a_pass_without_a_finished_window() {
     db.drop().await;
 }
 
+/// A database that stalls until the time limit fails the pass, a finished
+/// window or not.
+#[tokio::test]
+async fn a_database_stall_after_a_finished_window_fails_the_pass() {
+    use std::sync::atomic::AtomicBool;
+
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let net = ChainNet::Matic;
+    let first = Deployments::mainnet(net).start + 1000;
+    let chain = FakeChain::new(first + 204, vec![], 1000, 100);
+    let url = serve(chain.clone()).await;
+    let st = state_over(db.pool.clone(), &url, index_settings(100, 100), false);
+    let rpc = Rpc::at(&st.http, &url);
+    seed(&db.pool, &chain, first, 200).await;
+    let jobs = crate::jobs::Jobs::new();
+    let ctx = crate::market::market_tests::job_ctx(&jobs).await;
+    let stall = Arc::new(AtomicBool::new(false));
+    let stalled = Arc::new(tokio::sync::Notify::new());
+    let pool = {
+        let (stall, stalled) = (stall.clone(), stalled.clone());
+        sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_secs(1000))
+            .before_acquire(move |_, _| {
+                let (stall, stalled) = (stall.clone(), stalled.clone());
+                Box::pin(async move {
+                    if stall.load(Ordering::SeqCst) {
+                        stalled.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(true)
+                })
+            })
+            .connect_with(db.pool.connect_options().as_ref().clone())
+            .await
+            .unwrap()
+    };
+    // The second window's closing header. The provider answers once the
+    // connection for the writes can no longer be had.
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *chain.gate_at.lock() = Some((first + 192, gate.clone()));
+    let mut fold = Box::pin(sale_fold::scheduled_pass(&pool, &rpc, net, &ctx));
+    let stalling = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while chain.probes_waiting.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        stall.store(true, Ordering::SeqCst);
+        gate.add_permits(1);
+        stalled.notified().await;
+    });
+    tokio::select! {
+        result = &mut fold => panic!("the pass ended before the stall: {result:?}"),
+        reached = stalling => reached.unwrap(),
+    }
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(301)).await;
+    tokio::time::resume();
+    let error = fold.await.unwrap_err();
+    assert!(
+        error.to_string().contains("timed out on the database"),
+        "{error:#}"
+    );
+    assert_eq!(published(&db.pool).await, (first as i64 + 96, false));
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn a_replay_ends_with_its_lease() {
     let Some(db) = ScratchDb::create().await else {
@@ -1411,10 +1478,14 @@ async fn the_latest_sales_refill_in_one_scheduled_pass() {
         }
     }
     assert_eq!(published(&db.pool).await, (tip, true));
-    sqlx::query("UPDATE shop.sale_publication SET last_sale_through = NULL")
-        .execute(&db.pool)
-        .await
-        .unwrap();
+    let sold = economic_rows(&db.pool, "nft_last_sale").await;
+    assert_eq!(sold.len(), 50);
+    for clear in [
+        "UPDATE shop.sale_publication SET last_sale_through = NULL",
+        "DELETE FROM shop.nft_last_sale",
+    ] {
+        sqlx::query(clear).execute(&db.pool).await.unwrap();
+    }
     sale_fold::scheduled_pass(&db.pool, &rpc, net, &ctx)
         .await
         .unwrap();
@@ -1424,5 +1495,6 @@ async fn the_latest_sales_refill_in_one_scheduled_pass() {
             .await
             .unwrap();
     assert_eq!(through, Some(tip));
+    assert_eq!(economic_rows(&db.pool, "nft_last_sale").await, sold);
     db.drop().await;
 }

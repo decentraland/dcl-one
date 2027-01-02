@@ -117,6 +117,7 @@ fn publication_waits_consume_remaining_sales_lag_before_renewal() {
 /// the provider before publication, even when every receipt uses that block.
 struct FoldReads<'a> {
     rpc: &'a Rpc<'a>,
+    wait: &'a ProviderWait,
     headers: HashMap<u64, BlockHeader>,
     retry_until: std::time::Instant,
 }
@@ -135,7 +136,7 @@ impl FoldReads<'_> {
             .into_iter()
             .filter(|h| !self.headers.contains_key(h))
             .collect();
-        let (mut found, _) = self.rpc.block_headers(&missing).await?;
+        let (mut found, _) = self.wait.on(self.rpc.block_headers(&missing)).await?;
         // An unexpected result in a batch must never replace a cached header.
         found.retain(|h, _| missing.binary_search(h).is_ok());
         Ok(found)
@@ -975,9 +976,10 @@ pub(super) async fn scheduled_pass(
 
 /// Folds one window, then the next at once while [`run_pass`] has more to do
 /// and `budget` has not run out. A window without the lease ends in an error. A
-/// provider error after a finished window ends the pass without one: the next
-/// pass meets it in its first window, so the retry wait grows only while no
-/// window finishes.
+/// request that the provider refuses or leaves unanswered after a finished
+/// window ends the pass without one: the next pass meets it in its first
+/// window, so the retry wait grows only while no window finishes. A stalled
+/// database, and answers that contradict each other, fail the pass.
 pub(super) async fn pass_within(
     pool: &PgPool,
     rpc: &Rpc<'_>,
@@ -1004,8 +1006,43 @@ fn provider_failed(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         cause.is::<crate::chain_index::rpc::RpcError>()
             || cause.is::<crate::http::jsonrpc::RpcError>()
-            || cause.is::<tokio::time::error::Elapsed>()
+            || cause.is::<ProviderLate>()
     })
+}
+
+/// The evidence ran out of time while it waited for the provider.
+#[derive(Debug, thiserror::Error)]
+#[error("sales accounting evidence timed out on the provider")]
+struct ProviderLate;
+
+/// How many provider calls the evidence waits for.
+#[derive(Default)]
+struct ProviderWait(std::sync::atomic::AtomicUsize);
+
+impl ProviderWait {
+    async fn on<T>(&self, call: impl Future<Output = T>) -> T {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.0.fetch_add(1, Relaxed);
+        let answer = call.await;
+        self.0.fetch_sub(1, Relaxed);
+        answer
+    }
+
+    /// `evidence` within `deadline`. Out of time in SQL or on the pool is a
+    /// plain error, not the provider's.
+    async fn until<T>(
+        &self,
+        deadline: tokio::time::Instant,
+        evidence: impl Future<Output = anyhow::Result<T>>,
+    ) -> anyhow::Result<T> {
+        match tokio::time::timeout_at(deadline, evidence).await {
+            Ok(evidence) => evidence,
+            Err(_) if self.0.load(std::sync::atomic::Ordering::Relaxed) > 0 => {
+                Err(ProviderLate.into())
+            }
+            Err(_) => anyhow::bail!("sales accounting evidence timed out on the database"),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1077,6 +1114,7 @@ async fn prepare(
     rpc: &Rpc<'_>,
     net: ChainNet,
     limits: PassLimits,
+    wait: &ProviderWait,
 ) -> anyhow::Result<Option<PreparedFold>> {
     let mut c = pool.acquire().await?;
     let Ok(start) = inputs(&mut c, net, Utc::now(), None, Reader::Pass).await? else {
@@ -1123,7 +1161,7 @@ async fn prepare(
                 prefix = Err("boundary_hash_mismatch");
                 break;
             }
-            match rpc.block_header(casts::to_u64(height)?).await {
+            match wait.on(rpc.block_header(casts::to_u64(height)?)).await {
                 Ok(header) => {
                     if !expected.eq_ignore_ascii_case(&header.hash) {
                         prefix = Err("boundary_hash_mismatch");
@@ -1169,7 +1207,7 @@ async fn prepare(
     ensure!(to >= from, "common sales prefix precedes its start");
     use crate::chain_index::logs::{LogSource, RpcSource};
     ensure!(
-        RpcSource::new(*rpc).chain_id().await?.value == net.chain_id_u64(),
+        wait.on(RpcSource::new(*rpc).chain_id()).await?.value == net.chain_id_u64(),
         "wrong sales accounting RPC chain"
     );
     let to_block = casts::to_u64(to)?;
@@ -1180,8 +1218,8 @@ async fn prepare(
         .chain(preserved_marker.iter().map(|m| m.block_number))
         .map(casts::to_u64)
         .collect::<Result<_, _>>()?;
-    let (mut blocks, _) = rpc
-        .block_headers(&headers.iter().copied().collect::<Vec<_>>())
+    let (mut blocks, _) = wait
+        .on(rpc.block_headers(&headers.iter().copied().collect::<Vec<_>>()))
         .await?;
     // Never let a spurious batch result stand in for a later header read.
     blocks.retain(|height, _| headers.contains(height));
@@ -1216,6 +1254,7 @@ async fn prepare(
     let hash = blocks[&to_block].hash.clone();
     let mut reads = FoldReads {
         rpc,
+        wait,
         headers: blocks,
         retry_until: std::time::Instant::now() + limits.retry,
     };
@@ -1224,12 +1263,12 @@ async fn prepare(
     // The end witness follows every receipt, header and creator read above.
     // Sample the head only after verifying the witness. While the witness
     // is in flight this prefix may leave the publishable range.
-    let point = rpc.block_header(to_block).await?;
+    let point = wait.on(rpc.block_header(to_block)).await?;
     ensure!(
         point.hash.eq_ignore_ascii_case(&hash),
         "sales prefix changed during fold"
     );
-    let observation = HeadObservation::read(rpc).await?;
+    let observation = wait.on(HeadObservation::read(rpc)).await?;
     Ok(Some(PreparedFold {
         start,
         previous,
@@ -1258,16 +1297,14 @@ async fn run_pass(
 ) -> anyhow::Result<bool> {
     let mana = listings::mana_token(net.chain_id()).context("missing MANA deployment")?;
     let deadline = tokio::time::Instant::now() + PASS_TIMEOUT;
+    let wait = ProviderWait::default();
     let stage = async {
-        let Some(plan) = prepare(pool, rpc, net, limits).await? else {
+        let Some(plan) = prepare(pool, rpc, net, limits, &wait).await? else {
             return Ok(None);
         };
         Ok::<_, anyhow::Error>(Some((plan, pool.acquire().await?)))
     };
-    let Some((plan, mut connection)) = ctx
-        .interruptible(tokio::time::timeout_at(deadline, stage))
-        .await?
-        .context("sales accounting evidence timed out")??
+    let Some((plan, mut connection)) = ctx.interruptible(wait.until(deadline, stage)).await??
     else {
         return Ok(false);
     };
@@ -1605,16 +1642,23 @@ const UNDISCOVERED_SQL: &str = "SELECT coalesce((SELECT min(m.created_at) FROM s
 
 #[cfg(test)]
 mod provider_failure_tests {
-    use anyhow::Context as _;
+    use super::ProviderWait;
 
-    #[tokio::test]
-    async fn evidence_that_times_out_is_a_provider_failure() {
-        let late = tokio::time::timeout(std::time::Duration::ZERO, std::future::pending::<()>());
-        let error = late
-            .await
-            .context("sales accounting evidence timed out")
-            .unwrap_err();
-        assert!(super::provider_failed(&error));
+    #[tokio::test(start_paused = true)]
+    async fn evidence_out_of_time_fails_the_provider_only_while_it_waits_for_it() {
+        let pending = std::future::pending::<anyhow::Result<()>>;
+        let deadline = tokio::time::Instant::now() + super::PASS_TIMEOUT;
+        let wait = ProviderWait::default();
+        let late = wait.until(deadline, wait.on(pending())).await.unwrap_err();
+        assert!(super::provider_failed(&late), "{late:#}");
+        // The database, after an answer of the provider.
+        let wait = ProviderWait::default();
+        let stalled = async {
+            wait.on(async {}).await;
+            pending().await
+        };
+        let late = wait.until(deadline, stalled).await.unwrap_err();
+        assert!(!super::provider_failed(&late), "{late:#}");
         // The write phase past the same deadline.
         assert!(!super::provider_failed(&anyhow::anyhow!(
             "sales accounting pass timed out"
