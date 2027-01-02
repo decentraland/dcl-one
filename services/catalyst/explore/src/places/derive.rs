@@ -94,6 +94,9 @@ pub struct DerivedPlace {
     pub raw: Value,
     /// A scene this node accepted itself (`explore.place.origin = 'local'`).
     pub local: bool,
+    /// The imported places on its parcels that it does not continue
+    /// ([`continue_imported`]).
+    replaces: Vec<String>,
 }
 
 fn scene_json(metadata: &Value) -> &Value {
@@ -238,9 +241,31 @@ pub fn derive(
         deployed_at,
         raw,
         local,
+        replaces: Vec::new(),
     };
     serve_identities(&mut place);
     Some(place)
+}
+
+/// [`derive`] on a row of [`SELECT_SCENES`], with the scene's metadata.
+fn derive_row(
+    row: &sqlx::postgres::PgRow,
+    content_public_url: &str,
+) -> (Option<DerivedPlace>, Value) {
+    let deployer: String = row.try_get("deployer_address").unwrap_or_default();
+    let pointers: Vec<String> = row.try_get("entity_pointers").unwrap_or_default();
+    let meta: Value = row.try_get("meta").unwrap_or(Value::Null);
+    let thumb: Option<String> = row.try_get("thumbnail_hash").unwrap_or(None);
+    let place = derive(
+        &deployer,
+        &pointers,
+        row.try_get("deployed_at").unwrap_or(None),
+        &meta,
+        thumb.as_deref(),
+        content_public_url,
+        row.try_get("local").unwrap_or(false),
+    );
+    (place, meta)
 }
 
 /// The longest owner or creator, in bytes, a scene may name. Both reach btree
@@ -333,18 +358,150 @@ macro_rules! scene_page {
 pub const SELECT_SCENES: &str = scene_page!("d.id > $2");
 const CHANGED_SCENES: &str = scene_page!("d.id = ANY($2::integer[])");
 
+/// The places on the parcels of a page of scenes published here, best match
+/// first and one row a parcel: `$1` the base parcels, `$2` the footprints as
+/// jsonb arrays, `$3` the deploy times. Each answers whether a pass wrote it,
+/// and whether it is the scene's own, as Places decides it: the one on its base
+/// parcel, else the one with its exact footprint. A replaced or undeployed
+/// place has ended; one disabled for another reason goes on, disabled.
+const STANDING: &str = "
+    SELECT f.at - 1, p.id, p.base_position, p.raw->>'source' = 'content',
+           p.base_position = f.base
+               OR (p.raw->'positions' @> f.positions AND p.raw->'positions' <@ f.positions),
+           p.disabled
+    FROM unnest($1::text[], $2::jsonb[], $3::timestamp[]) WITH ORDINALITY AS f(base, positions, deployed_at, at)
+    CROSS JOIN LATERAL jsonb_array_elements(f.positions) AS parcel(at)
+    JOIN explore.place p ON p.raw->'positions' @> jsonb_build_array(parcel.at)
+    WHERE p.world IS FALSE AND p.origin = 'local'
+      AND (p.raw->>'source' = 'content'
+           OR (p.raw->>'source' = 'places' AND COALESCE(p.deployed_at <= f.deployed_at, true)
+               AND (p.disabled IS FALSE
+                    OR COALESCE(p.raw->>'disabled_reason', '') NOT IN ('overwritten', 'undeployment'))))
+    ORDER BY f.at, p.raw->>'source' = 'content' DESC, p.base_position = f.base DESC,
+             p.disabled, p.deployed_at DESC NULLS LAST, p.id";
+
+/// A row of [`STANDING`]: the scene's index, the place and its base parcel,
+/// whether a pass wrote it, whether it is the scene's own, and whether it is
+/// disabled.
+type Standing = (i64, String, Option<String>, bool, Option<bool>, bool);
+
+/// Gives a scene published here the id of the imported place it continues, so
+/// its links, favorites and votes stay with it. A scene that already has a
+/// place of its base parcel keeps that one. The imported places on its parcels
+/// that it does not continue are the ones it replaces.
+async fn continue_imported(
+    conn: &mut PgConnection,
+    page: &mut [(Option<DerivedPlace>, Value)],
+) -> sqlx::Result<()> {
+    let mut local: Vec<&mut DerivedPlace> = page
+        .iter_mut()
+        .filter_map(|(place, _)| place.as_mut())
+        .filter(|place| place.local)
+        .collect();
+    if local.is_empty() {
+        return Ok(());
+    }
+    let rows: Vec<Standing> = sqlx::query_as(STANDING)
+        .bind(
+            local
+                .iter()
+                .map(|p| p.base_position.clone())
+                .collect::<Vec<_>>(),
+        )
+        .bind(
+            local
+                .iter()
+                .map(|p| p.raw["positions"].clone())
+                .collect::<Vec<_>>(),
+        )
+        .bind(local.iter().map(|p| p.deployed_at).collect::<Vec<_>>())
+        .fetch_all(conn)
+        .await?;
+    let mut continued = std::collections::HashSet::new();
+    for (at, id, base, derived, same, disabled) in rows {
+        let Some(place) = usize::try_from(at).ok().and_then(|at| local.get_mut(at)) else {
+            continue;
+        };
+        // A row under the parcel id of another base is another place.
+        let other = derived
+            && id != place.id
+            && base.is_some_and(|base| super::parcel_place_id(&base) == id);
+        if same == Some(true) && !other && continued.insert(at) {
+            place.raw["id"] = json!(id);
+            place.id = id;
+        } else if !derived && !disabled && id != place.id {
+            place.replaces.push(id);
+        }
+    }
+    Ok(())
+}
+
+/// Ends the imported places `$1` once every scene of the pass has its place:
+/// one that a scene continued is no longer an import's. `replaced_here` tells
+/// the next import that Places does not know of it.
+const RETIRE_REPLACED: &str = r#"
+    UPDATE explore.place p
+    SET disabled = true,
+        raw = p.raw || jsonb_build_object(
+            'disabled', true, 'disabled_reason', 'overwritten', 'replaced_here', true,
+            'disabled_at', to_char(timezone('UTC', now()), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+    WHERE p.id = ANY($1::text[]) AND p.raw->>'source' = 'places' AND p.disabled IS FALSE
+    RETURNING p.id, p.base_position, p.title, p.raw->'positions' AS positions
+"#;
+
+/// How long ago a scene may have replaced an import and still be news to who
+/// is told of a removal.
+const NEWS: chrono::TimeDelta = chrono::TimeDelta::days(1);
+
+/// Keeps the removals that this transaction queued for the places `$1` from
+/// telling anybody. Their cleanup runs as for any other.
+const WITHOUT_NOTICE: &str = "
+    UPDATE explore.place_removal_pending SET notify = false
+    WHERE place_id = ANY($1::text[]) AND cleaned_at IS NULL
+      AND xmin = pg_current_xact_id()::xid";
+
+/// `news` are the ones of `replaced` whose people are told.
+async fn retire(
+    conn: &mut PgConnection,
+    replaced: &[String],
+    news: &[String],
+) -> sqlx::Result<Vec<Pruned>> {
+    if replaced.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ended: Vec<Pruned> = sqlx::query_as(RETIRE_REPLACED)
+        .bind(replaced)
+        .fetch_all(&mut *conn)
+        .await?;
+    let old: Vec<&str> = ended
+        .iter()
+        .map(|place| place.id.as_str())
+        .filter(|id| !news.iter().any(|new| new == id))
+        .collect();
+    if !old.is_empty() {
+        sqlx::query(WITHOUT_NOTICE).bind(old).execute(conn).await?;
+    }
+    Ok(ended)
+}
+
 /// Every raw key an operator writes outside this rebuild has to be named in the
 /// preservation object: the pass rebuilds `raw` wholesale from the deployment,
 /// so a key it does not carry forward is erased by the next pass. The
 /// moderation overlay (`place_moderation`) decides `disabled`, `highlighted`
 /// and `content_rating` of a new row; an existing row keeps its own, and its
 /// `poi` and `featured` categories ([`super::poi`] keeps `poi`). A row the
-/// places mirror wrote is left to the mirror. Each written row answers
-/// whether it was inserted and the entity it held before (`prev`, read in the
-/// statement's snapshot).
+/// places mirror wrote is left to the mirror, and one of the import is taken
+/// over by the scene that continues it ([`continue_imported`]), marked
+/// `continued` from then on. A place that had ended is listed again unless the
+/// overlay disables it. Each written row answers whether it was inserted,
+/// whether its scene is newly listed (an import's row, or one that had ended)
+/// and the entity it held before (`prev`, read in the statement's snapshot).
 const UPSERT: &str = r#"
     WITH prev AS (
-        SELECT id, raw->>'entity_id' AS entity_id FROM explore.place WHERE id = ANY($1::text[])
+        SELECT id, raw->>'entity_id' AS entity_id,
+               raw->>'source' = 'places'
+                   OR COALESCE(raw->>'disabled_reason', '') = 'undeployment' AS unlisted
+        FROM explore.place WHERE id = ANY($1::text[])
     )
     INSERT INTO explore.place
         (id, base_position, title, description, creator_address, content_rating,
@@ -379,6 +536,8 @@ const UPSERT: &str = r#"
                   WHERE c IN ('poi', 'featured') OR c = ANY(EXCLUDED.categories)
                   GROUP BY c ORDER BY min(position)) END,
         deployed_at     = EXCLUDED.deployed_at,
+        disabled = CASE WHEN explore.place.raw->>'disabled_reason' = 'undeployment'
+                        THEN EXCLUDED.disabled ELSE explore.place.disabled END,
         raw = EXCLUDED.raw || jsonb_strip_nulls(jsonb_build_object(
             'ranking',              explore.place.raw->'ranking',
             'exclude_from_ranking', explore.place.raw->'exclude_from_ranking',
@@ -386,13 +545,19 @@ const UPSERT: &str = r#"
             'like_score',           explore.place.raw->'like_score',
             'like_rate',            explore.place.raw->'like_rate',
             'created_at',           explore.place.raw->'created_at',
-            'disabled_at',          explore.place.raw->'disabled_at',
-            'disabled_reason',      explore.place.raw->'disabled_reason'
-        )),
+            'continued', CASE WHEN explore.place.raw->>'source' = 'places'
+                              THEN 'true'::jsonb ELSE explore.place.raw->'continued' END
+        ) || CASE WHEN explore.place.raw->>'disabled_reason' = 'undeployment' THEN '{}'::jsonb
+             ELSE jsonb_build_object(
+                'disabled_at',     explore.place.raw->'disabled_at',
+                'disabled_reason', explore.place.raw->'disabled_reason') END),
         fetched_at = timezone('UTC', now()),
         origin     = EXCLUDED.origin
     WHERE explore.place.raw->>'source' = 'content'
+       OR (explore.place.raw->>'source' = 'places' AND explore.place.origin = 'local'
+           AND EXCLUDED.origin = 'local')
     RETURNING id, (xmax = 0) AS inserted,
+              COALESCE((SELECT prev.unlisted FROM prev WHERE prev.id = explore.place.id), true) AS listed,
               (SELECT prev.entity_id FROM prev WHERE prev.id = explore.place.id) AS previous_entity_id
 "#;
 
@@ -434,28 +599,65 @@ const INHERIT_CURATION: &str = r#"
 
 /// Both walks and wakes can retire only content rows older than the pass.
 /// A complete walk excludes skipped IDs across all pages. A wake restricts
-/// the delete to places that have lost their last deployment.
+/// it to places that have lost their last deployment.
 macro_rules! prune {
-    (unseen) => {
-        prune!("NOT EXISTS (SELECT 1 FROM unnest($2::text[]) kept(id) WHERE kept.id = p.id)")
-    };
-    ($selection:tt, returning) => {
-        concat!(
-            prune!($selection),
-            " RETURNING id, base_position, title, raw->'positions' AS positions"
-        )
-    };
     ($selection:literal) => {
         concat!(
-            "DELETE FROM explore.place p WHERE raw->>'source' = 'content' AND fetched_at < $1 AND ",
-            $selection
+            "SELECT id, base_position, title, raw->'positions' AS positions, raw ? 'continued' AS continued
+             FROM explore.place p
+             WHERE raw->>'source' = 'content' AND fetched_at < $1
+               AND NOT (disabled AND raw ? 'continued') AND ",
+            $selection,
+            " FOR UPDATE"
         )
     };
 }
 
-const PRUNE: &str = prune!(unseen);
-const PRUNE_RETURNING: &str = prune!(unseen, returning);
-const PRUNE_DEPARTED: &str = prune!("p.id = ANY($2::text[])", returning);
+const PRUNE: &str =
+    prune!("NOT EXISTS (SELECT 1 FROM unnest($2::text[]) kept(id) WHERE kept.id = p.id)");
+const PRUNE_DEPARTED: &str = prune!("p.id = ANY($2::text[])");
+
+#[derive(sqlx::FromRow)]
+struct Departed {
+    #[sqlx(flatten)]
+    place: Pruned,
+    continued: bool,
+}
+
+/// Takes the places that `selection` ([`PRUNE`], [`PRUNE_DEPARTED`]) finds off
+/// the catalogue. A row that continued an imported place is the only record of
+/// that, so it stays, disabled, for the next scene there.
+async fn prune(
+    conn: &mut PgConnection,
+    selection: &'static str,
+    started: NaiveDateTime,
+    ids: &[String],
+) -> sqlx::Result<Vec<Pruned>> {
+    let gone: Vec<Departed> = sqlx::query_as(selection)
+        .bind(started)
+        .bind(ids)
+        .fetch_all(&mut *conn)
+        .await?;
+    let (ended, deleted): (Vec<_>, Vec<_>) = gone.into_iter().partition(|p| p.continued);
+    for (rows, sql) in [
+        (&deleted, "DELETE FROM explore.place WHERE id = ANY($1)"),
+        (
+            &ended,
+            r#"UPDATE explore.place
+               SET disabled = true,
+                   raw = raw || jsonb_build_object(
+                       'disabled', true, 'disabled_reason', 'undeployment',
+                       'disabled_at', to_char(timezone('UTC', now()), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+               WHERE id = ANY($1)"#,
+        ),
+    ] {
+        if !rows.is_empty() {
+            let ids: Vec<&str> = rows.iter().map(|p| p.place.id.as_str()).collect();
+            sqlx::query(sql).bind(ids).execute(&mut *conn).await?;
+        }
+    }
+    Ok(ended.into_iter().chain(deleted).map(|p| p.place).collect())
+}
 
 /// The projection already needs the stored document for scene metadata.
 /// Skip only exact matches on the deployment-owned keys. Overlay fields
@@ -503,7 +705,7 @@ impl StoredScene {
 }
 
 fn same_scene(previous: &Value, current: &Value) -> bool {
-    const RETAINED: [&str; 8] = [
+    const RETAINED: [&str; 9] = [
         "ranking",
         "exclude_from_ranking",
         "highlighted_image",
@@ -512,6 +714,7 @@ fn same_scene(previous: &Value, current: &Value) -> bool {
         "created_at",
         "disabled_at",
         "disabled_reason",
+        "continued",
     ];
     let (Some(old), Some(new)) = (previous.as_object(), current.as_object()) else {
         return false;
@@ -1063,6 +1266,10 @@ async fn derive_catalogue(
     let mut pass = notices.map(|cfg| PassNotices::new(cfg, started));
     let mut last_id = BEFORE_FIRST_SCENE;
     let mut derived = 0usize;
+    // The imports that the pass ends. The ones on the parcels of a scene that
+    // could not be read wait for the pass that lists that scene.
+    let mut replaced = Vec::new();
+    let mut news = Vec::new();
     loop {
         // Bound lock waits on both wake reads, releasing the transaction
         // before storage I/O. Full walks keep their ordinary pooled reads.
@@ -1081,30 +1288,27 @@ async fn derive_catalogue(
             None => query.fetch_all(pool).await?,
         };
         let fetched = crate::casts::len_i64(rows.len());
+        let mut places: Vec<_> = rows
+            .iter()
+            .map(|row| derive_row(row, content_public_url))
+            .collect();
+        match &mut read {
+            Some(tx) => continue_imported(tx, &mut places).await?,
+            None => continue_imported(&mut *pool.acquire().await?, &mut places).await?,
+        }
         let mut candidates = Vec::with_capacity(rows.len());
-        for row in &rows {
+        for (row, (place, meta)) in rows.iter().zip(places) {
             last_id = row.try_get("id")?;
-            let deployer: String = row.try_get("deployer_address").unwrap_or_default();
             let pointers: Vec<String> = row.try_get("entity_pointers").unwrap_or_default();
             let deployed_at: Option<NaiveDateTime> = row.try_get("deployed_at").unwrap_or(None);
-            let meta: Value = row.try_get("meta").unwrap_or(Value::Null);
-            let local: bool = row.try_get("local").unwrap_or(false);
-            let thumb: Option<String> = row.try_get("thumbnail_hash").unwrap_or(None);
-            if let Some(place) = derive(
-                &deployer,
-                &pointers,
-                deployed_at,
-                &meta,
-                thumb.as_deref(),
-                content_public_url,
-                local,
-            ) {
+            if let Some(place) = place {
                 if let Some(delta) = &mut repair.delta {
                     delta.next.record(last_id, Some(&place.id));
                 } else if repair.index.is_some() {
                     scanned.record(last_id, Some(&place.id));
                 }
                 candidates.push((
+                    last_id,
                     place,
                     row.try_get::<String, _>("entity_id")?,
                     row.try_get::<Option<String>, _>("scene_json_hash")?,
@@ -1132,7 +1336,7 @@ async fn derive_catalogue(
         // when their deployment or hash changes; a failed read is retried next pass.
         let ids: Vec<&str> = candidates
             .iter()
-            .map(|(place, ..)| place.id.as_str())
+            .map(|(_, place, ..)| place.id.as_str())
             .collect();
         // UPSERT retains non-null curation keys, but a missing or null
         // value can be filled by a durable overlay. Inherited curation
@@ -1175,8 +1379,12 @@ async fn derive_catalogue(
         }
         let mut page = Vec::with_capacity(candidates.len());
         let mut failed = Vec::new();
-        for (mut place, entity, hash, meta, deployed_at) in candidates {
+        for (deployment, mut place, entity, hash, meta, deployed_at) in candidates {
             place.raw["entity_id"] = json!(entity);
+            replaced.extend_from_slice(&place.replaces);
+            if place.deployed_at > Some(started - NEWS) {
+                news.extend_from_slice(&place.replaces);
+            }
             if let (Some(storage), Some(hash)) = (storage, hash) {
                 let previous = cached
                     .get(&place.id)
@@ -1218,7 +1426,9 @@ async fn derive_catalogue(
                         }
                         Err(error) => {
                             tracing::warn!(%entity, %hash, %error, "skipping place with unreadable scene metadata");
-                            failed.push(place.id);
+                            failed.push(place.id.clone());
+                            place.replaces.push(place.id);
+                            scanned.unread(deployment, place.replaces);
                             continue;
                         }
                     }
@@ -1243,11 +1453,9 @@ async fn derive_catalogue(
             };
             let mut tx = changes::begin(pool).await?;
             write_page(&mut tx, page, pass.as_mut()).await?;
-            let deleted: Vec<Pruned> = sqlx::query_as(PRUNE_DEPARTED)
-                .bind(started)
-                .bind(&remove)
-                .fetch_all(&mut *tx)
-                .await?;
+            let mut deleted = prune(&mut tx, PRUNE_DEPARTED, started, &remove).await?;
+            delta.next.spare_unread(&mut replaced);
+            deleted.extend(retire(&mut tx, &replaced, &news).await?);
             let pruned = deleted.len();
             if let Some(pass) = pass.as_mut() {
                 pass.pruned(&mut tx, deleted).await?;
@@ -1307,24 +1515,14 @@ async fn derive_catalogue(
             break;
         }
     }
+    scanned.spare_unread(&mut replaced);
     let mut tx = pool.begin().await?;
-    let mut pruned = if let Some(pass) = pass.as_mut() {
-        let rows: Vec<Pruned> = sqlx::query_as(PRUNE_RETURNING)
-            .bind(started)
-            .bind(&kept)
-            .fetch_all(&mut *tx)
-            .await?;
-        let n = u64::try_from(rows.len()).unwrap_or(u64::MAX);
-        pass.pruned(&mut tx, rows).await?;
-        n
-    } else {
-        sqlx::query(PRUNE)
-            .bind(started)
-            .bind(&kept)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected()
-    };
+    let mut ended = retire(&mut tx, &replaced, &news).await?;
+    ended.extend(prune(&mut tx, PRUNE, started, &kept).await?);
+    let mut pruned = u64::try_from(ended.len()).unwrap_or(u64::MAX);
+    if let Some(pass) = pass.as_mut() {
+        pass.pruned(&mut tx, ended).await?;
+    }
     crate::jobs::check_fence(repair.fence, &mut tx).await?;
     commit_with_notices(pool, tx, pass.as_mut()).await?;
     let mut tx = pool.begin().await?;
@@ -1400,7 +1598,7 @@ async fn write_page(
     if rows.is_empty() {
         return Ok(());
     }
-    let written: HashMap<String, (bool, Option<String>)> = sqlx::query(UPSERT)
+    let written: HashMap<String, (bool, bool, Option<String>)> = sqlx::query(UPSERT)
         .bind(rows.iter().map(|p| p.id.clone()).collect::<Vec<_>>())
         .bind(
             rows.iter()
@@ -1438,6 +1636,7 @@ async fn write_page(
                 r.try_get::<String, _>("id").unwrap_or_default(),
                 (
                     r.try_get::<bool, _>("inserted").unwrap_or(false),
+                    r.try_get::<bool, _>("listed").unwrap_or(false),
                     r.try_get::<Option<String>, _>("previous_entity_id")
                         .unwrap_or(None),
                 ),
@@ -1448,10 +1647,10 @@ async fn write_page(
         let changes = rows
             .iter()
             .filter_map(|p| {
-                let (inserted, previous) = written.get(&p.id)?;
+                let (_, listed, previous) = written.get(&p.id)?;
                 let entity_id = p.raw["entity_id"].as_str()?;
                 Some(Change {
-                    kind: Kind::of(*inserted, previous.as_deref(), entity_id)?,
+                    kind: Kind::of(*listed, previous.as_deref(), entity_id)?,
                     id: p.id.clone(),
                     entity_id: entity_id.to_string(),
                     base_position: p.base_position.clone(),
@@ -1467,7 +1666,7 @@ async fn write_page(
     }
     let inserted: HashMap<&str, bool> = written
         .iter()
-        .map(|(id, (inserted, _))| (id.as_str(), *inserted))
+        .map(|(id, (inserted, ..))| (id.as_str(), *inserted))
         .collect();
     let fresh: Vec<(&DerivedPlace, Vec<String>)> = rows
         .iter()
@@ -4595,6 +4794,502 @@ mod tests {
         assert!(poi.is_err());
         assert!(categories("74,74").await.is_empty());
         assert_eq!(categories("70,70").await, ["poi"]);
+        db.drop().await;
+    }
+
+    /// A scene this node accepted itself, by the row id of its deployment.
+    async fn publish_here(pool: &PgPool, entity: &str, base: &str, parcels: &[&str]) -> i32 {
+        let id = scene(pool, entity, base, parcels, None).await;
+        sqlx::query("INSERT INTO content.local_entities (entity_id, signer) VALUES ($1, '0xabc')")
+            .bind(entity)
+            .execute(pool)
+            .await
+            .unwrap();
+        id
+    }
+
+    async fn imported(
+        pool: &PgPool,
+        id: &str,
+        base: &str,
+        parcels: &[&str],
+        disabled: Option<&str>,
+    ) {
+        sqlx::query(
+            "INSERT INTO explore.place (id, base_position, title, deployed_at, disabled, highlighted, raw, fetched_at, origin)
+             VALUES ($1, $2, 'old', now() - interval '1 year', $3 IS NOT NULL, true,
+                     jsonb_strip_nulls(jsonb_build_object('source', 'places', 'local', true, 'title', 'old',
+                         'positions', $4::text[], 'disabled_reason', $3)), now(), 'local')",
+        )
+        .bind(id)
+        .bind(base)
+        .bind(disabled)
+        .bind(parcels.iter().map(|p| p.to_string()).collect::<Vec<_>>())
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// Every place by id, with its title, and why it is not listed.
+    async fn listing(pool: &PgPool) -> Vec<(String, String, Option<String>)> {
+        sqlx::query_as(
+            "SELECT id, title, CASE WHEN disabled THEN raw->>'disabled_reason' END
+             FROM explore.place ORDER BY id COLLATE \"C\"",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
+    fn listed(rows: &[(&str, &str, Option<&str>)]) -> Vec<(String, String, Option<String>)> {
+        let mut rows: Vec<_> = rows
+            .iter()
+            .map(|(id, title, why)| (id.to_string(), title.to_string(), why.map(str::to_owned)))
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    /// The row of a continued place is the only record of it, so it outlives its
+    /// scene: published again, the scene has the same id, under what an operator
+    /// decided before or meanwhile.
+    #[tokio::test]
+    async fn a_continued_place_keeps_its_id_and_moderation_past_an_unpublish() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "continued",
+            crate::db::scratch::Schema::Full,
+            2,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let cfg = notices();
+        let run = async || {
+            run_once_with_storage(&pool, DeriveScope::Local, "/content", None, Some(&cfg))
+                .await
+                .unwrap()
+        };
+        let own = super::super::parcel_place_id("7,1");
+        let sites = ["1,1", "3,1", "5,1", "7,1"];
+        for (id, base) in ["hidden", "shown", "hidden-later"].iter().zip(sites) {
+            imported(&pool, id, base, &[base], None).await;
+        }
+        for (n, base) in sites.iter().enumerate() {
+            publish_here(&pool, &format!("first-{n}"), base, &[base]).await;
+        }
+        run().await;
+        let first = listed(&[
+            ("hidden", "scene first-0", None),
+            ("shown", "scene first-1", None),
+            ("hidden-later", "scene first-2", None),
+            (&own, "scene first-3", None),
+        ]);
+        assert_eq!(listing(&pool).await, first);
+        let mut told = queued(&pool).await;
+        told.sort();
+        let new = |id: &str| ("new".to_owned(), id.to_owned());
+        let mut expected = vec![new("hidden"), new("shown"), new("hidden-later"), new(&own)];
+        expected.sort();
+        assert_eq!(told, expected, "a continued import is a new listing");
+
+        let moderate = async |id: &str| {
+            sqlx::query(
+                "INSERT INTO explore.place_moderation (place_id, disabled, reason, set_by)
+                 VALUES ($1, true, 'moderation', 'operator')",
+            )
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        };
+        moderate("hidden").await;
+        sqlx::query(
+            "UPDATE explore.place SET disabled = true,
+                 raw = raw || '{\"disabled_reason\": \"moderation\"}' WHERE id = 'hidden'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE content.local_entities SET tombstoned_at = now()")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for pruned in [3, 0] {
+            assert_eq!(run().await.pruned, pruned);
+            assert_eq!(
+                listing(&pool).await,
+                listed(&[
+                    ("hidden", "scene first-0", Some("moderation")),
+                    ("shown", "scene first-1", Some("undeployment")),
+                    ("hidden-later", "scene first-2", Some("undeployment")),
+                ])
+            );
+        }
+
+        moderate("hidden-later").await;
+        sqlx::query("DELETE FROM explore.moderation_hooks")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (n, base) in sites.iter().enumerate() {
+            publish_here(&pool, &format!("again-{n}"), base, &[base]).await;
+        }
+        for _ in 0..2 {
+            run().await;
+            assert_eq!(
+                listing(&pool).await,
+                listed(&[
+                    ("hidden", "scene again-0", Some("moderation")),
+                    ("shown", "scene again-1", None),
+                    ("hidden-later", "scene again-2", Some("moderation")),
+                    (&own, "scene again-3", None),
+                ])
+            );
+        }
+        let mut told = queued(&pool).await;
+        told.sort();
+        let mut expected = vec![
+            ("updated".to_owned(), "hidden".to_owned()),
+            new("shown"),
+            new("hidden-later"),
+            new(&own),
+        ];
+        expected.sort();
+        assert_eq!(told, expected);
+        db.drop().await;
+    }
+
+    /// A scene that could not be read holds the imports on its parcels, past
+    /// the wakes too: each stays as it is until a pass lists that scene, or the
+    /// scene is gone.
+    #[tokio::test]
+    async fn an_unread_scene_holds_the_imports_on_its_parcels() {
+        let Some(db) =
+            crate::db::scratch::OwnedDatabase::new("unread", crate::db::scratch::Schema::Full, 2)
+                .await
+        else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let root = std::env::temp_dir().join(format!("unread-{}", uuid::Uuid::new_v4()));
+        let storage = crate::storage::Storage::from_config(&root).await.unwrap();
+        let bytes = bytes::Bytes::from_static(br#"{"runtimeVersion":"7"}"#);
+        let hash = crate::auth::hash_bytes(&bytes);
+        storage.store(&hash, bytes.clone()).await.unwrap();
+        imported(&pool, "continued", "1,1", &["1,1", "1,2", "1,3"], None).await;
+        let heir = publish_here(&pool, "heir", "1,1", &["1,1"]).await;
+        publish_here(&pool, "beside", "1,2", &["1,2"]).await;
+        imported(&pool, "replaced", "3,1", &["3,1", "3,2"], None).await;
+        let other = publish_here(&pool, "other", "3,2", &["3,2"]).await;
+        imported(&pool, "freed", "5,1", &["5,1", "5,2"], None).await;
+        let gone = publish_here(&pool, "gone", "5,1", &["5,1"]).await;
+        for unread in [heir, other, gone] {
+            sqlx::query("INSERT INTO content.content_files (deployment, content_hash, key) VALUES ($1, $2, 'scene.json')")
+                .bind(unread).bind(&hash).execute(&pool).await.unwrap();
+        }
+        let mut index = None::<changes::Index>;
+        let mut run = async |wake: bool| {
+            let scope = DeriveScope::Local;
+            let delta = match &index {
+                Some(index) if wake => index.changes(&pool, scope).await.unwrap(),
+                _ => None,
+            };
+            assert_eq!(delta.is_some(), wake);
+            let repair = Repair {
+                poi: false,
+                rewrite: false,
+                index: Some(&mut index),
+                delta,
+                fence: None,
+            };
+            derive_catalogue(
+                &pool,
+                scope,
+                "/content",
+                Some(&storage),
+                None,
+                &mut None,
+                repair,
+            )
+            .await
+            .unwrap()
+            .expect("the pass published")
+        };
+        let path = storage.file_path(&hash).await.unwrap().unwrap();
+        tokio::fs::remove_file(&path).await.unwrap();
+        tokio::fs::create_dir(&path).await.unwrap();
+        let of_parcel = super::super::parcel_place_id;
+        let (beside, listed_other) = (of_parcel("1,2"), of_parcel("3,2"));
+        let (late, taker) = (of_parcel("1,3"), of_parcel("5,2"));
+        for _ in 0..2 {
+            run(false).await;
+            assert_eq!(
+                listing(&pool).await,
+                listed(&[
+                    ("continued", "old", None),
+                    (&beside, "scene beside", None),
+                    ("replaced", "old", None),
+                    ("freed", "old", None),
+                ])
+            );
+        }
+        publish_here(&pool, "late", "1,3", &["1,3"]).await;
+        run(true).await;
+        unpublish(&pool, "gone").await;
+        publish_here(&pool, "taker", "5,2", &["5,2"]).await;
+        run(true).await;
+        assert_eq!(
+            listing(&pool).await,
+            listed(&[
+                ("continued", "old", None),
+                (&beside, "scene beside", None),
+                (&late, "scene late", None),
+                ("replaced", "old", None),
+                ("freed", "old", Some("overwritten")),
+                (&taker, "scene taker", None),
+            ])
+        );
+        tokio::fs::remove_dir(&path).await.unwrap();
+        storage.store(&hash, bytes).await.unwrap();
+        run(false).await;
+        assert_eq!(
+            listing(&pool).await,
+            listed(&[
+                ("continued", "scene heir", None),
+                (&beside, "scene beside", None),
+                (&late, "scene late", None),
+                ("replaced", "old", Some("overwritten")),
+                (&listed_other, "scene other", None),
+                ("freed", "old", Some("overwritten")),
+                (&taker, "scene taker", None),
+            ])
+        );
+        tokio::fs::remove_dir_all(root).await.unwrap();
+        db.drop().await;
+    }
+
+    /// A wake continues, replaces and ends places as a full walk does.
+    #[tokio::test]
+    async fn a_wake_continues_and_ends_imported_places() {
+        let Some(db) =
+            crate::db::scratch::OwnedDatabase::new("woken", crate::db::scratch::Schema::Full, 3)
+                .await
+        else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let mut index = Some(changes::Index::default());
+        let mut wake = async || {
+            let scope = DeriveScope::Local;
+            let found = index.as_ref().unwrap().changes(&pool, scope).await;
+            let repair = Repair {
+                poi: false,
+                rewrite: false,
+                index: Some(&mut index),
+                delta: Some(found.unwrap().unwrap()),
+                fence: None,
+            };
+            derive_catalogue(&pool, scope, "/content", None, None, &mut None, repair)
+                .await
+                .unwrap()
+                .expect("the wake published")
+        };
+        imported(&pool, "continued", "1,1", &["1,1", "1,2"], None).await;
+        imported(&pool, "replaced", "3,1", &["3,1", "3,2"], None).await;
+        let heir = publish_here(&pool, "heir", "1,1", &["1,1", "1,2"]).await;
+        publish_here(&pool, "other", "3,2", &["3,2"]).await;
+        wake().await;
+        let of_parcel = super::super::parcel_place_id;
+        let (other, next) = (of_parcel("3,2"), of_parcel("1,2"));
+        assert_eq!(
+            listing(&pool).await,
+            listed(&[
+                ("continued", "scene heir", None),
+                ("replaced", "old", Some("overwritten")),
+                (&other, "scene other", None),
+            ])
+        );
+        let follower = publish_here(&pool, "next", "1,2", &["1,2"]).await;
+        supersede(&pool, heir, Some(follower)).await;
+        wake().await;
+        assert_eq!(
+            listing(&pool).await,
+            listed(&[
+                ("continued", "scene heir", Some("undeployment")),
+                ("replaced", "old", Some("overwritten")),
+                (&other, "scene other", None),
+                (&next, "scene next", None),
+            ])
+        );
+        db.drop().await;
+    }
+
+    /// A scene published here continues the imported place on its base parcel,
+    /// else the one with its footprint; any other imported place on its parcels
+    /// ends. The places keep their ids, votes and moderation.
+    #[tokio::test]
+    async fn a_scene_published_here_continues_the_imported_place() {
+        let Some(db) =
+            crate::db::scratch::OwnedDatabase::new("adopt", crate::db::scratch::Schema::Full, 2)
+                .await
+        else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let publish = async |entity: &str, base: &str, parcels: &[&str]| {
+            publish_here(&pool, entity, base, parcels).await;
+        };
+        let import = async |id: &str, base: &str, parcels: &[&str], disabled: Option<&str>| {
+            imported(&pool, id, base, parcels, disabled).await;
+        };
+        import("same-base", "1,1", &["1,1", "1,2"], None).await;
+        publish("scene-a", "1,1", &["1,1"]).await;
+        import("same-footprint", "3,1", &["3,1", "3,2"], None).await;
+        publish("scene-b", "3,2", &["3,2", "3,1"]).await;
+        import("replaced", "5,1", &["5,1", "5,2"], None).await;
+        publish("scene-c", "5,2", &["5,2"]).await;
+        import("moderated", "7,1", &["7,1"], Some("moderation")).await;
+        publish("scene-d", "7,1", &["7,1"]).await;
+        import("ended", "9,1", &["9,1"], Some("overwritten")).await;
+        publish("scene-e", "9,1", &["9,1"]).await;
+        import("opted-out", "15,1", &["15,1"], Some("opt_out")).await;
+        publish("scene-g", "15,1", &["15,1"]).await;
+        // One place becomes two scenes; the one with its base continues it.
+        import("split", "17,1", &["17,1", "17,2"], None).await;
+        publish("scene-h", "17,2", &["17,2"]).await;
+        publish("scene-i", "17,1", &["17,1"]).await;
+        import("untouched", "11,1", &["11,1"], None).await;
+        import("newer", "13,1", &["13,1"], None).await;
+        sqlx::query(
+            "UPDATE explore.place SET deployed_at = now() + interval '1 day' WHERE id = 'newer'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        publish("scene-f", "13,1", &["13,1"]).await;
+        // A scene that got a place of its base parcel before keeps it.
+        import("twin", "19,1", &["19,1"], None).await;
+        publish("scene-j", "19,1", &["19,1"]).await;
+        sqlx::query(
+            "UPDATE content.deployments SET entity_timestamp = now() - interval '2 days' WHERE entity_id = 'scene-j'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO explore.place (id, base_position, raw, fetched_at, origin)
+             VALUES ($1, '19,1', '{\"source\": \"content\", \"local\": true, \"positions\": [\"19,1\"]}',
+                     timezone('UTC', now()) - interval '1 day', 'local')",
+        )
+        .bind(super::super::parcel_place_id("19,1"))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let of_parcel = |base: &str| super::super::parcel_place_id(base);
+        let mut expected = vec![
+            ("same-base".to_owned(), "scene scene-a", false, true),
+            ("same-footprint".to_owned(), "scene scene-b", false, true),
+            ("replaced".to_owned(), "old", true, true),
+            (of_parcel("5,2"), "scene scene-c", false, false),
+            ("moderated".to_owned(), "scene scene-d", true, true),
+            ("ended".to_owned(), "old", true, true),
+            (of_parcel("9,1"), "scene scene-e", false, false),
+            ("untouched".to_owned(), "old", false, true),
+            ("newer".to_owned(), "old", false, true),
+            (of_parcel("13,1"), "scene scene-f", false, false),
+            ("opted-out".to_owned(), "scene scene-g", true, true),
+            (of_parcel("17,2"), "scene scene-h", false, false),
+            ("split".to_owned(), "scene scene-i", false, true),
+            ("twin".to_owned(), "old", true, true),
+            (of_parcel("19,1"), "scene scene-j", false, false),
+        ];
+        expected.sort();
+        for pass in 0..3 {
+            run_once(&pool, DeriveScope::Local, "https://node.example/content")
+                .await
+                .unwrap();
+            let rows: Vec<(String, String, bool, bool)> = sqlx::query_as(
+                "SELECT id, title, disabled, highlighted FROM explore.place ORDER BY id COLLATE \"C\"",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            let rows: Vec<_> = rows
+                .iter()
+                .map(|(id, title, disabled, highlighted)| {
+                    (id.clone(), title.as_str(), *disabled, *highlighted)
+                })
+                .collect();
+            assert_eq!(rows, expected, "pass {pass}");
+        }
+        let served: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT raw->>'id', raw->>'source', raw->>'disabled_reason' FROM explore.place
+             WHERE id = ANY($1) ORDER BY id",
+        )
+        .bind(["moderated", "opted-out", "same-footprint"].as_slice())
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let row = |id: &str, reason: Option<&str>| {
+            (
+                id.to_owned(),
+                "content".to_owned(),
+                reason.map(str::to_owned),
+            )
+        };
+        assert_eq!(
+            served,
+            [
+                row("moderated", Some("moderation")),
+                row("opted-out", Some("opt_out")),
+                row("same-footprint", None),
+            ]
+        );
+        let ended: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM explore.place WHERE raw->>'disabled_reason' = 'overwritten' ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(ended, ["ended", "replaced", "twin"]);
+        // Both are cleaned up; only the replacement of today is told.
+        let told: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT place_id, notify FROM explore.place_removal_pending
+             WHERE place_id = ANY($1) ORDER BY place_id",
+        )
+        .bind(["replaced", "twin"].as_slice())
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(told, [("replaced".into(), true), ("twin".into(), false)]);
+
+        // A redeployment keeps the id, and an unpublished scene leaves nothing listed
+        // (its row stays, disabled).
+        sqlx::query("DELETE FROM content.deployments WHERE entity_id = 'scene-a'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        publish("scene-a2", "1,1", &["1,1", "1,2"]).await;
+        sqlx::query(
+            "UPDATE content.local_entities SET tombstoned_at = now() WHERE entity_id = 'scene-b'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        run_once(&pool, DeriveScope::Local, "https://node.example/content")
+            .await
+            .unwrap();
+        let left: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id, title FROM explore.place
+             WHERE raw->'positions' ?| ARRAY['1,1', '3,1', '3,2'] AND NOT disabled ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(left, [("same-base".into(), "scene scene-a2".into())]);
         db.drop().await;
     }
 

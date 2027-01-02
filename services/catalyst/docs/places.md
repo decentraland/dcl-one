@@ -20,6 +20,15 @@ detail and signed `/comms-gatekeeper/scene-stream-access` return 404. Import
 wanted Places records and verify discovery, detail, and stream access as an
 authorized user on the isolated node. An operator can instead set
 `PLACES_DERIVE_FROM_CONTENT=true` to derive Places from all held Genesis scenes.
+A scene published on this node continues the imported place on its base parcel,
+else the one with its exact footprint: it keeps that id, and stays disabled if
+the place was. Any other enabled import on its parcels ends as `overwritten`. Nobody is told of
+one that the scene replaced more than a day ago.
+While the stored `scene.json` of a scene cannot be read, the imports on its
+parcels stay as they are. When a scene that continues a place is unpublished, the
+place is disabled as `undeployment`, and the next scene there continues it again.
+A later Places import changes only the moderation of a continued place.
+A synced scene does none of this.
 Reconcile existing catalogue IDs first if they differ from the derived parcel IDs
 to avoid duplicate listings.
 
@@ -238,7 +247,7 @@ A disable or a rating upgrade posts a Slack-compatible notice to `PLACES_MODERAT
 
 The notices:
 
-- `:tada: New place added` (or `world`): a derived row that did not exist, with its What's On link (`PLACES_BASE_URL` with path `/whats-on`), title, description, id, the entity on the content server and the thumbnail.
+- `:tada: New place added` (or `world`): a derived row that did not exist, or an imported or unpublished place that a scene continues, with its What's On link (`PLACES_BASE_URL` with path `/whats-on`), title, description, id, the entity on the content server and the thumbnail.
 - `:white_check_mark: Place updated` (or `World`): a derived row now built from another entity, a redeployment. The same body.
 - `:x: N places overwritten in: <parcels>`: the derived places a pass removed because a new or updated place of the same pass covers one of their parcels, one notice per pass. A place removed with nothing in its parcels (an undeployment, an unpublish) has no notice.
 - `:exclamation: There was an error`, once per entity and at most once per place per hour:
