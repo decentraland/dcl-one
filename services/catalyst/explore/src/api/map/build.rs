@@ -279,14 +279,14 @@ pub struct Marks {
     pub marks: String,
 }
 
-/// The land-authz side of the marks: the cursor's count of the log's
-/// rewrites (`rewrites`, raised in the statement of every rewind and of the
-/// block-time repair), and the newest folded LAND/Estate rights event and
-/// estate data document, each found by a backward scan of its primary key
-/// from the published block (O(1)). Between two rewrites both logs only grow
-/// past the published block, and the rights and estate data are their fold,
-/// so a change the build can read moves one of the three. `$1` the cursor's
-/// network.
+/// The land-authz side of the marks: the cursor's count of the log's rewrites
+/// (`rewrites`, raised in the statement of every rewind and of the block-time
+/// repair, and by a replay that replaces events), and the newest folded
+/// LAND/Estate rights event and estate data document, each found by a backward
+/// scan of its primary key from the published block (O(1)). Between two
+/// rewrites both logs only grow past the published block, and the rights and
+/// estate data are their fold, so a change the build can read moves one of the
+/// three. `$1` the cursor's network.
 pub(super) const LAND_MARKS_SQL: &str = "\
 SELECT concat_ws('|', c.rewrites,
   coalesce((SELECT e.block_number || '.' || e.log_index FROM land_authz.authz_event e

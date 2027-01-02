@@ -10727,7 +10727,7 @@ The transfer leg of `/v1/activity` reads `shop.nft_event` transfers: the collect
 
 On Ethereum the same snapshot also reads LAND and Estate transfers from the land-authz log, `land_authz.authz_event` rows of kind `transfer`, with the category `parcel` or `estate` by registry. They follow the same rules: sent and received, a mint left out, never a transfer to oneself, and a transfer that settled a public sale of the ledger shows only as that sale. They are bounded by the lower of the sales publication and the land-authz fold (`index_cursor.folded_block`). The read runs only while, on that snapshot, the land-authz index of the node's registries is ready (`indexer::observation_ready`) and no transfer row lacks its sender or transaction. Otherwise the collections are still served and the leg names `land-authz-index`.
 
-The land-authz walk stores each transfer's sender (`from_address`, the log's topic 1) and transaction (`tx_hash`). Every other kind leaves both NULL. Step `0073_land_authz_transfer_parties` adds the two columns, and the rows indexed before it hold NULL. The indexer's transfer repair (`indexer::repair_transfer_parties`) runs after each published pass, within the pass's remaining request budget and the 30 s repair limit. It fills those rows oldest first, only up to the cursor's checkpoint (at least 128 blocks deep, past finality). Each window of at most 50,000 blocks re-reads the registries' `Transfer` logs between two reads of the checkpoint block, and both reads must answer its recorded hash. A row takes the values only from the log at its own position, with the same token and receiver. If any due row in the window is left unfilled, nothing in that window is committed and the repair logs the row and stops. That happens when the row's log no longer matches the chain, which a replay re-reads, or when the endpoint served the log without its transaction. The folds and the map grid read neither column, so the repair does not count as a rewrite (`rewrites`). LAND rights stay served throughout: the repair runs only after the pass has published its fold and never touches a column the fold or the rights readers use. Each window costs two header reads of the checkpoint block and at least one `eth_getLogs`, all counted in `LAND_AUTHZ_INDEX_REQUESTS_PER_PASS` (50 by default), and one `UPDATE` by position. A pass with nothing to index leaves room for about 15 windows. On the database, each window is the due-set probe and an `UPDATE` of its rows through `authz_event_transfer_unrepaired_idx`; see METRICS.md for the measured costs and an estimate of the whole repair. Completeness check: `SELECT count(*) FROM land_authz.authz_event WHERE kind = 'transfer' AND (from_address IS NULL OR tx_hash IS NULL)` is 0.
+The land-authz walk stores each transfer's sender (`from_address`, the log's topic 1) and transaction (`tx_hash`). Every other kind leaves both NULL. Step `0073_land_authz_transfer_parties` adds the two columns, and the rows indexed before it hold NULL. The indexer's transfer repair (`indexer::repair_transfer_parties`) runs after each published pass, within the pass's remaining request budget and the 30 s repair limit. It fills those rows oldest first, only up to the cursor's checkpoint (at least 128 blocks deep, past finality). Each window of at most 50,000 blocks re-reads the registries' `Transfer` logs between two reads of the checkpoint block, and both reads must answer its recorded hash. A row takes the values only from the log at its own position, with the same token and receiver. If any due row in the window is left unfilled, nothing in that window is committed and the repair logs the row and stops. That happens when the row's log no longer matches the chain, which a replay (`LAND_AUTHZ_REPLAY_FROM_BLOCK` at or below the block) replaces, or when the endpoint served the log without its transaction. The folds and the map grid read neither column, so the repair does not count as a rewrite (`rewrites`). LAND rights stay served throughout: the repair runs only after the pass has published its fold and never touches a column the fold or the rights readers use. Each window costs two header reads of the checkpoint block and at least one `eth_getLogs`, all counted in `LAND_AUTHZ_INDEX_REQUESTS_PER_PASS` (50 by default), and one `UPDATE` by position. A pass with nothing to index leaves room for about 15 windows. On the database, each window is the due-set probe and an `UPDATE` of its rows through `authz_event_transfer_unrepaired_idx`; see METRICS.md for the measured costs and an estimate of the whole repair. Completeness check: `SELECT count(*) FROM land_authz.authz_event WHERE kind = 'transfer' AND (from_address IS NULL OR tx_hash IS NULL)` is 0.
 
 Each side of a wallet walks its own partial index, newest first, until it has 500 rows. `nft_event_transfer_from_idx` covers transfers out and `nft_event_transfer_to_idx` covers transfers in, both on `(network, address, block_time DESC, block_number DESC, log_index DESC) WHERE kind = 'transfer'`. They walk in the order the activity merges in, so a legacy row with time 0 cannot displace a newer transfer from the cap. Each candidate is checked against the ledger's public sales of the token in its block (`sale_asset_read_token`, then the execution's primary key). A wallet whose recent transfers are mostly sales walks more rows to fill its cap.
 
@@ -15172,9 +15172,50 @@ after the upgrade, and a dissolved estate's name and description read empty
 until the operator sets `LAND_AUTHZ_REPLAY_FROM_BLOCK` to the Estate
 registry's deployment block (mainnet 6,236,547, the marketplace squid's
 `EstateProxy` start block) and unsets it once the index publishes again.
-That replay re-reads both registries from there; until it publishes,
+That replay re-reads both registries from there and replaces the stored
+events that differ from the chain's; until it publishes,
 readers use the subgraph fallbacks and Genesis collaborator grants fail
-closed. Its duration is not measured. Completeness check: `SELECT
+closed. A replay keeps the events an endpoint leaves out. A stored event
+with no log at its position is deleted only when its block rules it out: by a
+`logsBloom` that lacks both registries or every walked topic, or else by all
+the block's logs, read with one `eth_getLogs` for its hash. A bloom that lacks
+a log the range answered for the block proves nothing. An endpoint that cuts
+or refuses a batch of headers is asked for smaller ones, of two at the least.
+The answer for a block's hash counts only when its logs are numbered from zero
+without a gap, make up the header's `logsBloom` and hold no walked log that
+the range's answer left out. Otherwise the pass writes nothing and fails with
+an error that names the event, and the replay goes on once the endpoint serves
+the logs of that block. These requests count in
+`LAND_AUTHZ_INDEX_REQUESTS_PER_PASS`; the first block of a range is checked
+even when they are spent. Its duration is not measured.
+An endpoint that dropped its old logs answers a range with none and no error,
+and a stored event shows it only for its own block. So a pass that starts 100
+blocks or more behind its target first checks the endpoint: the logs it
+answers for the oldest of the next 100 blocks with a log must make up that
+block's `logsBloom`. Otherwise the pass fails and indexes nothing. The check
+usually takes two requests, more with an endpoint that limits its batches.
+They are outside the allowance, and a pass near the head sends none.
+Some endpoints refuse `eth_getLogs` for a block's hash without an address, so
+they cannot show that they keep old logs. A walk from the registries' first
+block and a requested replay need one that answers it. Any other pass only logs
+a warning and reads the blocks unchecked, so that an outage or a reorg rewind
+does not leave the published rights to expire. A rate limit, a timeout or any
+other failure of the check still fails the pass.
+A requested replay is checked before it withdraws the published rights. The
+endpoint has to keep the logs of the replay's first block, when that block is
+100 or more behind the confirmed head, and to answer the walk's own read of
+that block within two requests. Until it does, the rights stay published, the
+ordinary passes go on, and each of them asks again, for 15 seconds at the most:
+it logs the reason as an error and raises
+`catalyst_chain_rpc_refusals_total{reason="land_replay"}`. A full replay that
+also switches registries has no ordinary pass to go on with, so the pass fails
+with that reason.
+The check of the old logs does not show that the whole history is there. It reads one block of
+the first 100, so logs missing further on can still stop a replay after the
+rights are withdrawn. Behind one URL, a node with the old logs can answer the
+check and one without them the range. A stored event of that range still fails
+the pass, but where nothing is stored the missing events are not noticed. Use an endpoint whose every node keeps the full history. Completeness
+check: `SELECT
 min(block_number) FROM land_authz.estate_data_event` is at or below the
 first `CreateEstate` block.
 
@@ -15240,7 +15281,9 @@ builds it from its own indexes.
     published block. `land_authz.index_cursor.rewrites` is raised in the
     statement of a reorg rewind, a replay rewind, the legacy block-time
     repair (which can run while the index is published) and an offline
-    reset of the folded rights ("LAND rights reset"); between two
+    reset of the folded rights ("LAND rights reset"), and in the
+    transaction of a replayed range that replaces events, which also
+    withdraws the publication as a rewind does; between two
     raises both logs only grow past the published block and the rights are
     their fold, so a rewind that refolds to the same positions with other
     facts still moves the marks. An event past the published block leaves these rights marks unchanged.

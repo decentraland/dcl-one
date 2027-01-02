@@ -2,8 +2,10 @@
 //! `eth_getLogs` over the two registries through the ONE client, appended to
 //! `land_authz.authz_event` in `UNNEST` chunks with the cursor advanced in the
 //! same transaction (a `kill -9` between passes re-fetches at most one range
-//! and `ON CONFLICT DO NOTHING` drops the duplicates), a bounded number of
-//! log, timestamp and repair requests per pass (a full replay is many passes,
+//! and `ON CONFLICT DO NOTHING` drops the duplicates; a stored event that
+//! differs from the answer is deleted first, and one the answer leaves out
+//! only when its block rules it out), a bounded number of
+//! log, header and repair requests per pass (a full replay is many passes,
 //! each leaving a durable `last_block`), then the fold of the touched keys
 //! into `token_right` / `estate_land` / `account_right` and, only when the
 //! confirmed head is within [`HEAD_LAG_BLOCKS`] of what was indexed, the
@@ -31,11 +33,12 @@
 //! only the keys an event past the previous `folded_block` touched, and
 //! arrives at the same rows because each key's history is read whole.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::chain_index::runtime::walker::BlockEvidence;
 use crate::chain_index::runtime::{Budget, ScanRange};
+use alloy_primitives::{Address, B256, Bloom, BloomInput};
 use anyhow::{Context, bail};
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
 use serde_json::json;
@@ -48,6 +51,7 @@ use super::events::{
 use super::{KIND_ADD_LAND, KIND_REMOVE_LAND, KIND_TRANSFER, LandAuthzState, Settings};
 use crate::jobs::JobContext;
 
+use crate::chain_index::logs::{Kept, accrue, block_logs, keeps_logs};
 use crate::chain_index::rpc::{BlockHeader, HEADER_BATCH, RpcLog, hex_to_i64};
 use crate::chain_index::rpc::{Rpc, RpcCost, RpcError};
 use crate::shared::casts::{RowCount, len_i64, saturating_i64};
@@ -814,7 +818,7 @@ async fn repair_transfer_parties(
                 ),
                 _ => format!(
                     "the transfer at block {block} index {index} does not match the chain's log; \
-                     a replay (LAND_AUTHZ_REPLAY_FROM_BLOCK) re-reads it"
+                     a replay (LAND_AUTHZ_REPLAY_FROM_BLOCK) replaces it"
                 ),
             }));
         }
@@ -841,16 +845,10 @@ struct Columns {
     hashes: Vec<Option<String>>,
 }
 
-/// Appends `events` (`ON CONFLICT (block_number, log_index) DO NOTHING`);
-/// returns the rows actually written.
-pub async fn insert_events(
-    conn: &mut PgConnection,
-    events: &[AuthzEvent],
-) -> Result<usize, sqlx::Error> {
-    let mut written = 0usize;
-    for chunk in events.chunks(INSERT_CHUNK) {
-        let mut c = Columns::default();
-        for e in chunk {
+impl Columns {
+    fn of(events: &[AuthzEvent]) -> Self {
+        let mut c = Self::default();
+        for e in events {
             c.blocks.push(e.block_number);
             c.indexes.push(e.log_index);
             c.times.push(e.block_time);
@@ -864,6 +862,19 @@ pub async fn insert_events(
             c.senders.push(e.from_address.clone());
             c.hashes.push(e.tx_hash.clone());
         }
+        c
+    }
+}
+
+/// Appends `events` (`ON CONFLICT (block_number, log_index) DO NOTHING`);
+/// returns the rows actually written.
+pub async fn insert_events(
+    conn: &mut PgConnection,
+    events: &[AuthzEvent],
+) -> Result<usize, sqlx::Error> {
+    let mut written = 0usize;
+    for chunk in events.chunks(INSERT_CHUNK) {
+        let c = Columns::of(chunk);
         let result = sqlx::query(
             "INSERT INTO land_authz.authz_event \
                  (block_number, log_index, block_time, token_address, kind, token_id, estate_id, account, operator, approved, \
@@ -891,6 +902,345 @@ pub async fn insert_events(
         written += result.rows_usize();
     }
     Ok(written)
+}
+
+/// Whether blocks `[from, to]` hold stored events: only a range read again
+/// does, a range past the log holds nothing.
+async fn holds_events(pool: &PgPool, (from, to): (i64, i64)) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM land_authz.authz_event WHERE block_number BETWEEN $1 AND $2) \
+             OR EXISTS (SELECT 1 FROM land_authz.estate_data_event WHERE block_number BETWEEN $1 AND $2)",
+    )
+    .bind(from)
+    .bind(to)
+    .fetch_one(pool)
+    .await
+}
+
+/// A stored event or estate document with no log at its position in an answer.
+#[derive(sqlx::FromRow)]
+struct Unanswered {
+    block_number: i64,
+    log_index: i32,
+    kind: String,
+}
+
+const UNANSWERED_SQL: &str = "
+SELECT block_number, log_index, kind FROM (
+    SELECT block_number, log_index, kind FROM land_authz.authz_event WHERE token_address IN ($1, $2)
+    UNION ALL
+    SELECT block_number, log_index, 'estate_data' FROM land_authz.estate_data_event WHERE token_address = $2
+) stored
+WHERE block_number BETWEEN $3 AND $6 AND (block_number, log_index, kind) > ($3, $4, $5)
+  AND NOT EXISTS (
+      SELECT 1 FROM UNNEST($7::bigint[], $8::int[]) AS log(b, i) WHERE log.b = block_number AND log.i = log_index)
+ORDER BY block_number, log_index, kind LIMIT $9";
+
+/// Whether a block of this `bloom` can hold a log the walk reads: one of a
+/// registry of `settings` and one of the walked topics are in it.
+fn may_hold_walked_log(bloom: &Bloom, settings: &Settings) -> bool {
+    let holds = |bytes: &[u8]| bloom.contains_input(BloomInput::Raw(bytes));
+    let registry = |address: &String| {
+        address
+            .parse::<Address>()
+            .map_or(true, |address| holds(address.as_slice()))
+    };
+    let signed = |topic: &&str| {
+        topic
+            .parse::<B256>()
+            .map_or(true, |topic| holds(topic.as_slice()))
+    };
+    [&settings.land_registry, &settings.estate_registry]
+        .into_iter()
+        .any(registry)
+        && ALL_TOPICS.iter().any(signed)
+}
+
+/// Every log of the block of `header`, asked for by its hash, or `None` for an
+/// answer that is not all of them: a block's logs are numbered from zero and
+/// make up its `bloom`.
+async fn whole_block(
+    rpc: &Rpc<'_>,
+    header: &BlockHeader,
+    bloom: &Bloom,
+) -> Result<Option<Vec<RpcLog>>, RpcError> {
+    let Some((mut logs, held)) = block_logs(rpc, header).await? else {
+        return Ok(None);
+    };
+    logs.sort_by_key(|log| hex_to_i64(&log.log_index));
+    let numbered = (0..)
+        .zip(&logs)
+        .all(|(index, log)| hex_to_i64(&log.log_index) == Some(index));
+    Ok((numbered && held == *bloom).then_some(logs))
+}
+
+/// Checks the stored events of blocks `[from, end]` that `logs`, the answer
+/// for them, has no log for. An endpoint may leave out logs it no longer
+/// keeps, so a missing log alone is no reason to drop an event: its block's
+/// header has to show that the block holds no walked log
+/// ([`may_hold_walked_log`]), and where it may, every log of the block decides
+/// ([`whole_block`]). The header of `end` comes in the same batch, which one
+/// node answers, and must be the one the range was verified with. An endpoint
+/// that refuses a batch, or answers a part of it, is asked for a smaller one,
+/// down to two headers. An event that is not ruled out is an error that
+/// names it. Requests past `allowance` are not sent: the block to end a
+/// smaller range at is answered instead. The first block of the range is
+/// checked whatever it takes, or a small allowance would never pass it.
+async fn check_unanswered(
+    state: &LandAuthzState,
+    rpc: &Rpc<'_>,
+    from: u64,
+    end: &BlockHeader,
+    logs: &[RpcLog],
+    mut allowance: usize,
+    requests: &mut usize,
+) -> Result<Option<u64>, IndexError> {
+    let settings = &state.settings;
+    let (mut blocks, mut indexes, mut served) = (Vec::new(), Vec::new(), HashMap::new());
+    for log in logs {
+        let index = hex_to_i64(&log.log_index).and_then(|i| i32::try_from(i).ok());
+        if let (Some(block), Some(index)) = (hex_to_i64(&log.block_number), index) {
+            blocks.push(block);
+            indexes.push(index);
+            accrue(served.entry(block).or_insert(Bloom::ZERO), log);
+        }
+    }
+    let walked = |log: &RpcLog| {
+        [&settings.land_registry, &settings.estate_registry]
+            .iter()
+            .any(|registry| registry.eq_ignore_ascii_case(&log.address))
+            && log
+                .topics
+                .first()
+                .is_some_and(|first| ALL_TOPICS.iter().any(|t| t.eq_ignore_ascii_case(first)))
+            && kept_log(log, &settings.estate_registry)
+    };
+    // A page and the header of `end` fill one batch.
+    let mut page = HEADER_BATCH - 1;
+    let mut after = (row_block(from), -1, String::new());
+    // The last block whose logs were read whole.
+    let mut whole = None;
+    loop {
+        let rows: Vec<Unanswered> = sqlx::query_as(UNANSWERED_SQL)
+            .bind(&settings.land_registry)
+            .bind(&settings.estate_registry)
+            .bind(after.0)
+            .bind(after.1)
+            .bind(&after.2)
+            .bind(row_block(end.number))
+            .bind(&blocks)
+            .bind(&indexes)
+            .bind(len_i64(page))
+            .fetch_all(&state.pool)
+            .await?;
+        let Some(first) = rows.first() else {
+            return Ok(None);
+        };
+        // Every row below a block that has to wait is ruled out.
+        let first = first.block_number.unsigned_abs();
+        if allowance == 0 && first > from {
+            return Ok(Some(first - 1));
+        }
+        let mut numbers: Vec<u64> = rows
+            .iter()
+            .map(|row| row.block_number.unsigned_abs())
+            .chain([end.number])
+            .collect();
+        numbers.dedup();
+        allowance = allowance.saturating_sub(1);
+        *requests += 1;
+        let read = rpc.block_bloom_batch(&numbers).await;
+        let whole_batch = read
+            .as_ref()
+            .is_ok_and(|headers| headers.len() == numbers.len());
+        if !whole_batch && page > 1 {
+            page = page.div_ceil(10);
+            continue;
+        }
+        let headers: HashMap<i64, (BlockHeader, Option<String>)> = read?
+            .into_iter()
+            .map(|read| (row_block(read.0.number), read))
+            .collect();
+        if !headers
+            .get(&row_block(end.number))
+            .is_some_and(|(header, _)| header.same_block(end))
+        {
+            return Err(IndexError::Rpc(format!(
+                "block {} was not answered as it was read with the logs of blocks {from}..={}",
+                end.number, end.number
+            )));
+        }
+        for row in &rows {
+            let (block, index, kind) = (row.block_number, row.log_index, &row.kind);
+            if whole == Some(block) {
+                continue;
+            }
+            let unanswered = format!(
+                "the endpoint answered no log for the stored {kind} at block {block} index {index}"
+            );
+            let held = served.get(&block).copied().unwrap_or(Bloom::ZERO);
+            let Some((header, bloom)) = headers
+                .get(&block)
+                .and_then(|(header, bloom)| {
+                    Some((header, bloom.as_deref()?.parse::<Bloom>().ok()?))
+                })
+                .filter(|(_, bloom)| bloom.contains(&held))
+            else {
+                return Err(IndexError::Rpc(format!(
+                    "{unanswered}, nor a header of that block with a readable logsBloom that \
+                     holds its logs; nothing was replaced. The next pass asks for them again"
+                )));
+            };
+            if !may_hold_walked_log(&bloom, settings) {
+                continue;
+            }
+            if allowance == 0 && header.number > from {
+                return Ok(Some(header.number - 1));
+            }
+            allowance = allowance.saturating_sub(1);
+            *requests += 1;
+            let all = whole_block(rpc, header, &bloom)
+                .await
+                .map_err(|error| match error {
+                    RpcError::Rpc(said) => IndexError::Rpc(format!(
+                        "{unanswered}, and refused the logs of that block: {said}; \
+                         nothing was replaced"
+                    )),
+                    error => error.into(),
+                })?;
+            let Some(all) = all else {
+                return Err(IndexError::Rpc(format!(
+                    "{unanswered}, nor all the logs of that block, and its logsBloom does not rule \
+                     the event out; nothing was replaced. \
+                     Replay with an endpoint that serves the logs of that block"
+                )));
+            };
+            // The range's answer has to hold the block's logs of the walk.
+            let answered: HashSet<i64> = blocks
+                .iter()
+                .zip(&indexes)
+                .filter_map(|(b, i)| (*b == block).then_some(i64::from(*i)))
+                .collect();
+            let left_out = all
+                .iter()
+                .filter(|log| walked(log))
+                .filter_map(|log| hex_to_i64(&log.log_index))
+                .find(|index| !answered.contains(index));
+            if let Some(left_out) = left_out {
+                return Err(IndexError::Rpc(format!(
+                    "{unanswered}, and left out the log at index {left_out} of that block; \
+                     nothing was replaced. The next pass asks for them again"
+                )));
+            }
+            whole = Some(block);
+        }
+        match rows.into_iter().next_back() {
+            Some(last) => after = (last.block_number, last.log_index, last.kind),
+            None => return Ok(None),
+        }
+    }
+}
+
+/// Drops the configured registries' stored events of blocks `[from, to]` that
+/// are not in the chain's answer for them (`events`, `documents`), with the
+/// rights each dropped event decided, once [`check_unanswered`] passed (a
+/// pass that stored more since then moved the cursor, so this range rolls
+/// back). A replay reads stored ranges again, and [`insert_events`] keeps a
+/// stored event, so a wrong one would outlive it. A log answered without its
+/// transaction does not replace the same event with one, and a transfer
+/// stored without its sender or transaction is left to the repair
+/// ([`repair_transfer_parties`]).
+///
+/// Dropping also withdraws the publication, as [`rewind_reorg`] does: an
+/// incremental fold would not write back a key whose newest event is gone.
+/// Answers whether it withdrew one. The cursor row is waited for at most
+/// [`Settings::rebind_lock_timeout`].
+async fn drop_unanswered(
+    conn: &mut PgConnection,
+    settings: &Settings,
+    (from, to): (i64, i64),
+    events: &[AuthzEvent],
+    documents: &[EstateDataEvent],
+) -> Result<bool, sqlx::Error> {
+    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(lock_timeout_setting(settings.rebind_lock_timeout))
+        .execute(&mut *conn)
+        .await?;
+    // The cursor row before the rights, as a fold and a reorg take them.
+    let folded: Option<i64> = sqlx::query_scalar(
+        "SELECT folded_block FROM land_authz.index_cursor WHERE network = $1 FOR UPDATE",
+    )
+    .bind(&settings.network)
+    .fetch_optional(&mut *conn)
+    .await?
+    .flatten();
+    let c = Columns::of(events);
+    let dropped: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(delete_events_sql(
+        "block_number BETWEEN $1 AND $4 AND NOT EXISTS ( \
+             SELECT 1 FROM UNNEST($5::bigint[], $6::int[], $7::bigint[], $8::text[], $9::text[], \
+                                  $10::text[], $11::text[], $12::text[], $13::text[], $14::boolean[], $15::text[], $16::text[]) \
+                       AS u(b, i, t, a, k, tid, eid, acct, op, appr, sender, hash) \
+             WHERE u.b = block_number AND u.i = log_index \
+               AND (u.hash IS NULL OR tx_hash IS NULL OR u.hash = tx_hash) \
+               AND (from_address IS NULL OR u.sender IS NOT DISTINCT FROM from_address) \
+               AND (u.t, u.a, u.k, u.tid::numeric, u.eid::numeric, u.acct, u.op, u.appr) \
+                   IS NOT DISTINCT FROM \
+                   (block_time, token_address, kind, token_id, estate_id, account, operator, approved))",
+    )))
+    .bind(from)
+    .bind(&settings.land_registry)
+    .bind(&settings.estate_registry)
+    .bind(to)
+    .bind(&c.blocks)
+    .bind(&c.indexes)
+    .bind(&c.times)
+    .bind(&c.addrs)
+    .bind(&c.kinds)
+    .bind(&c.token_ids)
+    .bind(&c.estate_ids)
+    .bind(&c.accounts)
+    .bind(&c.operators)
+    .bind(&c.approvals)
+    .bind(&c.senders)
+    .bind(&c.hashes)
+    .fetch_one(&mut *conn)
+    .await?;
+    let blocks: Vec<i64> = documents.iter().map(|d| d.block_number).collect();
+    let indexes: Vec<i32> = documents.iter().map(|d| d.log_index).collect();
+    let estates: Vec<&str> = documents.iter().map(|d| d.estate_id.as_str()).collect();
+    let names: Vec<Option<&str>> = documents.iter().map(|d| d.name.as_deref()).collect();
+    let descriptions: Vec<Option<&str>> =
+        documents.iter().map(|d| d.description.as_deref()).collect();
+    let documents = sqlx::query(
+        "DELETE FROM land_authz.estate_data_event e \
+         WHERE e.block_number BETWEEN $1 AND $2 AND e.token_address = $3 AND NOT EXISTS ( \
+             SELECT 1 FROM UNNEST($4::bigint[], $5::int[], $6::text[], $7::text[], $8::text[]) AS u(b, i, e, n, d) \
+             WHERE u.b = e.block_number AND u.i = e.log_index \
+               AND (u.e::numeric, u.n, u.d) IS NOT DISTINCT FROM (e.estate_id, e.name, e.description))",
+    )
+    .bind(from)
+    .bind(to)
+    .bind(&settings.estate_registry)
+    .bind(&blocks)
+    .bind(&indexes)
+    .bind(&estates)
+    .bind(&names)
+    .bind(&descriptions)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if dropped == 0 && documents == 0 {
+        return Ok(false);
+    }
+    sqlx::query(
+        "UPDATE land_authz.index_cursor \
+         SET rewrites = rewrites + 1, folded_block = NULL, folded_at = NULL WHERE network = $1",
+    )
+    .bind(&settings.network)
+    .execute(&mut *conn)
+    .await?;
+    tracing::warn!(network = %settings.network, from, to, events = dropped, documents, "land-authz: replaced stored events that differ from what the chain answered");
+    Ok(folded.is_some())
 }
 
 /// `land_authz.index_cursor`, one row per network.
@@ -1915,9 +2265,34 @@ fn land_rpc_cost(network: &str, phase: &'static str) -> RpcCost {
     RpcCost::new("land_authz", label, phase)
 }
 
+/// The smallest allowance of a pass: a range can take one read of its logs
+/// and one of the times they omit.
+const MIN_REQUESTS_PER_PASS: usize = 2;
+
+/// The block a pass walks to when the chain's head is `head`.
+fn walk_target(settings: &Settings, head: u64) -> u64 {
+    let confirmed = head.saturating_sub(settings.confirmations);
+    settings.stop_block.map_or(confirmed, |s| s.min(confirmed))
+}
+
+/// The walk's read of both registries' logs from `from` to the block of
+/// `end`, from at most `budget` requests.
+async fn walk_logs(
+    rpc: &Rpc<'_>,
+    settings: &Settings,
+    from: u64,
+    end: &BlockHeader,
+    budget: usize,
+) -> Result<(Vec<RpcLog>, u64, usize), RpcError> {
+    let registries = json!([settings.land_registry, settings.estate_registry]);
+    rpc.get_logs_bounded(from, end.number, &registries, &json!([ALL_TOPICS]), budget)
+        .await
+}
+
 /// Indexes `[from, to]` with at most `max(request_budget, 2)` log and
 /// timestamp requests. Fork checks are counted outside that allowance.
 /// Each answered range commits with its cursor advance.
+/// [`check_unanswered`] spends the same allowance.
 pub async fn sync_range(
     state: &LandAuthzState,
     rpc: &Rpc<'_>,
@@ -1928,9 +2303,8 @@ pub async fn sync_range(
     outcome: &mut PassOutcome,
 ) -> Result<(), IndexError> {
     let network = &state.settings.network;
-    // Two calls are the smallest useful range: getLogs plus omitted timestamps.
     // The RPC reader reserves usize::MAX for calls without a retry budget.
-    let request_budget = request_budget.clamp(2, usize::MAX - 1);
+    let request_budget = request_budget.clamp(MIN_REQUESTS_PER_PASS, usize::MAX - 1);
     // The hash the block before `from` was committed with: each range
     // checks that it still builds on it.
     let mut committed: Option<String> = sqlx::query_scalar(
@@ -1986,17 +2360,8 @@ pub async fn sync_range(
                 )));
             }
         }
-        let (mut logs, read_end, used) = match rpc
-            .get_logs_bounded(
-                next,
-                upper,
-                &json!([state.settings.land_registry, state.settings.estate_registry]),
-                &json!([ALL_TOPICS]),
-                budget.remaining(),
-            )
-            .await
-            .map_err(IndexError::from)
-        {
+        let read = walk_logs(rpc, &state.settings, next, &before, budget.remaining()).await;
+        let (mut logs, read_end, used) = match read.map_err(IndexError::from) {
             Ok(result) => result,
             Err(IndexError::Budget { upper, requests }) => {
                 state.retry_upper.store(upper, Ordering::SeqCst);
@@ -2106,7 +2471,31 @@ pub async fn sync_range(
         let events = decode_logs(&logs)?;
         let documents = decode_estate_data_logs(&logs, &state.settings.estate_registry);
         let reached_row = row_block(reached);
+        let range = (row_block(next), reached_row);
+        let replayed = holds_events(&state.pool, range).await?;
+        if replayed {
+            let allowance = Budget::strict(request_budget, outcome.requests).remaining();
+            let sent = &mut outcome.requests;
+            let less = check_unanswered(state, rpc, next, &header, &logs, allowance, sent).await?;
+            if let Some(upper) = less {
+                state.retry_upper.store(upper, Ordering::SeqCst);
+                outcome.paused = true;
+                return Ok(());
+            }
+        }
         let mut tx = state.pool.begin().await?;
+        let withdrawn = if replayed {
+            match drop_unanswered(&mut tx, &state.settings, range, &events, &documents).await {
+                Err(error) if lock_not_available(&error) => {
+                    tracing::warn!(network = %network, from = next, to = reached, "land-authz: a replayed range waits on a lock another pass holds; retrying next pass");
+                    outcome.paused = true;
+                    return Ok(());
+                }
+                withdrawn => withdrawn?,
+            }
+        } else {
+            false
+        };
         let written = insert_events(&mut tx, &events).await?;
         insert_estate_data(&mut tx, &documents).await?;
         set_cursor(
@@ -2133,6 +2522,12 @@ pub async fn sync_range(
             ));
         }
         state.retry_upper.store(u64::MAX, Ordering::SeqCst);
+        if withdrawn {
+            // The rebuild waits for the next pass, which has no publication
+            // to refresh in time, as after a reorg.
+            outcome.paused = true;
+            return Ok(());
+        }
         committed = Some(header.hash);
         next = reached + 1;
     }
@@ -2293,7 +2688,7 @@ pub async fn rewind_reorg(
     if locked.is_none() {
         return Ok(false);
     }
-    sqlx::query(REORG_DELETE_SQL)
+    sqlx::query(sqlx::AssertSqlSafe(delete_events_sql("block_number > $1")))
         .bind(to)
         .bind(&settings.land_registry)
         .bind(&settings.estate_registry)
@@ -2322,12 +2717,15 @@ pub async fn rewind_reorg(
     Ok(true)
 }
 
-/// The configured registries' (`$2` LAND, `$3` Estate) events past block
-/// `$1`, and the rights rows each decided, by the fold legs' keys.
-const REORG_DELETE_SQL: &str = "
+/// Deletes the configured registries' (`$2` LAND, `$3` Estate) events that
+/// `which` selects and the rights rows each decided, by the fold legs' keys;
+/// answers how many events.
+fn delete_events_sql(which: &str) -> String {
+    format!(
+        "
 WITH gone AS (
     DELETE FROM land_authz.authz_event
-    WHERE block_number > $1 AND token_address IN ($2, $3)
+    WHERE token_address IN ($2, $3) AND {which}
     RETURNING token_address, kind, token_id, account, operator
 ),
 tokens AS (
@@ -2339,9 +2737,94 @@ accounts AS (
     DELETE FROM land_authz.account_right r USING gone g
     WHERE g.kind IN ('update_manager', 'approved_for_all')
       AND (r.token_address, r.account, r.operator, r.kind) = (g.token_address, g.account, g.operator, g.kind)
+),
+members AS (
+    DELETE FROM land_authz.estate_land el USING gone g
+    WHERE g.token_address = $3 AND g.kind IN ('add_land', 'remove_land') AND el.land_token_id = g.token_id
 )
-DELETE FROM land_authz.estate_land el USING gone g
-WHERE g.token_address = $3 AND g.kind IN ('add_land', 'remove_land') AND el.land_token_id = g.token_id";
+SELECT count(*) FROM gone"
+    )
+}
+
+/// Whether the blocks `[from, to]` start with ones whose logs an endpoint may
+/// have dropped. Nearer the head, no pass spends a request on that question.
+fn starts_old(from: u64, to: u64) -> bool {
+    usize::try_from(to.saturating_sub(from)).is_ok_and(|blocks| blocks >= HEADER_BATCH)
+}
+
+/// The share of a live pass that [`replay_may_start`] can take.
+pub const REPLAY_CHECK_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Whether the requested replay from `from` can start now. Its rewind
+/// withdraws the rights until the history is read again, so the endpoint
+/// first has to show that it can serve the replay ([`unfit_for_replay`]).
+/// Until it does, the replay stays requested and the pass goes on without it.
+/// A replay that switches registries leaves nothing to go on with: the pass
+/// fails.
+async fn replay_may_start(
+    state: &LandAuthzState,
+    rpc_url: &str,
+    from: u64,
+    sent: &AtomicUsize,
+) -> anyhow::Result<bool> {
+    let settings = &state.settings;
+    let Some(row) = cursor(&state.pool, &settings.network).await? else {
+        // The pass checks a first walk itself.
+        return Ok(true);
+    };
+    let switch = row.land_registry != settings.land_registry
+        || row.estate_registry != settings.estate_registry;
+    if switch && from > settings.start_block {
+        // Only a full replay switches: [`ensure_cursor`] refuses this one.
+        return Ok(true);
+    }
+    // A replay from past the cursor starts at the cursor, and no block below
+    // the registries' first one tells anything.
+    let next = u64::try_from(row.last_block.saturating_add(1)).unwrap_or(0);
+    let first = from.min(next).max(settings.start_block);
+    let cost = land_rpc_cost(&settings.network, "walk");
+    let rpc = Rpc::at(&state.http, rpc_url)
+        .with_cost(&cost)
+        .counting(sent);
+    let check = unfit_for_replay(&rpc, settings, first);
+    let why = match tokio::time::timeout(settings.replay_check_time_limit, check).await {
+        Ok(Ok(None)) => return Ok(true),
+        Ok(Ok(Some(why))) => why,
+        Ok(Err(error)) => error.to_string(),
+        Err(_) => "it did not answer in time".to_owned(),
+    };
+    crate::chain_index::rpc::waiting_land_replay();
+    if switch {
+        bail!(
+            "the replay that switches the index to the configured registries waits, because the \
+             endpoint did not show that it can serve it: {why}. Set ETH_RPC_URL to one that does"
+        );
+    }
+    tracing::error!(network = %settings.network, from, %why, "land-authz: the requested replay waits and the index goes on without it: the endpoint did not show that it can serve the replay. Set ETH_RPC_URL to one that does, or unset LAND_AUTHZ_REPLAY_FROM_BLOCK");
+    Ok(false)
+}
+
+/// Why the endpoint cannot serve a replay from `first`, if it shows that: it
+/// must keep the logs there ([`keeps_logs`]) and answer the walk's own read of
+/// them within the smallest allowance.
+async fn unfit_for_replay(
+    rpc: &Rpc<'_>,
+    settings: &Settings,
+    first: u64,
+) -> Result<Option<String>, RpcError> {
+    let target = walk_target(settings, rpc.head_block().await?);
+    if first > target {
+        return Ok(None);
+    }
+    if starts_old(first, target) && !keeps_logs(rpc, first, target).await?.value.shown()? {
+        return Ok(Some(format!(
+            "it does not serve the logs from block {first}"
+        )));
+    }
+    let block = rpc.block_header(first).await?;
+    walk_logs(rpc, settings, first, &block, MIN_REQUESTS_PER_PASS).await?;
+    Ok(None)
+}
 
 /// Whether the requested replay is now durable, so the pass goes on; it is
 /// then consumed. A deferred one stays requested and ends the pass without
@@ -2390,6 +2873,10 @@ async fn run_pass_to_publication(
     let replay = settings
         .replay_from_block
         .filter(|_| !state.replay_requested.load(Ordering::SeqCst));
+    let replay = match replay {
+        Some(from) if !replay_may_start(state, rpc_url, from, sent).await? => None,
+        replay => replay,
+    };
     // A full replay rebinds the cursor to the configured registries, so it
     // runs before the check that refuses a cursor indexed from other ones
     // (the remedy that check names); a partial replay never rewinds another
@@ -2456,8 +2943,7 @@ async fn run_pass_to_publication(
     if let Some(sender) = observation {
         let _ = sender.send((head, observed_at));
     }
-    let confirmed = head.saturating_sub(settings.confirmations);
-    let target = settings.stop_block.map_or(confirmed, |s| s.min(confirmed));
+    let target = walk_target(settings, head);
     let mut outcome = PassOutcome {
         head,
         indexed_to: row.last_block,
@@ -2466,6 +2952,26 @@ async fn run_pass_to_publication(
     let from = u64::try_from(row.last_block + 1)
         .with_context(|| format!("cursor block {} is below the start", row.last_block))?;
     if from <= target {
+        // An endpoint without the old logs answers their blocks with none, and
+        // a stored event shows it only for its own block. The requests are not
+        // the walk's, so they never use up a small allowance.
+        if starts_old(from, target) {
+            let kept = match keeps_logs(&rpc, from, target).await.map(|read| read.value) {
+                // Published rights would go offline over a filter that the
+                // walk itself never sends.
+                Ok(Kept::Refused(why)) if from > settings.start_block => {
+                    tracing::warn!(network = %settings.network, from, %why, "land-authz: the endpoint refuses eth_getLogs by block hash without an address, so it cannot show that it keeps the logs of these blocks; indexing them unchecked");
+                    Ok(true)
+                }
+                kept => kept.and_then(Kept::shown),
+            };
+            if !kept.context("checking that the endpoint keeps old logs")? {
+                bail!(
+                    "the endpoint does not serve the logs from block {from}; nothing was indexed. \
+                     Set ETH_RPC_URL to one that does"
+                );
+            }
+        }
         sync_range(
             state,
             &rpc,
