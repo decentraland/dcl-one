@@ -749,8 +749,8 @@ jobs:
       - name: Run Sites unit tests
         id: sites-tests
         env:
-          # Share compiled Node modules across isolated test workers in this job.
-          NODE_COMPILE_CACHE: ${{ runner.temp }}/sites-node-compile
+          # The cache helped the full suite but cost more than it saved on a half suite.
+          NODE_COMPILE_CACHE: ${{ matrix.app == 'sites' && needs.changes.outputs.split-web != 'true' && format('{0}/sites-node-compile', runner.temp) || '' }}
         if: matrix.app == 'sites' || matrix.app == 'sites-unit-2'
         timeout-minutes: 20
         run: nix develop .#web --command pnpm --dir apps/sites test ${{ needs.changes.outputs.split-web == 'true' && format('--maxWorkers=3 --shard={0}/2', matrix.app == 'sites' && 1 || 2) || '' }}
