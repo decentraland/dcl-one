@@ -94,10 +94,12 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
       await sleep(every);
     }
   }
-  /** The account's own read may be a block behind the receipt that it waited for. */
+  /** The account's own read may be a block behind the receipt that it waited for, or fail because another node is. */
   async function cancelledSale({ terms }: NonNullable<typeof trade>) {
     for (const until = Date.now() + ms;;) {
-      const now = await terms.ended(limits.chain!);
+      const now = await terms.ended(limits.chain!).catch((error: Error) => {
+        if (error.message === "email-sale-owner" || Date.now() >= until) throw error;
+      });
       if (now === "bought" || now === "rented") throw new Error("email-listing-" + now);
       if (now === "cancelled") return;
       if (Date.now() >= until) throw new Error("email-offer-still-open");

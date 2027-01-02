@@ -142,6 +142,7 @@ export const claims = () => join(userInfo().homedir, ".shop-journey-paid");
 export function claimSelection(selected: Scenario[], names: string[], login: string | undefined, single?: string, batch?: string, dir?: string) {
   const limit = emailBudget(selected, names, single, batch);
   if (limit === undefined) return;
+  saleDateHolds(selected[0]!.id);
   if (!login?.trim()) throw new Error("the inbox also needs E2E_INBOX_ADDRESS");
   return reserveAttempt(selected[0]!.id, login, limit, dir);
 }

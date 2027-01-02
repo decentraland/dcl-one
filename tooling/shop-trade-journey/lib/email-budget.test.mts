@@ -56,6 +56,20 @@ test("a case that lists doesn't start within an hour of the change of its last d
   }
 });
 
+test("a case that lists isn't claimed near the change of its last day", t => {
+  const dir = mkdtempSync(join(tmpdir(), "scenario-"));
+  try {
+    const near = new Date(2027, 0, 10, 23, 30);
+    t.mock.timers.enable({ apis: ["Date"], now: near });
+    const claim = (id: string, limit = "0.0016") => claimSelection([CASES.find(s => s.id === id)!], [id], "buyer@example.com", limit, "0.0054", dir);
+    for (const [id, limit] of [["UC-26d"], ["UC-26e", "0.0024"], ["UC-28d"], ["UC-28e"]] as const) assert.throws(() => claim(id, limit), /email-sale-date/);
+    assert.deepEqual(readdirSync(dir), []);
+    t.mock.timers.setTime(near.getTime() + 3_600_000);
+    { using _ = claim("UC-28d"); }
+    assert.deepEqual(readdirSync(dir), ["UC-28d"]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("one paid email case per invocation and one durable claim per case, including retries", () => {
   const dir = mkdtempSync(join(tmpdir(), "scenario-"));
   try {

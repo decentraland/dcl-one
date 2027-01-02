@@ -430,19 +430,26 @@ const rental = () => {
 };
 const rentals = parseAbi(["function bumpAssetIndex(address, uint256)", "function bumpSignerIndex()", "function bumpContractIndex()"]);
 
-const rent = (budget = parseEther("0.0016"), caseId = "UC-28d") => {
+const rent = (budget = parseEther("0.0016"), caseId = "UC-28d", lag = { ms: 0, every: 0 }) => {
   const wallet = testnetWallet({ chainId, address: account.address, allowedTo: [SEPOLIA_LAND, SEPOLIA_RENTALS], holds: false });
-  const state = { signatures: 0, nonce: 0, owner: account.address as string, lessor: zeroAddress as string, end: 0n, contract: 3n, signer: 4n, index: 5n, base: 1n };
+  const state = { signatures: 0, nonce: 0, owner: account.address as string, lessor: zeroAddress as string, end: 0n, contract: 3n, signer: 4n, index: 5n, base: 1n, block: 9n, behind: 0, reads: [] as string[] };
   const chain = {
     request: async ({ method }: { method: string }) => method === "eth_feeHistory" ? { baseFeePerGas: ["0x1", toHex(state.base)] } : toHex(1_000_000_000n),
-    getBlock: async () => ({ number: 9n, timestamp: 1_000n }),
-    readContract: async ({ functionName }: { functionName: string }) => functionName === "ownerOf" ? state.owner : functionName === "getRental" ? [state.lessor, SEPOLIA.mana, state.end]
-      : functionName === "getContractIndex" ? state.contract : functionName === "getSignerIndex" ? state.signer : state.index,
+    getBlock: async () => ({ number: ++state.block, timestamp: 1_000n }),
+    readContract: async ({ functionName, blockNumber }: { functionName: string; blockNumber?: bigint }) => {
+      if (blockNumber !== undefined) {
+        assert.equal(blockNumber, state.block);
+        state.reads.push(functionName);
+        if (state.behind) { state.behind--; throw new Error("block not found"); }
+      }
+      return functionName === "ownerOf" ? state.owner : functionName === "getRental" ? [state.lessor, SEPOLIA.mana, state.end]
+      : functionName === "getContractIndex" ? state.contract : functionName === "getSignerIndex" ? state.signer : state.index;
+    },
     getTransactionReceipt: async ({ hash }: { hash: Hex }) => ({ transactionHash: hash, from: account.address, gasUsed: 2n, effectiveGasPrice: 3n, status: "success" }),
   };
   const audit: EmailAudit = { attempts: [] };
   const gate = guardEmail(wallet, { audit, nonce: 0, budget, chain: chain as never, caseId, land: token.tokenId, pending: async () => state.nonce,
-    mainnets: async () => {}, lag: { ms: 0, every: 0 } });
+    mainnets: async () => {}, lag });
   const sign = async (made = rental()) => {
     wallet.allows = rentsOut(token, periods);
     await gate.offer(made.request, async () => { state.signatures++; return account.signTypedData(made.request.typedData as never); });
@@ -548,6 +555,29 @@ test("a rented LAND is told apart from a listing taken down, although both raise
     if (end === "cancelled") await gate.finish();
     else await assert.rejects(gate.finish(), { open: /email-offer-still-open/, rented: /email-listing-rented/, unknown: /email-sale-owner/ }[end]);
   }
+});
+
+test("the end of a rental is read at one block, and waits for a node that doesn't have it yet", async () => {
+  const removed = async (lag?: { ms: number; every: number }) => {
+    const at = rent(undefined, undefined, lag);
+    await at.list();
+    await at.remove();
+    return at;
+  };
+  const { gate, state } = await removed({ ms: 5_000, every: 0 });
+  state.index++;
+  state.behind = 1;
+  await gate.finish();
+  assert.deepEqual(state.reads.toSorted(), ["getAssetIndex", "getAssetIndex", "getRental", "getRental", "ownerOf", "ownerOf"]);
+  for (const [change, reason] of [[{ owner: SEPOLIA.mana }, /email-sale-owner/], [{ owner: SEPOLIA_RENTALS }, /email-listing-rented/]] as const) {
+    const at = await removed({ ms: 5_000, every: 0 });
+    Object.assign(at.state, change);
+    await assert.rejects(at.gate.finish(), reason);
+    assert.equal(at.state.reads.length, 3);
+  }
+  const late = await removed();
+  late.state.behind = 99;
+  await assert.rejects(late.gate.finish(), /block not found/);
 });
 
 test("any other term of a rental stops before signing", async () => {
