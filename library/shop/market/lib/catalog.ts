@@ -7,6 +7,7 @@
 
 import type { CatalogItem } from "@catalyst-api/market/CatalogItem";
 import { type ShopClient } from "../../api/shop";
+import { toGender, type Gender, type RawCollectionItem } from "../../discovery/lib/catalogItem";
 import { catalogRowsByIds, firstRowPerKey } from "../../discovery/lib/catalogRows";
 
 export type FavoriteItem = {
@@ -27,13 +28,16 @@ export type FavoriteItem = {
   /** The creator's listing, which the cart buys; absent on items saved before it was kept. */
   tradeId?: string | null;
   urn?: string;
+  gender?: Gender;
 };
 
-type Row = CatalogItem & { priceCredits?: number | null };
+type Row = CatalogItem & Pick<RawCollectionItem, "data"> & { priceCredits?: number | null };
 
 export function toFavoriteItem(row: Row): FavoriteItem {
+  const wearable = row.data?.wearable;
   return {
     id: row.id,
+    ...(wearable ? { gender: toGender(wearable.bodyShapes) } : {}),
     key: `${row.contractAddress.toLowerCase()}-${row.itemId}`,
     name: row.name,
     thumbnail: row.thumbnail,

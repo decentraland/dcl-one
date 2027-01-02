@@ -6,6 +6,7 @@ import { creditListings, listingCase, matrix, moments, signsPurchase, type Listi
 import { armMoment, armPurchase, cancellationCall, proveFork, requireBehind, safeText, verifySeed, type Purchase, type Seed } from "./cancelled-gate.mts";
 import { Waiting, type StepTools } from "./evidence.mts";
 import { AMOY } from "./places.mts";
+import { pressNow } from "./presses.mts";
 import { maskAddresses } from "./report.mts";
 import { PAGE_MS, type Context, type Scenario } from "./scenarios.mts";
 import { buyButton, payButton, priceIn, reviewItem, text, tokenUrl } from "./shop.mts";
@@ -89,7 +90,7 @@ async function press(c: Context, s: StepTools, cancelled: Seed, signature: Hex) 
     height = at.head;
     s.note("Buy for 1 MANA. Trade index at " + at.s.lastBlock + ", folded through " + at.s.foldedBlock +
       ". Cancellation at " + at.block + ", chain at " + height + ".");
-    if (await payButton(page).isVisible()) await payButton(page).click({ timeout: 5000 });
+    if (await payButton(page).isVisible()) await pressNow(payButton(page), { timeout: 5000 });
     else throw new Waiting("Repeat while the purchase is still open at the press");
     const until = Date.now() + PAGE_MS;
     while (Date.now() < until) {
@@ -254,7 +255,7 @@ async function heldPress(c: Context, s: StepTools, row: ListingCase, block: bigi
         if (wallet.wanted.length > start) break;
         pressed.add(action);
         if (approve) s.permission();
-        await button.click({ timeout: 5000 });
+        await pressNow(button, { timeout: 5000 });
       } else await page.waitForTimeout(100);
     }
     throw new Error("The Shop did not explain that the item is no longer available and nothing was bought");

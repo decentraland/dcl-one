@@ -19,6 +19,7 @@ import type { Owner } from "@catalyst-api/market/Owner";
 import type { Sale } from "@catalyst-api/market/Sale";
 import { isShopApiError } from "../../api/client";
 import { readPages, type PagesOptions } from "../../api/pages";
+import { toGender, type Gender } from "../../discovery/lib/catalogItem";
 import { catalogCategoryParams } from "../../discovery/lib/categories";
 import { CATALOG_IDS_PER_READ, catalogRowsByIds } from "../../discovery/lib/catalogRows";
 import { type ShopClient } from "../../api/shop";
@@ -53,6 +54,7 @@ export type MyAsset = {
   name: string;
   category: string;
   image: string;
+  gender?: Gender;
   rarity?: string;
   network: string;
   chainId: number;
@@ -89,6 +91,7 @@ export function toMyAsset(r: NftResult): MyAsset {
     name: r.nft.name,
     category: r.nft.category,
     image: r.nft.image,
+    ...("wearable" in r.nft.data ? { gender: toGender(r.nft.data.wearable.bodyShapes) } : {}),
     rarity: rarityOf(r.nft.data),
     network: r.nft.network,
     chainId: r.nft.chainId,

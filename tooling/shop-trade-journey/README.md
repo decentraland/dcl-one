@@ -727,6 +727,11 @@ A step pictures the forms as they open and as they are filled, and any other scr
 wallet has no window to picture. It holds each request until the page that waits for it is pictured, and the caption says
 what it was asked. The time spent on pictures doesn't count in the step's.
 
+It also pictures each press just before it happens, and `run.json` keeps where it lands (`press`). When a page still shows
+something that it shouldn't, the step brings it into view and keeps its place too (`wrong`). Neither is drawn on the
+picture. A run that measures the Shop's times takes no picture before a press. Neither does
+a press that comes right after a check of something that can change at any moment.
+
 Never run two that send at once with the same wallets.
 
 The first sign-in of a wallet offers to create a profile. Only UC-32h creates one if missing, accepting the required terms

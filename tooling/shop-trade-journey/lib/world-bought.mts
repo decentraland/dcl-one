@@ -1,6 +1,7 @@
 import type { BrowserContext, Frame, Locator, Route } from "playwright-core";
 import { guarded } from "./browser.mts";
 import type { StepTools } from "./evidence.mts";
+import { pressNow } from "./presses.mts";
 import { INDEXED_MS, PAGE_MS } from "./scenarios.mts";
 
 /** How soon the Backpack has to show what was just bought, counted from the press on Go to backpack. */
@@ -135,7 +136,7 @@ export async function equipsBought(s: Pick<StepTools, "wait" | "note" | "shot">,
   const on = (card: BoughtCard) => card.equipped || !!o.kept && !card.offers && !card.busy;
   await tile.first().hover({ timeout: PAGE_MS });
   const early = o.unlisted?.();
-  await tile.first().getByText("EQUIP", { exact: true }).click({ timeout: PAGE_MS });
+  await pressNow(tile.first().getByText("EQUIP", { exact: true }), { timeout: PAGE_MS });
   if (early) {
     // Listed in the meantime, it is equipped with no wait to see. A card that only lost its action doesn't tell which it was.
     const next = await until("the pressed Equip to show that it waits", SEEN_MS, card => card.busy || card.equipped).catch(async (error: unknown) => {
