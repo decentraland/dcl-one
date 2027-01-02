@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { parseEther } from "viem";
 import { emailFailure } from "./email-failure.mts";
 import { CASES } from "./cases.mts";
-import { emailBudget, heldBesideEmail, payableEmail, sellsToEmail, claimCase, claimSelection, receiptCost, cancellation } from "./email-budget.mts";
+import { emailBudget, heldBesideEmail, leftForPayment, nextCall, paymentGas, payableEmail, sellsToEmail, claimCase, claimSelection, receiptCost, cancellation } from "./email-budget.mts";
 import { SEPOLIA } from "./places.mts";
 
 test("one paid email case per invocation and one durable claim per case, including retries", () => {
@@ -15,9 +15,10 @@ test("one paid email case per invocation and one durable claim per case, includi
     let total = 0n;
     for (const s of CASES.filter(s => s.email)) {
       const offer = ["UC-43h", "UC-27c"].includes(s.id);
-      const limit = offer ? "0.0016" : "0.0022";
+      const two = ["UC-27d", "UC-29f"].includes(s.id);
+      const limit = offer ? "0.0016" : two ? "0.003" : "0.0022";
       const plan = (one = limit, batch = "0.0054") => emailBudget([s], [s.id], one, batch);
-      if (!offer && !["UC-31c", "UC-25j"].includes(s.id)) {
+      if (!offer && !two && !["UC-31c", "UC-25j"].includes(s.id)) {
         assert.throws(() => plan());
         continue;
       }
@@ -25,7 +26,7 @@ test("one paid email case per invocation and one durable claim per case, includi
       total += plan()!;
       assert.throws(() => emailBudget([s], [s.id], undefined, "0.0054"));
       assert.throws(() => emailBudget([s], [s.id], limit, undefined));
-      assert.throws(() => plan("0.002200000000000001"));
+      assert.throws(() => plan(limit + "0".repeat(20 - limit.length - 1) + "1"));
       assert.throws(() => plan(limit, "0.005400000000000001"));
       assert.throws(() => emailBudget([s, s], [s.id], limit, limit));
       assert.throws(() => emailBudget([s], ["all"], limit, limit));
@@ -36,7 +37,7 @@ test("one paid email case per invocation and one durable claim per case, includi
       claimCase(s.id, plan()!, dir);
       assert.throws(() => claimCase(s.id, plan()!, dir));
     }
-    assert.equal(total, parseEther("0.0076"));
+    assert.equal(total, parseEther("0.0136"));
     assert.equal(cancellation, parseEther("0.0008"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -101,13 +102,35 @@ test("a missing report fee cannot free a reservation and a failed receipt cannot
     assert.throws(() => receiptCost({ ...receipt, ...change }, hash, from, 6n));
 });
 
-test("the other wallet of an email case is released only where it sells in a paid run", () => {
+test("the other wallet of an email case is released only where it trades in a paid run", () => {
   const released = CASES.filter(s => s.email && !heldBesideEmail(s.id, true)).map(s => s.id);
-  assert.deepEqual(released, ["UC-25j"]);
+  assert.deepEqual(released.sort(), ["UC-25j", "UC-27d", "UC-29f"]);
   for (const s of CASES.filter(s => s.email)) {
     assert.equal(heldBesideEmail(s.id, false), true);
     const { bound, sent } = sellsToEmail(s.id);
     assert.equal(bound + sent > 0, released.includes(s.id));
     if (released.includes(s.id)) assert.ok(payableEmail(s.id) && s.roles.b);
   }
+});
+
+test("a paid case sends its calls in order, once each, and only its permission may be missing", () => {
+  const sell = ["setApprovalForAll", "accept"], rent = ["approve", "acceptListing"];
+  for (const [id, [allows, pays]] of [["UC-27d", sell], ["UC-29f", rent], ["UC-25j", ["approve", "accept"]]] as const) {
+    assert.ok(nextCall(id, [], allows!) && nextCall(id, [], pays!) && nextCall(id, [allows!], pays!));
+    for (const [sent, next] of [[[allows], allows], [[pays], pays], [[pays], allows], [[allows, pays], pays], [[allows, pays], allows]] as [string[], string][])
+      assert.equal(nextCall(id, sent, next), false, `${id}: ${next} after ${sent}`);
+    for (const other of ["transferFrom", "cancelSignature", "claim", ...(id === "UC-27d" ? rent : id === "UC-29f" ? sell : ["setApprovalForAll", "acceptListing"])]) assert.equal(nextCall(id, [], other), false);
+  }
+  assert.ok(nextCall("UC-31c", [], "safeTransferFrom") && nextCall("UC-25j", [], "accept"));
+  assert.equal(nextCall("UC-31c", ["transferFrom"], "safeTransferFrom"), false);
+  for (const id of ["UC-43h", "UC-27c", "UC-26d", "UC-01a"]) for (const call of [...sell, ...rent]) assert.equal(nextCall(id, [], call), false);
+});
+
+test("only a permission has to leave its payment in the budget", () => {
+  for (const [id, allows, pays] of [["UC-27d", "setApprovalForAll", "accept"], ["UC-29f", "approve", "acceptListing"], ["UC-25j", "approve", "accept"]] as const) {
+    assert.ok(paymentGas(pays) > 0n);
+    assert.equal(leftForPayment(id, allows, 7n), paymentGas(pays) * 7n);
+    assert.equal(leftForPayment(id, pays, 7n), 0n);
+  }
+  for (const [id, call] of [["UC-31c", "transferFrom"], ["UC-43h", "approve"]] as const) assert.equal(leftForPayment(id, call, 7n), 0n);
 });

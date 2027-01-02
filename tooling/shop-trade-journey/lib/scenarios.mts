@@ -256,7 +256,7 @@ export async function checkSale(c: Context, s: StepTools, token: Token, sent: ()
   if (sale.paid !== price) throw new Error(`${to.name} paid ${mana(sale.paid)}, not ${c.price}`);
   if (lower(token.contract) === SEPOLIA_MASKS && sale.received !== parseEther("0.975"))
     throw new Error(`A received ${mana(sale.received)} for the mask instead of 0.975 MANA after the fee`);
-  // The Marketplace's fee and the creator's royalty come out of the price.
+  // One cut comes out of the price: the creator's royalty, or the Marketplace's fee when nobody takes a royalty.
   if (sale.received <= 0n || sale.received > price) throw new Error(`${from.name} received ${mana(sale.received)} of a price of ${c.price}`);
   return `${to.name} paid ${mana(sale.paid)} and ${from.name} received ${formatEther(sale.received)}`;
 }

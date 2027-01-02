@@ -7,7 +7,7 @@ import { askedToSend, askedToSign, CALLS, tokenWords, type Asked } from "./asked
 import { AMOY_MANA, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_RENTALS } from "./contracts.mts";
 import { Waiting, type StepTools } from "./evidence.mts";
 import { TWO_DAYS } from "./case.mts";
-import { canRent, cantRent, heldFromSale, pressed, sellsAndRents, overRentals, seesItsCount, rentalOf, saleAfterClaim, rentalEndsOnChain } from "./land.mts";
+import { canRent, cantRent, heldFromSale, opensRent, pressed, sellsAndRents, overRentals, seesItsCount, rentalOf, saleAfterClaim, rentalEndsOnChain } from "./land.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 import { confirmedAt } from "./shop.mts";
 import type { Context, Person } from "./scenarios.mts";
@@ -59,6 +59,12 @@ describe("a rented LAND that was on sale too", () => {
     assert.equal(reads(), 3);
     assert.match(notes.join(), /9\ds after the confirmation: it was late/);
   });
+  it("isn't late when the API was right the first time it was asked", async (t) => {
+    const { said, notes } = await run(t, [false], [undefined, false]);
+    await said;
+    assert.match(notes.join(), /already didn't have it on sale when it was first asked, 9\ds after/);
+    assert.doesNotMatch(notes.join(), /late/);
+  });
   it("fails while either still has it on sale, or the API says nothing", async (t) => {
     const late = await run(t, [false], [true]);
     await assert.rejects(late.said, /the Shop's API still has it on sale/);
@@ -66,6 +72,50 @@ describe("a rented LAND that was on sale too", () => {
     await assert.rejects(page.said, /its page to stop offering it for sale/);
     assert.equal(page.reads(), 0);
     await assert.rejects((await run(t, [false], [undefined])).said, /Timed out: the Shop's API/);
+  });
+});
+
+describe("the button to rent a LAND", () => {
+  const terms = [{ days: 1, perDay: "1" }, { days: 7, perDay: "1" }];
+  /** Its page: the Sale tab takes over after the rental is read, if `sale`. Counts the presses on the Rent tab and on the button. */
+  const page = (sale: boolean, { perDay = "1", leaves = false, loads = 0 } = {}) => {
+    const did = { tab: 0, rent: 0 };
+    let tabs = false, view = "rent", url = "test:/land";
+    const text: Record<string, string> = { "price-mana": perDay, "per-day": "/ day", "rent-days": "(1 or 7 days)" };
+    const shown = { isVisible: async () => view === "rent" && loads-- <= 0, locator: (css: string) => ({ allInnerTexts: async () => [text[/__([\w-]+):/.exec(css)![1]!]!] }) };
+    const tab = { isVisible: async () => tabs, getAttribute: async () => String(view === "rent"), click: async () => { did.tab++; view = "rent"; } };
+    const rent = { click: async () => {
+      if (sale && !tabs) { tabs = true; view = "sale"; }
+      if (view !== "rent") throw new Error("Timeout");
+      did.rent++;
+      url += "/rent";
+      if (leaves) throw new Error("Timeout");
+    } };
+    const box = { getByRole: () => tab, getByTestId: () => shown };
+    return { did, x: { name: "B", page: { url: () => url, getByTestId: (id: string) => (id === "land-rent" ? rent : box) } } as unknown as Person };
+  };
+  it("is pressed on the Rent tab when the Sale tab loads after the rental", async () => {
+    const { did, x } = page(true);
+    await opensRent(x, terms);
+    assert.deepEqual(did, { tab: 1, rent: 1 });
+  });
+  it("is pressed once when the LAND is only for rent, or its page leaves while it is pressed", async () => {
+    for (const leaves of [false, true]) {
+      const { did, x } = page(false, { leaves });
+      await opensRent(x, terms);
+      assert.deepEqual(did, { tab: 0, rent: 1 });
+    }
+  });
+  it("is waited for while the page has no rent price yet, and no longer than that", async () => {
+    const { did, x } = page(false, { loads: 2 });
+    await opensRent(x, terms);
+    assert.deepEqual(did, { tab: 0, rent: 1 });
+    await assert.rejects(opensRent(page(false, { loads: 99 }).x, terms, 250), /The LAND shows no rent price/);
+  });
+  it("isn't pressed at another price", async () => {
+    const { did, x } = page(false, { perDay: "2" });
+    await assert.rejects(opensRent(x, terms), /The LAND shows/);
+    assert.equal(did.rent, 0);
   });
 });
 

@@ -6,7 +6,7 @@ import { escape, page } from "./page.mts";
 import { AMOY, SEPOLIA, type Place as Testnet } from "./places.mts";
 
 /** `by`: who paid for it, such as "the relay, for A" or "A's wallet"; `fee`: what it cost, once it is mined. */
-export type Tx = { hash: Hex; by: string; fee?: number | null };
+export type Tx = { hash: Hex; by: string; fee?: number | null; /** What it asked for and used, where both are known. */ gas?: { asked: number; used: number } };
 export type Shot = { window: string; file: string; caption?: string };
 export type StepRecord = {
   name: string;
@@ -168,7 +168,7 @@ function stepHtml(s: StepRecord, index: number, filmed: boolean, at: Place, on: 
     ...(s.permissions ? [`The Shop asked for ${s.permissions === 1 ? "a permission" : `${s.permissions} permissions`}`] : []),
     ...s.waits.map((w) => `Waited ${duration(w.ms)} for ${shown(w.what)}`),
     ...s.notes.map(shown),
-    ...s.tx.map((t) => `Transaction ${txLink(t.hash, on)}, paid by ${shown(t.by)}${t.fee === undefined ? "" : `: ${coins(t.fee, on)}`}`),
+    ...s.tx.map((t) => `Transaction ${txLink(t.hash, on)}, paid by ${shown(t.by)}${t.fee === undefined ? "" : `: ${coins(t.fee, on)}`}${t.gas ? `. It asked for ${t.gas.asked} gas and used ${t.gas.used}` : ""}`),
   ];
   const { said, tone } = stepResult(s);
   const heading = `${index + 1}. ${shown(s.name)}`;

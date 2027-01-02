@@ -404,7 +404,7 @@ payment is confirmed is reported separately from an unknown payment. Both stop t
 #### Paid Sepolia cases
 
 With `--spend-gas` an email run accepts only a single case by its exact ID. Set `E2E_MAX_ETH` explicitly
-to at most 0.0016 for UC-43h or UC-27c, or 0.0022 for UC-31c or UC-25j. Set `E2E_MAX_BATCH_ETH` to at least
+to at most 0.0016 for UC-43h or UC-27c, 0.0022 for UC-31c or UC-25j, or 0.003 for UC-27d or UC-29f. Set `E2E_MAX_BATCH_ETH` to at least
 the case limit and at most 0.0054. A file named for the case in the user's `.shop-journey-paid`
 directory reserves the entire case once, even if it fails or stops before signing. A retry is refused.
 Before claiming a case, the runner locks the email login in the same directory for the paid run.
@@ -417,13 +417,24 @@ Offers require at least 0.00146 ETH of budget, with a ceiling of 4 gwei, 165,000
 check My offers and cancel any open 1 MANA offer manually when fees permit.
 The case checks the cancellation receipt and the Marketplace's record for that offer.
 
-Only the email account can send, except in UC-25j. There are no top-ups or permission resets.
+Only the email account can send, except in UC-25j, UC-27d and UC-29f. There are no top-ups or permission resets.
 
-In UC-25j the email account buys a LAND from B for 1 MANA, in one transaction. It has to allow the marketplace
-exactly 1 MANA already: the case asks for no permission, and a try without it uses up the case. B needs a free LAND
+In UC-25j the email account buys a LAND from B for 1 MANA, in up to two transactions, in order: its permission for
+exactly 1 MANA, if it is missing, and then the purchase. The budget rule below applies to that permission too. B needs a free LAND
 and ETH for up to two transactions: letting the marketplace sell its LAND, which stays on, and cancelling the listing
 if nobody bought it. If that cancellation fails, the report says so and anyone can buy the LAND for 1 MANA until the
 listing expires: take it down by hand in B's My items.
+
+In UC-27d and UC-29f the email account sends up to two transactions, in order: its permission, if it is missing, and then
+the sale or the rent. It gives the permission only if the budget left still covers the most gas that payment may ask for, at
+the same fee (1,000,000 for the sale and 1,600,000 for the rent); otherwise it signs nothing. B can send its own permission and one cancellation, and signs one offer or one rental listing.
+
+- **UC-27d:** the email account accepts B's offer of 1 MANA for the LAND whose decimal token ID is in `E2E_EMAIL_LAND`.
+  B keeps the LAND. Both permissions for the marketplace stay on: B's MANA and the email account's LAND.
+- **UC-29f:** the email account rents a free LAND from B for one day, for 1 MANA, and allows exactly that amount. The LAND
+  stays in the Rentals contract until B claims it after the rental ends. B's permission for that contract stays on.
+
+If a run fails before the offer or the listing is taken, and its cancellation fails too, the report says so. Take it down by hand.
 
 UC-31c takes a free LAND's
 decimal token ID in `E2E_EMAIL_BOUGHT_LAND`. The parcel stays with B. B signs in to check My items and the bell.
@@ -801,6 +812,7 @@ with pnpm. With the private directories prepared, run these commands from
 the root of a clean checkout.
 
 ```sh
+chmod 700 "$EXCLUSIONS"
 node tooling/shop-trade-journey/build-local.mts
 node tooling/shop-trade-journey/local.mts UC-01h "$(git rev-parse HEAD)" "$CACHE" "$EXCLUSIONS"
 ```
@@ -843,7 +855,7 @@ The default test selection skips examples.
 (cd services/catalyst && cargo test -p catalyst --example shop_local)
 ```
 
-This checks the two transactions needed by UC-01a. It runs without a browser and does not count as a journey pass.
+The relay proof checks both transactions required by UC-01a. It runs without a browser and does not count as a journey pass.
 Use the cache recipe above with `uc-01h-reads.mts "$net" --relay` in place of
 `uc-01h-reads.mts "$net"`. Build from a clean checkout and use the same private exclusions as UC-01h.
 From the repository root run
