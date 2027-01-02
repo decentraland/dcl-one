@@ -43,37 +43,9 @@ async fn listing(pool: &PgPool, signer: &str, venue: &str, token: i64, created: 
     id
 }
 
-async fn signed_get(app: &axum::Router, path: &str) -> (StatusCode, Value) {
-    let headers = signed_headers("get", PATH, r#"{"signer":"dcl:marketplace"}"#, true).await;
-    let mut request = axum::http::Request::builder()
-        .uri(path)
-        .body(axum::body::Body::empty())
-        .unwrap();
-    *request.headers_mut() = headers;
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-        .await
-        .unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap())
-}
-
-#[tokio::test]
-async fn cancelled_trades_prove_the_bump_against_the_signed_wallet_and_published_history() {
-    let Some(db) = ScratchDb::create().await else {
-        return;
-    };
-    let pool = &db.pool;
-    let signer = address();
-    let venue = listings::offchain_marketplace_v2(137).unwrap().address;
-    let other_venue = listings::offchain_marketplace_v3(137).unwrap().address;
-    let state = state_over(
-        pool.clone(),
-        "http://127.0.0.1",
-        index_settings(100, 20),
-        true,
-    );
-    let app = market_router(state);
+/// Publishes the indexes the route reads, and gives `owner` the first 12 tokens
+/// of `CARL`'s collection.
+async fn publish(pool: &PgPool, owner: &str) {
     sqlx::query(
         "INSERT INTO shop.chain_cursor(indexer,network,chain_id,start_block,last_block,
         full_history,folded_block,folded_at)
@@ -105,15 +77,52 @@ async fn cancelled_trades_prove_the_bump_against_the_signed_wallet_and_published
     sqlx::query(
         "INSERT INTO shop.nft(network,contract_address,token_id,owner,item_id,minted_block,
         minted_at,transferred_block,transferred_log,transferred_at)
-        SELECT 'matic',$1,token,CASE WHEN token=5 THEN $3 ELSE $2 END,1,1,1,1,1,1
-        FROM generate_series(1,9) token",
+        SELECT 'matic',$1,token,$2,1,1,1,1,1,1 FROM generate_series(1,12) token",
     )
     .bind(CARL)
-    .bind(&signer)
-    .bind(BOB)
+    .bind(owner)
     .execute(pool)
     .await
     .unwrap();
+}
+
+async fn signed_get(app: &axum::Router, path: &str) -> (StatusCode, Value) {
+    let headers = signed_headers("get", PATH, r#"{"signer":"dcl:marketplace"}"#, true).await;
+    let mut request = axum::http::Request::builder()
+        .uri(path)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    *request.headers_mut() = headers;
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[tokio::test]
+async fn cancelled_trades_prove_the_bump_against_the_signed_wallet_and_published_history() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let signer = address();
+    let venue = listings::offchain_marketplace_v2(137).unwrap().address;
+    let other_venue = listings::offchain_marketplace_v3(137).unwrap().address;
+    let state = state_over(
+        pool.clone(),
+        "http://127.0.0.1",
+        index_settings(100, 20),
+        true,
+    );
+    let app = market_router(state);
+    publish(pool, &signer).await;
+    sqlx::query("UPDATE shop.nft SET owner=$1 WHERE token_id=5")
+        .bind(BOB)
+        .execute(pool)
+        .await
+        .unwrap();
     let kept = listing(pool, &signer, venue, 1, 101).await;
     let individually_cancelled = listing(pool, &signer, venue, 2, 102).await;
     let executed = listing(pool, &signer, venue, 3, 103).await;
@@ -285,5 +294,48 @@ async fn cancelled_trades_prove_the_bump_against_the_signed_wallet_and_published
     let (status, withdrawn) = signed_get(&app, QUERY).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{withdrawn}");
     assert_eq!(withdrawn["source"], "trade-events-index");
+    db.drop().await;
+}
+
+/// Another signature of a V3 trade's terms uses the trade up, so a raise after
+/// that cancels nothing to sign again.
+#[tokio::test]
+async fn a_v3_trade_used_up_through_another_signature_is_not_offered_again() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let signer = address();
+    let venue = listings::offchain_marketplace_v3(137).unwrap().address;
+    let settings = index_settings(100, 20);
+    let app = market_router(state_over(pool.clone(), "http://127.0.0.1", settings, true));
+    publish(pool, &signer).await;
+    let kept = listing(pool, &signer, venue, 1, 101).await;
+    let used_up = listing(pool, &signer, venue, 2, 102).await;
+    sqlx::query(
+        "INSERT INTO shop.trade_chain_state(trade_id,network,digest,status,folded_block)
+        VALUES ($1,'matic','0xaa','open',10), ($2,'matic','0xbb','sold',10)",
+    )
+    .bind(kept)
+    .bind(used_up)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO shop.trade_event(network,block_number,log_index,block_time,marketplace_address,
+        kind,caller,signer,hashed_signature,trade_digest,new_index,tx_hash)
+        VALUES ('matic',9,0,199,$1,'traded',$2,$3,'0xcc','0xbb',NULL,'0x'),
+               ('matic',10,0,200,$1,'contract_index_increased',$1,NULL,NULL,NULL,1,'0x')",
+    )
+    .bind(venue)
+    .bind(BOB)
+    .bind(&signer)
+    .execute(pool)
+    .await
+    .unwrap();
+    let (status, body) = signed_get(&app, QUERY).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 1, "{body}");
+    assert_eq!(body["data"][0]["id"], json!(kept));
     db.drop().await;
 }

@@ -2694,6 +2694,104 @@ pub(crate) mod tests {
         assert_eq!(stored, row.trade_digest);
     }
 
+    /// The statement DATABASE.md gives after a rollout folds again the trades a
+    /// fold by own signature and signer left open, and no other.
+    #[tokio::test]
+    async fn the_documented_statement_refolds_what_an_older_fold_left_open() {
+        const SIGNER: &str = "0x00000000000000000000000000000000000000a1";
+        const OTHER: &str = "0x00000000000000000000000000000000000000b2";
+        let docs = include_str!(concat!(env!("DCL_ONE_ROOT"), "/DATABASE.md"));
+        let from = docs
+            .find("-- The open trades a fold without these keys may have left open.")
+            .expect("DATABASE.md gives the statement");
+        let statement = &docs[from..from + docs[from..].find("```").unwrap()];
+        assert_eq!(statement.matches("'0x").count(), V1_CONTRACTS.len());
+        assert!(V1_CONTRACTS.iter().all(|v1| statement.contains(v1)));
+
+        let Some(db) = crate::market::tests::support::OwnDb::create("trade_rollout").await else {
+            return;
+        };
+        let pool = &db.pool;
+        publish_cursors(pool).await;
+        let net = ChainNet::Matic;
+        let ix = TradeEventsIndex::mainnet(net);
+        let owner = chain_walk::test_owner(pool, &ix, &chain_walk::IndexSettings::default()).await;
+        let [v1, v2, v3] = [0, 1, 2].map(|i| marketplaces(net)[i].0);
+        let (mut trades, mut events) = (Vec::new(), Vec::new());
+        for (n, venue, kind, by, other_signature, expected) in [
+            (1, v1, KIND_TRADED, OTHER, false, TradeStatus::Sold),
+            (
+                2,
+                v1,
+                KIND_SIGNATURE_CANCELLED,
+                OTHER,
+                false,
+                TradeStatus::Cancelled,
+            ),
+            (3, v1, KIND_TRADED, OTHER, true, TradeStatus::Open),
+            (4, v2, KIND_TRADED, OTHER, false, TradeStatus::Open),
+            (5, v3, KIND_TRADED, SIGNER, true, TradeStatus::Sold),
+            (6, v3, KIND_TRADED, OTHER, true, TradeStatus::Open),
+        ] {
+            let id: String = sqlx::query_scalar(
+                "INSERT INTO shop.trades (network, chain_id, signature, hashed_signature, checks, signer, type, \
+                     expires_at, effective_since, contract) \
+                 VALUES ('MATIC', 137, '0xs' || $1, '0xh' || $1, '{\"uses\":1}', $2, 'public_nft_order', \
+                     timezone('UTC', now()) + interval '1 day', timezone('UTC', now()) - interval '1 hour', $3) \
+                 RETURNING id::text",
+            )
+            .bind(n)
+            .bind(SIGNER)
+            .bind(venue)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            let digest = (venue == v3).then(|| format!("0xd{n}"));
+            // The verdict an older fold wrote past the event.
+            sqlx::query(
+                "INSERT INTO shop.trade_chain_state (trade_id, network, digest, status, folded_block) \
+                 VALUES ($1::uuid, 'matic', $2, 'open', 10)",
+            )
+            .bind(&id)
+            .bind(&digest)
+            .execute(pool)
+            .await
+            .unwrap();
+            let signature = if other_signature { "0xo" } else { "0xh" };
+            events.push((n, venue, kind, by, format!("{signature}{n}"), digest));
+            trades.push((id, expected));
+        }
+        let run = || sqlx::raw_sql(statement).execute(pool);
+        assert_eq!(run().await.unwrap().rows_affected(), 0, "no event");
+        for (n, venue, kind, by, signature, digest) in events {
+            sqlx::query(
+                "INSERT INTO shop.trade_event (network, block_number, log_index, block_time, marketplace_address, \
+                     kind, caller, signer, hashed_signature, trade_digest, tx_hash) \
+                 VALUES ('matic', 5, $1, 5, $2, $3, $4, $4, $5, $6, '0x')",
+            )
+            .bind(n)
+            .bind(venue)
+            .bind(kind)
+            .bind(by)
+            .bind(signature)
+            .bind(digest)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        ix.fold(pool, Some(10), 10, &owner).await.unwrap();
+        for (id, _) in &trades {
+            assert_eq!(status_of(pool, id).await.unwrap(), TradeStatus::Open);
+        }
+        // The first two, and both of V3: the event names the digest of each.
+        assert_eq!(run().await.unwrap().rows_affected(), 4);
+        ix.fold(pool, Some(10), 10, &owner).await.unwrap();
+        for (n, (id, expected)) in trades.iter().enumerate() {
+            assert_eq!(status_of(pool, id).await.unwrap(), *expected, "trade {n}");
+        }
+        db.drop().await;
+    }
+
     /// Main's verdict fold before the queue (f8c5a5084d), with the current keys
     /// of uses and cancellations: its first arm tests every trade of the
     /// network against its verdict, and its signature arms join the trades.

@@ -12023,23 +12023,29 @@ It counts a trade's uses and cancellations as its contract does:
 keys.
 
 The fold looks again only at the trades above, so a stored verdict keeps the
-keys it was folded with. Two kinds can be `open` in a database whose log an
-index process without these keys wrote:
-- **V1 trades** sold or cancelled under another address. Once no such process
-  runs, this statement makes the next pass fold them. Until that pass they are
-  off the listings:
+keys it was folded with. An index process without these keys leaves two kinds
+of trade `open`: a V1 trade sold or cancelled under another address, and a V3
+trade sold with another signature. A full refold by such a process also opens
+again the ones already closed. Once no such process runs, this statement marks
+the open trades that have such an event, and the next pass folds them. Until
+that pass they are off the listings; every other trade stays on them:
 
-  ```sql
-  UPDATE shop.trade_chain_state s SET folded_block = -1 FROM shop.trades t
-   WHERE t.id = s.trade_id AND s.status = 'open' AND lower(t.contract) IN
-    ('0x540fb08edb56aae562864b390542c97f562825ba', '0x2d6b3508f9aca32d2550f92b2addba932e73c1ff',
-     '0x6ab20ae56673ed65f520b7be332aeb61b3ed727d', '0x54bdd3ffc1448bdab0251f05dd554eec803adb2f');
-  ```
+```sql
+-- The open trades a fold without these keys may have left open.
+UPDATE shop.trade_chain_state SET folded_block = -1
+ WHERE status = 'open' AND folded_block >= 0 AND trade_id IN (
+   SELECT t.id FROM shop.trade_event e JOIN shop.trades t ON t.hashed_signature = e.hashed_signature
+    WHERE e.marketplace_address IN
+     ('0x540fb08edb56aae562864b390542c97f562825ba', '0x2d6b3508f9aca32d2550f92b2addba932e73c1ff',
+      '0x6ab20ae56673ed65f520b7be332aeb61b3ed727d', '0x54bdd3ffc1448bdab0251f05dd554eec803adb2f')
+   UNION ALL
+   SELECT s.trade_id FROM shop.trade_event e JOIN shop.trade_chain_state s ON s.digest = e.trade_digest);
+```
 
-- **V3 trades** sold with another signature, whose sale is stored without its
-  digest. Only a rebuild of `trade_events` reads the log again. It is not worth
-  it for these alone: until its walk ends, the routes that list, price or
-  report the status of trades answer 503 on both networks.
+It does not reach a V3 sale that such a process stored, because the row has no
+digest. Only a rebuild of `trade_events` reads that log again. It is not worth
+it for these sales alone: until its walk ends, the routes that list, price or
+report the status of trades answer 503 on both networks.
 
 Between an event's write and the fold of the same pass, the open-listing reads
 hide a trade only for an event with its own signature and signer.
