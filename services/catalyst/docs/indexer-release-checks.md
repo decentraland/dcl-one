@@ -170,7 +170,7 @@ cannot establish a performance improvement.
 
 ## Gate capacity and rollout
 
-Creation reads and curation repair can each hold one database connection.
+Creation reads and curator resolution can each hold one database connection.
 For capacity planning, include both borrowers per concurrent Collections
 gate when checking pool waits. They share the existing `PG_POOL_SIZE`
 (default 60) and do not increase the configured connection limit. Check

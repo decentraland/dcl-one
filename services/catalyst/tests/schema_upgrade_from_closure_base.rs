@@ -162,6 +162,7 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0150_credits_manager_handover",
             "0151_explore_event_window_index",
             "0152_imposter_bake_archives",
+            "0154_shop_curation_repair_retired",
             "0155_camera_import_keeps_deleted",
         ])
         .collect()

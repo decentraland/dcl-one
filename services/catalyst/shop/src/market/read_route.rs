@@ -371,7 +371,6 @@ mod tests {
     #[test]
     fn no_market_code_matches_a_cancelled_statement_by_its_code() {
         const JOBS: &[(&str, usize)] = &[
-            ("curation_attestation.rs", 1),
             ("ethereum_bid_refold.rs", 2),
             ("legacy_order_rebuild.rs", 1),
         ];

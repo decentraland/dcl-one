@@ -2321,5 +2321,6 @@ const MAIN_STEP_LOCKS: &str = r#"
 0152 ops.imposter_bakes ACCESS EXCLUSIVE
 0152 ops.imposter_bakes constraint imposter_bakes_realm_check
 0152 ops.imposter_bakes ACCESS EXCLUSIVE
+0154 shop.mirror_state SHARE UPDATE EXCLUSIVE
 0155 camera_reel.imported_images constraint imported_images_id_fkey
 "#;
