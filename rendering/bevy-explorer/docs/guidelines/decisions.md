@@ -947,7 +947,18 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   A login change supersedes a pending World request even when the worker has queued its
   result, because admission and the comms secret belong to that login. A superseded request
   keeps the previous realm available, leaves any lobby hold in place and reports a refusal.
-  Boot loads its initial realm separately.
+  A direct World link starts on the default realm under a separate hold. If a provider
+  override would start inside a World, the deployment's own provider supplies main.
+  A provider pointing inside a World makes an idle lobby and a position link held
+  for terms look identical to the engine. Both release to main on final refusal,
+  so cancelling a pick in that unusual lobby can open Genesis behind the picker.
+  A login change retries the original link silently once the next login has an address.
+  The engine leaves a trip started by welcome or consent held for the host to retry.
+  Welcome remembers its destination across a ban. A desktop guest entering directly
+  after consent has no automatic retry if a ban interrupts that trip.
+  A player choosing another destination replaces the link and ends those retries.
+  Success or a final refusal releases the link hold, after any platform ban clears.
+  A ban pauses the original link until it clears.
 - **Realm entry refused during a platform ban.** The realm change reads `PlatformBanStatus`
   (`common::platform_ban`) and refuses every request while a platform ban is known
   ("You are banned from Decentraland"). Learning of a ban before publication also refuses
@@ -2730,13 +2741,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   scheme, because on cleartext whoever sits on the network answers as the host; the question is the
   gate other launch parameters stop on (Exit first, Continue behind Advanced), with its copy; the
   engine starts held on the home realm and travels on Continue, where Unity asks before it sets any
-  realm; the realm provider, worlds server and catalyst the session resolved are trusted without the
-  lookup, which is what lets a dcl-one node serve its own realms; a server list that cannot be read
+  realm. If home is a World, the engine waits on the default realm instead. The realm provider,
+  worlds server and catalyst the session resolved are trusted without the lookup, which is what
+  lets a dcl-one node serve its own realms. A server list that cannot be read
   asks the player, where Unity's start-up fails; a listed catalyst matches without regard to
   trailing slashes. Exempt here beyond local scene development (`--preview`, `--editor`): runs
   with nobody to answer (`--autopilot`, `--testing`, `--system-scene`). `--content-server` exempts
   nothing, since it repoints the realm's scene and asset fetches and says nothing about the realm:
-  its override is left out of the boot on the held home realm and given to the launch's realm by
+  its override is left out of the boot on the held realm and given to the launch's realm by
   the first change there that lands. On web no link parameter exempts a realm, `preview` included,
   because a link can set it; a preview served from loopback passes anyway. The web page reads the
   server list only when the link leaves the session's catalyst where the gate does not ask about

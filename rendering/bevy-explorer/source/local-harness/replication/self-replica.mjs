@@ -6,7 +6,7 @@
 //   node local-harness/replication/self-replica.mjs [--url http://localhost:5173/] [--out <dir>]
 //     [--profiles clean,n1-nr,n2-nr,n4-nr]
 //     [--scenarios startstop,reverse,turn90,zigzag,turn-stop,cold-start]
-//     [--realm sdk7testscenes.dcl.eth] [--base-domain decentraland.zone] [--position 20,40]
+//     [--realm https://peer.decentraland.zone] [--base-domain decentraland.zone] [--position 100,100]
 //     [--seed 1] [--offset 1] [--fps 60] [--headed] [--no-table] [--dry-run]
 //
 // One Chrome (the web driver's, a temporary profile, muted) opens the page in preview mode
@@ -173,8 +173,8 @@ async function nominal(name) {
 export function parseArgs(argv) {
   const o = {
     url: 'http://localhost:5173/', out: null, profiles: ['clean', 'n1-nr', 'n2-nr', 'n4-nr'],
-    scenarios: Object.keys(SCENARIOS), realm: 'sdk7testscenes.dcl.eth', baseDomain: 'decentraland.zone',
-    position: [20, 40], seed: 1, offset: 1, fps: 60, drainEvery: 2, headed: false, table: true, dryRun: false,
+    scenarios: Object.keys(SCENARIOS), realm: 'https://peer.decentraland.zone', baseDomain: 'decentraland.zone',
+    position: [100, 100], seed: 1, offset: 1, fps: 60, drainEvery: 2, headed: false, table: true, dryRun: false,
   }
   const list = (v) => v.split(',').map((s) => s.trim()).filter(Boolean)
   for (let i = 0; i < argv.length; i++) {

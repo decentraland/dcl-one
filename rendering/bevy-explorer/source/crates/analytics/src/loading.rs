@@ -1,7 +1,8 @@
 //! The loading screen as mobile reports it (`loading_screen.gd`, `explorer.gd`): "Screen Viewed"
 //! LOADING_START when it shows, LOADING_END when it hides, LOADING_TIMEOUT once it has been up
-//! for [`LOADING_TIMEOUT_SECS`]. Shown by the screen's own rule (`system_ui/oow.rs`): a signed-in
-//! player out of world and not held for a lobby. How it ended comes from the system that lets the
+//! for [`LOADING_TIMEOUT_SECS`]. Timing starts once the signed-in player leaves the hold.
+//! A direct World link shows the loader earlier (`system_ui/oow.rs`), but time checking
+//! access and waiting for a password is excluded. How it ended comes from the system that lets the
 //! player back in (`LoadingEvent::Returned`, restricted_actions' `handle_out_of_world`).
 
 use bevy::prelude::*;

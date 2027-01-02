@@ -338,8 +338,9 @@ and `AutopilotPhase`.
 
 - `Arriving` while signing in and loading, nothing recorded; `Measuring` from the first frame in
   world; `Ending` after 90 s of real time (exit code 0), or on failure (exit code 1: no usable
-  identity, sign-in failed, signed in as anything but a guest account, not in world within
-  300 s, out of world while measuring, a CSV that cannot be created, written or flushed). A
+  identity, sign-in failed, signed in as anything but a guest account, refused World entry
+  on web, not in world within 300 s, out of world while measuring, a CSV that cannot be
+  created, written or flushed). A
   `--log-file` that cannot be created, or a `--csv` whose folder does not exist, ends a desktop
   run with exit code 1 before the app starts, so no run goes uncounted; the reason is also
   written to the session log at once. The warm-up goes from arriving straight to `Ending`.

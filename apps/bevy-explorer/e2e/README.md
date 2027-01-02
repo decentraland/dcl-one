@@ -181,7 +181,7 @@ pnpm run avatar-sweep --profile ~/.cache/dcl-avatar-sweep-profile --port 8765   
 | `--wearables` | none | A text file of wearable URNs, one per line (blank lines and `#` lines ignored): the demo avatars wear random ones from it, not base wearables (`/avatar_demo catalog`) |
 | `--setup` | none | A console line to run once before the first step, such as an engine tunable under comparison; repeat it for several |
 | `--window`, `--settle`, `--load-timeout` | `10`, `3`, `180` | Seconds |
-| `--realm`, `--position` | the `genesispng.dcl.eth` world on zone, `0,0` | Where to stand |
+| `--realm`, `--position` | `https://peer.decentraland.zone`, `100,100` | Use the same realm and parcel for each comparison. Hosted Worlds disable preview, which provides `/avatar_demo`. |
 | `--web-app` or `--url`, `--out`, `--headless` | `dist/web` | What to open, a JSONL copy of stdout, headless Chrome (GPU timing may then be missing) |
 | `--port` | `0` (a free one) | The port `--web-app` is served on. A fixed one keeps the page's origin from run to run |
 | `--profile` | none (a temporary one, removed at the end) | A directory for Chrome's profile, kept between runs; needs a fixed `--port` (see below) |
