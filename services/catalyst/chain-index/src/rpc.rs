@@ -96,7 +96,7 @@ pub fn invalid_land_log_coverage() {
 }
 
 /// Count a pass whose requested LAND replay waits, because the endpoint did
-/// not show that it keeps the old logs.
+/// not show that it can serve it.
 pub fn waiting_land_replay() {
     REFUSALS.handle(["land_replay"]).increment(1);
 }
@@ -425,6 +425,13 @@ impl<'a> Rpc<'a> {
     /// Record endpoint failures for the scheduler that owns these walks.
     pub fn with_cooldowns(mut self, cooldowns: &'a Cooldowns) -> Self {
         self.cooldowns = Some(cooldowns);
+        self
+    }
+
+    /// The same client, whose failures hold no other reader back: for a
+    /// request that a smaller one repeats.
+    pub(crate) fn without_cooldowns(mut self) -> Self {
+        self.cooldowns = None;
         self
     }
 

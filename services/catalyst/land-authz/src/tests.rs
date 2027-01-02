@@ -2105,6 +2105,9 @@ fn add_land(block: u64, index: u32, estate: &str, land: &str) -> Log {
     }
 }
 
+/// What an endpoint answers that takes no log filter without an address.
+const NO_ADDRESS: (i64, &str) = (-32701, "Please specify an address in your request");
+
 /// A JSON-RPC endpoint with a fixed log set: `eth_blockNumber` answers
 /// `head` (moving by `head_step` per call), `eth_getLogs` refuses a range
 /// holding more than `cap` logs with the public endpoints' hint (the range
@@ -2134,8 +2137,11 @@ struct FakeChain {
     /// below the second, as a node that pruned them does.
     pruned_from: AtomicU64,
     pruned_below: AtomicU64,
-    /// `eth_getLogs` refuses this block's hash with an error.
+    /// `eth_getLogs` refuses this block's hash with `refusal`.
     hash_refused: AtomicU64,
+    refusal: Mutex<(i64, &'static str)>,
+    /// `eth_getLogs` refuses a range that starts below this block.
+    range_refused_below: AtomicU64,
     /// A header batch is answered with only this many of its last headers.
     batch_last: AtomicUsize,
     /// `(block, logsBloom)`: what its header answers instead of its logs' own.
@@ -2192,6 +2198,8 @@ impl FakeChain {
             pruned_from: AtomicU64::new(0),
             pruned_below: AtomicU64::new(0),
             hash_refused: AtomicU64::new(u64::MAX),
+            refusal: Mutex::new(NO_ADDRESS),
+            range_refused_below: AtomicU64::new(0),
             batch_last: AtomicUsize::new(usize::MAX),
             bloom: Mutex::new(None),
             left_out: Mutex::new(None),
@@ -2392,8 +2400,8 @@ async fn rpc(
             };
             if let Some(hash) = filter.get("blockHash") {
                 if *hash == json!(chain.header_hash(chain.hash_refused.load(Ordering::SeqCst))) {
-                    let message = "Please specify an address in your request";
-                    return axum::Json(json!({ "jsonrpc": "2.0", "id": body["id"], "error": { "code": -32701, "message": message } }))
+                    let (code, message) = *chain.refusal.lock();
+                    return axum::Json(json!({ "jsonrpc": "2.0", "id": body["id"], "error": { "code": code, "message": message } }))
                         .into_response();
                 }
                 let logs = chain.logs.lock();
@@ -2417,6 +2425,10 @@ async fn rpc(
                 16,
             )
             .unwrap();
+            if from < chain.range_refused_below.load(Ordering::SeqCst) {
+                return axum::Json(json!({ "jsonrpc": "2.0", "id": body["id"], "error": { "code": -32000, "message": "needs an archive plan" } }))
+                    .into_response();
+            }
             assert_eq!(filter["address"], json!([LAND, ESTATE]));
             // The walk asks for every topic, the transfer repair for the
             // three `Transfer` shapes.
@@ -3105,10 +3117,10 @@ async fn the_indexer_catches_up_under_a_budget_resumes_after_a_kill_and_publishe
     assert_eq!(
         chain.answered_logs()[ranges.len()..]
             .iter()
-            .filter(|r| r.0 == START)
+            .filter(|r| r.0 == START && r.1 > START)
             .count(),
         1,
-        "the replay re-read from the start once"
+        "after the check of one block, the replay re-read from the start once"
     );
     let again = indexer::run_pass(&replay, &ctx).await.unwrap();
     assert!(
@@ -3456,6 +3468,178 @@ async fn a_replay_waits_for_the_old_logs_while_the_rights_stay_published() {
     publish(&replay, &ctx).await;
     assert_eq!(rewrites(&db.pool).await, before + 1, "the replay ran");
     assert_eq!(stored_index(&db.pool).await, sound);
+    db.drop().await;
+}
+
+/// The age of a replay's first block counts to the head its walk reads to,
+/// not to the cursor it starts below.
+#[tokio::test]
+async fn a_replay_from_just_below_a_late_cursor_checks_the_endpoint_first() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let (chain, state) = published_index(&db, &ctx).await;
+    // 10 blocks of an outage hold an event that the endpoint no longer has.
+    chain.push(update_operator(START + 1_010, 0, LAND, TOKEN_37_55, DANA));
+    chain.head.store(START + 1_060, Ordering::SeqCst);
+    chain.pruned_from.store(START + 1_010, Ordering::SeqCst);
+    chain.pruned_below.store(START + 1_011, Ordering::SeqCst);
+    let before = rewrites(&db.pool).await;
+    let replay = state(Some(START + 950));
+    let out = indexer::run_pass(&replay, &ctx).await;
+    assert_eq!(rewrites(&db.pool).await, before, "{out:?}");
+    assert!(replay.ready_snapshot().await.is_some());
+    db.drop().await;
+}
+
+/// An endpoint can keep the old logs and refuse the walk's own read of them.
+/// A replay that started would leave the rights offline over it.
+#[tokio::test]
+async fn a_replay_waits_until_the_endpoint_answers_the_walks_own_read() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let (chain, state) = published_index(&db, &ctx).await;
+    let before = rewrites(&db.pool).await;
+    chain
+        .range_refused_below
+        .store(START + 990, Ordering::SeqCst);
+    let mut head = START + 1_000;
+    // The second one is too near the head for the check of the old logs.
+    for replay in [state(Some(START)), state(Some(START + 950))] {
+        head += 1;
+        chain.head.store(head, Ordering::SeqCst);
+        let out = indexer::run_pass(&replay, &ctx).await.unwrap();
+        assert!(out.published, "{out:?}");
+        assert!(replay.ready_snapshot().await.is_some());
+        assert_eq!(rewrites(&db.pool).await, before, "the replay waits");
+    }
+    chain.range_refused_below.store(0, Ordering::SeqCst);
+    publish(&state(Some(START)), &ctx).await;
+    assert_eq!(rewrites(&db.pool).await, before + 1, "the replay ran");
+    db.drop().await;
+}
+
+/// An endpoint that never answers the check costs the pass its time limit and
+/// nothing else.
+#[tokio::test]
+async fn a_replay_waits_on_an_endpoint_that_does_not_answer_the_check() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let (chain, state) = published_index(&db, &ctx).await;
+    let before = rewrites(&db.pool).await;
+    let settings = Settings {
+        replay_check_time_limit: std::time::Duration::from_millis(300),
+        ..state(Some(START)).settings.clone()
+    };
+    let replay = state_over(db.pool.clone(), settings);
+    chain.head.store(START + 1_001, Ordering::SeqCst);
+    chain.header_block_from.store(START, Ordering::SeqCst);
+    chain.header_block_until.store(START + 1, Ordering::SeqCst);
+    let pass = indexer::run_pass(&replay, &ctx);
+    let out = tokio::time::timeout(std::time::Duration::from_secs(20), pass).await;
+    let out = out.expect("the check has a time limit").unwrap();
+    assert!(out.published, "{out:?}");
+    assert!(replay.ready_snapshot().await.is_some());
+    assert_eq!(rewrites(&db.pool).await, before, "the replay waits");
+    db.drop().await;
+}
+
+/// A registry switch leaves nothing to go on with, so a pass whose replay has
+/// to wait says that alone.
+#[tokio::test]
+async fn a_registry_switch_that_waits_for_old_logs_fails_with_one_reason() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let (chain, state) = published_index(&db, &ctx).await;
+    let other = "0x9999000000000000000000000000000000000009";
+    sqlx::query("UPDATE land_authz.index_cursor SET land_registry = $1")
+        .bind(other)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let before = rewrites(&db.pool).await;
+    let replay = state(Some(START));
+    chain.pruned_below.store(u64::MAX, Ordering::SeqCst);
+    let error = refused(&replay, &ctx).await;
+    assert!(error.contains("does not serve the logs"), "{error}");
+    assert!(!error.contains("would mix two contracts"), "{error}");
+    assert_eq!(rewrites(&db.pool).await, before);
+    chain.pruned_below.store(0, Ordering::SeqCst);
+    publish(&replay, &ctx).await;
+    db.drop().await;
+}
+
+/// An outage of 20 minutes leaves the index 100 blocks behind. An endpoint
+/// that refuses a filter without an address still serves the walk, so the
+/// published rights are brought up to date. Another failure ends the pass.
+#[tokio::test]
+async fn an_outage_is_caught_up_from_an_endpoint_that_refuses_a_block_filter() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let (chain, state) = published_index(&db, &ctx).await;
+    chain.push(update_operator(START + 1_005, 0, LAND, TOKEN_37_55, DANA));
+    chain.head.store(START + 1_200, Ordering::SeqCst);
+    chain.hash_refused.store(START + 1_005, Ordering::SeqCst);
+    for (failure, said) in [
+        ((429, "too many requests"), "rate limited"),
+        ((-32000, "unknown block"), "unknown block"),
+    ] {
+        *chain.refusal.lock() = failure;
+        let error = refused(&state(None), &ctx).await;
+        assert!(error.contains(said), "{error}");
+        let row = cursor(&db.pool, NETWORK_MAINNET).await.unwrap().unwrap();
+        assert_eq!(row.last_block, (START + 1_000) as i64);
+    }
+    *chain.refusal.lock() = NO_ADDRESS;
+    publish(&state(None), &ctx).await;
+    db.drop().await;
+}
+
+/// A reorg goes back to the checkpoint, 128 blocks below the cursor.
+#[tokio::test]
+async fn a_reorg_is_read_again_from_an_endpoint_that_refuses_a_block_filter() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let (chain, state) = published_index(&db, &ctx).await;
+    let state = state(None);
+    let moved = update_operator(START + 905, 0, LAND, TOKEN_37_55, DANA);
+    reorg_from(&chain, START + 900, vec![moved]);
+    chain.hash_refused.store(START + 905, Ordering::SeqCst);
+    let out = indexer::run_pass(&state, &ctx).await.unwrap();
+    let checkpoint = START + 1_000 - indexer::CHECKPOINT_DEPTH_BLOCKS;
+    assert_eq!(out.reorg_rewound_to, Some(checkpoint as i64));
+    publish(&state, &ctx).await;
+    db.drop().await;
+}
+
+/// A walk from the registries' first block has no published rights to keep up,
+/// so it waits for an endpoint that can show its logs.
+#[tokio::test]
+async fn a_first_walk_waits_when_the_endpoint_refuses_a_block_filter() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let (chain, state) = published_index(&db, &ctx).await;
+    let state = state(None);
+    let started = indexer::begin_replay(&db.pool, &state.settings, START).await;
+    assert_eq!(started.unwrap(), indexer::ReplayStart::Begun);
+    chain.hash_refused.store(START + 10, Ordering::SeqCst);
+    let error = refused(&state, &ctx).await;
+    assert!(error.contains("specify an address"), "{error}");
+    chain.hash_refused.store(u64::MAX, Ordering::SeqCst);
+    publish(&state, &ctx).await;
     db.drop().await;
 }
 
@@ -6462,9 +6646,9 @@ async fn a_switch_defers_behind_a_fold_left_running_and_a_same_registries_rewind
         return;
     };
     let pool = &db.pool;
+    let chain = FakeChain::new(START + 50, vec![], 100, 1000);
     let configured = Settings {
-        // Never asked: a deferred replay ends the pass before any request.
-        rpc_url: Some("http://127.0.0.1:9".into()),
+        rpc_url: Some(serve(chain.clone()).await),
         index_enabled: true,
         replay_from_block: Some(START),
         rebind_lock_timeout: SHORT_LOCK_TIMEOUT,
@@ -6533,6 +6717,8 @@ async fn a_switch_defers_behind_a_fold_left_running_and_a_same_registries_rewind
     assert!(!out.published && out.folded.is_none(), "{out:?}");
     assert!(!state.replay_requested.load(Ordering::SeqCst));
     assert_eq!(registries().await, old_registries);
+    // A deferred replay ends the pass once the endpoint answered its check.
+    assert_eq!(chain.requests.load(Ordering::SeqCst), 3);
 
     // Once the fold commits, its link stands, and the switch goes through.
     folding.commit().await.unwrap();
@@ -6604,7 +6790,7 @@ async fn a_switch_refuses_a_database_shared_with_another_network() {
     };
     let pool = &db.pool;
     let configured = Settings {
-        rpc_url: Some("http://127.0.0.1:9".into()),
+        rpc_url: Some(serve(FakeChain::new(START + 50, vec![], 100, 1000)).await),
         index_enabled: true,
         replay_from_block: Some(START),
         ..Settings::for_tests()

@@ -204,7 +204,7 @@ pub struct Settings {
     /// the block headers that check a range's fork.
     pub requests_per_pass: usize,
     /// `LAND_AUTHZ_REPLAY_FROM_BLOCK`: rewind durably once, at the first pass
-    /// whose endpoint shows that it keeps the logs from there
+    /// whose endpoint shows that it can serve the logs from there
     /// (the start block for a full repair, which may also switch registries).
     /// Held per process: while it stays set, every restart replays again, so
     /// unset it once the replay has published.
@@ -217,6 +217,8 @@ pub struct Settings {
     pub confirmations: u64,
     /// [`indexer::REBIND_LOCK_TIMEOUT`]; no environment variable sets it.
     pub rebind_lock_timeout: Duration,
+    /// [`indexer::REPLAY_CHECK_TIME_LIMIT`]; no environment variable sets it.
+    pub replay_check_time_limit: Duration,
 }
 
 impl Settings {
@@ -237,6 +239,7 @@ impl Settings {
             stop_block: None,
             confirmations: 12,
             rebind_lock_timeout: indexer::REBIND_LOCK_TIMEOUT,
+            replay_check_time_limit: indexer::REPLAY_CHECK_TIME_LIMIT,
         })
     }
 

@@ -26,7 +26,7 @@
 
 mod kept;
 mod timestamps;
-pub use kept::{accrue, block_logs, keeps_logs};
+pub use kept::{Kept, accrue, block_logs, keeps_logs};
 pub(crate) use timestamps::Outcome as TimestampOutcome;
 pub use timestamps::TimestampFlights;
 

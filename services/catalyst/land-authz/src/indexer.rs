@@ -51,7 +51,7 @@ use super::events::{
 use super::{KIND_ADD_LAND, KIND_REMOVE_LAND, KIND_TRANSFER, LandAuthzState, Settings};
 use crate::jobs::JobContext;
 
-use crate::chain_index::logs::{accrue, block_logs, keeps_logs};
+use crate::chain_index::logs::{Kept, accrue, block_logs, keeps_logs};
 use crate::chain_index::rpc::{BlockHeader, HEADER_BATCH, RpcLog, hex_to_i64};
 use crate::chain_index::rpc::{Rpc, RpcCost, RpcError};
 use crate::shared::casts::{RowCount, len_i64, saturating_i64};
@@ -2265,6 +2265,30 @@ fn land_rpc_cost(network: &str, phase: &'static str) -> RpcCost {
     RpcCost::new("land_authz", label, phase)
 }
 
+/// The smallest allowance of a pass: a range can take one read of its logs
+/// and one of the times they omit.
+const MIN_REQUESTS_PER_PASS: usize = 2;
+
+/// The block a pass walks to when the chain's head is `head`.
+fn walk_target(settings: &Settings, head: u64) -> u64 {
+    let confirmed = head.saturating_sub(settings.confirmations);
+    settings.stop_block.map_or(confirmed, |s| s.min(confirmed))
+}
+
+/// The walk's read of both registries' logs from `from` to the block of
+/// `end`, from at most `budget` requests.
+async fn walk_logs(
+    rpc: &Rpc<'_>,
+    settings: &Settings,
+    from: u64,
+    end: &BlockHeader,
+    budget: usize,
+) -> Result<(Vec<RpcLog>, u64, usize), RpcError> {
+    let registries = json!([settings.land_registry, settings.estate_registry]);
+    rpc.get_logs_bounded(from, end.number, &registries, &json!([ALL_TOPICS]), budget)
+        .await
+}
+
 /// Indexes `[from, to]` with at most `max(request_budget, 2)` log and
 /// timestamp requests. Fork checks are counted outside that allowance.
 /// Each answered range commits with its cursor advance.
@@ -2279,9 +2303,8 @@ pub async fn sync_range(
     outcome: &mut PassOutcome,
 ) -> Result<(), IndexError> {
     let network = &state.settings.network;
-    // Two calls are the smallest useful range: getLogs plus omitted timestamps.
     // The RPC reader reserves usize::MAX for calls without a retry budget.
-    let request_budget = request_budget.clamp(2, usize::MAX - 1);
+    let request_budget = request_budget.clamp(MIN_REQUESTS_PER_PASS, usize::MAX - 1);
     // The hash the block before `from` was committed with: each range
     // checks that it still builds on it.
     let mut committed: Option<String> = sqlx::query_scalar(
@@ -2337,17 +2360,8 @@ pub async fn sync_range(
                 )));
             }
         }
-        let (mut logs, read_end, used) = match rpc
-            .get_logs_bounded(
-                next,
-                upper,
-                &json!([state.settings.land_registry, state.settings.estate_registry]),
-                &json!([ALL_TOPICS]),
-                budget.remaining(),
-            )
-            .await
-            .map_err(IndexError::from)
-        {
+        let read = walk_logs(rpc, &state.settings, next, &before, budget.remaining()).await;
+        let (mut logs, read_end, used) = match read.map_err(IndexError::from) {
             Ok(result) => result,
             Err(IndexError::Budget { upper, requests }) => {
                 state.retry_upper.store(upper, Ordering::SeqCst);
@@ -2739,42 +2753,77 @@ fn starts_old(from: u64, to: u64) -> bool {
 }
 
 /// The share of a live pass that [`replay_may_start`] can take.
-const REPLAY_CHECK_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+pub const REPLAY_CHECK_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Whether the requested replay from `from` can start now. Its rewind
 /// withdraws the rights until the history is read again, so the endpoint
-/// first has to show that it keeps the old logs ([`keeps_logs`]). Until it
-/// does, the replay stays requested and the pass goes on without it.
+/// first has to show that it can serve the replay ([`unfit_for_replay`]).
+/// Until it does, the replay stays requested and the pass goes on without it.
+/// A replay that switches registries leaves nothing to go on with: the pass
+/// fails.
 async fn replay_may_start(
     state: &LandAuthzState,
     rpc_url: &str,
     from: u64,
     sent: &AtomicUsize,
-) -> Result<bool, sqlx::Error> {
+) -> anyhow::Result<bool> {
     let settings = &state.settings;
-    // No block below the registries' first one tells anything.
-    let first = from.max(settings.start_block);
-    let indexed = cursor(&state.pool, &settings.network).await?;
-    let Some(last) = indexed
-        .and_then(|row| u64::try_from(row.last_block).ok())
-        .filter(|last| starts_old(first, *last))
-    else {
+    let Some(row) = cursor(&state.pool, &settings.network).await? else {
+        // The pass checks a first walk itself.
         return Ok(true);
     };
+    let switch = row.land_registry != settings.land_registry
+        || row.estate_registry != settings.estate_registry;
+    if switch && from > settings.start_block {
+        // Only a full replay switches: [`ensure_cursor`] refuses this one.
+        return Ok(true);
+    }
+    // A replay from past the cursor starts at the cursor, and no block below
+    // the registries' first one tells anything.
+    let next = u64::try_from(row.last_block.saturating_add(1)).unwrap_or(0);
+    let first = from.min(next).max(settings.start_block);
     let cost = land_rpc_cost(&settings.network, "walk");
     let rpc = Rpc::at(&state.http, rpc_url)
         .with_cost(&cost)
         .counting(sent);
-    let check = keeps_logs(&rpc, first, last);
-    let why = match tokio::time::timeout(REPLAY_CHECK_TIME_LIMIT, check).await {
-        Ok(Ok(kept)) if kept.value => return Ok(true),
-        Ok(Ok(_)) => format!("it does not serve the logs from block {first}"),
+    let check = unfit_for_replay(&rpc, settings, first);
+    let why = match tokio::time::timeout(settings.replay_check_time_limit, check).await {
+        Ok(Ok(None)) => return Ok(true),
+        Ok(Ok(Some(why))) => why,
         Ok(Err(error)) => error.to_string(),
         Err(_) => "it did not answer in time".to_owned(),
     };
     crate::chain_index::rpc::waiting_land_replay();
-    tracing::error!(network = %settings.network, from, %why, "land-authz: the requested replay waits and the index goes on without it: the endpoint did not show that it keeps the old logs. Set ETH_RPC_URL to one that does, or unset LAND_AUTHZ_REPLAY_FROM_BLOCK");
+    if switch {
+        bail!(
+            "the replay that switches the index to the configured registries waits, because the \
+             endpoint did not show that it can serve it: {why}. Set ETH_RPC_URL to one that does"
+        );
+    }
+    tracing::error!(network = %settings.network, from, %why, "land-authz: the requested replay waits and the index goes on without it: the endpoint did not show that it can serve the replay. Set ETH_RPC_URL to one that does, or unset LAND_AUTHZ_REPLAY_FROM_BLOCK");
     Ok(false)
+}
+
+/// Why the endpoint cannot serve a replay from `first`, if it shows that: it
+/// must keep the logs there ([`keeps_logs`]) and answer the walk's own read of
+/// them within the smallest allowance.
+async fn unfit_for_replay(
+    rpc: &Rpc<'_>,
+    settings: &Settings,
+    first: u64,
+) -> Result<Option<String>, RpcError> {
+    let target = walk_target(settings, rpc.head_block().await?);
+    if first > target {
+        return Ok(None);
+    }
+    if starts_old(first, target) && !keeps_logs(rpc, first, target).await?.value.shown()? {
+        return Ok(Some(format!(
+            "it does not serve the logs from block {first}"
+        )));
+    }
+    let block = rpc.block_header(first).await?;
+    walk_logs(rpc, settings, first, &block, MIN_REQUESTS_PER_PASS).await?;
+    Ok(None)
 }
 
 /// Whether the requested replay is now durable, so the pass goes on; it is
@@ -2894,8 +2943,7 @@ async fn run_pass_to_publication(
     if let Some(sender) = observation {
         let _ = sender.send((head, observed_at));
     }
-    let confirmed = head.saturating_sub(settings.confirmations);
-    let target = settings.stop_block.map_or(confirmed, |s| s.min(confirmed));
+    let target = walk_target(settings, head);
     let mut outcome = PassOutcome {
         head,
         indexed_to: row.last_block,
@@ -2908,10 +2956,16 @@ async fn run_pass_to_publication(
         // a stored event shows it only for its own block. The requests are not
         // the walk's, so they never use up a small allowance.
         if starts_old(from, target) {
-            let kept = keeps_logs(&rpc, from, target)
-                .await
-                .context("checking that the endpoint keeps old logs")?;
-            if !kept.value {
+            let kept = match keeps_logs(&rpc, from, target).await.map(|read| read.value) {
+                // Published rights would go offline over a filter that the
+                // walk itself never sends.
+                Ok(Kept::Refused(why)) if from > settings.start_block => {
+                    tracing::warn!(network = %settings.network, from, %why, "land-authz: the endpoint refuses eth_getLogs by block hash without an address, so it cannot show that it keeps the logs of these blocks; indexing them unchecked");
+                    Ok(true)
+                }
+                kept => kept.and_then(Kept::shown),
+            };
+            if !kept.context("checking that the endpoint keeps old logs")? {
                 bail!(
                     "the endpoint does not serve the logs from block {from}; nothing was indexed. \
                      Set ETH_RPC_URL to one that does"

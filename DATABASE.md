@@ -15167,16 +15167,25 @@ An endpoint that dropped its old logs answers a range with none and no error,
 and a stored event shows it only for its own block. So a pass that starts 100
 blocks or more behind its target first checks the endpoint: the logs it
 answers for the oldest of the next 100 blocks with a log must make up that
-block's `logsBloom`. Otherwise the pass fails and indexes nothing. A requested
-replay makes the same check at its first block before it withdraws the
-published rights. Until the check passes, the rights stay published, the
-ordinary passes go on, and each of them asks again: it logs the reason as an
-error and raises `catalyst_chain_rpc_refusals_total{reason="land_replay"}`.
-The check usually takes two requests, more with an endpoint that limits its
-batches. They are outside the allowance, and no pass near the head sends them.
-The endpoint has to answer `eth_getLogs` for a block's hash without an
-address.
-The check does not show that the whole history is there. It reads one block of
+block's `logsBloom`. Otherwise the pass fails and indexes nothing. The check
+usually takes two requests, more with an endpoint that limits its batches.
+They are outside the allowance, and a pass near the head sends none.
+Some endpoints refuse `eth_getLogs` for a block's hash without an address, so
+they cannot show that they keep old logs. A walk from the registries' first
+block and a requested replay need one that answers it. Any other pass only logs
+a warning and reads the blocks unchecked, so that an outage or a reorg rewind
+does not leave the published rights to expire. A rate limit, a timeout or any
+other failure of the check still fails the pass.
+A requested replay is checked before it withdraws the published rights. The
+endpoint has to keep the logs of the replay's first block, when that block is
+100 or more behind the confirmed head, and to answer the walk's own read of
+that block within two requests. Until it does, the rights stay published, the
+ordinary passes go on, and each of them asks again, for 15 seconds at the most:
+it logs the reason as an error and raises
+`catalyst_chain_rpc_refusals_total{reason="land_replay"}`. A full replay that
+also switches registries has no ordinary pass to go on with, so the pass fails
+with that reason.
+The check of the old logs does not show that the whole history is there. It reads one block of
 the first 100, so logs missing further on can still stop a replay after the
 rights are withdrawn. Behind one URL, a node with the old logs can answer the
 check and one without them the range. A stored event of that range still fails
