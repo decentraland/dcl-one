@@ -407,8 +407,9 @@ With `--spend-gas` an email run accepts only a single case by its exact ID. Set 
 to at most 0.0016 for UC-43h or UC-27c, 0.0022 for UC-31c or UC-25j, or 0.003 for UC-27d or UC-29f. Set `E2E_MAX_BATCH_ETH` to at least
 the case limit and at most 0.0054. A file named for the case in the user's `.shop-journey-paid`
 directory reserves the entire case once, even if it fails or stops before signing. A retry is refused.
-Before that, the runner works out the fee that the Shop would quote now. A quote above four fifths of the gas
-price limit, or one that can't be read, stops the run and leaves the case unclaimed.
+Before that, the runner works out the fee that the Shop would quote now. The run stops, and the case stays unclaimed,
+if that quote can't be read, is above four fifths of the gas price limit, or would take the permission and the payment
+above four fifths of `E2E_MAX_ETH`.
 Before claiming a case, the runner locks the email login in the same directory for the paid run.
 A second run using that login stops before making a claim. A normal exit releases the lock even
 on failure. A crash leaves the `.lock` file in place. Check that the run ended and reconcile the

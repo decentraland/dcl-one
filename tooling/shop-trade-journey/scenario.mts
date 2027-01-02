@@ -18,7 +18,7 @@ import { amoyCase, rehearse } from "./lib/amoy-limits.mts";
 import { amoyPlan, runAmoy } from "./lib/amoy-run.mts";
 import { emailRentalPhase, onePurchase, type Parcels } from "./lib/email-cases.mts";
 import { purchaseBudget } from "./lib/purchase-fee.mts";
-import { claimSelection, emailCase, heldBesideEmail, payableEmail, quoteFits } from "./lib/email-budget.mts";
+import { claimSelection, emailBudget, emailCase, heldBesideEmail, payableEmail, quoteFits } from "./lib/email-budget.mts";
 import { emailDiagnostics } from "./lib/email-gate.mts";
 import { emailFunds, reconcileEmail, type Mainnets } from "./lib/email-funds.mts";
 import { mailFor, type EmailAccount, type Mail } from "./lib/email.mts";
@@ -529,7 +529,7 @@ async function main(): Promise<boolean> {
   privateRun = selected.some(s => s.email);
   const mail = privateRun && !plan ? inboxFrom(env) : null;
   const mailed = mail && mailFor(mail, "buyer");
-  if (gas && selected.length === 1 && payableEmail(selected[0]!.id)) await quoteFits(selected[0]!.id, nodes.Sepolia.chain);
+  if (gas && selected.length === 1 && payableEmail(selected[0]!.id)) await quoteFits(selected[0]!.id, nodes.Sepolia.chain, emailBudget(selected, names, env.E2E_MAX_ETH, env.E2E_MAX_BATCH_ETH)!);
   using payment = gas ? claimSelection(selected, names, mailed?.address, env.E2E_MAX_ETH, env.E2E_MAX_BATCH_ETH) : undefined;
   if (selected.some(s => s.polygonFirst && (gas || (plan && s.sends))) && (selected.length !== 1 || names.join() !== "UC-18n"))
     throw new Error("The isolated local relay needs UC-18n by itself");

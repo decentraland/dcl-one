@@ -13,8 +13,9 @@ export function requireTrade(value: unknown): asserts value {
 
 export function walletDeadline() {
   const end = new Date();
-  requireTrade(end.getHours() !== 23 || end.getMinutes() < 45);
   end.setTime(end.getTime() + 30 * 86_400_000);
+  // A clock change moves the hour at which the expiry passes to the next day.
+  requireTrade(end.getHours() !== 23 || end.getMinutes() < 45);
   return end.setHours(23, 59, 59, 0) / 1000;
 }
 

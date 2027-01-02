@@ -11,6 +11,8 @@ import { SEPOLIA } from "./places.mts";
 const ceiling = 4_000_000_000n;
 const approveGas = 165_000n;
 const cancelGas = 200_000n;
+// A LAND transfer uses up to 316,000, and the account asks for some 30% more.
+const transferGas = 450_000n;
 export const cancellation = cancelGas * ceiling;
 
 const runLimit = () => parseGwei(String(gweiLimit(SEPOLIA.chain.id)));
@@ -30,10 +32,14 @@ async function shopQuote(chain: ChainClient) {
   return quote;
 }
 
-/** Before a paid case takes its only attempt. The gate refuses a quote over the limit, so a fifth is left for a rise. */
-export async function quoteFits(id: string, chain: ChainClient) {
-  const limit = SENDS.has(id) ? runLimit() : offerLimit();
-  if (await shopQuote(chain) > limit * 8n / 10n) throw new Error("email-quote-near-limit");
+/** Before a paid case takes its only attempt. The gate refuses a fee over the limit, or one at which the permission and
+ * the payment don't fit in the budget, so a fifth is left for a rise. An offer's budget is checked at its highest fee. */
+export async function quoteFits(id: string, chain: ChainClient, budget: bigint) {
+  const sends = SENDS.get(id);
+  const gas = sends ? (sends.length > 1 ? approveGas : 0n) + (paymentGas(sends.at(-1)![0]!) || transferGas) : 0n;
+  const quote = await shopQuote(chain).catch(() => { throw new Error("email-quote-unread"); });
+  if (quote > (sends ? runLimit() : offerLimit()) * 8n / 10n || quote * gas > budget * 8n / 10n)
+    throw new Error("email-quote-near-limit");
 }
 
 export async function offerBudget(chain: ChainClient, left: bigint, step: "approve" | "offer" | "cancel", tx?: { gas: bigint; maxFeePerGas: bigint }) {

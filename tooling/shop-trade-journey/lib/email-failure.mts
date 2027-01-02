@@ -12,6 +12,9 @@ export function emailFailure(error: unknown, nodes?: Mainnets, fallback: "email-
   if (message === "email-account-locked")
     return "The email account is locked by an active or interrupted run. Check the run and its transactions before clearing a leftover lock.";
   if (message === "email-lock-unavailable") return "Could not lock the email account for this run";
+  if (message === "email-quote-near-limit")
+    return "The Shop's fee quote is too close to this run's limits. The case was not claimed, so it can run later.";
+  if (message === "email-quote-unread") return "Could not read the Shop's fee quote. The case was not claimed, so it can run later.";
   if (nodes && message === "set E2E_RPC_MAINNET and E2E_RPC_POLYGON to HTTPS endpoints for the two mainnets") {
     const settings = [["E2E_RPC_MAINNET", nodes.ethereum], ["E2E_RPC_POLYGON", nodes.polygon]] as const;
     const absent = settings.filter(([, value]) => !value?.trim()).map(([name]) => name);

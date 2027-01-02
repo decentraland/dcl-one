@@ -16,6 +16,9 @@ test("email failures use fixed reasons for checks, sign-in and the code", () => 
     assert.equal(emailFailure(new Error("the email account's mainnet check failed on chain " + id)), "Mainnet check failed");
     assert.equal(emailFailure(new Error("the email account needs confirmed zero balances on chain " + id)), "Mainnet check could not confirm a zero balance");
   }
+  for (const code of ["email-quote-near-limit", "email-quote-unread"])
+    assert.match(emailFailure(new Error(code), undefined, "email-setup-failed"), /quote.*not claimed/);
+  assert.equal(emailFailure(new Error("email-quote-unavailable")), "email-run-failed");
   assert.equal(emailFailure(new Error("no code came to the inbox in 120 s")), "The sign-in code did not arrive");
   assert.equal(emailFailure(new Error("the page refuses the address: thirdweb request failed: Failed to fetch")), "Could not reach the sign-in service");
 });
