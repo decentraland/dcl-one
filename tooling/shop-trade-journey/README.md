@@ -407,6 +407,8 @@ With `--spend-gas` an email run accepts only a single case by its exact ID. Set 
 to at most 0.0016 for UC-43h or UC-27c, 0.0022 for UC-31c or UC-25j, or 0.003 for UC-27d or UC-29f. Set `E2E_MAX_BATCH_ETH` to at least
 the case limit and at most 0.0054. A file named for the case in the user's `.shop-journey-paid`
 directory reserves the entire case once, even if it fails or stops before signing. A retry is refused.
+Before that, the runner works out the fee that the Shop would quote now. A quote above four fifths of the gas
+price limit, or one that can't be read, stops the run and leaves the case unclaimed.
 Before claiming a case, the runner locks the email login in the same directory for the paid run.
 A second run using that login stops before making a claim. A normal exit releases the lock even
 on failure. A crash leaves the `.lock` file in place. Check that the run ended and reconcile the
@@ -968,6 +970,16 @@ For the two browser journeys, use `--trade-pages` on both commands after
 Multicall3 at the same pin. It verifies the feed address, both contract
 runtimes and the unchanged block before saving. An existing row stops the
 capture before the first request.
+
+Run the offer and listing journeys from the repository root with the prepared cache.
+
+```sh
+node tooling/shop-trade-journey/local.mts UC-18a "$(git rev-parse HEAD)" "$CACHE" "$EXCLUSIONS"
+node tooling/shop-trade-journey/local.mts UC-11b "$(git rev-parse HEAD)" "$CACHE" "$EXCLUSIONS"
+```
+
+Each run prints the location of its private report and pictures. Delete the
+enclosing `shop-trades-*` folder after review.
 
 Setup issues one copy to A and grants the marketplace permission to transfer
 that copy and spend B's MANA. Both accounts end setup with nonce 1 and zero

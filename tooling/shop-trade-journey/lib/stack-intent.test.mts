@@ -14,6 +14,19 @@ const fresh = () => privateKeyToAccount(generatePrivateKey());
 const salt = keccak256("0x01");
 const now = new Date(2027, 0, 3, 10).getTime();
 
+test("the trade expires at the end of the local day reached after 720 hours across clock changes", t => {
+  const prior = process.env.TZ;
+  t.after(() => {
+    if (prior === undefined) delete process.env.TZ;
+    else process.env.TZ = prior;
+  });
+  process.env.TZ = "Europe/Madrid";
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-02-26T23:00:00+01:00") });
+  assert.equal(walletDeadline(), Date.parse("2027-03-29T23:59:59+02:00") / 1000);
+  t.mock.timers.setTime(Date.parse("2027-10-02T00:30:00+02:00"));
+  assert.equal(walletDeadline(), Date.parse("2027-10-31T23:59:59+01:00") / 1000);
+});
+
 for (const action of ["list", "offer"] as const) test("exact local wallet " + action + " and independent stored trade", async t => {
   t.mock.timers.enable({ apis: ["Date"], now });
   const signer = fresh(), key = generatePrivateKey();

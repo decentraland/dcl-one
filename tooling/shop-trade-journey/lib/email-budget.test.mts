@@ -3,11 +3,37 @@ import { test } from "node:test";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseEther } from "viem";
+import { parseEther, parseGwei, toHex } from "viem";
 import { emailFailure } from "./email-failure.mts";
 import { CASES } from "./cases.mts";
-import { emailBudget, heldBesideEmail, leftForPayment, nextCall, paymentGas, payableEmail, sellsToEmail, claimCase, claimSelection, receiptCost, cancellation } from "./email-budget.mts";
+import { capGas, MAX_GWEI } from "./fees.mts";
+import { emailBudget, offerBudget, quoteFits, heldBesideEmail, leftForPayment, nextCall, paymentGas, payableEmail, sellsToEmail, claimCase, claimSelection, receiptCost, cancellation } from "./email-budget.mts";
+import type { ChainClient } from "./funding.mts";
 import { SEPOLIA } from "./places.mts";
+
+test("a fee quote near the run's gas price limit stops a paid case before its claim, and an offer above it", async (t) => {
+  t.after(() => capGas(MAX_GWEI));
+  const at = (base: bigint, tip = 0n) => ({ request: async ({ method }: { method: string }) =>
+    method === "eth_feeHistory" ? { baseFeePerGas: ["0x1", toHex(base)] } : toHex(tip) }) as unknown as ChainClient;
+  const gwei = (n: string) => parseGwei(n);
+  capGas(1);
+  for (const id of ["UC-27d", "UC-27c"]) {
+    await quoteFits(id, at(gwei("0.35"), gwei("0.1")));
+    await assert.rejects(quoteFits(id, at(gwei("0.35"), gwei("0.1") + 1n)), /email-quote-near-limit/);
+    await assert.rejects(quoteFits(id, at(0n)), /email-quote-unavailable/);
+    await assert.rejects(quoteFits(id, { request: async () => null } as unknown as ChainClient), /email-quote-unavailable/);
+  }
+  await offerBudget(at(gwei("0.5")), cancellation, "offer");
+  await assert.rejects(offerBudget(at(gwei("0.5"), 1n), cancellation, "offer"), /email-offer-fee-limit/);
+  await assert.rejects(offerBudget(at(1n), cancellation, "cancel", { gas: 1n, maxFeePerGas: gwei("1") + 1n }), /email-offer-budget/);
+  // With the default limit, 10 gwei on Sepolia, an offer keeps its own 4. The Shop counts at most 3 of a tip.
+  capGas(MAX_GWEI);
+  await quoteFits("UC-27d", at(gwei("2.5"), gwei("9")));
+  await assert.rejects(quoteFits("UC-27d", at(gwei("2.5") + 1n, gwei("9"))), /email-quote-near-limit/);
+  await quoteFits("UC-27c", at(gwei("1.6")));
+  await assert.rejects(quoteFits("UC-27c", at(gwei("1.6") + 1n)), /email-quote-near-limit/);
+  await assert.rejects(offerBudget(at(gwei("2"), 1n), cancellation, "offer"), /email-offer-fee-limit/);
+});
 
 test("one paid email case per invocation and one durable claim per case, including retries", () => {
   const dir = mkdtempSync(join(tmpdir(), "scenario-"));

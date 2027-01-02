@@ -22,7 +22,7 @@ export type TradeRun = { id: TradeId; revision: string; api: number };
 type Who = "a" | "b";
 type Window = {
   page: Page; context: BrowserContext;
-  signer: { signed(): boolean; wallet: { signsIn?: boolean } };
+  signer: { signed(): boolean; wallet: Pick<Person["wallet"], "signsIn"> };
   enable(value: boolean): void;
 };
 
@@ -39,11 +39,15 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
     return a;
   }
   const submit = gate.page(port, api, async state => { await notices(state); });
-  function person(who: Who, window: Window) {
+  function person(who: Who, window: Window): Person {
     listenToBell(window.page);
-    const wallet = tradeWallet(window.signer.wallet, stop);
-    return { page: window.page, context: window.context, name: who.toUpperCase(), address: store.lane.actors[who].address,
-      key: inboxes![who], wallet, relay: [], relayed: [], cut: [] } as unknown as Person;
+    const address = store.lane.actors[who].address;
+    const wallet = Object.assign(tradeWallet(window.signer.wallet, stop), {
+      address, chainId: () => chain.chain.id, holds: false, lost: 0,
+      bound: [], signed: [], discounts: [], rentals: [], credits: [], reads: [],
+    });
+    return { page: window.page, context: window.context, name: who.toUpperCase(), address,
+      key: inboxes![who], wallet, relay: [], relayed: [], cut: [], filmedFrom: 0 };
   }
   return {
     async ask(who: Who, url: string, enabled: boolean, params: unknown[]) {

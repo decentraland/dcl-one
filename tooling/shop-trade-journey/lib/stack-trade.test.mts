@@ -1,7 +1,9 @@
 import { readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ReadFailure } from "./stack-life.mts";
-import { tradeReport, type TradeEvidence } from "./stack-trade-journey.mts";
+import type { Page, Route } from "playwright-core";
+import type { Store } from "./stack-gateway.mts";
+import { tradeJourney, tradeReport, type TradeEvidence } from "./stack-trade-journey.mts";
 import type { Context, Step } from "./scenarios.mts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -33,6 +35,52 @@ for (const id of ["UC-11b", "UC-18a"] as const) test(id + " admits only the acti
     assert.throws(() => pass(page, true, false));
     assert.throws(() => pass(page, true, true, Number(!accept)));
   }
+});
+
+for (const id of ["UC-11b", "UC-18a"] as const) test(id + " checks the window and phase before asking or submitting", async () => {
+  const submitted: unknown[] = [], fulfilled: unknown[] = [];
+  const gate: Pick<NonNullable<Store["gate"]>, "browserTrade" | "page"> = {
+    browserTrade: true,
+    page: () => async (who, input) => {
+      submitted.push([who, input]);
+      if ("params" in input) throw Error("reached signer");
+      return { ok: true };
+    },
+  };
+  const store = { collection: contract, gate, inboxes: { a: contract, b: contract } } as Store;
+  const journey = tradeJourney(store, 8008, { id, revision: "local", api: 8009 }, { answered: 0 });
+  const listing = id === "UC-11b";
+  const maker = listing ? "a" : "b", taker = listing ? "b" : "a";
+  const create = token + (listing ? "/sell" : ""), accept = token + (listing ? "" : "/bids");
+  const frame = {};
+  const page = (url: string) => ({ url: () => url, mainFrame: () => frame }) as Page;
+  const headers = [{ name: "origin", value: sites }, { name: "content-type", value: "application/json" }];
+  const route = (path: string, source = frame, redirected = false) => ({
+    request: () => ({
+      method: () => "POST", url: () => sites + path, frame: () => source, redirectedFrom: () => redirected ? {} : null,
+      headersArray: async () => headers, postDataBuffer: () => Buffer.from("{}"),
+    }),
+    fulfill: async (reply: unknown) => { fulfilled.push(reply); },
+  }) as Route;
+  const refused = /Local trade refused/;
+  await assert.rejects(journey.ask(maker, create, false, []), refused);
+  await assert.rejects(journey.ask(taker, accept, true, []), refused);
+  await assert.rejects(journey.ask(maker, create + "?other", true, []), refused);
+  await assert.rejects(journey.intercept(maker, page(create), true, route(tradePath, {})), refused);
+  await assert.rejects(journey.intercept(maker, page(create), false, route(tradePath)), refused);
+  await assert.rejects(journey.intercept(maker, page(create), true, route(tradePath, frame, true)), refused);
+  await assert.rejects(journey.intercept(taker, page(accept), true, route(relayPath)), refused);
+  await assert.rejects(journey.intercept(maker, page(accept), true, route(tradePath)), refused);
+  assert.deepEqual(submitted, []);
+  assert.deepEqual(fulfilled, []);
+
+  await assert.rejects(journey.ask(maker, create, true, ["draft"]), /reached signer/);
+  assert.equal(await journey.intercept(maker, page(create), true, route(tradePath)), true);
+  await assert.rejects(journey.ask(maker, create, true, []), refused);
+  await assert.rejects(journey.intercept(maker, page(create), true, route(tradePath)), refused);
+  await assert.rejects(journey.ask(taker, accept, true, ["accept"]), /reached signer/);
+  assert.deepEqual(submitted, [[maker, { params: ["draft"] }], [maker, { headers: {}, body: {} }], [taker, { params: ["accept"] }]]);
+  assert.deepEqual(fulfilled, [{ status: 201, json: { ok: true } }]);
 });
 
 test("only the existing read posts pass through without a trade ticket", () => {
@@ -97,8 +145,8 @@ test("a missing or different RPC and direct wallet sends fail before any connect
     assert.throws(() => tradeChain(sites, 8009, stop));
     for (const actor of ["a","b"]) {
       const wallet = tradeWallet({}, stop);
-      assert.throws(() => wallet.sendOwn());
-      assert.throws(() => wallet.request());
+      assert.throws(() => wallet.sendOwn({ to: contract, data: "0x" }));
+      assert.throws(() => wallet.request({ method: "eth_accounts", params: [] }));
     }
   } finally { globalThis.fetch = old; }
   assert.ok(denied >= 10);
