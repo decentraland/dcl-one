@@ -830,7 +830,7 @@ TESTNET_RELAYER_MAX_FEE_PER_GAS_WEI = '200000000000'
 
 
 # The free calls (approvals, cancels: no sale, no credits spend) the stack's own relayer pays for per day, across
-# every address (MAX_RELAYED_TRANSACTIONS_PER_DAY; the server's default is 20,000). Sales and credits purchases never
+# every address (MAX_RELAYED_TRANSACTIONS_PER_DAY). Sales and credits purchases never
 # count against it: the per-address quota (MAX_TRANSACTIONS_PER_DAY, 10) is their only daily bound.
 TESTNET_RELAYER_FREE_CALLS_PER_DAY = '100'
 
@@ -874,6 +874,9 @@ def relayer_env(config, refuse_exposed_relayer=True):
         'META_TX_BROADCAST_ENABLED': 'true',
         'RELAYER_PRIVATE_KEY_FILE': str(key),
         'RELAYER_MAX_FEE_PER_GAS_WEI': TESTNET_RELAYER_MAX_FEE_PER_GAS_WEI,
+        'MAX_GAS_PRICE_ALLOWED_IN_WEI': TESTNET_RELAYER_MAX_FEE_PER_GAS_WEI,
+        'MAX_GAS_LIMIT': '1500000',
+        'MAX_TRANSACTIONS_PER_DAY': '10',
         'MAX_RELAYED_TRANSACTIONS_PER_DAY': TESTNET_RELAYER_FREE_CALLS_PER_DAY,
         'NAMES_SIGNER_ENABLED': 'false',
     }

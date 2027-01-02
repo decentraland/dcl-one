@@ -223,9 +223,25 @@ marketplace-server. Step 1 is a precondition of step 2's deploy, and it must lan
    - unset `TRANSACTIONS_UPSTREAM_URL`.
 
    The check runs at every start, whether or not the relay is used: a build that carries it refuses to start the
-   whole node while the variable is set. From here on, the node pays the relayed gas. Set `RELAYER_MAX_FEE_PER_GAS_WEI`
-   and `MAX_GAS_PRICE_ALLOWED_IN_WEI`, without which the direct signer is uncapped, and alert on the relayer
-   account's balance. The relay first uses the enabled `dapps-max-gas-price-allowed` variant's wei
+   whole node while the variable is set. Before starting a direct or OZ relay, explicitly set positive
+   `MAX_GAS_LIMIT`, `MAX_GAS_PRICE_ALLOWED_IN_WEI`, `MAX_TRANSACTIONS_PER_DAY` and
+   `MAX_RELAYED_TRANSACTIONS_PER_DAY`. The direct signer also needs a positive
+   `RELAYER_MAX_FEE_PER_GAS_WEI`, even when OZ is configured. A disabled local relay or an
+   upstream-only forwarder can start without these settings. Alert on the relayer account's balance.
+
+   A broadcaster cannot use `MAX_RELAYED_TRANSACTIONS_PER_DAY=0` for unlimited transactions.
+   Choose a positive limit before deploying.
+
+   Run a scene host in a separate process from Credits signers, the revoker, the relay and payment
+   providers. When `SCENE_HOST_ENABLED=true`, the server refuses to start with any of these
+   credentials, even when writes are disabled. The check runs after resolving secret files.
+
+   - Credits admin token, Credits and relay signing keys or an OZ API key
+   - Stripe API and webhook secrets
+   - Wert API, purchase signing and publication fee signing keys
+   - Transak API key, API secret and token refresh credential
+
+   The relay first uses the enabled `dapps-max-gas-price-allowed` variant's wei
    payload (a decimal string) from Shop's live `SHOP_FEATURE_FLAGS_*` snapshot. When the
    flag is off or absent, the variant is not enabled, or the variant has no payload value, it uses
    `MAX_GAS_PRICE_ALLOWED_IN_WEI`. A present payload value that is not a wei amount refuses relay requests

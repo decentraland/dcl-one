@@ -474,16 +474,12 @@ pub struct EconomyConfig {
     )]
     pub min_sale_value_in_wei: String,
 
-    #[arg(long, env = "MAX_TRANSACTIONS_PER_DAY", default_value_t = 10)]
-    pub max_transactions_per_day: i64,
+    #[arg(long, env = "MAX_TRANSACTIONS_PER_DAY")]
+    pub max_transactions_per_day: Option<i64>,
 
-    /// Free meta-transactions (no sale, no credits spend) the relayer pays for per day across every address; 0 is no limit. Sales are never held back by it.
-    #[arg(
-        long,
-        env = "MAX_RELAYED_TRANSACTIONS_PER_DAY",
-        default_value_t = 20_000
-    )]
-    pub max_relayed_transactions_per_day: i64,
+    /// Daily budget across addresses for free calls. Sales and Credits spends use the per-address limit.
+    #[arg(long, env = "MAX_RELAYED_TRANSACTIONS_PER_DAY")]
+    pub max_relayed_transactions_per_day: Option<i64>,
 
     /// The dApps' contract-addresses JSON (public https); unset, the copy this node serves. The collections mirror admits too.
     #[arg(long, env = "CONTRACT_ADDRESSES_URL")]
@@ -513,8 +509,8 @@ pub struct EconomyConfig {
     #[arg(long, env = "MAX_GAS_PRICE_ALLOWED_IN_WEI")]
     pub max_gas_price_allowed_in_wei: Option<u128>,
 
-    #[arg(long, env = "MAX_GAS_LIMIT", default_value_t = 1_500_000)]
-    pub max_gas_limit: u64,
+    #[arg(long, env = "MAX_GAS_LIMIT")]
+    pub max_gas_limit: Option<u64>,
 
     /// Relay requests per client in one fixed window (`RATE_LIMIT_WINDOW_MS`),
     /// shared by every relay mount of this process.
@@ -1030,7 +1026,7 @@ mod tests {
                 c.economy.min_sale_value_in_wei.as_str(),
                 c.economy.max_transactions_per_day
             ),
-            ("1000000000000000000", 10)
+            ("1000000000000000000", None)
         );
         assert!(
             c.economy.contract_addresses_url.is_none()
@@ -1044,7 +1040,7 @@ mod tests {
                 c.economy.collections_fetch_interval_ms,
                 c.economy.max_gas_limit
             ),
-            ("matic", 137, 3_600_000, 1_500_000)
+            ("matic", 137, 3_600_000, None)
         );
         assert!(
             c.economy.oz_relayer_url.is_none()
