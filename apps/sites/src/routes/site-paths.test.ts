@@ -21,6 +21,10 @@ beforeAll(async () => {
 const served = (path: string) => matchRoutes(routes, path)?.at(-1)?.route.id ?? null;
 
 describe("Sites paths", () => {
+  it("serves the bounty reference at /bounty", () => {
+    expect(served("/bounty")).toBe("routes/bounty.tsx");
+  });
+
   it.each(["robots.txt", "sitemap.xml"])("should serve /shop/%s before the Shop catch-all", (file) => {
     expect(served(`/shop/${file}`)).toBe(`routes/shop_.${file.replace(".", "[.]")}.ts`);
   });
