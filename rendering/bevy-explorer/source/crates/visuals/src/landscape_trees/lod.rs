@@ -81,11 +81,14 @@ pub(crate) fn model_end(prototype: usize, scale: f32) -> f32 {
 }
 
 /// The distances an instance's model shows over: it dithers out over the end of its range, into
-/// its impostor or, without one, into nothing.
+/// its impostor or, without one, into nothing. It shows from the camera on, so its near margin
+/// lies behind the camera. The margin still has a width, because bevy's shader divides by it
+/// (`get_visibility_range_dither_level`): an empty one gives an infinite level, which a driver
+/// may turn into any integer, and some software renderers then draw nothing.
 pub(crate) fn model_range(prototype: usize, scale: f32) -> VisibilityRange {
     let end = model_end(prototype, scale);
     VisibilityRange {
-        start_margin: 0.0..0.0,
+        start_margin: -1.0..0.0,
         end_margin: end * (1.0 - FADE)..end,
         use_aabb: false,
     }

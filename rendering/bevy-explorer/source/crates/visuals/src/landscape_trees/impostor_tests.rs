@@ -114,6 +114,24 @@ fn screen_height_follows_the_view() {
     assert!((screen_height(5, 2.0, 200.0) - screen_height(5, 1.0, 100.0)).abs() < 1e-6);
 }
 
+/// Bevy's shader divides by the width of the margin it reads a dither level from: the near one, or
+/// from the far one's start on, the far one. No margin a camera can be in is empty.
+#[test]
+fn every_margin_a_camera_reaches_has_a_width() {
+    for (index, prototype) in PROTOTYPES.iter().enumerate() {
+        for scale in [prototype.scale_y.0, prototype.scale_y.1] {
+            for range in [model_range(index, scale), impostor_range(index, scale)] {
+                for margin in [range.start_margin, range.end_margin] {
+                    assert!(
+                        margin.start < margin.end || margin.start == f32::MAX,
+                        "{index} at {scale}: {margin:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// An impostor scale step is never more than half a step from the instance's scale.
 #[test]
 fn impostor_scale_steps_cover_the_range() {
