@@ -648,6 +648,37 @@ async fn initial_metadata_configured_lease_failure_retries_without_changing_best
     server.abort();
 }
 
+/// A failed read of the lease document is one warning, without the address.
+#[tokio::test]
+async fn an_unreadable_lease_document_is_warned_once_per_read() {
+    use super::super::admission::scene::get_lease_holders_for_parcels;
+    let (api, url, server) = room_api().await;
+    let mut state = closed_store_state().await;
+    Arc::get_mut(&mut state)
+        .unwrap()
+        .settings
+        .lease_authorizations_url = Some(format!("{url}/leases"));
+    for failure in [1, 2] {
+        api.lease_failure.store(failure, Ordering::SeqCst);
+        let (logs, _capture) = crate::test_logs::LogBuffer::capture(tracing::Level::WARN);
+        assert!(
+            get_lease_holders_for_parcels(&state, &["5,6".into()])
+                .await
+                .is_empty()
+        );
+        let logged = logs.text();
+        assert_eq!(
+            logged
+                .matches("lease authorizations could not be read")
+                .count(),
+            1,
+            "{logged}"
+        );
+        assert!(!logged.contains("/leases"), "{logged}");
+    }
+    server.abort();
+}
+
 #[tokio::test]
 async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authority() {
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
