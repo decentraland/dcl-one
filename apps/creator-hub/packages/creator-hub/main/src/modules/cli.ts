@@ -41,6 +41,7 @@ import {
   clearTemplateDescription,
   ensureEditorFilesNotDeployed,
 } from './project-config-files';
+import { startCodeFingerprint } from './publish-diff';
 
 // `mobile` marks a preview that was started for the mobile-QR flow (`--mobile`): the
 // SDK runs the preview server but does NOT open the desktop client. It is tracked so a
@@ -623,6 +624,7 @@ export async function legacyDeploy({
     await deployServer.stop();
   }
   excludeEditorFiles(path);
+  const finishCodeFingerprint = await startCodeFingerprint(path);
   const port = await getAvailablePort();
   const process = await withoutUnusedBlocksFiles(
     path,
@@ -647,6 +649,7 @@ export async function legacyDeploy({
     },
     deploying => deploying.kill(),
   );
+  await finishCodeFingerprint();
 
   process.waitFor(/close the terminal/gi).then(() => process.kill());
 
@@ -798,6 +801,7 @@ async function startDeploy({
   }
 
   excludeEditorFiles(path);
+  const finishCodeFingerprint = await startCodeFingerprint(path);
   const port = await getAvailablePort();
   const deployToken = support.deployResource && support.deployToken ? randomUUID() : undefined;
 
@@ -825,6 +829,7 @@ async function startDeploy({
   );
 
   deployServer = { stop };
+  await finishCodeFingerprint();
 
   return { port, supportsDeployResource: support.deployResource, deployToken };
 }

@@ -3,10 +3,10 @@ import Spinner from '/@/atoms/Spinner';
 import Text from '/@/atoms/Text';
 
 import { t } from '/@/modules/store/translation/utils';
-import { isTimeAgo, minutes } from '/shared/time';
 
 import { Dropdown } from '../Dropdown';
 import { CardAction } from './CardAction';
+import { PublishBadge } from './PublishBadge';
 
 import type { Props } from './types';
 
@@ -23,7 +23,7 @@ export function ProjectCard({
   action,
   width = 256,
   height = 240,
-  publishedAt = 0,
+  publishStatus,
   onClick,
   status,
   'data-testid': dataTestId,
@@ -67,8 +67,10 @@ export function ProjectCard({
             style={imageUrl ? { backgroundImage: `url(${imageUrl})` } : {}}
           />
         )}
-        {isTimeAgo(publishedAt, minutes(10)) && (
-          <span className="badge">{t('scene_list.badges.published')}</span>
+        {publishStatus && (
+          <div className="badge">
+            <PublishBadge status={publishStatus} />
+          </div>
         )}
       </div>
       <div className="info">

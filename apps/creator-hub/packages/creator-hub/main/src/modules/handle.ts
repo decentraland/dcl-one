@@ -21,9 +21,14 @@ const CONTENT_CHANNELS = new Set<keyof Ipc>([
   'electron.fetchAuthIdentity',
 ]);
 
-// Sent many times a second while a scene that logs every frame plays: a line each would push
-// everything else out of the log an issue report attaches. Their errors are still logged.
-const UNLOGGED_CHANNELS = new Set<keyof Ipc>(['console.pushSceneLogs']);
+// A line for each of these would push everything else out of the log an issue report attaches.
+// Their errors are still logged.
+const UNLOGGED_CHANNELS = new Set<keyof Ipc>([
+  // Sent many times a second while a scene that logs every frame plays.
+  'console.pushSceneLogs',
+  // Sent for every live scene when the list opens, with all the files that were published.
+  'publishDiff.compare',
+]);
 
 /** Data URLs and binary values (an imported texture's bytes) are logged as their size alone. */
 function shortenData(value: unknown) {

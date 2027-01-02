@@ -57,7 +57,6 @@ const localProject = (title: string, overrides: Partial<Project> = {}) =>
     scene: { base: '0,0', parcels: ['0,0', '0,1'] },
     createdAt: 1,
     updatedAt: 1,
-    publishedAt: 0,
     info: { id: title, skipPublishWarning: false },
     ...overrides,
   }) as Project;

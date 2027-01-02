@@ -306,7 +306,27 @@
     "parcel_count": "{parcels} {parcels, plural, one {parcela} other {parcelas}}",
     "loading": "Cargando...",
     "badges": {
-      "published": "Publicado"
+      "untitled": "Escena sin título",
+      "published": {
+        "label": "Publicado",
+        "details": "En vivo en {place} desde el {date}."
+      },
+      "changed": {
+        "label": "Cambios sin publicar",
+        "details": "Esta escena tiene cambios que aún no están en vivo. Última publicación en {place} el {date}."
+      },
+      "replaced": {
+        "label": "Versión más nueva",
+        "details": "“{title}” se publicó en {place} el {date}{by, select, you { con tu cuenta, desde fuera de este proyecto} address { por {address}} other {}}, después de tu última publicación desde aquí. Es diferente de esta escena."
+      },
+      "different": {
+        "label": "Difiere de lo publicado",
+        "details": "Esta escena es diferente de la que está en vivo en {place}, publicada el {date}."
+      },
+      "unverified": {
+        "label": "Sin verificar",
+        "details": "{live, select, true {En vivo en {place} desde el {date}, pero no pudimos saber si esta escena es igual.} other {Publicado en {place} el {date}. No se pudo comprobar qué está en vivo ahora.}}"
+      }
     }
   },
   "optimize": {

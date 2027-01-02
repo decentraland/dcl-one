@@ -293,6 +293,9 @@ importers:
       electron-updater:
         specifier: 6.8.12
         version: 6.8.12(supports-color@7.2.0)
+      ignore:
+        specifier: ^7.0.5
+        version: 7.0.5
       immer:
         specifier: 10.1.1
         version: 10.1.1

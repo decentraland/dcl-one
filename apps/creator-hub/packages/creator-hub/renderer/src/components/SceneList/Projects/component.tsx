@@ -4,6 +4,7 @@ import Text from '/@/atoms/Text';
 
 import type { Project } from '/shared/types/projects';
 import { misc } from '#preload';
+import { useSelector } from '#store';
 
 import { t } from '/@/modules/store/translation/utils';
 import { useDeploy } from '/@/hooks/useDeploy';
@@ -47,6 +48,7 @@ function Project({ project }: { project: Project }) {
   const [openHistoryModal, setOpenHistoryModal] = useState(false);
   const [openRenameModal, setOpenRenameModal] = useState(false);
 
+  const publishStatus = useSelector(state => state.publishStatus.byPath[project.path]);
   const deployment = getDeployment(project.path);
   const history = getDeploymentHistory(project.path);
   const hasDeployments = !!deployment || history.length > 0;
@@ -145,11 +147,6 @@ function Project({ project }: { project: Project }) {
     </>
   );
 
-  const publishedAt = useMemo(() => {
-    if (deployment?.status === 'complete') return deployment?.lastUpdated;
-    return project.publishedAt;
-  }, [deployment, project.publishedAt]);
-
   return (
     <>
       <ProjectCard
@@ -158,7 +155,7 @@ function Project({ project }: { project: Project }) {
         imageUrl={thumbnailUrl}
         dropdownOptions={dropdownOptions}
         content={content}
-        publishedAt={publishedAt}
+        publishStatus={publishStatus}
         status={project.status}
         onClick={handleClick}
       />

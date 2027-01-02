@@ -306,7 +306,27 @@
     "parcel_count": "{parcels} 个{parcels, plural, one {地块} other {地块}}",
     "loading": "加载中...",
     "badges": {
-      "published": "已发布"
+      "untitled": "未命名场景",
+      "published": {
+        "label": "已发布",
+        "details": "自 {date} 起在 {place} 上线。"
+      },
+      "changed": {
+        "label": "有未发布的更改",
+        "details": "此场景有尚未上线的更改。上次于 {date} 发布到 {place}。"
+      },
+      "replaced": {
+        "label": "线上有更新版本",
+        "details": "在您上次从此处发布之后，“{title}”于 {date} {by, select, you {由您从此项目之外} address {由 {address} } other {}}发布到 {place}，与此场景不同。"
+      },
+      "different": {
+        "label": "与线上版本不同",
+        "details": "此场景与 {place} 上于 {date} 发布的线上版本不同。"
+      },
+      "unverified": {
+        "label": "未验证",
+        "details": "{live, select, true {自 {date} 起在 {place} 上线，但无法判断它与此场景是否相同。} other {已于 {date} 发布到 {place}。无法检查当前的线上版本。}}"
+      }
     }
   },
   "optimize": {

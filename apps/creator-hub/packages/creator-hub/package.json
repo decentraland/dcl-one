@@ -19,6 +19,7 @@
     "dcl-catalyst-client": "21.8.1",
     "electron-log": "5.1.6",
     "electron-updater": "6.8.12",
+    "ignore": "^7.0.5",
     "immer": "10.1.1",
     "node-pty": "1.1.0",
     "npm": "10.8.1",

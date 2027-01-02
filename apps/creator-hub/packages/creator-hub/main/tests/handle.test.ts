@@ -39,6 +39,16 @@ describe('handle', () => {
     });
   });
 
+  describe('when a scene is compared with what is live', () => {
+    it('should not write its list of files to the log', async () => {
+      handle('publishDiff.compare', async () => 'same');
+      const version = { content: [{ file: 'a.glb', hash: 'bafy' }] };
+      const result = await mocks.ipcHandle.mock.calls[0][1]({}, '/plaza', version);
+      expect(result).toEqual({ success: true, value: 'same' });
+      expect(mocks.logInfo).not.toHaveBeenCalled();
+    });
+  });
+
   describe('when the handler rejects with an AbortError', () => {
     it('should return the error to the renderer without reporting it to Sentry', async () => {
       const result = await invokeFailing(new DOMException('aborted', 'AbortError'));

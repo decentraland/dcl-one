@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => ({
   stat: vi.fn(),
   openExternal: vi.fn(),
   startMobileDebugServer: vi.fn(),
+  startCodeFingerprint: vi.fn(),
+  finishCodeFingerprint: vi.fn(),
   ensureWorkerPackage: vi.fn(async () => undefined),
   realmProvidesServer: vi.fn(),
   ensureEditorFilesNotDeployed: vi.fn(),
@@ -47,6 +49,10 @@ vi.mock('../src/modules/network', () => ({ getLanIp: vi.fn(() => '192.168.0.10')
 vi.mock('../src/modules/downloaded-tools', () => ({
   ensureWorkerPackage: mocks.ensureWorkerPackage,
 }));
+vi.mock('../src/modules/publish-diff', () => ({
+  startCodeFingerprint: mocks.startCodeFingerprint,
+}));
+mocks.startCodeFingerprint.mockResolvedValue(mocks.finishCodeFingerprint);
 vi.mock('../src/modules/project-config-files', () => ({
   ensureEditorFilesNotDeployed: mocks.ensureEditorFilesNotDeployed,
   addDependencyOverrides: mocks.addDependencyOverrides,
@@ -1349,6 +1355,17 @@ describe('deploy', () => {
           bundle: 'deploy-runner.js',
         }),
       );
+    });
+
+    it('should take the fingerprint of the code before the build and finish it after', () => {
+      expect(mocks.startCodeFingerprint).toHaveBeenCalledWith(path);
+      const [started, built, finished] = [
+        mocks.startCodeFingerprint,
+        mocks.run,
+        mocks.finishCodeFingerprint,
+      ].map(({ mock }) => mock.invocationCallOrder[0]);
+      expect(started).toBeLessThan(built);
+      expect(finished).toBeGreaterThan(built);
     });
 
     it('should run the CLI in programmatic mode', () => {

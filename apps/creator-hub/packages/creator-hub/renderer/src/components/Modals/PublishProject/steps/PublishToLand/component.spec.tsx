@@ -73,7 +73,6 @@ const PROJECT = {
   scene: { base: '0,0', parcels: ['0,0', '1,0'] },
   createdAt: 0,
   updatedAt: 0,
-  publishedAt: 0,
   size: 0,
   worldConfiguration: { name: 'old-world.dcl.eth' },
   dependencyAvailableUpdates: {},

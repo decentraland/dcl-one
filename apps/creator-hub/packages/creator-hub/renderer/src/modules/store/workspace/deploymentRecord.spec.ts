@@ -4,7 +4,7 @@ import type { AuthIdentity } from '/@/lib/identity';
 
 import type { Project, ProjectInfo } from '/shared/types/projects';
 
-import { workspace } from '#preload';
+import { editor, workspace } from '#preload';
 import type { Info } from '/@/lib/deploy';
 import { actions as deploymentActions, deploy, type Deployment } from '/@/modules/store/deployment';
 
@@ -59,6 +59,7 @@ describe('deploymentRecordMiddleware', () => {
   beforeEach(() => {
     vi.spyOn(Date, 'now').mockReturnValue(NOW);
     vi.mocked(workspace.updateProjectInfo).mockResolvedValue(undefined);
+    vi.mocked(editor.getCodeFingerprint).mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -81,6 +82,31 @@ describe('deploymentRecordMiddleware', () => {
         expect.anything(),
       );
       expect(infoOf('/scenes/a').deployments).toEqual(deployments);
+    });
+  });
+
+  describe('when the code it was built from has a fingerprint', () => {
+    it('should record the fingerprint with the publish', async () => {
+      const code = { source: 'source-hash', bundle: 'bafy-bundle' };
+      vi.mocked(editor.getCodeFingerprint).mockResolvedValue(code);
+      const { publish, infoOf } = setup([localProject('/scenes/a')]);
+
+      publish('/scenes/a', deployInfo());
+      await settle();
+
+      expect(infoOf('/scenes/a').deployments?.['land:5,7'].code).toEqual(code);
+    });
+  });
+
+  describe('when the fingerprint of its code can not be read', () => {
+    it('should record the publish without it', async () => {
+      vi.mocked(editor.getCodeFingerprint).mockRejectedValue(new Error('down'));
+      const { publish, infoOf } = setup([localProject('/scenes/a')]);
+
+      publish('/scenes/a', deployInfo());
+      await settle();
+
+      expect(infoOf('/scenes/a').deployments?.['land:5,7'].deploymentHash).toBe('bafy-new');
     });
   });
 

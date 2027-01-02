@@ -55,6 +55,23 @@ describe('optimizer dclignore', () => {
       expect(createIgnoreMatcher(['Pride_flag_base?olor.png'])(SIDECAR)).toBe(true);
     });
 
+    it('should match without case, as the deploy does', () => {
+      const ignored = createIgnoreMatcher(DEFAULT_DCLIGNORE);
+      expect(ignored('assets/Door.FBX')).toBe(true);
+      expect(ignored('README.MD')).toBe(true);
+      expect(ignored('assets/Thumbnails/a.png')).toBe(true);
+    });
+
+    it('should match a folder at any depth against the whole path', () => {
+      const ignored = createIgnoreMatcher(['**/raw/*.png']);
+      expect(ignored('assets/raw/a.png')).toBe(true);
+      expect(ignored('assets/a.png')).toBe(false);
+    });
+
+    it('should keep the first of two equal patterns, as the deploy does', () => {
+      expect(createIgnoreMatcher(['*.md', '!credits.md', '*.md'])('credits.md')).toBe(false);
+    });
+
     it('should leave a normal sidecar alone under the deploy defaults', () => {
       const ignored = createIgnoreMatcher(DEFAULT_DCLIGNORE);
       expect(ignored(SIDECAR)).toBe(false);
