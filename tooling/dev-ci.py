@@ -165,7 +165,7 @@ def plan(event, base, head):
 # Explicit backend implementation boundaries, not every file under catalyst.
 # Shared types, configuration, manifests, schemas and unknown crates keep full CI.
 BACKEND_CRATES = frozenset({
-    'builder', 'camera-reel', 'chain-index', 'comms', 'content', 'db', 'explore',
+    'builder', 'camera-reel', 'chain-index', 'comms', 'comms-e2e', 'content', 'db', 'explore',
     'fed', 'jobs', 'land-authz', 'price', 'social', 'storage', 'testing', 'worlds',
 })
 FRONTEND_ROOTS = ('apps/sites', 'apps/bevy-explorer/src/play', 'library')

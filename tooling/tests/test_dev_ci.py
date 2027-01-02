@@ -624,6 +624,20 @@ class FrontendSelectionTest(unittest.TestCase):
             self.write(name, 'documentation')
         self.assertFalse(self.selected(self.commit()))
 
+    def test_comms_harness_changes_keep_rust_and_follow_frontend_references(self):
+        path = 'services/catalyst/comms-e2e/src/engine/concurrency.rs'
+        self.write(path, 'harness')
+        self.write('services/catalyst/comms-e2e/tests/pulse_scenarios.rs', 'scenarios')
+        head = self.commit()
+        self.assertTrue(dev.needs_rust([path], head, dev.load_ci_local())[0])
+        self.assertFalse(self.selected(head))
+        self.assertTrue(self.selected(head, event='push'))
+        self.write('apps/sites/src/example.ts', f'readFileSync("{path}")')
+        base = self.commit()
+        self.assertTrue(self.selected(base))
+        self.write(path, 'changed harness')
+        self.assertTrue(self.selected(self.commit(), base=base))
+
     def test_shared_frontend_config_manifests_and_unknown_files_keep_units(self):
         for name in ('apps/bevy-explorer/src/play/example.test.ts', 'apps/sites/package.json',
                      'schemas/storage.sql',
@@ -631,6 +645,7 @@ class FrontendSelectionTest(unittest.TestCase):
                      'services/catalyst/config/src/worlds.rs', 'services/catalyst/worlds/Cargo.toml',
                      'services/catalyst/Cargo.lock', 'services/catalyst/build.rs',
                      'services/catalyst/new-crate/src/lib.rs', 'services/catalyst/worlds/schema.sql',
+                     'services/catalyst/comms-e2e/Cargo.toml', 'services/catalyst/comms-e2e/fixtures/run.json',
                      'flake.lock', 'Makefile', '.cargo/config.toml',
                      '.github/workflows/development.yml', 'tooling/dev-ci.py',
                      'apps/sites/src/features/docs/DocsPage.tsx',
