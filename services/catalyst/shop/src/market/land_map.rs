@@ -161,8 +161,10 @@ fn check_chain(chain_id: i64) -> Result<(), LandMarketError> {
     ))
 }
 
-/// The nft cursor `alias` is published at `now_p` on the chains this node
-/// serves ([`chain_walk::ready_sql_on`]).
+/// The nft cursor `alias` is published through its last block at `now_p` on
+/// the chains this node serves ([`chain_walk::ready_sql_on`]): a build waits
+/// for a later pass, since the rows it positions may be of a fold not
+/// published yet.
 fn nft_ready_sql(alias: &str, now_p: &str) -> String {
     let (ethereum, matic) = super::catalog::served_chains();
     chain_walk::ready_sql_on(alias, now_p, ethereum, matic)
@@ -768,8 +770,9 @@ pub struct ParcelData {
 /// The data document of LAND `token_id` (decimal) of registry `land`
 /// (of chain `chain_id`, any case) at `now`, on `conn`: `None` when the
 /// token has none. Read in one statement with the nft index's publication on
-/// Ethereum, the one index that folds the documents; the trades sources the
-/// grid also waits for do not gate it.
+/// Ethereum, the one index that folds the documents, and served while its
+/// walk is ahead, unless the document is of a fold not published yet; the
+/// trades sources the grid also waits for do not gate it.
 pub async fn parcel_data(
     conn: &mut PgConnection,
     chain_id: i64,
@@ -778,14 +781,16 @@ pub async fn parcel_data(
     now: DateTime<Utc>,
 ) -> Result<Option<ParcelData>, LandMarketError> {
     check_chain(chain_id)?;
+    let (ethereum, matic) = super::catalog::served_chains();
     let (published, has_data, name, description): (bool, bool, Option<String>, Option<String>) =
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM shop.chain_cursor c \
-                            WHERE c.indexer = $2 AND c.network = 'ethereum' AND {}), \
+                            WHERE c.indexer = $2 AND c.network = 'ethereum' AND {} \
+                              AND (d.updated_block IS NULL OR d.updated_block <= c.folded_block)), \
                     d.token_id IS NOT NULL, d.name, d.description \
              FROM (SELECT 1) one \
              LEFT JOIN shop.land_data d ON d.token_address = $3 AND d.token_id = $4::numeric",
-            nft_ready_sql("c", "$1")
+            crate::chain_index::catalogue::published_sql_on("c", "$1", ethereum, matic)
         )))
         .bind(now.naive_utc())
         .bind(INDEXER_NFT)
@@ -1560,6 +1565,22 @@ mod tests {
             })
         );
         assert_eq!(read(1, "6").await.unwrap(), None, "another registry's row");
+        // A pass ahead of the publication leaves it readable, except a
+        // document whose fold is not published yet.
+        for (set, served) in [
+            ("last_block = 200", true),
+            ("folded_block = 59, last_block = 200", false),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE shop.chain_cursor SET {set} WHERE indexer = 'nft' AND network = 'ethereum'"
+            )))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+            let document = read(1, "5").await;
+            assert_eq!(is_unready(document), !served, "{set}");
+            assert_eq!(read(1, "7").await.unwrap(), None, "{set}");
+        }
     }
 
     #[tokio::test]

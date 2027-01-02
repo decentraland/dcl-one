@@ -71,7 +71,7 @@ mod estate_repair;
 use deployments::Deployments;
 
 use crate::market::chain_walk::{topic_address, topic_u256};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use alloy_sol_types::{SolType, sol_data};
@@ -1536,23 +1536,6 @@ pub async fn status(pool: &PgPool, settings: &chain_walk::IndexSettings) -> serd
         }))));
     }
     serde_json::Value::Object(out)
-}
-
-/// The set of networks the nft index may answer for at `now`.
-pub async fn ready_networks(
-    pool: &PgPool,
-    now: chrono::DateTime<chrono::Utc>,
-) -> HashSet<ChainNet> {
-    let mut out = HashSet::new();
-    for net in ChainNet::ALL {
-        if chain_walk::ready_cursor(pool, INDEXER_NFT, net, now)
-            .await
-            .is_some()
-        {
-            out.insert(net);
-        }
-    }
-    out
 }
 
 #[cfg(test)]

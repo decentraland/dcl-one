@@ -521,8 +521,11 @@ fn split_item(item_id: &str) -> Option<(String, String)> {
 }
 
 /// Whether `signer` owns a token of `item_id` (the old squid `nft` probe,
-/// now the nft index); the index's envelope while a network it may answer
-/// for is not published and it found no token.
+/// now the nft index's publications on the chains this node serves, read in
+/// one statement with the tokens). A token with a transfer past the fold does
+/// not count: its stored owner is not the last one. With no token found, the
+/// answer is the index's envelope while a network is not published, or while
+/// such a transfer brings `signer` a token of the contract.
 async fn owns_any_nft_for_item(
     state: &MarketplaceState,
     signer: &str,
@@ -531,28 +534,45 @@ async fn owns_any_nft_for_item(
     let Some((contract, item)) = split_item(item_id) else {
         return Ok(false);
     };
-    let ready = super::nft_index::ready_networks(&state.pool, chrono::Utc::now()).await;
-    let networks: Vec<String> = ready.iter().map(|n| n.db_name().to_string()).collect();
+    let (ethereum, matic) = super::catalog::served_chains();
+    let published = crate::chain_index::catalogue::published_sql_on("c", "$2", ethereum, matic);
     let numeric = item
         .bytes()
         .all(|b| b.is_ascii_digit())
         .then_some(item.as_str());
-    let found: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM shop.nft WHERE owner = $1 AND network = ANY($2) AND contract_address = $3 \
-           AND (item_id = $4::numeric OR ($4 IS NULL AND wearable_id = $5)))",
-    )
+    let (found, incoming, networks): (bool, bool, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "WITH published AS MATERIALIZED (SELECT c.network, c.folded_block FROM shop.chain_cursor c \
+             WHERE c.indexer = 'nft' AND {published}) \
+         SELECT EXISTS (SELECT 1 FROM shop.nft n WHERE n.owner = $1 \
+             AND n.network = ANY(ARRAY(SELECT network FROM published)) AND n.contract_address = $3 \
+             AND (n.item_id = $4::numeric OR ($4 IS NULL AND n.wearable_id = $5)) \
+             AND NOT EXISTS (SELECT FROM shop.nft_event e \
+                 WHERE e.network = n.network AND e.contract_address = n.contract_address AND e.token_id = n.token_id \
+                   AND e.kind = 'transfer' \
+                   AND e.block_number > (SELECT p.folded_block FROM published p WHERE p.network = n.network))), \
+           EXISTS (SELECT FROM published p JOIN shop.nft_event e ON e.network = p.network AND e.block_number > p.folded_block \
+             WHERE e.kind = 'transfer' AND e.to_address = $1 AND e.contract_address = $3), \
+           (SELECT count(*) FROM published)"
+    )))
     .bind(signer.to_lowercase())
-    .bind(&networks)
+    .bind(chrono::Utc::now().naive_utc())
     .bind(&contract)
     .bind(numeric)
     .bind(&item)
     .fetch_one(&state.pool)
     .await
     .map_err(db_err)?;
-    if !found && ready.len() < super::chain_walk::ChainNet::ALL.len() {
+    let every_network = usize::try_from(networks) == Ok(super::chain_walk::ChainNet::ALL.len());
+    if !found && !every_network {
         return Err(super::unavailable(
             super::Source::NftIndex,
             "item ownership reads the nft index, which is not published yet for every network",
+        ));
+    }
+    if !found && incoming {
+        return Err(super::unavailable(
+            super::Source::NftIndex,
+            "the nft index has read a transfer to this wallet and not folded it yet",
         ));
     }
     Ok(found)
@@ -1331,6 +1351,99 @@ mod tests {
 
     fn now() -> i64 {
         chrono::Utc::now().timestamp()
+    }
+
+    /// An order reads the nft index's published owners while a pass is ahead
+    /// of them, and refuses a wallet it cannot find only when both networks
+    /// are published on the chains this node serves.
+    #[tokio::test]
+    async fn an_order_reads_the_published_owners_while_a_pass_is_ahead() {
+        let Some(db) = crate::market::tests::support::OwnDb::create("fed_owners").await else {
+            return;
+        };
+        let state = std::sync::Arc::new(MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            crate::market::Settings {
+                data_writes_enabled: true,
+                ..crate::market::Settings::for_tests()
+            },
+        ));
+        let app = crate::market::market_router(state);
+        let contract = "0x00000000000000000000000000000000000000f1";
+        let (owner, stranger) = (PrivateKeySigner::random(), PrivateKeySigner::random());
+        // A price of its own per order, so none is a replay of another.
+        let order = |wallet: PrivateKeySigner, price: &'static str| {
+            let app = app.clone();
+            async move {
+                let order = OrderCreate {
+                    item_id: format!("{contract}-3"),
+                    price: price.into(),
+                    expires_at: now() + 86_400,
+                    signed_at: now(),
+                };
+                let signed = sign(&wallet, crate::fed::domains::market(), order, now());
+                post(&app, &wallet, "/v1/federation/order", to_json(&signed))
+                    .await
+                    .0
+            }
+        };
+        sqlx::query("INSERT INTO shop.nft (network, contract_address, token_id, item_id, owner, minted_block, minted_at, transferred_block, transferred_log, transferred_at) VALUES ('matic', $1, 1, 3, $2, 1, 1, 1, 0, 1)")
+            .bind(contract)
+            .bind(format!("{:#x}", owner.address()))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            order(owner.clone(), "1").await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        // Both walks are past their publication.
+        sqlx::query("INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, fold_through, folded_block, folded_at, full_history, chain_id) VALUES ('nft', 'ethereum', 0, 20, 10, 10, timezone('UTC', now()), true, 1), ('nft', 'matic', 0, 20, 10, 10, timezone('UTC', now()), true, 137)")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(order(owner.clone(), "2").await, StatusCode::OK);
+        assert_eq!(order(stranger.clone(), "3").await, StatusCode::FORBIDDEN);
+        // A transfer the walk has read and no pass has folded: of another
+        // token, then of this one.
+        for (block, token, sent, received) in [
+            (11, 2, StatusCode::OK, StatusCode::SERVICE_UNAVAILABLE),
+            (
+                12,
+                1,
+                StatusCode::FORBIDDEN,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+        ] {
+            sqlx::query("INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, from_address, to_address) VALUES ('matic', $1, 0, 1, 'transfer', $2, $2, $3, $4, $5)")
+                .bind(block)
+                .bind(contract)
+                .bind(token)
+                .bind(format!("{:#x}", owner.address()))
+                .bind(format!("{:#x}", stranger.address()))
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            let prices = if token == 2 { ["6", "7"] } else { ["8", "9"] };
+            assert_eq!(order(owner.clone(), prices[0]).await, sent, "{token}");
+            assert_eq!(
+                order(stranger.clone(), prices[1]).await,
+                received,
+                "{token}"
+            );
+        }
+        sqlx::query("DELETE FROM shop.nft_event")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE shop.chain_cursor SET chain_id = 11155111 WHERE network = 'ethereum'")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(order(owner, "4").await, StatusCode::OK, "found on Polygon");
+        assert_eq!(order(stranger, "5").await, StatusCode::SERVICE_UNAVAILABLE);
+        db.drop().await;
     }
 
     /// The old contract, route by route: the preflight's stages and codes,

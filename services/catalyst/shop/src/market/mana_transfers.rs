@@ -149,7 +149,7 @@ pub async fn status(pool: &PgPool) -> Value {
         .await
         .ok()
         .flatten();
-        rows.push(json!({ "network": net.db_name(), "ready": c.as_ref().is_some_and(|c| chain_walk::is_ready(c, chrono::Utc::now())),
+        rows.push(json!({ "network": net.db_name(), "ready": c.as_ref().is_some_and(|c| chain_walk::fresh_fold_on(c, net.chain_id(), chrono::Utc::now()).is_some()),
             "lastBlock": c.as_ref().map(|c| c.last_block), "lastBlockTime": c.as_ref().and_then(|c| c.last_block_time),
             "divergedAt": c.as_ref().and_then(|c| c.diverged_at) }));
     }
@@ -189,9 +189,15 @@ pub async fn history(State(state): State<SharedState>, Query(q): Query<HistoryQu
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    let cursor: Option<i64> = match sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT last_block FROM shop.chain_cursor c WHERE indexer = $1 AND network = $2 AND {}",
-        chain_walk::ready_sql("c", "$3")
+    // The published block bounds the rows: a pass commits its windows first.
+    let published: Option<i64> = match sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT folded_block FROM shop.chain_cursor c WHERE indexer = $1 AND network = $2 AND {}",
+        crate::chain_index::catalogue::published_sql_on(
+            "c",
+            "$3",
+            ChainNet::Ethereum.chain_id(),
+            ChainNet::Matic.chain_id()
+        )
     )))
     .bind(INDEXER_MANA)
     .bind(net.db_name())
@@ -202,7 +208,7 @@ pub async fn history(State(state): State<SharedState>, Query(q): Query<HistoryQu
         Ok(c) => c,
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
-    let Some(cursor) = cursor else {
+    let Some(published) = published else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"error":"MANA transfer history is synchronizing"})),
@@ -213,7 +219,7 @@ pub async fn history(State(state): State<SharedState>, Query(q): Query<HistoryQu
     let rows = sqlx::query("SELECT block_number, log_index, transaction_hash, sender, recipient, amount::text AS amount, timestamp FROM ((SELECT * FROM shop.mana_transfer WHERE network=$1 AND sender=$2 AND (block_number,log_index)<($3,$4) AND block_number <= $6 ORDER BY block_number DESC,log_index DESC LIMIT $5) UNION (SELECT * FROM shop.mana_transfer WHERE network=$1 AND recipient=$2 AND (block_number,log_index)<($3,$4) AND block_number <= $6 ORDER BY block_number DESC,log_index DESC LIMIT $5)) t ORDER BY block_number DESC,log_index DESC LIMIT $5")
         .bind(net.db_name()).bind(format!("{address:#x}"))
         .bind(q.before_block.unwrap_or(i64::MAX)).bind(q.before_log.unwrap_or(i32::MAX))
-        .bind(limit + 1).bind(cursor).fetch_all(&mut *tx).await;
+        .bind(limit + 1).bind(published).fetch_all(&mut *tx).await;
     match rows {
         Ok(rows) => {
             let more = rows.len() > casts::page(limit);
@@ -228,7 +234,7 @@ pub async fn history(State(state): State<SharedState>, Query(q): Query<HistoryQu
             } else {
                 None
             };
-            Json(json!({"network":net.db_name(), "decimals":18, "indexedThrough":cursor, "data":data, "next":next})).into_response()
+            Json(json!({"network":net.db_name(), "decimals":18, "indexedThrough":published, "data":data, "next":next})).into_response()
         }
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }

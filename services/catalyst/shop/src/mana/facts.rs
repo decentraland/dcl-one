@@ -15,10 +15,11 @@ use sqlx::{PgPool, Row};
 
 use super::venues::{Book, Chain};
 use super::wire::{LineRequest, ListingRef};
+use crate::chain_index::catalogue::published_sql_on;
 use crate::checkout::trade::TradeIn;
 use crate::market::catalogue::Purpose;
 use crate::market::chain_walk::{self, ChainNet, INDEXER_NFT};
-use crate::market::trades;
+use crate::market::{trade_events, trades};
 use crate::policy::Facts;
 use crate::policy_entry::{MirrorFacts, mirror_facts};
 use crate::rentals::calls::{RentTerms, rent_terms};
@@ -54,7 +55,8 @@ pub enum Listing {
         venue: Address,
         hashed_signature: String,
         /// The trade-events verdict (`open` | `sold` | `cancelled`) and its
-        /// executions, when the index is published; None when it is not.
+        /// executions; None when the index is not published (`index_ready`),
+        /// or when the trade waits for a fold.
         verdict: Option<(String, i32)>,
         index_ready: bool,
         /// The creator's live coupon a primary sale settles with, in full,
@@ -327,19 +329,18 @@ pub async fn token_record(
             let Some(net) = chain.net else {
                 return Ok(Lookup::Unknown);
             };
-            let chain_id = crate::types::chain_id_column(chain.chain_id.0)?;
-            if chain_walk::ready_cursor_on(pool, INDEXER_NFT, net, chain_id, now)
-                .await
-                .is_none()
-            {
-                return Ok(Lookup::Unknown);
-            }
-            let row = sqlx::query("SELECT owner, item_id::text AS item_id FROM shop.nft WHERE network = $1 AND contract_address = $2 AND token_id = $3::numeric")
-                .bind(net.db_name())
-                .bind(format!("{contract:#x}"))
-                .bind(token_id.to_string())
-                .fetch_optional(pool)
-                .await?;
+            let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT n.owner, n.item_id::text AS item_id FROM shop.chain_cursor c \
+                 LEFT JOIN shop.nft n ON n.network = c.network AND n.contract_address = $2 AND n.token_id = $3::numeric \
+                 WHERE {}",
+                settled_token_sql(chain)?
+            )))
+            .bind(net.db_name())
+            .bind(format!("{contract:#x}"))
+            .bind(token_id.to_string())
+            .bind(now.naive_utc())
+            .fetch_optional(pool)
+            .await?;
             Ok(match row {
                 Some(r) => match r
                     .get::<Option<String>, _>("owner")
@@ -354,10 +355,23 @@ pub async fn token_record(
                     }),
                     None => Lookup::Absent,
                 },
-                None => Lookup::Absent,
+                None => Lookup::Unknown,
             })
         }
     }
+}
+
+/// The nft cursor `c` of network `$1` is published at `$4` on `chain`, and the
+/// log holds no event of token `$2`, `$3` past it: a pass commits its windows
+/// before it folds them, and what a buyer acts on must not predate one of them.
+fn settled_token_sql(chain: &Chain) -> Result<String, sqlx::Error> {
+    let id = crate::types::chain_id_column(chain.chain_id.0)?;
+    Ok(format!(
+        "c.indexer = '{INDEXER_NFT}' AND c.network = $1 AND {published} \
+         AND NOT EXISTS (SELECT 1 FROM shop.nft_event e WHERE e.network = c.network \
+             AND e.contract_address = $2 AND e.token_id = $3::numeric AND e.block_number > c.folded_block)",
+        published = published_sql_on("c", "$4", id, id),
+    ))
 }
 
 fn trade_asset(a: &crate::checkout::trade::TradeAssetIn) -> Result<TradeAsset, String> {
@@ -413,31 +427,51 @@ pub async fn load_trade(
         .map_err(|e| ResolveError::TradeShape(id.to_string(), e.to_string()))
 }
 
-/// The trade-events verdict of a stored trade, when its network is
-/// published on `chain_id` (the settlement book's chain).
+/// The trade-events verdict of a stored trade, and whether its network is
+/// published on `chain_id` (the settlement book's chain). A closed verdict
+/// stands: a trade signed ahead of an index can read `cancelled` until the
+/// raise it waits for is folded. An open one is withheld while an unfolded
+/// event could change it ([`trade_events::listable_on_chain_sql`]), or while
+/// it waits for a refold. So is a trade with no verdict row, or a V3 one
+/// folded without its digest: its cancellation may already be folded, and the
+/// next fold settles both.
 pub async fn trade_verdict(
     pool: &PgPool,
     net: ChainNet,
     chain_id: i64,
     trade_id: &str,
 ) -> Result<(Option<(String, i32)>, bool), sqlx::Error> {
-    let now = chrono::Utc::now();
-    if chain_walk::ready_cursor_on(pool, chain_walk::INDEXER_TRADE_EVENTS, net, chain_id, now)
-        .await
-        .is_none()
-    {
-        return Ok((None, false));
-    }
     // A V3 trade whose cancellation digest could not be established reads
     // `unverifiable`: its cancellation would go unseen.
-    let row: Option<(String, i32)> = sqlx::query_as("SELECT CASE WHEN status = 'open' AND digest_failed_at IS NOT NULL THEN 'unverifiable' ELSE status END, executions FROM shop.trade_chain_state WHERE trade_id = $1::uuid AND folded_block >= 0")
-        .bind(trade_id)
-        .fetch_optional(pool)
-        .await?;
-    Ok((row.or(Some(("open".to_string(), 0))), true))
+    let row: Option<(Option<String>, i32)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT CASE WHEN s.status = 'open' AND s.digest_failed_at IS NOT NULL THEN 'unverifiable' \
+                     ELSE s.status END, COALESCE(s.executions, 0) \
+         FROM shop.chain_cursor c \
+         LEFT JOIN shop.trade_chain_state s ON s.trade_id = $1::uuid \
+           AND (s.status <> 'open' \
+                OR (s.folded_block >= 0 AND {caught_up} \
+                    AND (s.digest IS NOT NULL OR s.digest_failed_at IS NOT NULL \
+                         OR NOT EXISTS (SELECT FROM shop.trades t WHERE t.id = $1::uuid AND lower(t.contract) = ANY($4)))) \
+                OR EXISTS (SELECT FROM shop.trades t WHERE t.id = $1::uuid AND {listable})) \
+         WHERE c.indexer = '{indexer}' AND c.network = $2 AND {published}",
+        indexer = chain_walk::INDEXER_TRADE_EVENTS,
+        published = published_sql_on("c", "$3", chain_id, chain_id),
+        caught_up = trade_events::caught_up_sql("c"),
+        listable = trade_events::listable_on_chain_sql("t", "$3"),
+    )))
+    .bind(trade_id)
+    .bind(net.db_name())
+    .bind(chrono::Utc::now().naive_utc())
+    .bind(trade_events::v3_contracts(chain_id))
+    .fetch_optional(pool)
+    .await?;
+    let published = row.is_some();
+    let verdict = row.and_then(|(status, executions)| Some((status?, executions)));
+    Ok((verdict, published))
 }
 
-/// The legacy order of a token, when the nft index is published.
+/// The legacy order of a token, when the nft index is published and holds no
+/// later event of the token ([`settled_token_sql`]).
 pub async fn legacy_order(
     pool: &PgPool,
     chain: &Chain,
@@ -447,25 +481,25 @@ pub async fn legacy_order(
     let Some(net) = chain.net else {
         return Ok((None, false));
     };
-    let chain_id = crate::types::chain_id_column(chain.chain_id.0)?;
-    if chain_walk::ready_cursor_on(pool, INDEXER_NFT, net, chain_id, chrono::Utc::now())
-        .await
-        .is_none()
-    {
-        return Ok((None, false));
-    }
-    let row = sqlx::query(
-        "SELECT order_id, marketplace_address, status, seller, price::text AS price, expires_at, updated_block \
-         FROM shop.nft_order WHERE network = $1 AND contract_address = $2 AND token_id = $3::numeric",
-    )
+    let Some(r) = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT o.order_id, o.marketplace_address, o.status, o.seller, o.price::text AS price, o.expires_at, o.updated_block \
+         FROM shop.chain_cursor c \
+         LEFT JOIN shop.nft_order o ON o.network = c.network AND o.contract_address = $2 AND o.token_id = $3::numeric \
+         WHERE {}",
+        settled_token_sql(chain)?
+    )))
     .bind(net.db_name())
     .bind(format!("{contract:#x}"))
     .bind(token_id.to_string())
+    .bind(chrono::Utc::now().naive_utc())
     .fetch_optional(pool)
-    .await?;
-    let order = row.and_then(|r| {
+    .await?
+    else {
+        return Ok((None, false));
+    };
+    let order = r.get::<Option<String>, _>("order_id").and_then(|order_id| {
         Some(LegacyOrder {
-            order_id: r.get("order_id"),
+            order_id,
             marketplace: r.get::<String, _>("marketplace_address").parse().ok()?,
             status: r.get("status"),
             seller: r.get::<String, _>("seller").parse().ok()?,
@@ -488,6 +522,77 @@ fn listing_count(l: &ListingRef) -> usize {
     .into_iter()
     .filter(|b| *b)
     .count()
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+
+    /// A legacy order and its token are read at the nft index's publication
+    /// while a pass is ahead of it, until the log holds a later event of the
+    /// token: a cancellation walked and not folded never reads as open.
+    #[tokio::test]
+    async fn an_order_stays_readable_until_an_unfolded_event_touches_its_token() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let book = Book::production(|_| None);
+        let chain = book.chain(ChainId::POLYGON).unwrap();
+        let contract = "0x00000000000000000000000000000000000000f2";
+        let seller = "0x00000000000000000000000000000000000000a1";
+        let read = |token: u64| {
+            let pool = pool.clone();
+            async move {
+                let contract: Address = contract.parse().unwrap();
+                let token = U256::from(token);
+                let (order, ready) = legacy_order(&pool, chain, contract, token).await.unwrap();
+                let role = Lookup::Found(ContractRole::Collection);
+                let owned = token_record(&pool, chain, &role, contract, token)
+                    .await
+                    .unwrap();
+                (order.map(|o| o.status), ready, owned)
+            }
+        };
+        let owned = |r: &Lookup<TokenRecord>| matches!(r, Lookup::Found(t) if t.owner == EvmAddress::parse(seller).unwrap());
+        sqlx::query("INSERT INTO shop.nft (network, contract_address, token_id, item_id, owner, minted_block, minted_at, transferred_block, transferred_log, transferred_at) SELECT 'matic', $1, t, 3, $2, 1, 1, 1, 0, 1 FROM unnest(ARRAY[1, 2]) t")
+            .bind(contract)
+            .bind(seller)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO shop.nft_order (network, contract_address, token_id, order_id, marketplace_address, status, seller, price, expires_at, created_at, updated_at, updated_block, updated_log) SELECT 'matic', $1, t, '0x0' || t, $1, 'open', $2, 5, 4102444800000, 1, 1, 5, t FROM unnest(ARRAY[1, 2]) t")
+            .bind(contract)
+            .bind(seller)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(read(1).await, (None, false, Lookup::Unknown), "unpublished");
+        sqlx::query("INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, fold_through, folded_block, folded_at, full_history, chain_id) VALUES ('nft', 'matic', 0, 20, 10, 10, timezone('UTC', now()), true, 137)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for token in [1, 2] {
+            let (status, ready, token) = read(token).await;
+            assert_eq!((status.as_deref(), ready), (Some("open"), true));
+            assert!(owned(&token));
+        }
+        assert_eq!(read(3).await, (None, true, Lookup::Absent), "no such token");
+        sqlx::query("INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id) VALUES ('matic', 15, 0, 1, 'order_cancelled', $1, $1, 1)")
+            .bind(contract)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(read(1).await, (None, false, Lookup::Unknown), "cancelled");
+        let (status, ready, token) = read(2).await;
+        assert_eq!((status.as_deref(), ready), (Some("open"), true));
+        assert!(owned(&token));
+        // Another chain's publication is not this one's.
+        sqlx::query("UPDATE shop.chain_cursor SET chain_id = 80002")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(read(2).await, (None, false, Lookup::Unknown));
+    }
 }
 
 #[cfg(test)]
@@ -730,6 +835,48 @@ mod payment_path_facts_tests {
                 );
             }
         }
+    }
+
+    /// A Sepolia token is read at its index's publication while a pass is ahead
+    /// of it, until the log holds a later event of the token.
+    #[tokio::test]
+    async fn a_sepolia_token_stays_readable_while_a_pass_is_ahead_of_the_fold() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
+            return;
+        };
+        sqlx::query("INSERT INTO shop.nft (network, contract_address, token_id, owner, minted_block, minted_at, transferred_block, transferred_log, transferred_at) VALUES ('ethereum', $1, 7, $2, 1, 0, 1, 0, 0)")
+            .bind(COLLECTION)
+            .bind(CREATOR)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, folded_block, folded_at, full_history, chain_id) VALUES ('nft', 'ethereum', 0, 210, 200, timezone('UTC', now()), true, $1)")
+            .bind(crate::types::chain_id_column::<i64>(ChainId::SEPOLIA.0).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (sepolia, mainnet) = (Book::testnet(|_| None), Book::production(|_| None));
+        let read = |book: &Book, asked: ChainId| {
+            let (pool, chain) = (pool.clone(), book.chain(asked).unwrap().clone());
+            async move {
+                let contract = EvmAddress::parse(COLLECTION).unwrap().address();
+                let role = Lookup::Found(ContractRole::Collection);
+                token_record(&pool, &chain, &role, contract, U256::from(7))
+                    .await
+                    .unwrap()
+            }
+        };
+        let found = read(&sepolia, ChainId::SEPOLIA).await;
+        assert!(matches!(found, Lookup::Found(_)), "{found:?}");
+        assert_eq!(read(&mainnet, ChainId::ETHEREUM).await, Lookup::Unknown);
+        sqlx::query("INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, to_address) VALUES ('ethereum', 205, 0, 1, 'transfer', $1, $1, 7, $2)")
+            .bind(COLLECTION)
+            .bind(COLLECTION)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(read(&sepolia, ChainId::SEPOLIA).await, Lookup::Unknown);
     }
 
     #[tokio::test]
