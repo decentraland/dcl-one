@@ -28,7 +28,7 @@ const GAS = {
   "relayed: pay with Credits": [677_000, 780_000, true], "relayed: pay for two with Credits": [893_000, 1_000_000, false], "pay with Credits": [480_000, 580_000, false],
   "allow MANA": [46_000, 60_000, false], "allow items": [47_000, 60_000, false], "disallow": [30_000, 50_000, false], "cancel": [72_000, 100_000, false], "transfer": [158_000, 185_000, true],
   "take a LAND's listing or offer": [650_000, Number(paymentGas("accept")), false], "transfer a LAND": [130_000, 220_000, false],
-  "rent": [1_085_000, Number(paymentGas("acceptListing")), false], "take a rental down": [39_000, 180_000, false], "claim": [140_000, 230_000, false],
+  "rent": [1_085_000, Number(paymentGas("acceptListing")), false], "take a rental down": [39_000, 180_000, false], "claim": [230_000, 480_000, false],
   "register a NAME": [280_000, 450_000, false],
   "relayed: open sales": [110_000, 160_000, false], "close sales": [45_000, 80_000, false], "relayed: issue": [180_000, 260_000, false], "end a discount": [70_000, 110_000, false],
 } as const satisfies Record<string, readonly [number, number, boolean]>;
