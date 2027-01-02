@@ -15,9 +15,12 @@ pub struct LandAuthzConfig {
     #[arg(long, env = "LAND_AUTHZ_INDEX_INTERVAL_SECS", default_value_t = 120)]
     pub land_authz_index_interval_secs: u64,
 
-    /// Log, timestamp-header and legacy-repair RPC budget per pass (minimum 2).
-    /// Head probes and the headers that check a range's fork are excluded;
-    /// timestamp batches contain at most 100 blocks.
+    /// Log, timestamp-header and legacy-repair RPC budget per pass (minimum 2,
+    /// or 3 on an endpoint that accepts one address per log filter). Transfer
+    /// repairs use what the walk and the timestamp repair leave, and need up to
+    /// 4 of it: set at least 6, or more if ranges are retried, or they can wait
+    /// for as long as the chain advances. Head probes and the headers that check
+    /// a range's fork are excluded; timestamp batches contain at most 100 blocks.
     #[arg(long, env = "LAND_AUTHZ_INDEX_REQUESTS_PER_PASS", default_value_t = 50)]
     pub land_authz_index_requests_per_pass: usize,
 

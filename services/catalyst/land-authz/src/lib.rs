@@ -199,9 +199,14 @@ pub struct Settings {
     pub index_enabled: bool,
     /// `LAND_AUTHZ_INDEX_INTERVAL_SECS` (120): pause between passes.
     pub interval: Duration,
-    /// `LAND_AUTHZ_INDEX_REQUESTS_PER_PASS` (50, effective minimum 2): log,
-    /// timestamp-header and repair calls per pass, excluding head probes and
-    /// the block headers that check a range's fork.
+    /// `LAND_AUTHZ_INDEX_REQUESTS_PER_PASS` (50): log, timestamp-header and
+    /// repair calls per pass, excluding head probes and the block headers
+    /// that check a range's fork. The walk uses at least 2, or 3 once the
+    /// endpoint has refused a filter naming both registries. The transfer
+    /// repair waits until a pass has 3 left, or 4 on such an endpoint, after
+    /// the walk and the timestamp repair. An allowance they use up in every
+    /// pass never repairs: 6 covers one new range on any endpoint, without
+    /// timestamp work or retries.
     pub requests_per_pass: usize,
     /// `LAND_AUTHZ_REPLAY_FROM_BLOCK`: rewind durably once at the first pass
     /// (the start block for a full repair, which may also switch registries).
@@ -263,6 +268,11 @@ pub struct LandAuthzState {
     pub(crate) retry_upper: AtomicU64,
     // Independent of the live walk. Only reuse a repair hint for the same first missing block.
     pub(crate) transfer_retry: parking_lot::Mutex<Option<(u64, u64)>>,
+    // Registries one log filter may name: both, until the endpoint refuses that.
+    // Kept across passes so a small allowance is not spent on the same refusal.
+    pub(crate) filter_addresses: AtomicUsize,
+    // Passes that read logs: now and then one of them tries both again.
+    pub(crate) synced_passes: AtomicUsize,
     // Fetches remaining until the next batch probe; durable progress stays in PostgreSQL.
     pub(crate) single_timestamp_headers: AtomicUsize,
     /// This process's walk of the token time fill ([`indexer::fill_token_times`]).
@@ -368,6 +378,8 @@ impl LandAuthzState {
             replay_requested: AtomicBool::new(false),
             retry_upper: AtomicU64::new(u64::MAX),
             transfer_retry: parking_lot::Mutex::new(None),
+            filter_addresses: AtomicUsize::new(2),
+            synced_passes: AtomicUsize::new(0),
             single_timestamp_headers: AtomicUsize::new(0),
             token_time_fill: parking_lot::Mutex::new(indexer::TokenTimeFill::default()),
         }

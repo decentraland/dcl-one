@@ -134,8 +134,10 @@ pub trait LogSource: Send + Sync {
         sent.fetch_add(w.requests, Ordering::SeqCst);
         Ok(w)
     }
-    /// A historical RPC window with a hard send ceiling. Sources without a
-    /// bounded transport can leave the optional replay pending.
+    /// A window read from the RPC with at most `budget` requests: LAND's walk
+    /// and transfer repair, and the Shop's repair of old sales. A source
+    /// without a bounded transport answers [`RpcError::Budget`], which leaves
+    /// the read for a later pass.
     async fn archive_window(
         &self,
         from: u64,
@@ -332,7 +334,7 @@ pub(crate) async fn fetch_window(
                     let in_window = upper >= from && upper <= out.reached;
                     let upper_i = i64::try_from(upper).ok().filter(|_| in_window);
                     let Some(upper_i) = upper_i else {
-                        return Err(RpcError::Rpc(
+                        return Err(RpcError::Malformed(
                             "invalid log window bounds or position".into(),
                         ));
                     };
@@ -383,14 +385,14 @@ fn append_chunk(
     for log in &logs {
         let Some(block) = hex_to_i64(&log.block_number).filter(|b| (from..=upper).contains(b))
         else {
-            return Err(RpcError::Rpc(
+            return Err(RpcError::Malformed(
                 "invalid log window bounds or position".into(),
             ));
         };
         let Some(index) =
             hex_to_i64(&log.log_index).filter(|i| (0..=i64::from(i32::MAX)).contains(i))
         else {
-            return Err(RpcError::Rpc(
+            return Err(RpcError::Malformed(
                 "invalid log window bounds or position".into(),
             ));
         };
