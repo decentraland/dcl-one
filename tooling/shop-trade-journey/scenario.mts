@@ -51,7 +51,7 @@ import { batchRecord } from "./lib/history.mts";
 import { maskBatch, maskBudget, restoreMasks, tradesMasks, withMaskChecks } from "./lib/masks.mts";
 import { emailFailure } from "./lib/email-failure.mts";
 import { measureRun, finishVisitor, finishMeasurements, endActingStep, endsWatch } from "./lib/timing.mts";
-import { capAmoy, capMaskFees } from "./lib/fees.mts";
+import { capGas, capMaskFees } from "./lib/fees.mts";
 import { forecast, forecastText, leavesOut, type Asked, planned } from "./lib/forecast.mts";
 import { accountOf, pickedBy, type Picks } from "./lib/levels.mts";
 import { PRICE } from "./lib/plan.mts";
@@ -497,7 +497,7 @@ async function main(): Promise<boolean> {
   const args = process.argv.slice(2);
   const dry = rehearse(args);
   const { gas, holds, atOnce, plan, maxGwei, picks, names } = modeOf(args.filter(arg => arg !== "--rehearse"));
-  capAmoy(maxGwei);
+  capGas(maxGwei);
   if (gas && names.includes("UC-01j")) {
     console.log("UC-01j = blocked: The local Shop has no email sign-in for this relay simulation");
     return false;

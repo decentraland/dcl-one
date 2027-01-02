@@ -241,8 +241,10 @@ async function callsMade(c: Context, note: (text: string) => void) {
         if (timeout) note("The transaction named in the relay’s 504 reverted");
         return [];
       }
-      const tx = await c.chain.getTransaction({ hash });
-      return [{ to: tx.to?.toLowerCase(), input: innerCall(tx.input), timeout, blockNumber }];
+      // A node that is behind may not have the transaction. Its block still counts.
+      const tx = await c.chain.getTransaction({ hash }).catch(() => undefined);
+      if (!tx && timeout) note("The transaction named in the relay’s 504 was mined, and its call can't be read");
+      return [{ to: tx?.to?.toLowerCase(), input: tx && innerCall(tx.input), timeout, blockNumber }];
     } catch {
       if (timeout) note("The outcome of the transaction named in the relay’s 504 is still unknown");
       return [];
@@ -330,7 +332,7 @@ export async function cancelLeftOpen(c: Context, x: Person, note: (text: string)
       originalClosed = true;
       continue;
     }
-    const previous = !first && made.find(({ to, input }) => to === trade.contract.toLowerCase() &&
+    const previous = !first && made.find(({ to, input }) => input && to === trade.contract.toLowerCase() &&
       terminal(input, cancellation, trade.message.sent !== undefined));
     if (previous) {
       if (previous.timeout) note(`The transaction named in the relay’s 504 already succeeded for ${x.name}’s signed order. No second cancellation was sent.`);
