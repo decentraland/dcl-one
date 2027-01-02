@@ -107,8 +107,9 @@ export function effect(logs: Log[], t: Terms, action: string, call: Call) {
   check(events.length === 1);
   const [{ topics, data }] = events;
   if (action === "remove" || action === "withdraw") {
-    check("orderHash" in call);
-    same(topics, [cancelled, pad(t.account), call.orderHash]);
+    // MarketplaceV5 names the trade's digest here, and the signature's hash only in Traded.
+    check("digest" in call);
+    same(topics, [cancelled, pad(t.account), call.digest]);
     return check(data === "0x");
   }
   same(topics, [action === "permit-items" ? approvedItems : approvedMana, pad(t.account), pad(AMOY.marketplace)]);

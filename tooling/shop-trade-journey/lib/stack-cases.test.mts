@@ -80,11 +80,12 @@ for (const id of ["UC-14a", "UC-15a", "UC-17a"] as const) test(id + " relays onl
     maxPriorityFeePerGas: fee, to: market, data: relayData(signer.address, call.data, sig, true) });
   assert.ok(await inspectRelay(await raw(160_000n), relay.address, 0, sig, call));
   await assert.rejects(inspectRelay(await raw(160_001n), relay.address, 0, sig, call));
-  const log = { address: market, topics: [events.cancelled, pad(signer.address), keccak256(post.signature)], data: "0x" };
+  const log = { address: market, topics: [events.cancelled, pad(signer.address), hashTypedData(draft.typed as never)], data: "0x" };
   const verify = (logs: unknown[]) => effect(logs as never, order, planFor(id)[1].action, call);
   verify([log]);
   for (const bad of [[], [log, log], [{ ...log, address: mana }], [{ ...log, topics: [events.cancelled, pad(other.address), log.topics[2]] }],
-    [{ ...log, topics: [events.cancelled, log.topics[1], keccak256(another.post.signature)] }]]) assert.throws(() => verify(bad));
+    [{ ...log, topics: [events.cancelled, log.topics[1], hashTypedData(another.draft.typed as never)] }],
+    [{ ...log, topics: [events.cancelled, log.topics[1], keccak256(post.signature)] }]]) assert.throws(() => verify(bad));
 });
 
 const faults = ["none", "no page", "chain says open", "chain says sold", "Shop says open", "nothing granted", "relay sends another call", "wrong person", "another request", "step after the end"] as const;
@@ -141,7 +142,7 @@ for (const id of ids) for (const fault of faults) test(id + " through the gatewa
   await life.run(async () => {
     const tickets = Array.from({ length: trades }, (_, i) => "trade" + i);
     const passes = Array.from({ length: publications - 1 }, (_, i) => word(BigInt(i + 1)).slice(2)), publication = word(9n).slice(2);
-    const rows: { row: TradePost & { id: string; createdAt: number; contract: Hex }; key?: Hex }[] = [];
+    const rows: { row: TradePost & { id: string; createdAt: number; contract: Hex }; key?: Hex; digest?: Hex }[] = [];
     let published = 0, ticks = 0;
     const gate = await writeGate(life, {
       browserTrade: page, root, buyer: actors.b, collection, relay: relay.address, verify: async () => {}, read, publication,
@@ -149,7 +150,7 @@ for (const id of ids) for (const fault of faults) test(id + " through the gatewa
         bind(...args) {
           const bound = slots.bind(...args);
           assert.equal(args[3], page && !offer ? keccak256(rows.at(-1)!.row.signature) : undefined);
-          rows.at(-1)!.key = bound.key;
+          Object.assign(rows.at(-1)!, { key: bound.key, digest: args[1] });
           known.set(rows.at(-1)!.row.id, bound.key);
           return bound;
         },
@@ -167,7 +168,7 @@ for (const id of ids) for (const fault of faults) test(id + " through the gatewa
         else {
           assert.equal(call.functionName, "cancelSignature");
           stopped.add(rows[0].key!);
-          logs = log(events.cancelled, keccak256(rows[0].row.signature), "0x");
+          logs = log(events.cancelled, rows[0].digest!, "0x");
         }
         return keccak256(raw);
       },
