@@ -12,6 +12,7 @@ use alloy_sol_types::{SolCall, sol};
 use serde_json::json;
 
 use super::abi::getNonceCall;
+use super::meta_tx::has_audited_domain;
 use super::rpc::{Rpc, RpcError, decode_hex, parse_quantity_u64, parse_quantity_u128};
 use crate::chain_index::rpc::is_endpoint_error;
 use crate::http::Outbound;
@@ -186,13 +187,21 @@ impl ChainComponent {
         Ok(getNonceCall::abi_decode_returns(&result).ok())
     }
 
+    /// `None` when the target reports no separator. That is kept only for a contract with a
+    /// recorded domain: any other may be one the node doesn't know yet, and is read again.
     pub async fn get_domain_separator(
         &self,
         contract: Address,
     ) -> Result<Option<B256>, ChainError> {
         self.domain_separators
-            .get_or_fetch_shared(contract, || self.fetch_domain_separator(contract))
+            .get_or_fetch_shared(contract, || async {
+                match self.fetch_domain_separator(contract).await {
+                    Ok(None) if !has_audited_domain(contract) => Err(None),
+                    read => read.map_err(Some),
+                }
+            })
             .await
+            .or_else(|unkept| unkept.map_or(Ok(None), Err))
     }
 
     async fn fetch_domain_separator(&self, contract: Address) -> Result<Option<B256>, ChainError> {
@@ -523,6 +532,57 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(chain.get_chain_id().await.unwrap(), 137);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    /// An RPC whose node knows no contract for its first `unknown` calls: they answer `0x`, the
+    /// later ones a separator.
+    async fn spawn_late_rpc(unknown: usize) -> (String, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let app =
+            axum::Router::new().route(
+                "/",
+                axum::routing::post(move |axum::Json(req): axum::Json<Value>| {
+                    let late = counter.fetch_add(1, Ordering::SeqCst) >= unknown;
+                    let word = if late { "5a".repeat(32) } else { String::new() };
+                    let result = format!("0x{word}");
+                    async move {
+                        axum::Json(json!({ "jsonrpc": "2.0", "id": req["id"], "result": result }))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), calls)
+    }
+
+    #[tokio::test]
+    async fn a_missing_separator_is_kept_only_for_a_contract_with_a_recorded_domain() {
+        let (url, calls) = spawn_late_rpc(4).await;
+        let chain = ChainComponent::new(Outbound::for_tests(), &url, Duration::from_secs(5));
+        let recorded = alloy_primitives::address!("0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5");
+        let new = Address::repeat_byte(0x11);
+
+        assert_eq!(chain.get_domain_separator(recorded).await.unwrap(), None);
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "both spellings are read");
+
+        let (a, b) = tokio::join!(
+            chain.get_domain_separator(new),
+            chain.get_domain_separator(new)
+        );
+        assert_eq!((a.unwrap(), b.unwrap()), (None, None));
+        assert_eq!(calls.load(Ordering::SeqCst), 4, "callers share one read");
+
+        let known = Some(B256::repeat_byte(0x5a));
+        assert_eq!(chain.get_domain_separator(new).await.unwrap(), known);
+        assert_eq!(chain.get_domain_separator(new).await.unwrap(), known);
+        assert_eq!(chain.get_domain_separator(recorded).await.unwrap(), None);
+        assert_eq!(calls.load(Ordering::SeqCst), 5, "each answer is kept");
     }
 
     #[tokio::test]

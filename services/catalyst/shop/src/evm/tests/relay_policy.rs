@@ -457,6 +457,59 @@ async fn relay_policy_gas_flag_precedes_configuration_and_updates_without_rebuil
     cleanup_user(&pool, &user).await;
 }
 
+/// A node that answers everything but its gas price.
+async fn rpc_without_gas_price(chain: String) -> String {
+    let app = axum::Router::new().route(
+        "/",
+        post(move |Json(request): Json<Value>| {
+            let chain = chain.clone();
+            async move {
+                if request["method"] == "eth_gasPrice" {
+                    return Err(StatusCode::BAD_GATEWAY);
+                }
+                let answer = reqwest::Client::new().post(chain).json(&request).send();
+                Ok(Json(answer.await.unwrap().json::<Value>().await.unwrap()))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{address}")
+}
+
+#[tokio::test]
+async fn relay_policy_without_a_gas_price_is_unavailable() {
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let (chain, raws) = spawn_fake_chain().await;
+    let app = router(state(
+        pool.clone(),
+        Settings {
+            polygon_rpc_url: Some(rpc_without_gas_price(chain).await),
+            max_gas_price_allowed_in_wei: Some(2_000_000_000),
+            meta_tx_broadcast_enabled: true,
+            relayer_private_key: Some(hex::encode(PrivateKeySigner::random().to_bytes())),
+            ..Settings::for_tests()
+        },
+    ));
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let (status, body) =
+        post_transaction(&app, &user, COLLECTION, &signed_split_calldata(&key, FS)).await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["not_sent"], true, "{body}");
+    assert!(raws.lock().unwrap().is_empty(), "nothing reached the node");
+    assert_eq!(row_count(&pool, &user).await, 0, "no slot is taken");
+}
+
 /// Store-minter setup on a proven collection passes the network gas ceiling, and
 /// nothing else does: a wider minter list keeps the ceiling, and the allowlist,
 /// the wallet quota and the direct signer's fee cap still apply.

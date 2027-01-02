@@ -174,6 +174,13 @@ pub fn audited_domain_for(chain_id: u64, contract: Address) -> Option<AuditedDom
         .map(|(_, domain)| *domain)
 }
 
+/// Whether a domain is recorded for `contract` on either chain, as it reports none of its own.
+pub fn has_audited_domain(contract: Address) -> bool {
+    [CHAIN_MATIC_MAINNET, CHAIN_MATIC_AMOY]
+        .into_iter()
+        .any(|chain_id| audited_domain_for(chain_id, contract).is_some())
+}
+
 /// Every audited domain on a chain with the address it is recorded under.
 pub fn audited_domains_for(chain_id: u64) -> Vec<(Address, AuditedDomain)> {
     audited_table(chain_id)
