@@ -112,7 +112,7 @@ describe('UiText React Ecs', () => {
     expect(getText(rootDivEntity)).toMatchObject({
       value: 'BOEDO',
       color: { r: 1, g: 1, b: 1, a: 1 },
-      font: 0,
+      font: undefined,
       textAlign: undefined,
       textWrap: TextWrap.TW_NO_WRAP
     })

@@ -26,4 +26,18 @@ describe('UiBackground React Ecs', () => {
     // @ts-ignore
     expect(isEqual(1, '1')).toBe(false)
   })
+
+  it('tells a falsy value from no value, and falsy values from each other', () => {
+    const falsy: unknown[] = [0, '', false, null, undefined, NaN]
+    for (const a of falsy) {
+      for (const b of falsy) {
+        expect(isEqual(a, b)).toBe(Object.is(a, b))
+      }
+      expect(isEqual(a, 1)).toBe(false)
+      expect(isEqual(1, a)).toBe(false)
+    }
+    expect(isEqual(0, -0)).toBe(true)
+    expect(isEqual<object>({ a: { b: 0 } }, { a: { b: undefined } })).toBe(false)
+    expect(isEqual<object>({ a: { b: 0 } }, { a: { b: 0 } })).toBe(true)
+  })
 })
