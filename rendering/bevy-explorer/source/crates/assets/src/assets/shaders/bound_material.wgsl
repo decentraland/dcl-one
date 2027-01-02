@@ -65,8 +65,12 @@ override fn ambient::ambient_light(world_position: vec4<f32>, world_normal: vec3
     return vec3(0.0);
 }
 #endif
+#ifdef MERGED_AVATAR
+#import "embedded://shaders/merged_avatar.wgsl"::{crowd_row, crowd_surface, crowd_value, crowd_color, scene_alpha_texture, scene_alpha_sampler}
+#else
 @group(2) @binding(102) var scene_alpha_texture: texture_2d<f32>;
 @group(2) @binding(103) var scene_alpha_sampler: sampler;
+#endif
 
 @fragment
 fn fragment(
@@ -100,7 +104,15 @@ fn fragment(
     let dither_opacity = dither.opacity;
 
     // generate a PbrInput struct from the StandardMaterial bindings
+#ifdef MERGED_AVATAR
+    var pbr_input = bevy_pbr::pbr_fragment::pbr_input_from_vertex_output(in,is_front_m,false);
+    pbr_input.material.flags = material.flags;
+    let row = crowd_row(in.uv_b.x, mesh_tag);
+    pbr_input.material.base_color = crowd_surface(row,in.uv);
+    pbr_input.material.alpha_cutoff = crowd_value(row+2u);
+#else
     var pbr_input = pbr_input_from_standard_material(in, is_front_m);
+#endif
     var out: FragmentOutput;
 
     // the prepass holds the geometric normal (the avatar outline finds its edges in it), so a
@@ -154,6 +166,9 @@ fn fragment(
     // texture, or the colour alone without one
     // an SDK material (SCENE_PLAIN_EMISSIVE) differs in two rows: x with no texture stays x,
     // and it binds no emissive texture when x is 0, so 0 with a texture is 0
+#ifdef MERGED_AVATAR
+    let emissive = crowd_color(row+8u)*12.5;
+#else
     var emissive: vec3<f32> = material.emissive.rgb;
 #ifdef VERTEX_UVS
     if ((material.flags & STANDARD_MATERIAL_FLAGS_EMISSIVE_TEXTURE_BIT) != 0u) {
@@ -182,6 +197,7 @@ fn fragment(
             emissive = emissive * pbr_input.material.base_color.rgb;
         }
     }
+#endif
 #endif
     // a glTF emissive factor of 1 is five times as bright as a white surface under a light of
     // intensity 1; use 0 for auto-exposure weight (alpha channel)

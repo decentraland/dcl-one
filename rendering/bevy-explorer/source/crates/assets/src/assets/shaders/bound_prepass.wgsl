@@ -18,6 +18,10 @@
 
 @group(0) @binding(1) var<uniform> globals: Globals;
 
+#ifdef MERGED_AVATAR
+#import "embedded://shaders/merged_avatar.wgsl"::{crowd_row, crowd_surface, crowd_value}
+#endif
+
 @fragment
 fn fragment(
     in: VertexOutput, 
@@ -97,7 +101,13 @@ fn fragment(
         }
     }
 
+#ifdef MERGED_AVATAR
+    let row = crowd_row(in.uv_b.x,mesh_tag);
+    let cutoff = crowd_value(row+2u);
+    if cutoff > 0.0 && crowd_surface(row,in.uv).a < cutoff { discard; }
+#else
     prepass_alpha_discard(in);
+#endif
 
 #ifdef PREPASS_FRAGMENT
     return out;

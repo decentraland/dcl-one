@@ -437,6 +437,18 @@ State, in every build:
   `layout`, `seed`, `maleOnly`, `wearables`, `catalog` (its size), `emote`; the avatars a `clear` or `remove-random`
   removes are not counted in its own reply. The Avatar debug section of the debug panel shows
   the counts and sets the cap, layout and seed. The E2E package's `avatar-sweep` drives it.
+- `/avatar_demo combine <MiB>` and `/avatar_demo progress` are available in WebGPU scene
+  previews built with the Cargo feature `avatar-merge-experiment`. The preview needs BC7
+  support and 8192-pixel textures. Use a fixed view and a fully drawn crowd of at most
+  1,000 remote players and demo avatars. Keep the outfits and materials unchanged.
+  Try `/avatar_demo seed 1` and `/avatar_demo spawn 16` in an empty preview. Frame the entire
+  row and run `/avatar_demo` until `built` and `drawn` both reach 16. Then run
+  `/avatar_demo combine 576`. The argument
+  budgets 1 to 1,024 MiB of estimated extra payload. Original assets, temporary copies
+  and driver allocations can increase actual memory use.
+  Check `/avatar_demo progress` for the phase, merged and skipped counts, first skip
+  reason and charged bytes. A skipped avatar keeps its source meshes. An error can
+  leave earlier replacements in place. Reload the preview to reset or repeat the run.
 - `/spring_bones [true|false]`: spring bones, the swing of a wearable's own bones (hair, tails,
   capes): `enabled` (an argument sets it for this run: the Jiggle Bones setting shows it
   disabled, and the config file keeps the player's),
