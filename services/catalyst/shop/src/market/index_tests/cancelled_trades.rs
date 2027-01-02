@@ -43,37 +43,9 @@ async fn listing(pool: &PgPool, signer: &str, venue: &str, token: i64, created: 
     id
 }
 
-async fn signed_get(app: &axum::Router, path: &str) -> (StatusCode, Value) {
-    let headers = signed_headers("get", PATH, r#"{"signer":"dcl:marketplace"}"#, true).await;
-    let mut request = axum::http::Request::builder()
-        .uri(path)
-        .body(axum::body::Body::empty())
-        .unwrap();
-    *request.headers_mut() = headers;
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-        .await
-        .unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap())
-}
-
-#[tokio::test]
-async fn cancelled_trades_prove_the_bump_against_the_signed_wallet_and_published_history() {
-    let Some(db) = ScratchDb::create().await else {
-        return;
-    };
-    let pool = &db.pool;
-    let signer = address();
-    let venue = listings::offchain_marketplace_v2(137).unwrap().address;
-    let other_venue = listings::offchain_marketplace_v3(137).unwrap().address;
-    let state = state_over(
-        pool.clone(),
-        "http://127.0.0.1",
-        index_settings(100, 20),
-        true,
-    );
-    let app = market_router(state);
+/// Publishes the indexes the route reads, and gives `owner` the first 12 tokens
+/// of `CARL`'s collection.
+async fn publish(pool: &PgPool, owner: &str) {
     sqlx::query(
         "INSERT INTO shop.chain_cursor(indexer,network,chain_id,start_block,last_block,
         full_history,folded_block,folded_at)
@@ -105,15 +77,143 @@ async fn cancelled_trades_prove_the_bump_against_the_signed_wallet_and_published
     sqlx::query(
         "INSERT INTO shop.nft(network,contract_address,token_id,owner,item_id,minted_block,
         minted_at,transferred_block,transferred_log,transferred_at)
-        SELECT 'matic',$1,token,CASE WHEN token=5 THEN $3 ELSE $2 END,1,1,1,1,1,1
-        FROM generate_series(1,7) token",
+        SELECT 'matic',$1,token,$2,1,1,1,1,1,1 FROM generate_series(1,12) token",
     )
     .bind(CARL)
-    .bind(&signer)
-    .bind(BOB)
+    .bind(owner)
     .execute(pool)
     .await
     .unwrap();
+}
+
+async fn signed_get(app: &axum::Router, path: &str) -> (StatusCode, Value) {
+    let headers = signed_headers("get", PATH, r#"{"signer":"dcl:marketplace"}"#, true).await;
+    let mut request = axum::http::Request::builder()
+        .uri(path)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    *request.headers_mut() = headers;
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+/// A listing its venue's raise cancelled is offered again, unless a later one of
+/// the same token is on a venue no raise took past it. The listings are on the
+/// three contracts, and V2 has no raise.
+#[tokio::test]
+async fn a_later_listing_replaces_a_cancelled_one_only_where_no_raise_passed_it() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let signer = address();
+    let settings = index_settings(100, 20);
+    let app = market_router(state_over(pool.clone(), "http://127.0.0.1", settings, true));
+    publish(pool, &signer).await;
+    let venues = [0, 1, 2].map(|i| trade_events::marketplaces(ChainNet::Matic)[i].0);
+    let raised_to = [2, 0, 1];
+    for (venue, block, index) in [(0, 9, 1), (0, 10, 2), (2, 10, 1)] {
+        sqlx::query(
+            "INSERT INTO shop.trade_event(network,block_number,log_index,block_time,
+            marketplace_address,kind,caller,new_index,tx_hash)
+            VALUES ('matic',$1,$2,200,$3,'contract_index_increased',$3,$4,'0x')",
+        )
+        .bind(block)
+        .bind(venue)
+        .bind(venues[venue as usize])
+        .bind(index)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    // (token, whether a raise passed it, whether it was used before that, id)
+    let mut listings = Vec::new();
+    let mut seed = 17_u32;
+    for n in 0..96_i64 {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        let (venue, index) = ((seed >> 8) as usize % 3, (seed >> 12) % 3);
+        let (used, token) = ((seed >> 16).is_multiple_of(3), n % 12 + 1);
+        let id = listing(pool, &signer, venues[venue], token, 100 + n).await;
+        sqlx::query(
+            "WITH index AS (UPDATE shop.trades SET checks=checks||jsonb_build_object('contractSignatureIndex',$2)
+                WHERE id=$1),
+            digest AS (INSERT INTO shop.trade_chain_state(trade_id,network,digest,status,folded_block)
+                SELECT id,'matic','0x'||$3,'open',10 FROM shop.trades WHERE id=$1 AND contract=$4)
+            INSERT INTO shop.trade_event(network,block_number,log_index,block_time,marketplace_address,
+                kind,caller,signer,hashed_signature,tx_hash)
+            SELECT 'matic',8,$3,199,contract,'traded',signer,signer,hashed_signature,'0x'
+            FROM shop.trades WHERE id=$1 AND $5",
+        )
+        .bind(id)
+        .bind(i64::from(index))
+        .bind(n)
+        .bind(venues[2])
+        .bind(used)
+        .execute(pool)
+        .await
+        .unwrap();
+        listings.push((token, raised_to[venue] > index, used, id));
+    }
+    let offered: std::collections::BTreeMap<i64, uuid::Uuid> = listings
+        .iter()
+        .enumerate()
+        .filter(|(n, (token, passed, used, _))| {
+            let mut later = listings[n + 1..].iter().filter(|l| l.0 == *token);
+            *passed && !used && later.all(|l| l.1)
+        })
+        .map(|(_, (token, _, _, id))| (*token, *id))
+        .collect();
+    // Half of them have a later listing, which a raise cancelled too.
+    let replaced = listings[84..]
+        .iter()
+        .filter(|last| offered.get(&last.0).is_some_and(|id| *id != last.3))
+        .count();
+    assert_eq!((offered.len(), replaced), (6, 3));
+
+    let (status, body) = signed_get(&app, QUERY).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let answered: std::collections::BTreeMap<i64, uuid::Uuid> = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|trade| {
+            (
+                trade["asset"]["tokenId"].as_str().unwrap().parse().unwrap(),
+                trade["id"].as_str().unwrap().parse().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(answered, offered);
+    assert_eq!(body["total"], offered.len());
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn cancelled_trades_prove_the_bump_against_the_signed_wallet_and_published_history() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let signer = address();
+    let venue = listings::offchain_marketplace_v2(137).unwrap().address;
+    let other_venue = listings::offchain_marketplace_v3(137).unwrap().address;
+    let state = state_over(
+        pool.clone(),
+        "http://127.0.0.1",
+        index_settings(100, 20),
+        true,
+    );
+    let app = market_router(state);
+    publish(pool, &signer).await;
+    sqlx::query("UPDATE shop.nft SET owner=$1 WHERE token_id=5")
+        .bind(BOB)
+        .execute(pool)
+        .await
+        .unwrap();
     let kept = listing(pool, &signer, venue, 1, 101).await;
     let individually_cancelled = listing(pool, &signer, venue, 2, 102).await;
     let executed = listing(pool, &signer, venue, 3, 103).await;
