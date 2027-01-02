@@ -86,7 +86,6 @@ export function setupCalls(plan: Plan, change: Rpc) {
       return (async () => {
         for (const address of plan.clear) await change("anvil_setBalance", [address, "0x0"]);
       })();
-      index = -1;
     },
   };
 }
@@ -171,13 +170,13 @@ export function fixtureReads(net: Network, fresh: Hex[], pinned: ReturnType<type
   const contracts = net === "sepolia" ? [SEPOLIA_MANA] : trade ? [committee, factory] : [AMOY_MANA, committee, factory, ...(relay ? [store] : [])];
   if (net === "sepolia") {
     // The pinned token's balanceOf reads balances[owner] at mapping slot 1.
-    for (const owner of fresh) slots.add(keccak256(concat([word(BigInt(owner)), word(1)])));
+    for (const owner of fresh) slots.add(mapping(owner, 1));
   } else {
     for (const owner of fresh) {
       for (let i = 0; i < 16; i++) {
-        const slot = keccak256(concat([word(BigInt(owner)), word(i)]));
+        const slot = mapping(owner, i);
         slots.add(slot);
-        if (!trade) slots.add(keccak256(concat([word(BigInt(store)), slot])));
+        if (!trade) slots.add(mapping(store, slot));
       }
     }
   }
@@ -209,7 +208,7 @@ export function fixtureReads(net: Network, fresh: Hex[], pinned: ReturnType<type
 
 // Only during fixture setup. At this pin the Polygon token uses mapping slot zero.
 export async function fundProof(change: Rpc, buyer: Hex, relay: Hex) {
-  const balance = keccak256(concat([word(BigInt(buyer)), word(0)]));
+  const balance = mapping(buyer, 0);
   await change("anvil_setStorageAt", [AMOY_MANA, balance, word(10n ** 18n)]);
   await change("anvil_setBalance", [relay, toHex(10n ** 18n)]);
 }

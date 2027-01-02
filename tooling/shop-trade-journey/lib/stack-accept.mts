@@ -33,11 +33,8 @@ export async function acceptance(order: Terms, draft: ReturnType<typeof walletDr
     cap: step.cap, packed: step.packed, check: validate, digest: hashTypedData(draft.typed as never), orderHash: t.orderHash };
 }
 
-// For one ERC721 the Polygon marketplace pays the resolver's recipient, or the collector if absent.
 export function settlement(collector: Hex, fee: bigint, royalty: bigint, recipient: Hex) {
-  const absent = recipient === zeroAddress;
-  return { collector, fee, royalty, payee: absent ? collector : recipient,
-    share: one * (absent ? fee : royalty) / 1_000_000n };
+  return { collector, fee, royalty, payee: recipient, share: one * royalty / 1_000_000n };
 }
 const transfer = toEventSelector("Transfer(address,address,uint256)");
 export const traded = toEventSelector("Traded(address,bytes32,bytes32,(address,bytes,(uint256,uint256,uint256,bytes32,uint256,uint256,bytes32,bytes32[],(address,bytes4,bytes,bool)[]),(uint256,address,uint256,address,bytes)[],(uint256,address,uint256,address,bytes)[]))");

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { type Hex, maxUint256, toFunctionSelector, concat, decodeFunctionData, encodeFunctionData, hashTypedData, keccak256, pad, toEventSelector, toHex, zeroAddress, zeroHash } from "viem";
+import { type Hex, maxUint256, toFunctionSelector, concat, decodeFunctionData, encodeFunctionData, hashTypedData, keccak256, pad, toEventSelector, toHex, zeroHash } from "viem";
 import { CALLS } from "./asked.mts";
 import { one, relayData, envelope } from "./amoy-intent.mts";
 import { AMOY } from "./places.mts";
@@ -53,21 +53,17 @@ for (const id of ["UC-11b", "UC-18a"] as const) test(id + " only accepts this si
   const mana = (to: Hex, amount: bigint) => ({ address: AMOY.mana, topics: [transfer, pad(b.address), pad(to)], data: word(amount) });
   const nft = { address: collection, topics: [transfer, pad(a.address), pad(b.address), word(1n)], data: "0x" };
   const event = { address: AMOY.marketplace, topics: [traded, pad(caller.address), keccak256(sig), hashTypedData(draft.typed as never)] };
-  for (const recipient of [creator, zeroAddress]) {
-    const payee = recipient === creator ? creator : collector;
-    const other = recipient === creator ? collector : creator;
-    const cut = recipient === creator ? one * 15n / 1000n : one / 100n;
-    const seller = mana(a.address, one - cut);
-    const logs = [event, nft, mana(payee, cut), seller];
-    const verify = (values: unknown[]) => movements(values as never, order, settlement(collector, 10000n, 15000n, recipient), proof);
-    verify(logs);
-    for (const bad of [logs.slice(1), [...logs, nft], [...logs, event], [...logs, mana(other, 1n)],
-      [event, nft, mana(other, cut), seller], [event, nft, mana(relay.address, cut), seller],
-      [event, nft, mana(payee, cut - 1n), mana(a.address, one - cut + 1n)],
-      [event, nft, mana(collector, one / 100n), mana(creator, one * 15n / 1000n), mana(a.address, one * 975n / 1000n)],
-      [nft, { ...event, topics: [...event.topics.slice(0, 3), zeroHash] }, ...logs.slice(2)],
-      [event, nft, seller], [event, nft, mana(a.address, one)], logs.slice(0, -1)]) assert.throws(() => verify(bad));
-  }
+  const cut = one * 15n / 1000n;
+  const seller = mana(a.address, one - cut);
+  const logs = [event, nft, mana(creator, cut), seller];
+  const verify = (values: unknown[]) => movements(values as never, order, settlement(collector, 10000n, 15000n, creator), proof);
+  verify(logs);
+  for (const bad of [logs.slice(1), [...logs, nft], [...logs, event], [...logs, mana(collector, 1n)],
+    [event, nft, mana(collector, cut), seller], [event, nft, mana(relay.address, cut), seller],
+    [event, nft, mana(creator, cut - 1n), mana(a.address, one - cut + 1n)],
+    [event, nft, mana(collector, one / 100n), mana(creator, one * 15n / 1000n), mana(a.address, one * 975n / 1000n)],
+    [nft, { ...event, topics: [...event.topics.slice(0, 3), zeroHash] }, ...logs.slice(2)],
+    [event, nft, seller], [event, nft, mana(a.address, one)], logs.slice(0, -1)]) assert.throws(() => verify(bad));
 });
 
 const stale = ["stale allowance", "stale nonce", "stale uses", "stale id", "cancelled"];
