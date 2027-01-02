@@ -12,6 +12,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          # Keep the merge base for migrations and UI checks. Git fetches historical file contents on demand.
+          filter: blob:none
       - name: Install ripgrep
         run: |
           set -euo pipefail
