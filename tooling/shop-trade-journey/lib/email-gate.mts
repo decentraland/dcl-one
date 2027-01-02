@@ -1,19 +1,23 @@
 // The Shop builds a transaction for the email wallet and broadcasts the signed result itself.
 // Check both requests. Only the exact bytes returned for one approved call can go to the configured node.
+import { setTimeout as sleep } from "node:timers/promises";
 import { readJson } from "./response.mts";
-import { erc20Abi, parseEther, verifyTypedData, decodeFunctionData, encodeFunctionData, isAddress, keccak256, parseGwei, parseTransaction, recoverTransactionAddress, serializeTransaction, toHex, type Hex } from "viem";
+import { TransactionReceiptNotFoundError, erc20Abi, parseEther, verifyTypedData, decodeFunctionData, encodeFunctionData, isAddress, keccak256, parseGwei, parseTransaction, recoverTransactionAddress, serializeTransaction, toHex, type Hex } from "viem";
 import type { APIResponse, BrowserContext, Page, Request, Route } from "playwright-core";
-import { cancellation, offerBudget, payableEmail, receiptCost } from "./email-budget.mts";
-import { offerTerms } from "./email-offer.mts";
+import { CLAIM, RENT, cancellation, listingPrices, listsRent, offerBudget, payableEmail, leftForPayment, nextCall, paymentGas, receiptCost } from "./email-budget.mts";
+import { offerTerms, rentalTerms, saleTerms } from "./email-offer.mts";
+import { dayRented, type RentalRun } from "./email-rental.mts";
 import { askedOfWallet } from "./email.mts";
 import type { EmailAudit } from "./email-funds.mts";
 import type { ChainClient } from "./funding.mts";
 import { CALLS } from "./asked.mts";
-import { SEPOLIA_MAX_GWEI } from "./fees.mts";
+import { gweiLimit } from "./fees.mts";
 import { SEPOLIA } from "./places.mts";
 import { cappedGas, DEFAULT_RPC, READS, type TestnetWallet } from "./wallet.mts";
 import { initiate, complete, loginExchange } from "./email-login.mts";
 import { guarded } from "./browser.mts";
+
+export const PREVIEW = "https://wearable-preview.decentraland.zone";
 
 type Fields = Record<string, unknown>;
 function fields(value: unknown): value is Fields {
@@ -38,7 +42,7 @@ export function checkedTransaction(body: unknown, nonce: number, budget: bigint)
   const gas = cappedGas(quantity(t.gas));
   const maxFeePerGas = quantity(t.maxFeePerGas);
   const maxPriorityFeePerGas = quantity(t.maxPriorityFeePerGas);
-  if (!gas || !maxFeePerGas || maxFeePerGas > parseGwei(String(SEPOLIA_MAX_GWEI)) ||
+  if (!gas || !maxFeePerGas || maxFeePerGas > parseGwei(String(gweiLimit(SEPOLIA.chain.id))) ||
       maxPriorityFeePerGas > maxFeePerGas || gas * maxFeePerGas > budget) throw new Error("outside the gas budget");
   const data = bytes(t.data);
   const call = decodeFunctionData({ abi: CALLS, data });
@@ -55,23 +59,70 @@ async function checkSignature(raw: Hex, tx: Approval, address: Hex) {
     throw new Error("the signature does not match the approved transaction and sender");
 }
 
-export type EmailLimits = { audit?: EmailAudit; caseId?: string; mainnets?(): Promise<void>; chain?: ChainClient; clear?(): boolean; nonce: number; budget: bigint; pending(): Promise<number> };
+export type EmailLimits = { audit?: EmailAudit; /** The rent of UC-30c, or its claim. */ rental?: RentalRun; caseId?: string; land?: string; mainnets?(): Promise<void>; chain?: ChainClient; clear?(): boolean; nonce: number; budget: bigint; pending(): Promise<number>; lag?: { ms: number; every: number } };
+const oneDay: typeof rentalTerms = (body, address, land, price) => rentalTerms(body, address, land, price, ["1"]);
+const listingTerms = (id = "") => id === RENT ? oneDay : listsRent(id) ? rentalTerms : saleTerms;
 export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
   let { nonce, budget } = limits;
-  const offer = limits.caseId === "UC-43h" || limits.caseId === "UC-27c";
+  const prices = listingPrices(limits.caseId ?? "");
+  const offer = limits.caseId === "UC-43h" || limits.caseId === "UC-27c" || !!prices;
+  /** The listings of this run whose cancellation the chain has confirmed. */
+  let ended = 0;
+  const cancelMethod = listsRent(limits.caseId ?? "") ? "bumpAssetIndex" : "cancelSignature";
+  const cancels = () => (prices?.length ?? 1) - ended;
   let busy = false;
   let closed = false;
   let signing = false;
   let trading = false;
   let cancelling = false;
-  let trade: { terms: ReturnType<typeof offerTerms>; step: TestnetWallet["allows"]; signature: Hex; posted: boolean } | undefined;
-  const reservations: { hash: Hex; cost: bigint }[] = limits.audit?.attempts ?? [];
+  /** The calls sent in this run, in order. */
+  const calls: string[] = [];
+  let trade: { terms: ReturnType<typeof offerTerms> | ReturnType<typeof rentalTerms>; step: TestnetWallet["allows"]; signature: Hex; posted: boolean } | undefined;
+  const reservations: { hash: Hex; cost: bigint; gas?: bigint }[] = limits.audit?.attempts ?? [];
   const ready = () => !closed && !signing && !trading && limits.clear?.() !== false;
+  /** A node may be a block behind the one that answered the page. Only that is waited for, and never for long. */
+  const { ms, every } = limits.lag ?? { ms: 20_000, every: 1_000 };
+  async function receiptOf(chain: ChainClient, hash: Hex) {
+    for (const until = Date.now() + ms;;) {
+      try { return await chain.getTransactionReceipt({ hash }); }
+      catch (error) { if (!(error instanceof TransactionReceiptNotFoundError) || Date.now() >= until) throw error; }
+      await sleep(every);
+    }
+  }
+  async function nonceMoved() {
+    for (const until = Date.now() + ms;;) {
+      const now = await limits.pending();
+      if (now >= nonce || Date.now() >= until) return now !== nonce;
+      await sleep(every);
+    }
+  }
+  /** The account's own read may be a block behind the receipt that it waited for, or fail because another node is. */
+  async function cancelledSale({ terms }: NonNullable<typeof trade>) {
+    for (const until = Date.now() + ms;;) {
+      const now = await terms.ended(limits.chain!).catch((error: Error) => {
+        if (error.message === "email-sale-owner" || Date.now() >= until) throw error;
+      });
+      if (now === "bought" || now === "rented") throw new Error("email-listing-" + now);
+      if (now === "cancelled") return;
+      if (Date.now() >= until) throw new Error("email-offer-still-open");
+      await sleep(every);
+    }
+  }
+  /** B has sent its rent and nothing was taken down: the run ends with that rental, and no other. */
+  async function rentedToB(rental: RentalRun, land: string) {
+    const hash = rental.hash();
+    if (!limits.chain || !trade?.posted || !hash || !rental.tenant) throw new Error("email-rent-unresolved");
+    for (const until = Date.now() + ms;;) {
+      try { return await dayRented(limits.chain, { hash, lessor: wallet.address, tenant: rental.tenant, land }); }
+      catch (error) { if ((error as Error).message.startsWith("email-rent-") || Date.now() >= until) throw error; }
+      await sleep(every);
+    }
+  }
   async function settled() {
     if (wallet.lost || reservations.length !== wallet.sent.length || wallet.submissions !== reservations.length) throw new Error("email-submission-missing");
     for (const [i, { hash, cost }] of reservations.entries()) {
       if (!limits.chain || hash !== wallet.sent[i]) throw new Error("email-submission-mismatch");
-      receiptCost(await limits.chain.getTransactionReceipt({ hash }), hash, wallet.address, cost);
+      receiptCost(await receiptOf(limits.chain, hash), hash, wallet.address, cost);
     }
   }
   let approved: { hash: Hex; tx: Approval; step: TestnetWallet["allows"] } | undefined;
@@ -80,20 +131,39 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
       closed = true;
       if (busy || signing || trading || approved) throw new Error("email-unresolved-signature");
       await settled();
-      if (trade) {
+      if (limits.caseId === RENT && limits.rental?.submitted() && !cancelling) {
+        await rentedToB(limits.rental, limits.land!);
+        if (limits.audit) delete limits.audit.listing;
+      } else if (trade) {
         if (!limits.chain || !trade.posted || !cancelling) throw new Error("email-cancellation-missing");
-        await trade.terms.cancelled(limits.chain, trade.signature);
-        if (limits.audit) delete limits.audit.expires;
+        if (prices) await cancelledSale(trade);
+        else if ("cancelled" in trade.terms) await trade.terms.cancelled(limits.chain, trade.signature);
+        else throw new Error("email-cancellation-missing");
+        if (limits.audit) { delete limits.audit.expires; delete limits.audit.listing; }
       }
     },
+    /** Whether the run has sent the removal of its rental listing `id`, or the claim of that rental, which the page then asks about until it shows as closed. */
+    removed: (id: string | undefined) => limits.caseId === CLAIM ? !!id && id === limits.rental?.listing && calls.includes("claim") :
+      !!id && id === limits.audit?.listing?.id && !!trade?.posted && calls.includes("bumpAssetIndex"),
     async offer(body: Fields, sign: () => Promise<Hex>) {
       const step = wallet.allows;
       const chain = limits.chain;
-      if (!offer || !step || busy || !ready() || approved || trade || budget < cancellation || !chain ||
+      const again = prices && trade?.posted && cancelling && ended + 1 < prices.length;
+      if (!offer || !step || busy || !ready() || approved || (trade && !again) || !chain ||
           wallet.holds || wallet.chainId() !== SEPOLIA.chain.id) throw new Error("email-offer-unexpected");
       busy = true;
       try {
-        const terms = offerTerms(body, wallet.address, limits.caseId!);
+        if (trade) {
+          await settled();
+          await cancelledSale(trade);
+          if (limits.audit) delete limits.audit.listing;
+          trade = undefined;
+          cancelling = false;
+          ended++;
+        }
+        const reserve = BigInt(cancels()) * cancellation;
+        if (budget < reserve) throw new Error("email-offer-unexpected");
+        const terms = prices ? listingTerms(limits.caseId)(body, wallet.address, limits.land, prices[ended]!) : offerTerms(body, wallet.address, limits.caseId!);
         const expected = JSON.stringify(body);
         await settled();
         if (!ready() || wallet.allows !== step) throw new Error("email-step-changed");
@@ -101,11 +171,13 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
           // The wallet has checked the exact asset and price and just reread the owner.
           if (!limits.mainnets) throw new Error("email-mainnets-required");
           await Promise.all([terms.current(chain), limits.mainnets()]);
-          await offerBudget(chain, budget, "offer");
+          await offerBudget(chain, budget, "offer", undefined, limits.caseId, cancels());
           if (!ready() || wallet.allows !== step || wallet.holds || wallet.chainId() !== SEPOLIA.chain.id ||
-              budget < cancellation || JSON.stringify(body) !== expected) throw new Error("email-step-changed");
+              budget < reserve || JSON.stringify(body) !== expected) throw new Error("email-step-changed");
           trading = true;
-          if (limits.audit) limits.audit.expires = Number(terms.data.message.checks.expiration);
+          const { expires } = terms;
+          if (limits.audit && prices) limits.audit.listing = { price: terms.price, expires, ...(terms.rent ? { rent: true as const } : {}), state: () => terms.ended(chain) };
+          else if (limits.audit) limits.audit.expires = expires;
           const signature = bytes(await sign());
           if (!await verifyTypedData({ ...terms.data, signature, address: wallet.address } as never)) throw new Error("email-offer-invalid");
           trade = { signature, terms, step, posted: false };
@@ -126,24 +198,28 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
       const step = wallet.allows;
       try {
         const cancel = offer && !!trade;
-        const tx = checkedTransaction(body, nonce, budget - (offer && !cancel && !wallet.holds ? cancellation : 0n));
+        const tx = checkedTransaction(body, nonce, budget - (offer && !wallet.holds ? BigInt(cancels() - Number(cancel)) * cancellation : 0n));
         if (!wallet.holds && limits.caseId) {
           const method = decodeFunctionData({ abi: CALLS, data: tx.data }).functionName;
-          if (!payableEmail(limits.caseId) || cancelling || (cancel ? method !== "cancelSignature" :
-              reservations.length || (offer ? method !== "approve" : !["transferFrom", "safeTransferFrom"].includes(method))))
+          if (!payableEmail(limits.caseId) || cancelling || (cancel ? method !== cancelMethod :
+              (offer ? reservations.length || method !== (prices ? "setApprovalForAll" : "approve") : reservations.length !== calls.length || !nextCall(limits.caseId, calls, method))))
             throw new Error("email-call-unexpected");
+          // A permission is given only if its payment still fits: a case that stops between the two uses up its one try.
+          const left = offer ? 0n : leftForPayment(limits.caseId, method, tx.maxFeePerGas);
+          if (budget - tx.gas * tx.maxFeePerGas < left) throw new Error("email-payment-budget");
+          if ((calls.length || method === "claim") && !offer && tx.gas > paymentGas(method)) throw new Error("email-payment-gas");
           await settled();
         }
-        if (await limits.pending() !== nonce || wallet.allows !== step) throw new Error("the nonce or the step changed");
+        if (await nonceMoved() || wallet.allows !== step) throw new Error("the nonce or the step changed");
         await wallet.request({ method: "eth_sendTransaction", params: [{ ...tx, from: wallet.address }] }, undefined, async () => {
           if (limits.caseId) {
             if (!limits.mainnets) throw new Error("email-mainnets-required");
             await limits.mainnets();
             if (offer) {
               if (!limits.chain) throw new Error("email-chain-required");
-              await offerBudget(limits.chain, budget, cancel ? "cancel" : "approve", tx);
+              await offerBudget(limits.chain, budget, cancel ? "cancel" : "approve", tx, limits.caseId, cancels());
             }
-            if (await limits.pending() !== nonce) throw new Error("email-nonce-changed");
+            if (await nonceMoved()) throw new Error("email-nonce-changed");
           }
           if (!ready() || wallet.holds || wallet.allows !== step || wallet.chainId() !== SEPOLIA.chain.id) throw new Error("signing is disabled");
           signing = true;
@@ -165,11 +241,12 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
       busy = true;
       try {
         await checkSignature(raw, expected.tx, wallet.address);
-        if (await limits.pending() !== nonce || expected.step !== wallet.allows) throw new Error("the nonce or the step changed");
+        if (await nonceMoved() || expected.step !== wallet.allows) throw new Error("the nonce or the step changed");
         if (!ready() || wallet.holds || wallet.chainId() !== SEPOLIA.chain.id) throw new Error("email-release-refused");
         approved = undefined;
         wallet.onDispatched?.(expected.hash, "wallet");
-        reservations.push({ hash: expected.hash, cost: expected.tx.gas * expected.tx.maxFeePerGas });
+        reservations.push({ hash: expected.hash, cost: expected.tx.gas * expected.tx.maxFeePerGas, gas: expected.tx.gas });
+        calls.push(decodeFunctionData({ abi: CALLS, data: expected.tx.data }).functionName);
         wallet.submissions++;
         nonce++;
         try {
@@ -217,8 +294,8 @@ function rpc(value: unknown): value is Fields & { method: string; params: unknow
 // The Shop client uses /shop-api/v1. The item and profile lookups use the content API.
 const OFFERS = ["UC-43h", "UC-27c", "UC-27e"];
 const SALES = ["UC-26d", "UC-26e"];
-const RENTALS = ["UC-28d", "UC-28e", "UC-30c"];
-const QUOTES = [...OFFERS, ...SALES, ...RENTALS, "UC-25k", "UC-25j", "UC-27d", "UC-29f", "UC-31c"];
+const RENTALS = ["UC-28d", "UC-28e", "UC-30c", RENT];
+const QUOTES = [CLAIM, ...OFFERS, ...SALES, ...RENTALS, "UC-25k", "UC-25j", "UC-27d", "UC-29f", "UC-31c"];
 const documentPath = /^\/(?:shop(?:\/|$)|auth\/(?:login|quick-setup)$)/;
 const reads = [
   /^\/(?:assets|fonts|images|locales|static)\/[\w./@-]+$/,
@@ -269,12 +346,13 @@ export function requestKind(url: URL, origin: string, method: string, body: unkn
     return reads.some(r => r.test(url.pathname)) ? "public" : "deny";
   }
   if (login && url.href === origin + "/internal/thirdweb-sign" && method === "POST") return "challenge";
+  if (!login && method === "PATCH" && (listsRent(id) || id === CLAIM) && refreshed(url, origin)) return "refresh";
   if (method !== "POST") return "deny";
   const batch = Array.isArray(body) ? body : [body];
   if (node && batch.length && batch.every(q => rpc(q) && [...READS, "eth_chainId", "net_version"].includes(q.method))) return "read";
   if (!login && node && rpc(body) && body.method === "eth_sendRawTransaction" && body.params.length === 1 && SEPOLIA.rpc.test(url.origin + url.pathname)) return "broadcast";
   if (same && url.href === origin + url.pathname && fields(body) && !("method" in body) && !("jsonrpc" in body)) {
-    const quotes = id === "amoy-relay" || QUOTES.includes(id) || (dry && id === "UC-43f");
+    const quotes = id === "amoy-relay" || QUOTES.includes(id) || (dry && ["UC-33d", "UC-43f"].includes(id));
     if ((login || quotes) && url.pathname === "/content/entities/active" && Array.isArray(body.pointers)) return "read";
     if (quotes && url.pathname === "/shop-api/v1/purchase-offers" && Array.isArray(body.lines)) return "read";
     if ((OFFERS.includes(id) || SALES.includes(id)) && url.pathname === "/shop-api/v1/trades") return "trade";
@@ -302,6 +380,10 @@ async function session(request: Request) {
 }
 
 const mainnetNodes = new Set(["https://rpc.decentraland.org/mainnet", "https://rpc.decentraland.org/polygon", "https://ethereum-rpc.publicnode.com/"]);
+/** The rental listing that the page asks the Shop to read from the chain again, by its ID. */
+const refreshed = (url: URL, origin: string) =>
+  url.href === origin + url.pathname ? /^\/shop-api\/v1\/rentals-listings\/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/.exec(url.pathname)?.[1] : undefined;
+
 export function refusedReadOnly(url: URL, method: string, body: unknown) {
   if (method === "GET" || method === "HEAD") {
     return !/(^|\.)(thirdweb\.(com|io)|magic\.link|magic\.auth)$/.test(url.hostname) &&
@@ -332,7 +414,7 @@ export function offerAllowance(wallet: TestnetWallet, caseId: string, query: unk
 export function emailDiagnostics() {
   return { aborted: [] as ("sdk-frame" | "avatar-preview" | "analytics" | "socket")[], denied: [] as string[], refused: [] as ReturnType<typeof refusedRead>[] };
 }
-type Diagnostics = ReturnType<typeof emailDiagnostics>;
+type Diagnostics = ReturnType<typeof emailDiagnostics> & { /** What the login service answered last, or 0. */ loginStatus?: number };
 
 // Arbitrary labels can themselves be credentials. Retain only public route words and known hosts.
 const routeWords = new Set(("shop shop-api auth login quick-setup internal thirdweb-sign rpc ethereum polygon amoy sepolia " +
@@ -401,9 +483,10 @@ export async function protectEmail(context: BrowserContext, page: Page, sites: s
         if (await check) return aborted("sdk-frame");
         throw new Error();
       }
-      if (url.pathname === "/avatar-preview/") {
+      // The 3D preview, and the one that the page falls back to without it. Neither ever loads.
+      if (url.origin === PREVIEW || url.pathname === "/avatar-preview/") {
         const top = new URL(page.url());
-        if (closed || method !== "GET" || url.origin !== origin || url.username || url.password ||
+        if (closed || method !== "GET" || (url.origin !== origin && url.origin !== PREVIEW) || url.username || url.password ||
             top.origin !== origin || !/^\/shop(?:\/|$)/.test(top.pathname) || req.resourceType() !== "document" ||
             !req.isNavigationRequest() || req.frame() === page.mainFrame() || req.frame().parentFrame() !== page.mainFrame()) throw new Error();
         if (dry) limits.diagnostics?.aborted.push("avatar-preview");
@@ -434,7 +517,8 @@ export async function protectEmail(context: BrowserContext, page: Page, sites: s
         catch (error) { if (!closing) throw error; }
         return;
       }
-      if (kind === "public" || kind === "preflight" || kind === "read") {
+      if (kind === "refresh" && (req.postData() !== null || !gate.removed(refreshed(url, origin)))) throw new Error();
+      if (kind === "public" || kind === "preflight" || kind === "read" || kind === "refresh") {
         // Only a transport failure on an authorized read can end quietly. Redirects still cut.
         const response = await forward(route, body ?? undefined).catch(() => null);
         if (!response) return route.abort();
@@ -446,7 +530,15 @@ export async function protectEmail(context: BrowserContext, page: Page, sites: s
         let response: APIResponse | undefined;
         const send = async () => {
           if (cut.length || closed) throw new Error();
+          if (kind === "auth" && limits.diagnostics) limits.diagnostics.loginStatus = 0;
           response = await fetchOnce(route, body);
+          if (kind === "auth" && limits.diagnostics) limits.diagnostics.loginStatus = response.status();
+          if (!response.ok() && kind === "challenge") console.error(`The site answered ${response.status()} to the login's request for a signature`);
+          if (!response.ok() && kind === "auth") {
+            // Whether a page could read this refusal: without the header it only sees a request that failed.
+            const to = response.headers()["access-control-allow-origin"];
+            console.error(`The login service answered ${response.status()}. It lets ${to === "*" || to === origin ? "the page" : to ? "another site" : "no page"} read that`);
+          }
           if (!response.ok()) throw new Error();
           return url.href === initiate ? {} : await response.json() as Fields;
         };
@@ -494,11 +586,19 @@ export async function protectEmail(context: BrowserContext, page: Page, sites: s
         });
         return await route.fulfill({ json: { jsonrpc: "2.0", id: body.id, result }, headers: { "access-control-allow-origin": origin } });
       }
-      if (kind === "trade" && fields(body)) {
+      if ((kind === "trade" || kind === "rental") && fields(body)) {
         gate.publish(body);
         const response = await fetchOnce(route, body);
         if (!response.ok()) throw new Error();
         if (limits.audit) limits.audit.published = true;
+        if (limits.audit?.listing) {
+          const { listing } = limits.audit;
+          listing.published = true;
+          // Only to find it if it stays open: the page reads the answer by itself.
+          const answer = await response.json().catch(() => null);
+          const id = answer?.data?.id ?? answer?.id;
+          if (typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id)) listing.id = id;
+        }
         return await route.fulfill({ response });
       }
       if (kind === "typed" && fields(body)) {
@@ -508,6 +608,15 @@ export async function protectEmail(context: BrowserContext, page: Page, sites: s
             const step = wallet.allows;
             if (!limits.chain || !step || wallet.chainId() !== SEPOLIA.chain.id) throw new Error();
             await offerTerms(body, wallet.address, limits.caseId).current(limits.chain);
+            if (wallet.allows !== step || cut.length) throw new Error();
+          }
+          const prices = listingPrices(limits.caseId);
+          if (prices) {
+            const step = wallet.allows;
+            if (!limits.chain || !step || wallet.chainId() !== SEPOLIA.chain.id) throw new Error();
+            const typed = body.typedData as { message?: { received?: { value?: unknown }[] } } | undefined;
+            const price = prices.find(p => String(parseEther(p)) === typed?.message?.received?.[0]?.value);
+            await listingTerms(limits.caseId)(body, wallet.address, limits.land, price ?? prices[0]!).current(limits.chain);
             if (wallet.allows !== step || cut.length) throw new Error();
           }
           const before = wallet.wanted.length;

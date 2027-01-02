@@ -76,6 +76,11 @@ export type CartStore = {
   syncCheckout(lineIds?: readonly string[]): boolean;
   /** Takes the stored cart and checkout, whatever this page holds. */
   takeStored(): void;
+  /**
+   * `takeStored`, when another page wrote a checkout since this one last read or wrote it. Not when that page closed one, which
+   * this page still has to end with its receipt, nor when this page's own write failed.
+   */
+  takeMoved(): void;
   /** Whether storage holds the checkout exactly as this page does: what a reload would find. */
   checkoutKept(): boolean;
   /**
@@ -178,6 +183,8 @@ export function createCartStore(opts: CartStoreOptions): CartStore {
   let snapshot: CartSnapshot | null = null;
   /** The stored lines as this page last read or wrote them. */
   let known: string | null = null;
+  /** The stored checkout as this page last read or wrote it. */
+  let knownCheckout: string | null = null;
   /** The lines a try of may have been sent, each with its account: the checkout that says so is replaced by the next try. */
   const unsettled = new Set<string>();
   const lineOf = (account: string | null, id: string) => `${account ?? ANONYMOUS}:${id}`;
@@ -202,6 +209,20 @@ export function createCartStore(opts: CartStoreOptions): CartStore {
   function linesMoved(account: string | null): boolean {
     const raw = rawLines(account);
     return raw !== undefined && raw !== known;
+  }
+
+  /** The stored checkout of `account`; undefined when it can't be read. */
+  function rawCheckout(account: string | null): string | null | undefined {
+    try {
+      return account ? storage()?.getItem(CHECKOUT_KEY_PREFIX + account) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function loadCheckout(account: string | null): PurchaseState | null {
+    knownCheckout = rawCheckout(account) ?? null;
+    return readCheckout(storage(), account);
   }
 
   function current(): CartSnapshot {
@@ -229,8 +250,10 @@ export function createCartStore(opts: CartStoreOptions): CartStore {
       }
       // Never over a purchase another page has in flight: its record is what keeps that purchase from being paid twice.
       if (next.account && next.checkout !== prev?.checkout && !inFlightElsewhere(readCheckout(s, next.account), prev?.checkout ?? null)) {
-        if (next.checkout) s.setItem(CHECKOUT_KEY_PREFIX + next.account, JSON.stringify(next.checkout));
-        else s.removeItem(CHECKOUT_KEY_PREFIX + next.account);
+        const raw = next.checkout ? JSON.stringify(next.checkout) : null;
+        if (raw === null) s.removeItem(CHECKOUT_KEY_PREFIX + next.account);
+        else s.setItem(CHECKOUT_KEY_PREFIX + next.account, raw);
+        knownCheckout = raw;
       }
     } catch {
       // Storage full or blocked: the cart still works for this page.
@@ -282,7 +305,7 @@ export function createCartStore(opts: CartStoreOptions): CartStore {
           // ignore
         }
       }
-      commit({ account: next, lines, checkout: readCheckout(st, next) }, next !== null);
+      commit({ account: next, lines, checkout: loadCheckout(next) }, next !== null);
     },
     add(input) {
       const listing = input.listing ?? {};
@@ -408,15 +431,15 @@ export function createCartStore(opts: CartStoreOptions): CartStore {
       // Storage that can't be read says nothing of another page: this one's copy is all there is.
       if (rawLines(s.account) === undefined) return;
       const lines = linesMoved(s.account) ? loadLines(s.account) : s.lines;
-      commit({ ...s, lines, checkout: readCheckout(storage(), s.account) }, false);
+      commit({ ...s, lines, checkout: loadCheckout(s.account) }, false);
+    },
+    takeMoved() {
+      const raw = rawCheckout(current().account);
+      if (raw && raw !== knownCheckout) store.takeStored();
     },
     checkoutKept() {
-      const s = current();
-      try {
-        return !!s.account && !!s.checkout && storage()?.getItem(CHECKOUT_KEY_PREFIX + s.account) === JSON.stringify(s.checkout);
-      } catch {
-        return false;
-      }
+      const { account, checkout } = current();
+      return !!checkout && rawCheckout(account) === JSON.stringify(checkout);
     },
     maybeSent(lineIds) {
       const { account, checkout } = current();

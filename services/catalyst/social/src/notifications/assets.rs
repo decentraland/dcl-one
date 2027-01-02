@@ -171,6 +171,7 @@ mod tests {
             .unwrap();
         let state = super::super::State::new(
             pool,
+            crate::rpc::profiles::Profiles::new(None),
             Default::default(),
             crate::http::Outbound::for_tests(),
             None,

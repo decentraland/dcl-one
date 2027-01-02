@@ -5,7 +5,7 @@ import { emailRentalPhase, claimWait } from "./email-cases.mts";
 import { deployedCards } from "./new-cards.mts";
 import { CASES, localPaidCases } from "./cases.mts";
 import { rpcNodes } from "./funding.mts";
-import { capAmoy, MAX_GWEI } from "./fees.mts";
+import { capGas, MAX_GWEI } from "./fees.mts";
 import { forecastText, leavesOut, readNow, RELAY_CALLS_A_DAY, tell, type Asked } from "./forecast.mts";
 import { whyStop } from "./mode.mts";
 import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_RENTALS } from "./contracts.mts";
@@ -143,6 +143,10 @@ describe("the plan", () => {
     const pay = plan("UC-29f")[0]!;
     assert.deepEqual(pay.sends.filter(x => x.by === "email account").map(s => s.gas), ["allow MANA", "rent"]);
     assert.equal(pay.moves.find(m => m.from === "email account")?.mana, 1);
+    assert.match(pay.stays.join(" "), /takes down its rental listing if the LAND wasn't rented.*keeps B's permission/);
+    const partly = plan("UC-27d", both({}, { allows: { market: "partly" } }))[0]!;
+    assert.ok(/only partly lets the marketplace/.test(partly.cant!) && !partly.sends.length);
+    assert.match(plan("UC-27d")[0]!.stays.join(" "), /cancels its offer if it wasn't accepted.*keeps B's permission to spend any amount/);
   });
   it("counts one purchase and the exact permission left after restoring an offer", () => {
     for (const id of ["UC-27e", "UC-25j"]) {
@@ -151,6 +155,12 @@ describe("the plan", () => {
       assert.equal(entry.sends.filter(t => t.gas === "take a LAND's listing or offer").length, 1);
       assert.ok(entry.stays.some(line => line.includes(id === "UC-27e" ? "1 MANA" : "0 MANA")));
     }
+  });
+  it("says what a paid LAND purchase by email needs and leaves behind", () => {
+    const [entry, ...rest] = plan("UC-25j", both());
+    assert.deepEqual(rest, []);
+    assert.deepEqual(entry!.sends.map(t => [t.by, t.gas]), [["B", "allow items"], ["email account", "allow MANA"], ["email account", "take a LAND's listing or offer"]]);
+    assert.match(entry!.stays.join(" "), /B cancels its listing if the LAND wasn't bought.*keeps B's permission/);
   });
   it("gives a passive recipient with zero gas no funds or calls in UC-31c", () => {
     const rows = plan("UC-31c", both({}, { gas: 0, mana: 0, tokens: 0 }));
@@ -208,6 +218,7 @@ describe("the plan", () => {
   });
   it("follows the MANA, with the marketplace's fee", () => {
     const [entry] = plan("UC-18a", both({ allows: { items: true } }, { allows: { market: true } }));
+    assert.deepEqual(entry!.sends.filter(s => s.part === "use case").map(s => s.paidBy), ["the relay"]);
     assert.deepEqual(entry!.moves, [{ from: "B", to: "A", mana: 0.975 }, { from: "B", to: "the marketplace's fee and the creator's", mana: 0.025 }]);
   });
   it("leaves the wallets it was given as they were", () => {
@@ -327,8 +338,8 @@ describe("who runs short", () => {
   it("is nobody while they all hold enough", () => assert.deepEqual(shortOf(entries, NOW, { "the relay": holds(1), "the treasury": holds(1), A: holds(0.02) }), []));
   it("is the first one that goes under what it must keep, with what it lacks for all of it", () => {
     const [first, second, ...more] = shortOf(entries, NOW, { "the relay": holds(0.15), "the treasury": holds(1, 1) });
-    // The relay pays 0.038 twice, and 0.012: 0.088 in all, with 0.05 to spend.
-    assert.deepEqual([second!.who, second!.at, second!.gas.toFixed(3), more.length], ["the relay", "UC-01e", "0.038", 0]);
+    // The relay pays 0.038 twice, and the transfer on top: 0.094 in all, with 0.05 to spend.
+    assert.deepEqual([second!.who, second!.at, second!.gas.toFixed(3), more.length], ["the relay", "UC-01e", "0.044", 0]);
     assert.deepEqual([first!.who, first!.at, first!.gas, first!.mana], ["the treasury", "UC-01c", 0, 3]);
   });
   it("counts what the treasury gives as spent", () => {
@@ -465,8 +476,8 @@ it("a plan goes by each testnet's own limit", async (t) => {
   // One rental that is over, and one that isn't.
   const results = [1, 30].map((rentedDays) => ({ contractAddress: SEPOLIA_LAND, tokenId: "7", rentedDays, startedAt: Date.now() - 2 * 86_400_000 }));
   t.mock.method(globalThis, "fetch", async (url: string | URL) => Response.json({ data: String(url).includes("rentals-listings") ? { results } : [] }));
-  t.after(() => capAmoy(MAX_GWEI));
-  capAmoy(130);
+  t.after(() => capGas(MAX_GWEI));
+  capGas(130);
   const chain = (id: number) => ({ chain: { id }, getBalance: async () => 0n, readContract: async () => 0n, getBlock: async () => ({ baseFeePerGas: 0n }), estimateMaxPriorityFeePerGas: async () => 0n }) as never;
   const at = (id: number, target: (typeof TARGET)["Amoy"]) => ({ chain: chain(id), target, maxGas: 1, maxBatchGas: 1 });
   const [who, contract] = [`0x${"aa".repeat(20)}`, `0x${"bb".repeat(20)}`] as const;

@@ -4,7 +4,7 @@ The map uses Unity’s declarations at `fcf5d0cb` and excludes property and page
 
 ## Event map
 
-Of the 161 declarations, 135 have a Bevy producer with the same wire name on at least one supported surface, three use existing Bevy wires, and 23 have no direct equivalent. The middle column lists same-name producers. The right column records aliases, exclusions and feature gaps. Host, trigger and payload differences follow the table.
+Of the 161 declarations, 137 have a Bevy producer with the same wire name on at least one supported surface, three use existing Bevy wires, and 21 have no direct equivalent. The middle column lists same-name producers. The right column records aliases, exclusions and feature gaps. Host, trigger and payload differences follow the table.
 
 | Unity domain | Matching Bevy wire names | Other Unity names and Bevy disposition |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ Of the 161 declarations, 135 have a Bevy producer with the same wire name on at 
 | Endpoints | `avatar_resolved`, `profile_retrieved`, `profile_retrieval_failed`, `scene_entities_retrieved`, `avatar_attachment_retrieved` | — |
 | Donations | `donation_started`, `donation_ended` | — |
 | MarketplaceCredits | `Shop Started Buy Credits`, `Shop Redirected To Stripe`, `Shop Completed Buy Credits`, `Shop Buy Credits Pending`, `Shop Buy Credits Failed`, `Shop Buy Credits Cancelled`, `Shop Started Checkout`, `Shop Buy Credits Prompted`, `Shop Started Purchase`, `Shop Completed Purchase`, `Shop Purchase Failed`, `Shop Purchase Cancelled`, `credits_topup_opened`, `credits_topup_retry_clicked`, `credits_topup_packs_load_failed`, `credits_purchase_nav_clicked`, `credits_purchase_retry_clicked`, `credits_buy_fallback_web` | `marketplace_credits_opened` No standalone Credits notification panel. The actual top-up surface sends `credits_topup_opened`. |
-| Shop | `Shop Viewed Page`, `Shop Searched`, `Shop Applied Filter`, `Shop Added To Cart`, `Shop Removed From Cart`, `shop_section_opened`, `shop_cart_opened` | `Shop Outfit Added To Cart` No combined outfit-to-cart action. `Shop Added To Favorites` No Explorer Shop favorites control. `Shop Removed From Favorites` No Explorer Shop favorites control. |
+| Shop | `Shop Viewed Page`, `Shop Searched`, `Shop Applied Filter`, `Shop Added To Cart`, `Shop Removed From Cart`, `Shop Added To Favorites`, `Shop Removed From Favorites`, `shop_section_opened`, `shop_cart_opened` | `Shop Outfit Added To Cart` No combined outfit-to-cart action. |
 | Settings | `chat-bubbles-visibility-changed`, `quality_settings_report` | `lobby_setting_changed` Bevy has no corresponding Unity lobby rollout setting. |
 | Reactions | `react_chat_message`, `react_situation`, `reaction_visualization` | — |
 | FeatureFlags | — | Unity’s `feature_flags` uses Bevy’s `Feature Flags Resolved`. Each client reports one resolution per session. |

@@ -1,5 +1,6 @@
 // LAND and Estates, which live on Sepolia: what their use cases start from, what a person does on their pages, and what must
 // be so after it. Nothing is relayed there, so each wallet pays the gas of all it does.
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Locator } from "playwright-core";
 import { encodeFunctionData, erc721Abi, formatEther, parseAbi, parseEther, toHex, type Hex } from "viem";
 import { startsWith, TWO_DAYS } from "./case.mts";
@@ -11,10 +12,10 @@ import { holds, people, type Pages } from "./given.mts";
 import { SEPOLIA } from "./places.mts";
 import { duration } from "./report.mts";
 import { INDEXED_MS, landNotForSale, listedAt, lower, PAGE_MS, shownAsOwner, type Context, type Person, type Step } from "./scenarios.mts";
-import { appears, finishWith, idleToken, listToken, ready, sendOffer, shopApi, text, tokenRecord, tokenUrl, type Token } from "./shop.mts";
+import { appears, confirmedAt, finishWith, idleToken, listToken, ready, sendOffer, shopApi, text, tokenRecord, tokenUrl, type Token } from "./shop.mts";
 import { seesApproval, seesOnChain } from "./stage.mts";
 import { showRental, stagedRental, type StagedRental } from "./staged.mts";
-import { rentPrice } from "./watch.mts";
+import { LAND_ACTIONS, rentPrice } from "./watch.mts";
 import { rentsOut, type Period } from "./stops.mts";
 
 export const RENTALS = parseAbi([
@@ -60,15 +61,16 @@ async function onSaleAt(x: Person, price: string): Promise<void> {
   if (shown.match(/\d[\d.,]*/)?.[0] !== price) throw new Error(`the page shows a price of “${shown}”, not ${price} MANA`);
 }
 
-/** One part of the page where its owner manages a LAND, by its title. */
-const part = (x: Person, title: string | RegExp): Locator => x.page.getByRole("region", { name: title });
-const pressed = (within: Locator, name: string | RegExp) => within.getByRole("button", { name, disabled: false }).or(within.getByRole("link", { name })).first();
-/** Opens that page, and presses `button` in one of its parts. */
-export async function manages(c: Context, x: Person, land: Token, title: string | RegExp, button: string, s: StepTools): Promise<void> {
-  await x.page.goto(`${tokenUrl(c.sites, land)}/manage`);
-  const go = pressed(part(x, title), button);
+/** By its whole name: “Rent” is also part of “Remove rent listing”. */
+export const pressed = (within: Locator, name: string) => within.getByRole("button", { name, exact: true, disabled: false }).or(within.getByRole("link", { name, exact: true })).first();
+/** What its owner can do with a LAND, on its page. */
+export const ownerActions = (x: Person): Locator => x.page.getByTestId(LAND_ACTIONS);
+/** Opens that page, and presses `button` there. */
+export async function manages(c: Context, x: Person, land: Token, button: string, s: StepTools): Promise<void> {
+  await opensLand(c, x, land);
+  const go = pressed(ownerActions(x), button);
   await go.waitFor({ timeout: PAGE_MS });
-  await s.shot("the page where its owner manages it");
+  await s.shot("the LAND's page, as its owner sees it");
   await go.click();
 }
 
@@ -103,7 +105,7 @@ const onLand = (of: string): Pages & { of: string } => ({
   at: SEPOLIA,
   of,
   async list(c, x, t, price, s) {
-    await manages(c, x, t, "Sell", "List for sale", s);
+    await manages(c, x, t, "Sell", s);
     await listToken(x.page, price, s);
   },
   offer: offersOnLand,
@@ -128,14 +130,14 @@ export async function fillsRental(x: Person, periods: Period[], button: string, 
   await ready(form, button).click();
 }
 const isForRent = (x: Person) => x.page.getByText(/ is listed for rent\.$/);
-/** Lists a LAND for rent from its manage page: the authorization when it is asked for, the form, and the signature. */
+/** Lists a LAND for rent from its page: the authorization when it is asked for, the form, and the signature. */
 export async function rentsItOut(c: Context, x: Person, land: Token, periods: Period[], s: StepTools): Promise<void> {
-  await manages(c, x, land, "Rent", "List for rent", s);
+  await manages(c, x, land, "Rent", s);
   await fillsNewRental(x, periods, s);
 }
 /** Lists for rent again a LAND whose rental is over and that wasn't claimed. */
 export async function rentsItOutAgain(c: Context, x: Person, land: Token, periods: Period[], s: StepTools): Promise<void> {
-  await manages(c, x, land, /^Rent/, "List for rent again", s);
+  await manages(c, x, land, "List for rent again", s);
   await appears(x.page, s, ready(rentForm(x), "Continue"));
   await s.shot("what listing it again means");
   await ready(rentForm(x), "Continue").click();
@@ -159,21 +161,21 @@ async function fillsNewRental(x: Person, periods: Period[], s: StepTools): Promi
 }
 /** Changes the terms of a LAND's rental: the old listing is taken down with a transaction, and the new one is signed. */
 export async function changesRental(c: Context, x: Person, land: Token, periods: Period[], s: StepTools): Promise<void> {
-  await manages(c, x, land, "Renting", "Edit listing", s);
+  await manages(c, x, land, "Edit rent listing", s);
   await appears(x.page, s, rentForm(x).getByLabel(/^Price per day/));
   await fillsRental(x, periods, "Update listing", s);
   await finishWith(x.page, s, { what: "changing the rental", done: isForRent(x), failed: rentForm(x).getByRole("alert"), next: ready(rentForm(x), /^(Confirm transaction|Sign message)$/) });
 }
 const rentalTx = (x: Person) => x.page.getByTestId("shop-land-rental-tx");
 export async function stopsRentingOut(c: Context, x: Person, land: Token, s: StepTools): Promise<void> {
-  await manages(c, x, land, "Renting", "Edit listing", s);
+  await manages(c, x, land, "Edit rent listing", s);
   await appears(x.page, s, ready(rentForm(x), "Remove listing"));
   await s.shot("the rental, before removing it");
   await ready(rentForm(x), "Remove listing").click();
   await finishWith(x.page, s, { what: "removing the rental", done: x.page.getByText("The rental listing was removed."), failed: rentalTx(x).getByRole("alert"), next: ready(rentalTx(x), "Remove listing") });
 }
 export async function claimsLand(c: Context, x: Person, land: Token, s: StepTools): Promise<void> {
-  await manages(c, x, land, /^Rent/, "Claim Parcel", s);
+  await manages(c, x, land, "Claim Parcel", s);
   await finishWith(x.page, s, { what: "claiming it", done: x.page.getByText(/ is back in your wallet\.$/), failed: rentalTx(x).getByRole("alert"), next: ready(rentalTx(x), "Claim Parcel") });
 }
 
@@ -214,8 +216,26 @@ export const heldFromSale = (c: Context, x: Person, land: () => Token): Step => 
     };
     // The page may be a moment behind the rental.
     await s.wait("its page to stop offering it for sale", async () => ((await offered()) ? undefined : true), INDEXED_MS);
-    const order = (await tokenRecord(c.sites, land()))?.order;
-    if (order) throw new Error("the page doesn't offer it, and the Shop's API still has it on sale");
+    // The page knows of the viewer's own rental at once. The Shop's API waits until the rental is indexed.
+    const what = "the Shop's API to stop having it on sale";
+    let onSale = false, lastOnSale: number | undefined;
+    await s.wait(what, async () => {
+      const record = await tokenRecord(c.sites, land());
+      if (record) onSale = !!record.order;
+      if (record && onSale) lastOnSale = Date.now();
+      return record && !onSale ? true : undefined;
+    }, INDEXED_MS).catch((e) => {
+      if (onSale && e instanceof Error && e.message === `Timed out: ${what}`) throw new Error("the page doesn't offer it, and the Shop's API still has it on sale");
+      throw e;
+    });
+    const since = confirmedAt.get(x.page);
+    if (since !== undefined) {
+      const took = `${Math.round((Date.now() - since) / 1000)}s after the confirmation`;
+      // The step can start long after the rental: only a sale that was still there is late.
+      s.note(lastOnSale === undefined
+        ? `The Shop's API already didn't have it on sale when it was first asked, ${took}`
+        : `The Shop's API no longer had it on sale ${took}${lastOnSale - since > PAGE_MS ? ": it was late" : ""}`);
+    }
     return "Neither its page nor the Shop's API has it on sale";
   },
 });
@@ -240,7 +260,7 @@ export const rentalEndsOnChain = (c: Context, land: () => Token): Step => ({
       if (e instanceof Error && e.message === `Timed out: ${what}`) throw new Waiting(TWO_DAYS);
       throw e;
     });
-    // The Manage page checks the browser's clock. A local chain may have moved ahead by a day.
+    // The LAND's page checks the browser's clock. A local chain may have moved ahead by a day.
     if (Date.now() <= Number(end) * 1000) await c.a.page.clock.setFixedTime(Number(time) * 1000);
     return `The rental of ${named(token)} ended at ${until}`;
   },
@@ -279,13 +299,24 @@ export function rentChoices(terms: Period[], choices: string[]): boolean {
   return terms.length === totals.length && terms.every((p) => totals.includes(`${label(p.days)} at ${totalOf(p)}`));
 }
 
-/** The LAND page lists the lengths. The visitor chooses one in Select dates. */
-async function rentalOnPage(x: Person, terms: Period[]) {
-  const price = await rentPrice(x.page, terms);
-  if (!price.ok) throw new Error(`The LAND shows ${price.shown}`);
+/** The LAND page lists the lengths. The visitor chooses one in Select dates. A LAND on sale too opens on its Sale tab, and its sale and its rental can load in either order. */
+export async function opensRent(x: Person, terms: Period[], wait = PAGE_MS) {
   const rent = x.page.getByTestId("land-rent");
-  await rent.waitFor({ timeout: PAGE_MS });
-  return rent;
+  for (const until = Date.now() + wait; ;) {
+    const price = await rentPrice(x.page, terms);
+    const loading = price.shown === "no rent price";
+    if (!price.ok && (!loading || Date.now() > until)) throw new Error(`The LAND shows ${price.shown}`);
+    if (loading) {
+      await sleep(100);
+      continue;
+    }
+    try {
+      return await rent.click({ timeout: 2_000 });
+    } catch (error) {
+      if (new URL(x.page.url()).pathname.endsWith("/rent")) return;
+      if (Date.now() > until) throw error;
+    }
+  }
 }
 
 const choice = (x: Person, days: number) => rentStep(x, "periods").locator("label").filter({ hasText: new RegExp("^" + label(days) + "\\s*·") });
@@ -300,7 +331,7 @@ async function choices(x: Person, terms: Period[]) {
 
 export async function picksPeriod(c: Context, x: Person, land: Token, terms: Period[], s: StepTools): Promise<void> {
   await opensLand(c, x, land);
-  await (await rentalOnPage(x, terms)).click();
+  await opensRent(x, terms);
   await choices(x, terms);
   const radio = choice(x, terms[0]!.days).getByRole("radio");
   if (await ready(rentStep(x, "periods"), "Continue").isVisible()) throw new Error("Continue is available before picking a period");
@@ -420,7 +451,7 @@ export const canRent = (c: Context, x: Person, land: () => Token, periods: Perio
   async run(s) {
     if (c.gas) await forRentAt(c, s, land(), periods);
     await opensLand(c, x, land());
-    await (await rentalOnPage(x, periods)).click();
+    await opensRent(x, periods);
     return (await choices(x, periods)).join("; ");
   },
 });
@@ -514,14 +545,12 @@ export const rentedAfter = (c: Context, land: () => Token, { from, to, operator,
     },
   },
 ];
-/** The page where `x` manages it doesn't let it sell or transfer it, and says why. */
+/** Its page doesn't let `x`, its owner, sell or transfer it, and says why. */
 export async function isLocked(c: Context, x: Person, land: Token): Promise<string> {
-  await x.page.goto(`${tokenUrl(c.sites, land)}/manage`);
-  const title = x.page.getByRole("heading", { level: 1 });
-  await title.waitFor({ timeout: PAGE_MS });
+  await opensLand(c, x, land);
   // Each is a link while it can be pressed.
-  for (const name of ["Transfer", /^(List for sale|Edit listing)$/]) {
-    const button = x.page.getByRole("button", { name, exact: true, disabled: true });
+  for (const name of ["Transfer", /^(Sell|Edit sale listing)$/]) {
+    const button = ownerActions(x).getByRole("button", { name, exact: true, disabled: true });
     await button.waitFor({ timeout: PAGE_MS });
     const why = await button.getAttribute("title");
     if (!why?.startsWith("Locked until the rent has finished")) throw new Error(`“${(await button.innerText()).trim()}” can't be pressed, and says “${why ?? ""}”`);

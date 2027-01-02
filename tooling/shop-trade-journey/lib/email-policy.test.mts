@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { encodeFunctionData, erc20Abi, keccak256, parseEther, toHex, zeroHash, type Hex } from "viem";
+import { encodeAbiParameters, encodeEventTopics, encodeFunctionData, erc20Abi, erc721Abi, hashTypedData, keccak256, parseAbi, parseEther, toHex, zeroAddress, zeroHash, type Hex } from "viem";
 import { openActor } from "./actor.mts";
-import { SEPOLIA_LAND } from "./contracts.mts";
+import { SEPOLIA_LAND, SEPOLIA_RENTALS } from "./contracts.mts";
 import { cancelCall } from "./direct.mts";
-import { cancellation } from "./email-budget.mts";
+import { CLAIM, RENT, cancellation } from "./email-budget.mts";
+import { rentalRun, type RentalRun } from "./email-rental.mts";
 import { checkedTransaction, emailHandlers, guardEmail, emailDiagnostics, offerAllowance, protectEmail, refusedRead, simulateOfferAllowance } from "./email-gate.mts";
+import type { EmailAudit } from "./email-funds.mts";
 import { initiate, complete } from "./email-login.mts";
 import { SEPOLIA } from "./places.mts";
 import { TYPES } from "./staged.mts";
-import { maskEnd, signs, onlyThe, cancels } from "./stops.mts";
+import { maskEnd, signs, onlyThe, cancels, letsSell, rentalEnds, rentsOut, stopsRenting, claimsBack } from "./stops.mts";
 import { testnetWallet } from "./wallet.mts";
 
 const account = privateKeyToAccount(generatePrivateKey());
@@ -205,6 +207,619 @@ const setup = (budget = parseEther("0.0016")) => {
   const approve = transaction(SEPOLIA.mana, encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [SEPOLIA.marketplace, BigInt(amount)] }));
   return { gate, request, publication, wallet, state, sign, approve, transaction, audit };
 };
+const listing = (price = "1", salted = 1, days: 7 | 30 = 30) => {
+  const effective = Date.now();
+  const expiration = maskEnd(days);
+  const value = String(parseEther(price));
+  const checks = { uses: "1", expiration: String(expiration), effective: String(Math.floor(effective / 1000)), salt: toHex(salted, { size: 32 }),
+    contractSignatureIndex: "0", signerSignatureIndex: "0", allowedRoot: zeroHash, externalChecks: [] };
+  const typedData = {
+    domain: { name: SEPOLIA.signsAs, version: "1.0.0", verifyingContract: SEPOLIA.marketplace, salt: toHex(chainId, { size: 32 }) },
+    types: TYPES, primaryType: "Trade", message: { checks,
+      sent: [{ assetType: "3", contractAddress: token.contract, value: token.tokenId, extra: "0x" }],
+      received: [{ assetType: "1", contractAddress: SEPOLIA.mana, value, extra: "0x", beneficiary: signer }],
+    },
+  };
+  const publication = (signature: Hex) => ({
+    signer, signature, chainId, network: "ETHEREUM", type: "public_nft_order",
+    checks: { ...checks, uses: 1, effective, expiration: expiration * 1000, contractSignatureIndex: 0, signerSignatureIndex: 0, allowedRoot: "0x" },
+    sent: [{ assetType: 3, contractAddress: token.contract, tokenId: token.tokenId, extra: "" }],
+    received: [{ assetType: 1, contractAddress: SEPOLIA.mana, amount: value, extra: "", beneficiary: signer }],
+  });
+  return { request: { kind: "typedData", from: signer, token: "session", typedData, chainId }, publication };
+};
+
+const sale = (caseId: "UC-26d" | "UC-26e" = "UC-26d", budget = parseEther(caseId === "UC-26e" ? "0.0024" : "0.0016")) => {
+  const wallet = testnetWallet({ chainId, address: account.address, allowedTo: [SEPOLIA_LAND, SEPOLIA.marketplace], holds: false });
+  const state = { signatures: 0, nonce: 0, owner: account.address as string, index: 0n, cancelled: new Set<Hex>(), bought: new Set<Hex>(), base: 1n };
+  const chain = {
+    request: async ({ method }: { method: string }) => method === "eth_feeHistory" ? { baseFeePerGas: ["0x1", toHex(state.base)] } : toHex(1_000_000_000n),
+    readContract: async ({ functionName, args }: { functionName: string; args?: [Hex] }) => functionName === "cancelledSignatures" ? state.cancelled.has(args![0])
+      : functionName === "signatureUses" ? BigInt(state.bought.has(args![0])) : functionName === "ownerOf" ? state.owner : state.index,
+    getTransactionReceipt: async ({ hash }: { hash: Hex }) => ({ transactionHash: hash, from: account.address, gasUsed: 2n, effectiveGasPrice: 3n, status: "success" }),
+  };
+  const audit: EmailAudit = { attempts: [] };
+  const gate = guardEmail(wallet, { audit, nonce: 0, budget, chain: chain as never, caseId, land: token.tokenId, pending: async () => state.nonce,
+    mainnets: async () => {}, lag: { ms: 0, every: 0 } });
+  const key = (typedData: object) => keccak256(encodeAbiParameters([{ type: "address" }, { type: "bytes32" }], [account.address, hashTypedData(typedData as never)]));
+  const list = async (made = listing(), price = "1") => {
+    wallet.allows = signs("listing", token, price, SEPOLIA);
+    await gate.offer(made.request, async () => { state.signatures++; return account.signTypedData(made.request.typedData as never); });
+    gate.publish(made.publication(wallet.signed.at(-1)!.signature));
+  };
+  const send = async (to: Hex, data: Hex, gas = 170_000n, fee = 256n) => {
+    const body = { transactionPayload: { type: 2, to, data, nonce: toHex(state.nonce), chainId: toHex(chainId), value: "0x0", gas: toHex(gas), maxFeePerGas: toHex(fee), maxPriorityFeePerGas: "0x1" } };
+    const raw = await account.signTransaction(checkedTransaction(body, state.nonce, budget));
+    await gate.sign(body, async () => { state.signatures++; return raw; });
+    await gate.release(raw, async value => keccak256(value));
+    state.nonce++;
+  };
+  const allow = (gas?: bigint, fee?: bigint) => {
+    wallet.allows = letsSell(SEPOLIA_LAND, true, SEPOLIA.marketplace, SEPOLIA);
+    return send(SEPOLIA_LAND, encodeFunctionData({ abi: erc721Abi, functionName: "setApprovalForAll", args: [SEPOLIA.marketplace, true] }), gas, fee);
+  };
+  const cancel = async (trade = wallet.signed.at(-1)!, mined = true) => {
+    wallet.allows = onlyThe(() => ({ signer: account.address, trade: wallet.signed.at(-1)! }), cancels(token, true, SEPOLIA));
+    await send(SEPOLIA.marketplace, cancelCall(account.address, trade));
+    if (mined) state.cancelled.add(key({ domain: listing().request.typedData.domain, types: TYPES, primaryType: "Trade", message: trade.message }));
+  };
+  return { gate, wallet, state, audit, list, allow, cancel, send, key };
+};
+
+test("a dry LAND sale is compared whole at each of its case's prices, and never forwarded", async () => {
+  for (const [caseId, price, land, ok] of [["UC-26d", "1", "6", true], ["UC-26e", "1.5", "6", true], ["UC-26d", "1.5", "6", false],
+    ["UC-26d", "1", "7", false], ["UC-26d", "1", undefined, false]] as const) {
+    const wallet = testnetWallet({ chainId, address: account.address, allowedTo: [SEPOLIA.marketplace], holds: true });
+    wallet.allows = signs("listing", token, price, SEPOLIA);
+    const frame = {};
+    let handler!: (route: unknown) => Promise<void>;
+    const context = { route: async (_: string, f: typeof handler) => { handler = f; } };
+    const cut: string[] = [];
+    const chain = { readContract: async ({ functionName }: { functionName: string }) => functionName === "ownerOf" ? account.address : 0n };
+    await protectEmail(context as never, { mainFrame: () => frame, url: () => origin + "/shop" } as never, origin, wallet, cut,
+      { nonce: 0, pending: async () => 0, chain: chain as never, budget: 0n, rpc: "", diagnostics: emailDiagnostics(), dry: true, caseId, ...(land ? { land } : {}) });
+    let forwarded = 0;
+    await handler({
+      request: () => ({ method: () => "POST", url: () => origin + "/internal/thirdweb-sign", frame: () => frame,
+        resourceType: () => "fetch", isNavigationRequest: () => false, postData: () => JSON.stringify(listing(price).request) }),
+      fetch: async () => { forwarded++; }, fallback: async () => { forwarded++; }, abort: async () => {}, fulfill: async () => {},
+    });
+    assert.equal(forwarded, 0);
+    assert.deepEqual(wallet.signed, []);
+    assert.equal(wallet.wanted.filter(x => x.declined).length, Number(ok));
+    assert.equal(cut.length, Number(!ok));
+  }
+});
+
+test("a LAND sale is signed once, sent as signed and cancelled before the case can pass", async () => {
+  for (const allowed of [true, false]) {
+    const { gate, state, audit, list, allow, cancel } = sale();
+    if (!allowed) await allow();
+    await list();
+    assert.equal(audit.listing?.price, "1");
+    assert.equal(await audit.listing!.state(), "open");
+    await assert.rejects(list(listing("1", 2)), /email-offer-unexpected/);
+    await assert.rejects(allow());
+    await cancel();
+    await assert.rejects(cancel(), /email-call-unexpected/);
+    await assert.rejects(list(listing("1", 2)), /email-offer-unexpected/);
+    await gate.finish();
+    assert.equal(audit.listing, undefined);
+    assert.equal(state.signatures, allowed ? 2 : 3);
+  }
+});
+
+test("a second price is signed only once the chain shows the first listing cancelled", async () => {
+  const { gate, state, audit, list, allow, cancel, wallet, key } = sale("UC-26e");
+  await allow(200_000n, 4_000_000_000n);
+  await list();
+  const second = listing("1.5", 2);
+  await assert.rejects(list(second, "1.5"), /email-offer-unexpected/);
+  const first = wallet.signed[0]!;
+  await cancel(first, false);
+  await assert.rejects(list(second, "1.5"), /email-offer-still-open/);
+  assert.equal(await audit.listing!.state(), "open");
+  // A cancellation read by the signature alone is not this listing's.
+  state.cancelled.add(keccak256(first.signature));
+  await assert.rejects(list(second, "1.5"), /email-offer-still-open/);
+  state.cancelled.add(key({ domain: second.request.typedData.domain, types: TYPES, primaryType: "Trade", message: first.message }));
+  const signatures = state.signatures;
+  await assert.rejects(list(listing("1", 3)), /email-offer-mismatch/);
+  assert.equal(state.signatures, signatures);
+  await list(second, "1.5");
+  assert.equal(audit.listing?.price, "1.5");
+  await assert.rejects(cancel(first));
+  await cancel();
+  await gate.finish();
+  assert.equal(wallet.sent.length, 3);
+});
+
+test("a listing that nobody cancelled fails the end of the case", async () => {
+  const { gate, audit, list } = sale();
+  await list();
+  await assert.rejects(gate.finish(), /email-cancellation-missing/);
+  assert.equal(await audit.listing!.state(), "open");
+});
+
+test("a listing that was bought is told apart from one left open", async () => {
+  for (const end of ["bought", "open"]) {
+    const { gate, state, audit, list, cancel, wallet, key } = sale();
+    await list();
+    await cancel(undefined, false);
+    const { message } = wallet.signed[0]!;
+    if (end === "bought") state.bought.add(key({ domain: listing().request.typedData.domain, types: TYPES, primaryType: "Trade", message }));
+    await assert.rejects(gate.finish(), end === "bought" ? /email-listing-bought/ : /email-offer-still-open/);
+    assert.equal(await audit.listing!.state(), end);
+  }
+});
+
+test("any other term of a LAND sale stops before signing", async () => {
+  const wrong: Record<string, (made: ReturnType<typeof listing>, at: ReturnType<typeof sale>) => unknown> = {
+    name: ({ request: r }) => { r.typedData.domain.name += "other"; },
+    contract: ({ request: r }) => { r.typedData.domain.verifyingContract = SEPOLIA.mana as never; },
+    chain: ({ request: r }) => { r.chainId++; },
+    land: ({ request: r }) => { r.typedData.message.sent[0]!.value = "7"; },
+    "another contract": ({ request: r }) => { r.typedData.message.sent[0]!.contractAddress = SEPOLIA.mana as never; },
+    "two lands": ({ request: r }) => { r.typedData.message.sent.push({ ...r.typedData.message.sent[0]!, value: "7" }); },
+    price: ({ request: r }) => { r.typedData.message.received[0]!.value = "1"; },
+    "no price": ({ request: r }) => { r.typedData.message.received = []; },
+    beneficiary: ({ request: r }) => { r.typedData.message.received[0]!.beneficiary = SEPOLIA.mana.toLowerCase(); },
+    uses: ({ request: r }) => { r.typedData.message.checks.uses = "2"; },
+    salt: ({ request: r }) => { r.typedData.message.checks.salt = zeroHash; },
+    root: ({ request: r }) => { r.typedData.message.checks.allowedRoot = toHex(1, { size: 32 }) as never; },
+    condition: ({ request: r }) => { r.typedData.message.checks.externalChecks = [{}] as never; },
+    later: ({ request: r }) => { r.typedData.message.checks.effective = String(Math.floor(Date.now() / 1000) + 30); },
+    extra: ({ request: r }) => { Object.assign(r.typedData.message, { other: true }); },
+    index: (_, { state }) => { state.index = 1n; },
+    owner: (_, { state }) => { state.owner = SEPOLIA.mana; },
+    fee: (_, { state }) => { state.base = 1_500_000_001n; },
+  };
+  for (const [name, change] of Object.entries(wrong)) {
+    const at = sale();
+    const made = listing();
+    change(made, at);
+    at.wallet.allows = () => {};
+    await assert.rejects(at.gate.offer(made.request, async () => { at.state.signatures++; return "0x01"; }), Error, name);
+    assert.equal(at.state.signatures, 0, name);
+  }
+  const short = sale();
+  short.wallet.allows = () => {};
+  await assert.rejects(short.gate.offer(listing("1", 1, 7).request, async () => { short.state.signatures++; return "0x01"; }), /email-offer-mismatch/);
+  assert.equal(short.state.signatures, 0);
+});
+
+test("only the signed sale reaches the Shop, and the budget keeps every cancellation paid", async () => {
+  const { gate, wallet, state } = sale();
+  const made = listing();
+  wallet.allows = signs("listing", token, "1", SEPOLIA);
+  await gate.offer(made.request, async () => { state.signatures++; return account.signTypedData(made.request.typedData as never); });
+  const body = made.publication(wallet.signed[0]!.signature);
+  for (const change of [{ type: "bid" }, { other: true }, { signature: "0x01" }, { received: [{ ...body.received[0], amount: "1" }] }, { sent: [{ ...body.sent[0], tokenId: "7" }] }])
+    assert.throws(() => gate.publish({ ...body, ...change }));
+  gate.publish(body);
+  for (const [id, cancellations] of [["UC-26d", 1n], ["UC-26e", 2n]] as const) {
+    const short = sale(id, cancellations * cancellation - 1n);
+    await assert.rejects(short.list(), /email-offer-unexpected/);
+    await assert.rejects(short.allow());
+    assert.equal(short.state.signatures, 0);
+    await sale(id, cancellations * cancellation).list();
+    const tight = sale(id, cancellations * cancellation + 200_000n * 4_000_000_000n - 1n);
+    await assert.rejects(tight.allow(), /email-offer-budget/);
+    await assert.rejects(sale(id).allow(200_001n), /email-offer-budget/);
+    await sale(id).allow(200_000n, 4_000_000_000n);
+  }
+});
+
+const periods = [{ days: 1, perDay: "1" }, { days: 7, perDay: "1" }];
+const rental = (days = ["1", "7"]) => {
+  const word = (name: string) => ({ name, type: "uint256" });
+  const expiration = rentalEnds(Date.now());
+  const day = String(parseEther("1"));
+  const typedData = {
+    domain: { name: "Rentals", version: "1", chainId, verifyingContract: SEPOLIA_RENTALS },
+    types: { Listing: [{ name: "signer", type: "address" }, { name: "contractAddress", type: "address" }, word("tokenId"), word("expiration"), { name: "indexes", type: "uint256[3]" },
+      { name: "pricePerDay", type: "uint256[]" }, { name: "maxDays", type: "uint256[]" }, { name: "minDays", type: "uint256[]" }, { name: "target", type: "address" }] },
+    primaryType: "Listing",
+    message: { signer, contractAddress: token.contract, tokenId: token.tokenId, expiration: String(expiration), indexes: ["3", "4", "5"],
+      pricePerDay: days.map(() => day), maxDays: [...days], minDays: [...days], target: zeroAddress as string },
+  };
+  const publication = (signature: Hex) => ({
+    network: "ETHEREUM", chainId, expiration: expiration * 1000, contractAddress: token.contract, tokenId: token.tokenId, nonces: ["3", "4", "5"],
+    periods: days.map(Number).map(n => ({ minDays: n, maxDays: n, pricePerDay: day })), rentalContractAddress: SEPOLIA_RENTALS, signature, target: zeroAddress,
+  });
+  return { request: { kind: "typedData", from: signer, token: "session", typedData, chainId }, publication };
+};
+const rentals = parseAbi(["function claim(address[], uint256[])", "function bumpAssetIndex(address, uint256)", "function bumpSignerIndex()", "function bumpContractIndex()"]);
+
+const rent = (budget = parseEther("0.0016"), caseId = "UC-28d", lag = { ms: 0, every: 0 }, run?: RentalRun) => {
+  const wallet = testnetWallet({ chainId, address: account.address, allowedTo: [SEPOLIA_LAND, SEPOLIA_RENTALS], holds: false });
+  const state = { signatures: 0, nonce: 0, owner: account.address as string, lessor: zeroAddress as string, end: 0n, contract: 3n, signer: 4n, index: 5n, base: 1n, block: 9n, behind: 0, reads: [] as string[] };
+  const chain = {
+    request: async ({ method }: { method: string }) => method === "eth_feeHistory" ? { baseFeePerGas: ["0x1", toHex(state.base)] } : toHex(1_000_000_000n),
+    getBlock: async () => ({ number: ++state.block, timestamp: 1_000n }),
+    readContract: async ({ functionName, blockNumber }: { functionName: string; blockNumber?: bigint }) => {
+      if (blockNumber !== undefined) {
+        assert.equal(blockNumber, state.block);
+        state.reads.push(functionName);
+        if (state.behind) { state.behind--; throw new Error("block not found"); }
+      }
+      return functionName === "ownerOf" ? state.owner : functionName === "getRental" ? [state.lessor, SEPOLIA.mana, state.end]
+      : functionName === "getContractIndex" ? state.contract : functionName === "getSignerIndex" ? state.signer : state.index;
+    },
+    getTransactionReceipt: async ({ hash }: { hash: Hex }) => ({ transactionHash: hash, from: account.address, gasUsed: 2n, effectiveGasPrice: 3n, status: "success" }),
+  };
+  const audit: EmailAudit = { attempts: [] };
+  const gate = guardEmail(wallet, { audit, nonce: 0, budget, chain: chain as never, caseId, land: token.tokenId, pending: async () => state.nonce,
+    mainnets: async () => {}, lag, ...(run ? { rental: run } : {}) });
+  const sign = async (made = rental(caseId === RENT ? ["1"] : undefined)) => {
+    wallet.allows = rentsOut(token, caseId === RENT ? periods.slice(0, 1) : periods);
+    await gate.offer(made.request, async () => { state.signatures++; return account.signTypedData(made.request.typedData as never); });
+    return made.publication(wallet.rentals.at(-1)!.signature!);
+  };
+  const list = async () => gate.publish(await sign());
+  const send = async (to: Hex, data: Hex, gas = 50_000n, fee = 256n) => {
+    const body = { transactionPayload: { type: 2, to, data, nonce: toHex(state.nonce), chainId: toHex(chainId), value: "0x0", gas: toHex(gas), maxFeePerGas: toHex(fee), maxPriorityFeePerGas: "0x1" } };
+    const raw = await account.signTransaction(checkedTransaction(body, state.nonce, budget));
+    await gate.sign(body, async () => { state.signatures++; return raw; });
+    await gate.release(raw, async value => keccak256(value));
+    state.nonce++;
+  };
+  const allow = (gas?: bigint, fee?: bigint, spender: Hex = SEPOLIA_RENTALS) => {
+    wallet.allows = letsSell(SEPOLIA_LAND, true, SEPOLIA_RENTALS, SEPOLIA);
+    return send(SEPOLIA_LAND, encodeFunctionData({ abi: erc721Abi, functionName: "setApprovalForAll", args: [spender, true] }), gas, fee);
+  };
+  const remove = async (id = token.tokenId, gas?: bigint) => {
+    wallet.allows = stopsRenting(token);
+    await send(SEPOLIA_RENTALS, encodeFunctionData({ abi: rentals, functionName: "bumpAssetIndex", args: [SEPOLIA_LAND, BigInt(id)] }), gas);
+  };
+  const claim = async (args: [Hex[], bigint[]] = [[SEPOLIA_LAND], [BigInt(token.tokenId)]], gas?: bigint) => {
+    wallet.allows = claimsBack(token);
+    await send(SEPOLIA_RENTALS, encodeFunctionData({ abi: rentals, functionName: "claim", args }), gas);
+  };
+  return { gate, wallet, state, chain, audit, sign, list, allow, remove, send, claim };
+};
+
+test("a dry rental listing is compared whole, and never forwarded", async () => {
+  for (const [caseId, land, days, ok] of [["UC-28d", "6", ["1", "7"], true], ["UC-28e", "6", ["1", "7"], true], ["UC-28d", "7", ["1", "7"], false], ["UC-28d", undefined, ["1", "7"], false], ["UC-28d", "6", ["1", "8"], false]] as const) {
+    const wallet = testnetWallet({ chainId, address: account.address, allowedTo: [SEPOLIA_RENTALS], holds: true });
+    wallet.allows = () => {};
+    const { request } = rental();
+    request.typedData.message.maxDays = [...days];
+    const frame = {};
+    let handler!: (route: unknown) => Promise<void>;
+    const context = { route: async (_: string, f: typeof handler) => { handler = f; } };
+    const cut: string[] = [];
+    const indexes: Record<string, unknown> = { ownerOf: account.address, getContractIndex: 3n, getSignerIndex: 4n, getAssetIndex: 5n };
+    await protectEmail(context as never, { mainFrame: () => frame, url: () => origin + "/shop" } as never, origin, wallet, cut,
+      { nonce: 0, pending: async () => 0, chain: { readContract: async ({ functionName }: { functionName: string }) => indexes[functionName] } as never, budget: 0n, rpc: "", diagnostics: emailDiagnostics(), dry: true, caseId, ...(land ? { land } : {}) });
+    let forwarded = 0;
+    await handler({
+      request: () => ({ method: () => "POST", url: () => origin + "/internal/thirdweb-sign", frame: () => frame,
+        resourceType: () => "fetch", isNavigationRequest: () => false, postData: () => JSON.stringify(request) }),
+      fetch: async () => { forwarded++; }, fallback: async () => { forwarded++; }, abort: async () => {}, fulfill: async () => {},
+    });
+    assert.equal(forwarded, 0);
+    assert.deepEqual(wallet.rentals, []);
+    assert.equal(wallet.wanted.filter(x => x.declined).length, Number(ok));
+    assert.equal(cut.length, Number(!ok));
+  }
+});
+
+test("a rental is listed once and taken down by this LAND's own call before the case can pass", async () => {
+  for (const caseId of ["UC-28d", "UC-28e"]) for (const allowed of [true, false]) {
+    const { gate, state, audit, list, allow, remove, wallet } = rent(undefined, caseId);
+    await assert.rejects(remove(), /email-call-unexpected/);
+    await assert.rejects(allow(undefined, undefined, SEPOLIA.marketplace));
+    if (!allowed) await allow(200_000n, 4_000_000_000n);
+    await list();
+    assert.equal(audit.listing?.rent, true);
+    assert.equal(await audit.listing!.state(), "open");
+    await assert.rejects(list(), /email-offer-unexpected/);
+    await assert.rejects(allow());
+    await assert.rejects(gate.finish(), /email-cancellation-missing/);
+    assert.equal(state.signatures, allowed ? 1 : 2);
+    assert.equal(wallet.rentals.length, 1);
+  }
+  for (const allowed of [true, false]) {
+    const { gate, state, audit, list, allow, remove, send, wallet } = rent();
+    if (!allowed) await allow();
+    await list();
+    const before = state.signatures;
+    await assert.rejects(remove("7"));
+    for (const functionName of ["bumpSignerIndex", "bumpContractIndex"] as const) {
+      wallet.allows = () => {};
+      const body = { transactionPayload: { type: 2, to: SEPOLIA_RENTALS, data: encodeFunctionData({ abi: rentals, functionName }), nonce: toHex(state.nonce), chainId: toHex(chainId), value: "0x0",
+        gas: "0x10000", maxFeePerGas: "0x100", maxPriorityFeePerGas: "0x1" } };
+      await assert.rejects(gate.sign(body, async () => { state.signatures++; return "0x01"; }), /not found on ABI/, functionName);
+    }
+    wallet.allows = () => {};
+    await assert.rejects(send(SEPOLIA_LAND, encodeFunctionData({ abi: erc721Abi, functionName: "setApprovalForAll", args: [SEPOLIA_RENTALS, false] })), /email-call-unexpected/);
+    await assert.rejects(remove(undefined, 200_001n), /email-offer-budget/);
+    assert.equal(state.signatures, before);
+    await remove();
+    state.index++;
+    await assert.rejects(remove(), /email-call-unexpected/);
+    await gate.finish();
+    assert.equal(audit.listing, undefined);
+  }
+});
+
+test("a rented LAND is told apart from a listing taken down, although both raise the index", async () => {
+  for (const [end, change] of [
+    ["open", {}], ["rented", { owner: SEPOLIA_RENTALS, index: 6n }], ["rented", { owner: SEPOLIA_RENTALS }], ["rented", { lessor: account.address, end: 1_001n, index: 6n }],
+    ["cancelled", { lessor: account.address, end: 1_000n, index: 6n }], ["cancelled", { lessor: SEPOLIA.mana, end: 1_001n, index: 6n }],
+    ["unknown", { owner: SEPOLIA.mana, index: 6n }], ["unknown", { index: 4n }],
+  ] as const) {
+    const { gate, state, audit, list, remove } = rent();
+    await list();
+    await remove();
+    Object.assign(state, change);
+    const { listing } = audit;
+    if (end === "unknown") await assert.rejects(listing!.state(), /email-sale-owner/);
+    else assert.equal(await listing!.state(), end);
+    if (end === "cancelled") await gate.finish();
+    else await assert.rejects(gate.finish(), { open: /email-offer-still-open/, rented: /email-listing-rented/, unknown: /email-sale-owner/ }[end]);
+  }
+});
+
+test("the end of a rental is read at one block, and waits for a node that doesn't have it yet", async () => {
+  const removed = async (lag?: { ms: number; every: number }) => {
+    const at = rent(undefined, undefined, lag);
+    await at.list();
+    await at.remove();
+    return at;
+  };
+  const { gate, state } = await removed({ ms: 5_000, every: 0 });
+  state.index++;
+  state.behind = 1;
+  await gate.finish();
+  assert.deepEqual(state.reads.toSorted(), ["getAssetIndex", "getAssetIndex", "getRental", "getRental", "ownerOf", "ownerOf"]);
+  for (const [change, reason] of [[{ owner: SEPOLIA.mana }, /email-sale-owner/], [{ owner: SEPOLIA_RENTALS }, /email-listing-rented/]] as const) {
+    const at = await removed({ ms: 5_000, every: 0 });
+    Object.assign(at.state, change);
+    await assert.rejects(at.gate.finish(), reason);
+    assert.equal(at.state.reads.length, 3);
+  }
+  const late = await removed();
+  late.state.behind = 99;
+  await assert.rejects(late.gate.finish(), /block not found/);
+});
+
+test("any other term of a rental stops before signing", async () => {
+  type Made = ReturnType<typeof rental>;
+  const m = (change: (message: Made["request"]["typedData"]["message"]) => unknown) => ({ request }: Made) => { change(request.typedData.message); };
+  const wrong: Record<string, (made: Made, at: ReturnType<typeof rent>) => unknown> = {
+    name: ({ request: r }) => { r.typedData.domain.name = "Other"; },
+    contract: ({ request: r }) => { r.typedData.domain.verifyingContract = SEPOLIA.marketplace as never; },
+    chain: ({ request: r }) => { r.chainId++; },
+    type: ({ request: r }) => { r.typedData.types.Listing.reverse(); },
+    land: m(x => { x.tokenId = "7"; }), "another contract": m(x => { x.contractAddress = SEPOLIA.mana as never; }), signer: m(x => { x.signer = SEPOLIA.mana.toLowerCase() as never; }),
+    price: m(x => { x.pricePerDay[1] = "1"; }), "a third period": m(x => { x.pricePerDay.push("1"); x.minDays.push("9"); x.maxDays.push("9"); }),
+    "an open period": m(x => { x.minDays[1] = "2"; }), order: m(x => { x.minDays.reverse(); x.maxDays.reverse(); }), "one period": m(x => { x.pricePerDay.pop(); x.minDays.pop(); x.maxDays.pop(); }),
+    "one tenant": m(x => { x.target = SEPOLIA.mana; }), expiry: m(x => { x.expiration = String(Number(x.expiration) + 86_400); }),
+    "no indexes": m(x => { delete (x as { indexes?: unknown }).indexes; }), "two indexes": m(x => { x.indexes.pop(); }), extra: m(x => { Object.assign(x, { other: true }); }),
+    "contract index": (_, { state }) => { state.contract++; }, "signer index": (_, { state }) => { state.signer++; }, "asset index": (_, { state }) => { state.index++; },
+    owner: (_, { state }) => { state.owner = SEPOLIA_RENTALS; }, fee: (_, { state }) => { state.base = 1_500_000_001n; },
+  };
+  for (const [name, change] of Object.entries(wrong)) {
+    const at = rent();
+    const made = rental();
+    change(made, at);
+    at.wallet.allows = () => {};
+    await assert.rejects(at.gate.offer(made.request, async () => { at.state.signatures++; return "0x01"; }), Error, name);
+    assert.equal(at.state.signatures, 0, name);
+  }
+  // A sale's typed data is not a rental's, and the other way round.
+  for (const at of [rent(), sale()]) {
+    at.wallet.allows = () => {};
+    await assert.rejects(at.gate.offer(("remove" in at ? listing() : rental()).request, async () => { at.state.signatures++; return "0x01"; }));
+    assert.equal(at.state.signatures, 0);
+  }
+});
+
+test("only the signed rental reaches the Shop, and the budget keeps its removal paid", async () => {
+  const { gate, sign } = rent();
+  const body = await sign();
+  for (const change of [{ other: true }, { signature: "0x01" }, { target: SEPOLIA.mana }, { nonces: ["3", "4", "6"] }, { tokenId: "7" }, { rentalContractAddress: SEPOLIA.marketplace },
+    { expiration: body.expiration + 1 }, { periods: body.periods.slice(1) }, { periods: [{ ...body.periods[0], pricePerDay: "1" }, body.periods[1]] }])
+    assert.throws(() => gate.publish({ ...body, ...change }));
+  gate.publish(body);
+  assert.throws(() => gate.publish(body));
+  const short = rent(cancellation - 1n);
+  await assert.rejects(short.list(), /email-offer-unexpected/);
+  assert.equal(short.state.signatures, 0);
+  await rent(cancellation).list();
+  await assert.rejects(rent(cancellation + 200_000n * 4_000_000_000n - 1n).allow(), /email-offer-budget/);
+  await assert.rejects(rent().allow(200_001n), /email-offer-budget/);
+});
+
+/** B's side of the rent: its wallet, and what the chain says once it paid. */
+const taken = (at: ReturnType<typeof rent>, run: RentalRun, change: { tenant?: Hex; end?: bigint; sends?: boolean } = {}) => {
+  const b = { address: change.tenant ?? SEPOLIA.marketplace, sent: [] as Hex[], submissions: 0, lost: 0 };
+  const hash = keccak256("0x0b");
+  run.watch(b as never);
+  run.asked();
+  if (change.sends === false) return;
+  b.submissions++;
+  b.sent.push(hash);
+  const transfer = (to: Hex, value: bigint) => ({ address: SEPOLIA.mana, data: encodeAbiParameters([{ type: "uint256" }], [value]),
+    topics: encodeEventTopics({ abi: erc20Abi, eventName: "Transfer", args: { from: SEPOLIA.marketplace as Hex, to } }) });
+  const mine = at.chain.getTransactionReceipt;
+  const reads: Record<string, unknown> = { ownerOf: SEPOLIA_RENTALS, updateOperator: SEPOLIA.marketplace, getRental: [account.address, SEPOLIA.marketplace, change.end ?? 87_400n], getFee: 25_000n, getFeeCollector: SEPOLIA.mana, allowance: 0n };
+  Object.assign(at.chain, {
+    getTransactionReceipt: async (q: { hash: Hex }) => q.hash === hash ? { status: "success", from: SEPOLIA.marketplace, to: SEPOLIA_RENTALS, blockNumber: 30n, logs: [transfer(account.address, parseEther("0.975")), transfer(SEPOLIA.mana as Hex, parseEther("0.025"))] } : mine(q),
+    readContract: async ({ functionName }: { functionName: string }) => reads[functionName],
+  });
+};
+
+test("the rent of UC-30c is listed for one day only, and ends with B's rental or with its removal", async () => {
+  const start = async () => {
+    const run = rentalRun();
+    const at = rent(undefined, RENT, undefined, run);
+    await at.list();
+    return { at, run };
+  };
+  const week = rent(undefined, RENT, undefined, rentalRun());
+  await assert.rejects(week.sign(rental()));
+  assert.equal(week.state.signatures, 0);
+  const passes = await start();
+  assert.ok(passes.at.audit.listing);
+  taken(passes.at, passes.run);
+  await passes.at.gate.finish();
+  assert.equal(passes.at.audit.listing, undefined);
+  for (const [change, why] of [[{ end: 87_401n }, /email-rent-end/], [{ tenant: SEPOLIA.mana as Hex }, /email-rent-failed/], [{ sends: false }, /email-cancellation-missing/]] as const) {
+    const { at, run } = await start();
+    taken(at, run, change);
+    await assert.rejects(at.gate.finish(), why);
+    assert.ok(at.audit.listing);
+  }
+  const unrented = await start();
+  await unrented.at.remove();
+  unrented.at.state.index++;
+  await unrented.at.gate.finish();
+  // B's rent was sent and came to nothing: the removal ends it. If B does hold the LAND, the removal is no good end.
+  const failed = await start();
+  await failed.at.remove();
+  failed.run.watch({ address: SEPOLIA.marketplace, sent: [], submissions: 0, lost: 0 } as never);
+  failed.run.asked();
+  failed.run.watch({ address: SEPOLIA.marketplace, sent: [], submissions: 1, lost: 0 } as never);
+  failed.at.state.index++;
+  await failed.at.gate.finish();
+  const both = await start();
+  await both.at.remove();
+  taken(both.at, both.run);
+  await assert.rejects(both.at.gate.finish(), /email-listing-rented/);
+});
+
+test("the claim of UC-30c sends one claim of exactly this LAND, and nothing else", async () => {
+  const start = () => rent(parseEther("0.0026"), CLAIM, undefined, rentalRun("00000000-0000-4000-8000-000000000001"));
+  for (const go of [(at: ReturnType<typeof start>) => at.claim([[SEPOLIA_LAND], [7n]]), at => at.claim([[SEPOLIA_LAND, SEPOLIA_LAND], [6n, 6n]]), at => at.claim([[SEPOLIA.mana as Hex], [6n]]), at => at.claim([[], []]),
+    at => at.remove(), at => at.allow(), at => at.sign()] as ((at: ReturnType<typeof start>) => Promise<unknown>)[]) {
+    const at = start();
+    await assert.rejects(go(at));
+    assert.equal(at.state.signatures, 0);
+  }
+  await assert.rejects(start().claim(undefined, 650_001n), /email-payment-gas/);
+  const at = start();
+  await at.claim(undefined, 650_000n);
+  await assert.rejects(at.claim(), /email-call-unexpected/);
+  await at.gate.finish();
+});
+
+test("the page may ask about its rental listing again only once the run has sent its removal", async t => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  const open = async (caseId = "UC-28d", answer: object = { ok: true, data: { id } }) => {
+    const wallet = testnetWallet({ chainId, address: account.address, allowedTo: [SEPOLIA_LAND, SEPOLIA_RENTALS], holds: false });
+    const frame = {};
+    let handler!: (route: unknown) => Promise<void>;
+    const context = { route: async (_: string, f: typeof handler) => { handler = f; } };
+    const cut: string[] = [];
+    const audit: EmailAudit = { attempts: [] };
+    const values: Record<string, unknown> = { ownerOf: account.address, getContractIndex: 3n, getSignerIndex: 4n, getAssetIndex: 5n };
+    const chain = {
+      request: async ({ method }: { method: string }) => method === "eth_feeHistory" ? { baseFeePerGas: ["0x1", "0x1"] } : toHex(1_000_000_000n),
+      readContract: async ({ functionName }: { functionName: string }) => values[functionName],
+      getTransactionReceipt: async ({ hash }: { hash: Hex }) => ({ transactionHash: hash, from: account.address, gasUsed: 2n, effectiveGasPrice: 3n, status: "success" }),
+    };
+    await protectEmail(context as never, { mainFrame: () => frame, url: () => origin + "/shop" } as never, origin, wallet, cut,
+      { audit, nonce: 0, pending: async () => 0, mainnets: async () => {}, chain: chain as never, budget: parseEther("0.0016"), rpc: "https://node.example", caseId, land: token.tokenId, ...(caseId === CLAIM ? { rental: rentalRun(id) } : {}) });
+    const ask = async (method: string, url: string, body?: unknown, reply?: unknown) => {
+      const seen = { sent: [] as unknown[], aborted: 0, fulfilled: 0 };
+      await handler({
+        request: () => ({ method: () => method, url: () => url, frame: () => frame, resourceType: () => "fetch", isNavigationRequest: () => false,
+          postData: () => body === undefined ? null : JSON.stringify(body), headers: () => ({}), allHeaders: async () => ({ authorization: "Bearer embedded-wallet-token:unit", "x-client-id": "unit" }) }),
+        fetch: async (options: unknown) => { seen.sent.push(options); return { ok: () => true, status: () => 200, headers: () => ({}), json: async () => reply }; },
+        fallback: async () => { seen.sent.push("fallback"); }, abort: async () => { seen.aborted++; }, fulfill: async () => { seen.fulfilled++; },
+      });
+      return seen;
+    };
+    const made = rental();
+    const list = async () => {
+      wallet.allows = rentsOut(token, periods);
+      const signature = await account.signTypedData(made.request.typedData as never);
+      assert.equal((await ask("POST", origin + "/internal/thirdweb-sign", made.request, { signature })).fulfilled, 1);
+      assert.equal((await ask("POST", origin + "/shop-api/v1/rentals-listings", made.publication(signature), answer)).fulfilled, 1);
+    };
+    const patch = (of = id, body?: unknown, query = "") => ask("PATCH", `${origin}/shop-api/v1/rentals-listings/${of}${query}`, body, {});
+    const remove = async (answered = true) => {
+      const claims = caseId === CLAIM;
+      wallet.allows = claims ? claimsBack(token) : stopsRenting(token);
+      const enclave = "https://embedded-wallet.thirdweb.com/api/";
+      await ask("GET", enclave + "2024-05-05/accounts", undefined, { wallets: [{ type: "enclave", address: account.address }] });
+      const body = { transactionPayload: { type: 2, to: SEPOLIA_RENTALS, data: claims ? encodeFunctionData({ abi: rentals, functionName: "claim", args: [[SEPOLIA_LAND], [6n]] }) : encodeFunctionData({ abi: rentals, functionName: "bumpAssetIndex", args: [SEPOLIA_LAND, 6n] }), nonce: "0x0",
+        chainId: toHex(chainId), value: "0x0", gas: "0x10000", maxFeePerGas: "0x100", maxPriorityFeePerGas: "0x1" } };
+      const raw = await account.signTransaction(checkedTransaction(body, 0, parseEther("0.0016")));
+      assert.equal((await ask("POST", enclave + "v1/enclave-wallet/sign-transaction", body, { signature: raw })).fulfilled, 1);
+      if (!answered) return;
+      const node = t.mock.method(globalThis, "fetch", async () => Response.json({ jsonrpc: "2.0", id: 1, result: keccak256(raw) }));
+      assert.equal((await ask("POST", "https://rpc.decentraland.org/sepolia", { jsonrpc: "2.0", id: 1, method: "eth_sendRawTransaction", params: [raw] })).fulfilled, 1);
+      node.mock.restore();
+    };
+    return { cut, audit, list, patch, remove };
+  };
+  const passes = await open();
+  await passes.list();
+  assert.equal(passes.audit.listing?.id, id);
+  await passes.remove();
+  for (let i = 0; i < 2; i++) {
+    const { sent, fulfilled } = await passes.patch();
+    assert.equal(fulfilled, 1);
+    assert.deepEqual(sent, [{ maxRedirects: 0, maxRetries: 0 }]);
+  }
+  assert.deepEqual(passes.cut, []);
+  const other = id.replace(/1$/, "2");
+  for (const [what, args, when, answer] of [
+    ["before the listing", [], "nothing"], ["while it is open", [], "listed"], ["signed but not sent", [], "signed"], ["another listing", [other], "removed"],
+    ["with a body", [id, { status: "open" }], "removed"], ["with a query", [id, undefined, "?a=1"], "removed"], ["not an ID", ["all"], "removed"],
+    ["an ID the Shop never gave", [], "removed", { ok: true }], ["another path", [id + "/x"], "removed"],
+  ] as [string, Parameters<typeof passes.patch>, string, object?][]) {
+    const at = await open("UC-28e", answer);
+    if (when !== "nothing") await at.list();
+    if (when === "signed" || when === "removed") await at.remove(when === "removed");
+    assert.deepEqual(at.cut, [], what);
+    const { sent, aborted } = await at.patch(...args);
+    assert.deepEqual([sent, aborted, at.cut.length], [[], 1, 1], what);
+  }
+  const claimed = await open(CLAIM);
+  await claimed.remove();
+  assert.equal((await claimed.patch()).fulfilled, 1);
+  assert.deepEqual(claimed.cut, []);
+  for (const [args, when] of [[[], "nothing"], [[], "signed"], [[other], "sent"], [[id, { status: "open" }], "sent"], [[id, undefined, "?a=1"], "sent"]] as [Parameters<typeof passes.patch>, string][]) {
+    const at = await open(CLAIM);
+    if (when !== "nothing") await at.remove(when === "sent");
+    assert.deepEqual(at.cut, []);
+    assert.deepEqual([(await at.patch(...args)).sent, at.cut.length], [[], 1]);
+  }
+  for (const caseId of ["UC-26d", "UC-27d"]) {
+    const at = await open(caseId);
+    assert.deepEqual([(await at.patch()).sent, at.cut], [[], ["email-denied-deny"]]);
+  }
+});
+
+test("a rental is sent with the last byte that the page gives its signature, and with nothing else changed", async () => {
+  const ends = (signature: Hex, v: string) => (signature.slice(0, -2) + v) as Hex;
+  const seen = new Set<string>();
+  // Each index gives another signature, until both endings have come up.
+  for (let index = 3; seen.size < 2; index++) {
+    const made = rental();
+    made.request.typedData.message.indexes[0] = String(index);
+    const raw = await account.signTypedData(made.request.typedData as never);
+    const full = raw.slice(-2);
+    if (seen.has(full)) continue;
+    seen.add(full);
+    const [short, opposite] = full === "1b" ? ["00", "1c"] : ["01", "1b"];
+    for (const signed of [ends(raw, short), raw]) {
+      const { gate, wallet, state } = rent();
+      state.contract = BigInt(index);
+      wallet.allows = rentsOut(token, periods);
+      await gate.offer(made.request, async () => signed);
+      const post = (signature: Hex) => gate.publish({ ...made.publication(signature), nonces: [String(index), "4", "5"] });
+      for (const wrong of [ends(raw, opposite), ends(raw, short), ("0x" + (raw[2] === "0" ? "1" : "0") + raw.slice(3)) as Hex]) assert.throws(() => post(wrong), /email-offer-mismatch/);
+      post(raw);
+    }
+  }
+});
+
 test("the next nonce cannot authorize a second payment for the same offer", async () => {
   const { gate, wallet, state, approve } = setup();
   wallet.allows = () => {};

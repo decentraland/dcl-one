@@ -581,6 +581,27 @@ async function resolveProfile(o, peer) {
   };
 }
 
+// A testnet collection can be published on the Shop's node before the testnet peer has it.
+// Keep the avatar on its usual peer and supply just the missing item from this origin.
+async function describeShopItem(o, peer, urns) {
+  const described = await describe(peer, urns);
+  const urn = urns[0];
+  if (o.mode !== 'marketplace' || o.env !== 'dev' || o.peerUrl || urns.length !== 1 ||
+      o.blob || o.blobs?.length || o.urls?.length || o.base64s?.length ||
+      !/^urn:decentraland:amoy:collections-v2:0x[0-9a-f]{40}:[0-9]+$/i.test(urn) ||
+      described.has(urn.toLowerCase())) return { described };
+  const local = await describe(location.origin, urns);
+  const entity = local.get(urn.toLowerCase())?.entity;
+  if (!['wearable', 'emote'].includes(entity?.type) || !entity.metadata ||
+      !Array.isArray(entity.content) || !entity.content.length ||
+      !entity.content.every((entry) => entry?.file && /^[a-z0-9]+$/i.test(entry.hash ?? ''))) {
+    // A card can keep the thumbnail instead of showing an unrelated outfit.
+    if (window.frameElement?.hasAttribute('data-preview-card')) throw new Error('Shop item unavailable');
+    return { described };
+  }
+  return { described: local, localItem: { urn, entity } };
+}
+
 async function resolveOutfit(o) {
   const peer = o.peerUrl || (o.env === 'dev' ? PEER.dev : PEER.prod);
   if (modeOf(o) === 'builder') return resolveBuilder(o, peer);
@@ -594,9 +615,9 @@ async function resolveOutfit(o) {
   // guest pick and earlier framing. Embeds without a mode keep their defaults.
   const marketplace = o.mode === 'marketplace';
   if (marketplace) outfit.marketplace = true;
-  const [avatar, described] = await Promise.all([
+  const [avatar, { described, localItem }] = await Promise.all([
     o.profile ? fetchProfile(peer, o.profile, { marketplace }) : null,
-    describe(peer, urns),
+    describeShopItem(o, peer, urns),
   ]);
   mark('metadata');
   if (avatar) {
@@ -641,7 +662,7 @@ async function resolveOutfit(o) {
   // the emote is the previewed item, whose model failing is an `error`, only by the same rule as a
   // wearable; among other named items it is a piece of an outfit
   const emoteOwn = !!itemEmote && ownItems(own, named, items).includes(itemEmote);
-  return { outfit, itemEmote, emoteOwn, solo, locked };
+  return { outfit, itemEmote, emoteOwn, solo, locked, localItem };
 }
 
 // an emote option: an item's urn, a base emote name, or nothing playable (idle). A named default
@@ -828,7 +849,14 @@ async function apply(prepared) {
     state.loadSent = false;
     state.heldEvents = [];
     ui.loading(true, o);
-    const { outfit, itemEmote, emoteOwn, solo, locked } = await (prepared ?? resolveOutfit(o));
+    const { outfit, itemEmote, emoteOwn, solo, locked, localItem } = await (prepared ?? resolveOutfit(o));
+    // The lookup can finish before the module starts. Register only the scene we actually apply.
+    if (localItem) {
+      const { urn, entity } = localItem;
+      const files = Object.fromEntries(entity.content.map(({ file, hash }) =>
+        [file, `${location.origin}/content/contents/${encodeURIComponent(hash)}`]));
+      registerCollectible(entity.type, urn, entity.metadata, files);
+    }
     state.itemEmote = itemEmote;
     state.solo = solo;
     state.locked = locked;

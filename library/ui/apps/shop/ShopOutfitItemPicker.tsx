@@ -1,9 +1,9 @@
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 
 import { Button } from '../../components/Button/Button'
 import { Chip } from '../../components/Chip/Chip'
 import { SearchBar } from '../../components/SearchBar/SearchBar'
-import { ShopCard, ShopCardSkeleton } from '../../components/ShopCard/ShopCard'
+import { ShopCard, ShopCardSkeleton, type ShopCardProps } from '../../components/ShopCard/ShopCard'
 import { GeneralSearch } from '../../foundations/icons/general'
 import styles from './ShopOutfitItemPicker.module.css'
 
@@ -15,6 +15,7 @@ type Choice = {
   price: ReactNode
   selected: boolean
   disabled: boolean
+  renderCard?: (props: ShopCardProps) => ReactNode
   onSelect: () => void
 }
 
@@ -80,19 +81,23 @@ export function ShopOutfitItemPicker({
         <p>No results</p>
       ) : (
         <div className={styles.grid}>
-          {choices.map((choice) => (
-            <ShopCard
-              key={choice.key}
-              variant="catalogue"
-              name={choice.name}
-              price={choice.price}
-              image={choice.image}
-              selected={choice.selected}
-              selectDisabled={choice.disabled}
-              onSelect={choice.onSelect}
-              selectTestId="outfit-picker-item"
-            />
-          ))}
+          {choices.map((choice) => {
+            const props: ShopCardProps = {
+              variant: 'catalogue',
+              name: choice.name,
+              price: choice.price,
+              image: choice.image,
+              selected: choice.selected,
+              selectDisabled: choice.disabled,
+              onSelect: choice.onSelect,
+              selectTestId: 'outfit-picker-item'
+            }
+            return (
+              <Fragment key={choice.key}>
+                {choice.renderCard ? choice.renderCard(props) : <ShopCard {...props} />}
+              </Fragment>
+            )
+          })}
         </div>
       )}
       {hasMore && (

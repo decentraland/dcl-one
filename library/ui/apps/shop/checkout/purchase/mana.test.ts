@@ -88,7 +88,7 @@ describe("a split's dispatch, and the bytes it leaves as", () => {
       return r.relay.fetchImpl(...args);
     }) as typeof fetch;
     const done = buyMintWithCreditsAndMana(
-      { ...r.ctx, provider: wallet, fetchImpl, ...over },
+      { ...r.ctx, provider: wallet, payFee: async () => wallet, fetchImpl, ...over },
       {
         mint,
         credits: [credit],
@@ -244,7 +244,7 @@ describe("the MANA a rail lets a contract pull", () => {
     expect(relay.posts).toHaveLength(0);
   });
 
-  it("control: the same refusal on an ordinary rail approves from the wallet, in full", async () => {
+  it("control: the same refusal on an ordinary rail approves from the wallet, in full, once its owner chose to pay the fee", async () => {
     const { ctx, chain, relay } = rail();
     relay.state.mode = "refuse";
     let n = 0;
@@ -255,7 +255,10 @@ describe("the MANA a rail lets a contract pull", () => {
         return hash;
       },
     });
+    relay.state.refuseStatus = 503;
     await buyMintWithMana({ ...ctx, provider: wallet }, { mint }).catch(() => null);
+    expect(wallet.sent).toEqual([]);
+    await buyMintWithMana({ ...ctx, provider: wallet, payFee: async () => wallet }, { mint }).catch(() => null);
     expect(wallet.sent.map((tx) => tx.to.toLowerCase())).toContain(requireContracts(CHAIN.POLYGON).mana.address.toLowerCase());
   });
 

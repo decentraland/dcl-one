@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseEther } from "viem";
-import { capAmoy, MAX_GWEI } from "./fees.mts";
+import { capGas, MAX_GWEI } from "./fees.mts";
 import { dearNow, lines, modeOf, tooDear, turns, whyStop } from "./mode.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 
@@ -55,8 +55,8 @@ describe("tooDear", () => {
 describe("dearNow", () => {
   const at = (gwei: string) => ({ getBlock: async () => ({ baseFeePerGas: parseEther(gwei, "gwei") }), estimateMaxPriorityFeePerGas: async () => parseEther("30", "gwei") });
   it("goes by the limit of the testnet that it asks", async (t) => {
-    t.after(() => capAmoy(MAX_GWEI));
-    capAmoy(100);
+    t.after(() => capGas(MAX_GWEI));
+    capGas(100);
     assert.deepEqual([await dearNow(AMOY, at("70")), await dearNow(SEPOLIA, at("70"))], [null, "Sepolia's gas is at 100.0 gwei, over the limit of 10 gwei"]);
     assert.equal(await dearNow(AMOY, at("71")), "Amoy's gas is at 101.0 gwei, over the limit of 100 gwei");
   });

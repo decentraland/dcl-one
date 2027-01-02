@@ -12,10 +12,13 @@ export const SEPOLIA_MAX_GWEI = 10;
 const LEAST_TIP: Record<number, bigint> = { [polygonAmoy.id]: parseGwei("30"), [sepolia.id]: 0n };
 /** The most that a transaction offers on each testnet, in wei. */
 const most: Record<number, bigint> = { [polygonAmoy.id]: parseGwei(String(MAX_GWEI)), [sepolia.id]: parseGwei(String(SEPOLIA_MAX_GWEI)) };
-/** Sets Amoy's limit, for every transaction that this program sends from then on. */
-export const capAmoy = (gwei: number): void => void (most[polygonAmoy.id] = parseGwei(String(gwei)));
+/** Sets the limit for every transaction that this program sends from then on. Sepolia's only goes down with it. */
+export const capGas = (gwei: number): void => {
+  most[polygonAmoy.id] = parseGwei(String(gwei));
+  most[sepolia.id] = parseGwei(String(Math.min(gwei, SEPOLIA_MAX_GWEI)));
+};
 /** A dedicated mask batch reserves 400,000 gas at this price for cleanup. */
-export const capMaskFees = (): void => void (most[sepolia.id] = parseGwei("1"));
+export const capMaskFees = (): void => void (most[sepolia.id] = parseGwei(String(Math.min(1, gweiLimit(sepolia.id)))));
 /** The limit on a testnet now, in gwei. */
 export const gweiLimit = (chainId: number): number => Number(formatGwei(most[chainId]!));
 

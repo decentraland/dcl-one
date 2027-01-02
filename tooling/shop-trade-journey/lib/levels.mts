@@ -17,7 +17,7 @@ export const FLOWS = {
   permissions: "UC-21",
   creator: "UC-22 UC-23 UC-24",
   notifications: "UC-34",
-  world: "IW-01 IW-02 IW-03 IW-04 IW-05 IW-06 IW-07 IW-11 IW-16 IW-19 IW-20 IW-21 IW-22",
+  world: "IW-01 IW-02 IW-03 IW-04 IW-05 IW-06 IW-07 IW-11 IW-12 IW-16 IW-19 IW-20 IW-21 IW-22",
 } as const;
 
 /** How much each level goes through. Every level has the ones before it too, and `full` is all of them. */
@@ -27,7 +27,7 @@ const ADDS: Record<Exclude<Tier, "full">, string> = {
   // A few that prove that the site works from end to end.
   smoke: "UC-01a UC-01h UC-11b UC-18a UC-20a UC-25a UC-34a UC-35a IW-01",
   // The main path of each flow, for each account that has it.
-  happy: `IW-02 IW-03 IW-04 IW-05 IW-11 IW-16 IW-19 IW-21 IW-22 UC-01i UC-02a UC-02b UC-03a UC-04b UC-04e UC-07b UC-07e UC-07h UC-07m UC-09b UC-09c UC-09f UC-10a UC-11g UC-13a UC-13f UC-14a UC-14c
+  happy: `IW-02 IW-03 IW-04 IW-05 IW-11 IW-12 IW-16 IW-19 IW-21 IW-22 UC-01i UC-02a UC-02b UC-03a UC-04b UC-04e UC-07b UC-07e UC-07h UC-07m UC-09b UC-09c UC-09f UC-10a UC-11g UC-13a UC-13f UC-14a UC-14c
     UC-15a UC-15c UC-16a UC-16h UC-17a UC-17c UC-18c UC-20e UC-21a UC-21f UC-21g UC-21h UC-22a UC-22c UC-22d UC-23a UC-23b UC-24a UC-24b
     UC-25b UC-25j UC-26a UC-26b UC-26c UC-26d UC-27a UC-27b UC-27c UC-27d UC-28a UC-28b UC-28c UC-28d UC-29a UC-29f UC-30a UC-30c
     UC-31a UC-31c UC-32a UC-32b UC-32g UC-33a UC-33c UC-33d UC-35b UC-35e UC-36a UC-36c UC-37a UC-39a UC-40a UC-41a UC-42a`,
@@ -37,7 +37,7 @@ const ADDS: Record<Exclude<Tier, "full">, string> = {
     UC-11k UC-11l UC-11m UC-11n UC-15e UC-15f UC-17d UC-17e UC-18f UC-18g UC-18h UC-18i UC-18j UC-20h UC-20i UC-20j UC-21i UC-23d
     UC-11q UC-11r UC-13h UC-15h UC-15i UC-15j UC-16l UC-17g UC-20v UC-20w UC-20x UC-20y UC-20z
     UC-11o UC-11p UC-15g UC-16j UC-17f UC-18l UC-18m UC-18n UC-20k UC-20l UC-20m UC-20n UC-20o UC-20p UC-20q UC-21j UC-20r UC-20s UC-20t UC-20u UC-16k
-    UC-01b UC-01c UC-01d UC-01e UC-01f UC-01g UC-01j UC-02d UC-02e UC-03b UC-04c UC-04d UC-05d UC-05f UC-06a UC-06b UC-06c UC-07a
+    UC-01b UC-01c UC-01d UC-01e UC-01f UC-01g UC-01j UC-02d UC-02e UC-02f UC-03b UC-04c UC-04d UC-05d UC-05f UC-06a UC-06b UC-06c UC-07a
     UC-07d UC-07f UC-07g UC-08a UC-08b UC-08c UC-09d UC-09e UC-11a UC-11c UC-11e UC-11f UC-12a UC-12c UC-12d UC-12e UC-12f UC-13b UC-13d UC-13e
     UC-14b UC-15b UC-16b UC-16d UC-16e UC-17b UC-18b UC-19a UC-19b UC-19c UC-19d UC-19e UC-20b UC-20c UC-20d UC-21c UC-21d
     UC-25c UC-25d UC-25e UC-25f UC-25g UC-25k UC-29b UC-29c UC-29e UC-30b UC-31b UC-32c UC-33b UC-35c UC-35d UC-36b UC-37c UC-38a UC-39b UC-41b UC-41c UC-42b

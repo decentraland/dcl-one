@@ -15,8 +15,10 @@
 //! rewind withdraws the publication and an advance leaves it unfolded, and
 //! neither may let a former holder's answer back.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
+
+use futures::{StreamExt, TryStreamExt};
 
 use crate::ChainIndex;
 pub use crate::graph::OwnedName;
@@ -33,6 +35,9 @@ pub enum Purpose {
     Authorize,
     /// Shown to someone (lists, enrichment): published recently.
     Display,
+    /// A profile's `hasClaimedName`: published, however long ago, as the
+    /// profile's items are read.
+    Profile,
 }
 
 /// The publication of the nft index an answer was read under. Two answers
@@ -356,6 +361,27 @@ impl NameAuthority for SubgraphNames {
             .map_err(NamesError::Failed)
     }
 
+    /// One query an owner, at most eight at once.
+    async fn owned_names_of(
+        &self,
+        owners: &[String],
+        purpose: Purpose,
+    ) -> Result<Answer<HashMap<String, Arc<Vec<OwnedName>>>>, NamesError> {
+        let owners: BTreeSet<String> = owners.iter().map(|owner| owner.to_lowercase()).collect();
+        let reads = owners.into_iter().map(|owner| async move {
+            let answer = self.owned_names(&owner, purpose).await?;
+            Ok((owner, answer.value))
+        });
+        let value = futures::stream::iter(reads)
+            .buffer_unordered(8)
+            .try_collect()
+            .await?;
+        Ok(Answer {
+            value,
+            observation: None,
+        })
+    }
+
     async fn still_current(
         &self,
         _observation: &Observation,
@@ -371,7 +397,49 @@ impl NameAuthority for SubgraphNames {
 
 #[cfg(test)]
 mod tests {
-    use super::{HOLD_WAIT, hold_bound_ms, transient_fault};
+    use super::{HOLD_WAIT, NameAuthority, Purpose, SubgraphNames, hold_bound_ms, transient_fault};
+    use std::sync::Arc;
+
+    /// Many owners are asked beside each other, each once: the source answers a query only
+    /// while another one waits with it.
+    #[tokio::test]
+    async fn the_subgraph_answers_many_owners_at_once() {
+        let pair = Arc::new(tokio::sync::Barrier::new(2));
+        let app = axum::Router::new().fallback(axum::routing::post(
+            move |axum::Json(body): axum::Json<serde_json::Value>| {
+                let pair = pair.clone();
+                async move {
+                    pair.wait().await;
+                    let owner = body["variables"]["owner"].as_str().unwrap().to_owned();
+                    let nft = serde_json::json!({ "id": "1", "name": format!("of-{owner}") });
+                    axum::Json(serde_json::json!({ "data": { "nfts": [nft] } }))
+                }
+            },
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/subgraph", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let index = crate::ChainIndex::new(
+            crate::http::Outbound::for_tests(),
+            crate::IndexSettings {
+                marketplace_subgraph_url: Some(url),
+                ..Default::default()
+            },
+        );
+        index.allow_loopback_for_tests();
+        let names = SubgraphNames(Arc::new(index));
+        let owners: Vec<String> = (1..5).map(|n| format!("0x{n:040X}")).collect();
+        let asked: Vec<String> = [owners.clone(), owners.clone()].concat();
+        let read = names.owned_names_of(&asked, Purpose::Display);
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(20), read)
+            .await
+            .expect("no query waits for the one before")
+            .unwrap();
+        assert_eq!(answer.value.len(), 4);
+        for owner in owners.iter().map(|owner| owner.to_lowercase()) {
+            assert_eq!(answer.value[&owner][0].name, format!("of-{owner}"));
+        }
+    }
 
     /// No caller bound or a longer one: the hold's own; a shorter one is kept.
     #[test]

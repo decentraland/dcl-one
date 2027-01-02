@@ -39,7 +39,14 @@ export async function openSection(hud: Frame, kind: Kind) {
 }
 
 type Choice = boolean | "fallback";
-export async function selectItem(hud: Frame, sites: string, rows: () => Promise<Row[]>, kind: Kind, usable: (price: number) => boolean, accept: (card: Card) => Choice | Promise<Choice> = () => true) {
+const costIn = (title: string) => Number(title.split(" ")[0]!.replaceAll(",", ""));
+/** The positions of these prices, the lowest first. One that is missing goes last. */
+export const cheapestFirst = (titles: readonly (string | null)[]) => {
+  const costs = titles.map(t => t ? costIn(t) : Infinity);
+  return [...costs.keys()].sort((a, b) => costs[a] === costs[b] ? a - b : costs[a]! - costs[b]!);
+};
+
+export async function selectItem(hud: Frame, sites: string, rows: () => Promise<Row[]>, kind: Kind, usable: (price: number) => boolean, accept: (card: Card) => Choice | Promise<Choice> = () => true, cheapest = false) {
   const grid = shop(hud).locator('div[aria-busy="false"] > article[data-rarity]:visible');
   const empty = shop(hud).getByText(/^(Nothing on sale right now|No matches found)$/i);
   await grid.first().or(empty).first().waitFor(wait);
@@ -47,12 +54,15 @@ export async function selectItem(hud: Frame, sites: string, rows: () => Promise<
   if (await empty.isVisible()) throw new Waiting("No " + kind + " is on sale in the Shop");
   const cards = grid.filter({ has: hud.getByTitle(credits) });
   let selected: { select: Locator; card: Card; price: string } | undefined;
-  for (const tile of await cards.all()) {
+  const tiles = await cards.all();
+  const order = cheapest ? cheapestFirst(await Promise.all(tiles.map(t => t.getByTitle(credits).last().getAttribute("title")))) : tiles.keys();
+  for (const at of order) {
+    const tile = tiles[at]!;
     const select = tile.locator("button[aria-describedby][aria-pressed]");
     const name = (await select.textContent(wait))?.trim();
     const price = await tile.getByTitle(credits).last().getAttribute("title");
     if (!name || !price) continue;
-    const cost = Number(price.split(" ")[0]!.replaceAll(",", ""));
+    const cost = costIn(price);
     if (!usable(cost)) continue;
     const image = await tile.evaluate(el => el.querySelector('img[loading="lazy"]')?.getAttribute("src") ?? "");
     const matches = pictured(listings.filter(r => r.category === kind && r.name === name && r.priceCredits === cost), image);

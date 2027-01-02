@@ -1,17 +1,20 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
-import { SEPOLIA_LAND, SEPOLIA_RENTALS } from "./contracts.mts";
+import { capGas, MAX_GWEI } from "./fees.mts";
+import { CALLS } from "./asked.mts";
+import { SEPOLIA_LAND, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
 import { Waiting } from "./evidence.mts";
-import { wearableForSale, previewFigures, takeDay, emailRentalPhase, netOfOne, onePurchase } from "./email-cases.mts";
+import { removals, nameReview, wearableForSale, previewFigures, takeDay, emailRentalPhase, netOfOne, onePurchase } from "./email-cases.mts";
 import { checkMainnets, compareHoldings } from "./email-funds.mts";
-import { keccak256, encodeFunctionData, erc20Abi, parseEther, toHex, type Hex } from "viem";
+import { TransactionReceiptNotFoundError, keccak256, encodeFunctionData, erc20Abi, parseEther, parseGwei, toHex, type Hex } from "viem";
 import { SEPOLIA, AMOY } from "./places.mts";
-import { letsSpendMana } from "./stops.mts";
+import { handsRecord, letsSpendMana } from "./stops.mts";
 import { testnetWallet } from "./wallet.mts";
 import { emailDiagnostics, protectEmail, checkedTransaction, requestKind, checkedAccount, noRedirect, guardEmail } from "./email-gate.mts";
 import { CASES } from "./cases.mts";
 import { onPaper } from "./scenarios.mts";
+import { paymentGas, payableEmail } from "./email-budget.mts";
 import { saleButton } from "./creator.mts";
 import { zeroFeeBalance } from "./land.mts";
 
@@ -328,6 +331,14 @@ describe("the email account before signing", () => {
       assert.throws(() => check(bad));
     assert.throws(() => checkedTransaction({ transactionPayload: tx }, 3, 5n));
   });
+  it("offers no more for gas than the run's limit", (t) => {
+    t.after(() => capGas(MAX_GWEI));
+    const at = (gwei: string) => checkedTransaction({ transactionPayload: { ...tx, maxFeePerGas: toHex(parseGwei(gwei)) } }, 3, parseEther("1"));
+    assert.ok(at("2"));
+    capGas(1);
+    assert.ok(at("1"));
+    assert.throws(() => at("1.1"), /outside the gas budget/);
+  });
   it("holds the approved request without gas, and refuses a different recipient or amount before signing", async () => {
     for (const patch of [{}, { to: SEPOLIA.marketplace }, { data: approve(from) }, { data: approve(undefined, "2") }]) {
       const wallet = testnetWallet({ chainId: SEPOLIA.chain.id, address: from, allowedTo: [SEPOLIA.mana], holds: true });
@@ -351,6 +362,99 @@ describe("what the email account can send", () => {
     return wallet;
   };
   const gateFor = (pending = async () => 3, wallet = walletFor()) => guardEmail(wallet, { nonce: 3, budget, pending });
+  it("lets a paid purchase send its purchase alone, and only once", async () => {
+    const call = (to: string, functionName: string, args: readonly unknown[], nonce = 3) => ({ transactionPayload: { ...tx, nonce: toHex(nonce), to, data: encodeFunctionData({ abi: CALLS, functionName, args } as never) } });
+    const accept = (nonce?: number) => call(SEPOLIA.marketplace, "accept", [[]], nonce);
+    const start = (id: string) => {
+      const wallet = testnetWallet({ chainId: SEPOLIA.chain.id, address: account.address, allowedTo: [SEPOLIA.mana, SEPOLIA.marketplace, SEPOLIA_LAND], holds: false });
+      wallet.allows = () => null;
+      let nonce = 3;
+      const receipt = async ({ hash }: { hash: Hex }) => ({ status: "success", transactionHash: hash, from: account.address, gasUsed: 1n, effectiveGasPrice: 1n });
+      const gate = guardEmail(wallet, { caseId: id, nonce: 3, budget, pending: async () => nonce, mainnets: async () => {}, chain: { getTransactionReceipt: receipt } as never });
+      const signs = async (body: ReturnType<typeof call>) => {
+        let raw: Hex | undefined;
+        await gate.sign(body, async () => raw = await account.signTransaction(checkedTransaction(body, nonce, budget)));
+        return raw!;
+      };
+      return { gate, signs, mined: () => nonce++ };
+    };
+    for (const other of [call(SEPOLIA_LAND, "setApprovalForAll", [SEPOLIA.marketplace, true]),
+      call(SEPOLIA_LAND, "transferFrom", [account.address, from, 1n])])
+      await assert.rejects(start("UC-25j").signs(other), /email-call-unexpected/);
+    await assert.rejects(start("UC-31c").signs(accept()), /email-call-unexpected/);
+    const paid = start("UC-25j");
+    await paid.gate.release(await paid.signs(accept()), async raw => keccak256(raw));
+    paid.mined();
+    await assert.rejects(paid.signs(accept(4)), /email-call-unexpected/);
+    await paid.gate.finish();
+  });
+  it("lets a paid sale or rental send its permission first, and then its payment alone", async () => {
+    const call = (to: string, functionName: string, args: readonly unknown[], nonce = 3) => ({ transactionPayload: { ...tx, nonce: toHex(nonce), to, data: encodeFunctionData({ abi: CALLS, functionName, args } as never) } });
+    const allows = (nonce?: number) => call(SEPOLIA_LAND, "setApprovalForAll", [SEPOLIA.marketplace, true], nonce);
+    const accept = (nonce?: number) => call(SEPOLIA.marketplace, "accept", [[]], nonce);
+    const start = (receipts = "success", most = budget * 3n, lag?: { ms: number; every: number }, asked = () => {}, count = (now: number) => now) => {
+      const wallet = testnetWallet({ chainId: SEPOLIA.chain.id, address: account.address, allowedTo: [SEPOLIA.mana, SEPOLIA.marketplace, SEPOLIA_LAND], holds: false });
+      wallet.allows = () => null;
+      let nonce = 3;
+      const receipt = async ({ hash }: { hash: Hex }) => (asked(), { status: receipts, transactionHash: hash, from: account.address, gasUsed: 1n, effectiveGasPrice: 1n });
+      const gate = guardEmail(wallet, { caseId: "UC-27d", lag, nonce: 3, budget: most, pending: async () => count(nonce), mainnets: async () => {}, chain: { getTransactionReceipt: receipt } as never });
+      const sends = async (body: ReturnType<typeof call>) => {
+        let raw: Hex | undefined;
+        await gate.sign(body, async () => raw = await account.signTransaction(checkedTransaction(body, nonce, budget)));
+        await gate.release(raw!, async bytes => keccak256(bytes));
+        nonce++;
+      };
+      return { gate, sends };
+    };
+    const both = start();
+    await both.sends(allows());
+    await assert.rejects(both.sends(allows(4)), /email-call-unexpected/);
+    await both.sends(accept(4));
+    for (const more of [accept(5), allows(5)]) await assert.rejects(both.sends(more), /email-call-unexpected/);
+    await both.gate.finish();
+    const alone = start();
+    await alone.sends(accept());
+    await assert.rejects(alone.sends(allows(4)), /email-call-unexpected/);
+    // The permission needs its own cost and the whole payment at the same fee. Short of that by 1 wei, nothing is signed.
+    const fee = BigInt(tx.maxFeePerGas);
+    const needed = (BigInt(tx.gas) + paymentGas("accept")) * fee;
+    const short = start("success", needed - 1n);
+    await assert.rejects(short.sends(allows()), /email-payment-budget/);
+    await short.gate.finish();
+    const enough = start("success", needed);
+    const payment = (gas: bigint) => ({ transactionPayload: { ...accept(4).transactionPayload, gas: toHex(gas) } });
+    await enough.sends(allows());
+    await assert.rejects(enough.sends(payment(paymentGas("accept") + 1n)), /email-payment-gas|outside the gas budget/);
+    await enough.sends(payment(paymentGas("accept")));
+    await enough.gate.finish();
+    const roomy = start();
+    await roomy.sends(allows());
+    await assert.rejects(roomy.sends(payment(paymentGas("accept") + 1n)), /email-payment-gas/);
+    // A node that is behind is asked again, for a short time. Any other answer stops the payment at once.
+    const behind = (fails: number, error: Error = new TransactionReceiptNotFoundError({ hash: `0x${"0".repeat(64)}` })) => {
+      let reads = 0;
+      const late = start("success", budget * 3n, { ms: fails === Infinity ? 40 : 10_000, every: 1 }, () => { if (reads++ < fails) throw error; });
+      return { ...late, reads: () => reads };
+    };
+    const late = behind(2);
+    await late.sends(allows());
+    await late.sends(accept(4));
+    assert.equal(late.reads(), 3);
+    for (const [fails, error, most] of [[Infinity, undefined, Infinity], [1, new Error("unavailable"), 1]] as const) {
+      const never = behind(fails, error);
+      await never.sends(allows());
+      await assert.rejects(never.sends(accept(4)), error ? /unavailable/ : /could not be found/);
+      assert.ok(never.reads() <= most);
+    }
+    // The same for the count of its transactions, and never when it is ahead.
+    let reads = 0;
+    const counts = (answer: (now: number) => number, ms = 40) => start("success", budget * 3n, { ms, every: 1 }, undefined, answer);
+    await counts(now => reads++ < 2 ? now - 1 : now, 10_000).sends(allows());
+    for (const by of [-1, 1]) await assert.rejects(counts(now => now + by).sends(allows()), /the nonce or the step changed/);
+    const reverted = start("reverted");
+    await reverted.sends(allows());
+    await assert.rejects(reverted.sends(accept(4)), /email-receipt-invalid/);
+  });
   it("fails closed on a lost response and on a signature the page never submitted", async () => {
     const gate = gateFor();
     await assert.rejects(gate.sign({ transactionPayload: tx }, async () => { throw new Error(); }));
@@ -483,6 +587,32 @@ it("holds the email purchase and keeps selling and transferring blocked on Sepol
   }
 });
 
+describe("a NAME that an email account transfers", () => {
+  const name = { contract: SEPOLIA_NAMES, tokenId: "7" };
+  const to = SEPOLIA.mana;
+  const asked = (args: unknown[], over = {}) => ({ what: "to send it and pay the gas", by: { from, chain: SEPOLIA.chain.id }, contract: SEPOLIA_NAMES, call: { name: "reclaim", args }, ...over }) as never;
+  it("holds the handover of this NAME's record, to that address alone", () => {
+    handsRecord(name, to)(asked([7n, to]));
+    for (const wrong of [asked([8n, to]), asked([7n, from]), asked([7n, to], { contract: SEPOLIA.mana }), asked([7n, to], { call: { name: "transferFrom", args: [from, to, 7n] } })])
+      assert.throws(() => handsRecord(name, to)(wrong));
+  });
+  it("never sends, and stops once", () => {
+    const s = CASES.find(s => s.id === "UC-33d")!;
+    assert.ok(s.email && !s.sends && !s.blocked && !payableEmail("UC-33d"));
+    assert.equal(onPaper(s).filter(step => step.stops).length, 1);
+  });
+  it("may read prices in a run without gas alone", () => {
+    const url = new URL("https://shop.example/shop-api/v1/purchase-offers");
+    assert.equal(requestKind(url, url.origin, "POST", { lines: [] }, "UC-33d", "", true), "read");
+    assert.equal(requestKind(url, url.origin, "POST", { lines: [] }, "UC-33d"), "deny");
+  });
+  it("needs one fee for the two transactions", () => {
+    nameReview("Network fee for both\nabout 0.0001 ETH · up to 0.0002 ETH", "A NAME takes two transactions: first…");
+    assert.throws(() => nameReview("Network fee\nabout 0.0001 ETH · up to 0.0002 ETH", "A NAME takes two transactions"));
+    assert.throws(() => nameReview("Network fee for both\nabout 0.0001 ETH · up to 0.0002 ETH", ""));
+  });
+});
+
 it("selects only a live V3 resale from another account on Sepolia", async t => {
   const nft = { owner: SEPOLIA.mana, contractAddress: AMOY.marketplace, tokenId: "7" };
   const order = { ...nft, tradeId: "sale", marketplaceAddress: SEPOLIA.marketplace, chainId: SEPOLIA.chain.id, status: "open", price: String(parseEther("1")) };
@@ -523,6 +653,10 @@ describe("one LAND purchase from an email account", () => {
       assert.equal(steps.filter(x => x.name.includes("buys B's LAND")).length, 1);
       assert.ok(steps.some(x => x.name.includes("B is notified: the token sold")));
       assert.ok(steps.some(x => x.name.includes("A owns it on chain")));
+      // The order matters: the page is opened and reloaded only after the dialog has named A as the owner.
+      const bought = steps.findIndex(x => x.name.includes("buys B's LAND"));
+      assert.match(steps[bought + 1]!.name, /offers My items once the chain names A/);
+      assert.match(steps[bought + 2]!.name, /offers no Buy: right after closing the dialog, and then after a reload/);
       const dry = onPaper(s);
       assert.ok(dry.every(step => !step.blocked && !step.asks));
       assert.equal(dry.filter(step => step.stops).length, 1);
@@ -548,7 +682,7 @@ describe("one LAND purchase from an email account", () => {
     for (const id of ["UC-28d", "UC-28e"]) {
       const steps = onPaper(CASES.find(s => s.id === id)!, true);
       assert.ok(steps.some(s => s.always && s.name.includes("removes the rental")));
-      assert.equal(steps.some(s => s.name.includes("Edit listing")), id === "UC-28e");
+      assert.equal(steps.some(s => s.name.includes("Edit rent listing")), id === "UC-28e");
       const origin = "https://shop.example";
       const post = (path: string) => requestKind(new URL(path, origin), origin, "POST", {}, id);
       assert.equal(post("/shop-api/v1/rentals-listings"), "rental");
@@ -578,12 +712,53 @@ describe("one LAND purchase from an email account", () => {
   });
 });
 
+it("tries a removal once more, and only if it stopped before anything was sent", async () => {
+  for (const kind of ["signed", "rentals"] as const) {
+    const wallet = { signed: [] as object[], rentals: [] as object[], sent: [] as string[], submissions: 0 };
+    const listings = removals(() => wallet as never, kind);
+    assert.ok(!listings.left());
+    wallet[kind].push({});
+    let pressed = 0;
+    const stops = async () => { pressed++; throw new Error("the button never worked"); };
+    const sends = async () => { pressed++; wallet.submissions++; wallet.sent.push("0x01"); };
+    assert.ok(listings.left());
+    await assert.rejects(listings.remove(stops), /never worked/);
+    assert.equal(pressed, 2);
+    await assert.rejects(listings.remove(async () => {}), /no listing cancellation/);
+    assert.ok(listings.left());
+    pressed = 0;
+    await listings.remove(() => pressed ? sends() : stops());
+    assert.equal(pressed, 2);
+    assert.ok(!listings.left());
+    // A cancellation whose reply was lost may have been sent: it isn't pressed again.
+    wallet[kind].push({});
+    pressed = 0;
+    await assert.rejects(listings.remove(async () => { wallet.submissions++; await stops(); }), /never worked/);
+    assert.equal(pressed, 1);
+    assert.ok(!listings.left());
+  }
+});
+
+it("the removal of a rental looks at the rentals that were signed, and opens the page for each one left", async () => {
+  for (const id of ["UC-28d", "UC-28e"]) for (const signed of [0, 1]) {
+    let opened = 0;
+    const page = { getByTestId: () => ({ getByRole: () => ({ and: () => ({}) }), locator: () => ({}) }), getByRole: () => ({}) };
+    const wallet = { signed: [], rentals: Array(signed).fill({}), sent: [], submissions: 0 };
+    const steps = CASES.find(s => s.id === id)!.steps({ gas: true, get sites() { opened++; throw new Error("the page didn't open"); }, a: { name: "A", page, wallet, address: SEPOLIA.mana }, b: { name: "B", page, wallet, address: SEPOLIA.mana }, parcels: {} } as never);
+    const removes = steps.find(s => s.name === "A removes the rental listing")!;
+    const run = () => removes.run({ shot: async () => {} } as never);
+    if (signed) await assert.rejects(run(), /didn't open/);
+    else assert.equal(await run(), "There is no open listing");
+    assert.equal(opened, signed * 2);
+  }
+});
+
 describe("claiming the email account's rented parcel", () => {
   it("only takes the one-day terms signed in this run, in either direction", () => {
     const land = { contract: SEPOLIA_LAND, tokenId: "6" };
     const listing = {
       signer: from, contractAddress: land.contract, tokenId: 6n, expiration: 123n, indexes: [1n, 2n, 3n],
-      minDays: [1n, 7n], maxDays: [1n, 7n], pricePerDay: [parseEther("1"), parseEther("1")], target: "0x0", signature: "0x01",
+      minDays: [1n, 7n], maxDays: [1n, 7n], pricePerDay: [parseEther("1"), parseEther("1")], target: "0x0", signature: "0x1b",
     };
     const owner = { address: from, wallet: { rentals: [{ ...land, signature: listing.signature, index: "3", message: listing }] } };
     const tenant = { address: SEPOLIA.mana };
@@ -594,9 +769,15 @@ describe("claiming the email account's rented parcel", () => {
         call: { name: "acceptListing", args: [{ ...listing, ...change }, tenant.address, 0n, 1n, fingerprint] },
       });
       ask({});
-      for (const bad of [{ signature: "0x02" }, { expiration: 124n }, { indexes: [1n, 5n, 3n] },
+      for (const bad of [{ signature: "0x1c" }, { expiration: 124n }, { indexes: [1n, 5n, 3n] },
         { minDays: [1n, 6n] }, { maxDays: [2n, 7n] }, { target: from }, { signer: tenant.address }]) assert.throws(() => ask(bad));
       assert.throws(() => ask({}, "0x01"));
+      for (const [signed, posted] of [["0x00", "0x1b"], ["0x01", "0x1c"]] as const) {
+        owner.wallet.rentals[0]!.signature = signed;
+        ask({ signature: posted });
+        assert.throws(() => ask({ signature: signed }));
+      }
+      owner.wallet.rentals[0]!.signature = listing.signature;
     }
   });
   it("only starts after expiry with the selected parcel in Rentals, and then checks A as lessor", async () => {

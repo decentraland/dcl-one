@@ -5,29 +5,37 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
-import { Button, FieldError, GeneralVerified, InputWebCreatorTools, Modal } from "@dcl/one-ui";
+import { Alert, Button, FieldError, GeneralVerified, InputWebCreatorTools, Modal } from "@dcl/one-ui";
 import type { ChainId } from "@shop/model/chain";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useRelaysOnly, useShopProvider, useSignsInApp, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
 import type { PublishableItem } from "@shop/market/collections";
 import { isIssueValid, isValidIssueAddress, totalToIssue, type IssueEntry } from "@shop/market/issueBatch";
-import { failureFor, isTxPending, OutcomeUnknownError } from "../../market/lib/tx";
-import { issueTokens, SupplyError } from "../lib/issue";
+import { EarlierMayRunError, failureFor, isTxPending, OutcomeUnknownError } from "../../market/lib/tx";
+import { issueTokens, SupplyError, unconfirmedBatch } from "../lib/issue";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { t } from "@shop/discovery/intl";
 import styles from "./SellerForms.module.css";
+
+/** An earlier batch of the collection is the one in doubt, and only that same one goes again: at the nonce it signed, so at most one of the two runs while the first is open. */
+const EARLIER_BATCH = "We couldn't confirm an earlier batch of copies from this collection, so nothing was sent now. It may still go through, so check if those copies arrived before you try again. For now, you can only send that same batch, with the same addresses and amounts.";
+
+/** Over the form that batch fills in, before anything is pressed. */
+const FILLED_IN = "We couldn't confirm your last batch of copies, so it's filled in here. It may still go through, so check if those copies arrived before you send it again.";
 
 /** The issue dialog, the Shop's purchase modal: the recipients in its body, Cancel and Issue in its actions. */
 export function IssueModal({
   item,
   chainId = settlementChainId(),
   initialRecipients,
+  onIssued,
   onClose,
 }: {
   item: PublishableItem;
   chainId?: ChainId;
   /** One copy each, as the store's "reward your top owners" hands them over; the rows stay editable. */
   initialRecipients?: string[];
+  onIssued?: () => void;
   onClose: () => void;
 }) {
   const qc = useQueryClient();
@@ -38,11 +46,15 @@ export function IssueModal({
   const relayOnly = useRelaysOnly();
   const { account } = useShopWallet();
   const formId = useId();
-  const [rows, setRows] = useState<IssueEntry[]>(() => (initialRecipients?.length ? initialRecipients.map((address) => ({ address, amount: 1 })) : [{ address: "", amount: 1 }]));
+  // Read once, as it opens.
+  const openBatch = () => (account ? unconfirmedBatch({ account, contractAddress: item.contractAddress, chainId, itemId: item.blockchainItemId }) : null);
+  const [unconfirmed] = useState(openBatch);
+  const [rows, setRows] = useState<IssueEntry[]>(() => unconfirmed ?? (initialRecipients?.length ? initialRecipients.map((address) => ({ address, amount: 1 })) : [{ address: "", amount: 1 }]));
   const write = useWrite(false, { flow: "issue_copies", chainId });
   const total = totalToIssue(rows);
   // It may still mint: issuing again could mint the copies twice.
-  const uncertain = write.state.kind === "failed" && (failureFor(write.state.error, relayOnly) instanceof OutcomeUnknownError || isTxPending(write.state.error));
+  const earlier = write.state.kind === "failed" && write.state.error instanceof EarlierMayRunError && !write.state.error.refused;
+  const uncertain = write.state.kind === "failed" && !earlier && (failureFor(write.state.error, relayOnly) instanceof OutcomeUnknownError || isTxPending(write.state.error));
   // The chain's own count, read as it was refused: the catalogue may take longer to say so.
   const short = write.state.kind === "failed" && write.state.error instanceof SupplyError ? write.state.error : null;
   const [counted, setCounted] = useState(Infinity);
@@ -59,8 +71,11 @@ export function IssueModal({
           if (e.left !== undefined) setCounted(e.left);
           void qc.invalidateQueries({ queryKey: ["store-catalogue"] });
         }
+        // Once that batch is over it may have issued its copies: the rows it filled in don't stay for a second one.
+        if (unconfirmed && rows === unconfirmed && !openBatch()) setRows([{ address: "", amount: 1 }]);
         throw e;
       });
+      onIssued?.();
       await qc.invalidateQueries({ queryKey: ["store-catalogue"] });
       return hash;
     });
@@ -157,7 +172,15 @@ export function IssueModal({
           </span>
         </div>
         {total > left && !short ? <FieldError>{`You can issue at most ${left} more copies of this item.`}</FieldError> : null}
-        <WriteStatus state={write.state} />
+        {earlier ? (
+          <Alert tone="warning" role="alert">
+            {EARLIER_BATCH}
+          </Alert>
+        ) : write.state.kind === "idle" && unconfirmed && rows === unconfirmed ? (
+          <Alert tone="warning">{FILLED_IN}</Alert>
+        ) : (
+          <WriteStatus state={write.state} />
+        )}
       </form>
     </Modal>
   );

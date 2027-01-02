@@ -2,6 +2,7 @@
 // Other assets are outside this check. Signing has its own Sepolia restriction.
 import { formatEther, encodeFunctionData, erc20Abi, erc721Abi, toHex, type Hex } from "viem";
 import { SEPOLIA_LAND, ETHEREUM_ASSETS, POLYGON_MANA } from "./contracts.mts";
+import { sellsToEmail } from "./email-budget.mts";
 import type { ChainClient } from "./funding.mts";
 import { SEPOLIA } from "./places.mts";
 import { tokensOf } from "./shop.mts";
@@ -70,7 +71,9 @@ async function balances(chain: ChainClient, sites: string, address: Hex) {
   };
 }
 
-export type EmailAudit = { attempts: { hash: Hex; cost: bigint }[]; expires?: number; published?: boolean };
+export type EmailAudit = { /** The case, or which of its two paid runs. */ caseId?: string; attempts: { hash: Hex; cost: bigint; gas?: bigint }[]; expires?: number; published?: boolean;
+  /** The listing that this run has signed, until the chain shows it cancelled. */
+  listing?: { price: string; expires: number; rent?: true; published?: boolean; id?: string; state(): Promise<"bought" | "rented" | "cancelled" | "open"> } };
 export async function emailFunds(chain: ChainClient, sites: string, address: Hex, mainnets: Mainnets) {
   await checkMainnets(address, mainnets);
   const final = () => balances(chain, sites, address);
@@ -103,11 +106,24 @@ export async function reconcileEmail(run: RunRecord, a: Actor, others: Actor[], 
     failures.push("email-cancellation-unconfirmed");
     run.emailOffer = { until: new Date(audit.expires * 1000).toISOString(), published: !!audit.published };
   }
+  if (audit.listing) {
+    const { price, expires, rent, published, id, state } = audit.listing;
+    const now = await state().catch(() => "unknown" as const);
+    // A cancellation read here still came too late for the run, and the guard's own failure says so.
+    if (now !== "cancelled") {
+      failures.push("email-listing-" + now);
+      run.emailListing = { price, until: new Date(expires * 1000).toISOString(), published: !!published, state: now, ...(rent ? { rent } : {}), ...(id ? { id } : {}) };
+    }
+  }
+  const may = sellsToEmail(audit.caseId ?? run.uc);
+  const theirs = new Set<string>();
   for (const x of others) {
-    if (x.wallet.sent.length || x.wallet.submissions || x.wallet.bound.length || x.cut.length) failures.push("email-other-actor");
+    for (const hash of x.wallet.sent) theirs.add(hash);
+    if (x.wallet.sent.length > may.sent || x.wallet.submissions !== x.wallet.sent.length || x.wallet.lost || x.wallet.bound.length > may.bound || x.cut.length)
+      failures.push("email-other-actor");
   }
   const limits = new Map(audit.attempts.map(t => [t.hash, t.cost]));
-  const txs = run.steps.flatMap(step => step.tx);
+  const txs = run.steps.flatMap(step => step.tx).filter(t => !theirs.has(t.hash));
   const hashes = new Set([...limits.keys(), ...wallet.sent, ...txs.map(t => t.hash)]);
   if (wallet.lost || wallet.submissions !== wallet.sent.length || limits.size !== wallet.submissions ||
       hashes.size !== limits.size || wallet.sent.some(hash => !limits.has(hash))) failures.push("email-submission");
@@ -125,6 +141,8 @@ export async function reconcileEmail(run: RunRecord, a: Actor, others: Actor[], 
           !["success", "reverted"].includes(receipt.status) || receipt.gasUsed <= 0n || receipt.effectiveGasPrice < 0n) throw new Error();
       const paid = receipt.gasUsed * receipt.effectiveGasPrice;
       tx.fee = Number(formatEther(paid));
+      const asked = audit.attempts.find(t => t.hash === hash)?.gas;
+      if (asked) tx.gas = { asked: Number(asked), used: Number(receipt.gasUsed) };
       cost += paid;
       mined++;
       if (receipt.status === "reverted") failures.push("email-reverted");

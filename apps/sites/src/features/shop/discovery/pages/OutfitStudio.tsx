@@ -14,6 +14,7 @@ import { SHOP_BASE } from "@shop/route-aliases";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { fetchCatalogRowsByIds, fetchShopItems } from "@shop/discovery/api";
 import { cardPrice } from "@shop/discovery/cardPrice";
+import PreviewCard from "../components/PreviewCard";
 import PriceTag, { formatCreditsFull } from "../components/PriceTag";
 import { useSeo } from "../catalogue-document";
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
@@ -723,6 +724,7 @@ function OutfitItemPicker({ selectedKeys, onPick, canPick }: { selectedKeys: Rea
       choices={choices.map(({ item, key }) => {
         const selected = selectedKeys.has(key);
         return { key, name: item.name, image: item.thumbnail, selected, disabled: !selected && !canPick(item),
+          renderCard: (props) => <PreviewCard {...props} item={item} />,
           onSelect: () => onPick(item), price: <PriceTag price={cardPrice(item, session)} /> };
       })}
       error={q.error && !q.data ? OUTFIT_ERRORS.generic : undefined}

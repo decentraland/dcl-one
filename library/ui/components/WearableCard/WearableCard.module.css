@@ -244,6 +244,15 @@
 .unequip:active {
   background: var(--dcl-neutrals-black);
 }
+/* A busy EQUIP (`actionLoading`), on hover like the action: its text kept for its size but hidden, the library's
+   Spinner over it with its arc in the text's colour. */
+.busyLabel {
+  opacity: 0;
+}
+.spinner {
+  position: absolute;
+  --spinner-arc: currentColor;
+}
 /* A tile to pick: a smaller lift on hover, and the ring marks the selection and stays on hover. */
 .pick:hover {
   transform: scale(1.05);

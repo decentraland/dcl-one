@@ -6,7 +6,7 @@ import { escape, page } from "./page.mts";
 import { AMOY, SEPOLIA, type Place as Testnet } from "./places.mts";
 
 /** `by`: who paid for it, such as "the relay, for A" or "A's wallet"; `fee`: what it cost, once it is mined. */
-export type Tx = { hash: Hex; by: string; fee?: number | null };
+export type Tx = { hash: Hex; by: string; fee?: number | null; /** What it asked for and used, where both are known. */ gas?: { asked: number; used: number } };
 export type Shot = { window: string; file: string; caption?: string };
 export type StepRecord = {
   name: string;
@@ -35,11 +35,21 @@ export type StepRecord = {
 export type Part = "given" | "when" | "then" | "after";
 /** A scenario as a use case. `missing`: a result the site is known not to give where it runs, and why. */
 export type UseCase = { uc: string; title: string; planned: { name: string; part: Part }[]; missing?: { what: string; why: string }[] };
+export type ListingLeft = { price: string; until: string; published: boolean; state: "bought" | "rented" | "open" | "unknown"; rent?: true; id?: string };
+/** What to do about a listing that the run didn't see cancelled, for the report and the terminal. */
+export function listingLeft({ price, until, published, state, rent, id }: ListingLeft) {
+  const trade = id ? ` ${rent ? "Listing" : "Trade"} ${id}.` : "";
+  if (state === "bought") return `Somebody bought the LAND for ${price} MANA while it was listed.${trade}`;
+  if (state === "rented") return `Somebody rented the LAND at ${price} MANA a day while it was listed. The Rentals contract holds it until the rental ends. Then the account has to claim it back.${trade}`;
+  return `The LAND's ${rent ? "rental listing" : "listing"} at ${price} MANA${rent ? " a day" : ""} ${state === "open" && published ? "is still open" : "may still be open"}. Anyone can ${rent ? "rent" : "buy"} it until ${until}. ` +
+    `Check it in the Shop and remove it by hand if it is still open.${trade}`;
+}
 export type RunRecord = UseCase & {
   measuring?: boolean;
   measurements?: import("./moments.mts").Measurement[];
   emailFailures?: string[];
   emailOffer?: { until: string; published: boolean };
+  emailListing?: ListingLeft;
   emailGuard?: ReturnType<typeof import("./email-gate.mts").emailDiagnostics>;
   scenario: string;
   /** The testnet it runs on: Amoy, unless it says so. */
@@ -168,7 +178,7 @@ function stepHtml(s: StepRecord, index: number, filmed: boolean, at: Place, on: 
     ...(s.permissions ? [`The Shop asked for ${s.permissions === 1 ? "a permission" : `${s.permissions} permissions`}`] : []),
     ...s.waits.map((w) => `Waited ${duration(w.ms)} for ${shown(w.what)}`),
     ...s.notes.map(shown),
-    ...s.tx.map((t) => `Transaction ${txLink(t.hash, on)}, paid by ${shown(t.by)}${t.fee === undefined ? "" : `: ${coins(t.fee, on)}`}`),
+    ...s.tx.map((t) => `Transaction ${txLink(t.hash, on)}, paid by ${shown(t.by)}${t.fee === undefined ? "" : `: ${coins(t.fee, on)}`}${t.gas ? `. It asked for ${t.gas.asked} gas and used ${t.gas.used}` : ""}`),
   ];
   const { said, tone } = stepResult(s);
   const heading = `${index + 1}. ${shown(s.name)}`;
@@ -223,6 +233,7 @@ ${restoredHtml(run.restored)}
 ${run.steps.map((s, n) => stepHtml(s, n, filmed, at, testnetOf(run))).join("\n")}
 ${left.length ? `<section class="card"><h2>${notRun(run.steps)}</h2><ul>${left.map((p) => `<li>${shown(p.name)}</li>`).join("")}</ul></section>` : ""}
 ${run.emailOffer ? `<section class="card no"><h2>Check My offers</h2><p>A 1 MANA offer ${run.emailOffer.published ? "is still open" : "may still be open"}. It expires at ${shown(run.emailOffer.until)}. Check it in the Shop and cancel it manually if still open.</p></section>` : ""}
+${run.emailListing ? `<section class="card no"><h2>Check the LAND's listing</h2><p>${shown(listingLeft(run.emailListing))}</p></section>` : ""}
 ${run.emailFailures ? `<section class="card no"><h2>Final checks</h2><p>${shown(run.emailFailures.join(", "))}</p></section>` : ""}
 ${run.late ? `<section class="card no"><h2>After the last step</h2><p>The Shop asked for something that no step expects. ${shown(run.late)}</p></section>` : ""}
 ${run.unsent ? `<section class="card${run.unsent.moved ? " no" : ""}"><h2>Gas</h2>${unsentHtml(run.unsent, testnetOf(run))}</section>` : run.spend ? `<section class="card"><h2>Gas</h2>${spendHtml(run.spend, testnetOf(run))}</section>` : ""}`;

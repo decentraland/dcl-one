@@ -9,7 +9,7 @@ import { Waiting, type StepTools } from "./evidence.mts";
 
 type NftRow = { nft: { name: string; contractAddress: string; tokenId: string; itemId?: string | null; owner: string } };
 /** What is on sale and the lists show: they leave out the emotes for two. */
-const LISTED = "isOnSale=true&first=200&includeSocialEmotes=false";
+export const LISTED = "isOnSale=true&first=200&includeSocialEmotes=false";
 const looks = { a: "looks around" };
 const anyone = { roles: looks, signedOut: ["a" as const] };
 const opens = (x: Person, c: Context, path: string) => x.page.goto(`${c.sites}/shop/${path}`);
@@ -30,7 +30,7 @@ export async function browseRarity(sites: string): Promise<string> {
 }
 
 /** The cards of the list that is open, once it has any. */
-async function cards(x: Person): Promise<{ text: string; item: string }[]> {
+export async function cards(x: Person): Promise<{ text: string; item: string }[]> {
   const all = x.page.getByTestId("grid").getByRole("article");
   await all.first().waitFor({ timeout: PAGE_MS });
   // The first cards can still be another list's while the new one loads.

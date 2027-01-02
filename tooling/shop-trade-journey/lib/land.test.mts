@@ -1,14 +1,15 @@
 // What a wallet should be asked on Sepolia about a LAND, and the rentals that only a run's windows see.
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { encodeFunctionData, erc721Abi, parseAbi, parseEther, toHex, zeroHash, type Hex } from "viem";
 import { sepolia } from "viem/chains";
 import { askedToSend, askedToSign, CALLS, tokenWords, type Asked } from "./asked.mts";
 import { AMOY_MANA, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_RENTALS } from "./contracts.mts";
 import { Waiting, type StepTools } from "./evidence.mts";
 import { TWO_DAYS } from "./case.mts";
-import { canRent, cantRent, sellsAndRents, overRentals, seesItsCount, rentalOf, saleAfterClaim, rentalEndsOnChain } from "./land.mts";
+import { canRent, cantRent, heldFromSale, opensRent, pressed, sellsAndRents, overRentals, seesItsCount, rentalOf, saleAfterClaim, rentalEndsOnChain } from "./land.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
+import { confirmedAt } from "./shop.mts";
 import type { Context, Person } from "./scenarios.mts";
 import { seesAllowance, seesApproval } from "./stage.mts";
 import { showRental, stagedRental } from "./staged.mts";
@@ -31,6 +32,91 @@ it("checks staged rentals in the page and waits for the Shop's API as well after
       if (gas) assert.match(reads.at(-1)!, i === 2 ? /stop offering it for rent/ : /offer it for rent/);
     }
   }
+});
+
+describe("a rented LAND that was on sale too", () => {
+  /** What the page and the Shop's API answer each time they are read: whether they have it on sale, or nothing. */
+  const run = async (t: TestContext, page: boolean[], api: (boolean | undefined)[]) => {
+    const notes: string[] = [], left = [...api];
+    let reads = 0;
+    t.mock.method(globalThis, "fetch", async () => {
+      reads++;
+      const sale = left.length > 1 ? left.shift() : left[0];
+      return Response.json({ data: sale === undefined ? [] : [{ nft: { owner: ME, name: "LAND" }, order: sale ? { price: "1" } : null }] });
+    });
+    const here = { goto: async () => {}, locator: () => ({ waitFor: async () => {} }), getByTestId: (id: string) => ({ waitFor: async () => {}, count: async () => Number(id === "land-buy" && (page.length > 1 ? page.shift() : page[0])) }) };
+    confirmedAt.set(here as never, Date.now() - 90_000);
+    const wait = async (what: string, probe: () => Promise<unknown>) => {
+      for (let i = 0; i < 4; i++) { const got = await probe(); if (got !== undefined) return got; }
+      throw new Error(`Timed out: ${what}`);
+    };
+    const step = heldFromSale({ gas: true, sites: "https://shop.example" } as Context, { name: "B", page: here } as unknown as Person, () => LAND);
+    return { said: step.run({ wait, note: (n: string) => void notes.push(n) } as unknown as StepTools), notes, reads: () => reads };
+  };
+  it("waits for the Shop's API after the page, and says how long it took", async (t) => {
+    const { said, notes, reads } = await run(t, [true, false], [true, undefined, false]);
+    assert.equal(await said, "Neither its page nor the Shop's API has it on sale");
+    assert.equal(reads(), 3);
+    assert.match(notes.join(), /9\ds after the confirmation: it was late/);
+  });
+  it("isn't late when the API was right the first time it was asked", async (t) => {
+    const { said, notes } = await run(t, [false], [undefined, false]);
+    await said;
+    assert.match(notes.join(), /already didn't have it on sale when it was first asked, 9\ds after/);
+    assert.doesNotMatch(notes.join(), /late/);
+  });
+  it("fails while either still has it on sale, or the API says nothing", async (t) => {
+    const late = await run(t, [false], [true]);
+    await assert.rejects(late.said, /the Shop's API still has it on sale/);
+    const page = await run(t, [true], [false]);
+    await assert.rejects(page.said, /its page to stop offering it for sale/);
+    assert.equal(page.reads(), 0);
+    await assert.rejects((await run(t, [false], [undefined])).said, /Timed out: the Shop's API/);
+  });
+});
+
+describe("the button to rent a LAND", () => {
+  const terms = [{ days: 1, perDay: "1" }, { days: 7, perDay: "1" }];
+  /** Its page: the Sale tab takes over after the rental is read, if `sale`. Counts the presses on the Rent tab and on the button. */
+  const page = (sale: boolean, { perDay = "1", leaves = false, loads = 0 } = {}) => {
+    const did = { tab: 0, rent: 0 };
+    let tabs = false, view = "rent", url = "test:/land";
+    const text: Record<string, string> = { "price-mana": perDay, "per-day": "/ day", "rent-days": "(1 or 7 days)" };
+    const shown = { isVisible: async () => view === "rent" && loads-- <= 0, locator: (css: string) => ({ allInnerTexts: async () => [text[/__([\w-]+):/.exec(css)![1]!]!] }) };
+    const tab = { isVisible: async () => tabs, getAttribute: async () => String(view === "rent"), click: async () => { did.tab++; view = "rent"; } };
+    const rent = { click: async () => {
+      if (sale && !tabs) { tabs = true; view = "sale"; }
+      if (view !== "rent") throw new Error("Timeout");
+      did.rent++;
+      url += "/rent";
+      if (leaves) throw new Error("Timeout");
+    } };
+    const box = { getByRole: () => tab, getByTestId: () => shown };
+    return { did, x: { name: "B", page: { url: () => url, getByTestId: (id: string) => (id === "land-rent" ? rent : box) } } as unknown as Person };
+  };
+  it("is pressed on the Rent tab when the Sale tab loads after the rental", async () => {
+    const { did, x } = page(true);
+    await opensRent(x, terms);
+    assert.deepEqual(did, { tab: 1, rent: 1 });
+  });
+  it("is pressed once when the LAND is only for rent, or its page leaves while it is pressed", async () => {
+    for (const leaves of [false, true]) {
+      const { did, x } = page(false, { leaves });
+      await opensRent(x, terms);
+      assert.deepEqual(did, { tab: 0, rent: 1 });
+    }
+  });
+  it("is waited for while the page has no rent price yet, and no longer than that", async () => {
+    const { did, x } = page(false, { loads: 2 });
+    await opensRent(x, terms);
+    assert.deepEqual(did, { tab: 0, rent: 1 });
+    await assert.rejects(opensRent(page(false, { loads: 99 }).x, terms, 250), /The LAND shows no rent price/);
+  });
+  it("isn't pressed at another price", async () => {
+    const { did, x } = page(false, { perDay: "2" });
+    await assert.rejects(opensRent(x, terms), /The LAND shows/);
+    assert.equal(did.rent, 0);
+  });
 });
 
 const by = { from: ME, chain: sepolia.id };
@@ -273,6 +359,17 @@ describe("claiming the LAND that was on sale when rented", () => {
     } as unknown as StepTools);
     await assert.rejects(run(), (e) => e instanceof Waiting && e.message === TWO_DAYS);
     await assert.rejects(run(new Error("RPC failed")), /RPC failed/);
+  });
+
+  it("presses the owner's button by its whole name", async () => {
+    const visit = (names: string[], wanted: string) => {
+      type Asked = { name: string; exact?: boolean };
+      const found = (role: string, { name, exact }: Asked) => (role === "button" ? names : []).filter((n) => (exact ? n === name : n.toLowerCase().includes(name.toLowerCase())));
+      const locator = (hits: string[]): unknown => ({ hits, or: (other: { hits: string[] }) => locator([...hits, ...other.hits]), first: () => hits[0] });
+      return pressed({ getByRole: (role: string, asked: Asked) => locator(found(role, asked)) } as never, wanted) as unknown;
+    };
+    for (const other of ["Remove rent listing", "Edit rent listing", "List for rent again"]) assert.equal(visit([other], "Rent"), undefined);
+    assert.equal(visit(["Edit rent listing", "Rent"], "Rent"), "Rent");
   });
 
   it("reports both prices independently, also when only one surface offers the sale", async (t) => {

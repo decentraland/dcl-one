@@ -13,7 +13,7 @@
   display: block;
 }
 
-.img:has(~ [data-card-preview="ready"]) {
+:is(img, span):has(+ [data-card-preview="ready"] + .previewLoader) {
   opacity: 0;
   transition: opacity 150ms ease-out;
 }

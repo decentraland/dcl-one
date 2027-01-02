@@ -1308,6 +1308,10 @@ pub async fn delete_community(
         )
         .into_response();
     }
+    finish_in_task(store_deletion(state, uuid, owner_deleting)).await
+}
+
+async fn store_deletion(state: SharedState, uuid: CommunityId, owner_deleting: bool) -> Response {
     let (name, owner, hash): (String, Address, Option<String>) = try_resp!(map_db(
         sqlx::query_as(
             "UPDATE social.communities c SET active = FALSE, updated_at = timezone('UTC', now()) \

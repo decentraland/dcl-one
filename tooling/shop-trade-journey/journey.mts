@@ -24,7 +24,7 @@ import { openActor, sentFromNow, signIn, type Actor } from "./lib/actor.mts";
 import { AMOY_CREDITS_MANAGER, AMOY_MANA, AMOY_TRADE_CONTRACTS } from "./lib/contracts.mts";
 import { journeyEnv, parseDiscount, parseItem, parseToken, parseTopup } from "./lib/env.mts";
 import { newFolder, recordJourney, runFolder } from "./lib/evidence.mts";
-import { capAmoy, gweiNow } from "./lib/fees.mts";
+import { capGas, gweiNow } from "./lib/fees.mts";
 import { maxGweiIn, tooDear } from "./lib/mode.mts";
 import { signedPost } from "./lib/signed.mts";
 import { chargedMana, collectionInRoot, couponData, couponProofs, settledCall, soldItem } from "./lib/settlement.mts";
@@ -52,7 +52,7 @@ const env = journeyEnv();
 const preflightOnly = process.argv.includes("--preflight");
 const primaryLoop = process.argv.includes("--primary");
 const { maxGwei } = maxGweiIn(process.argv.slice(2));
-capAmoy(maxGwei);
+capGas(maxGwei);
 const sites = (env.E2E_SITES_URL ?? env.FOUNDATION_DEV_SITES_URL ?? "").replace(/\/$/, "");
 if (!sites) throw new Error("Set E2E_SITES_URL, or run under eval \"$(foundation-dev env)\" so FOUNDATION_DEV_SITES_URL names the stack");
 // Trades signed here are written to the stack's database, so it must be a testnet stack's. The profile

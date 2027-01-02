@@ -30,6 +30,7 @@ test("only one explicitly named Amoy email case can claim a paid attempt", () =>
 
 import { TYPES } from "./staged.mts";
 import { decodeFunctionData, hashTypedData, encodeAbiParameters, encodeEventTopics, erc20Abi, erc721Abi, encodeFunctionData, keccak256, maxUint256, toHex, zeroAddress, zeroHash, type Hex } from "viem";
+import { setupTrade, shownByShop } from "./amoy-book.mts";
 import { amoyGuard, relayReply, reservation, routes } from "./amoy-guard.mts";
 import { contracts, draft, envelope, exactCall, judge, one, relayData, storeCall } from "./amoy-intent.mts";
 import { monitor, validate, type Pins } from "./amoy-chain.mts";
@@ -38,6 +39,7 @@ import { actionPath } from "./amoy-routes.mts";
 import { CALLS } from "./asked.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 import { STORE } from "./stops.mts";
+import { privateKeyToAccount } from "viem/accounts";
 import type { ChainClient } from "./funding.mts";
 
 const origin = "https://shop.invalid";
@@ -76,9 +78,14 @@ test("all paid plans bound relay calls and quote the 70 gwei cost", () => {
     assert.equal(cap.forecast, BigInt(cap.gas) * 70_000_000_000n);
     assert.equal(amoyPlan(id).testPacks, Number(["UC-04e", "UC-07k"].includes(id)));
   }
-  assert.equal(amoyPlan("UC-02b").gas, 677000);
-  assert.equal(amoyPlan("UC-07k").gas, 893000);
-  assert.equal(amoyPlan("UC-07k").polAt70Gwei, "0.06251");
+  assert.equal(amoyPlan("UC-02b").gas, 780_000);
+  assert.equal(amoyPlan("UC-07k").gas, 1_000_000);
+  assert.equal(amoyPlan("UC-07k").polAt70Gwei, "0.07");
+});
+
+test("no forecast falls short of the gas that relayed calls took", () => {
+  const took = { "UC-04e": 553_378, "UC-07h": 593_990, "UC-13f": 112_465, "UC-14c": 113_195, "UC-15c": 95_255, "UC-18c": 466_793, "UC-20e": 173_278, "UC-21f": 60_420 };
+  for (const [id, gas] of Object.entries(took)) assert.ok(limits[id].gas >= gas && limits[id].gas < gas * 1.45, id);
 });
 
 test("rejects a wrong chain, account, contract, spender, permission, method, nonce or session before calling the signer", async () => {
@@ -284,19 +291,24 @@ test("preflight checks the node, site, nonce, bytecode, funds, gas and permissio
 });
 
 test("receipt reconciliation requires the exact confirmed call, payer, nonce and permissions", async () => {
-  const check = async (tx = {}, receipt = {}, advance = true) => {
+  const check = async (tx = {}, receipt = {}, advance = true, unanswered = 0, pending = 0) => {
     const t = pins();
     const seen: string[] = [];
-    let head = 6n, nonceReads = 0;
+    let head = 6n, nonceReads = 0, asked = 0, looked = 0, behind = 0;
     const chain = {
       getBlockNumber: async () => head++, getBlock: async () => ({ number: 7n, hash: code }),
       chain: { id: 80002 }, getChainId: async () => 80002, getBalance: async () => 0n,
       getGasPrice: async () => 1n, getTransactionCount: async () => 0,
       getCode: async ({ address }: { address: Hex }) => address === account ? undefined : "0x12",
-      waitForTransactionReceipt: async () => ({
-        blockNumber: 7n, blockHash: code, status: "success", gasUsed: 2n, effectiveGasPrice: 3n, transactionHash: hash, logs: [], from: t.relay, to: AMOY.mana, ...receipt,
-      }),
-      getTransaction: async () => ({ blockNumber: 7n, blockHash: code, from: t.relay, to: AMOY.mana, hash, input: "0x12", value: 0n, chainId: 80002, ...tx }),
+      waitForTransactionReceipt: async () => {
+        if (asked++ < unanswered) throw Object.assign(new Error("502"), { name: "HttpRequestError" });
+        return { blockNumber: 7n, blockHash: code, status: "success", gasUsed: 2n, effectiveGasPrice: 3n, transactionHash: hash, logs: [], from: t.relay, to: AMOY.mana, ...receipt };
+      },
+      getTransaction: async () => {
+        if (looked++ < unanswered) throw Object.assign(new Error("no answer"), { name: ["TransactionNotFoundError", "HttpRequestError", "TimeoutError"][(looked - 1) % 3] });
+        if (behind++ < pending) return { blockNumber: null, blockHash: null };
+        return { blockNumber: 7n, blockHash: code, from: t.relay, to: AMOY.mana, hash, input: "0x12", value: 0n, chainId: 80002, ...tx };
+      },
       readContract: async ({ functionName, address, args, blockNumber }: { functionName: string; address: Hex; args: Hex[]; blockNumber: bigint }) => {
         assert.equal(blockNumber, 7n);
         if (functionName === "getNonce" && address === AMOY.mana && advance) {
@@ -316,8 +328,14 @@ test("receipt reconciliation requires the exact confirmed call, payer, nonce and
     assert.equal(proof.costWei, "6");
     assert.equal(proof.nonces.mana, 1);
     assert.equal(nonceReads, 2);
+    assert.deepEqual([asked, looked], [unanswered + 1, unanswered + pending + 1]);
   };
   await check();
+  // A read that the endpoint doesn't answer is asked again. One that never answers ends the run, and a wrong answer isn't asked twice.
+  await check({}, {}, true, 3);
+  // Another node can have the transaction before it has its block.
+  await check({}, {}, true, 0, 2);
+  await assert.rejects(check({}, {}, true, 1000), { name: "HttpRequestError" });
   for (const change of [{ blockHash: undefined }, { blockHash: hash }, { blockNumber: null }, { from: account }, { input: "0x13" }, { to: other }, { value: 1n }, { chainId: 1 }])
     await assert.rejects(check(change));
   for (const change of [{ blockHash: undefined }, { blockHash: hash }, { transactionHash: zeroHash }, { status: "reverted" }, { gasUsed: 0n }])
@@ -361,6 +379,32 @@ test("context refuses a direct broadcast, redirects, frames and a second tab bef
     assert.equal(gate.active(), issue === "peer", issue);
     assert.ok(aborted && !delivered);
     assert.equal(sends, issue === "redirect" ? 1 : 0);
+  }
+});
+
+test("the 3D preview's own frames never load and never stop a case, for the account or a visitor", async () => {
+  const { protectAmoy } = await import("./amoy-routes.mts");
+  const site = "https://wearable-preview.decentraland.zone/?contract=0x1&item=0";
+  for (const visitor of [false, true]) for (const [url, live, at = "/shop", child = true, nav = true, method = "GET"] of [
+    [site, true], ["/avatar-preview/?mode=wearable", true],
+    [site, false, "/shop", false], [site, false, "/shop", true, false], [site, false, "/shop", true, true, "POST"],
+    [site, false, "https://other.invalid/shop"], [site.replace("zone", "zone.other.invalid"), false], [site.replace("https", "http"), false],
+  ] as [string, boolean, string?, boolean?, boolean?, string?][]) {
+    const { gate } = fixture(pins());
+    gate.arm();
+    let handler!: (route: unknown) => Promise<void>;
+    let sends = 0, aborted = false;
+    const context = { on() {}, routeWebSocket() {}, pages: () => [page], route: (_: string, f: typeof handler) => { handler = f; } };
+    const main = { page: () => page };
+    const page = { url: () => new URL(at, origin).href, context: () => context, mainFrame: () => main };
+    await protectAmoy(page as never, pins(), gate, visitor);
+    await handler({
+      request: () => ({ method: () => method, url: () => new URL(url, origin).href, frame: () => child ? { page: () => page } : main,
+        resourceType: () => "document", isNavigationRequest: () => nav, headers: () => ({}), postData: () => "{}", postDataBuffer: () => null }),
+      abort: async () => { aborted = true; }, fulfill: async () => { sends++; }, fetch: async () => { sends++; },
+    });
+    assert.equal(gate.active(), live, [url, at, child, nav, method].join(" "));
+    assert.ok(aborted && !sends);
   }
 });
 
@@ -494,7 +538,24 @@ test("the report saves only checked Shop pictures and separates a missing view f
   const { readFileSync, readdirSync } = await import("node:fs");
   try {
     const history = amoyReport(dir, "UC-01i", origin, false);
+    const { runInNewContext } = await import("node:vm");
+    const waits: number[] = [];
+    const readiness: boolean[] = [];
     const page = (path: string, safe: boolean, after = path) => ({
+      waitForFunction: async (ready: () => boolean, _arg: unknown, opts: { timeout: number }) => {
+        waits.push(opts.timeout);
+        const image = (top: number, visible = true) => ({
+          complete: false, checkVisibility: () => visible,
+          getBoundingClientRect: () => ({ top, left: 0, bottom: top + 50, right: 50, height: 50, width: 50 }),
+        });
+        const card = image(100);
+        const document = { images: [card, image(1000), image(50, false)] };
+        const check = () => runInNewContext("(" + ready + ")()", { document, innerHeight: 600, innerWidth: 800 });
+        readiness.push(check());
+        card.complete = true;
+        readiness.push(check());
+        throw new Error("thumbnail is slow");
+      },
       url: () => path, frames: () => [{ evaluate: () => Promise.resolve(safe) }],
       evaluate: () => Promise.resolve(safe),
       screenshot: async () => { path = after; return Buffer.from("safe"); },
@@ -508,6 +569,8 @@ test("the report saves only checked Shop pictures and separates a missing view f
     await history.pageStopped(page(shop, true), "reading the pack");
     await history.photo(page(shop, true), "Visitor");
     const saved = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+    assert.deepEqual(waits, [5000, 5000, 5000]);
+    assert.deepEqual(readiness, [false, true, false, true, false, true]);
     assert.ok(saved.steps[0].notes.includes("Stopped while reading the pack."));
     assert.deepEqual(saved.steps[0].shots.map((s: {window: string}) => s.window), ["A", "Visitor"]);
     assert.ok(saved.planned.length > 1 && readdirSync(dir).includes("report.html"));
@@ -1388,4 +1451,340 @@ test("only exact background reads of known mainnet nodes are quietly aborted in 
     assert.equal(forwards, 0);
     assert.equal(gate.active(), quiet);
   }
+});
+
+/** A window of a paid run, and what its guard does with each request. */
+async function guardedPage(t: Pins, at: () => string, gate: ReturnType<typeof amoyGuard>) {
+  const { protectAmoy } = await import("./amoy-routes.mts");
+  let handle!: (route: unknown) => Promise<void>;
+  const context = { on() {}, routeWebSocket() {}, pages: () => [page], close: async () => {},
+    route: (_: string, fn: typeof handle) => { handle = fn; } };
+  const main = { page: () => page };
+  const page = { context: () => context, mainFrame: () => main, url: at, video: () => null };
+  const close = await protectAmoy(page as never, t, gate);
+  async function ask(url: string, answer: (options: { timeout: number }) => Promise<unknown>, { method = "GET", body = "{}", frame = main as object } = {}) {
+    const did = { aborted: false, delivered: false };
+    await handle({
+      request: () => ({ method: () => method, url: () => url, frame: () => frame === main ? main : { page: () => page }, resourceType: () => "fetch",
+        isNavigationRequest: () => false, headers: () => ({ "content-type": "application/json" }), postData: () => body, postDataBuffer: () => Buffer.from(body) }),
+      fetch: answer, abort: async () => { did.aborted = true; }, fulfill: async () => { did.delivered = true; },
+    });
+    return did;
+  }
+  return { ask, close };
+}
+
+test("a paid relay call may take as long as the relay itself, and other requests keep the shorter limit", async () => {
+  const { RELAY_MS } = await import("./actor.mts");
+  assert.ok(RELAY_MS > (150 * 800) + 5_000 + 60_000);
+  const t = pins();
+  const { gate } = fixture(t);
+  gate.arm();
+  const { ask } = await guardedPage(t, () => origin + "/shop/item/0", gate);
+  const limits: number[] = [];
+  const reply = (body: object) => async ({ timeout }: { timeout: number }) => (limits.push(timeout), { status: () => 200, json: async () => body });
+  const typed = await approval(t);
+  await ask(origin + routes.sign, reply({ signature }), { method: "POST", body: JSON.stringify(request(typed)) });
+  const input = relayData(account, await exactCall(t, "store", "0x"), signature, false);
+  await ask(origin + routes.relay, reply({ ok: true, txHash: hash }), { method: "POST",
+    body: JSON.stringify({ transactionData: { from: account, params: [AMOY.mana, input] } }) });
+  assert.deepEqual(limits, [60_000, RELAY_MS]);
+  assert.ok(gate.active());
+});
+
+test("closing waits for the relay's answer, also after the page gave up", async () => {
+  const { gate } = fixture();
+  gate.arm();
+  await gate.post(routes.sign, request(await approval(pins())), signed);
+  let answer!: (value: Awaited<ReturnType<typeof success>>) => void;
+  const input = relayData(account, await exactCall(pins(), "store", "0x"), signature, false);
+  const posting = gate.post(routes.relay, { transactionData: { from: account, params: [AMOY.mana, input] } },
+    () => new Promise(resolve => { answer = resolve; }));
+  await new Promise(resolve => setImmediate(resolve));
+  let drained = false;
+  const draining = gate.drain().then(() => { drained = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(drained, false);
+  answer(await success());
+  await Promise.all([posting, draining]);
+  assert.ok(drained);
+});
+
+test("a submission that starts while the windows close never leaves and doesn't change the result", async () => {
+  const t = pins();
+  const { gate } = fixture(t);
+  gate.arm();
+  const { ask, close } = await guardedPage(t, () => origin + "/shop/item/0", gate);
+  let sent = 0;
+  for (const next of [() => gate.close(), close]) {
+    await next();
+    const late = await ask(origin + routes.sign, async () => { sent++; return { status: () => 200, json: async () => ({ signature }) }; },
+      { method: "POST", body: JSON.stringify(request(await approval(t))) });
+    assert.deepEqual(late, { aborted: true, delivered: false });
+    assert.equal(sent, 0);
+    assert.ok(gate.active());
+    assert.equal(gate.reason(), "");
+  }
+});
+
+test("closing waits for the call in flight and refuses the next one", async () => {
+  const { gate } = fixture();
+  gate.arm();
+  await gate.post(routes.sign, request(await approval(pins())), signed);
+  let answer!: (value: Awaited<ReturnType<typeof success>>) => void;
+  const input = relayData(account, await exactCall(pins(), "store", "0x"), signature, false);
+  const posting = gate.post(routes.relay, { transactionData: { from: account, params: [AMOY.mana, input] } },
+    () => new Promise(resolve => { answer = resolve; }));
+  await new Promise(resolve => setImmediate(resolve));
+  const closed = gate.close();
+  answer(await success());
+  await Promise.all([posting, closed]);
+  await assert.rejects(gate.post(routes.sign, request(await approval(pins())), signed));
+  assert.ok(gate.active());
+});
+
+test("a lost background request of Stripe's page ends alone, and a redirect still ends the run", async () => {
+  const t = { ...pins("UC-04e"), manaWei: "0" };
+  const { gate } = fixture(t);
+  gate.balance({ usd: { balanceCents: 0 } });
+  gate.arm();
+  gate.price(30);
+  const checkout = "https://checkout.stripe.com/c/pay/cs_test_one";
+  await gate.post(routes.pack, { packId: "credits_usd_5", source: "website" }, async () =>
+    ({ status: 201, body: { orderId: "ord_" + "b".repeat(64), url: checkout } }));
+  const { ask } = await guardedPage(t, () => checkout, gate);
+  const lost = await ask("https://m.stripe.com/6", async () => { throw new Error("reset"); }, { method: "POST" });
+  assert.deepEqual(lost, { aborted: true, delivered: false });
+  assert.ok(gate.active());
+  assert.ok((await ask("https://m.stripe.com/6", async () => ({ status: () => 200 }), { method: "POST" })).delivered);
+  await ask("https://m.stripe.com/6", async () => ({ status: () => 302 }), { method: "POST" });
+  assert.ok(!gate.active());
+});
+
+test("a balance read cut by closing the windows leaves the settled purchase alone", async () => {
+  for (const closes of [true, false]) {
+    const t = pins();
+    const { gate } = fixture(t);
+    gate.arm();
+    const { ask, close } = await guardedPage(t, () => origin + "/shop/item/0", gate);
+    let fail!: (error: Error) => void, reading!: () => void;
+    const read = new Promise<void>(resolve => { reading = resolve; });
+    const asked = ask(origin + "/shop-api/v1/users/" + account + "/credits", async () => ({ status: () => 200, ok: () => true,
+      json: () => new Promise((_, reject) => { fail = reject; reading(); }) }));
+    await read;
+    const closing = closes ? close() : undefined;
+    fail(new Error("closed"));
+    assert.ok((await asked).aborted);
+    await closing;
+    assert.equal(gate.active(), closes);
+  }
+});
+
+test("an empty Credits balance stops the run while its windows are open", async () => {
+  const t = pins();
+  const { gate } = fixture(t);
+  gate.arm();
+  const { ask } = await guardedPage(t, () => origin + "/shop/item/0", gate);
+  assert.ok((await ask(origin + "/shop-api/v1/users/" + account + "/credits", async () => ({ status: () => 200, ok: () => true, json: async () => null }))).aborted);
+  assert.equal(gate.active(), false);
+});
+
+test("an item picture from the site itself passes in both email guards", async () => {
+  const { requestKind } = await import("./email-gate.mts");
+  const picture = origin + "/lambdas/collections/contents/urn:decentraland:amoy:collections-v2:" + pins().collection + ":0/thumbnail";
+  for (const id of ["amoy-relay", "UC-43h"]) assert.equal(requestKind(new URL(picture), origin, "GET", undefined, id, "image"), "public");
+  assert.equal(requestKind(new URL(picture), origin, "POST", {}, "amoy-relay"), "deny");
+  const { gate } = fixture();
+  const { ask } = await guardedPage(pins(), () => origin + "/shop", gate);
+  assert.ok((await ask(picture, async () => ({ status: () => 200, ok: () => true }))).delivered);
+  assert.ok(gate.active());
+});
+
+test("a refused request to the Shop never names its host", async () => {
+  const t = pins();
+  const { gate } = fixture(t);
+  const { ask } = await guardedPage(t, () => origin + "/shop", gate);
+  await ask(origin + "/unknown", async () => assert.fail(), { method: "POST" });
+  assert.equal(gate.reason(), "unknown request to Shop");
+});
+
+test("a paid run releases its lock only when it settled or sent nothing", async t => {
+  const { runAmoy } = await import("./amoy-run.mts");
+  const { existsSync, readdirSync, readFileSync, writeFileSync } = await import("node:fs");
+  t.mock.method(console, "log", () => {});
+  t.mock.method(console, "error", () => {});
+  const debug = ["DEBUG", "PWDEBUG", "NODE_DEBUG"].map(name => [name, process.env[name]] as const);
+  for (const [name] of debug) delete process.env[name];
+  const id = "UC-21f";
+  const signer = privateKeyToAccount(toHex(1, { size: 32 }));
+  const from = signer.address.toLowerCase() as Hex;
+  try {
+    for (const [mode, passes, locked, says] of [
+      ["passes", true, false, "passed"],
+      ["gas", false, false, "blocked — gas price"],
+      ["login", false, false, "blocked — isolated email login"],
+      ["gas at login", false, false, "blocked — gas price"],
+      ["login of another account", false, false, "blocked — login account"],
+      ["login once", true, false, "passed"],
+      ["chain silent at login", true, false, "passed"],
+      ["page closes, then no check", false, false, "blocked"],
+      ["chain silent, then no code", false, false, "blocked — isolated email login"],
+      ["lost reply", false, true, "reconcile — no relay reply for revoke"],
+      ["wrong balance", false, true, "reconcile"],
+      ["stopped while the relay sends", false, true, "reconcile — unexpected request"],
+      ["page", false, true, "payment settled, page check failed"],
+    ] as const) {
+      const dir = mkdtempSync(join(tmpdir(), "amoy-"));
+      try {
+        const file = join(dir, "case.json"), claimed = join(dir, "claims"), runs = join(dir, "runs");
+        writeFileSync(file, JSON.stringify({ ...pins(id), account: from, store: true, storeWei: String(maxUint256) }));
+        const chain = {
+          mints: [], receipt: async () => ({ status: "success", gas: "1", costWei: "2", manaSpentWei: "0", nonces: pins().nonces, tokensMoved: 0 }),
+          check: async (start = true) => {
+            const { Refused } = await import("./amoy-limits.mts");
+            if (start && (mode === "gas" || mode === "gas at login" && logins)) throw new Refused("gas price");
+            if (start && mode.startsWith("chain silent") && logins === 1) throw Object.assign(new Error("502"), { name: "HttpRequestError" });
+            if (!start && mode === "wrong balance") throw new Refused("MANA balance");
+          },
+        };
+        const page = () => {
+          const context = { on() {}, routeWebSocket() {}, route() {}, addInitScript: async () => {}, close: async () => {}, newPage: async () => window };
+          const window = { context: () => context, mainFrame: () => ({}), url: () => origin + "/shop/settings", goto: async () => {}, video: () => null };
+          return context;
+        };
+        let closed = false;
+        const parts = {
+          launch: async () => ({ newContext: async () => page(), close: async () => { closed = true; } }),
+          mainnets: async () => {}, inspectBook: async () => {}, monitor: () => chain, claims: claimed, pause: async () => {},
+          act: async (_page: unknown, t: Pins, gate: ReturnType<typeof amoyGuard>, observed: (action: "revoke") => Promise<void>, _photo: unknown, ready: () => Promise<void>) => {
+            await ready();
+            gate.arm();
+            const data = await exactCall(t, "revoke", "0x");
+            const typed = envelope(t, "mana", data, false);
+            const signature = await signer.signTypedData(typed as never);
+            await gate.post(routes.sign, { ...request(typed), from }, async () => ({ status: 200, body: { signature } }));
+            const send = { transactionData: { from, params: [AMOY.mana, relayData(from, data, signature, false)] } };
+            if (mode === "stopped while the relay sends") {
+              await new Promise<void>(sending => void gate.post(routes.relay, send, async () => {
+                sending();
+                await new Promise(resolve => setTimeout(resolve, 20));
+                return success();
+              }).catch(() => {}));
+              gate.stop();
+              throw new Error("stopped");
+            }
+            await gate.post(routes.relay, send, mode === "lost reply" ? async () => { throw new Error("lost"); } : success);
+            if (mode === "page") throw new Error("the page never finished");
+            await observed("revoke");
+          },
+        };
+        let logins = 0;
+        const login = async (_mail: unknown, check: (address: Hex, session: string) => Promise<void>) => {
+          logins++;
+          if (mode === "login" || mode === "login once" && logins === 1) throw new Error("no code 123456 for tests+amoy@example.com");
+          if (mode === "chain silent, then no code" && logins === 2) throw new Error("no code came to the inbox in 120 s");
+          if (mode === "page closes, then no check" && logins === 2) return { address: from, storage: undefined };
+          // The browser hides why a request was cut.
+          await check(mode === "login of another account" ? zeroAddress : from, "session").catch(() => { throw new Error("the page never got an answer"); });
+          if (mode === "page closes, then no check") throw new Error("the page closed");
+          return { address: from, storage: undefined };
+        };
+        const env = { E2E_AMOY_CASE: file, E2E_INBOX_ADDRESS: "tests@example.com", E2E_INBOX_USER: "tests", E2E_INBOX_PASSWORD: "example", E2E_INBOX_HOST: "mail.example.com" };
+        const nodes = { Amoy: { rpc: "https://rpc.invalid", chain: {} } };
+        const run = () => runAmoy(id, env, origin, nodes as never, runs, 70, login as never, false, parts as never);
+        assert.equal(await run(), passes, mode);
+        const report = JSON.parse(readFileSync(join(runs, readdirSync(runs)[0]!, "run.json"), "utf8"));
+        const last = report.steps.at(-1);
+        assert.ok(String(last.error ?? last.notes.at(-1) + " passed").includes(says), mode + ": " + (last.error ?? last.notes.at(-1)));
+        assert.equal(existsSync(join(claimed, "amoy-pending")), locked, mode);
+        if (mode === "stopped while the relay sends") assert.equal(report.actions.revoke.hash, hash);
+        assert.equal(closed, !mode.startsWith("gas") && !["login", "login of another account", "chain silent, then no code", "page closes, then no check"].includes(mode), mode);
+        // A failed login is tried once more, and says why without the address or the code. A failed check ends the run.
+        assert.equal(logins, mode === "gas" ? 0 : ["login", "login once", "chain silent at login", "chain silent, then no code", "page closes, then no check"].includes(mode) ? 2 : 1, mode);
+        assert.equal(JSON.stringify(report).split("Login failed: another error, Error").length - 1, mode === "login" ? 2 : ["login once", "page closes, then no check"].includes(mode) ? 1 : 0, mode);
+        assert.equal(JSON.stringify(report).split("Login failed: the check of the account and the chain got no answer").length - 1, Number(mode.startsWith("chain silent")), mode);
+        assert.equal(JSON.stringify(report).split("Login failed: the sign-in code did not arrive").length - 1, Number(mode === "chain silent, then no code"), mode);
+        assert.ok(!/123456|@example/.test(JSON.stringify(report)), mode);
+        // Neither a pass nor a block makes the attempt available again.
+        await assert.rejects(run(), mode);
+      } finally { rmSync(dir, { recursive: true }); }
+    }
+  } finally {
+    for (const [name, value] of debug) if (value !== undefined) process.env[name] = value;
+  }
+});
+
+test("the other person's trade is shown by the Shop before its page is opened", async (t) => {
+  const id = "00000000-0000-4000-8000-000000000001", pins = { origin: "https://testnet.example.com", collection: zeroAddress, token: "7" } as unknown as Pins;
+  const wait = async (listing: boolean, answers: (string | null)[]) => {
+    let now = 0, reads = 0;
+    const fetched = t.mock.method(globalThis, "fetch", async (url: string) => {
+      assert.match(String(url), listing ? /\/v1\/nfts\?/ : /\/v1\/bids\?.*status=open/);
+      const shown = answers[Math.min(reads++, answers.length - 1)];
+      if (shown === null) return new Response(null, { status: 503 });
+      return Response.json({ data: listing ? [{ order: shown ? { tradeId: shown } : undefined }] : { results: shown ? [{ tradeId: shown }] : [] } });
+    });
+    try { await shownByShop(pins, listing, id, { now: () => now, pause: async ms => void (now += ms) }); }
+    finally { fetched.mock.restore(); }
+    return reads;
+  };
+  for (const listing of [true, false]) {
+    assert.equal(await wait(listing, [id]), 3);
+    // Not there yet, an unanswered read, and a server that is behind another each start the count again.
+    assert.equal(await wait(listing, ["", id, null, id, "", id]), 8);
+    await assert.rejects(wait(listing, ["another"]), /not shown by the Shop/);
+  }
+});
+
+test("the other person's trade isn't done until the Shop shows it", async (t) => {
+  const key = toHex(1, { size: 32 }), trade = "00000000-0000-4000-8000-000000000001";
+  t.mock.method(globalThis, "setTimeout", (done: () => void) => void queueMicrotask(done));
+  for (const id of ["UC-11g", "UC-18c"] as const) {
+    let reads = 0;
+    const tracked: string[] = [];
+    const fetched = t.mock.method(globalThis, "fetch", async (_url: string, init?: RequestInit) => {
+      if (init?.method === "POST") return Response.json({ ok: true, data: { id: trade } }, { status: 201 });
+      const shown = reads++ > 1;
+      return Response.json({ data: id === "UC-11g" ? [{ order: shown ? { tradeId: trade } : undefined }] : { results: shown ? [{ tradeId: trade }] : [] } });
+    });
+    await setupTrade({ ...pins(id), other: privateKeyToAccount(key).address }, { E2E_SELLER_KEY: key, E2E_BUYER_KEY: key }, async () => {}, trade => void tracked.push(trade))();
+    fetched.mock.restore();
+    assert.deepEqual([tracked, reads], [[trade], 5], id);
+  }
+});
+
+test("a failed login is named without what the browser quotes", async () => {
+  const { loginFailure } = await import("./amoy-run.mts");
+  const late = Object.assign(new Error("waiting for tests@example.com 123456"), { name: "TimeoutError" });
+  assert.deepEqual([new Error("no code came to the inbox in 120 s"), new Error("email-login-refused"), new Error("the page refuses the address: tests@example.com"), late, "text"].map(loginFailure),
+    ["the sign-in code did not arrive", "email-login-refused", "the login page refused the address", "a page took too long", "another error, Error"]);
+});
+
+test("a visitor who isn't signed in finds what buys under its own name", async () => {
+  const { visitor } = await import("./amoy-pages.mts");
+  const sees = (shown: string[], price: string, action: "list" | "reprice" | "remove") => {
+    const at = (ids: string[]) => ({
+      ids, first() { return this; }, or: (other: { ids: string[] }) => at([...ids, ...other.ids]),
+      waitFor: async () => { if (!ids.some(id => shown.includes(id))) throw new Error("timeout"); },
+      isVisible: async () => ids.some(id => shown.includes(id)), innerText: async () => price,
+    });
+    let turns = 0;
+    const page = { goto: async () => {}, setDefaultTimeout() {}, waitForTimeout: async () => {}, getByTestId: (id: string) => at([id]),
+      locator: (css: string) => at([...css.matchAll(/data-testid="([^"]+)"/g)].map(m => m[1]!)) };
+    return visitor(page as never, pins("UC-14c"), action, [], { active: () => turns++ < 2 } as never).then(() => true, () => false);
+  };
+  for (const buy of ["cta-sign-in", "cta-buy", "cta-buy-now"]) {
+    assert.ok(await sees([buy], "1 MANA", "list"), buy);
+    assert.ok(await sees([buy], "1.5 MANA", "reprice"), buy);
+    assert.ok(!await sees([buy], "1 MANA", "reprice"), buy);
+    assert.ok(!await sees([buy, "detail-not-for-sale"], "", "remove"), buy);
+  }
+  assert.ok(await sees(["detail-not-for-sale"], "", "remove"));
+  assert.ok(!await sees(["detail-not-for-sale"], "", "list"));
+});
+
+test("UC-01i starts again on an account that was used, while the Store grant is off", () => {
+  const used = { ...pins(), nonces: { mana: 2, market: 3, collection: 2, store: 2, credits: 2 }, operator: true, market: true, marketWei: String(2n ** 256n - 1n) };
+  assert.ok(validate(used, "UC-01i", origin));
+  assert.throws(() => validate({ ...used, store: true, storeWei: String(2n ** 256n - 1n) }, "UC-01i", origin), /Store permission/);
 });

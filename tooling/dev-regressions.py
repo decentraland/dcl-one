@@ -613,15 +613,42 @@ def external_shard(environ):
     return index == int(chosen), f"{int(chosen)}/{total}"
 
 
+def mandatory_inventory():
+    # Both other Linux jobs still verify the entire inventory. On the first
+    # job these four test libraries otherwise link just before the timed tests.
+    if (os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+            and os.environ.get("RUNNER_OS") == "Linux" and os.environ.get("CATALYST_TEST_SHARD") == "1/3"
+            and os.environ.get(EXTERNAL_SHARD) == "1"):
+        duplicate = {("catalyst_jobs", "lib"), ("catalyst_worlds", "lib"),
+                     ("catalyst_storage", "lib"), ("catalyst_config", "lib")}
+        return {target: names for target, names in MANDATORY_ARCHIPELAGO.items() if target not in duplicate}
+    return MANDATORY_ARCHIPELAGO
+
+
 def external_targets():
-    return set(MANDATORY_ARCHIPELAGO) | {(target, kind) for target, kind, _ in EXTERNAL}
+    return set(mandatory_inventory()) | {(target, kind) for target, kind, _ in EXTERNAL}
 
 
-def provisioned_selection():
+def build_external():
+    # Preserve the broad runner's feature graph; choose targets from this exact build.
+    selected = external_targets()
+    filters = ["--lib"]
+    for name, kind in sorted(selected):
+        if kind != "lib":
+            filters.extend([f"--{kind}", name])
+    return run(["cargo", "test", "--locked", *provisioned_selection(), *filters, "--no-run",
+                "--message-format=json-render-diagnostics"], ROOT / "services/catalyst")
+
+
+def provisioned_selection(*, auth_only=False):
     arguments = SELECTION.split()
     if (os.environ.get("CATALYST_TEST_SHARD") or "1/1") != "1/1":
         # A later workspace-wide --lib would rebuild every skipped test harness.
-        needed = {f"{kind}/{name}" for name, kind in external_targets()} | {"lib/dcl_auth"}
+        # Auth stress runs only dcl_auth. Avoid linking the other provisioned
+        # test harnesses when a draft already covered the backend.
+        needed = {"lib/dcl_auth"}
+        if not auth_only:
+            needed.update(f"{kind}/{name}" for name, kind in external_targets())
         extra = run([sys.executable, str(ROOT / "tooling/catalyst-test-targets.py"),
                      "exclude", *arguments, "--", *sorted(needed)], ROOT / "services/catalyst")
         arguments.extend(extra.splitlines())
@@ -634,18 +661,12 @@ def check_external():
     version = subprocess.run([binary, "--version"], text=True, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, check=True, timeout=10)
     print(version.stdout, flush=True)
-    # Preserve the broad runner's feature graph; choose targets from this exact build.
     selected = external_targets()
-    filters = ["--lib"]
-    for name, kind in sorted(selected):
-        if kind != "lib":
-            filters.extend([f"--{kind}", name])
-    output = run(["cargo", "test", "--locked", *provisioned_selection(), *filters, "--no-run",
-                  "--message-format=json-render-diagnostics"], ROOT / "services/catalyst")
+    output = build_external()
     targets = {kind: artifact_targets(output, {target for target, selected_kind in selected
                                               if selected_kind == kind}, kind=kind)
                for kind in {kind for _, kind in selected}}
-    for (target, kind), names in MANDATORY_ARCHIPELAGO.items():
+    for (target, kind), names in mandatory_inventory().items():
         require(target in targets[kind], f"missing provisioned {kind} target: {target}")
         # The broad runner executes these normally; guard their presence without a second run.
         check_executable(names, targets[kind][target], f"mandatory {target} corpus/transitions")
@@ -717,7 +738,7 @@ def check_executable(required, executable, label, required_ignored=()):
 
 
 def check_auth_stress():
-    targets = compiled_targets(provisioned_selection(), ROOT / "services/catalyst",
+    targets = compiled_targets(provisioned_selection(auth_only=True), ROOT / "services/catalyst",
                                selected={"dcl_auth"}, kind="lib")
     require("dcl_auth" in targets, "auth stress library target missing")
     run_external(targets["dcl_auth"], AUTH_STRESS, show_output=True)
@@ -738,13 +759,17 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bevy-artifacts", type=Path)
     parser.add_argument("--archipelago-external", action="store_true")
+    parser.add_argument("--build-archipelago", action="store_true")
     parser.add_argument("--auth-stress", action="store_true")
     args = parser.parse_args()
-    require(sum([bool(args.bevy_artifacts), args.archipelago_external, args.auth_stress]) <= 1,
+    require(sum([bool(args.bevy_artifacts), args.archipelago_external, args.build_archipelago, args.auth_stress]) <= 1,
             "select only one regression mode")
     validate_auth_stress_workflow((ROOT / ".github/workflows/development.yml").read_text())
     if args.auth_stress:
         check_auth_stress()
+        return
+    if args.build_archipelago:
+        build_external()
         return
     if args.archipelago_external:
         check_external()

@@ -1,0 +1,12 @@
+/* The coin never parts from its figure; only the coin is moved, to face the figure's middle (as ShopManaText's mark). */
+.amount {
+  white-space: nowrap;
+}
+
+.coin {
+  display: inline-block;
+  width: 1.15em;
+  height: 1.15em;
+  margin-inline-end: var(--dcl-space-4);
+  vertical-align: -0.215em;
+}

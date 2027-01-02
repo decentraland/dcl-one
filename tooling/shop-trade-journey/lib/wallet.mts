@@ -25,7 +25,7 @@ export async function dispatch(raw: Hex, record: (hash: Hex) => () => void, send
   } catch (error) {
     // A timeout, an old nonce or "already known" can all follow acceptance.
     if (error instanceof BaseError && error.walk(e => e instanceof RpcRequestError && e.code === -32000 &&
-        e.details === "insufficient funds for gas * price + value")) refused();
+        /^insufficient funds for gas \* price \+ value(:|$)/.test(e.details))) refused();
     throw error;
   }
 }
@@ -66,7 +66,7 @@ export type SignedTrade = { usageKey?: Hex; what: string; contract: Hex; signatu
 
 /** The first line of the message a sign-in signs. It binds nothing on a chain, and only a sign-in may ask for it. */
 const LOGIN = "Decentraland Login";
-/** The most gas that one transaction may have, over twice what the dearest of the Shop's takes. */
+/** The most gas that one transaction may ask for. The dearest of the Shop's, the rent of a LAND, uses about 1,085,000. */
 const MOST_GAS = 2_000_000n;
 export const cappedGas = (gas: bigint): bigint => {
   if (gas > MOST_GAS) throw new WalletRefusal(`refused: a transaction that may take ${gas} gas, over the most that one of the Shop's needs`);
@@ -93,6 +93,7 @@ export type TestnetWallet = {
   trackPublicListing?: boolean;
   beforePayment?: () => Promise<void>;
   beforeOffer?: () => Promise<void>;
+  beforeReplacement?: () => Promise<void>;
   dropNextReply?: boolean;
   /** Submissions without a traceable hash. Locally signed sends retain their hash in sent. */
   lost: number;
@@ -227,6 +228,10 @@ export function testnetWallet(opts: {
     if (judged && (checkHeld || no || !binds || !wallet.holds)) {
       try {
         allows?.(asked);
+        if (asked.trade && wallet.beforeReplacement && binds && !wallet.holds && !no) {
+          await wallet.beforeReplacement();
+          if (wallet.allows !== allows) throw new Error("The replacement step has ended");
+        }
       } catch (e) {
         one.why = (e as Error).message;
       }

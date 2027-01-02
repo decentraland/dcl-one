@@ -18,6 +18,8 @@ vi.mock("@/data/lib/account/wallet", async (original) => ({
   ownWalletOf: api.ownWalletOf,
 }));
 vi.mock("../shop/mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => "on" }));
+const report = vi.hoisted(() => ({ buyManaOpened: vi.fn() }));
+vi.mock("./accountEvents", () => ({ reportBuyManaOpened: report.buyManaOpened }));
 
 import type { AuthIdentity } from "@/data/lib/auth/types";
 
@@ -76,6 +78,18 @@ afterEach(() => {
 });
 
 describe("WalletsSettings buying MANA by card", () => {
+  describe("when a card's Buy is pressed", () => {
+    it("reports that the Buy MANA dialog was opened, once per press", async () => {
+      clients.signed = transakNode().client;
+      show();
+      await screen.findByRole("button", { name: "Buy Polygon MANA" });
+      expect(report.buyManaOpened).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Buy Polygon MANA" }));
+      await screen.findByRole("button", { name: "Continue to Transak" });
+      expect(report.buyManaOpened).toHaveBeenCalledOnce();
+    });
+  });
+
   describe("when a card's dialog follows an order", () => {
     it("leaves the order to the dialog while it is open, and the order ends in that one dialog", async () => {
       const node = transakNode();

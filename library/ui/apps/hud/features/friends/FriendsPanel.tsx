@@ -6,7 +6,7 @@
 import { Button, FriendEntry, GeneralChat, MaskIcon, Spinner, Tooltip } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Avatar, BlockedUser, ControlButton, Kebab, Tabs, VerifiedBadge, hasOpenPopup, type TabItem } from '../../design'
-import { shortAddr, splitName, userColor } from '@explorer-core/lib/identity'
+import { hasName, shortAddr, splitName, userColor } from '@explorer-core/lib/identity'
 import type { BlockedUser as Blocked, Friend, FriendRequest } from '@explorer-core/engine/protocol'
 import type { FriendLocation } from '@explorer-core/features/friends/friendLocation'
 import type { FriendsState } from '../session/useEngineSession'
@@ -16,7 +16,7 @@ import { track } from '@explorer-core/lib/analytics'
 import { openPassport } from '../profile/Passport'
 import { confirmUnblock } from './friendDialogs'
 import { openFriendRequest } from './FriendRequestPopup'
-import { useProfile } from '../session/profileStore'
+import { useFriendIdentity } from './useFriendIdentity'
 import { hudInsetRef } from '../../lib/hudInset'
 import { looksClaimed } from '@explorer-core/engine/mention'
 import { FriendsBadge, KebabTab } from './FriendsIcons'
@@ -35,7 +35,7 @@ type Tab = 'friends' | 'requests' | 'blocked'
 type MenuAt = (address: string, el: HTMLElement, context?: MenuContext) => void
 
 function label(name: string, address: string): string {
-  return name.trim() ? name : shortAddr(address)
+  return hasName(name) ? name : shortAddr(address)
 }
 
 
@@ -117,14 +117,6 @@ function Collapsible({
 
 const STATUS_LABEL = { online: 'Online', away: 'Away', offline: 'Offline' } as const
 
-/** Who a row shows: the profile store's copy once it has one (the engine's, kept current), and
- *  until then the name and face the friends service sent — which only ever seed the store, so a
- *  service that stops sending faces costs one round trip, not the face. */
-function useRowIdentity(user: { address: string; name: string; picture?: string }): { name: string; picture?: string } {
-  const known = useProfile(user.address)
-  return { name: known?.name ?? user.name, picture: known?.picture ?? user.picture }
-}
-
 interface RowProps {
   menuOpen: boolean
   onMenu: MenuAt
@@ -139,7 +131,8 @@ function FriendRow({
   onMessage,
   onJump
 }: { friend: Friend; onMessage: (address: string) => void; onJump?: (address: string) => void } & Omit<RowProps, 'pending'>): React.JSX.Element {
-  const { name, picture } = useRowIdentity(friend)
+  const shown = useFriendIdentity(friend)
+  const { name, picture } = shown
   const actionLabel = label(name, friend.address)
   return (
     <FriendEntry
@@ -151,8 +144,8 @@ function FriendRow({
         if (friend.status !== 'offline') track('online_friend_clicked')
         openPassport(friend.address)
       }}
-      avatar={<Avatar src={picture} name={actionLabel} color={colorOf(friend)} size={40} status={friend.status} dotPosition="top" />}
-      name={<NameLabel name={name} user={friend} />}
+      avatar={<Avatar src={picture} name={actionLabel} color={colorOf(shown)} size={40} status={friend.status} dotPosition="top" />}
+      name={<NameLabel name={name} user={shown} />}
       description={STATUS_LABEL[friend.status]}
       actions={
         <div className={styles.hoverActions}>
@@ -209,7 +202,8 @@ function RequestRow({
   onReject?: () => void
   onCancel?: () => void
 } & RowProps): React.JSX.Element {
-  const { name, picture } = useRowIdentity(req)
+  const shown = useFriendIdentity(req)
+  const { name, picture } = shown
   const date = reqDate(req.createdAt)
   return (
     <FriendEntry
@@ -218,8 +212,8 @@ function RequestRow({
       menuOpen={menuOpen}
       onAvatarMenu={(event) => onMenu(req.address, event.currentTarget, 'request')}
       onOpen={() => openFriendRequest(mode, { address: req.address, name, picture, message: req.message, createdAt: req.createdAt })}
-      avatar={<Avatar src={picture} name={label(name, req.address)} color={colorOf(req)} size={40} />}
-      name={<NameLabel name={name} user={req} />}
+      avatar={<Avatar src={picture} name={label(name, req.address)} color={colorOf(shown)} size={40} />}
+      name={<NameLabel name={name} user={shown} />}
       description={req.message?.trim()}
       aside={date ? <span className={styles.date}>{date}</span> : undefined}
       actions={
@@ -253,7 +247,8 @@ const byName = (a: { name: string }, b: { name: string }): number => {
 const newestFirst = (a: FriendRequest, b: FriendRequest): number => (b.createdAt ?? 0) - (a.createdAt ?? 0)
 
 function BlockedRow({ user, menuOpen, onMenu, pending, onUnblock }: { user: Blocked; onUnblock: (name: string) => void } & RowProps): React.JSX.Element {
-  const { name, picture } = useRowIdentity(user)
+  const shown = useFriendIdentity(user)
+  const { name, picture } = shown
   return (
     <FriendEntry
       appearance="hud"
@@ -261,8 +256,8 @@ function BlockedRow({ user, menuOpen, onMenu, pending, onUnblock }: { user: Bloc
       menuOpen={menuOpen}
       onAvatarMenu={(event) => onMenu(user.address, event.currentTarget, 'blocked')}
       onOpen={() => openPassport(user.address)}
-      avatar={<Avatar src={picture} name={label(name, user.address)} color={colorOf(user)} size={40} />}
-      name={<NameLabel name={name} user={user} />}
+      avatar={<Avatar src={picture} name={label(name, user.address)} color={colorOf(shown)} size={40} />}
+      name={<NameLabel name={name} user={shown} />}
       actions={
         <div className={`${styles.actions} ${styles.blockedActions}`}>
           <Button appearance="hud"

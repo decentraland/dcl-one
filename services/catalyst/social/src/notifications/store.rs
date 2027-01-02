@@ -270,12 +270,15 @@ pub struct NotificationsStore {
     seen: Arc<SeenDebounce>,
     /// Broadcasts older are neither listed nor kept; `None` keeps them forever, as upstream.
     broadcast_horizon: Option<Duration>,
+    /// Names the wallet in its confirmation email.
+    pub(super) profiles: Profiles,
 }
 
 impl NotificationsStore {
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool,
+            profiles: Profiles::new(None),
             seen: Arc::new(SeenDebounce::default()),
             broadcast_horizon: None,
         }
@@ -283,6 +286,11 @@ impl NotificationsStore {
 
     pub fn with_broadcast_horizon(mut self, horizon: Option<Duration>) -> Self {
         self.broadcast_horizon = horizon;
+        self
+    }
+
+    pub fn with_profiles(mut self, profiles: Profiles) -> Self {
+        self.profiles = profiles;
         self
     }
 
@@ -667,7 +675,8 @@ impl NotificationsStore {
         }
 
         // Before the budgets are spent: a request that ends during the read counts no mail.
-        let user_name = Profiles::new(Some(self.pool.clone()))
+        let user_name = self
+            .profiles
             .get_profile(address.as_str())
             .await
             .map(|profile| profile.name);

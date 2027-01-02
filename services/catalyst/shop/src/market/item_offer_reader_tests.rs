@@ -252,6 +252,13 @@ impl Fx {
     ) -> Vec<Value> {
         let mut first = Vec::new();
         let (mut all, mut by_network) = (0, 0);
+        // Only compare results in the request matrix. Reuse PostgreSQL's
+        // parameterized plan across the different filter values on this
+        // snapshot. Leave the gate and the separate plan assertions alone.
+        sqlx::raw_sql("SET LOCAL plan_cache_mode = force_generic_plan")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
         for query in requests() {
             let f = parse_unified_filters(&pairs(&query));
             let today = page(tx, build_unified_items_sql(&f, rate(), feed)).await;
@@ -284,6 +291,10 @@ impl Fx {
                 (first, all) = today;
             }
         }
+        sqlx::raw_sql("SET LOCAL plan_cache_mode = auto")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
         assert_eq!(by_network, all, "{label}: each item is on one network");
         self.listings_keep_their_network(tx, label, feed).await;
         self.grid_agrees(tx, label, gate, feed).await;
@@ -738,6 +749,19 @@ async fn the_gated_read_is_todays_read() {
     let Some(fx) = Fx::new("itemofferreader").await else {
         return;
     };
+    // Keep the prepared statements for the filters and their three reads across
+    // snapshots. Each request still executes against the current fixture state.
+    let options = (*fx.pool.connect_options())
+        .clone()
+        .statement_cache_capacity(256);
+    let pool = fx
+        .pool
+        .options()
+        .clone()
+        .connect_with(options)
+        .await
+        .unwrap();
+    let fx = Fx { pool, ..fx };
     let (mana, held, eth_nft) = seed(&fx).await;
     fx.sent_live("before any refresh", "state").await;
 
@@ -903,6 +927,7 @@ async fn the_gated_read_is_todays_read() {
     )
     .await;
     fx.sent_live("an event past the fold", "trade_events").await;
+    fx.pool.close().await;
     fx.drop().await;
 }
 

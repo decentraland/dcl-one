@@ -55,7 +55,7 @@ function defaultProfileFor(key: string): string {
   return `default${(h % 159) + 1}`;
 }
 
-type ItemPreviewProps = { item: CatalogItem; avatarShape?: BodyShapeUrn | null; renderer?: "full" | "lite" };
+type ItemPreviewProps<T = CatalogItem> = { item: T; avatarShape?: BodyShapeUrn | null; renderer?: "full" | "lite" };
 
 function ExplorerItemPreview({ item, avatarShape = null, renderer }: ItemPreviewProps) {
   const [show3d, setShow3d] = useState(renderer === "full");
@@ -127,13 +127,14 @@ function ExplorerItemPreview({ item, avatarShape = null, renderer }: ItemPreview
   );
 }
 
-type CardPreviewProps = { item: CatalogItem; pending: ReactNode };
+export type CardPreviewItem = Pick<CatalogItem, "id" | "name" | "thumbnail" | "category" | "gender" | "urn" | "contractAddress" | "chainId" | "itemId">;
+type CardPreviewProps = { item: CardPreviewItem; pending: ReactNode };
 
 export function CardPreview({ item, pending }: CardPreviewProps): ReactNode {
   return <WebPreviewHost item={item} card pending={pending} />;
 }
 
-function WebPreviewHost({ item, avatarShape = null, renderer, card = false, pending }: ItemPreviewProps & { card?: boolean; pending?: ReactNode }) {
+function WebPreviewHost({ item, avatarShape = null, renderer, card = false, pending }: ItemPreviewProps<CardPreviewItem> & { card?: boolean; pending?: ReactNode }) {
   const urn = item.urn ?? itemUrn(item);
   const canPreview = !!urn && item.category !== "ens";
   // Read on the client only. An item with no preview (a NAME) never asks, so it never pays for the link probe.

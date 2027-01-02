@@ -5124,8 +5124,8 @@ fn land_rows_sorted(rows: &map::build::LandSnapshot) -> map::build::LandSnapshot
 /// mints, approvals and operator grants, estates gaining and losing LAND
 /// (an emptied estate drops out), estate transfers and documents, folds that
 /// run ahead of the published block, and rewinds, after which the read is
-/// whole. The grids composed from both are byte for byte equal, at the
-/// clock and past an order's expiry.
+/// whole. Compare every tile at the clock and past an order's expiry, and
+/// check the canonical bytes of the LAND rows and estate documents.
 #[tokio::test]
 async fn a_continued_map_land_read_is_a_whole_read() {
     let Some(db) = scratch_database().await else {
@@ -5386,14 +5386,25 @@ async fn a_continued_map_land_read_is_a_whole_read() {
             "step {step}: the continued rows are the whole read's"
         );
         for now_ms in [NOW_MS, NOW_MS + 120_000] {
-            let body = |rows: &map::build::LandSnapshot| {
-                let (tiles, docs) =
-                    map::build::compose_grid(&land, &estate, rows, &market, now_ms, published);
-                map::build::canonical_body_with_estates(&tiles, &docs)
+            let grid = |rows: &map::build::LandSnapshot| {
+                map::build::compose_grid(&land, &estate, rows, &market, now_ms, published)
             };
+            let (mut actual, actual_docs) = grid(&next);
+            let (mut expected, expected_docs) = grid(&whole);
+            assert!(
+                actual == expected,
+                "step {step} at {now_ms}: the same tiles"
+            );
+            // Check the whole wire format at the start and at every rewind. Between
+            // them the atlas adds thousands of identical roads and plazas. Compare
+            // those above and keep every LAND row and estate in the byte check.
+            if step != 0 && !rewind {
+                actual.retain(|_, tile| tile.token_id.is_some() || tile.price.is_some());
+                expected.retain(|_, tile| tile.token_id.is_some() || tile.price.is_some());
+            }
             assert_eq!(
-                body(&next),
-                body(&whole),
+                map::build::canonical_body_with_estates(&actual, &actual_docs),
+                map::build::canonical_body_with_estates(&expected, &expected_docs),
                 "step {step} at {now_ms}: the same grid"
             );
         }

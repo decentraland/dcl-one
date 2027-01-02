@@ -21,7 +21,7 @@ import { addsItem, seedModel, asksToPublish, COMMON_SUPPLY, COVER_EMAIL, hasArri
 import { journeyEnv, taggedInbox } from "./lib/env.mts";
 import { COVER_ADDRESSES, Evidence, newFolder, runFolder, untraced, type Asks, type Stops, type StepTools } from "./lib/evidence.mts";
 import { amountFrom, clientAt, fundsOf, loopbackAnvil, planTopUps, readFees, relayBalance, topUp, type ChainClient } from "./lib/funding.mts";
-import { capAmoy, gweiNow } from "./lib/fees.mts";
+import { capGas, gweiNow } from "./lib/fees.mts";
 import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
 import { modeOf, tooDear } from "./lib/mode.mts";
 import { AMOY } from "./lib/places.mts";
@@ -228,7 +228,7 @@ export async function runCollections<T>(collections: readonly T[], gas: boolean,
 async function main(): Promise<boolean> {
   const { gas, maxGwei, names, plan, picks } = modeOf(process.argv.slice(2));
   if (names.length || plan || Object.keys(picks).length) throw new Error("usage: node collections.mts [--spend-gas] [--max-gwei 90]");
-  capAmoy(maxGwei);
+  capGas(maxGwei);
   const env = journeyEnv();
   const keys = { treasury: keyFrom(env, "E2E_TREASURY_KEY"), creator: keyFrom(env, "E2E_CREATOR_KEY") };
   // The use cases need a creator that is neither their seller nor their buyer.

@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { allSent, matchedMint, type Actor } from "./actor.mts";
 import type { Asked } from "./asked.mts";
+import { CASES } from "./cases.mts";
+import { paidByTenant, paidPhase, rentalRun } from "./email-rental.mts";
 import { COVER_ADDRESSES, purchasePictures, Evidence, Held, newFolder, pictured, shopMessage, runFolder, toldFrom, untraced, Waiting, type Screen } from "./evidence.mts";
 import { outcome, renderReport, spendOf, totalGas, type RunRecord } from "./report.mts";
 import { answer, testnetWallet, type Wanted } from "./wallet.mts";
@@ -65,6 +67,14 @@ describe("Evidence", () => {
     await spendy(evidence, "one");
     await assert.rejects(spendy(evidence, "two"), /over its limit of 0.2/);
     assert.deepEqual(evidence.run.steps[1]!.tx, []);
+  });
+  it("goes on after a rent that cost more than the email account may spend, as B pays for it", async () => {
+    const rent = paidPhase(CASES.find(s => s.id === "UC-30c")!, "rent");
+    const limit = paidByTenant(rent, true, 0.0016, rentalRun(), { sent: [], submissions: 0 } as never);
+    const evidence = new Evidence(newFolder(join(root, "limit-rent")), { ...record(["one", "two"]), on: "Sepolia" as const }, priced(0.00217), limit);
+    await spendy(evidence, "one");
+    await spendy(evidence, "two");
+    assert.ok(evidence.run.steps[1]!.ok);
   });
   it("says that limit in the coin of its testnet", async () => {
     const evidence = new Evidence(newFolder(join(root, "limit-sepolia")), { ...record(["one", "two"]), on: "Sepolia" as const }, priced(0.03), 0.02);

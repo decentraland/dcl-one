@@ -19,7 +19,7 @@
 //! [`failures_in`] on worlds in one [`Condition`] ([`super::cells`]): each
 //! cell gets a fresh fixture, and its world is reset to its seed after it.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use axum::Router;
 use axum::body::Body;
@@ -100,7 +100,12 @@ impl Caller {
     }
 
     fn address(self) -> String {
-        self.key().map(address).unwrap_or_default()
+        // The matrix uses fixed wallets. Each request still signs its own method, path and time.
+        static ADDRESSES: [OnceLock<String>; CALLERS.len()] =
+            [const { OnceLock::new() }; CALLERS.len()];
+        ADDRESSES[self as usize]
+            .get_or_init(|| self.key().map(address).unwrap_or_default())
+            .clone()
     }
 }
 

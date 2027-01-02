@@ -200,7 +200,7 @@ and at most, which is the limit's with every call taking the most gas that it ha
 refuse. Then it adds them up for each payer against what they hold, and says who would run short first and what would cover
 it, how many calls the relay takes from each wallet, and where a limit would stop the batch. It also says which of the
 selection wouldn't run, and why. All of it goes to `<date>-<time>-plan/plan.json` too. It doesn't cover the journeys: with
-`all` or their names, it says which ones it leaves out. Nor does it count buying an Estate, and it says so when that one is
+`all` or their names, it says which ones it leaves out, and the same for a case in which B is another wallet, unless it is the only one. Nor does it count buying an Estate, and it says so when that one is
 selected.
 
 `lib/plan.mts` has what each use case sends, and a test fails when one with something to send isn't there. The gas of each
@@ -211,14 +211,15 @@ kind of call comes from receipts of earlier runs, or is an estimate (`measured` 
 `--max-gwei 90`, which is the default, is the most that Amoy's gas can cost, base fee and tip, for a scenario to start. It
 is looked at before each one, and A, B and the treasury never offer more for a transaction: one that the price catches
 halfway waits for two minutes and then isn't sent, so its scenario fails and says what it left open. The cancellations at the
-end have the same limit: one that it stops is left to be cancelled by hand, from that wallet. Sepolia's limit is 10 gwei. The
-relay sets its own price, so the limit can't hold for what it already took. `journey.mts` and `collections.mts` take the
-option too.
+end have the same limit: one that it stops is left to be cancelled by hand, from that wallet. Sepolia's limit is 10 gwei, or
+this one where it is lower. The relay sets its own price, so the limit can't hold for what it already took. `journey.mts`
+and `collections.mts` take the option too.
 
 A use case about a wearable or an emote runs on Amoy, and one about a LAND, an Estate or a NAME on Sepolia, where the site
 sells them (`lib/places.mts`). Each reads, pays and checks on its own testnet alone, and the report says which one it was.
 On Sepolia no relay pays: a wallet pays for each of its transactions in ETH. A owns a LAND, sells it and rents it out, and B
-buys it, makes offers on it and rents it.
+buys it, makes offers on it and rents it. UC-33d, where an email account transfers a NAME, sends nothing. It
+needs a free NAME that B holds on Sepolia, and A's page alone sees that A holds it and has ETH for the fee.
 
 ### Without sending
 
@@ -246,8 +247,9 @@ stopped before sending, or that it wasn't reached.
   simulation and before each simulated relay signature. UC-18n forwards one checked acceptance to the local relay
   and drops its reply.
 - A purchase with Credits ends at the same place as one with MANA. The credit it would spend is staged, with no signature
-  that a contract takes, since the site puts a real one on hold for minutes. A wallet with few Credits gets
-  some from the site's mock card first, at no charge.
+  that a contract takes, since the site puts a real one on hold for minutes. Only UC-02j asks for a real one, once
+  (`holdsOnce` in `lib/stage.mts`), and its wallet says no. A wallet with few Credits gets some from the site's mock card
+  first, at no charge.
 - The use cases that pay by card do it whole, on Stripe's own page, with the cards that Stripe publishes for its test mode
   (`lib/card.mts`). They charge nobody. A window opens the test page of the one order that the site gave it. A request
   for any other page to pay on is cut, also in a frame or a new window. A redirect to one can't be cut: it ends the visit at
@@ -256,6 +258,7 @@ stopped before sending, or that it wasn't reached.
   around that. The site mails their receipts, so they need `E2E_INBOX_ADDRESS`.
 - A run without gas still leaves some things behind: the new accounts of some cases, the Credits of the mock card, and, for
   the use cases that pay by card, their orders in Stripe's test mode, the Credits that they bought and their receipts.
+  UC-02j leaves up to 5 Credits on hold, also when it is stopped halfway. They come back by themselves after some minutes.
 - The signatures of staged listings, offers and relayed calls are real, so no trace is kept of a window with one. The report says so in
   every case that stages something.
 - For the use cases about an account that can't sign, the wallet locks, moves to another account or is taken out of the
@@ -286,6 +289,10 @@ The run types the code that is mailed to the account, which it reads from an inb
 | `E2E_INBOX_ADDRESS` | The inbox's address, with no `+tag`. Sepolia uses `+buyer`. Paid Amoy runs use `+amoy` or `+amoy-card`. Each tag must reach the same inbox. |
 | `E2E_INBOX_HOST`, `E2E_INBOX_USER`, `E2E_INBOX_PASSWORD` | Its IMAP server, over TLS, and how to sign in to it. It is opened to be read only. |
 
+The login service mails an address at most 3 codes in 5 minutes, and counts its `+tag` variants as the same address.
+The runs on one computer count the codes they ask for in `~/.shop-journey-paid`, and wait for their turn when there are
+3. A code that somebody asks for by hand, or from another computer, is not in that count.
+
 The runner reads only mail for the requested address sent after it asked for the code. A separate window
 handles the email exchange and one login challenge on the configured site. Except on paid Amoy runs, email cases keep masked Shop
 pictures for all participants. Wearable pictures omit the 3D preview because the runner blocks its
@@ -297,7 +304,7 @@ request's method and public route labels in the JSON record. Unknown labels and 
 In UC-43h and UC-27c without gas, only the page sees a simulated permission for 1 MANA. The runner
 checks the entire offer before refusing the signature.
 
-UC-02h and UC-16i run only without gas. UC-02h stages the Credits and MANA reads and stops at review.
+UC-02h, UC-02j and UC-16i run only without gas. UC-02h stages the Credits and MANA reads and stops at review.
 UC-16i stages the balance and allowance and switches accounts during the final balance read. Both
 `+buyer` and `+other` must reach the same test inbox and sign in to distinct accounts. The case fails
 if the Shop requests an offer signature or the open offers change.
@@ -344,21 +351,22 @@ the intended account, deployment and chain state before each start. The fields a
 | `storeWei`, `marketWei` | Exact decimal strings from MANA `allowance(account, spender)` for the Store and V3 respectively. Use `"0"` when off. Keep the corresponding flag true after spending from an unlimited grant |
 | `orderHash` | For UC-14c and UC-15c, lowercase keccak256 of the current listing signature. Keep the signature out of this file |
 
-Run UC-01i and UC-07h on Store items at 1 MANA each. UC-11g requires A's free token and an existing
+Run UC-01i and UC-07h on Store items at 1 MANA each. UC-01i starts with the Store grant off. UC-11g requires A's free token and an existing
 collection grant. A signs one V3 listing for 1 MANA. The email account authorizes the Store in
 UC-01i and V3 in UC-11g. Only these two may grant unlimited MANA. UC-21f revokes the Store grant.
 An approval must leave the maximum allowance. Each MANA purchase must reduce that spender's
 allowance by the exact price and leave the other allowance unchanged.
 
 UC-07k starts with zero Credits on `+amoy`. UC-02b and UC-07j can use the remainder. UC-04e
-alone uses `+amoy-card` with zero Credits, zero MANA and no permissions. The two card cases each
+uses `+amoy-card` with zero Credits, zero MANA and no permissions, so run it before UC-13f, which uses that account too. The two card cases each
 allow one 50 Credit pack for USD 5 in hosted test checkout. Each Credits purchase permits one
 reservation, up to 4 Credits for one item or 8 for two. These four web cases also check the hold notice
 on the completed purchase and after a reload when no earlier purchase was pending and the local Git
 history confirms the site includes the Credits update. Otherwise the report omits that check from
 the plan and records why it was skipped. A page failure is reported separately from settlement.
 
-UC-13f grants the collection permission and leaves a 1 MANA listing. UC-14c replaces that
+UC-13f grants the collection permission and leaves a 1 MANA listing. It uses `+amoy-card`, so the next two need a listing
+of `+amoy`. UC-14c replaces that
 listing at 1.5 MANA. UC-15c removes it. UC-16h and UC-17c each make and cancel a 1 MANA offer
 on A's free token. UC-18c needs the collection permission and B's existing V3 allowance and
 1 MANA for one offer. UC-20e sends a free token to B. Use different tokens for acceptance and transfer.
@@ -377,33 +385,80 @@ a known ID. Check the account's listings and offers even if the recorded list is
 
 The step report and `run.json` include masked Shop pictures. Private screens such as sign-in,
 My items, Settings and hosted checkout are excluded. There are no traces or videos. The isolated
-email login permits its usual session challenge. All payment and trade signatures must be for Amoy.
+email login permits its usual session challenge. A failed login is tried once more after 20 seconds,
+and the report says why it failed. A check of the account or the
+chain that refuses ends the run. One that gets no answer counts as a failed login.
+When the other person lists or offers, the run waits up to 60 seconds for the Shop to answer with
+that trade before it opens the page. All payment and trade signatures must be for Amoy.
 
 The record includes known open trade IDs, receipt times and first observed results in the acting
 window and on a fresh signed-out page in epoch milliseconds. Settings has no public view.
 The page receives a successful relay answer once its hash is saved. Every later submission waits
-for the receipt and chain checks. Waiting for the node to catch up and repeating state reads
-when that block is unavailable share one 30-second limit. A mismatch stops the case immediately.
+for the receipt and chain checks. If the endpoint doesn't answer, the read of the receipt is repeated
+for up to 2 minutes. Only the read is repeated, never the call. Waiting for the node to catch up
+and repeating state reads share one 30-second limit. They are repeated when that block or the
+transaction is missing, or when the endpoint doesn't answer. A mismatch stops the case immediately.
 A changed site version prevents the next signature or publication. A missing visitor result after
 payment is confirmed is reported separately from an unknown payment. Both stop the batch.
 
 #### Paid Sepolia cases
 
 With `--spend-gas` an email run accepts only a single case by its exact ID. Set `E2E_MAX_ETH` explicitly
-to at most 0.0016 for UC-43h or UC-27c, or 0.0022 for UC-31c. Set `E2E_MAX_BATCH_ETH` to at least
+to at most 0.0016 for UC-43h or UC-27c, exactly 0.0016 for UC-26d, UC-28d or UC-28e, 0.0024 for UC-26e, 0.0022 for UC-31c or UC-25j, 0.003 for UC-27d or UC-29f, or for UC-30c exactly 0.0016 to rent and at most 0.0026 to claim. Set `E2E_MAX_BATCH_ETH` to at least
 the case limit and at most 0.0054. A file named for the case in the user's `.shop-journey-paid`
 directory reserves the entire case once, even if it fails or stops before signing. A retry is refused.
+Before that, the runner works out the fee that the Shop would quote now. The run stops, and the case stays unclaimed,
+if that quote can't be read, is above four fifths of the gas price limit, or would take the permission and the payment
+above four fifths of `E2E_MAX_ETH`.
 Before claiming a case, the runner locks the email login in the same directory for the paid run.
 A second run using that login stops before making a claim. A normal exit releases the lock even
 on failure. A crash leaves the `.lock` file in place. Check that the run ended and reconcile the
 account's transactions and any open offer before removing its leftover lock. Keep the case claim.
 The claim precedes the site check. Each transaction reserves its maximum cost before signing.
+UC-26d and UC-26e put the LAND in `E2E_EMAIL_LAND` on public sale at 1 MANA, and UC-26e again at 1.5.
+UC-28d and UC-28e list it for rent at 1 MANA a day, for 1 or 7 days. None of these cases
+starts within an hour of the moment at which a 30-day expiry passes to the next day. Each listing is
+compared whole with the expected one, and cancelled before the next one or the end. Anyone on Sepolia can buy the
+LAND, or rent it, while a listing is open. The Rentals contract holds a rented LAND until the rental ends, and then the
+account has to claim it back. A run that dies then leaves it open until somebody cancels it or it expires. The final
+check says whether a listing was bought, rented or is still open.
 Offers require at least 0.00146 ETH of budget, with a ceiling of 4 gwei, 165,000 gas for approval and
 200,000 for cancellation. The offer expires at the end of tomorrow. If fees rise after signing,
 check My offers and cancel any open 1 MANA offer manually when fees permit.
 The case checks the cancellation receipt and the Marketplace's record for that offer.
 
-Only the email account can send. There are no top-ups or permission resets. UC-31c takes a free LAND's
+Only the email account can send, except in UC-25j, UC-27d, UC-29f and the rent of UC-30c. There are no top-ups or permission resets.
+
+In UC-25j the email account buys a LAND from B for 1 MANA, in up to two transactions, in order: its permission for
+exactly 1 MANA, if it is missing, and then the purchase. The budget rule below applies to that permission too. B needs a free LAND
+and ETH for up to two transactions: letting the marketplace sell its LAND, which stays on, and cancelling the listing
+if nobody bought it. If that cancellation fails, the report says so and anyone can buy the LAND for 1 MANA until the
+listing expires: take it down by hand in B's My items.
+
+In UC-27d and UC-29f the email account sends up to two transactions, in order: its permission, if it is missing, and then
+the sale or the rent. It gives the permission only if the budget left still covers the most gas that payment may ask for, at
+the same fee (1,000,000 for the sale and 1,600,000 for the rent); otherwise it signs nothing. B can send its own permission and one cancellation, and signs one offer or one rental listing.
+UC-27d stops before sending anything when B allows the marketplace only part of its MANA.
+
+- **UC-27d:** the email account accepts B's offer of 1 MANA for the LAND whose decimal token ID is in `E2E_EMAIL_LAND`.
+  B keeps the LAND. Both permissions for the marketplace stay on: B's MANA and the email account's LAND.
+- **UC-29f:** the email account rents a free LAND from B for one day, for 1 MANA, and allows exactly that amount. The LAND
+  stays in the Rentals contract until B claims it after the rental ends. B's permission for that contract stays on.
+
+UC-30c takes two paid runs at least a day apart, chosen with `E2E_EMAIL_RENTAL_PHASE`. Each has its own claim file, `UC-30c-rent`
+and `UC-30c-claim`, and is used once. The LAND is the one in `E2E_EMAIL_RENTED_LAND`.
+
+- **`rent`:** the email account lists the LAND for one day at 1 MANA, and B rents it. B needs 1 MANA, no permission for the
+  Rentals contract, and ETH for its approval and its rent, which have their own limit of 0.0071 ETH. The run passes only if the
+  contract shows B's rental, for 24 hours from its block, paid once. If B sent no rent, or it was refused or reverted, the account takes the listing down.
+  Anyone on Sepolia can rent the LAND first: it then stays rented for that day, and the run fails. While it is rented, B can publish on it.
+- **`claim`:** the email account takes the LAND back with one transaction of at most 650,000 gas. `UC-30c-rent.json`, beside the claim
+  files, keeps which rental it is. The run stops before using its attempt unless that rental has ended on chain and the Shop
+  shows it as rented by B. It can follow a rent that failed after B paid.
+
+If a run fails before the offer or the listing is taken, and its cancellation fails too, the report says so. Take it down by hand.
+
+UC-31c takes a free LAND's
 decimal token ID in `E2E_EMAIL_BOUGHT_LAND`. The parcel stays with B. B signs in to check My items and the bell.
 
 ### Timing the Shop
@@ -513,7 +568,7 @@ wallet of the creator's own. It takes the same settings, and these two:
 
 | Variable | |
 | --- | --- |
-| `E2E_CREATOR_KEY` | A separate testnet wallet, distinct from the seller, buyer and treasury. It publishes the collections, plays A in creator cases and plays C in the three-wallet cases below. |
+| `E2E_CREATOR_KEY` | A separate testnet wallet, distinct from the seller, buyer and treasury. It publishes the collections, plays A in creator cases and plays C in the three-wallet cases below. In UC-22d and UC-24c A is the email account. There this key only signs the reads of the creator's own lists, and the collection needs the same two listings as the other creator cases. |
 | `E2E_INBOX_ADDRESS` | The tests' email address. The site asks who publishes for a contact, and gets it with the tag `+creator`. The item notification form uses `+notify`. |
 
 ```sh
@@ -557,8 +612,9 @@ In `scenario.mts`, the same wallet can pay gas. Check `--plan` for the treasury 
   sale permission and UC-22f removes the two listings. Where setup funds A and B, A's top-up goes to the creator.
   UC-22b keeps My Store open and uses Manage to remove the item in Create. The relay normally pays. The creator
   pays only if the relay refuses or cleanup needs to remove a listing the page never submitted for removal.
-  UC-24b ends the discount directly from the creator's wallet. Both cases stop for reconciliation if the
-  cancellation may have gone through and its result is unknown.
+  UC-24b ends the discount directly from the creator's wallet. UC-23a and UC-23b take a listing down in the page.
+  These four cases stop for reconciliation if a cancellation may have gone through and its result is unknown. UC-23a
+  doesn't sign the new listing until the chain confirms that the first one was cancelled.
 - In UC-19e, C receives A's token and sends it back during cleanup. C must already hold at least 0.05 POL on Amoy.
   Setup only funds A and B.
 - In local UC-25p and UC-25q, C visits a LAND just bought by B. C needs at least 1 test MANA on the Sepolia fork
@@ -637,6 +693,12 @@ The separate administrator command `grant-credits-signer.mts` prints its transac
 no recovery file.
 The external helper that prepares local fixtures also submits transactions outside this recording.
 
+UC-05f starts only if B isn't waiting for its item yet, and clears the request that it makes once the server confirms it.
+If the server doesn't confirm it, the request stays and the next run stops at that check. The Shop has no page to clear it. Send
+one signed `DELETE` for that item from B's wallet, with `clearItemNotice` in `lib/signed.mts`, while nothing else uses B.
+B is the wallet of `E2E_SELLER_KEY` here. Where the site can't send email, a wallet passes this case once for each item, and a
+second run fails without a new fault. Asking twice for the same item is not covered.
+
 Email sign-ins and UC-05f run without video or traces. Running more than one also writes `<date>-<time>-all/index.html`, or `-some` when they were
 named, with every scenario as a use case. A report has, in this order:
 
@@ -703,3 +765,361 @@ mainnet.
 
 A failed step leaves a screenshot under `state/shop-trade-journey/`. The run ends with the Polygonscan
 link of every transaction it sent.
+
+### Prepare public fork reads
+
+Run the cache command separately for Amoy and Sepolia. It takes no wallet.
+Use an empty environment and a private input pipe. Pass the canonical HTTPS
+RPC URL on the first line of standard input, then a JSON array of reads.
+Keep the URL out of command arguments, history, logs and files. Only a
+loopback test server may use plain HTTP.
+
+Use RPCs that serve historical state at both pinned blocks and the block
+headers needed by the indexes. From `tooling/shop-trade-journey` with its
+pnpm dependencies installed, run the following in Bash. Set `CACHE` to an
+absolute directory outside the checkout. Its parent must exist. The example
+creates a new private directory by default. Enter one RPC URL per prompt.
+
+```bash
+export CACHE="${CACHE:-$(mktemp -d)}"
+(
+  set +x
+  set -e
+  node_bin="$(command -v node)"
+  for net in amoy sepolia; do
+    reads="$(env -i "$node_bin" uc-01h-reads.mts "$net")"
+    printf 'Private RPC URL for %s\n' "$net" >&2
+    read -rs rpc
+    printf '%s\n' "$rpc" "$reads" | env -i "$node_bin" prepare-cache.mts "$net" "$CACHE"
+    unset rpc
+  done
+)
+```
+
+For a custom cache, use `[]` for just the chain and block. Each additional read has exactly
+`method` and `params`. Use `eth_getCode`, `eth_getBalance` or
+`eth_getTransactionCount` with the account and pinned block number in hex.
+For `eth_getStorageAt`, put the slot between them. The block numbers and
+expected hashes are in `lib/stack-cache.mts`.
+
+The command checks the chain and block before replacing that network's
+file with the full requested set. A failed request leaves an earlier file
+intact. The offline reader checks the file checksum and pins. It trusts
+the chosen provider for state values. The checksum detects accidental
+changes and does not authenticate the provider. A missing read stops the
+listener. Preparing a header alone cannot provision a Shop case.
+
+Before pushing stack changes, run `node scan-stack.mts "$base"` here with
+the full base commit ID. Check names, paths and fixture data manually too.
+Keep cache contents, runtime data and reports outside the repository.
+
+### Local Store fixture for UC-01h
+
+The command above generates both complete request lists from `uc-01h-reads.mts`.
+They include the full pinned blocks, earlier headers for the index, system
+contracts, collection setup and both MANA balance reads. Preparation resolves
+`@committee-owner` from slot zero of the Amoy committee at the pin before
+reading that account. The lists contain no response values or wallet addresses.
+A missing state read reports its method, address and storage slot where applicable.
+
+Set `EXCLUSIONS` to the absolute path of a private exclusions directory. The exclusions
+directory holds `exclude` and `exclude.sha256`. Use sorted unique lowercase hex
+SHA-256 digests of lowercase account addresses, separated by newlines, and the SHA-256 digest
+of that text without a trailing newline. Keep both files outside Git.
+Run with no inherited journey settings and with Anvil on PATH.
+
+The launcher runs on macOS, and on GitHub's Linux machines inside
+[the wall](#the-wall-on-linux). It needs sandbox-exec (on macOS), PostgreSQL, OpenSSL,
+Anvil and Playwright Chromium. Install the Sites and journey dependencies
+with pnpm. With the private directories prepared, run these commands from
+the root of a clean checkout.
+
+```sh
+chmod 700 "$EXCLUSIONS"
+node tooling/shop-trade-journey/build-local.mts
+node tooling/shop-trade-journey/local.mts UC-01h "$(git rev-parse HEAD)" "$CACHE" "$EXCLUSIONS"
+```
+
+`build-local.mts` compiles Sites and the Shop example, then saves the commit
+and a checksum of both outputs beside the example binary. It sets
+`VITE_CREATORS_ENV=dev`, `VITE_SHOP_CHAIN_ID=80002` and
+`VITE_SHOP_ETHEREUM_CHAIN_ID=11155111`. Inherited `VITE_*` settings are
+ignored and untracked `.env*` files in `apps/sites` stop the build. The launcher
+refuses local edits, a different commit, a missing build record or changed
+outputs before it starts a fork. Rebuild after changing commits.
+
+Each invocation creates fresh accounts, a private database and two pinned forks.
+Setup sets balances for the senders and mines local blocks at one-second intervals.
+On the Amoy fork it sets the factory collection count in slot 4 to zero. This
+empties the list so the index sees only the new collection, without walking
+unrelated collections at the pin. The four calls create that collection, add
+a committee member, approve the collection and grant the Store minting rights.
+Impersonation ends after each call. The launcher checks one unissued item at
+1 MANA before starting the Shop. The Ethereum catalogue is empty.
+
+Anvil also listens on loopback TCP. Other programs on the same Mac can
+reach that port and change the local forks. This affects only the disposable
+forks. Run on a trusted machine.
+
+The server and browser each have one permitted loopback destination. The
+gateway and server use a read-only RPC endpoint. The wallet can sign one
+login during the sign-in step. The case ends when the visitor is back on
+the item. No payment, Credits administration or trace recording is enabled.
+After success the launcher stops the children and removes its own temporary
+directory. After failure or interruption it stops the children, keeps that
+directory for diagnosis and prints its path. Keep the contents private.
+
+### The wall on Linux
+
+`lib/linux-wall.sh` needs bubblewrap. Outside connections are blocked on Linux by a network-less sandbox.
+It runs only on GitHub's temporary machines.
+`checkWall()` proves it before any key or fork exists. The launcher calls it first on Linux, and then
+starts each process without a sandbox of its own. The checkout, both private directories and every program have to be
+outside `/tmp` and `/run`, which are hidden. With absolute paths, and a new empty folder in `RUN`:
+
+```sh
+sh "$PWD/tooling/shop-trade-journey/lib/linux-wall.sh" "$RUN" "$(command -v node)" "$PWD/tooling/shop-trade-journey/local.mts" UC-01h "$(git rev-parse HEAD)" "$CACHE" "$EXCLUSIONS"
+```
+
+PostgreSQL's programs have to be on `PATH`. Ubuntu keeps them in `/usr/lib/postgresql/<version>/bin`, which isn't there by default.
+An interruption ends everything inside at once, so nothing is cleaned or printed, and the run's files stay in `RUN`.
+After a failure, the printed `/tmp/shop-…` is `$RUN/shop-…` outside the wall.
+
+Not covered: processes inside can reach each other and read the run's files and the machine's disk. It isn't recorded
+who tried to go outside. vsock, which reaches the machine's own host, and io_uring aren't refused. The check doesn't see
+a listening socket that was renamed after binding, or one created after the check outside the hidden folders.
+Close both gaps before using the wall on any machine other than GitHub's temporary ones. Chromium
+runs without its own sandbox, as on macOS, and the run prints it. The job must hold no secrets. `pnpm test:linux` tests the real wall. No CI job runs it yet.
+
+### Local search (UC-35a)
+
+With the same build and the UC-01h cache, `local.mts UC-35a` runs the search case as a
+signed-out visitor. The run has no relay. Any wallet request, even one that
+only reads the accounts, and any write stops it. Its catalogue has two items. The run passes only if
+the search suggests and lists the one it looks for and leaves the other one out.
+
+### Local notifications (UC-34a)
+
+With the cache of the trade cases, `local.mts UC-34a` runs the case that opens both bells. It has two phases. First it makes
+the sale of UC-18a without a browser, with that sale's own guard: B offers and A accepts, with one trade stored and two
+publications. Then it opens the browser, where A and B may only sign in, once each. Any other signature and any write,
+also marking a notification as read, stop the run.
+
+The sale leaves three notifications: Bid Received and Item Sold for A, and Bid Accepted for B. The run passes only if the
+bell, the signed inbox and the local database hold exactly those, each once and for the right person.
+It doesn't cover how long a notification takes to arrive, or the other kinds.
+
+### Local relay proof
+
+Before submitting changes to the local stack, run the Shop example tests manually.
+The default test selection skips examples.
+
+```sh
+(cd services/catalyst && cargo test -p catalyst --example shop_local)
+```
+
+The relay proof checks both transactions required by UC-01a. It runs without a browser and does not count as a journey pass.
+Use the cache recipe above with `uc-01h-reads.mts "$net" --relay` in place of
+`uc-01h-reads.mts "$net"`. Build from a clean checkout and use the same private exclusions as UC-01h.
+From the repository root run
+
+```sh
+node tooling/shop-trade-journey/local.mts --prove-relay "$(git rev-parse HEAD)" "$CACHE" "$EXCLUSIONS"
+```
+
+B starts with 1 MANA and no POL on the local fork. B signs the Store's full MANA allowance,
+then the purchase of one copy of item 0 for 1 MANA. The local Shop relay pays both fees.
+The write listener accepts only the two matching raw transactions in order. A refusal or
+uncertain result ends the proof. There is no retry, fallback payment or revocation.
+The default UC-01h invocation still has no write listener.
+
+The first fork measurement sets the limits below. The per-gas ceiling is 1.25 gwei
+for both calls. The listener checks the maximum fee before submitting each call.
+
+| Call | Gas used | Gas requested | Gas ceiling | Requested maximum (wei per gas) |
+| --- | ---: | ---: | ---: | ---: |
+| Approval | 89,724 | 107,006 | 130,000 | 1,005,244,312 |
+| Purchase | 363,280 | 377,641 | 460,000 | 1,004,588,774 |
+
+These signatures are valid on the real chain 80002. They are harmless here because the
+buyer and relay use fresh accounts that are unfunded on the real network, and nothing
+leaves this machine. Never reuse or fund them. The relay key travels to the example
+only through an anonymous pipe. Wallet keys and signatures stay in memory. Only the
+transaction hashes are journaled inside the private run directory before submission.
+Keep any retained failure directory private. No capture, trace or report is produced.
+
+### Local browser purchase (UC-01a)
+
+Use the same macOS prerequisites and private directories as the local relay proof.
+Prepare the cache with `uc-01h-reads.mts "$net" --purchase`. This includes the relay
+reads, the two Amoy venues checked by the sales index and the pending block used
+to estimate gas after purchase. From a clean checkout run
+
+```sh
+node tooling/shop-trade-journey/build-local.mts
+node tooling/shop-trade-journey/local.mts UC-01a "$(git rev-parse HEAD)" "$CACHE" "$EXCLUSIONS"
+```
+
+A creates the collection during setup. A and B log in through separate browser
+contexts. Only B's original item page can request the two signatures during the
+purchase step. The browser can reach only the HTTPS gateway. The Shop alone can
+reach the private relay listeners. The same transaction limits and replay
+precautions as the standalone relay proof apply.
+
+The Amoy fork uses `--slots-in-an-epoch 0` for this case so that Anvil reports each
+mined block as finalized. This exercises the real collection, NFT, trade and sale
+indexes through the purchase block without measuring a network confirmation delay.
+The case checks the balance, copy count before and after reload, and My items.
+It checks both signed inboxes before buying, opens both bells afterwards and waits
+30 seconds before checking again for unexpected notifications. Only the signed
+in-app read is exposed. Email, push, webhook delivery and background jobs are off.
+The local check covers one sale-notices pass, completed before the relay reply.
+It cannot detect notices from the royalty, bid, transfer or rental jobs because
+those producers do not run here.
+The positive creator notice for a Store mint remains outside local coverage.
+The Shop produces that notice on Polygon mainnet only.
+
+The launcher prints a separate private folder for masked PNG captures. Files are
+numbered by capture, step and account. They remain after shutdown. Keep them out
+of version control and delete the capture folder after review. The launcher records no browser trace.
+
+### Local email purchase (UC-01i)
+
+Use the browser purchase setup and the same `--purchase` cache.
+
+```sh
+node tooling/shop-trade-journey/local.mts UC-01i "$(git rev-parse HEAD)" "$CACHE" "$EXCLUSIONS"
+```
+
+The result is labelled **local, simulated login**. A fresh sixth account has 1 local
+MANA and no POL. This case is separate from the staged 5 MANA check. The browser
+uses the email form with a disposable address and code. Its local handler answers
+the two login requests and signs one login message in memory. The Sites signing
+route must be disabled. No inbox, external signer or browser wallet is used for
+the buyer. The run cannot verify an email provider, delivery or remote signing.
+
+The local guard checks each typed request against the email purchase rules and
+the two-call relay plan. The case checks the purchase balance, the debit of
+1 MANA, the account menu without wallet balances, the copy count, My items and
+the notification checks above. The gateway counts local thumbnail pictures and
+refused mainnet balance reads. Every such read returns an error. All settlement
+reads use the local fork. Unexpected external requests stop the run.
+
+Leave wallet, inbox and signer settings unset. Use the same private capture
+precautions as for UC-01a. Neither a real login nor a remote purchase is counted.
+
+### Local checks for signed trades
+
+The browser-free guard checks use `local.mts --prove-11b` for a listing and
+`local.mts --prove-18a` for an offer, with the same revision, cache and exclusion
+arguments as `--prove-relay`. Neither check counts as a browser journey.
+
+These checks need more pinned state than the purchase cache contains. The
+`uc-01h-reads.mts amoy --trades` manifest and the separate
+`prepare-cache.mts amoy "$CACHE" --trades` command cover only the code, balance
+and nonce of MarketplaceV5 and RoyaltiesManager. The command accepts one
+keyless provider on standard input and checks the pin before and after the
+reads. The separate `--trade-slots` option on both commands requires those
+account reads to be present. It adds seven fixed MarketplaceV5 slots at the
+same block for the signature index, pause flag, reentrancy guard, fee collector,
+fee rate, royalty resolver and royalty rate. A missing slot stops the offline
+run. Both proofs replayed against the same cache with fresh accounts and collections.
+
+For the ten browser journeys of the table below, use `--trade-pages` on both commands after
+`--trade-slots`. It adds ten public reads for the MANA display rate and
+Multicall3 at the same pin. It verifies the feed address, both contract
+runtimes and the unchanged block before saving. An existing row stops the
+capture before the first request.
+
+Run a journey, such as the offer or the listing, from the repository root with the prepared cache.
+
+```sh
+node tooling/shop-trade-journey/local.mts UC-18a "$(git rev-parse HEAD)" "$CACHE" "$EXCLUSIONS"
+node tooling/shop-trade-journey/local.mts UC-11b "$(git rev-parse HEAD)" "$CACHE" "$EXCLUSIONS"
+```
+
+Each run prints the location of its private report and pictures. Delete the
+enclosing `shop-trades-*` folder after review.
+
+The same command takes the cases below, and `--prove-13a` and the like run each
+one without a browser. Every step has one fixed call, signer and nonce. The relay
+sends three times in UC-21a and once in every other case.
+
+| Case | Steps | Trades stored | At the end |
+| --- | --- | ---: | --- |
+| UC-07b | A buys one copy of each of two items in one payment | 0 | both copies belong to A |
+| UC-11b | A lists, B buys | 1 | sold |
+| UC-13a | B allows the marketplace on its items, then lists | 1 | open |
+| UC-14a | A lists, cancels that listing, then lists at 1.5 MANA | 2 | first cancelled, second open |
+| UC-15a | A lists, then cancels the listing | 1 | cancelled |
+| UC-16a | A allows the marketplace to spend exactly 1 MANA, then offers it | 1 | open |
+| UC-17a | B offers, then cancels the offer | 1 | cancelled |
+| UC-18a | B offers, A accepts | 1 | sold |
+| UC-20a | A transfers its copy to B | 0 | the copy belongs to B |
+| UC-21a | A turns off its three permissions in Settings | 0 | none is on |
+
+The Shop gets one single-use ticket for each trade and for each publication, and
+refuses any other count. Cancelled, sold and open trades are told apart by the
+marketplace's record under the signer and the trade's digest, read at one block.
+In UC-13a and UC-16a, B holds the copy and A has the MANA. Setup grants no
+permission there, and both accounts keep nonce 0.
+
+UC-07b and UC-20a store no trade and publish the indexes once, after their call. In UC-20a,
+A holds the copy, setup grants no permission and both accounts keep nonce 0. The guard accepts exactly one
+transfer, from A to B, and no MANA movement. In UC-07b, the collection has two items at 1 MANA each and A starts
+with 2 MANA. Setup lets the Store spend it, so A's nonce is 1. The guard accepts the two items only in the
+order that the page sends them, and accounts for every MANA between their beneficiary and the fee collector.
+
+UC-21a stores no trade either, and publishes the indexes once, after its last call. Setup gives A its one copy and
+three permissions, for the Store and the marketplace to spend its MANA and for the marketplace to move its items,
+so A's nonce is 3. The guard accepts only their removal, in the order that the page lists them, and no token or MANA movement.
+Settings also asks Sepolia about LAND, Estates and NAMEs. The `uc-01h-reads.mts sepolia --settings` list and
+`prepare-cache.mts sepolia "$CACHE" --settings` save the 18 public reads that this needs. If a check fails, or any read after the
+first does, the answers stay in `refused-settings.json`, which no run loads. While that file is there, `--settings` stops at
+`earlier refused answers` and asks for nothing, because the reads are made only once. Move it out of the cache directory only after
+reading it and deciding that the reads may be made again.
+
+The transfer page asks a public Ethereum node whether the recipient is a contract there. The
+browser sends that one address to the local Sepolia fork, and the report counts those requests.
+A page may only read from that fork and from the local Amoy one. Any other method stops the run.
+
+In UC-11b, UC-14a, UC-15a, UC-17a and UC-18a, setup issues one copy to A and grants the marketplace permission to transfer
+that copy and spend B's MANA. Both accounts end setup with nonce 1 and zero
+POL. The guard checks those values again after the relay pays. The same
+isolation and fresh-account requirements as the Store proof apply.
+
+The Shop must store exactly the trades of the table. After each one, the guard checks its
+ID and contents, advances the local clock by mining one empty block and publishes
+the indexes. It checks the receipt of every relayed call, and that each trade ends as
+the table says.
+
+Only UC-11b and UC-18a sell the token. There the guard also checks the transfers, and
+B pays 1 MANA. The treasury is the item beneficiary and receives the royalty.
+A receives the remainder and the fee collector receives nothing. The relay
+alone pays the acceptance gas. Forced publication measures no index delay.
+The private journal includes the native account baseline, trade ID, signature
+hash and clock checkpoints.
+
+| Local fork proof | Gas requested | Gas used |
+| --- | ---: | ---: |
+| UC-18a | 421,834 | 392,618 |
+| UC-11b | 421,822 | 392,606 |
+| UC-18a repeat | 421,810 | 392,594 |
+
+The single packed call has a ceiling of 450,000 gas at up to 1.25 gwei.
+This adds 5% to the largest request and rounds up to the next 10,000 for
+variation in calldata and gas estimates. A higher request stops the proof.
+
+The other calls use the same rule. Each limit comes from the largest request among the
+runs with and without a browser, and each call has its own limit.
+
+| Call | Cases | Gas used | Largest request | Gas ceiling |
+| --- | --- | ---: | ---: | ---: |
+| `setApprovalForAll` on the collection | UC-13a | 95,665 | 97,038 | 110,000 |
+| `approve` on MANA, for exactly 1 MANA | UC-16a | 89,412 | 106,694 | 120,000 |
+| `cancelSignature` on MarketplaceV5 | UC-14a, UC-15a, UC-17a | 106,487 | 106,598 | 120,000 |
+| `safeTransferFrom` on the collection | UC-20a | 161,530 | 181,152 | 200,000 |
+| `buy` on the Store, for two items | UC-07b | 550,438 | 563,836 | 600,000 |
+| `approve` on MANA, 0 for the Store | UC-21a | 67,440 | 89,250 | 100,000 |
+| `approve` on MANA, 0 for the marketplace | UC-21a | 50,340 | 72,150 | 80,000 |
+| `setApprovalForAll` on the collection, off | UC-21a | 73,753 | 79,220 | 90,000 |

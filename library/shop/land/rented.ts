@@ -6,7 +6,7 @@ import type { NftResult } from "@catalyst-api/market/NftResult";
 import type { NftsResponseBody } from "@catalyst-api/market/NftsResponseBody";
 import type { ShopClient } from "../api/shop";
 import { readPages, type PagesOptions } from "../api/pages";
-import { fetchRentalListings, unwrapRentalResponse } from "./rentalListings";
+import { fetchRentalListings, fetchWalletRentals } from "./rentalListings";
 import { DAY_MS, type RentalListing } from "./rentalTerms";
 import { landData } from "./api";
 
@@ -75,14 +75,12 @@ export function rentalsOf(listings: readonly RentalListing[]): Rental[] {
   return rentals;
 }
 
-type WalletRentals = { tenantRentals: { id: string; contractAddress: string; tokenId: string; operator: string | null }[] };
 type Running = Pick<RentedLand, "txHash" | "operator">;
 
 /** The transaction and the operator of each LAND the account rents now, by LAND; empty when they can't be read: the rentals show without them. */
 async function runningRentals(tenant: string, chainId: number, { client, signal }: { client: ShopClient; signal?: AbortSignal }): Promise<Map<string, Running>> {
   try {
-    const { tenantRentals } = unwrapRentalResponse<WalletRentals>(await client.rentals.ofWallet<unknown>(tenant.toLowerCase(), { chainId }, { signal }));
-    // The id is the transaction's hash and the log's place in it.
+    const { tenantRentals } = await fetchWalletRentals(tenant, chainId, { client, signal });
     return new Map(tenantRentals.map((r) => [keyOf(r), { txHash: r.id.split(":")[0]!, operator: r.operator?.toLowerCase() ?? null }]));
   } catch (error) {
     if (signal?.aborted) throw error;

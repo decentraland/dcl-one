@@ -48,7 +48,7 @@ export function treasuryShortfall(treasury: Funds, plan: TopUp[], coin: Place["c
   return short.length ? short.join(" and ") : null;
 }
 
-function localRpc(url: string) {
+export function localRpc(url: string) {
   const { protocol, hostname } = new URL(url);
   return (protocol === "http:" || protocol === "https:") && ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
 }

@@ -13,12 +13,14 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatEther, parseEther, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { allSent, leaked, openActor, relayFull, signIn, openShop, EmailFirstPage } from "./lib/actor.mts";
+import { allSent, leaked, openActor, RELAY_MS, relayFull, signIn, openShop, EmailFirstPage } from "./lib/actor.mts";
 import { amoyCase, rehearse } from "./lib/amoy-limits.mts";
 import { amoyPlan, runAmoy } from "./lib/amoy-run.mts";
 import { emailRentalPhase, onePurchase, type Parcels } from "./lib/email-cases.mts";
+import { rentKeeper, paidByTenant, paidPhase, rentalRun, takesAttempt } from "./lib/email-rental.mts";
+import { rentalOf } from "./lib/land.mts";
 import { purchaseBudget } from "./lib/purchase-fee.mts";
-import { claimSelection, emailCase, payableEmail } from "./lib/email-budget.mts";
+import { CLAIM, RENT, emailCase, heldBesideEmail, paidId, payableEmail } from "./lib/email-budget.mts";
 import { emailDiagnostics } from "./lib/email-gate.mts";
 import { emailFunds, reconcileEmail, type Mainnets } from "./lib/email-funds.mts";
 import { mailFor, type EmailAccount, type Mail } from "./lib/email.mts";
@@ -38,25 +40,26 @@ import { protectWorldBuy } from "./lib/world-settlement.mts";
 import { forbidWorldPayments, localLobby, worldRun } from "./lib/cases-world.mts";
 import { withReceipt } from "./lib/stale-buy.mts";
 import { withRentalClock } from "./lib/cases-ethereum.mts";
-import { AMOY_COUPON_MANAGER } from "./lib/contracts.mts";
+import { AMOY_COUPON_MANAGER, SEPOLIA_LAND } from "./lib/contracts.mts";
 import { hatsBlocked, hatsSelection, madeBy, PREPARE, PREPARE_HATS } from "./lib/creator.mts";
 import { inboxFrom } from "./lib/inbox.mts";
-import { cancelLeftOpen, LATE_MS, permissionsNow, putBack } from "./lib/direct.mts";
+import { cancelLeftOpen, permissionsNow, putBack } from "./lib/direct.mts";
 import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
 import { inbox } from "./lib/notifications.mts";
 import { allowedTo, AMOY, SEPOLIA, type Place } from "./lib/places.mts";
-import { maskAddresses, outcome, plainError, renderIndex, spendOf, totalGas, type BatchRow, type Restored, type RunRecord } from "./lib/report.mts";
+import { maskAddresses, outcome, plainError, renderIndex, spendOf, totalGas, type BatchRow, type Restored, type RunRecord, listingLeft } from "./lib/report.mts";
 import { INDEXED_MS, nothingElse, permissionsAtStart, permissionsOff, SCENARIOS, startsBlocked, useCaseOf, type Context, type Person, type Scenario, type Step } from "./lib/scenarios.mts";
 import { batchRecord } from "./lib/history.mts";
 import { maskBatch, maskBudget, restoreMasks, tradesMasks, withMaskChecks } from "./lib/masks.mts";
 import { emailFailure } from "./lib/email-failure.mts";
 import { measureRun, finishVisitor, finishMeasurements, endActingStep, endsWatch } from "./lib/timing.mts";
-import { capAmoy, capMaskFees } from "./lib/fees.mts";
-import { forecast, forecastText, leavesOut, type Asked } from "./lib/forecast.mts";
+import { capGas, capMaskFees } from "./lib/fees.mts";
+import { forecast, forecastText, leavesOut, type Asked, planned } from "./lib/forecast.mts";
 import { accountOf, pickedBy, type Picks } from "./lib/levels.mts";
 import { PRICE } from "./lib/plan.mts";
 import { dearNow, lines, modeOf, turns, whyStop, type Mode } from "./lib/mode.mts";
-import { profileOrigin, publishProfile } from "./lib/signed.mts";
+import { tellsAt } from "./lib/card.mts";
+import { clearItemNotice, profileOrigin, publishProfile, readItemNotice, signedGet } from "./lib/signed.mts";
 import { checkSite, remoteOrigin, type Site } from "./lib/target.mts";
 import { keyFrom, testnetWallet } from "./lib/wallet.mts";
 
@@ -85,22 +88,26 @@ type Setup = Pick<Context, "item" | "price" | "topup"> & {
   local: boolean;
   runs: string;
   reconcile?: string;
+  /** The ID of the rental that the paid claim of UC-30c is about. */
+  claiming?: string | undefined;
 } & Pick<Mode, "gas" | "holds">;
 const placeFor = (scenario: Scenario) => scenario.on ?? AMOY;
 
 const startsOn = (s: Scenario) => s.polygonFirst || s.id === "UC-22e" ? SEPOLIA : placeFor(s);
 
-export async function windowSettings(scenario: Scenario, o: Pick<Setup, "at" | "site" | "gas" | "paidEmail" | "mainnets">,
+export async function windowSettings(scenario: Scenario, o: Pick<Setup, "at" | "site" | "gas" | "paidEmail" | "mainnets"> & Partial<Pick<Setup, "parcels" | "claiming">>,
   address: Hex, spent: number, read = emailFunds) {
   const on = startsOn(scenario);
   const { chain, maxGas, maxBatchGas, rpc } = o.at[on.name];
   const check = scenario.email && on === SEPOLIA ? await read(chain, o.site.origin, address, o.mainnets) : undefined;
+  if (check) check.audit.caseId = paidId(scenario);
   const budget = Math.min(maxGas, maxBatchGas - spent);
   if (o.paidEmail && (!check || check.expected.gas < o.paidEmail)) throw new Error("email-balance-insufficient");
   const emailGuard = check ? {
     chain, audit: check.audit,
     dry: !o.gas, diagnostics: emailDiagnostics(),
-    caseId: scenario.id, rpc, nonce: check.expected.nonce, pending: check.pending, mainnets: check.mainnets,
+    ...(paidId(scenario) === RENT || paidId(scenario) === CLAIM ? { rental: rentalRun(o.claiming) } : {}),
+    caseId: paidId(scenario), land: paidId(scenario) === RENT ? o.parcels?.rental : o.parcels?.shared, rpc, nonce: check.expected.nonce, pending: check.pending, mainnets: check.mainnets,
     budget: o.paidEmail ?? parseEther(Math.max(0, budget).toFixed(15)),
   } : undefined;
   return { chainId: on.chain.id, check, emailGuard };
@@ -239,7 +246,8 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
   const roles = o.gas && scenario.sends === "both" ? { a: "is on the other side of it", b: "is on the other side of it", ...scenario.roles } : scenario.roles;
   const third = o.gas || (scenario.localOnly && !scenario.sends) ? scenario.third : undefined;
   const names = (["a", "b"] as const).filter((x) => roles[x]);
-  const keys = { a: scenario.newcomer ? generatePrivateKey() : scenario.creator ? o.keys.third! : o.keys.a, b: o.keys.b };
+  const keys = { a: scenario.newcomer ? generatePrivateKey() : scenario.creator ? o.keys.third! : o.keys.a, b: scenario.otherBuyer ? o.keys.a : o.keys.b };
+  if (scenario.otherBuyer && !scenario.creator) throw new Error("the other buyer is free only when the creator sells");
   const address = (key: Hex) => privateKeyToAccount(key).address;
   if (scenario.email && o.gas) {
     if (!o.paidEmail || o.price !== "1" || on !== SEPOLIA || o.holds || spent !== 0) throw new Error("email-plan-invalid");
@@ -268,7 +276,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
       const [name, key, address] = [x.toUpperCase(), keys[x], addresses[x]];
       if (!names.includes(x)) return { name, key, address } as Person;
       const by = x === "a" && email ? { ...email, emailGuard, signedIn: !scenario.signedOut?.includes(x) } : { key };
-      const window = await openActor(browser, { name, ...by, transport: walletTransport(o.at), chainId, allowedTo: allowedTo(o.item.contract, o.gas, x === "a" ? its : [], !!o.maskGas && x === "a"), sites: origin, ...(scenario.unfilmed || email ? {} : { videoDir: dir }), initScript: COVER_ADDRESSES, singlePage: isolated || scenario.id === "UC-18n", originalPageOnly: store || simulated, transferCase: simulated ? scenario.id : undefined, privateWindow: isolated || simulated || store || !!email || !!scenario.polygonFirst || !!scenario.inWorld, inWorld: scenario.inWorld, holds: isolated || !!scenario.polygonFirst || o.holds || (!!email && x !== "a") });
+      const window = await openActor(browser, { name, ...by, transport: walletTransport(o.at), chainId, allowedTo: allowedTo(o.item.contract, o.gas, x === "a" ? its : [], !!o.maskGas && x === "a"), sites: origin, ...(scenario.unfilmed || email ? {} : { videoDir: dir }), initScript: COVER_ADDRESSES, singlePage: isolated || scenario.id === "UC-18n", originalPageOnly: store || simulated, transferCase: simulated ? scenario.id : undefined, privateWindow: isolated || simulated || store || !!email || !!scenario.polygonFirst || !!scenario.inWorld, inWorld: scenario.inWorld, holds: isolated || !!scenario.polygonFirst || o.holds || (!!email && x !== "a" && heldBesideEmail(paidId(scenario), o.gas)) });
       if (scenario.polygonFirst || scenario.id === "UC-22e") {
         window.wallet.beforeSwitch = () => {
           window.cut.push("Network switch before choosing payment");
@@ -294,11 +302,22 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
       return actor;
     };
     const [a, b, c] = await Promise.all([open("a"), open("b"), ...(third ? [openThird()] : [])]);
+    const gasLimit = paidByTenant(scenario, o.gas, maxGas, emailGuard?.rental, b.wallet);
     const people = [...[a, b].filter((x) => names.includes(x.name.toLowerCase() as "a")), ...(c ? [c] : [])];
     if (newCards(scenario.id)) purchasePictures(a.page, origin);
     const localPurchase = purchase && { ...purchase, lock: await protectPurchase(b, purchase.run) };
     const known = new Set(o.gas && scenario.id !== PREPARE && scenario.id !== "UC-18n" && !isolated && !scenario.inWorld ? (await Promise.all((email ? (scenario.roles.b ? [b] : []) : [a, b]).map((x) => inbox(x.key, origin)))).flat().map((n) => n.id) : []);
-    const context: Context = { creatorAddress: scenario.id === "UC-02i" && o.keys.third ? address(o.keys.third) : undefined, worldLocal: o.local, localPurchase, ...purchaseBudget(scenario.id, o.gas ? emailGuard?.budget : undefined), expected: check?.expected, parcels: o.parcels, walletA: address(o.keys.a), grantsPort: o.grantsPort, gas: o.gas, a, b, ...(c ? { third: c } : {}), known, sites: origin, chain, item: o.item, price: o.price, topup: o.topup };
+    const creatorAddress = ["UC-02i", "UC-22d", "UC-24c"].includes(scenario.id) && o.keys.third ? address(o.keys.third) : undefined;
+    const context: Context = { creatorAddress, creatorReads: creatorAddress && scenario.id !== "UC-02i" ? (list, search) => signedGet(o.keys.third!, `${origin}/builder-api/v1/${creatorAddress.toLowerCase()}/${list}${search}`) : undefined, worldLocal: o.local, localPurchase, ...purchaseBudget(scenario.id, o.gas ? emailGuard?.budget : undefined), expected: check?.expected, parcels: o.parcels, ...(emailGuard?.rental ? { rental: { run: emailGuard.rental, listing: () => check!.audit.listing, keep: rentKeeper(o.email!.mail.address) } } : {}), walletA: address(o.keys.a), grantsPort: o.grantsPort, gas: o.gas, a, b, ...(c ? { third: c } : {}), known, sites: origin, chain, item: o.item, price: o.price, topup: o.topup };
+    if (scenario.id === "UC-05f" && o.gas && !o.holds && !b.mail && !b.wallet.holds &&
+        b.key === keys.b && b.address === addresses.b && b.wallet.address.toLowerCase() === b.address.toLowerCase()) {
+      const email = tellsAt();
+      context.notice = {
+        email,
+        read: item => readItemNotice(origin, o.configuredOrigin, b.address, keys.b, item, email),
+        clear: item => clearItemNotice(origin, o.configuredOrigin, b.address, keys.b, item),
+      };
+    }
     if (scenario.id === "UC-32h" && o.gas && !o.holds && !a.mail && a.key === o.keys.a && a.address === address(o.keys.a)) {
       profileOrigin(origin, o.configuredOrigin);
       context.profile = { dir, publish: (metadata) => publishProfile(origin, o.configuredOrigin, a.address, o.keys.a, metadata) };
@@ -345,7 +364,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
       steps: [],
     };
     measureRun(context, run, o.measure, o.local);
-    const evidence = new Evidence(dir, run, (txs) => readFees(chain, txs), maxGas);
+    const evidence = new Evidence(dir, run, (txs) => readFees(chain, txs), gasLimit);
     if (email || scenario.unfilmed) for (const x of people) untraced.add(x.page);
     await evidence.film(people, reason => {
       o.reconcile = reason;
@@ -376,8 +395,8 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
       if (entered) await evidence.cleansUp(steps.filter((x) => x.always));
     } finally {
       await finishMeasurements(context);
-      // A window that closes takes the relay's answers with it.
-      if (o.gas && !check) await Promise.all(people.map((x) => allSent(x, LATE_MS)));
+      // A window that closes takes the relay's answers with it. This ends as soon as each call has its answer.
+      if (o.gas && !check) await Promise.all(people.map((x) => allSent(x, RELAY_MS)));
       await evidence.close(async (r) => {
         const around = await relayAround(r.steps.flatMap(s => s.tx));
         // Read once the windows are closed, when no page can send anything any more.
@@ -396,6 +415,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
       });
       if (await finishVisitor(context)) evidence.save();
       if (run.emailOffer) console.error(`A 1 MANA offer ${run.emailOffer.published ? "is still open" : "may still be open"}. It expires at ${run.emailOffer.until}. Check My offers and cancel it manually.`);
+      if (run.emailListing) console.error(listingLeft(run.emailListing));
       console.log(`${scenario.uc} = ${outcome(run)}${run.unsent?.moved ? `, ${run.unsent.moved}` : ""}${run.late ? `, asked once it was over: ${maskAddresses(run.late)}` : ""}: ${join(dir, "report.html")}`);
     }
     return { run, dir, full: relayFull(people) };
@@ -437,7 +457,7 @@ export function chosen(args: string[], picks: Picks, paid: boolean, plan: boolea
   });
   if (paid) {
     onePurchase(selected.map(s => s.id));
-    if (plan && selected.some(s => s.email && payableEmail(s.id))) emailCase(selected, args);
+    if (plan && selected.some(s => s.email && payableEmail(paidId(s)))) emailCase(selected, args);
     if (selected.length > 1) maskBatch(selected, false);
   }
   return selected;
@@ -455,20 +475,28 @@ async function eachOf<T>(items: T[], limit: number, work: (item: T, n: number) =
 }
 
 /** Says what `scenarios` would send with `--spend-gas`, and leaves it in a file. */
-async function tellsPlan(asked: Asked, scenarios: Scenario[], runs: string, simulations: Setup["simulations"], skipped: Omitted[]): Promise<boolean> {
+export async function tellsPlan(asked: Asked, scenarios: Scenario[], runs: string, simulations: Setup["simulations"], skipped: Omitted[]): Promise<boolean> {
   const would: Scenario[] = [];
+  const notCounted: string[] = [];
+  const otherBuyers: string[] = [];
+  asked = { ...asked, wallets: planned(scenarios, asked.wallets) };
   for (const s of scenarios) {
     if (s === PREFLIGHT) throw new Error("--plan is for use cases");
-    if (isJourney(s)) continue;
+    if (isJourney(s) || (s.otherBuyer && scenarios.length > 1)) {
+      notCounted.push(s.id);
+      if (s.otherBuyer) otherBuyers.push(s.id);
+      continue;
+    }
     const why = await simulations.pending(s, true) ?? await hatsBlocked(s.id, asked.origin, asked.third, asked.at.Amoy.chain) ?? await leavesOut(s, asked);
     if (why) skipped.push({ id: s.id, title: s.title, why });
     else would.push(s);
   }
   const told = await forecast(asked, would, skipped);
   const file = join(newFolder(join(runs, runFolder("plan", new Date()))), "plan.json");
-  writeFileSync(file, JSON.stringify({ ...told, notCounted: scenarios.filter(isJourney).map((s) => s.id) }, null, 1));
+  writeFileSync(file, JSON.stringify({ ...told, notCounted }, null, 1));
   const journeys = scenarios.filter(isJourney);
   if (journeys.length) console.log(`NOT COUNTED BELOW: ${journeys.length === 1 ? "a journey" : `${journeys.length} journeys`}, which this selection would send first with --spend-gas: ${journeys.map((s) => s.id).join(", ")}. --tier full is the same without them.`);
+  for (const id of otherBuyers) console.log(`NOT COUNTED BELOW: ${id}. B is another wallet in this case. A batch can run it, but plan it by itself to see its cost.`);
   console.log(`${forecastText(told, asked)}\n\nNothing was sent. The whole plan: ${file}`);
   return true;
 }
@@ -477,7 +505,7 @@ async function main(): Promise<boolean> {
   const args = process.argv.slice(2);
   const dry = rehearse(args);
   const { gas, holds, atOnce, plan, maxGwei, picks, names } = modeOf(args.filter(arg => arg !== "--rehearse"));
-  capAmoy(maxGwei);
+  capGas(maxGwei);
   if (gas && names.includes("UC-01j")) {
     console.log("UC-01j = blocked: The local Shop has no email sign-in for this relay simulation");
     return false;
@@ -501,7 +529,7 @@ async function main(): Promise<boolean> {
   const localShop = env.E2E_LOCAL_SHOP === "1" || ["127.0.0.1", "localhost", "[::1]"].includes(new URL(target).hostname);
   const named = !localShop && (gas || plan) && !Object.keys(picks).length ? deployedCards(cases, names) : cases;
   const omitted: Omitted[] = [];
-  const selected = chosen(names, picks, gas || plan, plan, named, omitted);
+  const selected = chosen(names, picks, gas || plan, plan, named, omitted).map(s => paidPhase(s, env.E2E_EMAIL_RENTAL_PHASE));
   for (const { id, why } of omitted) console.log(id + " left out — " + why);
   if (!selected.length) throw new Error("No case remains in this selection");
   if (gas && selected.some(s => cancelledLocal(s.id)) && (!isolated || selected.length !== 1))
@@ -509,7 +537,11 @@ async function main(): Promise<boolean> {
   privateRun = selected.some(s => s.email);
   const mail = privateRun && !plan ? inboxFrom(env) : null;
   const mailed = mail && mailFor(mail, "buyer");
-  using payment = gas ? claimSelection(selected, names, mailed?.address, env.E2E_MAX_ETH, env.E2E_MAX_BATCH_ETH) : undefined;
+  const attempt = gas ? await takesAttempt(selected, names, mailed?.address, {
+    single: env.E2E_MAX_ETH, batch: env.E2E_MAX_BATCH_ETH, chain: nodes.Sepolia.chain, land: env.E2E_EMAIL_RENTED_LAND,
+    tenant: () => privateKeyToAccount(keyFrom(env, "E2E_BUYER_KEY")).address, shown: () => rentalOf(target, { contract: SEPOLIA_LAND, tokenId: env.E2E_EMAIL_RENTED_LAND! }),
+  }) : undefined;
+  using payment = attempt?.payment;
   if (selected.some(s => s.polygonFirst && (gas || (plan && s.sends))) && (selected.length !== 1 || names.join() !== "UC-18n"))
     throw new Error("The isolated local relay needs UC-18n by itself");
   const masks = (gas || plan) && selected.some(tradesMasks);
@@ -528,7 +560,7 @@ async function main(): Promise<boolean> {
     grantsPort: env.E2E_LOCAL_GRANTS_PORT,
     measure: env.E2E_MEASURE === "1",
     local: localShop,
-    configuredOrigin: env.E2E_REMOTE_ORIGIN, paidEmail: payment?.limit,
+    configuredOrigin: env.E2E_REMOTE_ORIGIN, claiming: attempt?.claiming, paidEmail: payment?.limit,
     parcels: { shared: env.E2E_EMAIL_LAND, bought: env.E2E_EMAIL_BOUGHT_LAND, rental: env.E2E_EMAIL_RENTED_LAND },
     mainnets: { ethereum: env.E2E_RPC_MAINNET, polygon: env.E2E_RPC_POLYGON },
     item: parseItem(env.E2E_ITEM),

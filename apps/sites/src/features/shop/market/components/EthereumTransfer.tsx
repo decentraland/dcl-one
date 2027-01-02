@@ -16,6 +16,7 @@ import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, Di
 import { readsAgainOnOpen } from "../../detail/lib/ethereumPay";
 import { useEthereumFunding } from "../../mana/useEthereumFunding";
 import { invalidateManageCaches, patchManageCaches } from "../../seller/lib/manage-cache";
+import { mayLeave } from "../lib/confirmed-sales";
 import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../ethereum/venue";
 import { otherChain } from "../purchase/recipient";
@@ -158,6 +159,11 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
     else patchManageCaches(qc, target, { kind: "gone" });
     void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
   }, [done, view.done, qc, account, token.contractAddress, token.tokenId]);
+  // One that went, or may have, can end with this dialog closed: its pages ask who has the token.
+  const out = view.send?.kind === "unconfirmed" || view.send?.kind === "sending" || view.done?.unverified === true;
+  useEffect(() => {
+    if (out && account) mayLeave({ chainId: token.chainId, contractAddress: token.contractAddress, tokenId: token.tokenId }, account);
+  }, [out, account, token.chainId, token.contractAddress, token.tokenId]);
   // Not once it is done: an order of ETH ending then would read it again over "Transfer complete!".
   const funding = useEthereumFunding({ account, free: !done && (view.send === null || view.send.kind === "fee-moved"), refresh: () => void view.refresh() });
   const close = () => {

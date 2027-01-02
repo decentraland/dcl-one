@@ -13,6 +13,7 @@ import { protectAmoy } from "./amoy-routes.mts";
 import { act, checksHeld, hasHeldFix, heldNote, visitor, type PageStage } from "./amoy-pages.mts";
 import { mailFor, type EmailAccount, type Mail } from "./email.mts";
 import { checkMainnets } from "./email-funds.mts";
+import { CODE_COUNT_LOCKED } from "./login-codes.mts";
 import { inboxFrom } from "./inbox.mts";
 import { COVER_ADDRESSES, Waiting, newFolder, runFolder, untraced } from "./evidence.mts";
 import type { Nodes } from "./funding.mts";
@@ -51,13 +52,27 @@ export async function rehearsal(acting: Promise<void>, gate: AmoyGuard) {
 
 type Login = (mail: Mail, check: (address: Hex, session: string) => Promise<void>) => Promise<EmailAccount>;
 
+// What a run reaches outside this file. The tests replace it, with their own folder for the claims.
+const outside = { launch: launchWithGraphics, mainnets: amoyMainnets, inspectBook, monitor, act, claims: undefined as string | undefined,
+  pause: (ms: number) => new Promise<void>(done => setTimeout(done, ms)) };
+
+/** Why a login failed, in words that can't hold the address or the code: a browser's error can quote both. */
+export function loginFailure(error: unknown): string {
+  const { name, message } = error instanceof Error ? error : new Error();
+  if (message === CODE_COUNT_LOCKED) return CODE_COUNT_LOCKED;
+  if (/^email-[a-z-]+$/.test(message)) return message;
+  if (message.startsWith("the page refuses the address")) return "the login page refused the address";
+  if (/^no code came to the inbox in \d+ s$/.test(message)) return "the sign-in code did not arrive";
+  return name === "TimeoutError" ? "a page took too long" : "another error, " + name;
+}
+
 // Keep private inputs and browser errors out of the steps, the report and the log.
-export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string, nodes: Nodes, runs: string, maxGwei: number, login: Login, dry = false) {
+export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string, nodes: Nodes, runs: string, maxGwei: number, login: Login, dry = false, parts = outside) {
   const inbox = inboxFrom(env);
   need(inbox);
   const mail = mailFor(inbox, tagFor(id));
   if (dry) noPending();
-  const attempt = dry ? undefined : claimAmoy(id, mail.address);
+  const attempt = dry ? undefined : claimAmoy(id, mail.address, parts.claims);
   const history = amoyReport(newFolder(join(runs, runFolder(id, new Date()))), id, origin, dry);
   const actions: Partial<Record<Action, Parameters<RecordAction>[1]>> = {};
   const views: Partial<Record<Action, { own?: number; visitor?: number | string }>> = {};
@@ -92,23 +107,45 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
     counterparty(t, env);
     if (!dry) {
       report.phase = "mainnet balances";
-      await amoyMainnets(t.account, env);
+      await parts.mainnets(t.account, env);
     }
-    const chain = monitor(t, nodes.Amoy.chain, maxGwei, undefined, undefined, {
+    const chain = parts.monitor(t, nodes.Amoy.chain, maxGwei, undefined, undefined, {
       dry, gas: price => {
         if (dry) history.steps.get("start")!.notes.push("Gas price " + formatGwei(price) + " gwei (rehearsal)");
       },
     });
     report.phase = "listing, offers and stock";
-    await inspectBook(t, track);
+    await parts.inspectBook(t, track);
     report.phase = "site, chain, nonces, balances and permissions";
     await chain.check();
     report.phase = "isolated email login";
     let session = "";
-    const account = await login(mail, async (address, token) => {
-      need(address.toLowerCase() === t.account.toLowerCase(), "login account");
-      await chain.check();
+    // The browser only sees a request that was cut, so what the check threw is kept here.
+    let unchecked: unknown;
+    const enter = () => login(mail, async (address, token) => {
+      try {
+        need(address.toLowerCase() === t.account.toLowerCase(), "login account");
+        await chain.check();
+      } catch (error) {
+        unchecked = error;
+        throw error;
+      }
       session = token;
+    });
+    // Nothing can be bought before the login, so one that fails is tried once more, and so is a check
+    // that got no answer. A check that refuses ends the run.
+    const failed = (error: unknown) => {
+      const refused = [unchecked, error].find(e => e instanceof Refused);
+      if (refused) throw refused;
+      history.steps.get("start")!.notes.push("Login failed: " + (unchecked ? "the check of the account and the chain got no answer" : loginFailure(error)));
+      save();
+    };
+    const account = await enter().catch(async error => {
+      failed(error);
+      await parts.pause(20_000);
+      session = "";
+      unchecked = undefined;
+      return enter().catch(again => { failed(again); throw again; });
     });
     need(account.address.toLowerCase() === t.account.toLowerCase(), "login account");
     need(session);
@@ -118,7 +155,7 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
       console.log(id + " rehearsal stopped at preflight");
       return true;
     }
-    const browser = await launchWithGraphics();
+    const browser = await parts.launch();
     const close: (() => Promise<void>)[] = [];
     const observations = new Map<Action, Promise<number>>();
     let page: Page, observer: Page;
@@ -210,7 +247,7 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
         save();
       };
       let stage: PageStage = "opening the Shop";
-      const acting = act(page, t, gate, own, photo, ready, name => { stage = name; });
+      const acting = parts.act(page, t, gate, own, photo, ready, name => { stage = name; });
       if (dry) {
         try { await rehearsal(acting, gate); }
         catch (error) {
@@ -229,7 +266,11 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
         await gate.drain();
       }
     } finally {
-      try { await Promise.all(close.map(finish => finish())); }
+      try {
+        // Closing the windows would lose the hash of a call that the relay is still sending.
+        if (!dry) await gate.close();
+        await Promise.all(close.map(finish => finish()));
+      }
       finally { await browser.close(); }
     }
     if (dry) {

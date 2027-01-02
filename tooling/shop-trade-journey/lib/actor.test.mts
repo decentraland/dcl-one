@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Browser } from "playwright-core";
 import { concatHex, encodeFunctionData, padHex, stringToHex, toHex, zeroHash, type Hex } from "viem";
-import { CALLS } from "./asked.mts";
+import { privateKeyToAccount } from "viem/accounts";
+import { TYPES } from "./staged.mts";
+import { askedToSend, askedToSign, CALLS } from "./asked.mts";
 import { AMOY } from "./places.mts";
 import { cancelCall, cancelLeftOpen } from "./direct.mts";
 import type { Context, Person } from "./scenarios.mts";
-import { allSent, forwarding, leaked, lockWallet, openActor, passLogin, signIn, relayFull, switchAccount } from "./actor.mts";
+import { allSent, forwarding, leaked, lockWallet, openActor, passLogin, RELAY_MS, signIn, relayFull, switchAccount } from "./actor.mts";
+import { emailDiagnostics, type EmailGuard } from "./email-gate.mts";
 import { untraced } from "./evidence.mts";
 import { PAGE_PROVIDER, WalletRefusal } from "./wallet.mts";
 
@@ -22,7 +25,7 @@ it("keeps an isolated forward without a reply unknown and counts a confirmed res
   };
   forwarding(actor);
   forwarding(actor)(504, {});
-  forwarding(actor)(500, { not_sent: true });
+  forwarding(actor)(500, { ok: false, not_sent: true });
   forwarding(actor)(429, { code: "rate_limited", not_sent: false });
   const reply = forwarding(actor);
   assert.deepEqual(await allSent(actor, 10), [null, null, null, null]);
@@ -30,6 +33,20 @@ it("keeps an isolated forward without a reply unknown and counts a confirmed res
   reply(200, { txHash: hash });
   assert.deepEqual(recorded, ["relay " + hash]);
   assert.deepEqual(await allSent(actor, 10), [null, null, null, hash]);
+});
+
+it("waits for the answer of an isolated forward, and no longer once nothing came back", async () => {
+  for (const status of [200, 0]) {
+    const { actor } = await opened(true, { singlePage: true });
+    const reply = forwarding(actor);
+    let known = false;
+    const sent = allSent(actor, 60_000).then(all => { known = true; return all; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(known, false);
+    const hash = "0x" + "12".repeat(32);
+    reply(status, status ? { txHash: hash } : undefined);
+    assert.deepEqual(await sent, [status ? hash : null]);
+  }
 });
 
 /** A window of a browser that opens nothing, and what became of each request its page made. */
@@ -171,7 +188,7 @@ for (const kind of ["lost reply", "late hash", "ordinary error"]) it("checks the
       await journal.during(async () => {
         reply = buyer.relays("/transactions-api/v1/transactions");
         if (kind === "lost reply") reply.fails();
-        if (kind === "ordinary error") reply.answers(400, { not_sent: true });
+        if (kind === "ordinary error") reply.answers(400, { ok: false, not_sent: true });
         throw error;
       });
     } finally {
@@ -469,10 +486,10 @@ describe("a window whose browser loses its wallet", () => {
 describe("a window of an account that signs in by email", () => {
   const account = { address: `0x${"ab".repeat(20)}` as const, storage: { cookies: [], origins: [] } };
   const mail = { address: "tests+buyer@example.com", watch: () => Promise.reject(new Error("not here")) };
-  async function byEmail(o: { account?: typeof account; signedIn?: boolean }) {
+  async function byEmail(o: { account?: typeof account; signedIn?: boolean; emailGuard?: EmailGuard }) {
     const got = { binding: 0, scripts: 0, routes: [] as ((url: URL) => boolean)[], context: {} as { storageState?: unknown } };
     const page = { on: () => {}, evaluate: async () => {} };
-    const context = { setDefaultNavigationTimeout: () => {}, exposeBinding: async () => void got.binding++, addInitScript: async () => void got.scripts++, newPage: async () => page, route: async (matches: (url: URL) => boolean) => void got.routes.push(matches) };
+    const context = { setDefaultNavigationTimeout: () => {}, routeWebSocket: async () => {}, exposeBinding: async () => void got.binding++, addInitScript: async () => void got.scripts++, newPage: async () => page, route: async (matches: (url: URL) => boolean) => void got.routes.push(matches) };
     const browser = { newContext: async (options: object) => ((got.context = options), context) } as unknown as Browser;
     return { got, actor: await openActor(browser, { name: "A", mail, allowedTo: [], sites: SITE, holds: true, ...o }) };
   }
@@ -482,6 +499,18 @@ describe("a window of an account that signs in by email", () => {
     assert.deepEqual([got.binding, got.scripts, actor.mail, actor.wallet.address, untraced.has(actor.page)], [0, 0, mail, account.address, true]);
     assert.equal(got.routes.some((matches) => matches(new URL("/internal/thirdweb-sign", SITE))), true);
     assert.equal(got.context.storageState, account.storage);
+  });
+  it("distinguishes an unwatched login from a watched login before the first request", async () => {
+    assert.equal((await byEmail({ account })).actor.loginStatus!(), undefined);
+    const diagnostics: NonNullable<EmailGuard["diagnostics"]> = emailDiagnostics();
+    const { actor } = await byEmail({ account, emailGuard: {
+      caseId: "login", diagnostics, rpc: "", budget: 0n, nonce: 0, pending: async () => 0,
+    } });
+    assert.equal(actor.loginStatus!(), 0);
+    diagnostics.loginStatus = 429;
+    assert.equal(actor.loginStatus!(), 429);
+    diagnostics.loginStatus = 0;
+    assert.equal(actor.loginStatus!(), 0);
   });
   it("starts signed out when its step is to sign in, as the account that it has to be", async () => {
     const { got, actor } = await byEmail({ account });
@@ -720,9 +749,9 @@ describe("relayFull", () => {
   });
 });
 
-describe("a removal through Manage", () => {
+describe("a cancellation in Create or through Manage", () => {
   const hash = toHex(71, { size: 32 });
-  const from = toHex(45, { size: 20 });
+  const from = privateKeyToAccount(KEY).address;
   const collection = toHex(42, { size: 20 });
   const sig = ("0x" + "00".repeat(64) + "1b") as Hex;
   const to = AMOY.marketplace;
@@ -737,39 +766,155 @@ describe("a removal through Manage", () => {
   const word = (n: number) => toHex(n, { size: 32 });
   const data = concatHex(["0xd8ed1acc", padHex(from), word(96), word(128 + (call.length - 2) / 2),
     word((call.length - 2) / 2), call, word(65), padHex(sig, { size: 96, dir: "right" })]);
-  async function setup() {
+  async function setup(create = false, fault = "") {
     const { guardRemoval, mayPayRemoval } = await import("./creator.mts");
-    const { actor, routes } = await opened(false);
+    const { actor, routes, relays, main } = await opened(false);
     const a = Object.assign(actor, { address: from }) as Person;
     a.wallet.signed.push(listing);
-    let forwards = 0, direct = 0, aborts = 0;
-    a.wallet.sendOwn = async () => { direct++; a.wallet.sent.push(hash); return hash; };
+    let forwards = 0, aborts = 0;
+    const sends: Hex[] = [];
+    a.wallet.sendOwn = async tx => {
+      const directHash = toHex(72 + sends.length, { size: 32 });
+      sends.push(tx.data!);
+      a.wallet.submissions++;
+      a.wallet.sent.push(directHash);
+      return directHash;
+    };
+    const blockHash = toHex(99, { size: 32 });
+    const details = (id: Hex) => ({ to, from: id === hash ? collection : from, blockNumber: 8n, blockHash });
     const c = { a, b: {}, gas: true, sites: SITE, chain: {
-      chain: { id: 80002 },
-      waitForTransactionReceipt: async () => ({ status: "success" }),
-      getTransaction: async () => ({ to, input: direct ? call : data }),
+      chain: { id: 80002 }, getChainId: async () => 80002,
+      waitForTransactionReceipt: async (q: { hash: Hex }) => {
+        if (fault === "missing receipt") throw new Error("pending");
+        return { ...details(q.hash), status: fault === "reverted" ? "reverted" : "success",
+          transactionHash: fault === "wrong receipt" ? blockHash : q.hash };
+      },
+      getTransaction: async (q: { hash: Hex }) => ({
+        ...details(q.hash), hash: fault === "wrong hash" ? blockHash : q.hash, value: 0n,
+        blockNumber: fault === "wrong block" ? 9n : 8n, chainId: fault === "wrong chain" ? 1 : 80002,
+        to: fault === "wrong marketplace" ? collection : to,
+        input: q.hash !== hash ? sends[Number(BigInt(q.hash)) - 72] :
+          fault === "unrelated" ? "0x1234" : fault === "no envelope" ? call :
+          fault === "wrong envelope" ? data.slice(0, -64) + "1c" + data.slice(-62) : data,
+      }),
     } } as unknown as Context;
     const url = SITE + "/create/collections/fixture";
-    const main = {};
-    const gate = await guardRemoval(c, url);
-    gate.bind({ mainFrame: () => main, url: () => url } as never);
+    const before = routes.length;
+    if (!create) {
+      const gate = await guardRemoval(c, url);
+      gate.bind({ mainFrame: () => main, url: () => url } as never);
+    }
     const sign = () => a.wallet.signedMeta!(to, call, sig, 0n, false);
     const post = async (status: number, reply: object, body: unknown = { transactionData: { from, params: [to, data] } }) => {
-      const req = { frame: () => main, method: () => "POST", url: () => SITE + "/transactions-api/v1/transactions",
-        redirectedFrom: () => null, postDataJSON: () => body, postData: () => JSON.stringify(body) };
+      const event = create ? relays("/transactions-api/v1/transactions", "POST", body as object) : undefined;
+      if (routes.length === before) {
+        event?.fails();
+        return;
+      }
+      const req = Object.assign(event?.request ?? { frame: () => main, method: () => "POST",
+        url: () => SITE + "/transactions-api/v1/transactions", postDataJSON: () => body },
+        { redirectedFrom: () => null, postData: () => JSON.stringify(body) });
       await routes.at(-1)!.handler({
         request: () => req,
-        fetch: async (opts: { postData: string; maxRetries: number; maxRedirects: number }) => {
-          assert.deepEqual(opts, { postData: JSON.stringify(body), maxRedirects: 0, maxRetries: 0 });
+        fetch: async (opts: { postData: string; maxRetries: number; maxRedirects: number; timeout: number }) => {
+          assert.deepEqual(opts, { postData: JSON.stringify(body), maxRedirects: 0, maxRetries: 0, timeout: RELAY_MS });
           forwards++;
           if (!status) throw new Error("lost");
           return { status: () => status, json: async () => reply };
         },
-        fulfill: async () => {}, abort: async () => { aborts++; },
+        fulfill: async () => { event?.answers(status, reply); },
+        abort: async () => { aborts++; event?.fails(); },
       } as never);
     };
-    return { a, sign, post, counts: () => [forwards, direct, aborts], mayPay: () => mayPayRemoval(a),
+    return { a, c, url, sends, sign, post, counts: () => [forwards, sends.length, aborts], mayPay: () => mayPayRemoval(a),
       cleanup: () => cancelLeftOpen(c, a) };
+  }
+  for (const id of ["UC-23a", "UC-23b"]) {
+    const failures = id === "UC-23a" ? ["unrelated", "wrong receipt", "wrong hash", "wrong block", "wrong chain",
+      "wrong marketplace", "no envelope", "wrong envelope", "reverted", "missing receipt"] : [];
+    for (const mode of ["lost", "named in a 504", "stale", "refused", "fallback", "confirmed", ...failures]) {
+      it(id + " checks the original listing and the relay reply through cleanup when " + mode, async t => {
+        const { CASES } = await import("./cases.mts");
+        const { OFF_SALE } = await import("./creator.mts");
+        const f = await setup(true, mode);
+        const steps = CASES.find(s => s.id === id)!.steps(f.c);
+        t.mock.method(globalThis, "fetch", async () => Response.json({ data: [
+          { name: OFF_SALE, contractAddress: collection, itemId: "2", available: 10 },
+        ] }));
+        await steps[1]!.run({} as never);
+        const action = steps.find(step => step.part === "when")!;
+        const by = { from, chain: 80002 };
+        const asks = action.asks!;
+        assert.ok(asks !== "any" && typeof asks[0] === "function" && asks[1] && typeof asks[1] !== "function");
+        const sign = asks[0], fallback = asks[1].maybe;
+        const request = (functionData: Hex) => askedToSign({ domain: { verifyingContract: to }, primaryType: "MetaTransaction",
+          message: { functionData }, types: {} }, by);
+        const replacement = { ...listing, signature: ("0x" + "11".repeat(64) + "1c") as Hex };
+        const other = cancelCall(from, replacement);
+        const replace = () => f.a.wallet.request({ method: "eth_signTypedData_v4", params: [from, JSON.stringify({
+          domain: { verifyingContract: to, name: AMOY.signsAs, version: "1.0.0", salt: toHex(80002, { size: 32 }) },
+          types: TYPES, primaryType: "Trade", message: { ...listing.message,
+            checks: { ...listing.message.checks, expiration: "4102444800" },
+            received: [{ ...listing.message.received[0], assetType: "2", value: "300000000000000000" }] },
+        })] });
+        const submit = id === "UC-23a" ? "update-price-submit" : "remove-listing-confirm";
+        const element = (name: string) => ({
+          getByTestId: element, filter() { return this; }, getByText() { return this; },
+          or() { return this; }, first() { return this; }, isVisible: async () => name !== "sale-error-modal",
+          waitFor: async () => {}, scrollIntoViewIfNeeded: async () => {}, fill: async () => {},
+          click: async () => {
+            if (!name.includes(submit)) return;
+            sign(request(call));
+            f.sign();
+            if (mode === "stale") {
+              const stale = data.replace(sig.slice(2), replacement.signature.slice(2));
+              await f.post(200, { txHash: hash }, { transactionData: { from, params: [to, stale] } });
+            } else if (mode === "refused" || mode === "fallback") {
+              await f.post(503, { ok: false, not_sent: true });
+              if (mode === "fallback") {
+                assert.throws(() => fallback(askedToSend({ to, data: other }, by)), /signed in this run/);
+                fallback(askedToSend({ to, data: call }, by));
+                await f.a.wallet.sendOwn({ to, data: call }, 80002);
+              }
+            } else if (mode === "lost") await f.post(0, {});
+            else if (mode === "named in a 504") await f.post(504, { ok: false, message: "transaction " + hash + " may have been sent" });
+            else await f.post(200, { ok: true, txHash: hash });
+            if (id === "UC-23a" && !["lost", "refused", "stale", "named in a 504"].includes(mode)) {
+              assert.ok(typeof asks[2] === "function");
+              f.a.wallet.allows = asks[2];
+              await replace();
+            }
+          },
+        });
+        Object.assign(f.a.page, { url: () => f.url, goto: async () => {}, getByTestId: element, locator: element });
+        const attempt = action.run({ shot: async () => {} } as never);
+        const accepted = ["confirmed", "fallback"].includes(mode);
+        if (accepted) await attempt;
+        else if (failures.includes(mode)) {
+          await assert.rejects(attempt);
+          assert.match(f.a.wallet.wanted.at(-1)?.why ?? "", /reconcile/i);
+        } else await assert.rejects(attempt, /removal request/);
+        assert.equal(f.counts()[0], Number(mode !== "stale"));
+        assert.equal(f.a.relayed.length, 1);
+        if (mode === "stale") assert.ok(f.a.cut.length);
+        const changed = accepted && id === "UC-23a";
+        assert.equal(f.a.wallet.signed.length, changed ? 2 : 1);
+        if (!changed) assert.throws(() => sign(request(other)), /signed in this run/);
+        if (changed) {
+          await assert.rejects(replace());
+          assert.equal(f.a.wallet.signed.length, 2);
+        }
+        const result = await f.cleanup();
+        if (mode === "lost" || failures.includes(mode)) assert.match(result.left.join(" "), /Reconcile/);
+        if (["confirmed", "fallback", "named in a 504"].includes(mode)) assert.deepEqual(result.left, []);
+        const expected = mode === "refused" || mode === "fallback" ? [call] : [];
+        if (changed) expected.push(cancelCall(from, f.a.wallet.signed[1]!));
+        assert.deepEqual(f.sends, expected);
+        await f.cleanup();
+        assert.deepEqual(f.sends, expected);
+        assert.throws(() => fallback(askedToSend({ to, data: call }, by)));
+      });
+    }
   }
   for (const [name, status, reply] of [
     ["bare throttle", 429, { ok: false, code: "rate_limited" }],
@@ -782,19 +927,27 @@ describe("a removal through Manage", () => {
     ["sent", 500, { not_sent: true, message: "transaction sent" }],
     ["success code", 500, { not_sent: true, code: "success" }],
     ["message with hash", 500, { not_sent: true, message: "transaction " + hash }],
+    ["a refusal without its ok field", 503, { code: "high_congestion", not_sent: true }],
+    ["unknown fate", 409, { ok: false, code: "relay_unknown", not_sent: true }],
+    ["an extra field", 503, { ok: false, not_sent: true, transactionId: "queued" }],
     ["refusal", 503, { ok: false, code: "high_congestion", not_sent: true }],
+    ["refusal over a nonce", 409, { ok: false, code: "nonce_mismatch", not_sent: true, expectedNonce: "2", signedNonce: "1",
+      message: "The meta-transaction was signed with nonce 1. If another transaction is in flight, wait for it to finish." }],
+    ["refusal while paused", 503, { ok: false, code: "relayer_disabled", not_sent: true, error: "relayer_disabled",
+      message: "Sales are not broadcast while paused." }],
   ] as const) {
     it("carries " + name + " through the response listener, wallet gate and cleanup", async () => {
       const f = await setup();
       f.sign();
       await f.post(status, reply);
-      assert.equal(f.mayPay(), name === "refusal");
+      const refused = name === "refusal" || name.startsWith("refusal over") || name.startsWith("refusal while");
+      assert.equal(f.mayPay(), refused);
       const cleanup = await f.cleanup();
       if (name === "hash" || name === "refusal with hash") assert.deepEqual(cleanup, { cancelled: 0, left: [] });
-      else if (name !== "refusal") assert.match(cleanup.left.join(" "), /Reconcile/);
+      else if (!refused) assert.match(cleanup.left.join(" "), /Reconcile/);
       await f.cleanup();
       assert.equal(f.counts()[0], 1);
-      assert.equal(f.counts()[1], Number(name === "refusal"));
+      assert.equal(f.counts()[1], Number(refused));
     });
   }
   it("never retries a direct submission even if the RPC refused it and its hash was retracted", async () => {

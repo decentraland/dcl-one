@@ -113,6 +113,7 @@ describe("an exact grant that may still land", () => {
       relayerUrl: "https://node.test/transactions-api/v1",
       fetchImpl: relay.fetchImpl,
       locks: createFakeLocks() as LockManager | null,
+      gasless: undefined as boolean | undefined,
     };
     const sent = () => wallet.sent.map((tx) => approved(tx.data));
     const signed = () => wallet.requests.filter((r) => r.method === "eth_signTypedData_v4").map((r) => (JSON.parse(String(r.params![1])) as { message: { nonce: string } }).message.nonce);
@@ -171,30 +172,31 @@ describe("an exact grant that may still land", () => {
       expect([signatures(), relay.posts.length]).toEqual([0, 0]);
     });
 
-    it("the relay turning it down pays for nothing: only another choice, which says it is paid, has the wallet send it", async () => {
+    it("the relay turning it down pays for nothing: only its owner's choice of that refusal, which names the fee, has the wallet send it", async () => {
       const { relay, ctx, sent } = rail("refuse");
       await lost();
-      const first = await stopped(grant(ctx));
-      expect(first.exit).toMatchObject({ pays: false });
-      const second = await stopped(grant(ctx, undefined, first.exit));
-      expect(second.exit).toMatchObject({ pays: true });
+      const { exit } = await stopped(grant(ctx));
+      expect(exit).toMatchObject({ pays: false });
+      const refused = (await grant(ctx, undefined, exit).catch((e: unknown) => e)) as GaslessUnavailableError;
+      expect(refused.call?.exit).toMatchObject({ refused: true });
       expect([relay.posts.length, sent()]).toEqual([1, []]);
-      await grant(ctx, undefined, second.exit);
+      // The choice that said nothing of the fee doesn't pay for it.
+      await expect(grant({ ...ctx, gasless: false }, undefined, { ...refused.call!.exit!, refused: undefined, pays: false })).rejects.toBeInstanceOf(AttemptOpenError);
+      expect(sent()).toEqual([]);
+      await grant({ ...ctx, gasless: false }, undefined, refused.call!.exit);
       expect([relay.posts.length, sent()]).toEqual([1, [maxUint256]]);
     });
 
-    it("a choice that said nothing of a fee never opens the wallet, though the relay turns the account down before anything moves", async () => {
+    it("an account the relay turns down before anything moves is asked for the fee, and warned again before it pays beside the earlier one", async () => {
       const { chain, relay, ctx, sent } = rail("ok");
       await lost();
-      const code = vi.spyOn(chain, "code").mockRejectedValueOnce(new Error("rpc down"));
-      const first = await stopped(grant(ctx));
-      expect(first.exit).toMatchObject({ pays: false });
-      code.mockResolvedValue("0x60806040");
-      const second = await stopped(grant(ctx, undefined, first.exit));
-      // Nothing was asked for in between: only the fee tells the two warnings apart.
-      expect(second.exit).toMatchObject({ pays: true, revision: first.exit!.revision, open: first.exit!.open });
+      chain.code = vi.fn(async () => "0x60806040" as const);
+      const refused = (await grant(ctx).catch((e: unknown) => e)) as GaslessUnavailableError;
+      expect(refused).toMatchObject({ reason: "contract-account", call: { to: allowance.contractAddress } });
+      const { exit } = await stopped(grant({ ...ctx, gasless: false }, undefined, refused.call!.exit));
+      expect(exit).toMatchObject({ pays: true });
       expect([relay.posts.length, sent()]).toEqual([0, []]);
-      await grant(ctx, undefined, second.exit);
+      await grant({ ...ctx, gasless: false }, undefined, exit);
       expect([relay.posts.length, sent()]).toEqual([0, [maxUint256]]);
     });
 
@@ -216,8 +218,8 @@ describe("an exact grant that may still land", () => {
       const { relay, ctx, sent, signed } = rail("fail-after-send");
       await lost();
       const { exit } = await stopped(grant(ctx));
-      const after = await stopped(grant(ctx, undefined, exit));
-      expect(after.exit).toMatchObject({ pays: false });
+      const after = await grant(ctx, undefined, exit).catch((e: unknown) => e);
+      expect(after).toMatchObject({ reason: "relayer-unreachable" });
       relay.state.mode = "ok";
       await grant(ctx, undefined, (await stopped(grant(ctx))).exit);
       expect(signed()).toEqual(["0", "0"]);
@@ -904,13 +906,15 @@ describe("an exact grant that may still land", () => {
     expect(sent()).toEqual([]);
   });
 
-  it("an ordinary grant whose answer was lost isn't sent from the wallet too, and one the relay didn't send is, in full", async () => {
+  it("an ordinary grant whose answer was lost isn't sent from the wallet too, and neither is one the relay didn't send until its owner chose to pay", async () => {
     const { relay, ctx, sent } = rail("fail-after-send");
-    await expect(setAuthorization({ review: freshReview(), ...ctx, auth: allowance, active: true })).rejects.toBeInstanceOf(AttemptOpenError);
+    await expect(setAuthorization({ review: freshReview(), ...ctx, auth: allowance, active: true })).rejects.toMatchObject({ reason: "relayer-unreachable" });
     expect(sent()).toEqual([]);
     resetAttemptsForTests();
     relay.state.mode = "refuse";
-    await setAuthorization({ review: freshReview(), ...ctx, auth: allowance, active: true });
+    await expect(setAuthorization({ review: freshReview(), ...ctx, auth: allowance, active: true })).rejects.toMatchObject({ reason: "relayer-rejected", call: { from: BOOK.buyer, to: allowance.contractAddress } });
+    expect(sent()).toEqual([]);
+    await setAuthorization({ review: freshReview(), ...ctx, gasless: false, auth: allowance, active: true });
     expect(sent()).toEqual([maxUint256]);
   });
   it("an exact grant with its rail's relay off sends nothing, not even its recorded approve again: the record stays as it was", async () => {
@@ -1025,10 +1029,10 @@ describe("an exact grant that may still land", () => {
       expect(relay.posts).toHaveLength(1);
     });
 
-    it("control: without it, the same refusal falls back to the wallet, in full", async () => {
+    it("control: without it, the same refusal sends nothing from the wallet either, and names the call its owner may pay for", async () => {
       const { ctx, sent } = rail("refuse");
-      expect(await grant(ctx, { relayOnly: false })).toBeNull();
-      expect(sent()).toEqual([maxUint256]);
+      expect(await grant(ctx, { relayOnly: false })).toMatchObject({ reason: "relayer-rejected", call: { to: allowance.contractAddress } });
+      expect(sent()).toEqual([]);
     });
 
     it("without it, one that another tab is making ends the press, though that tab is done before the wallet would be asked", async () => {
@@ -1085,22 +1089,27 @@ describe("an exact grant that may still land", () => {
       expect(relay.posts).toHaveLength(0);
     });
 
-    it.each(["success", "reverted"] as const)("tells the relay's hash before its receipt is waited for, and only a refusal's reason without one (%s)", async (confirm) => {
+    it("tells the relay's hash before its receipt is waited for", async () => {
       const { chain, ctx } = rail("ok");
       const told: unknown[] = [];
       const receipt = chain.receipt.bind(chain);
       chain.receipt = async (chainId, hash) => {
         told.push("waited");
-        const mined = await receipt(chainId, hash);
-        return mined && { ...mined, status: hash === told[0] ? confirm : "success" };
+        return receipt(chainId, hash);
       };
-      const hooks = { onRelayed: (hash: string) => told.push(hash), onRelayFailed: () => told.push("failed") };
-      await setAuthorization({ review: freshReview(), ...ctx, ...hooks, auth: allowance, active: false });
+      await setAuthorization({ review: freshReview(), ...ctx, onRelayed: (hash) => told.push(hash), auth: allowance, active: false });
       expect(told.slice(0, 2)).toEqual([expect.stringMatching(/^0x[0-9a-f]{64}$/), "waited"]);
-      expect(told.includes("failed")).toBe(confirm === "reverted");
-      told.length = 0;
-      await setAuthorization({ review: freshReview(), ...rail("refuse").ctx, ...hooks, auth: allowance, active: false });
-      expect(told).toEqual(["failed"]);
+    });
+
+    it("one that reverted on chain is said to have, and the wallet isn't asked for it", async () => {
+      const { chain, wallet, ctx } = rail("ok");
+      const receipt = chain.receipt.bind(chain);
+      chain.receipt = async (chainId, hash) => {
+        const mined = await receipt(chainId, hash);
+        return mined && { ...mined, status: "reverted" };
+      };
+      await expect(setAuthorization({ review: freshReview(), ...ctx, auth: allowance, active: false })).rejects.toBeInstanceOf(TxRevertedError);
+      expect(asked(wallet, "eth_sendTransaction")).toBe(0);
     });
 
     it("control: without it, its rail's relay off sends from the wallet, never through the relay", async () => {
