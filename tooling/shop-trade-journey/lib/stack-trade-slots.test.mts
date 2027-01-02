@@ -76,7 +76,22 @@ for (const id of ["UC-11b", "UC-18a"] as const) test(id + " only serves this lan
   const order = [hash(hash(signer, digest), 5), hash(hash(signer, digest), 6), hash(trade(salt, caller, asset, units), 9)];
   for (const key of order) deny(market, key);
   assert.throws(() => slots.bind(caller, digest, salt));
-  slots.bind(signer, digest, salt);
+  const orderHash = keccak256(word(17));
+  const older = (value: Hex) => [value, hash(signer, value)].flatMap(key => [hash(key, 5), hash(key, 6)]);
+  for (const key of older(orderHash)) deny(market, key);
+  if (bid) assert.throws(() => slots.bind(signer, digest, salt, orderHash));
+  slots.bind(signer, digest, salt, bid ? undefined : orderHash);
+  for (const key of older(orderHash)) {
+    if (bid) deny(market, key);
+    else assert.equal(read(market, key, { blockHash: pins.amoy.hash, requireCanonical: true }), word(0));
+    deny(AMOY_TRADE_CONTRACTS[2] as Hex, key);
+    assert.throws(() => read(market, key, hex(pins.amoy.block + 1)), /missing/);
+  }
+  deny(market, hash(orderHash, 7));
+  deny(market, hash(hash(caller, orderHash), 5));
+  const another = keccak256(word(18));
+  assert.throws(() => slots.bind(signer, word(9), salt, another));
+  for (const key of older(another)) deny(market, key);
   for (const next of [[signer, digest, salt], [signer, word(9), salt], [caller, digest, salt], [signer, digest, word(9)]] as const)
     assert.throws(() => slots.bind(...next));
   for (const key of order) {

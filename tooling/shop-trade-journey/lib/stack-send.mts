@@ -45,7 +45,7 @@ type Lane = {
   browserTrade?: boolean;
   trade?: {
     id: "UC-11b" | "UC-18a"; seller: PrivateKeyAccount; creator: Hex; ticket: string; firstPass: string; deadline: number;
-    bind(signer: Hex, digest: Hex, salt: Hex): BoundOrder;
+    bind(signer: Hex, digest: Hex, salt: Hex, listingHash?: Hex): BoundOrder;
     headers(actor: "a" | "b"): Promise<Record<string, string>>;
     tick(id: string, effective: number, active: () => boolean): Promise<bigint>;
   };
@@ -350,7 +350,6 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     const record = readStored(created, post);
     live("storing");
     order.stored();
-    const bound = trade.bind(terms.account, proof.digest, draft.typed.message.checks.salt as Hex);
     writeFileSync(lane.root + "/stored-trade", JSON.stringify({ id: record.id, hash: proof.orderHash }),
       { flag: "wx", flush: true, mode: 0o600 });
     const status = async (value: "unknown" | "open" | "sold") =>
@@ -358,6 +357,8 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     await status("unknown");
     await lane.verify();
     live("storing");
+    const bound = trade.bind(terms.account, proof.digest, draft.typed.message.checks.salt as Hex,
+      page && trade.id === "UC-11b" ? proof.orderHash : undefined);
     phase = "ticking";
     const height = await trade.tick(record.id, Number(effective), () => !life.closing && phase === "ticking");
     live("ticking");

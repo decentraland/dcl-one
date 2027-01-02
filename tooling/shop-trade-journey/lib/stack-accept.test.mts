@@ -138,13 +138,14 @@ for (const fault of ["listing", "bid", "page listing", "page bid", ...failures])
     const gate = await writeGate(life, {
       browserTrade: page, root, buyer, collection, relay: relay.address, verify: async () => {}, read, publication,
       trade: { ticket: "trade", firstPass, deadline: walletDeadline(), id: bid ? "UC-18a" : "UC-11b", creator, seller,
-        bind(signer, digest, salt) {
+        bind(signer, digest, salt, listingHash) {
           assert.ok(!boundOrder && posts === 1 && !callerSign.mock.callCount() && !sent);
           assert.equal(signer, bid ? b : a);
           assert.equal(digest, hashTypedData(ownerSign.mock.calls[0].arguments[0] as never));
           assert.equal(salt, row.checks.salt);
+          assert.equal(listingHash, page && !bid ? keccak256(row.signature) : undefined);
           boundOrder = true;
-          return tradeSlots(bid ? "UC-18a" : "UC-11b", { seller: a, buyer: b }, creator).bind(signer, digest, salt);
+          return tradeSlots(bid ? "UC-18a" : "UC-11b", { seller: a, buyer: b }, creator).bind(signer, digest, salt, listingHash);
         },
         headers: actor => signedHeaders(keys[actor], "POST", "/v1/trades", now, { signer: "dcl:marketplace", intent: "dcl:create-trade" }),
         async tick(uuid, _, active) {
@@ -232,6 +233,7 @@ for (const fault of ["listing", "bid", "page listing", "page bid", ...failures])
     const reached = pass || [...stale, "wrong status", "wrong head", "missing receipt", "wrong debit"].includes(fault);
     assert.equal(callerSign.mock.callCount(), Number(reached));
     if (reached) assert.equal(boundOrder, true);
+    if (["lost", "changed", "bad read", "no row"].includes(fault)) assert.equal(boundOrder, false);
     if (pass) for (const count of [0, 1]) for (const who of [a, b])
       for (const fn of ["getNonce(address)", "signerSignatureIndex(address)"])
         assert.ok(observed.has(count + toFunctionSelector(fn) + pad(who).slice(2)));

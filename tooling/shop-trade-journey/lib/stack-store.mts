@@ -120,16 +120,23 @@ export function tradeSlots(id: "UC-11b" | "UC-18a", { seller, buyer }: Holders, 
         throw Error("Unexpected trade actors");
     },
     target(key: Hex) { return targets.get(key); },
-    bind(owner: Hex, digest: Hex, salt: Hex) {
-      if (bound || owner !== signer || ![digest, salt].every(v => /^0x[0-9a-f]{64}$/i.test(v) && BigInt(v) !== 0n))
+    bind(owner: Hex, digest: Hex, salt: Hex, listingHash?: Hex) {
+      const fields = listingHash === undefined ? [digest, salt] : [digest, salt, listingHash];
+      if (bound || owner !== signer || (listingHash !== undefined && id !== "UC-11b") ||
+          !fields.every(v => /^0x[0-9a-f]{64}$/i.test(v) && BigInt(v) !== 0n))
         throw Error("Unexpected local order");
       // Marketplace.getTradeId packs the salt and caller, then the single received asset.
       const prior = keccak256(concat([salt, caller]));
       const tradeId = keccak256(concat([prior, bid ? collection : AMOY_MANA, word(bid ? 1n : 10n ** 18n)]));
       const key = mapping(signer, digest);
       bound = true;
-      allow(market, mapping(key, 5)); // cancelledSignatures
-      allow(market, mapping(key, 6)); // signatureUses
+      // Checkout also checks the two older keys. This listing's signature is fresh, so neither
+      // key could have been used or cancelled on the public chain at the pinned block.
+      const keys = listingHash ? [key, listingHash, mapping(signer, listingHash)] : [key];
+      for (const handle of keys) {
+        allow(market, mapping(handle, 5)); // cancelledSignatures
+        allow(market, mapping(handle, 6)); // signatureUses
+      }
       allow(market, mapping(tradeId, 9)); // usedTradeIds
       return { key, tradeId };
     },
