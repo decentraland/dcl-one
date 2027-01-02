@@ -1676,10 +1676,7 @@ async fn run_cleanup(
         after = Some((last.1, last.0.clone()));
         let fixed_refs = match &mut fixed {
             Some(fixed) => &*fixed,
-            slot @ None => {
-                let mut conn = state.pool.acquire().await?;
-                slot.insert(catalyst_storage::gc::fixed_references(&mut conn, pins(state)).await?)
-            }
+            slot @ None => slot.insert(catalyst_storage::gc::fixed_references(pins(state)).await?),
         };
         for batch in page.chunks(RECLAIM_BATCH) {
             if cancel.is_cancelled() {

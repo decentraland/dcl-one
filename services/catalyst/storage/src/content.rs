@@ -735,7 +735,9 @@ impl Storage {
         self.retrieve_checked(hash).await
     }
 
-    async fn retrieve_checked(&self, hash: &str) -> Result<Option<Bytes>, StorageError> {
+    /// The stored bytes without the denylist: for a caller that has checked it, and for the
+    /// collector, which must see a withheld entity's files.
+    pub(crate) async fn retrieve_checked(&self, hash: &str) -> Result<Option<Bytes>, StorageError> {
         let path = resolve_file_path(&self.root, hash)?;
 
         // Read from the descriptor the probe opened: a second open by path could miss.
