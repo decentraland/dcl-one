@@ -142,6 +142,8 @@ let
 
   hashOfUnpatchedGitSource."git+https://github.com/gltf-rs/gltf?rev=50d65229#50d65229477fe5f785c2c90df21eb59c93ea2261" =
     "sha256-nSlREMX9EKNpBFAXMA9PUj2FeLEr9Yh8UayEzrJIUBQ=";
+  hashOfUnpatchedGitSource."git+https://github.com/decentraland/segment?rev=79349a9634cccf2fc6c4a7598c602ef3bc26ece4#79349a9634cccf2fc6c4a7598c602ef3bc26ece4" =
+    "sha256-bqVCd1T6eJRM/RY0jeolgmYemUJg71KaBSXiMNX7OYk=";
   vendor = checkoutsByRev: packages: crane.vendorCargoDeps {
     cargoLockParsed.package = packages;
     outputHashes = hashOfUnpatchedGitSource;

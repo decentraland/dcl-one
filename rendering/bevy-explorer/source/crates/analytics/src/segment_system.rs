@@ -1,22 +1,23 @@
-use bevy::{
-    prelude::*,
-    tasks::{IoTaskPool, Task},
-};
+use bevy::prelude::*;
 use bevy_console::ConsoleCommand;
 use chrono::{DateTime, Utc};
 use common::{
     rpc::RpcStreamSender,
     runtime_analytics::{AvatarLoadReport, RuntimeAnalytics},
     structs::{AppConfig, CurrentRealm, PreviewMode},
-    util::{is_loopback_url, reqwest_client, TaskCompat, TaskExt},
+    util::is_loopback_url,
 };
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use std::{collections::VecDeque, time::Duration};
 use system_bridge::{AnalyticsEvent, SystemApi};
 use uuid::Uuid;
 
-use crate::data_definition::{
-    build_segment_event_batch_item, SegmentEvent, SegmentEventCommonExplorerFields, UNAUTHENTICATED,
+use crate::{
+    data_definition::{
+        build_segment_event_batch_item, SegmentEvent, SegmentEventCommonExplorerFields,
+        UNAUTHENTICATED,
+    },
+    segment_queue::{flush_segment_queue_at_exit, queue_segment_events, SegmentQueue},
 };
 pub struct SegmentMetricPlugin;
 
@@ -27,6 +28,7 @@ impl Plugin for SegmentMetricPlugin {
             TimerMode::Repeating,
         )))
         .init_resource::<SegmentMetricsEvents>()
+        .init_resource::<SegmentQueue>()
         .add_console_command::<AnalyticsDebug, _>(analytics_debug)
         .add_debug_section(DebugSection {
             title: "Analytics",
@@ -37,9 +39,9 @@ impl Plugin for SegmentMetricPlugin {
                 ("Deployment", "deployment"),
                 ("Terms accepted", "consent"),
                 ("Events queued", "queued"),
+                ("Queue storage", "storage"),
+                ("Batches queued", "batches"),
                 ("Pointer summaries pending", "pointerSummaries"),
-                ("Batch in flight", "inFlight"),
-                ("Rejected batches", "rejections"),
             ],
             actions: &[("Flush queued events", "/debug_analytics flush")],
             inputs: &[],
@@ -49,8 +51,10 @@ impl Plugin for SegmentMetricPlugin {
         .add_systems(PreUpdate, mark_local_scene)
         .add_systems(
             Update,
-            (subscribe_analytics_listeners, send_segment_metric_event).chain(),
-        );
+            (subscribe_analytics_listeners, queue_segment_events).chain(),
+        )
+        // in `Last`, to see an `AppExit` sent in any schedule before it
+        .add_systems(Last, flush_segment_queue_at_exit);
     }
 }
 
@@ -67,9 +71,10 @@ pub struct SegmentConfig {
 }
 
 #[derive(Resource)]
-pub struct SegmentMetricTimer(Timer);
+pub struct SegmentMetricTimer(pub(crate) Timer);
 
-/// Inspect the telemetry queue or request a send through the normal consent and retry checks.
+/// Inspect the telemetry queue or hand the held events to the Segment queue now, through the
+/// consent check.
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/debug_analytics")]
 struct AnalyticsDebug {
@@ -83,6 +88,7 @@ fn analytics_debug(
     config: Res<AppConfig>,
     segment: Res<SegmentConfig>,
     mut timer: ResMut<SegmentMetricTimer>,
+    queue: Res<SegmentQueue>,
 ) {
     let Some(Ok(args)) = cmd.take() else { return };
     if args.action.is_some() {
@@ -99,9 +105,13 @@ fn analytics_debug(
         let mut status = serde_json::json!({
             "service": "Segment", "consent": config.terms_accepted(), "queued": events.events.len(),
             "environment": common.environment, "deployment": deployment,
-            "pointerSummaries": events.pointer_requests.iter().flatten().count(),
-            "inFlight": events.in_flight.is_some(), "rejections": events.rejections
+            "pointerSummaries": events.pointer_requests.iter().flatten().count()
         });
+        if let (Some(status), serde_json::Value::Object(queue)) =
+            (status.as_object_mut(), queue.status())
+        {
+            status.extend(queue);
+        }
         if deployment.is_none() {
             let reason = if common.dcl_dev_deployment {
                 "The current scene is local or in preview."
@@ -134,28 +144,6 @@ impl QueuedEvent {
                 .unwrap_or(self.queued_at),
             _ => self.queued_at,
         }
-    }
-
-    fn serialize(&self, user_id: &str) -> Option<String> {
-        let item = match build_segment_event_batch_item(
-            user_id.to_owned(),
-            &self.common,
-            &self.event,
-            self.queued_at,
-            self.message_id.clone(),
-        ) {
-            Ok(item) => item,
-            Err(e) => {
-                error!("Event not serializable: {e}");
-                return None;
-            }
-        };
-        let json = serde_json::to_string(&item).expect("Failed to serialize event body");
-        if json.len() > SEGMENT_EVENT_SIZE_LIMIT_BYTES {
-            error!("Event too large: {}", json.len());
-            return None;
-        }
-        Some(json)
     }
 }
 
@@ -209,18 +197,6 @@ impl PointerSummary {
     }
 }
 
-/// The batch being sent, to go out again as it is (same messageIds) until it arrives, Segment
-/// refuses it or all of it is older than the warehouse reads. A batch of only pointer summaries
-/// never holds ordinary events back on retry.
-struct InFlight {
-    batch: Vec<String>,
-    attempts: u32,
-    diagnostic_only: bool,
-    /// The latest moment in the batch: once it is past the horizon, nothing in the batch is young.
-    newest: DateTime<Utc>,
-    retry_at: DateTime<Utc>,
-}
-
 #[derive(Resource, Default)]
 pub struct SegmentMetricsEvents {
     events: VecDeque<QueuedEvent>,
@@ -228,30 +204,20 @@ pub struct SegmentMetricsEvents {
     pointer_requests: [Option<PointerSummary>; POINTER_SLOTS],
     pointer_collection_enabled: bool,
     last_pointer_send: Option<DateTime<Utc>>,
-    in_flight: Option<InFlight>,
     overflow_logged: bool,
-    /// Batches Segment refused, pacing the log: a wrong key refuses every one.
-    rejections: u32,
     /// System scenes watching the engine's events as they are queued
     /// (`SystemApi::GetAnalyticsEventStream`).
     listeners: Vec<RpcStreamSender<AnalyticsEvent>>,
 }
 
-/// Events held while consent is pending or sends fail; past this the oldest go.
+/// Events held while consent is pending or until the next hand-over to the Segment queue; past
+/// this the oldest go.
 const MAX_QUEUED_EVENTS: usize = 2000;
 const POINTER_SLOTS: usize = 4;
 const POINTER_INTERVAL: chrono::Duration = chrono::Duration::seconds(30);
-/// A failed send waits this before the next, twice as long each time, up to the maximum.
-const RETRY_DELAY: chrono::Duration = chrono::Duration::seconds(10);
-const MAX_RETRY_DELAY: chrono::Duration = chrono::Duration::minutes(10);
 /// The warehouse reads two days back: an event held longer (the consent never given, a page
-/// that never reached the engine) would land where no model looks.
-const MAX_EVENT_AGE: chrono::Duration = chrono::Duration::hours(36);
-/// A send that has not answered by then has hung (the web client has no timeout of its own);
-/// its batch is retried like any failed one.
-const SEND_TIMEOUT: Duration = Duration::from_secs(15);
-/// Rejections per error line after the first.
-const REJECTIONS_PER_LOG: u32 = 30;
+/// that never reached the engine, a queue that could not send) would land where no model looks.
+pub(crate) const MAX_EVENT_AGE: chrono::Duration = chrono::Duration::hours(36);
 
 struct AnalyticsLaunch {
     environment: &'static str,
@@ -325,9 +291,7 @@ fn configured_key(key: Option<&'static str>) -> &'static str {
 }
 
 // Browser ad blockers and DNS filters can block the default Segment host.
-pub(crate) const SEGMENT_BATCH_URL: &str = "https://api.e.decentraland.org/v1/batch";
-const SEGMENT_EVENT_SIZE_LIMIT_BYTES: usize = 32000;
-const SEGMENT_BATCH_SIZE_LIMIT_BYTES: usize = 500000;
+pub(crate) const SEGMENT_HOST: &str = "https://api.e.decentraland.org";
 
 impl SegmentMetricsEvents {
     pub fn add_event(&mut self, event: SegmentEvent, common: &SegmentEventCommonExplorerFields) {
@@ -434,111 +398,110 @@ impl SegmentMetricsEvents {
         }
     }
 
-    /// The next batch to send: the failed one again once its wait is over (nothing while it
-    /// waits), else the oldest queued events that fit Segment's limit, each serialized with the
-    /// fields it was queued with. One older than the warehouse looks back is dropped here, as
-    /// late as it can be.
-    pub(crate) fn next_batch(&mut self, user_id: &str, now: DateTime<Utc>) -> Vec<String> {
-        if let Some(in_flight) = &self.in_flight {
-            return if now >= in_flight.retry_at {
-                in_flight.batch.clone()
-            } else {
-                Vec::new()
-            };
-        }
-        let mut batch = Vec::new();
-        let mut size = 0;
-        let mut newest = DateTime::<Utc>::MIN_UTC;
-        while let Some(queued) = self.events.front() {
-            let happened_at = queued.happened_at();
-            if now - happened_at > MAX_EVENT_AGE {
-                self.events.pop_front();
-                continue;
-            }
-            let Some(json) = queued.serialize(user_id) else {
-                self.events.pop_front();
-                continue;
-            };
-            if size + json.len() > SEGMENT_BATCH_SIZE_LIMIT_BYTES {
-                break;
-            }
-            size += json.len();
-            newest = newest.max(happened_at);
-            batch.push(json);
-            self.events.pop_front();
-        }
-        let diagnostic_only = batch.is_empty();
-        // Give normal events first use of the payload. Keep the summaries for a later send
-        // if there is not room for all their slots at the maximum allowed event size.
-        if self.events.is_empty()
-            && size + POINTER_SLOTS * SEGMENT_EVENT_SIZE_LIMIT_BYTES
-                <= SEGMENT_BATCH_SIZE_LIMIT_BYTES
-            && self
-                .last_pointer_send
-                .is_none_or(|last| now - last >= POINTER_INTERVAL)
+    /// The pointer summaries to send, at most once every [`POINTER_INTERVAL`]; one started
+    /// before the warehouse horizon is dropped. Listeners see each as it leaves.
+    fn take_pointer_summaries(&mut self, now: DateTime<Utc>) -> Vec<QueuedEvent> {
+        if self
+            .last_pointer_send
+            .is_some_and(|last| now - last < POINTER_INTERVAL)
         {
-            for (slot, summary) in std::mem::take(&mut self.pointer_requests)
-                .into_iter()
-                .enumerate()
-                .filter_map(|(slot, summary)| summary.map(|summary| (slot, summary)))
-            {
-                if now - summary.started > MAX_EVENT_AGE {
+            return Vec::new();
+        }
+        let summaries: Vec<QueuedEvent> = std::mem::take(&mut self.pointer_requests)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(slot, summary)| summary.map(|summary| (slot, summary)))
+            .filter(|(_, summary)| now - summary.started <= MAX_EVENT_AGE)
+            .map(|(slot, summary)| summary.into_event(slot))
+            .collect();
+        if !summaries.is_empty() {
+            self.last_pointer_send = Some(now);
+        }
+        for summary in &summaries {
+            self.notify_listeners(&summary.event);
+        }
+        summaries
+    }
+
+    /// The held events as Segment batches, oldest first and then the pointer summaries (at most
+    /// once every [`POINTER_INTERVAL`]), each serialized with the fields it was queued with and the
+    /// write key in the body. One older than the warehouse reads, or one Segment would refuse (not
+    /// serializable, over its size limit), is dropped.
+    pub(crate) fn take_batches(
+        &mut self,
+        user_id: &str,
+        write_key: &str,
+        now: DateTime<Utc>,
+    ) -> Vec<segment::Message> {
+        let mut batches = Vec::new();
+        let mut batcher = segment::Batcher::new(None);
+        let mut held: Vec<QueuedEvent> = self.events.drain(..).collect();
+        held.extend(self.take_pointer_summaries(now));
+        for queued in held {
+            if now - queued.happened_at() > MAX_EVENT_AGE {
+                continue;
+            }
+            let message = match queued.batch_message(user_id) {
+                Ok(message) => message,
+                Err(e) => {
+                    error!("Event not serializable: {e}");
                     continue;
                 }
-                let queued = summary.into_event(slot);
-                if let Some(json) = queued.serialize(user_id) {
-                    newest = newest.max(queued.happened_at());
-                    self.notify_listeners(&queued.event);
-                    batch.push(json);
-                    self.last_pointer_send = Some(now);
+            };
+            match batcher.push(message) {
+                Ok(None) => {}
+                Ok(Some(message)) => {
+                    let full = std::mem::replace(&mut batcher, segment::Batcher::new(None));
+                    batches.push(with_write_key(full.into_message(), write_key));
+                    if let Err(e) = batcher.push(message) {
+                        error!("Event not queued: {e}");
+                    }
                 }
+                Err(e) => error!("Event not queued: {e}"),
             }
         }
-        if !batch.is_empty() {
-            self.in_flight = Some(InFlight {
-                batch: batch.clone(),
-                attempts: 0,
-                diagnostic_only,
-                newest,
-                retry_at: now,
-            });
+        if !batcher.is_empty() {
+            batches.push(with_write_key(batcher.into_message(), write_key));
         }
-        batch
+        batches
     }
+}
 
-    fn sent(&mut self) {
-        self.in_flight = None;
-    }
-
-    /// Segment refused the batch: it would never get better, the next one goes out instead.
-    fn send_rejected(&mut self) {
-        self.in_flight = None;
-        self.rejections += 1;
-    }
-
-    /// The send failed: the batch goes out again after a wait that doubles each time, while any
-    /// of it is still young enough to be read.
-    fn send_failed(&mut self, now: DateTime<Utc>) {
-        let Some(in_flight) = self.in_flight.as_mut() else {
-            return;
-        };
-        if in_flight.diagnostic_only {
-            self.in_flight = None;
-            return;
+impl QueuedEvent {
+    /// The event as a Segment batch item: the item the engine builds, its timestamp the queue
+    /// time when the page's own does not parse.
+    fn batch_message(
+        &self,
+        user_id: &str,
+    ) -> Result<segment::message::BatchMessage, serde_json::Error> {
+        let item = build_segment_event_batch_item(
+            user_id.to_owned(),
+            &self.common,
+            &self.event,
+            self.queued_at,
+            self.message_id.clone(),
+        )?;
+        let mut item = serde_json::to_value(item)?;
+        if item["timestamp"]
+            .as_str()
+            .is_none_or(|at| DateTime::parse_from_rfc3339(at).is_err())
+        {
+            item["timestamp"] = self.queued_at.to_rfc3339().into();
         }
-        if now - in_flight.newest > MAX_EVENT_AGE {
-            warn!(
-                "dropping a segment batch of {} events after {} failed sends: older than the \
-                 warehouse reads",
-                in_flight.batch.len(),
-                in_flight.attempts + 1
-            );
-            self.in_flight = None;
-            return;
+        serde_json::from_value(item)
+    }
+}
+
+/// `message` with the write key in its body, as Segment's batch endpoint also reads it.
+fn with_write_key(message: segment::Message, write_key: &str) -> segment::Message {
+    match message {
+        segment::Message::Batch(mut batch) => {
+            batch
+                .extra
+                .insert("writeKey".to_owned(), write_key.to_owned().into());
+            segment::Message::Batch(batch)
         }
-        in_flight.attempts += 1;
-        let doublings = (in_flight.attempts - 1).min(16);
-        in_flight.retry_at = now + (RETRY_DELAY * (1 << doublings)).min(MAX_RETRY_DELAY);
+        other => other,
     }
 }
 
@@ -732,110 +695,12 @@ fn mark_local_scene(
     }
 }
 
-fn send_segment_metric_event(
-    time: Res<Time>,
-    mut timer: ResMut<SegmentMetricTimer>,
-    mut metrics: ResMut<SegmentMetricsEvents>,
-    config: Res<SegmentConfig>,
-    app_config: Res<AppConfig>,
-    mut send_task: Local<Option<Task<Result<(), SendError>>>>,
-) {
-    if !timer.0.tick(time.delta()).just_finished() {
-        return;
-    }
-    let consent = app_config.terms_accepted();
-    metrics.update_pointer_scope(consent.then_some(config.common()));
-    let now = Utc::now();
-    if let Some(mut t) = send_task.take() {
-        match t.complete() {
-            Some(Ok(_)) => metrics.sent(),
-            Some(Err(SendError::Rejected { status, body })) => {
-                metrics.send_rejected();
-                // Segment's answer names the problem (a wrong key refuses every batch), once and
-                // then now and again rather than every tick
-                if metrics.rejections == 1 || metrics.rejections.is_multiple_of(REJECTIONS_PER_LOG)
-                {
-                    error!(
-                        "segment rejected a batch with status {status} ({} rejected so far); \
-                         dropping it: {body}",
-                        metrics.rejections
-                    );
-                }
-            }
-            Some(Err(SendError::Transport(e))) => {
-                error!("send_segment_metric_event task error: {e}");
-                metrics.send_failed(now);
-            }
-            None => {
-                *send_task = Some(t);
-                return;
-            }
-        }
-    }
-
-    // nothing leaves before the user accepted the terms; events keep queuing meanwhile
-    if !consent {
-        return;
-    }
-
-    let batch = metrics.next_batch(config.user_id(), now);
-    if batch.is_empty() {
-        return;
-    }
-    let write_key = config.write_key.clone();
-    *send_task = Some(
-        IoTaskPool::get().spawn_compat(async move { send_segment_batch(&write_key, &batch).await }),
-    );
-}
-
 pub(crate) fn batch_body(write_key: &str, events: &[String]) -> String {
     format!(
         "{{\"writeKey\":\"{}\",\"batch\":[{}]}}",
         write_key,
         events.join(",")
     )
-}
-
-/// Why a batch did not arrive: the transport failed (worth another send), or Segment refused it,
-/// with the start of its answer: a bad key or body never gets better.
-enum SendError {
-    Transport(anyhow::Error),
-    Rejected { status: u16, body: String },
-}
-
-/// A status worth another send: a timeout or a rate limit (408, 429) and anything that is not
-/// Segment refusing the request itself (another 4xx).
-fn is_transient(status: u16) -> bool {
-    !(400..500).contains(&status) || matches!(status, 408 | 429)
-}
-
-async fn send_segment_batch(write_key: &str, events: &[String]) -> Result<(), SendError> {
-    let json_body = batch_body(write_key, events);
-
-    let response = reqwest_client()
-        .post(SEGMENT_BATCH_URL)
-        .header("Content-Type", "application/json")
-        .body(json_body.clone())
-        .timeout(SEND_TIMEOUT)
-        .send()
-        .await
-        .map_err(|e| SendError::Transport(e.into()))?;
-
-    let status = response.status();
-    if status.is_success() {
-        debug!("successfully sent segment event, status: {status}, payload  {json_body}");
-        Ok(())
-    } else if is_transient(status.as_u16()) {
-        Err(SendError::Transport(anyhow::anyhow!(
-            "Failed to send segment event: status {status}"
-        )))
-    } else {
-        let body = response.text().await.unwrap_or_default();
-        Err(SendError::Rejected {
-            status: status.as_u16(),
-            body: body.chars().take(300).collect(),
-        })
-    }
 }
 
 #[cfg(test)]
@@ -882,14 +747,18 @@ pub(crate) mod tests {
         SegmentEventCommonExplorerFields::new("s".into(), "1.0".into(), None, "dev")
     }
 
-    fn batch_items(
+    pub(crate) fn batch_items(
         metrics: &mut SegmentMetricsEvents,
         now: DateTime<Utc>,
     ) -> Vec<serde_json::Value> {
         metrics
-            .next_batch("user", now)
-            .iter()
-            .map(|item| serde_json::from_str(item).unwrap())
+            .take_batches("user", "key", now)
+            .into_iter()
+            .flat_map(|message| match message {
+                segment::Message::Batch(batch) => batch.batch,
+                _ => unreachable!(),
+            })
+            .map(|item| serde_json::to_value(item).unwrap())
             .collect()
     }
 
@@ -925,8 +794,7 @@ pub(crate) mod tests {
         ));
         assert!(Uuid::parse_str(batch[0]["messageId"].as_str().unwrap()).is_ok());
         assert_ne!(batch[0]["messageId"], batch[1]["messageId"]);
-        metrics.sent();
-        assert!(metrics.next_batch("user", Utc::now()).is_empty());
+        assert!(metrics.take_batches("user", "key", Utc::now()).is_empty());
     }
 
     #[test]
@@ -1158,70 +1026,6 @@ pub(crate) mod tests {
         }
     }
 
-    // A batch Segment refused is dropped, and the next one is not held behind it.
-    #[test]
-    fn a_rejected_batch_is_dropped_and_the_next_goes_out() {
-        let common = common();
-        let mut metrics = SegmentMetricsEvents::default();
-        first_move(&mut metrics, &common);
-        let rejected = metrics.next_batch("user", Utc::now());
-        metrics.send_rejected();
-        first_move(&mut metrics, &common);
-        let next = metrics.next_batch("user", Utc::now());
-        assert_eq!(next.len(), 1);
-        assert_ne!(next, rejected);
-    }
-
-    // Only Segment refusing the request itself (a 4xx) is final; a timeout, a rate limit or a
-    // server error is sent again.
-    #[test]
-    fn a_timeout_a_rate_limit_and_a_server_error_are_retried_and_another_4xx_is_not() {
-        for status in [408, 429, 500, 502, 503] {
-            assert!(is_transient(status), "{status}");
-        }
-        for status in [400, 401, 403, 404, 413] {
-            assert!(!is_transient(status), "{status}");
-        }
-    }
-
-    // A send that failed goes out again as it was, same messageIds, after a wait that doubles
-    // from 10 s up to 10 min; once all of it is older than the warehouse reads it is dropped and
-    // what queued behind it goes out.
-    #[test]
-    fn a_failed_batch_is_resent_unchanged_after_a_growing_wait_until_it_is_stale() {
-        let common = common();
-        let mut metrics = SegmentMetricsEvents::default();
-        let t0 = Utc::now();
-        first_move(&mut metrics, &common);
-        let batch = metrics.next_batch("user", t0);
-        assert_eq!(batch.len(), 1);
-
-        let second = chrono::Duration::seconds(1);
-        let mut now = t0;
-        for wait in [10, 20, 40, 80, 160, 320, 600, 600] {
-            metrics.send_failed(now);
-            first_move(&mut metrics, &common);
-            let wait = chrono::Duration::seconds(wait);
-            assert!(metrics.next_batch("user", now + wait - second).is_empty());
-            now += wait;
-            assert_eq!(metrics.next_batch("user", now), batch);
-        }
-
-        let late = t0 + MAX_EVENT_AGE + second;
-        metrics.add_event(
-            SegmentEvent::Page {
-                name: "Screen Viewed".into(),
-                properties: Default::default(),
-                timestamp: late.to_rfc3339(),
-            },
-            &common,
-        );
-        metrics.send_failed(late);
-        let next = batch_items(&mut metrics, late);
-        assert_eq!(next.len(), 1);
-        assert_eq!(next[0]["event"], "Screen Viewed");
-    }
-
     // Held past what the warehouse reads, an event is dropped rather than sent late: the engine's
     // by its queue time, the page's by the time it reported.
     #[test]
@@ -1242,11 +1046,62 @@ pub(crate) mod tests {
         assert_eq!(sent[0]["event"], "Screen Viewed");
         assert_eq!(sent[1]["event"], "First Move In World");
 
-        metrics.sent();
         first_move(&mut metrics, &common);
-        assert!(metrics
-            .next_batch("user", now + chrono::Duration::hours(37))
-            .is_empty());
+        assert!(batch_items(&mut metrics, now + chrono::Duration::hours(37)).is_empty());
+    }
+
+    // A queued event goes into the Segment queue as the item the engine builds, messageId
+    // included, for the engine's own events and the page's.
+    #[test]
+    fn a_segment_batch_item_is_the_engines_item() {
+        let common = common();
+        let queued_at = Utc::now();
+        for event in [
+            SegmentEvent::FirstMoveInWorld(SegmentEventFirstMoveInWorld {}),
+            SegmentEvent::Page {
+                name: "Screen Viewed".into(),
+                properties: serde_json::from_value(serde_json::json!({ "screen": "map" })).unwrap(),
+                timestamp: "2026-07-02T13:38:08.243Z".into(),
+            },
+        ] {
+            let mut expected = serde_json::to_value(
+                build_segment_event_batch_item(
+                    "user".into(),
+                    &common,
+                    &event,
+                    queued_at,
+                    "id".into(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let queued = QueuedEvent {
+                event,
+                queued_at,
+                message_id: "id".into(),
+                common: common.clone(),
+            };
+            let mut item = serde_json::to_value(queued.batch_message("user").unwrap()).unwrap();
+            let at = |item: &mut serde_json::Value| {
+                DateTime::parse_from_rfc3339(item["timestamp"].take().as_str().unwrap()).unwrap()
+            };
+            assert_eq!(at(&mut item), at(&mut expected));
+            assert_eq!(item, expected);
+            assert_eq!(item["messageId"], "id");
+        }
+    }
+
+    // A batch carries the write key in its body as well.
+    #[test]
+    fn a_batch_carries_the_write_key() {
+        let mut metrics = SegmentMetricsEvents::default();
+        first_move(&mut metrics, &common());
+        let batches = metrics.take_batches("user", "key", Utc::now());
+        let [segment::Message::Batch(batch)] = &batches[..] else {
+            panic!("one batch");
+        };
+        assert_eq!(batch.extra["writeKey"], "key");
+        assert_eq!(batch.batch.len(), 1);
     }
 
     // Held events go out oldest first; past the cap the oldest are the ones dropped.
@@ -1349,26 +1204,23 @@ pub(crate) mod tests {
             .collect();
         assert!(outcomes.contains(&true) && outcomes.contains(&false));
 
-        metrics.send_failed(now);
-        metrics.add_event(
+        let attachment_failure = || {
             SegmentEvent::Runtime(RuntimeAnalytics::AvatarAttachmentRetrieved {
                 count: 2,
                 failed_count: 2,
                 elapsed: Duration::from_millis(13),
                 success: false,
-            }),
-            &common,
-        );
-        assert_eq!(batch_items(&mut metrics, now + RETRY_DELAY), batch);
-        metrics.sent();
+            })
+        };
+        metrics.add_event(attachment_failure(), &common);
         assert!(batch_items(&mut metrics, now + chrono::Duration::seconds(29)).is_empty());
-        let next = batch_items(&mut metrics, now + chrono::Duration::seconds(30));
+        let next = batch_items(&mut metrics, now + POINTER_INTERVAL);
         assert_eq!(next.len(), 1);
         assert_eq!(next[0]["properties"]["batch_count"], 1);
         assert_eq!(next[0]["properties"]["success"], false);
 
-        // A failed diagnostic-only send must not hold up the next ordinary event.
-        metrics.send_failed(now + POINTER_INTERVAL);
+        // A summary waiting for its interval does not hold up the next ordinary event.
+        metrics.add_event(attachment_failure(), &common);
         first_move(&mut metrics, &common);
         let next = batch_items(&mut metrics, now + POINTER_INTERVAL);
         assert_eq!(next.len(), 1);

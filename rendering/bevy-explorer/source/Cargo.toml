@@ -409,6 +409,10 @@ rusqlite = { version = "0.32", features = ["unlock_notify", "bundled"] }
 boimp = { git = "https://github.com/decentraland/dcl-one", rev = "bb5f22c848ccbb10d87c02dacaf586f447da9586" }
 num-traits = "0.2"
 async-compat = "0.2"
+# The Segment queue and send daemon (crates/analytics); a commit on decentraland/segment.
+segment = { git = "https://github.com/decentraland/segment", rev = "79349a9634cccf2fc6c4a7598c602ef3bc26ece4", default-features = false, features = [
+  "native-tls",
+] }
 async-fs = "2.0"
 base64 = "0.22"
 aes = "0.8"

@@ -79,6 +79,7 @@ second one on its own realm.
 | `DCL_E2E_TRANSPORT` | `native` drives the standalone through `dcl/console` instead of a browser | `web` |
 | `DCL_E2E_NATIVE_BIN`, `DCL_E2E_NATIVE_ARGS` | A standalone to start with its loopback console on (`--realm`, `--position`, `--automation-token` and `--automation-port` are added) | unset |
 | `DCL_E2E_NATIVE_PORT`, `DCL_E2E_NATIVE_TOKEN` | A running standalone's loopback console and the token it was started with | `15702`, unset |
+| `DCL_E2E_ANALYTICS_NATIVE_BIN`, `DCL_E2E_SEGMENT_PORT` | For the desktop scenarios of `specs/analytics-queue.test.ts`: a standalone built with `SEGMENT_HOST` (`crates/analytics/src/segment_system.rs`) set to `http://127.0.0.1:<port>`, and that port. A build that names the real host is refused | unset: they are skipped; `18746` |
 | `DCL_PROFILE_DIR` | Absolute directory for a spawned native client's config, logs and content cache; use a directory in the test workspace | OS profile when unset |
 | `DCL_E2E_SMART_WEARABLE_URN` | A smart wearable on the configured backend for `specs/smart-wearables.test.ts` to run with no prompt | unset: that scenario is skipped |
 | `DCL_E2E_GENESIS_REALM` | The catalyst `sdk-scenes` and `scene-media` boot their own client into: the checklist's Genesis City scenes exist on mainnet only (zone has Genesis Plaza alone) | `https://peer.decentraland.org` |
@@ -387,6 +388,18 @@ checks admission and scene lifetime, not a successful LiveKit connection.
 scenario. Routing, topic delivery and trust-policy counters share this reading; a rejected
 banned topic sender increments both `bannedSenderDrops` and `receiveDropped`.
 
+`specs/analytics-queue.test.ts` checks that analytics events a run could not deliver are sent by the
+next one, exactly once, with a loopback server in place of Segment (`driver/segment-stub.ts`). Its web
+scenario opens Chrome three times on one kept profile and needs `openssl` on the PATH for the stub's
+certificate (it is skipped without one); it runs on any web build, `DCL_E2E_WEB_URL` included. Its
+desktop scenarios need `DCL_E2E_ANALYTICS_NATIVE_BIN`. Each scenario that signs in deploys the profile
+of a fresh account, and its report has the batches received (`segment-requests.jsonl`) and the event
+counts (`counts.json`):
+
+```sh
+pnpm run e2e --inworld --filter 'undelivered events|a quit soon after launch'
+```
+
 ## Scenario map
 
 explorer-automation's 89 Explorer tests outside the sign-in flows, by fixture; the class of each
@@ -677,6 +690,7 @@ change on the left updates what is on the right in the same change, then runs th
 | A HUD control's role, accessible name, placeholder, `aria-*` state or visibility; a page's heading or tablist (`library/ui/apps/hud`); a row added to or removed from a rail panel (Me, Discover, System), or the title of the question a row asks | `RAIL_ROWS` and the row's selectors in `specs/navbar.test.ts` for a rail row; the selector in the spec (`specs/*.test.ts`, `specs/pages.ts`, `specs/backpack.ts`); the spec header's row and the scenario map above when a test's class changed | `pnpm run typecheck`; the scenarios in CI |
 | A list region's `aria-busy` or what sets it (the Backpack's `Catalog` and `Saved outfits`, `Places results`), or a HUD control animated other than by CSS (which `hudAutomation.ts` cannot see moving) | `CATALOG` and `SAVED_OUTFITS` in `specs/backpack.ts`, `RESULTS` in `specs/places.test.ts`; the HUD tests that pin the state (`backpackStates`, `placesBrowser`, `hudAutomation`) | the HUD's tests; the scenarios in CI |
 | What `/world_state`'s `keyboardClaimed` reads (`InputPriorities`), or how the HUD relays a field's focus (`uiFocus`) | `keyboardTaken` and `keyboardReleased` in `driver/explorer.ts`, `closePage` in `specs/pages.ts`, `closeToRest` in `driver/harness.ts` and their tests | `cargo test world_state`; `pnpm test` |
+| `SEGMENT_HOST` and the batch path, `/debug_analytics`'s `storage` or `batches`, where the queue is kept (`analytics-queue.sqlite3` and its `analytics_events` table, the web's slot files and their `dcl-state` frame) or how the accepted terms are saved (`accepted_terms` in `config.json`), all in `rendering/bevy-explorer/source` | `specs/analytics-queue.test.ts`, `driver/segment-stub.ts` and its test | `pnpm run typecheck`; `pnpm test`; the spec's web scenario |
 | A key binding | The keys in `specs/pages.ts`; the shortcuts spec's header | the same |
 | The lobby's default layout or its Landing card (`library/explorer-core/features/lobby/layout.ts`, `LobbyCards.tsx`), or the layout editor's controls (`LobbyEditor.tsx`: `Customize lobby layout`, `Reset to Default`, `SAVE`) | `enterWorld` in `driver/session.ts`, which presses the first button named exactly `Jump In`: only the Landing card carries that name. The web driver starts each run on a fresh browser profile, so the default layout is shown. A native run reads the layout the client stored; when the lobby shows no `Jump In` for `NO_LANDING_POLLS` polls, `enterWorld` resets it to the shipped layout through the editor and saves it, then jumps in | `pnpm test`; the scenarios in CI |
 | A console command's name, arguments or reply, in the engine or in `hudAutomation.ts`; what `/hud_login` and `/hud_logout` do with the session (`useEngineSession.ts`: the stored sign-in, the welcome page, the lobby's pick, the sign-out) | `driver/explorer.ts`, `driver/session.ts` and their tests; the Explorer readme's "Agents and tests" and `docs/guidelines/running.md` "Test commands" | `pnpm test`; the HUD's tests (`react-web`: `pnpm test`) |
