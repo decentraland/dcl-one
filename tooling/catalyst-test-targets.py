@@ -123,6 +123,10 @@ def batches(line):
         yield line
         return
     part, total = map(int, (spec or "1/1").split("/"))
+    # On three workers the even half of Shop finishes sooner in larger batches.
+    # Keep smaller batches on tighter runners so they reclaim scratch databases sooner.
+    if target == "catalyst_shop" and spec == "2/2" and os.environ.get("CATALYST_TEST_JOBS") == "3":
+        groups = 16
     # The original stride is total. Every new starting point belongs to that same shard.
     for offset in range(groups):
         yield f"{path}\tslice={part + offset * total}/{total * groups}"
