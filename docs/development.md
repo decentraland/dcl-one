@@ -512,9 +512,11 @@ The Rust tests run in three shards per platform (`CATALYST_TEST_SHARD=i/n` for
 targets plus the required inventory checks. It skips unassigned Catalyst library
 test harnesses when Cargo reports the same features for retained dependencies.
 On Linux pull requests with three shards and shard 1 running the provisioned
-tests, shards 2 and 3 each verify the complete mandatory Archipelago inventory.
-Shard 1 avoids building the jobs, worlds, storage and config test libraries
-just to repeat their inventory checks. The ordinary test assignments do not change.
+tests, each mandatory inventory entry is verified on at least two shards.
+Shard 1 avoids duplicate links for the jobs, worlds, storage and config test
+libraries. Shard 2 avoids duplicate links for `node_2`, `sockets_1`, `sockets_2`
+and `retry_keeps_the_record_until_written`. Shard 3 verifies the full inventory.
+The ordinary test assignments do not change.
 
 Only the shard that `CATALYST_TEST_PROVISIONED_SHARD` names runs the provisioned
 Archipelago tests, after the ordinary tests. The other shards check that the

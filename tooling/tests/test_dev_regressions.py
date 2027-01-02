@@ -489,13 +489,48 @@ class InventoryTests(unittest.TestCase):
             args = planner.call_args.args[0]
             self.assertEqual(set(args[args.index("--") + 1:]),
                              {f"{kind}/{name}" for name, kind in (full - duplicate) | external} | {"lib/dcl_auth"})
-        for override in ({"CATALYST_TEST_SHARD": value} for value in ("2/3", "3/3", "1/1", "1/4", "")):
+        for override in ({"CATALYST_TEST_SHARD": value} for value in ("3/3", "1/1", "1/4", "")):
             with self.subTest(override=override), mock.patch.dict(os.environ, {**env, **override}, clear=True):
                 self.assertEqual(guard.external_targets(), full | external)
         for key, value in (("GITHUB_ACTIONS", ""), ("GITHUB_EVENT_NAME", "push"), ("RUNNER_OS", "macOS"),
                            (guard.EXTERNAL_SHARD, "2"), (guard.EXTERNAL_SHARD, "")):
             with self.subTest(key=key, value=value), mock.patch.dict(os.environ, {**env, key: value}, clear=True):
                 self.assertEqual(guard.external_targets(), full | external)
+
+    def test_second_linux_pr_shard_only_omits_repeated_integration_inventory(self):
+        env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "pull_request", "RUNNER_OS": "Linux",
+               "CATALYST_TEST_SHARD": "2/3", guard.EXTERNAL_SHARD: "1"}
+        skipped = {"node_2", "sockets_1", "sockets_2", "retry_keeps_the_record_until_written"}
+        full = set(guard.MANDATORY_ARCHIPELAGO)
+        external = {(name, kind) for name, kind, _ in guard.EXTERNAL}
+        manifest = {"catalyst": {"node_2": ["node"], "sockets_3": ["base"], "new": ["future"]},
+                    "unix": {"sockets_3": ["unix"]}}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(guard.external_targets(), (full - {(t, "test") for t in skipped}) | external)
+            required = guard.regression_inventory(manifest)
+            self.assertEqual(set(required), {"sockets_3", "new"})
+            self.assertEqual(required["sockets_3"], ["base"] if os.name == "nt" else ["base", "unix"])
+        for key, value in (("GITHUB_ACTIONS", ""), ("GITHUB_EVENT_NAME", "push"), ("RUNNER_OS", "macOS"),
+                           (guard.EXTERNAL_SHARD, "2"), (guard.EXTERNAL_SHARD, ""), ("CATALYST_TEST_SHARD", "2/4")):
+            with self.subTest(key=key, value=value), mock.patch.dict(os.environ, {**env, key: value}, clear=True):
+                self.assertEqual(guard.external_targets(), full | external)
+                self.assertEqual(set(guard.regression_inventory(manifest)), set(manifest["catalyst"]))
+
+    def test_each_required_target_keeps_two_independent_guards_and_each_external_keeps_three(self):
+        env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "pull_request", "RUNNER_OS": "Linux",
+               guard.EXTERNAL_SHARD: "1"}
+        manifest = json.loads((ROOT / "tooling/dev-regressions.json").read_text())
+        checks, ordinary = [], []
+        for shard in ("1/3", "2/3", "3/3"):
+            with mock.patch.dict(os.environ, {**env, "CATALYST_TEST_SHARD": shard}, clear=True):
+                checks.append(guard.mandatory_inventory())
+                ordinary.append(guard.regression_inventory(manifest))
+                self.assertTrue({(n, k) for n, k, _ in guard.EXTERNAL} <= guard.external_targets())
+        for target, names in guard.MANDATORY_ARCHIPELAGO.items():
+            self.assertGreaterEqual(sum(m.get(target) == names for m in checks), 2, target)
+        for target, names in manifest["catalyst"].items():
+            expected = names + (manifest["unix"].get(target, []) if os.name != "nt" else [])
+            self.assertGreaterEqual(sum(m.get(target) == expected for m in ordinary), 2, target)
 
     def test_runtime_rejects_missing_filtered_or_conditional_external_checks(self):
         script = (ROOT / "tooling/dev-test.sh").read_text()
