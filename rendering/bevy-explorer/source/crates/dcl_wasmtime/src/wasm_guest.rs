@@ -52,6 +52,9 @@ use wasmtime::{
 
 use crate::{fetch, stats, thread_cpu_us, websocket, KILL_FLAGS};
 
+#[cfg(target_os = "linux")]
+mod free_pages;
+
 const ABI_VERSION: i32 = 1;
 
 const DONE: i32 = 0;
@@ -627,6 +630,17 @@ struct Host {
     jit_budget_spent: bool,
 }
 
+fn limits(memory_bytes: usize) -> StoreLimits {
+    StoreLimitsBuilder::new()
+        .memory_size(memory_bytes)
+        .table_elements(65_536)
+        // the guest's own memory is the only one: a module it has had compiled
+        // is given that, and one that brings another is not instantiated
+        .memories(1)
+        .instances(1 + MAX_JIT_MODULES)
+        .build()
+}
+
 impl Host {
     fn new(state: Rc<RefCell<GuestState>>, sampler: Option<Sampler>) -> Self {
         Host {
@@ -640,14 +654,7 @@ impl Host {
             streams: HashMap::new(),
             last_handle: 0,
             sync_result: Vec::new(),
-            limits: StoreLimitsBuilder::new()
-                .memory_size(MAX_GUEST_MEMORY_BYTES)
-                .table_elements(65_536)
-                // the guest's own memory is the only one: a module it has had compiled
-                // is given that, and one that brings another is not instantiated
-                .memories(1)
-                .instances(1 + MAX_JIT_MODULES)
-                .build(),
+            limits: limits(MAX_GUEST_MEMORY_BYTES),
             started: Instant::now(),
             sampler,
             noted: None,
@@ -1132,6 +1139,9 @@ struct Guest {
     // what begins and ends the guest's noting of where its script's time goes, where it has any
     profile_start: Option<TypedFunc<f64, ()>>,
     profile_stop: Option<TypedFunc<(), ()>>,
+    // on a server, what gives back the pages an interpreter guest has free
+    #[cfg(target_os = "linux")]
+    free_pages: Option<free_pages::FreePages>,
     kill_flag: KillFlag,
 }
 
@@ -1223,6 +1233,10 @@ impl Guest {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
+        let free_pages = is_interpreter
+            .then(|| free_pages::FreePages::of(&instance, &mut store))
+            .flatten();
         let version = instance
             .get_typed_func::<(), i32>(&mut store, "dcl_abi_version")?
             .call(&mut store, ())?;
@@ -1238,6 +1252,8 @@ impl Guest {
                 .get_typed_func(&mut store, "dcl_profile_start")
                 .ok(),
             profile_stop: instance.get_typed_func(&mut store, "dcl_profile_stop").ok(),
+            #[cfg(target_os = "linux")]
+            free_pages,
             store,
             kill_flag,
         })
@@ -1260,8 +1276,8 @@ impl Guest {
         }
     }
 
-    /// The guest's memory, for the scene's statistics: all of it counts as used, since what the
-    /// guest's own allocator has free inside it is not the host's to see.
+    /// The guest's memory, for the scene's statistics: its size, with what the guest's own
+    /// allocators have free inside it, also where those pages were given back.
     fn memory(&self) -> stats::Memory {
         stats::Memory {
             used: self
@@ -1489,6 +1505,17 @@ pub(crate) fn scene_thread(start: SceneStart, outside: Outside) {
         }
         if let Err(e) = guest.profile(&state) {
             return fail(format!("profile: {e:?}"));
+        }
+        #[cfg(target_os = "linux")]
+        match guest.give_back_when_due() {
+            Ok(None) => (),
+            Ok(Some(bytes)) => debug!("[{scene_id:?}] gave back {bytes} bytes the guest had free"),
+            // unloaded meanwhile, which is not a failure
+            Err(_) if kill_flag.killed() => {
+                debug!("[{scene_id:?}] scene loop exiting");
+                return;
+            }
+            Err(e) => return fail(format!("give back: {e:?}")),
         }
 
         if state

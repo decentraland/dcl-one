@@ -77,6 +77,7 @@ mod input;
 mod intl;
 mod jit;
 mod jit_ops;
+mod memory;
 mod number;
 mod places;
 mod profile;
