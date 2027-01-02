@@ -12,7 +12,7 @@ import { anchors, checked, hex } from "./stack-cache.mts";
 import { loginOnly } from "./stack-browser.mts";
 import { CallReverted } from "./stack-forks.mts";
 import { endpoint, flagsFixture, flagsSource, requireFlags } from "./stack-gateway.mts";
-import { Lifetime, profile } from "./stack-life.mts";
+import { contained, Lifetime, profile } from "./stack-life.mts";
 import { SEPOLIA_MANA } from "./contracts.mts";
 import { fixtureReads, beaconRoots, word } from "./stack-store.mts";
 
@@ -266,13 +266,20 @@ test("the launcher names an unsafe cache directory without printing private deta
   }
 });
 
-test("the launcher explains the macOS requirement on Linux", () => {
+test("the launcher refuses Linux outside GitHub's machines, and starts nothing there without the wall", () => {
   const script = 'Object.defineProperty(process, "platform", { value: "linux" }); await import("./local.mts");';
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", script, "local.mts",
-    "UC-01h", "revision", "cache", "exclusions"], { encoding: "utf8" });
+    "UC-01h", "revision", "cache", "exclusions"], { encoding: "utf8", env: { ...process.env, RUNNER_ENVIRONMENT: "" } });
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /requires macOS/);
-  assert.doesNotMatch(result.stderr, /check failed/);
+  assert.match(result.stderr, /only on GitHub's temporary machines\n.*stopped at platform/);
+  const child = 'Object.defineProperty(process, "platform", { value: "linux" }); (await import("./lib/stack-life.mts")).contained([], "anvil");';
+  assert.match(spawnSync(process.execPath, ["--input-type=module", "-e", child], { encoding: "utf8" }).stderr, /requires macOS/);
+});
+
+test("each child on macOS keeps its own sandbox", { skip: process.platform !== "darwin" }, () => {
+  assert.deepEqual(contained([4101, 4102, 4103], "anvil", "--port", "0"),
+    ["/usr/bin/sandbox-exec", ["-p", profile(4101, [4102, 4103]), "anvil", "--port", "0"]]);
+  assert.deepEqual(contained([], "initdb"), ["/usr/bin/sandbox-exec", ["-p", profile(), "initdb"]]);
 });
 
 for (const mode of ["SIGINT", "SIGTERM", "SIGHUP", "crash", "startup"]) test(mode + " leaves no children or listeners", async () => {

@@ -5,7 +5,8 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { cleanRevision, verifyBuilds } from "./build-local.mts";
 import { startStore } from "./lib/stack-forks.mts";
-import { Lifetime, localFailure, profile } from "./lib/stack-life.mts";
+import { checkWall } from "./lib/linux-wall.mts";
+import { contained, Lifetime, localFailure, profile } from "./lib/stack-life.mts";
 import { endpoint, gateway, flagsSource, requireFlags } from "./lib/stack-gateway.mts";
 import { emailSession, localClient, localLabel, serverLock } from "./lib/stack-email.mts";
 import { visit } from "./lib/stack-browser.mts";
@@ -26,7 +27,8 @@ try {
     const proof = id === "--prove-relay" || buying || !!trade;
     if ((!proof && id !== "UC-01h") || !exclusions || process.argv.length !== 6) throw Error();
     stage = "platform";
-    profile();
+    if (process.platform === "linux") await checkWall().catch(error => { console.error(error.message); throw error; });
+    else profile();
     stage = "checkout (require a clean worktree at the requested commit)";
     if (revision !== cleanRevision()) throw Error();
     stage = "build verification (run build-local.mts)";
@@ -66,7 +68,7 @@ try {
           ...(gate && { WRITE_PORT: String(extra[0]), SPLIT_PORT: String(extra[1]), ...((buying || trade) && { PURCHASE: "1" }),
             ...(trade && { TRADES: "1", GATEWAY_PORT: String(gatewayPort) }) }) };
       if (name === "Sites") requireFlags(childEnv);
-      const child = spawn("/usr/bin/sandbox-exec", ["-p", profile(port, extra), ...args], {
+      const child = spawn(...contained(port === undefined ? [] : [port, ...extra], args[0], ...args.slice(1)), {
         cwd: dir, env: childEnv, stdio: ["pipe", "pipe", "pipe"],
       });
       life.watch(child, name);
@@ -83,8 +85,7 @@ try {
       });
     }
     stage = "database setup";
-    const db = (cmd: string, ...args: string[]) => execFileSync("/usr/bin/sandbox-exec",
-      ["-p", profile(), cmd, ...args], { cwd: store.root, env, stdio: "ignore", timeout: 30_000 });
+    const db = (cmd: string, ...args: string[]) => execFileSync(...contained([], cmd, ...args), { cwd: store.root, env, stdio: "ignore", timeout: 30_000 });
     db("initdb", "-D", "pg", "-U", "forktest", "--auth-local=trust", "--auth-host=reject", "--encoding=UTF8");
     await start("database", ["postgres", "-D", "pg", "-k", store.root, "-c", "listen_addresses="],
       /database system is ready to accept connections/);
